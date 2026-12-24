@@ -132,7 +132,7 @@ public sealed partial class DocumentEngine
         outcome = default; return false;
     }
 
-    private bool TryExecuteTransactionFast(string databaseKey, TransactionRequest request, CancellationToken cancellationToken, out TransactionOutcome outcome)
+    private bool TryExecuteTransactionFast(string databaseKey, TransactionRequest request, TransactionTrace? trace, CancellationToken cancellationToken, out TransactionOutcome outcome)
     {
         var slot = _hot.TryEnterReader(databaseKey);
         if (slot is null) { outcome = default; return false; }
@@ -153,7 +153,7 @@ public sealed partial class DocumentEngine
                 {
                     using (writer)
                     {
-                        succeeded = TryExecuteTransactionFastRaw(writer.Handle, writer.State, slot, databaseKey, request, fastCatalog, ref deferredCommits, cancellationToken, out outcome);
+                        succeeded = TryExecuteTransactionFastRaw(writer.Handle, writer.State, slot, databaseKey, request, fastCatalog, trace, ref deferredCommits, cancellationToken, out outcome);
                     }
                 }
             }
@@ -164,7 +164,7 @@ public sealed partial class DocumentEngine
     }
 
     private bool TryExecuteTransactionGatedRaw(
-        string databaseKey, TransactionRequest request, GateLease lease, CancellationToken cancellationToken, out TransactionOutcome outcome)
+        string databaseKey, TransactionRequest request, GateLease lease, TransactionTrace? trace, CancellationToken cancellationToken, out TransactionOutcome outcome)
     {
         var slot = _hot.TryEnterReader(databaseKey);
         if (slot is null) { outcome = default; return false; }
@@ -180,7 +180,7 @@ public sealed partial class DocumentEngine
                 {
                     using (writer)
                     {
-                        succeeded = TryExecuteTransactionFastRaw(writer.Handle, writer.State, slot, databaseKey, request, fastCatalog, ref deferredCommits, cancellationToken, out outcome);
+                        succeeded = TryExecuteTransactionFastRaw(writer.Handle, writer.State, slot, databaseKey, request, fastCatalog, trace, ref deferredCommits, cancellationToken, out outcome);
                     }
                 }
             }
@@ -192,7 +192,7 @@ public sealed partial class DocumentEngine
 
     private bool TryExecuteTransactionFastRaw(
         sqlite3 db, RawHandleState? state, DbLeaseSlot slot, string databaseKey,
-        TransactionRequest request, CompiledSchemaCatalog catalog, ref DeferredCommitBuffer deferredCommits, CancellationToken cancellationToken, out TransactionOutcome outcome)
+        TransactionRequest request, CompiledSchemaCatalog catalog, TransactionTrace? trace, ref DeferredCommitBuffer deferredCommits, CancellationToken cancellationToken, out TransactionOutcome outcome)
     {
         var operations = request.Operations;
         var opLogEnabled = IsDatabaseOpLogPersistenceEnabled(databaseKey);
@@ -255,6 +255,7 @@ public sealed partial class DocumentEngine
             for (var i = 0; i < operations.Count; i++)
             {
                 var op = operations[i];
+                trace?.Reach(i);
                 CompiledCollection compiled;
                 if (singleCollection || ReferenceEquals(op.Collection, firstCollection) || string.Equals(op.Collection, firstCollection, StringComparison.Ordinal)) { compiled = firstCompiled!; }
                 else { catalog.TryGetCollection(op.Collection!, out compiled!); }
@@ -272,13 +273,14 @@ public sealed partial class DocumentEngine
                     var runCount = runEnd - i;
                     if (runCount >= 2)
                     {
+                        trace?.ReachRun();
                         if (ExecuteBulkCreateRunRaw(db, state, compiled, operations, i, runCount, results, pendingOps, utcNow, nowMs, nowUtf8, cancellationToken) is { } failedBatch)
                         { outcome = failedBatch; return true; }
                         i = runEnd - 1; continue;
                     }
 
                     if (op.Data is not { } createData) { outcome = new EngineValidationFailure($"Operation {i} (Create) requires data."); return true; }
-                    if (op.Id is not null && !Identifiers.IsValidDocumentId(op.Id)) { outcome = new EngineValidationFailure("Document id must match ^[a-zA-Z0-9_-]{1,128}$."); return true; }
+                    if (op.Id is not null && !Identifiers.IsValidDocumentId(op.Id)) { outcome = new EngineValidationFailure(Identifiers.InvalidDocumentIdMessage); return true; }
                     if (CheckPayloadText(createData) is { } badText) { outcome = badText; return true; }
 
                     var preparedOutcome = DocumentCodec.PrepareForWrite(compiled, op.Id, createData, isPartialUpdate: false, existingData: null, timeProvider, unixTimeMs: nowMs);
@@ -298,6 +300,7 @@ public sealed partial class DocumentEngine
                 }
             }
 
+            trace?.Leave();
             var singleCollectionUtf8 = singleCollection && firstCompiled is not null ? firstCompiled.NameUtf8 : ReadOnlySpan<byte>.Empty;
             var commitOutcome = CommitBatchWriteRaw(db, state, slot, databaseKey, pendingOps, singleEpoch, epochs, nowMs, nowBuf[..nowLen], singleCollectionUtf8, ref deferredCommits, out _, out _, cancellationToken);
             if (commitOutcome is int) { committed = true; outcome = new TransactionResponse(results); return true; }
@@ -359,7 +362,7 @@ public sealed partial class DocumentEngine
         {
             var op = operations[startIndex + k];
             if (op.Data is not { } createData) { return new EngineValidationFailure($"Operation {startIndex + k} (Create) requires data."); }
-            if (op.Id is not null && !Identifiers.IsValidDocumentId(op.Id)) { return new EngineValidationFailure("Document id must match ^[a-zA-Z0-9_-]{1,128}$."); }
+            if (op.Id is not null && !Identifiers.IsValidDocumentId(op.Id)) { return new EngineValidationFailure(Identifiers.InvalidDocumentIdMessage); }
             if (CheckPayloadText(createData) is { } badText) { return badText; }
 
             var preparedOutcome = DocumentCodec.PrepareForWrite(compiled, op.Id, createData, isPartialUpdate: false, existingData: null, timeProvider, unixTimeMs: nowMs);

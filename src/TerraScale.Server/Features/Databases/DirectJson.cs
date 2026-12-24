@@ -412,6 +412,11 @@ internal static class DirectJson
             writer.WriteString("id"u8, item.Id);
         }
 
+        if (item.Missing)
+        {
+            writer.WriteBoolean("missing"u8, true);
+        }
+
         if (item.Document is { } doc)
         {
             writer.WritePropertyName("document"u8);

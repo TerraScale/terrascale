@@ -35,7 +35,7 @@ public sealed partial class DocumentEngine
 
         if (documentIds.Any(static id => !Identifiers.IsValidDocumentId(id)))
         {
-            return new EngineValidationFailure("Invalid document id.");
+            return new EngineValidationFailure(Identifiers.InvalidDocumentIdMessage);
         }
 
         var opened = await OpenExistingAsync(databaseKey, cancellationToken).ConfigureAwait(false);

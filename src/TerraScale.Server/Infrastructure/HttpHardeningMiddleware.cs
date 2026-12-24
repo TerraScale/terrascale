@@ -179,7 +179,7 @@ public sealed class HttpHardeningMiddleware(RequestDelegate next, ServerConfig c
             : RequestBodyLimits.NonUploadLimit(path);
         if (request.ContentLength is { } declared && declared > limit && !isUpload)
         {
-            return RejectAsync(context, StatusCodes.Status413PayloadTooLarge, "payload_too_large", "The request body is larger than this endpoint accepts.");
+            return RejectAsync(context, StatusCodes.Status413PayloadTooLarge, "payload_too_large", string.Create(CultureInfo.InvariantCulture, $"The request body is {declared} bytes; this endpoint accepts at most {limit} bytes."));
         }
 
         if (context.Features.Get<IHttpMaxRequestBodySizeFeature>() is { IsReadOnly: false } bodySize

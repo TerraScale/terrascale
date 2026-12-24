@@ -1,4 +1,5 @@
 using System.Buffers;
+using System.ComponentModel;
 using System.Text;
 using System.Text.Json;
 using System.Text.Json.Serialization;
@@ -128,10 +129,12 @@ public sealed record TransactionOperation(
     [property: JsonRequired] TransactionOpKind Op,
     string Collection,
     string? Id = null,
-    JsonElement? Data = null);
+    JsonElement? Data = null,
+    [property: Description("For Delete: a document that is not there is no error. The result item then has missing: true. Default false.")] bool IfExists = false);
 
 public sealed record TransactionRequest(
-    IReadOnlyList<TransactionOperation> Operations);
+    IReadOnlyList<TransactionOperation> Operations,
+    [property: Description("Send false to leave the written documents out of the response. Default true.")] bool ReturnDocuments = true);
 
 [JsonConverter(typeof(StoredDocumentJsonConverter))]
 public sealed record StoredDocument(
@@ -169,7 +172,8 @@ public sealed record TransactionResultItem(
     TransactionOpKind Op,
     string Collection,
     string Id,
-    StoredDocument? Document);
+    StoredDocument? Document,
+    [property: Description("True for a Delete with ifExists that found no document. Left out otherwise.")] bool Missing = false);
 
 [JsonConverter(typeof(TransactionResponseJsonConverter))]
 public sealed record TransactionResponse(
@@ -341,7 +345,7 @@ public sealed class TransactionResponseJsonConverter : JsonConverter<Transaction
             var item = results[i];
             var col = item.Collection;
             var id = item.Id;
-            StoredDocumentJsonConverter.EnsureSpan(destination, ref dst, ref pos, 64 + (col?.Length ?? 0) + (id?.Length ?? 0));
+            StoredDocumentJsonConverter.EnsureSpan(destination, ref dst, ref pos, 96 + (col?.Length ?? 0) + (id?.Length ?? 0));
             if (i > 0)
             {
                 dst[pos++] = (byte)',';
@@ -388,6 +392,12 @@ public sealed class TransactionResponseJsonConverter : JsonConverter<Transaction
             {
                 ",\"id\":null"u8.CopyTo(dst.Slice(pos));
                 pos += 10;
+            }
+
+            if (item.Missing)
+            {
+                ",\"missing\":true"u8.CopyTo(dst.Slice(pos));
+                pos += 15;
             }
 
             if (item.Document is { } doc)
@@ -460,12 +470,13 @@ public sealed class TransactionResponseJsonConverter : JsonConverter<Transaction
         string? collection = null;
         string? id = null;
         StoredDocument? document = null;
+        var missing = false;
 
         while (reader.Read())
         {
             if (reader.TokenType == JsonTokenType.EndObject)
             {
-                return new TransactionResultItem(op, collection!, id!, document);
+                return new TransactionResultItem(op, collection!, id!, document, missing);
             }
 
             if (reader.TokenType != JsonTokenType.PropertyName)
@@ -495,6 +506,10 @@ public sealed class TransactionResponseJsonConverter : JsonConverter<Transaction
             {
                 document = StoredDocumentJsonConverter.ReadDocument(ref reader);
             }
+            else if (string.Equals(name, "missing", StringComparison.OrdinalIgnoreCase))
+            {
+                missing = reader.TokenType == JsonTokenType.True;
+            }
             else
             {
                 reader.Skip();
@@ -523,6 +538,11 @@ public sealed class TransactionResponseJsonConverter : JsonConverter<Transaction
             writer.WriteString("op"u8, FormatTransactionOp(item.Op));
             StoredDocumentJsonConverter.WriteNullableString(writer, "collection"u8, item.Collection, ignoreNull);
             StoredDocumentJsonConverter.WriteNullableString(writer, "id"u8, item.Id, ignoreNull);
+            if (item.Missing)
+            {
+                writer.WriteBoolean("missing"u8, true);
+            }
+
             if (item.Document is not null)
             {
                 writer.WritePropertyName("document"u8);
@@ -546,6 +566,11 @@ public sealed class TransactionResponseJsonConverter : JsonConverter<Transaction
                 StoredDocumentJsonConverter.PropertyName(options, "Id"),
                 item.Id,
                 ignoreNull);
+            if (item.Missing)
+            {
+                writer.WriteBoolean(StoredDocumentJsonConverter.PropertyName(options, "Missing"), true);
+            }
+
             var docProp = StoredDocumentJsonConverter.PropertyName(options, "Document");
             if (item.Document is not null)
             {

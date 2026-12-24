@@ -179,11 +179,11 @@ public sealed partial class DocumentEngine
         {
             return await ExecuteNativeJsonExportAsync(
                 conn, compiled, projection, nativeSelect, predicate, orderBy, queryParams,
-                hasExtraCol, typedFieldCount, ndjson, destination, cancellationToken).ConfigureAwait(false);
+                hasExtraCol, typedFieldCount, ndjson, frame: null, destination, cancellationToken).ConfigureAwait(false);
         }
 
         return await ExecuteWideExportAsync(
-            conn, compiled, projection, predicate, orderBy, queryParams, ndjson, destination, cancellationToken).ConfigureAwait(false);
+            conn, compiled, projection, predicate, orderBy, queryParams, ndjson, frame: null, destination, cancellationToken).ConfigureAwait(false);
     }
 
     private static bool TryBuildNativeExportSelect(
@@ -260,6 +260,7 @@ public sealed partial class DocumentEngine
         bool hasExtraCol,
         int typedFieldCount,
         bool ndjson,
+        ExportFrame? frame,
         PipeWriter destination,
         CancellationToken cancellationToken)
     {
@@ -304,6 +305,11 @@ public sealed partial class DocumentEngine
                 }
 
                 var docSpan = raw.sqlite3_column_blob(stmt, 0);
+                if (frame is not null)
+                {
+                    pendingBytes += frame.Open(destination, ref docSpan, count);
+                }
+
                 var extraSpan = hasExtraCol ? raw.sqlite3_column_blob(stmt, 1) : default;
                 var prefixByte = !ndjson && count > 0 ? (byte)',' : (byte)0;
                 var suffixByte = ndjson ? (byte)'\n' : (byte)0;
@@ -478,6 +484,7 @@ public sealed partial class DocumentEngine
         string orderBy,
         List<(string Name, object? Value)> queryParams,
         bool ndjson,
+        ExportFrame? frame,
         PipeWriter destination,
         CancellationToken cancellationToken)
     {
@@ -533,7 +540,8 @@ public sealed partial class DocumentEngine
                     arrayOpen = true;
                 }
 
-                WriteExportDocumentRaw(writer, compiled, projection, projectedNames, stmt, ndjson);
+                frame?.Note(raw.sqlite3_column_blob(stmt, 0), count);
+                WriteExportDocumentRaw(writer, compiled, projection, projectedNames, stmt, ndjson, frame?.Collection);
                 if (ndjson)
                 {
                     writer.Flush();
@@ -610,9 +618,15 @@ public sealed partial class DocumentEngine
         ProjectedSelectPlan? projection,
         JsonEncodedText[]? projectedNames,
         sqlite3_stmt stmt,
-        bool ndjson)
+        bool ndjson,
+        string? collection)
     {
         writer.WriteStartObject();
+        if (collection is not null)
+        {
+            writer.WriteString("collection"u8, collection);
+        }
+
         writer.WriteString("id"u8, raw.sqlite3_column_blob(stmt, 0));
         writer.WriteString("createdAt"u8, QueryCompiler.ParseTimestampUtf8(raw.sqlite3_column_blob(stmt, 1)).ToUniversalTime());
         writer.WriteString("updatedAt"u8, QueryCompiler.ParseTimestampUtf8(raw.sqlite3_column_blob(stmt, 2)).ToUniversalTime());

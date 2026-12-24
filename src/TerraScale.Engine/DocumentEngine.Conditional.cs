@@ -70,7 +70,7 @@ public sealed partial class DocumentEngine
         string? expectedUpdatedAt,
         CancellationToken cancellationToken = default)
     {
-        if (!Identifiers.IsValidDocumentId(id)) { return ValueTask.FromResult<ConditionalWriteOutcome>(new EngineValidationFailure("Invalid document id.")); }
+        if (!Identifiers.IsValidDocumentId(id)) { return ValueTask.FromResult<ConditionalWriteOutcome>(new EngineValidationFailure(Identifiers.InvalidDocumentIdMessage)); }
         var expected = ParseExpectedVersion(expectedUpdatedAt);
         if (expected is EngineValidationFailure invalid) { return ValueTask.FromResult<ConditionalWriteOutcome>(invalid); }
         if (cancellationToken.IsCancellationRequested) { return ValueTask.FromCanceled<ConditionalWriteOutcome>(cancellationToken); }
@@ -206,8 +206,9 @@ public sealed partial class DocumentEngine
         string databaseKey,
         TransactionRequest request,
         CompiledSchemaCatalog catalog,
+        TransactionTrace? trace,
         CancellationToken cancellationToken) =>
-        await ExecuteTransactionOperationsAsync(conn, databaseKey, request, catalog, expected: null, cancellationToken).ConfigureAwait(false) switch
+        await ExecuteTransactionOperationsAsync(conn, databaseKey, request, catalog, expected: null, trace, cancellationToken).ConfigureAwait(false) switch
         {
             TransactionResponse response => response,
             CollectionNotFound nf => nf,
@@ -267,14 +268,14 @@ public sealed partial class DocumentEngine
             {
                 if (hot.Slot.Catalog is { } fastCatalog)
                 {
-                    return await ExecuteTransactionOperationsAsync(hot.Connection, databaseKey, request, fastCatalog, expected, cancellationToken).ConfigureAwait(false);
+                    return await ExecuteTransactionOperationsAsync(hot.Connection, databaseKey, request, fastCatalog, expected, trace: null, cancellationToken).ConfigureAwait(false);
                 }
 
                 var catalogOutcome = await LoadCatalogAsync(databaseKey, hot.Connection, transaction: null, cancellationToken).ConfigureAwait(false);
                 return catalogOutcome switch
                 {
                     StorageFailure f => f,
-                    CompiledSchemaCatalog catalog => await ExecuteTransactionOperationsAsync(hot.Connection, databaseKey, request, catalog, expected, cancellationToken).ConfigureAwait(false),
+                    CompiledSchemaCatalog catalog => await ExecuteTransactionOperationsAsync(hot.Connection, databaseKey, request, catalog, expected, trace: null, cancellationToken).ConfigureAwait(false),
                 };
             }
         }
@@ -302,7 +303,7 @@ public sealed partial class DocumentEngine
             return catalogOutcome switch
             {
                 StorageFailure f => f,
-                CompiledSchemaCatalog catalog => await ExecuteTransactionOperationsAsync(conn, databaseKey, request, catalog, expected, cancellationToken).ConfigureAwait(false),
+                CompiledSchemaCatalog catalog => await ExecuteTransactionOperationsAsync(conn, databaseKey, request, catalog, expected, trace: null, cancellationToken).ConfigureAwait(false),
             };
         }
     }

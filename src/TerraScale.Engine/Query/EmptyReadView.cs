@@ -22,7 +22,7 @@ public sealed partial class DocumentEngine
 
         public GetDocumentOutcome Document(string name, string id, IReadOnlyList<IncludeSpec>? include, IReadOnlyList<string>? select)
         {
-            if (!Identifiers.IsValidDocumentId(id)) { return new EngineValidationFailure("Invalid document id."); }
+            if (!Identifiers.IsValidDocumentId(id)) { return new EngineValidationFailure(Identifiers.InvalidDocumentIdMessage); }
             if ((ValidateSelect(select) ?? ValidateIncludes(include)) is { } invalid) { return new EngineValidationFailure(invalid); }
             return _schemas.ContainsKey(name) ? new DocumentNotFound(name, id) : new CollectionNotFound(name);
         }

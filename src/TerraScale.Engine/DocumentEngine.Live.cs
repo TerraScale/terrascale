@@ -295,7 +295,7 @@ public sealed partial class DocumentEngine
     {
         if (!Identifiers.IsValidDocumentId(documentId))
         {
-            return LiveError(LiveErrorCodes.InvalidQuery, "Invalid document id.");
+            return LiveError(LiveErrorCodes.InvalidQuery, Identifiers.InvalidDocumentIdMessage);
         }
 
         var capped = CapLiveIncludes(spec.Include, limits, 0);

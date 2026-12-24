@@ -68,7 +68,7 @@ public sealed partial class DocumentEngine
     {
         if (explicitId is not null && !Identifiers.IsValidDocumentId(explicitId))
         {
-            return ValueTask.FromResult<WriteDocumentOutcome>(new EngineValidationFailure("Document id must match ^[a-zA-Z0-9_-]{1,128}$."));
+            return ValueTask.FromResult<WriteDocumentOutcome>(new EngineValidationFailure(Identifiers.InvalidDocumentIdMessage));
         }
         if (CheckPayloadText(payload) is { } badText) { return ValueTask.FromResult<WriteDocumentOutcome>(badText); }
 
@@ -195,7 +195,7 @@ public sealed partial class DocumentEngine
         SqliteConnection conn, SqliteTransaction tx, DbLeaseSlot? slot, string databaseKey, CompiledSchemaCatalog catalog,
         CompiledCollection compiled, string id, JsonElement payload, bool partial, CancellationToken cancellationToken)
     {
-        if (!Identifiers.IsValidDocumentId(id)) { return new EngineValidationFailure("Invalid document id."); }
+        if (!Identifiers.IsValidDocumentId(id)) { return new EngineValidationFailure(Identifiers.InvalidDocumentIdMessage); }
 
         if (partial && compiled.Schema.Mode != CollectionMode.Schemaless && CheckPayloadText(payload) is null
             && (!compiled.HasUniqueGroups || slot?.DisplacedUniquesState == 1))

@@ -1,0 +1,151 @@
+using System.Buffers;
+using System.Buffers.Text;
+using System.ComponentModel;
+using System.Text;
+using System.Text.Json;
+using Microsoft.Net.Http.Headers;
+using TerraScale.Endpoints;
+using TerraScale.Engine;
+using TerraScale.Server.Infrastructure;
+
+namespace TerraScale.Server.Features.Databases;
+
+public sealed record ExportDatabaseRequest(
+    [property: Description("Maximum documents in this response, 1-50000, default 50000.")] int? Limit = null,
+    [property: Description("The nextCursor of the last line of the export before this one.")] string? Cursor = null);
+
+public readonly union ExportCursorOutcome(DatabaseExportPosition, DocumentQueryInvalid);
+
+public sealed class ExportDatabaseEndpoint(DatabaseAccess dbAccess, DocumentEngine engine, TenantReadView reads) : Endpoint<ExportDatabaseRequest, IResult>
+{
+    public override void Configure()
+    {
+        Get("/projects/{projectId}/databases/{database}/export");
+        Alias("/databases/{database}/export");
+        AuthenticateInHandler();
+        Tags("Documents");
+        Summary("Export database");
+        Description($"Streams the documents of every collection as application/x-ndjson, read at one moment. Each line is a StoredDocument with its collection in front: {{\"collection\", \"id\", \"createdAt\", \"updatedAt\", \"data\"}}. Lines are ordered by collection name, then by id. The last line is {{\"end\": true, \"documents\": n}}; a response without it is incomplete. When it also has nextCursor, send that as cursor for the next documents, which are read at a later moment. A response holds 1-{DocumentEngine.MaxExportLimit} documents. Requires the read scope or the viewer role.");
+        Produces<string>(StatusCodes.Status200OK, CollectionExportFormat.NdjsonContentType);
+        Produces<ApiError>(StatusCodes.Status400BadRequest);
+        Produces<ApiError>(StatusCodes.Status404NotFound);
+    }
+
+    public override async ValueTask<IResult> HandleAsync(ExportDatabaseRequest request, CancellationToken cancellationToken)
+    {
+        var access = await dbAccess.AuthorizeAsync(HttpContext, cancellationToken);
+        return access switch
+        {
+            AccessDenied denied => RequestAuth.ErrorResult(denied.StatusCode, denied.Error.Code, denied.Error.Message),
+            AuthorizedDatabase db => await ExportAsync(db, request, cancellationToken),
+        };
+    }
+
+    private async ValueTask<IResult> ExportAsync(AuthorizedDatabase db, ExportDatabaseRequest request, CancellationToken cancellationToken)
+    {
+        var limit = request.Limit ?? DocumentEngine.MaxExportLimit;
+        if (limit is < 1 or > DocumentEngine.MaxExportLimit)
+        {
+            return Invalid($"limit must be between 1 and {DocumentEngine.MaxExportLimit}.");
+        }
+
+        DatabaseExportPosition? after = null;
+        if (request.Cursor is { } cursor)
+        {
+            switch (ReadCursor(cursor))
+            {
+                case DocumentQueryInvalid invalid:
+                    return Invalid(invalid.Message);
+                case DatabaseExportPosition position:
+                    after = position;
+                    break;
+            }
+        }
+
+        return await reads.ResolveAsync(db.Database, db.EngineKey, cancellationToken) switch
+        {
+            ApiServiceUnavailable unavailable => unavailable,
+            LiveDatabaseRead => new DatabaseExportResult(engine, db.EngineKey, db.Database.Name, after, limit),
+            TemplateDatabaseRead => new DatabaseExportResult(null, db.EngineKey, db.Database.Name, after, limit),
+        };
+    }
+
+    private static IResult Invalid(string message) =>
+        RequestAuth.ErrorResult(StatusCodes.Status400BadRequest, "validation_error", message);
+
+    private static ExportCursorOutcome ReadCursor(string cursor)
+    {
+        if (cursor.Length is > 0 and <= 400 && Base64Url.IsValid(cursor)
+            && Encoding.UTF8.GetString(Base64Url.DecodeFromChars(cursor)).Split('/') is [var collection, var id]
+            && Identifiers.IsValidName(collection)
+            && Identifiers.IsValidDocumentId(id))
+        {
+            return new DatabaseExportPosition(collection, id);
+        }
+
+        return new DocumentQueryInvalid("cursor must be the nextCursor of an export of this database.");
+    }
+
+    internal static string WriteCursor(DatabaseExportPosition position) =>
+        Base64Url.EncodeToString(Encoding.UTF8.GetBytes($"{position.Collection}/{position.Id}"));
+}
+
+public sealed partial class DatabaseExportResult(DocumentEngine? engine, string databaseKey, string database, DatabaseExportPosition? after, int limit) : IResult
+{
+    public async Task ExecuteAsync(HttpContext httpContext)
+    {
+        ArgumentNullException.ThrowIfNull(httpContext);
+        var response = httpContext.Response;
+        response.StatusCode = StatusCodes.Status200OK;
+        response.ContentType = CollectionExportFormat.Ndjson.ContentType;
+        response.Headers.CacheControl = "no-store";
+        response.Headers[HeaderNames.XContentTypeOptions] = "nosniff";
+        var disposition = new ContentDispositionHeaderValue("attachment");
+        disposition.SetHttpFileName($"{database}.ndjson");
+        response.Headers.ContentDisposition = disposition.ToString();
+
+        var outcome = engine is null
+            ? new DatabaseExported(0, null)
+            : await engine.ExportDatabaseAsync(databaseKey, after, limit, response.BodyWriter, httpContext.RequestAborted);
+        switch (outcome)
+        {
+            case DatabaseExported done:
+                WriteEnd(response.BodyWriter, done);
+                await response.BodyWriter.FlushAsync(httpContext.RequestAborted);
+                return;
+            case StorageFailure failure when !response.HasStarted:
+                response.Headers.Remove(HeaderNames.ContentDisposition);
+                await RequestAuth.MapEngineError(failure).ExecuteAsync(httpContext);
+                return;
+            case StorageFailure failure:
+                if (httpContext.RequestServices.GetService<ILoggerFactory>()?.CreateLogger("TerraScale.Server.Export") is { } logger)
+                {
+                    LogExportAborted(logger, httpContext.TraceIdentifier, failure.Detail);
+                }
+
+                httpContext.Abort();
+                return;
+        }
+    }
+
+    private static void WriteEnd(IBufferWriter<byte> destination, DatabaseExported done)
+    {
+        using (var writer = new Utf8JsonWriter(destination))
+        {
+            writer.WriteStartObject();
+            writer.WriteBoolean("end"u8, true);
+            writer.WriteNumber("documents"u8, done.Count);
+            if (done.Next is { } next)
+            {
+                writer.WriteString("nextCursor"u8, ExportDatabaseEndpoint.WriteCursor(next));
+            }
+
+            writer.WriteEndObject();
+        }
+
+        destination.Write("\n"u8);
+    }
+
+    [LoggerMessage(EventId = 5111, Level = LogLevel.Error, Message = "Export of a database aborted mid-stream (requestId {RequestId}): {Detail}")]
+    private static partial void LogExportAborted(ILogger logger, string requestId, string detail);
+}

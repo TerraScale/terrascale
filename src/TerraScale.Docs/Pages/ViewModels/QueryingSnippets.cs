@@ -313,6 +313,12 @@ internal static class QueryingSnippets
         }
         """;
 
+    public const string DatabaseExport = """
+        {"collection":"authors","id":"ada","createdAt":"...","updatedAt":"...","data":{"name":"Ada Lovelace"}}
+        {"collection":"posts","id":"p1","createdAt":"...","updatedAt":"...","data":{"title":"First","views":12}}
+        {"end":true,"documents":2}
+        """;
+
     public const string S31 = """
         curl -s -G "$TS_URL/databases/main/collections/posts/export" \
           -H "Authorization: Bearer $TS_KEY" \

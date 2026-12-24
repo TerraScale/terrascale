@@ -16,7 +16,7 @@ public sealed class TransactionEndpoint(DatabaseAccess dbAccess, DocumentEngine 
         AuthenticateInHandler();
         Tags("Transactions");
         Summary("Run transaction");
-        Description("Atomically applies up to 250 Create, Update, Upsert and Delete operations across collections; all succeed or none do. Each committed transaction item counts as one database operation. A rollback counts as zero. Requires the write scope for API keys.");
+        Description("Atomically applies up to 250 Create, Update, Upsert and Delete operations across collections; all succeed or none do. A Delete with ifExists accepts a document that is not there. With returnDocuments: false the response leaves out the written documents. An error names the operation that failed. Each committed transaction item counts as one database operation. A rollback counts as zero. Requires the write scope for API keys.");
         Produces<ApiError>(StatusCodes.Status402PaymentRequired);
         Produces<TransactionResponse>(StatusCodes.Status200OK);
         Produces<ApiError>(StatusCodes.Status409Conflict);
@@ -39,13 +39,21 @@ public sealed class TransactionEndpoint(DatabaseAccess dbAccess, DocumentEngine 
             return blocked;
         }
 
+        for (var i = 0; i < (request.Operations?.Count ?? 0); i++)
+        {
+            if (request.Operations![i] is { IfExists: true, Op: not TransactionOpKind.Delete } misplaced)
+            {
+                return new ApiErrorResult(StatusCodes.Status400BadRequest, "validation_error", "Only Delete accepts ifExists.", new ApiErrorOperation(i, misplaced.Collection, misplaced.Id));
+            }
+        }
+
         using var batch = new BatchReservation(HttpContext);
         if (request.Operations is { Count: > 0 and <= DocumentEngine.MaxTransactionOperations } items && !batch.TryReserve(items.Count))
         {
             return BatchReservation.Exceeded();
         }
 
-        var (res, refused) = await RunAsync(db.EngineKey, request, cancellationToken);
+        var (res, trace, refused) = await RunAsync(db.EngineKey, request, cancellationToken);
         if (refused is { } undecided)
         {
             return DatabaseCatchUp.Refusal(HttpContext, undecided);
@@ -53,48 +61,55 @@ public sealed class TransactionEndpoint(DatabaseAccess dbAccess, DocumentEngine 
 
         return res switch
         {
-            TransactionResponse resp => Committed(db, resp, batch),
-            CollectionNotFound nf => RequestAuth.MapEngineError(nf),
-            DocumentNotFound dnf => RequestAuth.MapEngineError(dnf),
-            EngineValidationFailure v => RequestAuth.MapEngineError(v),
-            UniqueConstraintFailure u => RequestAuth.MapEngineError(u),
-            ForeignKeyFailure fk => RequestAuth.MapEngineError(fk),
+            TransactionResponse resp => Committed(db, resp, request.ReturnDocuments, batch),
+            CollectionNotFound nf => At(RequestAuth.MapEngineError(nf), request, trace),
+            DocumentNotFound dnf => At(RequestAuth.MapEngineError(dnf), request, trace),
+            EngineValidationFailure v => At(RequestAuth.MapEngineError(v), request, trace),
+            UniqueConstraintFailure u => At(RequestAuth.MapEngineError(u), request, trace),
+            ForeignKeyFailure fk => At(RequestAuth.MapEngineError(fk), request, trace),
             StorageFailure s => RequestAuth.MapEngineError(s),
         };
     }
 
-    private async ValueTask<(TransactionOutcome Outcome, PeersUndecided? Refused)> RunAsync(string databaseKey, TransactionRequest request, CancellationToken cancellationToken)
+    private async ValueTask<(TransactionOutcome Outcome, TransactionTrace Trace, PeersUndecided? Refused)> RunAsync(string databaseKey, TransactionRequest request, CancellationToken cancellationToken)
     {
-        var outcome = await engine.ExecuteTransactionAsync(databaseKey, request, cancellationToken);
+        var trace = new TransactionTrace();
+        var outcome = await engine.ExecuteTransactionAsync(databaseKey, request, trace, cancellationToken);
         HashSet<string>? sought = null;
         while (outcome is CollectionNotFound missing && (sought ??= new HashSet<string>(StringComparer.Ordinal)).Add(missing.Name))
         {
             switch (await catchUp.FindCollectionAsync(databaseKey, missing.Name, cancellationToken))
             {
                 case PeersUndecided undecided:
-                    return (outcome, undecided);
+                    return (outcome, trace, undecided);
                 case true:
-                    outcome = await engine.ExecuteTransactionAsync(databaseKey, request, cancellationToken);
+                    trace = new TransactionTrace();
+                    outcome = await engine.ExecuteTransactionAsync(databaseKey, request, trace, cancellationToken);
                     break;
                 case false:
                     break;
             }
         }
 
-        return (outcome, null);
+        return (outcome, trace, null);
     }
 
-    private IResult Committed(AuthorizedDatabase db, TransactionResponse resp, BatchReservation batch)
+    private static IResult At(IResult error, TransactionRequest request, TransactionTrace trace) =>
+        error is ApiErrorResult result && trace.Operation is { } index && request.Operations[index] is { } failed
+            ? result.At(new ApiErrorOperation(index, failed.Collection, failed.Id))
+            : error;
+
+    private IResult Committed(AuthorizedDatabase db, TransactionResponse resp, bool returnDocuments, BatchReservation batch)
     {
         batch.Commit(resp.Results.Count);
         foreach (var item in resp.Results)
         {
-            if (item.Collection is { Length: > 0 })
+            if (item is { Missing: false, Collection.Length: > 0 })
             {
                 purgeQueue.EnqueueDocument(db.Project.Id, db.Database.Name, item.Collection, item.Id);
             }
         }
 
-        return DirectJson.Transaction(resp);
+        return DirectJson.Transaction(returnDocuments ? resp : new TransactionResponse([.. resp.Results.Select(static item => item with { Document = null })]));
     }
 }

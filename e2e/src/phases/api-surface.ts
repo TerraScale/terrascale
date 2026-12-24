@@ -276,6 +276,65 @@ export async function apiSurfacePhase(ctx: Context, step: Step): Promise<void> {
     equal(names(expectJson(await create([people, notes], true), 201, "again")["created"], "created again"), [], "a repeat creates nothing");
   });
 
+  await step("a transaction names the operation that failed, deletes what may be gone and can answer without documents", async () => {
+    ok(tenant !== undefined, "tenant from previous step");
+    const token = tenant.key;
+    const base = `/databases/${db}`;
+    const run = (operations: readonly unknown[], more: object = {}) => http.post(`${base}/transactions`, { operations, ...more }, { token });
+    const failed = async (operations: readonly unknown[], status: number, label: string): Promise<unknown> => expectJson(await run(operations), status, label)["operation"];
+    const person = (id: string, email: string) => ({ op: "Create", collection: "people", id, data: { email } });
+    const put = (id: string) => ({ op: "Upsert", collection: col, id, data: { sku: id } });
+    const quiet = expectJson(await run([put("t1"), person("p1", "one@example.com")], { returnDocuments: false }), 200, "write without documents");
+    equal(quiet["results"], [{ op: "Upsert", collection: col, id: "t1" }, { op: "Create", collection: "people", id: "p1" }], "results without documents");
+    equal(await failed([put("t2"), put("a:b")], 400, "bad id"), { index: 1, collection: col, id: "a:b" }, "operation with a bad id");
+    equal(await failed([put("t2"), { op: "Delete", collection: col, id: "gone" }], 404, "missing document"), { index: 1, collection: col, id: "gone" }, "operation on a missing document");
+    equal(await failed([put("t2"), { op: "Upsert", collection: "nowhere", id: "x", data: {} }], 404, "missing collection"), { index: 1, collection: "nowhere", id: "x" }, "operation on a missing collection");
+    equal(await failed([person("p2", "two@example.com"), person("p3", "three@example.com"), person("p4", "one@example.com")], 409, "taken email"), { index: 2, collection: "people", id: "p4" }, "operation of a run of creates");
+    equal(await failed([], 400, "no operations"), undefined, "no operation is at fault");
+    expectStatus(await http.get(`${base}/collections/${col}/documents/t2`, { token }), 404, "failed transactions wrote nothing");
+    equal(await failed([put("t3"), { ...put("t2"), ifExists: true }], 400, "ifExists on Upsert"), { index: 1, collection: col, id: "t2" }, "operation that may not have ifExists");
+    const removed = expectJson(await run([{ op: "Delete", collection: col, id: "t1", ifExists: true }, { op: "Delete", collection: "people", id: "gone", ifExists: true }]), 200, "deletes with ifExists");
+    equal(removed["results"], [{ op: "Delete", collection: col, id: "t1" }, { op: "Delete", collection: "people", id: "gone", missing: true }], "deleted and missing");
+    expectStatus(await run([{ op: "Delete", collection: col, id: "t1", ifExists: true }]), 200, "a repeat changes nothing");
+  });
+
+  await step("a database export streams every collection, continues at its cursor and ends with a last line", async () => {
+    ok(tenant !== undefined, "tenant from previous step");
+    const token = tenant.key;
+    const base = `/databases/${db}`;
+    const measured = { name: "measured", mode: "Schema", fields: [{ name: "value", type: "Real" }] };
+    expectStatus(await http.post(`${base}/collections`, measured, { token }), 201, "a collection with decimal numbers");
+    const operations = [["measured", "m1", { value: 1.5 }], ["measured", "m2", { value: 2 }], ["notes", "n1", { author: "p1" }]].map(([collection, id, data]) => ({ op: "Create", collection, id, data }));
+    expectStatus(await http.post(`${base}/transactions`, { operations }, { token }), 200, "documents to export");
+    const read = async (query: string): Promise<JsonObject[]> => {
+      const reply = await http.get(`${base}/export${query}`, { token });
+      expectStatus(reply, 200, `GET export${query}`);
+      return reply.text.trimEnd().split("\n").map((line, i) => obj(JSON.parse(line), `line ${i}`));
+    };
+    const all = await read("");
+    const documents = all.slice(0, -1);
+    equal(all.at(-1), { end: true, documents: documents.length }, "last line");
+    const place = (line: JsonObject): string => `${String(line["collection"])}/${String(line["id"])}`;
+    const places = documents.map(place);
+    for (const expected of ["measured/m1", "measured/m2", "notes/n1", "people/p1"]) {
+      ok(places.includes(expected), `${expected} is exported (got ${places.join(", ")})`);
+    }
+    equal(documents.find((line) => place(line) === "measured/m1")?.["data"], { value: 1.5 }, "typed document");
+    const paged: JsonObject[] = [];
+    let cursor = "";
+    for (let page = 0; page <= documents.length; page++) {
+      const lines = await read(`?limit=1${cursor}`);
+      paged.push(...lines.slice(0, -1));
+      const next = lines.at(-1)?.["nextCursor"];
+      if (typeof next !== "string") break;
+      cursor = `&cursor=${encodeURIComponent(next)}`;
+    }
+    equal(paged, documents, "one document at a time gives the same documents");
+    for (const query of ["?limit=0", "?limit=50001", "?cursor=nonsense"]) {
+      expectStatus(await http.get(`${base}/export${query}`, { token }), 400, `GET export${query}`);
+    }
+  });
+
   await step("analytics names every endpoint by method and route pattern, never by the values in the path", async () => {
     ok(tenant !== undefined, "tenant from previous step");
     const { key: token, projectId } = tenant;

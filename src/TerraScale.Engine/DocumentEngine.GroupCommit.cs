@@ -355,7 +355,7 @@ public sealed partial class DocumentEngine
         GroupBatchScratch scratch, ref DeferredCommitBuffer deferredCommits, out bool retryLeaderSlow, out bool fatalRollback, CancellationToken cancellationToken)
     {
         retryLeaderSlow = false; fatalRollback = false;
-        if (explicitId is not null && !Identifiers.IsValidDocumentId(explicitId)) { return new EngineValidationFailure("Document id must match ^[a-zA-Z0-9_-]{1,128}$."); }
+        if (explicitId is not null && !Identifiers.IsValidDocumentId(explicitId)) { return new EngineValidationFailure(Identifiers.InvalidDocumentIdMessage); }
         if (CheckPayloadText(payload) is { } badText) { return badText; }
 
         var ulidNowMs = timeProvider.GetUtcNow().ToUnixTimeMilliseconds();

@@ -110,7 +110,7 @@ public sealed partial class DocumentEngine
     public ValueTask<TransactionOutcome> ExecuteTransactionAsync(string databaseKey, TransactionRequest request, CancellationToken cancellationToken = default)
     {
         var observer = Volatile.Read(ref _operationObserver);
-        return observer is null ? ExecuteTransactionCoreAsync(databaseKey, request, cancellationToken) : Observed(observer, EngineOperation.Write, Stopwatch.GetTimestamp(), ExecuteTransactionCoreAsync(databaseKey, request, cancellationToken));
+        return observer is null ? ExecuteTransactionCoreAsync(databaseKey, request, trace: null, cancellationToken) : Observed(observer, EngineOperation.Write, Stopwatch.GetTimestamp(), ExecuteTransactionCoreAsync(databaseKey, request, trace: null, cancellationToken));
     }
 
     public ValueTask<ConditionalWriteOutcome> UpdateDocumentConditionalAsync(string databaseKey, string collectionName, string id, JsonElement payload, bool partial, string? expectedUpdatedAt, CancellationToken cancellationToken = default)

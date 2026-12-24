@@ -1,10 +1,20 @@
+using System.ComponentModel;
 using System.Text.Json;
 using TerraScale.Engine.Query;
 using TerraScale.Engine.Schema;
 
 namespace TerraScale.Server;
 
-public sealed record ApiError(string Code, string Message, string? RequestId = null);
+public sealed record ApiError(
+    string Code,
+    string Message,
+    string? RequestId = null,
+    [property: Description("In transactions: the operation that failed. Left out when no single operation is at fault.")] ApiErrorOperation? Operation = null);
+
+public sealed record ApiErrorOperation(
+    [property: Description("Position in operations, from 0.")] int Index,
+    string? Collection,
+    string? Id);
 
 public sealed record HealthResponse(string Status, string Region, string Node);
 

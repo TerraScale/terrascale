@@ -263,7 +263,7 @@ internal static partial class DocumentCodec
         catch (JsonException) { outcome = new DocumentValidationError("Invalid JSON payload."); return true; }
 
         if (!hasSourcePayload && rawUtf8.Contains((byte)'\\') && DocumentEngine.HasUnpairedSurrogateEscape(rawUtf8)) { outcome = new DocumentValidationError("Document payload contains an unpaired UTF-16 surrogate escape."); return true; }
-        if (!TryResolveDocumentId(explicitId, payloadId, timeProvider, unixTimeMs, out var id)) { outcome = new DocumentValidationError("Document id must match ^[a-zA-Z0-9_-]{1,128}$."); return true; }
+        if (!TryResolveDocumentId(explicitId, payloadId, timeProvider, unixTimeMs, out var id)) { outcome = new DocumentValidationError(Identifiers.InvalidDocumentIdMessage); return true; }
 
         ArrayBufferWriter<byte>? searchBuf = compiled.HasSearchableFields ? AcquireSearchBuffer() : null;
         try
@@ -595,7 +595,7 @@ internal static partial class DocumentCodec
             if (explicitKeys is not null) { for (var i = 0; i < unset.Count; i++) { if (explicitKeys.Contains(unset[i])) { return new DocumentValidationError($"Field '{unset[i]}' cannot be both set and included in '{UnsetKey}' in the same patch."); } } }
             if (ApplyUnset(schema, compiled?.FieldMap, merged, unset) is { } unsetFailure) { return unsetFailure; }
         }
-        if (!TryResolveDocumentId(explicitId, payloadId, timeProvider, unixTimeMs, out var id)) { return new DocumentValidationError("Document id must match ^[a-zA-Z0-9_-]{1,128}$."); }
+        if (!TryResolveDocumentId(explicitId, payloadId, timeProvider, unixTimeMs, out var id)) { return new DocumentValidationError(Identifiers.InvalidDocumentIdMessage); }
         if (schema.Mode == CollectionMode.Schemaless) { return new PreparedDocument(id, EmptyColumns, "{}", EngineJson.SerializeObject(merged), ComputeSearchText(schema, compiled, merged)) { MaterializedData = merged }; }
 
         var fieldMap = compiled?.FieldMap ?? BuildFieldMap(schema);

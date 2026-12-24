@@ -94,7 +94,7 @@ public sealed partial class DocumentEngine(string dataDirectory, TimeProvider ti
         bool partial = true,
         CancellationToken cancellationToken = default)
     {
-        if (!Identifiers.IsValidDocumentId(id)) { return ValueTask.FromResult<WriteDocumentOutcome>(new EngineValidationFailure("Invalid document id.")); }
+        if (!Identifiers.IsValidDocumentId(id)) { return ValueTask.FromResult<WriteDocumentOutcome>(new EngineValidationFailure(Identifiers.InvalidDocumentIdMessage)); }
         if (cancellationToken.IsCancellationRequested) { return ValueTask.FromCanceled<WriteDocumentOutcome>(cancellationToken); }
 
         return partial && TryUpdateDocumentFastOrGroup(databaseKey, collectionName, id, payload, cancellationToken, out var fastTask)
@@ -146,7 +146,7 @@ public sealed partial class DocumentEngine(string dataDirectory, TimeProvider ti
     private ValueTask<WriteDocumentOutcome> UpsertDocumentCoreAsync(
         string databaseKey, string collectionName, string id, JsonElement payload, CancellationToken cancellationToken = default)
     {
-        if (!Identifiers.IsValidDocumentId(id)) { return ValueTask.FromResult<WriteDocumentOutcome>(new EngineValidationFailure("Invalid document id.")); }
+        if (!Identifiers.IsValidDocumentId(id)) { return ValueTask.FromResult<WriteDocumentOutcome>(new EngineValidationFailure(Identifiers.InvalidDocumentIdMessage)); }
         if (cancellationToken.IsCancellationRequested) { return ValueTask.FromCanceled<WriteDocumentOutcome>(cancellationToken); }
         return TryUpsertDocumentRawFast(databaseKey, collectionName, id, payload, cancellationToken, out var fastOutcome)
             ? ValueTask.FromResult(fastOutcome)
@@ -219,38 +219,40 @@ public sealed partial class DocumentEngine(string dataDirectory, TimeProvider ti
     private ValueTask<TransactionOutcome> ExecuteTransactionCoreAsync(
         string databaseKey,
         TransactionRequest request,
-        CancellationToken cancellationToken = default)
+        TransactionTrace? trace,
+        CancellationToken cancellationToken)
     {
         if (request.Operations is null || request.Operations.Count == 0) { return ValueTask.FromResult<TransactionOutcome>(new EngineValidationFailure("Transaction must contain at least one operation.")); }
         if (request.Operations.Count > MaxTransactionOperations) { return ValueTask.FromResult<TransactionOutcome>(new EngineValidationFailure($"Transaction cannot contain more than {MaxTransactionOperations} operations.")); }
         if (cancellationToken.IsCancellationRequested) { return ValueTask.FromCanceled<TransactionOutcome>(cancellationToken); }
 
-        return TryExecuteTransactionFast(databaseKey, request, cancellationToken, out var fastOutcome)
+        return TryExecuteTransactionFast(databaseKey, request, trace, cancellationToken, out var fastOutcome)
             ? ValueTask.FromResult(fastOutcome)
-            : ExecuteTransactionSlowAsync(databaseKey, request, cancellationToken);
+            : ExecuteTransactionSlowAsync(databaseKey, request, trace, cancellationToken);
     }
 
     private async ValueTask<TransactionOutcome> ExecuteTransactionSlowAsync(
         string databaseKey,
         TransactionRequest request,
+        TransactionTrace? trace,
         CancellationToken cancellationToken)
     {
         await using var lease = await _gates.AcquireAsync(databaseKey, cancellationToken).ConfigureAwait(false);
-        if (!cancellationToken.IsCancellationRequested && TryExecuteTransactionGatedRaw(databaseKey, request, lease, cancellationToken, out var rawOutcome)) { return rawOutcome; }
+        if (trace is not { OneByOne: true } && !cancellationToken.IsCancellationRequested && TryExecuteTransactionGatedRaw(databaseKey, request, lease, trace, cancellationToken, out var rawOutcome)) { return rawOutcome; }
         if (!cancellationToken.IsCancellationRequested && TryRentHotConnection(databaseKey, out var hot))
         {
             using (hot)
             {
                 if (hot.Slot.Catalog is { } fastCatalog)
                 {
-                    return await ExecuteTransactionOperationsAsync(hot.Connection, databaseKey, request, fastCatalog, cancellationToken).ConfigureAwait(false);
+                    return await ExecuteTransactionOperationsAsync(hot.Connection, databaseKey, request, fastCatalog, trace, cancellationToken).ConfigureAwait(false);
                 }
 
                 var catalogOutcome = await LoadCatalogAsync(databaseKey, hot.Connection, transaction: null, cancellationToken).ConfigureAwait(false);
                 return catalogOutcome switch
                 {
                     StorageFailure f => f,
-                    CompiledSchemaCatalog catalog => await ExecuteTransactionOperationsAsync(hot.Connection, databaseKey, request, catalog, cancellationToken).ConfigureAwait(false),
+                    CompiledSchemaCatalog catalog => await ExecuteTransactionOperationsAsync(hot.Connection, databaseKey, request, catalog, trace, cancellationToken).ConfigureAwait(false),
                 };
             }
         }
@@ -258,7 +260,7 @@ public sealed partial class DocumentEngine(string dataDirectory, TimeProvider ti
         var openOutcome = await OpenHotLockedAsync(databaseKey, cancellationToken).ConfigureAwait(false);
         return openOutcome switch
         {
-            HotConnectionScope connScope => await RunTransactionAsync(connScope, databaseKey, request, cancellationToken).ConfigureAwait(false),
+            HotConnectionScope connScope => await RunTransactionAsync(connScope, databaseKey, request, trace, cancellationToken).ConfigureAwait(false),
             SqliteBusy b => StorageFailure.Busy(b.Detail),
             SqliteStorageFailure f => new StorageFailure(f.Detail),
         };
@@ -415,7 +417,7 @@ public sealed partial class DocumentEngine(string dataDirectory, TimeProvider ti
         SqliteConnection conn, SqliteTransaction tx, DbLeaseSlot? slot, string databaseKey,
         CompiledSchemaCatalog catalog, CompiledCollection compiled, string id, JsonElement payload, CancellationToken cancellationToken)
     {
-        if (!Identifiers.IsValidDocumentId(id)) { return new EngineValidationFailure("Invalid document id."); }
+        if (!Identifiers.IsValidDocumentId(id)) { return new EngineValidationFailure(Identifiers.InvalidDocumentIdMessage); }
 
         if (compiled.HasSearchableFields)
         {
@@ -590,6 +592,7 @@ public sealed partial class DocumentEngine(string dataDirectory, TimeProvider ti
         HotConnectionScope connScope,
         string databaseKey,
         TransactionRequest request,
+        TransactionTrace? trace,
         CancellationToken cancellationToken)
     {
         using (connScope)
@@ -599,7 +602,7 @@ public sealed partial class DocumentEngine(string dataDirectory, TimeProvider ti
             return catalogOutcome switch
             {
                 StorageFailure f => f,
-                CompiledSchemaCatalog catalog => await ExecuteTransactionOperationsAsync(conn, databaseKey, request, catalog, cancellationToken).ConfigureAwait(false),
+                CompiledSchemaCatalog catalog => await ExecuteTransactionOperationsAsync(conn, databaseKey, request, catalog, trace, cancellationToken).ConfigureAwait(false),
             };
         }
     }
@@ -610,6 +613,7 @@ public sealed partial class DocumentEngine(string dataDirectory, TimeProvider ti
         TransactionRequest request,
         CompiledSchemaCatalog catalog,
         IReadOnlyList<DateTimeOffset?>? expected,
+        TransactionTrace? trace,
         CancellationToken cancellationToken)
     {
         if (!SqliteAdapter.TryBeginImmediate(conn, out var opened, out var refused))
@@ -632,6 +636,7 @@ public sealed partial class DocumentEngine(string dataDirectory, TimeProvider ti
         for (var i = 0; i < operations.Count; i++)
         {
             var op = operations[i];
+            trace?.Reach(i);
             if (op is null || op.Collection is null || !Enum.IsDefined(op.Op))
             {
                 await SqliteAdapter.RollbackQuietlyAsync(tx).ConfigureAwait(false);
@@ -644,7 +649,7 @@ public sealed partial class DocumentEngine(string dataDirectory, TimeProvider ti
                 return new CollectionNotFound(op.Collection);
             }
 
-            if (op.Op == TransactionOpKind.Create)
+            if (op.Op == TransactionOpKind.Create && trace is not { OneByOne: true })
             {
                 var runEnd = i + 1;
                 while (runEnd < operations.Count
@@ -657,6 +662,7 @@ public sealed partial class DocumentEngine(string dataDirectory, TimeProvider ti
                 var runCount = runEnd - i;
                 if (runCount >= 2)
                 {
+                    trace?.ReachRun();
                     var db = SqliteRaw.GetHandle(conn);
                     var batchFailure = ExecuteBulkCreateRun(db, SqliteAdapter.GetPooledHandleState(db), databaseKey, compiled, operations, i, runCount, results, pendingOps, cancellationToken);
                     if (batchFailure is { } failedBatch)
@@ -678,6 +684,7 @@ public sealed partial class DocumentEngine(string dataDirectory, TimeProvider ti
             }
         }
 
+        trace?.Leave();
         var commitOutcome = await CommitWithOpLogAsync(conn, tx, databaseKey, pendingOps, cancellationToken).ConfigureAwait(false);
         return commitOutcome switch
         {
@@ -769,6 +776,7 @@ public sealed partial class DocumentEngine(string dataDirectory, TimeProvider ti
         {
             DocumentDeleted d => AppendTxItem(results, pendingOps, DocumentDeleteOp(op.Collection, d, deleteHlc), op.Op, op.Collection, d.Id, doc: null),
             CollectionNotFound nf => nf,
+            DocumentNotFound absent when op.IfExists => RecordAbsent(results, op.Collection, absent.Id),
             DocumentNotFound dnf => dnf,
             ForeignKeyFailure fk => fk,
             StorageFailure s => s,

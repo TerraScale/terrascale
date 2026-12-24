@@ -22,6 +22,8 @@ public static partial class Identifiers
     public static bool IsValidFieldPath(string? value) =>
         value is { Length: > 0 } && FieldPathRegex().IsMatch(value);
 
+    public const string InvalidDocumentIdMessage = "Document id must match ^[a-zA-Z0-9_-]{1,128}$.";
+
     public static bool IsValidDocumentId(string? value) =>
         value is { Length: >= 1 and <= 128 }
         && value.AsSpan().IndexOfAnyExcept(DocumentIdChars) < 0;

@@ -15,7 +15,7 @@ public sealed partial class DocumentEngine
         string databaseKey, string collectionName, string id,
         IReadOnlyList<IncludeSpec>? include = null, IReadOnlyList<string>? select = null, CancellationToken cancellationToken = default)
     {
-        if (!Identifiers.IsValidDocumentId(id)) { return ValueTask.FromResult<GetDocumentOutcome>(new EngineValidationFailure("Invalid document id.")); }
+        if (!Identifiers.IsValidDocumentId(id)) { return ValueTask.FromResult<GetDocumentOutcome>(new EngineValidationFailure(Identifiers.InvalidDocumentIdMessage)); }
         if (string.IsNullOrWhiteSpace(collectionName)) { return ValueTask.FromResult<GetDocumentOutcome>(new EngineValidationFailure("Collection name is required.")); }
         if (ValidateSelect(select) is { } selectError) { return ValueTask.FromResult<GetDocumentOutcome>(new EngineValidationFailure(selectError)); }
         if (ValidateIncludes(include) is { } includeError) { return ValueTask.FromResult<GetDocumentOutcome>(new EngineValidationFailure(includeError)); }
@@ -46,7 +46,7 @@ public sealed partial class DocumentEngine
         IReadOnlyList<IncludeSpec>? include = null, IReadOnlyList<string>? select = null, CancellationToken cancellationToken = default)
     {
         Span<byte> idBuf = stackalloc byte[128];
-        if (!TryEncodeValidIdAscii(id, idBuf, out var idLen)) { return ValueTask.FromResult<DirectJsonReadOutcome>(new EngineValidationFailure("Invalid document id.")); }
+        if (!TryEncodeValidIdAscii(id, idBuf, out var idLen)) { return ValueTask.FromResult<DirectJsonReadOutcome>(new EngineValidationFailure(Identifiers.InvalidDocumentIdMessage)); }
         if (string.IsNullOrWhiteSpace(collectionName)) { return ValueTask.FromResult<DirectJsonReadOutcome>(new EngineValidationFailure("Collection name is required.")); }
         if (ValidateSelect(select) is { } selectError) { return ValueTask.FromResult<DirectJsonReadOutcome>(new EngineValidationFailure(selectError)); }
         if (ValidateIncludes(include) is { } includeError) { return ValueTask.FromResult<DirectJsonReadOutcome>(new EngineValidationFailure(includeError)); }

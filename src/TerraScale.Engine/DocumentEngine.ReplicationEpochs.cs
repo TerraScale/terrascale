@@ -340,7 +340,7 @@ public sealed partial class DocumentEngine
     public ValueTask<WriteDocumentOutcome> UpdateDocumentUtf8Async(
         string databaseKey, string collectionName, string id, ReadOnlyMemory<byte> payloadUtf8, bool partial = true, CancellationToken cancellationToken = default)
     {
-        if (!Identifiers.IsValidDocumentId(id)) { return ValueTask.FromResult<WriteDocumentOutcome>(new EngineValidationFailure("Invalid document id.")); }
+        if (!Identifiers.IsValidDocumentId(id)) { return ValueTask.FromResult<WriteDocumentOutcome>(new EngineValidationFailure(Identifiers.InvalidDocumentIdMessage)); }
         if (cancellationToken.IsCancellationRequested) { return ValueTask.FromCanceled<WriteDocumentOutcome>(cancellationToken); }
         if (partial && TryUpdateDocumentUtf8Fast(databaseKey, collectionName, id, payloadUtf8, formatBookmark: false, cancellationToken, out var fastTask))
         {
@@ -352,7 +352,7 @@ public sealed partial class DocumentEngine
     public ValueTask<WriteDocumentWithBookmark> UpdateDocumentUtf8WithBookmarkAsync(
         string databaseKey, string collectionName, string id, ReadOnlyMemory<byte> payloadUtf8, bool partial = true, CancellationToken cancellationToken = default)
     {
-        if (!Identifiers.IsValidDocumentId(id)) { return ValueTask.FromResult(new WriteDocumentWithBookmark(new EngineValidationFailure("Invalid document id."), default, false)); }
+        if (!Identifiers.IsValidDocumentId(id)) { return ValueTask.FromResult(new WriteDocumentWithBookmark(new EngineValidationFailure(Identifiers.InvalidDocumentIdMessage), default, false)); }
         if (cancellationToken.IsCancellationRequested) { return ValueTask.FromCanceled<WriteDocumentWithBookmark>(cancellationToken); }
         return partial && TryUpdateDocumentUtf8Fast(databaseKey, collectionName, id, payloadUtf8, formatBookmark: true, cancellationToken, out var fastTask)
             ? fastTask : UpdateDocumentUtf8FallbackWithBookmarkAsync(databaseKey, collectionName, id, payloadUtf8, partial, cancellationToken);
@@ -402,7 +402,7 @@ public sealed partial class DocumentEngine
                     if (slot.Catalog is { } fastCatalog)
                     {
                         if (!fastCatalog.TryGetCollection(collectionName, out var fastCompiled)) { task = ValueTask.FromResult(new WriteDocumentWithBookmark(new CollectionNotFound(collectionName), default, false)); return true; }
-                        if (explicitId is not null && !Identifiers.IsValidDocumentId(explicitId)) { task = ValueTask.FromResult(new WriteDocumentWithBookmark(new EngineValidationFailure("Document id must match ^[a-zA-Z0-9_-]{1,128}$."), default, false)); return true; }
+                        if (explicitId is not null && !Identifiers.IsValidDocumentId(explicitId)) { task = ValueTask.FromResult(new WriteDocumentWithBookmark(new EngineValidationFailure(Identifiers.InvalidDocumentIdMessage), default, false)); return true; }
                         var ulidNowMs = timeProvider.GetUtcNow().ToUnixTimeMilliseconds();
                         try
                         {

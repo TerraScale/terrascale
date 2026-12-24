@@ -1,6 +1,6 @@
 namespace TerraScale.Server.Infrastructure;
 
-public sealed partial class ApiErrorResult(int statusCode, string code, string message) : IResult, IStatusCodeHttpResult
+public sealed partial class ApiErrorResult(int statusCode, string code, string message, ApiErrorOperation? operation = null) : IResult, IStatusCodeHttpResult
 {
     public const string InternalStorageMessage = "An internal storage error occurred. Retry later or contact support with the requestId.";
     public const string InternalErrorMessage = "An unexpected error occurred. Retry later or contact support with the requestId.";
@@ -10,6 +10,8 @@ public sealed partial class ApiErrorResult(int statusCode, string code, string m
     int? IStatusCodeHttpResult.StatusCode => statusCode;
 
     public string Code => code;
+
+    public ApiErrorResult At(ApiErrorOperation failed) => new(statusCode, code, message, failed);
 
     public Task ExecuteAsync(HttpContext httpContext)
     {
@@ -28,7 +30,7 @@ public sealed partial class ApiErrorResult(int statusCode, string code, string m
 
         httpContext.Response.StatusCode = statusCode;
         return httpContext.Response.WriteAsJsonAsync(
-            new ApiError(code, publicMessage, httpContext.TraceIdentifier),
+            new ApiError(code, publicMessage, httpContext.TraceIdentifier, operation),
             ServerJson.Options,
             contentType: null,
             httpContext.RequestAborted);
