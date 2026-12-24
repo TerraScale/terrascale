@@ -208,6 +208,7 @@ public sealed class AlignTokenIssuer(ServerConfig config, OAuthGrantStore grants
             principal?.SetClaim(Claims.Private.Issuer, config.Oidc.Issuer);
         }
 
+        context.RefreshTokenPrincipal?.SetClaim(OAuthIssuerNode.Claim, issuer.NodeId);
         if (context.AccessTokenPrincipal is { } access && access.GetAuthorizationId() is { } id)
         {
             var found = await grants.FindAuthorizationAsync(id, context.CancellationToken);

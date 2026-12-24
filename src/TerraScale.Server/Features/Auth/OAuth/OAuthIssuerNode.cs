@@ -84,3 +84,33 @@ public sealed class FetchCodeFromIssuer(IOpenIddictTokenManager tokens, OAuthIss
         context.Reject(Errors.TemporarilyUnavailable, "The authorization code could not be checked with the server that issued it. Try again.");
     }
 }
+
+public sealed class FetchRefreshTokenFromIssuer(IOpenIddictTokenManager tokens, OAuthIssuerNode issuer) : IOpenIddictServerHandler<ValidateTokenContext>
+{
+    public static OpenIddictServerHandlerDescriptor Descriptor { get; } =
+        OpenIddictServerHandlerDescriptor.CreateBuilder<ValidateTokenContext>()
+            .UseScopedHandler<FetchRefreshTokenFromIssuer>()
+            .SetOrder(OpenIddictServerHandlers.Protection.RestoreTokenEntryProperties.Descriptor.Order - 500)
+            .SetType(OpenIddictServerHandlerType.Custom)
+            .Build();
+
+    public async ValueTask HandleAsync(ValidateTokenContext context)
+    {
+        ArgumentNullException.ThrowIfNull(context);
+        if (context.Principal is not { } principal
+            || !principal.HasTokenType(TokenTypeIdentifiers.RefreshToken)
+            || principal.GetTokenId() is not { Length: > 0 } id
+            || principal.GetClaim(OAuthIssuerNode.Claim) is not { Length: > 0 } node
+            || string.Equals(node, issuer.NodeId, StringComparison.Ordinal)
+            || principal.GetCreationDate() is not { } issuedAt
+            || !issuer.IsRecent(issuedAt)
+            || await tokens.FindByIdAsync(id, context.CancellationToken) is not null
+            || await issuer.CatchUpAsync(node, context.CancellationToken)
+            || await tokens.FindByIdAsync(id, context.CancellationToken) is not null)
+        {
+            return;
+        }
+
+        context.Reject(Errors.TemporarilyUnavailable, "The refresh token could not be checked with the server that issued it. Try again.");
+    }
+}

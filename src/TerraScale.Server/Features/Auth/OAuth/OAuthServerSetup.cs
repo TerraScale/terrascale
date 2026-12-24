@@ -79,6 +79,7 @@ public static class OAuthServerSetup
                                 ? request.HttpContext.RequestServices.GetRequiredService<OidcKeyService>().RefreshTokenKeysAsync(context.Token, context.CancellationToken)
                                 : ValueTask.CompletedTask))
                     .AddEventHandler(FetchCodeFromIssuer.Descriptor)
+                    .AddEventHandler(FetchRefreshTokenFromIssuer.Descriptor)
                     .AddEventHandler(ReadLegacyGrant.Descriptor)
                     .AddEventHandler(ExtractConsentDecision.Descriptor)
                     .AddEventHandler(AlignTokenIssuer.Descriptor)

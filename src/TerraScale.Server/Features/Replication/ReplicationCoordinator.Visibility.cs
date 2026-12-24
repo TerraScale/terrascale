@@ -12,6 +12,8 @@ public sealed partial class ReplicationCoordinator
 {
     private static readonly TimeSpan SilentPeerLimit = TimeSpan.FromSeconds(60);
 
+    public bool HearsEveryPeer() => _discovery.GetPeers().All(peer => !_discovery.IsSilentFor(peer.Node, SilentPeerLimit));
+
     public ValueTask<PeerCatchUpOutcome> CatchUpDatabaseRecordAsync(
         string projectId,
         string database,

@@ -70,6 +70,11 @@ public sealed partial class ReplicationBacklogWorker
 
     private async ValueTask DiscardLeftoversAsync(CancellationToken cancellationToken)
     {
+        if (!coordinator.HearsEveryPeer())
+        {
+            return;
+        }
+
         try
         {
             foreach (var databaseKey in await engine.ListDeletedDatabasesStillHereAsync(timeProvider.GetUtcNow() - LeftoverAge, cancellationToken))

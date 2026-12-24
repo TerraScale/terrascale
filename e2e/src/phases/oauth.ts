@@ -83,7 +83,7 @@ export async function checkFreshGrantElsewhere({ issuer, issuerUrl, other, token
   const client = { client_id: str(obj(body["client"], "created.client")["clientId"], "client.clientId"), client_secret: str(body["clientSecret"], "client secret") };
   const bookmark = str(created.headers.get("x-terrascale-bookmark"), "client bookmark");
   expectJson(await other.get(clientsPath, { token, headers: { "x-terrascale-bookmark": bookmark } }), 200, "fra-1 holds the client");
-  const approve = oauthCode(issuer, issuerUrl, token, client.client_id, redirectUri, "openid profile email");
+  const approve = oauthCode(issuer, issuerUrl, token, client.client_id, redirectUri, "openid profile email offline_access");
   const redeem = (http: HttpClient, code: string, code_verifier: string): Promise<HttpResponse> =>
     http.form("/oauth/token", { grant_type: "authorization_code", code, redirect_uri: redirectUri, code_verifier, ...client });
   await losePushes();
@@ -93,6 +93,13 @@ export async function checkFreshGrantElsewhere({ issuer, issuerUrl, other, token
       const tokens = expectJson(await redeem(other, code, verifier), 200, `redeem a fresh code on fra-1 (${round})`);
       const info = expectJson(await other.get("/oauth/userinfo", { token: str(tokens["access_token"], "access token") }), 200, "userinfo on fra-1");
       equal(info["email_verified"], true, "userinfo on fra-1 has the verified address");
+      const refresh = (http: HttpClient, token: unknown): Promise<HttpResponse> =>
+        http.form("/oauth/token", { grant_type: "refresh_token", refresh_token: str(token, "refresh token"), ...client });
+      const own = await approve();
+      const first = expectJson(await redeem(issuer, own.code, own.verifier), 200, "redeem on gru-1");
+      const second = expectJson(await refresh(other, first["refresh_token"]), 200, `use a fresh refresh token of gru-1 on fra-1 (${round})`);
+      expectJson(await refresh(other, second["refresh_token"]), 200, "use the next refresh token on fra-1");
+      equal(expectJson(await refresh(other, first["refresh_token"]), 400, "a refresh token works once")["error"], "invalid_grant", "a used refresh token is refused");
       const again = expectJson(await redeem(other, code, verifier), 400, "a code works once");
       equal(again["error"], "invalid_grant", "a used code is refused");
     }
