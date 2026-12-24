@@ -4,6 +4,7 @@
   "type": "module",
   "scripts": {
     "bench": "bun run run.ts",
+    "web-app": "bun run web-app.ts",
     "typecheck": "tsc --noEmit"
   },
   "devDependencies": {

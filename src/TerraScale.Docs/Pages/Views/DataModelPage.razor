@@ -179,6 +179,7 @@
 
 <DocsHeadingAnchor Level="2" Id="create-a-collection" Text="Create a collection" />
 <p><code>POST /databases/{database}/collections</code> returns <code>201</code> with the full <code>CollectionDefinition</code>.</p>
+<p>To create up to 100 collections at once, send <code>{ "collections": [...], "skipExisting": true }</code> to <code>POST /databases/{database}/collections/bulk/create</code>. Every collection is created or none are. With <code>skipExisting</code>, collections that are already there stay as they are and come back in <code>existing</code>, so an app can send the same list at every start.</p>
 <CodeSnippet Title="Request: strict Schema collection (authors)" Language="JSON" Code="@DataModelSnippets.S05" Id="data-model-code-05" />
 <CodeSnippet Title="Request: Hybrid collection with Ref, index and relation (posts)" Language="JSON" Code="@DataModelSnippets.S06" Id="data-model-code-06" />
 <p>Request shape (<code>CreateCollectionRequest</code>):</p>

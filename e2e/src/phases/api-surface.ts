@@ -257,6 +257,25 @@ export async function apiSurfacePhase(ctx: Context, step: Step): Promise<void> {
     });
   });
 
+  await step("bulk/create makes all collections or none, and skipExisting leaves those that are there", async () => {
+    ok(tenant !== undefined, "tenant from previous step");
+    const token = tenant.key;
+    const base = `/databases/${db}/collections`;
+    const create = (collections: readonly unknown[], skipExisting?: boolean) => http.post(`${base}/bulk/create`, { collections, ...(skipExisting === undefined ? {} : { skipExisting }) }, { token });
+    const names = (value: unknown, label: string): unknown[] => arr(value, label).map((item) => obj(item, label)["name"]);
+    const people = { name: "people", mode: "Schema", fields: [{ name: "email", type: "Text", unique: true }] };
+    const notes = { name: "notes", mode: "Schema", fields: [{ name: "author", type: "Ref", refCollection: "people" }] };
+    equal(expectJson(await create([people, notes, { name: col }]), 409, "one name is taken")["code"], "collection_exists", "taken name code");
+    expectStatus(await http.get(`${base}/people`, { token }), 404, "nothing was created beside the taken name");
+    expectStatus(await create([]), 400, "no collections");
+    expectStatus(await create([{ name: "twice" }, { name: "twice" }], true), 409, "one name twice");
+    const created = expectJson(await create([people, notes, { name: col }], true), 201, "bulk create");
+    equal(names(created["created"], "created"), ["people", "notes"], "created collections");
+    equal(names(created["existing"], "existing"), [col], "existing collections");
+    expectStatus(await http.post(`${base}/notes/documents`, { id: "n1", author: "nobody" }, { token }), 409, "the reference to a collection of the same request works");
+    equal(names(expectJson(await create([people, notes], true), 201, "again")["created"], "created again"), [], "a repeat creates nothing");
+  });
+
   await step("analytics names every endpoint by method and route pattern, never by the values in the path", async () => {
     ok(tenant !== undefined, "tenant from previous step");
     const { key: token, projectId } = tenant;

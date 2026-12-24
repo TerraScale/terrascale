@@ -37,21 +37,6 @@ public sealed partial class DocumentEngine
         };
     }
 
-    public async ValueTask<CreateCollectionOutcome> CreateCollectionAsync(
-        string databaseKey,
-        CreateCollectionRequest request,
-        CancellationToken cancellationToken = default)
-    {
-        await using var lease = await _gates.AcquireAsync(databaseKey, cancellationToken).ConfigureAwait(false);
-        var openOutcome = await OpenAndBootstrapLockedAsync(databaseKey, cancellationToken).ConfigureAwait(false);
-        return openOutcome switch
-        {
-            SqliteConnection conn => await RunCreateCollectionAsync(conn, databaseKey, request, cancellationToken).ConfigureAwait(false),
-            SqliteBusy b => StorageFailure.Busy(b.Detail),
-            SqliteStorageFailure f => new StorageFailure(f.Detail),
-        };
-    }
-
     public async ValueTask<AlterCollectionOutcome> AddFieldAsync(
         string databaseKey,
         string collectionName,
@@ -173,98 +158,6 @@ public sealed partial class DocumentEngine
                 StorageFailure f => f,
             };
         }
-    }
-
-    private async ValueTask<CreateCollectionOutcome> RunCreateCollectionAsync(
-        SqliteConnection conn,
-        string databaseKey,
-        CreateCollectionRequest request,
-        CancellationToken cancellationToken)
-    {
-        await using (conn)
-        {
-            var loaded = await LoadSchemasAsync(conn, transaction: null, cancellationToken).ConfigureAwait(false);
-            return loaded switch
-            {
-                StorageFailure f => f,
-                Dictionary<string, CollectionDefinition> existing => await ExecuteCreateCollectionAsync(conn, databaseKey, request, existing, cancellationToken).ConfigureAwait(false),
-            };
-        }
-    }
-
-    private async ValueTask<CreateCollectionOutcome> ExecuteCreateCollectionAsync(
-        SqliteConnection conn,
-        string databaseKey,
-        CreateCollectionRequest request,
-        Dictionary<string, CollectionDefinition> existing,
-        CancellationToken cancellationToken)
-    {
-        if (SchemaCompiler.ValidateShape(request) is { } shapeError)
-        {
-            return new EngineValidationFailure(shapeError.Message);
-        }
-
-        if (existing.ContainsKey(request.Name))
-        {
-            return new CollectionAlreadyExists(request.Name);
-        }
-
-        var validated = SchemaCompiler.Validate(request, existing);
-        return validated switch
-        {
-            SchemaValidationError err => new EngineValidationFailure(err.Message),
-            CollectionDefinition schema => await CommitCreateCollectionAsync(conn, databaseKey, schema, cancellationToken).ConfigureAwait(false),
-        };
-    }
-
-    private async ValueTask<CreateCollectionOutcome> CommitCreateCollectionAsync(
-        SqliteConnection conn,
-        string databaseKey,
-        CollectionDefinition schema,
-        CancellationToken cancellationToken)
-    {
-        var payload = EngineJson.SerializeSchema(schema);
-        if (CheckSchemaOpSize(payload) is { } tooLarge)
-        {
-            return tooLarge;
-        }
-
-        var now = QueryCompiler.FormatTimestamp(timeProvider.GetUtcNow());
-        if (!SqliteAdapter.TryBeginImmediate(conn, out var opened, out var refused))
-        {
-            return refused;
-        }
-
-        await using var tx = opened;
-
-        var createHlc = Clock.Next();
-        var ddl = await ApplyCreateCollectionDdlAsync(conn, tx, schema, now, createHlc, nodeId, cancellationToken).ConfigureAwait(false);
-        if (ddl is int && DefaultIndexMaxRows > 0 && !string.Equals(databaseKey, SystemDatabaseKey, StringComparison.Ordinal))
-        {
-            ddl = FromWrite(await WriteDefaultIndexesAsync(conn, tx, DefaultIndexes.For(schema), rebuild: false, cancellationToken).ConfigureAwait(false));
-        }
-
-        if (MapCreateCollectionError(ddl) is { } ddlErr)
-        {
-            await SqliteAdapter.RollbackQuietlyAsync(tx).ConfigureAwait(false);
-            return ddlErr;
-        }
-
-        var commit = await CommitWithOpLogAsync(
-            conn,
-            tx,
-            databaseKey,
-            [new PendingOp(OpLogKinds.CollectionCreate, schema.Name, null, payload, createHlc)],
-            cancellationToken).ConfigureAwait(false);
-        return commit switch
-        {
-            int => OnCollectionCreated(databaseKey, schema),
-            SqliteUniqueViolation => new CollectionAlreadyExists(schema.Name),
-            SqliteForeignKeyViolation fk => new EngineValidationFailure(fk.Detail),
-            SqliteConstraintViolation c => new EngineValidationFailure(c.Detail),
-            SqliteBusy b => StorageFailure.Busy(b.Detail),
-            SqliteStorageFailure f => new StorageFailure(f.Detail),
-        };
     }
 
     private CollectionDefinition OnCollectionCreated(string databaseKey, CollectionDefinition schema)
@@ -690,17 +583,6 @@ public sealed partial class DocumentEngine
         InvalidateCatalog(databaseKey);
         return new CollectionDeleted(collectionName);
     }
-
-    private static CreateCollectionOutcome? MapCreateCollectionError(SchemaDdlOutcome outcome) => outcome switch
-    {
-        int => null,
-        SchemaValidationError err => new EngineValidationFailure(err.Message),
-        SqliteUniqueViolation u => new EngineValidationFailure(u.Detail),
-        SqliteForeignKeyViolation fk => new EngineValidationFailure(fk.Detail),
-        SqliteConstraintViolation c => new EngineValidationFailure(c.Detail),
-        SqliteBusy b => StorageFailure.Busy(b.Detail),
-        SqliteStorageFailure f => new StorageFailure(f.Detail),
-    };
 
     private EngineValidationFailure? CheckSchemaOpSize(string payload)
     {

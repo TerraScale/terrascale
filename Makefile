@@ -7,7 +7,7 @@ local:
 	@./scripts/local-server.sh $(ARGS)
 
 local-image:
-	docker build --target local --tag terrascale-local .
+	docker build --load --target local --tag terrascale-local .
 
 build:
 	dotnet build TerraScale.slnx -c Release

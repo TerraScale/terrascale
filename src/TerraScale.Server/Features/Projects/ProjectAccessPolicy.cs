@@ -189,6 +189,7 @@ public static class ProjectAccessPolicy
         new(Post, Backups + "/{backupId}/restore", Admin, ApiKeyScopes.Backups),
         new(Get, Database + "/collections", Viewer, ApiKeyScopes.DbRead),
         new(Post, Database + "/collections", Member, ApiKeyScopes.DbAdmin),
+        new(Post, Database + "/collections/bulk/create", Member, ApiKeyScopes.DbAdmin),
         new(Get, Collection, Viewer, ApiKeyScopes.DbRead),
         new(Delete, Collection, Member, ApiKeyScopes.DbAdmin),
         new(Post, Collection + "/fields", Member, ApiKeyScopes.DbAdmin),

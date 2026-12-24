@@ -92,6 +92,14 @@ public readonly union CreateCollectionOutcome(
     EngineValidationFailure,
     StorageFailure);
 
+public sealed record CollectionsCreated(IReadOnlyList<CollectionDefinition> Created, IReadOnlyList<CollectionDefinition> Existing);
+
+public readonly union CreateCollectionsOutcome(
+    CollectionsCreated,
+    CollectionAlreadyExists,
+    EngineValidationFailure,
+    StorageFailure);
+
 public readonly union AlterCollectionOutcome(
     CollectionDefinition,
     CollectionNotFound,

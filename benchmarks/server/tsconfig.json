@@ -15,5 +15,5 @@
     "skipLibCheck": true,
     "isolatedModules": true
   },
-  "include": ["run.ts", "lib"]
+  "include": ["run.ts", "web-app.ts", "lib"]
 }

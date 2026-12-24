@@ -18,7 +18,7 @@ public sealed class ThresholdCompressionMiddleware(RequestDelegate next)
     public const int CloudflareApiMinimumBytes = 65536;
 
     private static readonly FrozenSet<string> CompressibleMimeTypes = ResponseCompressionDefaults.MimeTypes
-        .Concat(["text/event-stream", "image/svg+xml"])
+        .Concat(["text/event-stream", "image/svg+xml", Features.Databases.CollectionExportFormat.NdjsonContentType])
         .ToFrozenSet(StringComparer.OrdinalIgnoreCase);
 
     private static readonly FrozenSet<string>.AlternateLookup<ReadOnlySpan<char>> CompressibleMimeLookup =
