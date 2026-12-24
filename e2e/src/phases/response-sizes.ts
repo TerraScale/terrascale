@@ -84,9 +84,24 @@ const statFields = (path: string): string[] => {
   return stat.slice(stat.lastIndexOf(")") + 2).split(" ");
 };
 
+const compilerThread = ".NET Tiered JIT";
+
 const cpuSeconds = (pid: number): number => {
-  const fields = statFields(`/proc/${pid}/stat`);
-  return (Number(fields[11]) + Number(fields[12])) / 100;
+  const ticks = (stat: string): number => {
+    const fields = statFields(stat);
+    return Number(fields[11]) + Number(fields[12]);
+  };
+  let compiling = 0;
+  for (const tid of fs.readdirSync(`/proc/${pid}/task`)) {
+    try {
+      if (fs.readFileSync(`/proc/${pid}/task/${tid}/comm`, "utf8").trim() === compilerThread) {
+        compiling += ticks(`/proc/${pid}/task/${tid}/stat`);
+      }
+    } catch {
+      continue;
+    }
+  }
+  return (ticks(`/proc/${pid}/stat`) - compiling) / 100;
 };
 
 const spinningWorkers = async (pid: number): Promise<number> => {

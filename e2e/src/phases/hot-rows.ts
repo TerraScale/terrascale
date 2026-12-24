@@ -12,7 +12,7 @@ import { reservePorts, resolveDotnetRoot, resolveServerBinary, startLimitMs } fr
 
 const versions = 40_000;
 const collection = "usage_requests";
-const row = "hot_row";
+const rows = ["hot_row", "late_row"];
 
 const delay = (ms: number): Promise<void> => new Promise((resolve) => setTimeout(resolve, ms));
 
@@ -27,16 +27,19 @@ function withSystem<T>(file: string, use: (db: DatabaseSync) => T): T {
 }
 
 const countVersions = (file: string): number =>
-  withSystem(file, (db) => num(db.prepare("SELECT COUNT(*) AS n FROM _ts_oplog WHERE collection = ? AND doc_id = ?").get(collection, row)?.["n"], "versions"));
+  withSystem(file, (db) => num(db.prepare("SELECT COUNT(*) AS n FROM _ts_oplog WHERE collection = ? AND doc_id IN (?, ?)").get(collection, ...rows)?.["n"], "versions"));
 
 function fillVersions(file: string): void {
   withSystem(file, (db) => {
     const first = BigInt(Date.now() - 86_400_000) << 16n;
     const at = new Date(Date.now() - 86_400_000).toISOString();
-    const insert = db.prepare("INSERT INTO _ts_oplog (op_id, origin_node, hlc, kind, collection, doc_id, payload, created_at) VALUES (?, 'gru-1', ?, 'doc_upsert', ?, ?, ?, ?)");
+    const insert = db.prepare("INSERT INTO _ts_oplog (op_id, origin_node, hlc, kind, collection, doc_id, payload, created_at, superseded) VALUES (?, 'gru-1', ?, 'doc_upsert', ?, ?, ?, ?, ?)");
     db.exec("BEGIN IMMEDIATE");
-    for (let i = 0; i < versions; i++) {
-      insert.run(`hot_${i}`, first + BigInt(i), collection, row, JSON.stringify({ id: row, data: { requests: i } }), at);
+    for (const [index, row] of rows.entries()) {
+      for (let i = 0; i < versions; i++) {
+        const arrivedLate = row === "late_row" && i < versions - 1;
+        insert.run(`${row}_${i}`, first + BigInt(index * versions + i), collection, row, JSON.stringify({ id: row, data: { requests: i } }), at, arrivedLate ? 1 : 0);
+      }
     }
     db.exec("COMMIT");
   });
@@ -63,19 +66,19 @@ export async function hotRowsPhase(_ctx: Context, step: Step): Promise<void> {
     equal((await node.waitExit(20_000))?.code, 0, "the server stops cleanly");
   };
   try {
-    await step("a row written many thousands of times is compacted while the server works, and does not slow a restart", async () => {
+    await step("rows written many thousands of times are compacted while the server works, also when old versions arrived late, and do not slow a restart", async () => {
       node.start();
       await node.waitReady(startLimitMs);
       const registered = expectJson(await http.post("/auth/register", { email: "hot@example.com", password: "correct-horse-battery-staple", name: "Hot" }), 201, "register");
       const token = str(registered["token"], "token");
       await stopCleanly();
       fillVersions(system);
-      equal(countVersions(system), versions, "versions before the start");
+      equal(countVersions(system), versions * rows.length, "versions before the start");
       node.start();
       await node.waitReady(startLimitMs);
       const deadline = Date.now() + 45_000;
-      while (countVersions(system) > 1) {
-        ok(Date.now() < deadline, `${countVersions(system)} of ${versions} versions are left after 45 s`);
+      while (countVersions(system) > rows.length) {
+        ok(Date.now() < deadline, `${countVersions(system)} of ${versions * rows.length} versions are left after 45 s`);
         expectJson(await http.get("/auth/me", { token }), 200, "the server answers during compaction");
         await delay(250);
       }

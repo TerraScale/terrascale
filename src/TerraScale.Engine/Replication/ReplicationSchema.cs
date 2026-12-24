@@ -263,15 +263,18 @@ internal static class ReplicationSchema
 
     public const string MarkSupersededSql = "UPDATE _ts_oplog SET superseded = 1 WHERE seq = @seq;";
 
-    public const string CompactionDominatedSql = """
+    private const string CompactionLiveVersionSql = """
+        FROM _ts_oplog n
+        WHERE n.collection = o.collection AND n.doc_id = o.doc_id AND n.superseded = 0
+          AND COALESCE(n.epoch_hlc, -1) = COALESCE(o.epoch_hlc, -1)
+          AND COALESCE(n.epoch_origin, '') = COALESCE(o.epoch_origin, '')
+          AND n.kind IN (@insert, @update, @upsert)
+        """;
+
+    public const string CompactionDominatedSql = $"""
         o.kind IN (@insert, @update, @upsert)
-        AND EXISTS (
-            SELECT 1 FROM _ts_oplog n
-            WHERE n.collection = o.collection AND n.doc_id = o.doc_id AND n.superseded = 0
-              AND COALESCE(n.epoch_hlc, -1) = COALESCE(o.epoch_hlc, -1)
-              AND COALESCE(n.epoch_origin, '') = COALESCE(o.epoch_origin, '')
-              AND n.kind IN (@insert, @update, @upsert)
-              AND (n.hlc, n.origin_node) > (o.hlc, o.origin_node))
+        AND (o.hlc < (SELECT n.hlc {CompactionLiveVersionSql} ORDER BY n.hlc DESC LIMIT 1)
+            OR EXISTS (SELECT 1 {CompactionLiveVersionSql} AND n.hlc = o.hlc AND n.origin_node > o.origin_node))
         """;
 
     public const string CompactionRemovableSql = $"""
