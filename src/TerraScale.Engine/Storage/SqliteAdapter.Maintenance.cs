@@ -1,3 +1,4 @@
+using System.Globalization;
 using Microsoft.Data.Sqlite;
 using TerraScale.Storage;
 
@@ -115,6 +116,33 @@ internal static partial class SqliteAdapter
                 catch
                 {
                 }
+            }
+        }
+    }
+
+    public static bool TryRestartLog(SqliteConnection connection)
+    {
+        if (!TryBeginImmediate(connection, out var transaction, out _))
+        {
+            return false;
+        }
+
+        using (transaction)
+        {
+            try
+            {
+                using var command = connection.CreateCommand();
+                command.Transaction = transaction;
+                command.CommandText = "PRAGMA user_version;";
+                var version = Convert.ToInt64(command.ExecuteScalar(), CultureInfo.InvariantCulture);
+                command.CommandText = $"PRAGMA user_version = {version.ToString(CultureInfo.InvariantCulture)};";
+                command.ExecuteNonQuery();
+                transaction.Commit();
+                return true;
+            }
+            catch (Exception ex) when (ex is SqliteException or IOException)
+            {
+                return false;
             }
         }
     }

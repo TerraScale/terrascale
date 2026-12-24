@@ -80,7 +80,7 @@ public sealed partial class DocumentEngine
             var walPath = $"{slot.Path}-wal";
             var before = FileLength(walPath);
             var nowTick = Environment.TickCount64;
-            if (!truncate && ShouldDeferPassiveCheckpoint(slot, before, nowTick))
+            if (!truncate && (ShouldDeferPassiveCheckpoint(slot, before, nowTick) || slot.IsLogUnchangedSinceRestart()))
             {
                 slot.ExitReader();
                 continue;
@@ -91,7 +91,7 @@ public sealed partial class DocumentEngine
             var opened = await OpenTrackedAsync(slot, cancellationToken).ConfigureAwait(false);
             var outcome = opened switch
             {
-                SqliteConnection conn => await CheckpointConnectionAsync(conn, truncate, boundedTruncate, cancellationToken).ConfigureAwait(false),
+                SqliteConnection conn => await CheckpointConnectionAsync(conn, hot[i].DatabaseKey, slot, truncate, boundedTruncate, cancellationToken).ConfigureAwait(false),
                 SqliteBusy busy => busy,
                 SqliteStorageFailure failure => failure,
             };
@@ -169,17 +169,40 @@ public sealed partial class DocumentEngine
         return lastWriteTick == 0 || (nowTick - lastWriteTick) >= PassiveCheckpointWriteQuietMs;
     }
 
-    private static async ValueTask<SqliteCheckpointOutcome> CheckpointConnectionAsync(
+    private async ValueTask<SqliteCheckpointOutcome> CheckpointConnectionAsync(
         SqliteConnection conn,
+        string databaseKey,
+        DbLeaseSlot slot,
         bool truncate,
         bool boundedTruncate,
         CancellationToken cancellationToken)
     {
         await using (conn.ConfigureAwait(false))
         {
-            return boundedTruncate
+            var outcome = boundedTruncate
                 ? await SqliteAdapter.CheckpointBoundedTruncateAsync(conn, cancellationToken).ConfigureAwait(false)
                 : await SqliteAdapter.CheckpointAsync(conn, truncate, cancellationToken).ConfigureAwait(false);
+            if (!truncate && outcome is SqliteCheckpointed { Complete: true })
+            {
+                RestartLogWhileQuiet(conn, databaseKey, slot);
+            }
+
+            return outcome;
+        }
+    }
+
+    private void RestartLogWhileQuiet(SqliteConnection conn, string databaseKey, DbLeaseSlot slot)
+    {
+        if (Environment.TickCount64 - slot.LastWriteTick < PassiveCheckpointWriteQuietMs || !_gates.TryAcquireFast(databaseKey, out var gate))
+        {
+            return;
+        }
+
+        using (gate)
+        {
+            var before = LogMark.Read(slot.Path);
+            var restarted = SqliteAdapter.TryRestartLog(conn) ? LogMark.Read(slot.Path) : null;
+            slot.RestartedLog = LogMark.SameLog(before, restarted) ? null : restarted;
         }
     }
 
