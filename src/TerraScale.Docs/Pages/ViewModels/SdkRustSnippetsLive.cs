@@ -410,12 +410,12 @@ internal static partial class SdkRustSnippets
             return Ok(());
         };
 
-        let replica = TerraScaleClient::new(
+        let frankfurt = TerraScaleClient::new(
             ClientOptions::new("https://fra.terrascale.tech")
                 .api_key(std::env::var("TS_KEY").unwrap_or_default())
                 .bookmark(bookmark.as_ref()),
         )?;
-        let fresh = replica.db("main").collection::<Post>("posts").get(&created.id, None).await?;
+        let fresh = frankfurt.db("main").collection::<Post>("posts").get(&created.id, None).await?;
         println!("{}", fresh.data.title);
         """;
 }

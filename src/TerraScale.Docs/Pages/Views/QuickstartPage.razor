@@ -148,7 +148,7 @@
 <ApiParameterTable Caption="Database migration preview commands" Headers="@MigrateHeaders">
     <tr><td>Firebase Realtime Database JSON</td><td><code>ts migrate firebase export.json --database app --dry-run</code></td></tr>
     <tr><td>Supabase table CSV files</td><td><code>ts migrate supabase ./exports --database app --dry-run</code></td></tr>
-    <tr><td>Turso database export</td><td><code>ts migrate turso replica.db --database app --dry-run</code></td></tr>
+    <tr><td>Turso database export</td><td><code>ts migrate turso local.db --database app --dry-run</code></td></tr>
 </ApiParameterTable>
 <p>The <code>ts</code> CLI reads <code>TS_API_URL</code> and <code>TS_API_KEY</code> (export <code>TS_API_URL="$TS_URL" TS_API_KEY="$TS_KEY"</code> to reuse your shell values) and writes once you remove <code>--dry-run</code>. Missing collections start in Schemaless mode; create a typed schema first if you need constraints or indexes. Choose a stable <code>--id-field</code> for CSV rows. The default upsert replaces matching documents (use <code>--mode insert</code> to reject existing IDs), and each batch commits independently so previous batches remain if a later one fails.</p>
 <p>These commands import records — they do not migrate authentication, permissions or server functions. Keep a copy of your original export and rename source fields <code>createdAt</code> and <code>updatedAt</code> before importing if you need their original values.</p>

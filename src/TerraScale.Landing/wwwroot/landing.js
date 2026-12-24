@@ -328,7 +328,7 @@
     live()
     await wait(380)
     swap($('#replication'),'Simulated · all regions consistent','')
-    $('#notice').textContent='Simulated order committed in '+places[from].name+'. Bookmark '+from+':'+seq+'. Both replicas consistent. Live query updated. Webhook delivered.'
+    $('#notice').textContent='Simulated order committed in '+places[from].name+'. Bookmark '+from+':'+seq+'. All regions consistent. Live query updated. Webhook delivered.'
     pickers.forEach(b=>b.disabled=false)
     busy=false
     if(queued){queued=false;await wait(260);write()}

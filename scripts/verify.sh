@@ -153,6 +153,30 @@ if [[ -n "$leaks" ]]; then
 fi
 echo "ok"
 
+step "no primary/replica check"
+replica_pattern='\breplicas?\b|primary region|read replica|· primary'
+ui_copy_files=()
+for file in "${files[@]}"; do
+  case "$file" in
+    src/TerraScale.*/wwwroot/vendor/*) continue ;;
+    src/TerraScale.Dashboard/*|src/TerraScale.Docs/*|src/TerraScale.Landing/*|src/TerraScale.Ui/*)
+      case "${file##*/}" in
+        *.cs|*.razor|*.js|*.mjs|*.ts|*.tsx) ui_copy_files+=("$file") ;;
+      esac
+      ;;
+  esac
+done
+replica_leaks=""
+if ((${#ui_copy_files[@]} > 0)); then
+  replica_leaks="$(grep -IniHE "$replica_pattern" "${ui_copy_files[@]}" || true)"
+fi
+if [[ -n "$replica_leaks" ]]; then
+  printf '%s\n' "$replica_leaks" >&2
+  echo "verify: primary/replica terminology found in user-facing UI/docs; every database and region is multi-write and multi-read" >&2
+  exit 1
+fi
+echo "ok"
+
 max_lines=800
 source_roots=()
 for root in src sdk tools examples/Trainer/App; do

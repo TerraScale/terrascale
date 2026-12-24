@@ -37,12 +37,12 @@
     <section class="ts-flat-section">
         <KeyValueMetaRow AriaLabel="Replication and storage details">
             <div class="ts-kv-item">
-                <dt class="stat-label">Primary region</dt>
-                <dd class="mono">@PrimaryLabel</dd>
+                <dt class="stat-label">Active regions</dt>
+                <dd class="mono">@ActiveRegionsLabel</dd>
             </div>
             <div class="ts-kv-item">
-                <dt class="stat-label">Read replicas</dt>
-                <dd class="mono">@DashboardFormat.Count(Math.Max(0, ActiveRegions.Count - 1))</dd>
+                <dt class="stat-label">Read &amp; write access</dt>
+                <dd>Multi-write &amp; multi-read in every active region</dd>
             </div>
             <div class="ts-kv-item">
                 <dt class="stat-label">Hosted backups &amp; cold storage</dt>
@@ -67,29 +67,19 @@
     [Parameter, EditorRequired]
     public IReadOnlyList<RegionMap.RegionMapItem> RegionItems { get; set; } = [];
 
-    private string PrimaryLabel
-    {
-        get
+    private string ActiveRegionsLabel => ActiveRegions.Count == 0
+        ? "Plan default"
+        : string.Join(" · ", ActiveRegions.Select(static code =>
         {
-            if (ActiveRegions.Count == 0)
-            {
-                return "Plan default";
-            }
-
-            var meta = RegionCatalog.Resolve(ActiveRegions[0]);
+            var meta = RegionCatalog.Resolve(code);
             return $"{meta.Name} ({meta.Code})";
-        }
-    }
+        }));
 
     private IReadOnlyList<RegionTopologyEntry> RegionCards
     {
         get
         {
-            var placedOrder = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
-            for (var i = 0; i < ActiveRegions.Count; i++)
-            {
-                placedOrder.TryAdd(ActiveRegions[i], i);
-            }
+            var placed = new HashSet<string>(ActiveRegions, StringComparer.OrdinalIgnoreCase);
 
             var codes = Model.Regions.Select(static peer => peer.Region)
                 .Concat(RegionCatalog.DefaultRegions.Select(static r => r.Code))
@@ -100,10 +90,10 @@
             foreach (var code in codes)
             {
                 var meta = RegionCatalog.Resolve(code);
-                var isPlaced = placedOrder.TryGetValue(code, out var order);
+                var isPlaced = placed.Contains(code);
                 var isBackupAnchor = string.Equals(meta.Code, "gru", StringComparison.OrdinalIgnoreCase);
                 var role = isPlaced
-                    ? (order == 0 ? "Primary" : "Replica")
+                    ? "Read & write"
                     : (isBackupAnchor ? "Backup anchor" : "Available");
                 var subtitle = isPlaced && isBackupAnchor
                     ? $"{meta.Country} · Backup anchor"

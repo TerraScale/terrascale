@@ -690,13 +690,13 @@ internal static partial class SdkTypeScriptSnippets
         """;
 
     public const string S46 = """
-        const replica = createClient({
+        const frankfurt = createClient({
           url: 'https://fra.terrascale.tech',
           apiKey: process.env.TS_KEY ?? null,
           bookmark: ts.bookmark
         })
 
-        const fresh = unwrap(await replica.db(projectId, 'main').collection(posts).get(post.id))
+        const fresh = unwrap(await frankfurt.db(projectId, 'main').collection(posts).get(post.id))
         """;
 
     public static readonly DocsCodeTab[] Group01 =

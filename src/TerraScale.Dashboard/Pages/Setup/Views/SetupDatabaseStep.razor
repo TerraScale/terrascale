@@ -96,8 +96,8 @@
 
     private string RegionsHint => Model.MaxRegions switch
     {
-        1 => $"{Model.EffectivePlanName} places each database in one region. Pro replicates across up to three.",
-        { } max => $"{Model.EffectivePlanName} replicates each database across up to {max} regions. Writes return a bookmark so reads in other regions can wait for them.",
-        null => "Choose where your database lives. Writes replicate between the selected regions.",
+        1 => $"{Model.EffectivePlanName} places each database in one region. Pro runs multi-write & multi-read across up to three.",
+        { } max => $"{Model.EffectivePlanName} runs multi-write & multi-read across up to {max} regions. Writes return a bookmark so reads in other regions can wait for them.",
+        null => "Choose where your database lives. Every selected region accepts reads and writes and replicates asynchronously.",
     } + (Model.Regions.Any(static region => region.Code == "gru") ? " Hosted backups and cold storage use São Paulo (GRU)." : string.Empty);
 }

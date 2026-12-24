@@ -98,7 +98,7 @@
                 </header>
                 <RegionMap Regions="@RegionItems" Bleed="true" Compact="true" ShowCards="false" ShowPinLabels="false" AriaLabel="@($"Region placement for {Detail.Name}")" />
                 <ul class="ts-db-region-list">
-                    @foreach (var (code, index) in DisplayRegions.Select(static (code, index) => (code, index)))
+                    @foreach (var code in DisplayRegions)
                     {
                         var meta = RegionCatalog.Resolve(code);
                         var placed = ActiveRegions.Count > 0;
@@ -106,7 +106,7 @@
                             <RegionFlag Meta="@meta" />
                             <span class="ts-db-region-name">@meta.Name</span>
                             <span class="mono muted">@meta.Code.ToUpperInvariant()</span>
-                            <span class="ts-db-region-role">@(placed ? (index == 0 ? "Primary" : "Replica") : "Plan default")</span>
+                            <span class="ts-db-region-role">@(placed ? "Read & write" : "Plan default")</span>
                         </li>
                     }
                 </ul>

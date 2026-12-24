@@ -281,10 +281,10 @@
                 @if (row.Info.Regions is { Count: > 0 } placed)
                 {
                     <span class="ts-db-regions">
-                        @for (var i = 0; i < placed.Count; i++)
+                        @foreach (var regionCode in placed)
                         {
-                            var meta = RegionCatalog.Resolve(placed[i]);
-                            <span class="ts-db-region-pill" title="@($"{meta.Name}, {meta.Country}{(i == 0 ? " · primary" : string.Empty)}")">
+                            var meta = RegionCatalog.Resolve(regionCode);
+                            <span class="ts-db-region-pill" title="@($"{meta.Name}, {meta.Country} · read & write")">
                                 @if (meta.FlagPath is { Length: > 0 } flag)
                                 {
                                     <img src="@StaticAssets[flag]" alt="" width="15" height="11" />

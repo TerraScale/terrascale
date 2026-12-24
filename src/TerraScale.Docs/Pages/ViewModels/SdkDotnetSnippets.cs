@@ -779,13 +779,13 @@ internal static partial class SdkDotnetSnippets
         """;
 
     public const string S51 = """
-        using var replica = new TerraScaleClient(new TerraScaleClientOptions
+        using var frankfurt = new TerraScaleClient(new TerraScaleClientOptions
         {
             BaseUrl = new Uri("https://fra.terrascale.tech"),
             Token = Environment.GetEnvironmentVariable("TS_KEY"),
             Bookmark = client.LastBookmark,
         });
 
-        await replica.Database(projectId, "main").Collection<Post>("posts").GetAsync(postId);
+        await frankfurt.Database(projectId, "main").Collection<Post>("posts").GetAsync(postId);
         """;
 }

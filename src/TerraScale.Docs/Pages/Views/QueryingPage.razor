@@ -164,7 +164,7 @@
     <tr><td><code>StartsWith</code></td><td><code>field</code>, string <code>value</code></td><td><code>{ "op": "StartsWith", "field": "email", "value": "ada" }</code></td></tr>
     <tr><td><code>EndsWith</code></td><td><code>field</code>, string <code>value</code></td><td><code>{ "op": "EndsWith", "field": "email", "value": "@@example.com" }</code></td></tr>
     <tr><td><code>NotIn</code></td><td><code>field</code>, array <code>value</code></td><td><code>{ "op": "NotIn", "field": "status", "value": ["spam", "deleted"] }</code></td></tr>
-    <tr><td><code>IContains</code></td><td><code>field</code>, string <code>value</code></td><td><code>{ "op": "IContains", "field": "title", "value": "replica" }</code></td></tr>
+    <tr><td><code>IContains</code></td><td><code>field</code>, string <code>value</code></td><td><code>{ "op": "IContains", "field": "title", "value": "region" }</code></td></tr>
     <tr><td><code>ArrayContains</code></td><td><code>field</code>, scalar <code>value</code></td><td><code>{ "op": "ArrayContains", "field": "tags", "value": "intro" }</code></td></tr>
     <tr><td><code>Exists</code></td><td><code>field</code>, optional boolean <code>value</code></td><td><code>{ "op": "Exists", "field": "meta.featured" }</code> or <code>"value": false</code> for missing</td></tr>
     <tr><td><code>IsNull</code></td><td><code>field</code>, optional <code>value</code></td><td><code>{ "op": "IsNull", "field": "rating" }</code> or <code>"value": false</code> for <code>IS NOT NULL</code></td></tr>
@@ -301,7 +301,7 @@
 <div class="ts-callout ts-callout-info">
     <div class="ts-stack-xs">
         <strong>Tokenization and pagination rules</strong>
-        <p>Input is tokenized into letters and digits, and every token becomes a prefix term joined with <code>AND</code> (so <code>hybrid replica</code> matches words starting with both). Operators and quotes are treated as plain text so user input is safe. Search results are always ordered by BM25 relevance with no <code>cursor</code> or <code>sort</code> — <code>GET .../search</code> rejects both with <code>400 validation_error</code>; page with <code>offset</code>.</p>
+        <p>Input is tokenized into letters and digits, and every token becomes a prefix term joined with <code>AND</code> (so <code>hybrid region</code> matches words starting with both). Operators and quotes are treated as plain text so user input is safe. Search results are always ordered by BM25 relevance with no <code>cursor</code> or <code>sort</code> — <code>GET .../search</code> rejects both with <code>400 validation_error</code>; page with <code>offset</code>.</p>
     </div>
 </div>
 

@@ -24,9 +24,21 @@ export async function insertThroughConsole(h1: HttpClient, h2: HttpClient, token
     ok(navigation.text.includes('data: signals {"_tabLoading":false'), `${tab} data arrives with navigation`);
     return navigation.text;
   };
-  const [keys, overview] = await Promise.all([navigate("keys", cookie), navigate("overview", `ts_bookmark=${encodeURIComponent(bookmark)}`)]);
+  const [keys, overview, dbList, dbDetail] = await Promise.all([
+    navigate("keys", cookie),
+    navigate("overview", `ts_bookmark=${encodeURIComponent(bookmark)}`),
+    h2.get(`/app/_/tabs/databases?projectId=${projectId}`, { headers: { cookie: `ts_session=${token}; ${cookie}`, "datastar-request": "true" } }),
+    h2.get(`/app/_/tabs/databases?projectId=${projectId}&db=main`, { headers: { cookie: `ts_session=${token}; ${cookie}`, "datastar-request": "true" } }),
+  ]);
   ok(keys.includes(`[data-tab='keys'][data-project='${projectId}'] #ts-tab`), "keys render in the selected project");
   ok(overview.includes("data: selector #ts-tab\n") && !overview.includes("/app/_/tabs/overview"), "legacy cookies allow a single-request overview");
+  expectStatus(dbList, 200, "databases directory renders on fra-1");
+  expectStatus(dbDetail, 200, "database detail renders on fra-1");
+  for (const [label, html] of [["databases directory", dbList.text], ["database detail", dbDetail.text]] as const) {
+    ok(!/Primary region|Read replicas|· primary|>Replica</i.test(html), `${label} never labels regions as primary or replica`);
+  }
+  ok(dbDetail.text.includes("Multi-write &amp; multi-read in every active region"), "database regions panel describes multi-write and multi-read access");
+  ok(dbDetail.text.includes("Read &amp; write"), "database regions render as read & write");
   return bookmark;
 }
 

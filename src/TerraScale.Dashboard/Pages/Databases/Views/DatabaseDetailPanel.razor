@@ -182,7 +182,7 @@
                 .Union(Model.Regions.Select(static peer => peer.Region), StringComparer.OrdinalIgnoreCase)
                 .Union(placed, StringComparer.OrdinalIgnoreCase)
                 .Select(code => placed.Contains(code)
-                    ? new RegionMap.RegionMapItem(code, true, "Placed", "Active", DashboardTones.Ok)
+                    ? new RegionMap.RegionMapItem(code, true, "Read & write", "Active", DashboardTones.Ok)
                     : new RegionMap.RegionMapItem(code, false, "Available", null, DashboardTones.Muted))
                 .ToArray();
         }

@@ -554,7 +554,7 @@ internal static partial class SdkGoSnippets
         }
         bookmark := client.Bookmark()
 
-        replica, err := terrascale.NewClient(terrascale.ClientOptions{
+        frankfurt, err := terrascale.NewClient(terrascale.ClientOptions{
             URL:      "https://fra.terrascale.tech",
             APIKey:   os.Getenv("TS_KEY"),
             Bookmark: bookmark,
@@ -562,10 +562,10 @@ internal static partial class SdkGoSnippets
         if err != nil {
             return err
         }
-        fresh, err := terrascale.CollectionOf[Post](replica.DB("main"), "posts").Get(ctx, created.ID, nil)
+        fresh, err := terrascale.CollectionOf[Post](frankfurt.DB("main"), "posts").Get(ctx, created.ID, nil)
         if err != nil {
             return err
         }
-        fmt.Println(fresh.Data.Title, replica.CausalBookmark().Reached(bookmark))
+        fmt.Println(fresh.Data.Title, frankfurt.CausalBookmark().Reached(bookmark))
         """;
 }

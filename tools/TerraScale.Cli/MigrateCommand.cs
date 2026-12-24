@@ -48,7 +48,7 @@ internal static class MigrateCommand
         Examples
           ts migrate firebase rtdb-export.json --database app_db --dry-run
           ts migrate supabase ./exports --database app_db --parse-values
-          ts migrate turso replica.db --database app_db --only users,orders
+          ts migrate turso local.db --database app_db --only users,orders
         """;
 
     internal static int WriteHelp()
