@@ -30,6 +30,7 @@ using TerraScale.Server.Features.Files.Catalog;
 using TerraScale.Server.Features.Health;
 using TerraScale.Server.Features.Hosting;
 using TerraScale.Server.Features.Live;
+using TerraScale.Server.Features.Local;
 using TerraScale.Server.Features.Mcp;
 using TerraScale.Server.Features.Projects.Audit;
 using TerraScale.Server.Features.Projects.Members;
@@ -68,7 +69,15 @@ public static partial class ServicesExtension
                 options.Limits.Http2.MaxStreamsPerConnection = 1024;
                 options.Limits.Http2.InitialConnectionWindowSize = 4 * 1024 * 1024;
                 options.Limits.Http2.InitialStreamWindowSize = 1024 * 1024;
-                options.ListenAnyIP(config.Port, listenOptions => listenOptions.Protocols = HttpProtocols.Http1AndHttp2);
+                if (config.LocalServer is { AnyAddress: false })
+                {
+                    options.Listen(IPAddress.Loopback, config.Port, static listenOptions => listenOptions.Protocols = HttpProtocols.Http1AndHttp2);
+                }
+                else
+                {
+                    options.ListenAnyIP(config.Port, static listenOptions => listenOptions.Protocols = HttpProtocols.Http1AndHttp2);
+                }
+
                 if (config.InternalPort is { } internalPort)
                 {
                     ConfigureInternalListener(options, config.InternalBind ?? "0.0.0.0", internalPort);
@@ -197,6 +206,12 @@ public static partial class ServicesExtension
             services.AddSingleton<AuthReuseMonitor>();
             services.AddHostedService(static sp => sp.GetRequiredService<AuthReuseMonitor>());
             services.AddServerInitializer<SystemStore>();
+            if (config.LocalServer is { } local)
+            {
+                services.AddSingleton(local);
+                services.AddServerInitializer<LocalServerSeed>();
+            }
+
             services.AddSingleton(TenantAuthorityConfig.FromEnvironment());
             services.AddSingleton<TenantAuthority>();
             services.AddSingleton<TenantAuthorityClient>();

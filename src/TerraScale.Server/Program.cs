@@ -3,6 +3,7 @@ using TerraScale.Server.Features.Mcp;
 using TerraScale.Server.Features.ContainerDeployments;
 using TerraScale.Server.Features.Containers;
 using TerraScale.Server.Features.Hosting;
+using TerraScale.Server.Features.Local;
 using TerraScale.Endpoints;
 using TerraScale.Functions.Hosting;
 using TerraScale.Endpoints.Razor;
@@ -26,7 +27,30 @@ if (args is ["platform-migration" or "platform-maintenance", .. var command])
     return;
 }
 
-var config = ServerConfig.FromEnvironment();
+LocalServerOptions? local = null;
+if (args is [LocalServerOptions.Command, .. var localArgs])
+{
+    var parsed = LocalServerOptions.Parse(localArgs);
+    var (options, message, exitCode) = parsed switch
+    {
+        LocalServerOptions valid => (valid, string.Empty, 0),
+        LocalServerHelp => ((LocalServerOptions?)null, LocalServerOptions.Usage, 0),
+        LocalServerInvalid invalid => ((LocalServerOptions?)null, $"{invalid.Message}\n\n{LocalServerOptions.Usage}", 2),
+    };
+    if (options is null)
+    {
+        await (exitCode == 0 ? Console.Out : Console.Error).WriteLineAsync(message);
+        Environment.ExitCode = exitCode;
+        return;
+    }
+
+    options.ApplyEnvironment();
+    local = options;
+    args = [];
+}
+
+using var localData = local;
+var config = ServerConfig.FromEnvironment() with { LocalServer = local };
 var security = SecurityConfig.FromEnvironment();
 var trustedProxies = TrustedProxies.FromEnvironment();
 var productionConfig = ProductionConfigValidator.ValidateOrThrow(config, trustedProxies.TrustAll);

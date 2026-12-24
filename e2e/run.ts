@@ -15,6 +15,7 @@ import { functionsApiPhase } from "./src/phases/functions-api.ts";
 import { functionsJavaScriptPhase } from "./src/phases/functions-javascript.ts";
 import { functionsRuntimeCallsPhase, functionsRuntimePhase } from "./src/phases/functions-runtime.ts";
 import { livePhase } from "./src/phases/live.ts";
+import { localServerPhase } from "./src/phases/local-server.ts";
 import { mcpPhase } from "./src/phases/mcp.ts";
 import { platformDogfoodPhase } from "./src/phases/platform-dogfood.ts";
 import { readCdnPhase } from "./src/phases/read-cdn.ts";
@@ -63,6 +64,7 @@ const phases = {
   app_payments: appPaymentsPhase,
   usage_alerts: usageAlertsPhase,
   rolling_upgrade: rollingUpgradePhase,
+  local_server: localServerPhase,
 } as const satisfies Record<string, (ctx: Context, step: Step) => Promise<void>>;
 
 type PhaseName = keyof typeof phases;
@@ -71,7 +73,7 @@ const allPhases = Object.keys(phases) as PhaseName[];
 
 const isPhase = (name: string): name is PhaseName => Object.hasOwn(phases, name);
 
-const isolatedLanes: readonly (readonly PhaseName[])[] = [["replication", "bookmark_race"], ["retirement", "upload_budget", "slow_uploads", "app_payments"], ["usage_alerts"], ["rolling_upgrade"]];
+const isolatedLanes: readonly (readonly PhaseName[])[] = [["replication", "bookmark_race"], ["retirement", "upload_budget", "slow_uploads", "app_payments"], ["usage_alerts"], ["rolling_upgrade"], ["local_server"]];
 
 const phasesBesideTheLiveServer: readonly PhaseName[] = ["rolling_upgrade"];
 

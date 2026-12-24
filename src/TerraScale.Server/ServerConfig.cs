@@ -4,6 +4,7 @@ using System.Net.Sockets;
 using System.Security.Cryptography;
 using System.Text;
 using TerraScale.Engine;
+using TerraScale.Server.Features.Local;
 using TerraScale.Server.Features.Replication;
 using TerraScale.Server.Features.Webhooks;
 using TerraScale.Server.Infrastructure;
@@ -76,6 +77,7 @@ public sealed record ServerConfig(
     public bool IsProduction { get; init; }
     public bool PublicUrlExplicit { get; init; }
     public bool IsLocalDev { get; init; }
+    public LocalServerOptions? LocalServer { get; init; }
     public PaymentProvidersConfig PaymentProviders { get; init; } = PaymentProvidersConfig.Empty;
 
     public bool AutomaticUsageBilling { get; init; }

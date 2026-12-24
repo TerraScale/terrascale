@@ -144,12 +144,22 @@ public sealed partial class SystemStore
 
     private readonly record struct KeyGrant(ApiKeyScopes Scopes, ApiKeyTenantAccess Tenants, bool ProjectDatabases);
 
-    private async ValueTask<ApiKeyCreateOutcome> InsertApiKeyAsync(
+    private ValueTask<ApiKeyCreateOutcome> InsertApiKeyAsync(
         string projectId,
         string name,
         KeyGrant grant,
         DateTimeOffset? expiresAt,
         CredentialAuthor? createdBy,
+        CancellationToken cancellationToken) =>
+        InsertApiKeySecretAsync(projectId, name, grant, expiresAt, createdBy, crypto.GenerateSecretToken("ts_key"), cancellationToken);
+
+    private async ValueTask<ApiKeyCreateOutcome> InsertApiKeySecretAsync(
+        string projectId,
+        string name,
+        KeyGrant grant,
+        DateTimeOffset? expiresAt,
+        CredentialAuthor? createdBy,
+        string secret,
         CancellationToken cancellationToken)
     {
         var scopes = grant.Scopes;
@@ -158,7 +168,6 @@ public sealed partial class SystemStore
             return new SystemValidation("expiresAt must be in the future.");
         }
 
-        var secret = crypto.GenerateSecretToken("ts_key");
         var fields = new Dictionary<string, object?>
         {
             ["project_id"] = projectId,

@@ -27,10 +27,15 @@ public sealed partial class StartupWarmup(
 
     private volatile bool _complete;
 
-    public bool Complete => _complete;
+    public bool Complete => _complete || config.LocalServer is not null;
 
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
     {
+        if (Complete)
+        {
+            return;
+        }
+
         var started = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         using (lifetime.ApplicationStarted.Register(() => started.TrySetResult()))
         {

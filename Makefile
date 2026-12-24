@@ -1,7 +1,13 @@
-.PHONY: dev build verify e2e sdk-build tear tear-engine
+.PHONY: dev local local-image build verify e2e sdk-build tear tear-engine
 
 dev:
 	dotnet run --project src/TerraScale.Server/TerraScale.Server.csproj
+
+local:
+	@./scripts/local-server.sh $(ARGS)
+
+local-image:
+	docker build --target local --tag terrascale-local .
 
 build:
 	dotnet build TerraScale.slnx -c Release

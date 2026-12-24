@@ -43,6 +43,17 @@ COPY deps/ /deps/
 
 FROM ${PUBLISH_STAGE} AS published
 
+FROM mcr.microsoft.com/dotnet/aspnet:11.0-resolute-chiseled@sha256:d65614f569196c51b093c6ca79cd15c05ca048ab3b7308add972d04b225500c8 AS local
+WORKDIR /app
+COPY --from=published /deps/ /app/
+COPY --from=published /out/ /app/
+ENV ASPNETCORE_HTTP_PORTS= \
+    DOTNET_gcServer=0 \
+    DOTNET_TieredPGO=0
+EXPOSE 8080
+USER 1654:1654
+ENTRYPOINT ["/app/TerraScale.Server", "local"]
+
 FROM mcr.microsoft.com/dotnet/aspnet:11.0-resolute-chiseled@sha256:d65614f569196c51b093c6ca79cd15c05ca048ab3b7308add972d04b225500c8
 WORKDIR /app
 COPY --from=published /deps/ /app/
