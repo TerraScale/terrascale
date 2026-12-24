@@ -193,6 +193,7 @@
 <p>Other collection routes:</p>
 <ApiParameterTable Caption="Collection routes" Headers="@RouteResultHeaders">
     <tr><td><Badge Tone="@DashboardTones.Info" Mono="true" Text="GET" /></td><td><code>.../collections</code></td><td><code>{ "items": CollectionDefinition[] }</code></td></tr>
+    <tr><td><Badge Tone="@DashboardTones.Ok" Mono="true" Text="POST" /></td><td><code>.../collections/bulk/create</code></td><td><code>201</code> <code>{ "created": CollectionDefinition[], "existing": CollectionDefinition[] }</code></td></tr>
     <tr><td><Badge Tone="@DashboardTones.Info" Mono="true" Text="GET" /></td><td><code>.../collections/{collection}</code></td><td><code>CollectionDefinition</code></td></tr>
     <tr><td><Badge Tone="@DashboardTones.Danger" Mono="true" Text="DELETE" /></td><td><code>.../collections/{collection}</code></td><td>Drops the table and its full-text index</td></tr>
 </ApiParameterTable>

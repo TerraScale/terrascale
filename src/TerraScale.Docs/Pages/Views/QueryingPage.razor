@@ -340,6 +340,7 @@
 
 <DocsHeadingAnchor Level="2" Id="export" Text="Export" />
 <p><code>GET .../collections/{collection}/export</code> streams every matching document as a file download. The server streams the matching documents from one ordered query to the response as it reads them, rather than holding the whole export in memory.</p>
+<p>To load a whole database quickly, export several collections at the same time, about eight, over connections you keep open. Send <code>Accept-Encoding: gzip</code> to receive a compressed stream.</p>
 <CodeSnippet Title="Request: stream NDJSON export" Language="Shell" Code="@QueryingSnippets.S31" Id="querying-code-31" />
 <ApiParameterTable Caption="Export query parameters" Headers="@ParamNotesHeaders">
     <tr><td><code>format</code></td><td><code>ndjson</code> (default) writes <code>application/x-ndjson</code> with one <code>StoredDocument</code> per line; <code>json</code> writes <code>application/json</code> with one array</td></tr>
