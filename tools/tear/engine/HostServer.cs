@@ -296,10 +296,13 @@ public static class HostServer
                 case "schema-cache":
                     trial = await SchemaCacheTrial.OpenAsync(request).ConfigureAwait(false);
                     break;
+                case "moved-child":
+                    trial = await MovedChildTrial.OpenAsync(request).ConfigureAwait(false);
+                    break;
                 case null:
-                    return Error(request.Id, "protocol", "the host serves 8 tests: open must name one with 'test'");
+                    return Error(request.Id, "protocol", "the host serves 9 tests: open must name one with 'test'");
                 default:
-                    return Error(request.Id, "protocol", "no test named '" + request.Test + "' (this host serves: live-differ, replication-convergence, conditional-concurrency, replication-chaos, pinned-binds, live-refresh, vector-cache, schema-cache)");
+                    return Error(request.Id, "protocol", "no test named '" + request.Test + "' (this host serves: live-differ, replication-convergence, conditional-concurrency, replication-chaos, pinned-binds, live-refresh, vector-cache, schema-cache, moved-child)");
             }
 
             try
@@ -391,6 +394,13 @@ public static class HostServer
                     ["id"] = "schema-cache",
                     ["description"] = "The schema that readers, listeners, live queries and a second node see while fields and relations are added",
                     ["maxSteps"] = 12,
+                    ["hosts"] = new JsonArray("app"),
+                },
+                new JsonObject
+                {
+                    ["id"] = "moved-child",
+                    ["description"] = "A parent deleted on one node while another node moves or edits its children, in every order of arrival",
+                    ["maxSteps"] = 36,
                     ["hosts"] = new JsonArray("app"),
                 },
             };

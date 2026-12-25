@@ -9,6 +9,31 @@ internal static partial class OpLogApplier
 {
     private const int MaxRestrictChildren = 1000;
 
+    private const string MarkedByOtherDocumentSql = """
+        SELECT EXISTS (
+                SELECT 1 FROM _ts_oplog m
+                WHERE m.origin_node = @markOrigin AND m.hlc = @markHlc AND m.doc_id IS NOT NULL AND (m.collection, m.doc_id) <> (@collection, @docId))
+           AND NOT EXISTS (
+                SELECT 1 FROM _ts_oplog o
+                WHERE o.collection = @collection AND o.doc_id = @docId AND (o.hlc, o.origin_node) > (@hlc, @origin));
+        """;
+
+    private const string RemovedByDeleteSql = """
+        SELECT EXISTS (
+                SELECT 1 FROM _ts_oplog d
+                WHERE d.origin_node = @markOrigin AND d.hlc = @markHlc AND d.kind = 'doc_delete' AND d.collection = @collection AND d.doc_id = @docId)
+            OR EXISTS (
+                SELECT 1 FROM _ts_doc_versions v
+                WHERE v.collection = @collection AND v.doc_id = @docId AND v.deleted = 1 AND v.hlc = @markHlc AND v.origin_node = @markOrigin)
+            OR EXISTS (
+                SELECT 1 FROM _ts_oplog d
+                JOIN _ts_delete_effects e ON e.parent_collection = d.collection AND e.parent_id = d.doc_id AND e.delete_hlc = d.hlc AND e.delete_origin = d.origin_node
+                JOIN _ts_doc_versions v ON v.collection = e.child_collection AND v.doc_id = e.child_id
+                WHERE d.origin_node = @markOrigin AND d.hlc = @markHlc AND d.kind = 'doc_delete'
+                  AND e.child_collection = @collection AND e.child_id = @docId AND e.field = ''
+                  AND (v.hlc, v.origin_node) > (@markHlc, @markOrigin));
+        """;
+
     private readonly record struct OrphanChild(string Id, long Hlc, string OriginNode);
 
     private static async ValueTask<ApplyRemoteOpOutcome> WriteSettlingOrphansAsync(
@@ -154,7 +179,7 @@ internal static partial class OpLogApplier
             }
         }
 
-        return await SupersedeOrphanAsync(conn, tx, entry, parent, now, cancellationToken).ConfigureAwait(false);
+        return await SupersedeOrphanAsync(conn, tx, schemas, entry, parent, now, cancellationToken).ConfigureAwait(false);
     }
 
     private static DocumentSnapshotPayload WithNulledField(DocumentSnapshotPayload snapshot, string fieldName)
@@ -171,6 +196,7 @@ internal static partial class OpLogApplier
     private static async ValueTask<OrphanSettlement> SupersedeOrphanAsync(
         SqliteConnection conn,
         SqliteTransaction tx,
+        Dictionary<string, CollectionDefinition> schemas,
         OpLogEntry entry,
         DocVersionRecord parent,
         string now,
@@ -179,8 +205,38 @@ internal static partial class OpLogApplier
         var parentNewer = !IncomingWins(entry, parent);
         var hlc = parentNewer ? parent.Hlc : entry.Hlc;
         var origin = parentNewer ? parent.OriginNode : entry.OriginNode;
+        var removed = false;
         if (entry.DocId is { } docId)
         {
+            var present = await RowExistsAsync(conn, tx, entry.Collection, docId, cancellationToken).ConfigureAwait(false);
+            if (present is StorageFailure readFailure)
+            {
+                return (ApplyRemoteOpOutcome)readFailure;
+            }
+
+            removed = present is true;
+            if (removed)
+            {
+                var deleted = await DeleteReplicatedRowAsync(conn, tx, DeleteChildEdge.Build(schemas), entry.Collection, docId, hlc, origin, cancellationToken).ConfigureAwait(false);
+                if (MapSavepointFailure(entry, deleted) is { } deleteFailure)
+                {
+                    return deleteFailure;
+                }
+            }
+            else
+            {
+                var followed = await SqliteAdapter.ExecuteAsync(
+                    conn,
+                    tx,
+                    FollowNewerMarkSql,
+                    [("@collection", entry.Collection), ("@docId", docId), ("@hlc", hlc), ("@origin", origin), ("@payload", entry.Payload)],
+                    cancellationToken).ConfigureAwait(false);
+                if (EffectFailure(followed, $"Delete records of '{entry.Collection}/{docId}' could not follow its newer mark.") is { } followFailure)
+                {
+                    return (ApplyRemoteOpOutcome)followFailure;
+                }
+            }
+
             var marked = await SqliteAdapter.ExecuteAsync(
                 conn,
                 tx,
@@ -193,7 +249,73 @@ internal static partial class OpLogApplier
             }
         }
 
-        return await RecordSupersededAsync(conn, tx, entry, parent.Hlc, parent.OriginNode, now, cancellationToken).ConfigureAwait(false);
+        var outcome = await RecordSupersededAsync(conn, tx, entry, parent.Hlc, parent.OriginNode, now, cancellationToken).ConfigureAwait(false);
+        return outcome is RemoteOpSuperseded superseded ? superseded with { DisplacedDocument = removed } : outcome;
+    }
+
+    private static async ValueTask<OpPresenceOutcome> OutlivesParentDeleteAsync(
+        SqliteConnection conn,
+        SqliteTransaction tx,
+        CollectionDefinition schema,
+        OpLogEntry entry,
+        string docId,
+        DocVersionRecord mark,
+        JsonElement data,
+        CancellationToken cancellationToken)
+    {
+        var marked = await SqliteAdapter.QueryAsync(
+            conn,
+            tx,
+            MarkedByOtherDocumentSql,
+            [
+                ("@markHlc", mark.Hlc), ("@markOrigin", mark.OriginNode), ("@collection", entry.Collection), ("@docId", docId),
+                ("@hlc", entry.Hlc), ("@origin", entry.OriginNode),
+            ],
+            static reader => reader.GetInt64(0) != 0,
+            cancellationToken).ConfigureAwait(false);
+        switch (marked)
+        {
+            case SqliteBusy b:
+                return StorageFailure.Busy(b.Detail);
+            case SqliteStorageFailure f:
+                return new StorageFailure(f.Detail);
+            case IReadOnlyList<bool> found when found.Count == 0 || !found[0]:
+                return false;
+            case IReadOnlyList<bool>:
+                break;
+        }
+
+        for (var i = 0; i < schema.Fields.Count; i++)
+        {
+            if (schema.Fields[i] is not { Type: FieldType.Ref, RefCollection: { } target } field
+                || !data.TryGetProperty(field.Name, out var value)
+                || value.ValueKind != JsonValueKind.String
+                || value.GetString() is not { } parentId)
+            {
+                continue;
+            }
+
+            var removed = await SqliteAdapter.QueryAsync(
+                conn,
+                tx,
+                RemovedByDeleteSql,
+                [("@markHlc", mark.Hlc), ("@markOrigin", mark.OriginNode), ("@collection", target), ("@docId", parentId)],
+                static reader => reader.GetInt64(0) != 0,
+                cancellationToken).ConfigureAwait(false);
+            switch (removed)
+            {
+                case SqliteBusy b:
+                    return StorageFailure.Busy(b.Detail);
+                case SqliteStorageFailure f:
+                    return new StorageFailure(f.Detail);
+                case IReadOnlyList<bool> found when found.Count > 0 && found[0]:
+                    return false;
+                case IReadOnlyList<bool>:
+                    continue;
+            }
+        }
+
+        return true;
     }
 
     private static async ValueTask<OrphanSettlement> ResurrectParentAsync(
@@ -230,9 +352,9 @@ internal static partial class OpLogApplier
         return restored switch
         {
             RemoteOpApplied => await UndoAndSupersedeParentDeletesAsync(conn, tx, schemas, parentSchema, parentId, parent, parentSnapshot.CreatedAt, childSnapshot, now, cancellationToken).ConfigureAwait(false),
-            RemoteOpSuperseded => await SupersedeOrphanAsync(conn, tx, entry, parent, now, cancellationToken).ConfigureAwait(false),
-            RemoteOpInvalid => await SupersedeOrphanAsync(conn, tx, entry, parent, now, cancellationToken).ConfigureAwait(false),
-            RemoteOpDuplicate => await SupersedeOrphanAsync(conn, tx, entry, parent, now, cancellationToken).ConfigureAwait(false),
+            RemoteOpSuperseded => await SupersedeOrphanAsync(conn, tx, schemas, entry, parent, now, cancellationToken).ConfigureAwait(false),
+            RemoteOpInvalid => await SupersedeOrphanAsync(conn, tx, schemas, entry, parent, now, cancellationToken).ConfigureAwait(false),
+            RemoteOpDuplicate => await SupersedeOrphanAsync(conn, tx, schemas, entry, parent, now, cancellationToken).ConfigureAwait(false),
             RemoteOpDeferred deferred => (ApplyRemoteOpOutcome)new RemoteOpDeferred(entry.OpId, deferred.Reason),
             StorageFailure failure => (ApplyRemoteOpOutcome)failure,
         };

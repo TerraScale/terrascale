@@ -86,6 +86,32 @@ internal static partial class OpLogApplier
           AND (child_hlc < @hlc OR (child_hlc = @hlc AND child_origin < @origin));
         """;
 
+    private const string NoteTurnedAwayBelowOrphanSql = """
+        UPDATE _ts_delete_effects SET snapshot = @snapshot, child_hlc = @hlc, child_origin = @origin
+        WHERE child_collection = @collection AND child_id = @docId AND field = '' AND child_id <> ''
+          AND mark_hlc = @markHlc AND mark_origin = @markOrigin
+          AND (child_hlc < @hlc OR (child_hlc = @hlc AND child_origin < @origin))
+          AND EXISTS (
+                SELECT 1 FROM _ts_oplog m
+                WHERE m.origin_node = @markOrigin AND m.hlc = @markHlc AND m.doc_id IS NOT NULL
+                  AND ((m.collection = _ts_delete_effects.parent_collection AND m.doc_id = _ts_delete_effects.parent_id)
+                    OR EXISTS (
+                        SELECT 1 FROM _ts_delete_effects e
+                        WHERE e.parent_collection = m.collection AND e.parent_id = m.doc_id AND e.delete_hlc = m.hlc AND e.delete_origin = m.origin_node
+                          AND e.child_collection = _ts_delete_effects.parent_collection AND e.child_id = _ts_delete_effects.parent_id AND e.field = ''
+                          AND e.child_collection <> '')));
+        """;
+
+    private const string FollowNewerMarkSql = """
+        UPDATE OR IGNORE _ts_delete_effects SET delete_hlc = @hlc, delete_origin = @origin
+        WHERE parent_collection = @collection AND parent_id = @docId
+          AND (delete_hlc, delete_origin) IN (
+                SELECT v.hlc, v.origin_node FROM _ts_doc_versions v
+                JOIN _ts_delete_effects h ON h.parent_collection = v.collection AND h.parent_id = v.doc_id AND h.delete_hlc = v.hlc AND h.delete_origin = v.origin_node
+                WHERE v.collection = @collection AND v.doc_id = @docId AND v.deleted = 1 AND (v.hlc, v.origin_node) < (@hlc, @origin)
+                  AND h.child_collection = '' AND h.child_id = '' AND h.field = '' AND h.stamp = json_extract(@payload, '$.createdAt'));
+        """;
+
     private const string NoteOrphanSql = """
         INSERT INTO _ts_delete_effects (
             parent_collection, parent_id, delete_hlc, delete_origin, child_collection, child_id, field,
@@ -266,15 +292,17 @@ internal static partial class OpLogApplier
             return null;
         }
 
-        var noted = await SqliteAdapter.ExecuteAsync(
-            conn,
-            tx,
-            NoteTurnedAwaySql,
+        List<(string Name, object? Value)> parameters =
             [
                 ("@snapshot", entry.Kind == OpLogKinds.DocumentDelete ? null : entry.Payload), ("@hlc", entry.Hlc), ("@origin", entry.OriginNode),
                 ("@collection", entry.Collection), ("@docId", docId), ("@markHlc", mark.Hlc), ("@markOrigin", mark.OriginNode),
-            ],
-            cancellationToken).ConfigureAwait(false);
+            ];
+        var noted = await SqliteAdapter.ExecuteAsync(conn, tx, NoteTurnedAwaySql, parameters, cancellationToken).ConfigureAwait(false);
+        if (noted is 0)
+        {
+            noted = await SqliteAdapter.ExecuteAsync(conn, tx, NoteTurnedAwayBelowOrphanSql, parameters, cancellationToken).ConfigureAwait(false);
+        }
+
         return EffectFailure(noted, $"Turned-away op '{entry.OpId}' could not be kept for a later undo.");
     }
 

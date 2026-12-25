@@ -41,6 +41,7 @@ internal static class ReplicationSchema
             stamp TEXT,
             PRIMARY KEY (parent_collection, parent_id, delete_hlc, delete_origin, child_collection, child_id, field)
         ) WITHOUT ROWID;
+        CREATE INDEX IF NOT EXISTS idx_ts_delete_effects_child ON _ts_delete_effects (child_collection, child_id) WHERE field = '' AND child_id <> '';
         CREATE TABLE IF NOT EXISTS _ts_meta (
             key TEXT PRIMARY KEY,
             value TEXT NOT NULL
