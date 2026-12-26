@@ -20,6 +20,7 @@ import { livePhase } from "./src/phases/live.ts";
 import { localServerPhase } from "./src/phases/local-server.ts";
 import { mcpPhase } from "./src/phases/mcp.ts";
 import { platformDogfoodPhase } from "./src/phases/platform-dogfood.ts";
+import { projectDeletionPhase } from "./src/phases/project-deletion.ts";
 import { readCdnPhase } from "./src/phases/read-cdn.ts";
 import { replicationPhase } from "./src/phases/replication.ts";
 import { responseSizesPhase } from "./src/phases/response-sizes.ts";
@@ -61,6 +62,7 @@ const phases = {
   replication: replicationPhase,
   bookmark_race: bookmarkRacePhase,
   database_lifecycle: databaseLifecyclePhase,
+  project_deletion: projectDeletionPhase,
   retirement: retirementPhase,
   hot_rows: hotRowsPhase,
   upload_budget: uploadBudgetPhase,
@@ -77,7 +79,7 @@ const allPhases = Object.keys(phases) as PhaseName[];
 
 const isPhase = (name: string): name is PhaseName => Object.hasOwn(phases, name);
 
-const isolatedLanes: readonly (readonly PhaseName[])[] = [["replication", "bookmark_race", "database_lifecycle"], ["hot_rows"], ["retirement", "upload_budget", "slow_uploads", "app_payments"], ["usage_alerts"], ["rolling_upgrade"], ["local_server"]];
+const isolatedLanes: readonly (readonly PhaseName[])[] = [["replication", "bookmark_race", "database_lifecycle"], ["project_deletion"], ["hot_rows"], ["retirement", "upload_budget", "slow_uploads", "app_payments"], ["usage_alerts"], ["rolling_upgrade"], ["local_server"]];
 
 const phasesBesideTheLiveServer: readonly PhaseName[] = ["rolling_upgrade"];
 
