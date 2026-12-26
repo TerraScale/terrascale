@@ -6,7 +6,7 @@ public sealed record RenameProjectInput(string Target, string Name);
 
 public sealed record DeleteProjectInput(string Target, string ConfirmName);
 
-public readonly record struct ProjectRedirected(string Url, string? SetProjectId, bool ClearProjectCookie);
+public readonly record struct ProjectRedirected(string Url, string? SetProjectId, bool ClearProjectCookie, string? Notice = null);
 
 public readonly record struct ProjectSeeded(string ProjectId, StarterSeedReport Report);
 

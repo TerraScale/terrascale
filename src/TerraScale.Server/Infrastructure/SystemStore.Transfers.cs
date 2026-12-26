@@ -21,6 +21,7 @@ public sealed partial class SystemStore
         var res = await engine.GetDocumentAsync(SystemDb, ProjectsCol, projectId, cancellationToken: cancellationToken);
         return res switch
         {
+            StoredDocument doc when IsMarkedForDeletion(doc) => new SystemNotFound($"Project '{projectId}' not found."),
             StoredDocument doc => ToProjectInfo(doc),
             DocumentNotFound => new SystemNotFound($"Project '{projectId}' not found."),
             CollectionNotFound nf => new SystemStorageError(nf.Name),
@@ -36,7 +37,7 @@ public sealed partial class SystemStore
             new FilterNode(FilterOperator.Eq, "owner_id", ToElement(ownerId)),
             new FilterNode(FilterOperator.Eq, "name", ToElement(name)),
         ]);
-        var counted = await engine.CountDocumentsAsync(SystemDb, ProjectsCol, filter, cancellationToken);
+        var counted = await engine.CountDocumentsAsync(SystemDb, ProjectsCol, Unmarked(filter), cancellationToken);
         return counted switch
         {
             long total => total > 0,
