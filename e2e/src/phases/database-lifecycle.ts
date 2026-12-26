@@ -177,6 +177,26 @@ async function runDatabaseLifecycle(root: string, nodes: ClusterNode[], step: St
     }
   });
 
+  await step("a database that others ask for during its delete does not come back on any server", async () => {
+    for (let round = 0; round < 6; round++) {
+      await Promise.all(Array.from({ length: 8 }, async (_, i) => {
+        const url = `${base}/asked${round}_${i}`;
+        expectJson(await at(0).post(base, { name: `asked${round}_${i}`, regions: ["gru", "fra"] }, { token }), 201, `create ${url}`);
+        expectJson(await at(0).post(`${url}/collections`, { name: "c", mode: "Schemaless" }, { token }), 201, `create c in ${url}`);
+        const asking = Array.from({ length: 8 }, async (_, turn) => {
+          await delay(turn * 3);
+          await at(1).get(`${url}/collections`, { token });
+          await at(2).get(`${url}/collections`, { token });
+        });
+        expectStatus(await at(0).delete(url, { token }), 200, `delete ${url}`);
+        await Promise.all(asking);
+      }));
+    }
+    for (const each of nodes) {
+      await eventually(`files on ${each.spec.name}`, 20_000, () => filesOf(each, `${project}_asked`).join(", ") || undefined);
+    }
+  });
+
   await step("a server killed right after the answer finishes the delete when it starts again", async () => {
     const url = `${base}/crash`;
     expectJson(await at(0).post(base, { name: "crash", regions: ["gru", "fra"] }, { token }), 201, "create crash");

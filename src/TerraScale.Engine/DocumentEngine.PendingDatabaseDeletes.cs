@@ -256,6 +256,11 @@ public sealed partial class DocumentEngine
                     StorageFailure failure => failure,
                 };
             }
+
+            if (verdict is RemoteDeleteApplied or RemoteDeleteShellRemoved or RemoteDeleteSettled)
+            {
+                BumpTombstoneEpoch(pending.DatabaseKey);
+            }
         }
 
         if (verdict is RemoteDeleteApplied)

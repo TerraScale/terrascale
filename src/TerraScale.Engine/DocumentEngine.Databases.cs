@@ -18,7 +18,12 @@ public readonly union DiscardLocalCopyOutcome(LocalCopyDiscarded, LocalCopyBusy,
 
 public sealed partial class DocumentEngine
 {
-    public async ValueTask<CreateEmptyDatabaseOutcome> CreateEmptyDatabaseAsync(string databaseKey, CancellationToken cancellationToken = default)
+    public ValueTask<CreateEmptyDatabaseOutcome> CreateEmptyDatabaseAsync(string databaseKey, CancellationToken cancellationToken = default) =>
+        CreateEmptyDatabaseAsync(databaseKey, deletesSeen: null, cancellationToken);
+
+    public long DatabaseDeletesSeen(string databaseKey) => TombstoneEpoch(databaseKey);
+
+    public async ValueTask<CreateEmptyDatabaseOutcome> CreateEmptyDatabaseAsync(string databaseKey, long? deletesSeen, CancellationToken cancellationToken = default)
     {
         if (!Identifiers.IsValidDatabaseKey(databaseKey))
         {
@@ -31,6 +36,11 @@ public sealed partial class DocumentEngine
         }
 
         await using var lease = await _gates.AcquireAsync(databaseKey, cancellationToken).ConfigureAwait(false);
+        if (deletesSeen is { } seen && TombstoneEpoch(databaseKey) != seen)
+        {
+            return StorageFailure.Busy($"Database '{databaseKey}' was deleted while its local file was about to be created.");
+        }
+
         var path = DatabasePath(databaseKey);
         if (_hot.IsHot(databaseKey) || File.Exists(path))
         {

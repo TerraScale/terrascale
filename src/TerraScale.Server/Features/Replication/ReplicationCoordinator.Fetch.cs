@@ -331,12 +331,13 @@ public sealed partial class ReplicationCoordinator
             return await EndWithoutCopyAsync(run, cancellationToken);
         }
 
+        var deletesSeen = _engine.DatabaseDeletesSeen(databaseKey);
         var current = await CheckRecordedAsync(databaseKey, cancellationToken);
         var sameIncarnation = Volatile.Read(ref deletes.Value) == 0;
         return current switch
         {
             DatabaseRecorded same when sameIncarnation && string.Equals(same.RecordId, run.Record.RecordId, StringComparison.Ordinal) =>
-                await AdoptFetchedAsync(databaseKey, run, cancellationToken),
+                await AdoptFetchedAsync(databaseKey, run, deletesSeen, cancellationToken),
             DatabaseRecorded => await RestartAfterDiscardAsync(databaseKey, cancellationToken),
             DatabaseUnrecorded => await ForgetUnrecordedAsync(databaseKey, cancellationToken),
             StorageFailure => new GateUnavailable(databaseKey),
@@ -392,7 +393,7 @@ public sealed partial class ReplicationCoordinator
             var onlyCopy = string.Equals(_unfinished.RecordOf(databaseKey), UnfinishedCopies.UnknownRecord, StringComparison.Ordinal);
             return !onlyCopy && _unfinished.Contains(databaseKey) && !await DiscardUnfinishedAsync(databaseKey, cancellationToken)
                 ? new GateCatchingUp(databaseKey)
-                : await AdoptFetchedAsync(databaseKey, run, cancellationToken);
+                : await AdoptUnheldAsync(run, cancellationToken);
         }
 
         _refusedPushes.TryRemove(databaseKey, out _);
@@ -402,6 +403,21 @@ public sealed partial class ReplicationCoordinator
         }
 
         return run.Unanswered.Exists(_discovery.IsReachable) ? new GateCatchingUp(databaseKey) : new GateUnavailable(databaseKey);
+    }
+
+    private async ValueTask<ReadGateOutcome> AdoptUnheldAsync(FetchRun run, CancellationToken cancellationToken)
+    {
+        var databaseKey = run.Record.DatabaseKey;
+        var deletesSeen = _engine.DatabaseDeletesSeen(databaseKey);
+        var current = await CheckRecordedAsync(databaseKey, cancellationToken);
+        return current switch
+        {
+            DatabaseRecorded same when string.Equals(same.RecordId, run.Record.RecordId, StringComparison.Ordinal) =>
+                await AdoptFetchedAsync(databaseKey, run, deletesSeen, cancellationToken),
+            DatabaseRecorded => new GateCatchingUp(databaseKey),
+            DatabaseUnrecorded => await ForgetUnrecordedAsync(databaseKey, cancellationToken),
+            StorageFailure => new GateUnavailable(databaseKey),
+        };
     }
 
     private async ValueTask<bool> DiscardUnfinishedAsync(string databaseKey, CancellationToken cancellationToken)
@@ -488,20 +504,21 @@ public sealed partial class ReplicationCoordinator
         return new PeerCannotTell(peer.Node);
     }
 
-    private async ValueTask<ReadGateOutcome> AdoptFetchedAsync(string databaseKey, FetchRun run, CancellationToken cancellationToken)
+    private async ValueTask<ReadGateOutcome> AdoptFetchedAsync(string databaseKey, FetchRun run, long deletesSeen, CancellationToken cancellationToken)
     {
         if (!_engine.DatabaseExists(databaseKey))
         {
-            var created = await _engine.CreateEmptyDatabaseAsync(databaseKey, cancellationToken);
-            var failed = created switch
+            var created = await _engine.CreateEmptyDatabaseAsync(databaseKey, deletesSeen, cancellationToken);
+            ReadGateOutcome? stopped = created switch
             {
-                DbCreatedEmpty => false,
-                DbAlreadyLocal => false,
-                StorageFailure => true,
+                DbCreatedEmpty => null,
+                DbAlreadyLocal => null,
+                StorageFailure { Kind: StorageContended } => new GateCatchingUp(databaseKey),
+                StorageFailure => new GateUnavailable(databaseKey),
             };
-            if (failed)
+            if (stopped is { } unready)
             {
-                return new GateUnavailable(databaseKey);
+                return unready;
             }
         }
 
