@@ -196,6 +196,10 @@ async function runProjectDeletion(root: string, nodes: ClusterNode[], step: Step
   });
 
   await step("give the project a history longer than one delete can cascade", async () => {
+    for (const each of nodes) {
+      await eventually(`the history table reaches ${each.spec.name}`, 60_000, async () =>
+        withSystem(each, true, (db) => db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'col_analytics_rollups'").get()) === undefined ? "no table yet" : undefined);
+    }
     await Promise.all(nodes.map((each) => each.stop()));
     const stamps = withSystem(gru1, true, (db) => db.prepare("SELECT _created_at, _updated_at FROM col_projects WHERE id = ?").get(project));
     const at = {
