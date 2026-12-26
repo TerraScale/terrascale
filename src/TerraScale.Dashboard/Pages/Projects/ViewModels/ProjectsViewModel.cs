@@ -133,7 +133,7 @@ public sealed class ProjectsViewModel(TimeProvider timeProvider)
                 new ProjectValidationFailed($"The name you typed does not match '{project.Name}'. Nothing was deleted."),
             ProjectInfo project => await DeleteConfirmedAsync(sdk, activeProjectId, project, cancellationToken),
             ApiFailure failure when failure is NotFound => AlreadyDeleted(activeProjectId, input.Target),
-            ApiFailure failure => new ProjectFailed(null, DashboardErrorMapper.Map(failure)),
+            ApiFailure failure => new ProjectFailed(null, DeleteRefusal(failure)),
         };
     }
 
