@@ -14,6 +14,7 @@ const repoRoot = path.resolve(import.meta.dirname, "..", "..", "..");
 const runnerDir = path.join(repoRoot, "src", "TerraScale.Functions.Runner", "bin", "Release", "net11.0");
 const windowSeconds = 2;
 const testSlots = 4;
+const inEffect = [[0, testSlots, 300], [1, testSlots / 2, 150], [2, 0, 150]] as const;
 const testLimits = {
   TS_FUNCTIONS_CAPACITY_SLOTS: String(testSlots), TS_FUNCTIONS_GUARD_P95_RATIO: "2", TS_FUNCTIONS_GUARD_P99_RATIO: "2",
   TS_FUNCTIONS_GUARD_P95_FLOOR_MS: "1000", TS_FUNCTIONS_GUARD_P99_FLOOR_MS: "1000", TS_FUNCTIONS_GUARD_PRESSURE_PERCENT: "10",
@@ -136,11 +137,11 @@ export async function functionsCapacityPhase(_ctx: Context, step: Step): Promise
   const slowdown = async (addedMs: number): Promise<void> => {
     equal((await internal.send("PUT", "/internal/functions-capacity/test/slowdown", { headers: peer, json: { addedMs } })).status, 204, "set the synthetic slowdown");
   };
-  const level = async (wanted: number, timeoutMs: number): Promise<JsonObject> =>
-    until(`guard level ${wanted}`, timeoutMs, async () => {
+  const level = async (wanted: 0 | 1 | 2, timeoutMs: number): Promise<JsonObject> =>
+    until(`guard level ${wanted} with its slots and CPU limit`, timeoutMs, async () => {
       const report = await capacity();
-      if (report["guardLevel"] === wanted) return report;
-      throw new Error(`guard ${JSON.stringify(report["guard"])}`);
+      equal([report["guardLevel"], report["effectiveSlots"], report["sentTotalCpuMilli"]], inEffect[wanted], `level, slots and CPU limit, guard ${JSON.stringify(report["guard"])}`);
+      return report;
     });
   let load: DatabaseLoad | undefined;
   try {
