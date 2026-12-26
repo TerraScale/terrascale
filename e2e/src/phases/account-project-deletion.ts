@@ -1,4 +1,4 @@
-import { randomBytes } from "node:crypto";
+import { createHash, randomBytes } from "node:crypto";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -39,8 +39,19 @@ const regularFilesIn = (dir: string, part: string): string[] =>
     .map((entry) => path.join(dir, entry))
     .filter((full) => full.toLowerCase().includes(part.toLowerCase()) && fs.statSync(full).isFile());
 
+function dbPathOf(node: ClusterNode, dbFile: AuthDbFile): string {
+  const dbsDir = path.join(node.spec.dataDir, "dbs");
+  const flat = path.join(dbsDir, dbFile);
+  if (fs.existsSync(flat)) {
+    return flat;
+  }
+  const key = dbFile.slice(0, -3);
+  const hex = createHash("sha256").update(key, "utf8").digest("hex");
+  return path.join(dbsDir, hex.slice(0, 2), hex.slice(2, 4), dbFile);
+}
+
 function withDb<T>(node: ClusterNode, dbFile: AuthDbFile, readOnly: boolean, use: (db: DatabaseSync) => T): T {
-  const db = new DatabaseSync(path.join(node.spec.dataDir, "dbs", dbFile), { readOnly });
+  const db = new DatabaseSync(dbPathOf(node, dbFile), { readOnly });
   try {
     db.exec("PRAGMA busy_timeout = 5000");
     return use(db);
