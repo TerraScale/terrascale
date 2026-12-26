@@ -3,6 +3,7 @@ using TerraScale.Server.Features.Auth;
 using TerraScale.Server.Features.Billing;
 using TerraScale.Server.Features.ContainerDeployments;
 using TerraScale.Server.Features.Hosting;
+using TerraScale.Server.Features.Projects.Deletion;
 using TerraScale.Server.Infrastructure;
 
 namespace TerraScale.Server.Features.Projects.Transfers;
@@ -41,6 +42,7 @@ internal static class TransferRegistration
         services.AddSingleton<TransferService>();
         services.AddSingleton<TransferSwitch>();
         services.AddHostedService<TransferWorker>();
+        services.AddHostedService<ProjectDeletionWorker>();
         services.AddHostedService<LateWriteReverter>();
         services.AddSingleton<InheritedAccess>();
         services.AddHostedService<KeyRevokeWorker>();

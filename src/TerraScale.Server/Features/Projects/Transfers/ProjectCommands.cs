@@ -127,7 +127,7 @@ public sealed class ProjectCommands(
         }
 
         var projectId = command.ProjectId!;
-        var deleted = await systemStore.DeleteProjectAsync(projectId, cancellationToken);
+        var deleted = await systemStore.BeginProjectDeletionAsync(projectId, cancellationToken);
         if (deleted is bool)
         {
             await transfers.CancelOpenForDeletedProjectAsync(projectId, command, cancellationToken);

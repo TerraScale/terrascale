@@ -56,6 +56,8 @@ public static class RealtimeRevocations
             SystemStore.ApiKeyLedgerCol when docId.StartsWith(SystemStore.RetiredEntryPrefix, StringComparison.Ordinal) =>
                 DataString(entry.Payload, SystemStore.LedgerKeyIdField) is { } keyId ? new RecheckKey(keyId) : new NoStreamEffect(),
             SystemStore.ApiKeysCol when update => new RecheckKey(docId),
+            SystemStore.ProjectsCol when update && DataString(entry.Payload, SystemStore.DeletingAtField) is { Length: > 0 } =>
+                new EndWatchers(RealtimeAdmission.WatchKey(SystemStore.ProjectsCol, docId), RealtimeEventTypes.Closed, "project_deleted"),
             ProjectTeamStore.MembersCollection when update => UserOrEveryone(DataString(entry.Payload, "user_id")),
             TransferStore.Collection when string.Equals(DataString(entry.Payload, "state"), TransferStates.Completed, StringComparison.Ordinal) =>
                 UserOrEveryone(DataString(entry.Payload, "from_user")),
