@@ -108,6 +108,7 @@ public sealed partial class ReplicationCoordinator : IDisposable, IClusterCopies
             engine.AddLocalCommitListener(OnLocalCommit),
             engine.AddRemoteApplyListener(OnRemoteApplied),
             engine.AddDatabaseOpenedListener(OnDatabaseOpened),
+            engine.AddDatabaseCreatedListener(OnDatabaseCreated),
             engine.AddDatabaseDeletedListener(OnDatabaseDeleted),
             engine.AddDatabaseRestoredListener(OnDatabaseRestored),
         ];

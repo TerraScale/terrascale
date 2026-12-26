@@ -168,6 +168,17 @@ public sealed partial class ReplicationCoordinator
         }
     }
 
+    private void OnDatabaseCreated(DatabaseCreatedEvent created)
+    {
+        if (!IsTenantKey(created.DatabaseKey))
+        {
+            return;
+        }
+
+        ClearUnfinished(created.DatabaseKey);
+        _index.NoteCreated(created.DatabaseKey);
+    }
+
     private void OnDatabaseDeleted(TerraScale.Engine.DatabaseDeletedEvent deleted)
     {
         NoteFetchDeleted(deleted.DatabaseKey);

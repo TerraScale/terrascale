@@ -231,7 +231,21 @@ public sealed partial class ReplicationChangeIndex : IDisposable
         MarkDirty(entry);
     }
 
-    public void Remove(string databaseKey)
+    public void NoteCreated(string databaseKey)
+    {
+        NoteChange(databaseKey, []);
+        if (_rows.TryGetValue(databaseKey, out var entry))
+        {
+            Volatile.Write(ref entry.CreatedAt, Interlocked.Increment(ref _changes));
+        }
+    }
+
+    public bool CreatedSince(string databaseKey, long readAt) =>
+        _rows.TryGetValue(databaseKey, out var entry) && Volatile.Read(ref entry.CreatedAt) > readAt;
+
+    public void Remove(string databaseKey) => Remove(databaseKey, long.MaxValue);
+
+    public void Remove(string databaseKey, long readAt)
     {
         if (!_rows.TryGetValue(databaseKey, out var entry))
         {
@@ -240,6 +254,11 @@ public sealed partial class ReplicationChangeIndex : IDisposable
 
         lock (entry.Gate)
         {
+            if (entry.ChangedAt > readAt)
+            {
+                return;
+            }
+
             entry.LastSeq = 0;
             entry.MaxHlc = 0;
             entry.RestoreEpoch = 0;
@@ -543,6 +562,7 @@ public sealed partial class ReplicationChangeIndex : IDisposable
         public long Generation;
         public long ChangedAt;
         public long ReplacedAt;
+        public long CreatedAt;
         public bool Cold;
         public bool Held;
         public bool Removed;

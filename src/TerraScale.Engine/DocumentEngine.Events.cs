@@ -9,6 +9,8 @@ public sealed record DatabaseOpenedEvent(string DatabaseKey, bool Hydrated);
 
 public sealed record DatabaseDeletedEvent(string DatabaseKey, long Hlc, bool Remote);
 
+public sealed record DatabaseCreatedEvent(string DatabaseKey);
+
 public sealed record DatabaseRestoredEvent(string DatabaseKey, long RestoreEpoch, long LastSeq);
 
 public sealed record ListenerFault(Delegate Listener, string DatabaseKey, Exception Exception);
@@ -21,6 +23,7 @@ public sealed partial class DocumentEngine
     private Action<CommittedOpBatch>[] _localCommitListeners = [];
     private Action<CommittedOpBatch>[] _remoteApplyListeners = [];
     private Action<DatabaseOpenedEvent>[] _openedListeners = [];
+    private Action<DatabaseCreatedEvent>[] _createdListeners = [];
     private Action<DatabaseDeletedEvent>[] _deletedListeners = [];
     private Action<DatabaseRestoredEvent>[] _restoredListeners = [];
 
@@ -36,6 +39,9 @@ public sealed partial class DocumentEngine
 
     public IDisposable AddDatabaseOpenedListener(Action<DatabaseOpenedEvent> listener) =>
         Subscribe(ref _openedListeners, listener);
+
+    public IDisposable AddDatabaseCreatedListener(Action<DatabaseCreatedEvent> listener) =>
+        Subscribe(ref _createdListeners, listener);
 
     public IDisposable AddDatabaseDeletedListener(Action<DatabaseDeletedEvent> listener) =>
         Subscribe(ref _deletedListeners, listener);

@@ -64,7 +64,7 @@ public sealed partial class SystemStore
     {
         using var lease = await AcquireDatabaseLifecycleGateAsync(projectId, name, cancellationToken);
         return await GetDatabaseByNameSlowAsync(projectId, name, cancellationToken) is SystemNotFound
-            && await engine.DiscardLocalCopyAsync(ProjectDbKey(projectId, name), cancellationToken) is LocalCopyDiscarded;
+            && await engine.DiscardLocalCopyAsync(ProjectDbKey(projectId, name), static () => true, cancellationToken) is LocalCopyDiscarded;
     }
 
     private DatabaseDeleteOutcome AnnounceDatabaseRemoval(DatabaseInfo info)

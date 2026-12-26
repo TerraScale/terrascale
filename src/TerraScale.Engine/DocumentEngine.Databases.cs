@@ -14,7 +14,9 @@ public readonly record struct LocalCopyDiscarded(string DatabaseKey);
 
 public readonly record struct LocalCopyBusy(string DatabaseKey, int ActiveReaders);
 
-public readonly union DiscardLocalCopyOutcome(LocalCopyDiscarded, LocalCopyBusy, StorageFailure);
+public readonly record struct LocalCopyKept(string DatabaseKey);
+
+public readonly union DiscardLocalCopyOutcome(LocalCopyDiscarded, LocalCopyKept, LocalCopyBusy, StorageFailure);
 
 public sealed partial class DocumentEngine
 {
@@ -44,7 +46,7 @@ public sealed partial class DocumentEngine
         var path = DatabasePath(databaseKey);
         if (_hot.IsHot(databaseKey) || File.Exists(path))
         {
-            return new DbAlreadyLocal(databaseKey);
+            return AnnounceCreated(databaseKey, deletesSeen, new DbAlreadyLocal(databaseKey));
         }
 
         if (EnsureParentDirectory(path) is { } directoryFailure)
@@ -61,13 +63,23 @@ public sealed partial class DocumentEngine
         };
         return booted switch
         {
-            SqliteConnection conn => await CloseCreatedAsync(conn, databaseKey).ConfigureAwait(false),
+            SqliteConnection conn => AnnounceCreated(databaseKey, deletesSeen, await CloseCreatedAsync(conn, databaseKey).ConfigureAwait(false)),
             SqliteBusy b => new StorageFailure(b.Detail),
             SqliteStorageFailure f => new StorageFailure(f.Detail),
         };
     }
 
-    public async ValueTask<DiscardLocalCopyOutcome> DiscardLocalCopyAsync(string databaseKey, CancellationToken cancellationToken = default)
+    private CreateEmptyDatabaseOutcome AnnounceCreated(string databaseKey, long? deletesSeen, CreateEmptyDatabaseOutcome created)
+    {
+        if (deletesSeen is null)
+        {
+            Raise(Volatile.Read(ref _createdListeners), databaseKey, new DatabaseCreatedEvent(databaseKey));
+        }
+
+        return created;
+    }
+
+    public async ValueTask<DiscardLocalCopyOutcome> DiscardLocalCopyAsync(string databaseKey, Func<bool> stillUnwanted, CancellationToken cancellationToken = default)
     {
         if (!Identifiers.IsValidDatabaseKey(databaseKey) || IsPlatformDatabaseKey(databaseKey))
         {
@@ -75,6 +87,11 @@ public sealed partial class DocumentEngine
         }
 
         await using var lease = await _gates.AcquireAsync(databaseKey, cancellationToken).ConfigureAwait(false);
+        if (!stillUnwanted())
+        {
+            return new LocalCopyKept(databaseKey);
+        }
+
         var exclusive = await BeginExclusiveAsync(databaseKey, cancellationToken).ConfigureAwait(false);
         if (!exclusive.Acquired)
         {

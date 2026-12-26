@@ -153,49 +153,49 @@ public sealed partial class ReplicationCoordinator
 
     private async ValueTask<ReadGateOutcome> FetchMissingAsync(string databaseKey, CancellationToken cancellationToken)
     {
+        var startedAt = _index.Changes;
         var recorded = await CheckRecordedAsync(databaseKey, cancellationToken);
         return recorded switch
         {
-            DatabaseRecorded record => await FetchRecordedAsync(record, cancellationToken),
-            DatabaseUnrecorded => await ForgetUnrecordedAsync(databaseKey, cancellationToken),
+            DatabaseRecorded record => await FetchRecordedAsync(record, startedAt, cancellationToken),
+            DatabaseUnrecorded => await ForgetUnrecordedAsync(databaseKey, startedAt, cancellationToken),
             StorageFailure => new GateUnavailable(databaseKey),
         };
     }
 
-    private async ValueTask<ReadGateOutcome> ForgetUnrecordedAsync(string databaseKey, CancellationToken cancellationToken)
+    private async ValueTask<ReadGateOutcome> ForgetUnrecordedAsync(string databaseKey, long startedAt, CancellationToken cancellationToken)
     {
         _refusedPushes.TryRemove(databaseKey, out _);
-        if (_unfinished.Contains(databaseKey) && !await DiscardUnfinishedAsync(databaseKey, cancellationToken))
+        if (_unfinished.Contains(databaseKey) && !await DiscardUnfinishedAsync(databaseKey, startedAt, cancellationToken))
         {
             return new GateCatchingUp(databaseKey);
         }
 
-        _index.Remove(databaseKey);
+        _index.Remove(databaseKey, startedAt);
         return new GateOpen(databaseKey);
     }
 
-    private async ValueTask<ReadGateOutcome> FetchRecordedAsync(DatabaseRecorded record, CancellationToken cancellationToken)
+    private async ValueTask<ReadGateOutcome> FetchRecordedAsync(DatabaseRecorded record, long startedAt, CancellationToken cancellationToken)
     {
         var databaseKey = record.DatabaseKey;
         if (!DatabaseRegions.AllowsRegion(record.Regions, _config.Region))
         {
-            return await ForgetUnrecordedAsync(databaseKey, cancellationToken);
+            return await ForgetUnrecordedAsync(databaseKey, startedAt, cancellationToken);
         }
 
         if (_unfinished.RecordOf(databaseKey) is { } markedFor
             && !MarkedFor(markedFor, record)
-            && !await DiscardUnfinishedAsync(databaseKey, cancellationToken))
+            && !await DiscardUnfinishedAsync(databaseKey, startedAt, cancellationToken))
         {
             return new GateCatchingUp(databaseKey);
         }
 
         if (!_unfinished.Contains(databaseKey))
         {
-            var readAt = _index.Changes;
             var cold = await CheckLocalColdAsync(databaseKey, cancellationToken);
             var localCold = cold switch
             {
-                LocalColdDatabase found => (ReadGateOutcome?)await ServeLocalColdAsync(found, readAt, cancellationToken),
+                LocalColdDatabase found => (ReadGateOutcome?)await ServeLocalColdAsync(found, startedAt, cancellationToken),
                 LocalNotCold => null,
                 StorageFailure => new GateUnavailable(databaseKey),
             };
@@ -209,7 +209,7 @@ public sealed partial class ReplicationCoordinator
         _fetchDeletes[databaseKey] = deletes;
         try
         {
-            return await FetchFromPeersAsync(record, deletes, cancellationToken);
+            return await FetchFromPeersAsync(record, startedAt, deletes, cancellationToken);
         }
         finally
         {
@@ -223,7 +223,7 @@ public sealed partial class ReplicationCoordinator
         return await CatchUpHeldAsync(found.DatabaseKey, cancellationToken);
     }
 
-    private async ValueTask<ReadGateOutcome> FetchFromPeersAsync(DatabaseRecorded record, StrongBox<int> deletes, CancellationToken cancellationToken)
+    private async ValueTask<ReadGateOutcome> FetchFromPeersAsync(DatabaseRecorded record, long startedAt, StrongBox<int> deletes, CancellationToken cancellationToken)
     {
         var databaseKey = record.DatabaseKey;
         var peers = FilterPeersForRegions(_discovery.GetPeers(), record.Regions);
@@ -234,7 +234,7 @@ public sealed partial class ReplicationCoordinator
             asks[i] = AskHoldsAsync(peers[i], databaseKey, abandon.Token);
         }
 
-        var run = new FetchRun(record, _timeProvider.GetTimestamp());
+        var run = new FetchRun(record, startedAt, _timeProvider.GetTimestamp());
         await foreach (var finished in Task.WhenEach(asks).WithCancellation(cancellationToken))
         {
             var answer = await finished;
@@ -339,8 +339,8 @@ public sealed partial class ReplicationCoordinator
         {
             DatabaseRecorded same when sameIncarnation && string.Equals(same.RecordId, run.Record.RecordId, StringComparison.Ordinal) =>
                 await AdoptFetchedAsync(databaseKey, run, deletesSeen, cancellationToken),
-            DatabaseRecorded => await RestartAfterDiscardAsync(databaseKey, cancellationToken),
-            DatabaseUnrecorded => await ForgetUnrecordedAsync(databaseKey, cancellationToken),
+            DatabaseRecorded => await RestartAfterDiscardAsync(databaseKey, run.ChangesSeen, cancellationToken),
+            DatabaseUnrecorded => await ForgetUnrecordedAsync(databaseKey, run.ChangesSeen, cancellationToken),
             StorageFailure => new GateUnavailable(databaseKey),
         };
     }
@@ -375,9 +375,9 @@ public sealed partial class ReplicationCoordinator
         };
     }
 
-    private async ValueTask<ReadGateOutcome> RestartAfterDiscardAsync(string databaseKey, CancellationToken cancellationToken)
+    private async ValueTask<ReadGateOutcome> RestartAfterDiscardAsync(string databaseKey, long startedAt, CancellationToken cancellationToken)
     {
-        await DiscardUnfinishedAsync(databaseKey, cancellationToken);
+        await DiscardUnfinishedAsync(databaseKey, startedAt, cancellationToken);
         return new GateCatchingUp(databaseKey);
     }
 
@@ -392,7 +392,7 @@ public sealed partial class ReplicationCoordinator
             }
 
             var onlyCopy = string.Equals(_unfinished.RecordOf(databaseKey), UnfinishedCopies.UnknownRecord, StringComparison.Ordinal);
-            return !onlyCopy && _unfinished.Contains(databaseKey) && !await DiscardUnfinishedAsync(databaseKey, cancellationToken)
+            return !onlyCopy && _unfinished.Contains(databaseKey) && !await DiscardUnfinishedAsync(databaseKey, run.ChangesSeen, cancellationToken)
                 ? new GateCatchingUp(databaseKey)
                 : await AdoptUnheldAsync(run, cancellationToken);
         }
@@ -416,17 +416,21 @@ public sealed partial class ReplicationCoordinator
             DatabaseRecorded same when string.Equals(same.RecordId, run.Record.RecordId, StringComparison.Ordinal) =>
                 await AdoptFetchedAsync(databaseKey, run, deletesSeen, cancellationToken),
             DatabaseRecorded => new GateCatchingUp(databaseKey),
-            DatabaseUnrecorded => await ForgetUnrecordedAsync(databaseKey, cancellationToken),
+            DatabaseUnrecorded => await ForgetUnrecordedAsync(databaseKey, run.ChangesSeen, cancellationToken),
             StorageFailure => new GateUnavailable(databaseKey),
         };
     }
 
-    private async ValueTask<bool> DiscardUnfinishedAsync(string databaseKey, CancellationToken cancellationToken)
+    private async ValueTask<bool> DiscardUnfinishedAsync(string databaseKey, long startedAt, CancellationToken cancellationToken)
     {
-        var discarded = await _engine.DiscardLocalCopyAsync(databaseKey, cancellationToken);
+        var discarded = await _engine.DiscardLocalCopyAsync(
+            databaseKey,
+            () => _unfinished.Contains(databaseKey) && !_index.CreatedSince(databaseKey, startedAt),
+            cancellationToken);
         var removed = discarded switch
         {
             LocalCopyDiscarded => true,
+            LocalCopyKept => KeepMadeHere(databaseKey, startedAt),
             LocalCopyBusy => false,
             StorageFailure => false,
         };
@@ -435,15 +439,26 @@ public sealed partial class ReplicationCoordinator
             return false;
         }
 
-        _index.Remove(databaseKey);
-        var cleared = _unfinished.Clear(databaseKey);
+        _index.Remove(databaseKey, startedAt);
         LogUnfinishedDiscarded(_logger, databaseKey);
-        return cleared switch
-        {
-            UnfinishedRecorded => true,
-            UnfinishedWriteFailed failed => LogUnfinishedFailed(databaseKey, failed.Detail),
-        };
+        return ClearUnfinished(databaseKey);
     }
+
+    private bool KeepMadeHere(string databaseKey, long startedAt)
+    {
+        if (_index.CreatedSince(databaseKey, startedAt))
+        {
+            ClearUnfinished(databaseKey);
+        }
+
+        return false;
+    }
+
+    private bool ClearUnfinished(string databaseKey) => _unfinished.Clear(databaseKey) switch
+    {
+        UnfinishedRecorded => true,
+        UnfinishedWriteFailed failed => LogUnfinishedFailed(databaseKey, failed.Detail),
+    };
 
     private async Task<PeerHoldAnswer> AskHoldsAsync(PeerDescriptor peer, string databaseKey, CancellationToken abandon)
     {
@@ -536,13 +551,7 @@ public sealed partial class ReplicationCoordinator
         }
 
         NoteFetchBehind(found, run);
-        var cleared = _unfinished.Clear(databaseKey);
-        var complete = cleared switch
-        {
-            UnfinishedRecorded => true,
-            UnfinishedWriteFailed failed => LogUnfinishedFailed(databaseKey, failed.Detail),
-        };
-        return complete ? Adopted(found, readAt) : new GateUnavailable(databaseKey);
+        return ClearUnfinished(databaseKey) ? Adopted(found, readAt) : new GateUnavailable(databaseKey);
     }
 
     private ReadGateOutcome Adopted(DatabaseReplicationSummary found, long readAt)
@@ -590,9 +599,11 @@ public sealed partial class ReplicationCoordinator
 
     private readonly record struct PeerSystemSeen(long Seq, long At);
 
-    private sealed class FetchRun(DatabaseRecorded record, long startedAt)
+    private sealed class FetchRun(DatabaseRecorded record, long changesSeen, long startedAt)
     {
         public DatabaseRecorded Record { get; } = record;
+
+        public long ChangesSeen { get; } = changesSeen;
 
         public long StartedAt { get; } = startedAt;
 
