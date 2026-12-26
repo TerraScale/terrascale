@@ -18,13 +18,13 @@ const collections = 3;
 
 const delay = (ms: number): Promise<void> => new Promise((resolve) => setTimeout(resolve, ms));
 
-async function eventually(label: string, timeoutMs: number, probe: () => string | undefined, meanwhile: () => Promise<void> = () => delay(200)): Promise<void> {
+async function eventually(label: string, timeoutMs: number, probe: () => string | undefined | Promise<string | undefined>, meanwhile: () => Promise<void> = () => delay(200)): Promise<void> {
   const deadline = Date.now() + timeoutMs;
-  let last = probe();
+  let last = await probe();
   while (last !== undefined) {
     ok(Date.now() < deadline, `${label}: ${last}`);
     await meanwhile();
-    last = probe();
+    last = await probe();
   }
 }
 
@@ -195,6 +195,52 @@ async function runDatabaseLifecycle(root: string, nodes: ClusterNode[], step: St
     for (const each of nodes) {
       await eventually(`files on ${each.spec.name}`, 20_000, () => filesOf(each, `${project}_asked`).join(", ") || undefined);
     }
+  });
+
+  await step("the first collection of a new database that others ask for reaches every server", async () => {
+    const made: string[] = [];
+    for (let round = 0; round < 12; round++) {
+      await Promise.all(Array.from({ length: 8 }, async (_, i) => {
+        const name = `early${round}_${i}`;
+        const url = `${base}/${name}`;
+        const maker = i % nodes.length;
+        let asking = true;
+        const askers = nodes.map(async (_, asked) => {
+          while (asking) {
+            await at(asked).get(`${url}/collections`, { token });
+            await delay(2);
+          }
+        });
+        try {
+          expectJson(await at(maker).post(base, { name, regions: ["gru", "fra"] }, { token }), 201, `create ${name}`);
+          await eventually(`the first collection of ${name}`, 20_000, async () => {
+            const { status } = await at(maker).post(`${url}/collections`, { name: "c", mode: "Schemaless" }, { token });
+            return status === 201 || status === 409 ? undefined : `status ${status}`;
+          });
+          await delay(60);
+        } finally {
+          asking = false;
+          await Promise.all(askers);
+        }
+        made.push(name);
+      }));
+    }
+    for (const [index, each] of nodes.entries()) {
+      await eventually(`first collections on ${each.spec.name}`, 20_000, async () => {
+        const missing: string[] = [];
+        for (const name of made) {
+          if ((await at(index).get(`${base}/${name}/collections/c`, { token })).status !== 200) {
+            missing.push(name);
+          }
+        }
+        return missing.join(", ") || undefined;
+      });
+    }
+    await Promise.all(Array.from({ length: 8 }, async () => {
+      for (let name = made.pop(); name !== undefined; name = made.pop()) {
+        expectStatus(await at(0).delete(`${base}/${name}`, { token }), 200, `delete ${name}`);
+      }
+    }));
   });
 
   await step("a server killed right after the answer finishes the delete when it starts again", async () => {

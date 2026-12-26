@@ -59,6 +59,7 @@ public sealed partial class ReplicationChangeIndex : IDisposable
     private readonly Dictionary<string, ChangeIndexPeer> _peers = new(StringComparer.Ordinal);
     private readonly HashSet<string> _dirtyPeers = new(StringComparer.Ordinal);
     private Action<string>? _behindCleared;
+    private long _changes;
     private int _ready;
     private int _fenceHeld;
     private int _closed;
@@ -72,6 +73,8 @@ public sealed partial class ReplicationChangeIndex : IDisposable
     public long DurableGeneration => Interlocked.Read(ref _durableGeneration);
 
     public ChangeIndexMark Mark => new(Incarnation, DurableGeneration, Ready);
+
+    public long Changes => Interlocked.Read(ref _changes);
 
     public int BehindCount => _behindKeys.Count;
 
@@ -101,6 +104,7 @@ public sealed partial class ReplicationChangeIndex : IDisposable
             }
 
             wanted = NoteOrigins(entry, entries);
+            entry.ChangedAt = Interlocked.Increment(ref _changes);
             entry.Cold = false;
             entry.Held = true;
             entry.Removed = false;
@@ -117,12 +121,28 @@ public sealed partial class ReplicationChangeIndex : IDisposable
         long restoreEpoch,
         IReadOnlyList<PeerCursor>? cursors,
         IReadOnlyDictionary<string, long>? origins,
-        bool cold)
+        bool cold,
+        long readAt)
     {
         var entry = _rows.GetOrAdd(databaseKey, static key => new Entry(key));
         int? wanted;
         lock (entry.Gate)
         {
+            if (entry.ReplacedAt > readAt)
+            {
+                return;
+            }
+
+            if (entry.ChangedAt > readAt)
+            {
+                cold = false;
+                if (entry.RestoreEpoch == restoreEpoch)
+                {
+                    lastSeq = Math.Max(lastSeq, entry.LastSeq);
+                    maxHlc = Math.Max(maxHlc, entry.MaxHlc);
+                }
+            }
+
             var sameCursors = SameCursors(entry.Cursors, cursors);
             var sameOrigins = AdoptOrigins(entry, cold ? null : origins, cold || entry.RestoreEpoch != restoreEpoch || entry.Removed);
             if (entry.Held && !entry.Removed && entry.LastSeq == lastSeq && entry.MaxHlc == maxHlc
@@ -184,6 +204,7 @@ public sealed partial class ReplicationChangeIndex : IDisposable
             entry.Cursors = null;
             wanted = ForgetOrigins(entry);
             entry.OriginsRequested = true;
+            entry.ReplacedAt = Interlocked.Increment(ref _changes);
         }
 
         MarkDirty(entry);
@@ -228,6 +249,7 @@ public sealed partial class ReplicationChangeIndex : IDisposable
             entry.Removed = true;
             ForgetOrigins(entry);
             SetBehindLocked(entry, []);
+            entry.ReplacedAt = Interlocked.Increment(ref _changes);
         }
 
         MarkDirty(entry);
@@ -519,6 +541,8 @@ public sealed partial class ReplicationChangeIndex : IDisposable
         public long MaxHlc;
         public long RestoreEpoch;
         public long Generation;
+        public long ChangedAt;
+        public long ReplacedAt;
         public bool Cold;
         public bool Held;
         public bool Removed;

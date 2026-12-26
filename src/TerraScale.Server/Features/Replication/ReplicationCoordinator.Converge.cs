@@ -559,10 +559,11 @@ public sealed partial class ReplicationCoordinator
                 new ParallelOptions { MaxDegreeOfParallelism = Math.Clamp(Environment.ProcessorCount, 1, 8), CancellationToken = cancellationToken },
                 async (databaseKey, token) =>
                 {
+                    var readAt = _index.Changes;
                     var summary = await _engine.GetHeldReplicationSummaryAsync(databaseKey, token);
                     var failed = summary switch
                     {
-                        DatabaseReplicationSummary found => NoteHeld(found),
+                        DatabaseReplicationSummary found => NoteHeld(found, readAt),
                         StorageFailure failure => NoteUnreadable(databaseKey, failure),
                     };
                     Interlocked.Add(ref unreadable, failed);
@@ -579,9 +580,9 @@ public sealed partial class ReplicationCoordinator
         _index.MarkReady();
     }
 
-    private int NoteHeld(DatabaseReplicationSummary summary)
+    private int NoteHeld(DatabaseReplicationSummary summary, long readAt)
     {
-        _index.NoteState(summary.DatabaseKey, summary.LastSeq, summary.MaxHlc, summary.RestoreEpoch, summary.PeerCursors, summary.Origins, cold: false);
+        _index.NoteState(summary.DatabaseKey, summary.LastSeq, summary.MaxHlc, summary.RestoreEpoch, summary.PeerCursors, summary.Origins, cold: false, readAt);
         return 0;
     }
 
@@ -601,6 +602,7 @@ public sealed partial class ReplicationCoordinator
         string? after = null;
         while (true)
         {
+            var readAt = _index.Changes;
             var listed = await lister(after, cancellationToken);
             var page = listed switch
             {
@@ -616,7 +618,7 @@ public sealed partial class ReplicationCoordinator
             {
                 if (IsTenantKey(page[i].DatabaseKey) && held.Add(page[i].DatabaseKey))
                 {
-                    _index.NoteState(page[i].DatabaseKey, page[i].LastSeq, page[i].MaxHlc, page[i].RestoreEpoch, null, null, cold: true);
+                    _index.NoteState(page[i].DatabaseKey, page[i].LastSeq, page[i].MaxHlc, page[i].RestoreEpoch, null, null, cold: true, readAt);
                 }
             }
 

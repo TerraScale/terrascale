@@ -191,10 +191,11 @@ public sealed partial class ReplicationCoordinator
 
         if (!_unfinished.Contains(databaseKey))
         {
+            var readAt = _index.Changes;
             var cold = await CheckLocalColdAsync(databaseKey, cancellationToken);
             var localCold = cold switch
             {
-                LocalColdDatabase found => (ReadGateOutcome?)await ServeLocalColdAsync(found, cancellationToken),
+                LocalColdDatabase found => (ReadGateOutcome?)await ServeLocalColdAsync(found, readAt, cancellationToken),
                 LocalNotCold => null,
                 StorageFailure => new GateUnavailable(databaseKey),
             };
@@ -216,9 +217,9 @@ public sealed partial class ReplicationCoordinator
         }
     }
 
-    private async ValueTask<ReadGateOutcome> ServeLocalColdAsync(LocalColdDatabase found, CancellationToken cancellationToken)
+    private async ValueTask<ReadGateOutcome> ServeLocalColdAsync(LocalColdDatabase found, long readAt, CancellationToken cancellationToken)
     {
-        _index.NoteState(found.DatabaseKey, found.LastSeq, found.MaxHlc, found.RestoreEpoch, null, null, cold: true);
+        _index.NoteState(found.DatabaseKey, found.LastSeq, found.MaxHlc, found.RestoreEpoch, null, null, cold: true, readAt);
         return await CatchUpHeldAsync(found.DatabaseKey, cancellationToken);
     }
 
@@ -522,6 +523,7 @@ public sealed partial class ReplicationCoordinator
             }
         }
 
+        var readAt = _index.Changes;
         var summary = await _engine.GetHeldReplicationSummaryAsync(databaseKey, cancellationToken);
         var found = summary switch
         {
@@ -540,12 +542,12 @@ public sealed partial class ReplicationCoordinator
             UnfinishedRecorded => true,
             UnfinishedWriteFailed failed => LogUnfinishedFailed(databaseKey, failed.Detail),
         };
-        return complete ? Adopted(found) : new GateUnavailable(databaseKey);
+        return complete ? Adopted(found, readAt) : new GateUnavailable(databaseKey);
     }
 
-    private ReadGateOutcome Adopted(DatabaseReplicationSummary found)
+    private ReadGateOutcome Adopted(DatabaseReplicationSummary found, long readAt)
     {
-        NoteHeld(found);
+        NoteHeld(found, readAt);
         NoteRefusedPushes(found.DatabaseKey, ToRow(found));
         RecordCatchUp(found.DatabaseKey, caughtUp: true);
         return _index.Peek(found.DatabaseKey).Behind.Length == 0 ? new GateOpen(found.DatabaseKey) : new GateStale(found.DatabaseKey);

@@ -158,10 +158,11 @@ internal static partial class ReplicationPushApplier
                 maxHlc);
         }
 
+        var readAt = coordinator.IndexChanges;
         var summary = await engine.GetReplicationSummaryAsync(databaseKey, cancellationToken);
         return summary switch
         {
-            DatabaseReplicationSummary found => ToResponse(coordinator, config, found, result),
+            DatabaseReplicationSummary found => ToResponse(coordinator, config, found, readAt, result),
             StorageFailure failure => new PushApplyError(StatusCodes.Status500InternalServerError, "storage_error", failure.Detail),
         };
     }
@@ -170,9 +171,10 @@ internal static partial class ReplicationPushApplier
         ReplicationCoordinator coordinator,
         ReplicationConfig config,
         DatabaseReplicationSummary found,
+        long readAt,
         ApplyRemoteBatchResult result)
     {
-        coordinator.NoteHeldSummary(found);
+        coordinator.NoteHeldSummary(found, readAt);
         return new ReplicationPushResponse(
             config.NodeId,
             found.DatabaseKey,

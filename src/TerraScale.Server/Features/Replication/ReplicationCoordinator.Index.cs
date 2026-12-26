@@ -168,7 +168,9 @@ public sealed partial class ReplicationCoordinator
         return false;
     }
 
-    public void NoteHeldSummary(DatabaseReplicationSummary summary)
+    public long IndexChanges => _index.Changes;
+
+    public void NoteHeldSummary(DatabaseReplicationSummary summary, long readAt)
     {
         if (string.Equals(summary.DatabaseKey, SystemStore.SystemDb, StringComparison.Ordinal))
         {
@@ -178,7 +180,7 @@ public sealed partial class ReplicationCoordinator
 
         if (IsTenantKey(summary.DatabaseKey) && !_unfinished.Contains(summary.DatabaseKey) && _engine.DatabaseExists(summary.DatabaseKey))
         {
-            NoteHeld(summary);
+            NoteHeld(summary, readAt);
         }
     }
 
@@ -195,6 +197,7 @@ public sealed partial class ReplicationCoordinator
             return new PeersUnconfirmed($"The local copy of {databaseKey} is an unfinished fetch.");
         }
 
+        var readAt = _index.Changes;
         var local = await _engine.GetHeldReplicationSummaryAsync(databaseKey, cancellationToken);
         var summary = local switch
         {
@@ -206,7 +209,7 @@ public sealed partial class ReplicationCoordinator
             return new PeersUnconfirmed($"The local replication summary of {databaseKey} is unreadable.");
         }
 
-        NoteHeldSummary(summary);
+        NoteHeldSummary(summary, readAt);
         if (summary.LastSeq <= 0)
         {
             return new PeersConfirmed(summary.LastSeq);
