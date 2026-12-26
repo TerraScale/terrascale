@@ -67,7 +67,7 @@ public sealed partial class SystemStore
         {
             StoredDocument doc => await ReadKeyLedgerAsync(doc.Id, null, cancellationToken) switch
             {
-                ApiKeyLedgerState state => authCache.RememberTokenSigner(keyId, new TokenSigner(ToCachedApiKey(doc, state.LastUsedAt), !state.Revoked), epoch),
+                ApiKeyLedgerState state => await RememberProjectSignerAsync(doc, state, epoch, cancellationToken),
                 SystemStorageError => new UnauthorizedCaller("Auth storage unavailable."),
             },
             DocumentNotFound => authCache.RememberTokenSigner(keyId, new TokenSigner(InactiveSigner(keyId), Active: false), epoch),
@@ -76,6 +76,13 @@ public sealed partial class SystemStore
             StorageFailure => new UnauthorizedCaller("Auth storage unavailable."),
         };
     }
+
+    private async ValueTask<TokenSignerOutcome> RememberProjectSignerAsync(StoredDocument doc, ApiKeyLedgerState state, AuthCacheEpoch epoch, CancellationToken cancellationToken) =>
+        await ReadKeyProjectAsync(GetString(doc, "project_id"), cancellationToken) switch
+        {
+            bool live => authCache.RememberTokenSigner(doc.Id, new TokenSigner(ToCachedApiKey(doc, state.LastUsedAt), live && !state.Revoked), epoch),
+            SystemStorageError => new UnauthorizedCaller("Auth storage unavailable."),
+        };
 
     private static CachedApiKey InactiveSigner(string keyId) =>
         new(keyId, string.Empty, string.Empty, ApiKeyScopes.None, null, null, null);

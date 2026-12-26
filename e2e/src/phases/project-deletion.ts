@@ -60,6 +60,39 @@ function withSystem<T>(node: ClusterNode, readOnly: boolean, use: (db: DatabaseS
   }
 }
 
+const holdKeyPurge = (node: ClusterNode): void => withSystem(node, false, (db) => {
+  db.exec("CREATE TRIGGER e2e_hold_key_purge BEFORE DELETE ON col_api_keys BEGIN SELECT RAISE(ABORT, 'key purge held'); END");
+});
+
+const releaseKeyPurge = (node: ClusterNode): void => withSystem(node, false, (db) => {
+  db.exec("DROP TRIGGER e2e_hold_key_purge");
+});
+
+const holdDeletionMark = (node: ClusterNode): void => withSystem(node, false, (db) => {
+  db.exec("CREATE TRIGGER e2e_hold_mark_insert BEFORE INSERT ON col_projects WHEN NEW.f_deleting_at IS NOT NULL BEGIN SELECT RAISE(IGNORE); END");
+  db.exec("CREATE TRIGGER e2e_hold_mark_update BEFORE UPDATE ON col_projects WHEN NEW.f_deleting_at IS NOT NULL BEGIN SELECT RAISE(IGNORE); END");
+});
+
+const releaseDeletionMark = (node: ClusterNode): void => withSystem(node, false, (db) => {
+  db.exec("DROP TRIGGER e2e_hold_mark_insert");
+  db.exec("DROP TRIGGER e2e_hold_mark_update");
+});
+
+const keyRowsOf = (node: ClusterNode, projectId: string): number => withSystem(node, true, (db) =>
+  num(db.prepare("SELECT COUNT(*) AS n FROM col_api_keys WHERE f_project_id = ?").get(projectId)?.["n"], "key rows"));
+
+async function keyStatus(client: HttpClient, projectId: string, token: string): Promise<number> {
+  return (await client.get(`/projects/${projectId}/databases`, { token })).status;
+}
+
+async function keyWorks(client: HttpClient, projectId: string, token: string, label: string): Promise<void> {
+  equal(await keyStatus(client, projectId, token), 200, `${label} on ${client.baseUrl}`);
+}
+
+async function keyRefused(client: HttpClient, projectId: string, token: string, label: string): Promise<void> {
+  equal(await keyStatus(client, projectId, token), 401, `${label} on ${client.baseUrl}`);
+}
+
 const historyOf = (db: DatabaseSync, projectId: string): number =>
   num(db.prepare("SELECT COUNT(*) AS n FROM col_analytics_rollups WHERE f_project_id = ?").get(projectId)?.["n"], "history rows");
 
@@ -131,9 +164,10 @@ async function runProjectDeletion(root: string, nodes: ClusterNode[], step: Step
     fs.mkdirSync(dataDir, { recursive: true });
     nodes.push(new ClusterNode(resolveServerBinary(), resolveDotnetRoot(), { name, region, port: port(i * 2), internalPort: port(i * 2 + 1), dataDir, env: { ...shared, TS_INTERNAL_PORT: String(port(i * 2 + 1)) } }));
   });
-  const [gru1, , fra1] = nodes;
-  ok(gru1 !== undefined && fra1 !== undefined, "three servers");
+  const [gru1, gru2, fra1] = nodes;
+  ok(gru1 !== undefined && gru2 !== undefined && fra1 !== undefined, "three servers");
   const authority = new HttpClient(gru1.url);
+  const neighbor = new HttpClient(gru2.url);
   const europe = new HttpClient(fra1.url);
   const clients = nodes.map((node) => new HttpClient(node.url));
   const startAll = async (): Promise<void> => {
@@ -149,6 +183,19 @@ async function runProjectDeletion(root: string, nodes: ClusterNode[], step: Step
   let session = "";
   let project = "";
   let key = "";
+  let coldKey = "";
+  let personal = "";
+  let personalKey = "";
+  const createKey = async (projectId: string, name: string): Promise<string> =>
+    str(expectJson(await authority.post(`/projects/${projectId}/keys`, { name, scopes }, { token: session }), 201, `create key ${name}`)["secret"], `api key ${name}`);
+  const keyReaches = async (projectId: string, token: string, label: string): Promise<void> => {
+    for (const each of clients) {
+      await eventually(`${label} reaches ${each.baseUrl}`, 60_000, async () => {
+        const seen = await keyStatus(each, projectId, token);
+        return seen === 200 ? undefined : `${seen}`;
+      });
+    }
+  };
   const createProject = async (name: string): Promise<string> => {
     const deadline = Date.now() + 60_000;
     let answer = await authority.post("/projects", { name }, { token: session });
@@ -173,10 +220,12 @@ async function runProjectDeletion(root: string, nodes: ClusterNode[], step: Step
     await startAll();
     const owner = await register("owner");
     session = owner.session;
-    await createProject("personal");
+    personal = await createProject("personal");
     await upgradeToPro(authority, owner.userId);
     project = await createProject("history");
-    key = str(expectJson(await authority.post(`/projects/${project}/keys`, { name: "history", scopes }, { token: session }), 201, "create key")["secret"], "api key");
+    key = await createKey(project, "history");
+    coldKey = await createKey(project, "cold");
+    personalKey = await createKey(personal, "personal");
     const base = `/projects/${project}/databases`;
     for (const name of databaseNames) {
       expectJson(await authority.post(base, { name, regions: ["gru", "fra"] }, { token: session }), 201, `create ${name}`);
@@ -193,6 +242,8 @@ async function runProjectDeletion(root: string, nodes: ClusterNode[], step: Step
           : `${seen.status} ${seen.text}`;
       });
     }
+    await keyReaches(project, coldKey, "the second key");
+    await keyReaches(personal, personalKey, "the unrelated key");
   });
 
   await step("give the project a history longer than one delete can cascade", async () => {
@@ -208,9 +259,14 @@ async function runProjectDeletion(root: string, nodes: ClusterNode[], step: Step
       hour: Math.floor(Date.now() / 3_600_000) * 3_600,
     };
     nodes.forEach((each) => fillHistory(each, project, at));
+    holdKeyPurge(gru1);
     await startAll();
     await answersEverywhere(project, 200, "the project is back");
     await createProject("synced");
+    for (const each of clients) {
+      await keyWorks(each, project, key, "the warmed key works before the deletion");
+      await keyWorks(each, personal, personalKey, "the unrelated key works before the deletion");
+    }
   });
 
   await step("a wrong typed name, another user and an API key delete nothing", async () => {
@@ -223,6 +279,7 @@ async function runProjectDeletion(root: string, nodes: ClusterNode[], step: Step
     ok(foreign.status === 403 || foreign.status === 404, `another user cannot delete: ${foreign.status} ${foreign.text}`);
     expectStatus(await authority.delete(`/projects/${project}`, { token: key }), 403, "an API key cannot delete the project");
     equal(await lookup(authority, project), 200, "the project survives the refused deletes");
+    await keyWorks(authority, project, key, "a key survives the refused deletes");
   });
 
   let replacement = "";
@@ -234,16 +291,28 @@ async function runProjectDeletion(root: string, nodes: ClusterNode[], step: Step
     equal(answer.status, 200, "console delete");
     ok(answer.text.includes("/app/projects") && answer.text.includes("was deleted"), `the console confirms and returns to the projects: ${answer.text.slice(0, 600)}`);
     ok(took < 2_000, `the answer took ${took.toFixed(0)} ms`);
+    await keyRefused(authority, project, key, "the warm key is refused right after the answer");
+    await keyRefused(authority, project, coldKey, "the cold key is refused right after the answer");
+    equal(keyRowsOf(gru1, project), 2, "both key rows are still stored while the purge is held");
+    await keyWorks(authority, personal, personalKey, "the unrelated key still works");
+    for (const each of [neighbor, europe]) {
+      await eventually(`the deletion mark reaches ${each.baseUrl}`, 60_000, async () => {
+        const seen = await lookup(each, project);
+        return seen === 404 ? undefined : `${seen}`;
+      });
+      await keyRefused(each, project, key, "the warm key is refused once the mark is there");
+      await keyRefused(each, project, coldKey, "the cold key is refused once the mark is there");
+      await keyWorks(each, personal, personalKey, "the unrelated key still works");
+    }
     equal(await lookup(authority, project), 404, "the project is gone right after the answer");
     const listed = arr(expectJson(await authority.get("/projects", { token: session }), 200, "list projects")["items"], "projects").map((item) => obj(item, "project")["id"]);
     ok(!listed.includes(project), "the deleted project is not listed");
-    const refused = await authority.get(`/projects/${project}/databases`, { token: key });
-    ok([401, 403, 404].includes(refused.status), `the API key is refused at once: ${refused.status} ${refused.text}`);
     replacement = await createProject("history");
   });
 
   await step("a server killed right after the answer finishes the cleanup on all three servers", async () => {
     await gru1.kill();
+    releaseKeyPurge(gru1);
     gru1.start();
     await gru1.waitReady(startLimitMs);
     for (const each of nodes) {
@@ -259,17 +328,32 @@ async function runProjectDeletion(root: string, nodes: ClusterNode[], step: Step
       const seen = await lookup(europe, small);
       return seen === 200 ? undefined : `${seen}`;
     });
+    const smallKey = await createKey(small, "small");
+    await keyReaches(small, smallKey, "the small key");
     await gru1.kill();
     const refused = await consoleDelete(fra1, session, small, "small");
     ok(refused.text.includes("was not deleted") || refused.text.includes("could not confirm the deletion"), `the refusal is clear: ${refused.status} ${refused.text.slice(0, 600)}`);
     ok(!refused.text.includes("window.location"), "a refused delete does not navigate away");
     equal(await lookup(europe, small), 200, "the project survives the refused delete");
+    await keyWorks(europe, small, smallKey, "a key survives the delete without a deciding server");
     gru1.start();
     await gru1.waitReady(startLimitMs);
+    holdKeyPurge(gru1);
+    holdDeletionMark(fra1);
     await eventually("delete through fra-1 once gru-1 is back", 60_000, async () => {
       const answer = await consoleDelete(fra1, session, small, "small");
       return answer.text.includes("was deleted") ? undefined : `${answer.status} ${answer.text.slice(0, 600)}`;
     });
+    await keyRefused(europe, small, smallKey, "the forwarding server refuses the key right after the answer");
+    equal(await lookup(europe, small), 200, "the forwarding server has not applied the deletion mark");
+    await eventually("the deletion mark reaches gru-2", 60_000, async () => {
+      const seen = await lookup(neighbor, small);
+      return seen === 404 ? undefined : `${seen}`;
+    });
+    await keyRefused(neighbor, small, smallKey, "the key is refused once the mark is there");
+    await keyWorks(europe, personal, personalKey, "the unrelated key still works");
+    releaseDeletionMark(fra1);
+    releaseKeyPurge(gru1);
     await answersEverywhere(small, 404, "the small project is gone");
   });
 }

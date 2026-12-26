@@ -453,19 +453,23 @@ public sealed partial class SystemStore
         var ledger = await ReadKeyLedgerAsync(doc.Id, null, cancellationToken);
         return ledger switch
         {
-            ApiKeyLedgerState state => EvaluateReadKey(
-                authCache.RememberReadKey(
-                    keyId,
-                    new CachedReadKey(
-                        GetString(doc, "project_id"),
-                        UsableScopes(doc),
-                        OptionalInstant(doc, ApiKeyExpiresAtField),
-                        doc.CreatedAt,
-                        doc.UpdatedAt,
-                        Active: !state.Revoked),
-                    epoch),
-                projectId,
-                tokenExpiresAtUnix),
+            ApiKeyLedgerState state => await ReadKeyProjectAsync(GetString(doc, "project_id"), cancellationToken) switch
+            {
+                bool live => EvaluateReadKey(
+                    authCache.RememberReadKey(
+                        keyId,
+                        new CachedReadKey(
+                            GetString(doc, "project_id"),
+                            UsableScopes(doc),
+                            OptionalInstant(doc, ApiKeyExpiresAtField),
+                            doc.CreatedAt,
+                            doc.UpdatedAt,
+                            Active: live && !state.Revoked),
+                        epoch),
+                    projectId,
+                    tokenExpiresAtUnix),
+                SystemStorageError => false,
+            },
             SystemStorageError => false,
         };
     }
@@ -539,10 +543,18 @@ public sealed partial class SystemStore
         return ledger switch
         {
             ApiKeyLedgerState { Revoked: true } => await UnknownOrRevokedAsync(keyHash, cancellationToken),
-            ApiKeyLedgerState state => ToCachedApiKey(doc, Latest(state.LastUsedAt, OptionalInstant(doc, ApiKeyLastUsedAtField))),
+            ApiKeyLedgerState state => await ReadLiveProjectKeyAsync(doc, state, cancellationToken),
             SystemStorageError => new UnauthorizedCaller("Auth storage unavailable."),
         };
     }
+
+    private async ValueTask<ApiKeyResolution> ReadLiveProjectKeyAsync(StoredDocument doc, ApiKeyLedgerState state, CancellationToken cancellationToken) =>
+        await ReadKeyProjectAsync(GetString(doc, "project_id"), cancellationToken) switch
+        {
+            bool live when live => ToCachedApiKey(doc, Latest(state.LastUsedAt, OptionalInstant(doc, ApiKeyLastUsedAtField))),
+            bool => new UnknownApiKey("API key was revoked.") { Code = UnauthorizedCaller.RevokedCode },
+            SystemStorageError => new UnauthorizedCaller("Auth storage unavailable."),
+        };
 
     private CallerIdentity AdmitApiKey(CachedApiKey key)
     {

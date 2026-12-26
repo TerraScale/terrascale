@@ -131,6 +131,15 @@ public sealed partial class AuthCache
         OnCommitted(batch, remote);
     }
 
+    public void ForgetDeletedProject(string projectId)
+    {
+        ArgumentException.ThrowIfNullOrEmpty(projectId);
+        _deletedProjects[projectId] = true;
+        FlushAll();
+    }
+
+    public bool IsProjectDeleted(string projectId) => _deletedProjects.ContainsKey(projectId);
+
     private void OnCommitted(CommittedOpBatch batch, bool remote)
     {
         var entries = batch.Entries;

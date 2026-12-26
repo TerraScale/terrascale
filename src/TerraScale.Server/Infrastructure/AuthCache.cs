@@ -193,6 +193,7 @@ public sealed partial class AuthCache : IDisposable
     private readonly Dictionary<string, HashSet<string>> _userSessionHashes = new(StringComparer.Ordinal);
     private readonly Dictionary<string, AuthTokenDigest> _hashToFastDigest = new(StringComparer.Ordinal);
     private readonly ConcurrentDictionary<AuthTokenDigest, FastCredentialEntry> _fastCredentials = new();
+    private readonly ConcurrentDictionary<string, bool> _deletedProjects = new(StringComparer.Ordinal);
     private readonly BoundedMap<string, KnownCredential> _credentials;
     private readonly BoundedMap<string, UnknownApiKey> _unknownKeys = new(MaxUnknownCredentials, StringComparer.Ordinal);
     private readonly BoundedMap<string, UnknownSession> _unknownSessions = new(MaxUnknownCredentials, StringComparer.Ordinal);

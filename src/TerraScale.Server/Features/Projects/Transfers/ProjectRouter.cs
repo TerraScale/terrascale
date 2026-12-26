@@ -4,7 +4,7 @@ using TerraScale.Server.Infrastructure;
 
 namespace TerraScale.Server.Features.Projects.Transfers;
 
-public sealed class ProjectRouter(ProjectAuthority authority, ProjectAuthorityClient client, ProjectCommands commands, TransferCancelWishes wishes)
+public sealed class ProjectRouter(ProjectAuthority authority, ProjectAuthorityClient client, ProjectCommands commands, TransferCancelWishes wishes, AuthCache authCache)
 {
     public static readonly TimeSpan RetryAfter = TimeSpan.FromSeconds(5);
 
@@ -13,6 +13,11 @@ public sealed class ProjectRouter(ProjectAuthority authority, ProjectAuthorityCl
         ArgumentNullException.ThrowIfNull(command);
         var stamped = command with { AuthorityNode = authority.AuthorityNodeName };
         var reply = await RouteAsync(stamped, cancellationToken);
+        if (reply is { Status: StatusCodes.Status200OK } && command is { Kind: ProjectAuthorityKinds.DeleteProject, ProjectId: { Length: > 0 } deletedProjectId })
+        {
+            authCache.ForgetDeletedProject(deletedProjectId);
+        }
+
         if (reply is { Status: StatusCodes.Status503ServiceUnavailable, Code: ProjectAuthority.UnavailableCode or ProjectAuthority.SyncingCode or ProjectAuthority.DisagreementCode }
             && command.Kind is ProjectAuthorityKinds.CancelTransfer or ProjectAuthorityKinds.CancelByToken
             && await wishes.SaveAsync(stamped, cancellationToken) is { } saved)

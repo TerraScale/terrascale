@@ -24,6 +24,31 @@ public sealed partial class SystemStore
     private static bool IsMarkedForDeletion(StoredDocument project) =>
         project.Data.TryGetValue(DeletingAtField, out var at) && at.ValueKind == JsonValueKind.String;
 
+    private readonly union KeyProjectOutcome(bool, SystemStorageError);
+
+    private async ValueTask<KeyProjectOutcome> ReadKeyProjectAsync(string projectId, CancellationToken cancellationToken)
+    {
+        if (PlatformIdentity.IsPlatformProject(projectId))
+        {
+            return true;
+        }
+
+        if (authCache.IsProjectDeleted(projectId))
+        {
+            return false;
+        }
+
+        var found = await engine.GetDocumentAsync(SystemDb, ProjectsCol, projectId, cancellationToken: cancellationToken);
+        return found switch
+        {
+            StoredDocument doc => !IsMarkedForDeletion(doc),
+            DocumentNotFound => false,
+            EngineValidationFailure => false,
+            CollectionNotFound nf => new SystemStorageError(nf.Name),
+            StorageFailure s => new SystemStorageError(s.Detail),
+        };
+    }
+
     private async ValueTask EnsureProjectDeletionFieldAsync(CancellationToken cancellationToken)
     {
         var existing = await engine.GetCollectionAsync(SystemDb, ProjectsCol, cancellationToken);
