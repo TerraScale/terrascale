@@ -1173,6 +1173,43 @@
     });
   }
 
+  function showNotice() {
+    let message = null;
+    try {
+      message = sessionStorage.getItem('ts-notice');
+      sessionStorage.removeItem('ts-notice');
+    } catch {}
+    const region = document.getElementById('ts-toast');
+    if (!message || !region) return;
+    const part = (tag, className, text) => {
+      const node = document.createElement(tag);
+      node.className = className;
+      if (text) node.textContent = text;
+      return node;
+    };
+    const toast = part('div', 'ts-toast toast toast-ok toast-timed');
+    toast.setAttribute('role', 'status');
+    const icon = part('span', 'toast-icon ts-toast-icon', '✓');
+    icon.setAttribute('aria-hidden', 'true');
+    const body = part('div', 'toast-body ts-toast-body');
+    body.append(part('span', 'ts-toast-message', message));
+    const close = part('button', 'toast-close ts-toast-close', '×');
+    close.type = 'button';
+    close.setAttribute('aria-label', 'Dismiss notification');
+    close.addEventListener('click', () => {
+      toast.classList.add('is-leaving');
+      if (getComputedStyle(toast).animationName === 'none') toast.remove();
+    });
+    const timer = part('span', 'toast-timer');
+    timer.setAttribute('aria-hidden', 'true');
+    toast.addEventListener('animationend', e => {
+      if (e.animationName === 'toast-out') toast.remove();
+      else if (e.animationName === 'toast-timer') toast.classList.add('is-leaving');
+    });
+    toast.append(icon, body, close, timer);
+    region.append(toast);
+  }
+
   function boot() {
     initThemeFallback();
     initEscapeKey();
@@ -1186,6 +1223,7 @@
     initMenusAndTabs();
     initCopyButtons();
     initDropzones();
+    showNotice();
     syncKeycaps();
     syncShortcuts();
     var observer = new MutationObserver(function () {

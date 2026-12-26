@@ -47,7 +47,17 @@ public abstract class ProjectsActionEndpoint(DashboardTabScopes scopes, Projects
             DashboardCookies.ClearEarlyCredentials(HttpContext);
         }
 
-        return DatastarResults.Redirect(redirected.Url);
+        if (redirected.Notice is not { Length: > 0 } notice)
+        {
+            return DatastarResults.Redirect(redirected.Url);
+        }
+
+        var store = $"try {{ sessionStorage.setItem('ts-notice', {DashboardJson.JsString(notice)}); }} catch {{}}";
+        return DatastarResults.Stream(async (writer, ct) =>
+        {
+            await writer.ExecuteScriptAsync(store, autoRemove: true, ct);
+            await writer.RedirectAsync(redirected.Url, ct);
+        });
     }
 
     private DatastarResponse Seeded(DashboardTabScope scope, ProjectSeeded seeded)

@@ -9,6 +9,8 @@ public sealed class ProjectsViewModel(TimeProvider timeProvider)
     private const int MaxMetricsProjects = 12;
     private const int MaxMetricsConcurrency = 6;
     private const int RegionSampleLimit = 10;
+    private const string OwnershipSwitchingCode = "ownership_switching";
+    private const string PlatformProtectedCode = "platform_project_protected";
 
     public async ValueTask<ProjectsModel> LoadAsync(
         DashboardTabScope scope,
@@ -129,7 +131,8 @@ public sealed class ProjectsViewModel(TimeProvider timeProvider)
         {
             ProjectInfo project when !string.Equals(project.Name, input.ConfirmName, StringComparison.Ordinal) =>
                 new ProjectValidationFailed($"The name you typed does not match '{project.Name}'. Nothing was deleted."),
-            ProjectInfo project => await DeleteConfirmedAsync(sdk, activeProjectId, project.Id, cancellationToken),
+            ProjectInfo project => await DeleteConfirmedAsync(sdk, activeProjectId, project, cancellationToken),
+            ApiFailure failure when failure is NotFound => AlreadyDeleted(activeProjectId, input.Target),
             ApiFailure failure => new ProjectFailed(null, DashboardErrorMapper.Map(failure)),
         };
     }
@@ -137,15 +140,60 @@ public sealed class ProjectsViewModel(TimeProvider timeProvider)
     private static async ValueTask<ProjectCommandOutcome> DeleteConfirmedAsync(
         TerraScaleClient sdk,
         string? activeProjectId,
-        string target,
+        ProjectInfo project,
         CancellationToken cancellationToken) =>
-        await sdk.Projects.DeleteAsync(target, cancellationToken) switch
+        await sdk.Projects.DeleteAsync(project.Id, cancellationToken) switch
         {
-            DeletedResponse => string.Equals(target, activeProjectId, StringComparison.Ordinal)
-                ? new ProjectRedirected(ProjectsRoutes.PageUrl(null), null, true)
-                : new ProjectRedirected(ProjectsRoutes.PageUrl(activeProjectId), null, false),
-            ApiFailure failure => new ProjectFailed(null, DashboardErrorMapper.Map(failure)),
+            DeletedResponse => Deleted(activeProjectId, project.Id, $"Project '{project.Name}' was deleted. Its data is being removed in the background."),
+            ApiFailure failure when failure is NotFound => AlreadyDeleted(activeProjectId, project.Id),
+            ApiFailure failure => new ProjectFailed(null, DeleteRefusal(failure)),
         };
+
+    private static ProjectRedirected AlreadyDeleted(string? activeProjectId, string target) =>
+        Deleted(activeProjectId, target, "This project is already deleted.");
+
+    private static ProjectRedirected Deleted(string? activeProjectId, string target, string notice) =>
+        string.Equals(target, activeProjectId, StringComparison.Ordinal)
+            ? new ProjectRedirected(ProjectsRoutes.PageUrl(null), null, true, notice)
+            : new ProjectRedirected(ProjectsRoutes.PageUrl(activeProjectId), null, false, notice);
+
+    private static DashboardError DeleteRefusal(ApiFailure failure)
+    {
+        var error = DashboardErrorMapper.Map(failure);
+        return error with { Title = "Project not deleted", Message = DeleteRefusalMessage(failure, error.Message) };
+    }
+
+    private static string DeleteRefusalMessage(ApiFailure failure, string fallback)
+    {
+        if (failure.OutcomeUnknown)
+        {
+            return "We could not confirm the deletion. Refresh this page: if the project is still listed, delete it again.";
+        }
+
+        if (failure is Conflict { Code: OwnershipSwitchingCode } switching)
+        {
+            return switching.Message;
+        }
+
+        if (failure is Conflict { Code: PlatformProtectedCode })
+        {
+            return "This is the internal TerraScale project. It cannot be deleted.";
+        }
+
+        if (failure is Conflict { Code: ApiErrorCodes.DatabaseBusy })
+        {
+            return "The project is busy right now, so it was not deleted. Try again in a few seconds.";
+        }
+
+        if (failure is Forbidden)
+        {
+            return "Only the owner of this project can delete it. Ask the owner to delete it, or to transfer it to you first.";
+        }
+
+        return failure is ServiceUnavailable
+            ? "The project was not deleted because the server is briefly unavailable. Nothing was changed. Try again in a few seconds."
+            : fallback;
+    }
 
     public static async ValueTask<ProjectCommandOutcome> SeedStarterAsync(
         TerraScaleClient sdk,
