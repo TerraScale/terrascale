@@ -126,6 +126,7 @@ public sealed class CollectionSchemaBuilder
     private readonly List<FieldDefinition> _fields = [];
     private readonly List<IndexDefinition> _indexes = [];
     private readonly List<RelationDefinition> _relations = [];
+    private string? _description;
     private CollectionMode _mode = CollectionMode.Schemaless;
 
     public CollectionMode CurrentMode => _mode;
@@ -134,6 +135,12 @@ public sealed class CollectionSchemaBuilder
     {
         var builder = new FieldBuilder(name, type);
         return (configure is { } apply ? apply(builder) : builder).Build();
+    }
+
+    public CollectionSchemaBuilder Description(string? description)
+    {
+        _description = description;
+        return this;
     }
 
     public CollectionSchemaBuilder Mode(CollectionMode mode)
@@ -250,7 +257,8 @@ public sealed class CollectionSchemaBuilder
             _mode,
             _fields.Count > 0 ? [.. _fields] : null,
             _indexes.Count > 0 ? [.. _indexes] : null,
-            _relations.Count > 0 ? [.. _relations] : null);
+            _relations.Count > 0 ? [.. _relations] : null,
+            _description);
     }
 
     private CollectionSchemaBuilder AddIndex(string name, bool unique, ReadOnlySpan<string> fields)

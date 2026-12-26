@@ -117,6 +117,8 @@
                         </SlideOverForm>
                     </div>
 
+                    <CollectionDescriptionPanel ProjectId="@Model.ProjectId" Database="@Model.State.Database" Collection="@definition" CanEdit="@(CanCreateCollection && !(Model.Info is { IsPlatform: true } && DatabasesModel.CoreSystemCollections.Contains(definition.Name)))" />
+
                     <SubTabBar Id="explorer-subtabs" AriaLabel="Explorer views">
                         <div class="row" role="tablist" aria-label="Explorer views" data-on:keydown="@SwitchTab">
                             <button type="button"

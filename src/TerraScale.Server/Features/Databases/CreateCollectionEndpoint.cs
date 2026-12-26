@@ -15,7 +15,7 @@ public sealed class CreateCollectionEndpoint(DatabaseAccess dbAccess, DocumentEn
         AuthenticateInHandler();
         Tags("Collections");
         Summary("Create collection");
-        Description("Creates a schemaless or schema-full collection with typed fields, unique constraints and references. Requires the admin scope for API keys.");
+        Description("Creates a collection with an optional description of up to 500 characters, typed fields, unique constraints and references. Requires the admin scope for API keys.");
         Produces<CollectionDefinition>(StatusCodes.Status201Created);
     }
 

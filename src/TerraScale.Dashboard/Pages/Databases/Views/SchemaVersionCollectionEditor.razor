@@ -25,6 +25,8 @@
         </FormField>
     </div>
 
+    <CollectionDescriptionField Id="@($"{Prefix}-description")" Value="@Collection.Description" />
+
     <fieldset class="ts-sv-group" aria-labelledby="@($"{Prefix}-fields-title")">
         <div class="ts-flat-head">
             <h4 class="ts-flat-title" id="@($"{Prefix}-fields-title")">Fields <span class="muted tabular-nums">@SchemaVersionText.Count(fields.Count)</span></h4>

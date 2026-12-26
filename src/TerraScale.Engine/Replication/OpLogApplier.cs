@@ -29,6 +29,7 @@ internal static partial class OpLogApplier
     public static bool IsKnownKind(string? kind) =>
         kind is OpLogKinds.CollectionCreate
             or OpLogKinds.CollectionAddField
+            or OpLogKinds.CollectionDescriptionSet
             or OpLogKinds.CollectionAddRelation
             or OpLogKinds.IndexCreate
             or OpLogKinds.IndexDrop
@@ -97,6 +98,11 @@ internal static partial class OpLogApplier
             {
                 JsonParseFailed f => Invalid(entry, f.Message),
                 CollectionAddFieldPayload payload => await StageAddFieldAsync(conn, tx, schemas, entry, history, payload, now, cancellationToken).ConfigureAwait(false),
+            },
+            OpLogKinds.CollectionDescriptionSet => EngineJson.ParseCollectionDescription(entry.Payload) switch
+            {
+                JsonParseFailed f => Invalid(entry, f.Message),
+                CollectionDescriptionPayload payload => await StageDescriptionAsync(conn, tx, schemas, entry, history, payload, now, cancellationToken).ConfigureAwait(false),
             },
             OpLogKinds.CollectionAddRelation => EngineJson.ParseCollectionAddRelation(entry.Payload) switch
             {
@@ -190,7 +196,7 @@ internal static partial class OpLogApplier
 
         List<RelationDefinition> nextRelations = [.. schema.Relations, payload.Relation];
         var validated = SchemaCompiler.Validate(
-            new CreateCollectionRequest(schema.Name, schema.Mode, schema.Fields, schema.Indexes, nextRelations),
+            new CreateCollectionRequest(schema.Name, schema.Mode, schema.Fields, schema.Indexes, nextRelations, schema.Description),
             schemas);
         return validated switch
         {
@@ -198,7 +204,7 @@ internal static partial class OpLogApplier
             SchemaValidationError err => Invalid(entry, err.Message),
             CollectionDefinition updated => await CompleteSchemaAsync(
                 entry,
-                await DocumentEngine.ApplyAddRelationDdlAsync(conn, tx, updated, now, cancellationToken).ConfigureAwait(false),
+                await DocumentEngine.ApplyCollectionMetadataAsync(conn, tx, updated, now, cancellationToken).ConfigureAwait(false),
                 () => RecordAppliedAsync(conn, tx, entry, now, cancellationToken)).ConfigureAwait(false),
         };
     }

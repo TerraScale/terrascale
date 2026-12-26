@@ -183,12 +183,14 @@ async function runReplication(root: string, nodes: ClusterNode[], step: Step): P
     expectJson(remember(await h1.post(`/projects/${projectId}/databases`, { name: "main" }, { token })), 201, "POST main");
     const origin = expectJson(await new HttpClient(str(n1.internalUrl, "gru-1 internal")).get(`/internal/replication/index?key=p_${projectId}_main`, { headers: peerAuth }), 200, "gru-1 holds main at creation");
     ok(origin["certain"] === true && arr(origin["rows"], "origin.rows").length === 1, "gru-1 holds an empty copy of main as soon as it is created");
-    expectJson(remember(await h1.post(`${dbBase}/collections`, { name: "orders", mode: "Schemaless" }, { token })), 201, "POST orders");
+    expectJson(remember(await h1.post(`${dbBase}/collections`, { name: "orders", mode: "Schemaless", description: "Pending" }, { token })), 201, "POST orders");
     bookmark = await insertThroughConsole(h1, h2, token, projectId);
     const seenOnFra = expectJson(await h2.get(`${dbBase}/collections/orders/documents/o_gru`, { token, headers: { [bookmarkHeader]: bookmark } }), 200, "causal read on fra-1");
     equal(obj(seenOnFra["data"], "o_gru.data")["from"], "gru", "o_gru on fra-1");
+    expectJson(remember(await h2.send("PUT", `${dbBase}/collections/orders/description`, { token, json: { description: "Shipped", expectedDescription: "Pending" } })), 200, "edit replicated description");
     await write(h2, { id: "o_fra", from: "fra" });
     const seenOnGru = expectJson(await h1.get(`${dbBase}/collections/orders/documents/o_fra`, { token, headers: { [bookmarkHeader]: bookmark } }), 200, "causal read on gru-1");
+    equal(expectJson(await h1.get(`${dbBase}/collections/orders`, { token, headers: { [bookmarkHeader]: bookmark } }), 200, "orders on gru")["description"], "Shipped", "description replicated back to gru");
     equal(obj(seenOnGru["data"], "o_fra.data")["from"], "fra", "o_fra on gru-1");
   });
 

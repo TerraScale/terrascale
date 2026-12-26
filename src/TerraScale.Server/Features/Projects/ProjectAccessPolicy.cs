@@ -193,6 +193,7 @@ public static class ProjectAccessPolicy
         new(Post, Database + "/collections/bulk/create", Member, ApiKeyScopes.DbAdmin),
         new(Get, Collection, Viewer, ApiKeyScopes.DbRead),
         new(Delete, Collection, Member, ApiKeyScopes.DbAdmin),
+        new(Put, Collection + "/description", Member, ApiKeyScopes.DbAdmin),
         new(Post, Collection + "/fields", Member, ApiKeyScopes.DbAdmin),
         new(Delete, Collection + "/fields/{field}", Member, ApiKeyScopes.DbAdmin),
         new(Post, Collection + "/relations", Member, ApiKeyScopes.DbAdmin),

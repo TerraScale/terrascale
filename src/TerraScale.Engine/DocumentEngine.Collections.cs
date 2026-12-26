@@ -325,7 +325,7 @@ public sealed partial class DocumentEngine
         nextRelations.Add(relation);
 
         var validated = SchemaCompiler.Validate(
-            new CreateCollectionRequest(schema.Name, schema.Mode, schema.Fields, schema.Indexes, nextRelations),
+            new CreateCollectionRequest(schema.Name, schema.Mode, schema.Fields, schema.Indexes, nextRelations, schema.Description),
             existing);
 
         return validated switch
@@ -349,7 +349,7 @@ public sealed partial class DocumentEngine
         }
 
         await using var tx = opened;
-        var ddl = await ApplyAddRelationDdlAsync(conn, tx, updated, now, cancellationToken).ConfigureAwait(false);
+        var ddl = await ApplyCollectionMetadataAsync(conn, tx, updated, now, cancellationToken).ConfigureAwait(false);
         return await CommitSchemaChangeAsync(
             conn,
             tx,
@@ -407,7 +407,7 @@ public sealed partial class DocumentEngine
         nextIndexes.Add(nextIndex);
 
         var validated = SchemaCompiler.Validate(
-            new CreateCollectionRequest(schema.Name, schema.Mode, schema.Fields, nextIndexes, schema.Relations),
+            new CreateCollectionRequest(schema.Name, schema.Mode, schema.Fields, nextIndexes, schema.Relations, schema.Description),
             existing);
 
         return validated switch

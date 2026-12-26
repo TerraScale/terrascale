@@ -7,6 +7,8 @@ public sealed class DashboardForm(IFormCollection? form)
     public string this[string name] =>
         form is not null && form.TryGetValue(name, out var values) && values.Count > 0 && values[0] is { } value ? value.Trim() : string.Empty;
 
+    public bool Contains(string name) => form?.ContainsKey(name) == true;
+
     public string Raw(string name) =>
         form is not null && form.TryGetValue(name, out var values) && values.Count > 0 && values[0] is { } value ? value : string.Empty;
 

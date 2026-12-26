@@ -14,6 +14,10 @@
                 <strong class="mono">@collection.Name</strong>
                 <StatusPill Label="@StorageText.ModeLabel(collection.Mode)" Tone="@StorageText.ModeTone(collection.Mode)" ShowDot="false" />
             </header>
+            @if (collection.Description is { Length: > 0 } description)
+            {
+                <p class="ts-collection-summary" dir="auto">@description</p>
+            }
             <ul class="ts-sv-entity-fields">
                 <li class="ts-sv-entity-field is-system"><code>id</code><span class="mono muted">Text · key</span></li>
                 @foreach (var field in fields)

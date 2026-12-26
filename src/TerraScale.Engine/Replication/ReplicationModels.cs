@@ -10,6 +10,7 @@ public static class OpLogKinds
 {
     public const string CollectionCreate = "col_create";
     public const string CollectionAddField = "col_add_field";
+    public const string CollectionDescriptionSet = "col_description_set";
     public const string CollectionAddRelation = "col_add_relation";
     public const string IndexCreate = "idx_create";
     public const string IndexDrop = "idx_drop";
@@ -134,6 +135,8 @@ public sealed record DocumentSnapshotPayload(
     IReadOnlyDictionary<string, JsonElement> Data);
 
 public sealed record CollectionAddFieldPayload(string Collection, FieldDefinition Field);
+
+public sealed record CollectionDescriptionPayload(string Collection, string Description);
 
 public sealed record CollectionAddRelationPayload(string Collection, RelationDefinition Relation);
 

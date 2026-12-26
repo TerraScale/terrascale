@@ -64,11 +64,12 @@ export async function schemaEditorJourney(ctx: Context): Promise<void> {
   const edit = `/app/_/databases/schema/edit?projectId=${projectId}`;
   const apply = `/app/_/databases/schema/apply?projectId=${projectId}`;
 
-  const created = await http.form(`/app/_/databases/collections/create?projectId=${projectId}`, { db, collection: "se_events", mode: "Hybrid", fields: "" }, { headers });
-  expectStatus(created, 200, "console creates a collection from its name alone");
+  const created = await http.form(`/app/_/databases/collections/create?projectId=${projectId}`, { db, collection: "se_events", mode: "Hybrid", fields: "", description: "  Activity log  " }, { headers });
+  expectStatus(created, 200, "console creates a collection with a description");
   ok(created.text.includes("Collection created") && created.text.includes("#db-schema"), "the new collection opens in the schema editor");
   const events = expectJson(await http.get(`${setup.base}/collections/se_events`, { token: setup.key.secret }), 200, "GET se_events");
   equal([events["mode"], arr(events["fields"], "se_events.fields").length], ["Hybrid", 0], "the console default is Hybrid with no declared fields");
+  equal(events["description"], "Activity log", "collection description is trimmed and stored");
   const anyDoc = { id: "e1", kind: "signup", meta: { source: ["web", 2], ok: true }, score: 1.5 };
   expectJson(await http.post(`${setup.base}/collections/se_events/documents`, anyDoc, { token: setup.key.secret }), 201, "insert any JSON into se_events");
   equal(expectJson(await http.get(`${setup.base}/collections/se_events/documents/e1`, { token: setup.key.secret }), 200, "GET e1")["data"], { kind: "signup", meta: { source: ["web", 2], ok: true }, score: 1.5 }, "Hybrid with no fields keeps any JSON document as written");
@@ -92,6 +93,15 @@ export async function schemaEditorJourney(ctx: Context): Promise<void> {
   const tab = await http.get(`/app/_/tabs/databases?projectId=${projectId}&db=${db}&col=${collection}`, { headers });
   expectStatus(tab, 200, "open the schema editor");
   ok(tab.text.includes('id="se-field-table"') && tab.text.includes("Add field"), "the field table and Add field render for an owner");
+  ok(tab.text.includes("Add description") && tab.text.includes('maxlength="500"'), "an owner can describe an existing collection");
+  const description = "Shipping <draft> & returns";
+  const saveDescription = (text: string, expected: string) => http.form(
+    `/app/_/databases/collections/description?projectId=${projectId}`,
+    { db, collection, description: text, expectedDescription: expected }, { headers });
+  const saved = await saveDescription(description, "");
+  ok(saved.text.includes("Description saved") && saved.text.includes("Shipping &lt;draft&gt; &amp; returns") && saved.text.includes("Edit description"), "description is escaped and editable");
+  ok((await saveDescription("stale", "")).text.includes("description changed"), "stale form cannot overwrite a newer description");
+  expectStatus(await http.send("PUT", `${api}/description`, { token: setup.key.secret, json: { description: "x".repeat(501) } }), 400, "reject oversized description");
   const opened = editorForm(tab.text);
   equal([opened["fn"], opened[`f${rowOf(opened, "qty")}t`]], ["2", "Whole"], "the editor lists both saved fields with their types");
 
@@ -133,6 +143,9 @@ export async function schemaEditorJourney(ctx: Context): Promise<void> {
   expectStatus(applied, 200, "apply reviewed changes");
   ok(applied.text.includes("Schema updated") && applied.text.includes("is-done"), "the apply streams finished steps and a success toast");
   const after = expectJson(await http.get(api, { token: setup.key.secret }), 200, "GET se_orders after apply");
+  equal(after["description"], description, "description survives schema edits");
+  ok((await saveDescription("", description)).text.includes("Description removed"), "empty description clears the text");
+  equal(expectJson(await http.get(api, { token: setup.key.secret }), 200, "GET after clearing description")["description"] ?? null, null, "description stays cleared");
   equal(
     arr(after["fields"], "fields").map((f) => [str(obj(f, "field")["name"], "name"), str(obj(f, "field")["type"], "type")]).sort(),
     [["note", "Text"], ["qty", "Real"], ["title", "Text"]],

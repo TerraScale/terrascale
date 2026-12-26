@@ -1,0 +1,52 @@
+@if (CanEdit || Collection.Description is { Length: > 0 })
+{
+    <div class="ts-collection-description" id="@PanelId">
+        @if (Collection.Description is { Length: > 0 } text)
+        {
+            <p class="ts-collection-summary" dir="auto">@text</p>
+        }
+        @if (CanEdit)
+        {
+            <SlideOverForm Id="@($"{PanelId}-dialog")"
+                           FormId="@($"{PanelId}-form")"
+                           Title="@Label"
+                           Description="@($"Collection {Collection.Name} in {Database}")"
+                           TriggerLabel="@Label"
+                           TriggerIcon="@(Collection.Description is null ? "Plus" : "Pencil")"
+                           TriggerClass="ts-btn ts-btn-ghost ts-btn-sm"
+                           Size="DialogSize.Compact"
+                           CloseOnSuccess="true"
+                           Action="@Action"
+                           SubmitLabel="Save description"
+                           BusyLabel="Saving description…"
+                           SubmitExpression="@ConsoleActions.Submit(Action)">
+                <input type="hidden" name="db" value="@Database" />
+                <input type="hidden" name="collection" value="@Collection.Name" />
+                <input type="hidden" name="expectedDescription" value="@(Collection.Description ?? string.Empty)" />
+                <CollectionDescriptionField Id="@($"{PanelId}-text")" Value="@Collection.Description" Editing="true" />
+            </SlideOverForm>
+        }
+    </div>
+}
+
+@code {
+    [Parameter, EditorRequired]
+    public string ProjectId { get; set; } = string.Empty;
+
+    [Parameter, EditorRequired]
+    public string Database { get; set; } = string.Empty;
+
+    [Parameter, EditorRequired]
+    public CollectionDefinition Collection { get; set; } = default!;
+
+    [Parameter]
+    public bool CanEdit { get; set; }
+
+    public static string ElementId(string projectId, string database, string collection) => $"collection-description-{projectId}-{database}-{collection}";
+
+    private string PanelId => ElementId(ProjectId, Database, Collection.Name);
+
+    private string Action => ConsoleActions.Url(DatabasesRoutes.Key, "collections/description", ProjectId);
+
+    private string Label => Collection.Description is null ? "Add description" : "Edit description";
+}

@@ -1,0 +1,25 @@
+<FormField Label="Description (optional)" For="@Id" Hint="@Hint">
+    <LabelAction>
+        <output class="muted tabular-nums" for="@Id" aria-live="off">@((Value?.Length ?? 0).ToString(CultureInfo.InvariantCulture)) / 500</output>
+    </LabelAction>
+    <ChildContent>
+        <textarea class="ts-textarea ts-collection-description-input" id="@Id" name="description" maxlength="500" rows="@(Editing ? 4 : 2)"
+                  aria-describedby="@($"{Id}-hint")" placeholder="What does this collection store?"
+                  data-on:input="el.closest('.ts-field').querySelector('output').value = el.value.length + ' / ' + el.maxLength">@Value</textarea>
+    </ChildContent>
+</FormField>
+
+@code {
+    [Parameter, EditorRequired]
+    public string Id { get; set; } = string.Empty;
+
+    [Parameter]
+    public string? Value { get; set; }
+
+    [Parameter]
+    public bool Editing { get; set; }
+
+    private string Hint => Editing && Value is { Length: > 0 }
+        ? "Clear the text and save to remove the description."
+        : "Visible to anyone who can read this collection.";
+}

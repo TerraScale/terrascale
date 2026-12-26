@@ -27,7 +27,8 @@ internal static class SchemaSnapshot
                 collection.Mode,
                 collection.Fields.Count > 0 ? collection.Fields : null,
                 collection.Indexes.Count > 0 ? collection.Indexes : null,
-                collection.Relations.Count > 0 ? collection.Relations : null))]);
+                collection.Relations.Count > 0 ? collection.Relations : null,
+                collection.Description))]);
 
     internal static SchemaOrderOutcome OrderForCreate(IReadOnlyList<CreateCollectionRequest> collections)
     {
@@ -74,6 +75,11 @@ internal static class SchemaSnapshot
             if (actual.Mode != collection.Mode)
             {
                 changes.Add(new SchemaChange("change", "collection", collection.Name, null, $"mode {Mode(actual.Mode)} -> {Mode(collection.Mode)}"));
+            }
+
+            if (actual.Description != collection.Description)
+            {
+                changes.Add(new SchemaChange("change", "collection", collection.Name, null, "description changed"));
             }
 
             Compare(changes, "field", collection.Name, collection.Fields, actual.Fields, static field => field.Name, Describe, FieldDifferences);

@@ -70,7 +70,7 @@ public static class SchemaDraftForm
         }
 
         var collections = template.Collections.ToArray();
-        collections[active] = Collection(form);
+        collections[active] = Collection(form, collections[active].Description);
         return new SchemaDraftEdit(template with { Collections = collections }, active, null);
     }
 
@@ -158,7 +158,7 @@ public static class SchemaDraftForm
         return new SchemaDraftEdit(template with { Collections = collections }, active, null);
     }
 
-    private static CreateCollectionRequest Collection(DashboardForm form)
+    private static CreateCollectionRequest Collection(DashboardForm form, string? previousDescription)
     {
         var mode = Enum.TryParse<CollectionMode>(form[ModeField], ignoreCase: false, out var parsedMode) && Enum.IsDefined(parsedMode)
             ? parsedMode
@@ -191,7 +191,10 @@ public static class SchemaDraftForm
             mode,
             fields.Count > 0 ? fields : null,
             indexes.Count > 0 ? indexes : null,
-            relations.Count > 0 ? relations : null);
+            relations.Count > 0 ? relations : null,
+            form.Contains("description") && (previousDescription is not null || form["description"].Length > 0)
+                ? form["description"]
+                : previousDescription);
     }
 
     private static FieldDefinition Field(DashboardForm form, int i)

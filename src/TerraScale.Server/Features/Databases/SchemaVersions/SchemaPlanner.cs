@@ -53,6 +53,7 @@ public static class SchemaPlanner
         var fields = new List<SchemaStep>();
         var indexes = new List<SchemaStep>();
         var relations = new List<SchemaStep>();
+        var descriptions = new List<SchemaStep>();
         var blockers = new List<string>();
         var notes = new List<string>();
 
@@ -86,13 +87,18 @@ public static class SchemaPlanner
                 return planFailure;
             }
 
+            if (wanted.Description is { } description && description != (actual.Description ?? string.Empty))
+            {
+                descriptions.Add(new SetDescriptionStep(wanted.Name, description, actual.Description ?? string.Empty));
+            }
+
             CompareIndexes(wanted, actual, indexes, blockers, notes);
             CompareRelations(wanted, actual, relations, blockers, notes);
         }
 
         var declared = template.Select(static collection => collection.Name).ToHashSet(StringComparer.Ordinal);
         notes.AddRange(existing.Where(collection => !declared.Contains(collection.Name)).Select(static collection => $"collection '{collection.Name}' is not in the template and stays unchanged."));
-        return new SchemaPlan([.. creates, .. fields, .. indexes, .. relations], blockers, notes);
+        return new SchemaPlan([.. creates, .. fields, .. indexes, .. relations, .. descriptions], blockers, notes);
     }
 
     private static async ValueTask<SchemaPlanFailure?> CompareFieldsAsync(
@@ -317,6 +323,7 @@ public static class SchemaPlanner
             CreateCollectionStep create => $"create {create.Request.Mode.ToString().ToLowerInvariant()} collection '{create.Request.Name}' with {(create.Request.Fields ?? []).Count} field(s) and {(create.Request.Indexes ?? []).Count} index(es)",
             AddFieldStep add => $"add {(add.Field.Required ? "required " : string.Empty)}{(add.Field.Unique ? "unique " : string.Empty)}{add.Field.Type} field '{add.Collection}.{add.Field.Name}'{(add.Field.DefaultValue is null ? string.Empty : " with a default value")}",
             CreateIndexStep index => $"create {(index.Index.Unique ? "unique " : string.Empty)}index '{index.Collection}.{index.Index.Name}' on {string.Join(", ", index.Index.Fields)}",
+            SetDescriptionStep set => $"update the description of '{set.Collection}'",
             AddRelationStep relation => $"add relation '{relation.Collection}.{relation.Relation.Name}' to '{relation.Relation.TargetCollection}'",
         };
 
@@ -340,6 +347,7 @@ public static class SchemaPlanner
                 CreateCollectionStep create => create.Request.Name,
                 AddFieldStep add => add.Collection,
                 CreateIndexStep index => index.Collection,
+                SetDescriptionStep set => set.Collection,
                 AddRelationStep relation => relation.Collection,
             });
         }
@@ -363,6 +371,8 @@ public static class SchemaPlanner
                 index.Collection,
                 new CreateIndexRequest(index.Index.Name, index.Index.Fields, index.Index.Unique),
                 cancellationToken)),
+            SetDescriptionStep set => Altered(await engine.SetCollectionDescriptionAsync(
+                engineKey, set.Collection, new SetCollectionDescriptionRequest(set.Description, set.Expected), cancellationToken)),
             AddRelationStep relation => Altered(await engine.AddRelationAsync(engineKey, relation.Collection, relation.Relation, cancellationToken)),
         };
 

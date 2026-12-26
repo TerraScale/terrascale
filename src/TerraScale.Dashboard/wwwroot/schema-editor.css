@@ -167,6 +167,37 @@
     overflow-wrap: anywhere;
   }
 
+  .ts-textarea.ts-collection-description-input {
+    min-height: 4.5em;
+    font-family: var(--ts-font-sans);
+    font-size: 15px;
+  }
+
+  .ts-collection-description {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: baseline;
+    gap: 4px 12px;
+    min-width: 0;
+  }
+
+  .ts-collection-summary {
+    max-width: 66ch;
+    max-height: 12em;
+    overflow: auto;
+    overflow-wrap: anywhere;
+    white-space: pre-line;
+    margin: 0;
+    color: var(--ts-ink);
+    font-size: 15px;
+    line-height: 1.5;
+  }
+
+  .ts-collection-preview {
+    display: block;
+    font-size: 13px;
+  }
+
   .ts-se-mode-hint {
     max-width: 66ch;
     margin: 0;

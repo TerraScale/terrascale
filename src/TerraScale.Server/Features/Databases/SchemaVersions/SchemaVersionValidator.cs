@@ -62,8 +62,15 @@ public static class SchemaTemplateValidator
                 return Invalid($"Collection '{collection.Name}' has an unknown mode.");
             }
 
+            var description = CollectionDescription.Normalize(collection.Description);
+            if (CollectionDescription.Validate(description) is { } problem)
+            {
+                return Invalid(problem);
+            }
+
             var entry = collection with
             {
+                Description = collection.Description is null ? null : description ?? string.Empty,
                 Fields = collection.Fields ?? [],
                 Indexes = collection.Indexes ?? [],
                 Relations = collection.Relations ?? [],

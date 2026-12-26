@@ -11,6 +11,7 @@
         <FormField Label="Collection name" For="col-create-name" Required="true" Hint="Usually a plural noun such as customers or orders. Start with a lowercase letter; use lowercase letters, digits or _.">
             <input class="ts-input input mono" id="col-create-name" name="collection" placeholder="customers" required pattern="[a-z][a-z0-9_]{0,62}" maxlength="63" autocomplete="off" spellcheck="false" />
         </FormField>
+        <CollectionDescriptionField Id="col-create-description" />
         <fieldset class="ts-se-mode-choice">
             <legend class="ts-label">How strictly it checks documents</legend>
             @foreach (var mode in ModeOrder)

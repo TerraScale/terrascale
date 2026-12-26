@@ -184,7 +184,11 @@
                             <li>
                                 <a class="ts-db-collection-link" href="@Model.ExplorerUrl(Detail.Name, collection.Name)" data-on:click="@DashboardNav.Page">
                                     @UiIcons.Svg("Table", 14)
-                                    <span class="mono truncate">@collection.Name</span>
+                                    <span class="truncate">
+                                        <span class="mono">@collection.Name</span>
+                                        <span id="@($"{CollectionDescriptionPanel.ElementId(Model.ProjectId, Detail.Name, collection.Name)}-preview")"
+                                              class="muted ts-collection-preview truncate" title="@collection.Description">@collection.Description</span>
+                                    </span>
                                 </a>
                                 <StatusPill Label="@StorageText.ModeLabel(collection.Mode)" Tone="@StorageText.ModeTone(collection.Mode)" ShowDot="false" />
                             </li>

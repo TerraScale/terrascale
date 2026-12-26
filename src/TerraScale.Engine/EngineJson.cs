@@ -25,6 +25,8 @@ internal readonly union ParseDocumentSnapshotOutcome(DocumentSnapshotPayload, Js
 
 internal readonly union ParseCollectionAddFieldOutcome(CollectionAddFieldPayload, JsonParseFailed);
 
+internal readonly union ParseCollectionDescriptionOutcome(CollectionDescriptionPayload, JsonParseFailed);
+
 internal readonly union ParseCollectionAddRelationOutcome(CollectionAddRelationPayload, JsonParseFailed);
 
 internal readonly union ParseIndexCreateOutcome(IndexCreatePayload, JsonParseFailed);
@@ -454,6 +456,18 @@ internal static class EngineJson
 
     public static string SerializeCollectionAddField(CollectionAddFieldPayload payload) =>
         JsonSerializer.Serialize(payload, Options);
+
+    public static string SerializeCollectionDescription(CollectionDescriptionPayload payload) =>
+        JsonSerializer.Serialize(payload, Options);
+
+    public static ParseCollectionDescriptionOutcome ParseCollectionDescription(string json) =>
+        TryDeserialize<CollectionDescriptionPayload>(
+            json,
+            static p => p is { Collection: not null, Description: not null },
+            out var value,
+            out var error)
+            ? value
+            : new JsonParseFailed(error);
 
     public static string SerializeCollectionAddRelation(CollectionAddRelationPayload payload) =>
         JsonSerializer.Serialize(payload, Options);

@@ -42,7 +42,7 @@ internal static partial class OpLogApplier
         }
 
         var validated = SchemaCompiler.Validate(
-            new CreateCollectionRequest(def.Name, def.Mode, def.Fields, def.Indexes, def.Relations),
+            new CreateCollectionRequest(def.Name, def.Mode, def.Fields, def.Indexes, def.Relations, def.Description),
             schemas);
         return validated switch
         {
@@ -317,7 +317,7 @@ internal static partial class OpLogApplier
             SchemaValidationError => await RecordAppliedAsync(conn, tx, entry, now, cancellationToken).ConfigureAwait(false),
             CollectionDefinition updated => await CompleteSchemaAsync(
                 entry,
-                await DocumentEngine.ApplyDropRelationDdlAsync(conn, tx, updated, now, cancellationToken).ConfigureAwait(false),
+                await DocumentEngine.ApplyCollectionMetadataAsync(conn, tx, updated, now, cancellationToken).ConfigureAwait(false),
                 () => RecordAppliedAsync(conn, tx, entry, now, cancellationToken)).ConfigureAwait(false),
         };
     }
@@ -353,7 +353,7 @@ internal static partial class OpLogApplier
             ? [.. schema.Indexes, payload.Index]
             : [.. schema.Indexes.Where(i => !string.Equals(i.Name, payload.Index.Name, StringComparison.Ordinal)), payload.Index];
         var validated = SchemaCompiler.Validate(
-            new CreateCollectionRequest(schema.Name, schema.Mode, schema.Fields, nextIndexes, schema.Relations),
+            new CreateCollectionRequest(schema.Name, schema.Mode, schema.Fields, nextIndexes, schema.Relations, schema.Description),
             schemas);
         if (validated is SchemaValidationError err)
         {

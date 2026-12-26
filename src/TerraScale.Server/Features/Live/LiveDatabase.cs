@@ -375,6 +375,7 @@ public sealed partial class LiveDatabase : IDisposable
         || string.Equals(kind, OpLogKinds.CollectionDrop, StringComparison.Ordinal)
         || string.Equals(kind, OpLogKinds.CollectionAddField, StringComparison.Ordinal)
         || string.Equals(kind, OpLogKinds.CollectionDropField, StringComparison.Ordinal)
+        || string.Equals(kind, OpLogKinds.CollectionDescriptionSet, StringComparison.Ordinal)
         || string.Equals(kind, OpLogKinds.CollectionAddRelation, StringComparison.Ordinal)
         || string.Equals(kind, OpLogKinds.CollectionDropRelation, StringComparison.Ordinal);
 

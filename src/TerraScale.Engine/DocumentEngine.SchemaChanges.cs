@@ -8,6 +8,54 @@ namespace TerraScale.Engine;
 
 public sealed partial class DocumentEngine
 {
+    public async ValueTask<AlterCollectionOutcome> SetCollectionDescriptionAsync(
+        string databaseKey,
+        string collectionName,
+        SetCollectionDescriptionRequest request,
+        CancellationToken cancellationToken = default)
+    {
+        if (request?.Description is null)
+        {
+            return new EngineValidationFailure("Provide a description or an empty string to clear it.");
+        }
+
+        var description = CollectionDescription.Normalize(request.Description);
+        if (CollectionDescription.Validate(description) is { } error)
+        {
+            return new EngineValidationFailure(error);
+        }
+
+        await using var lease = await _gates.AcquireAsync(databaseKey, cancellationToken).ConfigureAwait(false);
+        var openOutcome = await OpenExistingLockedAsync(databaseKey, cancellationToken).ConfigureAwait(false);
+        return openOutcome switch
+        {
+            DatabaseAbsent => new CollectionNotFound(collectionName),
+            SqliteConnection conn => await RunSchemaChangeAsync(conn, databaseKey, collectionName,
+                (_, schema) => PlanDescription(schema, description, request.ExpectedDescription), cancellationToken).ConfigureAwait(false),
+            SqliteBusy b => StorageFailure.Busy(b.Detail),
+            SqliteStorageFailure f => new StorageFailure(f.Detail),
+        };
+    }
+
+    private static SchemaChangePlanOutcome PlanDescription(CollectionDefinition schema, string? description, string? expected)
+    {
+        if (schema.Description == description)
+        {
+            return (AlterCollectionOutcome)schema;
+        }
+        if (expected is not null && CollectionDescription.Normalize(expected) != schema.Description)
+        {
+            return (AlterCollectionOutcome)new EngineValidationFailure("The description changed while you were editing. Copy your text and reload to review the latest description.");
+        }
+
+        var updated = schema with { Description = description };
+        return new SchemaChangePlan(
+            updated,
+            OpLogKinds.CollectionDescriptionSet,
+            EngineJson.SerializeCollectionDescription(new CollectionDescriptionPayload(schema.Name, description ?? string.Empty)),
+            (conn, tx, now, ct) => ApplyCollectionMetadataAsync(conn, tx, updated, now, ct));
+    }
+
     public async ValueTask<AlterCollectionOutcome> DropFieldAsync(
         string databaseKey,
         string collectionName,
@@ -197,7 +245,7 @@ public sealed partial class DocumentEngine
                 updated,
                 OpLogKinds.CollectionDropRelation,
                 EngineJson.SerializeCollectionDropRelation(new CollectionDropRelationPayload(schema.Name, relationName)),
-                (conn, tx, now, ct) => ApplyDropRelationDdlAsync(conn, tx, updated, now, ct)),
+                (conn, tx, now, ct) => ApplyCollectionMetadataAsync(conn, tx, updated, now, ct)),
         };
     }
 
@@ -216,7 +264,7 @@ public sealed partial class DocumentEngine
         }
 
         return SchemaCompiler.Validate(
-            new CreateCollectionRequest(schema.Name, schema.Mode, [.. schema.Fields, field], schema.Indexes, schema.Relations),
+            new CreateCollectionRequest(schema.Name, schema.Mode, [.. schema.Fields, field], schema.Indexes, schema.Relations, schema.Description),
             schemas);
     }
 
@@ -362,12 +410,4 @@ public sealed partial class DocumentEngine
 
         return FromWrite(await FtsIndex.ReindexAsync(conn, tx, updated, cancellationToken).ConfigureAwait(false));
     }
-
-    internal static async ValueTask<SchemaDdlOutcome> ApplyDropRelationDdlAsync(
-        SqliteConnection conn,
-        SqliteTransaction tx,
-        CollectionDefinition updated,
-        string now,
-        CancellationToken cancellationToken) =>
-        FromWrite(await UpdateCollectionMetaAsync(conn, tx, updated, now, cancellationToken).ConfigureAwait(false));
 }

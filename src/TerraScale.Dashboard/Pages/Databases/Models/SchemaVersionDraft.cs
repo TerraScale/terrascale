@@ -124,7 +124,8 @@ public static class SchemaDraftRules
                 collection.Mode,
                 collection.Fields.Count > 0 ? collection.Fields : null,
                 collection.Indexes.Count > 0 ? collection.Indexes : null,
-                collection.Relations.Count > 0 ? collection.Relations : null))]);
+                collection.Relations.Count > 0 ? collection.Relations : null,
+                collection.Description))]);
     }
 
     public static IReadOnlyList<string> Check(SchemaTemplateRequest template)
@@ -182,6 +183,11 @@ public static class SchemaDraftRules
         var fields = collection.Fields ?? [];
         var indexes = collection.Indexes ?? [];
         var relations = collection.Relations ?? [];
+        if (collection.Description?.Trim().ReplaceLineEndings("\n").Length > 500)
+        {
+            issues.Add($"Shorten the description of '{collection.Name}' to 500 characters or fewer.");
+        }
+
         if (collection.Mode == CollectionMode.Schemaless && fields.Count > 0)
         {
             issues.Add($"Schemaless collection '{collection.Name}' cannot declare typed fields. Switch it to Schema or Hybrid.");

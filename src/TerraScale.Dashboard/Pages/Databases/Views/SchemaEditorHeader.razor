@@ -9,6 +9,7 @@
                 <StatusPill Label="Read-only" Tone="@DashboardTones.Muted" ShowDot="false" />
             }
         </div>
+        <CollectionDescriptionPanel ProjectId="@Context.ProjectId" Database="@Context.Database" Collection="@Collection" CanEdit="@(!Context.ReadOnly)" />
         <p class="ts-se-mode-hint">@SchemaEditText.ModeHint(Collection.Mode)</p>
         <p class="ts-se-stats" aria-label="Schema summary">
             @foreach (var (count, label) in Stats)

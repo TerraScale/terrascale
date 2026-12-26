@@ -25,6 +25,11 @@ public readonly union AddFieldOutcome(CollectionDefinition, ApiFailure) : ISdkOu
     static AddFieldOutcome ISdkOutcome<AddFieldOutcome>.FromFailure(ApiFailure failure) => failure;
 }
 
+public readonly union SetCollectionDescriptionOutcome(CollectionDefinition, ApiFailure) : ISdkOutcome<SetCollectionDescriptionOutcome>
+{
+    static SetCollectionDescriptionOutcome ISdkOutcome<SetCollectionDescriptionOutcome>.FromFailure(ApiFailure failure) => failure;
+}
+
 public readonly union AddRelationOutcome(CollectionDefinition, ApiFailure) : ISdkOutcome<AddRelationOutcome>
 {
     static AddRelationOutcome ISdkOutcome<AddRelationOutcome>.FromFailure(ApiFailure failure) => failure;

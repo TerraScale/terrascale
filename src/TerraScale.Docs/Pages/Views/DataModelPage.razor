@@ -83,7 +83,7 @@
 <DocsHeadingAnchor Level="3" Id="roll-out-a-schema" Text="Roll out a schema change" />
 <p>Publish the next version and preview it on a small group first. Set <code>DATABASE</code> to a returned handle. Repeat <code>--database</code> for up to 25 databases in a batch.</p>
 <CodeSnippet Title="Preview and apply a published version" Language="Shell" Code="@DataModelSnippets.Rollout" Id="data-model-schema-rollout" />
-<p>Preview makes no changes. Apply can add collections, fields, indexes and relationships. Review blocked changes such as a new required field without a default. Retry failed databases after correcting the cause. An unwritten database can stay <code>pending</code> until its first write applies the pinned schema. Update the type’s default version separately for future reservations.</p>
+<p>Preview makes no changes. Apply can add collections, fields, indexes and relationships. An explicit description updates the collection. Omit it to keep the current description. Review blocked changes such as a new required field without a default. Retry failed databases after correcting the cause. An unwritten database can stay <code>pending</code> until its first write applies the pinned schema. Update the type’s default version separately for future reservations.</p>
 
 <DocsHeadingAnchor Level="3" Id="background-rollouts" Text="Upgrade a group of tenant databases" />
 <p>For a larger release, send a preview to <code>POST /projects/{projectId}/schema-rollout-jobs</code>. The following selector targets tenant databases pinned to version 1 of <code>tasks</code> in production. It leaves shared databases alone.</p>
@@ -179,12 +179,15 @@
 
 <DocsHeadingAnchor Level="2" Id="create-a-collection" Text="Create a collection" />
 <p><code>POST /databases/{database}/collections</code> returns <code>201</code> with the full <code>CollectionDefinition</code>.</p>
+<p>Use <code>description</code> to explain what belongs in the collection. It accepts up to 500 characters of plain text and appears in Schema, Documents and collection reads. Anyone who can read the collection can see it.</p>
+<p>To change it, choose <strong>Edit description</strong> or send <code>{ "description": "Orders awaiting shipment" }</code> to <code>PUT /databases/{database}/collections/{collection}/description</code>. Send an empty string to clear it. Include <code>expectedDescription</code> with the previous text to prevent overwriting a newer edit. Use an empty string for a previously blank description.</p>
 <p>To create up to 100 collections at once, send <code>{ "collections": [...], "skipExisting": true }</code> to <code>POST /databases/{database}/collections/bulk/create</code>. Every collection is created or none are. With <code>skipExisting</code>, collections that are already there stay as they are and come back in <code>existing</code>, so an app can send the same list at every start.</p>
 <CodeSnippet Title="Request: strict Schema collection (authors)" Language="JSON" Code="@DataModelSnippets.S05" Id="data-model-code-05" />
 <CodeSnippet Title="Request: Hybrid collection with Ref, index and relation (posts)" Language="JSON" Code="@DataModelSnippets.S06" Id="data-model-code-06" />
 <p>Request shape (<code>CreateCollectionRequest</code>):</p>
 <ApiParameterTable Caption="CreateCollectionRequest properties" Headers="@PropertyDefaultHeaders">
     <tr><td><code>name</code></td><td>string</td><td></td></tr>
+    <tr><td><code>description</code></td><td>string, optional</td><td>None</td></tr>
     <tr><td><code>mode</code></td><td><code>CollectionMode</code></td><td><code>Schemaless</code></td></tr>
     <tr><td><code>fields</code></td><td><code>FieldDefinition[]</code></td><td><code>[]</code></td></tr>
     <tr><td><code>indexes</code></td><td><code>IndexDefinition[]</code></td><td><code>[]</code></td></tr>
@@ -195,6 +198,7 @@
     <tr><td><Badge Tone="@DashboardTones.Info" Mono="true" Text="GET" /></td><td><code>.../collections</code></td><td><code>{ "items": CollectionDefinition[] }</code></td></tr>
     <tr><td><Badge Tone="@DashboardTones.Ok" Mono="true" Text="POST" /></td><td><code>.../collections/bulk/create</code></td><td><code>201</code> <code>{ "created": CollectionDefinition[], "existing": CollectionDefinition[] }</code></td></tr>
     <tr><td><Badge Tone="@DashboardTones.Info" Mono="true" Text="GET" /></td><td><code>.../collections/{collection}</code></td><td><code>CollectionDefinition</code></td></tr>
+    <tr><td><Badge Tone="@DashboardTones.Ok" Mono="true" Text="PUT" /></td><td><code>.../collections/{collection}/description</code></td><td>Updated <code>CollectionDefinition</code></td></tr>
     <tr><td><Badge Tone="@DashboardTones.Danger" Mono="true" Text="DELETE" /></td><td><code>.../collections/{collection}</code></td><td>Drops the table and its full-text index</td></tr>
 </ApiParameterTable>
 

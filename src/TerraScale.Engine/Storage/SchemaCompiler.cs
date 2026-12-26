@@ -48,6 +48,11 @@ internal static class SchemaCompiler
             return new SchemaValidationError("Collection name must match ^[a-z][a-z0-9_]{0,62}$.");
         }
 
+        if (CollectionDescription.Validate(CollectionDescription.Normalize(request.Description)) is { } error)
+        {
+            return new SchemaValidationError(error);
+        }
+
         if (!Enum.IsDefined(request.Mode))
         {
             return new SchemaValidationError("Collection mode is invalid.");
@@ -199,7 +204,7 @@ internal static class SchemaCompiler
             }
         }
 
-        var definition = new CollectionDefinition(request.Name, request.Mode, fields, indexes, relations);
+        var definition = new CollectionDefinition(request.Name, request.Mode, fields, indexes, relations, CollectionDescription.Normalize(request.Description));
 
         var seenIndexes = new HashSet<string>(StringComparer.Ordinal);
         for (var i = 0; i < indexes.Count; i++)

@@ -108,7 +108,7 @@ public sealed partial record DatabasesModel(
         return RegionLatency.HealthUrl(string.IsNullOrWhiteSpace(peerUrl) ? $"https://{trimmed.ToLowerInvariant()}.terrascale.tech" : peerUrl);
     }
 
-    private static readonly FrozenSet<string> CoreSystemCollections = FrozenSet.Create(
+    internal static readonly FrozenSet<string> CoreSystemCollections = FrozenSet.Create(
         StringComparer.Ordinal,
         "users",
         "sessions",

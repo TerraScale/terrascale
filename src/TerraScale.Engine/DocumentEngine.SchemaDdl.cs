@@ -258,7 +258,7 @@ public sealed partial class DocumentEngine
         };
     }
 
-    internal static async ValueTask<SchemaDdlOutcome> ApplyAddRelationDdlAsync(
+    internal static async ValueTask<SchemaDdlOutcome> ApplyCollectionMetadataAsync(
         SqliteConnection conn,
         SqliteTransaction tx,
         CollectionDefinition updated,

@@ -97,7 +97,9 @@ public sealed record CreateIndexStep(string Collection, IndexDefinition Index);
 
 public sealed record AddRelationStep(string Collection, RelationDefinition Relation);
 
-public readonly union SchemaStep(CreateCollectionStep, AddFieldStep, CreateIndexStep, AddRelationStep);
+public sealed record SetDescriptionStep(string Collection, string Description, string Expected);
+
+public readonly union SchemaStep(CreateCollectionStep, AddFieldStep, CreateIndexStep, AddRelationStep, SetDescriptionStep);
 
 public sealed record SchemaPlan(IReadOnlyList<SchemaStep> Steps, IReadOnlyList<string> Blockers, IReadOnlyList<string> Notes)
 {

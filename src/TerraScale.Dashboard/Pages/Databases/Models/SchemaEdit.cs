@@ -156,7 +156,7 @@ public sealed record SchemaEdit(
     public static string Fingerprint(CollectionDefinition collection)
     {
         ArgumentNullException.ThrowIfNull(collection);
-        var json = JsonSerializer.Serialize(collection, DashboardJson.Options);
+        var json = JsonSerializer.Serialize(collection with { Description = null }, DashboardJson.Options);
         return Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(json)))[..16];
     }
 

@@ -14,7 +14,7 @@ public sealed class GetCollectionEndpoint(DatabaseAccess dbAccess, DocumentEngin
         AuthenticateInHandler();
         Tags("Collections");
         Summary("Get collection");
-        Description("Returns a collection's mode, fields, relations and indexes. Requires the read scope for API keys.");
+        Description("Returns a collection's description, mode, fields, relations and indexes. Requires the read scope for API keys.");
         Produces<CollectionDefinition>(StatusCodes.Status200OK);
     }
 

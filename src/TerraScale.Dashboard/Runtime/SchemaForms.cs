@@ -28,7 +28,7 @@ public static class SchemaForms
             return new SchemaInputInvalid("Choose Schema, Hybrid or Schemaless mode.");
         }
 
-        var builder = new CollectionSchemaBuilder().Mode(mode);
+        var builder = new CollectionSchemaBuilder().Mode(mode).Description(form["description"]);
         var searchableText = Flag(form, "searchableText");
         var fields = Fields(form.Raw("fields"));
         return fields switch

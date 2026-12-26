@@ -111,6 +111,7 @@ internal sealed class AppChangeSet
                     }
                     break;
                 case OpLogKinds.CollectionCreate or OpLogKinds.CollectionAddField or OpLogKinds.CollectionAddRelation
+                    or OpLogKinds.CollectionDescriptionSet
                     or OpLogKinds.CollectionDropField or OpLogKinds.CollectionDropRelation
                     or OpLogKinds.IndexCreate or OpLogKinds.IndexDrop or CommittedOpBatch.CollectionInvalidated:
                     collections[entry.Collection] = null;

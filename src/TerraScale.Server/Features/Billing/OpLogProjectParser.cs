@@ -19,6 +19,7 @@ internal static class OpLogProjectParser
     public static bool IsBenignDdl(string kind) =>
         kind is OpLogKinds.CollectionCreate
             or OpLogKinds.CollectionAddField
+            or OpLogKinds.CollectionDescriptionSet
             or OpLogKinds.CollectionAddRelation
             or OpLogKinds.IndexCreate
             or OpLogKinds.IndexDrop;

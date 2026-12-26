@@ -35,6 +35,12 @@ public sealed partial class CollectionClient<T>
     public Task<GetCollectionOutcome> GetDefinitionAsync(CancellationToken cancellationToken = default) =>
         Untyped.GetDefinitionAsync(cancellationToken);
 
+    public Task<SetCollectionDescriptionOutcome> SetDescriptionAsync(
+        string description,
+        string? expectedDescription = null,
+        CancellationToken cancellationToken = default) =>
+        Untyped.SetDescriptionAsync(description, expectedDescription, cancellationToken);
+
     public Task<DropCollectionOutcome> DropAsync(CancellationToken cancellationToken = default) =>
         Untyped.DropAsync(cancellationToken);
 

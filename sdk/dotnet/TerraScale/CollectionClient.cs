@@ -47,6 +47,19 @@ public sealed partial class CollectionClient
     public Task<GetCollectionOutcome> GetDefinitionAsync(CancellationToken cancellationToken = default) =>
         Database.GetCollectionAsync(Name, cancellationToken);
 
+    public Task<SetCollectionDescriptionOutcome> SetDescriptionAsync(
+        string description,
+        string? expectedDescription = null,
+        CancellationToken cancellationToken = default) =>
+        Transport.SendBodyAsync<SetCollectionDescriptionRequest, CollectionDefinition, SetCollectionDescriptionOutcome>(
+            HttpMethod.Put,
+            $"{Path}/description",
+            new SetCollectionDescriptionRequest(description, expectedDescription),
+            SdkWireJsonContext.Default.SetCollectionDescriptionRequest,
+            SdkWireJsonContext.Default.CollectionDefinition,
+            static body => body,
+            cancellationToken);
+
     public Task<DropCollectionOutcome> DropAsync(CancellationToken cancellationToken = default) =>
         Database.DropCollectionAsync(Name, cancellationToken);
 

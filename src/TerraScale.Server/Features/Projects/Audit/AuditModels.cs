@@ -96,6 +96,7 @@ public static class AuditActions
     public const string OAuthClientDeleted = "oauth_client.deleted";
     public const string BucketCreated = "bucket.created";
     public const string BucketDeleted = "bucket.deleted";
+    public const string CollectionDescriptionSet = "collection.description_set";
     public const string CollectionCreated = "collection.created";
     public const string CollectionDeleted = "collection.deleted";
     public const string FieldAdded = "field.added";
