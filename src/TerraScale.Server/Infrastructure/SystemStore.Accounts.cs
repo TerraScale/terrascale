@@ -18,7 +18,7 @@ public sealed partial class SystemStore
     public async ValueTask<OwnedProjectIdsOutcome> ListOwnedProjectIdsAsync(string userId, CancellationToken cancellationToken)
     {
         var ids = new List<string>();
-        var filter = new FilterNode(FilterOperator.Eq, "owner_id", ToElement(userId));
+        var filter = Unmarked(new FilterNode(FilterOperator.Eq, "owner_id", ToElement(userId)));
         for (var page = 0; page < MaxAccountProjectPages; page++)
         {
             var found = await engine.QueryAsync(
@@ -130,6 +130,16 @@ public sealed partial class SystemStore
     private async ValueTask<AccountDeleteOutcome> DeleteAccountDataAsync(string userId, CancellationToken cancellationToken)
     {
         using var lease = await _ownerProjectGates.AcquireAsync(userId, cancellationToken);
+        switch (await authLedger.IsUserDeletedAsync(userId, cancellationToken))
+        {
+            case bool gone when gone:
+                return new UserNotFound(userId);
+            case bool:
+                break;
+            case SystemStorageError s:
+                return s;
+        }
+
         var projects = await DeleteOwnedProjectsAsync(userId, cancellationToken);
         return projects switch
         {
@@ -234,21 +244,24 @@ public sealed partial class SystemStore
 
             foreach (var project in batch)
             {
-                var outcome = await DeleteProjectAsync(project.Id, cancellationToken);
-                var failure = outcome switch
+                switch (await BeginProjectDeletionAsync(project.Id, cancellationToken))
                 {
-                    bool => (AccountProjectsOutcome?)null,
-                    SystemNotFound => null,
-                    SystemConflict conflict => conflict,
-                    SystemBusy busy => busy,
-                    SystemStorageError s => s,
-                };
-                if (failure is { } stop)
-                {
-                    return stop;
-                }
+                    case bool marked:
+                        if (marked)
+                        {
+                            deleted++;
+                        }
 
-                deleted++;
+                        break;
+                    case SystemNotFound:
+                        break;
+                    case SystemConflict conflict:
+                        return conflict;
+                    case SystemBusy busy:
+                        return busy;
+                    case SystemStorageError s:
+                        return s;
+                }
             }
         }
 
@@ -260,11 +273,37 @@ public sealed partial class SystemStore
         var found = await engine.QueryAsync(
             SystemDb,
             ProjectsCol,
-            new QueryRequest(Where: new FilterNode(FilterOperator.Eq, "owner_id", ToElement(userId)), Limit: AccountProjectPageSize, IncludeTotal: false),
+            new QueryRequest(
+                Where: Unmarked(new FilterNode(FilterOperator.Eq, "owner_id", ToElement(userId))),
+                Select: ["id"],
+                Limit: AccountProjectPageSize,
+                IncludeTotal: false),
             cancellationToken);
         return found switch
         {
             QueryResponse resp => (IReadOnlyList<StoredDocument>)resp.Items,
+            CollectionNotFound nf => new SystemStorageError(nf.Name),
+            EngineValidationFailure v => new SystemStorageError(v.Message),
+            StorageFailure s => new SystemStorageError(s.Detail),
+        };
+    }
+
+    private readonly union OwnedProjectsRemainingOutcome(bool, SystemStorageError);
+
+    private async ValueTask<OwnedProjectsRemainingOutcome> HasAnyOwnedProjectAsync(string userId, CancellationToken cancellationToken)
+    {
+        var found = await engine.QueryAsync(
+            SystemDb,
+            ProjectsCol,
+            new QueryRequest(
+                Where: new FilterNode(FilterOperator.Eq, "owner_id", ToElement(userId)),
+                Select: ["id"],
+                Limit: 1,
+                IncludeTotal: false),
+            cancellationToken);
+        return found switch
+        {
+            QueryResponse resp => resp.Items.Count > 0,
             CollectionNotFound nf => new SystemStorageError(nf.Name),
             EngineValidationFailure v => new SystemStorageError(v.Message),
             StorageFailure s => new SystemStorageError(s.Detail),
@@ -290,6 +329,19 @@ public sealed partial class SystemStore
         }
 
         var userId = user.Id;
+        if (!PlatformStorage.IsSplit)
+        {
+            switch (await HasAnyOwnedProjectAsync(userId, cancellationToken))
+            {
+                case bool remaining when remaining:
+                    return await RecordDeferredAccountDeletionAsync(userId, deletedProjects, cancellationToken);
+                case bool:
+                    break;
+                case SystemStorageError s:
+                    return s;
+            }
+        }
+
         var deleted = await engine.ExecuteTransactionAsync(
             AuthDb,
             new TransactionRequest(
@@ -308,5 +360,18 @@ public sealed partial class SystemStore
             ForeignKeyFailure fk => new SystemStorageError(fk.Detail),
             StorageFailure s => new SystemStorageError(s.Detail),
         };
+    }
+
+    private async ValueTask<AccountDeleteOutcome> RecordDeferredAccountDeletionAsync(
+        string userId,
+        int deletedProjects,
+        CancellationToken cancellationToken)
+    {
+        if (await authLedger.WriteAsync([authLedger.RecordDeletion(userId)], cancellationToken) is { } failure)
+        {
+            return failure;
+        }
+
+        return new AccountDeletedResponse(userId, deletedProjects);
     }
 }

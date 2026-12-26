@@ -7,6 +7,7 @@ namespace TerraScale.Server.Features.Projects.Deletion;
 
 public sealed partial class ProjectDeletionWorker : BackgroundService
 {
+    public const string HoldFileVariable = "TS_PROJECT_DELETION_HOLD_FILE";
     public static readonly TimeSpan Interval = TimeSpan.FromSeconds(15);
     public static readonly TimeSpan FailurePause = TimeSpan.FromSeconds(2);
 
@@ -14,16 +15,27 @@ public sealed partial class ProjectDeletionWorker : BackgroundService
     private readonly ProjectAuthority _authority;
     private readonly TimeProvider _time;
     private readonly ILogger<ProjectDeletionWorker> _logger;
+    private readonly string? _holdFile;
     private readonly IDisposable _local;
     private readonly IDisposable _remote;
     private readonly CoalescingSignal _marked = new(singleReader: true);
 
-    public ProjectDeletionWorker(SystemStore systemStore, ProjectAuthority authority, DocumentEngine engine, TimeProvider time, ILogger<ProjectDeletionWorker> logger)
+    public ProjectDeletionWorker(
+        SystemStore systemStore,
+        ProjectAuthority authority,
+        DocumentEngine engine,
+        ServerConfig config,
+        TimeProvider time,
+        ILogger<ProjectDeletionWorker> logger)
     {
+        ArgumentNullException.ThrowIfNull(config);
         _systemStore = systemStore;
         _authority = authority;
         _time = time;
         _logger = logger;
+        _holdFile = config.IsLocalDev && Environment.GetEnvironmentVariable(HoldFileVariable)?.Trim() is { Length: > 0 } holdPath
+            ? Path.GetFullPath(holdPath)
+            : null;
         _local = engine.AddLocalCommitListener(Changed);
         _remote = engine.AddRemoteApplyListener(Changed);
     }
@@ -78,6 +90,11 @@ public sealed partial class ProjectDeletionWorker : BackgroundService
 
     private async ValueTask<bool> RunRoundAsync(CancellationToken cancellationToken)
     {
+        if (_holdFile is { } hold && File.Exists(hold))
+        {
+            return true;
+        }
+
         var succeeded = true;
         try
         {
