@@ -116,7 +116,8 @@ public sealed partial class ProjectDeletionWorker : BackgroundService
             {
                 case bool:
                 case SystemNotFound:
-                    LogPurged(_logger, projectId, (long)_time.GetElapsedTime(started).TotalMilliseconds);
+                    var elapsedMs = (long)_time.GetElapsedTime(started).TotalMilliseconds;
+                    LogPurged(_logger, projectId, elapsedMs);
                     return true;
                 case SystemConflict conflict:
                     LogPurgeFailed(_logger, projectId, conflict.Message);
