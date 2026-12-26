@@ -9,8 +9,6 @@ namespace TerraScale.Server.Infrastructure;
 
 public sealed partial class SystemStore
 {
-    private const int ProjectDatabasePageSize = 500;
-
     public async ValueTask<ProjectCreateOutcome> CreateProjectAsync(string ownerId, string name, bool personal, CancellationToken cancellationToken)
     {
         var trimmed = name.Trim();
@@ -77,7 +75,7 @@ public sealed partial class SystemStore
     public async ValueTask<ProjectCountOutcome> CountOwnedProjectsAsync(string ownerId, CancellationToken cancellationToken)
     {
         var owned = new FilterNode(FilterOperator.Eq, "owner_id", ToElement(ownerId));
-        var count = await engine.CountDocumentsAsync(SystemDb, ProjectsCol, owned, cancellationToken);
+        var count = await engine.CountDocumentsAsync(SystemDb, ProjectsCol, Unmarked(owned), cancellationToken);
         return count switch
         {
             long total => (int)Math.Min(total, int.MaxValue),
@@ -95,7 +93,7 @@ public sealed partial class SystemStore
         var res = await engine.QueryAsync(
             SystemDb,
             ProjectsCol,
-            new QueryRequest(Sort: [new SortSpec("name"), new SortSpec("id")], Limit: page.Limit, Offset: page.Offset),
+            new QueryRequest(Where: NotMarkedForDeletion, Sort: [new SortSpec("name"), new SortSpec("id")], Limit: page.Limit, Offset: page.Offset),
             cancellationToken);
         return res switch
         {
@@ -136,7 +134,7 @@ public sealed partial class SystemStore
         var res = await engine.QueryAsync(
             SystemDb,
             ProjectsCol,
-            new QueryRequest(Where: where, Sort: [new SortSpec("name"), new SortSpec("id")], Limit: page.Limit, Offset: page.Offset),
+            new QueryRequest(Where: Unmarked(where), Sort: [new SortSpec("name"), new SortSpec("id")], Limit: page.Limit, Offset: page.Offset),
             cancellationToken);
         return res switch
         {
@@ -167,7 +165,7 @@ public sealed partial class SystemStore
             var failure = await Features.Tiering.SystemDocuments.CollectAsync(
                 engine,
                 ProjectsCol,
-                new QueryRequest(Where: filter, Sort: [new SortSpec("name"), new SortSpec("id")], Limit: CursorPagination.MaxLimit, IncludeTotal: false),
+                new QueryRequest(Where: Unmarked(filter), Sort: [new SortSpec("name"), new SortSpec("id")], Limit: CursorPagination.MaxLimit, IncludeTotal: false),
                 projects,
                 ToProjectInfo,
                 maxRows: (long)page.Offset + page.Limit + 1,
@@ -208,6 +206,17 @@ public sealed partial class SystemStore
         if (!Identifiers.IsValidName(trimmed))
         {
             return new SystemValidation("Project name must match ^[a-z][a-z0-9_]{0,62}$.");
+        }
+
+        var existing = await GetProjectFreshAsync(projectId, cancellationToken);
+        if (existing is SystemNotFound missing)
+        {
+            return missing;
+        }
+
+        if (existing is SystemStorageError failure)
+        {
+            return failure;
         }
 
         var patch = BuildJson(new Dictionary<string, object?> { ["name"] = trimmed });
@@ -289,6 +298,7 @@ public sealed partial class SystemStore
         var res = await engine.GetDocumentAsync(SystemDb, ProjectsCol, projectId, cancellationToken: cancellationToken);
         return res switch
         {
+            StoredDocument doc when IsMarkedForDeletion(doc) => new SystemNotFound($"Project '{projectId}' not found."),
             StoredDocument doc => await ProjectUnlessOwnerDeletedAsync(ToProjectInfo(doc), epoch, cancellationToken),
             DocumentNotFound => new SystemNotFound($"Project '{projectId}' not found."),
             CollectionNotFound nf => new SystemStorageError(nf.Name),
@@ -310,108 +320,6 @@ public sealed partial class SystemStore
             bool gone when gone => new SystemNotFound($"Project '{project.Id}' not found."),
             bool => authCache.RememberProject(project, epoch),
             SystemStorageError s => s,
-        };
-    }
-
-    public async ValueTask<ProjectDeleteOutcome> DeleteProjectAsync(string projectId, CancellationToken cancellationToken)
-    {
-        if (PlatformIdentity.IsPlatformProject(projectId))
-        {
-            return new SystemConflict("The internal terrascale project cannot be deleted.");
-        }
-
-        using var lease = await _projectDatabaseGates.AcquireAsync(projectId, cancellationToken);
-        var databases = await DeleteProjectDatabasesAsync(projectId, cancellationToken);
-        return databases switch
-        {
-            bool => await PurgeProjectClientsAsync(projectId, cancellationToken) switch
-            {
-                null => await DeleteProjectRecordAsync(projectId, cancellationToken),
-                { } failure => failure,
-            },
-            SystemNotFound nf => nf,
-            SystemConflict conflict => conflict,
-            SystemBusy busy => busy,
-            SystemStorageError s => s,
-        };
-    }
-
-    private async ValueTask<SystemStorageError?> PurgeProjectClientsAsync(string projectId, CancellationToken cancellationToken)
-    {
-        if (!PlatformStorage.IsSplit)
-        {
-            return null;
-        }
-
-        var filter = new FilterNode(FilterOperator.Eq, "project_id", ToElement(projectId));
-        for (var page = 0; page < MaxAccountProjectPages; page++)
-        {
-            var found = await engine.QueryAsync(
-                AuthDb,
-                AuthStore.OAuthClientsCol,
-                new QueryRequest(Where: filter, Select: ["id"], Limit: AccountProjectPageSize, IncludeTotal: false),
-                cancellationToken);
-            var listed = found switch
-            {
-                QueryResponse response => (DocumentPageOutcome)(IReadOnlyList<StoredDocument>)response.Items,
-                CollectionNotFound => (IReadOnlyList<StoredDocument>)[],
-                EngineValidationFailure v => new SystemStorageError(v.Message),
-                StorageFailure s => new SystemStorageError(s.Detail),
-            };
-            if (listed is SystemStorageError queryFailure)
-            {
-                return queryFailure;
-            }
-
-            var batch = listed is IReadOnlyList<StoredDocument> rows ? rows : [];
-            if (batch.Count == 0)
-            {
-                return null;
-            }
-
-            foreach (var client in batch)
-            {
-                var removed = await engine.DeleteDocumentAsync(AuthDb, AuthStore.OAuthClientsCol, client.Id, cancellationToken);
-                var failure = removed switch
-                {
-                    DocumentDeleted => (SystemStorageError?)null,
-                    DocumentNotFound => null,
-                    CollectionNotFound => null,
-                    ForeignKeyFailure fk => new SystemStorageError(fk.Detail),
-                    StorageFailure s => new SystemStorageError(s.Detail),
-                };
-                if (failure is { } stop)
-                {
-                    return stop;
-                }
-            }
-        }
-
-        return new SystemStorageError("Project OAuth client cleanup exceeded the page limit. Retry the deletion.");
-    }
-
-    private async ValueTask<ProjectDeleteOutcome> DeleteProjectRecordAsync(
-        string projectId,
-        CancellationToken cancellationToken)
-    {
-        var del = await engine.ExecuteTransactionAsync(
-            SystemDb,
-            new TransactionRequest(
-            [
-                new TransactionOperation(TransactionOpKind.Delete, ProjectsCol, projectId),
-                new TransactionOperation(TransactionOpKind.Create, ProjectFilePurgesCol,
-                    Data: BuildJson(new Dictionary<string, object?> { ["project_id"] = projectId })),
-            ]),
-            cancellationToken);
-        return del switch
-        {
-            TransactionResponse => CompleteProjectDeletion(projectId),
-            EngineValidationFailure v => new SystemStorageError(v.Message),
-            UniqueConstraintFailure u => new SystemStorageError(u.Detail),
-            DocumentNotFound => new SystemNotFound($"Project '{projectId}' not found."),
-            CollectionNotFound nf => new SystemStorageError(nf.Name),
-            ForeignKeyFailure fk => new SystemStorageError(fk.Detail),
-            StorageFailure s => new SystemStorageError(s.Detail),
         };
     }
 
@@ -567,57 +475,6 @@ public sealed partial class SystemStore
             SystemBusy busy => new SystemStorageError(busy.Message),
             SystemStorageError s => s,
         };
-    }
-
-    private async ValueTask<DatabaseDeleteOutcome> DeleteProjectDatabasesAsync(string projectId, CancellationToken cancellationToken)
-    {
-        while (true)
-        {
-            var res = await engine.QueryAsync(
-                SystemDb,
-                DatabasesCol,
-                new QueryRequest(
-                    Where: new FilterNode(FilterOperator.Eq, "project_id", ToElement(projectId)),
-                    Sort: [new SortSpec("id")],
-                    Limit: ProjectDatabasePageSize),
-                cancellationToken);
-            var page = res switch
-            {
-                QueryResponse r => await DeleteDatabasePageAsync(projectId, r, cancellationToken),
-                CollectionNotFound nf => new SystemStorageError(nf.Name),
-                EngineValidationFailure v => new SystemStorageError(v.Message),
-                StorageFailure s => new SystemStorageError(s.Detail),
-            };
-            if (page is not bool more)
-            {
-                return page;
-            }
-
-            if (!more)
-            {
-                return await DeleteProjectDashboardAsync(projectId, cancellationToken);
-            }
-        }
-    }
-
-    private async ValueTask<DatabaseDeleteOutcome> DeleteDatabasePageAsync(string projectId, QueryResponse page, CancellationToken cancellationToken)
-    {
-        for (var i = 0; i < page.Items.Count; i++)
-        {
-            var removed = await RemoveDatabaseAsync(projectId, ToDatabaseInfo(page.Items[i]), cancellationToken);
-            if (removed is not (bool or SystemNotFound))
-            {
-                return removed;
-            }
-        }
-
-        return page.Items.Count >= ProjectDatabasePageSize && page.Total > page.Items.Count;
-    }
-
-    private ProjectDeleteOutcome CompleteProjectDeletion(string projectId)
-    {
-        events.Publish(new ProjectDeletedEvent(projectId, timeProvider.GetUtcNow()));
-        return true;
     }
 
     public async ValueTask<PlatformWorkspaceOutcome> EnsurePlatformWorkspaceAsync(string ownerUserId, CancellationToken cancellationToken)

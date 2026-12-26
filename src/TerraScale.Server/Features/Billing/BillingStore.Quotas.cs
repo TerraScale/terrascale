@@ -246,7 +246,12 @@ public sealed partial class BillingStore
         new(resource, PlatformPlanSlug, long.MaxValue, 0);
 
     private static FilterNode CustomerProjectsOwnedBy(string ownerId) =>
-        new(FilterOperator.And, Children: [Eq("owner_id", ownerId), Neq("id", PlatformIdentity.ProjectId)]);
+        new(FilterOperator.And, Children:
+        [
+            Eq("owner_id", ownerId),
+            Neq("id", PlatformIdentity.ProjectId),
+            new FilterNode(FilterOperator.IsNull, SystemStore.DeletingAtField),
+        ]);
 
     private static QuotaCheckOutcome EvaluateStorage(PlanInfo plan, CountOutcome limit, StorageSumOutcome storage, long reserved) =>
         (storage, limit) switch

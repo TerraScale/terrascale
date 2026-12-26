@@ -131,6 +131,7 @@ public sealed partial class SystemStore(
             [
                 new IndexDefinition("owner_name", ["owner_id", "name"], Unique: true),
             ]), cancellationToken);
+        await EnsureProjectDeletionFieldAsync(cancellationToken);
 
         await EnsureCollectionAsync(SystemDb, new CreateCollectionRequest(
             ProjectFilePurgesCol,

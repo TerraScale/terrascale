@@ -40,4 +40,6 @@ public readonly union DeleteRecordOutcome(bool, SystemNotFound, SystemStorageErr
 
 public readonly union ProjectDeleteOutcome(bool, SystemNotFound, SystemConflict, SystemBusy, SystemStorageError);
 
+public readonly union PendingProjectDeletionsOutcome(IReadOnlyList<string>, SystemStorageError);
+
 public readonly union ApiKeyUpdateOutcome(ApiKeyInfo, SystemNotFound, SystemValidation, KeyLimitsUnavailable, SystemStorageError);
