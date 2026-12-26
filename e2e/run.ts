@@ -1,6 +1,7 @@
 import { parseArgs } from "node:util";
 import { Context } from "./src/context.ts";
 import { HttpClient } from "./src/http.ts";
+import { accountProjectDeletionPhase } from "./src/phases/account-project-deletion.ts";
 import { apiSurfacePhase } from "./src/phases/api-surface.ts";
 import { appPaymentsPhase, appsPhase, prepareStarter } from "./src/phases/apps.ts";
 import { authSecurityPhase } from "./src/phases/auth-security.ts";
@@ -63,6 +64,7 @@ const phases = {
   bookmark_race: bookmarkRacePhase,
   database_lifecycle: databaseLifecyclePhase,
   project_deletion: projectDeletionPhase,
+  account_project_deletion: accountProjectDeletionPhase,
   retirement: retirementPhase,
   hot_rows: hotRowsPhase,
   upload_budget: uploadBudgetPhase,
@@ -79,7 +81,7 @@ const allPhases = Object.keys(phases) as PhaseName[];
 
 const isPhase = (name: string): name is PhaseName => Object.hasOwn(phases, name);
 
-const isolatedLanes: readonly (readonly PhaseName[])[] = [["replication", "bookmark_race", "database_lifecycle"], ["project_deletion"], ["hot_rows"], ["retirement", "upload_budget", "slow_uploads", "app_payments"], ["usage_alerts"], ["rolling_upgrade"], ["local_server"]];
+const isolatedLanes: readonly (readonly PhaseName[])[] = [["replication", "bookmark_race", "database_lifecycle"], ["project_deletion"], ["account_project_deletion"], ["hot_rows"], ["retirement", "upload_budget", "slow_uploads", "app_payments"], ["usage_alerts"], ["rolling_upgrade"], ["local_server"]];
 
 const phasesBesideTheLiveServer: readonly PhaseName[] = ["rolling_upgrade"];
 

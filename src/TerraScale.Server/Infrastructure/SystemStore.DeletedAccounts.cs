@@ -99,6 +99,7 @@ public sealed partial class SystemStore
 
     private async ValueTask<DeletedAccountEraseOutcome> EraseRecordedAccountAsync(string userId, DateTimeOffset deletedAt, CancellationToken cancellationToken)
     {
+        using var lease = await _ownerProjectGates.AcquireAsync(userId, cancellationToken);
         var user = await LoadUserDocAsync(userId, cancellationToken);
         return user switch
         {
@@ -137,13 +138,31 @@ public sealed partial class SystemStore
         {
             int => await EraseUserScopedRowsAsync(userId, cancellationToken) switch
             {
-                int => await EraseUserRowAsync(userId, cancellationToken),
+                int => await EraseUserRowUnlessOwnedProjectsRemainAsync(userId, cancellationToken),
                 SystemStorageError s => s,
             },
             SystemConflict conflict => new SystemStorageError(conflict.Message),
             SystemBusy busy => new SystemStorageError(busy.Message),
             SystemStorageError s => s,
         };
+    }
+
+    private async ValueTask<DeletedAccountEraseOutcome> EraseUserRowUnlessOwnedProjectsRemainAsync(string userId, CancellationToken cancellationToken)
+    {
+        if (!PlatformStorage.IsSplit)
+        {
+            switch (await HasAnyOwnedProjectAsync(userId, cancellationToken))
+            {
+                case bool remaining when remaining:
+                    return false;
+                case bool:
+                    break;
+                case SystemStorageError s:
+                    return s;
+            }
+        }
+
+        return await EraseUserRowAsync(userId, cancellationToken);
     }
 
     private async ValueTask<SystemStorageError?> ErasePendingInvitesAsync(StoredDocument user, DateTimeOffset? deletedAt, CancellationToken cancellationToken)
@@ -252,10 +271,16 @@ public sealed partial class SystemStore
                     continue;
                 }
 
+                var filter = new FilterNode(FilterOperator.Eq, field, ToElement(userId));
+                if (string.Equals(collection, ProjectsCol, StringComparison.Ordinal))
+                {
+                    filter = Unmarked(filter);
+                }
+
                 var found = await engine.QueryAsync(
                     SystemDb,
                     collection,
-                    new QueryRequest(Where: new FilterNode(FilterOperator.Eq, field, ToElement(userId)), Select: ["id"], Limit: 1, IncludeTotal: false),
+                    new QueryRequest(Where: filter, Select: ["id"], Limit: 1, IncludeTotal: false),
                     cancellationToken);
                 var failure = found switch
                 {

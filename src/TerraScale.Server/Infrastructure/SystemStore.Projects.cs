@@ -23,16 +23,13 @@ public sealed partial class SystemStore
             ["name"] = trimmed,
         });
         using var lease = await _ownerProjectGates.AcquireAsync(ownerId, cancellationToken);
-        if (PlatformStorage.IsSplit)
+        if (await ActiveOwnerAsync(ownerId, cancellationToken) is { } refusal)
         {
-            if (await ActiveOwnerAsync(ownerId, cancellationToken) is { } refusal)
+            return refusal switch
             {
-                return refusal switch
-                {
-                    SystemConflict conflict => conflict,
-                    SystemStorageError s => s,
-                };
-            }
+                SystemConflict conflict => conflict,
+                SystemStorageError s => s,
+            };
         }
 
         var inserted = await engine.InsertDocumentAsync(SystemDb, ProjectsCol, payload, cancellationToken: cancellationToken);

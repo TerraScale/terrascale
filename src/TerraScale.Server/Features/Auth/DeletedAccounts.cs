@@ -122,10 +122,21 @@ public sealed partial class DeletedAccounts : IServerInitializer, IDisposable
             return;
         }
 
+        var projectRemoved = false;
         foreach (var entry in batch.Entries)
         {
-            if (entry.DocId is not { Length: > 0 } docId || string.Equals(entry.Kind, OpLogKinds.DocumentDelete, StringComparison.Ordinal))
+            if (entry.DocId is not { Length: > 0 } docId)
             {
+                continue;
+            }
+
+            if (string.Equals(entry.Kind, OpLogKinds.DocumentDelete, StringComparison.Ordinal))
+            {
+                if (!PlatformStorage.IsSplit && string.Equals(entry.Collection, SystemStore.ProjectsCol, StringComparison.Ordinal))
+                {
+                    projectRemoved = true;
+                }
+
                 continue;
             }
 
@@ -139,6 +150,11 @@ public sealed partial class DeletedAccounts : IServerInitializer, IDisposable
                     Sweep(new EraseDeletedAccount(docId));
                     break;
             }
+        }
+
+        if (projectRemoved && !_deleted.IsEmpty)
+        {
+            Sweep(new ScanDeletedAccounts());
         }
     }
 
