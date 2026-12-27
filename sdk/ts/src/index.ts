@@ -41,7 +41,8 @@ export { ProjectsClient, type CreateApiKeyOptions, type CreateDatabaseOptions, t
 export { streamCursorPages, type CursorPage, type PageOptions } from './pagination.js';
 export { BillingClient } from './billing.js';
 export { DiscoveryClient } from './discovery.js';
-export { DatabaseClient, type CreateBackupOptions, type DownloadedBackup } from './database.js';
+export type { DatabaseExportOptions, ExportedDocument } from './database-export.js';
+export { DatabaseClient, type CreateBackupOptions, type CreateCollectionsOptions, type DownloadedBackup } from './database.js';
 export { DatabasesClient } from './databases.js';
 export { OAuthClientsClient } from './oauth.js';
 export { AnalyticsClient, type AnalyticsOptions, type MetricsSummaryOptions } from './analytics.js';
@@ -110,6 +111,7 @@ export {
   type CollectionTarget,
   type TransactionCreateOptions,
   type TransactionExecutor,
+  type TransactionOptions,
 } from './transaction.js';
 export {
   BucketHandle,

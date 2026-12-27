@@ -180,6 +180,7 @@ internal sealed class CompiledCollection
     public string FtsDeletePositionalSql { get; }
     public string FtsUpsertSql { get; }
     public string FtsUpsertPositionalSql { get; }
+    public string FtsRefreshPositionalSql { get; }
     public string SearchNoWherePositionalSql { get; }
     public string SearchNoWhereZeroOffsetPositionalSql { get; }
     public string SearchCountNoWherePositionalSql { get; }
@@ -267,6 +268,7 @@ internal sealed class CompiledCollection
         FtsDeleteRowidSql = $"DELETE FROM {QuotedFtsTable} WHERE rowid = @rowid;";
         FtsDeletePositionalSql = $"DELETE FROM {QuotedFtsTable} WHERE rowid = ?1;";
         FtsUpsertSql = $"INSERT OR REPLACE INTO {QuotedFtsTable} (rowid, doc_id, content) VALUES (@rowid, @id, @content);";
+        FtsRefreshPositionalSql = $"INSERT OR REPLACE INTO {QuotedFtsTable} (rowid, doc_id, content) SELECT ?1, ?2, ?3 WHERE NOT EXISTS (SELECT 1 FROM {QuotedFtsTable} WHERE rowid = ?1 AND doc_id = ?2 AND content = ?3);";
         FtsUpsertPositionalSql = $"INSERT OR REPLACE INTO {QuotedFtsTable} (rowid, doc_id, content) VALUES (?1, ?2, ?3);";
         SearchNoWherePositionalSql = $"SELECT {SelectColumnsT0} FROM {QuotedFtsTable} f INNER JOIN {QuotedTable} t0 ON t0.rowid = f.rowid WHERE {QuotedFtsTable} MATCH ?1 ORDER BY f.rank ASC, t0.rowid ASC LIMIT ?2 OFFSET ?3;";
         SearchNoWhereZeroOffsetPositionalSql = $"SELECT {SelectColumnsT0} FROM {QuotedFtsTable} f INNER JOIN {QuotedTable} t0 ON t0.rowid = f.rowid WHERE {QuotedFtsTable} MATCH ?1 ORDER BY f.rank ASC, t0.rowid ASC LIMIT ?2;";

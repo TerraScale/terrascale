@@ -1,5 +1,6 @@
 import { CollectionHandle, sessionRevision, type CollectionContext, type CreateIndexOptions } from './collection.js';
 import { liveCacheIdentity, liveIdentity, type LiveCacheIdentity } from './live/identity.js';
+import { streamDocuments, type DatabaseExportOptions, type ExportedDocument } from './database-export.js';
 import { toDownloadedObject, type DownloadedObject } from './files.js';
 import {
   appendSegment,
@@ -22,11 +23,12 @@ import {
   type ShapeOf,
   type UntypedShape,
 } from './schema.js';
-import { TransactionBuilder } from './transaction.js';
+import { TransactionBuilder, type TransactionOptions } from './transaction.js';
 import type {
   BackupDeletedResponse,
   BackupInfo,
   BackupList,
+  BulkCreateCollectionsResponse,
   CollectionDefinition,
   CreateCollectionRequest,
   DatabaseStorageStatus,
@@ -42,6 +44,10 @@ export interface DownloadedBackup extends DownloadedObject {
   readonly backupId: string;
   readonly sha256: string | null;
   readonly fileName: string | null;
+}
+
+export interface CreateCollectionsOptions extends RequestOptions {
+  readonly skipExisting?: boolean;
 }
 
 export interface CreateBackupOptions extends RequestOptions {
@@ -119,6 +125,10 @@ export class DatabaseClient {
     return subscribeTo<T>(this.#transport, this.#eventsPath, options, true);
   }
 
+  streamDocuments(options?: DatabaseExportOptions): AsyncGenerator<SdkResult<ExportedDocument>, void, void> {
+    return streamDocuments(this.#transport, appendStatic(this.#basePath, '/export'), options);
+  }
+
   listCollections(options?: RequestOptions): Promise<SdkResult<CollectionDefinition[]>> {
     return this.#transport
       .json<unknown>({ method: 'GET', path: this.#collectionsPath, options })
@@ -133,6 +143,19 @@ export class DatabaseClient {
       method: 'POST',
       path: this.#collectionsPath,
       json: isCollectionDef(definition) ? toCreateRequest(definition) : definition,
+      options,
+    });
+  }
+
+  createCollections(
+    definitions: readonly (AnyCollectionDef | CreateCollectionRequest)[],
+    options?: CreateCollectionsOptions,
+  ): Promise<SdkResult<BulkCreateCollectionsResponse>> {
+    const collections = definitions.map(def => isCollectionDef(def) ? toCreateRequest(def) : def);
+    return this.#transport.json<BulkCreateCollectionsResponse>({
+      method: 'POST',
+      path: appendStatic(this.#collectionsPath, '/bulk/create'),
+      json: { collections, skipExisting: options?.skipExisting ?? false },
       options,
     });
   }
@@ -263,7 +286,7 @@ export class DatabaseClient {
 
   async transaction(
     build: (tx: TransactionBuilder) => void | Promise<void>,
-    options?: RequestOptions,
+    options?: TransactionOptions,
   ): Promise<SdkResult<TransactionResponse>> {
     const tx = this.beginTransaction();
     await build(tx);
@@ -286,7 +309,7 @@ export class DatabaseClient {
   async #recoverableTransaction(
     request: TransactionRequest,
     { deadline, attempts }: { deadline: number | null; attempts: number },
-    options?: RequestOptions,
+    options?: TransactionOptions,
   ): Promise<SdkResult<TransactionResponse>> {
     const revision = this.#transport.sessionRevision;
     const path = this.#transactionsPath;

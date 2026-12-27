@@ -11,6 +11,10 @@ import type {
 } from './schema.js';
 import type { TransactionOperation, TransactionRequest, TransactionResponse } from './types.js';
 
+export interface TransactionOptions extends RequestOptions {
+  readonly returnDocuments?: boolean;
+}
+
 export type TransactionExecutor = (
   request: TransactionRequest,
   options?: RequestOptions,
@@ -100,11 +104,12 @@ export class TransactionBuilder {
     return { operations: [...this.#operations] };
   }
 
-  commit(options?: RequestOptions): Promise<SdkResult<TransactionResponse>> {
+  commit(options?: TransactionOptions): Promise<SdkResult<TransactionResponse>> {
     if (this.#error !== undefined) {
       return Promise.resolve(fail(this.#error));
     }
-    return this.#execute(this.toRequest(), options);
+    const request = this.toRequest();
+    return this.#execute(options?.returnDocuments === false ? { ...request, returnDocuments: false } : request, options);
   }
 
   #reject(error: SdkError): this {

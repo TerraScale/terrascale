@@ -2,7 +2,7 @@ import { spawn, type ChildProcess } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { createClient } from "../../../sdk/ts/dist/index.js";
+import { createClient, defineCollection, field as schemaField } from "../../../sdk/ts/dist/index.js";
 import { equal, field, ok } from "../assert.ts";
 import type { Context } from "../context.ts";
 import { expectJson, expectStatus, HttpClient } from "../http.ts";
@@ -65,6 +65,35 @@ export async function localServerPhase(_ctx: Context, step: Step): Promise<void>
       ok(bookmark !== null, "a write returns a bookmark");
       equal(field(expectJson(await http.get(`${database}/collections/notes/documents/two`, { token, headers: { "x-terrascale-bookmark": bookmark } }), 200, "read"), "data.text", "read"), "b", "document");
       equal(expectJson(await http.get(`${database}/collections/none/documents`, { token }), 404, "no collection")["code"], "collection_not_found", "error code");
+      const db = createClient({ url, apiKey: token, recoverTransactions: true }).db("localdb");
+      const messages = defineCollection({ name: "messages", mode: "hybrid", fields: { text: schemaField.text({ searchable: true }), rev: schemaField.whole() } });
+      const tasks = defineCollection({ name: "tasks", mode: "hybrid", fields: { rev: schemaField.whole() } });
+      const made = await db.createCollections([messages, tasks], { skipExisting: true });
+      ok(made.ok && made.data.created.length === 2, "create collections in one request");
+      const existing = await db.createCollections([messages, tasks], { skipExisting: true });
+      ok(existing.ok && existing.data.existing.length === 2, "reuse collections");
+      for (const [rev, text] of ["initial", "changed", "changed"].entries()) {
+        const compact = await db.transaction(tx => {
+          tx.upsert(messages, "msg", { text, rev, extra: "ação" });
+          tx.upsert(tasks, "task", { rev });
+        }, { returnDocuments: false });
+        ok(compact.ok && compact.data.results.length === 2 && compact.data.results.every(item => !item.document), "compact transaction");
+      }
+      const rollback = await db.transaction(tx => {
+        tx.upsert(messages, "msg", { text: "rollback", rev: 3 });
+        tx.upsert("tasks", "task", { rev: "invalid" });
+      });
+      ok(!rollback.ok, "invalid batch rejected");
+      const found = await db.collection(messages).search("changed");
+      const gone = await db.collection(messages).search("initial");
+      ok(found.ok && found.data.items[0]?.data.rev === 2 && gone.ok && gone.data.items.length === 0, "search follows committed replacements");
+      const exported: string[] = [];
+      for await (const item of db.streamDocuments({ pageSize: 2 })) {
+        ok(item.ok, "read a complete database export");
+        exported.push(item.data.collection + "/" + item.data.id);
+        if (item.data.collection === "messages") equal(item.data.data["extra"], "ação", "export retained extra field");
+      }
+      equal(exported, ["messages/msg", "notes/one", "notes/two", "tasks/task"], "database export across cursor boundaries");
       for (const fault of ["before", "lost", "newer"]) {
         let attempts = 0;
         let committed: unknown;
@@ -79,13 +108,13 @@ export async function localServerPhase(_ctx: Context, step: Step): Promise<void>
               bookmark = response.headers.get("x-terrascale-bookmark");
               committed = await response.json();
               if (fault === "newer") {
-                expectStatus(await http.post(`${database}/transactions`, { operations: [{ op: "Upsert", collection: "notes", id: fault, data: { text: "new" } }] }, { token }), 200, "concurrent write");
+                expectStatus(await http.post(`${database}/transactions`, { operations: [{ op: "Upsert", collection: "messages", id: fault, data: { text: "new" } }] }, { token }), 200, "concurrent write");
               }
             }
             throw Object.assign(new Error("connection reset"), { code: "ECONNRESET" });
           },
         });
-        const result = await client.db("localdb").transaction(tx => { tx.upsert("notes", fault, { text: "original" }); });
+        const result = await client.db("localdb").transaction(tx => { tx.upsert("messages", fault, { text: "original" }); });
         ok(result.ok, "recover " + fault);
         equal(attempts, 2, "one recovery attempt");
         if (committed !== undefined && result.ok) {
@@ -93,18 +122,18 @@ export async function localServerPhase(_ctx: Context, step: Step): Promise<void>
           ok(bookmark !== null, "original bookmark");
           equal(client.bookmark, bookmark, "recovered bookmark");
         }
-        const stored = expectJson(await http.get(`${database}/collections/notes/documents/${fault}`, { token }), 200, "stored upsert");
+        const stored = expectJson(await http.get(`${database}/collections/messages/documents/${fault}`, { token }), 200, "stored upsert");
         equal(field(stored, "data.text", "stored"), fault === "newer" ? "new" : "original", "preserve later writes");
         if (result.ok && fault !== "newer") equal(stored["updatedAt"], result.data.results[0]?.document?.updatedAt, "no second write");
       }
       const transactions = database + "/transactions";
-      const upsert = { op: "Upsert", collection: "notes", id: "guarded", data: { text: "old" } };
+      const upsert = { op: "Upsert", collection: "messages", id: "guarded", data: { text: "old" } };
       const ticket = expectJson(await http.post(transactions, { operations: [], prepare: [upsert] }, { token }), 200, "prepare")["commitTicket"];
       expectStatus(await http.post(transactions, { operations: [{ ...upsert, data: { text: "latest" } }] }, { token }), 200, "insert before commit");
       const commit = { operations: [], commitTicket: ticket };
       expectStatus(await http.post("/databases/more_0/transactions", commit, { token }), 409, "ticket scoped to database");
       equal(expectJson(await http.post(transactions, commit, { token }), 409, "stale commit")["code"], "transaction_conflict", "detect newer version");
-      equal(field(expectJson(await http.get(`${database}/collections/notes/documents/guarded`, { token }), 200, "version"), "data.text", "version"), "latest", "preserve concurrent insert");
+      equal(field(expectJson(await http.get(`${database}/collections/messages/documents/guarded`, { token }), 200, "version"), "data.text", "version"), "latest", "preserve concurrent insert");
       await stop();
       equal(fs.readdirSync(root).filter((name) => name.startsWith("terrascale-local-")), [], "temporary data after the end");
     });

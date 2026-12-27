@@ -231,6 +231,12 @@ public sealed partial class DocumentEngine
                 { outcome = default; return false; }
                 (compiledPatches ??= new FastTypedPatch[operations.Count])[i] = compiledPatch;
             }
+            else if (op.Op == TransactionOpKind.Upsert)
+            {
+                if (state is null || op.Id is not { } id || !Identifiers.IsValidDocumentId(id) || op.Data is null
+                    || col.Schema.Mode == CollectionMode.Schemaless || (col.HasUniqueGroups && slot.DisplacedUniquesState != 1))
+                { outcome = default; return false; }
+            }
             else if (op.Op != TransactionOpKind.Create) { outcome = default; return false; }
 
             if (!singleCollection && opLogEnabled)
@@ -252,6 +258,12 @@ public sealed partial class DocumentEngine
 
         try
         {
+            if (trace?.ExpectedVersions is { } expected && (state is null || !MatchesVersionsRaw(db, state, operations, expected)))
+            {
+                outcome = default;
+                return false;
+            }
+
             for (var i = 0; i < operations.Count; i++)
             {
                 var op = operations[i];
@@ -290,6 +302,11 @@ public sealed partial class DocumentEngine
 
                     var insertOutcome = ExecuteInsertPreparedRaw(db, state, compiled, prepared, utcNow, nowUtf8, out var snapshotUtf8, out var dataBytes, cancellationToken);
                     if (RecordWriteFromSnapshot(results, pendingOps, OpLogKinds.DocumentInsert, op, insertOutcome, snapshotUtf8, dataBytes, nowUtf8, Clock.Next()) is { } failedStep) { outcome = failedStep; return true; }
+                }
+                else if (op.Op == TransactionOpKind.Upsert)
+                {
+                    if (ExecuteTransactionUpsertRaw(db, state!, databaseKey, compiled, op, results, pendingOps, utcNow, nowUtf8, cancellationToken) is { } failed)
+                    { outcome = failed; return true; }
                 }
                 else
                 {

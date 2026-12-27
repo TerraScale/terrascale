@@ -475,12 +475,13 @@ public sealed partial class DocumentEngine
     }
 
     private static SqliteWriteOutcome? ExecuteFtsUpsertRawUtf8(
-        sqlite3 db, RawHandleState? state, CompiledCollection compiled, long rowid, string id, ReadOnlySpan<byte> contentUtf8)
+        sqlite3 db, RawHandleState? state, CompiledCollection compiled, long rowid, string id, ReadOnlySpan<byte> contentUtf8, bool refresh = false)
     {
+        var sql = refresh ? compiled.FtsRefreshPositionalSql : compiled.FtsUpsertPositionalSql;
         var useFastStep = state is { HasProgressHandler: false };
         if (state is { IsExclusiveHot: true })
         {
-            if (SqliteRaw.BorrowExclusiveStatement(db, state, compiled.FtsUpsertPositionalSql, out var stmt, out var pStmt, skipClearBindings: true) is { } prepErr) { return prepErr; }
+            if (SqliteRaw.BorrowExclusiveStatement(db, state, sql, out var stmt, out var pStmt, skipClearBindings: true) is { } prepErr) { return prepErr; }
             var healthy = false;
             try
             {
@@ -488,10 +489,10 @@ public sealed partial class DocumentEngine
                 healthy = (pStmt != 0 ? NativeSqlite.Reset(pStmt) : raw.sqlite3_reset(stmt)) == raw.SQLITE_OK;
                 return null;
             }
-            finally { if (!healthy) { SqliteRaw.EvictExclusiveStatement(state, compiled.FtsUpsertPositionalSql); } }
+            finally { if (!healthy) { SqliteRaw.EvictExclusiveStatement(state, sql); } }
         }
 
-        if (SqliteRaw.RentStatement(db, state, compiled.FtsUpsertPositionalSql, out var lease, skipClearBindings: true) is { } rentErr) { return rentErr; }
+        if (SqliteRaw.RentStatement(db, state, sql, out var lease, skipClearBindings: true) is { } rentErr) { return rentErr; }
         var rentHealthy = false;
         var wasReset = false;
         var added = false;
@@ -537,9 +538,10 @@ public sealed partial class DocumentEngine
     private static SqliteWriteOutcome? ExecuteFtsUpsertRaw(sqlite3 db, CompiledCollection compiled, long rowid, string id, string content) =>
         ExecuteFtsUpsertRaw(db, SqliteAdapter.GetPooledHandleState(db), compiled, rowid, id, content);
 
-    private static SqliteWriteOutcome? ExecuteFtsUpsertRaw(sqlite3 db, RawHandleState? state, CompiledCollection compiled, long rowid, string id, string content)
+    private static SqliteWriteOutcome? ExecuteFtsUpsertRaw(sqlite3 db, RawHandleState? state, CompiledCollection compiled, long rowid, string id, string content, bool refresh = false)
     {
-        if (SqliteRaw.RentStatement(db, state, compiled.FtsUpsertPositionalSql, out var lease, skipClearBindings: true) is { } prepErr) { return prepErr; }
+        var sql = refresh ? compiled.FtsRefreshPositionalSql : compiled.FtsUpsertPositionalSql;
+        if (SqliteRaw.RentStatement(db, state, sql, out var lease, skipClearBindings: true) is { } prepErr) { return prepErr; }
         var healthy = false;
         var wasReset = false;
         var added = false;

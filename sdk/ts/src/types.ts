@@ -400,7 +400,13 @@ export interface TransactionOperation {
   readonly data?: unknown;
 }
 
+export interface BulkCreateCollectionsResponse {
+  readonly created: readonly CollectionDefinition[];
+  readonly existing: readonly CollectionDefinition[];
+}
+
 export interface TransactionRequest {
+  readonly returnDocuments?: boolean;
   readonly operations: readonly TransactionOperation[];
 }
 

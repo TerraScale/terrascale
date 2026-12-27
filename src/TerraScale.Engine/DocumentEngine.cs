@@ -223,7 +223,7 @@ public sealed partial class DocumentEngine(string dataDirectory, TimeProvider ti
         CancellationToken cancellationToken)
     {
         await using var lease = await _gates.AcquireAsync(databaseKey, cancellationToken).ConfigureAwait(false);
-        if (trace?.ExpectedVersions is null && trace is not { OneByOne: true } && !cancellationToken.IsCancellationRequested && TryExecuteTransactionGatedRaw(databaseKey, request, lease, trace, cancellationToken, out var rawOutcome)) { return rawOutcome; }
+        if (trace is not { OneByOne: true } && !cancellationToken.IsCancellationRequested && TryExecuteTransactionGatedRaw(databaseKey, request, lease, trace, cancellationToken, out var rawOutcome)) { return rawOutcome; }
         if (!cancellationToken.IsCancellationRequested && TryRentHotConnection(databaseKey, out var hot))
         {
             using (hot)

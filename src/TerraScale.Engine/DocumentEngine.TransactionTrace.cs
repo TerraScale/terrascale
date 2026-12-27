@@ -45,7 +45,7 @@ public sealed partial class DocumentEngine
         if (request.Operations.Count > MaxTransactionOperations) { return ValueTask.FromResult<TransactionOutcome>(new EngineValidationFailure($"Transaction cannot contain more than {MaxTransactionOperations} operations.")); }
         if (cancellationToken.IsCancellationRequested) { return ValueTask.FromCanceled<TransactionOutcome>(cancellationToken); }
 
-        return trace?.ExpectedVersions is null && TryExecuteTransactionFast(databaseKey, request, trace, cancellationToken, out var fastOutcome)
+        return TryExecuteTransactionFast(databaseKey, request, trace, cancellationToken, out var fastOutcome)
             ? ValueTask.FromResult(fastOutcome)
             : ExecuteTransactionSlowAsync(databaseKey, request, trace, cancellationToken);
     }

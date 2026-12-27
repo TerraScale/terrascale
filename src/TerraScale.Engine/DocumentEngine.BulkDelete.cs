@@ -787,10 +787,10 @@ public sealed partial class DocumentEngine
         if (compiled.HasSearchableFields && rowid != 0)
         {
             var ftsErr = prepared.SearchTextUtf8Length > 0
-                ? ExecuteFtsUpsertRawUtf8(db, state, compiled, rowid, prepared.Id, prepared.SearchTextUtf8.AsSpan(0, prepared.SearchTextUtf8Length))
+                ? ExecuteFtsUpsertRawUtf8(db, state, compiled, rowid, prepared.Id, prepared.SearchTextUtf8.AsSpan(0, prepared.SearchTextUtf8Length), refresh: true)
                 : prepared.SearchText.Length == 0
                     ? ExecuteFtsDeleteRaw(db, state, compiled, rowid)
-                    : ExecuteFtsUpsertRaw(db, state, compiled, rowid, prepared.Id, prepared.SearchText);
+                    : ExecuteFtsUpsertRaw(db, state, compiled, rowid, prepared.Id, prepared.SearchText, refresh: true);
             if (ftsErr is { } err) { return MapWriteError(err); }
         }
         return stored;
