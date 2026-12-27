@@ -7,7 +7,7 @@ using TerraScale.Server.Infrastructure;
 
 namespace TerraScale.Server.Features.Databases;
 
-public sealed class TransactionEndpoint(DatabaseAccess dbAccess, DocumentEngine engine, CloudflarePurgeQueue purgeQueue, DatabaseCatchUp catchUp) : Endpoint<TransactionRequest, IResult>
+public sealed class TransactionEndpoint(DatabaseAccess dbAccess, DocumentEngine engine, CloudflarePurgeQueue purgeQueue, DatabaseCatchUp catchUp, RequestAuth auth, TransactionTickets tickets) : Endpoint<TransactionRequest, IResult>
 {
     public override void Configure()
     {
@@ -28,11 +28,44 @@ public sealed class TransactionEndpoint(DatabaseAccess dbAccess, DocumentEngine 
         return access switch
         {
             AccessDenied denied => RequestAuth.ErrorResult(denied.StatusCode, denied.Error.Code, denied.Error.Message),
+            AuthorizedDatabase db when request.Prepare is not null || request.CommitTicket.HasValue => await RecoverableAsync(db, request, cancellationToken),
             AuthorizedDatabase db => await ExecuteAsync(db, request, cancellationToken),
         };
     }
 
-    private async ValueTask<IResult> ExecuteAsync(AuthorizedDatabase db, TransactionRequest request, CancellationToken cancellationToken)
+    private async ValueTask<IResult> RecoverableAsync(AuthorizedDatabase db, TransactionRequest request, CancellationToken cancellationToken)
+    {
+        if (request.Operations is not { Count: 0 } || await auth.ResolveCallerAsync(HttpContext, cancellationToken) is not AuthenticatedApiKey key)
+        {
+            return RequestAuth.ErrorResult(400, "validation_error", "Transaction tickets require an API key and empty operations.");
+        }
+
+        if (request.Prepare is { } operations)
+        {
+            if (request.CommitTicket.HasValue || operations.Count is 0 or > DocumentEngine.MaxTransactionOperations
+                || operations.Any(static op => op is not { Op: TransactionOpKind.Upsert, Id: not null, Data: not null, IfExists: false }))
+            {
+                return RequestAuth.ErrorResult(400, "validation_error", "Only upserts with explicit ids can be prepared.");
+            }
+
+            var prepared = new TransactionRequest(operations, request.ReturnDocuments);
+            if (PlatformGuards.CheckTransaction(db, prepared) is { } blocked)
+            {
+                return blocked;
+            }
+
+            return await engine.CaptureTransactionVersionsAsync(db.EngineKey, prepared, cancellationToken) switch
+            {
+                TransactionVersions versions => tickets.Prepare(db, key, prepared, versions),
+                StorageFailure failure => RequestAuth.MapEngineError(failure),
+            };
+        }
+
+        return await tickets.CommitAsync(db, key, request.CommitTicket.GetValueOrDefault(),
+            (prepared, versions) => ExecuteAsync(db, prepared, cancellationToken, versions), cancellationToken);
+    }
+
+    private async ValueTask<IResult> ExecuteAsync(AuthorizedDatabase db, TransactionRequest request, CancellationToken cancellationToken, TransactionVersions? versions = null)
     {
         if (PlatformGuards.CheckTransaction(db, request) is { } blocked)
         {
@@ -53,15 +86,20 @@ public sealed class TransactionEndpoint(DatabaseAccess dbAccess, DocumentEngine 
             return BatchReservation.Exceeded();
         }
 
-        var (res, trace, refused) = await RunAsync(db.EngineKey, request, cancellationToken);
+        var (res, trace, refused) = await RunAsync(db.EngineKey, request, versions, cancellationToken);
         if (refused is { } undecided)
         {
             return DatabaseCatchUp.Refusal(HttpContext, undecided);
         }
 
+        if (trace.VersionConflict)
+        {
+            return RequestAuth.ErrorResult(409, "transaction_conflict", "A prepared document changed before commit.");
+        }
+
         return res switch
         {
-            TransactionResponse resp => Committed(db, resp, request.ReturnDocuments, batch),
+            TransactionResponse resp => Committed(db, resp, request.ReturnDocuments, batch, versions is not null),
             CollectionNotFound nf => At(RequestAuth.MapEngineError(nf), request, trace),
             DocumentNotFound dnf => At(RequestAuth.MapEngineError(dnf), request, trace),
             EngineValidationFailure v => At(RequestAuth.MapEngineError(v), request, trace),
@@ -71,9 +109,9 @@ public sealed class TransactionEndpoint(DatabaseAccess dbAccess, DocumentEngine 
         };
     }
 
-    private async ValueTask<(TransactionOutcome Outcome, TransactionTrace Trace, PeersUndecided? Refused)> RunAsync(string databaseKey, TransactionRequest request, CancellationToken cancellationToken)
+    private async ValueTask<(TransactionOutcome Outcome, TransactionTrace Trace, PeersUndecided? Refused)> RunAsync(string databaseKey, TransactionRequest request, TransactionVersions? versions, CancellationToken cancellationToken)
     {
-        var trace = new TransactionTrace();
+        var trace = new TransactionTrace { ExpectedVersions = versions };
         var outcome = await engine.ExecuteTransactionAsync(databaseKey, request, trace, cancellationToken);
         HashSet<string>? sought = null;
         while (outcome is CollectionNotFound missing && (sought ??= new HashSet<string>(StringComparer.Ordinal)).Add(missing.Name))
@@ -83,7 +121,7 @@ public sealed class TransactionEndpoint(DatabaseAccess dbAccess, DocumentEngine 
                 case PeersUndecided undecided:
                     return (outcome, trace, undecided);
                 case true:
-                    trace = new TransactionTrace();
+                    trace = new TransactionTrace { ExpectedVersions = versions };
                     outcome = await engine.ExecuteTransactionAsync(databaseKey, request, trace, cancellationToken);
                     break;
                 case false:
@@ -99,7 +137,7 @@ public sealed class TransactionEndpoint(DatabaseAccess dbAccess, DocumentEngine 
             ? result.At(new ApiErrorOperation(index, failed.Collection, failed.Id))
             : error;
 
-    private IResult Committed(AuthorizedDatabase db, TransactionResponse resp, bool returnDocuments, BatchReservation batch)
+    private IResult Committed(AuthorizedDatabase db, TransactionResponse resp, bool returnDocuments, BatchReservation batch, bool recoverable)
     {
         batch.Commit(resp.Results.Count);
         foreach (var item in resp.Results)
@@ -110,6 +148,7 @@ public sealed class TransactionEndpoint(DatabaseAccess dbAccess, DocumentEngine 
             }
         }
 
-        return DirectJson.Transaction(returnDocuments ? resp : new TransactionResponse([.. resp.Results.Select(static item => item with { Document = null })]));
+        var response = returnDocuments ? resp : new TransactionResponse([.. resp.Results.Select(static item => item with { Document = null })]);
+        return recoverable ? TransactionTickets.Response(response) : DirectJson.Transaction(response);
     }
 }

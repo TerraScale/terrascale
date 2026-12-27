@@ -216,21 +216,6 @@ public sealed partial class DocumentEngine(string dataDirectory, TimeProvider ti
         return outcome.Value;
     }
 
-    private ValueTask<TransactionOutcome> ExecuteTransactionCoreAsync(
-        string databaseKey,
-        TransactionRequest request,
-        TransactionTrace? trace,
-        CancellationToken cancellationToken)
-    {
-        if (request.Operations is null || request.Operations.Count == 0) { return ValueTask.FromResult<TransactionOutcome>(new EngineValidationFailure("Transaction must contain at least one operation.")); }
-        if (request.Operations.Count > MaxTransactionOperations) { return ValueTask.FromResult<TransactionOutcome>(new EngineValidationFailure($"Transaction cannot contain more than {MaxTransactionOperations} operations.")); }
-        if (cancellationToken.IsCancellationRequested) { return ValueTask.FromCanceled<TransactionOutcome>(cancellationToken); }
-
-        return TryExecuteTransactionFast(databaseKey, request, trace, cancellationToken, out var fastOutcome)
-            ? ValueTask.FromResult(fastOutcome)
-            : ExecuteTransactionSlowAsync(databaseKey, request, trace, cancellationToken);
-    }
-
     private async ValueTask<TransactionOutcome> ExecuteTransactionSlowAsync(
         string databaseKey,
         TransactionRequest request,
@@ -238,7 +223,7 @@ public sealed partial class DocumentEngine(string dataDirectory, TimeProvider ti
         CancellationToken cancellationToken)
     {
         await using var lease = await _gates.AcquireAsync(databaseKey, cancellationToken).ConfigureAwait(false);
-        if (trace is not { OneByOne: true } && !cancellationToken.IsCancellationRequested && TryExecuteTransactionGatedRaw(databaseKey, request, lease, trace, cancellationToken, out var rawOutcome)) { return rawOutcome; }
+        if (trace?.ExpectedVersions is null && trace is not { OneByOne: true } && !cancellationToken.IsCancellationRequested && TryExecuteTransactionGatedRaw(databaseKey, request, lease, trace, cancellationToken, out var rawOutcome)) { return rawOutcome; }
         if (!cancellationToken.IsCancellationRequested && TryRentHotConnection(databaseKey, out var hot))
         {
             using (hot)
@@ -623,6 +608,22 @@ public sealed partial class DocumentEngine(string dataDirectory, TimeProvider ti
 
         var slot = _hot.Peek(databaseKey);
         await using var tx = opened;
+        if (trace?.ExpectedVersions is { } snapshot)
+        {
+            var current = await ReadTransactionVersionsAsync(new ReadScope(conn, tx, cancellationToken), request).ConfigureAwait(false);
+            if (current is StorageFailure failure)
+            {
+                await SqliteAdapter.RollbackQuietlyAsync(tx).ConfigureAwait(false);
+                return failure;
+            }
+            if (current is TransactionVersions versions && !versions.Versions.SequenceEqual(snapshot.Versions))
+            {
+                await SqliteAdapter.RollbackQuietlyAsync(tx).ConfigureAwait(false);
+                trace.VersionConflict = true;
+                return new EngineValidationFailure("A prepared document changed before commit.");
+            }
+        }
+
         if (expected is not null && CheckTransactionPreconditions(conn, databaseKey, request, catalog, expected, cancellationToken) is { } unmet)
         {
             await SqliteAdapter.RollbackQuietlyAsync(tx).ConfigureAwait(false);

@@ -53,6 +53,7 @@ export interface TransportConfig {
   readonly credentials: RequestCredentials | undefined;
   readonly timeoutMs: number | null | undefined;
   readonly progressTimeoutMs?: number | null | undefined;
+  readonly recoverTransactions?: boolean | undefined;
   readonly maxAttempts?: number | undefined;
   readonly forwardBookmarks?: boolean | undefined;
   readonly bookmarkTtlMs?: number | undefined;
@@ -173,6 +174,17 @@ export class Transport {
       latest = newerMark(latest, mark);
     }
     this.#latest = latest;
+  }
+
+  transactionLimits(options?: RequestOptions): { deadline: number | null; attempts: number } | null {
+    if (!this.#config.recoverTransactions || !this.#auth.apiKey || this.#auth.token !== null || this.#auth.source || this.#auth.exclusive) {
+      return null;
+    }
+    const { deadline } = resolveRequestLimits(
+      { method: 'POST', path: '/transactions', options },
+      this.#config.timeoutMs, undefined, DEFAULT_TIMEOUT_MS, DEFAULT_PROGRESS_TIMEOUT_MS,
+    );
+    return { deadline, attempts: resolveAttempts(options?.maxAttempts, this.#config.maxAttempts) };
   }
 
   get bookmark(): string | null { return this.#latest?.raw ?? null; }

@@ -12,7 +12,7 @@ import {
 } from './http.js';
 import { LiveSession, type LiveSessionOptions } from './live/session.js';
 import { subscribeTo, type CollectionSubscription, type SubscribeOptions } from './realtime.js';
-import { ok, type SdkResult } from './result.js';
+import { createSdkError, fail, ok, withRetryInfo, type SdkError, type SdkResult } from './result.js';
 import {
   isCollectionDef,
   toCreateRequest,
@@ -271,12 +271,57 @@ export class DatabaseClient {
   }
 
   runTransaction(request: TransactionRequest, options?: RequestOptions): Promise<SdkResult<TransactionResponse>> {
+    const limits = this.#transport.transactionLimits(options);
+    if (limits && request.operations.length > 0 && request.operations.every(op => op.op === 'Upsert' && op.id !== undefined)) {
+      return this.#recoverableTransaction(request, limits, options);
+    }
     return this.#transport.json<TransactionResponse>({
       method: 'POST',
       path: this.#transactionsPath,
       json: request,
       options,
     });
+  }
+
+  async #recoverableTransaction(
+    request: TransactionRequest,
+    { deadline, attempts }: { deadline: number | null; attempts: number },
+    options?: RequestOptions,
+  ): Promise<SdkResult<TransactionResponse>> {
+    const revision = this.#transport.sessionRevision;
+    const path = this.#transactionsPath;
+    const prepared = await this.#transport.json<{ commitTicket: string }>({
+      method: 'POST', path, idempotent: true, options,
+      json: { ...request, operations: [], prepare: request.operations },
+    });
+    if (!prepared.ok) return prepared;
+    const commitTicket = prepared.data?.commitTicket;
+    if (typeof commitTicket !== 'string' || !commitTicket) {
+      return fail(createSdkError('parse', 'invalid_response', 'Expected a transaction ticket.'));
+    }
+    let unknown: SdkError | undefined;
+    for (let attempt = 1; ; attempt++) {
+      if (revision !== this.#transport.sessionRevision) {
+        return fail(unknown ?? createSdkError('aborted', 'aborted', 'Session changed before commit.'));
+      }
+      const timeoutMs = deadline === null ? null : deadline - Date.now();
+      if (timeoutMs !== null && timeoutMs <= 0) {
+        return fail(unknown ?? createSdkError('timeout', 'timeout', 'Transaction deadline elapsed.'));
+      }
+      const result = await this.#transport.json<TransactionResponse>({
+        method: 'POST', path, json: { operations: [], commitTicket },
+        options: { ...options, timeoutMs, maxAttempts: 1 },
+      });
+      if (result.ok) return result;
+      const error = result.error;
+      if (error.kind !== 'network' && error.outcomeUnknown !== true) {
+        if (unknown) return fail(unknown);
+        return error.code === 'transaction_unknown' || error.kind === 'parse' || error.kind === 'aborted'
+          ? fail(withRetryInfo(error, false, true)) : result;
+      }
+      unknown ??= withRetryInfo(error, false, true);
+      if (attempt >= attempts || error.kind !== 'network') return fail(unknown);
+    }
   }
 
   #path(...rest: readonly string[]): RequestPath {

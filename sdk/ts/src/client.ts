@@ -27,6 +27,7 @@ export interface ClientOptions {
   readonly credentials?: RequestCredentials;
   readonly timeoutMs?: number | null;
   readonly progressTimeoutMs?: number | null;
+  readonly recoverTransactions?: boolean;
   readonly maxAttempts?: number;
   readonly bookmark?: string | null;
   readonly forwardBookmarks?: boolean;
@@ -146,6 +147,7 @@ export function createClient(options: ClientOptions): TerraScaleClient {
     credentials: options.credentials,
     timeoutMs: options.timeoutMs,
     progressTimeoutMs: options.progressTimeoutMs,
+    recoverTransactions: options.recoverTransactions,
     maxAttempts: options.maxAttempts,
     forwardBookmarks: options.forwardBookmarks,
     bookmarkTtlMs: options.bookmarkTtlMs,

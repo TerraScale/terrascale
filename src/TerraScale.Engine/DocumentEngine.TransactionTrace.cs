@@ -5,6 +5,10 @@ namespace TerraScale.Engine;
 
 public sealed class TransactionTrace
 {
+    public TransactionVersions? ExpectedVersions { get; init; }
+
+    public bool VersionConflict { get; internal set; }
+
     public int? Operation { get; private set; }
 
     internal bool OneByOne { get; set; }
@@ -29,6 +33,21 @@ public sealed partial class DocumentEngine
         ArgumentNullException.ThrowIfNull(trace);
         var observer = Volatile.Read(ref _operationObserver);
         return observer is null ? ExecuteTracedAsync(databaseKey, request, trace, cancellationToken) : Observed(observer, EngineOperation.Write, Stopwatch.GetTimestamp(), ExecuteTracedAsync(databaseKey, request, trace, cancellationToken));
+    }
+
+    private ValueTask<TransactionOutcome> ExecuteTransactionCoreAsync(
+        string databaseKey,
+        TransactionRequest request,
+        TransactionTrace? trace,
+        CancellationToken cancellationToken)
+    {
+        if (request.Operations is null || request.Operations.Count == 0) { return ValueTask.FromResult<TransactionOutcome>(new EngineValidationFailure("Transaction must contain at least one operation.")); }
+        if (request.Operations.Count > MaxTransactionOperations) { return ValueTask.FromResult<TransactionOutcome>(new EngineValidationFailure($"Transaction cannot contain more than {MaxTransactionOperations} operations.")); }
+        if (cancellationToken.IsCancellationRequested) { return ValueTask.FromCanceled<TransactionOutcome>(cancellationToken); }
+
+        return trace?.ExpectedVersions is null && TryExecuteTransactionFast(databaseKey, request, trace, cancellationToken, out var fastOutcome)
+            ? ValueTask.FromResult(fastOutcome)
+            : ExecuteTransactionSlowAsync(databaseKey, request, trace, cancellationToken);
     }
 
     private async ValueTask<TransactionOutcome> ExecuteTracedAsync(string databaseKey, TransactionRequest request, TransactionTrace trace, CancellationToken cancellationToken)

@@ -134,7 +134,11 @@ public sealed record TransactionOperation(
 
 public sealed record TransactionRequest(
     IReadOnlyList<TransactionOperation> Operations,
-    [property: Description("Send false to leave the written documents out of the response. Default true.")] bool ReturnDocuments = true);
+    [property: Description("Send false to leave the written documents out of the response. Default true.")] bool ReturnDocuments = true)
+{
+    public IReadOnlyList<TransactionOperation>? Prepare { get; init; }
+    public Guid? CommitTicket { get; init; }
+}
 
 [JsonConverter(typeof(StoredDocumentJsonConverter))]
 public sealed record StoredDocument(

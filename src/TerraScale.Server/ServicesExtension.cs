@@ -244,6 +244,7 @@ public static partial class ServicesExtension
             services.AddSingleton<TenantDatabaseActivation>();
             services.AddSingleton<TenantReadView>();
             services.AddSingleton<DatabaseAccess>();
+            services.AddSingleton<TransactionTickets>();
             services.AddSingleton<DatabaseRouteAccess>();
             services.AddSingleton<DatabaseCatchUp>();
             services.TryAddSingleton<DiscoverySnapshotCache>();
