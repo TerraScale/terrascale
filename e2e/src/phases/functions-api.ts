@@ -452,7 +452,7 @@ export async function functionsApiPhase(ctx: Context, step: Step): Promise<void>
       const first = obj((await history(1))[0], "served invocation");
       equal(first["id"], servedId, "history identifies the served call");
       const servedUnits = units(first, "whoami", "ok");
-      const billed = await settled(http, free);
+      const billed = await settled(http, free, before + servedUnits);
       equal(billed - before, servedUnits, "the served call is billed for its recorded CPU");
       const slotsInUse = async (): Promise<number> => {
         const metrics = expectJson(await fnNode.internal.get("/internal/metrics", { headers: { "x-terrascale-peer-secret": fnNode.peerSecret } }), 200, "metrics");
@@ -471,7 +471,7 @@ export async function functionsApiPhase(ctx: Context, step: Step): Promise<void>
       equal(calls.find((row) => row["id"] === servedId), first, "history retains the served call");
       const cancelled = obj(calls.find((row) => row["id"] !== servedId), "cancelled invocation");
       const cancelledUnits = units(cancelled, "sleep", "cancelled");
-      const after = await settled(http, free);
+      const after = await settled(http, free, billed + cancelledUnits);
       equal(after - billed, cancelledUnits, "only the cancelled call is billed for its recorded CPU, the 429 adds zero units");
     });
 
