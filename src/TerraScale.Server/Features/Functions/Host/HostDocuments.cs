@@ -4,6 +4,8 @@ using TerraScale.Engine;
 using TerraScale.Engine.Query;
 using TerraScale.Functions.Runtime;
 using TerraScale.Server.Features.Analytics;
+using TerraScale.Server.Features.Databases;
+using TerraScale.Server.Features.Replication;
 using TerraScale.Server.Infrastructure;
 
 namespace TerraScale.Server.Features.Functions.Host;
@@ -51,12 +53,21 @@ public sealed partial class FunctionHost
 
         return await services.CatchUp.FindDatabaseAsync(context.ProjectId, name, cancellationToken) switch
         {
-            DatabaseInfo { Tenant: null } database => new ResolvedDatabase(logical, database.Name, SystemStore.ResolveEngineKey(context.ProjectId, database.Name)),
+            DatabaseInfo { Tenant: null } database => await HeldHereAsync(new ResolvedDatabase(logical, database.Name, SystemStore.ResolveEngineKey(context.ProjectId, database.Name)), database.Regions, cancellationToken),
             DatabaseInfo => new HostCallRefusal(HostAnswers.Invalid($"The database {name} is a tenant database, which functions cannot reach yet.")),
             SystemNotFound => new HostCallRefusal(HostAnswers.Invalid($"The database {name} does not exist in this project.")),
             SystemStorageError or Replication.PeersUndecided => new HostCallRefusal(HostAnswers.Unavailable("The project's databases could not be read right now.")),
         };
     }
+
+    private async ValueTask<DatabaseResolution> HeldHereAsync(ResolvedDatabase database, IReadOnlyList<string> regions, CancellationToken cancellationToken) =>
+        !DatabaseRegions.AllowsRegion(regions, services.Server.Region)
+            ? new HostCallRefusal(HostAnswers.Unavailable($"The database {database.Name} is in {string.Join(", ", regions)}, and this call runs in {services.Server.Region}. Call the function again."))
+            : await services.Replication.PassReadGateAsync(database.EngineKey, cancellationToken) switch
+            {
+                GateOpen or GateStale => database,
+                GateCatchingUp or GateUnavailable => new HostCallRefusal(HostAnswers.Unavailable($"This server is still copying the database {database.Name}. Call the function again shortly.")),
+            };
 
     private static bool CollectionName(JsonElement request, out string collection)
     {

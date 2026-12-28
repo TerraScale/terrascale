@@ -49,7 +49,11 @@ export type FunctionsNode = {
   stop(): Promise<void>;
 };
 
-export async function startFunctionsPair(name: string, extraEnv: Readonly<Record<string, string>> = {}): Promise<{ readonly nodes: readonly [FunctionsNode, FunctionsNode]; stop(): Promise<void> }> {
+export type FunctionsPair = { readonly nodes: readonly [FunctionsNode, FunctionsNode]; stop(): Promise<void> };
+
+type Placed = { readonly region: string; readonly binary?: string | undefined };
+
+export async function startFunctionsPair(name: string, extraEnv: Readonly<Record<string, string>> = {}, placed: readonly [Placed, Placed] = [{ region: "local" }, { region: "local" }]): Promise<FunctionsPair> {
   const shared = fs.mkdtempSync(path.join(os.tmpdir(), `terrascale-${name}-pair-e2e-`));
   const [p1, i1, p2, i2] = (await reservePorts(4)).ports;
   ok(p1 !== undefined && i1 !== undefined && p2 !== undefined && i2 !== undefined, "four reserved ports");
@@ -62,11 +66,11 @@ export async function startFunctionsPair(name: string, extraEnv: Readonly<Record
   const peerSecret = `functions-peer-${randomBytes(24).toString("hex")}`;
   const env = {
     TS_MASTER_KEY_FILE: file("master_key", `functions-master-${randomBytes(24).toString("hex")}`), TS_PEER_SECRET_FILE: file("peer_secret", peerSecret),
-    TS_PEERS_FILE: file("peers.json", JSON.stringify([[names[0], i1], [names[1], i2]].map(([nodeId, internalHttpPort]) => ({ nodeId, region: "local", host: "127.0.0.1", internalHttpPort })))),
+    TS_PEERS_FILE: file("peers.json", JSON.stringify([[names[0], i1, placed[0].region], [names[1], i2, placed[1].region]].map(([nodeId, internalHttpPort, region]) => ({ nodeId, region, host: "127.0.0.1", internalHttpPort })))),
     TS_REPLICATION_INTERVAL_MS: "250", TS_PLATFORM_SPLIT: "true", TS_TENANCY_AUTHORITY_NODE: names[0], TS_CONTAINERS_AUTHORITY_NODE: names[0], TS_OIDC_ISSUER: `http://127.0.0.1:${p1}`,
     TS_PLATFORM_OWNER_EMAIL: `fn-owner-${randomUUID().slice(0, 8)}@terrascale.test`, ...extraEnv,
   };
-  const started = await Promise.allSettled([startFunctionsNode(names[0], env, { peerSecret, port: p1, internalPort: i1 }), startFunctionsNode(names[1], env, { peerSecret, port: p2, internalPort: i2 })]);
+  const started = await Promise.allSettled([startFunctionsNode(names[0], env, { peerSecret, port: p1, internalPort: i1, ...placed[0] }), startFunctionsNode(names[1], env, { peerSecret, port: p2, internalPort: i2, ...placed[1] })]);
   const stop = async (): Promise<void> => {
     await Promise.all(started.map((result) => (result.status === "fulfilled" ? result.value.stop() : undefined)));
     fs.rmSync(shared, { recursive: true, force: true });
@@ -79,7 +83,7 @@ export async function startFunctionsPair(name: string, extraEnv: Readonly<Record
   return { nodes: [first.value, second.value], stop };
 }
 
-export async function startFunctionsNode(name: string, extraEnv: Readonly<Record<string, string>> = {}, member?: { readonly peerSecret: string; readonly port: number; readonly internalPort: number }): Promise<FunctionsNode> {
+export async function startFunctionsNode(name: string, extraEnv: Readonly<Record<string, string>> = {}, member?: Placed & { readonly peerSecret: string; readonly port: number; readonly internalPort: number }): Promise<FunctionsNode> {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), `terrascale-${name}-e2e-`));
   const [port, internalPort] = member === undefined ? (await reservePorts(2)).ports : [member.port, member.internalPort];
   ok(port !== undefined && internalPort !== undefined, "two reserved ports");
@@ -94,8 +98,8 @@ export async function startFunctionsNode(name: string, extraEnv: Readonly<Record
   const pressureFile = path.join(root, "memory.pressure");
   fs.writeFileSync(pressureFile, "some avg10=0.00 avg60=0.00 avg300=0.00 total=0\nfull avg10=0.00 avg60=0.00 avg300=0.00 total=0\n");
   const ownerEmail = extraEnv["TS_PLATFORM_OWNER_EMAIL"] ?? `fn-owner-${randomUUID().slice(0, 8)}@terrascale.test`;
-  const node = new ClusterNode(resolveServerBinary(), dotnetRoot, {
-    name, region: "local", port, internalPort, dataDir,
+  const node = new ClusterNode(member?.binary ?? resolveServerBinary(), dotnetRoot, {
+    name, region: member?.region ?? "local", port, internalPort, dataDir,
     env: {
       TS_INTERNAL_PORT: String(internalPort), TS_INTERNAL_BIND: "127.0.0.1", TS_PEER_SECRET_FILE: secretFile,
       TS_FUNCTIONS: "1", TS_FUNCTIONS_RUNNER: resolveRunner(), TS_FUNCTIONS_TEST_ENGINE: "1",
@@ -220,15 +224,23 @@ async function monthlyRequests(httpClient: HttpClient, tenant: Tenant): Promise<
   return num(expectJson(await httpClient.get(`/projects/${tenant.projectId}/usage`, { token: tenant.userToken }), 200, "project usage")["monthlyRequests"], "monthlyRequests");
 }
 
-export async function settled(httpClient: HttpClient, tenant: Tenant): Promise<number> {
+export async function settled(httpClient: HttpClient, tenant: Tenant, expected?: number): Promise<number> {
+  const deadline = Date.now() + 15_000;
   let last = -1;
-  return until("usage to settle", 15_000, async () => {
-    await new Promise((resolve) => setTimeout(resolve, 1_500));
+  let since = Date.now();
+  for (;;) {
     const now = await monthlyRequests(httpClient, tenant);
-    const stable = now === last;
-    last = now;
-    return stable ? now : undefined;
-  });
+    if (now !== last) {
+      last = now;
+      since = Date.now();
+    }
+    ok(expected === undefined || now <= expected, `counted ${now} requests, more than the expected ${expected}`);
+    const quiet = Date.now() - since >= 8_000;
+    const over = Date.now() >= deadline;
+    if (expected === undefined ? quiet : now === expected && (quiet || over)) return now;
+    ok(!over, expected === undefined ? `the usage still changes after 15 seconds: ${now}` : `counted ${now} requests after 15 seconds, fewer than the expected ${expected}`);
+    await new Promise((resolve) => setTimeout(resolve, 500));
+  }
 }
 
 function commandOf(pid: number): string {

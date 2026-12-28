@@ -8,7 +8,7 @@ namespace TerraScale.Server.Features.Databases;
 
 public readonly record struct RegionProxied(int StatusCode);
 
-public readonly record struct RegionProxyTransportFailed(string Reason);
+public readonly record struct RegionProxyTransportFailed(string Reason, bool Connected);
 
 public readonly record struct RegionProxyTimedOut(string Node, TimeSpan Limit);
 
@@ -136,11 +136,11 @@ public sealed partial class RegionProxyClient : IDisposable
         }
         catch (HttpRequestException ex)
         {
-            return new RegionProxyTransportFailed(ex.Message);
+            return new RegionProxyTransportFailed(ex.Message, ex.HttpRequestError is not (HttpRequestError.ConnectionError or HttpRequestError.NameResolutionError or HttpRequestError.SecureConnectionError));
         }
         catch (IOException ex)
         {
-            return new RegionProxyTransportFailed(ex.Message);
+            return new RegionProxyTransportFailed(ex.Message, true);
         }
         catch (OperationCanceledException) when (readBudget.IsCancellationRequested && !cancellationToken.IsCancellationRequested)
         {

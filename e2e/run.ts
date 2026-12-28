@@ -14,6 +14,7 @@ import { filesBillingPhase } from "./src/phases/files-billing.ts";
 import { functionsCapacityPhase } from "./src/phases/functions-capacity.ts";
 import { functionsApiPhase } from "./src/phases/functions-api.ts";
 import { functionsJavaScriptPhase } from "./src/phases/functions-javascript.ts";
+import { functionsRegionsPhase } from "./src/phases/functions-regions.ts";
 import { functionsRuntimeCallsPhase, functionsRuntimePhase } from "./src/phases/functions-runtime.ts";
 import { hotRowsPhase } from "./src/phases/hot-rows.ts";
 import { livePhase } from "./src/phases/live.ts";
@@ -58,6 +59,7 @@ const phases = {
   functions_runtime_calls: functionsRuntimeCallsPhase,
   functions_api: functionsApiPhase,
   functions_javascript: functionsJavaScriptPhase,
+  functions_regions: functionsRegionsPhase,
   functions_capacity: functionsCapacityPhase,
   replication: replicationPhase,
   bookmark_race: bookmarkRacePhase,

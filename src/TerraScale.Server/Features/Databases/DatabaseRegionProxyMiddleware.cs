@@ -163,7 +163,7 @@ public sealed class DatabaseRegionProxyMiddleware(
             return;
         }
 
-        var candidates = SelectTargetPeers(regions);
+        var candidates = SelectTargetPeers(discovery, regions);
         if (candidates.Count == 0)
         {
             await WriteUnavailableAsync(
@@ -305,7 +305,7 @@ public sealed class DatabaseRegionProxyMiddleware(
             UnauthorizedCaller => null,
         };
 
-    private static void ClearLocalBillingState(HttpContext context)
+    internal static void ClearLocalBillingState(HttpContext context)
     {
         RequestAuth.ClearAuthorizedProject(context);
         var route = context.Features.Get<ParsedDatabaseRouteFeature>();
@@ -319,7 +319,7 @@ public sealed class DatabaseRegionProxyMiddleware(
         }
     }
 
-    private List<PeerDescriptor> SelectTargetPeers(IReadOnlyList<string> regions)
+    internal static List<PeerDescriptor> SelectTargetPeers(PeerDiscovery discovery, IReadOnlyList<string> regions)
     {
         var peers = discovery.GetPeers();
         var reachable = new List<PeerDescriptor>();
@@ -357,7 +357,7 @@ public sealed class DatabaseRegionProxyMiddleware(
         return RequestAuth.ErrorResult(StatusCodes.Status503ServiceUnavailable, code, message).ExecuteAsync(context);
     }
 
-    private static bool HasHopHeader(HttpRequest request) =>
+    internal static bool HasHopHeader(HttpRequest request) =>
         request.Headers.TryGetValue(DatabaseRegions.RegionHopHeader, out var values)
         && values.Count > 0
         && !string.IsNullOrWhiteSpace(values.Count == 1 ? values[0] : values.ToString());

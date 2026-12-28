@@ -20,6 +20,11 @@ public abstract class FunctionsEndpoint(FunctionsAccess access) : EndpointWithou
         await access.AuthorizeAsync(HttpContext, cancellationToken) switch
         {
             FunctionCaller caller => await RunAsync(caller, cancellationToken),
+            FunctionsDenied { Transient: false } denied when await access.CatchUpWithSenderAsync(HttpContext, cancellationToken) => await access.AuthorizeAsync(HttpContext, cancellationToken) switch
+            {
+                FunctionCaller caller => await RunAsync(caller, cancellationToken),
+                FunctionsDenied still => still.Result,
+            },
             FunctionsDenied denied => denied.Result,
         };
 
@@ -95,6 +100,13 @@ public abstract class FunctionsEndpoint(FunctionsAccess access) : EndpointWithou
             };
         }
 
+        return ParseJson<T>(bytes);
+    }
+
+    protected static BodyOutcome<T> ParseJson<T>(byte[] bytes)
+        where T : class
+    {
+        ArgumentNullException.ThrowIfNull(bytes);
         if (bytes.Length == 0)
         {
             return new FunctionsDenied(FunctionProblem.Invalid("A JSON request body is required.").ToResult());

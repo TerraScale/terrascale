@@ -43,6 +43,7 @@ public static class FunctionsApiRegistration
         services.TryAddSingleton<FunctionInvoker>();
         services.TryAddSingleton<FunctionIdempotency>();
         services.TryAddSingleton<FunctionsAccess>();
+        services.TryAddSingleton<FunctionPlacement>();
         services.TryAddSingleton<FunctionsView>();
         services.TryAddSingleton<EnvironmentsView>();
         services.TryAddSingleton<HistoryWorker>();

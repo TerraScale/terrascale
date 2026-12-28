@@ -2,6 +2,7 @@ using TerraScale.Functions.Hosting;
 using TerraScale.Server.Features.Auth;
 using TerraScale.Server.Features.Billing;
 using TerraScale.Server.Features.Databases;
+using TerraScale.Server.Features.Replication;
 using TerraScale.Server.Infrastructure;
 
 namespace TerraScale.Server.Features.Functions.Api;
@@ -10,7 +11,7 @@ public sealed record FunctionsDenied(IResult Result, bool Transient = false);
 
 public readonly union FunctionsAccessOutcome(FunctionCaller, FunctionsDenied);
 
-public sealed class FunctionsAccess(FunctionsSettings settings, RequestAuth auth, FeatureGateStore features, BillingStore billing)
+public sealed class FunctionsAccess(FunctionsSettings settings, RequestAuth auth, FeatureGateStore features, BillingStore billing, PeerAuth peerAuth, ReplicationCoordinator coordinator)
 {
     public bool Enabled => settings.Enabled;
 
@@ -27,6 +28,22 @@ public sealed class FunctionsAccess(FunctionsSettings settings, RequestAuth auth
             FunctionCaller => true,
             FunctionsDenied denied => denied.Transient,
         };
+    }
+
+    public async ValueTask<bool> CatchUpWithSenderAsync(HttpContext context, CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(context);
+        if (!settings.Enabled
+            || !DatabaseRegionProxyMiddleware.HasHopHeader(context.Request)
+            || peerAuth.Verify(context) is not PeerAuthorized
+            || context.Request.Headers[PeerAuth.NodeHeaderName].ToString() is not { Length: > 0 } sender
+            || !await coordinator.PullSystemFromPeerAsync(sender, cancellationToken))
+        {
+            return false;
+        }
+
+        RequestAuth.InvalidateCallerCache(context);
+        return true;
     }
 
     public async ValueTask<FunctionsAccessOutcome> AuthorizeAsync(HttpContext context, CancellationToken cancellationToken)

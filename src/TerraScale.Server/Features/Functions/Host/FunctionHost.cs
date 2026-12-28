@@ -29,11 +29,14 @@ public sealed class HostServices(
     PlatformEventBus events,
     FunctionEgress egress,
     Databases.DatabaseCatchUp catchUp,
+    Replication.ReplicationCoordinator replication,
     TimeProvider time)
 {
     public FunctionEgress Egress { get; } = egress;
 
     public Databases.DatabaseCatchUp CatchUp { get; } = catchUp;
+
+    public Replication.ReplicationCoordinator Replication { get; } = replication;
 
     public DocumentEngine Engine { get; } = engine;
 
