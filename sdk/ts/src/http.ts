@@ -613,6 +613,10 @@ export class Transport {
         this.#regionHints.evict(request.dbKey, pinnedOrigin);
         pinFallback = true;
       }
+      if (spec.atomicWrite && (error.kind === 'parse' || error.kind === 'aborted'
+        || (error.kind === 'http' && (error.status === 408 || (error.status !== null && error.status >= 500))))) {
+        return fail(withRetryInfo(error, false, true));
+      }
       if (error.kind === 'http' && error.status === 401 && usedEdgeToken !== null && request.readProjectKey !== null && replayable) {
         this.#readTokens.evict(request.readProjectKey, usedEdgeToken);
         edgeTokenFailed = true;

@@ -142,6 +142,7 @@ export class DatabaseClient {
     return this.#transport.json<CollectionDefinition>({
       method: 'POST',
       path: this.#collectionsPath,
+      atomicWrite: true,
       json: isCollectionDef(definition) ? toCreateRequest(definition) : definition,
       options,
     });
@@ -155,6 +156,7 @@ export class DatabaseClient {
     return this.#transport.json<BulkCreateCollectionsResponse>({
       method: 'POST',
       path: appendStatic(this.#collectionsPath, '/bulk/create'),
+      atomicWrite: true,
       json: { collections, skipExisting: options?.skipExisting ?? false },
       options,
     });
@@ -301,6 +303,7 @@ export class DatabaseClient {
     return this.#transport.json<TransactionResponse>({
       method: 'POST',
       path: this.#transactionsPath,
+      atomicWrite: true,
       json: request,
       options,
     });
@@ -332,7 +335,7 @@ export class DatabaseClient {
         return fail(unknown ?? createSdkError('timeout', 'timeout', 'Transaction deadline elapsed.'));
       }
       const result = await this.#transport.json<TransactionResponse>({
-        method: 'POST', path, json: { operations: [], commitTicket },
+        method: 'POST', path, atomicWrite: true, json: { operations: [], commitTicket },
         options: { ...options, timeoutMs, maxAttempts: 1 },
       });
       if (result.ok) return result;

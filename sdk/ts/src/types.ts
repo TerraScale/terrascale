@@ -394,6 +394,7 @@ export interface SearchRequest {
 }
 
 export interface TransactionOperation {
+  readonly ifExists?: boolean;
   readonly op: WireTransactionOpKind;
   readonly collection: string;
   readonly id?: string;
@@ -446,6 +447,7 @@ export interface AggregateResponse<K extends string = string> {
 }
 
 export interface TransactionResultItem {
+  readonly missing?: boolean;
   readonly op: WireTransactionOpKind;
   readonly collection: string;
   readonly id: string;

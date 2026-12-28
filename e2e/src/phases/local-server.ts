@@ -94,6 +94,34 @@ export async function localServerPhase(_ctx: Context, step: Step): Promise<void>
         if (item.data.collection === "messages") equal(item.data.data["extra"], "ação", "export retained extra field");
       }
       equal(exported, ["messages/msg", "notes/one", "notes/two", "tasks/task"], "database export across cursor boundaries");
+      const strict = await db.createCollections([{ name: "uncommitted", mode: "Schemaless" }, messages]);
+      ok(!strict.ok && strict.error.status === 409, "bulk conflict");
+      const partial = await db.createCollections([messages, { name: "uncommitted", mode: "Schemaless" }], { skipExisting: true });
+      ok(partial.ok && partial.data.created.length === 1 && partial.data.existing.length === 1, "bulk conflict was atomic");
+      const mixed = await db.transaction(tx => {
+        tx.upsert(messages, "mixed", { text: "saved", rev: 1 });
+        tx.delete(tasks, "task");
+        tx.delete(tasks, "absent", { ifExists: true });
+      }, { returnDocuments: false });
+      ok(mixed.ok, "compact mixed batch");
+      equal(mixed.data.results.map(item => [item.id, item.missing ?? false, item.document]), [
+        ["mixed", false, undefined], ["task", false, undefined], ["absent", true, undefined],
+      ], "ordered acknowledgements for existing and absent deletes");
+      let sent = 0;
+      const interrupted = createClient({ url, apiKey: token, fetch: async (input, init) => {
+        sent++;
+        const response = await fetch(input, init);
+        equal(response.status, 200, "mixed write committed");
+        await response.text();
+        return new Response('{"results":[');
+      } }).db("localdb");
+      const uncertain = await interrupted.transaction(tx => {
+        tx.upsert(tasks, "restored", { rev: 4 });
+        tx.delete(messages, "mixed");
+      }, { returnDocuments: false });
+      ok(!uncertain.ok && uncertain.error.outcomeUnknown === true && uncertain.error.retryable === false, "truncated acknowledgement needs reconciliation");
+      equal(sent, 1, "no blind retry");
+      ok((await db.collection(tasks).get("restored")).ok, "the interrupted write reached storage");
       for (const fault of ["before", "lost", "newer"]) {
         let attempts = 0;
         let committed: unknown;

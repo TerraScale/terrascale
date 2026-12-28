@@ -12,6 +12,7 @@ export interface CallSpec {
   readonly accept?: string | undefined;
   readonly allowStatus?: readonly number[] | undefined;
   readonly idempotent?: boolean | undefined;
+  readonly atomicWrite?: boolean;
   readonly transfer?: boolean | undefined;
   readonly files?: boolean | undefined;
   readonly options?: RequestOptions | undefined;

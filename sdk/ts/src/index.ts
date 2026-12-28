@@ -110,6 +110,7 @@ export {
   TransactionBuilder,
   type CollectionTarget,
   type TransactionCreateOptions,
+  type TransactionDeleteOptions,
   type TransactionExecutor,
   type TransactionOptions,
 } from './transaction.js';

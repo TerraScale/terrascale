@@ -22,6 +22,10 @@ export type TransactionExecutor = (
 
 export type CollectionTarget = string | AnyCollectionDef | CollectionHandle<CollectionShape>;
 
+export interface TransactionDeleteOptions {
+  readonly ifExists?: boolean;
+}
+
 export interface TransactionCreateOptions {
   readonly id?: string;
 }
@@ -94,10 +98,10 @@ export class TransactionBuilder {
     return this.#pushDocument('upsert', collection, id, data);
   }
 
-  delete<TShape extends CollectionShape>(collection: CollectionHandle<TShape>, id: string): this;
-  delete(collection: CollectionTarget, id: string): this;
-  delete(collection: CollectionTarget, id: string): this {
-    return this.#push('delete', collection, id, undefined);
+  delete<TShape extends CollectionShape>(collection: CollectionHandle<TShape>, id: string, options?: TransactionDeleteOptions): this;
+  delete(collection: CollectionTarget, id: string, options?: TransactionDeleteOptions): this;
+  delete(collection: CollectionTarget, id: string, options?: TransactionDeleteOptions): this {
+    return this.#push('delete', collection, id, undefined, options?.ifExists);
   }
 
   toRequest(): TransactionRequest {
@@ -122,12 +126,13 @@ export class TransactionBuilder {
     return payloadError === undefined ? this.#push(op, collection, id, data) : this.#reject(payloadError);
   }
 
-  #push(op: TransactionOpKind, collection: CollectionTarget, id: string | undefined, data: object | undefined): this {
+  #push(op: TransactionOpKind, collection: CollectionTarget, id: string | undefined, data: object | undefined, ifExists = false): this {
     this.#operations.push({
       op: transactionOpToWire[op],
       collection: collectionName(collection),
       ...(id === undefined ? {} : { id }),
       ...(data === undefined ? {} : { data }),
+      ...(ifExists ? { ifExists } : {}),
     });
     return this;
   }
