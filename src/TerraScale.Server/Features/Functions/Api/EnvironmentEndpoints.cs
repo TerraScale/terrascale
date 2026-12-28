@@ -168,13 +168,13 @@ public sealed class DeleteEnvironmentEndpoint(FunctionsAccess access, FunctionDe
     {
         Delete("/projects/{projectId}/function-environments/{environment}");
         Alias("/function-environments/{environment}");
-        Document("Delete a function environment", "Deletes an environment with its deployments and secrets; functions stop running there. Production cannot be deleted and answers 409. Requires Admin, or functions:manage for API keys.");
+        Document("Delete a function environment", "Deletes an environment with its deployments and secrets; functions stop running there. Production cannot be deleted and answers 409. An API key deletes an environment with a database mapping only when it can read and write the project's databases itself; otherwise the answer is 403 grant_exceeds_caller. Requires Admin, or functions:manage for API keys.");
         Produces<EnvironmentDeleted>();
         Produces<ApiError>(StatusCodes.Status409Conflict);
     }
 
     protected override async ValueTask<IResult> RunAsync(FunctionCaller caller, CancellationToken cancellationToken) =>
-        await deployments.DeleteEnvironmentAsync(caller.ProjectId, RouteValue("environment"), cancellationToken) switch
+        await deployments.DeleteEnvironmentAsync(caller.ProjectId, RouteValue("environment"), FunctionGrants.MayMapDatabases(caller), cancellationToken) switch
         {
             EnvironmentRecord deleted => Json(new EnvironmentDeleted(deleted.Name, true)),
             FunctionProblem problem => Problem(problem),

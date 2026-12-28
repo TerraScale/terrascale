@@ -221,6 +221,15 @@ export async function functionsApiPhase(ctx: Context, step: Step): Promise<void>
       const back = await http.send("PATCH", environment, { token: manager.secret, json: { settings: { databases: {} } } });
       equal([back.status, code(back)], [403, "grant_exceeds_caller"], "removing a mapping also needs the rights");
       expectJson(await http.send("PATCH", environment, { token: team.userToken, json: { settings: { databases: {}, values: {} } } }), 200, "an Admin removes the mapping");
+
+      const environments = `${p}/function-environments`;
+      expectJson(await http.post(environments, { name: "mapped" }, { token: team.userToken }), 201, "create an environment");
+      expectJson(await http.send("PATCH", `${environments}/mapped`, { token: team.userToken, json: mapped }), 200, "an Admin maps main to private there");
+      const kept = await http.delete(`${environments}/mapped`, { token: manager.secret });
+      equal([kept.status, code(kept)], [403, "grant_exceeds_caller"], `deleting an environment removes its mapping: ${kept.text}`);
+      expectJson(await http.delete(`${environments}/mapped`, { token: (await createKey(http, team, "fn-map-delete", ["db:read", "db:write", "functions:manage"])).secret }), 200, "a key with read and write deletes it");
+      expectJson(await http.post(environments, { name: "plain" }, { token: team.userToken }), 201, "create an environment without a mapping");
+      expectJson(await http.delete(`${environments}/plain`, { token: manager.secret }), 200, "without a mapping functions:manage is enough");
     });
 
     await step("functions api: a key kept out of the project's databases cannot reach them through a function of its own", async () => {

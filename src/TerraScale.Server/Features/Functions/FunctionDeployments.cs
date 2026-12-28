@@ -123,10 +123,7 @@ public sealed class FunctionDeployments(FunctionStore store, FunctionService fun
         if (!mayMapDatabases && settings.Databases is { } mapped
             && (mapped.Count != record.Databases.Count || mapped.Any(pair => !record.Databases.TryGetValue(pair.Key, out var database) || database != pair.Value)))
         {
-            return new FunctionProblem(
-                StatusCodes.Status403Forbidden,
-                "grant_exceeds_caller",
-                "This API key cannot change which databases functions reach, because it cannot read and write the project's databases itself.");
+            return MappingRefused();
         }
 
         var values = settings.Values ?? record.Settings;
@@ -145,7 +142,7 @@ public sealed class FunctionDeployments(FunctionStore store, FunctionService fun
         return await SaveEnvironmentAsync(updated, cancellationToken);
     }
 
-    public async ValueTask<FunctionResult<EnvironmentRecord>> DeleteEnvironmentAsync(string projectId, string name, CancellationToken cancellationToken)
+    public async ValueTask<FunctionResult<EnvironmentRecord>> DeleteEnvironmentAsync(string projectId, string name, bool mayMapDatabases, CancellationToken cancellationToken)
     {
         if (name == FunctionNames.Production)
         {
@@ -156,6 +153,11 @@ public sealed class FunctionDeployments(FunctionStore store, FunctionService fun
         if (current is not EnvironmentRecord record)
         {
             return current;
+        }
+
+        if (!mayMapDatabases && record.Databases.Count > 0)
+        {
+            return MappingRefused();
         }
 
         if (await store.ListAllAsync<DeploymentRecord>(FunctionStore.Deployments, new StoreKeys(projectId), 5000, cancellationToken) is StorePage<DeploymentRecord> deployments)
@@ -180,6 +182,9 @@ public sealed class FunctionDeployments(FunctionStore store, FunctionService fun
             StoreFailed failed => FunctionProblem.Storage(failed),
         };
     }
+
+    private static FunctionProblem MappingRefused() =>
+        new(StatusCodes.Status403Forbidden, "grant_exceeds_caller", "This API key cannot change which databases functions reach, because it cannot read and write the project's databases itself.");
 
     private async ValueTask<FunctionResult<EnvironmentRecord>> SaveEnvironmentAsync(EnvironmentRecord record, CancellationToken cancellationToken) =>
         await store.PutAsync(FunctionStore.Environments, EnvironmentId(record.ProjectId, record.Name), new StoreKeys(record.ProjectId, null, record.Name), record, cancellationToken) switch
