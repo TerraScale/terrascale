@@ -11,8 +11,39 @@ public sealed record VersionedDocument(StoredDocument Document, DocumentVersion?
 
 public readonly union VersionedDocumentsOutcome(IReadOnlyList<VersionedDocument>, CollectionNotFound, EngineValidationFailure, StorageFailure);
 
+public readonly union DeleteMarkOutcome(bool, StorageFailure);
+
 public sealed partial class DocumentEngine
 {
+    public async ValueTask<DeleteMarkOutcome> HasDeleteMarkAsync(string databaseKey, string collectionName, string documentId, CancellationToken cancellationToken = default)
+    {
+        var opened = await OpenExistingAsync(databaseKey, cancellationToken).ConfigureAwait(false);
+        return opened switch
+        {
+            SqliteConnection conn => await RunReadAsync<DeleteMarkOutcome>(
+                conn,
+                async scope => await SqliteAdapter.ScalarAsync(
+                    scope.Conn,
+                    scope.Tx,
+                    "SELECT EXISTS (SELECT 1 FROM _ts_doc_versions WHERE collection = @collection AND doc_id = @id AND deleted = 1);",
+                    [("@collection", collectionName), ("@id", documentId)],
+                    scope.Token).ConfigureAwait(false) switch
+                {
+                    SqliteScalarValue found => found.Value is long and not 0,
+                    SqliteUniqueViolation u => new StorageFailure(u.Detail),
+                    SqliteForeignKeyViolation k => new StorageFailure(k.Detail),
+                    SqliteConstraintViolation c => new StorageFailure(c.Detail),
+                    SqliteBusy b => StorageFailure.Busy(b.Detail),
+                    SqliteStorageFailure f => new StorageFailure(f.Detail),
+                },
+                static failure => failure,
+                cancellationToken).ConfigureAwait(false),
+            DatabaseAbsent => false,
+            SqliteBusy b => StorageFailure.Busy(b.Detail),
+            SqliteStorageFailure f => new StorageFailure(f.Detail),
+        };
+    }
+
     public const int MaxVersionedDocumentsPerRead = QueryLimits.MaxInValues;
 
     public async ValueTask<VersionedDocumentsOutcome> ReadVersionedDocumentsAsync(

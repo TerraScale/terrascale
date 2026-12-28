@@ -34,10 +34,12 @@ public sealed class FunctionStore(DocumentEngine engine) : IServerInitializer
     public const string Idempotency = "fn_idempotency";
     public const string Egress = "fn_egress";
 
-    private const string ProjectField = "project_id";
+    public const string ProjectField = "project_id";
     private const string FunctionField = "function";
     private const string TagField = "tag";
     private const string RecordField = "record";
+
+    public static readonly IReadOnlyList<string> ProjectCollections = [Functions, Versions, Environments, Deployments, Activations, Secrets, Idempotency];
 
     public int Order => 40;
 

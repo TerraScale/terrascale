@@ -99,10 +99,10 @@ public sealed partial class HistoryWorker(
                     case ProjectInfo:
                         await SweepFunctionsAsync(projectId, cancellationToken);
                         break;
-                    case SystemNotFound:
+                    case SystemNotFound when await system.IsProjectMarkedDeletedAsync(projectId, cancellationToken):
                         await store.PurgeAsync(projectId, null, cancellationToken);
                         break;
-                    case SystemStorageError:
+                    case SystemNotFound or SystemStorageError:
                         break;
                 }
             }

@@ -3,6 +3,7 @@ using TerraScale.Engine;
 using TerraScale.Engine.Query;
 using TerraScale.Engine.Schema;
 using TerraScale.Server.Features.Auth;
+using TerraScale.Server.Features.Functions;
 
 namespace TerraScale.Server.Infrastructure;
 
@@ -215,6 +216,9 @@ public sealed partial class SystemStore
             .SelectMany(static collection => collection.Fields
                 .Where(static field => IsCascadingRef(field) && string.Equals(field.RefCollection, ProjectsCol, StringComparison.Ordinal))
                 .Select(field => (Collection: collection.Name, Field: field.Name)))
+            .Concat(collections
+                .Where(static collection => FunctionStore.ProjectCollections.Contains(collection.Name))
+                .Select(static collection => (Collection: collection.Name, Field: FunctionStore.ProjectField)))
             .ToArray();
         foreach (var (collection, field) in children)
         {

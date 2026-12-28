@@ -16,6 +16,9 @@ public sealed partial class SystemStore
             SystemStorageError s => s,
         };
 
+    public async ValueTask<bool> IsProjectMarkedDeletedAsync(string projectId, CancellationToken cancellationToken) =>
+        await engine.HasDeleteMarkAsync(SystemDb, ProjectsCol, projectId, cancellationToken) is true;
+
     public async ValueTask<ProjectLookupOutcome> GetProjectFreshAsync(string projectId, CancellationToken cancellationToken)
     {
         var res = await engine.GetDocumentAsync(SystemDb, ProjectsCol, projectId, cancellationToken: cancellationToken);
