@@ -145,9 +145,10 @@ public sealed partial class DocumentEngine
                     EndExclusive(exclusive);
                 }
             }
+
+            RaiseDatabaseDeleted(new DatabaseDeletedEvent(databaseKey, hlc, Remote: false));
         }
 
-        RaiseDatabaseDeleted(new DatabaseDeletedEvent(databaseKey, hlc, Remote: false));
         return new DatabaseDeleted(databaseKey);
     }
 

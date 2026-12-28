@@ -541,6 +541,7 @@ public sealed partial class DocumentEngine
         SqliteTransaction tx,
         string databaseKey,
         List<PendingOp> ops,
+        OpLogEntry? appended,
         CancellationToken cancellationToken)
     {
         if (LocalCommitRefusal(databaseKey) is { } refused)
@@ -583,12 +584,12 @@ public sealed partial class DocumentEngine
 
                 if (HasLocalCommitListeners) { entries = new List<OpLogEntry>(ops.Count); }
                 var db = SqliteRaw.GetHandle(conn);
-                var appended = OpLogWriter.AppendLocalBatchRaw(
+                var written = OpLogWriter.AppendLocalBatchRaw(
                     db, SqliteAdapter.GetPooledHandleState(db), nodeId, Clock, ops, CollectionEpoch.None, opEpochs, now, timeProvider, entries, out maxSeq, out maxHlc, cancellationToken);
-                if (appended is not int)
+                if (written is not int)
                 {
                     await SqliteAdapter.RollbackQuietlyAsync(tx).ConfigureAwait(false);
-                    return appended;
+                    return written;
                 }
             }
             else if (HasLocalCommitListeners && ops.Count > 0)
@@ -624,6 +625,13 @@ public sealed partial class DocumentEngine
                 if (entries[i].Seq > maxSeq) { maxSeq = entries[i].Seq; }
                 if (entries[i].Hlc > maxHlc) { maxHlc = entries[i].Hlc; }
             }
+        }
+
+        if (appended is not null)
+        {
+            entries = [appended, .. entries ?? []];
+            maxSeq = Math.Max(maxSeq, appended.Seq);
+            maxHlc = Math.Max(maxHlc, appended.Hlc);
         }
 
         long committedEpoch = 0;

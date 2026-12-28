@@ -42,12 +42,14 @@ public sealed partial class DocumentEngine
             if (retired is long hlc)
             {
                 _pendingRemoteDeletes.AddOrUpdate(databaseKey, hlc, (_, known) => Math.Max(known, hlc));
+                RaiseDatabaseDeleted(new DatabaseDeletedEvent(databaseKey, hlc, Remote: false));
+                _ownDeletes.Writer.TryWrite(true);
             }
         }
 
         return retired switch
         {
-            long hlc => AnnounceRetired(databaseKey, hlc),
+            long => new DatabaseDeleted(databaseKey),
             DocumentNotFound missing => missing,
             CollectionNotFound missing => missing,
             StorageFailure failure => failure,
@@ -55,13 +57,6 @@ public sealed partial class DocumentEngine
     }
 
     private readonly union PeerCursorOrMissing(long, DocumentNotFound, CollectionNotFound, StorageFailure);
-
-    private DatabaseDeleted AnnounceRetired(string databaseKey, long hlc)
-    {
-        RaiseDatabaseDeleted(new DatabaseDeletedEvent(databaseKey, hlc, Remote: false));
-        _ownDeletes.Writer.TryWrite(true);
-        return new DatabaseDeleted(databaseKey);
-    }
 
     private async ValueTask<PeerCursorOrMissing> RecordRetirementAsync(string databaseKey, IReadOnlyList<TransactionOperation> records, CancellationToken cancellationToken)
     {
@@ -129,19 +124,24 @@ public sealed partial class DocumentEngine
                 return marked is StorageFailure unmarked ? unmarked : new StorageFailure("The deletion could not be recorded.");
             }
 
-            var committed = MapReplicationWriteFailure(await CommitWithOpLogAsync(conn, tx, SystemDatabaseKey, pendingOps, cancellationToken).ConfigureAwait(false));
+            var committed = MapReplicationWriteFailure(await CommitWithOpLogAsync(conn, tx, SystemDatabaseKey, pendingOps, entry, cancellationToken).ConfigureAwait(false));
             if (committed is { } uncommitted)
             {
                 return uncommitted;
             }
 
-            return OnLocalTombstoneCommitted(databaseKey, entry, 1) switch
-            {
-                long hlc => hlc,
-                StorageFailure failure => failure,
-            };
+            _hot.Peek(SystemDatabaseKey)?.UpsertTombstone(databaseKey, entry.Hlc, nodeId);
+            return entry.Hlc;
         }
     }
+
+    private ValueTask<SqliteWriteOutcome> CommitWithOpLogAsync(
+        SqliteConnection conn,
+        SqliteTransaction tx,
+        string databaseKey,
+        List<PendingOp> ops,
+        CancellationToken cancellationToken) =>
+        CommitWithOpLogAsync(conn, tx, databaseKey, ops, appended: null, cancellationToken);
 
     private readonly union MarkRetiredOutcome(OpLogEntry, StorageFailure);
 

@@ -243,6 +243,50 @@ async function runDatabaseLifecycle(root: string, nodes: ClusterNode[], step: St
     }));
   });
 
+  await step("a name made again on another server right after its delete holds nothing of the old database", async () => {
+    const made: string[] = [];
+    for (let round = 0; round < 10; round++) {
+      await Promise.all(Array.from({ length: 4 }, async (_, i) => {
+        const name = `anew${round}_${i}`;
+        const url = `${base}/${name}`;
+        const maker = 1 + (i % 2);
+        expectJson(await at(0).post(base, { name, regions: ["gru", "fra"] }, { token }), 201, `create ${name}`);
+        expectJson(await at(0).post(`${url}/collections`, { name: "before", mode: "Schemaless" }, { token }), 201, `first collection of ${name}`);
+        for (const [index, each] of nodes.entries()) {
+          await eventually(`${name} on ${each.spec.name}`, 20_000, async () => {
+            const { status } = await at(index).get(`${url}/collections/before`, { token });
+            return status === 200 ? undefined : `status ${status}`;
+          }, () => delay(20));
+        }
+        const deleted = at(0).delete(url, { token });
+        await eventually(`${name} made again`, 20_000, async () => {
+          const { status } = await at(maker).post(base, { name, regions: ["gru", "fra"] }, { token });
+          return status === 201 ? undefined : `status ${status}`;
+        }, () => delay(1));
+        await eventually(`the new collection of ${name}`, 20_000, async () => {
+          const { status } = await at(maker).post(`${url}/collections`, { name: "after", mode: "Schemaless" }, { token });
+          return status === 201 || status === 409 ? undefined : `status ${status}`;
+        }, () => delay(5));
+        expectStatus(await deleted, 200, `delete ${name}`);
+        made.push(name);
+      }));
+    }
+    for (const [index, each] of nodes.entries()) {
+      await eventually(`databases made again on ${each.spec.name}`, 20_000, async () => {
+        const wrong: string[] = [];
+        for (const name of made) {
+          const before = (await at(index).get(`${base}/${name}/collections/before`, { token })).status;
+          const after = (await at(index).get(`${base}/${name}/collections/after`, { token })).status;
+          if (before !== 404 || after !== 200) {
+            wrong.push(`${name} (old ${before}, new ${after})`);
+          }
+        }
+        return wrong.join(", ") || undefined;
+      });
+    }
+    await Promise.all(made.map(async (name) => expectStatus(await at(0).delete(`${base}/${name}`, { token }), 200, `delete ${name}`)));
+  });
+
   await step("a server killed right after the answer finishes the delete when it starts again", async () => {
     const url = `${base}/crash`;
     expectJson(await at(0).post(base, { name: "crash", regions: ["gru", "fra"] }, { token }), 201, "create crash");

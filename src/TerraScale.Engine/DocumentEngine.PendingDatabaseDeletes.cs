@@ -261,11 +261,11 @@ public sealed partial class DocumentEngine
             {
                 BumpTombstoneEpoch(pending.DatabaseKey);
             }
-        }
 
-        if (verdict is RemoteDeleteApplied)
-        {
-            RaiseDatabaseDeleted(new DatabaseDeletedEvent(pending.DatabaseKey, pending.Hlc, Remote: !IsOwnDelete(pending)));
+            if (verdict is RemoteDeleteApplied)
+            {
+                RaiseDatabaseDeleted(new DatabaseDeletedEvent(pending.DatabaseKey, pending.Hlc, Remote: !IsOwnDelete(pending)));
+            }
         }
 
         return verdict;
