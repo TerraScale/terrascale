@@ -700,6 +700,15 @@
       padding-inline: 8px;
     }
 
+    .docs-code-group-head .docs-code-group-tabs {
+      flex-wrap: wrap;
+      gap: 0 4px;
+    }
+
+    .docs-code-group-head .ts-code-tab {
+      justify-content: center;
+    }
+
     .docs-page :is(.ts-copy-btn, .docs-search-close, .docs-anchor, .docs-header-search) {
       min-width: 44px;
       min-height: 44px;
