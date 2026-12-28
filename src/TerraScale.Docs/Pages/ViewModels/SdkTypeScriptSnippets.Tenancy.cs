@@ -3,7 +3,7 @@ namespace TerraScale.Docs.Pages.ViewModels;
 internal static partial class SdkTypeScriptSnippets
 {
     public const string TenancyTemplate = """
-        import { defineCollection, field, toCreateRequest, type SchemaTemplateRequest } from '@terrascale/sdk'
+        import { defineCollection, field, toCreateRequest, type SchemaTemplateRequest } from 'terrascale'
 
         const tenancy = ts.tenancy(projectId)
 
@@ -60,7 +60,7 @@ internal static partial class SdkTypeScriptSnippets
         """;
 
     public const string TenancyRollout = """
-        import { defineCollection, toCreateRequest, type DatabaseDirectoryPage, type SchemaTemplateRequest } from '@terrascale/sdk'
+        import { defineCollection, toCreateRequest, type DatabaseDirectoryPage, type SchemaTemplateRequest } from 'terrascale'
 
         const activity = defineCollection({ name: 'activity', mode: 'schemaless' })
         const next: SchemaTemplateRequest = {
@@ -127,7 +127,7 @@ internal static partial class SdkTypeScriptSnippets
         """;
 
     public const string RolloutJobs = """
-        import type { SchemaRolloutJobRequest } from '@terrascale/sdk'
+        import type { SchemaRolloutJobRequest } from 'terrascale'
 
         const selector: SchemaRolloutJobRequest = { template: 'workspace', version: 2, environment: 'production', fromVersion: 1 }
         const preview = unwrap(await tenancy.createSchemaRolloutJob(selector))
@@ -143,7 +143,7 @@ internal static partial class SdkTypeScriptSnippets
         """;
 
     public const string DirectoryAcrossTenants = """
-        import { MAX_RESOLVE_DATABASES } from '@terrascale/sdk'
+        import { MAX_RESOLVE_DATABASES } from 'terrascale'
 
         const outdated = unwrap(await tenancy.databaseDirectory({
           search: 'main',

@@ -1,4 +1,4 @@
-import { defineCollection, field } from "@terrascale/sdk";
+import { defineCollection, field } from "terrascale";
 
 export const authorsDef = defineCollection({
   name: "authors",

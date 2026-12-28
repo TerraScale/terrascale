@@ -1,7 +1,7 @@
 @inject DashboardAssets StaticAssets
 <h1>TypeScript SDK</h1>
 <SdkHeaderCard Language="TypeScript"
-               PackageName="@("@terrascale/sdk")"
+               PackageName="terrascale"
                Version="0.1.0"
                RuntimeRequirement="Node.js 20+ · ESM · Zero deps"
                IconSrc="@StaticAssets["assets/language-icons/typescript.svg"]"
@@ -19,20 +19,21 @@
     </nav>
 </SdkHeaderCard>
 <SdkStartLinks />
-<p><code>@@terrascale/sdk</code> has zero runtime dependencies, uses the platform <code>fetch</code>, and runs on Node.js, Bun, Deno, Cloudflare Workers and browsers.</p>
+<p><code>terrascale</code> has zero runtime dependencies, uses the platform <code>fetch</code>, and runs on Node.js, Bun, Deno, Cloudflare Workers and browsers.</p>
 <p>Every call returns an <code>SdkResult&lt;T&gt;</code> union instead of throwing, so expected failures are part of the type. Writes return an <code>X-TerraScale-Bookmark</code> that the client forwards automatically so reads see your writes across regions.</p>
 
 <DocsHeadingAnchor Level="2" Id="install" Text="Install" />
 <DocsCodeGroup Id="sdk-typescript-cg-01" AriaLabel="Install TypeScript SDK" Tabs="@SdkTypeScriptSnippets.Group01" />
 <p>The commands above install the <a href="https://github.com/TerraScale/terrascale/releases/tag/sdks-v0.1.0">0.1.0 release</a>. For watched builders, live pagination, database-confirmed writes, vector search and jobs, use the <a href="#install-from-source">source installer</a>. The SDK uses ESM and requires Node.js 20 or newer when running on Node. Import only the public entry points.</p>
 <ApiParameterTable Caption="Package entry points" Headers="@ImportHeaders">
-    <tr><td><code>@@terrascale/sdk</code></td><td>Client, collections, queries, <a href="#live-queries">Live queries</a>, files, webhooks and all TypeScript types</td></tr>
-    <tr><td><code>@@terrascale/sdk/signals</code></td><td>Dependency-free reactive signals library turning Live handles into signals</td></tr>
-    <tr><td><code>@@terrascale/sdk/react</code></td><td><code>TerraScaleProvider</code> and <a href="#react-and-nextjs">React hooks</a> (<code>useWatch</code>, <code>usePaginatedQuery</code>, <code>useLiveQuery</code>, <code>useLiveDoc</code>, <code>useLiveAggregate</code>, <code>useLiveSearch</code>, <code>useMutation</code>, <code>useQuery</code>, <code>useLive</code>, <code>useSignal</code>); requires React <span class="tabular-nums">18</span>+ only when imported</td></tr>
-    <tr><td><code>@@terrascale/sdk/jobs</code></td><td>Scheduled jobs for a <DocsLink Href="/docs/apps#scheduled-jobs">worker on your backend</DocsLink> (source build)</td></tr>
+    <tr><td><code>terrascale</code></td><td>Client, collections, queries, <a href="#live-queries">Live queries</a>, files, webhooks and all TypeScript types</td></tr>
+    <tr><td><code>terrascale/signals</code></td><td>Dependency-free reactive signals library turning Live handles into signals</td></tr>
+    <tr><td><code>terrascale/react</code></td><td><code>TerraScaleProvider</code> and <a href="#react-and-nextjs">React hooks</a> (<code>useWatch</code>, <code>usePaginatedQuery</code>, <code>useLiveQuery</code>, <code>useLiveDoc</code>, <code>useLiveAggregate</code>, <code>useLiveSearch</code>, <code>useMutation</code>, <code>useQuery</code>, <code>useLive</code>, <code>useSignal</code>); requires React <span class="tabular-nums">18</span>+ only when imported</td></tr>
+    <tr><td><code>terrascale/queues</code></td><td>Document-backed transactional queues (<code>createQueueClient</code>, <code>QueueHandle</code>)</td></tr>
+    <tr><td><code>terrascale/jobs</code></td><td>Scheduled jobs for a <DocsLink Href="/docs/apps#scheduled-jobs">worker on your backend</DocsLink> (source build)</td></tr>
 </ApiParameterTable>
 <div class="ts-callout ts-callout-info" role="note">
-    <div><strong>Next.js Server and Client boundaries:</strong> <code>@@terrascale/sdk</code> and <code>@@terrascale/sdk/signals</code> carry no <code>'use client'</code> directive and run in Server Components, Route Handlers, Server Actions, middleware and Edge runtimes. Only <code>@@terrascale/sdk/react</code> starts with <code>'use client'</code> — import it from client components only.</div>
+    <div><strong>Next.js Server and Client boundaries:</strong> <code>terrascale</code> and <code>terrascale/signals</code> carry no <code>'use client'</code> directive and run in Server Components, Route Handlers, Server Actions, middleware and Edge runtimes. Only <code>terrascale/react</code> starts with <code>'use client'</code> — import it from client components only.</div>
 </div>
 <DocsHeadingAnchor Level="3" Id="install-from-source" Text="Install the current SDK from source" />
 <p>Run this in the app directory that contains <code>package.json</code>. If you already have a checkout, skip the clone and adjust the path. React apps need React 18 or later.</p>
@@ -440,14 +441,14 @@
 </ApiParameterTable>
 
 <DocsHeadingAnchor Level="3" Id="signals-and-react" Text="Signals and React" />
-<p><code>@@terrascale/sdk/signals</code> exports <code>toSignal(handle)</code>, <code>signal</code>, <code>computed</code>, <code>effect</code>, <code>batch</code>, <code>untrack</code> and <code>isSignal</code>:</p>
+<p><code>terrascale/signals</code> exports <code>toSignal(handle)</code>, <code>signal</code>, <code>computed</code>, <code>effect</code>, <code>batch</code>, <code>untrack</code> and <code>isSignal</code>:</p>
 <CodeSnippet Language="TypeScript" Title="Turn a live handle into a reactive signal" Code="@SdkTypeScriptSnippets.S31" Id="sdk-typescript-code-31" />
-<p>Low-level <code>useSyncExternalStore</code> hooks in <code>@@terrascale/sdk/react</code> bind existing handles and signals directly (with optional selectors and custom equality):</p>
+<p>Low-level <code>useSyncExternalStore</code> hooks in <code>terrascale/react</code> bind existing handles and signals directly (with optional selectors and custom equality):</p>
 <CodeSnippet Language="TSX" Title="Bind a handle with useLive and useSignal" Code="@SdkTypeScriptSnippets.S32" Id="sdk-typescript-code-32" />
 <CodeSnippet Language="TSX" Title="Derive values with selectors and equality" Code="@SdkTypeScriptSnippets.ReactLowLevel" Id="sdk-typescript-code-react-low-level" />
 
 <DocsHeadingAnchor Level="2" Id="react-and-nextjs" Text="React and Next.js" />
-<p><code>@@terrascale/sdk/react</code> supports React <span class="tabular-nums">18</span> and <span class="tabular-nums">19</span>, StrictMode and the Next.js App Router without hydration mismatches.</p>
+<p><code>terrascale/react</code> supports React <span class="tabular-nums">18</span> and <span class="tabular-nums">19</span>, StrictMode and the Next.js App Router without hydration mismatches.</p>
 
 <DocsHeadingAnchor Level="3" Id="terrascale-provider" Text="TerraScaleProvider" />
 <p>Create <code>TerraScaleClient</code> inside a <code>'use client'</code> provider and pass only serializable strings from Server Components:</p>

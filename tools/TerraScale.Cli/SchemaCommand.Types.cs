@@ -422,7 +422,7 @@ internal static class SchemaTypes
         {
             text.Append("  field,\n");
         }
-        text.Append("  type InferCollectionData,\n  type InferInsertInput,\n  type InferStoredDocument,\n  type InferUpdateInput,\n} from '@terrascale/sdk'\n");
+        text.Append("  type InferCollectionData,\n  type InferInsertInput,\n  type InferStoredDocument,\n  type InferUpdateInput,\n} from 'terrascale'\n");
         foreach (var collection in collections)
         {
             var name = names[collection.Name];

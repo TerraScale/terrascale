@@ -40,6 +40,8 @@ import type {
 } from './types.js';
 import type { DatabaseDetails, HydrateDatabaseResponse, IndexInfo } from './types-data.js';
 
+export const MAX_BULK_COLLECTIONS = 100;
+
 export interface DownloadedBackup extends DownloadedObject {
   readonly backupId: string;
   readonly sha256: string | null;
@@ -47,11 +49,11 @@ export interface DownloadedBackup extends DownloadedObject {
 }
 
 export interface CreateCollectionsOptions extends RequestOptions {
-  readonly skipExisting?: boolean;
+  readonly skipExisting?: boolean | undefined;
 }
 
 export interface CreateBackupOptions extends RequestOptions {
-  readonly label?: string;
+  readonly label?: string | undefined;
 }
 
 function fileNameOf(disposition: string | null): string | null {
@@ -152,6 +154,17 @@ export class DatabaseClient {
     definitions: readonly (AnyCollectionDef | CreateCollectionRequest)[],
     options?: CreateCollectionsOptions,
   ): Promise<SdkResult<BulkCreateCollectionsResponse>> {
+    if (!Array.isArray(definitions) || definitions.length === 0 || definitions.length > MAX_BULK_COLLECTIONS) {
+      return Promise.resolve(
+        fail(
+          createSdkError(
+            'invalid',
+            'validation_error',
+            `createCollections accepts between 1 and ${MAX_BULK_COLLECTIONS} collections per request.`,
+          ),
+        ),
+      );
+    }
     const collections = definitions.map(def => isCollectionDef(def) ? toCreateRequest(def) : def);
     return this.#transport.json<BulkCreateCollectionsResponse>({
       method: 'POST',

@@ -5,7 +5,7 @@ internal static partial class SdkTypeScriptSnippets
     public const string ReactPaginatedQuery = """
         'use client'
 
-        import { useDatabase, usePaginatedQuery } from '@terrascale/sdk/react'
+        import { useDatabase, usePaginatedQuery } from 'terrascale/react'
         import { posts } from '@/lib/schema'
 
         export function AuthorFeed({ authorId }: { authorId: string | null }) {

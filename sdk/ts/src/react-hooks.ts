@@ -428,13 +428,17 @@ function useSelectedStore<S, R>(
 export function useLive<S>(handle: LiveReadable<S>): S;
 export function useLive<S, R>(handle: LiveReadable<S>, select: (snapshot: S) => R, equals?: Equality<R>): R;
 export function useLive<S, R>(handle: LiveReadable<S>, select?: (snapshot: S) => R, equals?: Equality<R>): S | R {
-  return useSelectedStore(handle.subscribe, handle.get, select, equals);
+  const subscribe = useCallback((listener: () => void) => handle.subscribe(listener), [handle]);
+  const read = useCallback(() => handle.get(), [handle]);
+  return useSelectedStore(subscribe, read, select, equals);
 }
 
 export function useSignal<T>(source: ReadonlySignal<T>): T;
 export function useSignal<T, R>(source: ReadonlySignal<T>, select: (value: T) => R, equals?: Equality<R>): R;
 export function useSignal<T, R>(source: ReadonlySignal<T>, select?: (value: T) => R, equals?: Equality<R>): T | R {
-  return useSelectedStore(source.subscribe, source.peek, select, equals);
+  const subscribe = useCallback((listener: () => void) => source.subscribe(listener), [source]);
+  const read = useCallback(() => source.peek(), [source]);
+  return useSelectedStore(subscribe, read, select, equals);
 }
 
 type QueryInput<TShape extends CollectionShape> = LiveQueryOptions<TShape['field'], TShape['relation']>;

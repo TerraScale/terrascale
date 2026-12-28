@@ -11,7 +11,7 @@ import {
   toFilterValue,
   verifyWebhookSignature,
   type QueryRequest,
-} from "@terrascale/sdk";
+} from "terrascale";
 import { bookmarkScope, newerMark, toMark } from "../../../sdk/ts/src/bookmark.ts";
 import { canonicalJson, tryCountGetParams, tryQueryGetParams, trySearchGetParams } from "../../../sdk/ts/src/canonical-query.ts";
 

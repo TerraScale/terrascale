@@ -6,7 +6,7 @@ import {
   type LiveQueryCache,
   type LiveQueryHandle,
   type UntypedShape,
-} from "@terrascale/sdk";
+} from "terrascale";
 import { FakeServer } from "./fake-server.ts";
 
 export interface LiveApp {

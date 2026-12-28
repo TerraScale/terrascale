@@ -10,7 +10,7 @@ internal static partial class SdkTypeScriptSnippets
         """;
 
     public const string S02 = """
-        import { createClient } from '@terrascale/sdk'
+        import { createClient } from 'terrascale'
 
         const ts = createClient({
           url: 'https://terrascale.tech',
@@ -40,7 +40,7 @@ internal static partial class SdkTypeScriptSnippets
         """;
 
     public const string S06 = """
-        import { isRetryable, type SdkError, type SdkResult } from '@terrascale/sdk'
+        import { isRetryable, type SdkError, type SdkResult } from 'terrascale'
 
         function describe(error: SdkError): string {
           switch (error.category) {
@@ -147,7 +147,7 @@ internal static partial class SdkTypeScriptSnippets
         """;
 
     public const string S11 = """
-        import { defineCollection, field } from '@terrascale/sdk'
+        import { defineCollection, field } from 'terrascale'
 
         export const authors = defineCollection({
           name: 'authors',
@@ -441,7 +441,7 @@ internal static partial class SdkTypeScriptSnippets
         """;
 
     public const string S31 = """
-        import { computed, effect, toSignal } from '@terrascale/sdk/signals'
+        import { computed, effect, toSignal } from 'terrascale/signals'
 
         const topSignal = toSignal(top)
         const titles = computed(() => topSignal.value.items.map((row) => row.data.title))
@@ -455,7 +455,7 @@ internal static partial class SdkTypeScriptSnippets
         """;
 
     public const string S32 = """
-        import { useLive, useSignal } from '@terrascale/sdk/react'
+        import { useLive, useSignal } from 'terrascale/react'
 
         function TopPosts() {
           const snap = useLive(top)
@@ -647,7 +647,7 @@ internal static partial class SdkTypeScriptSnippets
         """;
 
     public const string S43 = """
-        import { verifyWebhookSignature, WEBHOOK_SIGNATURE_HEADER } from '@terrascale/sdk'
+        import { verifyWebhookSignature, WEBHOOK_SIGNATURE_HEADER } from 'terrascale'
 
         export async function handle(request: Request): Promise<Response> {
           const raw = await request.text()

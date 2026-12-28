@@ -1,4 +1,4 @@
-import { defineCollection, field, type CollectionFieldKey, type InferStoredDocument } from '@terrascale/sdk';
+import { defineCollection, field, type CollectionFieldKey, type InferStoredDocument } from 'terrascale';
 import {
   ARTICLE_CATEGORIES,
   isArticleCategory,

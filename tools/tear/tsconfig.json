@@ -8,7 +8,7 @@
     "allowJs": true,
     "types": ["bun-types/test"],
     "paths": {
-      "@terrascale/sdk": ["../../sdk/ts/src/index.ts"]
+      "terrascale": ["../../sdk/ts/src/index.ts"]
     },
     "moduleResolution": "bundler",
     "allowImportingTsExtensions": true,

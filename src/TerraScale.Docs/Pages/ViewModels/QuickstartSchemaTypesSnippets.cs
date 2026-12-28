@@ -11,7 +11,7 @@ internal static class QuickstartSchemaTypesSnippets
         """;
 
     public const string Usage = """
-        import { createClient } from '@terrascale/sdk'
+        import { createClient } from 'terrascale'
         import { tasks } from './schema.js'
 
         const ts = createClient({ url: process.env.TS_URL ?? 'https://terrascale.tech', apiKey: process.env.TS_KEY ?? null })

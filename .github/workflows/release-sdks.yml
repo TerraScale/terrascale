@@ -164,22 +164,22 @@ jobs:
           NPM_TAG: ${{ steps.version.outputs.npm_tag }}
         run: |
           set -euo pipefail
-          if [ -n "$(npm view "@terrascale/sdk@${SDK_VERSION%%+*}" version 2>/dev/null || true)" ]; then
-            echo "@terrascale/sdk@${SDK_VERSION%%+*} is already published on npm"
+          if [ -n "$(npm view "terrascale@${SDK_VERSION%%+*}" version 2>/dev/null || true)" ]; then
+            echo "terrascale@${SDK_VERSION%%+*} is already published on npm"
             exit 0
           fi
           status=0
           report="$(npm publish --dry-run --ignore-scripts --access public --tag "$NPM_TAG" 2>&1)" || status=$?
           if grep -qF 'requires you to be logged in' <<< "$report"; then
-            echo "::error title=npm sign-in::npm does not accept this workflow, so nothing was published. Add release-sdks.yml of TerraScale/terrascale as a trusted publisher of @terrascale/sdk on npmjs.com, or set the NPM_TOKEN secret."
+            echo "::error title=npm sign-in::npm does not accept this workflow, so nothing was published. Add release-sdks.yml of TerraScale/terrascale as a trusted publisher of terrascale on npmjs.com, or set the NPM_TOKEN secret."
             exit 1
           fi
           if [ "$status" != 0 ]; then
             printf '%s\n' "$report"
-            echo "::error title=npm publish::npm would refuse @terrascale/sdk@$SDK_VERSION, so nothing was published."
+            echo "::error title=npm publish::npm would refuse terrascale@$SDK_VERSION, so nothing was published."
             exit 1
           fi
-          echo "npm accepts this workflow for @terrascale/sdk@$SDK_VERSION"
+          echo "npm accepts this workflow for terrascale@$SDK_VERSION"
 
       - name: Verify Go module release tag
         if: env.DRY_RUN != 'true' && env.DOTNET_ONLY != 'true'
@@ -328,7 +328,7 @@ jobs:
           (cd "$smoke/demo" && "$ts" info --json) | jq -e --arg v "$reported" '.version == $v and .app.sdk == "matches this ts" and (.appSdkFiles | length) > 0' >/dev/null
           echo "Packed $(basename "$nupkg") ($size bytes) and smoke tested ts $reported"
 
-      - name: Pack @terrascale/sdk and smoke test the tarball
+      - name: Pack terrascale and smoke test the tarball
         env:
           SDK_VERSION: ${{ steps.version.outputs.version }}
         run: |
@@ -336,10 +336,10 @@ jobs:
           rm -rf "$NPM_OUT"
           mkdir -p "$NPM_OUT"
           (cd sdk/ts && bun install --frozen-lockfile && bun run build && npm pack --ignore-scripts --pack-destination "$NPM_OUT")
-          mapfile -t tarballs < <(find "$NPM_OUT" -maxdepth 1 -type f -name 'terrascale-sdk-*.tgz')
+          mapfile -t tarballs < <(find "$NPM_OUT" -maxdepth 1 -type f -name 'terrascale-*.tgz')
           if [ "${#tarballs[@]}" != 1 ]; then
             ls -la "$NPM_OUT"
-            echo "::error title=npm pack::expected exactly one terrascale-sdk tarball, found ${#tarballs[@]}."
+            echo "::error title=npm pack::expected exactly one terrascale tarball, found ${#tarballs[@]}."
             exit 1
           fi
           tarball="${tarballs[0]}"
@@ -368,11 +368,11 @@ jobs:
           npm install --no-audit --no-fund --ignore-scripts "$tarball" react@19
           node --input-type=module <<'JS'
           const expectations = {
-            "@terrascale/sdk": ["createClient", "TerraScaleClient", "DiscoveryClient"],
-            "@terrascale/sdk/signals": ["signal", "computed", "effect"],
-            "@terrascale/sdk/react": ["useLive", "useSignal", "useWatch", "useMutation", "usePaginatedQuery"],
-            "@terrascale/sdk/jobs": ["createJobQueue"],
-            "@terrascale/sdk/queues": ["createQueueClient", "QueueClient", "QueueHandle"],
+            "terrascale": ["createClient", "TerraScaleClient", "DiscoveryClient"],
+            "terrascale/signals": ["signal", "computed", "effect"],
+            "terrascale/react": ["useLive", "useSignal", "useWatch", "useMutation", "usePaginatedQuery"],
+            "terrascale/jobs": ["createJobQueue"],
+            "terrascale/queues": ["createQueueClient", "QueueClient", "QueueHandle"],
           };
           for (const [specifier, names] of Object.entries(expectations)) {
             const module = await import(specifier);
@@ -383,7 +383,7 @@ jobs:
             }
             console.log(`${specifier}: ${Object.keys(module).length} exports`);
           }
-          const client = (await import("@terrascale/sdk")).createClient({ url: "https://example.invalid" });
+          const client = (await import("terrascale")).createClient({ url: "https://example.invalid" });
           if (client === null || typeof client !== "object" || typeof client.discovery !== "object") {
             throw new Error("createClient must return a client instance with a discovery client");
           }
@@ -456,7 +456,7 @@ jobs:
           dotnet nuget push "$NUGET_OUT/TerraScale.Cli.$NUGET_VERSION.nupkg" --api-key "$NUGET_API_KEY" --source https://api.nuget.org/v3/index.json --skip-duplicate
           echo "status=published" >> "$GITHUB_OUTPUT"
 
-      - name: Publish @terrascale/sdk to npm
+      - name: Publish terrascale to npm
         id: npm
         if: env.DRY_RUN != 'true' && env.DOTNET_ONLY != 'true'
         env:
@@ -469,9 +469,9 @@ jobs:
             unset NODE_AUTH_TOKEN
             export NPM_CONFIG_USERCONFIG=/dev/null
           fi
-          published="$(npm view "@terrascale/sdk@${SDK_VERSION%%+*}" version 2>/dev/null || true)"
+          published="$(npm view "terrascale@${SDK_VERSION%%+*}" version 2>/dev/null || true)"
           if [ -n "$published" ]; then
-            echo "@terrascale/sdk@$published is already published; skipping."
+            echo "terrascale@$published is already published; skipping."
             echo "status=skipped (already published)" >> "$GITHUB_OUTPUT"
             exit 0
           fi
@@ -522,7 +522,7 @@ jobs:
             echo "### TerraScale SDK $SDK_VERSION"
             echo ""
             if [ "$DRY_RUN" = true ]; then
-              echo "Dry run: verified and packed TerraScale, TerraScale.Apps.UIKit, TerraScale.Cli, @terrascale/sdk and terrascale-sdk without publishing."
+              echo "Dry run: verified and packed TerraScale, TerraScale.Apps.UIKit, TerraScale.Cli, terrascale and terrascale-sdk without publishing."
             else
               echo "- NuGet (TerraScale and UI kit): ${NUGET_STATUS:-unknown}"
               echo "- NuGet (\`TerraScale.Cli\`): ${CLI_STATUS:-unknown}"
@@ -531,7 +531,7 @@ jobs:
               else
                 echo "- crates.io (terrascale-sdk): ${RUST_STATUS:-unknown}"
                 echo "- Go: verified sdk/go/v$SDK_VERSION and warmed proxy.golang.org"
-                echo "- npm (\`@terrascale/sdk\`): ${NPM_STATUS:-unknown}"
+                echo "- npm (\`terrascale\`): ${NPM_STATUS:-unknown}"
               fi
             fi
           } >> "$GITHUB_STEP_SUMMARY"

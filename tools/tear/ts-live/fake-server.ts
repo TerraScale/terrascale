@@ -1,4 +1,4 @@
-import type { FetchLike } from "@terrascale/sdk";
+import type { FetchLike } from "terrascale";
 
 export interface ServerDoc {
   id: string;

@@ -54,7 +54,7 @@
     private static readonly string[] PolicyHeaders = ["Field", "Hosted default", "Meaning"];
 
     private const string Example = """
-        import { createClient } from '@terrascale/sdk'
+        import { createClient } from 'terrascale'
 
         if (!process.env.TS_KEY) throw new Error('Set TS_KEY on the server')
         const ts = createClient({

@@ -44,10 +44,17 @@ export type WireAggregateFunction = 'Count' | 'Sum' | 'Avg' | 'Min' | 'Max';
 
 export type WireTransactionOpKind = 'Create' | 'Update' | 'Upsert' | 'Delete';
 
+export interface ApiErrorOperation {
+  readonly index: number;
+  readonly collection?: string | null | undefined;
+  readonly id?: string | null | undefined;
+}
+
 export interface ApiError {
   readonly code: string;
   readonly message: string;
   readonly requestId?: string;
+  readonly operation?: ApiErrorOperation | null;
 }
 
 export interface HealthResponse {
@@ -394,11 +401,11 @@ export interface SearchRequest {
 }
 
 export interface TransactionOperation {
-  readonly ifExists?: boolean;
   readonly op: WireTransactionOpKind;
   readonly collection: string;
-  readonly id?: string;
+  readonly id?: string | undefined;
   readonly data?: unknown;
+  readonly ifExists?: boolean | undefined;
 }
 
 export interface BulkCreateCollectionsResponse {
@@ -407,7 +414,7 @@ export interface BulkCreateCollectionsResponse {
 }
 
 export interface TransactionRequest {
-  readonly returnDocuments?: boolean;
+  readonly returnDocuments?: boolean | undefined;
   readonly operations: readonly TransactionOperation[];
 }
 
@@ -452,6 +459,7 @@ export interface TransactionResultItem {
   readonly collection: string;
   readonly id: string;
   readonly document?: StoredDocument;
+  readonly missing?: boolean;
 }
 
 export interface TransactionResponse {

@@ -3,7 +3,7 @@ namespace TerraScale.Docs.Pages.ViewModels;
 internal static partial class SdkTypeScriptSnippets
 {
     public const string ResultHelpers = """
-        import { isErr, isOk, matchResult, unwrapOr } from '@terrascale/sdk'
+        import { isErr, isOk, matchResult, unwrapOr } from 'terrascale'
 
         const loaded = await postsCol.get(post.id)
 
@@ -62,7 +62,7 @@ internal static partial class SdkTypeScriptSnippets
         """;
 
     public const string StreamCursorPages = """
-        import { streamCursorPages } from '@terrascale/sdk'
+        import { streamCursorPages } from 'terrascale'
 
         for await (const page of streamCursorPages((cursor) => ts.projects.listPage({ limit: 50, cursor: cursor ?? null }))) {
           if (!page.ok) {
@@ -75,7 +75,7 @@ internal static partial class SdkTypeScriptSnippets
         """;
 
     public const string LiveCache = """
-        import { createLiveCache } from '@terrascale/sdk'
+        import { createLiveCache } from 'terrascale'
 
         const cache = createLiveCache(db, { graceMs: 300, maxQueriesPerSession: 16 })
 
@@ -104,8 +104,8 @@ internal static partial class SdkTypeScriptSnippets
         'use client'
 
         import { useState, type ReactNode } from 'react'
-        import { createClient } from '@terrascale/sdk'
-        import { TerraScaleProvider } from '@terrascale/sdk/react'
+        import { createClient } from 'terrascale'
+        import { TerraScaleProvider } from 'terrascale/react'
 
         export function Providers({ token, projectId, children }: { token: string; projectId: string; children: ReactNode }) {
           const [state] = useState(() => {
@@ -140,7 +140,7 @@ internal static partial class SdkTypeScriptSnippets
         """;
 
     public const string ReactSchema = """
-        import { defineCollection, field } from '@terrascale/sdk'
+        import { defineCollection, field } from 'terrascale'
 
         export const posts = defineCollection({
           name: 'posts',
@@ -157,7 +157,7 @@ internal static partial class SdkTypeScriptSnippets
         """;
 
     public const string ReactServerPage = """
-        import { createClient } from '@terrascale/sdk'
+        import { createClient } from 'terrascale'
         import { posts } from '@/lib/schema'
         import { PostList } from './post-list'
 
@@ -179,8 +179,8 @@ internal static partial class SdkTypeScriptSnippets
     public const string ReactLiveQuery = """
         'use client'
 
-        import type { InferStoredDocument } from '@terrascale/sdk'
-        import { useLiveQuery } from '@terrascale/sdk/react'
+        import type { InferStoredDocument } from 'terrascale'
+        import { useLiveQuery } from 'terrascale/react'
         import { posts, topPostsQuery } from '@/lib/schema'
 
         export function PostList({ initial }: { initial: readonly InferStoredDocument<typeof posts>[] }) {
@@ -213,7 +213,7 @@ internal static partial class SdkTypeScriptSnippets
     public const string ReactLiveDoc = """
         'use client'
 
-        import { useLiveDoc } from '@terrascale/sdk/react'
+        import { useLiveDoc } from 'terrascale/react'
         import { posts } from '@/lib/schema'
 
         export function PostEditor({ id }: { id: string | null }) {
@@ -237,7 +237,7 @@ internal static partial class SdkTypeScriptSnippets
     public const string ReactLiveAggregate = """
         'use client'
 
-        import { useLiveAggregate } from '@terrascale/sdk/react'
+        import { useLiveAggregate } from 'terrascale/react'
         import { posts } from '@/lib/schema'
 
         export function AuthorStats() {
@@ -265,7 +265,7 @@ internal static partial class SdkTypeScriptSnippets
         'use client'
 
         import { useState } from 'react'
-        import { useLiveSearch } from '@terrascale/sdk/react'
+        import { useLiveSearch } from 'terrascale/react'
         import { posts } from '@/lib/schema'
 
         export function PostSearch() {
@@ -288,7 +288,7 @@ internal static partial class SdkTypeScriptSnippets
     public const string ReactMutation = """
         'use client'
 
-        import { useMutation } from '@terrascale/sdk/react'
+        import { useMutation } from 'terrascale/react'
         import { posts } from '@/lib/schema'
 
         export function NewPost({ authorId }: { authorId: string }) {
@@ -313,7 +313,7 @@ internal static partial class SdkTypeScriptSnippets
     public const string ReactUseQuery = """
         'use client'
 
-        import { useQuery } from '@terrascale/sdk/react'
+        import { useQuery } from 'terrascale/react'
         import { posts } from '@/lib/schema'
 
         export function Archive() {
@@ -342,7 +342,7 @@ internal static partial class SdkTypeScriptSnippets
         """;
 
     public const string ReactLowLevel = """
-        import { useLive, useSignal } from '@terrascale/sdk/react'
+        import { useLive, useSignal } from 'terrascale/react'
 
         const count = useLive(top, (snapshot) => snapshot.items.length)
         const firstTitle = useLive(

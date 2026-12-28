@@ -118,8 +118,8 @@ internal static class AppsSnippets
         """;
 
     public const string Jobs = """
-        import { createClient } from '@terrascale/sdk'
-        import { createJobQueue } from '@terrascale/sdk/jobs'
+        import { createClient } from 'terrascale'
+        import { createJobQueue } from 'terrascale/jobs'
 
         type Jobs = {
           sendReminder: { memberId: string }

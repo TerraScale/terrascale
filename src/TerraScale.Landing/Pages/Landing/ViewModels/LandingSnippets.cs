@@ -53,7 +53,7 @@ public static class LandingSnippets
         """;
 
     private const string TypeScriptTemplate = """
-        import { createClient, defineCollection, field as f } from "@terrascale/sdk";
+        import { createClient, defineCollection, field as f } from "terrascale";
 
         const client = createClient({
           url: process.env.TS_URL ?? "__TERRASCALE_URL__",

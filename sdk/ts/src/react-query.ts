@@ -9,6 +9,7 @@ import { repeatedCursorError } from './pagination.js';
 import { toIncludeSpec, toSortSpecs, type IncludeInput, type SortInput } from './query.js';
 import { compact, hookTargetName, type LiveHookTarget } from './react-hooks.js';
 import { missingDatabaseError, resolveLiveCache, useTerraScaleContext } from './react-provider.js';
+import { reportCallbackError } from './report.js';
 import { createSdkError, fail, type SdkError, type SdkResult } from './result.js';
 import { isCollectionDef, type AnyCollectionDef, type CollectionShape, type ShapeOf, type UntypedShape } from './schema.js';
 import type { DeletedResponse, QueryRequest, StoredDocument } from './types.js';
@@ -17,6 +18,9 @@ export interface UseMutationOptions {
   readonly database?: DatabaseClient | undefined;
   readonly cache?: LiveQueryCache | undefined;
   readonly optimistic?: boolean | undefined;
+  readonly onSuccess?: (() => void) | undefined;
+  readonly onError?: ((error: SdkError) => void) | undefined;
+  readonly onSettled?: (() => void) | undefined;
 }
 
 export interface UseMutationResult<TShape extends CollectionShape = UntypedShape> {
@@ -25,6 +29,11 @@ export interface UseMutationResult<TShape extends CollectionShape = UntypedShape
     id: string,
     patch: TShape['update'],
     options?: UpdateDocumentOptions<TShape['field']>,
+  ) => Promise<SdkResult<StoredDocument<TShape['data']>>>;
+  readonly upsert: (
+    id: string,
+    data: TShape['insert'],
+    options?: WriteConditionOptions,
   ) => Promise<SdkResult<StoredDocument<TShape['data']>>>;
   readonly remove: (id: string, options?: WriteConditionOptions) => Promise<SdkResult<DeletedResponse>>;
   readonly isPending: boolean;
@@ -179,6 +188,16 @@ export function useMutation(target: LiveHookTarget, options?: UseMutationOptions
   }
   const handleRef = useRef(handle);
   handleRef.current = handle;
+  const callbacksRef = useRef({
+    onSuccess: options?.onSuccess,
+    onError: options?.onError,
+    onSettled: options?.onSettled,
+  });
+  callbacksRef.current = {
+    onSuccess: options?.onSuccess,
+    onError: options?.onError,
+    onSettled: options?.onSettled,
+  };
   const viaSession = handle === null && cache !== null;
   const mounted = useMounted();
   const [state, setState] = useState<MutationState>(IDLE_MUTATION);
@@ -198,6 +217,22 @@ export function useMutation(target: LiveHookTarget, options?: UseMutationOptions
             pendingCount: Math.max(current.pendingCount - 1, 0),
             error: failure ?? (result === undefined ? current.error : null),
           }));
+          if (result !== undefined) {
+            try {
+              if (result.ok) {
+                callbacksRef.current.onSuccess?.();
+              } else {
+                callbacksRef.current.onError?.(result.error);
+              }
+            } catch (cause) {
+              reportCallbackError(cause);
+            }
+            try {
+              callbacksRef.current.onSettled?.();
+            } catch (cause) {
+              reportCallbackError(cause);
+            }
+          }
         }
       }
     },
@@ -239,6 +274,14 @@ export function useMutation(target: LiveHookTarget, options?: UseMutationOptions
       }),
     [track, direct, viaSession, cache, name],
   );
+  const upsert = useCallback(
+    (id: string, data: Record<string, unknown>, upsertOptions?: WriteConditionOptions) =>
+      track(() => {
+        const current = handleRef.current;
+        return current === null ? noDatabase<StoredDocument<unknown>>() : direct(current.upsert(id, data, upsertOptions));
+      }),
+    [track, direct],
+  );
   const remove = useCallback(
     (id: string, removeOptions?: WriteConditionOptions) =>
       track(() => {
@@ -257,13 +300,14 @@ export function useMutation(target: LiveHookTarget, options?: UseMutationOptions
     () => ({
       insert,
       update,
+      upsert,
       remove,
       isPending: state.pendingCount > 0,
       pendingCount: state.pendingCount,
       error: state.error,
       reset,
     }),
-    [insert, update, remove, state, reset],
+    [insert, update, upsert, remove, state, reset],
   ) as UseMutationResult;
 }
 

@@ -16,7 +16,7 @@ async function install(): Promise<void> {
   if (app === sdk || !(await Bun.file(join(app, 'package.json')).exists())) {
     throw new Error('Run this command from the application directory containing package.json.');
   }
-  const work = await mkdtemp(join(tmpdir(), 'terrascale-sdk-'));
+  const work = await mkdtemp(join(tmpdir(), 'terrascale-'));
   try {
     await run(sdk, 'install', '--frozen-lockfile');
     await run(sdk, 'run', 'build');
@@ -37,7 +37,7 @@ async function install(): Promise<void> {
     await run(work, 'pm', 'pack', '--ignore-scripts', '--filename', 'sdk.tgz', '--silent');
     const packed = await readFile(join(work, 'sdk.tgz'));
     const digest = new Bun.CryptoHasher('sha256').update(packed).digest('hex').slice(0, 16);
-    const archive = `vendor/terrascale-sdk-${digest}.tgz`;
+    const archive = `vendor/terrascale-${digest}.tgz`;
     await mkdir('vendor', { recursive: true });
     try {
       await writeFile(archive, packed, { flag: 'wx' });

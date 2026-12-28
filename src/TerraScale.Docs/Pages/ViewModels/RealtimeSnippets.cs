@@ -221,7 +221,7 @@ internal static class RealtimeSnippets
     public static IReadOnlyList<DocsCodeTab> Watch { get; } =
     [
         new("React", "TSX", """
-            import { useWatch } from '@terrascale/sdk/react';
+            import { useWatch } from 'terrascale/react';
 
             export function OpenTickets() {
               const { items, status, error } = useWatch(

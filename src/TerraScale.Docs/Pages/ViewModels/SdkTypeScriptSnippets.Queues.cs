@@ -3,8 +3,8 @@ namespace TerraScale.Docs.Pages.ViewModels;
 internal static partial class SdkTypeScriptSnippets
 {
     public const string ConsumeQueue = """
-        import type { DatabaseClient } from '@terrascale/sdk'
-        import { createQueueClient } from '@terrascale/sdk/queues'
+        import type { DatabaseClient } from 'terrascale'
+        import { createQueueClient } from 'terrascale/queues'
 
         async function processNext(db: DatabaseClient, save: (id: string, payload: unknown) => Promise<void>) {
           const queues = createQueueClient(db, { tenant: 'shop' })

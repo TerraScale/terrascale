@@ -1,4 +1,4 @@
-import { createClient } from '@terrascale/sdk';
+import { createClient } from 'terrascale';
 import { articles } from '../src/schema.ts';
 
 const url = (process.env.TS_URL ?? 'https://terrascale.tech').trim();
@@ -49,7 +49,7 @@ const seedDocs = [
     data: {
       slug: 'framework-starter-templates',
       title: 'Next.js and Cloudflare Workers Starters',
-      summary: 'Runnable templates using @terrascale/sdk with bounded public reads, strict TypeScript schemas, and edge cache headers.',
+      summary: 'Runnable templates using terrascale with bounded public reads, strict TypeScript schemas, and edge cache headers.',
       category: 'changelog',
       published: true,
       published_at: '2026-03-10T16:00:00Z',

@@ -1,6 +1,6 @@
 import { createHmac } from "node:crypto";
 import http from "node:http";
-import { isMfaChallenge, verifyWebhookSignature, WEBHOOK_SIGNATURE_HEADER, type StoredDocument } from "@terrascale/sdk";
+import { isMfaChallenge, verifyWebhookSignature, WEBHOOK_SIGNATURE_HEADER, type StoredDocument } from "terrascale";
 import type { FeatureBenchRow } from "../lib/report.ts";
 import {
   check,

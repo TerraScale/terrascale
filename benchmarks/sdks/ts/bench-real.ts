@@ -1,4 +1,4 @@
-import { createClient, defineCollection, field } from "@terrascale/sdk";
+import { createClient, defineCollection, field } from "terrascale";
 import { check, failedResult, itemData, latencyResult, log, must, now, sleep, type BenchResult, type Env } from "./common.ts";
 
 export function itemsCollection(name: string) {

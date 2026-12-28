@@ -1,4 +1,4 @@
-import { createClient, type DatabaseClient, type SdkError } from '@terrascale/sdk';
+import { createClient, type DatabaseClient, type SdkError } from 'terrascale';
 
 const DEFAULT_TS_URL = 'https://terrascale.tech';
 const DEFAULT_TS_DATABASE = 'main';

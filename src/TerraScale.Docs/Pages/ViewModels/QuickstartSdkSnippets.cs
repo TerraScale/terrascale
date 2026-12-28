@@ -70,7 +70,7 @@ internal static class QuickstartSdkSnippets
             }
             """),
         new("TypeScript · main.mjs", "TypeScript", """
-            import { createClient, defineCollection, field } from '@terrascale/sdk'
+            import { createClient, defineCollection, field } from 'terrascale'
 
             const ts = createClient({
               url: process.env.TS_URL ?? 'https://terrascale.tech',

@@ -71,7 +71,7 @@ public static class DocsCatalog
             "TypeScript SDK",
             "TypeScript, React & Next.js SDK Guide — TerraScale Docs",
             "SDKs",
-            "Use @terrascale/sdk with generated schema types, zero dependencies, React and Next.js hooks, live queries, vector search, queues and tenant rollouts.",
+            "Use terrascale with generated schema types, zero dependencies, React and Next.js hooks, live queries, vector search, queues and tenant rollouts.",
             typeof(SdkTypeScriptPage)),
         new(
             "sdk-go",

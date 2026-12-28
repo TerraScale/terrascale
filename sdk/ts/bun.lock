@@ -1,9 +1,9 @@
 {
   "lockfileVersion": 2,
-  "configVersion": 0,
+  "configVersion": 1,
   "workspaces": {
     "": {
-      "name": "@terrascale/sdk",
+      "name": "terrascale",
       "devDependencies": {
         "typescript": "7.0.2",
       },

@@ -1,5 +1,5 @@
 import { StrictMode, createElement as h, type ReactElement } from "react";
-import { defineCollection, field, type DatabaseClient, type ShapeOf, type StoredDocument, type TerraScaleClient } from "@terrascale/sdk";
+import { defineCollection, field, type DatabaseClient, type ShapeOf, type StoredDocument, type TerraScaleClient } from "terrascale";
 import {
   TerraScaleProvider,
   useLiveAggregate,
@@ -10,7 +10,7 @@ import {
   useQuery,
   type UseMutationResult,
   type UseQueryResult,
-} from "@terrascale/sdk/react";
+} from "terrascale/react";
 
 export const posts = defineCollection({
   name: `posts_${(process.env["TS_BENCH_SDK"] ?? "ts").replace(/[^a-z0-9]/g, "_")}`,

@@ -1,7 +1,7 @@
 import { createElement as h } from "react";
 import type { Root } from "react-dom/client";
 import { renderToString } from "react-dom/server";
-import { createClient, matchResult, unwrapOr, type SdkResult } from "@terrascale/sdk";
+import { createClient, matchResult, unwrapOr, type SdkResult } from "terrascale";
 import { check, emit, log, must, now, readEnv, runtimeInfo, sleep, waitFor, type E2eStep } from "./common.ts";
 import { installDom, type BrowserDom } from "./dom.ts";
 import { App, controls, posts, type Post, type PostData } from "./react-app.ts";

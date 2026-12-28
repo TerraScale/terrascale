@@ -42,7 +42,13 @@ export { streamCursorPages, type CursorPage, type PageOptions } from './paginati
 export { BillingClient } from './billing.js';
 export { DiscoveryClient } from './discovery.js';
 export type { DatabaseExportOptions, ExportedDocument } from './database-export.js';
-export { DatabaseClient, type CreateBackupOptions, type CreateCollectionsOptions, type DownloadedBackup } from './database.js';
+export {
+  DatabaseClient,
+  MAX_BULK_COLLECTIONS,
+  type CreateBackupOptions,
+  type CreateCollectionsOptions,
+  type DownloadedBackup,
+} from './database.js';
 export { DatabasesClient } from './databases.js';
 export { OAuthClientsClient } from './oauth.js';
 export { AnalyticsClient, type AnalyticsOptions, type MetricsSummaryOptions } from './analytics.js';
@@ -113,6 +119,7 @@ export {
   type TransactionDeleteOptions,
   type TransactionExecutor,
   type TransactionOptions,
+  type TransactionUpdateOptions,
 } from './transaction.js';
 export {
   BucketHandle,

@@ -86,7 +86,7 @@ internal static class WebhooksSnippets
     public static readonly DocsCodeTab[] Group01 =
     [
         new("TypeScript", "TypeScript", """
-            import { verifyWebhookSignature, WEBHOOK_SIGNATURE_HEADER } from '@terrascale/sdk'
+            import { verifyWebhookSignature, WEBHOOK_SIGNATURE_HEADER } from 'terrascale'
 
             const raw = new Uint8Array(await request.arrayBuffer())
             const verified = await verifyWebhookSignature(

@@ -95,14 +95,14 @@ function step(label: string, command: string, args: readonly string[], cwd: stri
 
 function prepareTs(): void {
   const sdk = path.join(REPO, "sdk", "ts");
-  const target = path.join(ROOT, "ts", "node_modules", "@terrascale", "sdk");
+  const target = path.join(ROOT, "ts", "node_modules", "terrascale");
   if (!fs.existsSync(path.join(sdk, "node_modules", "typescript", "bin", "tsc"))) {
     step("bun install (sdk/ts)", "bun", ["install"], sdk);
   }
   fs.rmSync(target, { recursive: true, force: true });
   fs.mkdirSync(target, { recursive: true });
   step(
-    "tsc sdk/ts -> benchmarks/features/ts/node_modules/@terrascale/sdk",
+    "tsc sdk/ts -> benchmarks/features/ts/node_modules/terrascale",
     process.execPath.includes("bun") ? "bun" : "node",
     [path.join(sdk, "node_modules", "typescript", "bin", "tsc"), "-p", path.join(sdk, "tsconfig.json"), "--outDir", path.join(target, "dist")],
     ROOT,

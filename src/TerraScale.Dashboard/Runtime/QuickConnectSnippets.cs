@@ -45,7 +45,7 @@ public static class QuickConnectSnippets
             });
             """),
         new DocsCodeTab("TypeScript", "typescript", $$"""
-            import { createClient } from '@terrascale/sdk'
+            import { createClient } from 'terrascale'
 
             const ts = createClient({ url: '{{url}}', apiKey: '{{key}}' })
             const collection = ts.db('{{database}}').collection('{{collection}}')
@@ -141,7 +141,7 @@ public static class QuickConnectSnippets
 
     private static string TypeScript(string url, string key) =>
         $$"""
-        import { createClient, defineCollection, field } from '@terrascale/sdk'
+        import { createClient, defineCollection, field } from 'terrascale'
 
         const ts = createClient({ url: '{{url}}', apiKey: '{{key}}' })
 

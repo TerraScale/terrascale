@@ -1,13 +1,14 @@
 {
-  "name": "@terrascale/sdk",
+  "name": "terrascale",
   "version": "0.3.0",
-  "description": "Typed, zero-dependency TypeScript client for the TerraScale HTTP API.",
+  "description": "Typed, zero-dependency TypeScript, JavaScript, and React SDK for TerraScale.",
   "keywords": [
     "terrascale",
     "database",
     "baas",
     "sdk",
     "typescript",
+    "javascript",
     "realtime",
     "webhooks",
     "live",
@@ -31,6 +32,22 @@
   "sideEffects": false,
   "main": "./dist/index.js",
   "types": "./dist/index.d.ts",
+  "typesVersions": {
+    "*": {
+      "signals": [
+        "./dist/signals.d.ts"
+      ],
+      "react": [
+        "./dist/react.d.ts"
+      ],
+      "jobs": [
+        "./dist/jobs.d.ts"
+      ],
+      "queues": [
+        "./dist/queues.d.ts"
+      ]
+    }
+  },
   "exports": {
     ".": {
       "types": "./dist/index.d.ts",

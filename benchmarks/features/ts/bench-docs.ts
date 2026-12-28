@@ -1,4 +1,4 @@
-import { field, type SdkResult } from "@terrascale/sdk";
+import { field, type SdkResult } from "terrascale";
 import type { FeatureBenchRow } from "../lib/report.ts";
 import {
   check,

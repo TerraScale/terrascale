@@ -1,6 +1,7 @@
 import { FAILOVER_HEADER, failoverRegions, REGION_HEADER } from './affinity.js';
 import type { PreparedRequest } from './request-types.js';
 import { createSdkError, fail, ok, type SdkError, type SdkResult } from './result.js';
+import type { ApiErrorOperation } from './types.js';
 
 export const REQUEST_ID_HEADER = 'x-request-id';
 
@@ -126,6 +127,20 @@ function pickString(body: Record<string, unknown> | null, ...keys: readonly stri
   return undefined;
 }
 
+function pickOperation(body: Record<string, unknown> | null): ApiErrorOperation | undefined {
+  const raw = body?.['operation'];
+  if (!isRecord(raw) || typeof raw['index'] !== 'number' || !Number.isInteger(raw['index'])) {
+    return undefined;
+  }
+  const collection = typeof raw['collection'] === 'string' ? raw['collection'] : undefined;
+  const id = typeof raw['id'] === 'string' ? raw['id'] : undefined;
+  return {
+    index: raw['index'],
+    ...(collection === undefined ? {} : { collection }),
+    ...(id === undefined ? {} : { id }),
+  };
+}
+
 export function httpError(response: Response, text: string): SdkError {
   const parsed = tryParse(text);
   const outer = isRecord(parsed) ? parsed : null;
@@ -143,6 +158,7 @@ export function httpError(response: Response, text: string): SdkError {
     retryAfterSeconds: retryAfterSeconds(response),
     region: region === '' ? undefined : region,
     failover: failoverRegions(response.headers.get(FAILOVER_HEADER)),
+    operation: pickOperation(body),
   });
 }
 

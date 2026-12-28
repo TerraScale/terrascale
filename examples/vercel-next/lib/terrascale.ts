@@ -1,5 +1,5 @@
 import 'server-only';
-import { createClient, type DatabaseClient, type SdkError, type TerraScaleClient } from '@terrascale/sdk';
+import { createClient, type DatabaseClient, type SdkError, type TerraScaleClient } from 'terrascale';
 import {
   articles,
   DEFAULT_ARTICLE_LIMIT,

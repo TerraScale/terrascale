@@ -12,7 +12,7 @@ import type {
 import type { TransactionOperation, TransactionRequest, TransactionResponse } from './types.js';
 
 export interface TransactionOptions extends RequestOptions {
-  readonly returnDocuments?: boolean;
+  readonly returnDocuments?: boolean | undefined;
 }
 
 export type TransactionExecutor = (
@@ -22,16 +22,16 @@ export type TransactionExecutor = (
 
 export type CollectionTarget = string | AnyCollectionDef | CollectionHandle<CollectionShape>;
 
-export interface TransactionDeleteOptions {
-  readonly ifExists?: boolean;
-}
-
 export interface TransactionCreateOptions {
-  readonly id?: string;
+  readonly id?: string | undefined;
 }
 
 export interface TransactionUpdateOptions<TField extends string = string> {
-  readonly unset?: readonly TField[];
+  readonly unset?: readonly TField[] | undefined;
+}
+
+export interface TransactionDeleteOptions {
+  readonly ifExists?: boolean | undefined;
 }
 
 function collectionName(target: CollectionTarget): string {
@@ -41,6 +41,7 @@ function collectionName(target: CollectionTarget): string {
 export class TransactionBuilder {
   readonly #execute: TransactionExecutor;
   readonly #operations: TransactionOperation[] = [];
+  #returnDocuments: boolean | undefined;
   #error: SdkError | undefined;
 
   constructor(execute: TransactionExecutor) {
@@ -88,7 +89,7 @@ export class TransactionBuilder {
     if (!body.ok) {
       return this.#reject(body.error);
     }
-    return this.#push('update', collection, id, body.data);
+    return this.#push('update', collection, id, body.data, false);
   }
 
   upsert<TShape extends CollectionShape>(collection: CollectionHandle<TShape>, id: string, data: TShape['insert']): this;
@@ -101,19 +102,29 @@ export class TransactionBuilder {
   delete<TShape extends CollectionShape>(collection: CollectionHandle<TShape>, id: string, options?: TransactionDeleteOptions): this;
   delete(collection: CollectionTarget, id: string, options?: TransactionDeleteOptions): this;
   delete(collection: CollectionTarget, id: string, options?: TransactionDeleteOptions): this {
-    return this.#push('delete', collection, id, undefined, options?.ifExists);
+    return this.#push('delete', collection, id, undefined, options?.ifExists === true);
   }
 
-  toRequest(): TransactionRequest {
-    return { operations: [...this.#operations] };
+  returnDocuments(enabled: boolean): this {
+    this.#returnDocuments = enabled;
+    return this;
+  }
+
+  toRequest(options?: { readonly returnDocuments?: boolean | undefined }): TransactionRequest {
+    const returnDocuments = options?.returnDocuments ?? this.#returnDocuments;
+    return {
+      operations: [...this.#operations],
+      ...(returnDocuments === undefined ? {} : { returnDocuments }),
+    };
   }
 
   commit(options?: TransactionOptions): Promise<SdkResult<TransactionResponse>> {
     if (this.#error !== undefined) {
       return Promise.resolve(fail(this.#error));
     }
-    const request = this.toRequest();
-    return this.#execute(options?.returnDocuments === false ? { ...request, returnDocuments: false } : request, options);
+    const returnDocuments = options?.returnDocuments ?? this.#returnDocuments;
+    const request = this.toRequest(returnDocuments === false ? { returnDocuments: false } : undefined);
+    return this.#execute(request, options);
   }
 
   #reject(error: SdkError): this {
@@ -123,16 +134,22 @@ export class TransactionBuilder {
 
   #pushDocument(op: TransactionOpKind, collection: CollectionTarget, id: string | undefined, data: object): this {
     const payloadError = documentPayloadError(data, 'Transaction document');
-    return payloadError === undefined ? this.#push(op, collection, id, data) : this.#reject(payloadError);
+    return payloadError === undefined ? this.#push(op, collection, id, data, false) : this.#reject(payloadError);
   }
 
-  #push(op: TransactionOpKind, collection: CollectionTarget, id: string | undefined, data: object | undefined, ifExists = false): this {
+  #push(
+    op: TransactionOpKind,
+    collection: CollectionTarget,
+    id: string | undefined,
+    data: object | undefined,
+    ifExists = false,
+  ): this {
     this.#operations.push({
       op: transactionOpToWire[op],
       collection: collectionName(collection),
       ...(id === undefined ? {} : { id }),
       ...(data === undefined ? {} : { data }),
-      ...(ifExists ? { ifExists } : {}),
+      ...(ifExists ? { ifExists: true } : {}),
     });
     return this;
   }

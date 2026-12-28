@@ -15,7 +15,7 @@ internal static partial class SdkTypeScriptSnippets
         """;
 
     public const string WatchSubscribe = """
-        import { createLiveCache } from '@terrascale/sdk'
+        import { createLiveCache } from 'terrascale'
 
         const published = postsCol.query().whereEq('published', true).sort('views', 'desc').limit(20)
 
@@ -51,7 +51,7 @@ internal static partial class SdkTypeScriptSnippets
 
     public const string WatchVue = """
         import { onScopeDispose, shallowRef, watchEffect } from 'vue'
-        import type { InferStoredDocument, LiveSnapshot } from '@terrascale/sdk'
+        import type { InferStoredDocument, LiveSnapshot } from 'terrascale'
         import { postsCol } from '@/lib/terrascale'
         import type { posts } from '@/lib/schema'
 
@@ -87,8 +87,8 @@ internal static partial class SdkTypeScriptSnippets
     public const string ReactUseWatch = """
         'use client'
 
-        import { useDatabase, useWatch } from '@terrascale/sdk/react'
-        import type { InferStoredDocument } from '@terrascale/sdk'
+        import { useDatabase, useWatch } from 'terrascale/react'
+        import type { InferStoredDocument } from 'terrascale'
         import { posts } from '@/lib/schema'
 
         export function AuthorPosts({ authorId, initial }: { authorId: string | null; initial: readonly InferStoredDocument<typeof posts>[] }) {

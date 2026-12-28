@@ -1,5 +1,5 @@
 import fs from "node:fs";
-import { createClient, type AnyCollectionDef, type DatabaseClient, type SdkResult, type TerraScaleClient } from "@terrascale/sdk";
+import { createClient, type AnyCollectionDef, type DatabaseClient, type SdkResult, type TerraScaleClient } from "terrascale";
 import type { FeatureBenchRow, FeatureRunnerReport } from "../lib/report.ts";
 
 const WORKLOAD_SHAPE = {

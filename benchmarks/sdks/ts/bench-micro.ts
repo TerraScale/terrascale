@@ -1,5 +1,5 @@
 import fs from "node:fs";
-import { createClient, isNewerBookmark, parseBookmark, type ParsedBookmark } from "@terrascale/sdk";
+import { createClient, isNewerBookmark, parseBookmark, type ParsedBookmark } from "terrascale";
 import { itemsCollection } from "./bench-real.ts";
 import { check, failedResult, latencyResult, log, now, readManifest, sleep, type BenchResult, type Env, type FixtureManifest } from "./common.ts";
 

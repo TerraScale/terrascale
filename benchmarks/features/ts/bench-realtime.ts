@@ -1,4 +1,4 @@
-import type { LiveQueryHandle } from "@terrascale/sdk";
+import type { LiveQueryHandle } from "terrascale";
 import type { FeatureBenchRow } from "../lib/report.ts";
 import {
   check,

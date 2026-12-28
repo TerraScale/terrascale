@@ -1,5 +1,5 @@
 import { createHash, randomBytes } from "node:crypto";
-import type { EvictDatabaseResponse } from "@terrascale/sdk";
+import type { EvictDatabaseResponse } from "terrascale";
 import type { FeatureBenchRow } from "../lib/report.ts";
 import {
   check,

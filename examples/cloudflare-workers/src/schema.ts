@@ -1,4 +1,4 @@
-import { defineCollection, field, type CollectionFieldKey, type InferStoredDocument } from '@terrascale/sdk';
+import { defineCollection, field, type CollectionFieldKey, type InferStoredDocument } from 'terrascale';
 
 export const ARTICLE_CATEGORIES = ['guides', 'changelog', 'architecture'] as const;
 

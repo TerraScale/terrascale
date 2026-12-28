@@ -1,3 +1,5 @@
+import type { ApiErrorOperation } from './types.js';
+
 export type SdkErrorKind = 'http' | 'network' | 'timeout' | 'aborted' | 'parse' | 'invalid';
 
 export type SdkErrorCategory =
@@ -164,7 +166,6 @@ export type KnownErrorCode =
   | 'invalid_bookmark'
   | 'project_mismatch'
   | 'query_timeout'
-  | 'quota_unavailable'
   | 'vector_search_budget_exceeded'
   | 'queue_invalid_options'
   | 'queue_invalid_record'
@@ -189,6 +190,7 @@ export interface SdkError {
   readonly outcomeUnknown?: boolean;
   readonly region?: string;
   readonly failover?: readonly string[];
+  readonly operation?: ApiErrorOperation;
   readonly cause?: unknown;
 }
 
@@ -199,6 +201,7 @@ export interface SdkErrorDetails {
   readonly outcomeUnknown?: boolean | undefined;
   readonly region?: string | undefined;
   readonly failover?: readonly string[] | undefined;
+  readonly operation?: ApiErrorOperation | undefined;
 }
 
 export interface SdkSuccess<T> {
@@ -345,6 +348,7 @@ export function createSdkError(
     ...(details?.outcomeUnknown === undefined ? {} : { outcomeUnknown: details.outcomeUnknown }),
     ...(details?.region === undefined ? {} : { region: details.region }),
     ...(details?.failover === undefined ? {} : { failover: details.failover }),
+    ...(details?.operation === undefined ? {} : { operation: details.operation }),
   };
 }
 
