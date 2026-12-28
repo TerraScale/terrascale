@@ -127,7 +127,8 @@ export async function functionsCapacityPhase(_ctx: Context, step: Step): Promise
   const guard = async (): Promise<JsonObject> => obj((await capacity())["guard"], "guard");
   const run = async (project: string, plan: string, handler: string, wallMs: number, lane = "Interactive"): Promise<Run> => {
     const started = Date.now();
-    const res: HttpResponse = await internal.post("/internal/functions-capacity/test/run", { projectId: project, plan, lane, handler, wallMs }, { headers: peer });
+    const timeoutMs = HttpClient.defaultTimeoutMs + (handler === "sleep" ? wallMs : 0);
+    const res: HttpResponse = await internal.post("/internal/functions-capacity/test/run", { projectId: project, plan, lane, handler, wallMs }, { headers: peer, timeoutMs });
     return { status: res.status, body: obj(res.body, "run"), retryAfter: res.headers.get("retry-after"), elapsedMs: Date.now() - started };
   };
   const deliver = async (project: string, plan: string, handler: string, wallMs: number): Promise<string> =>

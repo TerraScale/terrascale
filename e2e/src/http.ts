@@ -20,6 +20,7 @@ export type RequestOptions = {
   readonly body?: string | Uint8Array;
   readonly contentType?: string;
   readonly headers?: Readonly<Record<string, string>>;
+  readonly timeoutMs?: number;
   readonly redirect?: "follow" | "manual";
 };
 
@@ -35,6 +36,7 @@ const parseBody = (text: string, contentType: string | null): unknown => {
 };
 
 export class HttpClient {
+  static readonly defaultTimeoutMs = 15_000;
   readonly baseUrl: string;
 
   constructor(baseUrl: string) {
@@ -59,7 +61,7 @@ export class HttpClient {
       headers,
       ...(body === undefined ? {} : { body }),
       redirect: options.redirect ?? "follow",
-      signal: AbortSignal.timeout(15_000),
+      signal: AbortSignal.timeout(options.timeoutMs ?? HttpClient.defaultTimeoutMs),
     });
     const text = await response.text();
     return {
@@ -73,7 +75,7 @@ export class HttpClient {
   async binary(path: string, token: string, headers?: Readonly<Record<string, string>>): Promise<BinaryResponse> {
     const response = await fetch(`${this.baseUrl}${path}`, {
       headers: { ...headers, authorization: `Bearer ${token}` },
-      signal: AbortSignal.timeout(15_000),
+      signal: AbortSignal.timeout(HttpClient.defaultTimeoutMs),
     });
     return { status: response.status, headers: response.headers, bytes: Buffer.from(await response.arrayBuffer()) };
   }

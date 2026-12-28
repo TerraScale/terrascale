@@ -79,7 +79,10 @@ const allPhases = Object.keys(phases) as PhaseName[];
 
 const isPhase = (name: string): name is PhaseName => Object.hasOwn(phases, name);
 
-const isolatedLanes: readonly (readonly PhaseName[])[] = [["replication", "bookmark_race", "database_lifecycle"], ["project_deletion"], ["hot_rows"], ["retirement", "upload_budget", "slow_uploads", "app_payments"], ["usage_alerts"], ["rolling_upgrade"], ["local_server"]];
+const isolatedLanes: readonly (readonly PhaseName[])[] = [
+  ["replication", "bookmark_race", "database_lifecycle", "project_deletion", "usage_alerts", "rolling_upgrade"],
+  ["retirement", "upload_budget", "slow_uploads", "app_payments", "hot_rows", "local_server"],
+];
 
 const phasesBesideTheLiveServer: readonly PhaseName[] = ["rolling_upgrade"];
 
