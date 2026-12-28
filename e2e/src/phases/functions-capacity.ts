@@ -169,8 +169,10 @@ export async function functionsCapacityPhase(_ctx: Context, step: Step): Promise
       await until("the test slots in admission", 10_000, async () => (num((await capacity())["effectiveSlots"], "effectiveSlots") === testSlots ? true : undefined));
       const capped = projectId();
       const other = projectId();
-      const warm = await run(other, "free", "whoami", 30_000);
-      equal([warm.status, warm.body["status"]], [200, "ran"], "the other project is ready to be served at once");
+      for (const project of [capped, other]) {
+        const warm = await run(project, "free", "whoami", 30_000);
+        equal([warm.status, warm.body["status"], warm.body["outcome"]], [200, "ran", "completed"], "the project is ready to be served at once");
+      }
       let held: Run | undefined;
       const holding = run(capped, "free", "sleep", 6_000).then((result) => { held = result; return result; });
       await until("the capped project's first invocation to run", 30_000, async () => {
@@ -179,10 +181,11 @@ export async function functionsCapacityPhase(_ctx: Context, step: Step): Promise
       });
       let waitingSettled = false;
       const waiting = run(capped, "free", "whoami", 5_000).finally(() => { waitingSettled = true; });
-      await sleep(200);
+      await until("the capped project's second invocation to queue", 2_000, async () =>
+        (await capacity())["waitingInteractive"] === 1 ? true : undefined);
       const served = await run(other, "free", "whoami", 5_000);
-      equal([served.status, served.body["status"]], [200, "ran"], "the other project is served");
-      ok(!waitingSettled, "the capped project was still waiting when the other project was served");
+      equal([served.status, served.body["status"], served.body["outcome"]], [200, "ran", "completed"], "the other project is served");
+      ok(!waitingSettled, `the capped project was still waiting when the other project was served (${served.elapsedMs} ms, queued ${served.body["waitedMs"]} ms)`);
       const answer = await waiting;
       equal([answer.status, answer.body["reason"]], [429, "project_concurrency"], "the capped project gets 429 after the wait");
       ok(answer.elapsedMs >= 1_900, `the capped project waited about 2 s (${answer.elapsedMs} ms)`);
