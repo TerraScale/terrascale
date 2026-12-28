@@ -114,19 +114,20 @@ export async function startFunctionsNode(name: string, extraEnv: Readonly<Record
     },
   });
   node.start();
+  const internal = new HttpClient(str(node.internalUrl, "internal url"));
   try {
     await node.waitReady(60_000);
+    await until("functions to be ready", 120_000, async () => {
+      const metrics = expectJson(await internal.get("/internal/metrics", { headers: { "x-terrascale-peer-secret": peerSecret } }), 200, "metrics");
+      const pool = metrics["functions"] as JsonObject | undefined;
+      const capacity = metrics["functionsCapacity"] as JsonObject | undefined;
+      return pool?.["ready"] === true && capacity?.["ready"] === true ? true : undefined;
+    });
   } catch (error) {
+    console.log(`  --- log of ${name} ---\n${node.logs.dump()}`);
     await node.stop();
     throw error;
   }
-  const internal = new HttpClient(str(node.internalUrl, "internal url"));
-  await until("functions to be ready", 120_000, async () => {
-    const metrics = expectJson(await internal.get("/internal/metrics", { headers: { "x-terrascale-peer-secret": peerSecret } }), 200, "metrics");
-    const pool = metrics["functions"] as JsonObject | undefined;
-    const capacity = metrics["functionsCapacity"] as JsonObject | undefined;
-    return pool?.["ready"] === true && capacity?.["ready"] === true ? true : undefined;
-  });
   return {
     node, http: new HttpClient(node.url), internal, peerSecret, mailDir, dataDir, ownerEmail, port,
     launcherPid: () => (node.pid === undefined ? undefined : descendants(node.pid).find((pid) => commandOf(pid).includes(" launch "))),
