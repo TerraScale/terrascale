@@ -2,12 +2,12 @@
 <h1>TypeScript SDK</h1>
 <SdkHeaderCard Language="TypeScript"
                PackageName="terrascale"
-               Version="0.1.0"
+               Version="Source"
                RuntimeRequirement="Node.js 20+ · ESM · Zero deps"
                IconSrc="@StaticAssets["assets/language-icons/typescript.svg"]"
-               Description="Install the prebuilt package from GitHub Releases. Connect from a server or use the React hooks in your app."
+               Description="Build with Git and Bun in a directory containing package.json. Connect from a server or use the React hooks in your app."
                InstallLabel="Install TypeScript SDK"
-               SecondaryCommands="@SdkTypeScriptSnippets.Group01"
+               InstallCommand="@SdkQuickstart.TypeScriptSource"
                DocsUrl="@DashboardUrls.ApiDocs"
                SourceUrl="https://github.com/TerraScale/terrascale/tree/main/sdk/ts">
     <nav class="docs-actions" aria-label="Switch SDK">
@@ -23,8 +23,12 @@
 <p>Every call returns an <code>SdkResult&lt;T&gt;</code> union instead of throwing, so expected failures are part of the type. Writes return an <code>X-TerraScale-Bookmark</code> that the client forwards automatically so reads see your writes across regions.</p>
 
 <DocsHeadingAnchor Level="2" Id="install" Text="Install" />
-<DocsCodeGroup Id="sdk-typescript-cg-01" AriaLabel="Install TypeScript SDK" Tabs="@SdkTypeScriptSnippets.Group01" />
-<p>The commands above install the <a href="https://github.com/TerraScale/terrascale/releases/tag/sdks-v0.1.0">0.1.0 release</a>. For watched builders, live pagination, database-confirmed writes, vector search and jobs, use the <a href="#install-from-source">source installer</a>. The SDK uses ESM and requires Node.js 20 or newer when running on Node. Import only the public entry points.</p>
+<DocsHeadingAnchor Level="3" Id="install-from-source" Text="Install the current SDK from source" />
+<p>Run this in the app directory that contains <code>package.json</code>. If you already have a checkout, skip the clone and adjust the path. React apps need React 18 or later.</p>
+<CodeSnippet Language="Shell" Title="Install the current SDK with Git and Bun" Code="@SdkQuickstart.TypeScriptSource" Id="sdk-typescript-code-01" />
+<p>The installer builds the SDK, saves a package named by its content in <code>vendor/</code> and runs <code>bun add</code> on that file. Commit the archive with the app manifest and lockfile. Teammates and CI can then run <code>bun install --frozen-lockfile</code> without a TerraScale checkout. To upgrade, update the checkout and rerun the installer.</p>
+
+<p>The <a href="https://github.com/TerraScale/terrascale/releases/tag/sdks-v0.1.0">0.1.0 release</a> used the package name <code>@@terrascale/sdk</code>. The examples here use the current <code>terrascale</code> package. Use ESM and Node.js 20 or later when running on Node.</p>
 <ApiParameterTable Caption="Package entry points" Headers="@ImportHeaders">
     <tr><td><code>terrascale</code></td><td>Client, collections, queries, <a href="#live-queries">Live queries</a>, files, webhooks and all TypeScript types</td></tr>
     <tr><td><code>terrascale/signals</code></td><td>Dependency-free reactive signals library turning Live handles into signals</td></tr>
@@ -35,11 +39,6 @@
 <div class="ts-callout ts-callout-info" role="note">
     <div><strong>Next.js Server and Client boundaries:</strong> <code>terrascale</code> and <code>terrascale/signals</code> carry no <code>'use client'</code> directive and run in Server Components, Route Handlers, Server Actions, middleware and Edge runtimes. Only <code>terrascale/react</code> starts with <code>'use client'</code> — import it from client components only.</div>
 </div>
-<DocsHeadingAnchor Level="3" Id="install-from-source" Text="Install the current SDK from source" />
-<p>Run this in the app directory that contains <code>package.json</code>. If you already have a checkout, skip the clone and adjust the path. React apps need React 18 or later.</p>
-<CodeSnippet Language="Shell" Title="Install the current SDK with Git and Bun" Code="@SdkTypeScriptSnippets.S01" Id="sdk-typescript-code-01" />
-<p>The installer builds the SDK, saves a package named by its content in <code>vendor/</code> and runs <code>bun add</code> on that file. Commit the archive with the app manifest and lockfile. Teammates and CI can then run <code>bun install --frozen-lockfile</code> without a TerraScale checkout. To upgrade, update the checkout and rerun the installer.</p>
-
 <DocsHeadingAnchor Level="2" Id="connect" Text="Connect" />
 <MethodSignatureCard Name="createClient(options)"
                      Signature="createClient(options: ClientOptions): TerraScaleClient"

@@ -267,8 +267,8 @@ internal static class TerraScaleOpenApi
             "dotnet add package TerraScale"),
         SdkEntry(
             "TypeScript",
-            "Install the official TypeScript, React, and Next.js SDK with live queries and signals. [Read the TypeScript SDK docs](/docs/sdk-typescript).",
-            "TAG=\"sdks-v0.1.0\"\nREPO=\"https://github.com/TerraScale/terrascale\"\nPKG=\"terrascale-sdk-0.1.0.tgz\"\nbun add \"$REPO/releases/download/$TAG/$PKG\""),
+            "Build the TypeScript SDK with Git and Bun in your app directory containing `package.json`. Skip the clone if you already have the checkout. [Read the TypeScript SDK docs](/docs/sdk-typescript).",
+            "git clone --depth 1 https://github.com/TerraScale/terrascale.git ../terrascale\nbun ../terrascale/sdk/ts/scripts/install.ts"),
         SdkEntry(
             "Go",
             "Install the zero-dependency Go SDK with `iter.Seq2` streaming and live query cache. [Read the Go SDK docs](/docs/sdk-go).",

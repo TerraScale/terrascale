@@ -1,14 +1,7 @@
-using TerraScale.Ui.Runtime;
-
 namespace TerraScale.Docs.Pages.ViewModels;
 
 internal static partial class SdkTypeScriptSnippets
 {
-    public const string S01 = """
-        git clone --depth 1 https://github.com/TerraScale/terrascale.git ../terrascale
-        bun ../terrascale/sdk/ts/scripts/install.ts
-        """;
-
     public const string S02 = """
         import { createClient } from 'terrascale'
 
@@ -698,17 +691,4 @@ internal static partial class SdkTypeScriptSnippets
 
         const fresh = unwrap(await frankfurt.db(projectId, 'main').collection(posts).get(post.id))
         """;
-
-    public static readonly DocsCodeTab[] Group01 =
-    [
-        new("npm", "Shell", """
-            npm install https://github.com/TerraScale/terrascale/releases/download/sdks-v0.1.0/terrascale-sdk-0.1.0.tgz
-            """),
-        new("pnpm", "Shell", """
-            pnpm add https://github.com/TerraScale/terrascale/releases/download/sdks-v0.1.0/terrascale-sdk-0.1.0.tgz
-            """),
-        new("bun", "Shell", """
-            bun add https://github.com/TerraScale/terrascale/releases/download/sdks-v0.1.0/terrascale-sdk-0.1.0.tgz
-            """),
-    ];
 }

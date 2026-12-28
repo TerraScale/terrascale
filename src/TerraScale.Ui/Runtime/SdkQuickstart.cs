@@ -2,6 +2,11 @@ namespace TerraScale.Ui.Runtime;
 
 public static class SdkQuickstart
 {
+    public const string TypeScriptSource = """
+        git clone --depth 1 https://github.com/TerraScale/terrascale.git ../terrascale
+        bun ../terrascale/sdk/ts/scripts/install.ts
+        """;
+
     public static readonly DocsCodeTab[] Install =
     [
         new(".NET", "Shell", """
@@ -9,10 +14,11 @@ public static class SdkQuickstart
             cd hello-terrascale
             dotnet add package TerraScale
             """),
-        new("TypeScript", "Shell", """
+        new("TypeScript", "Shell", $"""
             mkdir hello-terrascale
             cd hello-terrascale
-            bun add https://github.com/TerraScale/terrascale/releases/download/sdks-v0.1.0/terrascale-sdk-0.1.0.tgz
+            bun init -y
+            {TypeScriptSource}
             """),
         new("Go", "Shell", """
             mkdir hello-terrascale
