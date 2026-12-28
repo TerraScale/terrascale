@@ -351,6 +351,8 @@
   [data-tab="apps"] :is(.ts-domain-badge-host, .ts-flat-title) { overflow-wrap: anywhere; }
   [data-tab="apps"] .ts-domain-badge .ts-copy-btn { margin-inline-start: auto; }
 
+  [data-tab="containers"] .ts-empty-actions { min-width: 0; max-width: 100%; }
+
   [data-tab="metrics"] .section-header-actions, [data-tab="overview"] .section-header-actions { max-width: 100%; }
   [data-tab="metrics"] .section-header-actions .select { max-width: min(100%, 22rem); }
   .analytics-guide { flex-wrap: wrap; gap: 6px 16px; font-size: var(--ts-t-label); }

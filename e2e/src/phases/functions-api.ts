@@ -422,9 +422,29 @@ export async function functionsApiPhase(ctx: Context, step: Step): Promise<void>
       const version = await deployReady(http, free.userToken, free.projectId, busyFn, roundTripHandlers);
       await activate(http, free.userToken, free.projectId, busyFn, version.id);
       const before = await settled(http, free);
-      equal((await call(http, free.key, free.projectId, busyFn, "whoami", {})).status, 200, "a served call");
+      const served = await call(http, free.key, free.projectId, busyFn, "whoami", {});
+      equal(served.status, 200, "a served call");
+      const servedId = str(served.headers.get("x-terrascale-invocation"), "served invocation");
+      const history = async (count: number) => {
+        const items = await until(`${count} busy invocations in history`, 15_000, async () => {
+          const list = expectJson(await http.get(`${fp}/functions/${busyFn}/invocations`, { token: free.userToken }), 200, "busy history");
+          const rows = arr(list["items"], "busy invocations");
+          return rows.length >= count ? rows.map((row) => obj(row, "busy invocation")) : undefined;
+        });
+        equal(items.length, count, "only admitted calls appear in busy history");
+        return items;
+      };
+      const units = (row: JsonObject, handler: string, status: string): number => {
+        equal([row["handler"], row["status"]], [handler, status], "busy invocation");
+        const cpuMs = num(row["cpuMs"], `${handler} cpuMs`);
+        ok(Number.isSafeInteger(cpuMs) && cpuMs >= 0, `${handler} records nonnegative integer CPU milliseconds`);
+        return Math.max(1, Math.ceil(cpuMs / 100));
+      };
+      const first = obj((await history(1))[0], "served invocation");
+      equal(first["id"], servedId, "history identifies the served call");
+      const servedUnits = units(first, "whoami", "ok");
       const billed = await settled(http, free);
-      equal(billed - before, 1, "a served call is billed once");
+      equal(billed - before, servedUnits, "the served call is billed for its recorded CPU");
       const slotsInUse = async (): Promise<number> => {
         const metrics = expectJson(await fnNode.internal.get("/internal/metrics", { headers: { "x-terrascale-peer-secret": fnNode.peerSecret } }), 200, "metrics");
         return num(obj(metrics["functionsCapacity"], "capacity")["slotsInUse"], "slotsInUse");
@@ -438,7 +458,12 @@ export async function functionsApiPhase(ctx: Context, step: Step): Promise<void>
       hold.abort();
       await holding;
       await until("the slot to free", 40_000, async () => ((await slotsInUse()) === 0 ? true : undefined));
-      equal(await settled(http, free), billed + 1, "the sleeping call the caller cancelled is billed, the 429 is not");
+      const calls = await history(2);
+      equal(calls.find((row) => row["id"] === servedId), first, "history retains the served call");
+      const cancelled = obj(calls.find((row) => row["id"] !== servedId), "cancelled invocation");
+      const cancelledUnits = units(cancelled, "sleep", "cancelled");
+      const after = await settled(http, free);
+      equal(after - billed, cancelledUnits, "only the cancelled call is billed for its recorded CPU, the 429 adds zero units");
     });
 
     await step("functions api: with TS_FUNCTIONS off every functions route answers like a route that does not exist, and the API reference has no functions paths", async () => {

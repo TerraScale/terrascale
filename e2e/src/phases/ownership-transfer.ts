@@ -123,6 +123,9 @@ async function runTransfer(root: string, nodes: ClusterNode[], step: Step): Prom
     const mail = await waitForMail(mailDir, email, "Verify", seen);
     const verify = new RegExp("/verify-email\\?token=([A-Za-z0-9_-]+)").exec(mail.text)?.[1];
     ok(verify !== undefined, `${label} verify link`);
+    if (http !== h1) {
+      await eventually(`${label} session on gru-1`, 10_000, async () => expectStatus(await h1.get("/auth/me", { token }), 200, `${label} authenticated on gru-1`));
+    }
     await eventually(`${label} verified on gru-1`, 10_000, async () => expectStatus(await h1.post("/auth/verify-email", { token: verify }, { token }), 200, `verify ${label}`));
     return { email, token, id: str(obj(reg["user"], "user")["id"], "user.id") };
   };

@@ -477,8 +477,10 @@
     overflow-wrap: break-word;
   }
 
+  .docs-prose .ts-method-card-name,
   .docs-prose :not(pre) > code {
-    white-space: nowrap;
+    white-space: normal;
+    overflow-wrap: anywhere;
   }
 
   .docs-prose strong {
@@ -782,9 +784,5 @@
       min-height: 44px;
       height: 44px;
     }
-  }
-
-  @media (max-width: 640px) {
-    .docs-prose :not(pre) > code { white-space: normal; overflow-wrap: break-word; }
   }
 }

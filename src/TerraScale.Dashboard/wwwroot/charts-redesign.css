@@ -80,6 +80,13 @@
     gap: 6px 12px;
   }
 
+  .ts-chart-meta .badge {
+    white-space: normal;
+    text-wrap: balance;
+    line-height: 1.35;
+    padding-block: 2px;
+  }
+
   .ts-chart .ts-chart-title {
     gap: 7px;
     color: var(--ts-ink);
