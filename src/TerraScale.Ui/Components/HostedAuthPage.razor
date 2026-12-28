@@ -7,8 +7,8 @@
         ? signingOut ? "Sair" : registering ? "Criar conta" : "Entrar"
         : signingOut ? "Sign out" : registering ? "Create account" : "Sign in";
     var defaultHeading = Pt
-        ? signingOut ? "Sair" : registering ? "Crie sua conta" : $"Entrar em {name}"
-        : signingOut ? "Sign out" : registering ? "Create your account" : $"Sign in to {name}";
+        ? signingOut ? $"Sair de {name}?" : registering ? "Crie sua conta" : $"Entrar em {name}"
+        : signingOut ? $"Sign out of {name}?" : registering ? "Create your account" : $"Sign in to {name}";
     var heading = signingIn ? Brand.HeadingOr(defaultHeading) : defaultHeading;
     var subtitle = Subtitle is { Length: > 0 } given
         ? given
@@ -17,7 +17,7 @@
         : signingIn && Brand.Subtitle.Length > 0
             ? Brand.Subtitle
             : registering
-                ? (Pt ? $"Bem-vindo! Preencha os dados para começar a usar {name}." : $"Welcome! Fill in the details to get started with {name}.")
+                ? (Pt ? $"Comece a usar {name}." : $"Get started with {name}.")
                 : (Pt ? "Que bom te ver de novo. Entre para continuar." : "Welcome back. Sign in to continue.");
     var google = !signingOut && Methods.Google && Routes.Google is { Length: > 0 };
     var github = !signingOut && Methods.GitHub && Routes.GitHub is { Length: > 0 };
@@ -232,8 +232,8 @@
     private string NameMissing => Pt ? "Digite seu nome." : "Enter your name.";
 
     private string ResolvedPasswordHint => PasswordHint ?? (Pt
-        ? $"Use de {PasswordMinLength} a 256 caracteres."
-        : $"Use {PasswordMinLength} to 256 characters.");
+        ? $"Use de {PasswordMinLength} a 256 caracteres. Evite seu e-mail, um único caractere repetido ou sequências simples."
+        : $"Use {PasswordMinLength} to 256 characters. Avoid your email address, a single repeated character or a simple sequence.");
 
     private (string Terms, string Privacy)? Legal =>
         LegalLinks ?? (Brand.TermsUrl.Length > 0 && Brand.PrivacyUrl.Length > 0 ? (Brand.TermsUrl, Brand.PrivacyUrl) : null);

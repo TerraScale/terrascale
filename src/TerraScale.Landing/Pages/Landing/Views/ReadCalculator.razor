@@ -41,7 +41,7 @@
                 </span>
             </div>
             <div class="pl-live" aria-live="polite" aria-atomic="true">
-                <strong><output data-result="bill">—</output><em data-result="plan"></em><small class="pl-badge" data-result="mode" hidden>Best plan</small></strong>
+                <strong><span data-result="bill">—</span><em data-result="plan"></em><small class="pl-badge" data-result="mode" hidden>Best plan</small></strong>
                 <p class="pl-detail"><span data-result="detail"></span> <a href="@DashboardUrls.Support" data-sales hidden>Contact sales</a></p>
             </div>
             <button type="button" class="pl-switch" hidden></button>
@@ -68,7 +68,7 @@
             </dl>
         </div>
         <div class="pl-use" hidden>
-            <div><span data-result="use-label">Database operations used</span><output data-result="use">0%</output></div>
+            <div><span data-result="use-label">Database operations used</span><output aria-live="off" data-result="use">0%</output></div>
             <div class="pl-bar"><b></b></div>
         </div>
         <noscript><p class="pl-fine">Enable JavaScript to change the example and estimate your monthly bill.</p></noscript>

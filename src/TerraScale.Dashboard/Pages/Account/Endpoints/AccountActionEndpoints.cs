@@ -81,15 +81,10 @@ public abstract class AccountActionEndpoint(DashboardTabScopes scopes, AccountVi
             ct));
 
     private static DatastarResponse PatchInlineError(DashboardError error, string selector) =>
-        DatastarResults.Stream(async (writer, ct) =>
-        {
-            await writer.PatchComponentAsync<ErrorBanner>(
-                DashboardResponses.Parameters((nameof(ErrorBanner.Error), error)),
-                selector,
-                DatastarPatchMode.Inner,
-                ct);
-            await DashboardResponses.PatchToastAsync(writer, error.Tone, error.Message, error.Title, ct);
-        });
+        DatastarResults.Patch<ErrorBanner>(
+            DashboardResponses.Parameters((nameof(ErrorBanner.Error), error)),
+            selector,
+            DatastarPatchMode.Inner);
 
     private DatastarResponse PartlyRevoked(DashboardTabScope scope, AccountRevokePartlyFailed partly)
     {

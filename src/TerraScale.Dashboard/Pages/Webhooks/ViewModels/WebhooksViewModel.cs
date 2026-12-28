@@ -41,7 +41,7 @@ public sealed class WebhooksViewModel(TimeProvider timeProvider)
             Info = target?.Info,
             TenantDisplayName = target?.TenantDisplayName,
             DatabaseError = targetError,
-            ProjectWideCount = all.Count(static webhook => webhook.Database is null && webhook.Events.Any(static name => WebhooksRoutes.DatabaseEvents.Contains(name, StringComparer.Ordinal))),
+            ProjectWideCount = all.Count(static webhook => webhook.Enabled && webhook.Database is null && webhook.Events.Any(static name => WebhooksRoutes.DatabaseEvents.Contains(name, StringComparer.Ordinal))),
         };
     }
 
@@ -257,6 +257,8 @@ public sealed class WebhooksViewModel(TimeProvider timeProvider)
         TerraScaleClient sdk,
         string projectId,
         string webhookId,
+        string destination,
+        string confirmName,
         CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(sdk);
@@ -266,21 +268,30 @@ public sealed class WebhooksViewModel(TimeProvider timeProvider)
         }
 
         var client = sdk.Webhooks(projectId);
-        var name = await client.GetAsync(webhookId, cancellationToken) switch
+        return await client.GetAsync(webhookId, cancellationToken) switch
         {
-            WebhookInfo webhook => WebhooksRoutes.EndpointLabel(webhook.Url),
-            ApiFailure => "The webhook",
+            WebhookInfo webhook when !string.Equals(webhook.Url, destination, StringComparison.Ordinal) =>
+                new ConsoleInvalid("Destination changed", "Refresh the webhook and check its new URL. Nothing was deleted."),
+            WebhookInfo webhook when !string.Equals(WebhooksRoutes.HostLabel(webhook.Url), confirmName, StringComparison.Ordinal) =>
+                new ConsoleInvalid("Host name does not match", "Type the endpoint host name to confirm. Nothing was deleted."),
+            WebhookInfo webhook => await DeleteConfirmedAsync(client, webhook, cancellationToken),
+            ApiFailure failure => new ConsoleApiFailed(failure),
         };
-        return await client.DeleteAsync(webhookId, cancellationToken) switch
+    }
+
+    private static async ValueTask<ConsoleCommandOutcome> DeleteConfirmedAsync(
+        WebhooksClient client,
+        WebhookInfo webhook,
+        CancellationToken cancellationToken) =>
+        await client.DeleteAsync(webhook.Id, cancellationToken) switch
         {
             WebhookDeletedResponse => new ConsoleApplied(
                 null,
                 DashboardTones.Ok,
-                $"{name} was deleted. It receives no more events.",
+                $"{WebhooksRoutes.EndpointLabel(webhook.Url)} was deleted. It receives no more events.",
                 "Webhook deleted"),
             ApiFailure failure => new ConsoleApiFailed(failure),
         };
-    }
 
     private static async ValueTask<WebhookDeliveriesModel> LoadDeliveriesAsync(
         WebhooksClient client,

@@ -2,6 +2,8 @@ namespace TerraScale.Dashboard.Pages.Functions.Models;
 
 public static class FunctionsQuery
 {
+    public static string? Key(Enum? value) => value is null ? null : System.Text.Json.JsonNamingPolicy.SnakeCaseLower.ConvertName(value.ToString());
+
     public static FunctionInvocationStatus? Status(string? value) => value switch
     {
         "ok" => FunctionInvocationStatus.Ok,

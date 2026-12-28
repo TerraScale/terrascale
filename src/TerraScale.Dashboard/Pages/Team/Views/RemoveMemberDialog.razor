@@ -15,14 +15,22 @@
         @if (Preview.Revoked.Count > 0)
         {
             <div class="stack-xs">
-                <span class="ts-label">@(Preview.Self ? "Revoked: what you created or last changed" : "Revoked: what they created or last changed")</span>
+                <span class="ts-label">What will stop working</span>
+                <p class="ts-hint">@(Preview.Self ? "You created or last changed these items." : "This member created or last changed these items.")</p>
                 <ul class="danger-list" id="team-remove-revoked">
                     @foreach (var entry in Preview.Revoked)
                     {
                         <li data-kind="@entry.Kind" data-id="@entry.Id"><strong>@TeamRoutes.CredentialKindLabel(entry.Kind)</strong> <span class="mono">@Label(entry)</span></li>
                     }
                 </ul>
-                <p class="ts-hint">API keys stop working, OAuth applications and their tokens are deleted, webhooks and their delivery history are removed, and pending invites stop working.</p>
+                @if (Preview.Revoked.Any(entry => entry.Kind == "oauth_client"))
+                {
+                    <p class="ts-hint">The listed OAuth applications and their tokens will be permanently deleted.</p>
+                }
+                @if (Preview.Revoked.Any(entry => entry.Kind == "webhook"))
+                {
+                    <p class="ts-hint">The listed webhooks and their delivery history will be permanently deleted.</p>
+                }
             </div>
         }
         else
@@ -32,7 +40,7 @@
         @if (Preview.Kept.Count > 0)
         {
             <div class="stack-xs">
-                <span class="ts-label">Kept working</span>
+                <span class="ts-label">What will keep working</span>
                 <ul class="ts-scope-list" id="team-remove-kept">
                     @foreach (var entry in Preview.Kept)
                     {
@@ -54,11 +62,7 @@
         ? "You lose access to this project immediately. Its databases, documents and files stay as they are."
         : "They lose access to this project immediately. Its databases, documents and files stay as they are.";
 
-    private string NothingRevoked => Preview.Kept.Count > 0
-        ? "Nothing is revoked. Everything listed below keeps working."
-        : Preview.Self
-            ? "You have not created any API keys, OAuth applications, webhooks or invites in this project, so nothing else stops working."
-            : "They have not created any API keys, OAuth applications, webhooks or invites in this project, so nothing else stops working.";
+    private const string NothingRevoked = "No API keys, OAuth applications, webhooks or invites will stop working.";
 
     private string GuardContext =>
         $"(${DashboardTabs.LoadingSignal} || ${DashboardTabs.TabSignal} !== '{TeamRoutes.Key}' || ${DashboardTabs.ProjectSignal} !== {DashboardJson.JsString(Preview.ProjectId)}) "

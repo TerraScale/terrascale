@@ -10,8 +10,11 @@ else
                 <LeftContent>
                     <CountBadge Count="@CollectionCounts.Known(Detail.Backups.Count, Detail.BackupsError is null)" Noun="@BackupNoun" Id="database-backups-count" />
                     <div class="ts-row" role="status" id="backup-schedule" data-schedule-enabled="@(DatabasesModel.BackupScheduleEnabled(Detail) ? "true" : "false")">
-                        <StatusPill Label="@(DatabasesModel.BackupScheduleEnabled(Detail) ? "Scheduled" : "Manual")"
-                                    Tone="@(DatabasesModel.BackupScheduleEnabled(Detail) ? DashboardTones.Ok : DashboardTones.Muted)" />
+                        @if (Detail.BackupSchedule is { } schedule)
+                        {
+                            <StatusPill Label="@(schedule.Enabled ? "Scheduled" : "Manual")"
+                                        Tone="@(schedule.Enabled ? DashboardTones.Ok : DashboardTones.Muted)" />
+                        }
                         <span class="muted">@Model.BackupScheduleText(Detail)</span>
                     </div>
                 </LeftContent>
@@ -23,7 +26,6 @@ else
                                    Size="DialogSize.Compact"
                                    TriggerLabel="Create backup"
                                    TriggerIcon="Archive"
-                                   TriggerShortcut="N"
                                    TriggerClass="ts-btn ts-btn-primary ts-btn-sm btn btn-primary btn-sm"
                                    Action="@Model.ActionUrl("backups/create")"
                                    SubmitLabel="Create backup"
@@ -37,7 +39,7 @@ else
                 </RightContent>
             </ActionToolbar>
 
-            <ErrorBanner Error="@Detail.BackupsError" />
+            <ErrorBanner Error="@Detail.BackupsError" RetryUrl="@DatabasesRoutes.TabUrl(Model.ProjectId, Detail.Name, "backups", Detail.Selected?.Name, Model.SelectedTenantId)" />
 
             @if (Detail.BackupsError is null || Detail.Backups.Count > 0)
             {

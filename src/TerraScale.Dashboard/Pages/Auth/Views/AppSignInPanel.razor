@@ -35,8 +35,8 @@ else
                     <FormField Label="Client name" For="auth-app-sign-in-name" Required="true" Hint="Only you see this name. The client secret is shown once after you add the client.">
                         <input id="auth-app-sign-in-name" class="ts-input input" name="name" maxlength="@AppSignInModel.MaxName" placeholder="Back office" autocomplete="off" required />
                     </FormField>
-                    <FormField Label="Redirect URIs" For="auth-app-sign-in-redirects" Required="true" Hint="Where people return after sign-in. 1 to 10 exact https URLs, one per line. http is allowed only for localhost.">
-                        <textarea id="auth-app-sign-in-redirects" class="ts-textarea textarea mono" name="redirectUris" rows="3" placeholder="https:&#47;&#47;admin.example.com/signin-oidc" required></textarea>
+                    <FormField Label="Redirect URIs" For="auth-app-sign-in-redirects" Required="true" Hint="Where people return after sign-in. 1 to 10 exact HTTPS URLs, one per line. HTTP is allowed only for localhost.">
+                        <textarea id="auth-app-sign-in-redirects" class="ts-textarea textarea mono" name="redirectUris" spellcheck="false" autocapitalize="none" rows="3" placeholder="https:&#47;&#47;admin.example.com/signin-oidc" required></textarea>
                     </FormField>
                     <details class="ts-dialog-more" id="auth-app-sign-in-more" data-on:change="@SessionSummary">
                         <summary>Session options<span class="ts-dialog-more-value">Offline access off</span></summary>
@@ -44,7 +44,7 @@ else
                             <FormField Label="Offline access" For="auth-app-sign-in-offline" Hint="Off: refresh tokens end with the hosted session. On: they last up to 30 days. Either way they rotate on every use and end on logout, disable or revocation.">
                                 <label class="checkbox-row"><input id="auth-app-sign-in-offline" type="checkbox" name="offline" value="1" /> Allow offline_access</label>
                             </FormField>
-                            <FormField Label="Back-channel logout URI" For="auth-app-sign-in-logout" Hint="Optional https URL. TerraScale posts a signed logout token there when a hosted session ends.">
+                            <FormField Label="Back-channel logout URI" For="auth-app-sign-in-logout" Hint="Optional HTTPS URL. TerraScale posts a signed logout token there when a hosted session ends.">
                                 <input id="auth-app-sign-in-logout" class="ts-input input mono" name="backchannelLogoutUri" type="url" placeholder="https:&#47;&#47;admin.example.com/signout-backchannel" autocomplete="off" />
                             </FormField>
                         </div>
@@ -114,7 +114,7 @@ else
                             </Header>
                             <Row Context="client">
                                 <tr id="@($"app-auth-client-{app}-{client.Id}")" data-client-id="@client.Id">
-                                    <td>
+                                    <td data-label="Client">
                                         <div class="ts-stack-xs">
                                             <div class="ts-row">
                                                 <strong class="ts-break">@client.Name</strong>
@@ -131,7 +131,7 @@ else
                                             }
                                         </div>
                                     </td>
-                                    <td>
+                                    <td data-label="Client ID &amp; scopes">
                                         <div class="ts-stack-xs">
                                             <CopyPill Value="@client.Id" Label="@($"client ID for {client.Name}")" />
                                             <div class="ts-idp-events">
@@ -142,7 +142,7 @@ else
                                             </div>
                                         </div>
                                     </td>
-                                    <td class="ts-url-col">
+                                    <td class="ts-url-col" data-label="Redirect URIs">
                                         <div class="ts-stack-xs">
                                             @foreach (var uri in client.RedirectUris)
                                             {
@@ -193,13 +193,13 @@ else
                             <FormField Label="Client name" For="@($"{AppSignInModel.EditFormId(app, client.Id)}-name")" Required="true">
                                 <input id="@($"{AppSignInModel.EditFormId(app, client.Id)}-name")" class="ts-input input" name="name" maxlength="@AppSignInModel.MaxName" value="@client.Name" required />
                             </FormField>
-                            <FormField Label="Redirect URIs" For="@($"{AppSignInModel.EditFormId(app, client.Id)}-uris")" Required="true" Hint="1 to 10 exact https URLs, one per line. http is allowed only for localhost.">
-                                <textarea id="@($"{AppSignInModel.EditFormId(app, client.Id)}-uris")" class="ts-textarea textarea mono" name="redirectUris" rows="4" required>@string.Join("\n", client.RedirectUris)</textarea>
+                            <FormField Label="Redirect URIs" For="@($"{AppSignInModel.EditFormId(app, client.Id)}-uris")" Required="true" Hint="1 to 10 exact HTTPS URLs, one per line. HTTP is allowed only for localhost.">
+                                <textarea id="@($"{AppSignInModel.EditFormId(app, client.Id)}-uris")" class="ts-textarea textarea mono" name="redirectUris" spellcheck="false" autocapitalize="none" rows="4" required>@string.Join("\n", client.RedirectUris)</textarea>
                             </FormField>
                             <FormField Label="Offline access" For="@($"{AppSignInModel.EditFormId(app, client.Id)}-offline")" Hint="Off: refresh tokens end with the hosted session. On: they last up to 30 days. Turning it off applies to tokens issued from now on.">
                                 <label class="checkbox-row"><input id="@($"{AppSignInModel.EditFormId(app, client.Id)}-offline")" type="checkbox" name="offline" value="1" checked="@client.Scopes.Contains(AppSignInModel.OfflineScope)" /> Allow offline_access</label>
                             </FormField>
-                            <FormField Label="Back-channel logout URI" For="@($"{AppSignInModel.EditFormId(app, client.Id)}-logout")" Hint="Optional https URL. Leave it empty to stop logout notifications.">
+                            <FormField Label="Back-channel logout URI" For="@($"{AppSignInModel.EditFormId(app, client.Id)}-logout")" Hint="Optional HTTPS URL. Leave it empty to stop logout notifications.">
                                 <input id="@($"{AppSignInModel.EditFormId(app, client.Id)}-logout")" class="ts-input input mono" name="backchannelLogoutUri" type="url" value="@client.BackchannelLogoutUri" autocomplete="off" />
                             </FormField>
                         </SlideOverForm>

@@ -4,9 +4,11 @@
     {
         <section class="ts-flat-section" id="schema-builder">
             <EmptyState Title="Open this database to edit its schema"
-                        Message="@($"{Context.Database} is in cold storage. Hydrate it from Settings, then come back to add collections, fields and indexes. Nothing is lost while it is cold.")"
+                        Message="@($"{Context.Database} is in cold storage. Open Overview to bring it back to active storage. You need the Member role or higher.")"
                         Icon="Database"
-                        Flush="true" />
+                        Flush="true">
+                <a class="ts-btn ts-btn-secondary ts-btn-sm" href="#db-overview">Open Overview</a>
+            </EmptyState>
         </section>
     }
     else if (Context.LoadError is { } loadError)

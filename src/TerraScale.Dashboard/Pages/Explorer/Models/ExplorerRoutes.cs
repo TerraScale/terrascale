@@ -20,7 +20,7 @@ public static class ExplorerRoutes
     public const string CardsView = "cards";
     public const string GridView = "grid";
     public const string SnapshotQuery = "snap";
-    public const string ExportSearchNote = "Export streams the filter and sort above; it cannot apply full-text search. Clear the search to export, or narrow the filter instead.";
+    public const string ExportSearchNote = "Export is unavailable during full-text search. Clear the search to export with the current filters.";
     public const string DocumentsId = "explorer-documents";
     public const string GridBodyId = "explorer-grid-body";
     public const int MaxGridColumns = 8;

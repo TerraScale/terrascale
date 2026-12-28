@@ -191,6 +191,8 @@ public sealed record ExplorerState(
     public static ExplorerState Initial(string database, string collection) =>
         new(database, collection, string.Empty, [], DefaultSort, DefaultLimit, 0, string.Empty, "eq", string.Empty);
 
+    public ExplorerState WithoutSearch() => this with { Search = string.Empty, Offset = 0 };
+
     public ExplorerState Reset() => Initial(Database, Collection) with { Tenant = Tenant, Cards = Cards };
 
     public ExplorerState Select(string collection) => Initial(Database, collection) with { Tenant = Tenant, Cards = Cards };

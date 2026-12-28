@@ -1,7 +1,8 @@
 <h1>Concurrent writes</h1>
-<p><strong>When two writes change the same document at about the same time, the last write wins.</strong> Both clients get a success response. Shortly after, the earlier write is replaced by the later one, and neither client gets an error. This is how TerraScale is designed to work, between regions and between servers in the same region. It also applies to conditional writes and unique values.</p>
+<p><strong>When two clients write to the same document at once, the last write wins.</strong> Both writes can succeed, even in one region. TerraScale keeps the whole document with the later write timestamp and discards the other version without warning. Conditional writes and unique fields can also conflict.</p>
 <nav class="docs-task-links" aria-label="Concurrent writes">
     <a href="#how-last-is-decided">How "last" is decided</a>
+    <a href="#example">Example conflict</a>
     <a href="#server-failure">When a server fails</a>
     <a href="#your-data">Stock, balances, bookings</a>
     <a href="#design">Patterns that work</a>
@@ -15,7 +16,7 @@
     <li><strong>It applies everywhere.</strong> Between regions, and between servers of one region. Limiting a database to one region removes conflicts between regions, but not between servers in that region.</li>
     <li><strong>Checks are made by the server that receives the request.</strong> <code>If-Match</code>, <code>expectedUpdatedAt</code>, unique fields, your own ids and transaction rules are checked against the data that server has at that moment. Two requests that reach different servers at nearly the same time can both pass, and then the later one wins.</li>
     <li><strong>The whole document is replaced.</strong> Changes are not merged field by field. If one write changes <code>price</code> and another changes <code>stock</code>, only one of the two changes survives.</li>
-    <li><strong>Deletes count as writes.</strong> If an update is later than a delete, the document stays with that update. If the delete is later, the document is gone. References change this; see <a href="#rare-cases">rare cases</a>.</li>
+    <li><strong>Deletes count as writes.</strong> If an update is later than a delete, the document stays with that update. If the delete is later, the document is gone. See <a href="#rare-cases">how references affect deletes</a>.</li>
     <li><strong>The window is short but never zero.</strong> It lasts as long as a change takes to reach the other copies. The <code>replication</code> field of <code>GET /regions</code> shows recent delay between regions (p50 and p95 over 5 minutes, and <code>behindMs</code>). During an outage the window can last minutes or longer.</li>
 </ul>
 
@@ -46,37 +47,36 @@
     <li><strong>It can still lose.</strong> If someone writes the same document on another server meanwhile, that write is later and wins when the first server returns.</li>
     <li><strong>It is lost with the disk.</strong> If the server's disk does not come back, the write is gone.</li>
 </ul>
-<p>TerraScale does not tell you when a write has reached a second server. For records you must not lose, such as payments, keep the source, for example your payment provider's records, and write it again with the same id after a failure (<a href="#design">pattern 1</a>).</p>
+<p>TerraScale does not tell you when a write has reached a second server. For records you must not lose, such as payments, keep the source, for example your payment provider's records, and write it again with the same id after a failure (<a href="#pattern-1">pattern 1</a>).</p>
 
 <DocsHeadingAnchor Level="2" Id="your-data" Text="What this means for your data" />
 <ul>
-    <li><strong>Stock counts.</strong> Two checkouts read <code>stock: 5</code> and each write <code>stock: 4</code>. If they reach different servers, both can succeed even with <code>If-Match</code>, and the count ends at 4 instead of 3. <em>Instead:</em> store each movement as its own document (pattern 1), and let one worker decide who gets the last item (pattern 3).</li>
-    <li><strong>Balances.</strong> A balance kept as one number can lose one of two payments made at the same time, and a limit checked before the write can let two withdrawals through. <em>Instead:</em> store each payment as its own document (pattern 1), and enforce limits in one worker (pattern 3).</li>
-    <li><strong>Bookings.</strong> A unique field on the slot does not stop a double booking. Both people can get <code>201</code>, and one booking is later removed without telling anyone. <em>Instead:</em> let one worker decide bookings (pattern 3).</li>
-    <li><strong>Document numbers.</strong> A counter document read and incremented by several clients can hand out the same invoice number twice. <em>Instead:</em> let one worker hand out numbers (pattern 3).</li>
+    <li><strong>Stock counts.</strong> Two checkouts read <code>stock: 5</code> and each write <code>stock: 4</code>. If they reach different servers, both can succeed even with <code>If-Match</code>, and the count ends at 4 instead of 3. <em>Instead:</em> store each movement as its own document (<a href="#pattern-1">pattern 1</a>), and let one worker decide who gets the last item (<a href="#pattern-3">pattern 3</a>).</li>
+    <li><strong>Balances.</strong> A balance kept as one number can lose one of two payments made at the same time, and a limit checked before the write can let two withdrawals through. <em>Instead:</em> store each payment as its own document (<a href="#pattern-1">pattern 1</a>), and enforce limits in one worker (<a href="#pattern-3">pattern 3</a>).</li>
+    <li><strong>Bookings.</strong> A unique field on the slot does not stop a double booking. Both people can get <code>201</code>, and one booking is later removed without telling anyone. <em>Instead:</em> let one worker decide bookings (<a href="#pattern-3">pattern 3</a>).</li>
+    <li><strong>Document numbers.</strong> A counter document read and incremented by several clients can hand out the same invoice number twice. <em>Instead:</em> let one worker hand out numbers (<a href="#pattern-3">pattern 3</a>).</li>
 </ul>
 
 <DocsHeadingAnchor Level="2" Id="design" Text="Patterns that work" />
-<p>Each pattern holds when you follow its steps.</p>
 <ol>
-    <li><strong>Add documents instead of changing one.</strong> Store each stock movement, payment or vote as a new document whose id comes from its cause, such as the order line id or the payment provider's id. Retries, replays after a crash and writes on several servers then never count it twice or replace each other. Do not put a unique field on these documents. A sum read from one server can miss movements made on other servers in the last moments, so do not use the sum alone to enforce a limit.</li>
-    <li><strong>Give each document one writer: one process or one device.</strong> A device's state or a job's own record has one writer. A cart or settings edited from a phone and a laptop do not, so use pattern 1 for those, such as one document per cart line. The writer must send its bookmark, the <code>X-TerraScale-Bookmark</code> value from its last write, so each write is ordered after the previous one on any server:
+    <li id="pattern-1"><strong>Add documents instead of changing one.</strong> Store each stock movement, payment or vote as a new document whose id comes from its cause, such as the order line id or the payment provider's id. Retries, replays after a crash and writes on several servers then never count it twice or replace each other. Do not put a unique field on these documents. A sum read from one server can miss movements made on other servers in the last moments, so do not use the sum alone to enforce a limit.</li>
+    <li id="pattern-2"><strong>Give each document one writer: one process or one device.</strong> A device's state or a job's own record has one writer. A cart or settings edited from a phone and a laptop do not, so use <a href="#pattern-1">pattern 1</a> for those, such as one document per cart line. The writer must send its bookmark, the <code>X-TerraScale-Bookmark</code> value from its last write, so each write is ordered after the previous one on any server:
         <ul>
             <li>Reuse one SDK client. It forwards the bookmark for you, but only for 10 seconds after a write.</li>
             <li>After each write, save the bookmark (<code>ts.bookmark</code>, <code>client.LastBookmark</code>, <code>Bookmark()</code> or <code>bookmark()</code>) where the writer keeps its own state, and pin it with <code>setBookmark</code> (<code>SetBookmark</code>, <code>set_bookmark</code>). A pinned bookmark does not expire.</li>
             <li>After a restart or redeploy, pin the saved bookmark before the first request. Without it, the new process can read a copy from before its last write and undo it.</li>
         </ul>
     </li>
-    <li><strong>Let one worker of your own decide what must happen only once.</strong> Bookings, the last item in stock, overdraft limits and invoice numbers need one decision at a time. Send those requests to a single worker that is the only writer of the documents it decides on, and follow pattern 2. Also:
+    <li id="pattern-3"><strong>Let one worker of your own decide what must happen only once.</strong> Bookings, the last item in stock, overdraft limits and invoice numbers need one decision at a time. Send those requests to a single worker that is the only writer of the documents it decides on, and follow <a href="#pattern-2">pattern 2</a>. Also:
         <ul>
             <li>Before each decision, check that <code>X-TerraScale-Bookmark-Status</code> on the read is <code>reached</code>. If it is <code>timeout</code>, <code>throttled</code> or <code>error</code>, the read may be missing your last decision: wait and read again. The .NET SDK shows the status of its last request as <code>client.LastBookmarkStatus</code>, so send one request at a time. The TypeScript, Go and Rust SDKs do not show it yet, so make that read with plain HTTP.</li>
             <li>If the server that took your last write is down, the status stays <code>timeout</code> until it returns. Wait. Deciding anyway can repeat a decision.</li>
             <li>Make sure only one copy of the worker runs. TerraScale cannot do this for you, because a lock or lease document is last write wins too.</li>
         </ul>
     </li>
-    <li><strong>Split fields that different writers change.</strong> Because the whole document is replaced, keep a product's price, edited by staff, apart from its stock movements, and an order apart from its payment status.</li>
-    <li><strong>Make creates safe to retry with your own ids.</strong> Create the id, such as an order id, before the first attempt and reuse it on every retry. At most one document remains, holding the content of the latest attempt. A <code>409</code> on the retry means your first attempt was saved; a <code>201</code> does not prove it failed. A late retry replaces changes made in between, so keep later changes by other writers, such as a payment status, in their own documents (pattern 4).</li>
-    <li><strong>Use <code>If-Match</code> to catch stale edits, not as a lock.</strong> It catches every change that reached the receiving server before your write, such as an edit made while a form stayed open. On <code>412</code>, re-read and show the latest version. It misses a change still on its way, including one held by a server that has just failed.</li>
+    <li id="pattern-4"><strong>Split fields that different writers change.</strong> Because the whole document is replaced, keep a product's price, edited by staff, apart from its stock movements, and an order apart from its payment status.</li>
+    <li id="pattern-5"><strong>Make creates safe to retry with your own ids.</strong> Create the id, such as an order id, before the first attempt and reuse it on every retry. At most one document remains, holding the content of the latest attempt. A <code>409</code> on the retry means your first attempt was saved; a <code>201</code> does not prove it failed. A late retry replaces changes made in between, so keep later changes by other writers, such as a payment status, in their own documents (<a href="#pattern-4">pattern 4</a>).</li>
+    <li id="pattern-6"><strong>Use <code>If-Match</code> to catch stale edits, not as a lock.</strong> It catches every change that reached the receiving server before your write, such as an edit made while a form stayed open. On <code>412</code>, re-read and show the latest version. It misses a change still on its way, including one held by a server that has just failed.</li>
 </ol>
 
 <DocsHeadingAnchor Level="2" Id="guarantees" Text="What each check catches" />
@@ -92,7 +92,7 @@
 <DocsHeadingAnchor Level="3" Id="retries" Text="Retries" />
 <ul>
     <li><strong>What the SDKs retry.</strong> The SDKs retry reads automatically after a transient failure, and some also retry upserts and deletes that carry no condition. They never retry creates, partial updates or conditional writes when the result is unknown. The error then says the outcome is unknown.</li>
-    <li><strong>A repeated create without an id makes a second document.</strong> Give the document your own id (pattern 5).</li>
+    <li><strong>A repeated create without an id makes a second document.</strong> Give the document your own id (<a href="#pattern-5">pattern 5</a>).</li>
     <li><strong>A <code>412</code> after a retry does not tell you whether your first attempt worked.</strong> Through another server, a repeated conditional write can also succeed again.</li>
     <li><strong>A repeated upsert sends the full document again.</strong> It can replace a change someone else made between the two attempts.</li>
 </ul>

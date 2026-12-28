@@ -11,7 +11,7 @@
                 LegalLinks="@((DashboardUrls.Terms, DashboardUrls.Privacy))"
                 Email="@(Model.Email ?? string.Empty)"
                 Name="@(Model.Name ?? string.Empty)"
-                Subtitle="@AuthNotes.Invitation(Model.Next, "Create your account")"
+                Subtitle="@(AuthNotes.Invitation(Model.Next, "Create your account") ?? "Start free with TerraScale.")"
                 Errors="@(Model.Fields ?? AuthFieldErrors.None)"
                 HasAlert="@(Model.Error is not null)">
     <Alerts>

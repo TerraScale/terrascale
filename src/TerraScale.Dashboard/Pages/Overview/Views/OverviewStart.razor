@@ -1,7 +1,7 @@
 <section class="ts-overview-start" id="overview-start" aria-labelledby="overview-start-heading">
     <header class="stack-xs">
-        <h2 class="card-title" id="overview-start-heading">Get your first answer from TerraScale</h2>
-        <p class="card-sub">Three steps. Your traffic shows here after the last one.</p>
+        <h2 class="card-title" id="overview-start-heading">Make your first API request</h2>
+        <p class="card-sub">Step @Current.Number of @Steps.Length · Traffic appears here after your first request.</p>
     </header>
     <ol class="ts-overview-start-steps">
         @foreach (var step in Steps)
@@ -25,7 +25,11 @@
                         <p class="muted">@step.Detail</p>
                     }
                 </div>
-                @if (current && step.Href is { } href)
+                @if (current && step.Unavailable)
+                {
+                    <button type="button" class="ts-btn ts-btn-secondary btn btn-secondary" id="overview-start-next" data-on:click="@DashboardNav.Retry">Retry</button>
+                }
+                else if (current && step.Href is { } href)
                 {
                     <a class="ts-btn ts-btn-primary btn btn-primary" id="overview-start-next" href="@href" data-on:click="@DashboardNav.Page">@step.Action</a>
                 }
@@ -35,12 +39,16 @@
     @if (Current == Steps[^1])
     {
         <QuickConnectPanel ProjectId="@Model.ProjectId" Id="overview-start-connect" Open="true" />
-        <p class="muted">Sent it? It takes up to a minute to show. <a id="overview-start-refresh" href="@OverviewRoutes.PageUrl(OverviewRoutes.Key, Model.ProjectId)" data-on:click="@DashboardNav.Page">Look again</a></p>
+        <p class="muted">Traffic can take up to a minute to appear. <button type="button" class="ts-btn ts-btn-secondary ts-btn-sm" id="overview-start-refresh" data-on:click="@DashboardNav.Retry">@UiIcons.Svg("RefreshCw", 14) Refresh traffic</button></p>
     }
 </section>
 
 @code {
-    private sealed record Step(int Number, string Id, string Title, string Detail, bool Done, string? Action = null, string? Href = null);
+    private sealed record Step(int Number, string Id, string Title, string Detail, int? Count, string? Action = null, string? Href = null)
+    {
+        public bool Done => Count > 0;
+        public bool Unavailable => Count is null;
+    }
 
     [Parameter, EditorRequired]
     public OverviewModel Model { get; set; } = default!;
@@ -51,8 +59,8 @@
 
     protected override void OnParametersSet() => Steps =
     [
-        new(1, "overview-start-database", "Create a database", "It holds your documents.", Model.DatabaseCount is not 0, "Create database", OverviewRoutes.PageUrl("databases", Model.ProjectId, "#databases-create")),
-        new(2, "overview-start-key", "Create an API key", "Your app sends it with each request. Choose Full access to run the example of step 3.", Model.ApiKeyCount is not 0, "Create API key", OverviewRoutes.PageUrl("keys", Model.ProjectId, "#keys-api-form")),
-        new(3, "overview-start-request", "Send your first request", "Copy the example for your language and run it with your key.", false),
+        new(1, "overview-start-database", "Create a database", Model.DatabaseCount is null ? "Could not check your databases." : "Name it “main” to match the example in step 3.", Model.DatabaseCount, "Create database", OverviewRoutes.PageUrl("databases", Model.ProjectId, "#databases-create")),
+        new(2, "overview-start-key", "Create an API key", Model.ApiKeyCount is null ? "Could not check your API keys." : "For this example, set Full access and a 7-day expiry. Copy the key when it appears.", Model.ApiKeyCount, "Create API key", OverviewRoutes.PageUrl("keys", Model.ProjectId, "#keys-api-form")),
+        new(3, "overview-start-request", "Send your first request", "Run the example locally to write and read a post in the main database.", 0),
     ];
 }

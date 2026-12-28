@@ -343,6 +343,14 @@
   .ts-inline-select { width: auto; min-width: 200px; max-width: 280px; }
   .feature-gates .mono, .feature-gates .empty-state p { overflow-wrap: anywhere; }
   .feature-gates .feature-state { flex: 0 1 180px; }
+  [data-tab="apps"] .ts-flat-head > .ts-row { min-width: 0; }
+  [data-tab="apps"] .ts-domain-badge { flex-wrap: wrap; }
+  [data-tab="apps"] .ts-domain-badge-link {
+    display: flex; align-items: center; gap: 6px; min-width: 0;
+  }
+  [data-tab="apps"] :is(.ts-domain-badge-host, .ts-flat-title) { overflow-wrap: anywhere; }
+  [data-tab="apps"] .ts-domain-badge .ts-copy-btn { margin-inline-start: auto; }
+
   [data-tab="metrics"] .section-header-actions, [data-tab="overview"] .section-header-actions { max-width: 100%; }
   [data-tab="metrics"] .section-header-actions .select { max-width: min(100%, 22rem); }
   .analytics-guide { flex-wrap: wrap; gap: 6px 16px; font-size: var(--ts-t-label); }
@@ -484,6 +492,17 @@
   .auth-fact dt { font-size: var(--ts-t-label); color: var(--ts-muted); }
   .auth-fact dd { margin: 0; color: var(--ts-ink-body); }
 
+  #verify-email {
+    display: grid;
+    grid-template-columns: auto minmax(0, 1fr) auto;
+    gap: 2px var(--ts-s-3);
+    overflow-wrap: anywhere;
+  }
+  #verify-email .ts-callout-title span { font-weight: 400; }
+  #verify-email .ts-callout-actions { grid-column: 3; grid-row: 1 / span 2; padding: 0; }
+  #verify-email .ts-callout-text { grid-column: 2; }
+  #verify-email:not(:has(.ts-callout-text)) { align-items: center; }
+
   @media (min-width: 641px) {
     .ts-billing-hero .card > .row-between, .ts-billing-hero .ts-card > .row-between {
       align-items: flex-start; flex-wrap: nowrap;
@@ -612,6 +631,7 @@
     .ts-overview-traffic-actions { width: 100%; justify-content: space-between; }
     .ts-overview-endpoint { display: flex; flex-wrap: wrap; column-gap: 20px; row-gap: 6px; }
     .ts-overview-endpoint > .ts-overview-endpoint-label, .ts-overview-endpoint > .ts-sharebar, .ts-overview-endpoint > .ts-overview-endpoint-why { flex: 0 0 100%; }
+    .ts-overview-endpoint-why > summary, .ts-overview-more > summary { min-height: 44px; padding-block: 12px; }
     .ts-overview-endpoint-num { min-width: 0; text-align: left; }
     .ts-overview-endpoint-route { white-space: normal; overflow-wrap: break-word; }
     .ts-analytics-endpoint { min-width: 15rem; }
@@ -644,6 +664,11 @@
     .auth-method-row { padding-inline: 0; }
     .ts-db-pin, .ts-db-shortcut, .ts-db-row-actions .ts-btn { min-height: 44px; min-width: 44px; }
     .ts-db-section-head { flex-wrap: wrap; }
+    #verify-email { grid-template-columns: minmax(0, 1fr) auto; padding: 10px 12px; gap: 6px 8px; }
+    #verify-email .ts-callout-icon { display: none; }
+    #verify-email .ts-callout-title span { display: block; }
+    #verify-email .ts-callout-actions { grid-column: 2; grid-row: 1; }
+    #verify-email .ts-callout-text { grid-column: 1 / -1; }
     .ts-callout:has(> .ts-callout-actions) { flex-wrap: wrap; }
     .ts-callout:has(> .ts-callout-actions) > .ts-callout-body { flex: 1 1 0; }
     .ts-callout > .ts-callout-actions { flex: 1 0 100%; justify-content: flex-start; padding-left: calc(18px + var(--ts-s-3)); }

@@ -1,0 +1,61 @@
+<form class="ts-row" style="gap: 8px; flex-wrap: wrap" method="get" role="search" aria-label="@(Page is null ? "Filter functions" : "Filter invocations")"
+      action="@DashboardTabs.PageUrl(FunctionsRoutes.Key, null)" data-on:submit__prevent="@SearchSubmit">
+    <input type="hidden" name="@DashboardTabs.ProjectQuery" value="@ProjectId" />
+    @if (Page is { } current)
+    {
+        <input type="hidden" name="fn" value="@current.Name" />
+        <input type="hidden" name="view" value="invocations" />
+        <input type="hidden" name="env" value="@current.Environment" />
+        <input type="search" class="ts-input input" style="width: auto" name="handler" value="@Invocation?.Handler" aria-label="Handler name" placeholder="Handler name" />
+        <select class="ts-select select" style="width: auto" name="status" aria-label="Invocation status">
+            <option value="">All statuses</option>
+            @foreach (var status in Enum.GetValues<FunctionInvocationStatus>())
+            {
+                <option value="@FunctionsQuery.Key(status)" selected="@(Invocation?.Status == status)">@FunctionsRoutes.StatusLabel(status)</option>
+            }
+        </select>
+    }
+    else if (List is { } list)
+    {
+        @if (list.Database.Length > 0)
+        {
+            <input type="hidden" name="database" value="@list.Database" />
+        }
+        <input type="search" class="ts-input input" style="width: auto" name="q" value="@list.Query" aria-label="Search functions" placeholder="Search functions" />
+        <select class="ts-select select" style="width: auto" name="health" aria-label="Function health">
+            <option value="">All health states</option>
+            @foreach (var health in Enum.GetValues<FunctionHealth>())
+            {
+                <option value="@FunctionsQuery.Key(health)" selected="@(list.Health == health)">@FunctionsRoutes.HealthLabel(health)</option>
+            }
+        </select>
+    }
+    <select class="ts-select select" style="width: auto" name="trigger" aria-label="Trigger">
+        <option value="">All triggers</option>
+        @foreach (var trigger in Enum.GetValues<FunctionTriggerKind>())
+        {
+            <option value="@FunctionsQuery.Key(trigger)" selected="@((Invocation?.Trigger ?? List?.Trigger) == trigger)">@FunctionsRoutes.TriggerLabel(trigger)</option>
+        }
+    </select>
+    <button type="submit" class="ts-btn ts-btn-secondary ts-btn-sm">Apply filters</button>
+    @if (List?.IsActive == true || Invocation is { Status: not null } or { Handler: not null } or { Trigger: not null })
+    {
+        <a class="ts-btn ts-btn-ghost ts-btn-sm" href="@(Page?.Url(FunctionsView.Invocations) ?? FunctionsRoutes.ListUrl(ProjectId))" data-on:click="@DashboardNav.Page">Clear filters</a>
+    }
+</form>
+
+@code {
+    private static readonly string SearchSubmit = DashboardNav.InTabForm(DashboardTabs.FragmentUrl(FunctionsRoutes.Key, null));
+
+    [Parameter, EditorRequired]
+    public string ProjectId { get; set; } = default!;
+
+    [Parameter]
+    public FunctionsListFilter? List { get; set; }
+
+    [Parameter]
+    public FunctionPageModel? Page { get; set; }
+
+    [Parameter]
+    public FunctionInvocationFilter? Invocation { get; set; }
+}

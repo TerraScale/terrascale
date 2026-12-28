@@ -25,7 +25,7 @@
     <SlideOverForm Id="@DialogId"
                    FormId="billing-upgrade-form"
                    Title="Upgrade your plan"
-                   Description="You pay on the provider’s secure page. Nothing is charged before you confirm there."
+                   Description="Review the total on the provider’s secure page. Nothing is charged before you confirm there."
                    Icon="Sparkles"
                    Size="DialogSize.Panel"
                    DialogClass="ts-bu-upgrade-dialog"
@@ -90,7 +90,7 @@
             </fieldset>
 
             <div class="ts-bu-due-block" aria-live="polite">
-                <span class="ts-label">Due today</span>
+                <span class="ts-label">Plan price</span>
                 <strong class="ts-bu-due-amount" data-bu-due-amount>@initialDueAmount</strong>
                 <p class="ts-hint" data-bu-due-note>@initialDueNote</p>
             </div>
@@ -293,8 +293,8 @@
 
     private static string ProviderSubline(PaymentProviderInfo provider) => provider.Id switch
     {
-        "stripe" => "Card · recurring monthly · billing portal",
-        "polar" => "Global MoR · recurring monthly · tax-inclusive",
+        "stripe" => "Monthly subscription · card",
+        "polar" => "Monthly subscription · tax included",
         "infinitepay" => "Pix · 30-day prepaid pass · no auto-renewal",
         "mercadopago" => "Pix & Card · 30-day prepaid pass · no auto-renewal",
         _ => provider.SupportsRecurring ? "Recurring monthly" : "30-day prepaid pass",
@@ -302,21 +302,19 @@
 
     private static string ProviderDueNote(PaymentProviderInfo provider, string? planSlug)
     {
-        var isPro = string.Equals(planSlug, "pro", StringComparison.Ordinal);
-        return provider.Id switch
+        var terms = provider switch
         {
-            "stripe" when isPro => "Billed monthly via Stripe. You can allow extra use up to a cap you set, in Usage. Cancel anytime in the billing portal.",
-            "stripe" => "Billed monthly via Stripe. Cancel anytime in the billing portal.",
-            "polar" when isPro => "Billed monthly via Polar. Tax-inclusive global checkout. Use stops at the plan limit. To allow extra use up to a cap, pay for Pro through Stripe instead. Cancel anytime in the Polar portal.",
-            "polar" => "Billed monthly via Polar. Tax-inclusive global checkout. Cancel anytime in the Polar portal.",
-            "infinitepay" when isPro => "One-time 30-day prepaid Pix pass. Does not auto-renew. Use stops at the plan limit. To allow extra use up to a cap, pay for Pro through Stripe instead.",
-            "infinitepay" => "One-time 30-day prepaid Pix pass. Does not auto-renew.",
-            "mercadopago" when isPro => "One-time 30-day prepaid pass via Pix or card. Does not auto-renew. Use stops at the plan limit. To allow extra use up to a cap, pay for Pro through Stripe instead.",
-            "mercadopago" => "One-time 30-day prepaid pass via Pix or card. Does not auto-renew.",
-            _ when provider.SupportsRecurring && isPro => $"Billed monthly via {provider.Name}. Use stops at the plan limit. To allow extra use up to a cap, pay for Pro through Stripe instead.",
-            _ when provider.SupportsRecurring => $"Billed monthly via {provider.Name}.",
-            _ when isPro => $"One-time 30-day prepaid pass via {provider.Name}. Does not auto-renew. Use stops at the plan limit. To allow extra use up to a cap, pay for Pro through Stripe instead.",
-            _ => $"One-time 30-day prepaid pass via {provider.Name}. Does not auto-renew.",
+            { SupportsRecurring: false } => "One payment covers 30 days. Your pass expires automatically.",
+            { SupportsPortal: true } => $"Renews monthly. Cancel in the {ProviderCtaName(provider)} billing portal.",
+            _ => "Renews monthly.",
         };
+        if (!string.Equals(planSlug, "pro", StringComparison.Ordinal))
+        {
+            return terms;
+        }
+
+        return provider.Id == "stripe"
+            ? $"{terms} Extra usage is off by default. In Usage, you can set a monthly spending cap for extra operations and add storage separately."
+            : $"{terms} Usage stops at the included limits. Only Pro subscriptions through Stripe support extra operations and storage.";
     }
 }

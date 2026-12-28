@@ -72,7 +72,7 @@
                         <div class="row">
                             <strong class="ts-flat-title mono ts-explorer-open-name">@definition.Name</strong>
                             <StatusPill Label="@StorageText.ModeLabel(definition.Mode)" Tone="@StorageText.ModeTone(definition.Mode)" ShowDot="false" Class="ts-explorer-open-name" />
-                            <span class="muted tabular-nums ts-explorer-shape">@definition.Fields.Count fields · @definition.Indexes.Count indexes</span>
+                            <span class="muted tabular-nums ts-explorer-shape">@definition.Fields.Count @(definition.Fields.Count == 1 ? "field" : "fields") · @definition.Indexes.Count @(definition.Indexes.Count == 1 ? "index" : "indexes")</span>
                             @if (Model.IsLive)
                             {
                                 <span class="ts-status-pill is-muted"
@@ -99,9 +99,8 @@
 
                         <SlideOverForm Id="explorer-insert-drawer"
                                        FormId="@Model.State.InsertFormId(Model.ProjectId)"
-                                       Title="Add document"
-                                       Description="@($"Saved to {definition.Name} in {Model.State.Database}.")"
-                                       Badge="@definition.Name"
+                                       Title="New document"
+                                       Description="@($"Add a document to {definition.Name} in {Model.State.Database}.")"
                                        TriggerLabel="New document"
                                        TriggerIcon="Plus"
                                        TriggerShortcut="N"
@@ -126,6 +125,7 @@
                                     class="ts-subtab is-active"
                                     id="explorer-docs-tab"
                                     aria-controls="explorer-grid-view"
+                                    data-attr:aria-controls="$_explorerView === 'cards' ? 'explorer-cards-view' : 'explorer-grid-view'"
                                     aria-selected="true"
                                     tabindex="0"
                                     data-attr:tabindex="($_explorerView === 'grid' || $_explorerView === 'cards') ? '0' : '-1'"

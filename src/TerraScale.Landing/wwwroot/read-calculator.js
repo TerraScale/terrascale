@@ -24,29 +24,6 @@
   let manual=''
   let shown=null
   let interacted=false
-  const tweens=new Map()
-  function tween(el,to,fmt){
-    const prev=tweens.get(el)
-    const from=prev?prev.value:to
-    if(prev&&prev.raf)cancelAnimationFrame(prev.raf)
-    const state={value:from,target:to,raf:0}
-    tweens.set(el,state)
-    if(reduce.matches||from===to||!isFinite(from)){state.value=to;el.textContent=fmt(to);return}
-    const t0=performance.now(),dur=420
-    const step=now=>{
-      const u=Math.min(1,(now-t0)/dur)
-      state.value=from+(to-from)*ease(u)
-      el.textContent=fmt(u===1?to:state.value)
-      if(u<1)state.raf=requestAnimationFrame(step)
-    }
-    state.raf=requestAnimationFrame(step)
-  }
-  function settle(el,text){
-    const prev=tweens.get(el)
-    if(prev&&prev.raf)cancelAnimationFrame(prev.raf)
-    tweens.set(el,{value:NaN,raf:0})
-    el.textContent=text
-  }
   function quote(plan,requests,storage){
     const {base,bytes,included,rate,storage:storageRate,extra:extraRate,max}=plan
     const enterprise=plan.value==='enterprise'
@@ -171,6 +148,19 @@
     const {f,dec}=spans.get(r)
     check(f);tidy(f)
     syncRange(r,values.get(f)||0)
+    r.addEventListener('keydown',e=>{
+      const direction={ArrowUp:1,ArrowRight:1,ArrowDown:-1,ArrowLeft:-1}[e.key]
+      if(!direction)return
+      e.preventDefault()
+      const current=values.get(f)??fromPos(r,Number(r.value))
+      let pos=Number(r.value)
+      while((fromPos(r,pos)-current)*direction<=0){
+        pos+=direction
+        if(pos<0||pos>1000)return
+      }
+      r.value=pos
+      r.dispatchEvent(new Event('input',{bubbles:true}))
+    })
     r.addEventListener('input',()=>{
       const v=fromPos(r,Number(r.value))
       f.value=grouped.format(v)
@@ -283,32 +273,33 @@
   tiers.forEach(t=>t.addEventListener('animationend',e=>{if(e.animationName==='sheen')t.classList.remove('sheen')}))
   function bill(result,best){
     const b=out('bill'),d=out('detail'),badge=out('mode')
+    b.classList.toggle('is-large',result?.cents>=1000000)
     b.classList.remove('is-none','is-info')
     d.classList.remove('is-error','is-warn','is-info')
     sales.hidden=best ? !result?.contact : !PLANS.length
     if(result&&!result.error){
-      tween(b,result.cents,money)
+      b.textContent=money(result.cents)
       if(lastCents!==null&&lastCents!==result.cents&&!reduce.matches){b.classList.remove('is-glow');void b.offsetWidth;b.classList.add('is-glow')}
       lastCents=result.cents
       out('plan').textContent=result.plan.text
       d.textContent=result.detail
     }else if(!best&&PLANS.length){
       b.classList.add('is-none','is-info')
-      settle(b,'Custom quote')
+      b.textContent='Custom quote'
       lastCents=null
       out('plan').textContent=result?.plan.text??''
       d.textContent=result?.error??'No listed plan fits this usage.'
       d.classList.add(!result?'is-info':result.kind==='error'?'is-error':'is-warn')
     }else if(result){
       b.classList.add('is-none')
-      settle(b,result.short)
+      b.textContent=result.short
       lastCents=null
       out('plan').textContent=result.plan.text
       d.textContent=result.error
       d.classList.add(result.kind==='error'?'is-error':'is-warn')
     }else{
       b.classList.add('is-none')
-      settle(b,'—')
+      b.textContent='—'
       lastCents=null
       out('plan').textContent=''
       d.textContent='Plan pricing unavailable. Reload to try again.'
@@ -325,8 +316,8 @@
     const invalid=fields.find(input=>!input.validity.valid)
     if(invalid){
       sales.hidden=true
-      for(const k of ['misses','hits','total','share'])settle(out(k),'—')
-      const b=out('bill');b.classList.remove('is-info');b.classList.add('is-none');settle(b,'—')
+      for(const k of ['misses','hits','total','share'])out(k).textContent='—'
+      const b=out('bill');b.classList.remove('is-info');b.classList.add('is-none');b.textContent='—'
       out('plan').textContent='';out('mode').hidden=true;switcher.hidden=true
       const label=invalid.labels&&invalid.labels[0]?invalid.labels[0].textContent.trim()+': ':''
       const d=out('detail');d.textContent=label+invalid.validationMessage;d.classList.remove('is-warn','is-info');d.classList.add('is-error')
@@ -339,15 +330,15 @@
     const v=Object.fromEntries(fields.map(input=>[input.name,values.get(input)]))
     const misses=Math.min(v.reads,v.queries*v.locations*v.fills)
     const total=misses+v.other
-    tween(out('misses'),misses,count)
-    tween(out('hits'),v.reads-misses,count)
-    tween(out('total'),total,count)
+    out('misses').textContent=count(misses)
+    out('hits').textContent=count(v.reads-misses)
+    out('total').textContent=count(total)
     gauge(v.reads>0?Math.max(misses/v.reads*100,misses?.8:0):0,v.reads<=0)
     if(v.reads>0){
       const share=(v.reads-misses)/v.reads*100
       gaugeEl.setAttribute('aria-label',pct(share)+' of reads served from the edge cache')
-      tween(out('share'),share,pct)
-    }else settle(out('share'),'—')
+      out('share').textContent=pct(share)
+    }else out('share').textContent='—'
     const quotes=PLANS.map(p=>quote(p,total,v.storage))
     const best=quotes.filter(q=>!q.error).sort((a,b)=>a.cents-b.cents)[0]
     if(manual&&best&&best.plan.value===manual)manual=''
@@ -375,7 +366,7 @@
             :total>plan.included&&tenths<=1000
               ?'>100%'
               :grouped.format(tenths/10)+'%'
-      use.dataset.level=result.error&&total>plan.included?'over':share>=.8?'warn':'ok'
+      use.dataset.level=share>=1?'over':share>=.8?'warn':'ok'
       useBar.style.transform='scaleX('+Math.min(1,share)+')'
     }else use.hidden=true
   }

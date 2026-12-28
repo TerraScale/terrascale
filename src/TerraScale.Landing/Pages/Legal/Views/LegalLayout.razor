@@ -64,8 +64,8 @@
 
                     <div class="ts-legal-column">
                         <nav class="ts-legal-mobile-tabs" aria-label="Legal documents">
-                            <a class="@MobileTabClass(DashboardUrls.Terms)" href="@DashboardUrls.Terms" aria-current="@Current(DashboardUrls.Terms)">Terms of Service</a>
-                            <a class="@MobileTabClass(DashboardUrls.Privacy)" href="@DashboardUrls.Privacy" aria-current="@Current(DashboardUrls.Privacy)">Privacy Policy</a>
+                            <a class="@MobileTabClass(DashboardUrls.Terms)" href="@DashboardUrls.Terms" aria-current="@Current(DashboardUrls.Terms)">Terms</a>
+                            <a class="@MobileTabClass(DashboardUrls.Privacy)" href="@DashboardUrls.Privacy" aria-current="@Current(DashboardUrls.Privacy)">Privacy</a>
                             <a class="@MobileTabClass(DashboardUrls.Security)" href="@DashboardUrls.Security" aria-current="@Current(DashboardUrls.Security)">Security</a>
                         </nav>
 
@@ -75,7 +75,6 @@
                                 <span class="ts-legal-date-badge tabular-nums">
                                     Effective <time datetime="@EffectiveDate.Iso">@EffectiveDate.Display</time>
                                 </span>
-                                <span class="ts-legal-date-sep" aria-hidden="true">·</span>
                                 <span class="ts-legal-date-meta tabular-nums">
                                     Updated <time datetime="@UpdatedDate.Iso">@UpdatedDate.Display</time>
                                 </span>
@@ -116,7 +115,16 @@
                                     {
                                         <div class="ts-legal-summary-item">
                                             <dt>@fact.Label</dt>
-                                            <dd>@fact.Value</dd>
+                                            <dd>
+                                                @if (fact.Value == ContactEmail)
+                                                {
+                                                    <a href="@($"mailto:{ContactEmail}")">@fact.Value</a>
+                                                }
+                                                else
+                                                {
+                                                    <text>@fact.Value</text>
+                                                }
+                                            </dd>
                                         </div>
                                     }
                                 </dl>

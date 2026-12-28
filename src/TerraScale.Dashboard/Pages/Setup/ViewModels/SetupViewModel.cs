@@ -21,7 +21,7 @@ public sealed partial class SetupViewModel(DashboardOptions options)
         await Task.WhenAll(new Task?[] { plansTask, providersTask, subscriptionTask, usageTask, discoveryTask, projectsTask }.OfType<Task>());
 
         var (plans, plansError) = PlansOf(await plansTask);
-        var providers = ProvidersOf(await providersTask);
+        var (providers, providersError) = ProvidersOf(await providersTask);
         var (subscription, subscriptionError) = SubscriptionOf(await subscriptionTask);
         var (usage, usageError) = UsageOf(await usageTask);
         var (projects, projectsError, platformOwner) = projectsTask is null
@@ -60,6 +60,7 @@ public sealed partial class SetupViewModel(DashboardOptions options)
             platformOwner)
         {
             Providers = providers,
+            ProvidersError = providersError,
         };
         var (regions, regionsError) = RegionsOf(await discoveryTask, database, model.MaxRegions);
         model = model with { Regions = regions, RegionsError = regionsError };
@@ -149,10 +150,10 @@ public sealed partial class SetupViewModel(DashboardOptions options)
         ApiFailure failure => ([], DashboardErrorMapper.Map(failure) with { Title = "Plans unavailable" }),
     };
 
-    private static IReadOnlyList<PaymentProviderInfo> ProvidersOf(ListPaymentProvidersOutcome outcome) => outcome switch
+    private static (IReadOnlyList<PaymentProviderInfo> Providers, DashboardError? Error) ProvidersOf(ListPaymentProvidersOutcome outcome) => outcome switch
     {
-        IReadOnlyList<PaymentProviderInfo> items => items,
-        ApiFailure => [],
+        IReadOnlyList<PaymentProviderInfo> items => (items, null),
+        ApiFailure failure => ([], DashboardErrorMapper.Map(failure) with { Title = "Payment methods unavailable" }),
     };
 
     private static (BillingSubscription? Subscription, DashboardError? Error) SubscriptionOf(GetSubscriptionOutcome outcome) => outcome switch
@@ -184,6 +185,6 @@ public sealed partial class SetupViewModel(DashboardOptions options)
             BillingApiFailed failed => new SetupFailed(failed.Error),
             BillingRedirected redirected => new SetupRedirected(redirected.Url),
             BillingApplied applied => new SetupInvalid(applied.Title, applied.Message),
-            BillingRedirectBlocked => new SetupInvalid("Redirect blocked", "Stripe checkout returned an unsafe redirect URL."),
+            BillingRedirectBlocked => new SetupInvalid("Redirect blocked", "Checkout returned an unsafe redirect URL."),
         };
 }

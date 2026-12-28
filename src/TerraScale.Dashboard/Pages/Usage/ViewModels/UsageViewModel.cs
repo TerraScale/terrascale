@@ -96,7 +96,7 @@ public sealed class UsageViewModel(BillingViewModel billingViewModel, TimeProvid
         {
             ProjectDailyPoints = projectDailyPoints,
             HasProjectAnalytics = selectedAnalytics.Count > 0,
-            AccountTrendProjectCount = ownedProjectIds.Count,
+            AccountTrendProjectCount = ownedAnalytics.Count,
             AccountTotalProjectCount = billing.Account?.Items.Count ?? 0,
             InitialScope = resolvedScope,
             ProjectNames = NamesOf(scope.InitialShell?.Projects ?? (namesTask is null ? [] : ListedOrNone(await namesTask))),

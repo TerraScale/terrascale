@@ -191,7 +191,7 @@
                                aria-expanded="true"
                                aria-controls="docs-quick-list"
                                maxlength="@DocsNav.SearchLimit"
-                               placeholder="Search guides, SDKs, routes and concepts..."
+                               placeholder="Search guides and SDKs"
                                autocomplete="off"
                                spellcheck="false"
                                data-bind="@DocsNav.QuerySignal"
@@ -202,7 +202,10 @@
                         <button type="button"
                                 class="ts-btn ts-btn-ghost ts-btn-sm docs-search-close"
                                 aria-label="Close search"
-                                data-on:click="@DocsNav.CloseSearch">Esc</button>
+                                data-on:click="@DocsNav.CloseSearch">
+                            <span>Esc</span>
+                            @UiIcons.Svg("X", 18)
+                        </button>
                     </div>
 
                     <div class="docs-search-body">
@@ -288,7 +291,7 @@
           }).observe(modal, { attributes: true, attributeFilter: ['style'] });
 
           new MutationObserver(syncSelection).observe(modal.querySelector('.docs-search-body'), {
-            childList: true, subtree: true, attributes: true, attributeFilter: ['style']
+            childList: true, subtree: true, attributes: true, attributeFilter: ['style', 'aria-busy']
           });
 
           modal.addEventListener('keydown', event => {

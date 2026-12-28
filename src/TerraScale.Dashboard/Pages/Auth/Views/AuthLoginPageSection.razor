@@ -1,4 +1,9 @@
 @{
+    if (Model.Page is null && Model.PageError is not null)
+    {
+        return;
+    }
+
     var brand = Model.Branding;
 }
 @if (!Model.CanManage)
@@ -25,7 +30,7 @@
                         <input id="auth-brand-name" class="ts-input input" name="brandName" value="@brand.BrandName" maxlength="@AuthBranding.MaxBrandName" placeholder="@Model.SampleAppName" autocomplete="off" />
                     </FormField>
                     <FormField Label="Logo URL" For="auth-logo-url" Hint="HTTPS image, up to 180 × 48 px.">
-                        <input id="auth-logo-url" class="ts-input input mono" name="logoUrl" type="url" value="@brand.LogoUrl" maxlength="@AuthBranding.MaxUrl" placeholder="https://example.com/logo.svg" pattern="https://.*" autocomplete="off" spellcheck="false" />
+                        <input id="auth-logo-url" aria-describedby="auth-logo-url-hint" class="ts-input input mono" name="logoUrl" type="url" value="@brand.LogoUrl" maxlength="@AuthBranding.MaxUrl" placeholder="https://example.com/logo.svg" pattern="https://.*" autocomplete="off" spellcheck="false" />
                     </FormField>
                     <div class="auth-field-row">
                         <FormField Label="Accent" For="auth-accent">
@@ -63,21 +68,21 @@
                         <input id="auth-subtitle" class="ts-input input" name="subtitle" value="@brand.Subtitle" maxlength="@AuthBranding.MaxSubtitle" placeholder="Welcome back. Sign in to continue." autocomplete="off" />
                     </FormField>
                     <FormField Label="Side panel title" For="auth-aside-title" Hint="Side panel layout only.">
-                        <input id="auth-aside-title" class="ts-input input" name="asideTitle" value="@brand.AsideTitle" maxlength="@AuthBranding.MaxAsideTitle" autocomplete="off" />
+                        <input id="auth-aside-title" aria-describedby="auth-aside-title-hint" class="ts-input input" name="asideTitle" value="@brand.AsideTitle" maxlength="@AuthBranding.MaxAsideTitle" autocomplete="off" />
                     </FormField>
-                    <FormField Label="Side panel text" For="auth-aside-body">
-                        <input id="auth-aside-body" class="ts-input input" name="asideBody" value="@brand.AsideBody" maxlength="@AuthBranding.MaxAsideBody" autocomplete="off" />
+                    <FormField Label="Side panel text" For="auth-aside-body" Hint="Side panel layout only.">
+                        <input id="auth-aside-body" aria-describedby="auth-aside-body-hint" class="ts-input input" name="asideBody" value="@brand.AsideBody" maxlength="@AuthBranding.MaxAsideBody" autocomplete="off" />
                     </FormField>
                 </fieldset>
             </div>
             <div class="ts-flat-section">
                 <fieldset class="ts-stack auth-fieldset" disabled="@(!Model.CanEdit)">
                     <legend class="ts-flat-title">Policies</legend>
-                    <FormField Label="Terms URL" For="auth-terms-url">
-                        <input id="auth-terms-url" class="ts-input input mono" name="termsUrl" type="url" value="@brand.TermsUrl" maxlength="@AuthBranding.MaxUrl" placeholder="https://example.com/terms" pattern="https://.*" autocomplete="off" spellcheck="false" />
+                    <FormField Label="Terms URL" For="auth-terms-url" Hint="Use an HTTPS URL.">
+                        <input id="auth-terms-url" aria-describedby="auth-terms-url-hint" class="ts-input input mono" name="termsUrl" type="url" value="@brand.TermsUrl" maxlength="@AuthBranding.MaxUrl" placeholder="https://example.com/terms" pattern="https://.*" autocomplete="off" spellcheck="false" />
                     </FormField>
-                    <FormField Label="Privacy URL" For="auth-privacy-url">
-                        <input id="auth-privacy-url" class="ts-input input mono" name="privacyUrl" type="url" value="@brand.PrivacyUrl" maxlength="@AuthBranding.MaxUrl" placeholder="https://example.com/privacy" pattern="https://.*" autocomplete="off" spellcheck="false" />
+                    <FormField Label="Privacy URL" For="auth-privacy-url" Hint="Use an HTTPS URL.">
+                        <input id="auth-privacy-url" aria-describedby="auth-privacy-url-hint" class="ts-input input mono" name="privacyUrl" type="url" value="@brand.PrivacyUrl" maxlength="@AuthBranding.MaxUrl" placeholder="https://example.com/privacy" pattern="https://.*" autocomplete="off" spellcheck="false" />
                     </FormField>
                 </fieldset>
             </div>
@@ -141,7 +146,7 @@
         $"document.getElementById({DashboardJson.JsString(AuthTabModel.PreviewFrame)}).src = {DashboardJson.JsString(AuthTabModel.PreviewRoute + "?")} + new URLSearchParams(new FormData(el))";
 
     private static string PreviewScale =>
-        $"el.style.setProperty('--auth-preview-scale', String(el.clientWidth / {AuthTabModel.PreviewViewportWidth}))";
+        "el.style.setProperty('--auth-preview-scale', String(Math.min(el.clientWidth / el.firstElementChild.offsetWidth, el.clientHeight / el.firstElementChild.offsetHeight)))";
 
     private static string Title(string value) => value.Length == 0 ? value : char.ToUpperInvariant(value[0]) + value[1..];
 }

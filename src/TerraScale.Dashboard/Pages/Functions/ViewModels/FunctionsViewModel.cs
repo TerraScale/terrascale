@@ -15,7 +15,12 @@ internal static partial class FunctionsViewModel
         var name = view[FunctionsRoutes.FunctionQuery];
         if (FunctionsRoutes.IsValidName(name))
         {
-            return await LoadFunctionAsync(scope.Client, projectId, scope.InitialProject, name, view, cancellationToken);
+            var page = await LoadFunctionAsync(scope.Client, projectId, scope.InitialProject, name, view, cancellationToken);
+            return page with
+            {
+                RetryUrl = page.Url(page.View, ("cursor", view["cursor"]), ("handler", view["handler"]), ("status", view["status"]),
+                    ("trigger", view["trigger"]), ("ver", view["ver"]), ("inv", view["inv"]), ("range", view["range"])),
+            };
         }
 
         var filter = new FunctionsListFilter(view["q"], FunctionsQuery.Health(view["health"]), FunctionsQuery.Trigger(view["trigger"]), view[FunctionsRoutes.DatabaseQuery]);
@@ -37,11 +42,11 @@ internal static partial class FunctionsViewModel
         await Task.WhenAll(accessTask, listTask);
         return await accessTask switch
         {
-            DashboardError error => new FunctionsListModel(projectId, false, false, [], null, filter, error),
+            DashboardError error => new FunctionsListModel(projectId, false, false, [], null, filter, error, cursor),
             Access access => await listTask switch
             {
-                ItemPage<FunctionSummary> page => new FunctionsListModel(projectId, access.CanDeploy, access.CanManage, page.Items, page.NextCursor, filter),
-                ApiFailure failure => new FunctionsListModel(projectId, access.CanDeploy, access.CanManage, [], null, filter, DashboardErrorMapper.Map(failure)),
+                ItemPage<FunctionSummary> page => new FunctionsListModel(projectId, access.CanDeploy, access.CanManage, page.Items, page.NextCursor, filter, Cursor: cursor),
+                ApiFailure failure => new FunctionsListModel(projectId, access.CanDeploy, access.CanManage, [], null, filter, DashboardErrorMapper.Map(failure), cursor),
             },
         };
     }

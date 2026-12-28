@@ -13,7 +13,7 @@
                     <a class="ts-btn ts-btn-ghost ts-btn-sm" href="@Model.TenantsListUrl(search: Model.Query.Search)" data-on:click="@DashboardNav.Page">See all</a>
                 }
             </div>
-            <ErrorBanner Error="@tenants.Error" Id="databases-match-tenants-error" />
+            <ErrorBanner Error="@tenants.Error" Id="databases-match-tenants-error" RetryUrl="@Model.PageUrl(Model.Query.Cursor)" />
             @if (tenants.Tenants.Count > 0)
             {
                 <ul class="ts-dir-match-list" role="list">
@@ -57,7 +57,7 @@
                     <a class="ts-btn ts-btn-ghost ts-btn-sm" href="@Model.TenantsListUrl(acrossTenants: true, search: Model.Query.Search)" data-on:click="@DashboardNav.Page">See all</a>
                 }
             </div>
-            <ErrorBanner Error="@databases.Error" Id="databases-match-dbs-error" />
+            <ErrorBanner Error="@databases.Error" Id="databases-match-dbs-error" RetryUrl="@Model.PageUrl(Model.Query.Cursor)" />
             @if (databases.Rows.Count > 0)
             {
                 <ul class="ts-dir-match-list" role="list">

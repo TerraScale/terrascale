@@ -24,7 +24,7 @@
             <strong class="ts-files-drop-title">Drop a file here to upload</strong>
             <span class="ts-files-drop-controls">
                 <span class="ts-btn ts-btn-secondary ts-btn-sm ts-files-choose-btn" aria-hidden="true">@UiIcons.Svg("FolderOpen", 14)<span>Choose file</span></span>
-                <span class="ts-files-paste-hint">@UiIcons.Svg("ClipboardPaste", 14)<span>Paste</span><kbd>⌘V</kbd></span>
+                <span class="ts-files-paste-hint">@UiIcons.Svg("ClipboardPaste", 14)<span>Paste</span><kbd data-kbd-mod="V">⌘V</kbd></span>
             </span>
             <span class="muted ts-files-drop-meta" id="@DropMetaId" data-drop-meta data-default-meta="@DropHint">@DropHint</span>
             <input type="file"
@@ -61,6 +61,8 @@
             <input data-ignore-morph class="ts-input input mono"
                    id="@KeyInputId"
                    name="key"
+                   aria-describedby="@($"{KeyInputId}-hint {FilesRoutes.ReplaceSlotId}")"
+                   data-on:keydown="@ReviewReplaceExpression"
                    placeholder="@KeyPlaceholder"
                    maxlength="@FilesRoutes.MaxKeyLength"
                    autocomplete="off"
@@ -134,6 +136,9 @@
     [Parameter, EditorRequired]
     public BucketDetailModel Detail { get; set; } = default!;
 
+    private const string ReviewReplaceExpression =
+        "if (evt.key === 'Enter' && !evt.isComposing) { const change = el.form.querySelector('[data-replace-slot]:not([hidden]) button[type=button]'); if (change) { evt.preventDefault(); change.focus(); } }";
+
     private const string ClearReplaceExpression =
         "const slot = el.closest('form')?.querySelector('[data-replace-slot]'); if (slot) { slot.hidden = true; slot.replaceChildren(); }";
 
@@ -162,8 +167,8 @@
         : "e.g. reports/2026/summary.pdf";
 
     private string UploadHint => Detail.Prefix.Length > 0
-        ? "Defaults to file name in this folder; custom paths start at root."
-        : "Defaults to file name; include slashes for folders.";
+        ? "Leave blank to use the file name in this folder. Custom paths start at the bucket root."
+        : "Leave blank to use the file name. Use slashes to create folders.";
 
     private static string QuotaTone(double ratio) =>
         ratio >= 1d ? DashboardTones.Danger : ratio >= 0.8d ? DashboardTones.Warn : DashboardTones.Ok;

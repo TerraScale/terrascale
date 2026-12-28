@@ -36,18 +36,18 @@ else
                                 SelectedValues="@KeysRoutes.DefaultOAuthClientType"
                                 SingleSelect="true"
                                 Hint="A server app gets a client secret, shown once after you register. A browser or mobile app uses PKCE and has no secret." />
-                <FormField Label="Redirect URIs" For="auth-oauth-redirects" Required="true" Hint="Where TerraScale sends people after sign-in. 1 to 10 exact https URLs, one per line. http is allowed only for localhost.">
-                    <textarea id="auth-oauth-redirects" class="ts-textarea textarea mono" name="redirectUris" rows="3" placeholder="https:&#47;&#47;app.example.com/auth/callback" required></textarea>
+                <FormField Label="Redirect URIs" For="auth-oauth-redirects" Required="true" Hint="Where TerraScale sends people after sign-in. 1 to 10 exact HTTPS URLs, one per line. HTTP is allowed only for localhost.">
+                    <textarea id="auth-oauth-redirects" class="ts-textarea textarea mono" name="redirectUris" spellcheck="false" autocapitalize="none" rows="3" placeholder="https:&#47;&#47;app.example.com/auth/callback" required></textarea>
                 </FormField>
                 <details class="ts-dialog-more" id="auth-oauth-more" data-on:change="@ScopesSummary">
                     <summary>Permissions<span class="ts-dialog-more-value">@string.Join(", ", KeysRoutes.OAuthScopeOptions)</span></summary>
                     <div class="ts-dialog-more-body">
                         <ScopePillGroup Name="scopes"
-                                        Legend="What the app may read"
+                                        Legend="What the app can request"
                                         Id="auth-oauth-scopes"
                                         Options="@KeysRoutes.OAuthScopePillOptions"
                                         SelectedValues="@KeysRoutes.OAuthScopeOptions"
-                                        Hint="People see this list when they approve sign-in. Keep at least one." />
+                                        Hint="Select at least one permission. You can’t change this list after registration." />
                     </div>
                 </details>
             </SlideOverForm>
@@ -81,9 +81,9 @@ else
             <Row Context="client">
                 <tr id="@($"oauth-client-{Model.ProjectId}-{client.ClientId}")"
                     data-client-id="@client.ClientId"
-                    data-filter-text="@DashboardFilter.Text(client.Name, client.ClientId, client.Scopes, string.Join(' ', client.RedirectUris))"
+                    data-filter-text="@DashboardFilter.Text(client.Name, client.ClientId, client.IsPublic ? "Public" : "Confidential", client.Scopes, string.Join(' ', client.RedirectUris))"
                     data-show="@OAuthFilterShow">
-                    <td>
+                    <td data-label="Application">
                         <div class="ts-stack-xs">
                             <div class="ts-row">
                                 <strong class="ts-break">@client.Name</strong>
@@ -92,7 +92,7 @@ else
                             <span class="muted">Created @DashboardFormat.Date(client.CreatedAt)</span>
                         </div>
                     </td>
-                    <td>
+                    <td data-label="Client ID &amp; scopes">
                         <div class="ts-stack-xs">
                             <CopyPill Value="@client.ClientId" Label="@($"client ID for {client.Name}")" />
                             <div class="ts-idp-events">
@@ -103,7 +103,7 @@ else
                             </div>
                         </div>
                     </td>
-                    <td class="ts-url-col">
+                    <td class="ts-url-col" data-label="Redirect URIs">
                         <div class="ts-stack-xs">
                             @foreach (var uri in client.RedirectUris)
                             {
@@ -142,7 +142,7 @@ else
         {
             <SlideOverForm Id="@($"auth-oauth-edit-{client.ClientId}")"
                            Title="Edit OAuth app"
-                           Description="@($"Change the name or redirect URIs of {client.Name}. Its client ID and secret stay the same.")"
+                           Description="@($"Change the name or redirect URIs of {client.Name}. {(client.IsPublic ? "Its client ID stays the same." : "Its client ID and secret stay the same.")}")"
                            Action="@UpdateUrl"
                            Size="DialogSize.Compact"
                            SubmitLabel="Save changes"
@@ -153,8 +153,8 @@ else
                 <FormField Label="App name" For="@($"auth-oauth-edit-name-{client.ClientId}")" Required="true">
                     <input id="@($"auth-oauth-edit-name-{client.ClientId}")" class="ts-input input" name="name" maxlength="@KeysRoutes.MaxNameLength" value="@client.Name" required />
                 </FormField>
-                <FormField Label="Redirect URIs" For="@($"auth-oauth-edit-uris-{client.ClientId}")" Required="true" Hint="1 to 10 exact https URLs, one per line. http is allowed only for localhost.">
-                    <textarea id="@($"auth-oauth-edit-uris-{client.ClientId}")" class="ts-textarea textarea mono" name="redirectUris" rows="4" required>@string.Join("\n", client.RedirectUris)</textarea>
+                <FormField Label="Redirect URIs" For="@($"auth-oauth-edit-uris-{client.ClientId}")" Required="true" Hint="1 to 10 exact HTTPS URLs, one per line. HTTP is allowed only for localhost.">
+                    <textarea id="@($"auth-oauth-edit-uris-{client.ClientId}")" class="ts-textarea textarea mono" name="redirectUris" spellcheck="false" autocapitalize="none" rows="4" required>@string.Join("\n", client.RedirectUris)</textarea>
                 </FormField>
             </SlideOverForm>
         }

@@ -26,17 +26,23 @@
 
     private bool Block => Model.Kind == "block";
 
-    private string Title => Block ? "Stop project offers · TerraScale" : "Cancel project transfer · TerraScale";
+    private string Title => $"{Heading} · TerraScale";
 
-    private string Heading => Block ? "Stop project offers to this address" : "Cancel the project transfer";
+    private string Heading => (Block, Model.Done) switch
+    {
+        (true, true) => "Project offers stopped",
+        (false, true) => "Project transfer status",
+        (true, false) => "Stop project offers to this address",
+        (false, false) => "Cancel the project transfer",
+    };
 
-    private string? Subtitle => Model.Error is not null ? null : Block ? "Someone offered a TerraScale project to this email address." : "The project stays in your account.";
+    private string? Subtitle => Model.Error is not null || Model.Done ? null : "You don’t need to sign in.";
 
     private string Action => Block ? TransferRoutes.BlockLink : TransferRoutes.CancelLink;
 
     private string Explanation => Block
-        ? "TerraScale will decline the open offer and will not send this address project offers again. Nothing else changes, and you do not need an account."
-        : "This stops the transfer at once, before the project moves. You do not need to sign in. If you did not start the transfer, change your password afterwards.";
+        ? "TerraScale will decline the current offer and block future project offers to this email address. To receive offers again, you’ll need to contact support."
+        : "If the transfer is still pending, cancelling it keeps the project in your account. If you didn’t start the transfer, change your password after cancelling.";
 
     private string ButtonLabel => Block ? "Stop offers" : "Cancel transfer";
 }

@@ -39,22 +39,19 @@
                                 <CopyPill Value="@Model.Setup.Secret" Display="@Model.SecretGroups" Label="setup key" />
                             </div>
                             <span class="ts-hint">Time-based (TOTP), 6 digits, every 30 seconds.</span>
-                            @if (Model.Qr is not null)
-                            {
-                                <details class="stack-xs">
-                                    <summary class="ts-hint">Copy as an otpauth:// link</summary>
-                                    <div id="ts-mfa-uri">
-                                        <CopyPill Value="@Model.Setup.OtpauthUri" Display="otpauth://totp/..." Label="authenticator link" />
-                                    </div>
-                                </details>
-                            }
+                            <details class="stack-xs">
+                                <summary class="ts-hint">Copy authenticator link</summary>
+                                <div id="ts-mfa-uri">
+                                    <CopyPill Value="@Model.Setup.OtpauthUri" Display="otpauth://totp/..." Label="authenticator link" />
+                                </div>
+                            </details>
                         </div>
                     </div>
                 </section>
 
                 <section class="ts-mfa-step" aria-labelledby="ts-mfa-step-codes">
                     <h3 class="ts-mfa-step-title" id="ts-mfa-step-codes"><span class="ts-mfa-step-num" aria-hidden="true">2</span>Save your recovery codes</h3>
-                    <p class="ts-hint">Each code signs you in once if you lose your phone. They are shown only here.</p>
+                    <p class="ts-hint">If you lose access to your app, use a recovery code in place of an authenticator code. Each works once. You won’t see these codes again.</p>
                     <RecoveryCodeGrid Codes="@Model.Setup.RecoveryCodes" CopyLabel="Copy all recovery codes" Id="ts-mfa-recovery" />
                     <label class="checkbox-row">
                         <input type="checkbox" id="ts-mfa-saved" required data-error-message="Confirm that you saved your recovery codes." />
@@ -66,7 +63,7 @@
                     <h3 class="ts-mfa-step-title" id="ts-mfa-step-verify"><span class="ts-mfa-step-num" aria-hidden="true">3</span>Enter the code from your app</h3>
                     <div id="ts-mfa-confirm-error"></div>
                     <FormField Label="6-digit code" For="ts-mfa-code" Required="true">
-                        <OtpCodeInput Name="code" Id="ts-mfa-code" Placeholder="000 000" Autofocus="false" DescribedBy="ts-mfa-confirm-error" />
+                        <OtpCodeInput Name="code" Id="ts-mfa-code" Placeholder="000 000" Autofocus="false" DescribedBy="ts-mfa-confirm-error" RequiredMessage="Enter the 6 digits from your authenticator app." />
                     </FormField>
                 </section>
             </div>

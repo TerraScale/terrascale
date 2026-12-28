@@ -1,3 +1,4 @@
+using TerraScale.Dashboard.Pages.Databases.Models;
 using TerraScale.Dashboard.Runtime;
 
 namespace TerraScale.Dashboard.Pages.Analytics.Models;
@@ -44,7 +45,9 @@ public sealed record AnalyticsTabModel(
     public string BrowseUrl(string? search, string? cursor) =>
         AnalyticsRoutes.PageUrl(ProjectId, Range, Database, Sort, Tenant, search, cursor);
 
-    public string ExplorerUrl => DashboardTabs.PageUrl("explorer", ProjectId);
+    public string ExplorerUrl => Database is null
+        ? DashboardTabs.PageUrl("explorer", ProjectId)
+        : DatabasesRoutes.DocumentsUrl(ProjectId, Database, tenant: Tenant);
 
     public string UsageUrl => DashboardTabs.PageUrl(DashboardTabs.UsageKey, ProjectId);
 

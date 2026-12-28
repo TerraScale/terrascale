@@ -31,7 +31,7 @@
 
     @if (Traffic.Lead is { } lead)
     {
-        <p class="ts-overview-lead" id="overview-lead">@lead <a href="@Traffic.ErrorsUrl" data-on:click="@DashboardNav.Page">See which</a></p>
+        <p class="ts-overview-lead" id="overview-lead">@lead <a href="@Traffic.ErrorsUrl" data-on:click="@DashboardNav.Page">View errors by endpoint</a></p>
     }
     @if (Traffic.Error is { } error)
     {
@@ -187,7 +187,7 @@
 
             <section class="ts-overview-block" id="overview-regions" aria-labelledby="overview-regions-heading">
                 <header class="ts-overview-block-head">
-                    <h3 class="ts-overview-block-title" id="overview-regions-heading">Regions</h3>
+                    <h3 class="ts-overview-block-title" id="overview-regions-heading">Regional reporting</h3>
                     <CountBadge Id="overview-regions-count" Count="@CollectionCounts.Of(Traffic.Regions.Count)" Noun="@RegionNoun" />
                 </header>
                 @if (Traffic.Regions.Count == 0)
@@ -215,6 +215,7 @@
                         }
                     </ul>
                 }
+                <p class="ts-overview-footnote muted">For availability checks, see <a href="@DashboardTabs.PageUrl("health", Traffic.ProjectId)" data-on:click="@DashboardNav.Page">Service status</a>.</p>
             </section>
         </div>
     }

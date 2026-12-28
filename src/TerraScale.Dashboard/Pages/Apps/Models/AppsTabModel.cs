@@ -107,7 +107,7 @@ public sealed record AppsTabModel(
         "ts new my-app\ncd my-app\nts dev";
 
     public string CliQuickstart =>
-        $"ts new my-app\ncd my-app\nts dev\nts deploy --project {ProjectId}";
+        $"ts new my-app\ncd my-app\nts deploy --project {ProjectId}";
 
     public static string UploadId(string? app) => app is null ? "create-app" : "deploy-app-" + app;
 
@@ -115,7 +115,7 @@ public sealed record AppsTabModel(
 
     public static string DeployPanelId(string app) => "deploy-panel-" + app;
 
-    public static string SignalKey(string? app) => app is null ? "create" : app.Replace('-', '_');
+    public static string SignalKey(string? app) => app is null ? "create" : "release_" + app.Replace('-', '_');
 
     public static string ShortVersion(string version)
     {
@@ -146,9 +146,12 @@ public sealed record AppsTabModel(
     {
         ArgumentNullException.ThrowIfNull(app);
         ArgumentNullException.ThrowIfNull(release);
+        var binding = release.Database is { } database
+            ? $"This release has {(database.ReadOnly ? "read-only" : "read and write")} access to {database.Name}."
+            : "This release has no project database access.";
         return ConsoleActions.ConfirmSubmit(
             RollbackUrl,
-            $"Version {ShortVersion(release.Version)} replaces version {ShortVersion(app.Version)} right away. The app keeps its data, and you can switch back from the release list.",
+            $"Version {ShortVersion(release.Version)} replaces version {ShortVersion(app.Version)} right away. {binding} The app keeps its data, and you can switch back from the release list.",
             "Roll back this app?",
             "Roll back",
             danger: false,

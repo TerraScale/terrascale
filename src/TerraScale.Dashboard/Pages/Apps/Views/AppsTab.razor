@@ -68,7 +68,8 @@
     </PageHeader>
     @if (Model.Error is { Code: "hosting_disabled" })
     {
-        <EmptyState Icon="Globe" Flush="true" Title="App hosting is unavailable" Message="You can still preview your app locally with ts dev." />
+        <EmptyState Icon="Globe" Flush="true" Title="App hosting is unavailable" Message="Run these commands to create and preview an app locally." />
+        <CodeSnippet Title="Local development" Language="bash" Code="@AppsTabModel.LocalDevQuickstart" />
     }
     else if (Model.Error is { StatusCode: StatusCodes.Status403Forbidden })
     {
@@ -86,7 +87,7 @@
                 <EmptyState Icon="Rocket"
                             Flush="true"
                             Title="No apps deployed yet"
-                            Message="Upload a .wasm app bundle built with ts build to launch a live HTTPS endpoint in seconds.">
+                            Message="@(Model.CanManage ? "Run ts build, then upload the .wasm bundle to publish your app over HTTPS." : "A project owner or admin can deploy the first app. You can preview an app locally with the CLI.")">
                     @if (Model.CanManage)
                     {
                         <button type="button" class="ts-btn ts-btn-primary btn btn-primary" data-slideover-open="@AppsTabModel.CreateDrawerId" aria-haspopup="dialog" aria-controls="@AppsTabModel.CreateDrawerId">
@@ -95,13 +96,7 @@
                     }
                 </EmptyState>
 
-                <section class="ts-flat-section ts-flat-section-plain" id="apps-getting-started">
-                    <header class="ts-flat-head">
-                        <h2 class="ts-flat-title">Deploy with the TerraScale CLI</h2>
-                        <CopyPill Value="@Model.ProjectId" Label="project ID" />
-                    </header>
-                    <CodeSnippet Title="CLI quickstart" Language="bash" Code="@Model.CliQuickstart" />
-                </section>
+                @CliInstructions
             </div>
             @AppsQuota
         }
@@ -132,6 +127,7 @@
                                     <button type="button"
                                             class="ts-btn ts-btn-secondary ts-btn-sm btn btn-secondary btn-sm"
                                             aria-controls="@deployPanelId"
+                                            aria-label="@($"Deploy release for {app.Name}")"
                                             data-attr:aria-expanded="@($"${deployToggle} ? 'true' : 'false'")"
                                             data-on:click="@($"${deployToggle} = !${deployToggle}")">
                                         @UiIcons.Svg("Upload", 14)
@@ -284,18 +280,27 @@
 
             @AppsQuota
 
-            <section class="ts-flat-section" id="apps-getting-started">
-                <header class="ts-flat-head">
-                    <h2 class="ts-flat-title">Deploy with the TerraScale CLI</h2>
-                    <CopyPill Value="@Model.ProjectId" Label="project ID" />
-                </header>
-                <CodeSnippet Title="CLI commands" Language="bash" Code="@Model.CliQuickstart" />
-            </section>
+            @CliInstructions
         }
     }
 </ConsolePage>
 
 @code {
+    private RenderFragment CliInstructions => @<section class="@(Model.Apps.Count == 0 ? "ts-flat-section ts-flat-section-plain" : "ts-flat-section")" id="apps-getting-started">
+        @if (Model.CanManage)
+        {
+            <header class="ts-flat-head">
+                <h2 class="ts-flat-title">Deploy with the TerraScale CLI</h2>
+                <CopyPill Value="@Model.ProjectId" Label="project ID" />
+            </header>
+            <CodeSnippet Title="CLI commands" Language="bash" Code="@Model.CliQuickstart" />
+        }
+        else
+        {
+            <CodeSnippet Title="Local development" Language="bash" Code="@AppsTabModel.LocalDevQuickstart" />
+        }
+    </section>;
+
     private static readonly CountNoun AppNoun = new("app", "apps");
 
     private CollectionCount? AppsCount => Model.Error switch

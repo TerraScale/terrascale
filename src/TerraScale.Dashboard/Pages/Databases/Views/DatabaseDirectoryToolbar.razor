@@ -32,7 +32,7 @@
         @ChildContent
     }
 
-    @if (Model.Preferences.SavedViews.Count > 0)
+    @if (DatabaseList && Model.Preferences.SavedViews.Count > 0)
     {
         <select class="ts-select select ts-db-saved" aria-label="Saved filters" data-on:change="@DashboardNav.SelectedPage">
             <option value="" disabled selected="@(Active is null)">Saved filters</option>
@@ -50,7 +50,10 @@
         <span class="ts-db-filters-meta">
             @if (Filtered)
             {
-                <span class="muted tabular-nums" role="status">@Summary</span>
+                @if (CountKnown)
+                {
+                    <span class="muted tabular-nums" role="status">@Summary</span>
+                }
                 <a class="ts-btn ts-btn-ghost ts-btn-sm" href="@ClearUrl" data-on:click="@DashboardNav.InTab(ClearFragmentUrl)">Clear search</a>
             }
             @if (Model.Preferences.Views is not null)
@@ -111,6 +114,9 @@
     [Parameter]
     public int Count { get; set; }
 
+    [Parameter, EditorRequired]
+    public bool CountKnown { get; set; }
+
     [Parameter]
     public bool More { get; set; }
 
@@ -119,15 +125,17 @@
 
     private bool Filtered => Model.Query.Search.Length > 0;
 
-    private bool Saveable => Model.Query.Search.Length > 0 || Model.Query.Tenant.Length > 0;
+    private bool DatabaseList => Model.View == DatabasesViews.Standard || Model.Query.Tenant.Length > 0;
 
-    private DirectoryView? Active => Model.Preferences.Matching(Model.Query);
+    private bool Saveable => DatabaseList && (Filtered || Model.Query.Tenant.Length > 0);
+
+    private DirectoryView? Active => Saveable ? Model.Preferences.Matching(Model.Query) : null;
 
     private bool HasMeta => Filtered || (Model.Preferences.Views is not null && (Active is not null || Saveable));
 
     private string SaveSlideOverId => $"{Id}-save-filter";
 
-    private string Summary => More ? $"First {Count} matching {Noun}" : Count == 1 ? $"1 matching {Noun.TrimEnd('s')}" : $"{Count} matching {Noun}";
+    private string Summary => !Model.Query.IsFirstPage ? $"{Count} on this page" : More ? $"First {Count} matching {Noun}" : Count == 1 ? $"1 matching {Noun.TrimEnd('s')}" : $"{Count} matching {Noun}";
 
     private string ClearUrl => Model.ListingUrl(Model.Query.Page(null) with { Search = string.Empty });
 

@@ -1,12 +1,12 @@
-<div id="@FilesRoutes.ReplaceSlotId" class="ts-callout ts-callout-warn" role="alert" data-replace-slot="true" data-ignore-morph data-replace-key="@Key">
+<div id="@FilesRoutes.ReplaceSlotId" class="error-banner ts-callout ts-callout-warn" role="alert" data-replace-slot="true" data-ignore-morph data-replace-key="@Key">
     <input type="hidden" name="@FilesRoutes.ReplaceField" value="@Key" />
     <span class="ts-callout-icon" aria-hidden="true">@UiIcons.Svg("AlertTriangle", 18)</span>
     <div class="ts-callout-body">
         <strong class="ts-callout-title"><span class="mono ts-object-key">@Key</span> already exists in @Bucket</strong>
         <p class="ts-callout-text">Nothing was uploaded yet. Replacing deletes the current file at this path.</p>
         <div class="ts-row">
-            <button type="submit" class="ts-btn ts-btn-danger ts-btn-sm btn btn-danger btn-sm" data-busy-label="Replacing file…"><span data-submit-label>Replace file</span></button>
             <button type="button" class="ts-btn ts-btn-ghost ts-btn-sm btn btn-ghost btn-sm" data-on:click="@CancelExpression">Change path</button>
+            <button type="submit" class="ts-btn ts-btn-danger ts-btn-sm btn btn-danger btn-sm" data-busy-label="Replacing file…"><span data-submit-label>Replace file</span></button>
         </div>
     </div>
 </div>

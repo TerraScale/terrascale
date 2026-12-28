@@ -201,7 +201,13 @@
     font-size: var(--ts-t-label);
   }
 
+  .docs-search-close svg {
+    display: none;
+  }
+
   .docs-search-body {
+    overscroll-behavior: contain;
+    overflow-wrap: anywhere;
     flex: 1;
     min-height: 0;
     overflow-y: auto;
@@ -664,8 +670,28 @@
   }
 
   @media (max-width: 640px) {
+    .docs-search-backdrop {
+      padding: 8px;
+    }
+
+    .docs-search-dialog {
+      max-height: calc(100dvh - 16px);
+    }
+
+    .docs-search-close svg {
+      display: block;
+    }
+
+    .docs-hero-preview .docs-task-links {
+      display: grid;
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+      column-gap: 12px;
+    }
+
     .docs-code-group-actions .badge,
-    .docs-search-legend:last-child {
+    .docs-home-search kbd,
+    .docs-search-close span,
+    .docs-search-footer {
       display: none;
     }
 

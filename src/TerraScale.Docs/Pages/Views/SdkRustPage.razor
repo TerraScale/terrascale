@@ -5,7 +5,7 @@
                Version="0.1.0"
                RuntimeRequirement="Rust 1.88+ · Tokio · Panic-free"
                IconSrc="@StaticAssets["assets/language-icons/rust.svg"]"
-               Description="Add the SDK to a Rust 1.88+ project with Cargo. Run async queries with Tokio and decode documents with Serde."
+               Description="Run async queries and decode documents into Rust structs with Serde."
                InstallLabel="Install Rust SDK"
                SecondaryCommands="@QuickInstallTabs"
                DocsUrl="@DashboardUrls.ApiDocs"
@@ -19,12 +19,12 @@
     </nav>
 </SdkHeaderCard>
 <SdkStartLinks />
-<p><code>terrascale-sdk</code> is the typed, async Rust client for TerraScale. It runs on Tokio, uses <code>reqwest</code> with rustls, and decodes documents straight into your <code>serde</code> types.</p>
-<p>The crate forbids <code>unsafe</code> and denies <code>unwrap</code>, <code>expect</code> and <code>panic!</code>, so every fallible call returns <code>SdkResult&lt;T&gt;</code> (<code>Result&lt;T, SdkError&gt;</code>). Writes return an <code>X-TerraScale-Bookmark</code> that the client forwards automatically across regions.</p>
 
 <DocsHeadingAnchor Level="2" Id="install" Text="Install" />
+<p>Run these commands in your Cargo project to install the SDK and the dependencies used in the examples. The <strong>cargo add</strong> and <strong>Cargo.toml</strong> tabs pin <code>sdks-v0.1.0</code>.</p>
+<p>For watched queries and personal databases, clone the <a href="https://github.com/TerraScale/terrascale">TerraScale repository</a> at <code>../terrascale</code> on <code>main</code> and choose <strong>Checkout</strong>.</p>
 <DocsCodeGroup Id="sdk-rust-cg-install" AriaLabel="Install Rust SDK" Tabs="@SdkRustSnippets.InstallGroup" />
-<p>Use the <code>sdks-v0.1.0</code> Git tag for a reproducible install. It requires Rust <span class="tabular-nums">1.88</span> or newer (edition <span class="tabular-nums">2021</span>). Most items are re-exported from the crate root (<code>use terrascale_sdk::*;</code>); specialized option types live in <code>live</code>, <code>files</code>, <code>webhooks</code>, <code>webhook_sig</code>, <code>platform</code>, <code>projects</code> and <code>unset</code>.</p>
+<p>The crate uses Rust 2021 and requires Rust 1.88 or newer. Import common types with <code>use terrascale_sdk::*;</code>. Specialized options live in <code>live</code>, <code>files</code>, <code>webhooks</code>, <code>webhook_sig</code>, <code>platform</code>, <code>projects</code> and <code>unset</code>.</p>
 <ApiParameterTable Caption="Rust SDK crate summary" Headers="@PropertyHeaders">
     <tr><td>Crate</td><td><code>terrascale-sdk</code>, imported as <code>terrascale_sdk</code></td></tr>
     <tr><td>Runtime</td><td>Tokio (live sessions and caches spawn tasks inside a runtime)</td></tr>
@@ -39,6 +39,7 @@
                      Returns="SdkResult<TerraScaleClient>"
                      Scope="API key or session"
                      Description="Validates URL and headers locally, exposing auth(), projects(), databases(), billing(), analytics(), oauth_clients(), discovery(), db(), files() and webhooks()." />
+<p>Set the <code>TS_KEY</code> environment variable to your <DocsLink Href="/docs/quickstart#1-create-a-project-and-an-api-key">project API key</DocsLink>. The example reads details for a database named <code>main</code>. Replace that name if yours differs.</p>
 <CodeSnippet Language="Rust" Title="Connect with an API key" Code="@SdkRustSnippets.Connect" Id="sdk-rust-code-connect" />
 <p>With an API key, <code>client.db(name)</code> calls the short <code>/databases/{name}/...</code> routes and infers the project (<code>db.project_inferred() == true</code>). With a user session token, pass the project explicitly with <code>client.db_for_project(project_id, name)</code>. See <DocsLink Href="/docs/data-model#routes-and-credentials">Routes and credentials</DocsLink>.</p>
 <CodeSnippet Language="Rust" Title="Connect with a user session and project ID" Code="@SdkRustSnippets.ConnectProject" Id="sdk-rust-code-connect-project" />
@@ -442,7 +443,7 @@
     private static readonly DocsCodeTab[] QuickInstallTabs =
     [
         new("cargo add", "Shell", "cargo add terrascale-sdk --git https://github.com/TerraScale/terrascale --tag sdks-v0.1.0"),
-        new("Local path", "Shell", "cargo add terrascale-sdk --path ../terrascale/sdk/rust"),
+        new("Checkout", "Shell", "cargo add terrascale-sdk --path ../terrascale/sdk/rust"),
     ];
 
     private static readonly string[] PropertyHeaders = ["Property", "Value"];

@@ -39,11 +39,11 @@
                        aria-describedby="setup-project-name-hint" data-error-required="Enter a name for your project." data-error-message="@SetupRoutes.NameError" />
             </FormField>
             <ul class="ts-setup-notes">
-                <li>@UiIcons.Svg("UserRound", 15)<span>Only you can use this project.</span></li>
-                <li>@UiIcons.Svg("Users", 15)<span>@(Model.SelectedIsPaid ? $"To work with others, create a team project later. {Model.SelectedPlanName} includes them." : "To work with others, upgrade later and create a team project.")</span></li>
+                <li>@UiIcons.Svg("UserRound", 15)<span>This personal project will hold your databases. Only you can access it.</span></li>
+                <li>@UiIcons.Svg("Users", 15)<span>@(Model.PlanOf(Model.EffectivePlanSlug)?.Limits.MaxProjects is > 1 or < 0 ? "To invite others, create a separate team project later." : "To work with others, upgrade later and create a team project.")</span></li>
                 @if (Model.SharedProjects > 0)
                 {
-                    <li>@UiIcons.Svg("FolderKanban", 15)<span class="tabular-nums">You also have access to @Model.SharedProjects @(Model.SharedProjects == 1 ? "project" : "projects") of other people. Find @(Model.SharedProjects == 1 ? "it" : "them") in the project menu.</span></li>
+                    <li>@UiIcons.Svg("FolderKanban", 15)<span class="tabular-nums">The project menu also lists @Model.SharedProjects shared @(Model.SharedProjects == 1 ? "project" : "projects").</span></li>
                 }
             </ul>
             <div class="ts-setup-actions">

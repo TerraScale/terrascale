@@ -1,11 +1,34 @@
 <h1>Realtime</h1>
-<nav class="docs-task-links" aria-label="Guide tasks">
+<p>TerraScale streams updates over Server-Sent Events (SSE). Choose the stream that fits your task.</p>
+<ul>
+    <li><a href="#terrascale-live">TerraScale Live</a> sends the current query result, then changes to it. Use it for dashboards, lists and counters.</li>
+    <li><a href="#raw-change-streams">Raw change streams</a> send each committed insert, update and delete. Use them for audit logs, cache invalidation and sync jobs.</li>
+</ul>
+<nav class="docs-task-links" aria-label="Realtime examples">
     <a href="#watch-a-query">Watch a query</a>
-    <a href="#datastar">Update a page</a>
-    <a href="#raw-change-streams">Follow every write</a>
+    <a href="#datastar">Use Datastar</a>
+    <a href="#raw-change-streams">Stream writes</a>
 </nav>
-<p>TerraScale streams data over Server-Sent Events in two ways. Use Live whenever a screen shows query results; use raw change streams when you need every individual write. The quickest start is to call <code>watch</code> on a query builder you already use.</p>
 
+<DocsHeadingAnchor Level="2" Id="watch-a-query" Text="Watch a query" />
+<p>To use <code>watch</code>, <DocsLink Href="/docs/quickstart#integrations">install the SDK from source</DocsLink>. If you use SDK 0.1.0, open a <a href="#sdks">Live session</a> instead.</p>
+<p>Start with your <code>tickets</code> collection handle. The watch returns the current rows and updates them as documents change.</p>
+<DocsCodeGroup Id="realtime-cg-watch" AriaLabel="Start and stop a watched query" Tabs="@RealtimeSnippets.Watch" />
+<p>The Python, Swift, Kotlin, Dart and Blood SDKs are available from source only. Some SDKs also report connection status while the query loads. Run the cleanup calls when you leave the screen or finish the job. In Python, the <code>async with</code> form needs a handle from the async client. For Svelte, Vue and Solid, see <DocsLink Href="/docs/sdk-typescript#watched-queries">framework subscriptions</DocsLink>.</p>
+<ApiParameterTable Caption="Starting and stopping a watched query in each SDK" Headers="@WatchHeaders">
+    <tr><td>React</td><td><code>useWatch(builder)</code> returns <code>items</code>, <code>status</code> and <code>error</code></td><td>Unmounting the component</td></tr>
+    <tr><td>TypeScript</td><td><code>builder.watch()</code>, then <code>subscribe</code> and <code>get()</code></td><td><code>close()</code></td></tr>
+    <tr><td>.NET</td><td><code>await foreach</code> over <code>WatchAsync(cancellationToken)</code></td><td>Cancel the token or leave the loop</td></tr>
+    <tr><td>Go</td><td><code>Watch(ctx, nil)</code> returns a <code>*LiveQuery</code></td><td><code>Close()</code> or cancel <code>ctx</code></td></tr>
+    <tr><td>Rust</td><td><code>watch(LiveSessionOptions::default())?</code>, then <code>changed().await</code></td><td><code>close()</code> or drop the handle</td></tr>
+    <tr><td>Python</td><td><code>watch()</code> in <code>with</code> / <code>for</code>, or <code>async with</code> / <code>async for</code></td><td>Leaving the <code>with</code> block</td></tr>
+    <tr><td>Swift</td><td><code>for try await</code> over <code>watch()</code></td><td>Cancel the task</td></tr>
+    <tr><td>Kotlin</td><td><code>watch()</code> returns a <code>Flow</code></td><td>Cancel the collecting coroutine</td></tr>
+    <tr><td>Dart and Flutter</td><td><code>watch()</code> returns a <code>Stream</code>; use <code>StreamBuilder</code> in Flutter</td><td><code>cancel()</code> the subscription, or dispose the widget</td></tr>
+    <tr><td>Blood</td><td><code>watch</code> runs a closure for each result and blocks</td><td>Return <code>.Stop</code> from the closure</td></tr>
+</ApiParameterTable>
+
+<DocsHeadingAnchor Level="3" Id="watch-limits-and-billing" Text="Limits, reconnects and billing" />
 <div class="ts-metric-bar" aria-label="Realtime limits summary">
     <div class="ts-metric-item">
         <span class="muted">Live protocol</span>
@@ -24,39 +47,6 @@
         <strong>20s Live · 15s raw</strong>
     </div>
 </div>
-
-<ApiParameterTable Caption="Comparison of TerraScale Live and raw change streams" Headers="@CompareHeaders">
-    <tr><td>You subscribe to</td><td>The <em>result</em> of up to 16 queries, documents, searches and aggregates</td><td>Every insert, update and delete</td></tr>
-    <tr><td>You receive</td><td>The full result, then diffs by default or full replacements in snapshot mode</td><td>One event per committed write</td></tr>
-    <tr><td>Typical use</td><td>Reactive UIs, dashboards, server-rendered live lists, counters</td><td>Audit logs, ETL, cache invalidation, sync jobs</td></tr>
-    <tr><td>Resume</td><td>Result digest plus row hashes: only what changed is resent</td><td><code>Last-Event-ID</code> or <code>afterSeq</code> replay from the op log</td></tr>
-    <tr><td>Routes</td><td><code>.../live</code></td><td><code>.../events</code></td></tr>
-</ApiParameterTable>
-
-<DocsHeadingAnchor Level="2" Id="watch-a-query" Text="Watch a query" />
-<p>Build a collection query with filters, a sort order and a limit. Start a watch to get the current rows and see the result update as documents change. SDKs that expose connection status can also notify you while the query is still loading.</p>
-<DocsCodeGroup Id="realtime-cg-watch" AriaLabel="Start and stop a watched query" Tabs="@RealtimeSnippets.Watch" />
-<p>Each example assumes <code>tickets</code> is the collection handle you already query. Run the cleanup calls when you leave the screen or finish the job. In Python, the <code>async with</code> form needs a handle from the async client. For Svelte, Vue and Solid, see <DocsLink Href="/docs/sdk-typescript#watched-queries">framework subscriptions</DocsLink>.</p>
-<ApiParameterTable Caption="Starting and stopping a watched query in each SDK" Headers="@WatchHeaders">
-    <tr><td>React</td><td><code>useWatch(builder)</code> returns <code>items</code>, <code>status</code> and <code>error</code></td><td>Unmounting the component</td></tr>
-    <tr><td>TypeScript</td><td><code>builder.watch()</code>, then <code>subscribe</code> and <code>get()</code></td><td><code>close()</code></td></tr>
-    <tr><td>.NET</td><td><code>await foreach</code> over <code>WatchAsync(cancellationToken)</code></td><td>Cancel the token or leave the loop</td></tr>
-    <tr><td>Go</td><td><code>Watch(ctx, nil)</code> returns a <code>*LiveQuery</code></td><td><code>Close()</code> or cancel <code>ctx</code></td></tr>
-    <tr><td>Rust</td><td><code>watch(LiveSessionOptions::default())?</code>, then <code>changed().await</code></td><td><code>close()</code> or drop the handle</td></tr>
-    <tr><td>Python</td><td><code>watch()</code> in <code>with</code> / <code>for</code>, or <code>async with</code> / <code>async for</code></td><td>Leaving the <code>with</code> block</td></tr>
-    <tr><td>Swift</td><td><code>for try await</code> over <code>watch()</code></td><td>Cancel the task</td></tr>
-    <tr><td>Kotlin</td><td><code>watch()</code> returns a <code>Flow</code></td><td>Cancel the collecting coroutine</td></tr>
-    <tr><td>Dart and Flutter</td><td><code>watch()</code> returns a <code>Stream</code>; use <code>StreamBuilder</code> in Flutter</td><td><code>cancel()</code> the subscription, or dispose the widget</td></tr>
-    <tr><td>Blood</td><td><code>watch</code> runs a closure for each result and blocks</td><td>Return <code>.Stop</code> from the closure</td></tr>
-</ApiParameterTable>
-<div class="ts-callout ts-callout-info">
-    <div class="ts-stack-xs">
-        <strong>Source checkout required</strong>
-        <p>SDK 0.1.0 does not include watched query builders. Follow the <DocsLink Href="/docs/quickstart#integrations">source installation guide</DocsLink> to use <code>watch</code> today. The Python, Swift, Kotlin, Dart and Blood SDKs are available from source only. With 0.1.0, use the Live sessions listed under <a href="#sdks">SDKs</a>.</p>
-    </div>
-</div>
-
-<DocsHeadingAnchor Level="3" Id="watch-limits-and-billing" Text="Limits, reconnects and billing" />
 <ul>
     <li>A watched query accepts <code>where</code>, <code>sort</code>, <code>include</code>, <code>select</code>, <code>limit</code> (up to 500) and <code>total</code>. Omit <code>offset</code> and <code>cursor</code>. The <a href="#consistency-and-change-tracking">memory cap</a> of 5,000 rows and 4 MiB per stream applies.</li>
     <li>The SDK retries temporary network failures and server restarts with backoff. Keep the last result visible while reconnecting. Clear the rows when you receive an empty result.</li>
@@ -263,7 +253,7 @@
 </div>
 
 <DocsHeadingAnchor Level="2" Id="raw-change-streams" Text="Raw change streams" />
-<p>Every collection, database and project also streams its individual changes. Inserts, updates and deletes from any region arrive in commit order, and a reconnecting client resumes where it left off.</p>
+<p>Inserts, updates and deletes from any region arrive in commit order. Collection and database streams support <a href="#cursors">replay after a disconnect</a>. Project streams deliver only new changes.</p>
 
 <DocsHeadingAnchor Level="3" Id="streams" Text="Streams" />
 <ApiParameterTable Caption="Raw change stream endpoints" Headers="@StreamRouteHeaders">
@@ -322,7 +312,7 @@
 </ApiParameterTable>
 
 <DocsHeadingAnchor Level="3" Id="client-behaviour" Text="Client behaviour" />
-<p>All four SDKs implement the same reconnect loop for change streams:</p>
+<p>The TypeScript, .NET, Go and Rust SDKs follow the same reconnect steps for change streams.</p>
 <ul>
     <li>Resume with <code>Last-Event-ID</code>.</li>
     <li>Back off exponentially between reconnects, capped at 30 seconds, and retry transient failures on the first connect too.</li>
@@ -340,7 +330,6 @@
 
 @code {
     private static readonly string[] WatchHeaders = ["SDK", "Start", "Stop"];
-    private static readonly string[] CompareHeaders = ["Capability", "TerraScale Live (ts-live/1)", "Raw change streams"];
     private static readonly string[] EndpointHeaders = ["Method", "Route", "Input"];
     private static readonly string[] PropertyNotesHeaders = ["Property", "Notes"];
     private static readonly string[] QueryKindHeaders = ["Kind", "Set", "Result"];

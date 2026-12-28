@@ -764,12 +764,9 @@
     padding: 16px 20px;
   }
 
-  .docs-search-results {
-    transition: opacity var(--ts-m-in) var(--ts-ease);
-  }
-
-  .docs-search-results.is-searching {
-    opacity: 0.65;
+  .docs-search-results[aria-busy="true"] > :not(.docs-search-loading),
+  .docs-search-results:not([aria-busy="true"]) > .docs-search-loading {
+    display: none;
   }
 
   .docs-search-loading {

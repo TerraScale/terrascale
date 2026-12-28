@@ -1,11 +1,11 @@
 <div class="ts-setup-body" id="setup-plan">
     @if (Model.AwaitingPayment)
     {
-        <div class="ts-callout ts-callout-info" id="setup-checkout-pending" data-on-interval__duration.4s="@ConsoleActions.Get(Model.PollUrl)">
+        <div class="ts-callout ts-callout-info" role="status" id="setup-checkout-pending" data-on-interval__duration.4s="@ConsoleActions.Get(Model.PollUrl)">
             <span class="ts-callout-icon ts-setup-spin" aria-hidden="true">@UiIcons.Svg("RefreshCw", 18)</span>
             <div class="ts-callout-body">
-                <strong class="ts-callout-title">Confirming your @Model.SelectedPlanName payment with Stripe</strong>
-                <p class="ts-callout-text">This page updates on its own when Stripe confirms the subscription, usually within a minute. Until then your account keeps @Model.EffectivePlanName limits. You can continue setup now.</p>
+                <strong class="ts-callout-title">Confirming your @Model.SelectedPlanName payment</strong>
+                <p class="ts-callout-text">You can continue with @Model.EffectivePlanName limits while we check your payment. This page updates automatically. <a href="@Model.BillingUrl" data-on:click="@DashboardNav.Page">Check payment in Billing</a></p>
             </div>
             <div class="ts-callout-actions"><a class="ts-btn ts-btn-secondary ts-btn-sm btn btn-secondary btn-sm" href="@Model.UrlFor(SetupStep.Project)" data-on:click="@DashboardNav.Page" id="setup-checkout-continue">Continue setup @UiIcons.Svg("ArrowRight", 13)</a></div>
         </div>
@@ -16,7 +16,7 @@
             <span class="ts-callout-icon" aria-hidden="true">@UiIcons.Svg("CheckCircle", 18)</span>
             <div class="ts-callout-body">
                 <strong class="ts-callout-title">@Model.EffectivePlanName is active</strong>
-                <p class="ts-callout-text">Stripe confirmed your subscription. @Model.EffectivePlanName limits apply to the projects you own.</p>
+                <p class="ts-callout-text">@Model.EffectivePlanName limits apply to the projects you own.</p>
             </div>
             <div class="ts-callout-actions"><a class="ts-btn ts-btn-primary ts-btn-sm btn btn-primary btn-sm" href="@Model.UrlFor(SetupStep.Project)" data-on:click="@DashboardNav.Page" id="setup-checkout-next">Continue setup @UiIcons.Svg("ArrowRight", 13)</a></div>
         </div>
@@ -27,25 +27,29 @@
             <span class="ts-callout-icon" aria-hidden="true">@UiIcons.Svg("AlertTriangle", 18)</span>
             <div class="ts-callout-body">
                 <strong class="ts-callout-title">Checkout canceled</strong>
-                <p class="ts-callout-text">No charge was made and your plan is unchanged. Try checkout again or start on Free and upgrade later in Billing.</p>
+                <p class="ts-callout-text">Your plan is unchanged. You can try again or continue with @Model.EffectivePlanName.</p>
             </div>
         </div>
     }
-    @if (Model.SubscriptionStalled)
+    @if (Model.SubscriptionStalled && !Model.AwaitingPayment)
     {
         <div class="ts-callout ts-callout-warn" role="status" id="setup-payment-incomplete">
             <span class="ts-callout-icon" aria-hidden="true">@UiIcons.Svg("AlertTriangle", 18)</span>
             <div class="ts-callout-body">
                 <strong class="ts-callout-title">@(Model.PaymentIncomplete ? "Payment not finished" : "Subscription needs attention")</strong>
-                <p class="ts-callout-text">@(Model.PaymentIncomplete ? "Stripe is waiting for your payment. Finish it from Billing." : "Stripe is holding your subscription until a payment succeeds. Resolve it in Billing.") Free limits apply until it is active. <a href="@Model.BillingUrl" data-on:click="@DashboardNav.Page">Open Billing</a></p>
+                <p class="ts-callout-text">@(Model.PaymentIncomplete ? "Finish your payment in Billing." : "Check your payment details in Billing.") @Model.EffectivePlanName limits apply for now. <a href="@Model.BillingUrl" data-on:click="@DashboardNav.Page">Open Billing</a></p>
             </div>
         </div>
     }
-    <ErrorBanner Error="@Model.PlansError" RetryUrl="@Model.UrlFor(SetupStep.Plan)" Id="setup-plans-error" />
+    @if (ShowPlans)
+    {
+        <ErrorBanner Error="@Model.ProvidersError" RetryUrl="@Model.UrlFor(SetupStep.Plan)" Id="setup-providers-error" />
+        <ErrorBanner Error="@Model.PlansError" RetryUrl="@Model.UrlFor(SetupStep.Plan)" Id="setup-plans-error" />
+    }
     <ErrorBanner Error="@Model.SubscriptionError" RetryUrl="@Model.UrlFor(SetupStep.Plan)" Id="setup-subscription-error" />
     <ErrorBanner Error="@Model.UsageError" RetryUrl="@Model.UrlFor(SetupStep.Plan)" Id="setup-usage-error" />
 
-    @if (Model.SelfServeOptions.Count > 0)
+    @if (ShowPlans && Model.SelfServeOptions.Count > 0)
     {
         <div class="ts-setup-plans" role="list" aria-label="Plans">
             @foreach (var option in Model.SelfServeOptions)
@@ -83,10 +87,8 @@
                     @switch (option.Action)
                     {
                         case SetupPlanAction.Start:
-                            <a class="@ButtonClass(true)" id="@($"setup-plan-{plan.Slug}-action")" href="@SetupRoutes.PageUrl(SetupStep.Project, Model.ProjectId, plan.Slug)" data-on:click="@DashboardNav.Page">@option.ActionLabel @UiIcons.Svg("ArrowRight", 15)</a>
-                            break;
                         case SetupPlanAction.Continue:
-                            <a class="@ButtonClass(true)" id="@($"setup-plan-{plan.Slug}-action")" href="@SetupRoutes.PageUrl(SetupStep.Project, Model.ProjectId, plan.Slug)" data-on:click="@DashboardNav.Page">@option.ActionLabel @UiIcons.Svg("ArrowRight", 15)</a>
+                            <a class="@ButtonClass(true)" id="@($"setup-plan-{plan.Slug}-action")" href="@SetupRoutes.PageUrl(SetupStep.Project, Model.ProjectId, plan.Slug, Model.Database?.Name)" data-on:click="@DashboardNav.Page">@option.ActionLabel @UiIcons.Svg("ArrowRight", 15)</a>
                             break;
                         case SetupPlanAction.Checkout:
                             var planProviders = Model.ProvidersFor(plan.Slug);
@@ -95,7 +97,7 @@
                                 @if (planProviders.Count > 1)
                                 {
                                     <label class="ts-field field">
-                                        <span class="ts-label field-label">Payment method</span>
+                                        <span class="ts-label field-label">Payment method<span class="sr-only"> for @plan.Name</span></span>
                                         <select class="ts-input input" name="provider" id="@($"setup-provider-{plan.Slug}")">
                                             @foreach (var provider in planProviders)
                                             {
@@ -106,9 +108,10 @@
                                 }
                                 else if (planProviders.Count == 1)
                                 {
+                                    <p class="ts-hint">@BillingTabModel.ProviderOptionLabel(planProviders[0], plan.Slug)</p>
                                     <input type="hidden" name="provider" value="@planProviders[0].Id" />
                                 }
-                                <SubmitButton Id="@($"setup-plan-{plan.Slug}-action")" Busy="@Busy(plan.Slug)" Variant="secondary" Block="true" BusyLabel="Opening checkout…" Icon="CreditCard">@(Model.AwaitingPayment && option.Selected ? "Reopen checkout" : option.ActionLabel)</SubmitButton>
+                                <SubmitButton Id="@($"setup-plan-{plan.Slug}-action")" Busy="@Busy(plan.Slug)" Variant="secondary" Block="true" BusyLabel="Opening checkout…" Icon="CreditCard">@option.ActionLabel</SubmitButton>
                             </form>
                             break;
                         case SetupPlanAction.Billing:
@@ -125,20 +128,20 @@
             }
         </div>
     }
-    else if (Model.PlansError is null)
+    else if (ShowPlans && Model.PlansError is null && !Model.PaidVerified)
     {
         <EmptyState Id="setup-plans-empty" Icon="CreditCard" Title="No plans available" Message="The plan catalog is empty right now. Start on Free and choose a plan later in Billing." Compact="true">
-            <a class="ts-btn ts-btn-primary ts-btn-sm btn btn-primary btn-sm" href="@SetupRoutes.PageUrl(SetupStep.Project, Model.ProjectId, SetupRoutes.FreeSlug)" data-on:click="@DashboardNav.Page">Continue on Free</a>
+            <a class="ts-btn ts-btn-primary ts-btn-sm btn btn-primary btn-sm" href="@SetupRoutes.PageUrl(SetupStep.Project, Model.ProjectId, SetupRoutes.FreeSlug, Model.Database?.Name)" data-on:click="@DashboardNav.Page">Continue on Free</a>
         </EmptyState>
     }
-    else
+    else if (ShowPlans)
     {
         <div class="ts-setup-actions">
-            <a class="ts-btn ts-btn-secondary btn btn-secondary" href="@SetupRoutes.PageUrl(SetupStep.Project, Model.ProjectId, Model.SelectedIsPaid ? Model.SelectedPlan : SetupRoutes.FreeSlug)" data-on:click="@DashboardNav.Page" id="setup-plan-fallback">@(Model.SelectedIsPaid ? $"Continue with {Model.SelectedPlanName}" : "Continue on Free")</a>
+            <a class="ts-btn ts-btn-secondary btn btn-secondary" href="@SetupRoutes.PageUrl(SetupStep.Project, Model.ProjectId, Model.PaidVerified ? Model.EffectivePlanSlug : SetupRoutes.FreeSlug, Model.Database?.Name)" data-on:click="@DashboardNav.Page" id="setup-plan-fallback">@(Model.PaidVerified ? $"Continue with {Model.EffectivePlanName}" : "Continue on Free")</a>
         </div>
     }
 
-    @if (Model.EnterprisePlan is { } enterprise)
+    @if (ShowPlans && Model.EnterprisePlan is { } enterprise)
     {
         <div class="ts-setup-enterprise" id="setup-plan-enterprise" data-plan-slug="@enterprise.Slug">
             <div class="ts-stack-xs">
@@ -148,12 +151,17 @@
             <a class="ts-btn ts-btn-secondary ts-btn-sm btn btn-secondary btn-sm" href="@DashboardUrls.Support" id="setup-plan-enterprise-action">Contact sales @UiIcons.Svg("ArrowUpRight", 13)</a>
         </div>
     }
-    <p class="ts-hint">Change or cancel anytime in Billing. <a href="@DashboardUrls.FreeReads">How free reads work</a></p>
+    @if (ShowPlans)
+    {
+        <p class="ts-hint">Manage your plan in Billing. <a href="@DashboardUrls.FreeReads">How free reads work</a></p>
+    }
 </div>
 
 @code {
     [Parameter, EditorRequired]
     public SetupModel Model { get; set; } = default!;
+
+    private bool ShowPlans => !Model.AwaitingPayment && !(Model.Checkout == SetupRoutes.CheckoutSuccess && Model.PaidVerified);
 
     private string CheckoutUrl => SetupRoutes.ActionUrl("checkout", null);
 

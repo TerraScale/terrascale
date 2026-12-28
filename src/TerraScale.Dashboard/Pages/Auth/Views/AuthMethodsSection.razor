@@ -1,4 +1,9 @@
 @{
+    if (Model.Page is null && Model.PageError is not null)
+    {
+        return;
+    }
+
     var keys = Social ? AuthMethods.Social : AuthMethods.All.Where(static key => !AuthMethods.Social.Contains(key)).ToList();
     var editable = Model.CanEdit && keys.Any(key => key != AuthMethods.PasswordKey && Model.IsAvailable(key));
 }
@@ -16,11 +21,12 @@
         {
             var available = Model.IsAvailable(key);
             var locked = key == AuthMethods.PasswordKey;
+            var methodId = $"auth-method-{key}";
             <li class="auth-method-row">
                 <span class="auth-method-icon" aria-hidden="true">@UiIcons.Svg(AuthMethods.Icon(key), 16)</span>
                 <div class="ts-stack-xs auth-method-copy">
                     <div class="ts-row">
-                        <strong>@AuthMethods.Label(key)</strong>
+                        <label for="@methodId"><strong>@AuthMethods.Label(key)</strong></label>
                         @if (locked)
                         {
                             <StatusPill Label="Always on" Tone="@DashboardTones.Ok" ShowDot="true" />
@@ -35,17 +41,17 @@
                 @if (locked)
                 {
                     <input type="hidden" name="methods" value="@key" />
-                    <SwitchControl Name="methodsLocked" Id="@($"auth-method-{key}")" Label="Enabled" Checked="true" Disabled="true" />
+                    <SwitchControl Name="methodsLocked" Id="@methodId" Label="Enabled" Checked="true" Disabled="true" />
                 }
                 else
                 {
                     <SwitchControl Name="methods"
-                                   Id="@($"auth-method-{key}")"
+                                   Id="@methodId"
                                    Label="@(Model.Methods.Enabled(key) && available ? "Enabled" : "Off")"
                                    Checked="@(Model.Methods.Enabled(key) && available)"
                                    Disabled="@(!available || !Model.CanEdit)"
                                    Value="@key"
-                                   OnChangeExpression="el.setAttribute('aria-checked', el.checked ? 'true' : 'false')" />
+                                   OnChangeExpression="el.setAttribute('aria-checked', String(el.checked)); el.closest('label').querySelector('.ts-switch-label').textContent = el.checked ? 'Enabled' : 'Off'" />
                 }
             </li>
         }

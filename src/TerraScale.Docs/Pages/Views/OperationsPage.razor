@@ -5,15 +5,19 @@
     <a href="#analytics">Inspect usage</a>
     <a href="#app-execution-logs">Review app runs</a>
 </nav>
-<p>Storage tiering, backups, restores and usage analytics are built into every TerraScale project. Use the owner's session or a project API key. App logs, eviction, hydration and every backup route require the <code>admin</code> scope. Other reads require <code>read</code>; tenant databases also require <code>admin</code>.</p>
+<p>Use the owner’s session or a project API key with the required scopes.</p>
+<ul>
+    <li><code>admin</code> for app logs, eviction, hydration and all backup routes.</li>
+    <li><code>read</code> for other reads. Tenant databases also require <code>admin</code>.</li>
+</ul>
 
 <div class="ts-metric-bar" aria-label="Operations summary">
     <div class="ts-metric-item">
-        <span class="muted">Cold &amp; backup residency</span>
+        <span class="muted">Cold data &amp; backups</span>
         <strong>São Paulo (GRU)</strong>
     </div>
     <div class="ts-metric-item">
-        <span class="muted">Snapshot size cap</span>
+        <span class="muted">Snapshot limit</span>
         <strong>64 GiB</strong>
     </div>
     <div class="ts-metric-item">
@@ -107,7 +111,17 @@
     <tr><td><Badge Tone="@DashboardTones.Info" Mono="true" Text="GET" /></td><td><code>/projects/{projectId}/metrics/summary</code></td><td><code>range</code></td><td><code>MetricsSummary</code></td></tr>
 </ApiParameterTable>
 <p><code>range</code> is <code>1h</code> (default, minute resolution), <code>24h</code>, <code>7d</code> (hourly) or <code>30d</code> (daily). Any other value returns <code>400 invalid_range</code>.</p>
-<p><code>routes</code> lists traffic per endpoint: its plain <code>name</code>, HTTP <code>method</code> and <code>route</code> pattern, never the values in the path. <code>kind</code> is <code>route</code> for a named endpoint, <code>unknown_address</code> for a path that matches no route, <code>unsupported_method</code> for a method the path does not accept, <code>not_recorded</code> for requests counted before endpoints were recorded (<code>recordedFrom</code> gives the time from which they are), <code>retired</code> for an endpoint that another server version counted and <code>summarized</code> when one database is shown for an hour or day in which the project had too many active databases to keep each endpoint per database; the totals for the whole project always keep every endpoint. <code>p95Ms</code> needs at least 20 timed requests and is <code>0</code> below that; use <code>avgMs</code> with <code>latencySamples</code> instead. Live streams stay open, so they have no response time. <code>endpoints</code> keeps the older per-area totals by <code>endpointGroup</code>.</p>
+<p>Each entry in <code>routes</code> shows traffic by endpoint name (<code>name</code>), HTTP <code>method</code> and <code>route</code> pattern. Path values stay private. Use <code>kind</code> to interpret the entry.</p>
+<ul>
+    <li><code>route</code> identifies a named endpoint.</li>
+    <li><code>unknown_address</code> means the path matched no route.</li>
+    <li><code>unsupported_method</code> means the path does not accept the HTTP method.</li>
+    <li><code>not_recorded</code> covers requests counted before endpoint tracking began at <code>recordedFrom</code>.</li>
+    <li><code>retired</code> identifies an endpoint counted by another server version.</li>
+    <li><code>summarized</code> groups traffic for one database when too many databases were active that hour or day to retain per-database endpoint counts. Project totals still include every endpoint.</li>
+</ul>
+<p>With fewer than 20 timed requests, <code>p95Ms</code> returns <code>0</code>. Use <code>avgMs</code> with <code>latencySamples</code> instead. Live streams stay open, so they have no response time.</p>
+<p>For the older per-area totals, see <code>endpoints</code> grouped by <code>endpointGroup</code>.</p>
 <CodeSnippet Title="Request: 24-hour database analytics" Language="Shell" Code="@OperationsSnippets.S05" Id="operations-code-05" />
 <CodeSnippet Title="Response: ProjectAnalytics" Language="JSON" Code="@OperationsSnippets.S06" Id="operations-code-06" />
 

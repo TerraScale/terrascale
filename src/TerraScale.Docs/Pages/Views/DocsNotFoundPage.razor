@@ -1,15 +1,14 @@
 <StatusPage Class="docs-not-found"
-            Tone="@DashboardTones.Info"
-            Icon="Search"
-            Title="Documentation page not found"
-            Description="@DescriptionText"
+            Tone="@DashboardTones.Warn"
+            Title="Page not found"
+            Description="Search the docs or choose a guide below."
             PrimaryHref="@DashboardUrls.Docs"
             PrimaryLabel="Docs overview"
             SecondaryHref="/docs/quickstart"
             SecondaryLabel="Read quickstart">
     @if (MissingSlug is { Length: > 0 })
     {
-        <p class="docs-not-found-path">Requested path: <code>/docs/@MissingSlug</code></p>
+        <p class="docs-not-found-path">Requested path: <code style="overflow-wrap: anywhere; white-space: normal">/docs/@MissingSlug</code></p>
     }
     <div class="docs-not-found-search">
         <button type="button" class="ts-btn ts-btn-secondary ts-btn-sm" data-on:click="@DocsNav.OpenSearch">
@@ -32,9 +31,4 @@
 @code {
     [Parameter]
     public string? MissingSlug { get; set; }
-
-    private string DescriptionText =>
-        MissingSlug is { Length: > 0 }
-            ? "No documentation guide matches that address. Search the docs or jump to one of the core guides below."
-            : "The requested documentation page does not exist. Search the docs or start from the overview.";
 }

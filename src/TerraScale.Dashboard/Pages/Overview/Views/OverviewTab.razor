@@ -100,7 +100,9 @@
             }
             else if (Model.ActivityError is { } activityError)
             {
-                <ErrorBanner Error="@activityError" Id="overview-activity-error" />
+                <ErrorBanner Error="@activityError" Id="overview-activity-error">
+                    <button type="button" class="ts-btn ts-btn-secondary ts-btn-sm" data-on:click="@DashboardNav.Retry">Retry</button>
+                </ErrorBanner>
             }
             else if (Model.Activity.Count == 0)
             {

@@ -65,13 +65,7 @@ else
             data-doc-updated="@updatedText"
             data-doc-json="@rawJson">
             <td class="ts-nowrap">
-                <div class="ts-media ts-explorer-id">
-                    <code class="mono" title="@doc.Id">@ShortId(doc.Id)</code>
-                    <button type="button" class="ts-btn ts-btn-ghost ts-btn-sm btn btn-ghost btn-sm copy-btn" data-copy="@doc.Id" aria-label="@($"Copy document id {doc.Id}")">
-                        @UiIcons.Svg("Copy", 13)
-                        <span class="sr-only" data-copy-label>Copy ID</span>
-                    </button>
-                </div>
+                <ExplorerDocumentId DocumentId="@doc.Id" />
             </td>
             @foreach (var column in Columns)
             {
@@ -170,8 +164,6 @@ else
         var next = string.Equals(State.Sort, $"-{field}", StringComparison.Ordinal) ? field : $"-{field}";
         return $"const f = document.getElementById('explorer-query'); if (f) {{ f.elements.sort.value = {DashboardJson.JsString(next)}; f.requestSubmit(); }}";
     }
-
-    private static string ShortId(string id) => id.Length > 14 ? $"{id[..6]}…{id[^7..]}" : id;
 
     private static string CellClass(JsonElement element) => element.ValueKind switch
     {

@@ -64,7 +64,9 @@
                                CloseOnSuccess="true"
                                SubmitExpression="@($"{OpenScopesWhenEmpty}; {KeysRoutes.SubmitWithScope(Model.CreateApiKeyUrl)}")">
                     <ChildContent>
-                        <div class="ts-keys-form-body" data-scope-picker data-on:change="@($"{SyncScopeCount}; {KeysRoutes.SyncDialogScript}")">
+                        <div class="ts-keys-form-body" data-scope-picker
+                             data-on:reset__window="if (evt.target === el.closest('form')) queueMicrotask(() => el.dispatchEvent(new Event('change')))"
+                             data-on:change="@($"{SyncScopeCount}; {KeysRoutes.SyncDialogScript}")">
                             @if (Model.UnverifiedEmail is { } unverified)
                             {
                                 <div class="ts-callout ts-callout-warn" id="keys-api-unverified">
@@ -83,7 +85,7 @@
                                     @foreach (var option in KeysRoutes.ExpiryChipOptions)
                                     {
                                         var selected = string.Equals(option.Value, KeysRoutes.DefaultExpiryDays, StringComparison.Ordinal);
-                                        <button type="button" class="ts-keys-expiry-chip" data-expiry="@option.Value" data-preserve-attr="aria-pressed" aria-pressed="@(selected ? "true" : "false")" data-on:click="@KeysRoutes.SelectExpiryScript">@option.ShortLabel</button>
+                                        <button type="button" class="ts-keys-expiry-chip" aria-label="@option.Label" data-expiry="@option.Value" data-preserve-attr="aria-pressed" aria-pressed="@(selected ? "true" : "false")" data-on:click="@KeysRoutes.SelectExpiryScript">@option.ShortLabel</button>
                                     }
                                 </div>
                                 <select id="keys-api-expiry" class="sr-only" name="expiresInDays" tabindex="-1">
@@ -229,7 +231,7 @@
                         </button>
                     }
                 </div>
-                <button type="button" class="ts-btn ts-btn-ghost btn btn-ghost" data-slideover-open="@KeysRoutes.ApiKeyFormId" aria-haspopup="dialog" aria-controls="@KeysRoutes.ApiKeyFormId">
+                <button type="button" class="ts-btn ts-btn-ghost btn btn-ghost" data-slideover-open="@KeysRoutes.ApiKeyFormId" aria-haspopup="dialog" aria-controls="@KeysRoutes.ApiKeyFormId" data-on:click="document.getElementById('keys-api-more').open = true">
                     @UiIcons.Svg("SlidersHorizontal", 15) <span>Configure custom scopes</span>
                 </button>
             </section>
@@ -271,12 +273,13 @@
                     <div class="ts-keys-filters" role="group" aria-label="Filter by status or access">
                         <button type="button" class="ts-keys-filter-chip" aria-pressed="true" data-attr:aria-pressed="$_keysStatus === 'all' ? 'true' : 'false'" data-on:click="$_keysStatus = 'all'"><span>All</span><span class="ts-keys-filter-n">@DashboardFormat.Count(Model.ApiKeys.Count)</span></button>
                         <button type="button" class="ts-keys-filter-chip is-ok" aria-pressed="false" data-attr:aria-pressed="$_keysStatus === 'active' ? 'true' : 'false'" data-on:click="$_keysStatus = 'active'"><span>Active</span><span class="ts-keys-filter-n">@DashboardFormat.Count(activeKeysCount)</span></button>
-                        <button type="button" class="ts-keys-filter-chip is-warn" aria-pressed="false" data-attr:aria-pressed="$_keysStatus === 'expiring' ? 'true' : 'false'" data-on:click="$_keysStatus = 'expiring'"><span>Expiring</span><span class="ts-keys-filter-n">@DashboardFormat.Count(expiringSoonCount)</span></button>
+                        <button type="button" class="ts-keys-filter-chip is-warn" title="Expires within 14 days" aria-pressed="false" data-attr:aria-pressed="$_keysStatus === 'expiring' ? 'true' : 'false'" data-on:click="$_keysStatus = 'expiring'"><span>Expiring</span><span class="ts-keys-filter-n">@DashboardFormat.Count(expiringSoonCount)</span></button>
+                        <button type="button" class="ts-keys-filter-chip" aria-pressed="false" data-attr:aria-pressed="$_keysStatus === 'expired' ? 'true' : 'false'" data-on:click="$_keysStatus = 'expired'"><span>Expired</span><span class="ts-keys-filter-n">@DashboardFormat.Count(expiredKeysCount)</span></button>
                         <button type="button" class="ts-keys-filter-chip is-warn" aria-pressed="false" data-attr:aria-pressed="$_keysStatus === 'admin' ? 'true' : 'false'" data-on:click="$_keysStatus = 'admin'"><span>Admin</span><span class="ts-keys-filter-n">@DashboardFormat.Count(adminKeysCount)</span></button>
                     </div>
                     <div class="table-filter-field ts-table-filter-field ts-keys-search" id="keys-filter" role="search">
                         <span class="table-filter-icon ts-table-filter-icon" aria-hidden="true">@UiIcons.Svg("Search", 15)</span>
-                        <input class="ts-input input ts-table-filter-input" type="search" placeholder="Search name, permission or tenant" autocomplete="off" spellcheck="false" aria-label="Filter API keys" aria-controls="keys-api-table" data-bind="@KeysFilter" data-on:keydown="@ClearSearchOnEscape" data-ignore-morph />
+                        <input class="ts-input input ts-table-filter-input" type="search" placeholder="Search keys, scopes or tenants" autocomplete="off" spellcheck="false" aria-label="Search by key name, key ID, permission or tenant" aria-controls="keys-api-table" data-bind="@KeysFilter" data-on:keydown="@ClearSearchOnEscape" data-ignore-morph />
                         <button type="button" class="ts-table-filter-clear" style="display: none" aria-label="Clear search" data-show="@($"${KeysFilter}.trim().length > 0")" data-on:click="@ClearSearchExpression">@UiIcons.Svg("X", 14)</button>
                     </div>
                 </div>
@@ -363,7 +366,7 @@
                                         }
                                         else
                                         {
-                                            <form method="post" action="@Model.RotateApiKeyUrl" data-indicator="@Model.Busy("rotate-key", key.Id)" data-on:submit__prevent="@ConsoleActions.ConfirmSubmit(Model.RotateApiKeyUrl, "You get a new secret, shown once. The current secret stops working immediately, so every client still using it fails until you deploy the new one. Scopes and expiry stay the same.", "Rotate this API key?", "Rotate key", target: key.Name, targetKind: "API key", busyLabel: "Rotating key…")">
+                                            <form method="post" action="@Model.RotateApiKeyUrl" data-indicator="@Model.Busy("rotate-key", key.Id)" data-on:submit__prevent="@ConsoleActions.ConfirmSubmit(Model.RotateApiKeyUrl, "You get a new secret, shown once. The current secret and all tenant tokens issued by this key stop working immediately. Update every client with the new secret. Permissions, tenant access and expiry stay the same.", "Rotate this API key?", "Rotate key", target: key.Name, targetKind: "API key", busyLabel: "Rotating key…")">
                                                 <input type="hidden" name="keyId" value="@key.Id" />
                                                 <SubmitButton Busy="@Model.Busy("rotate-key", key.Id)" Variant="ghost" Size="sm" AriaLabel="@($"Rotate API key {key.Name}")">Rotate</SubmitButton>
                                             </form>
@@ -372,7 +375,7 @@
                                         {
                                             <KeyTenantsDrawer Model="@Model" Key="@key" />
                                         }
-                                        <form method="post" action="@Model.RevokeApiKeyUrl" data-indicator="@Model.Busy("revoke-key", key.Id)" data-on:submit__prevent="@ConsoleActions.ConfirmSubmit(Model.RevokeApiKeyUrl, "Every client using this key stops working immediately. This cannot be undone.", "Revoke this API key?", "Revoke key", target: key.Name, targetKind: "API key", busyLabel: "Revoking key…")">
+                                        <form method="post" action="@Model.RevokeApiKeyUrl" data-indicator="@Model.Busy("revoke-key", key.Id)" data-on:submit__prevent="@ConsoleActions.ConfirmSubmit(Model.RevokeApiKeyUrl, "This key and all tenant tokens it issued stop working immediately. This cannot be undone.", "Revoke this API key?", "Revoke key", target: key.Name, targetKind: "API key", busyLabel: "Revoking key…")">
                                             <input type="hidden" name="keyId" value="@key.Id" />
                                             <SubmitButton Busy="@Model.Busy("revoke-key", key.Id)" Variant="danger" Size="sm" AriaLabel="@($"Revoke API key {key.Name}")">Revoke</SubmitButton>
                                         </form>
@@ -412,7 +415,7 @@
 
     private const string KeysNoMatches =
         "($_keysFilter.trim().length > 0 || $_keysStatus !== 'all') "
-        + "&& ![...document.querySelectorAll('#keys-api-table tbody tr')].some(row => "
+        + "&& ![...document.querySelectorAll('#keys-api-table tr[data-key-id]')].some(row => "
         + "(!$_keysFilter.trim() || (row.dataset.filterText || '').includes($_keysFilter.trim().toLowerCase())) "
         + "&& ($_keysStatus === 'all' || (row.dataset.statusTags || '').split(' ').includes($_keysStatus)))";
 

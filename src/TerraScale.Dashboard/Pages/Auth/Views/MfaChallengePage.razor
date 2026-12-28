@@ -12,7 +12,7 @@ else
             <AuthForm Action="@DashboardUrls.LoginMfa" Next="@Model.Next">
                 <ErrorBanner Error="@Model.Error" FocusOnError="true" />
                 <div class="ts-stack stack" data-signals="{_recovery: false}">
-                    <div data-effect="@Wording">
+                    <div data-init="el.querySelector('#mfa-code').inputMode = 'numeric'" data-effect="@Wording">
                         <FormField Label="@AppLabel" For="mfa-code" Required="true" Hint="@AppHint" Error="@CodeError">
                             <OtpCodeInput Id="mfa-code" Name="code" Autofocus="@(Model.Error is null)" AllowRecoveryCode="true" Invalid="@(CodeError is not null)" DescribedBy="@(CodeError is null ? "mfa-code-hint" : "mfa-code-error mfa-code-hint")" RequiredMessage="Enter the 6 digits from your app, or a recovery code." IncompleteMessage="Enter 6 digits, or a recovery code like ABCD-EFGH." />
                         </FormField>
@@ -30,7 +30,7 @@ else
     [Parameter, EditorRequired]
     public MfaChallengePageModel Model { get; set; } = default!;
 
-    private const string AppLabel = "Code from your authenticator app";
+    private const string AppLabel = "6-digit code from your authenticator app";
 
     private const string AppHint = "The app shows a new code every 30 seconds.";
 

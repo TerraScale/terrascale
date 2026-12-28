@@ -50,6 +50,22 @@
                 <p class="ts-hint">@(Incoming(transfer) ? $"{transfer.FromName} {TransferRoutes.RoleLabel(transfer.PreviousOwnerRole).ToLowerInvariant()} after the move." : (transfer.PreviousOwnerRole == PreviousOwnerRoles.Leave ? "You leave the project after the move." : $"You stay in the project as {transfer.PreviousOwnerRole} after the move."))</p>
             </div>
 
+            @if (transfer.State == "scheduled" && transfer.RescheduleReason?.StartsWith("no_room:", StringComparison.Ordinal) == true)
+            {
+                <div class="ts-callout ts-callout-warn" role="status" id="transfer-no-room">
+                    <span class="ts-callout-icon" aria-hidden="true">@UiIcons.Svg("AlertTriangle", 18)</span>
+                    <div class="ts-callout-body"><p class="ts-callout-text">The switch is waiting: the project no longer fits the receiver's plan. Nothing moved and the project keeps working. The email about it says what is missing. TerraScale tries again every few minutes; if there is still no room when the offer ends or a day after the hold, whichever is later, the transfer is cancelled and the project stays with the sender.</p></div>
+                </div>
+            }
+
+            @if (transfer.State == "pending" && transfer.RescheduleReason?.StartsWith("grew:", StringComparison.Ordinal) == true)
+            {
+                <div class="ts-callout ts-callout-warn" role="status" id="transfer-grew">
+                    <span class="ts-callout-icon" aria-hidden="true">@UiIcons.Svg("AlertTriangle", 18)</span>
+                    <div class="ts-callout-body"><p class="ts-callout-text">The project grew during the hold, and taking it now costs more than when the offer was accepted. Nothing moved. @(Incoming(transfer) ? "Review the updated plan limits before accepting again." : "The recipient needs to review the updated plan limits and accept again.") The hold restarts on acceptance.</p></div>
+                </div>
+            }
+
             @if (Model.Review is { } review)
             {
                 var c = review.Contents;
@@ -174,22 +190,6 @@
                 </form>
             }
 
-            @if (transfer.State == "scheduled" && transfer.RescheduleReason?.StartsWith("no_room:", StringComparison.Ordinal) == true)
-            {
-                <div class="ts-callout ts-callout-warn" role="status" id="transfer-no-room">
-                    <span class="ts-callout-icon" aria-hidden="true">@UiIcons.Svg("AlertTriangle", 18)</span>
-                    <div class="ts-callout-body"><p class="ts-callout-text">The switch is waiting: the project no longer fits the receiver's plan. Nothing moved and the project keeps working. The email about it says what is missing. TerraScale tries again every few minutes; if there is still no room when the offer ends or a day after the hold, whichever is later, the transfer is cancelled and the project stays with the sender.</p></div>
-                </div>
-            }
-
-            @if (transfer.State == "pending" && transfer.RescheduleReason?.StartsWith("grew:", StringComparison.Ordinal) == true)
-            {
-                <div class="ts-callout ts-callout-warn" role="status" id="transfer-grew">
-                    <span class="ts-callout-icon" aria-hidden="true">@UiIcons.Svg("AlertTriangle", 18)</span>
-                    <div class="ts-callout-body"><p class="ts-callout-text">The project grew during the hold, and taking it now costs more than when the offer was accepted. Nothing moved. Check the plan numbers below and accept again if you still want it; the hold starts again from that moment.</p></div>
-                </div>
-            }
-
             @if (transfer.State == "completed" && transfer.LaggingRegions is { Count: > 0 } lagging)
             {
                 <div class="ts-callout ts-callout-warn" role="status" id="transfer-lagging">
@@ -229,7 +229,7 @@ else
                         PrimaryHref="@DashboardUrls.AppHome"
                         PrimaryLabel="Back to projects">
                 <div class="ts-stack-xs">
-                    <p class="ts-hint">Signed in as <span class="mono ts-break">@Model.User.Email</span>. If the offer went to another address, sign in with that account.</p>
+                    <p class="ts-hint">Signed in as <span class="mono ts-break">@Model.User.Email</span></p>
                     <form method="post" action="@DashboardUrls.Logout">
                         <input type="hidden" name="next" value="@TransferRoutes.ReviewUrl(Model.TransferId)" />
                         <button type="submit" class="ts-btn ts-btn-secondary ts-btn-sm btn btn-secondary btn-sm">Switch account</button>

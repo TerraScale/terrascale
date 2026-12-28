@@ -36,7 +36,13 @@ internal static partial class FunctionsViewModel
 
     private static async ValueTask<FunctionsViewData> CodeAsync(TerraScaleClient client, string projectId, FunctionDetail detail, string environment, CancellationToken cancellationToken)
     {
-        if (await VersionToShowAsync(client, projectId, detail, environment, cancellationToken) is not { } shown)
+        var selection = await VersionToShowAsync(client, projectId, detail, environment, cancellationToken);
+        if (selection.Error is { } error)
+        {
+            return error;
+        }
+
+        if (selection.Id is not { } shown)
         {
             return new CodeData(null, null, null);
         }
@@ -44,33 +50,41 @@ internal static partial class FunctionsViewModel
         var versionTask = client.Functions.GetVersionAsync(projectId, detail.Name, shown, cancellationToken);
         var sourcesTask = client.Functions.GetSourcesAsync(projectId, detail.Name, shown, cancellationToken);
         await Task.WhenAll(versionTask, sourcesTask);
-        var version = await versionTask switch
+        return await versionTask switch
         {
-            FunctionVersionDetail found => Summary(found),
-            ApiFailure => null,
-        };
-        return await sourcesTask switch
-        {
-            FunctionSources sources => new CodeData(version, sources, null),
-            ApiFailure failure => new CodeData(version, null, DashboardErrorMapper.Map(failure)),
+            ApiFailure failure => new ViewFailed(DashboardErrorMapper.Map(failure)),
+            FunctionVersionDetail version => await sourcesTask switch
+            {
+                FunctionSources sources => new CodeData(Summary(version), sources, null),
+                ApiFailure failure => new CodeData(Summary(version), null, DashboardErrorMapper.Map(failure)),
+            },
         };
     }
 
-    private static async ValueTask<string?> VersionToShowAsync(TerraScaleClient client, string projectId, FunctionDetail detail, string environment, CancellationToken cancellationToken)
+    private static async ValueTask<(string? Id, ViewFailed? Error)> VersionToShowAsync(TerraScaleClient client, string projectId, FunctionDetail detail, string environment, CancellationToken cancellationToken)
     {
         if (detail.Environments.FirstOrDefault(state => string.Equals(state.Environment, environment, StringComparison.Ordinal))?.Active is { } active)
         {
-            return active.Id;
+            return (active.Id, null);
         }
 
-        return ItemsOf(await client.Functions.ListVersionsAsync(projectId, detail.Name, null, 1, cancellationToken)) is [{ } latest, ..] ? latest.Id : null;
+        return await client.Functions.ListVersionsAsync(projectId, detail.Name, null, 1, cancellationToken) switch
+        {
+            ItemPage<FunctionVersionSummary> page => (page.Items.Count > 0 ? page.Items[0].Id : null, null),
+            ApiFailure failure => (null, new ViewFailed(DashboardErrorMapper.Map(failure))),
+        };
     }
 
     private static async ValueTask<FunctionsViewData> TestViewAsync(
         TerraScaleClient client, string projectId, FunctionDetail detail, string environment, WorkspaceView view, CancellationToken cancellationToken)
     {
         var asked = view[FunctionsRoutes.VersionQuery];
-        var shown = asked.Length > 0 ? asked : await VersionToShowAsync(client, projectId, detail, environment, cancellationToken);
+        (string? shown, ViewFailed? error) = asked.Length > 0 ? (asked, null) : await VersionToShowAsync(client, projectId, detail, environment, cancellationToken);
+        if (error is not null)
+        {
+            return error;
+        }
+
         if (shown is null)
         {
             return new TestData(null, [], string.Empty, "{}");
@@ -80,15 +94,16 @@ internal static partial class FunctionsViewModel
         var selected = view[FunctionsRoutes.InvocationQuery];
         var invocationTask = selected.Length > 0 ? client.Functions.GetInvocationAsync(projectId, detail.Name, selected, cancellationToken) : null;
         await Task.WhenAll(new Task?[] { versionTask, invocationTask }.OfType<Task>());
-        var sample = invocationTask is null ? null : await invocationTask switch
-        {
-            FunctionInvocationDetail invocation => invocation,
-            ApiFailure => null,
-        };
         return await versionTask switch
         {
-            FunctionVersionDetail version => new TestData(Summary(version), HandlersOf(version.Manifest), sample?.Handler ?? view["handler"], sample is null ? "{}" : Indent(sample.Event)),
             ApiFailure failure => new ViewFailed(DashboardErrorMapper.Map(failure)),
+            FunctionVersionDetail version => invocationTask is null
+                ? new TestData(Summary(version), HandlersOf(version.Manifest), view["handler"], "{}")
+                : await invocationTask switch
+                {
+                    FunctionInvocationDetail sample => new TestData(Summary(version), HandlersOf(version.Manifest), sample.Handler, Indent(sample.Event)),
+                    ApiFailure failure => new ViewFailed(DashboardErrorMapper.Map(failure)),
+                },
         };
     }
 
@@ -110,21 +125,16 @@ internal static partial class FunctionsViewModel
         var selected = view[FunctionsRoutes.InvocationQuery];
         var detailTask = selected.Length > 0 ? client.Functions.GetInvocationAsync(projectId, name, selected, cancellationToken) : null;
         await Task.WhenAll(new Task?[] { listTask, detailTask }.OfType<Task>());
-        var page = await listTask switch
+        return await listTask switch
         {
-            ItemPage<FunctionInvocationSummary> found => found,
-            ApiFailure => new ItemPage<FunctionInvocationSummary>([], null),
-        };
-        var (items, next) = (page.Items, page.NextCursor);
-        if (detailTask is null)
-        {
-            return new InvocationsData(items, next, filter, null, null);
-        }
-
-        return await detailTask switch
-        {
-            FunctionInvocationDetail detail => new InvocationsData(items, next, filter, detail, null),
-            ApiFailure failure => new InvocationsData(items, next, filter, null, DashboardErrorMapper.Map(failure)),
+            ApiFailure failure => new ViewFailed(DashboardErrorMapper.Map(failure)),
+            ItemPage<FunctionInvocationSummary> page => detailTask is null
+                ? new InvocationsData(page.Items, page.NextCursor, filter, null, view["cursor"])
+                : await detailTask switch
+                {
+                    FunctionInvocationDetail detail => new InvocationsData(page.Items, page.NextCursor, filter, detail, view["cursor"]),
+                    ApiFailure failure => new ViewFailed(DashboardErrorMapper.Map(failure)),
+                },
         };
     }
 
@@ -145,17 +155,17 @@ internal static partial class FunctionsViewModel
         var selected = view[FunctionsRoutes.VersionQuery];
         var detailTask = selected.Length > 0 ? client.Functions.GetVersionAsync(projectId, name, selected, cancellationToken) : null;
         await Task.WhenAll(new Task?[] { listTask, detailTask }.OfType<Task>());
-        var page = await listTask switch
+        return await listTask switch
         {
-            ItemPage<FunctionVersionSummary> found => found,
-            ApiFailure => new ItemPage<FunctionVersionSummary>([], null),
+            ApiFailure failure => new ViewFailed(DashboardErrorMapper.Map(failure)),
+            ItemPage<FunctionVersionSummary> page => detailTask is null
+                ? new VersionsData(page.Items, page.NextCursor, null, view["cursor"])
+                : await detailTask switch
+                {
+                    FunctionVersionDetail detail => new VersionsData(page.Items, page.NextCursor, detail, view["cursor"]),
+                    ApiFailure failure => new ViewFailed(DashboardErrorMapper.Map(failure)),
+                },
         };
-        var detail = detailTask is null ? null : await detailTask switch
-        {
-            FunctionVersionDetail found => found,
-            ApiFailure => null,
-        };
-        return new VersionsData(page.Items, page.NextCursor, detail);
     }
 
     private static async ValueTask<FunctionsViewData> SettingsAsync(TerraScaleClient client, string projectId, CancellationToken cancellationToken) =>

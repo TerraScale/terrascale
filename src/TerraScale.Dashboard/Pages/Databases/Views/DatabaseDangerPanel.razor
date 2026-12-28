@@ -10,6 +10,10 @@
                     @if (Model.CanEditSchema)
                     {
                         <SubmitButton Busy="@Model.Busy("evict-danger", Detail.Name)" Class="btn btn-secondary btn-sm" Disabled="@(!DatabasesModel.CanEvict(Detail.Storage))" Title="@Detail.EvictHint">Move to cold storage</SubmitButton>
+                        @if (Detail.EvictHint is { } hint)
+                        {
+                            <p class="ts-hint">@hint</p>
+                        }
                     }
                     else
                     {

@@ -50,6 +50,8 @@ public sealed record SetupModel(
     bool EmailVerified,
     bool PlatformOwner)
 {
+    public DashboardError? ProvidersError { get; init; }
+
     public IReadOnlyList<PaymentProviderInfo> Providers { get; init; } = [];
 
     public IReadOnlyList<PaymentProviderInfo> ProvidersFor(string planSlug) =>
@@ -134,7 +136,7 @@ public sealed record SetupModel(
 
     public IReadOnlyList<SetupStepState> Steps =>
     [
-        new(SetupStep.Plan, 1, "Choose a plan", PlanDone ? (SubscriptionStalled ? EffectivePlanName : SelectedPlanName) : null, PlanDone, true, UrlFor(SetupStep.Plan)),
+        new(SetupStep.Plan, 1, "Choose a plan", PlanDone ? (EntitlementPending ? $"{EffectivePlanName} · {SelectedPlanName} pending" : EffectivePlanName) : null, PlanDone, true, UrlFor(SetupStep.Plan)),
         new(SetupStep.Project, 2, "Create your project", Project?.Name, ProjectDone, PlanDone, UrlFor(SetupStep.Project)),
         new(SetupStep.Database, 3, "Create a database", Database is { } database ? $"{database.Name} · {RegionCodes(database.Regions)}" : null, DatabaseDone, ProjectDone, UrlFor(SetupStep.Database)),
         new(SetupStep.Review, 4, "Summary and next steps", null, DatabaseDone && Step == SetupStep.Review, DatabaseDone, UrlFor(SetupStep.Review)),
@@ -145,15 +147,19 @@ public sealed record SetupModel(
             step,
             ProjectId,
             step == SetupStep.Plan && !CarriesCheckout ? null : ChosenPlan,
-            step == SetupStep.Review ? Database?.Name : null,
+            Database?.Name,
             CarriesCheckout ? SetupRoutes.CheckoutSuccess : null);
 
     public static string ProjectActionUrl => SetupRoutes.ActionUrl("project", null);
 
     public string DatabaseActionUrl => SetupRoutes.ActionUrl("database", ProjectId);
 
-    public string PollUrl => DashboardTabs.FragmentUrl(SetupRoutes.Key, null)
-        + $"?{SetupRoutes.StepQuery}=plan&{SetupRoutes.PlanQuery}={Uri.EscapeDataString(SelectedPlan)}&{SetupRoutes.CheckoutQuery}={SetupRoutes.CheckoutSuccess}";
+    public string PollUrl => WorkspaceExpressions.WithQuery(
+        DashboardTabs.FragmentUrl(SetupRoutes.Key, ProjectId),
+        (SetupRoutes.StepQuery, SetupRoutes.StepName(SetupStep.Plan)),
+        (SetupRoutes.PlanQuery, SelectedPlan),
+        (SetupRoutes.DatabaseQuery, Database?.Name),
+        (SetupRoutes.CheckoutQuery, SetupRoutes.CheckoutSuccess));
 
     public string OverviewUrl => DashboardTabs.PageUrl(DashboardTabs.DefaultKey, ProjectId);
 
@@ -197,7 +203,7 @@ public sealed record SetupModel(
 
         if (PaymentIncomplete)
         {
-            return new(plan, SetupPlanAction.Billing, "Finish payment in Billing", null, DashboardTones.Muted, "Stripe is still waiting for your first payment. Finish or cancel it in Billing before choosing another plan.", selected);
+            return new(plan, SetupPlanAction.Billing, "Finish payment in Billing", null, DashboardTones.Muted, "Finish or cancel your first payment in Billing before choosing another plan.", selected);
         }
 
         if (HasLiveSubscription)
@@ -211,13 +217,13 @@ public sealed record SetupModel(
                     PaidVerified ? $"Continue with {plan.Name}" : "Finish payment in Billing",
                     BillingRoutes.StatusText(Subscription.Status),
                     BillingRoutes.StatusTone(Subscription.Status),
-                    pastDue ? "Paid limits stay active while Stripe retries payment. Update your payment method in Billing." : null,
+                    pastDue ? "Paid limits stay active during payment retries. Update your payment method in Billing." : null,
                     selected,
                     pastDue ? BillingUrl : null,
                     pastDue ? "Open Billing" : null);
             }
 
-            return new(plan, SetupPlanAction.Billing, "Change plan in Billing", null, DashboardTones.Muted, "Plan changes for an existing subscription happen in the Stripe billing portal.", selected);
+            return new(plan, SetupPlanAction.Billing, "Change plan in Billing", null, DashboardTones.Muted, "Manage your existing plan in Billing.", selected);
         }
 
         if (Subscription?.CheckoutBlockedReason == ApiErrorCodes.SubscriptionExists)
@@ -226,7 +232,8 @@ public sealed record SetupModel(
         }
 
         var hasProviderForPlan = ProvidersFor(plan.Slug).Count > 0;
-        var unavailable = !AnyProviderEnabled ? BillingRoutes.StripeMissing
+        var unavailable = ProvidersError is not null ? "Retry loading payment methods to start checkout."
+            : !AnyProviderEnabled ? BillingRoutes.StripeMissing
             : SubscriptionError is not null ? "Your subscription could not be checked. Retry before starting checkout."
             : Subscription?.CheckoutBlockedReason == BillingFailures.SharedCustomerCode ? "Contact support to resolve a shared billing customer before checkout."
             : Subscription?.CheckoutBlocked == true && Subscription.CheckoutBlockedReason != ApiErrorCodes.EmailUnverified ? "Checkout is currently unavailable for this account."
@@ -242,6 +249,6 @@ public sealed record SetupModel(
             return new(plan, SetupPlanAction.Unavailable, $"Choose {plan.Name}", null, DashboardTones.Muted, "Verify your email address first, so that receipts and payment alerts reach you.", selected);
         }
 
-        return new(plan, SetupPlanAction.Checkout, $"Continue to checkout", selected && AwaitingPayment ? "Confirming payment" : null, DashboardTones.Info, null, selected);
+        return new(plan, SetupPlanAction.Checkout, $"Continue to checkout", null, DashboardTones.Info, null, selected);
     }
 }

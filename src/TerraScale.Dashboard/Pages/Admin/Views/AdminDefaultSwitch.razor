@@ -34,7 +34,7 @@
         busyLabel: Gate.DefaultEnabled ? "Turning off…" : "Turning on…");
 
     internal static bool StopsRunningWork(string key) =>
-        key is PlatformGates.Apps or PlatformGates.Containers or PlatformGates.Registry;
+        key is PlatformGates.Apps or PlatformGates.Functions or PlatformGates.Containers or PlatformGates.Registry;
 
     private string Effect
     {

@@ -33,7 +33,7 @@
 
             <div class="ts-stack-sm" data-on:input="document.getElementById('col-quick-field-name').setCustomValidity('')">
                 <div class="ts-stack-sm">
-                    <span class="ts-label">Start with fields (optional)</span>
+                    <span class="ts-label" data-text="$_createColMode === 'Schema' ? 'Start with at least one field' : 'Start with fields (optional)'">Start with fields (optional)</span>
                     <div class="grid-2">
                         <FormField Label="Field name" For="col-quick-field-name">
                             <input class="ts-input input mono" id="col-quick-field-name" placeholder="email_address" maxlength="63" data-on:keydown="if (evt.key === 'Enter' && !evt.isComposing) { evt.preventDefault(); document.getElementById('col-add-field').click(); }" data-bind="_quickFieldName" autocomplete="off" spellcheck="false" />
@@ -64,7 +64,7 @@
                                 Label="Initial fields (JSON)"
                                 Rows="7"
                                 Placeholder="@FieldsPlaceholder"
-                                Hint="Optional. Schema collections need at least one field. Press Enter after a field name to add it. You can add, change and remove fields in the editor afterwards." />
+                                Hint="Press Enter after a field name to add it. You can add, change and remove fields in the editor afterwards." />
             </div>
         </fieldset>
         <p class="ts-hint" data-show="$_createColMode === 'Schemaless'" style="display: none">Schemaless collections accept any JSON document and can't declare fields. You can still add indexes and relations.</p>

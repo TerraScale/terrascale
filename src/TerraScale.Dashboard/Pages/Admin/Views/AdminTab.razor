@@ -1,8 +1,8 @@
 @inject TimeProvider Clock
 <ConsolePage Class="admin-gates" data-section="gates">
-    <PageHeader Title="Admin" Count="@GatesCount" Noun="@GateNoun" Id="admin-header">
+    <PageHeader Title="Admin" Count="@(Model.ShowAudit ? null : GatesCount)" Noun="@GateNoun" Id="admin-header">
         <Actions>
-            @if (!Model.Denied && Model.Error is null && Model.SelectedKey.Length > 0)
+            @if (!Model.Denied && (Model.ShowAudit || Model.SelectedKey.Length > 0))
             {
                 <a href="@AdminTabModel.Page(owner: Model.LookupOwner)" data-on:click="@AdminTabModel.Navigate(owner: Model.LookupOwner)" class="ts-btn ts-btn-ghost ts-btn-sm btn btn-ghost btn-sm">
                     @UiIcons.Svg("ArrowLeft", 14)
@@ -13,7 +13,7 @@
             {
                 <a href="@Model.AuditUrl" data-on:click="@DashboardNav.Page" class="ts-btn ts-btn-ghost ts-btn-sm btn btn-ghost btn-sm">
                     @UiIcons.Svg("Activity", 14)
-                    <span>Gate audit log</span>
+                    <span>Admin audit log</span>
                 </a>
             }
         </Actions>
@@ -24,7 +24,11 @@
     }
     else if (Model.Error is { } error)
     {
-        <ErrorBanner Error="@error" RetryUrl="@AdminTabModel.Page(Model.SelectedKey, Model.LookupOwner)" Id="admin-error" />
+        <ErrorBanner Error="@error" RetryUrl="@(Model.ShowAudit ? Model.AuditUrl : AdminTabModel.Page(Model.SelectedKey, Model.LookupOwner))" Id="admin-error" />
+    }
+    else if (Model.ShowAudit)
+    {
+        <AdminRecentChanges Model="@Model" />
     }
     else if (Model.SelectedKey.Length > 0)
     {
@@ -34,7 +38,7 @@
         }
         else
         {
-            <EmptyState Id="admin-gate-missing" Title="Gate not found" Message="Admin manages the eight built-in platform gates. Return to the list to choose one." Icon="ShieldCheck">
+            <EmptyState Id="admin-gate-missing" Title="Gate not found" Message="Choose a platform gate from the list." Icon="ShieldCheck">
                 <a href="@AdminTabModel.Page()" data-on:click="@AdminTabModel.Navigate()" class="ts-btn ts-btn-secondary ts-btn-sm btn btn-secondary btn-sm">All platform gates</a>
             </EmptyState>
         }
@@ -58,7 +62,7 @@
                 <span class="stat-sub ts-stat-sub">@(Model.SavedCount == 0 ? "Built-in defaults" : "Custom defaults active")</span>
             </div>
             <div class="ts-metric-item" id="admin-last-change">
-                <span class="stat-label ts-stat-label">Last gate change</span>
+                <span class="stat-label ts-stat-label">Last admin change</span>
                 <strong class="stat-value ts-stat-value tabular-nums ts-nowrap" title="@LastChangeTitle">@LastChange</strong>
                 <span class="stat-sub ts-stat-sub">@LastChangeBy</span>
             </div>
@@ -74,7 +78,7 @@
                         <span class="ts-callout-message">Registry needs Containers, so owners without a Containers override can’t push images. Turn on Containers or add owner overrides for it.</span>
                     </div>
                 </div>
-                <a href="@AdminTabModel.Page(PlatformGates.Containers)" data-on:click="@AdminTabModel.Navigate(PlatformGates.Containers)" class="ts-btn ts-btn-secondary ts-btn-sm btn btn-secondary btn-sm">Open Containers</a>
+                <a href="@AdminTabModel.Page(PlatformGates.Containers, Model.LookupOwner)" data-on:click="@AdminTabModel.Navigate(PlatformGates.Containers, Model.LookupOwner)" class="ts-btn ts-btn-secondary ts-btn-sm btn btn-secondary btn-sm">Open Containers</a>
             </div>
         }
 

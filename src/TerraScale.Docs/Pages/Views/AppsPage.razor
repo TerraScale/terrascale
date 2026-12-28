@@ -1,4 +1,5 @@
 <h1>Apps</h1>
+<p>Build a C# practice log with a live page and a JSON API. Members log sessions and upload private recordings. A project admin can update the club’s public goal without redeploying.</p>
 <nav class="docs-task-links" aria-label="Guide tasks">
     <a href="#run-locally">Run locally</a>
     <a href="#deploy">Deploy</a>
@@ -6,34 +7,13 @@
     <DocsLink Href="/docs/operations#app-execution-logs">Review app runs</DocsLink>
     <a href="#scheduled-jobs">Schedule a job</a>
     <a href="#rollback">Roll back</a>
+    <a href="#limits">Runtime limits</a>
 </nav>
-<p>Build a practice log in C# with one live page and one JSON endpoint. Everyone can see the club's goal. Each member can log sessions and upload private recordings. A project admin can change the goal without deploying another release.</p>
-
-<p>You can build and run this example locally with <code>ts dev</code>. Hosted deployments require Apps access for your account and project. Containers and the private registry have separate access controls. Using the registry also requires Containers access.</p>
-
-<div class="ts-metric-bar" aria-label="Apps runtime summary">
-    <div class="ts-metric-item">
-        <span class="muted">Runtime</span>
-        <strong>WebAssembly (C#)</strong>
-    </div>
-    <div class="ts-metric-item">
-        <span class="muted">Per-call memory</span>
-        <strong>64 MiB · 100M fuel</strong>
-    </div>
-    <div class="ts-metric-item">
-        <span class="muted">Project capacity</span>
-        <strong>10 apps · 8 releases</strong>
-    </div>
-    <div class="ts-metric-item">
-        <span class="muted">Rate limit</span>
-        <strong>600 req/min per app</strong>
-    </div>
-</div>
-
 <DocsHeadingAnchor Level="2" Id="run-locally" Text="Run the starter locally" />
-<p>Install the .NET 11 SDK and open Bash at the root of the <a href="https://github.com/TerraScale/terrascale">TerraScale repository</a>. Use the repository's <code>./ts</code> script throughout this guide. The <a href="https://github.com/TerraScale/terrascale/releases/tag/csharp-v0.1.0-preview.1">first C# preview</a> predates the owner commands below. Build from the repository for the latest commands. Local development needs no project or API key.</p>
+<p>Install the .NET 11 SDK and open Bash at the root of the <a href="https://github.com/TerraScale/terrascale">TerraScale repository</a>. You can run the starter locally without a project or API key.</p>
 <CodeSnippet Title="Scaffold and start local dev server" Language="Shell" Code="@AppsSnippets.Start" Id="apps-start" />
 <p>Open <code>http://127.0.0.1:5080</code> and vote in the starter poll. Keep the server running: it recompiles saved changes and keeps serving the last good version if a build fails. Local accounts, state and uploads stay in <code>../practice-club/.terrascale-data/</code>.</p>
+<p>Use the repository’s <code>./ts</code> script throughout this guide. The <a href="https://github.com/TerraScale/terrascale/releases/tag/csharp-v0.1.0-preview.1">first C# preview</a> lacks the owner commands used below.</p>
 <div class="ts-callout ts-callout-info">
     <div class="ts-stack-xs">
         <strong>Naming and compiler license</strong>
@@ -152,6 +132,7 @@
 <p>Open <strong>Apps</strong> in your project to check whether you can deploy. If hosting is unavailable, you can still preview your app with <code>ts dev</code>.</p>
 
 <DocsHeadingAnchor Level="2" Id="deploy" Text="Build and deploy" />
+<p>Hosted deployments require Apps access for your account and project. Check the <a href="#limits">runtime limits</a> before deploying.</p>
 <DocsHeadingAnchor Level="3" Id="deploy-preview" Text="Fast preview deploys" />
 <p>For the fastest repeat deployment, run <code>ts deploy --preview</code> from the app directory. Each successful <code>ts dev</code> activation saves <code>bin/preview/app.wasm</code>, and this command uploads that exact component without recompiling. If your latest edit fails to build, the last working preview stays open locally. Fix the edit or restore the matching source before deploying that preview. Include <code>--database</code> and its access level when the app needs project data.</p>
 <p>Before uploading, the CLI checks that the preview still matches your app. It stops with a message when sources changed since the last <code>ts dev</code> build, when a different <code>ts</code> version built it, or when <code>TerraScale/</code> no longer matches the app SDK bundled with <code>ts</code>. Run <code>ts sdk update</code> to refresh <code>TerraScale/</code>, let <code>ts dev</code> rebuild, or run <code>ts deploy</code> to build from source. <code>ts info</code> shows the CLI version, app SDK, preview and remote settings.</p>
@@ -188,6 +169,7 @@
 </ul>
 
 <DocsHeadingAnchor Level="3" Id="container-releases" Text="Container releases and usage" />
+<p>Containers and the private registry have separate access controls. To use the registry, you need access to both.</p>
 <p>In the dashboard, select your project and open <strong>Build → Containers</strong>. Project owners can review each approved service’s region, repository and release history. Compare the requested image with the active image before switching traffic. A rollback creates a new request. The usage totals cover the selected project across its services.</p>
 <p>When the operator enables the private registry for a service, the project owner can push a single-platform OCI layout. Use compressed layers to reduce the first transfer. The CLI checks each layer by digest and skips any already in the repository. Reusing a tag points it at the new image. The previous image remains available by digest.</p>
 <CodeSnippet Title="Upload a worker image and inspect its tags" Language="Shell" Code="@AppsSnippets.Registry" Id="apps-registry-cli" />

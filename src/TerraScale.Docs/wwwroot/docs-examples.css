@@ -63,7 +63,11 @@
     color: var(--ts-ink);
     font-size: var(--ts-t-label);
     line-height: 1.6;
-    white-space: pre;
+    white-space: pre-wrap;
+  }
+
+  .ts-install-code code {
+    overflow-wrap: anywhere;
   }
 
   .ts-install-row .ts-copy-btn {
@@ -456,6 +460,16 @@
     align-items: center;
     gap: 12px;
     margin-top: 2px;
+  }
+
+  @media (max-width: 480px) {
+    .ts-sdk-header-extra .docs-actions {
+      gap: 0 8px;
+    }
+
+    .ts-sdk-header-extra .docs-secondary-link {
+      font-size: var(--ts-t-label);
+    }
   }
 
   .docs-hero-preview {

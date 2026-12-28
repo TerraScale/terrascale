@@ -16,7 +16,7 @@
   })
   const places={
     gru:{name:'São Paulo',coords:[-46.6,-23.5]},
-    sjc:{name:'San Francisco Bay Area',coords:[-121.9,37.4]},
+    sjc:{name:'Bay Area',coords:[-121.9,37.4]},
     fra:{name:'Frankfurt',coords:[8.7,50.1]}
   }
   const regions=Object.keys(places)
@@ -274,8 +274,8 @@
     swap($('#replication'),'Simulated replication','')
     routes(400,40)
     pulse(origin,.86)
-    regions.forEach(r=>state(r,r===origin?'Write here':'Ready',r===origin?'source':'pending'))
-    $('#notice').textContent='Next simulated write from '+places[value].name
+    regions.forEach(r=>state(r,r===origin?'Source':'Ready',r===origin?'source':'pending'))
+    $('#notice').textContent='Write from '+places[value].name+' ('+value.toUpperCase()+')'
     if(hovered){
       const h=hovered
       unpreview()
@@ -328,7 +328,7 @@
     live()
     await wait(380)
     swap($('#replication'),'Simulated · all regions consistent','')
-    $('#notice').textContent='Simulated order committed in '+places[from].name+'. Bookmark '+from+':'+seq+'. All regions consistent. Live query updated. Webhook delivered.'
+    $('#notice').textContent=from.toUpperCase()+' · Write '+seq+' replicated to all regions'
     pickers.forEach(b=>b.disabled=false)
     busy=false
     if(queued){queued=false;await wait(260);write()}

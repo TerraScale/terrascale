@@ -2,7 +2,8 @@
     <JsonCodeEditor Name="json"
                     Id="@InputId"
                     Label="Document JSON"
-                    Rows="12"
+                    Rows="10"
+                    Placeholder="@(SampleJson.Length <= 480 ? SampleJson : "Use Load sample for an example matching this collection.")"
                     Required="true"
                     Hint="@Hint" />
     <div class="row">
@@ -30,13 +31,15 @@
     private string Hint => (Definition.Mode == CollectionMode.Schema
             ? $"Must match the {Definition.Name} schema. "
             : Definition.Mode == CollectionMode.Hybrid
-                ? $"Fields in the {Definition.Name} schema must match it; other fields are free. "
+                ? $"Declared fields must match the {Definition.Name} schema. Extra fields are allowed. "
                 : "Any JSON object. ")
-        + "Leave out id and one is created for you. Load sample fills in an example. Tab indents, Shift+Tab moves on.";
+        + "Omit id to generate one. Tab indents. Shift+Tab leaves the editor.";
 
     private string InputId => $"{State.InsertBodyId(ProjectId)}-input";
 
-    private string SampleJson => ExplorerSamples.For(Definition);
+    private string SampleJson { get; set; } = string.Empty;
+
+    protected override void OnParametersSet() => SampleJson = ExplorerSamples.For(Definition);
 
     private string FillSample =>
         $"const t = document.getElementById({DashboardJson.JsString(InputId)}); if (t) {{ t.value = {DashboardJson.JsString(SampleJson)}; t.dispatchEvent(new Event('input', {{ bubbles: true }})); t.focus(); }}";

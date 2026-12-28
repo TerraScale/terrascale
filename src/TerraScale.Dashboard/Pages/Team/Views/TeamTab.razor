@@ -13,7 +13,7 @@
                 <SlideOverForm Id="team-invite-drawer"
                                FormId="@TeamRoutes.InviteFormId"
                                Title="Invite member"
-                               Description="We email them a link that works for 7 days. Inviting the same email again replaces the old link."
+                               Description="We email a 7-day link that replaces any previous invite to this address."
                                Icon="UserPlus"
                                ContextTitle="What this role can do"
                                TriggerLabel="Invite member"
@@ -34,7 +34,7 @@
                             </FormField>
                             <FormField Label="Role" For="team-invite-role" Hint="Pick the least access they need. You can change it later." Required="true">
                                 <ChildContent>
-                                    <select id="team-invite-role" class="ts-select select" name="role" data-bind="@InviteRoleSignal">
+                                    <select id="team-invite-role" class="ts-select select" name="role" data-bind="@InviteRoleSignal" required>
                                         @foreach (var role in Model.AssignableRoles)
                                         {
                                             <option value="@role" selected="@(role == ProjectRoles.Member)">@RoleLabel(role)</option>
@@ -44,7 +44,7 @@
                             </FormField>
                             <div class="ts-team-invite-note">
                                 @UiIcons.Svg("ShieldCheck", 15)
-                                <p>They must sign in with this exact email address. Keys and apps they create are recorded in the audit log and revoked if you remove them.</p>
+                                <p>They must sign in with this email address. Removing them can revoke API keys and invites and delete OAuth applications and webhooks they created or last changed.</p>
                             </div>
                         </div>
                     </ChildContent>

@@ -6,13 +6,9 @@
      style="display: none"
      data-query="@Query"
      data-show="@($"!${DocsNav.SearchFailedSignal} && ${DocsNav.QuerySignal}.trim().length > 0")"
-     data-class:is-searching="@($"${DocsNav.QuerySignal}.trim() !== el.dataset.query")"
      data-attr:aria-busy="@($"${DocsNav.QuerySignal}.trim() !== el.dataset.query ? 'true' : 'false'")">
-    @if (!HasQuery)
-    {
-        <div class="docs-search-loading" role="status">Searching documentation…</div>
-    }
-    else if (Hits.Count == 0)
+    <div class="docs-search-loading" role="status">Searching documentation…</div>
+    @if (HasQuery && Hits.Count == 0)
     {
         <div class="docs-search-empty">
             <p class="docs-search-empty-title">No documentation matches "@Query"</p>
@@ -20,7 +16,7 @@
             <button type="button" class="ts-btn ts-btn-secondary" data-on:click="@DocsNav.ShowGuides">Clear search and show guides</button>
         </div>
     }
-    else
+    else if (HasQuery)
     {
         <div class="docs-search-summary">
             <span class="tabular-nums">@Hits.Count @(Hits.Count == 1 ? "result" : "results")</span>

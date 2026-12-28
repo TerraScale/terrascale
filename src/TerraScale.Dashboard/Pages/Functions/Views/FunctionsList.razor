@@ -29,7 +29,7 @@
     {
         <ErrorBanner Error="@error" RetryUrl="@Model.PageUrl" />
     }
-    else if (Model.Functions.Count == 0 && !Model.Filter.IsActive)
+    else if (Model.Functions.Count == 0 && !Model.Filter.IsActive && Model.Cursor is null)
     {
             <EmptyState Icon="Zap" Flush="true" Title="No functions yet" Message="Write JavaScript that runs next to your data and call it over HTTPS with an API key.">
                 @if (Model.CanDeploy)
@@ -64,6 +64,7 @@
                 <a class="ts-btn ts-btn-ghost ts-btn-sm" href="@FunctionsRoutes.ListUrl(Model.ProjectId)" data-on:click="@DashboardNav.Page">Show all functions</a>
             </div>
         }
+        <FunctionFilters ProjectId="@Model.ProjectId" List="@Model.Filter" />
         <DataTable TItem="FunctionSummary" Items="@Model.Functions" Id="functions-table" Flush="true" Caption="Functions"
                    EmptyTitle="No functions match these filters" EmptyMessage="Clear the filters to see every function." EmptyIcon="Filter">
             <Header>
@@ -96,6 +97,16 @@
                 </tr>
             </Row>
         </DataTable>
+        <div class="ts-row">
+            @if (Model.Cursor is not null)
+            {
+                <a class="ts-btn ts-btn-secondary ts-btn-sm" href="@Model.PageAt(null)" data-on:click="@DashboardNav.Page">First page</a>
+            }
+            @if (Model.NextCursor is { } next)
+            {
+                <a class="ts-btn ts-btn-secondary ts-btn-sm" href="@Model.PageAt(next)" data-on:click="@DashboardNav.Page">Next page</a>
+            }
+        </div>
     }
 </ConsolePage>
 

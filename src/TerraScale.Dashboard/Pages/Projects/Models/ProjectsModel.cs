@@ -103,7 +103,7 @@ public sealed record ProjectsModel(
     }
 
     public string PlanNameDisplay =>
-        Summary is { PlanName.Length: > 0 } summary ? summary.PlanName : "Free";
+        Summary is { PlanName.Length: > 0 } summary ? summary.PlanName : "Plan unavailable";
 
     public string PlanStatusLabel
     {
@@ -111,7 +111,7 @@ public sealed record ProjectsModel(
         {
             if (Summary is null)
             {
-                return "Active";
+                return "Status unavailable";
             }
 
             if (Summary.IsPaymentIncomplete)
@@ -150,7 +150,7 @@ public sealed record ProjectsModel(
         {
             if (Summary is null)
             {
-                return DashboardTones.Ok;
+                return DashboardTones.Muted;
             }
 
             if (Summary.IsPaymentIncomplete)

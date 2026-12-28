@@ -39,7 +39,7 @@
                        aria-describedby="setup-database-name-hint" data-error-required="Enter a name for your database." data-error-message="@SetupRoutes.NameError" />
             </FormField>
 
-            <fieldset class="ts-field ts-stack-sm ts-setup-regions" id="setup-regions" data-region-picker="setup-regions" aria-describedby="setup-regions-hint">
+            <fieldset class="ts-field ts-stack-sm ts-setup-regions" id="setup-regions" data-region-picker="setup-regions" aria-describedby="@(Model.Regions.Count > 0 ? "setup-regions-hint" : null)">
                 <legend class="ts-label">@(Model.SingleRegion ? "Region" : "Regions")</legend>
                 @if (Model.EntitlementPending)
                 {
@@ -47,7 +47,7 @@
                         <span class="ts-callout-icon" aria-hidden="true">@UiIcons.Svg("Info", 18)</span>
                         <div class="ts-callout-body">
                             <strong class="ts-callout-title">@Model.SelectedPlanName limits start after payment confirms</strong>
-                            <p class="ts-callout-text">Until Stripe confirms your subscription, new databases use @Model.EffectivePlanName limits. You can add regions later from the database's Regions tab.</p>
+                            <p class="ts-callout-text">New databases use @Model.EffectivePlanName limits until payment is confirmed. You can add regions later from the database's Regions tab.</p>
                         </div>
                     </div>
                 }
@@ -55,6 +55,7 @@
                 <ErrorBanner Error="@Model.RegionsError" RetryUrl="@Model.UrlFor(SetupStep.Database)" Id="setup-regions-error" />
                 @if (Model.Regions.Count > 0)
                 {
+                    <p class="ts-hint" id="setup-regions-hint">@RegionsHint</p>
                     <RegionMap Regions="@MapItems" UseDefaultRegions="false" Picker="true" ShowPinLabels="true" PickerTarget="setup-regions" Bleed="false" Compact="false" ShowCards="false" AriaLabel="Select database regions" />
                     <div class="ts-region-callouts">
                         @foreach (var region in Model.Regions)
@@ -75,7 +76,6 @@
                 {
                     <p class="ts-hint" id="setup-regions-empty">No regions were reported. The database will use the default placement for your plan.</p>
                 }
-                <p class="ts-hint" id="setup-regions-hint">@RegionsHint</p>
             </fieldset>
             <div class="ts-setup-actions">
                 <a class="ts-btn ts-btn-ghost btn btn-ghost" href="@Model.UrlFor(SetupStep.Project)" data-on:click="@DashboardNav.Page" id="setup-back">@UiIcons.Svg("ArrowLeft", 15) Back</a>
@@ -96,8 +96,8 @@
 
     private string RegionsHint => Model.MaxRegions switch
     {
-        1 => $"{Model.EffectivePlanName} places each database in one region. Pro runs multi-write & multi-read across up to three.",
-        { } max => $"{Model.EffectivePlanName} runs multi-write & multi-read across up to {max} regions. Writes return a bookmark so reads in other regions can wait for them.",
-        null => "Choose where your database lives. Every selected region accepts reads and writes and replicates asynchronously.",
+        1 => $"{Model.EffectivePlanName} includes one region per database. Choose the region closest to your users.",
+        { } max => $"{Model.EffectivePlanName} includes up to {max} regions per database. Select at least one. Each region accepts reads and writes.",
+        null => "Select at least one region. Each selected region accepts reads and writes.",
     } + (Model.Regions.Any(static region => region.Code == "gru") ? " Hosted backups and cold storage use São Paulo (GRU)." : string.Empty);
 }

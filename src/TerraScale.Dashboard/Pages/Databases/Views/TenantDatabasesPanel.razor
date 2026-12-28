@@ -58,8 +58,8 @@
     </header>
 
     <section class="ts-db-table" aria-label="@($"Databases for {Group.Tenant.DisplayName}")">
-        <DatabaseDirectoryToolbar Model="@Model" Id="databases-tenant-dbs" Placeholder="Search databases…" SearchLabel="Search this tenant's databases by name" Count="@Group.Page.Rows.Count" More="@(Group.Page.NextCursor is not null)" />
-        <ErrorBanner Error="@Group.Page.Error" Id="databases-tenant-error" />
+        <DatabaseDirectoryToolbar Model="@Model" CountKnown="@(Group.Page.Error is null)" Id="databases-tenant-table" Placeholder="Search databases…" SearchLabel="Search this tenant's databases by name" Count="@Group.Page.Rows.Count" More="@(Group.Page.NextCursor is not null)" />
+        <ErrorBanner Error="@Group.Page.Error" Id="databases-tenant-error" RetryUrl="@Model.PageUrl(Model.Query.Cursor)" />
         @if (Group.Page.Rows.Count > 0)
         {
             <DatabaseDirectoryTable Model="@Model" Page="@Group.Page" Grouped="true" Id="databases-tenant-table" Caption="@($"Databases for {Group.Tenant.DisplayName}, grouped by environment and service")" />

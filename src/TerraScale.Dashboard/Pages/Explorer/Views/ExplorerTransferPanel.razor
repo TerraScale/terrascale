@@ -22,7 +22,10 @@
         </form>
         @if (Model.State.IsSearch)
         {
-            <span class="ts-hint field-hint" data-export-search-note>@ExplorerRoutes.ExportSearchNote</span>
+            <div class="row">
+                <span class="ts-hint field-hint" data-export-search-note>@ExplorerRoutes.ExportSearchNote</span>
+                <a class="ts-btn ts-btn-secondary ts-btn-sm" href="@Model.State.WithoutSearch().PageUrl(Model.ProjectId)" data-on:click="@DashboardNav.InTab(Model.State.WithoutSearch().FragmentUrl(Model.ProjectId))">Clear search</a>
+            </div>
         }
         else
         {

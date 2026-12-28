@@ -4,7 +4,7 @@
     @if (Tiers.Count > 0)
     {
         <select class="ts-select select ts-db-filter-select" aria-label="Filter by storage tier" aria-controls="@DatabasesFilter.TableId" data-bind="@DatabasesFilter.TierSignal">
-            <option value="">All status</option>
+            <option value="">All tiers</option>
             @foreach (var tier in Tiers)
             {
                 <option value="@tier">@StorageText.Tier(tier)</option>
@@ -32,7 +32,7 @@
         <span class="muted tabular-nums" role="status" data-text="@DatabasesFilter.Count"></span>
         <button type="button" class="ts-btn ts-btn-ghost ts-btn-sm" data-on:click="@DatabasesFilter.Clear">
             @UiIcons.Svg("X", 13)
-            <span>Clear</span>
+            <span>Clear filters</span>
         </button>
     </span>
 </div>

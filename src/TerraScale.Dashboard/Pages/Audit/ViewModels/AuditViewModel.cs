@@ -112,22 +112,23 @@ public sealed class AuditViewModel(TimeProvider timeProvider)
         foreach (var entry in entries)
         {
             var item = CreateTimelineItem(entry, membersById, names);
-            if (AuditRoutes.IsDestructive(entry.Action))
+            var categories = item.Categories.Split(' ');
+            if (categories.Contains(AuditRoutes.CategoryDestructive, StringComparer.Ordinal))
             {
                 destructive++;
             }
 
-            if (AuditRoutes.IsAccess(entry.Action))
+            if (categories.Contains(AuditRoutes.CategoryAccess, StringComparer.Ordinal))
             {
                 access++;
             }
 
-            if (AuditRoutes.IsKeys(entry.Action))
+            if (categories.Contains(AuditRoutes.CategoryKeys, StringComparer.Ordinal))
             {
                 keys++;
             }
 
-            if (AuditRoutes.IsData(entry.Action))
+            if (categories.Contains(AuditRoutes.CategoryData, StringComparer.Ordinal))
             {
                 data++;
             }

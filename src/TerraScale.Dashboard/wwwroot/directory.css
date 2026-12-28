@@ -219,6 +219,37 @@
     align-items: center;
   }
 
+  .ts-db-compact-created,
+  .ts-db-compact-storage,
+  .ts-db-compact-traffic {
+    display: none;
+    font-size: var(--ts-t-label);
+    overflow-wrap: anywhere;
+    white-space: normal;
+  }
+
+  @container directory (max-width: 1080px) {
+    .ts-db-standard {
+      display: none;
+    }
+
+    .ts-db-compact-created {
+      display: block;
+    }
+  }
+
+  @container directory (max-width: 925px) {
+    .ts-db-compact-storage {
+      display: block;
+    }
+  }
+
+  @container directory (max-width: 660px) {
+    .ts-db-compact-traffic {
+      display: block;
+    }
+  }
+
   .ts-db-th-label {
     display: inline-flex;
     align-items: center;
@@ -424,10 +455,6 @@
     background: var(--ts-fill-ok);
   }
 
-  .ts-db-health-cell.is-idle .ts-db-health-ok {
-    opacity: 0.45;
-  }
-
   .ts-db-health-err {
     display: block;
     height: 100%;
@@ -452,10 +479,6 @@
 
   .ts-db-health-cell.is-ok .ts-db-health-meta {
     color: var(--ts-ok);
-  }
-
-  .ts-db-health-cell.is-ok.is-idle .ts-db-health-meta {
-    color: color-mix(in oklab, var(--ts-ok) 82%, var(--ts-muted));
   }
 
   .ts-db-health-cell.is-warn .ts-db-health-meta {

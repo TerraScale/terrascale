@@ -85,33 +85,31 @@
       apply();
       return;
     }
-    const menuBtn = event.target.closest('[data-api-menu-toggle]');
-    if (menuBtn) {
-      const sheet = document.getElementById('ts-api-mobile-menu');
-      if (!sheet) return;
-      const expanded = menuBtn.getAttribute('aria-expanded') === 'true';
-      menuBtn.setAttribute('aria-expanded', String(!expanded));
-      sheet.hidden = expanded;
-      return;
-    }
-    if (event.target.closest('#ts-api-mobile-menu a')) {
-      const sheet = document.getElementById('ts-api-mobile-menu');
-      const btn = document.querySelector('[data-api-menu-toggle]');
-      if (sheet) sheet.hidden = true;
-      if (btn) btn.setAttribute('aria-expanded', 'false');
-    }
   });
-  window.addEventListener('keydown', event => {
-    if (event.key !== 'Escape') return;
+  document.addEventListener('DOMContentLoaded', () => {
     const sheet = document.getElementById('ts-api-mobile-menu');
-    const btn = document.querySelector('[data-api-menu-toggle]');
-    if (sheet && !sheet.hidden) {
-      sheet.hidden = true;
-      if (btn) {
-        btn.setAttribute('aria-expanded', 'false');
-        btn.focus();
-      }
+    const button = document.querySelector('[data-api-menu-toggle]');
+    if (!sheet || !button) return;
+    function setOpen(open) {
+      sheet.hidden = !open;
+      button.setAttribute('aria-expanded', String(open));
     }
+    button.addEventListener('click', () => setOpen(sheet.hidden));
+    sheet.addEventListener('click', event => {
+      if (event.target.closest('a')) setOpen(false);
+    });
+    document.addEventListener('focusin', event => {
+      if (!sheet.hidden && !event.target.closest('.ts-api-header')) setOpen(false);
+    });
+    window.addEventListener('keydown', event => {
+      if (event.key === 'Escape' && !sheet.hidden) {
+        setOpen(false);
+        button.focus();
+      }
+    });
+    window.addEventListener('resize', () => {
+      if (!sheet.hidden && !button.getClientRects().length) setOpen(false);
+    });
   });
 })();
 </script>

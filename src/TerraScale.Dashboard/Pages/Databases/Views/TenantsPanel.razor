@@ -57,8 +57,8 @@ else
                     }
                 </nav>
             }
-            <DatabaseDirectoryToolbar Model="@Model" Id="databases-tenants" Placeholder="@SearchHint" SearchLabel="@SearchHint.TrimEnd('…')" Noun="@Noun" Count="@Listing.Tenants.Count" More="@(Listing.NextCursor is not null)" />
-            <ErrorBanner Error="@Listing.Error" Id="databases-tenants-error" />
+            <DatabaseDirectoryToolbar Model="@Model" CountKnown="@(Listing.Error is null)" Id="databases-tenants-table" Placeholder="@SearchHint" SearchLabel="@SearchHint.TrimEnd('…')" Noun="@Noun" Count="@Listing.Tenants.Count" More="@(Listing.NextCursor is not null)" />
+            <ErrorBanner Error="@Listing.Error" Id="databases-tenants-error" RetryUrl="@Model.PageUrl(Model.Query.Cursor)" />
             @if (Listing.Tenants.Count == 0 && Listing.Error is null)
             {
                 <EmptyState Title="@EmptyTitle" Icon="@(Model.Query.Narrowed ? "Search" : "Users")" Flush="true" Id="databases-tenants-empty" Message="@EmptyMessage">

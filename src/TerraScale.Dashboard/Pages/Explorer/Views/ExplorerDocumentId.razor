@@ -1,0 +1,14 @@
+<div class="ts-media ts-explorer-id">
+    <code class="mono" title="@DocumentId">@ShortId(DocumentId)</code>
+    <button type="button" class="ts-btn ts-btn-ghost ts-btn-sm btn btn-ghost btn-sm copy-btn" title="Copy ID" data-copy="@DocumentId" aria-label="@($"Copy document id {DocumentId}")">
+        @UiIcons.Svg("Copy", 13)
+        <span class="sr-only" data-copy-label>Copy ID</span>
+    </button>
+</div>
+
+@code {
+    [Parameter, EditorRequired]
+    public string DocumentId { get; set; } = string.Empty;
+
+    private static string ShortId(string id) => id.Length > 14 ? $"{id[..6]}…{id[^7..]}" : id;
+}

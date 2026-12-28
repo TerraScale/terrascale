@@ -14,7 +14,7 @@
 }
 else if (Model.Token is { Length: > 0 })
 {
-    <AuthLayout PageTitle="Finish signing in · TerraScale" Heading="Finish signing in" Subtitle="One click and you’re in.">
+    <AuthLayout PageTitle="Finish signing in · TerraScale" Heading="Finish signing in" Subtitle="Only continue if you requested this sign-in link.">
         <HeaderAction><PrepareButton Label="Back to sign in" Next="@Model.Next" /></HeaderAction>
         <ChildContent>
             <AuthForm Action="@DashboardUrls.LoginMagic" Next="@Model.Next">

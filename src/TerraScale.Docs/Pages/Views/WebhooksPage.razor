@@ -1,34 +1,22 @@
 <h1>Webhooks</h1>
 <nav class="docs-task-links" aria-label="Guide tasks">
+    <a href="#create">Create a webhook</a>
     <a href="#events">Choose events</a>
-    <a href="#database-webhooks">Watch one database</a>
+    <a href="#database-webhooks">Watch one database</a
     <a href="#test">Test delivery</a>
     <a href="#verify-signatures">Verify signatures</a>
-    <a href="#redeliver">Retry</a>
+    <a href="#redeliver">Redeliver</a>
 </nav>
-<p>Webhooks push signed JSON events to your HTTPS endpoint when documents, collections, databases, files, backups or billing change. Managing webhooks needs a signed-in project Admin or Owner session or an API key with the <code>admin</code> scope; other keys get <code>403 insufficient_scope</code>.</p>
+<p>Receive signed JSON events at a public HTTPS endpoint.</p>
 
-<div class="ts-metric-bar" aria-label="Webhooks overview">
-    <div class="ts-metric-item">
-        <span class="muted">Signature scheme</span>
-        <strong>HMAC-SHA256 (v1)</strong>
-    </div>
-    <div class="ts-metric-item">
-        <span class="muted">Rotation grace window</span>
-        <strong>24 hours dual-sign</strong>
-    </div>
-    <div class="ts-metric-item">
-        <span class="muted">Default replay window</span>
-        <strong>5 minutes (300s)</strong>
-    </div>
-    <div class="ts-metric-item">
-        <span class="muted">Inline document cap</span>
-        <strong>64 KiB</strong>
-    </div>
-</div>
+<DocsHeadingAnchor Level="2" Id="create" Text="Create a webhook" />
+<p>Set <code>TS_URL</code> to your API base URL and <code>TS_KEY</code> to a project API key with the <code>admin</code> scope. Replace the example URL with your endpoint and <a href="#events">choose the events</a> to receive.</p>
+<CodeSnippet Title="Create a project webhook" Language="Shell" Code="@WebhooksSnippets.S01" Id="webhooks-code-01" />
+<p>Save the returned <code>id</code> as <code>WEBHOOK_ID</code> to <a href="#test">test delivery</a>. Store the <code>secret</code> securely to <a href="#verify-signatures">verify signatures</a>. You can only see it once.</p>
+<CodeSnippet Title="201 Created" Language="JSON" Code="@WebhooksSnippets.S02" Id="webhooks-code-02" />
 
 <DocsHeadingAnchor Level="2" Id="routes" Text="Routes" />
-<p>Every route below also has a short form for API keys: drop the <code>/projects/{projectId}</code> prefix, as in <code>POST /webhooks</code> or <code>GET /webhooks/{webhookId}/deliveries</code>, and the project is inferred from the key. A user session must keep the prefix; on a short route it gets <code>403 api_key_required</code>. The same short form works for other project-level routes: <code>GET /events</code> (the project <DocsLink Href="/docs/realtime#raw-change-streams">change stream</DocsLink>), <code>GET /analytics</code>, <code>GET /metrics/summary</code> and <code>GET /usage</code>. See <DocsLink Href="/docs/data-model#routes-and-credentials">Routes and credentials</DocsLink>.</p>
+<p>To manage webhooks, sign in as a project Admin or Owner and use the full routes below. An API key with the <code>admin</code> scope also works and lets you omit <code>/projects/{projectId}</code>, as in <code>POST /webhooks</code>. See <DocsLink Href="/docs/data-model#routes-and-credentials">Routes and credentials</DocsLink>.</p>
 <ApiParameterTable Caption="Webhook management routes" Headers="@RouteHeaders">
     <tr><td><Badge Tone="@DashboardTones.Ok" Mono="true" Text="POST" /></td><td><code>/projects/{projectId}/webhooks</code></td><td><code>CreateWebhookRequest</code></td><td><code>201</code> with the one-time <code>secret</code></td></tr>
     <tr><td><Badge Tone="@DashboardTones.Info" Mono="true" Text="GET" /></td><td><code>/projects/{projectId}/webhooks</code></td><td></td><td><code>{ "webhooks": WebhookInfo[] }</code></td></tr>
@@ -40,11 +28,10 @@
     <tr><td><Badge Tone="@DashboardTones.Info" Mono="true" Text="GET" /></td><td><code>/projects/{projectId}/webhooks/{webhookId}/deliveries?limit=50&amp;before={deliveryId}</code></td><td></td><td><code>{ "deliveries": WebhookDeliveryInfo[], "nextCursor": "..." }</code></td></tr>
     <tr><td><Badge Tone="@DashboardTones.Ok" Mono="true" Text="POST" /></td><td><code>/projects/{projectId}/webhooks/{webhookId}/deliveries/{deliveryId}/redeliver</code></td><td></td><td>The new <code>WebhookDeliveryInfo</code></td></tr>
 </ApiParameterTable>
-<CodeSnippet Title="Request: create webhook" Language="Shell" Code="@WebhooksSnippets.S01" Id="webhooks-code-01" />
-<CodeSnippet Title="Response: 201 Created with one-time secret" Language="JSON" Code="@WebhooksSnippets.S02" Id="webhooks-code-02" />
 <p>Exceeding the project's webhook limit returns <code>409 webhook_limit_exceeded</code>. <code>description</code> is at most 512 characters, and the URL is checked against the <a href="#delivery-and-retries">target rules</a> on create and update. The deliveries list is newest first: <code>limit</code> must be a positive integer (default 50; values above 100 are treated as 100), and pass the returned <code>nextCursor</code> as <code>before</code> for the next page (when <code>nextCursor</code> is absent, there are no older deliveries).</p>
 
-<DocsHeadingAnchor Level="3" Id="test" Text="Test" />
+<DocsHeadingAnchor Level="3" Id="test" Text="Test delivery" />
+<CodeSnippet Title="Send a test ping" Language="Shell" Code="@TestPing" Id="webhooks-test-ping" />
 <p><code>POST .../test</code> delivers a <code>webhook.ping</code> synchronously and answers once your endpoint responds or times out. The response is the recorded delivery, so <code>status</code> is already <code>delivered</code> or <code>failed</code>, with <code>lastStatusCode</code>, <code>lastError</code> and <code>lastDurationMs</code>. A ping is a single attempt with no retries, works on disabled webhooks, and never trips the circuit breaker. When a test ping returns <code>429 webhook_ping_rate_limited</code>, wait for the time indicated by <code>Retry-After</code>.</p>
 
 <DocsHeadingAnchor Level="3" Id="rotate-the-secret" Text="Rotate the secret" />
@@ -113,25 +100,11 @@
 <CodeSnippet Title="Manual signature verification in Node.js (without SDK)" Language="TypeScript" Code="@WebhooksSnippets.S05" Id="webhooks-code-05" />
 
 <DocsHeadingAnchor Level="2" Id="delivery-and-retries" Text="Delivery and retries" />
-<div class="docs-note">
-    <div class="ts-stack-sm">
-        <strong>Delivery lifecycle</strong>
-        <div class="ts-row">
-            <StatusPill Label="pending" Tone="muted" />
-            <span class="muted" aria-hidden="true">@UiIcons.Svg("ArrowRight", 14)</span>
-            <StatusPill Label="retrying" Tone="warn" />
-            <span class="muted" aria-hidden="true">@UiIcons.Svg("ArrowRight", 14)</span>
-            <StatusPill Label="delivered" Tone="ok" />
-            <span class="muted" aria-hidden="true">·</span>
-            <StatusPill Label="failed" Tone="danger" />
-        </div>
-        <p class="muted">Any <code>2xx</code> marks a delivery <code>delivered</code>. Fail-fast statuses (<code>400</code>, <code>401</code>, <code>403</code>, <code>404</code>, <code>410</code>, <code>422</code>) and blocked targets transition directly to <code>failed</code> without retries.</p>
-    </div>
-</div>
+<p>Deliveries start as <code>pending</code>. Check the delivery log for the attempt count, HTTP status and next attempt.</p>
 <ul>
     <li>Any <code>2xx</code> response marks the delivery <code>delivered</code>. Redirects are not followed.</li>
     <li><strong>Fail fast</strong>: <code>400</code>, <code>401</code>, <code>403</code>, <code>404</code>, <code>410</code> and <code>422</code> mark the delivery <code>failed</code> immediately without retries. A target blocked by the address rules fails the same way.</li>
-    <li>Other failures trigger retries with increasing delays; open the delivery log to inspect the attempt count, HTTP status and next attempt before requesting redelivery.</li>
+    <li>Other failures move the delivery to <code>retrying</code>. Delays increase between attempts. Once retries run out, the status changes to <code>failed</code>.</li>
     <li>Repeated failures can pause deliveries temporarily. Fix your endpoint and send a test ping to confirm recovery.</li>
 </ul>
 <div class="ts-callout ts-callout-warn">
@@ -167,6 +140,11 @@
 <p>All four SDK webhook clients accept the project id and call the <code>/projects/{projectId}/webhooks/...</code> routes, which work with an <code>admin</code> API key for that project as well as a signed-in project Admin or Owner session.</p>
 
 @code {
+    private const string TestPing = """
+        curl -s -X POST "$TS_URL/webhooks/$WEBHOOK_ID/test" \
+          -H "Authorization: Bearer $TS_KEY"
+        """;
+
     private static readonly string[] RouteHeaders = ["Method", "Route", "Body", "Response"];
     private static readonly string[] EventHeaders = ["Event", "Fired when", "Payload data"];
     private static readonly string[] HeaderValueHeaders = ["Header", "Value"];

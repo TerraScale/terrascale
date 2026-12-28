@@ -27,7 +27,7 @@
                 <h2 class="ts-flat-title">Plans</h2>
                 @if (!Model.IsPlatformOwnerAccount && Model.Providers.Count > 1 && !Model.HasLiveSubscription)
                 {
-                    <div class="ts-bu-rail-bar" role="group" aria-label="Payment rail">
+                    <div class="ts-bu-rail-bar" role="group" aria-label="Payment provider for plan prices">
                         @for (var i = 0; i < Model.Providers.Count; i++)
                         {
                             var provider = Model.Providers[i];
@@ -130,14 +130,14 @@
                                     <div>@Limit(plan.Limits.MaxMonthlyRequests, Compact)</div>
                                     @if (plan.PerMillionRequestsCents is { } reqRate)
                                     {
-                                        <span class="ts-hint">@($"{Dollars(reqRate)}/1M extra cap")</span>
+                                        <span class="ts-hint">@($"{Dollars(reqRate)} per 1M extra ops · Stripe only")</span>
                                     }
                                 </td>
                                 <td class="mono tabular-nums ts-num">
                                     <div>@Limit(plan.Limits.MaxStorageBytes, Bytes)</div>
                                     @if (plan.PerExtraGiBMonthCents is { } storageRate)
                                     {
-                                        <span class="ts-hint">@($"{Dollars(storageRate)}/GiB optional")</span>
+                                        <span class="ts-hint">@($"{Dollars(storageRate)} per extra GiB/month · Stripe only")</span>
                                     }
                                 </td>
                                 <td class="tabular-nums">@ProjectsAndDatabases(plan)</td>
@@ -283,7 +283,7 @@
                 }
                 else if (Model.HasLiveSubscription && Model.IsPrepaidPass)
                 {
-                    <span class="ts-hint">Expires at period end</span>
+                    <span class="ts-hint">@(Model.Subscription?.CurrentPeriodEnd is { } end ? $"Expires on {DashboardFormat.Date(end)}" : "Expires at period end")</span>
                 }
                 else
                 {
@@ -374,7 +374,7 @@
             ? $"Active 30-day prepaid pass via {Model.ProviderName}. No automatic renewal."
         : Model.HasLiveSubscription
             ? "Upgrades invoice immediately; downgrades and cancellations apply at period end."
-        : $"Currently on {Model.SubscribedName}. Upgrade anytime using any supported payment rail.";
+        : $"Currently on {Model.SubscribedName}. Choose a plan and payment provider to upgrade.";
 
     private string SpendingDescription
     {
@@ -476,7 +476,7 @@
     private static string ProviderCadenceNote(PaymentProviderInfo provider) => provider.Id switch
     {
         "stripe" => "Monthly recurring · card",
-        "polar" => "Monthly recurring · global MoR",
+        "polar" => "Monthly recurring · tax included",
         "infinitepay" => "30-day prepaid Pix pass",
         "mercadopago" => "30-day prepaid pass · Pix or card",
         _ => provider.SupportsRecurring ? "Monthly recurring" : "30-day prepaid pass",
@@ -486,7 +486,7 @@
     {
         "free" => "Hard limit · CDN reads free",
         "hobby" => "Fixed limit · team projects",
-        "pro" => "Optional caps · multi-region",
+        "pro" => "Multi-region · optional extras via Stripe",
         _ => "Service agreement",
     };
 

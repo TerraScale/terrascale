@@ -1,29 +1,29 @@
 <h1>Auth &amp; billing</h1>
 <nav class="docs-task-links" aria-label="Guide tasks">
-    <a href="#api-keys">Create a key</a>
-    <a href="#team-members">Invite teammates</a>
-    <a href="#project-transfer">Transfer a project</a>
+    <a href="#api-keys">Create API key</a>
+    <a href="#team-members">Invite members</a>
+    <a href="#project-transfer">Transfer project</a>
     <a href="#oauth-oidc">Set up OAuth</a>
     <a href="#plans">Compare plans</a>
 </nav>
-<p>Identity, API keys, OAuth and billing all live on <code>terrascale.tech</code>. The same origin serves the web console, the API and the OAuth/OIDC issuer, so there is one session and one base URL.</p>
+<p>The console, API and OAuth/OIDC issuer share one base URL and one session on <code>terrascale.tech</code>.</p>
 
 <div class="ts-metric-bar" aria-label="Auth and billing summary">
     <div class="ts-metric-item">
-        <span class="muted">Session lifetime</span>
-        <strong>30 days (HttpOnly)</strong>
-    </div>
-    <div class="ts-metric-item">
-        <span class="muted">Paid team projects</span>
-        <strong>No collaborator limit</strong>
-    </div>
-    <div class="ts-metric-item">
-        <span class="muted">OIDC tokens</span>
-        <strong>1h access · 30d refresh</strong>
+        <span class="muted">Session cookie</span>
+        <strong>30 days</strong>
     </div>
     <div class="ts-metric-item">
         <span class="muted">Monthly reset</span>
-        <strong>00:00 UTC · 1st</strong>
+        <strong>1st at 00:00 UTC</strong>
+    </div>
+    <div class="ts-metric-item">
+        <span class="muted">OIDC access token</span>
+        <strong>1 hour</strong>
+    </div>
+    <div class="ts-metric-item">
+        <span class="muted">OIDC refresh token</span>
+        <strong>30 days</strong>
     </div>
 </div>
 

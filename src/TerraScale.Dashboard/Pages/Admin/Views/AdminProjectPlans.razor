@@ -4,85 +4,88 @@
             <h2 class="ts-flat-title" id="admin-project-plans-heading">Project plans</h2>
             <CountBadge Count="@ProjectCount" Noun="@ProjectNoun" Id="admin-project-plans-count" />
         </div>
-        @if (Model.ProjectRows.Count > 0)
+        @if (Model.ProjectPlansError is null && Model.ProjectRows.Count > 0)
         {
-            <TableFilter Signal="@Model.ProjectPlanFilter" TableId="admin-project-plan-list" Placeholder="Search projects by name…" Label="Search projects by name" Total="@Model.ProjectRows.Count" Noun="@ProjectNoun" />
+            <TableFilter Signal="@Model.ProjectPlanFilter" TableId="admin-project-plan-list" Placeholder="Search projects by name, ID or plan…" Label="Search projects by name, ID or plan" Total="@Model.ProjectRows.Count" Noun="@ProjectNoun" />
         }
     </header>
 
-    <p class="ts-hint">Choose the plan for each project. A chosen plan is billed $0 and its limits count against that project's own usage. “@ProjectPlanChoices.InheritName” takes the choice away, so the project follows its owner's account plan. The internal <code>terrascale</code> project always stays unlimited.</p>
+    <p class="ts-hint">Assign a complimentary plan to give a project its own usage limits at $0. Choose “@ProjectPlanChoices.InheritName” to restore the owner’s account plan. The internal <code>terrascale</code> project always stays unlimited.</p>
 
-    <ErrorBanner Error="@(Model.ProjectPlansError ?? Model.ProjectRowsError)" Title="Project plans unavailable" RetryUrl="@AdminTabModel.Page(Model.SelectedKey, Model.LookupOwner)" Id="admin-project-plans-error" />
+    <ErrorBanner Error="@(Model.ProjectPlansError ?? Model.ProjectRowsError)" Title="@(Model.ProjectPlansError is not null ? "Project plans unavailable" : "Project list unavailable. Only assigned plans can be shown.")" RetryUrl="@AdminTabModel.Page(Model.SelectedKey, Model.LookupOwner)" Id="admin-project-plans-error" />
 
-    <DataTable TItem="AdminProjectPlanRow"
-               Items="@Model.ProjectRows"
-               Id="admin-project-plan-list"
-               Flush="true"
-               Caption="Project plans"
-               EmptyTitle="No projects"
-               EmptyMessage="Projects appear here once they exist."
-               EmptyIcon="Sliders">
-        <Header>
-            <th>Project</th>
-            <th>Plan</th>
-            <th>Limits in effect</th>
-            <th>Updated</th>
-        </Header>
-        <Row Context="row">
-            <tr data-project-plan="@row.ProjectId"
-                data-plan-slug="@row.Choice"
-                data-filter-text="@DashboardFilter.Text(row.Name, row.ProjectId, row.Override?.PlanName)"
-                data-show="@DashboardFilter.Show(Model.ProjectPlanFilter)">
-                <td data-label="Project">
-                    <div class="stack-xs">
-                        <div class="ts-row">
-                            <strong>@row.Name</strong>
-                            @if (row.OwnerId is { Length: > 0 } ownerId && string.Equals(ownerId, Model.OwnerId, StringComparison.Ordinal))
-                            {
-                                <Badge Tone="@DashboardTones.Info" Text="You own it" />
-                            }
-                        </div>
-                        <span class="mono muted">@row.ProjectId</span>
-                    </div>
-                </td>
-                <td data-label="Plan">
-                    <form class="ts-row ts-admin-plan-form"
-                          method="post"
-                          action="@Model.ProjectPlanChangeUrl"
-                          data-indicator="@Model.Busy("project-plan", row.ProjectId)"
-                          data-on:submit__prevent="@ConsoleActions.Submit(Model.ProjectPlanChangeUrl)">
-                        <input type="hidden" name="projectId" value="@row.ProjectId" />
-                        <input type="hidden" name="projectName" value="@row.Name" />
-                        <select class="ts-input input" name="planSlug" id="@AdminTabModel.ControlId("admin-project-plan", row.ProjectId)" aria-label="@($"Plan for {row.Name}")">
-                            <option value="@ProjectPlanChoices.Inherit" selected="@(row.Override is null)">@ProjectPlanChoices.InheritName</option>
-                            @foreach (var plan in Model.PlanChoices)
-                            {
-                                <option value="@plan.Slug" selected="@(string.Equals(row.Choice, plan.Slug, StringComparison.Ordinal))">@($"{plan.Name} · {plan.Limits}")</option>
-                            }
-                        </select>
-                        <SubmitButton Busy="@Model.Busy("project-plan", row.ProjectId)" Variant="secondary" Size="sm" BusyLabel="Saving…" AriaLabel="@($"Save plan for {row.Name}")">Save</SubmitButton>
-                    </form>
-                </td>
-                <td class="muted" data-label="Limits in effect">
-                    @if (row.Override is { } assigned)
-                    {
+    @if (Model.ProjectPlansError is null && (Model.ProjectRowsError is null || Model.ProjectRows.Count > 0))
+    {
+        <DataTable TItem="AdminProjectPlanRow"
+                   Items="@Model.ProjectRows"
+                   Id="admin-project-plan-list"
+                   Flush="true"
+                   Caption="Project plans"
+                   EmptyTitle="No projects"
+                   EmptyMessage="Projects appear here once they exist."
+                   EmptyIcon="Sliders">
+            <Header>
+                <th>Project</th>
+                <th>Plan</th>
+                <th>Limits in effect</th>
+                <th>Updated</th>
+            </Header>
+            <Row Context="row">
+                <tr data-project-plan="@row.ProjectId"
+                    data-plan-slug="@row.Choice"
+                    data-filter-text="@DashboardFilter.Text(row.Name, row.ProjectId, row.Override?.PlanName ?? ProjectPlanChoices.InheritName)"
+                    data-show="@DashboardFilter.Show(Model.ProjectPlanFilter)">
+                    <td data-label="Project">
                         <div class="stack-xs">
                             <div class="ts-row">
-                                <Badge Tone="@DashboardTones.Info" Text="@assigned.PlanName" />
-                                <span>$0 billed</span>
+                                <strong>@row.Name</strong>
+                                @if (row.OwnerId is { Length: > 0 } ownerId && string.Equals(ownerId, Model.OwnerId, StringComparison.Ordinal))
+                                {
+                                    <Badge Tone="@DashboardTones.Info" Text="You own it" />
+                                }
                             </div>
-                            <span class="mono tabular-nums">@ProjectPlanChoices.LimitsSummary(assigned.Limits)</span>
+                            <span class="mono muted ts-break">@row.ProjectId</span>
                         </div>
-                    }
-                    else
-                    {
-                        <span>The owner's account plan</span>
-                    }
-                </td>
-                <td class="muted ts-nowrap tabular-nums" data-label="Updated">@(row.Override is { } changed ? DashboardFormat.Date(changed.UpdatedAt) : "—")</td>
-            </tr>
-        </Row>
-    </DataTable>
+                    </td>
+                    <td data-label="Plan">
+                        <form class="ts-row ts-admin-plan-form"
+                              method="post"
+                              action="@Model.ProjectPlanChangeUrl"
+                              data-indicator="@Model.Busy("project-plan", row.ProjectId)"
+                              data-on:submit__prevent="@ConsoleActions.Submit(Model.ProjectPlanChangeUrl)">
+                            <input type="hidden" name="projectId" value="@row.ProjectId" />
+                            <input type="hidden" name="projectName" value="@row.Name" />
+                            <select class="ts-input input" name="planSlug" id="@AdminTabModel.ControlId("admin-project-plan", row.ProjectId)" aria-label="@($"Plan for {row.Name}")">
+                                <option value="@ProjectPlanChoices.Inherit" selected="@(row.Override is null)">@ProjectPlanChoices.InheritName</option>
+                                @foreach (var plan in Model.PlanChoices)
+                                {
+                                    <option value="@plan.Slug" selected="@(string.Equals(row.Choice, plan.Slug, StringComparison.Ordinal))">@($"{plan.Name} · {plan.Limits}")</option>
+                                }
+                            </select>
+                            <SubmitButton Busy="@Model.Busy("project-plan", row.ProjectId)" Variant="secondary" Size="sm" BusyLabel="Saving…" AriaLabel="@($"Save plan for {row.Name}")">Save</SubmitButton>
+                        </form>
+                    </td>
+                    <td class="muted" data-label="Limits in effect">
+                        @if (row.Override is { } assigned)
+                        {
+                            <div class="stack-xs">
+                                <div class="ts-row">
+                                    <Badge Tone="@DashboardTones.Info" Text="@assigned.PlanName" />
+                                    <span>$0 billed</span>
+                                </div>
+                                <span class="mono tabular-nums">@ProjectPlanChoices.LimitsSummary(assigned.Limits)</span>
+                            </div>
+                        }
+                        else
+                        {
+                            <span>The owner's account plan</span>
+                        }
+                    </td>
+                    <td class="muted ts-nowrap tabular-nums" data-label="Updated">@(row.Override is { } changed ? DashboardFormat.Date(changed.UpdatedAt) : "—")</td>
+                </tr>
+            </Row>
+        </DataTable>
+    }
 </section>
 
 @code {
@@ -91,7 +94,7 @@
     [Parameter, EditorRequired]
     public AdminTabModel Model { get; set; } = default!;
 
-    private CollectionCount ProjectCount => Model.ProjectRowsError is not null
+    private CollectionCount ProjectCount => Model.ProjectRowsError is not null || Model.ProjectPlansError is not null
         ? CollectionCounts.Unknown
         : CollectionCounts.Of(Model.ProjectRows.Count);
 }

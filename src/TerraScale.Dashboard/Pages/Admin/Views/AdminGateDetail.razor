@@ -35,12 +35,12 @@
                     <span class="ts-callout-message">@($"{Gate.Definition.Label} only works for owners who also have {blocker.Definition.Label}.")</span>
                 </div>
             </div>
-            <a href="@AdminTabModel.Page(blocker.Key)" data-on:click="@AdminTabModel.Navigate(blocker.Key)" class="ts-btn ts-btn-secondary ts-btn-sm btn btn-secondary btn-sm">@($"Open {blocker.Definition.Label}")</a>
+            <a href="@AdminTabModel.Page(blocker.Key, Model.LookupOwner)" data-on:click="@AdminTabModel.Navigate(blocker.Key, Model.LookupOwner)" class="ts-btn ts-btn-secondary ts-btn-sm btn btn-secondary btn-sm">@($"Open {blocker.Definition.Label}")</a>
         </div>
     }
 
     <div class="ts-profile-settings">
-        <SettingsSectionRow Id="admin-default-section" Title="Platform default">
+        <SettingsSectionRow Id="admin-default-section" Title="Platform default" Description="@Gate.Definition.Description">
             <AdminDefaultSwitch Model="@Model" Gate="@Gate" />
         </SettingsSectionRow>
 
@@ -99,7 +99,7 @@
                 <TableFilter Signal="@Model.OverrideFilter" TableId="admin-overrides" Placeholder="Search name, email or ID…" Label="Search owner overrides" Id="admin-overrides-filter" Total="@Gate.Overrides.Count" Noun="@OverrideNoun" />
             }
         </header>
-        <DataTable TItem="FeatureOverride" Items="@Gate.Overrides" Id="admin-overrides" Flush="true" Caption="Owner overrides" EmptyTitle="No owner overrides" EmptyMessage="@($"Every owner follows the default. {Gate.Definition.Label} is {(Gate.DefaultEnabled ? "on" : "off")} for everyone.")" EmptyIcon="Sliders">
+        <DataTable TItem="FeatureOverride" Items="@Gate.Overrides" Id="admin-overrides" Flush="true" Caption="Owner overrides" EmptyTitle="No owner overrides" EmptyMessage="@($"The default for {Gate.Definition.Label} is {(Gate.DefaultEnabled ? "on" : "off")}.")" EmptyIcon="Sliders">
             <EmptyActions>
                 <a class="ts-btn ts-btn-secondary ts-btn-sm" href="#admin-override-owner">Add owner override</a>
             </EmptyActions>
@@ -184,12 +184,27 @@
         AdminDefaultSwitch.StopsRunningWork(Gate.Key)
         && ((Gate.DefaultEnabled && !Gate.Definition.EnabledWhenMissing) || (!Gate.Definition.EnabledWhenMissing && Gate.Overrides.Any(static item => item.Enabled)));
 
+    private string OwnerEffect(FeatureOverride item, bool enabled)
+    {
+        if (Gate.Definition.OwnerRetains && string.Equals(item.TenantId, Model.OwnerId, StringComparison.Ordinal))
+        {
+            return $"You keep access to {Gate.Definition.Label} as the platform owner.";
+        }
+
+        if (enabled && Gate.Definition.Requires is { } required && Model.Find(required) is { } dependency && !Model.Decide(dependency, item.TenantId).Enabled)
+        {
+            return $"{Gate.Definition.Label} will be on, but this owner also needs {dependency.Definition.Label}, which is off for them.";
+        }
+
+        return $"{Gate.Definition.Label} will be {(enabled ? "on" : "off")} for this owner.";
+    }
+
     private string ToggleConfirm(FeatureOverride item)
     {
         var action = item.Enabled ? "Turn off" : "Turn on";
         return ConsoleActions.ConfirmSubmit(
             Model.ChangeUrl,
-            $"{Gate.Definition.Label} turns {(item.Enabled ? "off" : "on")} for this owner, whatever the default is.",
+            OwnerEffect(item, !item.Enabled),
             $"{action} {Gate.Definition.Label} for this owner?",
             action,
             danger: item.Enabled && AdminDefaultSwitch.StopsRunningWork(Gate.Key),
@@ -201,7 +216,7 @@
     private string InheritConfirm(FeatureOverride item) =>
         ConsoleActions.ConfirmSubmit(
             Model.ChangeUrl,
-            $"This owner follows the default again, so {Gate.Definition.Label} is {(Gate.DefaultEnabled ? "on" : "off")} for them.",
+            $"The override will be removed. {OwnerEffect(item, Gate.DefaultEnabled)}",
             "Use the default for this owner?",
             "Use default",
             danger: item.Enabled && !Gate.DefaultEnabled && AdminDefaultSwitch.StopsRunningWork(Gate.Key),

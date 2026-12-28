@@ -13,7 +13,7 @@
         @UiIcons.Svg("Table", 14)
         <span class="mono truncate">@selected.Name</span>
         <Badge Tone="@StorageText.ModeTone(selected.Mode)" Text="@ShortMode(selected.Mode)" />
-        <span class="muted tabular-nums">1 of @Model.Collections.Count</span>
+        <span class="muted tabular-nums">@SelectedPosition of @Model.Collections.Count</span>
         @UiIcons.Svg("ChevronDown", 16)
     </button>
 }
@@ -73,6 +73,8 @@
 
     private CollectionDefinition? Selected =>
         Model.Collections.FirstOrDefault(collection => string.Equals(collection.Name, Model.State.Collection, StringComparison.Ordinal));
+
+    private int SelectedPosition => Model.Collections.TakeWhile(collection => !string.Equals(collection.Name, Model.State.Collection, StringComparison.Ordinal)).Count() + 1;
 
     private bool CanOpenSchema => Model.HasDatabase && !Model.Cold && (Model.Definition is not null || Model.Error is null);
 

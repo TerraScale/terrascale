@@ -39,7 +39,7 @@
     }
     else
     {
-        <ErrorBanner Error="@Model.Error" />
+        <ErrorBanner Error="@Model.Error" RetryUrl="@Model.ScopedPageUrl" />
 
         @if (Model.Scoped && Model.ProjectWideCount > 0)
         {
@@ -49,7 +49,7 @@
             </div>
         }
 
-        @if (Model.Webhooks.Count == 0)
+        @if (Model.Error is null && Model.Webhooks.Count == 0)
         {
             <section class="ts-flat-section" id="webhooks-list">
                 <EmptyState Title="No webhooks yet" Message="@EmptyMessage" Icon="RadioTower" Flush="true">
@@ -75,7 +75,7 @@
                 <p class="ts-hint">Building a live UI instead? Use realtime subscriptions in the SDK. Webhooks are for servers that cannot hold a connection open.</p>
             </section>
         }
-        else
+        else if (Model.Webhooks.Count > 0)
         {
             <MasterDetailLayout SidebarWidth="320px" HasSelection="@(Model.SelectedWebhook is not null)" AriaLabel="Webhook endpoints" Id="webhooks-master-detail">
                 <MasterContent>
@@ -117,7 +117,7 @@
                                    href="@Model.DeliveriesUrl(webhook.Id)"
                                    data-webhook-id="@webhook.Id"
                                    aria-current="@(selected ? "true" : null)"
-                                   data-filter-text="@(DashboardFilter.Text([host, path, webhook.Description, .. webhook.Events]))"
+                                   data-filter-text="@(DashboardFilter.Text([host, path, webhook.Database ?? "All databases", webhook.Description, .. webhook.Events]))"
                                    data-show="@(Model.Webhooks.Count > 3 ? WebhooksFilterShow : null)"
                                    data-on:click="@DashboardNav.InTab(Model.DeliveriesFragmentUrl(webhook.Id))">
                                     <div class="ts-stack-xs" style="min-width: 0; flex: 1 1 auto">
@@ -183,7 +183,7 @@
                                         <SlideOverForm Id="@WebhooksRoutes.EditSlideOverId"
                                                        FormId="@WebhooksRoutes.EditFormId"
                                                        Title="Update webhook"
-                                                       Description="@($"Changes apply to {currentHost} from the next delivery.")"
+                                                       Description="@(current.Database is { } database ? $"This webhook receives events from {database} only." : "This webhook applies to all databases in the project.")"
                                                        Size="DialogSize.Panel"
                                                        TriggerLabel="Edit"
                                                        TriggerIcon="Pencil"
@@ -212,7 +212,7 @@
                                                     <ScopePillGroup Name="events"
                                                                     Legend="Subscribed events"
                                                                     Hint="Choose at least one event type."
-                                                                    Options="@Model.EventOptions"
+                                                                    Options="@WebhooksRoutes.OptionsFor(current.Database)"
                                                                     SelectedValues="@current.Events"
                                                                     Id="webhooks-edit-events" />
                                                     <span class="ts-hint" data-event-count role="status"></span>
@@ -224,7 +224,8 @@
                                             <input type="hidden" name="enabled" value="@(current.Enabled ? "false" : "true")" />
                                             <SubmitButton Variant="ghost" Size="sm" Icon="@(current.Enabled ? "Pause" : "Play")" Busy="@Model.Busy("toggle", current.Id)" AriaLabel="@($"{(current.Enabled ? "Disable" : "Enable")} webhook {currentEndpoint}")">@(current.Enabled ? "Disable" : "Enable")</SubmitButton>
                                         </form>
-                                        <form method="post" action="@Model.DeleteUrl" data-indicator="@Model.Busy("delete", current.Id)" data-on:submit__prevent="@ConsoleActions.ConfirmSubmit(Model.DeleteUrl, "No more events are sent to it, and deliveries still waiting are dropped. This cannot be undone.", "Delete this webhook?", "Delete webhook", target: current.Url, targetKind: "Webhook", busyLabel: "Deleting webhook…")">
+                                        <form method="post" action="@Model.DeleteUrl" data-indicator="@Model.Busy("delete", current.Id)" data-on:submit__prevent="@ConsoleActions.ConfirmSubmit(Model.DeleteUrl, "No more events are sent to it, and deliveries still waiting are dropped. This cannot be undone.", "Delete this webhook?", "Delete webhook", target: current.Url, targetKind: "Webhook", typed: currentHost, busyLabel: "Deleting webhook…")">
+                                            <input type="hidden" name="destination" value="@current.Url" />
                                             <input type="hidden" name="target" value="@current.Id" />
                                             <SubmitButton Variant="danger" Size="sm" Icon="Trash2" Busy="@Model.Busy("delete", current.Id)" AriaLabel="@($"Delete webhook {currentEndpoint}")">Delete</SubmitButton>
                                         </form>
@@ -250,7 +251,7 @@
                                                 {
                                                     <span class="muted">Configured</span>
                                                 }
-                                                <form method="post" action="@Model.RotateUrl" data-indicator="@Model.Busy("rotate", current.Id)" data-on:submit__prevent="@ConsoleActions.ConfirmSubmit(Model.RotateUrl, "You get a new signing secret, shown once. The current one keeps working for a short time, so you can update your server without missed deliveries.", "Rotate the signing secret?", "Rotate secret", danger: false, target: current.Url, targetKind: "Webhook", busyLabel: "Rotating secret…")">
+                                                <form method="post" action="@Model.RotateUrl" data-indicator="@Model.Busy("rotate", current.Id)" data-on:submit__prevent="@ConsoleActions.ConfirmSubmit(Model.RotateUrl, "Copy the new signing secret when it appears. You have 24 hours to update your server before the current secret expires.", "Rotate the signing secret?", "Rotate secret", danger: false, target: current.Url, targetKind: "Webhook", busyLabel: "Rotating secret…")">
                                                     <input type="hidden" name="target" value="@current.Id" />
                                                     <SubmitButton Variant="ghost" Size="sm" Icon="Key" Busy="@Model.Busy("rotate", current.Id)" AriaLabel="@($"Rotate signing secret for {currentEndpoint}")">Rotate secret</SubmitButton>
                                                 </form>

@@ -87,5 +87,5 @@ public sealed class DeleteWebhookActionEndpoint(DashboardTabScopes scopes, Webho
     protected override string ActionPath => "delete";
 
     protected override ValueTask<ConsoleCommandOutcome> CommandAsync(DashboardTabScope scope, string projectId, DashboardForm form, CancellationToken cancellationToken) =>
-        WebhooksViewModel.DeleteAsync(scope.Client, projectId, form["target"], cancellationToken);
+        WebhooksViewModel.DeleteAsync(scope.Client, projectId, form["target"], form.Raw("destination"), form["confirmName"], cancellationToken);
 }

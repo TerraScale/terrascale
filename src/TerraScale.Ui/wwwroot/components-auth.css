@@ -364,7 +364,9 @@
 
   .ts-auth-card-foot:not(:has(*)) { display: none; }
 
-  .ts-auth-card-foot .auth-link { min-height: 28px; }
+  .ts-auth-card-foot:has(.auth-switch) { padding-block: 5px; }
+
+  .ts-auth-card-foot .auth-link { min-height: 44px; }
 
   .ts-auth-below {
     display: flex;
@@ -460,7 +462,15 @@
     text-align: center;
   }
 
-  .auth-switch a { font-weight: var(--ts-w-medium); }
+  .auth-switch a {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    min-width: 44px;
+    min-height: 44px;
+    max-width: 100%;
+    font-weight: var(--ts-w-medium);
+  }
 
   .auth-input-icon { position: relative; display: flex; align-items: center; }
 

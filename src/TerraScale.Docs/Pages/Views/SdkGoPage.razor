@@ -1,11 +1,10 @@
 @inject DashboardAssets StaticAssets
 <h1>Go SDK</h1>
 <SdkHeaderCard Language="Go"
-               PackageName="github.com/TerraScale/terrascale/sdk/go"
                Version="v0.1.0"
-               RuntimeRequirement="Go 1.24+ · Zero deps · CGO_ENABLED=0"
+               RuntimeRequirement="Go 1.24+"
                IconSrc="@StaticAssets["assets/language-icons/go.svg"]"
-               Description="Install from GitHub in a Go 1.24+ module. Use standard Go contexts to manage requests and streaming queries."
+               Description="Run go get in your Go module. The SDK uses only the standard library."
                InstallLabel="Install Go SDK"
                SecondaryCommands="@QuickInstallTabs"
                DocsUrl="@DashboardUrls.ApiDocs"
@@ -19,18 +18,15 @@
     </nav>
 </SdkHeaderCard>
 <SdkStartLinks />
-<p><code>github.com/TerraScale/terrascale/sdk/go</code> uses only the Go standard library, has zero runtime dependencies, and builds with <code>CGO_ENABLED=0</code> into a static binary for any <code>GOOS</code> and <code>GOARCH</code>.</p>
-<p>Every call takes a <code>context.Context</code> and returns <code>(value, error)</code> with structured <code>*terrascale.SdkError</code> failures. Writes return an <code>X-TerraScale-Bookmark</code> that the client forwards automatically so reads see your writes across regions.</p>
-
 <DocsHeadingAnchor Level="2" Id="install" Text="Install" />
 <DocsCodeGroup Id="sdk-go-cg-install" AriaLabel="Install Go SDK" Tabs="@SdkGoSnippets.InstallGroup" />
-<p>Pin <code>@@v0.1.0</code> in the install command. Commit <code>go.mod</code> and <code>go.sum</code> to keep the resolved version.</p>
-<p>The module requires Go <span class="tabular-nums">1.24</span> or newer and imports as package <code>terrascale</code>. Streaming helpers return <code>iter.Seq2</code> for native <code>for ... range</code> iteration.</p>
+<p>Use <code>go get</code> to pin <code>@@v0.1.0</code>, then commit <code>go.mod</code> and <code>go.sum</code>. For a local checkout, adjust <code>../terrascale/sdk/go</code> to point to the SDK on your machine.</p>
+<p>Pass a <code>context.Context</code> to each request. Streaming helpers return <code>iter.Seq2</code> for native <code>for ... range</code> iteration.</p>
 <ApiParameterTable Caption="Go SDK module summary" Headers="@PropertyHeaders">
     <tr><td>Module</td><td><code>github.com/TerraScale/terrascale/sdk/go</code></td></tr>
     <tr><td>Package</td><td><code>terrascale</code></td></tr>
     <tr><td>Runtime dependencies</td><td>None (Go standard library only)</td></tr>
-    <tr><td>cgo</td><td>Not used; <code>CGO_ENABLED=0</code> static builds work everywhere</td></tr>
+    <tr><td>cgo</td><td>Build static binaries with <code>CGO_ENABLED=0</code></td></tr>
     <tr><td>Concurrency</td><td><code>*Client</code>, databases and collections are safe to share across goroutines</td></tr>
 </ApiParameterTable>
 
@@ -46,13 +42,13 @@
 <p><code>NewClient</code> validates the base URL before sending any request.</p>
 <CodeSnippet Language="Go" Title="Configure ClientOptions and per-request context options" Code="@SdkGoSnippets.ClientOptions" Id="sdk-go-code-client-options" />
 <ApiParameterTable Caption="ClientOptions fields" Headers="@FieldHeaders">
-    <tr><td><code>URL</code></td><td></td><td>Base URL, such as <code>https://terrascale.tech</code> or <code>http://127.0.0.1:8080</code></td></tr>
+    <tr><td><code>URL</code></td><td>Required</td><td>Base URL, such as <code>https://terrascale.tech</code> or <code>http://127.0.0.1:8080</code></td></tr>
     <tr><td><code>FilesURL</code></td><td><code>https://files.terrascale.tech</code> for <code>terrascale.tech</code>, else <code>URL</code></td><td>Direct base URL for file bucket/object transfers (bypasses proxy body caps)</td></tr>
-    <tr><td><code>RegionURLs</code></td><td></td><td>Optional map of region ID to origin URL overriding <code>https://{region}.terrascale.tech</code> for <code>X-TerraScale-Regions</code> pinning</td></tr>
+    <tr><td><code>RegionURLs</code></td><td>None</td><td>Optional map of region ID to origin URL overriding <code>https://{region}.terrascale.tech</code> for <code>X-TerraScale-Regions</code> pinning</td></tr>
     <tr><td><code>APIKey</code></td><td><code>""</code></td><td>Project API key (<code>ts_key_...</code>) sent as <code>Authorization: Bearer</code></td></tr>
     <tr><td><code>Token</code></td><td><code>""</code></td><td>Session token (<code>ts_sess_...</code>); takes precedence over <code>APIKey</code></td></tr>
     <tr><td><code>HTTPClient</code></td><td>Shared <code>NewHTTPTransport()</code></td><td>Custom <code>*http.Client</code> for proxies, mTLS or tracing</td></tr>
-    <tr><td><code>Headers</code></td><td></td><td>Extra headers sent on every request</td></tr>
+    <tr><td><code>Headers</code></td><td>None</td><td>Extra headers sent on every request</td></tr>
     <tr><td><code>Timeout</code></td><td><code>DefaultTimeout</code> (<span class="tabular-nums">30</span>s)</td><td>Per-request timeout (<code>0</code> uses default; negative disables)</td></tr>
     <tr><td><code>Bookmark</code></td><td><code>""</code></td><td>Initial causal bookmark (<a href="#read-your-writes-bookmarks">Bookmarks</a>)</td></tr>
     <tr><td><code>ForwardBookmarks</code></td><td><code>true</code></td><td><code>*bool</code>; sends the latest bookmark on every request</td></tr>
@@ -454,7 +450,7 @@
     private static readonly DocsCodeTab[] QuickInstallTabs =
     [
         new("go get", "Shell", "go get github.com/TerraScale/terrascale/sdk/go@v0.1.0"),
-        new("replace", "Shell", "go mod edit -replace github.com/TerraScale/terrascale/sdk/go=../terrascale/sdk/go"),
+        new("Local checkout", "Shell", "go mod edit -replace github.com/TerraScale/terrascale/sdk/go=../terrascale/sdk/go"),
     ];
 
     private static readonly string[] PropertyHeaders = ["Property", "Value"];

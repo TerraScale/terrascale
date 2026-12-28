@@ -25,7 +25,7 @@
                             <small>/ month</small>
                         }
                     </p>
-                    <p class="pl-fit" aria-live="polite"></p>
+                    <p class="pl-fit"></p>
                     @if (enterprise)
                     {
                         <a class="btn" href="@DashboardUrls.Support">Contact sales</a>
@@ -70,10 +70,7 @@
                             }
                             <li>@LandingPlanText.Regions(plan)</li>
                         }
-                        @if (plan.FreeReadCdn is not null)
-                        {
-                            <li><a href="@DashboardUrls.FreeReads">Free repeat reads on CDN hits</a></li>
-                        }
+                        <li><a href="@DashboardUrls.FreeReads">@(plan.FreeReadCdn is null ? "How free reads work" : "Free repeat reads on CDN hits")</a></li>
                         @if (enterprise)
                         {
                             <li>Dedicated regions, SLA and invoice billing</li>

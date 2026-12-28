@@ -1,18 +1,29 @@
 <section class="ts-flat-section" id="admin-audit" aria-labelledby="admin-audit-heading">
     <header class="ts-flat-head">
-        <h2 class="ts-flat-title" id="admin-audit-heading">Recent admin changes</h2>
-        <a class="ts-btn ts-btn-ghost ts-btn-sm btn btn-ghost btn-sm" href="@Model.AuditUrl" data-on:click="@DashboardNav.Page">
-            <span>View audit log</span>
-            @UiIcons.Svg("ChevronRight", 13)
-        </a>
+        <h2 class="ts-flat-title" id="admin-audit-heading">@(Model.ShowAudit ? "Admin audit log" : "Recent admin changes")</h2>
+        @if (!Model.ShowAudit)
+        {
+            <a class="ts-btn ts-btn-ghost ts-btn-sm btn btn-ghost btn-sm" href="@Model.AuditUrl" data-on:click="@DashboardNav.Page">
+                <span>View audit log</span>
+                @UiIcons.Svg("ChevronRight", 13)
+            </a>
+        }
+        else if (Model.Audit.Count > 0)
+        {
+            <TableFilter Signal="@Model.AuditFilter" TableId="admin-audit-table" Placeholder="Search changes, targets or actors…" Label="Search admin changes" Total="@Model.Audit.Count" Noun="@ChangeNoun" />
+        }
     </header>
     @if (Model.AuditError is { } error)
     {
-        <ErrorBanner Error="@error" Title="Recent changes unavailable" RetryUrl="@AdminTabModel.Page(Model.SelectedKey, Model.LookupOwner)" />
+        <ErrorBanner Error="@error" Title="Recent changes unavailable" RetryUrl="@(Model.ShowAudit ? Model.AuditUrl : AdminTabModel.Page(Model.SelectedKey, Model.LookupOwner))" />
     }
     else
     {
-        <DataTable TItem="AuditLogEntry" Items="@Model.Audit" Id="admin-audit-table" Flush="true" Caption="Recent platform gate changes" EmptyTitle="No gate changes yet" EmptyMessage="" EmptyIcon="Activity">
+        @if (Model.ShowAudit && Model.Audit.Count == AdminTabModel.FullAuditCount)
+        {
+            <p class="ts-hint">Showing the latest @AdminTabModel.FullAuditCount gate and project plan changes.</p>
+        }
+        <DataTable TItem="AuditLogEntry" Items="@Model.Audit" Id="admin-audit-table" Flush="true" Caption="Gate and project plan changes" EmptyTitle="No admin changes yet" EmptyMessage="" EmptyIcon="Activity">
             <Header>
                 <th>Time</th>
                 <th>Change</th>
@@ -20,20 +31,25 @@
                 <th>Actor</th>
             </Header>
             <Row Context="entry">
-                <tr data-audit-id="@entry.Id">
+                @{
+                    var change = Describe(entry);
+                    var actor = TerraScale.Dashboard.Pages.Audit.ViewModels.AuditNames.ActorLabelOf(entry);
+                    var gate = entry.Action.StartsWith("feature.", StringComparison.Ordinal) ? PlatformGates.Find(entry.TargetId) : null;
+                }
+                <tr data-audit-id="@entry.Id" data-filter-text="@DashboardFilter.Text(change, actor, entry.TargetId, gate?.Label)" data-show="@(Model.ShowAudit ? DashboardFilter.Show(Model.AuditFilter) : null)">
                     <td class="muted ts-nowrap tabular-nums" data-label="Time">@DashboardFormat.Date(entry.CreatedAt)</td>
-                    <td data-label="Change"><Badge Tone="@(entry.Action.EndsWith("deleted", StringComparison.Ordinal) ? DashboardTones.Warn : DashboardTones.Info)" Text="@Describe(entry)" /></td>
-                    <td data-label="Gate">
-                        @if (PlatformGates.Find(entry.TargetId) is { } definition)
+                    <td data-label="Change"><Badge Tone="@(entry.Action.EndsWith("deleted", StringComparison.Ordinal) ? DashboardTones.Warn : DashboardTones.Info)" Text="@change" /></td>
+                    <td data-label="Target">
+                        @if (gate is { } definition)
                         {
-                            <a href="@AdminTabModel.Page(definition.Key)" data-on:click="@AdminTabModel.Navigate(definition.Key)">@definition.Label</a>
+                            <a href="@AdminTabModel.Page(definition.Key, Model.LookupOwner)" data-on:click="@AdminTabModel.Navigate(definition.Key, Model.LookupOwner)">@definition.Label</a>
                         }
                         else
                         {
                             <span class="mono ts-break">@entry.TargetId</span>
                         }
                     </td>
-                    <td data-label="Actor">@TerraScale.Dashboard.Pages.Audit.ViewModels.AuditNames.ActorLabelOf(entry)</td>
+                    <td data-label="Actor">@actor</td>
                 </tr>
             </Row>
         </DataTable>
@@ -41,6 +57,8 @@
 </section>
 
 @code {
+    private static readonly CountNoun ChangeNoun = new("change", "changes");
+
     [Parameter, EditorRequired]
     public AdminTabModel Model { get; set; } = default!;
 

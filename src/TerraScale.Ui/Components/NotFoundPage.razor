@@ -9,17 +9,14 @@
         <SiteHeader SignedIn="@SignedIn" />
         <main id="main" class="ts-status-page ts-site-message" tabindex="-1">
             <section class="ts-status-page-card" aria-labelledby="not-found-title">
-                <span class="ts-status-pill is-muted">
-                    <span class="ts-status-dot is-muted" aria-hidden="true"></span>
-                    <span>Error 404</span>
-                </span>
+                <StatusPill Label="Error 404" Tone="warn" />
                 <h1 id="not-found-title">Page not found</h1>
-                <p class="muted ts-measure">The page you requested does not exist or has moved.</p>
-                <div class="ts-row">
-                    <a class="ts-btn ts-btn-primary" href="/">Go to home</a>
-                    <a class="ts-btn ts-btn-secondary" href="@DashboardUrls.Docs">Read docs</a>
-                    <a class="ts-btn ts-btn-ghost" href="@DashboardUrls.AppHome">Open console</a>
-                </div>
+                <p class="muted ts-measure">Check the web address or try one of these links.</p>
+                <nav class="ts-row" aria-label="TerraScale destinations">
+                    <a class="ts-btn ts-btn-primary" href="/">Home</a>
+                    <a class="ts-btn ts-btn-secondary" href="@DashboardUrls.Docs">Docs</a>
+                    <a class="ts-btn ts-btn-ghost" href="@DashboardUrls.AppHome">Console</a>
+                </nav>
             </section>
         </main>
         <SiteFooter />

@@ -1,5 +1,5 @@
 @using System.Globalization
-<button type="button" class="ts-btn ts-btn-ghost ts-btn-sm btn btn-ghost btn-sm" data-slideover-open="@KeysRoutes.TenantsSlideOverId(Key.Id)" aria-haspopup="dialog" aria-controls="@KeysRoutes.TenantsSlideOverId(Key.Id)" data-on:click="@KeysRoutes.LoadReach(Model.ProjectId, Key.Id)">Tenants</button>
+<button type="button" class="ts-btn ts-btn-ghost ts-btn-sm btn btn-ghost btn-sm" data-slideover-open="@KeysRoutes.TenantsSlideOverId(Key.Id)" aria-label="@($"Tenant access for {Key.Name}")" aria-haspopup="dialog" aria-controls="@KeysRoutes.TenantsSlideOverId(Key.Id)" data-on:click="@KeysRoutes.LoadReach(Model.ProjectId, Key.Id)">Tenants</button>
 <SlideOverForm Id="@KeysRoutes.TenantsSlideOverId(Key.Id)"
                Title="Tenant access"
                Description="@($"Choose which tenant databases '{Key.Name}' can reach. Changes apply to the next request on every node.")"
@@ -36,7 +36,10 @@
             }
         </p>
         <section class="ts-stack-sm" aria-label="Tenants reached">
-            <span class="ts-label">Tenants reached</span>
+            <div class="ts-keys-section-head">
+                <span class="ts-label">Tenants reached</span>
+                <button type="button" class="ts-btn ts-btn-ghost ts-btn-sm" aria-controls="@KeysRoutes.ReachElementId(Key.Id)" data-on:click="@KeysRoutes.LoadReach(Model.ProjectId, Key.Id)">Refresh history</button>
+            </div>
             <KeyReachList ElementId="@KeysRoutes.ReachElementId(Key.Id)" />
         </section>
     </div>

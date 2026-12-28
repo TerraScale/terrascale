@@ -6,78 +6,83 @@
                 <h2 class="ts-flat-title">Requests per day</h2>
                 <span class="muted">@panel.Subtitle</span>
             </div>
-            <div class="ts-bu-trend-legend">
-                <span class="ts-bu-trend-readout mono tabular-nums" data-bu-trend-readout data-default-readout="@panel.DefaultReadout" aria-live="polite">@panel.DefaultReadout</span>
-                <span><span class="ts-bu-rail-dot is-db" aria-hidden="true"></span> Requests</span>
-                <span><span class="ts-bu-legend-dash" aria-hidden="true"></span> Average</span>
-            </div>
+            @if (panel.HasTraffic)
+            {
+                <div class="ts-bu-trend-legend">
+                    <span class="ts-bu-trend-readout mono tabular-nums" data-bu-trend-readout data-default-readout="@panel.DefaultReadout" aria-live="polite">@panel.DefaultReadout</span>
+                    <span><span class="ts-bu-rail-dot is-db" aria-hidden="true"></span> Requests</span>
+                    <span><span class="ts-bu-legend-dash" aria-hidden="true"></span> Average</span>
+                </div>
+            }
         </header>
 
-        <div class="ts-bu-trend-canvas">
-            <div class="ts-bu-trend-yaxis" style="height:156px" aria-hidden="true">
-                <span>@panel.TopTick</span>
-                <span>@panel.MidTick</span>
-                <span>0</span>
-            </div>
-            <div class="ts-bu-trend-plot">
-                <svg class="ts-bu-trend-svg" viewBox="0 0 600 156" preserveAspectRatio="none" role="group" aria-roledescription="bar chart" aria-label="@panel.AriaLabel">
-                    <line class="ts-bu-trend-grid" x1="0" x2="600" y1="@N(PlotTop)" y2="@N(PlotTop)" vector-effect="non-scaling-stroke" />
-                    <line class="ts-bu-trend-grid" x1="0" x2="600" y1="@N(PlotMid)" y2="@N(PlotMid)" vector-effect="non-scaling-stroke" />
-                    <line class="ts-bu-trend-baseline" x1="0" x2="600" y1="@N(PlotBottom)" y2="@N(PlotBottom)" stroke="var(--ts-line-strong)" stroke-width="1" vector-effect="non-scaling-stroke" />
+        @if (panel.HasTraffic)
+        {
+            <div class="ts-bu-trend-canvas">
+                <div class="ts-bu-trend-yaxis" style="height:156px" aria-hidden="true">
+                    <span>@panel.TopTick</span>
+                    <span>@panel.MidTick</span>
+                    <span>0</span>
+                </div>
+                <div class="ts-bu-trend-plot">
+                    <svg class="ts-bu-trend-svg" viewBox="0 0 600 156" preserveAspectRatio="none" role="group" aria-roledescription="bar chart" aria-label="@panel.AriaLabel">
+                        <line class="ts-bu-trend-grid" x1="0" x2="600" y1="@N(PlotTop)" y2="@N(PlotTop)" vector-effect="non-scaling-stroke" />
+                        <line class="ts-bu-trend-grid" x1="0" x2="600" y1="@N(PlotMid)" y2="@N(PlotMid)" vector-effect="non-scaling-stroke" />
+                        <line class="ts-bu-trend-baseline" x1="0" x2="600" y1="@N(PlotBottom)" y2="@N(PlotBottom)" stroke="var(--ts-line-strong)" stroke-width="1" vector-effect="non-scaling-stroke" />
 
-                    @foreach (var slot in panel.Slots)
-                    {
-                        <rect class="ts-bu-trend-slot"
-                              data-bu-trend-slot="@slot.Index"
-                              data-date="@slot.Date"
-                              data-ops="@slot.Requests"
-                              role="@(slot.HasBar ? null : "graphics-symbol")"
-                              tabindex="@(slot.HasBar ? null : "0")"
-                              aria-label="@slot.Tooltip"
-                              x="@N(slot.SlotX)"
-                              y="0"
-                              width="@N(slot.SlotWidth)"
-                              height="@N(SvgHeight)">
-                            <title>@slot.Tooltip</title>
-                        </rect>
-                        @if (slot.HasBar)
+                        @foreach (var slot in panel.Slots)
                         {
-                            <rect class="ts-bu-trend-bar"
-                                  data-bu-trend-bar="@slot.Index"
+                            <rect class="ts-bu-trend-slot"
+                                  data-bu-trend-slot="@slot.Index"
                                   data-date="@slot.Date"
                                   data-ops="@slot.Requests"
-                                  role="graphics-symbol"
-                                  tabindex="0"
+                                  role="@(slot.HasBar ? null : "graphics-symbol")"
+                                  tabindex="@(slot.HasBar ? null : "0")"
                                   aria-label="@slot.Tooltip"
-                                  x="@N(slot.BarX)"
-                                  y="@N(slot.BarY)"
-                                  width="@N(slot.BarWidth)"
-                                  height="@N(slot.BarHeight)"
-                                  rx="1">
+                                  x="@N(slot.SlotX)"
+                                  y="0"
+                                  width="@N(slot.SlotWidth)"
+                                  height="@N(SvgHeight)">
                                 <title>@slot.Tooltip</title>
                             </rect>
+                            @if (slot.HasBar)
+                            {
+                                <rect class="ts-bu-trend-bar"
+                                      data-bu-trend-bar="@slot.Index"
+                                      data-date="@slot.Date"
+                                      data-ops="@slot.Requests"
+                                      role="graphics-symbol"
+                                      tabindex="0"
+                                      aria-label="@slot.Tooltip"
+                                      x="@N(slot.BarX)"
+                                      y="@N(slot.BarY)"
+                                      width="@N(slot.BarWidth)"
+                                      height="@N(slot.BarHeight)"
+                                      rx="1">
+                                    <title>@slot.Tooltip</title>
+                                </rect>
+                            }
                         }
-                    }
 
-                    @if (panel.AvgPaceY is { } avgY)
-                    {
-                        <line class="ts-bu-trend-avg" x1="0" x2="600" y1="@N(avgY)" y2="@N(avgY)" vector-effect="non-scaling-stroke" />
-                    }
-                </svg>
-
-                @if (panel.DateTicks.Count > 0)
-                {
-                    <div class="ts-bu-trend-xaxis" aria-hidden="true">
-                        @foreach (var tick in panel.DateTicks)
+                        @if (panel.AvgPaceY is { } avgY)
                         {
-                            <span>@tick</span>
+                            <line class="ts-bu-trend-avg" x1="0" x2="600" y1="@N(avgY)" y2="@N(avgY)" vector-effect="non-scaling-stroke" />
                         }
-                    </div>
-                }
-            </div>
-        </div>
+                    </svg>
 
-        @if (!panel.HasTraffic)
+                    @if (panel.DateTicks.Count > 0)
+                    {
+                        <div class="ts-bu-trend-xaxis" aria-hidden="true">
+                            @foreach (var tick in panel.DateTicks)
+                            {
+                                <span>@tick</span>
+                            }
+                        </div>
+                    }
+                </div>
+            </div>
+        }
+        else
         {
             <div class="ts-bu-trend-zero mono" role="status">
                 <span>@panel.EmptyMessage</span>
@@ -87,7 +92,7 @@
                 }
             </div>
         }
-        <p class="ts-hint" id="@($"{panel.Id}-counted")">Every request to the API counts here, also file requests and refused ones. The operations on this page are a different number: only the database work that uses your monthly allowance, where a write of 100 documents at once counts as 100. <a href="@($"{DashboardUrls.Docs}/auth-and-billing#plans")">How operations are counted</a></p>
+        <p class="ts-hint" id="@($"{panel.Id}-counted")">This chart counts all API requests, including file requests and rejected requests. Only database work counts toward your operations allowance. Writing 100 documents in one request uses 100 operations. <a href="@($"{DashboardUrls.Docs}/auth-and-billing#plans")">How operations are counted</a></p>
     </section>
 }
 
@@ -143,7 +148,7 @@
 
         var accountSubtitle = Model.AccountTotalProjectCount > Model.AccountTrendProjectCount
             && Model.AccountTrendProjectCount > 0
-                ? $"Top {Model.AccountTrendProjectCount} owned projects · Last 30 days"
+                ? $"{Model.AccountTrendProjectCount} of {Model.AccountTotalProjectCount} owned projects · Last 30 days"
                 : "All owned projects · Last 30 days";
 
         Panels.Add(BuildPanel(
@@ -155,7 +160,9 @@
             total: Model.AccountTrendTotal,
             dailyAvg: Math.Max(0L, Model.AccountTrendDailyAvg),
             hasTraffic: Model.AccountHasTrendTraffic,
-            emptyMessage: "No requests recorded yet in this 30-day window"));
+            emptyMessage: Model.Billing.Account is null || (Model.AccountTotalProjectCount > 0 && Model.AccountTrendProjectCount == 0)
+                ? "Daily analytics are temporarily unavailable"
+                : "No requests recorded yet in this 30-day window"));
 
         if (Model.Billing.Project is { } selectedProject)
         {

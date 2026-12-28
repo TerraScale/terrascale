@@ -10,10 +10,7 @@
                 Count="@ProjectsCount"
                 Noun="@ProjectNoun">
         <Badges>
-            @if (Model.Projects.Count > 0)
-            {
-                <CountBadge Count="@ProjectsCount" Noun="@ProjectNoun" Id="projects-header-count" />
-            }
+            <CountBadge Count="@ProjectsCount" Noun="@ProjectNoun" Id="projects-header-count" />
         </Badges>
         <Actions>
             @if (Model.Projects.Count > 0)
@@ -50,28 +47,32 @@
         </Actions>
     </PageHeader>
 
-    <ErrorBanner Error="@Model.Error" Id="projects-error" />
+    <ErrorBanner Error="@Model.Error" Id="projects-error" RetryUrl="@ProjectsRoutes.PageUrl(Model.ActiveProjectId)" />
 
-    <ProjectTransfersPanel Transfers="@Model.Transfers" Now="@Model.RenderedAt" />
+    @if (Model.Transfers is not null)
+    {
+        <ProjectTransfersPanel Transfers="@Model.Transfers" Now="@Model.RenderedAt" />
+    }
+    else if (Model.Error is null)
+    {
+        <ErrorBanner Message="Project transfers could not be loaded." RetryUrl="@ProjectsRoutes.PageUrl(Model.ActiveProjectId)" />
+    }
 
-    @if (Model.Projects.Count == 0)
+    @if (Model.Projects.Count == 0 && Model.Error is null)
     {
         <FirstProjectCard />
         <UsageLine Id="projects-metrics"
                    Icon="FolderKanban"
                    Label="Projects"
                    Value="@ProjectsCountDisplay"
-                   Meta="@(Model.Error is not null ? "Projects unavailable" : "No projects yet")"
+                   Meta="No projects yet"
                    ActionLabel="Manage billing"
                    ActionHref="@DashboardTabs.PageUrl("billing", Model.ActiveProjectId)"
                    ActionOnClick="@DashboardNav.Page"
                    Flush="false">
             <Extra>
                 <span class="ts-usage-line-sep" aria-hidden="true">·</span>
-                <span id="projects-plan-status" class="ts-row" style="gap: 6px">
-                    <span>@Model.PlanNameDisplay</span>
-                    <StatusPill Label="@Model.PlanStatusLabel" Tone="@Model.PlanStatusTone" />
-                </span>
+                @PlanStatus
             </Extra>
         </UsageLine>
     }
@@ -285,10 +286,7 @@
                     <span class="ts-usage-line-sep" aria-hidden="true">·</span>
                     <span id="projects-databases-total" class="tabular-nums">@DatabasesUsageSummary</span>
                     <span class="ts-usage-line-sep" aria-hidden="true">·</span>
-                    <span id="projects-plan-status" class="ts-row" style="gap: 6px">
-                        <span>@Model.PlanNameDisplay</span>
-                        <StatusPill Label="@Model.PlanStatusLabel" Tone="@Model.PlanStatusTone" />
-                    </span>
+                    @PlanStatus
                 </Extra>
             </UsageLine>
         </section>
@@ -369,6 +367,14 @@
     [Parameter, EditorRequired]
     public ProjectsModel Model { get; set; } = default!;
 
+    private RenderFragment PlanStatus => @<span id="projects-plan-status" class="ts-row" style="gap: 6px">
+        <span>@Model.PlanNameDisplay</span>
+        @if (Model.Summary is not null)
+        {
+            <StatusPill Label="@Model.PlanStatusLabel" Tone="@Model.PlanStatusTone" />
+        }
+    </span>;
+
     private static readonly CountNoun ProjectNoun = new("project", "projects");
 
     private CollectionCount ProjectsCount => CollectionCounts.Known(Model.Projects.Count, Model.Error is null);
@@ -413,7 +419,7 @@
 
     private const string NameRule = "Lowercase letters, digits and underscores, starting with a letter. Up to 63 characters.";
 
-    private const string NameError = "This name does not fit the naming rule.";
+    private const string NameError = "Start with a lowercase letter and use only lowercase letters, digits or underscores, up to 63 characters.";
 
     private static readonly string InitialSignals = DashboardResponses.Signals(
         new Dictionary<string, object?>(StringComparer.Ordinal)

@@ -8,7 +8,7 @@ public static partial class KeysRoutes
 
     public const string ReachKeyQuery = "keyId";
 
-    public const string ReachUnavailableMessage = "The tenants this key reached could not be loaded. Close and open this panel to try again.";
+    public const string ReachUnavailableMessage = "The tenants this key reached could not be loaded. Select Refresh history to try again.";
 
     public const int ReachListLimit = 500;
 

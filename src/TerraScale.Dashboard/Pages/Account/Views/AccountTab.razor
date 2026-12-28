@@ -29,9 +29,6 @@
                     <FormField Label="Display name" For="account-display-name" Required="true">
                         <input class="ts-input input" id="account-display-name" name="name" value="@Tab.User.Info.Name" maxlength="@AccountRoutes.MaxNameLength" required autocomplete="name" />
                     </FormField>
-                    <FormField Label="Current sign-in email" For="account-current-email">
-                        <input class="ts-input input" id="account-current-email" type="email" value="@Tab.User.Email" readonly aria-readonly="true" />
-                    </FormField>
                     <div>
                         <SubmitButton Busy="@Tab.Busy("profile")" Variant="primary" Size="sm">Save profile</SubmitButton>
                     </div>
@@ -39,13 +36,10 @@
             </div>
         </SettingsSectionRow>
 
-        <SettingsSectionRow Id="account-email-change" Title="Change sign-in email">
+        <SettingsSectionRow Id="account-email-change" Title="Sign-in email">
             <div class="ts-settings-panel stack">
                 <div class="ts-row-between">
-                    <div class="stack-xs">
-                        <span class="ts-label">Active address</span>
-                        <span class="mono">@Tab.User.Email</span>
-                    </div>
+                    <span class="mono">@Tab.User.Email</span>
                     <StatusPill Label="@(Tab.User.Info.EmailVerified ? "Verified" : "Unverified")" Tone="@(Tab.User.Info.EmailVerified ? DashboardTones.Ok : DashboardTones.Warn)" />
                 </div>
 
@@ -68,11 +62,12 @@
                 <details class="stack-sm" open="@Tab.EmailChangePending">
                     <summary class="ts-btn ts-btn-ghost ts-btn-sm btn btn-ghost btn-sm">
                         @UiIcons.Svg("CheckCircle", 14)
-                        <span>Already have a 6-digit confirmation code?</span>
+                        <span>Enter confirmation code</span>
                     </summary>
                     <form action="@Tab.EmailChangeConfirmUrl" method="post" class="stack-sm" id="@AccountRoutes.EmailChangeConfirmFormId" data-indicator="@Tab.Busy("email-confirm")" data-on:submit__prevent="@ConsoleActions.Submit(Tab.EmailChangeConfirmUrl)">
+                        <p class="ts-hint" id="account-email-confirm-hint">Enter the code sent to your new address within 10 minutes. Confirming signs out your other sessions.</p>
                         <FormField Label="6-digit confirmation code" For="account-email-confirm-code" Required="true">
-                            <OtpCodeInput Name="code" Id="account-email-confirm-code" Placeholder="000 000" Autofocus="@Tab.EmailChangePending" />
+                            <OtpCodeInput Name="code" Id="account-email-confirm-code" Placeholder="000 000" Autofocus="@Tab.EmailChangePending" DescribedBy="account-email-confirm-hint" />
                         </FormField>
                         <div>
                             <SubmitButton Busy="@Tab.Busy("email-confirm")" Variant="secondary" Size="sm">Confirm new email</SubmitButton>
@@ -142,13 +137,14 @@
                         </FormField>
                         <div class="form-grid-2">
                             <FormField Label="New password" For="account-password-new" Required="true">
-                                <input class="ts-input input" id="account-password-new" type="password" name="password" autocomplete="new-password" minlength="@PasswordPolicy.MinLength" maxlength="@PasswordPolicy.MaxLength" required />
+                                <input class="ts-input input" id="account-password-new" aria-describedby="account-password-hint" type="password" name="password" autocomplete="new-password" minlength="@PasswordPolicy.MinLength" maxlength="@PasswordPolicy.MaxLength" required />
                             </FormField>
                             <FormField Label="Confirm new password" For="account-password-confirm" Required="true">
                                 <input class="ts-input input" id="account-password-confirm" type="password" name="confirm" autocomplete="new-password" minlength="@PasswordPolicy.MinLength" maxlength="@PasswordPolicy.MaxLength" required />
                             </FormField>
                         </div>
-                        <span class="ts-hint">@PasswordPolicy.Hint</span>
+                        <span class="ts-hint" id="account-password-hint">@PasswordPolicy.Hint Changing your password signs out your other sessions.</span>
+                        <div id="account-password-error"></div>
                         <div class="ts-row">
                             <SubmitButton Busy="@Tab.Busy("password")" Variant="primary" Size="sm">Change password</SubmitButton>
                             <a class="ts-btn ts-btn-ghost ts-btn-sm btn btn-ghost btn-sm" href="@DashboardUrls.ForgotPassword">Forgot your password?</a>
@@ -185,9 +181,9 @@
                     <span class="ts-label">@SessionSummary</span>
                     <div class="ts-row">
                         <form action="@Tab.RevokeOtherSessionsUrl" method="post" data-indicator="@Tab.Busy("revoke-others")" data-on:submit__prevent="@ConsoleActions.ConfirmSubmit(Tab.RevokeOtherSessionsUrl, "Every other device signed in to your account is signed out. This browser stays signed in and API keys keep working.", "Sign out other sessions?", "Sign out other sessions", danger: false, busyLabel: "Signing out…")">
-                            <SubmitButton Busy="@Tab.Busy("revoke-others")" Variant="secondary" Size="sm" Disabled="@(Tab.OtherSessions == 0)" Title="@(Tab.OtherSessions == 0 ? "No other device is signed in." : null)">Sign out other sessions</SubmitButton>
+                            <SubmitButton Busy="@Tab.Busy("revoke-others")" Variant="secondary" Size="sm" Disabled="@(Tab.OtherSessions == 0)" Title="@(Model.SessionsError is not null ? "Sessions unavailable" : Tab.OtherSessions == 0 ? "No other sessions are active." : null)">Sign out other sessions</SubmitButton>
                         </form>
-                        <form action="@Tab.LogoutAllUrl" method="post" data-indicator="@Tab.Busy("logout-all")" data-on:submit__prevent="@ConsoleActions.ConfirmSubmit(Tab.LogoutAllUrl, "Every device is signed out, including this browser, and you sign in again here. API keys keep working.", "Sign out everywhere?", "Sign out everywhere", danger: false, busyLabel: "Signing out…")">
+                        <form action="@Tab.LogoutAllUrl" method="post" data-indicator="@Tab.Busy("logout-all")" data-on:submit__prevent="@ConsoleActions.ConfirmSubmit(Tab.LogoutAllUrl, "You’ll need to sign in again on every device, including this browser. API keys keep working.", "Sign out everywhere?", "Sign out everywhere", danger: false, busyLabel: "Signing out…")">
                             <SubmitButton Busy="@Tab.Busy("logout-all")" Variant="secondary" Size="sm" Icon="LogOut">Sign out everywhere</SubmitButton>
                         </form>
                     </div>
@@ -206,11 +202,16 @@
                             <th><span class="sr-only">Actions</span></th>
                         </Header>
                         <Row Context="session">
+                            @{
+                                var client = AccountTabModel.ClientLabel(session);
+                                var location = session.Country is { } code ? $" ({code})" : string.Empty;
+                                var sessionLabel = $"{client}{location}, signed in {DashboardFormat.Date(session.CreatedAt)}";
+                            }
                             <tr>
                                 <td data-label="Session">
                                     <span class="stack-xs">
                                         <span class="row">
-                                            <span>@AccountTabModel.ClientLabel(session)</span>
+                                            <span>@client</span>
                                             @if (session.Current)
                                             {
                                                 <StatusPill Label="This browser" Tone="@DashboardTones.Info" />
@@ -228,9 +229,9 @@
                                     @if (!session.Current)
                                     {
                                         <div class="ts-row-actions">
-                                            <form action="@Tab.RevokeSessionUrl" method="post" data-indicator="@Tab.Busy("revoke", session.Id)" data-on:submit__prevent="@ConsoleActions.ConfirmSubmit(Tab.RevokeSessionUrl, "The browser or device using this session is signed out at once. API keys keep working.", "Sign out this session?", "Sign out session", target: $"{AccountTabModel.ClientLabel(session)}, signed in {Tab.Since(session.CreatedAt)}", targetKind: "Session", busyLabel: "Signing out…")">
+                                            <form action="@Tab.RevokeSessionUrl" method="post" data-indicator="@Tab.Busy("revoke", session.Id)" data-on:submit__prevent="@ConsoleActions.ConfirmSubmit(Tab.RevokeSessionUrl, "The browser or device using this session is signed out at once. API keys keep working.", "Sign out this session?", "Sign out session", danger: false, target: sessionLabel, targetKind: "Session", busyLabel: "Signing out…")">
                                                 <input type="hidden" name="sessionId" value="@session.Id" />
-                                                <SubmitButton Busy="@Tab.Busy("revoke", session.Id)" Variant="danger" Size="sm" AriaLabel="@($"Sign out the session that started {DashboardFormat.Date(session.CreatedAt)}")">Sign out</SubmitButton>
+                                                <SubmitButton Busy="@Tab.Busy("revoke", session.Id)" Variant="secondary" Size="sm" AriaLabel="@($"Sign out {sessionLabel}")">Sign out</SubmitButton>
                                             </form>
                                         </div>
                                     }

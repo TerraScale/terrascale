@@ -8,7 +8,7 @@
                 <ErrorBanner Error="@Model.Error" FocusOnError="true" />
                 <input type="hidden" name="email" value="@Model.Email" />
                 <FormField Label="6-digit code" For="login-code" Required="true" Error="@CodeError">
-                    <OtpCodeInput Id="login-code" Name="code" Autofocus="@(Model.Error is null)" Invalid="@(CodeError is not null)" DescribedBy="@(CodeError is null ? null : "login-code-error")" RequiredMessage="Enter the 6-digit code from the email." IncompleteMessage="The code has 6 digits." />
+                    <OtpCodeInput Id="login-code" Name="code" Autofocus="@(Model.Error is null)" Invalid="@(CodeError is not null)" DescribedBy="@(CodeError is null ? "login-code-sent" : "login-code-error login-code-sent")" RequiredMessage="Enter the 6-digit code from the email." IncompleteMessage="The code has 6 digits." />
                 </FormField>
                 <SubmitButton Busy="_busy" BusyLabel="Signing in…" Variant="primary" Size="lg" Block="true">Sign in</SubmitButton>
             </AuthForm>

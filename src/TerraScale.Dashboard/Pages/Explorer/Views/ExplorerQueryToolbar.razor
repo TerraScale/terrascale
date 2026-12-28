@@ -113,6 +113,14 @@
         </RightContent>
     </ActionToolbar>
 
+    @if (Model.State.IsSearch)
+    {
+        <div class="row">
+            <span class="ts-hint">Full-text search determines the result order. Clear the search to sort by field.</span>
+            <a class="ts-btn ts-btn-ghost ts-btn-sm" href="@Model.State.WithoutSearch().PageUrl(Model.ProjectId)" data-on:click="@DashboardNav.InTab(Model.State.WithoutSearch().FragmentUrl(Model.ProjectId))">Clear search</a>
+        </div>
+    }
+
     <datalist id="explorer-sorts">
         @foreach (var (value, label) in Model.State.SortOptionsFor(Definition))
         {
@@ -162,7 +170,8 @@
             </label>
             <label class="ts-field field" data-show="@($"!({NullOp})")" style="@(Model.State.IsNullOp ? "display: none" : null)">
                 <span class="ts-label field-label" data-text="@($"{AgainstFieldOn} ? 'Other field' : 'Value'")">@(Model.State.IsFieldComparison ? "Other field" : "Value")</span>
-                <input class="ts-input input" name="value" value="@Model.State.FilterValue" placeholder="@(Model.State.IsFieldComparison ? FieldHint(Definition) : "Match value")" data-attr:placeholder="@($"{AgainstFieldOn} ? {DashboardJson.JsString(FieldHint(Definition))} : 'Match value'")" list="@(Model.State.IsFieldComparison ? "explorer-fields" : null)" data-attr:list="@($"{AgainstFieldOn} ? 'explorer-fields' : null")" title="@ExplorerState.InSeparatorHint" disabled="@Model.State.IsNullOp" data-attr:disabled="@NullOp" />
+                <input class="ts-input input" name="value" value="@Model.State.FilterValue" placeholder="@(Model.State.IsFieldComparison ? FieldHint(Definition) : "Match value")" data-attr:placeholder="@($"{AgainstFieldOn} ? {DashboardJson.JsString(FieldHint(Definition))} : 'Match value'")" list="@(Model.State.IsFieldComparison ? "explorer-fields" : null)" data-attr:list="@($"{AgainstFieldOn} ? 'explorer-fields' : null")" disabled="@Model.State.IsNullOp" data-attr:disabled="@NullOp" />
+                <span class="ts-hint" data-show="@ListOp" style="@(Model.State.FilterOp is "in" or "notIn" ? null : "display: none")">@ExplorerState.InSeparatorHint</span>
             </label>
         </div>
 
@@ -232,6 +241,8 @@
 
     private const string AgainstFieldOn = $"(${ExplorerRoutes.FilterAgainstSignal} === 'field' && {ComparableOp})";
 
+    private const string ListOp = $"['in','notIn'].includes(${ExplorerRoutes.FilterOpSignal})";
+
     private const string NullOp = $"${ExplorerRoutes.FilterOpSignal} === 'isNull' || ${ExplorerRoutes.FilterOpSignal} === 'isNotNull'";
 
     private const string RunQuery =
@@ -247,7 +258,7 @@
         $"const f = document.getElementById('explorer-query'); if (f) {{ f.elements.sort.value = {DashboardJson.JsString(sort)}; $_explorerView = 'grid'; f.requestSubmit(); }}";
 
     private static string ApplyFieldTemplate(string fieldName) =>
-        $"const f = document.getElementById('explorer-query'); if (f) {{ f.elements.field.value = {DashboardJson.JsString(fieldName)}; f.elements.value.focus(); }}";
+        $"const f = document.getElementById('explorer-query'); if (f) {{ f.elements.field.value = {DashboardJson.JsString(fieldName)}; (f.elements.value.disabled ? f.elements.op : f.elements.value).focus(); }}";
 
     private static string RelationHint(CollectionDefinition definition) =>
         definition.Relations.Count > 0 ? string.Join(", ", definition.Relations.Select(static r => r.Name)) : "No relations defined";

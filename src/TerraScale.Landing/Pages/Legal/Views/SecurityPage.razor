@@ -12,7 +12,8 @@
              Previous="@PreviousDoc"
              Next="@NextDoc"
              SignedIn="@SignedIn">
-    <p>This page summarizes the authentication, encryption, isolation, webhook verification, and operational controls that protect your TerraScale account and Customer Data. For a deeper technical view, read the <a href="/docs/architecture">architecture documentation</a>.</p>
+    <p><a href="#disclosure">Report a vulnerability</a> or review our responsible disclosure guidelines.</p>
+    <p>For technical details about how TerraScale protects your account and Customer Data, read the <a href="/docs/architecture">architecture documentation</a>.</p>
 
     <LegalSection Id="credentials" Number="1" Title="Credentials and authentication">
         <ul>
@@ -105,7 +106,7 @@
 
     <LegalSection Id="disclosure" Number="6" Title="Responsible disclosure">
         <div class="ts-callout ts-callout-ok ts-legal-callout">
-            <h3 class="ts-legal-callout-title">Security intake and acknowledgement SLA</h3>
+            <h3 class="ts-legal-callout-title">How to report a vulnerability</h3>
             <p>If you believe you have found a security vulnerability in TerraScale, email <a href="@($"mailto:{LegalLayout.SecurityEmail}")">@LegalLayout.SecurityEmail</a> with a description, the affected endpoint or component, and steps to reproduce. We acknowledge reports within 3 business days and keep you updated until the issue is resolved.</p>
         </div>
         <ul>
@@ -136,7 +137,7 @@
         new("Password hashing", "Argon2id (memory-hard)"),
         new("API keys and sessions", "Stored as hashes; immediate revocation"),
         new("Webhook signing", "HMAC-SHA256 with dual-secret rotation"),
-        new("Disclosure SLA", "3-business-day acknowledgement"),
+        new("Vulnerability reports", "Acknowledged within 3 business days"),
     ];
 
     private static readonly LegalCrossLink PreviousDoc = new("Previous", "Privacy Policy", DashboardUrls.Privacy);

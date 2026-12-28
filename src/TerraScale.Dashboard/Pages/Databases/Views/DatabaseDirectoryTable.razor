@@ -35,7 +35,7 @@
                 <th scope="col" class="ts-num ts-db-col-health">
                     <span class="ts-db-th-label">
                         @UiIcons.Svg("Gauge", 13)
-                        <span>Health</span>
+                        <span>24h errors</span>
                     </span>
                 </th>
                 <th scope="col" class="ts-num ts-db-col-optional">
@@ -130,7 +130,7 @@
         var trafficSeries = TrafficSeries(row);
         var storagePercent = StorageFillPercent(row);
         return @<tr class="ts-db-row" data-database="@row.Name" data-tenant="@row.Binding?.TenantId"
-            data-tier="@row.Entry.Tier" data-regions="@DatabasesFilter.RegionCodes(row.Info)" data-activity="@DatabasesFilter.Activity(row)" data-show="@(Grouped ? null : DatabasesFilter.Show)">
+            data-tier="@row.Entry.Tier" data-regions="@DatabasesFilter.RegionCodes(row.Info)" data-activity="@DatabasesFilter.Activity(row)" data-show="@(Id == DatabasesFilter.TableId ? DatabasesFilter.Show : null)">
             <td>
                 <span class="ts-media ts-db-name-cell">
                     <span class="@IconWellClass(row)" aria-hidden="true">@UiIcons.Svg(row.Binding is null ? "Database" : "Users", 16)</span>
@@ -158,8 +158,11 @@
                         }
                         else
                         {
-                            <span class="ts-db-name-meta muted">Standard · WAL</span>
+                            <span class="ts-db-name-meta muted ts-db-standard">Standard · WAL</span>
                         }
+                        <span class="ts-db-compact-traffic muted tabular-nums">@TrafficSummary(row)</span>
+                        <span class="ts-db-compact-storage muted" title="@row.Storage.Detail">Storage @row.Storage.Label · @(row.Info.Regions is { Count: > 0 } regions ? string.Join(", ", regions).ToUpperInvariant() : "Plan default")</span>
+                        <span class="ts-db-compact-created muted">Created <time datetime="@row.Info.CreatedAt.ToUniversalTime().ToString("O", CultureInfo.InvariantCulture)" data-locale-date>@DashboardFormat.Date(row.Info.CreatedAt)</time></span>
                     </span>
                 </span>
             </td>
@@ -227,13 +230,12 @@
                 }
             </td>
             <td class="ts-num ts-db-col-health">
-                @if (row.HasTraffic && row.Errors > 0)
+                @if (row.ErrorRate is { } rate && row.Errors > 0)
                 {
-                    var rate = row.ErrorRate ?? 1d;
-                    var errWidth = Math.Clamp(rate * 100d, 14d, 100d);
+                    var errWidth = Math.Clamp(rate * 100d, 0d, 100d);
                     var okWidth = Math.Max(0d, 100d - errWidth);
                     var toneClass = row.ErrorTone == DashboardTones.Danger ? "is-danger" : "is-warn";
-                    <div class="@($"ts-db-health-cell {toneClass}")" title="@($"{DashboardFormat.Count(row.Errors)} failed requests out of {DashboardFormat.Count(row.Requests)}")">
+                    <div class="@($"ts-db-health-cell {toneClass}")" title="@($"{DashboardFormat.Count(row.Errors)} errors out of {DashboardFormat.Count(row.Requests)}")">
                         <div class="ts-db-health-bar" aria-hidden="true">
                             @if (okWidth > 0d)
                             {
@@ -248,18 +250,22 @@
                         </div>
                     </div>
                 }
-                else if (row.HasTraffic)
+                else if (row.ErrorRate is 0)
                 {
-                    <div class="@(row.Requests > 0 ? "ts-db-health-cell is-ok" : "ts-db-health-cell is-ok is-idle")" title="No failed requests in the last 24 hours">
+                    <div class="ts-db-health-cell is-ok" title="No request errors in the last 24 hours">
                         <div class="ts-db-health-bar" aria-hidden="true">
                             <span class="ts-db-health-ok" style="width: 100%"></span>
                         </div>
                         <div class="ts-db-health-meta">
                             @UiIcons.Svg("CheckCircle2", 13)
-                            <strong class="mono tabular-nums">100%</strong>
-                            <span class="ts-db-health-sub">ok</span>
+                            <strong class="mono tabular-nums">0%</strong>
+                            <span class="ts-db-health-sub">0 err</span>
                         </div>
                     </div>
+                }
+                else if (row.HasTraffic && row.Requests == 0)
+                {
+                    <span class="muted" title="No requests in the last 24 hours">—</span>
                 }
                 else
                 {
@@ -354,6 +360,23 @@
         StorageTiers.Hot => "Flame",
         _ => "Activity",
     };
+
+    private static string TrafficSummary(DirectoryRow row)
+    {
+        if (!row.HasTraffic)
+        {
+            return "24h traffic unavailable";
+        }
+
+        var requests = row.Requests == 1 ? "1 request" : $"{DashboardFormat.Compact(row.Requests)} requests";
+        var errors = row.Entry.Errors switch
+        {
+            null => "errors unavailable",
+            1 => "1 error",
+            { } count => $"{DashboardFormat.Compact(count)} errors",
+        };
+        return $"24h · {requests} · {errors}";
+    }
 
     private static string TrafficSparkLabel(DirectoryRow row) =>
         row.Requests > 0

@@ -5,10 +5,16 @@
     <a href="#pagination">Page through results</a>
     <a href="#full-text-search">Search by text</a>
 </nav>
-<p>Run a query in a database's <strong>Documents</strong> tab in the console and open <strong>Query advisor</strong> to see its elapsed time and suggested indexes. Suggestions use the current filters, ordering and schema to estimate how the query can use indexes; review each suggestion in Schema builder before applying it since extra indexes consume storage and add work to writes.</p>
-<p>Every read, aggregation and search compiles to parameterized SQL against the collection table. With an API key, collection routes share this short prefix:</p>
-<CodeSnippet Title="Short collection route prefix" Language="Text" Code="@QueryingSnippets.S01" Id="querying-code-01" />
-<p>Every route also exists under <code>/projects/{projectId}/databases/{database}/collections/{collection}</code> for user session tokens. Both forms take the same requests and return the same responses; see <DocsLink Href="/docs/data-model#routes-and-credentials">Routes and credentials</DocsLink>.</p>
+<p>Use <code>GET</code> to list documents. This example finds up to 20 published posts with at least 100 views, sorted by most views first.</p>
+<p>Set <code>TS_URL</code> to your API base URL and <code>TS_KEY</code> to a key with read access to the <code>main</code> database.</p>
+<CodeSnippet Title="Published posts" Language="Shell" Code="@QueryingSnippets.S02" Id="querying-code-02" />
+<p>The examples use the <code>authors</code>, <code>posts</code> and <code>comments</code> collections from <DocsLink Href="/docs/data-model">Data Model</DocsLink>, where <code>posts.author_id</code> and <code>comments.post_id</code> are <code>Ref</code> fields.</p>
+
+<p>In the console, run a query in <strong>Documents</strong> and open <strong>Query advisor</strong> to see elapsed time and suggested indexes. The advisor uses your filters, sort order and schema. Review suggestions in <strong>Schema builder</strong> because indexes use storage and add work to writes.</p>
+
+<p>TerraScale compiles reads, aggregations and searches to parameterized SQL. For API key requests, replace <code>...</code> in the routes below with this prefix.</p>
+<CodeSnippet Title="Route prefix" Language="Text" ShowLanguage="false" Code="@QueryingSnippets.S01" Id="querying-code-01" />
+<p>For user session tokens, prepend <code>/projects/{projectId}</code> to the database path. Both forms accept the same requests and return the same responses. See <DocsLink Href="/docs/data-model#routes-and-credentials">Routes and credentials</DocsLink>.</p>
 
 <div class="ts-metric-bar" aria-label="Query limits summary">
     <div class="ts-metric-item">
@@ -45,7 +51,6 @@
     <tr><td><Badge Tone="@DashboardTones.Ok" Mono="true" Text="POST" /></td><td><code>.../bulk/delete</code></td><td><code>{ "where" }</code></td><td><code>BulkWriteResponse</code></td><td><code>write</code></td></tr>
     <tr><td><Badge Tone="@DashboardTones.Ok" Mono="true" Text="POST" /></td><td><code>/databases/{database}/transactions</code></td><td><code>TransactionRequest</code></td><td><code>TransactionResponse</code></td><td><code>write</code></td></tr>
 </ApiParameterTable>
-<p>The examples use the <code>authors</code>, <code>posts</code> and <code>comments</code> collections from <DocsLink Href="/docs/data-model">Data Model</DocsLink>, where <code>posts.author_id</code> and <code>comments.post_id</code> are <code>Ref</code> fields.</p>
 <p>To keep a query result up to date instead of polling it, use <DocsLink Href="/docs/realtime">TerraScale Live</DocsLink>. Every route is also browsable and callable in the interactive reference at <a href="/api/docs"><code>/api/docs</code></a>, generated from the OpenAPI 3.1 document at <code>/openapi/terrascale.json</code> (also served as <code>/openapi.json</code>).</p>
 
 <DocsHeadingAnchor Level="2" Id="read-with-get" Text="Read with GET" />
@@ -64,7 +69,7 @@
     <tr><td><code>select</code></td><td><code>title,views</code></td><td>Comma-separated fields to return. See <a href="#field-projection">Field projection</a></td></tr>
     <tr><td><code>includeTotal</code></td><td><code>false</code></td><td><code>true</code> by default. <code>false</code> skips the count and returns <code>total: -1</code></td></tr>
 </ApiParameterTable>
-<CodeSnippet Title="List published posts with filter, sort, include and projection" Language="Shell" Code="@QueryingSnippets.S02" Id="querying-code-02" />
+<p>See the <a href="#querying-code-02">published posts example</a> for a request that combines filtering, sorting, related documents and field selection.</p>
 <p>The response is a <a href="#queryresponse"><code>QueryResponse</code></a>. A malformed <code>where</code>, <code>sort</code>, <code>include</code> or <code>select</code> returns <code>400 validation_error</code> with the parser's message.</p>
 
 <DocsHeadingAnchor Level="3" Id="get-one-document" Text="Get one document" />

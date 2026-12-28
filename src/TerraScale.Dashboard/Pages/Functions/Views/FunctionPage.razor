@@ -38,7 +38,7 @@
     }
     else if (Model.Error is { } error)
     {
-        <ErrorBanner Error="@error" RetryUrl="@Model.Url(Model.View)" />
+        <ErrorBanner Error="@error" RetryUrl="@Model.RetryUrl" />
     }
     else if (Model.Function is { } function)
     {
@@ -77,7 +77,7 @@
             case NoViewData:
                 break;
             case ViewFailed failed:
-                <ErrorBanner Error="@failed.Error" RetryUrl="@Model.Url(Model.View)" />
+                <ErrorBanner Error="@failed.Error" RetryUrl="@Model.RetryUrl" />
                 break;
         }
     }

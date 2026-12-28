@@ -99,6 +99,7 @@
                     var (statusLabel, statusTone) = ContainersTabModel.ServiceStatus(service);
                     var toggle = ContainersTabModel.ToggleSignal(service.Service);
                     var panelId = ContainersTabModel.DeployPanelId(service.Service);
+                    var triggerId = "container-request-" + service.Service;
                     var formId = ContainersTabModel.DeployFormId(service.Service);
                     var imageInputId = formId + "-image";
                     var deployBusy = DashboardBusy.Signal(ContainersTabModel.Tab, Model.ProjectId, "deploy", service.Service);
@@ -115,9 +116,10 @@
                             {
                                 <button type="button"
                                         class="ts-btn ts-btn-secondary ts-btn-sm btn btn-secondary btn-sm"
+                                        id="@triggerId"
                                         aria-controls="@panelId"
                                         data-attr:aria-expanded="@($"${toggle} ? 'true' : 'false'")"
-                                        data-on:click="@($"${toggle} = !${toggle}")">
+                                        data-on:click="@($"${toggle} = !${toggle}; ${toggle} && requestAnimationFrame(() => document.getElementById({DashboardJson.JsString(imageInputId)})?.focus())")">
                                     @UiIcons.Svg("Upload", 14)
                                     <span>Request release</span>
                                 </button>
@@ -206,6 +208,11 @@
                             </div>
                         }
 
+                        @if (service.CanRequest && !service.CanDeploy)
+                        {
+                            <p class="muted">An operator must approve @(service.Active is null ? "an image" : "a different image") before you can request a release.</p>
+                        }
+
                         @if (service.Registry is { } registry && service.ManagedInRegion is null && service.DetailError is null)
                         {
                             <section class="ts-flat-section" aria-label="@($"Uploaded images for {service.Service}")">
@@ -292,7 +299,7 @@
                                         <h3 class="ts-flat-title">Request a release</h3>
                                         <Badge Tone="@DashboardTones.Muted" Mono="true" Text="@ContainersTabModel.VersionLabel(service.Version + 1)" />
                                     </div>
-                                    <button type="button" class="ts-btn ts-btn-ghost ts-btn-sm btn btn-ghost btn-sm" data-on:click="@($"${toggle} = false")">
+                                    <button type="button" class="ts-btn ts-btn-ghost ts-btn-sm btn btn-ghost btn-sm" data-on:click="@($"${toggle} = false; document.getElementById({DashboardJson.JsString(triggerId)})?.focus()")">
                                         @UiIcons.Svg("X", 14)
                                         <span>Close</span>
                                     </button>
@@ -356,7 +363,7 @@
                                 </header>
                                 @if (service.Releases.Count == 0)
                                 {
-                                    <EmptyState Flush="true" Compact="true" Title="No releases requested" Message="Request a release with a pinned image digest to start this service." />
+                                    <EmptyState Flush="true" Compact="true" Title="No releases requested" Message="@(service.CanDeploy ? "Request a release with a pinned image digest to start this service." : "Release history will appear here after the first request.")" />
                                 }
                                 else
                                 {

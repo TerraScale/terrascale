@@ -67,10 +67,9 @@
                 <EmptyState Title="@(Model.IsPlatform ? "No shared databases" : "No databases yet")" Message="@(Model.IsPlatform ? "Shared console databases appear once the platform finishes its first start." : Model.CanCreateDatabase ? "Create a database or seed the starter demo from Projects." : "Ask a project member, admin or owner to create a database.")" Icon="Database" Id="databases-empty">
                     @if (!Model.IsPlatform && Model.CanCreateDatabase)
                     {
-                        <button type="button" class="ts-btn ts-btn-primary ts-btn-sm btn btn-primary btn-sm" data-slideover-open="@DatabasesRoutes.CreateSlideOverId" data-shortcut="N" aria-keyshortcuts="n">
+                        <button type="button" class="ts-btn ts-btn-primary ts-btn-sm btn btn-primary btn-sm" data-slideover-open="@DatabasesRoutes.CreateSlideOverId" aria-haspopup="dialog" aria-controls="@DatabasesRoutes.CreateSlideOverId">
                             @UiIcons.Svg("Plus", 14)
                             <span>New database</span>
-                            <kbd class="ts-btn-kbd" aria-hidden="true">N</kbd>
                         </button>
                         <a class="ts-btn ts-btn-ghost ts-btn-sm" href="@(DashboardTabs.PageUrl("projects", Model.ProjectId) + "#projects-seed")" data-on:click="@DashboardNav.Page">Review starter demo</a>
                     }
@@ -97,14 +96,14 @@
             else
             {
                 <section class="ts-db-table" aria-label="@(Model.IsPlatform ? "Shared databases" : "Standard databases")">
-                    <DatabaseDirectoryToolbar Model="@Model" Id="databases-table" Count="@(page.Rows.Count)" More="@(page.NextCursor is not null)"
+                    <DatabaseDirectoryToolbar Model="@Model" CountKnown="@(page.Error is null)" Id="databases-table" Count="@(page.Rows.Count)" More="@(page.NextCursor is not null)"
                                               Placeholder="@SearchPlaceholder" SearchLabel="@SearchPlaceholder.TrimEnd('…')">
                         @if (page.Rows.Count > 0)
                         {
                             <DirectoryPageFilters Page="@(page)" />
                         }
                     </DatabaseDirectoryToolbar>
-                    <ErrorBanner Error="@(page.Error)" Id="databases-directory-error" RetryUrl="@Model.DirectoryUrl(DatabasesViews.Standard)" />
+                    <ErrorBanner Error="@(page.Error)" Id="databases-directory-error" RetryUrl="@Model.PageUrl(Model.Query.Cursor)" />
                     @if (page.Rows.Count > 0)
                     {
                         <DatabaseDirectoryTable Model="@Model" Page="@(page)" />

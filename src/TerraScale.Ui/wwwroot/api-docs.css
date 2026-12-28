@@ -466,7 +466,7 @@ body {
   background: var(--ts-bg);
 }
 
-@media (max-width: 1024px) {
+@media (max-width: 1100px) {
   .ts-api-nav,
   .ts-api-signin,
   .ts-api-github {
@@ -481,6 +481,12 @@ body {
 
   .ts-api-icon-btn,
   .ts-api-btn {
+    min-height: 44px;
+  }
+
+  .ts-api-brand,
+  .ts-api-brand-badge,
+  .scalar-app .introduction-description .markdown p:has(> a > img[src*="flags"]) > a {
     min-height: 44px;
   }
 

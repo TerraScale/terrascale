@@ -103,8 +103,8 @@
                 </div>
                 <div class="ts-metric-item" id="usage-kpi-project-pace">
                     <span class="stat-label ts-stat-label">@UiIcons.Svg("Activity", 14)<span>Requests per day</span></span>
-                    <strong class="stat-value ts-stat-value mono tabular-nums">@Compact(Model.ProjectTrendDailyAvg)</strong>
-                    <span class="stat-sub ts-stat-sub mono tabular-nums">@(Model.ProjectHasTrendTraffic ? $"{Compact(Model.ProjectTrendTotal)} in 30 days" : "Last 30 days")</span>
+                    <strong class="stat-value ts-stat-value mono tabular-nums">@(Model.HasProjectAnalytics ? Compact(Model.ProjectTrendDailyAvg) : "—")</strong>
+                    <span class="stat-sub ts-stat-sub mono tabular-nums">@(Model.HasProjectAnalytics ? $"{Compact(Model.ProjectTrendTotal)} in 30 days" : "Analytics unavailable")</span>
                 </div>
                 <div class="@KpiItemClass(scopedStorageRatio)" id="usage-kpi-project-storage">
                     <span class="stat-label ts-stat-label">@UiIcons.Svg("HardDrive", 14)<span>Storage used</span></span>

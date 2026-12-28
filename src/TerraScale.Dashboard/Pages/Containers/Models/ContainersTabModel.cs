@@ -209,14 +209,15 @@ public sealed record ContainersTabModel(
         var current = service.Active is { } active
             ? $"{VersionLabel(active.Version)} stays the active release until an operator applies the change."
             : "It becomes active once an operator applies it.";
-        return ConsoleActions.ConfirmSubmit(
+        var message = $"This records {VersionLabel(service.Version + 1)} for {service.Service}. {current} Each service allows {MaxReleasesPerDay} requests a day.";
+        return ConsoleActions.ConfirmSubmitDynamic(
             DeployUrl,
-            $"This records {VersionLabel(service.Version + 1)} with the image you entered. {current} Each service allows {MaxReleasesPerDay} requests a day.",
+            DashboardJson.JsString(message),
             "Request a release?",
             "Request release",
             danger: false,
-            target: service.Service,
-            targetKind: "Service",
+            targetExpression: "el.elements.namedItem('image').value",
+            targetKind: "Image",
             busyLabel: "Requesting release…");
     }
 

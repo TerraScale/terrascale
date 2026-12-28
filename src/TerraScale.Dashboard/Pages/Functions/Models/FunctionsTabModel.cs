@@ -16,17 +16,21 @@ public sealed record FunctionsListModel(
     IReadOnlyList<FunctionSummary> Functions,
     string? NextCursor,
     FunctionsListFilter Filter,
-    DashboardError? Error = null)
+    DashboardError? Error = null,
+    string? Cursor = null)
 {
     public const string CreateDrawerId = "functions-create-drawer";
     public const string CreateFormId = "functions-create-form";
 
-    public string PageUrl => WorkspaceExpressions.WithQuery(FunctionsRoutes.ListUrl(ProjectId), FilterQuery);
+    public string PageUrl => PageAt(Cursor);
 
-    public string RefreshUrl => WorkspaceExpressions.WithQuery(DashboardTabs.FragmentUrl(FunctionsRoutes.Key, ProjectId), FilterQuery);
+    public string RefreshUrl => WorkspaceExpressions.WithQuery(DashboardTabs.FragmentUrl(FunctionsRoutes.Key, ProjectId), FilterQuery(Cursor));
 
-    private (string Name, string? Value)[] FilterQuery =>
-        [("q", Filter.Query.Length > 0 ? Filter.Query : null), (FunctionsRoutes.DatabaseQuery, Filter.Database.Length > 0 ? Filter.Database : null)];
+    public string PageAt(string? cursor) => WorkspaceExpressions.WithQuery(FunctionsRoutes.ListUrl(ProjectId), FilterQuery(cursor));
+
+    private (string Name, string? Value)[] FilterQuery(string? cursor) =>
+        [("q", Filter.Query), ("health", FunctionsQuery.Key(Filter.Health)), ("trigger", FunctionsQuery.Key(Filter.Trigger)),
+         (FunctionsRoutes.DatabaseQuery, Filter.Database), ("cursor", cursor)];
 
     public string CreateUrl => FunctionsRoutes.ActionUrl(ProjectId, FunctionsRoutes.CreateAction);
 
@@ -49,6 +53,8 @@ public sealed record FunctionPageModel(
     FunctionsViewData Data,
     DashboardError? Error = null)
 {
+    public string? RetryUrl { get; init; }
+
     public string Url(FunctionsView view, params ReadOnlySpan<(string Name, string? Value)> extra) =>
         FunctionsRoutes.FunctionUrl(ProjectId, Name, view, Environment, extra);
 
@@ -78,10 +84,10 @@ public sealed record InvocationsData(
     string? NextCursor,
     FunctionInvocationFilter Filter,
     FunctionInvocationDetail? Selected,
-    DashboardError? SelectedError);
+    string Cursor);
 
 public sealed record MetricsData(FunctionMetricsRange Range, FunctionMetrics Metrics);
 
-public sealed record VersionsData(IReadOnlyList<FunctionVersionSummary> Versions, string? NextCursor, FunctionVersionDetail? Selected);
+public sealed record VersionsData(IReadOnlyList<FunctionVersionSummary> Versions, string? NextCursor, FunctionVersionDetail? Selected, string Cursor);
 
 public sealed record SettingsData(IReadOnlyList<string> Databases, DashboardError? DatabasesError);

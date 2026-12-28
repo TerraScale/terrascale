@@ -1,32 +1,13 @@
 <h1>Architecture</h1>
-<nav class="docs-task-links" aria-label="Guide tasks">
-    <a href="#selectable-database-regions">Choose regions</a>
-    <a href="#read-your-writes-bookmarks">Read after a write</a>
-    <a href="#read-cdn">Cache reads</a>
+<p>Your app can read and write in any region you select for a database. Use <code>https://terrascale.tech</code> as the base URL for both the SDKs and the REST API.</p>
+<nav class="docs-task-links" aria-label="Architecture topics">
+    <a href="#selectable-database-regions">Regions</a>
+    <a href="#read-your-writes-bookmarks">Bookmarks</a>
+    <a href="#read-cdn">Cached reads</a>
 </nav>
-<p>Use <code>https://terrascale.tech</code> as the base URL for the SDKs and REST API. Organize related databases, files and apps in a project, then grant each application only the permissions it needs.</p>
-
-<div class="ts-metric-bar" aria-label="Architecture summary">
-    <div class="ts-metric-item">
-        <span class="muted">Base origin</span>
-        <strong>terrascale.tech</strong>
-    </div>
-    <div class="ts-metric-item">
-        <span class="muted">Live regions</span>
-        <strong>GRU · FRA · SJC</strong>
-    </div>
-    <div class="ts-metric-item">
-        <span class="muted">Consistency token</span>
-        <strong>X-TerraScale-Bookmark</strong>
-    </div>
-    <div class="ts-metric-item">
-        <span class="muted">Edge read cache</span>
-        <strong>Cloudflare Read CDN</strong>
-    </div>
-</div>
 
 <DocsHeadingAnchor Level="2" Id="components" Text="Projects and databases" />
-<p>A project groups access, usage and billing. A database groups collections you want to query or update together. Use separate projects for environments that need different credentials, such as staging and production.</p>
+<p>A project groups related databases, files and apps for access control, usage and billing. Grant each app only the permissions it needs. A database groups collections you want to query or update together. Use separate projects for environments that need different credentials, such as staging and production.</p>
 
 <DocsHeadingAnchor Level="3" Id="storage-engine" Text="Collections and transactions" />
 <p>Choose a schema for predictable fields, schemaless documents for flexible data, or a hybrid collection for both. Relationships and transactions work within a database: a transaction applies all of its changes together or leaves the database unchanged. See <DocsLink Href="/docs/data-model">Data Model</DocsLink> and <DocsLink Href="/docs/querying">Querying</DocsLink> for examples, and <DocsLink Href="/docs/consistency">Concurrent writes</DocsLink> for what happens when two writes change the same document.</p>
@@ -81,7 +62,7 @@
 </div>
 
 <DocsHeadingAnchor Level="3" Id="selectable-database-regions" Text="Selectable database regions" />
-<p>Choose regions when you create a database. For example, pass <code>"regions": ["fra"]</code> for a database served in Frankfurt while keeping the same base URL when calling from anywhere.</p>
+<p>When you create a database, choose from São Paulo (<code>gru</code>), Frankfurt (<code>fra</code>) and San Jose (<code>sjc</code>). For example, pass <code>"regions": ["fra"]</code> for a database served in Frankfurt while keeping the same base URL when calling from anywhere.</p>
 <div class="ts-callout ts-callout-info">
     <div class="ts-stack-xs">
         <strong>Plan defaults and cold-storage residency</strong>
@@ -90,14 +71,15 @@
 </div>
 
 <DocsHeadingAnchor Level="3" Id="read-your-writes-bookmarks" Text="Read-your-writes bookmarks" />
-<p>After a write, reuse the SDK client for subsequent reads so bookmarks propagate automatically. With raw HTTP, keep the <code>X-TerraScale-Bookmark</code> response header and send its value unchanged on the next request. Treat the bookmark as opaque. The read does not fail when the wait runs out: if <code>X-TerraScale-Bookmark-Status</code> is not <code>reached</code> (it can be <code>timeout</code>, <code>throttled</code> or <code>error</code>), the response may not include your write yet, so read again with the same bookmark.</p>
+<p>After a write, reuse the SDK client for subsequent reads so bookmarks propagate automatically. With raw HTTP, keep the <code>X-TerraScale-Bookmark</code> response header and send its value unchanged on the next request. Treat the bookmark as opaque.</p>
+<p>Check <code>X-TerraScale-Bookmark-Status</code> even when the read succeeds. A value of <code>reached</code> confirms the region has caught up to your bookmark. For <code>timeout</code>, <code>throttled</code> or <code>error</code>, the response may still omit your write. Retry the read with the same bookmark.</p>
 
 <DocsHeadingAnchor Level="2" Id="read-cdn" Text="Cached reads" />
 <div class="ts-callout ts-callout-ok">
     <div class="ts-stack-xs">
         <strong>The first read fills the cache. Repeat hits are free.</strong>
         <p>Only the read that fills a cache counts toward usage while the entry stays warm. Use the same project, host, path and canonical query string. Changing a filter, sort, projection or page can create a different entry. One database region can serve multiple CDN locations, each with its own cache.</p>
-        <p>Check for <code>CF-Cache-Status: HIT</code>. Eligible <code>GET</code> routes include document lookups, lists, counts and searches. Reads that carry an <code>X-TerraScale-Bookmark</code> header always bypass the cache so your app sees recent writes immediately.</p>
+        <p>Check for <code>CF-Cache-Status: HIT</code>. Eligible <code>GET</code> routes include document lookups, lists, counts and searches. Reads that carry an <code>X-TerraScale-Bookmark</code> header bypass the Cloudflare cache. <a href="#read-your-writes-bookmarks">Check the bookmark status</a> to confirm the region has caught up.</p>
     </div>
 </div>
 
@@ -121,7 +103,7 @@
 
         <rect x="254" y="82" width="224" height="54" rx="8" fill="var(--ts-surface-raised)" stroke="var(--ts-fill-sky)" stroke-width="1.25" />
         <text x="268" y="104" fill="var(--ts-cat-sky)" font-size="13" font-family="var(--ts-font-mono)">Bypass cache</text>
-        <text x="268" y="124" fill="var(--ts-ink)" font-size="13" font-family="var(--ts-font-sans)">Read your latest write</text>
+        <text x="268" y="124" fill="var(--ts-ink)" font-size="13" font-family="var(--ts-font-sans)">Check bookmark status</text>
 
         <line x1="478" y1="37" x2="528" y2="62" stroke="var(--ts-muted)" stroke-width="1.25" stroke-dasharray="4 3" />
         <polygon points="529,57 535,65 525,66" fill="var(--ts-muted)" />

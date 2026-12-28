@@ -67,12 +67,6 @@ public abstract class ProjectsActionEndpoint(DashboardTabScopes scopes, Projects
         {
             await ProjectsRenderer.RenderAsync(viewModel, writer, targetScope, null, null, ct);
             await ProjectsRenderer.PatchSeedReportAsync(writer, seeded.Report, seeded.ProjectId, ct);
-            await DashboardResponses.PatchToastAsync(
-                writer,
-                DashboardTones.Ok,
-                $"Added {seeded.Report.Customers} customers, {seeded.Report.Orders} orders and {seeded.Report.Events} events to '{seeded.Report.Database}'. Rows that already existed were left as they were.",
-                "Starter demo seeded",
-                ct);
         });
     }
 }

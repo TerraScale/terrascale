@@ -29,7 +29,9 @@
     private const string RestoreFocus =
         "(document.activeElement === document.body || !document.activeElement?.isConnected) && (el.querySelector('[autofocus]') ?? el).focus({ preventScroll: true })";
 
-    private string Title => Model.Step == SetupStep.Plan ? "Choose a plan"
+    private string Title => Model.Step == SetupStep.Plan && Model.AwaitingPayment ? "Payment pending"
+        : Model.Step == SetupStep.Plan && Model.Checkout == SetupRoutes.CheckoutSuccess && Model.PaidVerified ? "Payment confirmed"
+        : Model.Step == SetupStep.Plan ? "Choose a plan"
         : Model.Step == SetupStep.Project ? (Model.ProjectDone ? "Your project is ready" : "Create your project")
         : Model.Step == SetupStep.Database ? (Model.DatabaseDone ? "Your database is ready" : "Create your first database")
         : "You're all set";

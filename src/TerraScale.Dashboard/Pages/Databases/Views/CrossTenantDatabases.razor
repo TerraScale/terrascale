@@ -6,7 +6,7 @@
     <div class="table-filter-field ts-table-filter-field ts-dir-advanced-search">
         <span class="table-filter-icon ts-table-filter-icon" aria-hidden="true">@UiIcons.Svg("Search", 15)</span>
         <input class="ts-input input ts-table-filter-input" type="search" name="@DatabasesRoutes.SearchField" value="@Model.Query.Search" maxlength="@DatabasesQuery.MaxSearchLength"
-               placeholder="Database name starts with…" autocomplete="off" spellcheck="false" aria-label="Database name starts with" enterkeyhint="search" />
+               placeholder="Database name starts with…" autocomplete="off" spellcheck="false" aria-label="Database name starts with" aria-keyshortcuts="/" data-shortcut-focus="/" enterkeyhint="search" />
     </div>
     @Field(DatabasesRoutes.EnvironmentField, "Environment", Filters.Environment, Environments, "production")
     @Field(DatabasesRoutes.ServiceField, "Service", Filters.Service, Services, "app")
@@ -66,6 +66,7 @@ else if (Page.Error is null)
     private string Summary => (Page.Total, Page.NextCursor) switch
     {
         ({ } total, _) => total == 1 ? "1 matching database" : $"{DashboardFormat.Count(total)} matching databases",
+        (null, _) when !Model.Query.IsFirstPage => $"{Page.Rows.Count} on this page",
         (null, { }) => $"First {Page.Rows.Count} matching databases",
         (null, null) => Page.Rows.Count == 1 ? "1 matching database" : $"{Page.Rows.Count} matching databases",
     };

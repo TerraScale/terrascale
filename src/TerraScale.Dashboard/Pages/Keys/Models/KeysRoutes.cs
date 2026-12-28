@@ -351,7 +351,7 @@ public static partial class KeysRoutes
         + "caution.hidden = elevated.length === 0; "
         + "const det = caution.querySelector('[data-summary-caution-detail]'); "
         + "if (det && elevated.length > 0) { "
-        + "det.textContent = (elevated.length === 1 ? '1 elevated scope (' : elevated.length + ' elevated scopes (') + elevated.join(', ') + ') can modify schemas, deployments, or security settings.'; "
+        + "det.textContent = 'Review these scopes before creating the key: ' + elevated.join(', ') + '.'; "
         + "} "
         + "}";
 
@@ -401,6 +401,8 @@ public static partial class KeysRoutes
     private static readonly HashSet<string> DangerScopes = new(
         [
             ApiKeyScopes.Admin,
+            ApiKeyScopes.FunctionsDeploy,
+            ApiKeyScopes.FunctionsManage,
             ApiKeyScopes.DbAdmin,
             ApiKeyScopes.BackupsManage,
             ApiKeyScopes.FnDeploy,
@@ -416,6 +418,8 @@ public static partial class KeysRoutes
     private static readonly HashSet<string> WriteOrFnScopes = new(
         [
             ApiKeyScopes.Write,
+            ApiKeyScopes.FunctionsInvoke,
+            ApiKeyScopes.FunctionsLogs,
             ApiKeyScopes.DbWrite,
             ApiKeyScopes.FilesWrite,
             ApiKeyScopes.FnInvoke,
@@ -547,7 +551,7 @@ public static partial class KeysRoutes
         var tone = isElevated ? "amber" : hasWriteOrFn ? "cobalt" : "teal";
         var detail = ScopesText(key);
 
-        if (expanded.Count >= GranularApiKeyScopes.Count)
+        if (expanded.IsSupersetOf(GranularApiKeyScopes))
         {
             return new("Full access", "amber", detail, expanded.Count, true);
         }
@@ -599,7 +603,7 @@ public static partial class KeysRoutes
         ArgumentNullException.ThrowIfNull(key);
         ArgumentNullException.ThrowIfNull(access);
         var expanded = ExpandScopes(key.Scopes);
-        return DashboardFilter.Text(key.Name, access.Label, access.Detail, DescribeTenants(key), string.Join(' ', expanded));
+        return DashboardFilter.Text(key.Name, key.Id, access.Label, access.Detail, DescribeTenants(key), JoinList(key.Tenants?.Ids), string.Join(' ', expanded));
     }
 
     public static IReadOnlyList<string> ParseRedirectUris(string raw)

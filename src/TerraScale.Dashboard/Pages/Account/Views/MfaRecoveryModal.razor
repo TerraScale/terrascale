@@ -1,6 +1,6 @@
 <div class="ts-modal-backdrop ts-dialog-scrim" id="@AccountRoutes.MfaRecoveryModalId" role="dialog" aria-modal="true" aria-labelledby="ts-mfa-recovery-title" aria-describedby="ts-mfa-recovery-warning"
      data-dialog-discard-title="Close without saving the codes?"
-     data-dialog-discard-text="Your old codes already stopped working, and these are not shown again. To get codes later, you regenerate them."
+     data-dialog-discard-text="You won’t see these codes again. If you close without saving them, you’ll need to generate a new set."
      data-dialog-discard-label="Close anyway"
      data-dialog-keep-label="Back to the codes"
      data-init="@OpenExpression"
@@ -12,7 +12,7 @@
                 <div class="ts-dialog-title-row">
                     <h2 class="ts-dialog-title" id="ts-mfa-recovery-title">Save your new recovery codes</h2>
                 </div>
-                <p class="ts-dialog-desc" id="ts-mfa-recovery-warning">Your previous codes stopped working. Each new code signs you in once, and they are shown only here.</p>
+                <p class="ts-dialog-desc" id="ts-mfa-recovery-warning">Your old codes no longer work. Save these now. Each can replace an authenticator code once.</p>
             </div>
             <button type="button" class="ts-btn ts-btn-ghost ts-btn-icon ts-dialog-close" id="ts-mfa-recovery-close" aria-label="Close dialog" data-on:click="@DashboardDialog.Dismiss">
                 @UiIcons.Svg("X", 16)

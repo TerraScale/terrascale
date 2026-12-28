@@ -4,12 +4,17 @@
 }
 else if (Data.Version is null || Data.Handlers.Count == 0)
 {
-    <EmptyState Icon="Play" Flush="true" Title="Nothing to test yet" Message="@($"Write the code and choose Save and test.")" />
+    <EmptyState Icon="Play" Flush="true" Title="Nothing to test yet" Message="@(Model.CanDeploy ? "Write a handler and choose Save and test." : "Ask a project admin to deploy a version with a handler.")">
+        @if (Model.CanDeploy)
+        {
+            <a class="ts-btn ts-btn-primary" href="@Model.Url(FunctionsView.Code)" data-on:click="@DashboardNav.Page">Open the editor</a>
+        }
+    </EmptyState>
 }
 else
 {
-    <p class="muted">Runs v@(Data.Version.Number)@(Data.Version.ActiveIn.Contains(Model.Environment, StringComparer.Ordinal) ? $", the version active in {Model.Environment}" : ", which does not serve calls yet").</p>
-    <form class="ts-stack stack" id="function-test-form" action="#" method="post" data-on:submit__prevent="@ConsoleActions.Submit(Model.ActionUrl(FunctionsRoutes.TestAction))">
+    <p class="muted">Runs v@(Data.Version.Number)@(Data.Version.ActiveIn.Contains(Model.Environment, StringComparer.Ordinal) ? $", the version active in {Model.Environment}" : $", which is not the active version in {Model.Environment}").</p>
+    <form class="ts-stack stack" id="function-test-form" data-indicator="@RunBusy" action="#" method="post" data-on:submit__prevent="@ConsoleActions.Submit(Model.ActionUrl(FunctionsRoutes.TestAction))">
         <input type="hidden" name="fn" value="@Model.Name" />
         <input type="hidden" name="env" value="@Model.Environment" />
         <input type="hidden" name="version" value="@Data.Version.Id" />
@@ -25,18 +30,20 @@ else
         </FormField>
         <FormField Label="Arguments" For="function-test-event" Hint="JSON passed to the handler as its second argument." Required="true">
             <ChildContent>
-                <textarea id="function-test-event" class="ts-input input mono" name="event" rows="8" spellcheck="false">@Data.Event</textarea>
+                <textarea id="function-test-event" class="ts-input input mono" name="event" rows="8" spellcheck="false" required>@Data.Event</textarea>
             </ChildContent>
         </FormField>
         <label class="ts-row" style="gap: 8px">
             <input type="checkbox" name="dryRun" value="true" checked />
             <span>Dry run: undo every database write when the handler finishes</span>
         </label>
-        <div><button type="submit" class="ts-btn ts-btn-primary btn btn-primary">@UiIcons.Svg("Play", 15) Run</button></div>
+        <div><SubmitButton Busy="@RunBusy" Icon="Play" BusyLabel="Running…">Run</SubmitButton></div>
     </form>
 }
 
 @code {
+    private string RunBusy => DashboardBusy.Signal(FunctionsRoutes.Key, Model.ProjectId, Model.Name, "test");
+
     [Parameter, EditorRequired]
     public FunctionPageModel Model { get; set; } = default!;
 

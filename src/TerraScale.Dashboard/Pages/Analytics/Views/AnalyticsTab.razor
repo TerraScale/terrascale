@@ -66,38 +66,48 @@
                 <span class="stat-sub ts-stat-sub tabular-nums">@($"In {DashboardFormat.Bytes(Model.BytesIn)} · Out {DashboardFormat.Bytes(Model.BytesOut)}")</span>
             </div>
         </MetricSummaryBar>
+        <p class="muted ts-analytics-footnote">
+            Each API call counts as one request. One request can include multiple billable operations.
+            <a href="@Model.UsageUrl" data-on:click="@DashboardNav.Page">View usage and quotas</a>
+        </p>
 
         <PanelTabs Group="metrics" Tabs="@Tabs" AriaLabel="Metrics views">
         <TabPanel Group="metrics" Key="traffic" Selected="true">
         @{
             var charts = Model.BuildCharts();
         }
-        <ts-chart-group class="ts-charts-hero-layout" id="analytics-charts">
-            <SvgChart Id="analytics-traffic-chart"
-                      Title="Request volume"
-                      Icon="Activity"
-                      Hero="true"
-                      ShowLegendTotals="true"
-                      Kind="@(new StackedBarChart())"
-                      Summary="@RequestVolumeSummary"
-                      Height="212"
-                      Labels="@charts.Labels"
-                      Times="@charts.Times"
-                      Series="@charts.Requests"
-                      ZeroSeriesMessage="@RequestZeroMessage">
-                <HeaderMeta>
-                    @if (charts.PeakRequests > 0)
-                    {
-                        <Badge Tone="@DashboardTones.Info" Mono="true" Text="@($"Peak {DashboardFormat.Compact(charts.PeakRequests)} · {charts.PeakTime}")" />
-                    }
-                </HeaderMeta>
-                <EmptyActions>
-                    @if (Model.Analytics is null && Model.HasTraffic)
-                    {
-                        <a class="ts-btn ts-btn-secondary ts-btn-sm btn btn-secondary btn-sm" href="@Model.CurrentUrl" data-on:click="@DashboardNav.Page">Retry</a>
-                    }
-                    else
-                    {
+        @if (Model.Analytics is null || (charts.IsZeroBaseline && Model.HasTraffic))
+        {
+            <EmptyState Id="analytics-charts-unavailable"
+                        Title="Traffic charts unavailable"
+                        Message="Totals are available, but the charts could not load for this time range."
+                        Icon="LineChart"
+                        Compact="true">
+                <a class="ts-btn ts-btn-secondary" href="@Model.CurrentUrl" data-on:click="@DashboardNav.Page">Retry</a>
+            </EmptyState>
+        }
+        else
+        {
+            <ts-chart-group class="ts-charts-hero-layout" id="analytics-charts">
+                <SvgChart Id="analytics-traffic-chart"
+                          Title="Request volume"
+                          Icon="Activity"
+                          Hero="true"
+                          ShowLegendTotals="true"
+                          Kind="@(new StackedBarChart())"
+                          Summary="@RequestVolumeSummary"
+                          Height="212"
+                          Labels="@charts.Labels"
+                          Times="@charts.Times"
+                          Series="@charts.Requests"
+                          ZeroSeriesMessage="@RequestZeroMessage">
+                    <HeaderMeta>
+                        @if (charts.PeakRequests > 0)
+                        {
+                            <Badge Tone="@DashboardTones.Info" Mono="true" Text="@($"Peak {DashboardFormat.Compact(charts.PeakRequests)} · {charts.PeakTime}")" />
+                        }
+                    </HeaderMeta>
+                    <EmptyActions>
                         @foreach (var option in Model.WiderRanges)
                         {
                             <a class="ts-btn ts-btn-secondary ts-btn-sm btn btn-secondary btn-sm" href="@Model.RangeUrl(option.Range)" data-on:click="@DashboardNav.Refine">@option.Label</a>
@@ -107,51 +117,50 @@
                             <a class="ts-btn ts-btn-secondary ts-btn-sm btn btn-secondary btn-sm" href="@Model.DatabaseUrl(null)" data-on:click="@DashboardNav.Refine">All databases</a>
                         }
                         <a class="ts-btn ts-btn-primary ts-btn-sm btn btn-primary btn-sm" href="@Model.ExplorerUrl" data-on:click="@DashboardNav.Page">Open Explorer</a>
-                    }
-                </EmptyActions>
-            </SvgChart>
-            <div class="ts-charts-sparks-grid">
-                <SvgChart Id="analytics-latency-chart"
-                          Title="Latency"
-                          Icon="Gauge"
-                          Compact="true"
-                          Summary="@LatencySummary"
-                          Kind="@(new LineChart())"
-                          FillArea="true"
-                          Height="128"
-                          Labels="@charts.Labels"
-                          Times="@charts.Times"
-                          Series="@charts.Latency"
-                          FormatValue="@AnalyticsRoutes.Milliseconds"
-                          ZeroSeriesMessage="No timed requests in this window" />
-                <SvgChart Id="analytics-bandwidth-chart"
-                          Title="Bandwidth"
-                          Icon="ArrowUpDown"
-                          Compact="true"
-                          Summary="@($"In {DashboardFormat.Bytes(Model.BytesIn)} · Out {DashboardFormat.Bytes(Model.BytesOut)}")"
-                          Kind="@(new LineChart())"
-                          FillArea="true"
-                          Height="128"
-                          Labels="@charts.Labels"
-                          Times="@charts.Times"
-                          Series="@charts.Bandwidth"
-                          FormatValue="@FormatBytes"
-                          ZeroSeriesMessage="0 B transferred in this window" />
-                <SvgChart Id="analytics-errors-chart"
-                          Title="Errors"
-                          Icon="ShieldCheck"
-                          Compact="true"
-                          ShowLegendTotals="true"
-                          Summary="@ErrorsChartSummary"
-                          Kind="@(new StackedBarChart())"
-                          Height="128"
-                          Labels="@charts.Labels"
-                          Times="@charts.Times"
-                          Series="@charts.Errors"
-                          ZeroSeriesMessage="@ErrorsZeroMessage" />
-            </div>
-        </ts-chart-group>
-
+                    </EmptyActions>
+                </SvgChart>
+                <div class="ts-charts-sparks-grid">
+                    <SvgChart Id="analytics-latency-chart"
+                              Title="Latency"
+                              Icon="Gauge"
+                              Compact="true"
+                              Summary="@LatencySummary"
+                              Kind="@(new LineChart())"
+                              FillArea="true"
+                              Height="128"
+                              Labels="@charts.Labels"
+                              Times="@charts.Times"
+                              Series="@charts.Latency"
+                              FormatValue="@AnalyticsRoutes.Milliseconds"
+                              ZeroSeriesMessage="@AnalyticsCharts.LatencyGap(Model.LatencySamples)" />
+                    <SvgChart Id="analytics-bandwidth-chart"
+                              Title="Bandwidth"
+                              Icon="ArrowUpDown"
+                              Compact="true"
+                              Summary="@($"In {DashboardFormat.Bytes(Model.BytesIn)} · Out {DashboardFormat.Bytes(Model.BytesOut)}")"
+                              Kind="@(new LineChart())"
+                              FillArea="true"
+                              Height="128"
+                              Labels="@charts.Labels"
+                              Times="@charts.Times"
+                              Series="@charts.Bandwidth"
+                              FormatValue="@FormatBytes"
+                              ZeroSeriesMessage="0 B transferred in this window" />
+                    <SvgChart Id="analytics-errors-chart"
+                              Title="Errors"
+                              Icon="ShieldCheck"
+                              Compact="true"
+                              ShowLegendTotals="true"
+                              Summary="@ErrorsChartSummary"
+                              Kind="@(new StackedBarChart())"
+                              Height="128"
+                              Labels="@charts.Labels"
+                              Times="@charts.Times"
+                              Series="@charts.Errors"
+                              ZeroSeriesMessage="@ErrorsZeroMessage" />
+                </div>
+            </ts-chart-group>
+        }
         </TabPanel>
 
         <TabPanel Group="metrics" Key="endpoints">
@@ -289,7 +298,7 @@
                 </section>
                 <section class="ts-analytics-breakdown-col" id="analytics-storage">
                     <header class="ts-analytics-breakdown-head">
-                        <h3>Project storage</h3>
+                        <h3>@(Model.Database is null ? "Project storage" : "Project storage (all databases)")</h3>
                         <span class="mono muted tabular-nums">@DashboardFormat.Bytes(Model.Storage.TotalBytes)</span>
                     </header>
                     <BreakdownBarList Id="analytics-storage-breakdown"
@@ -322,16 +331,14 @@
     private string RequestVolumeSummary =>
         $"{DashboardFormat.Count(Model.Requests)} requests · {Model.Interval.ToLowerInvariant()}";
 
-    private string RequestZeroMessage => Model.Analytics is null && Model.HasTraffic
-        ? "Summary totals loaded · Time-series buckets unavailable for this window"
-        : $"0 requests in the last {Model.Range} · Waiting for traffic";
+    private string RequestZeroMessage => $"0 requests in the last {Model.Range} · Waiting for traffic";
 
     private string ErrorsChartSummary => Model.Requests > 0
         ? $"{DashboardFormat.Count(Model.Errors)} · {Model.SuccessRateDisplay} {AnalyticsCharts.ServedSuffix}"
         : "0 errors";
 
     private string ErrorsZeroMessage => Model.HasTraffic
-        ? "0 errors · 100% healthy"
+        ? "No 4xx or 5xx responses"
         : $"0 errors in the last {Model.Range}";
 
     private string LatencyDetail => Model.HasLatency

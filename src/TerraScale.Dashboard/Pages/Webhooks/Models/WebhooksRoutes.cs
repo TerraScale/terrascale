@@ -183,7 +183,7 @@ public static class WebhooksRoutes
         return $"Attempt {delivery.AttemptCount.ToString(CultureInfo.InvariantCulture)}/{delivery.MaxAttempts.ToString(CultureInfo.InvariantCulture)}: {code}{duration}";
     }
 
-    public static string FormatRequestSnippet(WebhookDeliveryInfo delivery, string destination)
+    public static string FormatDeliverySnippet(WebhookDeliveryInfo delivery)
     {
         ArgumentNullException.ThrowIfNull(delivery);
         var buffer = new ArrayBufferWriter<byte>();
@@ -193,14 +193,7 @@ public static class WebhooksRoutes
             writer.WriteString("deliveryId", delivery.Id);
             writer.WriteString("eventId", delivery.EventId);
             writer.WriteString("eventType", delivery.EventType);
-            writer.WriteString("destination", destination);
             writer.WriteString("createdAt", delivery.CreatedAt.ToUniversalTime().ToString("O", CultureInfo.InvariantCulture));
-            writer.WritePropertyName("headers");
-            writer.WriteStartObject();
-            writer.WriteString("X-TerraScale-Event", delivery.EventType);
-            writer.WriteString("X-TerraScale-Delivery", delivery.Id);
-            writer.WriteString("X-TerraScale-Signature", "HMAC-SHA256 (signed with endpoint secret)");
-            writer.WriteEndObject();
             writer.WriteEndObject();
         }
 

@@ -19,20 +19,21 @@ public sealed record HealthSnapshot(
     DateTimeOffset CheckedAt,
     double? AverageLatencyMs,
     IReadOnlyList<HealthCheckItem> Checks,
+    IReadOnlyList<HealthCheckItem> Capabilities,
     IReadOnlyList<HealthCheckItem> Regions,
     IReadOnlyList<string> Warnings,
     DiscoveryLimits? Limits,
     DashboardError? Error)
 {
     public string StatusLabel =>
-        Limited ? "Limited availability" : Available ? "Operational" : "Service unreachable";
+        Limited ? "Limited availability" : Available ? "Operational" : "Service unavailable";
 
     public string StatusTone =>
         Available && !Limited ? DashboardTones.Ok : Available ? DashboardTones.Warn : DashboardTones.Danger;
 
     public int HealthyChecksCount => Checks.Count(static item => string.Equals(item.StatusTone, DashboardTones.Ok, StringComparison.Ordinal));
 
-    public int TotalChecksCount => Checks.Count(static item => !string.Equals(item.StatusTone, DashboardTones.Muted, StringComparison.Ordinal));
+    public int TotalChecksCount => Checks.Count;
 
     public int HealthyRegionsCount => Regions.Count(static item => string.Equals(item.StatusTone, DashboardTones.Ok, StringComparison.Ordinal));
 
@@ -41,8 +42,9 @@ public sealed record HealthSnapshot(
     public string ChecksRatio =>
         string.Create(CultureInfo.InvariantCulture, $"{HealthyChecksCount} / {TotalChecksCount}");
 
-    public string RegionsRatio =>
-        string.Create(CultureInfo.InvariantCulture, $"{HealthyRegionsCount} / {TotalRegionsCount}");
+    public string RegionsRatio => TotalRegionsCount == 0
+        ? "Not reported"
+        : string.Create(CultureInfo.InvariantCulture, $"{HealthyRegionsCount} / {TotalRegionsCount}");
 
     public string LatencyText =>
         AverageLatencyMs is { } ms && double.IsFinite(ms)
@@ -83,12 +85,12 @@ public sealed record HealthSnapshot(
         var regionCode = !string.IsNullOrWhiteSpace(readinessRegion)
             ? readinessRegion
             : discovery?.Region ?? string.Empty;
-        var regionMeta = RegionCatalog.Resolve(regionCode);
+        var regionMeta = string.IsNullOrWhiteSpace(regionCode) ? null : RegionCatalog.Resolve(regionCode);
 
-        var checks = new List<HealthCheckItem> { readinessCheck, discoveryCheck };
+        var features = new List<HealthCheckItem>();
         if (discovery?.Capabilities is { } capabilities)
         {
-            AppendCapabilities(checks, capabilities);
+            AppendCapabilities(features, capabilities);
         }
 
         var regions = BuildRegionChecks(discovery, regionMeta);
@@ -102,11 +104,12 @@ public sealed record HealthSnapshot(
         return new HealthSnapshot(
             available,
             effectiveLimited,
-            regionMeta.Code,
-            regionMeta.Name,
+            regionMeta?.Code ?? string.Empty,
+            regionMeta?.Name ?? string.Empty,
             checkedAt,
             averageMs,
-            checks,
+            [readinessCheck, discoveryCheck],
+            features,
             regions,
             warnings,
             discovery?.Capabilities?.Limits,
@@ -145,7 +148,7 @@ public sealed record HealthSnapshot(
             false,
             string.Empty,
             error,
-            new HealthCheckItem("Readiness API", "/ready", "Unreachable", DashboardTones.Danger, latencyMs, error.Message, "health-check-ready"));
+            new HealthCheckItem("Readiness API", "/ready", "Unavailable", DashboardTones.Danger, latencyMs, error.Message, "health-check-ready"));
     }
 
     private static (DiscoveryResponse? Discovery, DashboardError? Error, HealthCheckItem Check) BuildDiscoveryState(
@@ -210,8 +213,8 @@ public sealed record HealthSnapshot(
             checks.Add(new HealthCheckItem(
                 "Live queries",
                 live.Protocol,
-                live.Enabled ? "Operational" : "Disabled",
-                live.Enabled ? DashboardTones.Ok : DashboardTones.Muted,
+                live.Enabled ? "Enabled" : "Disabled",
+                live.Enabled ? DashboardTones.Info : DashboardTones.Muted,
                 null,
                 string.Create(CultureInfo.InvariantCulture, $"{live.MaxQueriesPerStream} queries/stream · {live.MaxRowsPerQuery} rows/query")));
         }
@@ -221,8 +224,8 @@ public sealed record HealthSnapshot(
             checks.Add(new HealthCheckItem(
                 "Realtime streams",
                 string.IsNullOrWhiteSpace(realtime.Transport) ? null : realtime.Transport.Trim().ToUpperInvariant(),
-                realtime.Enabled ? "Operational" : "Disabled",
-                realtime.Enabled ? DashboardTones.Ok : DashboardTones.Muted,
+                realtime.Enabled ? "Enabled" : "Disabled",
+                realtime.Enabled ? DashboardTones.Info : DashboardTones.Muted,
                 null,
                 string.Create(CultureInfo.InvariantCulture, $"Up to {realtime.MaxPerProject} streams/project")));
         }
@@ -232,8 +235,8 @@ public sealed record HealthSnapshot(
             checks.Add(new HealthCheckItem(
                 "Backups",
                 backups.Storage,
-                backups.Enabled ? "Operational" : "Disabled",
-                backups.Enabled ? DashboardTones.Ok : DashboardTones.Muted,
+                backups.Enabled ? "Enabled" : "Disabled",
+                backups.Enabled ? DashboardTones.Info : DashboardTones.Muted,
                 null,
                 string.Create(CultureInfo.InvariantCulture, $"{(backups.Scheduled ? "Scheduled" : "On-demand")} · up to {DashboardFormat.Bytes(backups.MaxBytes)}")));
         }
@@ -243,8 +246,8 @@ public sealed record HealthSnapshot(
             checks.Add(new HealthCheckItem(
                 "Webhooks",
                 string.Create(CultureInfo.InvariantCulture, $"{webhooks.Events?.Count ?? 0} events"),
-                webhooks.Enabled ? "Operational" : "Disabled",
-                webhooks.Enabled ? DashboardTones.Ok : DashboardTones.Muted,
+                webhooks.Enabled ? "Enabled" : "Disabled",
+                webhooks.Enabled ? DashboardTones.Info : DashboardTones.Muted,
                 null,
                 string.Create(CultureInfo.InvariantCulture, $"Up to {webhooks.MaxPerProject}/project · {webhooks.MaxAttempts} attempts")));
         }
@@ -254,8 +257,8 @@ public sealed record HealthSnapshot(
             checks.Add(new HealthCheckItem(
                 "Analytics",
                 string.Create(CultureInfo.InvariantCulture, $"{analytics.FlushIntervalSeconds}s flush"),
-                analytics.Enabled ? "Operational" : "Disabled",
-                analytics.Enabled ? DashboardTones.Ok : DashboardTones.Muted,
+                analytics.Enabled ? "Enabled" : "Disabled",
+                analytics.Enabled ? DashboardTones.Info : DashboardTones.Muted,
                 null,
                 string.Create(CultureInfo.InvariantCulture, $"{analytics.MinuteRetentionHours}h minute · {analytics.HourRetentionDays}d hourly retention")));
         }
@@ -265,10 +268,10 @@ public sealed record HealthSnapshot(
             checks.Add(new HealthCheckItem(
                 "Storage tiering",
                 tiering.ColdStore,
-                tiering.Enabled ? "Operational" : "Disabled",
-                tiering.Enabled ? DashboardTones.Ok : DashboardTones.Muted,
+                tiering.Enabled ? "Enabled" : "Disabled",
+                tiering.Enabled ? DashboardTones.Info : DashboardTones.Muted,
                 null,
-                tiering.Enabled ? "Automatic cold-store offloading active." : "Cold-store tiering is disabled."));
+                tiering.Enabled ? "Automatic cold-store offloading enabled." : "Cold-store tiering is disabled."));
         }
 
         if (capabilities.OAuth is { } oauth)
@@ -276,31 +279,31 @@ public sealed record HealthSnapshot(
             checks.Add(new HealthCheckItem(
                 "OAuth & OIDC",
                 oauth.SocialProviders is { Count: > 0 } providers ? string.Join(", ", providers) : "OIDC",
-                oauth.Enabled ? "Operational" : "Disabled",
-                oauth.Enabled ? DashboardTones.Ok : DashboardTones.Muted,
+                oauth.Enabled ? "Enabled" : "Disabled",
+                oauth.Enabled ? DashboardTones.Info : DashboardTones.Muted,
                 null,
-                oauth.Enabled ? "Identity provider endpoints active." : "OAuth endpoints disabled."));
+                oauth.Enabled ? "Identity provider endpoints enabled." : "OAuth endpoints disabled."));
         }
 
         checks.Add(new HealthCheckItem(
             "Email delivery",
             null,
-            capabilities.Email ? "Operational" : "Disabled",
-            capabilities.Email ? DashboardTones.Ok : DashboardTones.Muted,
+            capabilities.Email ? "Enabled" : "Disabled",
+            capabilities.Email ? DashboardTones.Info : DashboardTones.Muted,
             null,
             capabilities.Email ? "Transactional email delivery configured." : "Outbound email delivery not configured."));
     }
 
     private static List<HealthCheckItem> BuildRegionChecks(
         DiscoveryResponse? discovery,
-        RegionMeta activeMeta)
+        RegionMeta? activeMeta)
     {
         if (discovery?.Regions is { Count: > 0 } peers)
         {
             var list = new List<HealthCheckItem>(peers.Count);
             foreach (var peer in peers)
             {
-                if (peer is null)
+                if (string.IsNullOrWhiteSpace(peer?.Region))
                 {
                     continue;
                 }
@@ -309,8 +312,8 @@ public sealed record HealthSnapshot(
                     || string.Equals(peer.Name.Trim(), peer.Region?.Trim(), StringComparison.OrdinalIgnoreCase)
                     ? meta.Name
                     : peer.Name.Trim();
-                var code = string.IsNullOrWhiteSpace(peer.Region) ? meta.Code.ToUpperInvariant() : peer.Region.ToUpperInvariant();
-                var isPrimary = string.Equals(peer.Region, activeMeta.Code, StringComparison.OrdinalIgnoreCase);
+                var code = meta.Code.ToUpperInvariant();
+                var isPrimary = string.Equals(meta.Code, activeMeta?.Code, StringComparison.OrdinalIgnoreCase);
                 var (label, tone) = MapRegionStatus(peer.Status);
                 var host = FormatEndpointHost(peer.Url);
                 var detail = isPrimary
@@ -320,22 +323,10 @@ public sealed record HealthSnapshot(
                 list.Add(new HealthCheckItem(name, code, label, tone, null, detail));
             }
 
-            if (list.Count > 0)
-            {
-                return list;
-            }
+            return list;
         }
 
-        return
-        [
-            new HealthCheckItem(
-                activeMeta.Name,
-                activeMeta.Code.ToUpperInvariant(),
-                "Not reported",
-                DashboardTones.Muted,
-                null,
-                $"Active region · {activeMeta.Country}"),
-        ];
+        return [];
     }
 
     private static (string Label, string Tone) MapRegionStatus(string? status) =>

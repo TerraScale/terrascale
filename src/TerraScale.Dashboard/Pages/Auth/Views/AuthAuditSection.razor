@@ -12,9 +12,15 @@ else
             }
             else
             {
-                <CountBadge Count="@AuditCount" Noun="@ChangeNoun" Id="auth-audit-count" />
+                <div class="ts-row">
+                    <CountBadge Count="@AuditCount" Noun="@ChangeNoun" Id="auth-audit-count" />
+                    @if (Entries.Count > 0)
+                    {
+                        <TableFilter Signal="@AuditFilter" TableId="auth-audit-table" Placeholder="Filter recent changes…" Label="Filter loaded auth changes by action, actor, target or time" Id="auth-audit-filter" Total="@Entries.Count" Noun="@ChangeNoun" />
+                    }
+                </div>
             }
-            <a class="ts-btn ts-btn-ghost ts-btn-sm btn btn-ghost btn-sm" href="@(Compact ? Model.Link(AuthSections.Audit) : DashboardTabs.PageUrl(DashboardTabs.Team, Model.ProjectId))" data-on:click="@DashboardNav.Page">
+            <a class="ts-btn ts-btn-ghost ts-btn-sm btn btn-ghost btn-sm" href="@(Compact ? Model.Link(AuthSections.Audit) : DashboardTabs.PageUrl(DashboardTabs.Audit, Model.ProjectId))" data-on:click="@DashboardNav.Page">
                 <span>@(Compact ? "View all" : "Full audit log")</span>
                 @UiIcons.Svg("ChevronRight", 13)
             </a>
@@ -33,12 +39,14 @@ else
                 <th>Target</th>
             </Header>
             <Row Context="entry">
-                <tr data-audit-id="@entry.Id" data-action="@entry.Action">
+                <tr data-audit-id="@entry.Id" data-action="@entry.Action"
+                    data-filter-text="@(Compact ? null : DashboardFilter.Text(entry.Action, Names.ActorOf(entry), entry.ActorType, Names.TargetOf(entry).Name, AuditRoutes.TargetTypeLabel(entry.TargetType), DashboardFormat.Date(entry.CreatedAt)))"
+                    data-show="@(Compact ? null : AuditFilterShow)">
                     <td class="muted ts-nowrap tabular-nums" data-label="Time">@DashboardFormat.Date(entry.CreatedAt)</td>
                     <td data-label="Action"><Badge Tone="@Tone(entry.Action)" Mono="true" Text="@entry.Action" /></td>
                     <td data-label="Actor">
                         <div class="ts-stack-xs">
-                            <span>@Names.ActorOf(entry)</span>
+                            <span class="ts-break">@Names.ActorOf(entry)</span>
                             <span class="muted mono">@entry.ActorType</span>
                         </div>
                     </td>
@@ -67,6 +75,8 @@ else
     [Parameter]
     public bool Compact { get; set; }
 
+    private const string AuditFilter = "_authAuditFilter";
+    private static readonly string AuditFilterShow = DashboardFilter.Show(AuditFilter);
     private static readonly CountNoun ChangeNoun = new("change", "changes");
 
     private CollectionCount AuditCount => Model.AuditError is null

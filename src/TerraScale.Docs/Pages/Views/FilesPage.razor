@@ -3,18 +3,30 @@
     <a href="#buckets">Create a bucket</a>
     <a href="#upload">Upload</a>
     <a href="#download">Download</a>
-    <a href="#sha-256-verification">Verify a file</a>
+    <a href="#sha-256-verification">Verify</a>
 </nav>
-<p>Files store binary objects in project-scoped buckets. Every object is hashed with SHA-256 on upload, and keys are validated so they can never escape their bucket.</p>
+<p>Store files in buckets that belong to your project. The examples create an <code>avatars</code> bucket, then upload and download <code>ada.png</code>.</p>
+
+<DocsHeadingAnchor Level="2" Id="buckets" Text="Buckets" />
+<p>Set <code>TS_URL</code> to your API base URL and <code>TS_KEY</code> to a project API key with the <code>admin</code> scope. Creating and deleting buckets require this scope.</p>
+<CodeSnippet Title="Create the avatars bucket" Language="Shell" Code="@CreateBucket" Id="files-create-bucket" />
+<CodeSnippet Title="BucketInfo response" Language="JSON" Code="@FilesSnippets.S01" Id="files-code-01" />
+<p>Bucket names match <code>^[a-z][a-z0-9_]{0,62}$</code>. A duplicate name returns <code>409 conflict</code>.</p>
+<ApiParameterTable Caption="Bucket management routes" Headers="@BucketRouteHeaders">
+    <tr><td><Badge Tone="@DashboardTones.Ok" Mono="true" Text="POST" /></td><td><code>/buckets</code></td><td><code>{ "name": "avatars" }</code></td><td><code>201</code> <code>BucketInfo</code></td></tr>
+    <tr><td><Badge Tone="@DashboardTones.Info" Mono="true" Text="GET" /></td><td><code>/buckets?limit=&amp;cursor=</code></td><td></td><td><code>{ "items": BucketInfo[], "nextCursor": "..." }</code></td></tr>
+    <tr><td><Badge Tone="@DashboardTones.Danger" Mono="true" Text="DELETE" /></td><td><code>/buckets/{bucket}</code></td><td></td><td><code>{ "id": "...", "deleted": true }</code></td></tr>
+</ApiParameterTable>
+<p>Deleting a bucket removes all its objects. An upload in progress may be lost if you delete the bucket.</p>
 <p>TerraScale-managed buckets are available on every plan. Bring your own storage (BYOS) and bring your own key (BYOK) are <DocsLink Href="/docs/auth-and-billing#enterprise-options">Enterprise-only options</DocsLink>.</p>
 
 <div class="ts-metric-bar" aria-label="Files limits summary">
     <div class="ts-metric-item">
-        <span class="muted">Standard origin cap</span>
+        <span class="muted">Max file size</span>
         <strong>100 MiB</strong>
     </div>
     <div class="ts-metric-item">
-        <span class="muted">Direct file endpoint</span>
+        <span class="muted">Direct endpoint</span>
         <strong>files.terrascale.tech</strong>
     </div>
     <div class="ts-metric-item">
@@ -75,15 +87,6 @@
 </div>
 <p>All four first-party SDKs switch file requests to <code>https://files.terrascale.tech</code> automatically whenever the client's base URL is <code>https://terrascale.tech</code>, and expose an explicit override (<code>filesUrl</code> in TypeScript, <code>FilesBaseUrl</code> in .NET, <code>FilesURL</code> in Go and <code>files_url</code> in Rust) for self-hosted deployments.</p>
 
-<DocsHeadingAnchor Level="2" Id="buckets" Text="Buckets" />
-<ApiParameterTable Caption="Bucket management routes" Headers="@BucketRouteHeaders">
-    <tr><td><Badge Tone="@DashboardTones.Ok" Mono="true" Text="POST" /></td><td><code>/buckets</code></td><td><code>{ "name": "avatars" }</code></td><td><code>201</code> <code>BucketInfo</code></td></tr>
-    <tr><td><Badge Tone="@DashboardTones.Info" Mono="true" Text="GET" /></td><td><code>/buckets?limit=&amp;cursor=</code></td><td></td><td><code>{ "items": BucketInfo[], "nextCursor": "..." }</code></td></tr>
-    <tr><td><Badge Tone="@DashboardTones.Danger" Mono="true" Text="DELETE" /></td><td><code>/buckets/{bucket}</code></td><td></td><td><code>{ "id": "...", "deleted": true }</code></td></tr>
-</ApiParameterTable>
-<CodeSnippet Title="BucketInfo response" Language="JSON" Code="@FilesSnippets.S01" Id="files-code-01" />
-<p>Bucket names match <code>^[a-z][a-z0-9_]{0,62}$</code>. A duplicate name returns <code>409 conflict</code>. Deleting a bucket removes all of its objects, and a put racing a bucket delete may be dropped. Creating and deleting buckets requires the <code>admin</code> scope on an API key; reading requires <code>read</code> and writing or deleting objects requires <code>write</code>.</p>
-
 <DocsHeadingAnchor Level="2" Id="objects" Text="Objects" />
 <ApiParameterTable Caption="Object routes" Headers="@ObjectRouteHeaders">
     <tr><td><Badge Tone="sky" Mono="true" Text="PUT" /></td><td><code>/buckets/{bucket}/objects/{key}</code></td><td><code>ObjectInfo</code></td></tr>
@@ -95,12 +98,13 @@
 <p><code>{key}</code> may contain slashes, so <code>users/ada/avatar.png</code> is one key.</p>
 
 <DocsHeadingAnchor Level="3" Id="upload" Text="Upload" />
-<p>The request body is the raw file. <code>Content-Type</code> is stored with the object and defaults to <code>application/octet-stream</code> when missing, a wildcard or malformed. A <code>PUT</code> to an existing key replaces it. Bodies larger than the object size limit fail with <code>413 object_too_large</code>, and uploads exceeding plan storage return <code>402 plan_limit_exceeded</code>.</p>
+<p>Use a key with <code>write</code> access and run the command from the folder containing <code>ada.png</code>. The request body is the raw file. <code>Content-Type</code> is stored with the object and defaults to <code>application/octet-stream</code> when missing, a wildcard or malformed. A <code>PUT</code> to an existing key replaces it. Bodies larger than the object size limit fail with <code>413 object_too_large</code>, and uploads exceeding plan storage return <code>402 plan_limit_exceeded</code>.</p>
 <p>Send <code>If-None-Match: *</code> to create the object only if the key is free. If the key already exists, the upload is refused with <code>412 precondition_failed</code> and the stored object stays untouched, even when two uploads race.</p>
 <DocsCodeGroup Id="files-cg-upload" AriaLabel="Object upload requests" Tabs="@UploadTabs" />
 <CodeSnippet Title="Response: ObjectInfo" Language="JSON" Code="@FilesSnippets.S04" Id="files-code-04" />
 
 <DocsHeadingAnchor Level="3" Id="download" Text="Download" />
+<p>Use a key with <code>read</code> access. Run this command in a separate folder to avoid overwriting the original <code>ada.png</code>.</p>
 <CodeSnippet Title="Download object to disk" Language="Shell" Code="@FilesSnippets.S05" Id="files-code-05" />
 <p>Successful <code>GET</code> and <code>HEAD</code> responses carry these standard headers:</p>
 <ApiParameterTable Caption="Object download response headers" Headers="@HeaderValueHeaders">
@@ -138,12 +142,13 @@
 <p>Bucket and object lists use cursor pagination. <code>limit</code> is 1 to 1,000 (default 1,000). When more items remain, the response carries <code>nextCursor</code>; pass it back as <code>cursor</code> with the same <code>prefix</code> to get the next page. <code>nextCursor</code> is omitted on the last page.</p>
 
 <DocsHeadingAnchor Level="3" Id="delete" Text="Delete" />
+<p>Deleting an object requires <code>write</code> access.</p>
 <CodeSnippet Title="Conditional DELETE with If-Match ETag" Language="Shell" Code="@FilesSnippets.S09" Id="files-code-09" />
+<p>If deletion returns <code>500 storage_error</code>, check whether the file is still listed before trying again.</p>
 
 <DocsHeadingAnchor Level="2" Id="sha-256-verification" Text="SHA-256 verification" />
 <p>The server hashes the bytes while streaming them to disk and returns the digest as <code>sha256</code>. Writes go to a temporary file first and are moved into place only when complete, so readers never see a partial object. Compare the digest with your local hash to confirm an upload end to end:</p>
 <CodeSnippet Title="Verify local SHA-256 digest" Language="Shell" Code="@FilesSnippets.S10" Id="files-code-10" />
-<p>If deletion returns <code>500 storage_error</code>, check whether the file is still listed before trying again.</p>
 
 <DocsHeadingAnchor Level="2" Id="tiering-replication-and-events" Text="Tiering, replication and events" />
 <ul>
@@ -165,7 +170,7 @@
 <div class="ts-callout ts-callout-info">
     <div class="ts-stack-xs">
         <strong>Object keys and prefixes</strong>
-        <p>Start keys with a file or folder name. Keys and listing prefixes are limited to 512 UTF-8 bytes each. A multibyte character uses more than one byte.</p>
+        <p>TerraScale validates each key to keep files inside their bucket. Start keys with a file or folder name. Keys and listing prefixes are limited to 512 UTF-8 bytes each. A multibyte character uses more than one byte.</p>
     </div>
 </div>
 <p>Keys are rejected with <code>400 invalid_key</code> when they:</p>
@@ -193,6 +198,13 @@
 </ApiParameterTable>
 
 @code {
+    private const string CreateBucket = """
+        curl -sS "$TS_URL/buckets" \
+          -H "Authorization: Bearer $TS_KEY" \
+          -H 'Content-Type: application/json' \
+          -d '{"name":"avatars"}'
+        """;
+
     private static readonly string[] RouteTwinHeaders = ["Short route (API key)", "Project-scoped twin"];
     private static readonly string[] BucketRouteHeaders = ["Method", "Route", "Body", "Response"];
     private static readonly string[] ObjectRouteHeaders = ["Method", "Route", "Response"];

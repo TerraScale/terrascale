@@ -12,9 +12,9 @@
             <span class="ts-dialog-icon" aria-hidden="true">@UiIcons.Svg("Sparkles", 18)</span>
             <div class="ts-dialog-heading">
                 <div class="ts-dialog-title-row">
-                    <h2 class="ts-dialog-title" id="projects-seed-title">Starter demo added</h2>
+                    <h2 class="ts-dialog-title" id="projects-seed-title">Starter demo ready</h2>
                 </div>
-                <p class="ts-dialog-desc" id="projects-seed-message">Sample customers, orders and events are in <span class="mono">@Report.Database</span>. Rows that already existed were kept.</p>
+                <p class="ts-dialog-desc" id="projects-seed-message">Existing documents in <span class="mono">@Report.Database</span> were kept.</p>
             </div>
             <button type="button" class="ts-btn ts-btn-ghost ts-btn-icon ts-dialog-close" aria-label="Close dialog" data-on:click="@DashboardDialog.Dismiss">
                 @UiIcons.Svg("X", 16)
@@ -23,15 +23,15 @@
         <div class="ts-dialog-body ts-modal-body">
             <KeyValueMetaRow AriaLabel="Starter demo summary">
                 <div class="ts-kv-item">
-                    <dt class="stat-label">Customers</dt>
+                    <dt class="stat-label">New customers</dt>
                     <dd class="tabular-nums">@DashboardFormat.Count(Report.Customers)</dd>
                 </div>
                 <div class="ts-kv-item">
-                    <dt class="stat-label">Orders</dt>
+                    <dt class="stat-label">New orders</dt>
                     <dd class="tabular-nums">@DashboardFormat.Count(Report.Orders)</dd>
                 </div>
                 <div class="ts-kv-item">
-                    <dt class="stat-label">Events</dt>
+                    <dt class="stat-label">New events</dt>
                     <dd class="tabular-nums">@DashboardFormat.Count(Report.Events)</dd>
                 </div>
             </KeyValueMetaRow>

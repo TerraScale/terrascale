@@ -109,7 +109,7 @@ public sealed record WebhooksTabModel(
         ArgumentNullException.ThrowIfNull(webhook);
         if (IsSelected(webhook))
         {
-            return Deliveries.Failed;
+            return Deliveries.Error is null ? Deliveries.Failed : null;
         }
 
         if (webhook.Extra is not { Count: > 0 } extra)

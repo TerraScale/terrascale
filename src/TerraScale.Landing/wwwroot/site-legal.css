@@ -151,7 +151,7 @@
 
   .ts-legal-mobile-tabs {
     display: none;
-    flex-wrap: wrap;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
     gap: 8px;
     padding-bottom: 16px;
     border-bottom: 1px solid var(--ts-line);
@@ -161,7 +161,8 @@
     display: inline-flex;
     align-items: center;
     min-height: 44px;
-    padding: 0 14px;
+    justify-content: center;
+    overflow-wrap: anywhere;
     border: 1px solid var(--ts-line);
     border-radius: var(--ts-r-md);
     background: var(--ts-surface);
@@ -206,10 +207,6 @@
     color: var(--ts-ink-body);
     font-weight: var(--ts-w-medium);
     line-height: 1.2;
-  }
-
-  .ts-legal-date-sep {
-    color: var(--ts-subtle);
   }
 
   .ts-legal-title {
@@ -346,6 +343,7 @@
     font-size: 0.875em;
   }
 
+  .ts-legal-summary-item a,
   .ts-legal-prose :where(a:not(.ts-legal-anchor)) {
     color: var(--ts-link);
     text-decoration: underline;
@@ -353,6 +351,7 @@
     text-underline-offset: 3px;
   }
 
+  .ts-legal-summary-item a:hover,
   .ts-legal-prose :where(a:not(.ts-legal-anchor)):hover {
     color: var(--ts-ink);
     text-decoration-color: var(--ts-ink);
@@ -610,7 +609,7 @@
     }
 
     .ts-legal-mobile-tabs {
-      display: flex;
+      display: grid;
     }
 
     .ts-legal-toc-mobile {

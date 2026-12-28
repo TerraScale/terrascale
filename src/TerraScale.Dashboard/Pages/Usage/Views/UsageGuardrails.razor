@@ -2,7 +2,7 @@
 {
     <section class="ts-flat-section" id="usage-guardrails">
         <header class="ts-flat-head">
-            <h2 class="ts-flat-title">Spending guardrails</h2>
+            <h2 class="ts-flat-title">Account spending guardrails</h2>
             <span class="muted tabular-nums">@account.Period UTC</span>
         </header>
 
@@ -74,7 +74,7 @@
                                       action="@Model.BudgetUrl"
                                       class="ts-bu-guard-form"
                                       data-indicator="@BudgetBusy"
-                                      data-on:submit__prevent="@ConsoleActions.ConfirmSubmit(Model.BudgetUrl, "From now on, requests beyond your plan's included operations are refused until the next UTC month, so apps that need them stop working. You can't turn extra operations back on this month. What you used so far stays billed.", "Stop extra operations for this month?", "Stop extra operations", target: $"{Dollars(budget.CapCents)} cap, {Dollars(budget.EstimatedExtraCents)} used in {account.Period}", targetKind: "Extra operations", busyLabel: "Stopping extra operations…")">
+                                      data-on:submit__prevent="@ConsoleActions.ConfirmSubmit(Model.BudgetUrl, "Requests beyond your account’s included operations will fail. You can’t turn extra operations back on until the next UTC month. Charges already incurred still apply.", "Stop extra operations for this month?", "Stop extra operations", target: $"{Dollars(budget.CapCents)} cap, {Dollars(budget.EstimatedExtraCents)} used in {account.Period}", targetKind: "Extra operations", busyLabel: "Stopping extra operations…")">
                                     <input type="hidden" name="period" value="@account.Period" />
                                     <input type="hidden" name="planSlug" value="@account.EffectivePlanSlug" />
                                     <input type="hidden" name="rate" value="@budget.RateCentsPerMillion" />
@@ -146,7 +146,7 @@
                                           action="@Model.StorageBudgetUrl"
                                           class="ts-bu-guard-form"
                                           data-indicator="@StorageBusy"
-                                          data-on:submit__prevent="@ConsoleActions.Submit(Model.StorageBudgetUrl)">
+                                          data-on:submit__prevent="@ConsoleActions.ConfirmSubmit(Model.StorageBudgetUrl, $"Your account’s storage limit will return to {Bytes(storage.IncludedBytes)}. Your data stays. Writes that exceed the limit will fail.", "Stop extra storage?", "Stop extra storage", target: $"{Count(storage.ExtraGiB)} GiB", targetKind: "Extra storage", busyLabel: "Stopping extra storage…")">
                                         <input type="hidden" name="planSlug" value="@account.EffectivePlanSlug" />
                                         <input type="hidden" name="rate" value="@storage.RateCentsPerGiBMonth" />
                                         <input type="hidden" name="extra" value="0" />

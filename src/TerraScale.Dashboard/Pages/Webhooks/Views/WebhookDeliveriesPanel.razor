@@ -4,8 +4,11 @@
         @if (Model.Webhook is not null)
         {
             <div class="ts-row" style="gap: 8px">
-                <StatusPill Label="@($"{Model.Delivered} delivered")" Tone="@(Model.Delivered > 0 ? DashboardTones.Ok : DashboardTones.Muted)" Class="tabular-nums" />
-                <StatusPill Label="@($"{Model.Failed} failed")" Tone="@(Model.Failed > 0 ? DashboardTones.Danger : DashboardTones.Muted)" Class="tabular-nums" />
+                @if (Model.Error is null)
+                {
+                    <StatusPill Label="@($"{Model.Delivered} delivered")" Tone="@(Model.Delivered > 0 ? DashboardTones.Ok : DashboardTones.Muted)" Class="tabular-nums" />
+                    <StatusPill Label="@($"{Model.Failed} failed")" Tone="@(Model.Failed > 0 ? DashboardTones.Danger : DashboardTones.Muted)" Class="tabular-nums" />
+                }
                 <button type="button"
                         class="ts-btn ts-btn-ghost ts-btn-sm btn btn-ghost btn-sm"
                         data-indicator="@Model.Busy("refresh")"
@@ -22,7 +25,7 @@
     {
         <ErrorBanner Error="@Model.Error" />
     }
-    @if (Model.Webhook is null)
+    else if (Model.Webhook is null)
     {
         <EmptyState Title="No webhook selected" Message="Create a webhook or pick one from the endpoint list to inspect deliveries." Icon="Webhook" Flush="true" />
     }
@@ -69,7 +72,7 @@
                 {
                     <a class="ts-btn ts-btn-secondary ts-btn-sm btn btn-secondary btn-sm" href="@Model.PageUrl(null)" data-on:click="@DashboardNav.InTab(Model.PageFragmentUrl(null))">Newest deliveries</a>
                 }
-                else if (Model.Error is null)
+                else
                 {
                     <button type="submit" class="ts-btn ts-btn-secondary ts-btn-sm btn btn-secondary btn-sm" form="webhook-test" data-attr:disabled="@($"${Model.Busy("test", Model.Webhook.Id)}")">Send test ping</button>
                 }

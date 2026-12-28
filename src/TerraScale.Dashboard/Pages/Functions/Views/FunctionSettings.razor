@@ -17,6 +17,7 @@
         <form class="ts-stack stack" id="function-grants-form" action="#" method="post" data-on:submit__prevent="@ConsoleActions.Submit(Model.ActionUrl(FunctionsRoutes.DataAccessAction))">
             <input type="hidden" name="@FunctionsRoutes.ViewQuery" value="@FunctionsRoutes.ViewKey(FunctionsView.Settings)" />
             <input type="hidden" name="fn" value="@Model.Name" />
+            <input type="hidden" name="env" value="@Model.Environment" />
             @foreach (var database in Data.Databases)
             {
                 var access = AccessTo(database);

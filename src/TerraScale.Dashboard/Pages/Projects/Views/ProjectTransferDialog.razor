@@ -1,17 +1,17 @@
 @using TerraScale.Dashboard.Pages.Projects.Endpoints
 <SlideOverForm Id="@ProjectTransferForm.DialogIdFor(Project.Id)"
                Title="@($"Transfer {Project.Name}")"
-               Description="Give this project to another account. Nothing changes until they accept."
+               Description="Offer ownership to another account."
                Action="@ActionUrl"
                BusySignal="@BusySignal"
                BusyLabel="Sending offer…"
                SubmitLabel="Send offer"
                SubmitExpression="@ConsoleActions.Submit(ActionUrl)">
     <input type="hidden" name="target" value="@Project.Id" />
-    <FormField Label="Receiver's email" For="@($"project-transfer-email-{Project.Id}")" Required="true" Hint="The account that will own the project. If the address has no account yet, it gets a short notice to sign up.">
+    <FormField Label="Recipient’s email" For="@($"project-transfer-email-{Project.Id}")" Required="true" Hint="If the recipient has no account, we’ll invite them to sign up.">
         <input class="ts-input input" id="@($"project-transfer-email-{Project.Id}")" name="toEmail" type="email" required maxlength="254" autocomplete="off" spellcheck="false" />
     </FormField>
-    <FormField Label="After the move, you" For="@($"project-transfer-role-{Project.Id}")" Hint="The receiver can change this when accepting. With Leave the project you lose all access to it at the move.">
+    <FormField Label="Your access after transfer" For="@($"project-transfer-role-{Project.Id}")" Hint="Leaving removes all your access. The recipient can change your role when accepting.">
         <select class="ts-select select" id="@($"project-transfer-role-{Project.Id}")" name="previousOwnerRole">
             <option value="@PreviousOwnerRoles.Leave" selected>Leave the project</option>
             <option value="@PreviousOwnerRoles.Viewer">Stay as viewer</option>
@@ -23,7 +23,7 @@
         <textarea class="ts-input input" id="@($"project-transfer-note-{Project.Id}")" name="note" rows="2" maxlength="140"></textarea>
     </FormField>
     <FormField Label="@($"Type {Project.Name} to confirm")" For="@($"project-transfer-confirm-{Project.Id}")" Required="true">
-        <input class="ts-input input mono" id="@($"project-transfer-confirm-{Project.Id}")" name="confirmName" type="text" required placeholder="@Project.Name" autocomplete="off" spellcheck="false" />
+        <input class="ts-input input mono" id="@($"project-transfer-confirm-{Project.Id}")" name="confirmName" type="text" required placeholder="Type the name" autocomplete="off" spellcheck="false" />
     </FormField>
     <FormField Label="Your password" For="@($"project-transfer-password-{Project.Id}")" Required="true">
         <input class="ts-input input" id="@($"project-transfer-password-{Project.Id}")" name="password" type="password" required autocomplete="current-password" />
@@ -33,10 +33,10 @@
     </FormField>
     <ul class="ts-stack-xs muted">
         <li>Data, keys, members, webhooks and apps stay as they are; only the owner changes.</li>
-        <li>The receiver sees counts of what the project holds and how it fits their plan before accepting.</li>
-        <li>Until the move you can use the project as before, except renaming or deleting it, and cancel at any time.</li>
-        <li>Usage until the move is billed to you, after it to the receiver.</li>
-        <li>After the move you cannot undo it: only the new owner can give the project back.</li>
+        <li>The recipient sees counts of what the project holds and how it fits their plan before accepting.</li>
+        <li>You can cancel the offer until the transfer completes. You can’t rename or delete the project while the offer is open.</li>
+        <li>You pay for usage until the transfer completes. The recipient pays after that.</li>
+        <li>Only the new owner can transfer the project back.</li>
     </ul>
 </SlideOverForm>
 

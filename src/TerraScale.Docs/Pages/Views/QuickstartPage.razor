@@ -1,6 +1,5 @@
 <h1>Quickstart</h1>
-<p>Build a small program that saves a post in <code>main</code> and finds it by view count. You can use a hosted account or your own server.</p>
-<p><strong>Before you start</strong> — open a terminal with .NET 11 and curl, Bun, Go 1.24+ or Rust 1.88+ and Git. The commands use a POSIX shell. For the HTTP walkthrough, you only need curl.</p>
+<p>Save a post in <code>main</code> and find it by view count. Use an SDK or curl in a POSIX shell.</p>
 <nav class="docs-task-links" aria-label="Quickstart paths">
     <a href="#1-create-a-project-and-an-api-key">Get an API key</a>
     <a href="#2-install-an-sdk">Install an SDK</a>
@@ -12,34 +11,33 @@
     <section class="docs-step">
         <span class="docs-step-num tabular-nums" aria-hidden="true">1</span>
         <div class="docs-step-body">
-            <DocsHeadingAnchor Level="2" Id="1-create-a-project-and-an-api-key" Text="1. Create a project and an API key" />
+            <DocsHeadingAnchor Level="2" Id="1-create-a-project-and-an-api-key" Text="Get a project API key" />
             <ol>
-                <li><a href="@DashboardUrls.Register">Create a free account</a> or <a href="@DashboardUrls.Login">sign in</a>, then open the <a href="@DashboardUrls.AppHome">console</a>. Start on the <strong>Free</strong> plan (no card required — 5 GiB storage, 3M operations/month, Free Read CDN included).</li>
-                <li>Create your first project or select an existing one, and keep the default <code>main</code> database name for your first run.</li>
+                <li><a href="@DashboardUrls.Register">Create a free account</a> or <a href="@DashboardUrls.Login">sign in</a>, then open the <a href="@DashboardUrls.AppHome">console</a>. The <DocsLink Href="/docs/auth-and-billing#plans">Free plan</DocsLink> needs no card.</li>
+                <li>Create or select a project. The example uses the <code>main</code> database.</li>
                 <li>Verify your email before creating credentials. Open <strong>API keys</strong>, choose <strong>Create API key</strong>, enter a name and select <strong>Full access</strong> for this setup.</li>
             </ol>
             <div class="ts-callout ts-callout-warn docs-callout" role="note">
                 <span class="docs-callout-icon" aria-hidden="true">@UiIcons.Svg("AlertTriangle", 16)</span>
                 <div class="docs-callout-body">
-                    <strong>Copy your key secret immediately.</strong> The secret is shown once. This quickstart uses <code>admin</code> to create a database and collection; once your schema exists, issue a narrower <code>read</code> + <code>write</code> key for your application (<DocsLink Href="/docs/auth-and-billing#scopes">Scopes</DocsLink>).
+                    <strong>Copy your key secret immediately.</strong> You’ll only see it once. Setup needs <code>admin</code> to create the database and collection. For your app, <DocsLink Href="/docs/auth-and-billing#scopes">limit the key’s scopes</DocsLink> to <code>read</code> and <code>write</code>.
                 </div>
             </div>
-            <p>Replace <code>ts_key_...</code> with your secret and keep <code>TS_URL</code> / <code>TS_KEY</code> exported in this terminal for all three steps (if you host TerraScale yourself, change <code>TS_URL</code> too).</p>
+            <p>Replace <code>ts_key_...</code> with your secret. If you host TerraScale yourself, set <code>TS_URL</code> to your server URL. Run all commands in the same terminal.</p>
             <InstallCommandBar Label="Export environment variables" Command="@QuickstartSdkSnippets.Environment" Id="quickstart-code-env" />
-            <p>In <strong>Overview → Connect</strong>, the console fills in <code>TS_URL</code> for you. Replace the <code>TS_KEY</code> placeholder locally with the secret you copied.</p>
         </div>
     </section>
 
     <section class="docs-step">
         <span class="docs-step-num tabular-nums" aria-hidden="true">2</span>
         <div class="docs-step-body">
-            <DocsHeadingAnchor Level="2" Id="2-install-an-sdk" Text="2. Install an SDK" />
-            <p>Pick a language and run its commands in an empty directory. Your selection also sets the program and run command below.</p>
+            <DocsHeadingAnchor Level="2" Id="2-install-an-sdk" Text="Install an SDK" />
+            <p>Choose one toolchain — .NET 11 SDK, Bun for TypeScript, Go 1.24+ or Rust 1.88+ with Git. Run the matching commands in an empty directory. Your selection updates the example and run command below.</p>
             <DocsCodeGroup Id="quickstart-cg-install" AriaLabel="Install an SDK" Tabs="@SdkQuickstart.Install" />
             <div class="ts-callout ts-callout-info docs-callout" role="note">
                 <span class="docs-callout-icon" aria-hidden="true">@UiIcons.Svg("Info", 16)</span>
                 <div class="docs-callout-body">
-                    These commands install SDK version 0.1.0 from GitHub. For watched queries and live pagination, use the <a href="#integrations">current source builds</a>. For an existing project, follow the setup guide for <DocsLink Href="/docs/sdk-dotnet">.NET</DocsLink>, <DocsLink Href="/docs/sdk-typescript">TypeScript</DocsLink>, <DocsLink Href="/docs/sdk-go">Go</DocsLink> and <DocsLink Href="/docs/sdk-rust">Rust</DocsLink>.
+                    The .NET command installs from NuGet. The TypeScript, Go and Rust commands use version 0.1.0 from GitHub. For watched queries and live pagination, use the <a href="#integrations">current source builds</a>. For an existing project, follow the setup guide for <DocsLink Href="/docs/sdk-dotnet">.NET</DocsLink>, <DocsLink Href="/docs/sdk-typescript">TypeScript</DocsLink>, <DocsLink Href="/docs/sdk-go">Go</DocsLink> and <DocsLink Href="/docs/sdk-rust">Rust</DocsLink>.
                 </div>
             </div>
         </div>
@@ -48,17 +46,17 @@
     <section class="docs-step">
         <span class="docs-step-num tabular-nums" aria-hidden="true">3</span>
         <div class="docs-step-body">
-            <DocsHeadingAnchor Level="2" Id="3-create-insert-and-query" Text="3. Create, insert and query" />
+            <DocsHeadingAnchor Level="2" Id="3-create-insert-and-query" Text="Create, insert and query" />
             <p>Inside <code>hello-terrascale</code>, create or replace the file named on the selected tab. Paste the whole example, save the file and run the command below it.</p>
             <DocsCodeGroup Id="quickstart-cg-program" AriaLabel="Quickstart program" Tabs="@QuickstartSdkSnippets.Program" />
             <InstallCommandBar Label="Run the program" Command="@QuickstartSdkSnippets.Run[0].Code" SecondaryCommands="@QuickstartSdkSnippets.Run" Id="quickstart-cg-run" />
-            <p>For private user or organization data, follow the <DocsLink Href="/docs/data-model#tenant-databases">tenant database guide</DocsLink> to configure a trusted backend and versioned schemas.</p>
             <p><strong>Expected result</strong> — the output includes <code>Hello TerraScale</code>. Each run adds another post with 42 views to the <code>posts</code> collection. The program reuses the database and collection if they already exist.</p>
             <p>Seeing <code>403 insufficient_scope</code>? Check that the setup key includes <code>admin</code> and that you exported it in this terminal.</p>
             <nav class="docs-task-links" aria-label="After your first query">
                 <DocsLink Href="/docs/sdk-dotnet" data-sdk-reference="true">Open your SDK reference</DocsLink>
                 <a href="#next-steps">Choose a next step</a>
             </nav>
+            <p>For private user or organization data, follow the <DocsLink Href="/docs/data-model#tenant-databases">tenant database guide</DocsLink> to configure a trusted backend and versioned schemas.</p>
             <p>With an API key the SDKs call the short routes, such as <code>/databases/main/collections/posts/documents</code>: the project is inferred from the key. The long form <code>/projects/{projectId}/databases/main/collections/posts/documents</code> accepts the same requests and returns the same responses; see <DocsLink Href="/docs/data-model#routes-and-credentials">Routes and credentials</DocsLink>.</p>
         </div>
     </section>

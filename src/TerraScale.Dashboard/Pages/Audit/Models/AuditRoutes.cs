@@ -192,7 +192,7 @@ public static class AuditRoutes
 
         if (string.Equals(action, "member.invited", StringComparison.OrdinalIgnoreCase))
         {
-            return ("UserPlus", "amber", DashboardTones.Warn);
+            return ("UserPlus", "info", DashboardTones.Info);
         }
 
         if (string.Equals(action, "member.joined", StringComparison.OrdinalIgnoreCase))
@@ -202,7 +202,7 @@ public static class AuditRoutes
 
         if (IsAccess(action))
         {
-            return ("Shield", "amber", DashboardTones.Warn);
+            return ("Shield", "info", DashboardTones.Info);
         }
 
         if (action.StartsWith("bucket.", StringComparison.OrdinalIgnoreCase)

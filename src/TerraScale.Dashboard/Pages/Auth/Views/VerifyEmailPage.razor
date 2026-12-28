@@ -27,22 +27,35 @@
             break;
         case VerifyEmailStep.Sent:
             <ErrorBanner Error="@Model.Error" FocusOnError="true" />
-            <p class="auth-note">We sent a new link to <strong><bdi>@Model.Email</bdi></strong>. It works once, for 24 hours.</p>
+            @if (Model.Error is null)
+            {
+                if (Model.Email is null)
+                {
+                    <p class="auth-note">Open the verification link in your email. You can use it once within 24 hours.</p>
+                }
+                else
+                {
+                    <p class="auth-note">We sent a new link to <strong><bdi>@Model.Email</bdi></strong>. You can use it once within 24 hours.</p>
+                }
+            }
             <form class="ts-stack stack" method="post" action="@DashboardUrls.VerifyEmail">
                 <input type="hidden" name="step" value="resend" />
-                <ResendButton Id="verify-email-again" Label="Send it again" Key="@DashboardUrls.VerifyEmail" WaitSeconds="@ResendButton.Wait(Model.Error, Model.AgeSeconds)" />
+                <ResendButton Id="verify-email-again" Label="@(Model.Error is null ? "Send it again" : "Try again")" Key="@DashboardUrls.VerifyEmail" WaitSeconds="@ResendButton.Wait(Model.Error, Model.AgeSeconds)" />
             </form>
-            <p class="ts-hint auth-center">Nothing after a few minutes? Look in your spam folder.</p>
+            @if (Model.Error is null)
+            {
+                <p class="ts-hint auth-center">Nothing after a few minutes? Look in your spam folder.</p>
+            }
             break;
         case VerifyEmailStep.LinkUnusable:
-            <p class="auth-note">@(Model.Error is null ? "Open the link from the email we sent you, or get a new one." : Model.Email is null ? "A verification link works once, for 24 hours. If you already used it, your email address is verified." : $"A verification link works once, for 24 hours. We can send a new one to {Model.Email}.")</p>
             @if (Model.Email is null)
             {
-                <a class="ts-btn ts-btn-primary ts-btn-lg ts-btn-block" href="@DashboardUrls.LoginFor(DashboardUrls.AppHome)">Sign in</a>
-                <p class="ts-hint auth-center">You can get a new link after you sign in.</p>
+                <p class="auth-note">@(Model.Error is null ? "Open the verification link in your email. If you need a new link, sign in to request one." : "Verification links expire after 24 hours and work only once. Sign in to check your email status or request a new link.")</p>
+                <a class="ts-btn ts-btn-primary ts-btn-lg ts-btn-block" href="@DashboardUrls.LoginFor(DashboardUrls.VerifyEmail)">Sign in</a>
             }
             else
             {
+                <p class="auth-note">@(Model.Error is null ? "Open the verification link we sent to" : "We can send a new verification link to") <strong><bdi>@Model.Email</bdi></strong>. You can use it once within 24 hours.</p>
                 <form class="ts-stack stack" method="post" action="@DashboardUrls.VerifyEmail">
                     <input type="hidden" name="step" value="resend" />
                     <button type="submit" class="ts-btn ts-btn-primary ts-btn-lg ts-btn-block">Send a new link</button>
@@ -61,7 +74,7 @@
         VerifyEmailStep.Confirm => "Verify your email address",
         VerifyEmailStep.Done => "Email address verified",
         VerifyEmailStep.AlreadyVerified => "Already verified",
-        VerifyEmailStep.Sent => "Check your email",
+        VerifyEmailStep.Sent => Model.Error is null ? "Check your email" : "Couldn’t send a new link",
         _ => Model.Error is null ? "Verify your email address" : "This link no longer works",
     };
 }
