@@ -14,14 +14,14 @@ public sealed partial class CloudflarePurgeQueue(
     ILogger<CloudflarePurgeQueue> logger) : BackgroundService
 {
     public const string HttpClientName = "TerraScale.Cloudflare.Purge";
-    public const int MaxTagsPerRequest = 30;
+    public const int MaxTagsPerRequest = 100;
     public static readonly TimeSpan FlushInterval = TimeSpan.FromMilliseconds(250);
 
     private const int MaxPendingTags = 100_000;
     private const int MaxPendingCollections = 10_000;
     private const int MaxOverflowDatabaseTags = 10_000;
     private const int MaxDocumentIdsPerCollection = 8;
-    private const int MaxRateLimitBackoffSeconds = 30;
+    private const int MaxRateLimitBackoffSeconds = 300;
     private const int MaxRetryAfterSeconds = 300;
     private const int MaxTransientRequeueAttempts = 6;
     private static readonly TimeSpan RequestTimeout = TimeSpan.FromSeconds(10);
@@ -33,6 +33,7 @@ public sealed partial class CloudflarePurgeQueue(
     {
         public bool AllDocuments;
         public HashSet<string>? DocumentIds;
+        public long EnqueuedAtUtcTicks;
     }
 
     private readonly record struct Purged;
@@ -45,15 +46,21 @@ public sealed partial class CloudflarePurgeQueue(
 
     private readonly union PurgeOutcome(Purged, PurgeRejected, RetryPurge, RateLimited);
 
-    private enum FlushAction { NextChunk, RequeueRemainingTags }
+    private enum FlushAction { NextChunk, RequeueTags, CollapseAndRequeue }
 
     private readonly Lock _gate = new();
-    private HashSet<string> _pendingTags = new(StringComparer.Ordinal);
-    private HashSet<string> _overflowDatabaseTags = new(StringComparer.Ordinal);
+    private Dictionary<string, long> _pendingTags = new(StringComparer.Ordinal);
+    private Dictionary<string, long> _overflowDatabaseTags = new(StringComparer.Ordinal);
     private Dictionary<CollectionPurgeKey, CollectionPurgeState> _collections = [];
     private long _cooldownUntilUtcTicks;
     private int _rateLimitStreak;
     private int _transientFailureStreak;
+
+    private long ExpiryCutoffTicks(long nowTicks)
+    {
+        var maxAgeTicks = TimeSpan.FromSeconds(Math.Max(1, config.ReadCdnTtlSeconds + config.ReadCdnSwrSeconds)).Ticks;
+        return maxAgeTicks >= nowTicks ? long.MinValue : nowTicks - maxAgeTicks;
+    }
 
     public void EnqueueTag(string tag)
     {
@@ -62,59 +69,137 @@ public sealed partial class CloudflarePurgeQueue(
             return;
         }
 
+        var nowTicks = timeProvider.GetUtcNow().UtcTicks;
         lock (_gate)
         {
-            AddTagOrCoalesceLocked(tag);
+            AddTagOrCoalesceLocked(tag, nowTicks);
         }
     }
 
-    private void RequeueTags(ReadOnlySpan<string> tags)
+    private void RequeueTags(string[] tags, long[] timestamps)
     {
-        if (!config.CloudflarePurgeEnabled || tags.IsEmpty)
+        if (!config.CloudflarePurgeEnabled || tags.Length == 0)
         {
             return;
         }
 
+        var cutoffTicks = ExpiryCutoffTicks(timeProvider.GetUtcNow().UtcTicks);
         lock (_gate)
         {
-            foreach (var tag in tags)
+            for (var i = 0; i < tags.Length; i++)
             {
-                if (string.IsNullOrEmpty(tag))
+                var tag = tags[i];
+                var enqueuedAtTicks = timestamps[i];
+                if (string.IsNullOrEmpty(tag) || enqueuedAtTicks < cutoffTicks)
                 {
                     continue;
                 }
 
-                AddTagOrCoalesceLocked(tag);
+                AddTagOrCoalesceLocked(tag, enqueuedAtTicks);
             }
         }
     }
 
-    private void AddTagOrCoalesceLocked(string tag)
+    private void CollapseAndRequeue(string[] tags, long[] timestamps)
     {
-        if (_pendingTags.Count < MaxPendingTags)
+        if (!config.CloudflarePurgeEnabled)
         {
-            _pendingTags.Add(tag);
             return;
         }
 
-        if (TryExtractDatabaseTag(tag) is { } dbTag && _overflowDatabaseTags.Count < MaxOverflowDatabaseTags)
+        var cutoffTicks = ExpiryCutoffTicks(timeProvider.GetUtcNow().UtcTicks);
+        lock (_gate)
         {
-            _overflowDatabaseTags.Add(dbTag);
+            var collapsed = new Dictionary<string, long>(StringComparer.Ordinal);
+            for (var i = 0; i < tags.Length; i++)
+            {
+                AddCollapsed(collapsed, tags[i], timestamps[i], cutoffTicks);
+            }
+
+            foreach (var (tag, enqueuedAtTicks) in _pendingTags)
+            {
+                AddCollapsed(collapsed, tag, enqueuedAtTicks, cutoffTicks);
+            }
+
+            foreach (var (dbTag, enqueuedAtTicks) in _overflowDatabaseTags)
+            {
+                AddCollapsed(collapsed, dbTag, enqueuedAtTicks, cutoffTicks);
+            }
+
+            foreach (var (key, state) in _collections)
+            {
+                AddCollapsed(collapsed, ReadCacheHeaders.DatabaseTag(key.ProjectId, key.Database), state.EnqueuedAtUtcTicks, cutoffTicks);
+            }
+
+            _pendingTags.Clear();
+            _overflowDatabaseTags.Clear();
+            _collections.Clear();
+
+            foreach (var (tag, enqueuedAtTicks) in collapsed)
+            {
+                AddTagOrCoalesceLocked(tag, enqueuedAtTicks);
+            }
+        }
+
+        static void AddCollapsed(Dictionary<string, long> target, string tag, long enqueuedAtTicks, long cutoff)
+        {
+            if (string.IsNullOrEmpty(tag) || enqueuedAtTicks < cutoff)
+            {
+                return;
+            }
+
+            UpsertMax(target, TryExtractDatabaseTag(tag) ?? tag, enqueuedAtTicks);
         }
     }
 
-    private void AddCoarseDatabaseTagLocked(string projectId, string database)
+    private void AddTagOrCoalesceLocked(string tag, long enqueuedAtTicks)
     {
-        var dbTag = ReadCacheHeaders.DatabaseTag(projectId, database);
-        if (_pendingTags.Count < MaxPendingTags)
+        if (TryUpsertLimited(_pendingTags, tag, enqueuedAtTicks, MaxPendingTags))
         {
-            _pendingTags.Add(dbTag);
             return;
         }
 
-        if (_overflowDatabaseTags.Count < MaxOverflowDatabaseTags)
+        if (TryExtractDatabaseTag(tag) is { } dbTag)
         {
-            _overflowDatabaseTags.Add(dbTag);
+            TryUpsertLimited(_overflowDatabaseTags, dbTag, enqueuedAtTicks, MaxOverflowDatabaseTags);
+        }
+    }
+
+    private void AddCoarseDatabaseTagLocked(string projectId, string database, long enqueuedAtTicks)
+    {
+        var dbTag = ReadCacheHeaders.DatabaseTag(projectId, database);
+        if (!TryUpsertLimited(_pendingTags, dbTag, enqueuedAtTicks, MaxPendingTags))
+        {
+            TryUpsertLimited(_overflowDatabaseTags, dbTag, enqueuedAtTicks, MaxOverflowDatabaseTags);
+        }
+    }
+
+    private static bool TryUpsertLimited(Dictionary<string, long> map, string key, long ticks, int limit)
+    {
+        if (map.TryGetValue(key, out var existing))
+        {
+            if (ticks > existing)
+            {
+                map[key] = ticks;
+            }
+
+            return true;
+        }
+
+        if (map.Count >= limit)
+        {
+            return false;
+        }
+
+        map[key] = ticks;
+        return true;
+    }
+
+    private static void UpsertMax(Dictionary<string, long> map, string key, long ticks)
+    {
+        if (!map.TryGetValue(key, out var existing) || ticks > existing)
+        {
+            map[key] = ticks;
         }
     }
 
@@ -156,6 +241,30 @@ public sealed partial class CloudflarePurgeQueue(
         return string.Concat("db:", tag.AsSpan(firstColon + 1, dbSegmentEnd - firstColon - 1));
     }
 
+    private CollectionPurgeState? GetOrAddCollectionLocked(string projectId, string database, string collection, long nowTicks)
+    {
+        var key = new CollectionPurgeKey(projectId, database, collection);
+        if (_collections.TryGetValue(key, out var state))
+        {
+            if (nowTicks > state.EnqueuedAtUtcTicks)
+            {
+                state.EnqueuedAtUtcTicks = nowTicks;
+            }
+
+            return state;
+        }
+
+        if (_collections.Count >= MaxPendingCollections)
+        {
+            AddCoarseDatabaseTagLocked(projectId, database, nowTicks);
+            return null;
+        }
+
+        state = new CollectionPurgeState { EnqueuedAtUtcTicks = nowTicks };
+        _collections[key] = state;
+        return state;
+    }
+
     public void EnqueueCreatedDocument(string projectId, string database, string collection)
     {
         if (!config.CloudflarePurgeEnabled || PlatformIdentity.IsProtectedDatabase(projectId, database))
@@ -163,21 +272,10 @@ public sealed partial class CloudflarePurgeQueue(
             return;
         }
 
-        var key = new CollectionPurgeKey(projectId, database, collection);
+        var nowTicks = timeProvider.GetUtcNow().UtcTicks;
         lock (_gate)
         {
-            if (_collections.ContainsKey(key))
-            {
-                return;
-            }
-
-            if (_collections.Count >= MaxPendingCollections)
-            {
-                AddCoarseDatabaseTagLocked(projectId, database);
-                return;
-            }
-
-            _collections[key] = new CollectionPurgeState();
+            GetOrAddCollectionLocked(projectId, database, collection, nowTicks);
         }
     }
 
@@ -194,39 +292,21 @@ public sealed partial class CloudflarePurgeQueue(
             return;
         }
 
-        var key = new CollectionPurgeKey(projectId, database, collection);
+        var nowTicks = timeProvider.GetUtcNow().UtcTicks;
         lock (_gate)
         {
-            if (_collections.TryGetValue(key, out var state))
-            {
-                if (state.AllDocuments)
-                {
-                    return;
-                }
-            }
-            else
-            {
-                if (_collections.Count >= MaxPendingCollections)
-                {
-                    AddCoarseDatabaseTagLocked(projectId, database);
-                    return;
-                }
-
-                state = new CollectionPurgeState();
-                _collections[key] = state;
-            }
-
-            var ids = state.DocumentIds;
-            if (ids is null)
-            {
-                ids = new HashSet<string>(StringComparer.Ordinal);
-                state.DocumentIds = ids;
-            }
-            else if (ids.Contains(documentId))
+            if (GetOrAddCollectionLocked(projectId, database, collection, nowTicks) is not { AllDocuments: false } state)
             {
                 return;
             }
-            else if (ids.Count >= MaxDocumentIdsPerCollection)
+
+            var ids = state.DocumentIds ??= new HashSet<string>(StringComparer.Ordinal);
+            if (ids.Contains(documentId))
+            {
+                return;
+            }
+
+            if (ids.Count >= MaxDocumentIdsPerCollection)
             {
                 state.AllDocuments = true;
                 state.DocumentIds = null;
@@ -244,28 +324,14 @@ public sealed partial class CloudflarePurgeQueue(
             return;
         }
 
-        var key = new CollectionPurgeKey(projectId, database, collection);
+        var nowTicks = timeProvider.GetUtcNow().UtcTicks;
         lock (_gate)
         {
-            if (_collections.TryGetValue(key, out var state))
+            if (GetOrAddCollectionLocked(projectId, database, collection, nowTicks) is { AllDocuments: false } state)
             {
-                if (state.AllDocuments)
-                {
-                    return;
-                }
-
                 state.AllDocuments = true;
                 state.DocumentIds = null;
-                return;
             }
-
-            if (_collections.Count >= MaxPendingCollections)
-            {
-                AddCoarseDatabaseTagLocked(projectId, database);
-                return;
-            }
-
-            _collections[key] = new CollectionPurgeState { AllDocuments = true };
         }
     }
 
@@ -286,35 +352,34 @@ public sealed partial class CloudflarePurgeQueue(
             return;
         }
 
-        if (timeProvider.GetUtcNow().UtcTicks < Volatile.Read(ref _cooldownUntilUtcTicks))
+        var nowTicks = timeProvider.GetUtcNow().UtcTicks;
+        if (nowTicks < Volatile.Read(ref _cooldownUntilUtcTicks))
         {
             return;
         }
 
-        var tags = DrainPending();
+        var (tags, timestamps) = TakeNextChunk(nowTicks);
         if (tags.Length == 0)
         {
             return;
         }
 
-        for (var offset = 0; offset < tags.Length; offset += MaxTagsPerRequest)
+        try
         {
-            var count = Math.Min(MaxTagsPerRequest, tags.Length - offset);
-            var chunk = new string[count];
-            Array.Copy(tags, offset, chunk, 0, count);
-            try
+            var action = await SendChunkAsync(tags, cancellationToken);
+            if (action == FlushAction.CollapseAndRequeue)
             {
-                if (await SendChunkAsync(chunk, cancellationToken) == FlushAction.RequeueRemainingTags)
-                {
-                    RequeueTags(tags.AsSpan(offset));
-                    return;
-                }
+                CollapseAndRequeue(tags, timestamps);
             }
-            catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+            else if (action == FlushAction.RequeueTags)
             {
-                RequeueTags(tags.AsSpan(offset));
-                throw;
+                RequeueTags(tags, timestamps);
             }
+        }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+        {
+            RequeueTags(tags, timestamps);
+            throw;
         }
     }
 
@@ -358,74 +423,166 @@ public sealed partial class CloudflarePurgeQueue(
         }
     }
 
-    private string[] DrainPending()
+    private (string[] Tags, long[] Timestamps) TakeNextChunk(long nowTicks)
     {
-        HashSet<string>? drainedTags = null;
-        HashSet<string>? drainedOverflow = null;
-        Dictionary<CollectionPurgeKey, CollectionPurgeState>? drainedCollections = null;
+        var cutoffTicks = ExpiryCutoffTicks(nowTicks);
+        Dictionary<string, long>? selected = null;
         lock (_gate)
         {
             if (_pendingTags.Count == 0 && _overflowDatabaseTags.Count == 0 && _collections.Count == 0)
             {
-                return [];
+                return ([], []);
             }
 
-            if (_pendingTags.Count > 0)
+            PruneExpiredLocked(cutoffTicks);
+            if (_pendingTags.Count == 0 && _overflowDatabaseTags.Count == 0 && _collections.Count == 0)
             {
-                drainedTags = _pendingTags;
-                _pendingTags = new HashSet<string>(StringComparer.Ordinal);
+                return ([], []);
             }
 
-            if (_overflowDatabaseTags.Count > 0)
-            {
-                drainedOverflow = _overflowDatabaseTags;
-                _overflowDatabaseTags = new HashSet<string>(StringComparer.Ordinal);
-            }
+            selected = new Dictionary<string, long>(StringComparer.Ordinal);
+            TakeFromDictionaryLocked(_overflowDatabaseTags, selected);
+            TakeFromDictionaryLocked(_pendingTags, selected);
 
-            if (_collections.Count > 0)
+            if (selected.Count < MaxTagsPerRequest && _collections.Count > 0)
             {
-                drainedCollections = _collections;
-                _collections = [];
-            }
-        }
-
-        if (drainedOverflow is not null)
-        {
-            drainedTags ??= new HashSet<string>(StringComparer.Ordinal);
-            foreach (var dbTag in drainedOverflow)
-            {
-                drainedTags.Add(dbTag);
-            }
-        }
-
-        if (drainedCollections is not null)
-        {
-            drainedTags ??= new HashSet<string>(StringComparer.Ordinal);
-            foreach (var (key, state) in drainedCollections)
-            {
-                drainedTags.Add(ReadCacheHeaders.CollectionTag(key.ProjectId, key.Database, key.Collection));
-                if (state.AllDocuments)
+                var keysToRemove = new List<CollectionPurgeKey>();
+                foreach (var (key, state) in _collections)
                 {
-                    drainedTags.Add(ReadCacheHeaders.AllDocumentsTag(key.ProjectId, key.Database, key.Collection));
-                }
-                else if (state.DocumentIds is { Count: > 0 } ids)
-                {
-                    foreach (var id in ids)
+                    if (selected.Count >= MaxTagsPerRequest)
                     {
-                        drainedTags.Add(ReadCacheHeaders.DocumentTag(key.ProjectId, key.Database, key.Collection, id));
+                        break;
+                    }
+
+                    keysToRemove.Add(key);
+                    AddOrDefer(ReadCacheHeaders.CollectionTag(key.ProjectId, key.Database, key.Collection), state.EnqueuedAtUtcTicks);
+                    if (state.AllDocuments)
+                    {
+                        AddOrDefer(ReadCacheHeaders.AllDocumentsTag(key.ProjectId, key.Database, key.Collection), state.EnqueuedAtUtcTicks);
+                    }
+                    else if (state.DocumentIds is { Count: > 0 } ids)
+                    {
+                        foreach (var id in ids)
+                        {
+                            AddOrDefer(ReadCacheHeaders.DocumentTag(key.ProjectId, key.Database, key.Collection, id), state.EnqueuedAtUtcTicks);
+                        }
                     }
                 }
+
+                for (var i = 0; i < keysToRemove.Count; i++)
+                {
+                    _collections.Remove(keysToRemove[i]);
+                }
+
+                void AddOrDefer(string tag, long enqueuedAtTicks)
+                {
+                    if (selected.TryGetValue(tag, out var existing))
+                    {
+                        if (enqueuedAtTicks > existing)
+                        {
+                            selected[tag] = enqueuedAtTicks;
+                        }
+
+                        return;
+                    }
+
+                    if (selected.Count < MaxTagsPerRequest)
+                    {
+                        selected[tag] = enqueuedAtTicks;
+                        return;
+                    }
+
+                    AddTagOrCoalesceLocked(tag, enqueuedAtTicks);
+                }
             }
         }
 
-        if (drainedTags is not { Count: > 0 })
+        if (selected.Count == 0)
         {
-            return [];
+            return ([], []);
         }
 
-        var result = new string[drainedTags.Count];
-        drainedTags.CopyTo(result);
-        return result;
+        var tags = new string[selected.Count];
+        var timestamps = new long[selected.Count];
+        var index = 0;
+        foreach (var (tag, enqueuedAtTicks) in selected)
+        {
+            tags[index] = tag;
+            timestamps[index] = enqueuedAtTicks;
+            index++;
+        }
+
+        return (tags, timestamps);
+    }
+
+    private void PruneExpiredLocked(long cutoffTicks)
+    {
+        PruneExpired(_pendingTags, static ticks => ticks, cutoffTicks);
+        PruneExpired(_overflowDatabaseTags, static ticks => ticks, cutoffTicks);
+        PruneExpired(_collections, static state => state.EnqueuedAtUtcTicks, cutoffTicks);
+
+        static void PruneExpired<TKey, TValue>(Dictionary<TKey, TValue> map, Func<TValue, long> ticksOf, long cutoff)
+            where TKey : notnull
+        {
+            if (map.Count == 0)
+            {
+                return;
+            }
+
+            List<TKey>? expired = null;
+            foreach (var (key, value) in map)
+            {
+                if (ticksOf(value) < cutoff)
+                {
+                    expired ??= [];
+                    expired.Add(key);
+                }
+            }
+
+            if (expired is not null)
+            {
+                for (var i = 0; i < expired.Count; i++)
+                {
+                    map.Remove(expired[i]);
+                }
+            }
+        }
+    }
+
+    private static void TakeFromDictionaryLocked(Dictionary<string, long> source, Dictionary<string, long> selected)
+    {
+        if (source.Count == 0 || selected.Count >= MaxTagsPerRequest)
+        {
+            return;
+        }
+
+        var removed = new List<string>(Math.Min(source.Count, MaxTagsPerRequest));
+        foreach (var (tag, enqueuedAtTicks) in source)
+        {
+            if (selected.TryGetValue(tag, out var existing))
+            {
+                if (enqueuedAtTicks > existing)
+                {
+                    selected[tag] = enqueuedAtTicks;
+                }
+
+                removed.Add(tag);
+                continue;
+            }
+
+            if (selected.Count >= MaxTagsPerRequest)
+            {
+                break;
+            }
+
+            selected[tag] = enqueuedAtTicks;
+            removed.Add(tag);
+        }
+
+        for (var i = 0; i < removed.Count; i++)
+        {
+            source.Remove(removed[i]);
+        }
     }
 
     private async ValueTask<FlushAction> SendChunkAsync(string[] tags, CancellationToken cancellationToken)
@@ -449,7 +606,7 @@ public sealed partial class CloudflarePurgeQueue(
         FlushAction PauseForRateLimit(TimeSpan? retryAfter)
         {
             ApplyCooldown(Interlocked.Increment(ref _rateLimitStreak), retryAfter);
-            return FlushAction.RequeueRemainingTags;
+            return FlushAction.CollapseAndRequeue;
         }
 
         FlushAction HandleTransientFailure(int tagCount, TimeSpan? retryAfter)
@@ -458,7 +615,7 @@ public sealed partial class CloudflarePurgeQueue(
             if (streak <= MaxTransientRequeueAttempts)
             {
                 ApplyCooldown(streak, retryAfter);
-                return FlushAction.RequeueRemainingTags;
+                return FlushAction.RequeueTags;
             }
 
             LogPurgeChunkDropped(logger, tagCount, streak);
@@ -501,7 +658,7 @@ public sealed partial class CloudflarePurgeQueue(
 
     private void ApplyCooldown(int streak, TimeSpan? retryAfter)
     {
-        var shift = Math.Min(streak, 5);
+        var shift = Math.Min(streak, 9);
         var backoffSeconds = Math.Min(MaxRateLimitBackoffSeconds, 1 << shift);
         var delay = TimeSpan.FromSeconds(backoffSeconds);
         if (retryAfter is { } hint && hint > delay)
@@ -510,7 +667,9 @@ public sealed partial class CloudflarePurgeQueue(
             delay = hint > maxHint ? maxHint : hint;
         }
 
-        var untilTicks = (timeProvider.GetUtcNow() + delay).UtcTicks;
+        var jitter = 0.8 + (Random.Shared.NextDouble() * 0.4);
+        var jitteredDelay = TimeSpan.FromTicks((long)(delay.Ticks * jitter));
+        var untilTicks = (timeProvider.GetUtcNow() + jitteredDelay).UtcTicks;
         Volatile.Write(ref _cooldownUntilUtcTicks, untilTicks);
     }
 

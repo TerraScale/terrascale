@@ -10,7 +10,9 @@ public sealed partial class FileCatalogStore
     public string? OpLogHoldStatus => Volatile.Read(ref _opLogHoldStatus);
 
     private ValueTask<CatalogUnitOutcome> DropUnconfiguredAcksAsync(IReadOnlyList<string> configuredPeers, CancellationToken cancellationToken) =>
-        _db.WriteAsync<CatalogUnitOutcome>(
+        configuredPeers.Count == 0
+            ? ValueTask.FromResult<CatalogUnitOutcome>(true)
+            : _db.WriteAsync<CatalogUnitOutcome>(
             async (conn, tx, ct) =>
             {
                 var names = new List<string>();

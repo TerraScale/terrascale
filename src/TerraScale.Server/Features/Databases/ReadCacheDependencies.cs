@@ -21,7 +21,7 @@ public sealed class ReadCacheDependencies(DocumentEngine engine, ServerConfig co
             _subscriptions =
             [
                 engine.AddLocalCommitListener(OnLocalCommitted),
-                engine.AddRemoteApplyListener(OnCommitted),
+                engine.AddRemoteApplyListener(OnRemoteApplied),
                 engine.AddDatabaseOpenedListener(opened => _catalogs.Invalidate(opened.DatabaseKey)),
                 engine.AddDatabaseDeletedListener(OnDeleted),
                 engine.AddDatabaseRestoredListener(OnRestored),
@@ -104,24 +104,31 @@ public sealed class ReadCacheDependencies(DocumentEngine engine, ServerConfig co
         }
     }
 
-    private void OnLocalCommitted(CommittedOpBatch batch)
+    private void OnRemoteApplied(CommittedOpBatch batch)
     {
-        if (config.CloudflarePurgeEnabled && !PlatformStorage.IsPlatformEngineKey(batch.DatabaseKey)
-            && TieredStorageService.TryParseDatabaseKey(batch.DatabaseKey, out var projectId, out var database))
+        if (PlatformStorage.IsPlatformEngineKey(batch.DatabaseKey))
         {
-            foreach (var entry in batch.Entries)
-            {
-                if (entry.Kind is OpLogKinds.DocumentInsert or OpLogKinds.DocumentUpdate or OpLogKinds.DocumentUpsert or OpLogKinds.DocumentDelete)
-                {
-                    purgeQueue.EnqueueDocument(projectId, database, entry.Collection, entry.DocId);
-                }
-            }
+            return;
         }
 
-        OnCommitted(batch);
+        for (var i = 0; i < batch.Entries.Count; i++)
+        {
+            var kind = batch.Entries[i].Kind;
+            if (kind is OpLogKinds.DocumentInsert
+                or OpLogKinds.DocumentUpdate
+                or OpLogKinds.DocumentUpsert
+                or OpLogKinds.DocumentDelete
+                or CommittedOpBatch.CollectionInvalidated)
+            {
+                continue;
+            }
+
+            _catalogs.Invalidate(batch.DatabaseKey);
+            return;
+        }
     }
 
-    private void OnCommitted(CommittedOpBatch batch)
+    private void OnLocalCommitted(CommittedOpBatch batch)
     {
         if (PlatformStorage.IsPlatformEngineKey(batch.DatabaseKey))
         {
@@ -138,22 +145,13 @@ public sealed class ReadCacheDependencies(DocumentEngine engine, ServerConfig co
             database = parsedDatabase;
             canPurge = true;
         }
+
         string? lastDeletePurged = null;
         string? lastInvalidatedPurged = null;
         for (var i = 0; i < batch.Entries.Count; i++)
         {
             var entry = batch.Entries[i];
-            if (entry.Kind == OpLogKinds.DocumentInsert)
-            {
-                if (canPurge && entry.Collection is { Length: > 0 })
-                {
-                    purgeQueue.EnqueueCreatedDocument(projectId, database, entry.Collection);
-                }
-
-                continue;
-            }
-
-            if (entry.Kind is OpLogKinds.DocumentUpdate or OpLogKinds.DocumentUpsert)
+            if (entry.Kind is OpLogKinds.DocumentInsert or OpLogKinds.DocumentUpdate or OpLogKinds.DocumentUpsert)
             {
                 if (canPurge && entry.Collection is { Length: > 0 })
                 {

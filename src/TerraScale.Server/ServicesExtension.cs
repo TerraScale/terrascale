@@ -71,11 +71,11 @@ public static partial class ServicesExtension
                 options.Limits.Http2.InitialStreamWindowSize = 1024 * 1024;
                 if (config.LocalServer is { AnyAddress: false })
                 {
-                    options.Listen(IPAddress.Loopback, config.Port, static listenOptions => listenOptions.Protocols = HttpProtocols.Http1AndHttp2);
+                    options.Listen(IPAddress.Loopback, config.Port, static listenOptions => listenOptions.Protocols = HttpProtocols.Http1);
                 }
                 else
                 {
-                    options.ListenAnyIP(config.Port, static listenOptions => listenOptions.Protocols = HttpProtocols.Http1AndHttp2);
+                    options.ListenAnyIP(config.Port, static listenOptions => listenOptions.Protocols = HttpProtocols.Http1);
                 }
 
                 if (config.InternalPort is { } internalPort)
@@ -86,7 +86,7 @@ public static partial class ServicesExtension
                 if (config.UnixSocket is { Length: > 0 } unixSocket)
                 {
                     PrepareUnixSocketPath(unixSocket);
-                    options.ListenUnixSocket(unixSocket, listenOptions => listenOptions.Protocols = HttpProtocols.Http1AndHttp2);
+                    options.ListenUnixSocket(unixSocket, listenOptions => listenOptions.Protocols = HttpProtocols.Http1);
                 }
 
                 if (config.UnixH2Socket is { Length: > 0 } unixH2Socket)

@@ -10,6 +10,7 @@ public sealed partial class FileStorageWorker(
     FileObjectService files,
     TieredStorageConfig tiering,
     PeerDiscovery discovery,
+    ReplicationCoordinator coordinator,
     TimeProvider timeProvider,
     ILogger<FileStorageWorker> logger) : BackgroundService
 {
@@ -23,6 +24,7 @@ public sealed partial class FileStorageWorker(
     private static readonly TimeSpan CatalogMaintenanceInterval = TimeSpan.FromMinutes(10);
 
     private long _nextCatalogMaintenance;
+    private bool _catalogMaintainedWithReadyIndex;
 
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
     {
@@ -64,13 +66,21 @@ public sealed partial class FileStorageWorker(
     private async ValueTask MaintainCatalogAsync(CancellationToken cancellationToken)
     {
         var now = timeProvider.GetTimestamp();
-        if (now < _nextCatalogMaintenance)
+        var configured = ConfiguredPeerNodes();
+        var tracked = coordinator.GetTrackedPeerNodes();
+        var readyTransition = configured is { Length: > 0 } && tracked is not null && !_catalogMaintainedWithReadyIndex;
+        if (!readyTransition && now < _nextCatalogMaintenance)
         {
             return;
         }
 
         _nextCatalogMaintenance = now + (long)(CatalogMaintenanceInterval.TotalSeconds * timeProvider.TimestampFrequency);
-        var outcome = await catalog.CheckpointAsync(ConfiguredPeerNodes(), cancellationToken);
+        if (tracked is not null)
+        {
+            _catalogMaintainedWithReadyIndex = true;
+        }
+
+        var outcome = await catalog.CheckpointAsync(configured, cancellationToken, trackedPeers: tracked);
         var error = outcome switch
         {
             bool => null,
@@ -573,7 +583,7 @@ public sealed partial class FileStorageWorker(
         try
         {
             _ = await catalog.FlushPendingTouchesAsync(CancellationToken.None);
-            _ = await catalog.CheckpointAsync(ConfiguredPeerNodes(), CancellationToken.None);
+            _ = await catalog.CheckpointAsync(ConfiguredPeerNodes(), CancellationToken.None, trackedPeers: coordinator.GetTrackedPeerNodes());
         }
         catch (Exception ex) when (ex is not OutOfMemoryException)
         {

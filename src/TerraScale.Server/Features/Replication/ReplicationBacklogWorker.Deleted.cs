@@ -20,7 +20,9 @@ public sealed partial class ReplicationBacklogWorker
 
     private static readonly TimeSpan OrphanFileAge = TimeSpan.FromMinutes(5);
 
-    private static readonly TimeSpan InitialLeftoverDelay = TimeSpan.FromMinutes(2);
+    private static readonly TimeSpan InitialLeftoverDelay = TimeSpan.FromMinutes(6);
+
+    private static readonly TimeSpan LeftoverInterval = TimeSpan.FromMinutes(5);
 
     private string? _pruneFailure;
 
@@ -58,20 +60,36 @@ public sealed partial class ReplicationBacklogWorker
         var retention = ReadDeletedRetention(compaction.DeletedRetention);
         var pause = retention < LongestPrunePause ? retention : LongestPrunePause;
         pause = pause < ShortestPrunePause ? ShortestPrunePause : pause;
+        var leftoverPause = pause < LeftoverInterval ? pause : LeftoverInterval;
         try
         {
-            var initialDelay = pause < InitialLeftoverDelay ? pause : InitialLeftoverDelay;
-            await Task.Delay(initialDelay, timeProvider, stoppingToken);
-            await DiscardLeftoversAsync(stoppingToken);
-            using var timer = new PeriodicTimer(pause, timeProvider);
-            while (await timer.WaitForNextTickAsync(stoppingToken))
-            {
-                await DiscardLeftoversAsync(stoppingToken);
-                await PruneDeletedAsync(retention, stoppingToken);
-            }
+            await Task.WhenAll(
+                DiscardLeftoversLoopAsync(pause, leftoverPause, stoppingToken),
+                PruneTombstonesLoopAsync(retention, pause, stoppingToken));
         }
         catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested)
         {
+        }
+    }
+
+    private async Task DiscardLeftoversLoopAsync(TimeSpan pause, TimeSpan leftoverPause, CancellationToken stoppingToken)
+    {
+        var initialDelay = pause < InitialLeftoverDelay ? pause : InitialLeftoverDelay;
+        await Task.Delay(initialDelay, timeProvider, stoppingToken);
+        await DiscardLeftoversAsync(stoppingToken);
+        using var timer = new PeriodicTimer(leftoverPause, timeProvider);
+        while (await timer.WaitForNextTickAsync(stoppingToken))
+        {
+            await DiscardLeftoversAsync(stoppingToken);
+        }
+    }
+
+    private async Task PruneTombstonesLoopAsync(TimeSpan retention, TimeSpan pause, CancellationToken stoppingToken)
+    {
+        using var timer = new PeriodicTimer(pause, timeProvider);
+        while (await timer.WaitForNextTickAsync(stoppingToken))
+        {
+            await PruneDeletedAsync(retention, stoppingToken);
         }
     }
 

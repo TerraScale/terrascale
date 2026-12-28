@@ -267,19 +267,36 @@ public sealed partial class TieredStorageService
 
     private async ValueTask<TierPurgeOutcome> PurgeDeletedSnapshotAsync(string databaseKey, string target, long cutoff, CancellationToken cancellationToken)
     {
-        var manifest = await ReadManifestAsync(ManifestKey(databaseKey), databaseKey, cancellationToken);
-        if (manifest is ManifestMissing || manifest is TieredManifest snapshot && snapshot.Hlc <= cutoff)
+        var read = await _s3.GetBytesAsync(ManifestKey(databaseKey), MaxManifestBytes, skipSidecar: true, cancellationToken);
+        return read switch
         {
-            _metadata.RemoveDatabase(databaseKey);
+            ObjectBytes bytes => await PurgeSnapshotBytesAsync(databaseKey, target, cutoff, bytes.Content, cancellationToken),
+            ObjectNotFound => await PurgeManifestRemovedAsync(databaseKey, target, cancellationToken),
+            StorageError error => new TierStorageFailure($"Reading the tier manifest before cleanup failed: {error.Code} {error.Detail}"),
+        };
+    }
+
+    private ValueTask<TierPurgeOutcome> PurgeSnapshotBytesAsync(string databaseKey, string target, long cutoff, byte[] content, CancellationToken cancellationToken)
+    {
+        if (ParseManifest(databaseKey, content) is { } current)
+        {
+            if (current.Hlc > cutoff)
+            {
+                return ValueTask.FromResult<TierPurgeOutcome>(new TierPurged(databaseKey, 0));
+            }
+        }
+        else
+        {
+            LogPurgeCorruptManifest(_logger, databaseKey, target);
         }
 
-        return manifest switch
-        {
-            TieredManifest current when current.Hlc > cutoff => new TierPurged(databaseKey, 0),
-            TieredManifest => await DeletePrefixAsync(target, cancellationToken),
-            ManifestMissing => await DeletePrefixAsync(target, cancellationToken),
-            ManifestReadFailed error => new TierStorageFailure($"Reading the tier manifest before cleanup failed: {error.Message}"),
-        };
+        return PurgeManifestRemovedAsync(databaseKey, target, cancellationToken);
+    }
+
+    private ValueTask<TierPurgeOutcome> PurgeManifestRemovedAsync(string databaseKey, string target, CancellationToken cancellationToken)
+    {
+        _metadata.RemoveDatabase(databaseKey);
+        return DeletePrefixAsync(target, cancellationToken);
     }
 
     private async ValueTask<TierPurgeOutcome> DeletePrefixAsync(string prefix, CancellationToken cancellationToken)
@@ -476,4 +493,7 @@ public sealed partial class TieredStorageService
 
     [LoggerMessage(EventId = 7421, Level = LogLevel.Warning, Message = "Cold storage purge for {Subject} failed: {Reason}")]
     private static partial void LogPurgeFailed(ILogger logger, string subject, string reason);
+
+    [LoggerMessage(EventId = 7423, Level = LogLevel.Warning, Message = "Cold storage manifest for deleted database {DatabaseKey} is corrupt or unreadable; deleting prefix {Prefix}")]
+    private static partial void LogPurgeCorruptManifest(ILogger logger, string databaseKey, string prefix);
 }

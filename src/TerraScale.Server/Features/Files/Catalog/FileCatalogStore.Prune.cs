@@ -72,9 +72,42 @@ public sealed partial class FileCatalogStore
         return outcome;
     }
 
+    public ValueTask<CatalogUnitOutcome> ForgetPeerAsync(string peerNode, CancellationToken cancellationToken)
+    {
+        if (peerNode.Length == 0)
+        {
+            return ValueTask.FromResult<CatalogUnitOutcome>(true);
+        }
+
+        return _db.WriteAsync<CatalogUnitOutcome>(
+            async (conn, tx, ct) =>
+            {
+                await using (var cmd = conn.CreateCommand())
+                {
+                    cmd.Transaction = tx;
+                    cmd.CommandText =
+                        """
+                        DELETE FROM file_peer_cursors WHERE peer_node = @peerNode;
+                        DELETE FROM file_peer_acks WHERE peer_node = @peerNode;
+                        DELETE FROM file_reconcile_holds WHERE peer_node = @peerNode;
+                        """;
+                    cmd.Parameters.AddWithValue("@peerNode", peerNode);
+                    await cmd.ExecuteNonQueryAsync(ct);
+                }
+
+                await tx.CommitAsync(ct);
+                ClearPeerMemory(peerNode);
+                return true;
+            },
+            ex => new FileCatalogStorageError($"Failed to forget peer '{peerNode}' from file catalog state: {ex.Message}"),
+            msg => new FileCatalogStorageError(msg),
+            cancellationToken);
+    }
+
     public async ValueTask<CatalogUnitOutcome> PruneReplicationStateAsync(
         IReadOnlyList<string>? configuredPeers,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken,
+        IReadOnlySet<string>? trackedPeers = null)
     {
         var now = _timeProvider.GetUtcNow();
         var liveSinceMs = (now - PeerSilenceLimit).ToUnixTimeMilliseconds();
@@ -135,6 +168,20 @@ public sealed partial class FileCatalogStore
             PruneBounds found => found,
             FileCatalogStorageError => new PruneBounds(0L, null, []),
         };
+        var departedPeers = CollectDepartedCursorPeers(configuredPeers, trackedPeers, bounds.CaughtUp, now);
+        if (departedPeers.Count > 0)
+        {
+            if (await DeleteDepartedPeerStateAsync(departedPeers, cancellationToken) is FileCatalogStorageError departedFailure)
+            {
+                return departedFailure;
+            }
+
+            for (var i = 0; i < departedPeers.Count; i++)
+            {
+                bounds.CaughtUp.Remove(departedPeers[i]);
+            }
+        }
+
         var olderFormatPeer = OlderFormatPeer(configuredPeers);
         if (olderFormatPeer is null)
         {
@@ -258,11 +305,101 @@ public sealed partial class FileCatalogStore
         LogHorizonHeld(_logger, holder, reason, horizonAge);
     }
 
+    private void ClearPeerMemory(string peerNode)
+    {
+        _recordedAcks.TryRemove(peerNode, out _);
+        lock (_holdsGate)
+        {
+            _holds.RemoveAll(hold => string.Equals(hold.PeerNode, peerNode, StringComparison.Ordinal));
+        }
+
+        lock (_peerFormatGate)
+        {
+            _newFormatPeers.Remove(peerNode);
+        }
+
+        ForgetSnapshotBuckets(peerNode);
+    }
+
+    private static List<string> CollectDepartedCursorPeers(
+        IReadOnlyList<string>? configuredPeers,
+        IReadOnlySet<string>? trackedPeers,
+        Dictionary<string, (long Hlc, long UpdatedAtMs)> cursors,
+        DateTimeOffset now)
+    {
+        var departed = new List<string>();
+        if (configuredPeers is not { Count: > 0 })
+        {
+            return departed;
+        }
+
+        var nowMs = now.ToUnixTimeMilliseconds();
+        var boundMs = (long)DepartedPeerHoldBound.TotalMilliseconds;
+        foreach (var (peer, cursor) in cursors)
+        {
+            if (configuredPeers.Contains(peer, StringComparer.Ordinal))
+            {
+                continue;
+            }
+
+            var expired = nowMs - cursor.UpdatedAtMs > boundMs;
+            var forgotten = trackedPeers is { Count: > 0 } && !trackedPeers.Contains(peer);
+            if (expired || forgotten)
+            {
+                departed.Add(peer);
+            }
+        }
+
+        return departed;
+    }
+
+    private ValueTask<CatalogUnitOutcome> DeleteDepartedPeerStateAsync(
+        List<string> departedPeers,
+        CancellationToken cancellationToken) =>
+        _db.WriteAsync<CatalogUnitOutcome>(
+            async (conn, tx, ct) =>
+            {
+                await using (var cmd = conn.CreateCommand())
+                {
+                    cmd.Transaction = tx;
+                    var placeholders = new string[departedPeers.Count];
+                    for (var i = 0; i < departedPeers.Count; i++)
+                    {
+                        placeholders[i] = $"@p{i}";
+                        cmd.Parameters.AddWithValue(placeholders[i], departedPeers[i]);
+                    }
+
+                    var inList = string.Join(", ", placeholders);
+                    cmd.CommandText =
+                        $"""
+                        DELETE FROM file_peer_cursors WHERE peer_node IN ({inList});
+                        DELETE FROM file_peer_acks WHERE peer_node IN ({inList});
+                        DELETE FROM file_reconcile_holds WHERE peer_node IN ({inList});
+                        """;
+                    await cmd.ExecuteNonQueryAsync(ct);
+                }
+
+                await tx.CommitAsync(ct);
+                for (var i = 0; i < departedPeers.Count; i++)
+                {
+                    ClearPeerMemory(departedPeers[i]);
+                    LogDepartedPeerDropped(_logger, departedPeers[i]);
+                }
+
+                return true;
+            },
+            ex => new FileCatalogStorageError($"Failed to drop file catalog state for departed peers: {ex.Message}"),
+            msg => new FileCatalogStorageError(msg),
+            cancellationToken);
+
     [LoggerMessage(EventId = 4196, Level = LogLevel.Warning, Message = "File tombstone horizon is held by peer {Peer} ({Reason}); the horizon is {HorizonAge} and tombstones are kept until the peer catches up")]
     private static partial void LogHorizonHeld(ILogger logger, string peer, string reason, string horizonAge);
 
     [LoggerMessage(EventId = 4197, Level = LogLevel.Warning, Message = "Replication is configured but the peer list is empty or unreadable; the file tombstone horizon is not advanced")]
     private static partial void LogHorizonHeldByEmptyPeerList(ILogger logger);
+
+    [LoggerMessage(EventId = 4200, Level = LogLevel.Information, Message = "Dropped the file catalog cursor and holds of departed peer {PeerNode}")]
+    private static partial void LogDepartedPeerDropped(ILogger logger, string peerNode);
 
     private ValueTask<CatalogUnitOutcome> RaiseTombstoneHorizonAsync(long candidate, long liveSinceMs, CancellationToken cancellationToken) =>
         _db.WriteAsync<CatalogUnitOutcome>(

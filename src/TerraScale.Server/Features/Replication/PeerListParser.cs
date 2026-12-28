@@ -26,7 +26,15 @@ public static class PeerListParser
         string raw,
         bool allowInsecure,
         out IReadOnlyList<PeerDescriptor> peers,
-        out IReadOnlyList<string> rejected)
+        out IReadOnlyList<string> rejected) =>
+        TryParsePeers(raw, allowInsecure, out peers, out rejected, excludeNode: null);
+
+    public static bool TryParsePeers(
+        string raw,
+        bool allowInsecure,
+        out IReadOnlyList<PeerDescriptor> peers,
+        out IReadOnlyList<string> rejected,
+        string? excludeNode)
     {
         ArgumentNullException.ThrowIfNull(raw);
         var trimmed = raw.Trim();
@@ -40,10 +48,10 @@ public static class PeerListParser
 
         if (trimmed[0] is '[' or '{')
         {
-            return TryParseJson(trimmed, allowInsecure, rejections, out peers);
+            return TryParseJson(trimmed, allowInsecure, rejections, excludeNode, out peers);
         }
 
-        peers = ParseNodeUrlPairs(trimmed, allowInsecure, rejections);
+        peers = ParseNodeUrlPairs(trimmed, allowInsecure, rejections, excludeNode);
         return true;
     }
 
@@ -140,7 +148,7 @@ public static class PeerListParser
         return dash > 0 ? node[..dash] : node;
     }
 
-    private static List<PeerDescriptor> ParseNodeUrlPairs(string raw, bool allowInsecure, List<string> rejected)
+    private static List<PeerDescriptor> ParseNodeUrlPairs(string raw, bool allowInsecure, List<string> rejected, string? excludeNode)
     {
         var peers = new List<PeerDescriptor>();
         var entries = raw.Split(EntrySeparators, StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
@@ -152,7 +160,7 @@ public static class PeerListParser
             }
 
             var parts = entries[i].Split('=', 2, StringSplitOptions.TrimEntries);
-            if (parts.Length == 2 && Normalize(parts[0], null, parts[1], allowInsecure, rejected) is { } peer)
+            if (parts.Length == 2 && Normalize(parts[0], null, parts[1], allowInsecure, rejected, excludeNode) is { } peer)
             {
                 peers.Add(peer);
             }
@@ -161,7 +169,7 @@ public static class PeerListParser
         return peers;
     }
 
-    private static bool TryParseJson(string json, bool allowInsecure, List<string> rejected, out IReadOnlyList<PeerDescriptor> peers)
+    private static bool TryParseJson(string json, bool allowInsecure, List<string> rejected, string? excludeNode, out IReadOnlyList<PeerDescriptor> peers)
     {
         try
         {
@@ -181,7 +189,7 @@ public static class PeerListParser
             var normalized = new List<PeerDescriptor>(array.GetArrayLength());
             foreach (var item in array.EnumerateArray())
             {
-                if (item.ValueKind == JsonValueKind.Object && FromJson(item, allowInsecure, rejected) is { } peer)
+                if (item.ValueKind == JsonValueKind.Object && FromJson(item, allowInsecure, rejected, excludeNode) is { } peer)
                 {
                     normalized.Add(peer);
                 }
@@ -197,7 +205,7 @@ public static class PeerListParser
         }
     }
 
-    private static PeerDescriptor? FromJson(JsonElement item, bool allowInsecure, List<string> rejected)
+    private static PeerDescriptor? FromJson(JsonElement item, bool allowInsecure, List<string> rejected, string? excludeNode)
     {
         var node = ReadString(item, "node") ?? ReadString(item, "nodeId") ?? ReadString(item, "node_id");
         var region = ReadString(item, "region");
@@ -210,7 +218,7 @@ public static class PeerListParser
             url = string.Create(CultureInfo.InvariantCulture, $"http://{hostPart}:{port}");
         }
 
-        return Normalize(node, region, url, allowInsecure, rejected);
+        return Normalize(node, region, url, allowInsecure, rejected, excludeNode);
     }
 
     private static string? ReadString(JsonElement item, string name) =>
@@ -239,9 +247,15 @@ public static class PeerListParser
         return parsed is > 0 and <= 65535 ? parsed : null;
     }
 
-    private static PeerDescriptor? Normalize(string? node, string? region, string? url, bool allowInsecure, List<string> rejected)
+    private static PeerDescriptor? Normalize(string? node, string? region, string? url, bool allowInsecure, List<string> rejected, string? excludeNode)
     {
         if (string.IsNullOrWhiteSpace(node))
+        {
+            return null;
+        }
+
+        var trimmedNode = node.Trim();
+        if (excludeNode is not null && string.Equals(trimmedNode, excludeNode, StringComparison.Ordinal))
         {
             return null;
         }
@@ -250,17 +264,16 @@ public static class PeerListParser
         {
             if (TryNormalizeUrl(url, allowInsecure: true, out _))
             {
-                rejected.Add($"{node.Trim()}: plain-HTTP peer URL '{url}' targets a public host; use HTTPS or set {AllowInsecurePeersVariable}=true");
+                rejected.Add($"{trimmedNode}: plain-HTTP peer URL '{url}' targets a public host; use HTTPS or set {AllowInsecurePeersVariable}=true");
             }
             else
             {
-                rejected.Add($"{node.Trim()}: invalid peer URL '{url}'");
+                rejected.Add($"{trimmedNode}: invalid peer URL '{url}'");
             }
 
             return null;
         }
 
-        var trimmedNode = node.Trim();
         var resolvedRegion = string.IsNullOrWhiteSpace(region) ? DeriveRegion(trimmedNode) : region.Trim();
         return new PeerDescriptor(trimmedNode, resolvedRegion, normalizedUrl);
     }

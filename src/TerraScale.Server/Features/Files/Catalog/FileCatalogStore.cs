@@ -212,14 +212,15 @@ public sealed partial class FileCatalogStore : IServerInitializer, IDisposable, 
     public async ValueTask<CatalogUnitOutcome> CheckpointAsync(
         IReadOnlyList<string>? configuredPeers,
         CancellationToken cancellationToken,
-        bool truncate = false)
+        bool truncate = false,
+        IReadOnlySet<string>? trackedPeers = null)
     {
         if (Volatile.Read(ref _disposed) != 0)
         {
             return true;
         }
 
-        var pruned = await PruneReplicationStateAsync(configuredPeers, cancellationToken);
+        var pruned = await PruneReplicationStateAsync(configuredPeers, cancellationToken, trackedPeers);
         var pruneError = pruned switch
         {
             bool => null,

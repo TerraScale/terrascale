@@ -20,6 +20,7 @@ public sealed partial class ReplicationCoordinator
     private readonly ConcurrentDictionary<(string DatabaseKey, string Node), long> _handoffNudgedAt = new();
     private readonly ConcurrentDictionary<string, FilePullAck> _filePullAcks = new(StringComparer.Ordinal);
     private readonly ConcurrentDictionary<string, byte> _retiringPeers = new(StringComparer.Ordinal);
+    private readonly ConcurrentDictionary<string, byte> _pendingForgottenPeers = new(StringComparer.Ordinal);
     private int _unacknowledgedDatabases;
 
     private readonly record struct FilePullAck(long Seq, DateTimeOffset At);
@@ -106,13 +107,97 @@ public sealed partial class ReplicationCoordinator
         && (mine.RestoreEpoch > copy.RestoreEpoch
             || InSyncWith(mine, node, new ChangeIndexRow(copy.DatabaseKey, 0, copy.LastSeq, copy.Hlc, copy.RestoreEpoch, Cold: true)));
 
+    public HashSet<string>? GetTrackedPeerNodes()
+    {
+        if (!_index.Ready)
+        {
+            return null;
+        }
+
+        var tracked = new HashSet<string>(StringComparer.Ordinal);
+        var configured = _discovery.GetPeers();
+        for (var i = 0; i < configured.Count; i++)
+        {
+            tracked.Add(configured[i].Node);
+        }
+
+        var indexed = _index.Peers();
+        for (var i = 0; i < indexed.Count; i++)
+        {
+            tracked.Add(indexed[i].Node);
+        }
+
+        return tracked;
+    }
+
     private void ForgetDepartedPeer(string peerNode)
     {
         _index.ForgetPeer(peerNode);
         _walks.TryRemove(peerNode, out _);
         _retiringPeers.TryRemove(peerNode, out _);
         _filePullAcks.TryRemove(peerNode, out _);
+        _peerLayouts.TryRemove(peerNode, out _);
+        _verifiedPeers.TryRemove(peerNode, out _);
+        _unverifiedWarnings.TryRemove(peerNode, out _);
+        foreach (var key in _knownRemoteProgress.Keys)
+        {
+            if (string.Equals(key.Node, peerNode, StringComparison.Ordinal))
+            {
+                _knownRemoteProgress.TryRemove(key, out _);
+            }
+        }
+
+        lock (_settleLock)
+        {
+            _platformSettled.RemoveWhere(entry => string.Equals(entry.Node, peerNode, StringComparison.Ordinal));
+        }
+
+        foreach (var key in _handoffNudgedAt.Keys)
+        {
+            if (string.Equals(key.Node, peerNode, StringComparison.Ordinal))
+            {
+                _handoffNudgedAt.TryRemove(key, out _);
+            }
+        }
+
         OpLogHolds.ForgetPeer(peerNode);
+        _pendingForgottenPeers.TryAdd(peerNode, 0);
+    }
+
+    private async ValueTask DrainForgottenPeersAsync(CancellationToken cancellationToken)
+    {
+        foreach (var peerNode in _pendingForgottenPeers.Keys)
+        {
+            if (!_pendingForgottenPeers.TryRemove(peerNode, out _) || _discovery.Find(peerNode) is not null)
+            {
+                continue;
+            }
+
+            try
+            {
+                var outcome = await _blobSync.ForgetPeerAsync(peerNode, cancellationToken);
+                var error = outcome switch
+                {
+                    bool => null,
+                    FileCatalogStorageError failure => failure.Message,
+                };
+                if (error is not null)
+                {
+                    _pendingForgottenPeers.TryAdd(peerNode, 0);
+                    LogForgetPeerFilesFailed(_logger, peerNode, error);
+                }
+            }
+            catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+            {
+                _pendingForgottenPeers.TryAdd(peerNode, 0);
+                throw;
+            }
+            catch (Exception ex) when (ex is not OutOfMemoryException)
+            {
+                _pendingForgottenPeers.TryAdd(peerNode, 0);
+                LogForgetPeerFilesFailed(_logger, peerNode, ex.Message);
+            }
+        }
     }
 
     private async ValueTask DriveHandoffAsync(CancellationToken cancellationToken)
@@ -394,4 +479,7 @@ public sealed partial class ReplicationCoordinator
 
         return false;
     }
+
+    [LoggerMessage(EventId = 7195, Level = LogLevel.Warning, Message = "Clearing file catalog state for departed peer {PeerNode} failed and will retry: {Reason}")]
+    private static partial void LogForgetPeerFilesFailed(ILogger logger, string peerNode, string reason);
 }

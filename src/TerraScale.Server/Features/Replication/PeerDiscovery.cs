@@ -407,7 +407,7 @@ public sealed partial class PeerDiscovery : IDisposable
 
     private bool TryParseFile(string content, out IReadOnlyList<PeerDescriptor> peers)
     {
-        if (!PeerListParser.TryParsePeers(content, PeerListParser.AllowInsecurePeers, out var parsed, out var rejected))
+        if (!PeerListParser.TryParsePeers(content, PeerListParser.AllowInsecurePeers, out var parsed, out var rejected, _config.NodeId))
         {
             peers = [];
             return false;
@@ -420,7 +420,7 @@ public sealed partial class PeerDiscovery : IDisposable
 
     private List<PeerDescriptor> Parse(string raw, string source)
     {
-        if (!PeerListParser.TryParsePeers(raw, PeerListParser.AllowInsecurePeers, out var parsed, out var rejected))
+        if (!PeerListParser.TryParsePeers(raw, PeerListParser.AllowInsecurePeers, out var parsed, out var rejected, _config.NodeId))
         {
             LogMalformedPeersFile(_logger, source);
             return [];

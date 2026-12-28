@@ -24,6 +24,17 @@ public sealed partial class ReplicatedBlobSync
 
     public string? FileOpLogHold => fileCatalog.OpLogHoldStatus;
 
+    public ValueTask<CatalogUnitOutcome> ForgetPeerAsync(string peerNode, CancellationToken cancellationToken)
+    {
+        _fileSnapshots.TryRemove(peerNode, out _);
+        _olderFormatPeers.TryRemove(peerNode, out _);
+        _fileSyncFailures.TryRemove(peerNode, out _);
+        _fileRetries.TryRemove(peerNode, out _);
+        _fileStorageFailures.TryRemove(peerNode, out _);
+        discovery.SetStreamIssue(peerNode, null);
+        return fileCatalog.ForgetPeerAsync(peerNode, cancellationToken);
+    }
+
     public async ValueTask<bool> SyncPeerFilesAsync(
         PeerDescriptor peer,
         CancellationToken cancellationToken,

@@ -199,6 +199,7 @@ public sealed partial class ReplicationCoordinator : IDisposable, IClusterCopies
             StartIndexRecovery();
             WarnUnverified();
             await RunAntiEntropyRoundAsync(probeDeparted: healDue, cancellationToken);
+            await DrainForgottenPeersAsync(cancellationToken);
             await CheckAwaitingAdoptionsAsync(cancellationToken);
             await DriveHandoffAsync(cancellationToken);
             await _index.FlushAsync(cancellationToken);
