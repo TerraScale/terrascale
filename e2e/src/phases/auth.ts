@@ -2,10 +2,10 @@ import { createHash, createHmac, generateKeyPairSync, randomBytes, randomUUID, s
 import { arr, equal, field, obj, ok, str } from "../assert.ts";
 import type { Context } from "../context.ts";
 import { assertDialogContract } from "../dialog-contract.ts";
-import { expectJson, expectStatus } from "../http.ts";
+import { expectJson, expectStatus, type HttpResponse } from "../http.ts";
 import { assertNotStored, linkToken, waitForMail } from "../mail.ts";
 import type { Step } from "../runner.ts";
-import { serverIdentity } from "../server.ts";
+import { serverIdentity, serverLimits } from "../server.ts";
 
 const ForgotAccepted = "If an account exists for that email, a password reset link has been sent.";
 
@@ -181,6 +181,28 @@ export async function authPhase(ctx: Context, step: Step): Promise<void> {
       ok(!(route in paths), `${route} must be excluded from OpenAPI`);
       ok(`/auth${route}` in paths, `/auth${route} must be documented in OpenAPI`);
     }
+  });
+
+  await step("after too many attempts the button that sends the mail again unlocks when the server allows it, not after a full minute", async () => {
+    const headers = { origin: http.baseUrl, "x-forwarded-for": "203.0.113.50" };
+    const email = `nobody-${randomUUID().slice(0, 8)}@example.com`;
+    const attempt = (): Promise<HttpResponse> => http.post("/auth/forgot-password", { email }, { headers });
+    let refused = await attempt();
+    for (let sent = 0; refused.status !== 429 && sent <= 2 * serverLimits.authRateLimitPerMinute; sent += 20) {
+      refused = (await Promise.all(Array.from({ length: 20 }, attempt))).find((answer) => answer.status === 429) ?? refused;
+    }
+    for (let i = 0; i < 60 && Number(refused.headers.get("retry-after")) > 50; i++) {
+      await new Promise((resolve) => setTimeout(resolve, 500));
+      refused = await attempt();
+    }
+    equal(refused.status, 429, "the limit is reached");
+    const again = await http.form("/forgot-password", { step: "resend", email }, { headers, redirect: "manual" });
+    expectStatus(again, 303, "send it again");
+    const page = await http.get(again.headers.get("location") ?? "", { headers: { ...headers, cookie: again.headers.get("set-cookie")?.split(";")[0] ?? "" } });
+    const told = Number(/Try again in (\d+) seconds/.exec(page.text)?.[1]);
+    const locked = Number(/data-resend-wait="(\d+)"/.exec(page.text)?.[1]);
+    ok(told > 0 && told <= 50, `the page names the wait of the server: ${told}`);
+    ok(locked <= told && locked >= told - 5, `the button is locked for ${locked} seconds and the page says ${told}`);
   });
 
   await step("console first steps: sign up, find the way back, create the first project and database, verify the email address", async () => {
