@@ -1,6 +1,7 @@
 using TerraScale.Engine;
 using TerraScale.Engine.Replication;
 using TerraScale.Server.Features.Databases;
+using TerraScale.Server.Features.Tiering;
 using TerraScale.Server.Infrastructure;
 
 namespace TerraScale.Server.Features.Replication;
@@ -12,6 +13,7 @@ public sealed partial class ReplicationBacklogWorker(
     OpLogCompactionConfig compaction,
     DatabaseCatchUp catchUp,
     SystemStore systemStore,
+    TieredStorageService tiering,
     TimeProvider timeProvider,
     ILogger<ReplicationBacklogWorker> logger) : BackgroundService
 {
@@ -80,6 +82,7 @@ public sealed partial class ReplicationBacklogWorker(
                 LogPendingDeletesPass(logger, pass.Attempted, pass.Deleted, pass.Resolved, pass.StillPending, pass.DeadLettered);
             }
 
+            await ReconcileMissingBacklogsAsync(cancellationToken);
             ReportDrain(await engine.DrainParkedBacklogAsync(cancellationToken), "all databases with parked ops");
             ReportPersist(await engine.PersistReplicationBacklogAsync(cancellationToken));
             ReportStaleIncarnations(engine.TakeUnreportedStaleIncarnations());
@@ -87,7 +90,7 @@ public sealed partial class ReplicationBacklogWorker(
             switch (backlog)
             {
                 case ReplicationBacklog current:
-                    Report(current);
+                    await ReportAsync(current, cancellationToken);
                     break;
                 case StorageFailure failure when !string.Equals(_unreadable, failure.Detail, StringComparison.Ordinal):
                     _unreadable = failure.Detail;
@@ -155,7 +158,42 @@ public sealed partial class ReplicationBacklogWorker(
         }
     }
 
-    private void Report(ReplicationBacklog current)
+    private async ValueTask ReconcileMissingBacklogsAsync(CancellationToken cancellationToken)
+    {
+        var missing = engine.GetMissingBacklogDatabases();
+        for (var i = 0; i < missing.Count; i++)
+        {
+            var databaseKey = missing[i];
+            if (!TieredStorageService.TryParseDatabaseKey(databaseKey, out _, out _))
+            {
+                if (await engine.ForgetMissingBacklogAsync(databaseKey, cancellationToken))
+                {
+                    LogMissingBacklogCleared(logger, databaseKey, "invalid database key");
+                }
+
+                continue;
+            }
+
+            var hydrated = await tiering.HydrateDatabaseAsync(databaseKey, cancellationToken);
+            var forgetReason = hydrated switch
+            {
+                TierHydrated => null,
+                TierAlreadyHot => null,
+                TierNotInColdStore => "not present locally or in cold storage",
+                TierTombstoned => "database is tombstoned",
+                TierDisabled => "not present locally and cold tiering is disabled",
+                TierSnapshotCorrupt => null,
+                TierSnapshotStale => null,
+                TierStorageFailure => null,
+            };
+            if (forgetReason is not null && await engine.ForgetMissingBacklogAsync(databaseKey, cancellationToken))
+            {
+                LogMissingBacklogCleared(logger, databaseKey, forgetReason);
+            }
+        }
+    }
+
+    private async ValueTask ReportAsync(ReplicationBacklog current, CancellationToken cancellationToken)
     {
         _unreadable = null;
         if (current == _reported)
@@ -179,6 +217,36 @@ public sealed partial class ReplicationBacklogWorker(
             current.StoppedStreams,
             current.RetryFailure ?? "none",
             current.PendingDeleteFailure ?? "none");
+
+        if (current.Parked > 0)
+        {
+            await LogParkedDetailsAsync(cancellationToken);
+        }
+    }
+
+    private async ValueTask LogParkedDetailsAsync(CancellationToken cancellationToken)
+    {
+        var logged = 0;
+        foreach (var databaseKey in engine.GetParkedBacklogDatabases())
+        {
+            if (logged >= 5)
+            {
+                return;
+            }
+
+            var listed = await engine.ListDeferredOpsAsync(databaseKey, 5 - logged, cancellationToken);
+            if (listed is not IReadOnlyList<DeferredOpInfo> ops)
+            {
+                continue;
+            }
+
+            for (var i = 0; i < ops.Count && logged < 5; i++)
+            {
+                var op = ops[i];
+                LogParkedOpDetail(logger, databaseKey, op.Kind, op.Collection, op.DocId ?? "-", op.Attempts, op.FirstDeferredAt, op.WaitsOn, op.Reason);
+                logged++;
+            }
+        }
     }
 
     [LoggerMessage(EventId = 7140, Level = LogLevel.Warning, Message = "Replication backlog changed: {Parked} parked op(s) and {DeadLetters} dead letter(s) in {Databases} database(s), {PendingDeletes} pending remote database delete(s), {StoppedStreams} stopped stream(s); retry failure: {RetryFailure}; pending-delete pass failure: {PendingDeleteFailure}")]
@@ -207,4 +275,10 @@ public sealed partial class ReplicationBacklogWorker(
 
     [LoggerMessage(EventId = 7151, Level = LogLevel.Warning, Message = "Replication backlog registry could not be saved: {Reason}")]
     private static partial void LogPersistFailed(ILogger logger, string reason);
+
+    [LoggerMessage(EventId = 7156, Level = LogLevel.Information, Message = "Cleared stale replication backlog entry for {DatabaseKey}: {Reason}")]
+    private static partial void LogMissingBacklogCleared(ILogger logger, string databaseKey, string reason);
+
+    [LoggerMessage(EventId = 7157, Level = LogLevel.Warning, Message = "Parked replication op in {DatabaseKey}: kind={Kind}, collection={Collection}, doc={DocId}, retries={Retries}, since={FirstDeferredAt}, wait={WaitKey}, reason={Reason}")]
+    private static partial void LogParkedOpDetail(ILogger logger, string databaseKey, string kind, string collection, string docId, int retries, string firstDeferredAt, string waitKey, string reason);
 }

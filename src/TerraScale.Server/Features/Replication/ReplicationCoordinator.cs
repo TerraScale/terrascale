@@ -672,7 +672,13 @@ public sealed partial class ReplicationCoordinator : IDisposable, IClusterCopies
         }
 
         _discovery.RecordSystemSyncFinished(peer.Node);
-        await WalkPeerAsync(peer, response.Index, cancellationToken);
+        var walkTenants = await WalkPeerAsync(peer, response.Index, cancellationToken);
+        if (walkTenants is { Count: > 0 })
+        {
+            await SyncTenantDatabasesFromPeerAsync(peer, walkTenants, cancellationToken);
+        }
+
+        TryForgetDrainedDepartedPeer(peer.Node);
         if (response.Index is null)
         {
             NoteVerified(peer.Node);
@@ -697,7 +703,13 @@ public sealed partial class ReplicationCoordinator : IDisposable, IClusterCopies
         var mark = await ProbeIndexMarkAsync(peer, cancellationToken);
         if (mark is not null)
         {
-            await WalkPeerAsync(peer, mark, cancellationToken);
+            var walkTenants = await WalkPeerAsync(peer, mark, cancellationToken);
+            if (walkTenants is { Count: > 0 })
+            {
+                await SyncTenantDatabasesFromPeerAsync(peer, walkTenants, cancellationToken);
+            }
+
+            TryForgetDrainedDepartedPeer(peer.Node);
         }
 
         await SyncPlatformWithoutStatusAsync(peer, cancellationToken);

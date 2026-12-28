@@ -18,6 +18,10 @@ public sealed partial class ReplicationBacklogWorker
 
     private static readonly TimeSpan LeftoverAge = TimeSpan.FromMinutes(1);
 
+    private static readonly TimeSpan OrphanFileAge = TimeSpan.FromMinutes(5);
+
+    private static readonly TimeSpan InitialLeftoverDelay = TimeSpan.FromMinutes(2);
+
     private string? _pruneFailure;
 
     private async Task RemoveDeletedLoopAsync(CancellationToken stoppingToken)
@@ -56,6 +60,9 @@ public sealed partial class ReplicationBacklogWorker
         pause = pause < ShortestPrunePause ? ShortestPrunePause : pause;
         try
         {
+            var initialDelay = pause < InitialLeftoverDelay ? pause : InitialLeftoverDelay;
+            await Task.Delay(initialDelay, timeProvider, stoppingToken);
+            await DiscardLeftoversAsync(stoppingToken);
             using var timer = new PeriodicTimer(pause, timeProvider);
             while (await timer.WaitForNextTickAsync(stoppingToken))
             {
@@ -77,7 +84,23 @@ public sealed partial class ReplicationBacklogWorker
 
         try
         {
-            foreach (var databaseKey in await engine.ListDeletedDatabasesStillHereAsync(timeProvider.GetUtcNow() - LeftoverAge, cancellationToken))
+            var now = timeProvider.GetUtcNow();
+            var candidates = new HashSet<string>(
+                await engine.ListDeletedDatabasesStillHereAsync(now - LeftoverAge, cancellationToken),
+                StringComparer.Ordinal);
+            if (coordinator.CatalogCurrent && coordinator.InitialSyncComplete)
+            {
+                var orphanCutoff = (now - OrphanFileAge).UtcDateTime;
+                foreach (var (databaseKey, lastWriteUtc) in engine.EnumerateDatabaseFiles())
+                {
+                    if (lastWriteUtc < orphanCutoff && TieredStorageService.TryParseDatabaseKey(databaseKey, out _, out _))
+                    {
+                        candidates.Add(databaseKey);
+                    }
+                }
+            }
+
+            foreach (var databaseKey in candidates)
             {
                 if (TieredStorageService.TryParseDatabaseKey(databaseKey, out var projectId, out var database)
                     && !PlatformIdentity.IsPlatformProject(projectId)

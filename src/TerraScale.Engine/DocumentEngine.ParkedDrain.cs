@@ -33,6 +33,69 @@ public sealed partial class DocumentEngine
 
     private readonly union DrainHoldOutcome(DrainHold, DrainStopped, StorageFailure);
 
+    public bool HasParkedBacklog(string databaseKey) =>
+        _databaseBacklogs.TryGetValue(databaseKey, out var backlog) && backlog.Parked > 0;
+
+    public IReadOnlyList<string> GetMissingBacklogDatabases()
+    {
+        List<string>? missing = null;
+        foreach (var (databaseKey, backlog) in _databaseBacklogs)
+        {
+            if (backlog.Parked + backlog.DeadLetters > 0
+                && !string.Equals(databaseKey, SystemDatabaseKey, StringComparison.Ordinal)
+                && !DatabaseExists(databaseKey))
+            {
+                (missing ??= []).Add(databaseKey);
+            }
+        }
+
+        return missing is null ? [] : missing;
+    }
+
+    public IReadOnlyList<string> GetParkedBacklogDatabases()
+    {
+        List<string>? keys = null;
+        foreach (var (databaseKey, backlog) in _databaseBacklogs)
+        {
+            if (backlog.Parked > 0)
+            {
+                (keys ??= []).Add(databaseKey);
+            }
+        }
+
+        if (DatabaseExists(SystemDatabaseKey) && (keys is null || !keys.Contains(SystemDatabaseKey)))
+        {
+            (keys ??= []).Add(SystemDatabaseKey);
+        }
+
+        return keys is null ? [] : keys;
+    }
+
+    public async ValueTask<bool> ForgetMissingBacklogAsync(string databaseKey, CancellationToken cancellationToken = default)
+    {
+        if (string.Equals(databaseKey, SystemDatabaseKey, StringComparison.Ordinal))
+        {
+            return false;
+        }
+
+        var forgotten = false;
+        await using (await _gates.AcquireAsync(databaseKey, cancellationToken).ConfigureAwait(false))
+        {
+            if (!DatabaseExists(databaseKey) && (_databaseBacklogs.ContainsKey(databaseKey) || _persistedBacklogs.ContainsKey(databaseKey)))
+            {
+                ForgetReplicationBacklog(databaseKey);
+                forgotten = true;
+            }
+        }
+
+        if (forgotten)
+        {
+            await SyncBacklogRegistryAsync(databaseKey, cancellationToken).ConfigureAwait(false);
+        }
+
+        return forgotten;
+    }
+
     public async ValueTask<string> WaitForParkedDrainRequestAsync(CancellationToken cancellationToken)
     {
         var databaseKey = await _parkedDrainChannel.Reader.ReadAsync(cancellationToken).ConfigureAwait(false);

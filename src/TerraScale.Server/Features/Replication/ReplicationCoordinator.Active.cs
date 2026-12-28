@@ -217,7 +217,8 @@ public sealed partial class ReplicationCoordinator
     private async ValueTask<bool> SyncDatabaseFromPeerAsync(PeerDescriptor peer, DatabaseReplicationSummary remote, CancellationToken cancellationToken)
     {
         var databaseKey = remote.DatabaseKey;
-        NoteRemoteRow(peer.Node, ToRow(remote));
+        var row = ToRow(remote);
+        RecordRemoteProgress(peer.Node, row);
         var view = await ReadRestoreEpochViewAsync(databaseKey, cancellationToken);
         var epochs = view switch
         {
@@ -226,6 +227,7 @@ public sealed partial class ReplicationCoordinator
         };
         if (epochs is not { } current)
         {
+            NoteRemoteRow(peer.Node, row);
             return false;
         }
 
@@ -240,6 +242,7 @@ public sealed partial class ReplicationCoordinator
         {
             if (!await AdoptPeerRestoreAsync(peer, databaseKey, remote.RestoreEpoch, current.LocallyCold, cancellationToken))
             {
+                NoteRemoteRow(peer.Node, row);
                 return false;
             }
         }
@@ -247,12 +250,13 @@ public sealed partial class ReplicationCoordinator
         {
             if (!await RetryPendingTieAsync(peer, databaseKey, current.LocallyCold, cancellationToken))
             {
+                NoteRemoteRow(peer.Node, row);
                 return false;
             }
         }
         else if (current.LocallyCold)
         {
-            NoteRemoteRow(peer.Node, ToRow(remote));
+            NoteRemoteRow(peer.Node, row);
             return true;
         }
 
@@ -260,6 +264,10 @@ public sealed partial class ReplicationCoordinator
         if (pulled.CaughtUp)
         {
             _index.RemoveBehind(databaseKey, peer.Node);
+        }
+        else
+        {
+            NoteRemoteRow(peer.Node, row);
         }
 
         return pulled.CaughtUp;

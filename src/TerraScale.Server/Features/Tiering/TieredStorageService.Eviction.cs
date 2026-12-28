@@ -51,6 +51,8 @@ public sealed partial class TieredStorageService
 
     public const string OutboxHeldMessage = "Webhook deliveries are still being recorded for this database; retry the eviction once they are recorded.";
 
+    public const string ParkedBacklogMessage = "Database has parked replication ops waiting to drain; retry the eviction once they settle.";
+
     public static bool TryParseDatabaseKey(string databaseKey, out string projectId, out string databaseName)
     {
         projectId = string.Empty;
@@ -439,6 +441,11 @@ public sealed partial class TieredStorageService
         if (ValidateDatabaseKey(databaseKey) is { } invalid)
         {
             return invalid;
+        }
+
+        if (_engine.HasParkedBacklog(databaseKey))
+        {
+            return new TierEvictConflict(databaseKey, ParkedBacklogMessage);
         }
 
         var confirmation = await ConfirmPeersAsync(databaseKey, cancellationToken);

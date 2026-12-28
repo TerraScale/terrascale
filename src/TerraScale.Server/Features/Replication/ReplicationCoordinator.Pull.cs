@@ -28,7 +28,8 @@ public sealed partial class ReplicationCoordinator
         {
             var remote = candidates[i];
             var databaseKey = remote.DatabaseKey;
-            NoteRemoteRow(peer.Node, ToRow(remote));
+            var row = ToRow(remote);
+            RecordRemoteProgress(peer.Node, row);
             var view = await ReadRestoreEpochViewAsync(databaseKey, cancellationToken);
             var epochs = view switch
             {
@@ -37,6 +38,7 @@ public sealed partial class ReplicationCoordinator
             };
             if (epochs is not { } current)
             {
+                NoteRemoteRow(peer.Node, row);
                 continue;
             }
 
@@ -55,7 +57,7 @@ public sealed partial class ReplicationCoordinator
 
             if (current.LocallyCold)
             {
-                NoteRemoteRow(peer.Node, ToRow(remote));
+                NoteRemoteRow(peer.Node, row);
                 continue;
             }
 
@@ -67,6 +69,7 @@ public sealed partial class ReplicationCoordinator
             };
             if (since < 0)
             {
+                NoteRemoteRow(peer.Node, row);
                 continue;
             }
 
@@ -124,9 +127,19 @@ public sealed partial class ReplicationCoordinator
                     return;
                 case PeerUnreachable unreachable:
                     RecordUnreachable(unreachable);
+                    for (var i = offset; i < batchCandidates.Count; i++)
+                    {
+                        NoteRemoteRow(peer.Node, ToRow(batchCandidates[i].Remote));
+                    }
+
                     return;
                 case PeerRejected rejected:
                     RecordRejected(peer, rejected);
+                    for (var i = offset; i < batchCandidates.Count; i++)
+                    {
+                        NoteRemoteRow(peer.Node, ToRow(batchCandidates[i].Remote));
+                    }
+
                     return;
             }
         }
@@ -164,6 +177,7 @@ public sealed partial class ReplicationCoordinator
                     RecordRejected(peer, new PeerRejected(peer.Node, itemResult.StatusCode, itemResult.ErrorMessage ?? itemResult.ErrorCode ?? "Pull batch item rejected.", started));
                 }
 
+                NoteRemoteRow(peer.Node, ToRow(remote));
                 continue;
             }
 
@@ -185,6 +199,7 @@ public sealed partial class ReplicationCoordinator
 
             if (!step.Succeeded)
             {
+                NoteRemoteRow(peer.Node, ToRow(remote));
                 continue;
             }
 
@@ -195,6 +210,10 @@ public sealed partial class ReplicationCoordinator
                     _index.NoteCursor(databaseKey, peer.Node, effectiveCursor);
                     _index.RemoveBehind(databaseKey, peer.Node);
                 }
+                else
+                {
+                    NoteRemoteRow(peer.Node, ToRow(remote));
+                }
 
                 continue;
             }
@@ -203,6 +222,10 @@ public sealed partial class ReplicationCoordinator
             if (remainder.CaughtUp)
             {
                 _index.RemoveBehind(databaseKey, peer.Node);
+            }
+            else
+            {
+                NoteRemoteRow(peer.Node, ToRow(remote));
             }
         }
     }

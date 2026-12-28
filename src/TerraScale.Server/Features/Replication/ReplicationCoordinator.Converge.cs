@@ -289,16 +289,17 @@ public sealed partial class ReplicationCoordinator
         return targets;
     }
 
-    private async ValueTask WalkPeerAsync(PeerDescriptor peer, ChangeIndexMark? remote, CancellationToken cancellationToken)
+    private async ValueTask<List<DatabaseReplicationSummary>?> WalkPeerAsync(PeerDescriptor peer, ChangeIndexMark? remote, CancellationToken cancellationToken)
     {
         var walk = Walk(peer.Node);
         walk.Supported = remote is not null;
         walk.Advertised = remote;
         if (remote is null || !_index.Ready || _index.GetPeer(peer.Node) is not { } known)
         {
-            return;
+            return null;
         }
 
+        Dictionary<string, ChangeIndexRow>? pendingHot = null;
         var incarnation = known.Incarnation;
         var since = known.Mark;
         for (var pages = 0; pages < MaxPagesPerTick && !WalkComplete(peer.Node); pages++)
@@ -314,7 +315,7 @@ public sealed partial class ReplicationCoordinator
             if (page is null)
             {
                 walk.Advertised = null;
-                return;
+                return BuildWalkPullList(pendingHot);
             }
 
             if (!string.Equals(page.Incarnation, incarnation, StringComparison.Ordinal))
@@ -331,7 +332,7 @@ public sealed partial class ReplicationCoordinator
             if (page.More && page.Rows.Count == 0)
             {
                 _discovery.RecordLocalIssue(peer.Node, "Change index page has no continuation row.");
-                return;
+                return BuildWalkPullList(pendingHot);
             }
 
             for (var i = 0; i < page.Rows.Count; i++)
@@ -340,10 +341,18 @@ public sealed partial class ReplicationCoordinator
                 if (IsTenantKey(row.DatabaseKey) && !await IsLocalRegionAllowedAsync(row.DatabaseKey, cancellationToken))
                 {
                     _index.RemoveBehind(row.DatabaseKey, peer.Node);
+                    pendingHot?.Remove(row.DatabaseKey);
                     continue;
                 }
 
-                NoteRemoteRow(peer.Node, row);
+                if (ShouldPullWalkRow(peer.Node, row))
+                {
+                    (pendingHot ??= new Dictionary<string, ChangeIndexRow>(StringComparer.Ordinal))[row.DatabaseKey] = row;
+                }
+                else
+                {
+                    NoteRemoteRow(peer.Node, row);
+                }
             }
 
             var previous = since;
@@ -360,14 +369,52 @@ public sealed partial class ReplicationCoordinator
             NoteVerified(peer.Node);
         }
 
-        if (WalkComplete(peer.Node) && _index.GetPeer(peer.Node) is { DepartedAt: not null } && _index.BehindCountFor(peer.Node) == 0)
+        return BuildWalkPullList(pendingHot);
+    }
+
+    private void TryForgetDrainedDepartedPeer(string node)
+    {
+        if (WalkComplete(node) && _index.GetPeer(node) is { DepartedAt: not null } && _index.BehindCountFor(node) == 0)
         {
-            ForgetDepartedPeer(peer.Node);
-            LogDepartedDrained(_logger, peer.Node);
+            ForgetDepartedPeer(node);
+            LogDepartedDrained(_logger, node);
         }
     }
 
-    private void NoteRemoteRow(string node, ChangeIndexRow theirs)
+    private static List<DatabaseReplicationSummary>? BuildWalkPullList(Dictionary<string, ChangeIndexRow>? pendingHot)
+    {
+        if (pendingHot is not { Count: > 0 })
+        {
+            return null;
+        }
+
+        var list = new List<DatabaseReplicationSummary>(pendingHot.Count);
+        foreach (var row in pendingHot.Values)
+        {
+            list.Add(ToSummary(row));
+        }
+
+        return list;
+    }
+
+    private bool ShouldPullWalkRow(string node, ChangeIndexRow theirs)
+    {
+        if (!IsTenantKey(theirs.DatabaseKey) || !HoldsCopy(theirs.DatabaseKey))
+        {
+            return false;
+        }
+
+        var mine = _index.Get(theirs.DatabaseKey);
+        if (mine is { Cold: true } || InSyncWith(mine, node, theirs))
+        {
+            return false;
+        }
+
+        RecordRemoteProgress(node, theirs);
+        return true;
+    }
+
+    private void RecordRemoteProgress(string node, ChangeIndexRow theirs)
     {
         if (!IsTenantKey(theirs.DatabaseKey))
         {
@@ -389,7 +436,17 @@ public sealed partial class ReplicationCoordinator
         {
             NoteAuthoritativeRestoreEpoch(theirs.DatabaseKey, theirs.RestoreEpoch, node);
         }
+    }
 
+    private void NoteRemoteRow(string node, ChangeIndexRow theirs)
+    {
+        if (!IsTenantKey(theirs.DatabaseKey))
+        {
+            return;
+        }
+
+        RecordRemoteProgress(node, theirs);
+        var mine = _index.Get(theirs.DatabaseKey);
         if (InSyncWith(mine, node, theirs) || LacksOnlyOwnOperations(mine, node, theirs))
         {
             _index.RemoveBehind(theirs.DatabaseKey, node);

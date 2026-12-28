@@ -77,6 +77,11 @@ public sealed partial class DocumentEngine
             return new EvictSkipped(databaseKey, "Database is not stored locally.");
         }
 
+        if (HasParkedBacklog(databaseKey))
+        {
+            return new EvictSkipped(databaseKey, "Database has parked replication ops waiting to drain.");
+        }
+
         if (!_hot.TryBeginEvict(databaseKey, out var slot))
         {
             return new EvictBusy(databaseKey, slot?.ActiveReaders ?? 0);
