@@ -406,6 +406,7 @@ export interface TransactionOperation {
   readonly id?: string | undefined;
   readonly data?: unknown;
   readonly ifExists?: boolean | undefined;
+  readonly ifUpdatedAt?: string | undefined;
 }
 
 export interface BulkCreateCollectionsResponse {
@@ -454,6 +455,7 @@ export interface AggregateResponse<K extends string = string> {
 }
 
 export interface TransactionResultItem {
+  readonly updatedAt?: string;
   readonly op: WireTransactionOpKind;
   readonly collection: string;
   readonly id: string;

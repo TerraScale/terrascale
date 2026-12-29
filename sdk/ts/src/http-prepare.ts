@@ -128,7 +128,7 @@ export function prepareRequest(ctx: PrepareContext, spec: CallSpec, accept: stri
     };
     if (isWrite(spec.method, path)) {
       init.redirect = 'manual';
-      if (spec.idempotent === false && RUNS_ON_BUN) {
+      if (spec.idempotent !== true && RUNS_ON_BUN) {
         init.keepalive = false;
       }
     }

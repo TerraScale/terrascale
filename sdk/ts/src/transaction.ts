@@ -27,10 +27,12 @@ export interface TransactionCreateOptions {
 }
 
 export interface TransactionUpdateOptions<TField extends string = string> {
+  readonly ifUpdatedAt?: string | undefined;
   readonly unset?: readonly TField[] | undefined;
 }
 
 export interface TransactionDeleteOptions {
+  readonly ifUpdatedAt?: string | undefined;
   readonly ifExists?: boolean | undefined;
 }
 
@@ -89,7 +91,7 @@ export class TransactionBuilder {
     if (!body.ok) {
       return this.#reject(body.error);
     }
-    return this.#push('update', collection, id, body.data, false);
+    return this.#push('update', collection, id, body.data, false, options?.ifUpdatedAt);
   }
 
   upsert<TShape extends CollectionShape>(collection: CollectionHandle<TShape>, id: string, data: TShape['insert']): this;
@@ -102,7 +104,7 @@ export class TransactionBuilder {
   delete<TShape extends CollectionShape>(collection: CollectionHandle<TShape>, id: string, options?: TransactionDeleteOptions): this;
   delete(collection: CollectionTarget, id: string, options?: TransactionDeleteOptions): this;
   delete(collection: CollectionTarget, id: string, options?: TransactionDeleteOptions): this {
-    return this.#push('delete', collection, id, undefined, options?.ifExists === true);
+    return this.#push('delete', collection, id, undefined, options?.ifExists === true, options?.ifUpdatedAt);
   }
 
   returnDocuments(enabled: boolean): this {
@@ -143,6 +145,7 @@ export class TransactionBuilder {
     id: string | undefined,
     data: object | undefined,
     ifExists = false,
+    ifUpdatedAt?: string,
   ): this {
     this.#operations.push({
       op: transactionOpToWire[op],
@@ -150,6 +153,7 @@ export class TransactionBuilder {
       ...(id === undefined ? {} : { id }),
       ...(data === undefined ? {} : { data }),
       ...(ifExists ? { ifExists: true } : {}),
+      ...(ifUpdatedAt === undefined ? {} : { ifUpdatedAt }),
     });
     return this;
   }

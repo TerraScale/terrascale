@@ -327,7 +327,7 @@ export class DatabaseClient {
 
   async runTransaction(request: TransactionRequest, options?: RequestOptions): Promise<SdkResult<TransactionResponse>> {
     const limits = this.#transport.transactionLimits(options);
-    if (limits && canPrepare(request) && request.operations.every(op => op.op === 'Upsert' && op.id !== undefined)) {
+    if (limits && canPrepare(request) && request.operations.every(op => op.op === 'Upsert' && op.id !== undefined && op.ifUpdatedAt === undefined)) {
       return confirmTransaction(request, await this.#recoverableTransaction(request, limits, options));
     }
     const result = await this.#transport.json<TransactionResponse>({

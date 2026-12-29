@@ -524,6 +524,7 @@ export class CollectionHandle<TShape extends CollectionShape = CollectionShape> 
     const expected = options === undefined ? undefined : expectedVersion(options.expectedUpdatedAt);
     return this.#ctx.transport.json<StoredDocument<TShape['data']>>({
       method: 'PATCH',
+      atomicWrite: true,
       path: appendSegment(this.#documentsPath, id),
       query: expected === undefined ? undefined : { expectedUpdatedAt: expected },
       json: body.data,
@@ -593,7 +594,7 @@ export class CollectionHandle<TShape extends CollectionShape = CollectionShape> 
     const expected = options === undefined ? undefined : expectedVersion(options.expectedUpdatedAt);
     return this.#ctx.transport.json<StoredDocument<TShape['data']>>({
       method: 'PUT',
-      idempotent: expected === undefined,
+      idempotent: expected === undefined, atomicWrite: expected !== undefined,
       path: appendSegment(this.#documentsPath, id),
       query: expected === undefined ? undefined : { expectedUpdatedAt: expected },
       json: data,
@@ -605,7 +606,7 @@ export class CollectionHandle<TShape extends CollectionShape = CollectionShape> 
     const expected = options === undefined ? undefined : expectedVersion(options.expectedUpdatedAt);
     return this.#ctx.transport.json<DeletedResponse>({
       method: 'DELETE',
-      idempotent: expected === undefined,
+      idempotent: expected === undefined, atomicWrite: expected !== undefined,
       path: appendSegment(this.#documentsPath, id),
       query: expected === undefined ? undefined : { expectedUpdatedAt: expected },
       options,

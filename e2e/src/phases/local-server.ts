@@ -107,9 +107,23 @@ export async function localServerPhase(_ctx: Context, step: Step): Promise<void>
       equal(mixed.data.results.map(item => [item.id, item.missing ?? false, item.document]), [
         ["mixed", false, undefined], ["task", false, undefined], ["absent", true, undefined],
       ], "ordered acknowledgements for existing and absent deletes");
+      const version = mixed.data.results[0]?.updatedAt;
+      ok(version, "compact write returns a version");
+      const guarded = await db.transaction(tx => {
+        tx.update(messages, "mixed", { rev: 2 }, { ifUpdatedAt: version });
+      }, { returnDocuments: false });
+      ok(guarded.ok && guarded.data.results[0]?.updatedAt, "guarded update");
+      const stale = await db.transaction(tx => {
+        tx.update(messages, "mixed", { rev: 3 }, { ifUpdatedAt: guarded.data.results[0]?.updatedAt });
+        tx.delete(messages, "mixed", { ifUpdatedAt: version });
+      });
+      ok(!stale.ok && stale.error.status === 412, "stale delete rejects the batch");
+      const preserved = await db.collection(messages).get("mixed");
+      ok(preserved.ok && preserved.data.data.rev === 2, "stale batch leaves the document intact");
       let sent = 0;
       const interrupted = createClient({ url, apiKey: token, fetch: async (input, init) => {
         sent++;
+        equal(init?.keepalive, false, "Bun sends a one-shot transaction on a fresh connection");
         const response = await fetch(input, init);
         equal(response.status, 200, "mixed write committed");
         await response.text();
