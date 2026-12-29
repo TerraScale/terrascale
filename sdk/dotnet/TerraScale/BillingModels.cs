@@ -8,6 +8,7 @@ public sealed record PlanLimits(
     long MaxMonthlyRequests)
 {
     public int? MaxRegionsPerDatabase { get; init; }
+    public int? MaxAppsPerProject { get; init; }
 }
 
 public sealed record FreeReadCdnPolicy(int MaxAgeSeconds, int StaleWhileRevalidateSeconds, int ReadTokenTtlSeconds);
@@ -104,6 +105,7 @@ public sealed record ProjectUsage(
     public long BackupBytes { get; init; }
 
     public long FunctionCodeBytes { get; init; }
+    public long AppStorageBytes { get; init; }
 
     public bool PlanOverride { get; init; }
 
@@ -144,6 +146,7 @@ public sealed record AccountUsage(
 
     public string? SpendingCapsBlockedReason { get; init; }
     public long FunctionCodeBytes { get; init; }
+    public long AppStorageBytes { get; init; }
 }
 
 public sealed record RequestBudget(
