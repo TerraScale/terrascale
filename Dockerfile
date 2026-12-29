@@ -25,14 +25,14 @@ RUN case "${TARGETARCH:-amd64}" in \
       *) echo "unsupported TARGETARCH '${TARGETARCH}'" >&2; exit 1 ;; \
     esac \
     && echo "$rid" > /tmp/rid \
-    && dotnet restore src/TerraScale.Server/TerraScale.Server.csproj -r "$rid" \
+    && dotnet restore src/TerraScale.Server/TerraScale.Server.csproj -r "$rid" -p:SelfContained=true -p:PublishReadyToRunComposite=true \
     && dotnet restore src/TerraScale.Functions.Runner/TerraScale.Functions.Runner.csproj -r "$rid"
 COPY scripts/prepare-image.sh /prepare-image.sh
 COPY src/ src/
 COPY sdk/dotnet/ sdk/dotnet/
 COPY sdk/functions/ts/src/ sdk/functions/ts/src/
 RUN rid="$(cat /tmp/rid)" \
-    && dotnet publish src/TerraScale.Server/TerraScale.Server.csproj -c Release -r "$rid" --self-contained false --no-restore -p:PublishSingleFile=false -p:RunAnalyzers=false -p:EnforceCodeStyleInBuild=false -o /out \
+    && dotnet publish src/TerraScale.Server/TerraScale.Server.csproj -c Release -r "$rid" --self-contained true --no-restore -p:PublishReadyToRunComposite=true -p:PublishSingleFile=false -p:RunAnalyzers=false -p:EnforceCodeStyleInBuild=false -o /out \
     && dotnet publish src/TerraScale.Functions.Runner/TerraScale.Functions.Runner.csproj -c Release -r "$rid" --self-contained false --no-restore -p:PublishSingleFile=false -p:RunAnalyzers=false -p:EnforceCodeStyleInBuild=false -o /out/fn \
     && bash /prepare-image.sh /
 

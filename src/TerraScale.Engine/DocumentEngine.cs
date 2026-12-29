@@ -269,7 +269,7 @@ public sealed partial class DocumentEngine(string dataDirectory, TimeProvider ti
         {
             await SqliteAdapter.CheckpointTruncateQuietlyAsync(evicted[i].Path, budget.Token).ConfigureAwait(false);
         }
-
+        RecordCleanStops();
         _gates.Dispose();
     }
 

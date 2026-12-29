@@ -39,7 +39,18 @@ public sealed partial class DocumentEngine
             return new DatabaseIntegrityMissing(databaseKey);
         }
 
+        if (TakeCleanStop(path) is { } checkedAt)
+        {
+            _integrityCheckedAt[path] = checkedAt;
+            return new DatabaseIntegrityOk(databaseKey);
+        }
+
         var outcome = await SqliteAdapter.QuickCheckAsync(path, cancellationToken).ConfigureAwait(false);
+        if (outcome is SqliteIntegrityOk)
+        {
+            _integrityCheckedAt[path] = timeProvider.GetUtcNow();
+        }
+
         return outcome switch
         {
             SqliteIntegrityOk => new DatabaseIntegrityOk(databaseKey),

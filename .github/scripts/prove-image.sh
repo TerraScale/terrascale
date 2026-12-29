@@ -99,6 +99,13 @@ runner_build=$(podman run --rm --pull=never --network none --cap-drop all --secu
 [[ "$server_build" =~ ^[0-9a-f]{32}$ ]] || fail "the image has no build id, the server reports '$server_build'"
 [[ "$runner_build" == "$server_build" ]] || fail "the server is build $server_build and fn/ts-fn-runner is build $runner_build"
 echo "server and fn/ts-fn-runner are build $server_build"
+podman create --pull=never --name "$prefix-files" "$image" >/dev/null
+containers+=("$prefix-files")
+podman cp "$prefix-files:/app/TerraScale.Server.runtimeconfig.json" "$work/runtimeconfig.json"
+bundled=$(jq -er '.runtimeOptions.includedFrameworks[] | select(.name == "Microsoft.NETCore.App") | .version' "$work/runtimeconfig.json") || fail "the server does not carry its own framework"
+shared=$(podman image inspect -f '{{range .Config.Env}}{{println .}}{{end}}' "$image" | sed -n 's/^DOTNET_VERSION=//p')
+[[ -n "$shared" && "$(printf '%s\n' "$shared" "$bundled" | sort -V | head -n 1)" == "$shared" ]] || fail "the server carries .NET $bundled, which is older than .NET $shared of the image, so raise the SDK"
+echo "the server carries .NET $bundled and the image has .NET $shared"
 
 start first
 user=$(podman inspect -f '{{.Config.User}}' "$current")

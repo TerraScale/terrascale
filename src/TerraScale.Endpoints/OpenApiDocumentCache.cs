@@ -69,7 +69,7 @@ internal sealed partial class OpenApiDocumentCache(
     {
         var text = new StringBuilder();
         text.Append(TerraScaleOpenApi.NormalizeOrigin(options.PublicUrl)).Append('\n').Append(options.ServerUrl).Append('\n');
-        foreach (var name in Directory.GetFiles(AppContext.BaseDirectory, "TerraScale*.dll").Select(Path.GetFileNameWithoutExtension).Order(StringComparer.Ordinal))
+        foreach (var name in Directory.GetFiles(AppContext.BaseDirectory, "TerraScale*.dll").Select(Path.GetFileNameWithoutExtension).Where(static name => !name!.EndsWith(".r2r", StringComparison.Ordinal)).Order(StringComparer.Ordinal))
         {
             text.Append(name).Append(' ').Append(Assembly.Load(new AssemblyName(name!)).ManifestModule.ModuleVersionId).Append('\n');
         }
