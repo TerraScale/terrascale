@@ -35,7 +35,6 @@ public sealed partial class DatabaseMemoryGuard(
     private const int MostClosed = 32;
     private const int MostWaiting = 8;
     private const long Megabyte = 1024 * 1024;
-    private const long OpeningBytes = 24 * Megabyte;
 
     private static readonly TimeSpan CalmSampling = TimeSpan.FromMilliseconds(250);
     private static readonly TimeSpan BusySampling = TimeSpan.FromMilliseconds(100);
@@ -54,8 +53,8 @@ public sealed partial class DatabaseMemoryGuard(
 
     private readonly SemaphoreSlim _oneOpening = new(1);
     private readonly SemaphoreSlim _oneSettling = new(1);
-    private readonly Lock _openings = new();
-    private readonly Queue<long> _recentOpenings = new();
+    private readonly Lock _openingsLock = new();
+    private readonly List<Opening> _openings = [];
     private long _used;
     private int _waiting;
     private bool _refusing;
@@ -84,8 +83,10 @@ public sealed partial class DatabaseMemoryGuard(
     public bool Refuses(string databaseKey, HttpRequest request)
     {
         ArgumentNullException.ThrowIfNull(request);
-        var full = Volatile.Read(ref _refusing) || Volatile.Read(ref _waiting) >= MostWaiting;
-        if (!full && Interlocked.Read(ref _used) < marks.CloseBytes)
+        var used = Interlocked.Read(ref _used);
+        var crowded = Volatile.Read(ref _waiting) >= MostWaiting;
+        var full = Volatile.Read(ref _refusing) || (crowded && used >= marks.CloseBytes / 10 * 8);
+        if (!full && !crowded && used < marks.CloseBytes)
         {
             return false;
         }
@@ -135,8 +136,8 @@ public sealed partial class DatabaseMemoryGuard(
     private static bool IsPlatform(string databaseKey) =>
         DocumentEngine.IsPlatformDatabaseKey(databaseKey) || databaseKey.StartsWith(PlatformKeyPrefix, StringComparison.Ordinal);
 
-    public ValueTask<IDisposable?> EnterAsync(CancellationToken cancellationToken) =>
-        Expected() < marks.CloseBytes ? ValueTask.FromResult<IDisposable?>(CountOpening()) : TakeTurnAsync(cancellationToken);
+    public ValueTask<IDatabaseOpening> EnterAsync(long likelyBytes, CancellationToken cancellationToken) =>
+        EnterBelowMark(likelyBytes) is { } opening ? ValueTask.FromResult<IDatabaseOpening>(opening) : TakeTurnAsync(likelyBytes, cancellationToken);
 
     public override void Dispose()
     {
@@ -214,28 +215,46 @@ public sealed partial class DatabaseMemoryGuard(
 
     private long Expected()
     {
-        lock (_openings)
+        lock (_openingsLock)
         {
-            while (_recentOpenings.TryPeek(out var opened) && timeProvider.GetElapsedTime(opened) > OpeningCounts)
+            var expected = Sample();
+            for (var i = _openings.Count - 1; i >= 0; i--)
             {
-                _recentOpenings.Dequeue();
+                var opening = _openings[i];
+                if (opening.Ended && timeProvider.GetElapsedTime(opening.Started) > OpeningCounts)
+                {
+                    _openings.RemoveAt(i);
+                }
+                else
+                {
+                    expected += opening.Bytes;
+                }
             }
 
-            return Sample() + (_recentOpenings.Count * OpeningBytes);
+            return expected;
         }
     }
 
-    private IDisposable? CountOpening()
+    private Opening? EnterBelowMark(long likelyBytes)
     {
-        lock (_openings)
+        lock (_openingsLock)
         {
-            _recentOpenings.Enqueue(timeProvider.GetTimestamp());
+            return Expected() + likelyBytes < marks.CloseBytes ? CountOpening(likelyBytes, turn: null) : null;
         }
-
-        return null;
     }
 
-    private async ValueTask<IDisposable?> TakeTurnAsync(CancellationToken cancellationToken)
+    private Opening CountOpening(long bytes, SemaphoreSlim? turn)
+    {
+        var opening = new Opening(bytes, timeProvider.GetTimestamp(), turn);
+        lock (_openingsLock)
+        {
+            _openings.Add(opening);
+        }
+
+        return opening;
+    }
+
+    private async ValueTask<IDatabaseOpening> TakeTurnAsync(long likelyBytes, CancellationToken cancellationToken)
     {
         var settles = Settling.Value;
         var turn = settles ? _oneSettling : _oneOpening;
@@ -263,8 +282,7 @@ public sealed partial class DatabaseMemoryGuard(
                 await Task.Delay(OpeningPoll, timeProvider, cancellationToken);
             }
 
-            CountOpening();
-            return new Opening(turn);
+            return CountOpening(likelyBytes, turn);
         }
         catch
         {
@@ -312,9 +330,24 @@ public sealed partial class DatabaseMemoryGuard(
 
     private bool MayCompact() => _lastCompaction == 0 || timeProvider.GetElapsedTime(_lastCompaction) >= BetweenCompactions;
 
-    private sealed class Opening(SemaphoreSlim turn) : IDisposable
+    private sealed class Opening(long bytes, long started, SemaphoreSlim? turn) : IDatabaseOpening
     {
-        public void Dispose() => turn.Release();
+        private long _bytes = bytes;
+        private bool _ended;
+
+        public long Started => started;
+
+        public long Bytes => Interlocked.Read(ref _bytes);
+
+        public bool Ended => Volatile.Read(ref _ended);
+
+        public void Needs(long bytes) => Interlocked.Exchange(ref _bytes, bytes);
+
+        public void Dispose()
+        {
+            Volatile.Write(ref _ended, true);
+            turn?.Release();
+        }
     }
 
     [LoggerMessage(EventId = 8190, Level = LogLevel.Information, Message = "Database memory guard: limit {LimitMb} MiB, closes databases above {CloseMb} MiB and refuses to open more above {RefuseMb} MiB of private memory")]

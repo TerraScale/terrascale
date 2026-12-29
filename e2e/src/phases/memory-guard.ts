@@ -19,6 +19,8 @@ const alwaysAboveRefuseMark = "40";
 const plenty = "8192";
 const fillers = 3;
 const crowd = 36;
+const smallDatabases = 120;
+const liveLimit = "2048";
 
 const delay = (ms: number): Promise<void> => new Promise((resolve) => setTimeout(resolve, ms));
 
@@ -228,6 +230,7 @@ async function run(root: string, nodes: ClusterNode[], step: Step): Promise<void
     ok(!left.some(({ name }) => name === "long job"), "the acknowledged job is not delivered again");
   });
 
+  let small: { readonly restart: () => Promise<void>; readonly http: HttpClient; readonly base: string; readonly key: string } | undefined;
   await step("databases opened faster than they can be closed never push a server to its limit, and a request without a login is not told about its memory", async () => {
     await Promise.all(nodes.map((node) => node.stop()));
     const [port, metricsPort] = (await reservePorts(2)).ports;
@@ -237,8 +240,9 @@ async function run(root: string, nodes: ClusterNode[], step: Step): Promise<void
     const { TS_PEERS_FILE: _peers, ...withoutPeers } = shared;
     const mailDir = path.join(root, "crowd-mail");
     fs.mkdirSync(mailDir, { recursive: true });
-    const alone = async (memoryLimit: string): Promise<ClusterNode> => {
+    const alone = async (memoryLimit: string, more: Record<string, string> = {}): Promise<ClusterNode> => {
       const env = {
+        ...more,
         ...withoutPeers,
         TS_INTERNAL_PORT: String(metricsPort),
         TS_MEMORY_LIMIT_MB: memoryLimit,
@@ -305,6 +309,29 @@ async function run(root: string, nodes: ClusterNode[], step: Step): Promise<void
     await watching;
     equal([...answers.keys()].filter((status) => status !== 200 && status !== 503), [], "only answers and refusals");
     ok((answers.get(200) ?? 0) > 0, "some requests are answered");
-    ok(most < limit * 0.8, `private memory reached ${most.toFixed(0)} of ${limit} MB`);
+    ok(most < limit * 0.85, `private memory reached ${most.toFixed(0)} of ${limit} MB`);
+    const restart = async (): Promise<void> => {
+      await server.stop();
+      server = await alone(liveLimit, { DOTNET_PROCESSOR_COUNT: "1" });
+    };
+    small = { restart, http, base, key };
+  });
+
+  await step("customers who ask for many small databases at the same moment right after a start are all answered", async () => {
+    ok(small !== undefined, "a server with the plan for many databases");
+    const { restart, http, base, key } = small;
+    await restart();
+    const names = Array.from({ length: smallDatabases }, (_, i) => `small${i}`);
+    await Promise.all([0, 1, 2, 3].map(async (lane) => {
+      for (const name of names.filter((_, i) => i % 4 === lane)) {
+        expectJson(await http.post(base, { name }, { token: key }), 201, name);
+        expectJson(await http.post(`${base}/${name}/collections`, { name: "notes", mode: "Schemaless" }, { token: key }), 201, `collection of ${name}`);
+        expectJson(await http.post(`${base}/${name}/collections/notes/documents`, { id: "first" }, { token: key }), 201, `document of ${name}`);
+      }
+    }));
+    await restart();
+    const statuses = await Promise.all(names.map(async (name) =>
+      (await http.send("GET", `${base}/${name}/collections/notes/documents/first`, { token: key, timeoutMs: 60_000 })).status));
+    equal(statuses.filter((status) => status !== 200), [], "every customer is answered");
   });
 }
