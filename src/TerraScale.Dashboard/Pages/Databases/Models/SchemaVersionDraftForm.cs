@@ -191,10 +191,12 @@ public static class SchemaDraftForm
             mode,
             fields.Count > 0 ? fields : null,
             indexes.Count > 0 ? indexes : null,
-            relations.Count > 0 ? relations : null,
-            form.Contains("description") && (previousDescription is not null || form["description"].Length > 0)
+            relations.Count > 0 ? relations : null)
+        {
+            Description = form.Contains("description") && (previousDescription is not null || form["description"].Length > 0)
                 ? form["description"]
-                : previousDescription);
+                : previousDescription,
+        };
     }
 
     private static FieldDefinition Field(DashboardForm form, int i)

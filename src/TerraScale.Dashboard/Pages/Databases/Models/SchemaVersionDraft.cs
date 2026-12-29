@@ -124,8 +124,10 @@ public static class SchemaDraftRules
                 collection.Mode,
                 collection.Fields.Count > 0 ? collection.Fields : null,
                 collection.Indexes.Count > 0 ? collection.Indexes : null,
-                collection.Relations.Count > 0 ? collection.Relations : null,
-                collection.Description))]);
+                collection.Relations.Count > 0 ? collection.Relations : null)
+            {
+                Description = collection.Description,
+            })]);
     }
 
     public static IReadOnlyList<string> Check(SchemaTemplateRequest template)

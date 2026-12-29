@@ -257,8 +257,10 @@ public sealed class CollectionSchemaBuilder
             _mode,
             _fields.Count > 0 ? [.. _fields] : null,
             _indexes.Count > 0 ? [.. _indexes] : null,
-            _relations.Count > 0 ? [.. _relations] : null,
-            _description);
+            _relations.Count > 0 ? [.. _relations] : null)
+        {
+            Description = _description,
+        };
     }
 
     private CollectionSchemaBuilder AddIndex(string name, bool unique, ReadOnlySpan<string> fields)

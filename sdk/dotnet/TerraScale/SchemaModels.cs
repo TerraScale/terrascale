@@ -62,16 +62,20 @@ public sealed record CollectionDefinition(
     CollectionMode Mode,
     IReadOnlyList<FieldDefinition> Fields,
     IReadOnlyList<IndexDefinition> Indexes,
-    IReadOnlyList<RelationDefinition> Relations,
-    string? Description = null);
+    IReadOnlyList<RelationDefinition> Relations)
+{
+    public string? Description { get; init; }
+}
 
 public sealed record CreateCollectionRequest(
     string Name,
     CollectionMode Mode = CollectionMode.Schemaless,
     IReadOnlyList<FieldDefinition>? Fields = null,
     IReadOnlyList<IndexDefinition>? Indexes = null,
-    IReadOnlyList<RelationDefinition>? Relations = null,
-    string? Description = null);
+    IReadOnlyList<RelationDefinition>? Relations = null)
+{
+    public string? Description { get; init; }
+}
 
 public sealed record SetCollectionDescriptionRequest(string Description, string? ExpectedDescription = null);
 

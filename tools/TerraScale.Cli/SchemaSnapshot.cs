@@ -27,8 +27,10 @@ internal static class SchemaSnapshot
                 collection.Mode,
                 collection.Fields.Count > 0 ? collection.Fields : null,
                 collection.Indexes.Count > 0 ? collection.Indexes : null,
-                collection.Relations.Count > 0 ? collection.Relations : null,
-                collection.Description))]);
+                collection.Relations.Count > 0 ? collection.Relations : null)
+            {
+                Description = collection.Description,
+            })]);
 
     internal static SchemaOrderOutcome OrderForCreate(IReadOnlyList<CreateCollectionRequest> collections)
     {
