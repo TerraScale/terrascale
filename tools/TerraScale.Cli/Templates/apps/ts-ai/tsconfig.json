@@ -1,0 +1,16 @@
+{
+  "compilerOptions": {
+    "target": "ES2022",
+    "module": "ESNext",
+    "moduleResolution": "bundler",
+    "strict": true,
+    "noEmit": true,
+    "allowImportingTsExtensions": true,
+    "skipLibCheck": true,
+    "lib": ["ES2022"],
+    "paths": {
+      "@terrascale/guest": ["./vendor/terrascale-guest/src/index.ts"]
+    }
+  },
+  "include": ["src/**/*.ts", "vendor/terrascale-guest/src/runtime.d.ts"]
+}

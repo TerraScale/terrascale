@@ -1,0 +1,12 @@
+{
+  "name": "{{APP_NAME}}",
+  "private": true,
+  "version": "0.1.0",
+  "type": "module",
+  "scripts": {
+    "build": "bun vendor/terrascale-guest/scripts/ts-app-build.ts --entry src/index.ts --out dist/app.wasm"
+  },
+  "dependencies": {
+    "@terrascale/guest": "file:./vendor/terrascale-guest"
+  }
+}

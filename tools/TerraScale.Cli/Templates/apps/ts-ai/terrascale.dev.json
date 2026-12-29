@@ -1,0 +1,6 @@
+{
+  "build": "bun vendor/terrascale-guest/scripts/ts-app-build.ts --entry src/index.ts --out dist/app.wasm",
+  "watch": ["src/**", "public/**"],
+  "collections": ["messages"],
+  "port": 5080
+}

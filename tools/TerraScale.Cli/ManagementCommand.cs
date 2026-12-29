@@ -118,32 +118,48 @@ internal static class ManagementCommand
             return Error("invalid_service", "'usage' is reserved. Run ts container usage to view container usage.", json);
         }
 
-        Func<AppsClient, string, Task<AppManagementOutcome>>? send = (command, action) switch
+        Func<AppsClient, string, Task<int>>? send = (command, action) switch
         {
             ("domain", "list") when positionals.Count == 0 && OnlyJson(options) =>
-                (apps, project) => apps.ListDomainsAsync(project, ct),
+                async (apps, project) => await apps.ListDomainsAsync(project, ct) switch
+                {
+                    AppDomainList result => WriteObject(result, json),
+                    ApiFailure failure => Fail(failure),
+                },
             ("domain", "add") when positionals.Count == 1
                 && options.TryGetValue("--app", out var app) && AppOrigins.IsValidName(app)
                 && (!options.TryGetValue("--path", out var path) || path.StartsWith('/')) =>
-                (apps, project) => apps.AddDomainAsync(project, positionals[0], options.GetValueOrDefault("--path", "/"), app, ct),
+                async (apps, project) => await apps.AddDomainAsync(project, positionals[0], options.GetValueOrDefault("--path", "/"), app, tenantId: null, ct) switch
+                {
+                    AppDomainInfo result => WriteObject(result, json),
+                    ApiFailure failure => Fail(failure),
+                },
             ("domain", "verify") when positionals.Count == 1 && ValidId(positionals[0]) && OnlyJson(options) =>
-                (apps, project) => apps.VerifyDomainAsync(project, positionals[0], ct),
+                async (apps, project) => await apps.VerifyDomainAsync(project, positionals[0], ct) switch
+                {
+                    AppDomainInfo result => WriteObject(result, json),
+                    ApiFailure failure => Fail(failure),
+                },
             ("domain", "remove") when positionals.Count == 1 && ValidId(positionals[0]) && options.ContainsKey("--yes") =>
-                (apps, project) => apps.DeleteDomainAsync(project, positionals[0], ct),
+                async (apps, project) => await apps.DeleteDomainAsync(project, positionals[0], ct) switch
+                {
+                    DeletedAppDomainResponse result => WriteObject(result, json),
+                    ApiFailure failure => Fail(failure),
+                },
             ("container", "list") when positionals.Count == 0 && OnlyJson(options) =>
-                (apps, project) => apps.ListContainersAsync(project, ct),
+                async (apps, project) => WriteManagement(await apps.ListContainersAsync(project, ct)),
             ("container", "status") when positionals.Count == 1 && RegistryCommand.ValidService(positionals[0]) && OnlyJson(options) =>
-                (apps, project) => apps.GetContainerAsync(project, positionals[0], ct),
+                async (apps, project) => WriteManagement(await apps.GetContainerAsync(project, positionals[0], ct)),
             ("container", "usage") when positionals.Count == 0 && OnlyJson(options) =>
-                (apps, project) => apps.GetContainerUsageAsync(project, ct),
+                async (apps, project) => WriteManagement(await apps.GetContainerUsageAsync(project, ct)),
             ("container", "rollback") when positionals.Count == 1 && RegistryCommand.ValidService(positionals[0])
                 && options.TryGetValue("--expected-version", out var expected) && Version(expected, out var current)
                 && TryTargetVersion(options, current, out var target) =>
-                (apps, project) => apps.RollbackContainerAsync(project, positionals[0], current, target, ct),
+                async (apps, project) => WriteManagement(await apps.RollbackContainerAsync(project, positionals[0], current, target, ct)),
             ("container", "deploy") when positionals.Count == 1 && RegistryCommand.ValidService(positionals[0])
                 && options.TryGetValue("--image", out var image) && Pinned(image)
                 && options.TryGetValue("--expected-version", out var expected) && Version(expected, out var current) =>
-                (apps, project) => apps.DeployContainerAsync(project, positionals[0], image, current, ct),
+                async (apps, project) => WriteManagement(await apps.DeployContainerAsync(project, positionals[0], image, current, ct)),
             _ => null,
         };
         if (send is null)
@@ -159,18 +175,22 @@ internal static class ManagementCommand
         using var client = new TerraScaleClient(new TerraScaleClientOptions { BaseUrl = endpoint, Token = token, MaxAttempts = 1 });
         try
         {
-            return await send(client.Apps, project) switch
-            {
-                JsonElement result => Write(result, json),
-                ApiFailure failure => Error(failure.Code, failure.OutcomeUnknown
-                    ? $"The request outcome is unknown. Run ts {command} list before retrying."
-                    : failure.Message, json, requestId: failure.RequestId),
-            };
+            return await send(client.Apps, project);
         }
         catch (OperationCanceledException) when (ct.IsCancellationRequested)
         {
             return Error("canceled", "Canceled.", json, 130);
         }
+
+        int WriteManagement(AppManagementOutcome outcome) => outcome switch
+        {
+            JsonElement result => Write(result, json),
+            ApiFailure failure => Fail(failure),
+        };
+
+        int Fail(ApiFailure failure) => Error(failure.Code, failure.OutcomeUnknown
+            ? $"The request outcome is unknown. Run ts {command} list before retrying."
+            : failure.Message, json, requestId: failure.RequestId);
 
         int Invalid() => Error("invalid_arguments", $"Check the arguments. Run ts {command} help.", json);
     }
@@ -216,6 +236,14 @@ internal static class ManagementCommand
             result.WriteTo(writer);
         }
         Console.Out.WriteLine(Encoding.UTF8.GetString(buffer.WrittenSpan));
+        return 0;
+    }
+
+    private static readonly JsonSerializerOptions IndentedJson = new(Program.CompactJson) { WriteIndented = true };
+
+    private static int WriteObject<T>(T value, bool json)
+    {
+        Console.Out.WriteLine(JsonSerializer.Serialize(value, json ? Program.CompactJson : IndentedJson));
         return 0;
     }
 

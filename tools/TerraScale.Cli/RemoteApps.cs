@@ -71,7 +71,7 @@ internal static class RemoteApps
             {
                 return await apps.ListAsync(projectId, ct) switch
                 {
-                    HostedAppList list => List(list, json),
+                    HostedReleaseAppList list => List(list, json),
                     ApiFailure failure => Error(failure, command, json),
                 };
             }
@@ -80,7 +80,7 @@ internal static class RemoteApps
             {
                 return await apps.GetAsync(projectId, appName, ct) switch
                 {
-                    HostedAppInfo app => Show(app, "App", json, history: true),
+                    HostedReleaseAppInfo app => ShowReleaseApp(app, "App", json, history: true),
                     ApiFailure failure => Error(failure, command, json),
                 };
             }
@@ -112,7 +112,7 @@ internal static class RemoteApps
                 var request = new RollbackAppRequest(version, expectedVersion);
                 return await apps.RollbackAsync(projectId, appName, request, ct) switch
                 {
-                    HostedAppInfo app => Show(app, "Rolled back", json),
+                    HostedReleaseAppInfo app => ShowReleaseApp(app, "Rolled back", json),
                     ApiFailure failure => Error(failure, command, json),
                 };
             }
@@ -121,7 +121,7 @@ internal static class RemoteApps
             {
                 return await apps.DeleteAsync(projectId, appName, ct) switch
                 {
-                    DeletedResponse deleted => Write(json ? JsonSerializer.Serialize(deleted, HostingJson.Options) : $"Deleted {deleted.Id}"),
+                    DeletedAppResponse deleted => Write(json ? JsonSerializer.Serialize(deleted, HostingJson.Options) : $"Deleted {deleted.Id}"),
                     ApiFailure failure => Error(failure, command, json),
                 };
             }
@@ -134,7 +134,7 @@ internal static class RemoteApps
         }
     }
 
-    private static int List(HostedAppList list, bool json)
+    private static int List(HostedReleaseAppList list, bool json)
     {
         if (json)
         {
@@ -150,6 +150,29 @@ internal static class RemoteApps
         foreach (var app in list.Items)
         {
             Console.WriteLine($"{app.Name}\t{app.Url}\t{app.Version}");
+        }
+
+        return 0;
+    }
+
+    private static int ShowReleaseApp(HostedReleaseAppInfo app, string label, bool json, bool history = false)
+    {
+        if (json)
+        {
+            return Write(JsonSerializer.Serialize(app, HostingJson.Options));
+        }
+
+        Console.WriteLine($"{label} {app.Name}");
+        Console.WriteLine($"URL  {app.Url}");
+        Console.WriteLine($"Active version  {app.Version}");
+        if (history)
+        {
+            Console.WriteLine("Release history");
+            foreach (var release in app.Releases)
+            {
+                var active = release.Version == app.Version ? " (active)" : "";
+                Console.WriteLine($"  {release.Version}  {release.CreatedAt:u}  {release.ModuleBytes} bytes{active}");
+            }
         }
 
         return 0;

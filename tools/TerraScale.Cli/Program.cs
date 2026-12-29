@@ -5,6 +5,7 @@ using System.Text.Encodings.Web;
 using System.Text.Json;
 using System.Text.Json.Serialization;
 using System.Text.Json.Serialization.Metadata;
+using TerraScale.Cli.Apps;
 using TerraScale.Hosting;
 
 namespace TerraScale.Cli;
@@ -23,6 +24,7 @@ internal static class Program
         TerraScale · C# apps and functions
 
         ts new my-app                 Create a live starter app with the bundled app SDK
+        ts app COMMAND                Manage ABI v2 WebAssembly apps (dev, deploy, logs, secrets, routes)
         ts dev [folder]               Run locally with persistent data and hot reload
         ts build [folder]             Compile to bin/<name>.wasm
         ts deploy [folder]            Build, validate and activate a release
@@ -107,6 +109,7 @@ internal static class Program
         "schema" => await SchemaCommand.RunAsync(["schema", "help"], CancellationToken.None),
         "branch" => await BranchCommand.RunAsync(["branch", "help"], CancellationToken.None),
         "info" => InfoCommand.WriteHelp(),
+        "app" => AppCommand.WriteHelp(),
         "new" or "dev" or "build" or "deploy" or "list" or "status" or "rollback" or "delete" or "invoke" or "sdk" => WriteCommandHelp(topic),
         _ => Error($"Unknown help topic '{topic}'. Run ts help."),
     };
@@ -133,6 +136,10 @@ internal static class Program
     private static async Task<int> RunAsync(string[] args, CancellationToken ct)
     {
         var command = args[0];
+        if (command == "app")
+        {
+            return await AppCommand.RunAsync(args, ct);
+        }
         if (command is "domain" or "container")
         {
             return await ManagementCommand.RunAsync(args, ct);

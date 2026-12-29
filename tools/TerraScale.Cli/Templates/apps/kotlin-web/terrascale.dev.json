@@ -1,0 +1,9 @@
+{
+  "build": "bash vendor/guest-kotlin/build.sh Main.kt dist/app.wasm",
+  "watch": [
+    "Main.kt"
+  ],
+  "collections": ["notes"],
+  "port": 5080,
+  "devBuild": "bash vendor/guest-kotlin/build.sh Main.kt dist/app.wasm --resident"
+}

@@ -1,0 +1,25 @@
+{
+  "abi": 2,
+  "name": "{{APP_NAME}}",
+  "component": "dist/app.wasm",
+  "wire": "json",
+  "instances": "fresh",
+  "limits": {
+    "memoryMb": 128,
+    "timeoutMs": 30000,
+    "concurrency": 16
+  },
+  "databases": {
+    "main": {
+      "name": "{{APP_DB_NAME}}",
+      "access": "write"
+    }
+  },
+  "assets": {
+    "directory": "public",
+    "path": "/assets"
+  },
+  "fetch": {
+    "allow": ["api.openai.com"]
+  }
+}

@@ -1,0 +1,8 @@
+{
+  "build": "bash vendor/guest-c/build.sh app.c dist/app.wasm",
+  "watch": [
+    "app.c"
+  ],
+  "collections": ["notes"],
+  "port": 5080
+}

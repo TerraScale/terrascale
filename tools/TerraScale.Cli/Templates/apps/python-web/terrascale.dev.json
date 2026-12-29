@@ -1,0 +1,8 @@
+{
+  "build": "python3 -B -m terrascale_guest",
+  "watch": [
+    "app.py"
+  ],
+  "collections": ["notes"],
+  "port": 5080
+}

@@ -1,0 +1,9 @@
+{
+  "build": "bash vendor/guest-swift/build.sh App.swift dist/app.wasm",
+  "watch": [
+    "App.swift"
+  ],
+  "collections": ["notes"],
+  "port": 5080,
+  "devBuild": "TS_DEV=1 bash vendor/guest-swift/build.sh App.swift dist/app.wasm"
+}

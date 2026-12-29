@@ -14,7 +14,7 @@
     <Product>TerraScale</Product>
     <Title>TerraScale CLI</Title>
     <Copyright>Copyright (c) TerraScale</Copyright>
-    <Description>Use ts on .NET 11 to build and deploy C# WebAssembly apps, manage schemas, generate types and import Firebase, Supabase and Turso data.</Description>
+    <Description>Use ts on .NET 11 to build and deploy WebAssembly apps, manage schemas, generate types and import Firebase, Supabase and Turso data.</Description>
     <PackageLicenseExpression>MIT</PackageLicenseExpression>
     <RepositoryUrl>https://github.com/TerraScale/terrascale</RepositoryUrl>
     <RepositoryType>git</RepositoryType>
@@ -33,7 +33,42 @@ All changes: https://github.com/TerraScale/terrascale/commits/main/tools/TerraSc
   </PropertyGroup>
   <ItemGroup>
     <Compile Remove="templates/*.cs" />
+    <Compile Remove="Templates/apps/**/*" />
+    <Content Remove="Templates/apps/**/*" />
     <EmbeddedResource Include="templates/Starter.cs" LogicalName="Starter.cs" />
+    <EmbeddedResource Include="Templates/apps/**/*" Exclude="Templates/apps/**/.gitignore;Templates/apps/**/dist/**;Templates/apps/**/target/**;Templates/apps/**/node_modules/**;Templates/apps/**/deps/**;Templates/apps/**/vendor/**" LogicalName="Templates.apps.%(RecursiveDir)%(Filename)%(Extension)" />
+    <EmbeddedResource Include="Templates/apps/**/.gitignore" LogicalName="Templates.apps.%(RecursiveDir).gitignore" />
+    <EmbeddedResource Include="../../sdk/guest-go/go.mod" LogicalName="GuestSdk.go/go.mod" />
+    <EmbeddedResource Include="../../sdk/guest-go/**/*.go" Exclude="../../sdk/guest-go/**/*_test.go;../../sdk/guest-go/examples/**" LogicalName="GuestSdk.go/%(RecursiveDir)%(Filename)%(Extension)" />
+    <EmbeddedResource Include="../../sdk/guest-ts/package.json;../../sdk/guest-ts/tsconfig.json" LogicalName="GuestSdk.ts/%(Filename)%(Extension)" />
+    <EmbeddedResource Include="../../sdk/guest-ts/bin/**/*" LogicalName="GuestSdk.ts/bin/%(RecursiveDir)%(Filename)%(Extension)" />
+    <EmbeddedResource Include="../../sdk/guest-ts/scripts/**/*" LogicalName="GuestSdk.ts/scripts/%(RecursiveDir)%(Filename)%(Extension)" />
+    <EmbeddedResource Include="../../sdk/guest-ts/src/**/*" Exclude="../../sdk/guest-ts/src/**/*.test.ts" LogicalName="GuestSdk.ts/src/%(RecursiveDir)%(Filename)%(Extension)" />
+    <EmbeddedResource Include="../../sdk/guest-rust/Cargo.toml;../../sdk/guest-rust/Cargo.lock;../../sdk/guest-rust/clippy.toml" LogicalName="GuestSdk.rust/%(Filename)%(Extension)" />
+    <EmbeddedResource Include="../../sdk/guest-rust/src/**/*" LogicalName="GuestSdk.rust/src/%(RecursiveDir)%(Filename)%(Extension)" />
+    <EmbeddedResource Include="../../sdk/guest-c/terrascale.*" LogicalName="GuestSdk.c/%(RecursiveDir)%(Filename)%(Extension)" />
+    <EmbeddedResource Include="../../sdk/guest-c/build.sh" LogicalName="GuestSdk.c/%(RecursiveDir)%(Filename)%(Extension)" />
+    <EmbeddedResource Include="../../sdk/guest-c/toolchain.sh" LogicalName="GuestSdk.c/%(RecursiveDir)%(Filename)%(Extension)" />
+    <EmbeddedResource Include="../../sdk/guest-zig/clients.zig" LogicalName="GuestSdk.zig/%(RecursiveDir)%(Filename)%(Extension)" />
+    <EmbeddedResource Include="../../sdk/guest-zig/terrascale.zig" LogicalName="GuestSdk.zig/%(RecursiveDir)%(Filename)%(Extension)" />
+    <EmbeddedResource Include="../../sdk/guest-zig/build.sh" LogicalName="GuestSdk.zig/%(RecursiveDir)%(Filename)%(Extension)" />
+    <EmbeddedResource Include="../../sdk/guest-zig/toolchain.sh" LogicalName="GuestSdk.zig/%(RecursiveDir)%(Filename)%(Extension)" />
+    <EmbeddedResource Include="../../sdk/guest-swift/Host.h" LogicalName="GuestSdk.swift/%(RecursiveDir)%(Filename)%(Extension)" />
+    <EmbeddedResource Include="../../sdk/guest-swift/build.sh" LogicalName="GuestSdk.swift/%(RecursiveDir)%(Filename)%(Extension)" />
+    <EmbeddedResource Include="../../sdk/guest-swift/toolchain.sh" LogicalName="GuestSdk.swift/%(RecursiveDir)%(Filename)%(Extension)" />
+    <EmbeddedResource Include="../../sdk/guest-swift/src/*.swift" LogicalName="GuestSdk.swift/src/%(RecursiveDir)%(Filename)%(Extension)" />
+    <EmbeddedResource Include="../../sdk/guest-python/terrascale_guest/*" LogicalName="GuestSdk.python/terrascale_guest/%(RecursiveDir)%(Filename)%(Extension)" />
+    <EmbeddedResource Include="../../sdk/guest-kotlin/*.sh" LogicalName="GuestSdk.kotlin/%(RecursiveDir)%(Filename)%(Extension)" />
+    <EmbeddedResource Include="../../sdk/guest-kotlin/build.ts" LogicalName="GuestSdk.kotlin/%(RecursiveDir)%(Filename)%(Extension)" />
+    <EmbeddedResource Include="../../sdk/guest-kotlin/Compiler.java" LogicalName="GuestSdk.kotlin/%(RecursiveDir)%(Filename)%(Extension)" />
+    <EmbeddedResource Include="../../sdk/guest-kotlin/src/*.kt" LogicalName="GuestSdk.kotlin/src/%(RecursiveDir)%(Filename)%(Extension)" />
+    <EmbeddedResource Include="../../sdk/guest-dart/build.*" LogicalName="GuestSdk.dart/%(RecursiveDir)%(Filename)%(Extension)" />
+    <EmbeddedResource Include="../../sdk/guest-dart/pubspec.yaml" LogicalName="GuestSdk.dart/%(RecursiveDir)%(Filename)%(Extension)" />
+    <EmbeddedResource Include="../../sdk/guest-dart/scripts/bridge.js" LogicalName="GuestSdk.dart/scripts/%(RecursiveDir)%(Filename)%(Extension)" />
+    <EmbeddedResource Include="../../sdk/guest-dart/scripts/locations.ts" LogicalName="GuestSdk.dart/scripts/%(RecursiveDir)%(Filename)%(Extension)" />
+    <EmbeddedResource Include="../../sdk/guest-dart/scripts/pack.ts" LogicalName="GuestSdk.dart/scripts/%(RecursiveDir)%(Filename)%(Extension)" />
+    <EmbeddedResource Include="../../sdk/guest-dart/scripts/run.sh" LogicalName="GuestSdk.dart/scripts/%(RecursiveDir)%(Filename)%(Extension)" />
+    <EmbeddedResource Include="../../sdk/guest-dart/lib/**/*.dart" LogicalName="GuestSdk.dart/lib/%(RecursiveDir)%(Filename)%(Extension)" />
     <EmbeddedResource Include="../../sdk/apps/*" LogicalName="Sdk.%(Filename)%(Extension)" />
     <ProjectReference Include="../../sdk/dotnet/TerraScale/TerraScale.csproj" />
     <ProjectReference Include="../../src/TerraScale.Hosting/TerraScale.Hosting.csproj" />
