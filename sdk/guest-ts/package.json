@@ -1,0 +1,25 @@
+{
+  "name": "@terrascale/guest",
+  "version": "0.1.0",
+  "description": "Typed guest SDK for TerraScale Extism WebAssembly apps written in TypeScript.",
+  "license": "MIT",
+  "author": "TerraScale",
+  "type": "module",
+  "sideEffects": false,
+  "main": "./src/index.ts",
+  "types": "./src/index.ts",
+  "bin": {
+    "ts-app-build": "./bin/ts-app-build"
+  },
+  "exports": {
+    ".": "./src/index.ts",
+    "./package.json": "./package.json"
+  },
+  "scripts": {
+    "typecheck": "tsc --noEmit",
+    "build:example": "bun scripts/ts-app-build.ts --entry examples/chat/src/index.ts --out examples/chat/dist/app.wasm"
+  },
+  "devDependencies": {
+    "typescript": "7.0.2"
+  }
+}
