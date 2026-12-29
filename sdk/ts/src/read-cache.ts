@@ -128,6 +128,7 @@ function canonicalHeaderFingerprint(headers: Readonly<Record<string, string>>): 
 
 export class ReadCache {
   readonly #storage: ReadCacheStorage;
+  readonly #persistIndex: boolean;
   readonly #namespaceHash: string;
   readonly #scopeKey: string;
   readonly #ttlMs: number;
@@ -160,6 +161,7 @@ export class ReadCache {
         : 0;
     const namespace = options.namespace !== undefined && options.namespace !== '' ? options.namespace : DEFAULT_READ_CACHE_NAMESPACE;
     this.#storage = resolveReadCacheStorage(options.storage, maxEntries);
+    this.#persistIndex = options.storage !== undefined && options.storage !== 'memory';
     this.#namespaceHash = sha256Hex(namespace).slice(0, 12);
     this.#scopeKey = options.scopeKey ?? '';
     this.#ttlMs = ttlMs;
@@ -232,6 +234,7 @@ export class ReadCache {
     writeGeneration: number,
     now = Date.now(),
     sessionRevision?: number,
+    isStale?: () => boolean,
   ): Promise<ReadCacheEntryMeta | null> {
     const directives = parseCacheDirectives(headers, routeKey.startsWith('POST '));
     if (directives.noStore) {
@@ -248,7 +251,7 @@ export class ReadCache {
     if (expiresAt <= now && staleUntil <= now && directives.etag === null) {
       return null;
     }
-    const stored = await this.#writeEntry(scopeHash, routeKey, data, directives.etag, directives.tags, expiresAt, staleUntil, now);
+    const stored = await this.#writeEntry(scopeHash, routeKey, data, directives.etag, directives.tags, expiresAt, staleUntil, now, isStale);
     if (!stored) {
       return null;
     }
@@ -336,6 +339,7 @@ export class ReadCache {
     headers: Headers,
     maxExpiresAtMs: number | null,
     now = Date.now(),
+    isStale?: () => boolean,
   ): Promise<void> {
     const directives = parseCacheDirectives(headers);
     if (directives.noStore) {
@@ -350,7 +354,7 @@ export class ReadCache {
       expiresAt = Math.min(expiresAt, maxExpiresAtMs);
       staleUntil = Math.min(staleUntil, maxExpiresAtMs);
     }
-    await this.#writeEntry(scopeHash, routeKey, data, directives.etag ?? fallbackEtag, directives.tags, expiresAt, staleUntil, now);
+    await this.#writeEntry(scopeHash, routeKey, data, directives.etag ?? fallbackEtag, directives.tags, expiresAt, staleUntil, now, isStale);
   }
 
   async deleteRoute(scopeHash: string, routeKey: string): Promise<void> {
@@ -446,6 +450,7 @@ export class ReadCache {
     } catch {
       return null;
     }
+    if (typeof serializedData !== 'string' || serializedData.length > this.#maxEntryBytes) return null;
     const sizeBytes = TEXT_ENCODER.encode(serializedData).byteLength;
     if (sizeBytes > this.#maxEntryBytes) {
       return null;
@@ -473,7 +478,8 @@ export class ReadCache {
     } catch {
       return null;
     }
-    if (TEXT_ENCODER.encode(serialized).byteLength > this.#maxEntryBytes + 2048) {
+    const limit = this.#maxEntryBytes + 2048;
+    if (serialized.length * 3 > limit && TEXT_ENCODER.encode(serialized).byteLength > limit) {
       return null;
     }
     const storageKey = this.#entryKey(scopeHash, routeKey);
@@ -505,17 +511,24 @@ export class ReadCache {
     expiresAt: number,
     staleUntil: number,
     now: number,
+    isStale?: () => boolean,
   ): Promise<boolean> {
     const prepared = this.#prepareEntry(scopeHash, routeKey, data, etag, tags, expiresAt, staleUntil, now);
     if (prepared === null) {
       return false;
     }
     const index = await this.#loadIndex(scopeHash);
+    if (isStale?.()) return false;
     if (!index.has(prepared.storageKey) && index.size >= this.#maxEntries) {
       await this.#evictOldest(scopeHash, index, now, true);
+      if (isStale?.()) return false;
     }
     const written = await this.#safeSet(prepared.storageKey, prepared.serialized);
     if (!written) {
+      return false;
+    }
+    if (isStale?.()) {
+      await this.#safeDelete(prepared.storageKey);
       return false;
     }
     index.delete(prepared.storageKey);
@@ -605,6 +618,7 @@ export class ReadCache {
   }
 
   async #saveIndex(scopeHash: string, index: Map<string, ScopeIndexItem>): Promise<void> {
+    if (!this.#persistIndex) return;
     try {
       await this.#safeSet(this.#indexKey(scopeHash), JSON.stringify([...index.values()]));
     } catch {

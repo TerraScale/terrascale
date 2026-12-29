@@ -27,6 +27,8 @@ public sealed class GetDocumentEndpoint(
 
     protected override ReadCacheKind CacheKind => ReadCacheKind.GetDocument;
 
+    protected override bool CacheOnFirstRead(DocumentReadOptions query) => query.Include is { Count: > 0 };
+
     protected override ValueTask<IResult> ReadAsync(AuthorizedDocumentRead db, GetDocumentRequest request, CancellationToken cancellationToken) =>
         DocumentQueryStringParser.ParseRead(request) switch
         {

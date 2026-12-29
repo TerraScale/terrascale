@@ -10,6 +10,7 @@ import 'transport.dart';
 import 'vector_search.dart';
 
 const int maxGetManyIds = 500;
+final _documentName = RegExp(r'^[A-Za-z0-9_-]{1,128}$');
 
 final class CollectionHandle<T> {
   CollectionHandle({
@@ -103,18 +104,27 @@ final class CollectionHandle<T> {
       }
     }
     final uniqueKeys = requested.toSet().toList()..sort();
-    final rawInclude = options?.include;
-    final includes = rawInclude == null || rawInclude.isEmpty
-        ? null
-        : List<IncludeSpec>.generate(rawInclude.length, (i) => IncludeSpec(relation: rawInclude[i]), growable: false);
-    final rawSelect = options?.select;
+    final select = options?.select;
+    if (uniqueKeys.length == 1 &&
+        _documentName.hasMatch(uniqueKeys.single) &&
+        (options?.include?.isEmpty ?? true) &&
+        (select == null || (select.length <= 8 && select.every(_documentName.hasMatch)))) {
+      StoredDocument<T>? document;
+      try {
+        document = await get(uniqueKeys.single, options: options);
+      } on TerraScaleError catch (error) {
+        if (error.status != 404 || error.code != 'document_not_found') rethrow;
+      }
+      return List<StoredDocument<T>?>.unmodifiable(List<StoredDocument<T>?>.filled(requested.length, document));
+    }
+    final includes = options?.include?.map((relation) => IncludeSpec(relation: relation)).toList(growable: false);
     final response = await runQuery(
       QueryRequest(
         where: Filter.inList('id', uniqueKeys),
         limit: uniqueKeys.length,
         includeTotal: false,
-        include: includes,
-        select: rawSelect != null && rawSelect.isNotEmpty ? rawSelect : null,
+        include: includes != null && includes.isNotEmpty ? includes : null,
+        select: select != null && select.isNotEmpty ? select : null,
       ),
       options: options?.request,
     );

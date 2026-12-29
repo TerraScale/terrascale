@@ -7,7 +7,7 @@ use std::sync::Arc;
 
 use crate::canonical_query::{canonical_count_params, canonical_query_params, canonical_search_params};
 use crate::database::Database;
-use crate::error::{SdkError, SdkResult};
+use crate::error::{SdkError, SdkResult, DOCUMENT_NOT_FOUND};
 use crate::filter::{write_filter_node, Filter, FilterNode};
 use crate::models::{
     AggregateAnswer, AggregateBody, AggregateOptions, AggregateRequest, AggregateResponse, BulkInsertResponse,
@@ -23,6 +23,10 @@ use crate::unset::{encode_object, encode_patch};
 use crate::vector_search::{VectorSearchOptions, VectorSearchRequest, VectorSearchResponse};
 
 pub const MAX_BULK_INSERT_DOCUMENTS: usize = 10_000;
+
+fn document_name(value: &str) -> bool {
+    (1..=128).contains(&value.len()) && value.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-'))
+}
 
 #[derive(Debug, Clone, Default)]
 pub struct GetOptions {
@@ -467,6 +471,19 @@ where
         let mut keys: Vec<&str> = ids.iter().map(AsRef::as_ref).collect();
         keys.sort_unstable();
         keys.dedup();
+        if let [id] = keys.as_slice() {
+            let simple = options.is_none_or(|o| {
+                o.include.is_empty() && o.select.len() <= 8 && o.select.iter().all(|field| document_name(field))
+            });
+            if simple && document_name(id) {
+                let document = match self.get(id, options).await {
+                    Ok(document) => Some(document),
+                    Err(error) if error.status == Some(404) && error.code == DOCUMENT_NOT_FOUND => None,
+                    Err(error) => return Err(error),
+                };
+                return Ok(vec![document; ids.len()]);
+            }
+        }
         let request = QueryRequest {
             limit: Some(keys.len() as u32),
             include_total: Some(false),

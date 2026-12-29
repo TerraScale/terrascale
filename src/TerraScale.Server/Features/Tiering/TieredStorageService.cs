@@ -492,8 +492,8 @@ public sealed partial class TieredStorageService : IDisposable, IServerInitializ
             && !string.Equals(stale, snapshotKey, StringComparison.Ordinal))
         {
             await RemoveSnapshotOrEnqueueAsync(stale, cancellationToken);
+            _engine.ForgetSnapshot(stale + ":");
             _indexedSnapshots.Remove(stale);
-            _navigation.Remove(stale);
             _metadata.RemoveDatabase(databaseKey);
             _independentDeletes.Remove(stale);
             _blocks.RemovePrefix(stale + ":");

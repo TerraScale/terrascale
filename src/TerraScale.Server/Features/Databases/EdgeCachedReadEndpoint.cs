@@ -33,6 +33,8 @@ public abstract class EdgeCachedReadEndpoint<TRequest, TQuery>(
 
     protected virtual bool UsesClock(TQuery query) => false;
 
+    protected virtual bool CacheOnFirstRead(TQuery query) => true;
+
     protected virtual bool TryBuildQueryKey(TRequest request, out string? queryKey) =>
         ReadResponseCache.TryBuildQueryStringKey(HttpContext.Request.QueryString, out queryKey);
 
@@ -110,6 +112,11 @@ public abstract class EdgeCachedReadEndpoint<TRequest, TQuery>(
         if (canCache && readCache.TryGet(in cacheKey, writeEpoch, out var hit))
         {
             return ServeCachedAsync(in read, hit, cancellationToken);
+        }
+
+        if (canCache && !CacheOnFirstRead(read.Query))
+        {
+            canCache = readCache.SeenRecently(in cacheKey);
         }
 
         var buf = DirectJson.RentAsyncBuffer();

@@ -156,21 +156,25 @@ public static class DocumentQueryStringParser
     public static DocumentReadParseOutcome ParseRead(GetDocumentRequest query)
     {
         ArgumentNullException.ThrowIfNull(query);
-        if (string.IsNullOrEmpty(query.Include) && string.IsNullOrEmpty(query.Select))
+        if (string.IsNullOrEmpty(query.Include))
         {
-            return DocumentReadOptions.Empty;
+            return string.IsNullOrEmpty(query.Select) || Entries(query.Select) is not { Length: > 0 } fields
+                ? DocumentReadOptions.Empty
+                : new DocumentReadOptions(null, fields);
         }
 
+        return ParseReadWithIncludes(query.Include, query.Select);
+    }
+
+    private static DocumentReadParseOutcome ParseReadWithIncludes(string relations, string? fields)
+    {
         IReadOnlyList<IncludeSpec>? include = null;
-        IReadOnlyList<string>? select = null;
-        var invalid = Optional(query.Include, raw => CollectIncludes(raw, value => include = value))
-            ?? Optional(query.Select, raw => CollectFields(raw, value => select = value));
-        if (invalid is { } failed)
+        if (CollectIncludes(relations, value => include = value) is { } failed)
         {
             return failed;
         }
 
-        return new DocumentReadOptions(include, select);
+        return new DocumentReadOptions(include, !string.IsNullOrEmpty(fields) && Entries(fields) is { Length: > 0 } select ? select : null);
     }
 
     private static TextParse Single(IQueryCollection query, string name)

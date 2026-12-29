@@ -2,7 +2,7 @@ import { createHmac } from "node:crypto";
 import { createClient, type FetchLike } from "../../../sdk/ts/dist/index.js";
 import { arr, equal, ok, str } from "../assert.ts";
 import type { Context } from "../context.ts";
-import { expectJson, expectStatus } from "../http.ts";
+import { expectJson, expectStatus, type HttpClient } from "../http.ts";
 import { nextFrame } from "../live-wire.ts";
 import type { Step } from "../runner.ts";
 import { serverFeatures } from "../server.ts";
@@ -54,7 +54,7 @@ function createRecorder(): { readonly fetch: FetchLike; readonly calls: Recorded
 }
 
 function assertCacheableHeaders(headers: Headers, expectedTags: readonly string[], label: string): string {
-  equal(headers.get("cache-control"), "public, max-age=0, must-revalidate", `${label} cache-control`);
+  equal(headers.get("cache-control")?.split(/,\s*/).sort(), ["max-age=0", "must-revalidate", "public"], `${label} cache-control`);
   equal(headers.get("cloudflare-cdn-cache-control"), expectedCdnCacheControl, `${label} Cloudflare-CDN-Cache-Control`);
   const etag = str(headers.get("etag"), `${label} ETag`);
   ok(weakEtagPattern.test(etag), `${label} ETag must be weak hex digest (got ${etag})`);
@@ -70,6 +70,20 @@ function assertNoStoreHeaders(headers: Headers, label: string): void {
   equal(headers.get("cache-control"), "no-store", `${label} cache-control`);
   equal(headers.get("cloudflare-cdn-cache-control"), null, `${label} must omit Cloudflare-CDN-Cache-Control`);
   equal(headers.get("cache-tag"), null, `${label} must omit Cache-Tag`);
+}
+
+export async function checkProxiedRead(http: HttpClient, project: string, path: string): Promise<void> {
+  const signature = signEdgeAuth(serverFeatures.edgeReadSigningKey, project, path, Math.floor(Date.now() / 1000));
+  const headers = { "x-ts-edge-auth": signature, "accept-encoding": "br", "cf-ray": "8f00000000000000-FRA" };
+  const response = await http.get(path, { headers });
+  const doc = expectJson(response, 200, "compressed cross-region read");
+  equal(doc["id"], "br_1", "proxied document ID");
+  equal(response.headers.get("vary")?.toLowerCase(), "accept-encoding", "proxy preserves encoding variants");
+  const etag = assertCacheableHeaders(response.headers, [`db:${project}:gru_only`], "proxied read");
+  const repeat = await http.get(path, { headers: { ...headers, "if-none-match": etag, "accept-encoding": "identity" } });
+  expectStatus(repeat, 304, "same document across encodings");
+  equal(repeat.text, "", "empty conditional response");
+  equal(repeat.headers.get("vary")?.toLowerCase(), "accept-encoding", "304 keeps encoding variants");
 }
 
 export async function readCdnPhase(ctx: Context, step: Step): Promise<void> {
@@ -197,6 +211,23 @@ export async function readCdnPhase(ctx: Context, step: Step): Promise<void> {
     equal(mainRecorder.calls.length - before, 2, "getMany sends exactly one additional request");
     equal(mainRecorder.last().url.searchParams.get("includeTotal"), "false", "getMany skips totals");
 
+    const single = await articles.getMany(["a1", "a1"], { select: ["category"] });
+    ok(single.ok, "one distinct ID with a projection");
+    equal(single.data.map(row => row?.data), [{ category: "cdn" }, { category: "cdn" }], "duplicate IDs return only selected fields");
+    equal(mainRecorder.last().url.pathname, cachedDocCall.url.pathname, "a single distinct ID reuses the document route");
+    equal(mainRecorder.last().url.search, "?select=category", "a single projection uses the same cache key as get");
+    assertCacheableHeaders(mainRecorder.last().headers, [dbTag, allDocsTag, docTag], "projected lookup");
+    const fields = await articles.getMany(["a1"], { select: ["title", "category"] });
+    ok(fields.ok, "one ID with multiple selected fields");
+    equal(fields.data[0]?.data, { title: "Cloudflare Edge Read CDN", category: "cdn" }, "selected document fields");
+    equal(mainRecorder.last().url.pathname, cachedDocCall.url.pathname, "multi-field lookup uses the document route");
+    equal(mainRecorder.last().url.searchParams.get("select"), "title,category", "multi-field selection");
+    const missing = await articles.getMany(["missing"]);
+    ok(missing.ok, "a missing document is a gap");
+    equal(missing.data, [null], "one missing document preserves its position");
+    const unknown = await sdk.db(db).collection("absent").getMany(["a1"]);
+    ok(!unknown.ok && unknown.error.code === "collection_not_found", "a missing collection remains an error");
+
     const medium = await articles.getMany(["a1", ...Array.from({ length: 90 }, (_, i) => "missing_" + String(i).padStart(16, "0"))]);
     ok(medium.ok && medium.data[0]?.id === "a1", "extended query returns the matching document");
     equal(mainRecorder.last().method, "GET", "medium ID batch remains eligible for the CDN");
@@ -266,6 +297,10 @@ export async function readCdnPhase(ctx: Context, step: Step): Promise<void> {
     ok(bypass.ok, "no-store query succeeds");
     equal(recorder.calls.length, afterWrite + 2, "no-store bypasses the private cache");
     assertNoStoreHeaders(recorder.last().headers, "no-store projection");
+    const pending = Promise.all([local.get("a1"), local.get("a2")]);
+    privateClient.setToken(readToken);
+    ok((await pending).every(result => !result.ok && result.error.kind === "aborted"), "changing sessions cancels pending batch lookups");
+    equal(recorder.calls.length, afterWrite + 2, "a queued batch cannot send under a different credential");
 
     expectJson(
       await http.post(

@@ -78,6 +78,11 @@ export async function tieringBackupsPhase(ctx: Context, step: Step): Promise<voi
     equal(expectJson(projected, 200, "cold projection")["data"], { n: 14 }, "cold projected fields");
     ok(projected.headers.has("cache-tag"), "cold read supports edge invalidation");
     equal(expectJson(await http.get(receipt, { token }), 200, "cold include"), expanded, "cold related document");
+    const selected = expectJson(await http.get(`${receipt}&select=title`, { token }), 200, "cold select and include");
+    const relation = obj(expanded["data"], "expanded receipt")["ledger"];
+    ok(relation !== undefined, "hot receipt contains the related ledger");
+    equal(selected["data"], { title: "invoice", ledger: relation }, "cold projection keeps the relation and omits the join key");
+    equal(expectJson(await http.get(`${documents}/led_05?select=id`, { token }), 200, "cold metadata")["data"], {}, "metadata skips the document body");
     equal(expectJson(await http.post(`${base}/collections/ledger/query`, byIds, { token }), 200, "cold IDs"), page, "cold IDs with cursor and total");
     const reverse = { limit: 2, includeTotal: false, sort: [{ field: "id", direction: "Desc" }] };
     const firstPage = expectJson(await http.post(`${base}/collections/ledger/query`, reverse, { token }), 200, "reverse cold page");

@@ -18,6 +18,7 @@ from .collection_helpers import (
     CollectionPaths,
     build_list_request,
     build_search_request,
+    can_get_single,
     extract_count,
     format_expected_updated_at,
     joined,
@@ -29,6 +30,7 @@ from .collection_helpers import (
     validate_document_payload,
     validate_get_many_ids,
 )
+from .errors import TerraScaleError
 from .filter import COLLECTION_MODE_TO_WIRE, resolve_filter
 from .live import LiveTarget
 from .models import (
@@ -211,6 +213,14 @@ class CollectionHandle:
         if not requested:
             return CachedReadResult([], ReadCacheInfo())
         keys = sorted(set(requested))
+        if can_get_single(keys, include, select):
+            try:
+                single = self.get_with_cache(keys[0], select=select, options=options)
+            except TerraScaleError as error:
+                if error.status != 404 or error.code != "document_not_found":
+                    raise
+                return CachedReadResult([None] * len(requested), ReadCacheInfo())
+            return CachedReadResult([single.value] * len(requested), single.cache)
         req: dict[str, Any] = {
             "where": {"op": "In", "field": "id", "value": keys},
             "limit": len(keys),

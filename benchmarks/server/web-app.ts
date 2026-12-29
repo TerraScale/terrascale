@@ -4,8 +4,7 @@ import net from "node:net";
 import os from "node:os";
 import path from "node:path";
 import { parseArgs } from "node:util";
-import { brotliDecompressSync, gunzipSync } from "node:zlib";
-import { Connection, encodeRequest, header, type Reply, type RequestSpec } from "./lib/client.ts";
+import { Connection, decoded, encodeRequest, type Reply, type RequestSpec } from "./lib/client.ts";
 import { freePorts } from "./lib/node.ts";
 import { Random, words } from "./lib/random.ts";
 
@@ -67,11 +66,6 @@ async function startServer(binary: string, port: number): Promise<{ readonly chi
 const makeDocument = (index: number): Record<string, unknown> => {
   const random = new Random(index + 1);
   return { id: `doc_${String(index).padStart(6, "0")}`, title: words(random, 6), text: words(random, 60), status: random.pick(["open", "done", "archived"]), position: index, at: new Date(1_750_000_000_000 + index * 60_000).toISOString() };
-};
-
-const decoded = (reply: Reply): Buffer => {
-  const encoding = header(reply, "content-encoding");
-  return encoding === "br" ? brotliDecompressSync(reply.body) : encoding === "gzip" ? gunzipSync(reply.body) : reply.body;
 };
 
 async function measureServer(binary: string, rows: Map<string, Row>): Promise<void> {

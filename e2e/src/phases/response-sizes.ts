@@ -10,7 +10,8 @@ import { SseStream } from "../sse.ts";
 type Answer = {
   readonly status: number;
   readonly encoding: string;
-  readonly length: string | undefined;
+  readonly bytes: number;
+  readonly vary: string;
   readonly text: string;
 };
 
@@ -62,7 +63,8 @@ const fetchRaw = (baseUrl: string, route: Route, token: string, headers: Readonl
           clearTimeout(timer);
           const encoding = String(res.headers["content-encoding"] ?? "");
           try {
-            resolve({ status: res.statusCode ?? 0, encoding, length: res.headers["content-length"], text: decode(Buffer.concat(chunks), encoding) });
+            const bytes = Buffer.concat(chunks);
+            resolve({ status: res.statusCode ?? 0, encoding, bytes: bytes.length, vary: res.headers.vary ?? "", text: decode(bytes, encoding) });
           } catch (error) {
             reject(error instanceof Error ? error : new Error(String(error)));
           }
@@ -220,11 +222,15 @@ export async function responseSizesPhase(ctx: Context, step: Step): Promise<void
     }
     routes.push({ label: "collection list", path: `${dbPath}/collections`, minBytes: 30_000 });
     expectJson(await ctx.http.post(`${dbPath}/collections`, { name: "blobs", mode: "Schemaless" }, { token }), 201, "POST blobs");
-    for (const kb of [10, 60, 200]) {
-      const inserted = expectJson(await ctx.http.post(`${dbPath}/collections/blobs/documents`, { size: kb, text: "x".repeat(kb * 1024) }, { token }), 201, `POST ${kb} KB document`);
+    expectStatus(await ctx.http.post(`${dbPath}/collections/blobs/documents`, { id: "note", size: 300, text: "a".repeat(300) }, { token }), 201, "POST short document");
+    routes.push({ label: "document note", path: `${dbPath}/collections/blobs/documents/note`, minBytes: 400 });
+    routes.push({ label: "document projection", path: `${dbPath}/collections/blobs/documents/note?select=size`, minBytes: 100 });
+    for (const [kb, id] of [[1, "live"], [10, "count"], [60, "download"], [200, "events"]] as const) {
+      const inserted = expectJson(await ctx.http.post(`${dbPath}/collections/blobs/documents`, { id, size: kb, text: "x".repeat(kb * 1024) }, { token }), 201, `POST ${kb} KB document`);
       routes.push({ label: `document ${kb} KB`, path: `${dbPath}/collections/blobs/documents/${str(inserted["id"], "document id")}`, minBytes: kb * 1024 });
     }
     routes.push({ label: "query", path: `${dbPath}/collections/blobs/documents?limit=10`, minBytes: 270_000 });
+    routes.push({ label: "query POST", path: `${dbPath}/collections/blobs/query`, minBytes: 270_000, json: { limit: 10 } });
     routes.push({ label: "export", path: `${dbPath}/collections/blobs/export`, minBytes: 270_000 });
     expectJson(await ctx.http.post(`${base}/buckets`, { name: "sized" }, { token }), 201, "POST bucket");
     expectStatus(await ctx.http.send("PUT", `${base}/buckets/sized/objects/big.json`, { token, body: JSON.stringify({ text: "y".repeat(240 * 1024) }), contentType: "application/json" }), 200, "PUT 240 KB file");
@@ -236,6 +242,14 @@ export async function responseSizesPhase(ctx: Context, step: Step): Promise<void
     for (const route of routes) {
       const reference = await fetchRaw(ctx.http.baseUrl, route, token, { "accept-encoding": "identity" }, `${route.label} identity`);
       equal(reference.status, 200, `${route.label} status`);
+      const documentRead = route.label.startsWith("document ") || route.label.startsWith("query");
+      if (route.label === "document 1 KB") {
+        for (const [accept, expected] of [["gzip;q=0, br;q=0", ""], ["br;q=0.5, gzip;q=1", "gzip"], ["*;q=1, br;q=0", "gzip"]] as const) {
+          const response = await fetchRaw(ctx.http.baseUrl, route, token, { "accept-encoding": accept }, accept);
+          equal(response.encoding, expected, `respect ${accept}`);
+          equal(response.text, reference.text, "negotiation preserves the document");
+        }
+      }
       ok(reference.text.length >= route.minBytes, `${route.label} is ${reference.text.length} bytes, expected at least ${route.minBytes}`);
       for (const edge of edgeHeaders) {
         for (const encoding of encodings) {
@@ -247,6 +261,15 @@ export async function responseSizesPhase(ctx: Context, step: Step): Promise<void
           const answer = await fetchRaw(ctx.http.baseUrl, route, token, headers, label);
           equal(answer.status, 200, `${label} status`);
           equal(answer.text.length, reference.text.length, `${label} decoded length`);
+          if (documentRead) {
+            const tiny = route.label === "document projection";
+            const gzip = encoding === "gzip" && route.label !== "document note";
+            const expected = tiny ? "" : encoding.includes("br") ? "br" : gzip ? "gzip" : "";
+            equal(answer.encoding, expected, `${label} encoding`);
+            equal(answer.vary.toLowerCase().split(/,\s*/).includes("accept-encoding"), !tiny, `${label} varies by encoding`);
+            ok(answer.text === reference.text, `${label} decoded body`);
+            if (expected) ok(answer.bytes < reference.bytes, `${label} compressible payload shrinks`);
+          }
           if (route.label.startsWith("template ") || route.label.endsWith(" list")) {
             obj(JSON.parse(answer.text), `${label} body`);
           }

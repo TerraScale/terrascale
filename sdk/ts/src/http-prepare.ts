@@ -189,12 +189,13 @@ export function prepareRequest(ctx: PrepareContext, spec: CallSpec, accept: stri
     const postRead = spec.method === 'POST' && spec.idempotent === true && spec.json !== undefined
       && isCacheablePostPath(path);
     const isDocumentRead = eligibleProject !== null || postRead;
-    const readRouteKey = postRead && typeof init.body === 'string'
+    const cacheMode = spec.options?.cache ?? 'default';
+    const readRouteKey = postRead && customHeaders === undefined && !hasBookmark && !hasIfNoneMatch &&
+      cacheMode !== 'no-store' && typeof init.body === 'string' && !/"op":"now"/i.test(init.body)
       ? `POST ${pathWithQuery}#${sha256Hex(init.body)}`
       : pathWithQuery;
     const readProjectKey = !hasBookmark && !authOverride && !ctx.exclusiveAuth ? eligibleProject : null;
     const inferredProject = isInferredProjectPath(path);
-    const cacheMode = spec.options?.cache ?? 'default';
     return ok({
       url,
       revision: ctx.sessionRevision,

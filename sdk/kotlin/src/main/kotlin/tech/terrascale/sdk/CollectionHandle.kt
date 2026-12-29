@@ -10,6 +10,7 @@ import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 
 const val MAX_GET_MANY_IDS: Int = 500
+private val documentName = Regex("[A-Za-z0-9_-]{1,128}")
 
 class CollectionHandle<T> internal constructor(
     private val transport: TerraScaleTransport,
@@ -102,6 +103,19 @@ class CollectionHandle<T> internal constructor(
         }
         val requested = ids.toList()
         val uniqueKeys = requested.toSet().sorted()
+        val single = uniqueKeys.singleOrNull()
+        val selection = options?.select
+        if (single != null && documentName.matches(single) && options?.include.isNullOrEmpty() &&
+            (selection == null || (selection.size <= 8 && selection.all(documentName::matches)))
+        ) {
+            val document = try {
+                get(single, options)
+            } catch (error: TerraScaleError) {
+                if (error.status != 404 || error.code != "document_not_found") throw error
+                null
+            }
+            return List(requested.size) { document }
+        }
         val includes = options?.include?.map { IncludeSpec(relation = it) }?.ifEmpty { null }
         val request = QueryRequest(
             where = Filter.inList("id", uniqueKeys),

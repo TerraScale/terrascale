@@ -1,10 +1,7 @@
-using System.Buffers;
 using System.Collections.Concurrent;
 using System.Diagnostics.CodeAnalysis;
 using System.Globalization;
-using System.IO.Pipelines;
-using System.Text;
-using System.Text.Json;
+using System.Numerics;
 
 namespace TerraScale.Server.Infrastructure;
 
@@ -121,6 +118,9 @@ public sealed class ReadCacheEntry(
     private ReadResponseCache.CacheableCachedReadResult? _cacheableResult;
 
     internal int Accessed;
+    internal ReadResponseCache? Owner;
+    private byte[]? _brotli;
+    private byte[]? _gzip;
 
     public byte[] Payload { get; } = payload;
 
@@ -136,7 +136,17 @@ public sealed class ReadCacheEntry(
 
     internal byte[]? RawRequestUtf8 { get; } = rawRequestUtf8;
 
-    internal int EstimatedBytes { get; } = estimatedBytes;
+    internal int EstimatedBytes { get; private set; } = estimatedBytes;
+
+    internal byte[]? Encoded(ThresholdCompressionKind kind) =>
+        kind == ThresholdCompressionKind.Brotli ? Volatile.Read(ref _brotli) : Volatile.Read(ref _gzip);
+
+    internal void StoreEncoded(ThresholdCompressionKind kind, ReadOnlySpan<byte> payload, int cost)
+    {
+        ref var slot = ref (kind == ThresholdCompressionKind.Brotli ? ref _brotli : ref _gzip);
+        Volatile.Write(ref slot, payload.ToArray());
+        EstimatedBytes += cost;
+    }
 
     public string GetOrComputeETag()
     {
@@ -192,8 +202,7 @@ public sealed class ReadResponseCache
     public const int MaxRawRequestBytes = 32 * 1024;
     public const string DefaultContentType = "application/json; charset=utf-8";
 
-    private const int EntryOverheadBytes = 192;
-    private const int PipeChunkSize = 65536;
+    private const int EntryOverheadBytes = 216;
 
     private readonly struct ClockItem
     {
@@ -219,6 +228,7 @@ public sealed class ReadResponseCache
     }
 
     private readonly long _maxBytes;
+    private readonly int[] _recentDocuments;
     private readonly ConcurrentDictionary<ReadCacheKey, ReadCacheEntry> _entries = new();
     private readonly ConcurrentDictionary<RawReadCacheKey, ReadCacheEntry> _rawEntries = new();
     private readonly Queue<ClockItem> _clock = new();
@@ -233,6 +243,21 @@ public sealed class ReadResponseCache
     public ReadResponseCache(long maxBytes)
     {
         _maxBytes = Math.Max(0L, maxBytes);
+        var slots = BitOperations.RoundUpToPowerOf2((uint)Math.Clamp(_maxBytes / 1024, 0, 65536));
+        _recentDocuments = slots == 0 ? [] : new int[slots];
+        _maxBytes -= slots * sizeof(int);
+    }
+
+    internal bool SeenRecently(in ReadCacheKey key)
+    {
+        if (_recentDocuments.Length == 0)
+        {
+            return true;
+        }
+
+        var hash = key.GetHashCode();
+        ref var slot = ref _recentDocuments[hash & (_recentDocuments.Length - 1)];
+        return Interlocked.Exchange(ref slot, hash) == hash;
     }
 
     public bool IsEnabled => _maxBytes > 0;
@@ -252,30 +277,19 @@ public sealed class ReadResponseCache
             return false;
         }
 
-        if (!_entries.TryGetValue(key, out var found))
+        if (!_entries.TryGetValue(key, out var found) || found.WriteEpoch != currentWriteEpoch)
         {
             entry = null;
             return false;
         }
 
-        if (found.WriteEpoch == currentWriteEpoch)
+        if (Volatile.Read(ref found.Accessed) == 0)
         {
-            if (Volatile.Read(ref found.Accessed) == 0)
-            {
-                Volatile.Write(ref found.Accessed, 1);
-            }
-
-            entry = found;
-            return true;
+            Volatile.Write(ref found.Accessed, 1);
         }
 
-        if (_entries.TryRemove(KeyValuePair.Create(key, found)))
-        {
-            Interlocked.Add(ref _currentBytes, -found.EstimatedBytes);
-        }
-
-        entry = null;
-        return false;
+        entry = found;
+        return true;
     }
 
     public ReadCacheEntry? Set(
@@ -304,33 +318,24 @@ public sealed class ReadResponseCache
 
         lock (_writeGate)
         {
-            while (true)
+            if (_entries.TryGetValue(key, out var existing))
             {
-                if (_entries.TryGetValue(key, out var existing))
+                if (existing.WriteEpoch > writeEpoch)
                 {
-                    if (existing.WriteEpoch > writeEpoch)
-                    {
-                        return null;
-                    }
-
-                    if (_entries.TryUpdate(key, created, existing))
-                    {
-                        Interlocked.Add(ref _currentBytes, created.EstimatedBytes - existing.EstimatedBytes);
-                        break;
-                    }
-
-                    continue;
+                    return null;
                 }
 
-                if (_entries.TryAdd(key, created))
-                {
-                    _clock.Enqueue(new ClockItem(in key));
-                    Interlocked.Add(ref _currentBytes, created.EstimatedBytes);
-                    break;
-                }
+                Release(existing);
+            }
+            else
+            {
+                _clock.Enqueue(new ClockItem(in key));
             }
 
-            EvictIfNeeded(new ClockItem(in key));
+            created.Owner = this;
+            _entries[key] = created;
+            _currentBytes += created.EstimatedBytes;
+            EvictIfNeeded(created);
         }
 
         return created;
@@ -351,19 +356,8 @@ public sealed class ReadResponseCache
         }
 
         var key = new RawReadCacheKey(kind, databaseKey, collection, AuthTokenDigest.ComputeBytes(rawRequestUtf8));
-        if (!_rawEntries.TryGetValue(key, out var found))
+        if (!_rawEntries.TryGetValue(key, out var found) || found.WriteEpoch != currentWriteEpoch)
         {
-            entry = null;
-            return false;
-        }
-
-        if (found.WriteEpoch != currentWriteEpoch)
-        {
-            if (_rawEntries.TryRemove(KeyValuePair.Create(key, found)))
-            {
-                Interlocked.Add(ref _currentBytes, -found.EstimatedBytes);
-            }
-
             entry = null;
             return false;
         }
@@ -411,33 +405,24 @@ public sealed class ReadResponseCache
 
         lock (_writeGate)
         {
-            while (true)
+            if (_rawEntries.TryGetValue(key, out var existing))
             {
-                if (_rawEntries.TryGetValue(key, out var existing))
+                if (existing.WriteEpoch > writeEpoch)
                 {
-                    if (existing.WriteEpoch > writeEpoch)
-                    {
-                        return null;
-                    }
-
-                    if (_rawEntries.TryUpdate(key, created, existing))
-                    {
-                        Interlocked.Add(ref _currentBytes, created.EstimatedBytes - existing.EstimatedBytes);
-                        break;
-                    }
-
-                    continue;
+                    return null;
                 }
 
-                if (_rawEntries.TryAdd(key, created))
-                {
-                    _clock.Enqueue(new ClockItem(in key));
-                    Interlocked.Add(ref _currentBytes, created.EstimatedBytes);
-                    break;
-                }
+                Release(existing);
+            }
+            else
+            {
+                _clock.Enqueue(new ClockItem(in key));
             }
 
-            EvictIfNeeded(new ClockItem(in key));
+            created.Owner = this;
+            _rawEntries[key] = created;
+            _currentBytes += created.EstimatedBytes;
+            EvictIfNeeded(created);
         }
 
         return created;
@@ -496,102 +481,51 @@ public sealed class ReadResponseCache
         return entry.GetOrCreateCacheableResult(config, tags);
     }
 
-    private void EvictIfNeeded(in ClockItem protectedItem)
+    internal void RememberEncoding(ReadCacheEntry entry, ThresholdCompressionKind kind, ReadOnlySpan<byte> bytes)
     {
-        var budget = _maxBytes;
-        if (Volatile.Read(ref _currentBytes) <= budget)
+        var cost = bytes.Length + 32;
+        lock (_writeGate)
         {
-            CompactDeadClockEntries();
-            return;
-        }
-
-        var scans = 0;
-        var maxScans = (_clock.Count * 2) + 1;
-        while (Volatile.Read(ref _currentBytes) > budget && _clock.Count > 0 && scans < maxScans)
-        {
-            scans++;
-            var candidateItem = _clock.Dequeue();
-            if (candidateItem.IsRaw)
+            if (!ReferenceEquals(entry.Owner, this) || entry.Encoded(kind) is not null || entry.EstimatedBytes + cost > _maxBytes)
             {
-                if (!_rawEntries.TryGetValue(candidateItem.RawKey, out var rawCandidate))
-                {
-                    continue;
-                }
-
-                if (protectedItem.IsRaw && candidateItem.RawKey.Equals(protectedItem.RawKey))
-                {
-                    _clock.Enqueue(candidateItem);
-                    if (Count <= 1)
-                    {
-                        break;
-                    }
-
-                    continue;
-                }
-
-                if (Volatile.Read(ref rawCandidate.Accessed) != 0)
-                {
-                    Volatile.Write(ref rawCandidate.Accessed, 0);
-                    _clock.Enqueue(candidateItem);
-                    continue;
-                }
-
-                if (_rawEntries.TryRemove(KeyValuePair.Create(candidateItem.RawKey, rawCandidate)))
-                {
-                    Interlocked.Add(ref _currentBytes, -rawCandidate.EstimatedBytes);
-                }
-
-                continue;
+                return;
             }
 
-            if (!_entries.TryGetValue(candidateItem.Key, out var candidate))
-            {
-                continue;
-            }
-
-            if (!protectedItem.IsRaw && candidateItem.Key.Equals(protectedItem.Key))
-            {
-                _clock.Enqueue(candidateItem);
-                if (Count <= 1)
-                {
-                    break;
-                }
-
-                continue;
-            }
-
-            if (Volatile.Read(ref candidate.Accessed) != 0)
-            {
-                Volatile.Write(ref candidate.Accessed, 0);
-                _clock.Enqueue(candidateItem);
-                continue;
-            }
-
-            if (_entries.TryRemove(KeyValuePair.Create(candidateItem.Key, candidate)))
-            {
-                Interlocked.Add(ref _currentBytes, -candidate.EstimatedBytes);
-            }
+            entry.StoreEncoded(kind, bytes, cost);
+            _currentBytes += cost;
+            EvictIfNeeded(entry);
         }
     }
 
-    private void CompactDeadClockEntries()
+    private void Release(ReadCacheEntry entry)
     {
-        if (_clock.Count <= (Count * 2) + 1024)
-        {
-            return;
-        }
+        entry.Owner = null;
+        _currentBytes -= entry.EstimatedBytes;
+    }
 
-        var budget = Math.Min(64, _clock.Count);
-        for (var i = 0; i < budget; i++)
+    private void EvictIfNeeded(ReadCacheEntry protectedEntry)
+    {
+        var firstPass = _clock.Count;
+        while (_currentBytes > _maxBytes && _clock.Count > 1)
         {
-            var candidateItem = _clock.Dequeue();
-            var alive = candidateItem.IsRaw
-                ? _rawEntries.ContainsKey(candidateItem.RawKey)
-                : _entries.ContainsKey(candidateItem.Key);
-            if (alive)
+            var item = _clock.Dequeue();
+            var found = item.IsRaw
+                ? _rawEntries.TryGetValue(item.RawKey, out var candidate)
+                : _entries.TryGetValue(item.Key, out candidate);
+            if (!found || candidate is null)
             {
-                _clock.Enqueue(candidateItem);
+                continue;
             }
+
+            if (ReferenceEquals(candidate, protectedEntry) || (firstPass-- > 0 && Interlocked.Exchange(ref candidate.Accessed, 0) != 0))
+            {
+                _clock.Enqueue(item);
+                continue;
+            }
+
+            if (item.IsRaw) { _rawEntries.TryRemove(item.RawKey, out _); }
+            else { _entries.TryRemove(item.Key, out _); }
+            Release(candidate);
         }
     }
 
@@ -601,31 +535,13 @@ public sealed class ReadResponseCache
         var response = httpContext.Response;
         response.StatusCode = StatusCodes.Status200OK;
         response.ContentType = entry.ContentType;
-        response.ContentLength = payload.Length;
         if (entry.Bookmark is { Length: > 0 } bookmark)
         {
             response.Headers[ReadCacheHeaders.BookmarkHeader] = bookmark;
         }
 
-        var pipe = response.BodyWriter;
-        CopyToPipe(pipe, payload);
-        var flush = pipe.FlushAsync(httpContext.RequestAborted);
-        return flush.IsCompletedSuccessfully ? Task.CompletedTask : AwaitFlushAsync(flush);
+        return BufferedJsonResponse.WriteAsync(httpContext, payload, entry);
     }
-
-    private static void CopyToPipe(PipeWriter pipe, ReadOnlySpan<byte> source)
-    {
-        while (!source.IsEmpty)
-        {
-            var dest = pipe.GetSpan(Math.Min(source.Length, PipeChunkSize));
-            var toCopy = Math.Min(source.Length, dest.Length);
-            source[..toCopy].CopyTo(dest);
-            pipe.Advance(toCopy);
-            source = source[toCopy..];
-        }
-    }
-
-    private static async Task AwaitFlushAsync(ValueTask<FlushResult> flush) => await flush;
 
     internal sealed class CacheableCachedReadResult(
         ReadCacheEntry entry,
@@ -646,7 +562,7 @@ public sealed class ReadResponseCache
             ReadCacheHeaders.ApplyPreformattedCacheableRead(response, cdnCacheControl, formattedEtag, joinedTags);
             if (ReadCacheHeaders.MatchesIfNoneMatch(httpContext.Request, formattedEtag))
             {
-                response.StatusCode = StatusCodes.Status304NotModified;
+                BufferedJsonResponse.NotModified(response, entry.Payload.Length);
                 return Task.CompletedTask;
             }
 

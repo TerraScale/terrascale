@@ -1,41 +1,23 @@
 namespace terrascale
 
-const MAX_GET_QUERY: u64 = 4095
+fn document_name(value: str) -> bool {
+    if value.len() == 0 || value.len() > 128 { return false }
+    for i in 0..value.len() {
+        let b = value.byte(i)
+        if !(b >= 'a' && b <= 'z' || b >= 'A' && b <= 'Z' || b >= '0' && b <= '9' || b == '_' || b == '-') { return false }
+    }
+    true
+}
+
+fn single_lookup(ids: Vec<str>, select: Vec<str>) -> bool {
+    if ids.len() == 0 || !document_name(ids[0]) || select.len() > 8 { return false }
+    for field in select { if !document_name(field) { return false } }
+    for id in ids { if id != ids[0] { return false } }
+    true
+}
 
 fn simple_field(name: str) -> bool {
     name.len() > 0 && name.trim() == name && !name.contains(",")
-}
-
-fn read_query(body: QueryBody) -> Option<str> {
-    let query = ""
-    if body.cursor is .Some(cursor) { push_param(mut query, "cursor", cursor) }
-    let relations: Vec<str> = []
-    for inc in body.include {
-        if !simple_field(inc.relation) || inc.name is .Some(_) || inc.filter.len() > 0 || inc.sort.len() > 0 || inc.limit is .Some(_) || inc.include.len() > 0 { return .None }
-        relations.push(inc.relation.clone())
-    }
-    if relations.len() > 0 { push_param(mut query, "include", std.text.join(relations, ",")) }
-    if body.include_total is .Some(total) && !total { push_param(mut query, "includeTotal", "false") }
-    let default_limit: u64 = if body.query.len() == 0 { 50 } else { 20 }
-    if body.limit is .Some(limit) && limit != default_limit { push_param(mut query, "limit", "$limit") }
-    if body.offset is .Some(offset) && offset > 0 { push_param(mut query, "offset", "$offset") }
-    if body.query.len() > 0 { push_param(mut query, "q", body.query) }
-    if body.select.len() > 0 {
-        for field in body.select { if !simple_field(field) { return .None } }
-        push_param(mut query, "select", std.text.join(body.select, ","))
-    }
-    let sorts: Vec<str> = []
-    for spec in body.sort {
-        if !simple_field(spec.field) || spec.field.starts_with("-") || spec.field.starts_with("+") { return .None }
-        sorts.push(if spec.direction == .Desc { "-${spec.field}" } else { spec.field.clone() })
-    }
-    if sorts.len() > 0 { push_param(mut query, "sort", std.text.join(sorts, ",")) }
-    if body.filter.len() > 0 { push_param(mut query, "where", body.filter) }
-    if query.len() > MAX_GET_QUERY { .None } else { .Some(move query) }
-}
-
-fn Collection.read_call<T>(c: Collection<T>, suffix: str, move query: str) -> Call fails { Error } {
-    Call { method: .Get, path: c.path(suffix)?, scope: c.database.scope(), query, idempotent: true, edge_read: true }
 }
 
 @derive(std.Json)

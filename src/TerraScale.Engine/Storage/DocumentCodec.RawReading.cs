@@ -94,6 +94,7 @@ internal static partial class DocumentCodec
         {
             var dataSpan = ColBlob(stmt, pStmt, 3);
             if (IsEmptyJsonObject(dataSpan) || plan.ExtraWhitelist is null || plan.ExtraWhitelist.Count == 0) { return new StoredDocument(id, createdAt, updatedAt, RawJsonDocumentData.Empty); }
+            if (plan.SingleExtra is { } field) { return new StoredDocument(id, createdAt, updatedAt, ReadSelectedProperty(dataSpan, field)); }
             var schemalessData = new Dictionary<string, JsonElement>(plan.ExtraWhitelist.Count, StringComparer.Ordinal);
             MergeSelectedJsonObjectUtf8(dataSpan, schemalessData, plan.ExtraWhitelist, overwrite: true);
             return new StoredDocument(id, createdAt, updatedAt, schemalessData);
@@ -263,26 +264,6 @@ internal static partial class DocumentCodec
         }
         pending.Clear();
         buffer.ResetWrittenCount();
-    }
-
-    public static bool TryWriteRowDirectUtf8(CompiledCollection compiled, sqlite3_stmt stmt, nint pStmt, IBufferWriter<byte> destination, bool idKnownSafe = false)
-    {
-        if (pStmt == 0 || compiled.Schema.Mode == CollectionMode.Schemaless || compiled.FieldReadSpecs.Length == 0) { return false; }
-        var idSpan = NativeSqlite.ColumnBlobSpan(pStmt, 0);
-        return (idKnownSafe || !idSpan.ContainsAnyExcept(StoredDocumentJsonConverter.SafeJsonStringBytes)) && TryWriteRowDirectUtf8WithKnownId(compiled, pStmt, idSpan, destination);
-    }
-
-    internal static bool TryWriteRowDirectUtf8WithKnownId(CompiledCollection compiled, nint pStmt, ReadOnlySpan<byte> knownIdUtf8, IBufferWriter<byte> destination)
-    {
-        var schema = compiled.Schema; var specs = compiled.FieldReadSpecs;
-        if (pStmt == 0 || schema.Mode == CollectionMode.Schemaless) { return false; }
-        if (schema.Mode == CollectionMode.Hybrid && !IsEmptyJsonObject(NativeSqlite.ColumnBlobSpan(pStmt, 3 + specs.Length))) { return false; }
-        var dst = destination.GetSpan(Math.Max(128 + knownIdUtf8.Length, 1024)); var pos = 0;
-        WriteSafeRowHeaderDirectUtf8(knownIdUtf8, NativeSqlite.ColumnBlobSpan(pStmt, 1), NativeSqlite.ColumnBlobSpan(pStmt, 2), true, destination, ref dst, ref pos);
-        WriteTypedFieldsDirectBodyNative(specs, pStmt, 3, destination, ref dst, ref pos);
-        EnsureSpan(destination, ref dst, ref pos, 2); dst[pos++] = (byte)'}'; dst[pos++] = (byte)'}';
-        destination.Advance(pos);
-        return true;
     }
 
     public static int WriteRowsBatchDirectUtf8(

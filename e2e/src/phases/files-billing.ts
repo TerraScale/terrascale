@@ -271,10 +271,18 @@ export async function filesBillingPhase(ctx: Context, step: Step): Promise<void>
     expectStatus(await http.post(`${base}/databases/main/collections`, { name: "posts", mode: "Schemaless" }, session), 201, "create collection");
     const key = expectJson(await http.post(`${base}/keys`, { name: "meter" }, session), 201, "create key");
     const auth = { token: str(key["secret"], "key.secret") };
-    const documents = ["a", "b", "c"].map(id => ({ id, state: "new" }));
+    const documents = ["a", "b", "c"].map(id => ({ id, state: "new", text: id === "b" ? "sample ".repeat(900) : "" }));
     expectStatus(await http.post(`${posts}/bulk/insert`, { documents }, session), 201, "insert three documents");
     expectStatus(await http.get(`${posts}/documents`, session), 200, "one multi-row query");
-    expectStatus(await http.get(`${posts}/documents/a`, session), 200, "one document read");
+    const small = await http.get(`${posts}/documents/a`, auth);
+    expectStatus(small, 200, "small document read");
+    const token = str(small.headers.get("x-terrascale-read-token"), "signed read token");
+    const large = `${posts}/documents/b`;
+    const fill = await http.get(large, { token, headers: { "accept-encoding": "br" } });
+    expectStatus(fill, 200, "compressed cache fill");
+    const etag = str(fill.headers.get("etag"), "cache fill ETag");
+    expectStatus(await http.get(large, { token, headers: { "if-none-match": etag } }), 304, "origin revalidation");
+    expectStatus(await http.get(`${large}?select=state`, auth), 200, "projected document read");
     const update = { where: { state: "new" }, set: { state: "done" } };
     equal(expectJson(await http.post("/databases/main/collections/posts/bulk/update", update, auth), 200, "short route bulk update")["affected"], 3, "three updates");
     equal(expectJson(await http.post(`${posts}/bulk/update`, update, session), 200, "no matches")["affected"], 0, "no updates");
@@ -283,7 +291,7 @@ export async function filesBillingPhase(ctx: Context, step: Step): Promise<void>
     const conflict = [{ op: "Create", collection: "posts", id: "f", data: { state: "new" } }, ...operations];
     expectStatus(await http.post(`${base}/databases/main/transactions`, { operations: conflict }, session), 409, "rolled-back transaction");
     equal(expectJson(await http.post(`${posts}/bulk/delete`, { where: { state: "done" } }, session), 200, "bulk delete")["affected"], 3, "three deletes");
-    const expected = 2 + 2 + 3 * documents.length + operations.length;
+    const expected = 2 + 5 + 3 * documents.length + operations.length;
     const deadline = Date.now() + 5_000;
     let used = 0;
     while (used < expected && Date.now() < deadline) {

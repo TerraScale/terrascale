@@ -16,7 +16,7 @@ import {
   type RequestPath,
   type Transport,
 } from './http.js';
-import { areBatchSimpleTokens, requestOptionsWithSignal } from './read-batch.js';
+import { areBatchSimpleTokens, canGetSingle, joined, requestOptionsWithSignal, singleBatch } from './read-batch.js';
 import type { ReadCacheEntryMeta } from './read-cache.js';
 import { LiveSession, type LiveQueryArg, type LiveSessionOptions } from './live/session.js';
 import type { LiveCacheDatabase } from './live/cache.js';
@@ -160,10 +160,6 @@ export function mergeUnsetPatch<T extends object>(patch: T, unset: readonly stri
     merged.add(e);
   }
   return extra.length === 0 && merged.size === current.length ? ok(patch) : ok({ ...patch, $unset: [...merged] });
-}
-
-function joined(values: readonly string[] | undefined): string | undefined {
-  return values === undefined || values.length === 0 ? undefined : values.join(',');
 }
 
 export interface CollectionContext {
@@ -357,7 +353,6 @@ export class CollectionHandle<TShape extends CollectionShape = CollectionShape> 
       areBatchSimpleTokens(options?.select)
     ) {
       const cacheMode = options?.cache ?? 'default';
-      const routeKey = appendQuery(docPath, query);
       const bookmarkRaw = transport.activeBookmarkFor(docPath);
       const includeList = options?.include === undefined || options.include.length === 0 ? undefined : [...options.include];
       const selectList = options?.select === undefined || options.select.length === 0 ? undefined : [...options.select];
@@ -375,8 +370,7 @@ export class CollectionHandle<TShape extends CollectionShape = CollectionShape> 
         cacheMode,
         signal: options?.signal,
         bookmarkRaw,
-        sessionRevision: transport.sessionRevision,
-        authEpoch: transport.authEpoch,
+        routeKey: transport.hasReadCache ? appendQuery(docPath, query) : docPath,
         executeSingle: (signal) =>
           transport.json<StoredDocument<unknown>>({
             method: 'GET',
@@ -386,9 +380,6 @@ export class CollectionHandle<TShape extends CollectionShape = CollectionShape> 
             batchInternal: true,
           }),
         executeMany: (ids, signal) => this.#runBatchedGetMany(ids, options, signal, include, select),
-        lookupCached: transport.hasReadCache
-          ? () => transport.tryLookupCachedRead<StoredDocument<unknown>>(routeKey, docPath, cacheMode)
-          : null,
       });
     }
     return transport.json<StoredDocument<TShape['data']>>({
@@ -409,6 +400,9 @@ export class CollectionHandle<TShape extends CollectionShape = CollectionShape> 
     if (ids.length === 0) return ok([]);
     const requested = ids.slice();
     const keys = Array.from(new Set(requested)).sort();
+    if (keys.length === 1 && keys[0] !== undefined && canGetSingle(keys[0], options)) {
+      return singleBatch(await this.get(keys[0], options), requested.length);
+    }
     let cacheMeta: ReadCacheEntryMeta | null = null;
     const result = await this.#runQueryInternal({
       where: { op: 'In', field: 'id', value: keys },

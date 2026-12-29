@@ -14,6 +14,8 @@ export type Result = {
   readonly instructions: number;
   readonly allocated: number;
   readonly diskBytes: number;
+  readonly responseBytes?: number;
+  readonly snapshotOpens?: number;
   readonly gen0: number;
   readonly pauseMsPerSecond: number;
   readonly contention: number;
@@ -29,6 +31,7 @@ export type Load = {
   readonly request: (index: number) => Buffer;
   readonly status: number;
   readonly digest?: (reply: Reply) => string | Buffer;
+  readonly deferDigest?: boolean;
 };
 
 const windows = 5;
@@ -98,22 +101,30 @@ export async function measure(url: string, nodes: readonly ServerNode[], load: L
     const latencies: number[] = [];
     const digests: string[] = [];
     const samples: Sample[] = [];
+    let received = 0;
     const size = Math.ceil(load.operations / windows);
     for (let window = 0; window < windows; window++) {
       const from = load.warmup + window * size;
+      const pending = load.deferDigest ? new Array<Reply>(size) : undefined;
       const before = await snapshots(nodes);
       const started = performance.now();
       await drive(from, from + size, (index, elapsed, reply) => {
         latencies.push(elapsed);
-        if (load.digest !== undefined) {
+        received += reply.wireBytes;
+        if (pending !== undefined) {
+          pending[index - from] = reply;
+        } else if (load.digest !== undefined) {
           digests[index - load.warmup] = createHash("sha1").update(load.digest(reply)).digest("base64");
         }
       });
       const wallMs = performance.now() - started;
       samples.push({ operations: size, before, after: await snapshots(nodes), wallMs });
+      if (pending !== undefined && load.digest !== undefined) {
+        for (const reply of pending) digests.push(createHash("sha1").update(load.digest(reply)).digest("base64"));
+      }
     }
     const digest = load.digest === undefined ? "" : createHash("sha1").update(digests.join("")).digest("hex").slice(0, 16);
-    return summarize(load.name, load.concurrency, latencies, samples, digest);
+    return { ...summarize(load.name, load.concurrency, latencies, samples, digest), responseBytes: received / latencies.length };
   } finally {
     for (const connection of connections) {
       connection.close();

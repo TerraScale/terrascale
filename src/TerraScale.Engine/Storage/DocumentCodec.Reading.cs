@@ -15,6 +15,7 @@ internal sealed record ProjectedSelectPlan(
     HashSet<string>? ExtraWhitelist,
     bool NeedsPostSelectFilter)
 {
+    public string? SingleExtra { get; } = ExtraWhitelist is { Count: 1 } names ? names.First() : null;
     public int SelectColumnCount => Mode == CollectionMode.Schemaless
         ? 4
         : 3 + TypedFields.Count + (IncludeExtra ? 1 : 0);
@@ -247,7 +248,8 @@ internal static partial class DocumentCodec
         sb.Append(alias).Append(".id, ").Append(alias).Append("._created_at, ").Append(alias).Append("._updated_at");
         if (plan.Mode == CollectionMode.Schemaless)
         {
-            sb.Append(", ").Append(alias).Append("._data");
+            if (plan.ExtraWhitelist is { Count: > 0 }) { sb.Append(", ").Append(alias).Append("._data"); }
+            else { sb.Append(", NULL"); }
             return sb.ToString();
         }
 

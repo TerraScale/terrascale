@@ -51,7 +51,7 @@ public sealed partial class DocumentEngine
         if (ValidateSelect(select) is { } selectError) { return ValueTask.FromResult<DirectJsonReadOutcome>(new EngineValidationFailure(selectError)); }
         if (ValidateIncludes(include) is { } includeError) { return ValueTask.FromResult<DirectJsonReadOutcome>(new EngineValidationFailure(includeError)); }
 
-        if (include is not { Count: > 0 } && select is not { Count: > 0 } && !cancellationToken.IsCancellationRequested
+        if (include is not { Count: > 0 } && !cancellationToken.IsCancellationRequested
             && TryRentFastRawHandle(databaseKey, out var rawHot))
         {
             using (rawHot)
@@ -59,7 +59,8 @@ public sealed partial class DocumentEngine
                 if (rawHot.Slot.Catalog is { } fastCatalog)
                 {
                     if (!fastCatalog.TryGetCollection(collectionName, out var fastCompiled)) { return ValueTask.FromResult<DirectJsonReadOutcome>(new CollectionNotFound(collectionName)); }
-                    return ValueTask.FromResult(WriteSingleDocumentJsonSync(rawHot.Handle, rawHot.State, fastCompiled, id, idBuf[..idLen], destination));
+                    var projection = select is { Count: > 0 } ? DocumentCodec.CompileDocumentProjection(fastCompiled, select) : null;
+                    return ValueTask.FromResult(WriteSingleDocumentJsonSync(rawHot.Handle, rawHot.State, fastCompiled, projection, id, idBuf[..idLen], destination));
                 }
             }
         }
@@ -71,7 +72,7 @@ public sealed partial class DocumentEngine
         string databaseKey, string collectionName, string id, IBufferWriter<byte> destination,
         IReadOnlyList<IncludeSpec>? include, IReadOnlyList<string>? select, CancellationToken cancellationToken)
     {
-        var outcome = await GetDocumentAsync(databaseKey, collectionName, id, include, select, cancellationToken).ConfigureAwait(false);
+        var outcome = await GetDocumentCoreAsync(databaseKey, collectionName, id, include, select, cancellationToken).ConfigureAwait(false);
         return outcome switch
         {
             StoredDocument doc => WriteStoredDocumentDirectOutcome(destination, doc),
@@ -95,15 +96,16 @@ public sealed partial class DocumentEngine
     }
 
     private static DirectJsonReadOutcome WriteSingleDocumentJsonSync(
-        sqlite3 db, RawHandleState? state, CompiledCollection compiled, string id, ReadOnlySpan<byte> idUtf8, IBufferWriter<byte> destination)
+        sqlite3 db, RawHandleState? state, CompiledCollection compiled, CompiledDocumentProjection? projection,
+        string id, ReadOnlySpan<byte> idUtf8, IBufferWriter<byte> destination)
     {
-        var sql = compiled.SelectByIdPositionalSql;
+        var sql = projection?.Sql ?? compiled.SelectByIdPositionalSql;
         var useFastStep = state is { HasProgressHandler: false };
         if (state is { IsExclusiveHot: true })
         {
             if (SqliteRaw.BorrowExclusiveStatement(db, state, sql, out var stmt, out var pStmt, skipClearBindings: true) is { } bErr) { return new StorageFailure(SqliteRaw.ExtractErrorDetail(bErr)); }
             var resetDone = false;
-            try { return WriteSingleDocumentJsonCore(db, compiled, id, idUtf8, stmt, pStmt, useFastStep, destination, out resetDone); }
+            try { return WriteSingleDocumentJsonCore(db, compiled, projection, id, idUtf8, stmt, pStmt, useFastStep, destination, out resetDone); }
             finally { if (!resetDone) { SqliteRaw.EvictExclusiveStatement(state, sql); } }
         }
         if (SqliteRaw.RentStatement(db, state, sql, out var lease, skipClearBindings: true) is { } prepErr) { return new StorageFailure(SqliteRaw.ExtractErrorDetail(prepErr)); }
@@ -117,7 +119,7 @@ public sealed partial class DocumentEngine
             try
             {
                 if (pStmt == 0 && NativeSqlite.IsAvailable) { stmt.DangerousAddRef(ref added); pStmt = stmt.DangerousGetHandle(); }
-                var outcome = WriteSingleDocumentJsonCore(db, compiled, id, idUtf8, stmt, pStmt, useFastStep, destination, out wasReset);
+                var outcome = WriteSingleDocumentJsonCore(db, compiled, projection, id, idUtf8, stmt, pStmt, useFastStep, destination, out wasReset);
                 healthy = outcome is not StorageFailure;
                 return outcome;
             }
@@ -127,7 +129,8 @@ public sealed partial class DocumentEngine
     }
 
     private static DirectJsonReadOutcome WriteSingleDocumentJsonCore(
-        sqlite3 db, CompiledCollection compiled, string id, ReadOnlySpan<byte> idUtf8, sqlite3_stmt stmt, nint pStmt, bool useFastStep, IBufferWriter<byte> destination, out bool resetDone)
+        sqlite3 db, CompiledCollection compiled, CompiledDocumentProjection? projection, string id, ReadOnlySpan<byte> idUtf8,
+        sqlite3_stmt stmt, nint pStmt, bool useFastStep, IBufferWriter<byte> destination, out bool resetDone)
     {
         resetDone = false;
         int rc;
@@ -135,26 +138,23 @@ public sealed partial class DocumentEngine
         {
             NativeSqlite.BindUtf8Static(pStmt, 1, idUtf8);
             rc = useFastStep ? NativeSqlite.StepFast(pStmt) : NativeSqlite.Step(pStmt);
-            if (rc == raw.SQLITE_ROW)
-            {
-                if (!DocumentCodec.TryWriteRowDirectUtf8WithKnownId(compiled, pStmt, idUtf8, destination)) { StoredDocumentJsonConverter.WriteDocumentUtf8(destination, DocumentCodec.ReadRowRaw(compiled, stmt, pStmt)); }
-                resetDone = NativeSqlite.Reset(pStmt) == raw.SQLITE_OK;
-                return new DirectJsonWritten(1);
-            }
-            if (rc == raw.SQLITE_DONE) { resetDone = NativeSqlite.Reset(pStmt) == raw.SQLITE_OK; return new DocumentNotFound(compiled.Schema.Name, id); }
         }
         else
         {
             raw.sqlite3_bind_text(stmt, 1, idUtf8);
             rc = raw.sqlite3_step(stmt);
+        }
+
+        if (rc is raw.SQLITE_ROW or raw.SQLITE_DONE)
+        {
             if (rc == raw.SQLITE_ROW)
             {
-                if (!DocumentCodec.TryWriteRowDirectUtf8(compiled, stmt, 0, destination, idKnownSafe: true)) { StoredDocumentJsonConverter.WriteDocumentUtf8(destination, DocumentCodec.ReadRowRaw(compiled, stmt)); }
-                resetDone = raw.sqlite3_reset(stmt) == raw.SQLITE_OK;
-                return new DirectJsonWritten(1);
+                DocumentCodec.WriteDocumentById(compiled, projection, stmt, pStmt, idUtf8, destination);
             }
-            if (rc == raw.SQLITE_DONE) { resetDone = raw.sqlite3_reset(stmt) == raw.SQLITE_OK; return new DocumentNotFound(compiled.Schema.Name, id); }
+            resetDone = (pStmt != 0 ? NativeSqlite.Reset(pStmt) : raw.sqlite3_reset(stmt)) == raw.SQLITE_OK;
+            return rc == raw.SQLITE_ROW ? new DirectJsonWritten(1) : new DocumentNotFound(compiled.Schema.Name, id);
         }
+
         return new StorageFailure(SqliteRaw.ExtractErrorDetail(SqliteRaw.MapError(db, rc)));
     }
 

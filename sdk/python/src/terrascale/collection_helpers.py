@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import re
 from collections.abc import Mapping, Sequence
 from typing import Any
 
@@ -11,6 +12,16 @@ from .vector_search import build_search_vector
 
 MAX_BULK_DOCUMENTS = 10_000
 MAX_GET_MANY_IDS = 500
+_DOCUMENT_NAME = re.compile(r"[A-Za-z0-9_-]{1,128}")
+
+
+def can_get_single(keys: Sequence[str], include: Sequence[str] | None, select: Sequence[str] | None) -> bool:
+    return (
+        len(keys) == 1
+        and not include
+        and _DOCUMENT_NAME.fullmatch(keys[0]) is not None
+        and (not select or (len(select) <= 8 and all(_DOCUMENT_NAME.fullmatch(field) for field in select)))
+    )
 
 
 def validate_document_payload(value: Any, label: str) -> dict[str, Any]:

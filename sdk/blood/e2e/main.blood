@@ -78,6 +78,11 @@ fn documents(db: terrascale.Database) needs { terrascale.Api, std.sys.Stdio } fa
     let loaded = posts.get(created.id)?
     check(loaded == created && loaded.data.note == .Some("draft"), "insert and read back the same document")?
 
+    let title = posts.get(created.id, ["title"])?
+    check(title.data.title == created.data.title && title.data.stars == 0 && title.data.body == "", "get selects one field")?
+    let single = posts.get_many([created.id.clone(), created.id.clone()], ["title"])?
+    check(single.len() == 1 && single[0] == title && posts.get_many(["missing"])?.len() == 0, "one distinct id keeps batch semantics")?
+
     let patched = posts.update(created.id, StarsPatch { stars: 9 }, terrascale.WriteOptions { unset: ["note"] })?
     check(patched.data.stars == 9 && patched.data.note is .None && patched.data.title == created.data.title, "patch keeps other fields and unsets one")?
 

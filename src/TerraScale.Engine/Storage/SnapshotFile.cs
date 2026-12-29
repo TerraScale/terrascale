@@ -5,8 +5,14 @@ using SQLitePCL;
 
 namespace TerraScale.Engine.Storage;
 
-internal sealed unsafe class SnapshotFile(long length, SnapshotNavigation? navigation)
+internal readonly record struct SnapshotPageEntry(SnapshotNavigation? Navigation, byte[]? Data)
 {
+    internal int EstimatedBytes => 1024 + (Navigation?.Length ?? Data?.Length ?? SnapshotNavigation.PageBytes);
+}
+
+internal sealed unsafe class SnapshotFile(long length, SnapshotNavigation? navigation, BoundedLruCache<SnapshotPageEntry> pages, string? pageKey)
+{
+    private const int PageBytes = SnapshotNavigation.PageBytes;
     private const string Name = "ts_immutable";
     private static readonly Methods* Io = CreateMethods();
     internal static readonly bool Available = Register();
@@ -32,6 +38,12 @@ internal sealed unsafe class SnapshotFile(long length, SnapshotNavigation? navig
         }
 
         _segments.Add(segment);
+        if (pageKey is not null && requested % PageBytes == 0 && requested - segment.Offset <= segment.Data.Length - PageBytes)
+        {
+            var page = segment.Data.Slice((int)(requested - segment.Offset), PageBytes).ToArray();
+            pages.Set($"{pageKey}:{requested}", new SnapshotPageEntry(null, page));
+        }
+
         return true;
     }
 
@@ -76,7 +88,7 @@ internal sealed unsafe class SnapshotFile(long length, SnapshotNavigation? navig
                 if (index >= 0 && index < segment.Data.Length)
                 {
                     count = Math.Min(target.Length, segment.Data.Length - (int)index);
-                    segment.Data.AsSpan((int)index, count).CopyTo(target);
+                    segment.Data.Span.Slice((int)index, count).CopyTo(target);
                     break;
                 }
             }
@@ -84,6 +96,13 @@ internal sealed unsafe class SnapshotFile(long length, SnapshotNavigation? navig
             if (count == 0 && navigation is not null)
             {
                 count = navigation.Copy(offset, target);
+            }
+
+            if (count == 0 && pageKey is not null && offset % PageBytes == 0
+                && pages.TryGet($"{pageKey}:{offset}", out var entry) && entry.Data is { } page)
+            {
+                count = Math.Min(target.Length, page.Length);
+                page.AsSpan(0, count).CopyTo(target);
             }
 
             if (count == 0)

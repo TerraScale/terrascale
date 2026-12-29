@@ -6,9 +6,14 @@ using TerraScale.Engine.Storage;
 
 namespace TerraScale.Engine;
 
-public readonly record struct SnapshotSegment(long Offset, byte[] Data, int CompressedBytes);
+public readonly record struct SnapshotSegment(long Offset, ReadOnlyMemory<byte> Data, int CompressedBytes);
 
-public sealed record ColdDocumentLookup(string Id, IReadOnlyList<IncludeSpec>? Include);
+public sealed record ColdDocumentLookup(string Id, IReadOnlyList<IncludeSpec>? Include)
+{
+    public IReadOnlyList<string>? Select { get; init; }
+}
+
+public readonly record struct ProjectedColdDocument(StoredDocument Document);
 
 public sealed record ColdTextSearch(SearchRequest Request, string Expression);
 
@@ -18,11 +23,50 @@ public readonly union ColdReadOperation(ColdDocumentLookup, QueryRequest, Aggreg
 
 public sealed record ColdReadRequest(string Collection, ColdReadOperation Operation, bool SmallSnapshotOnly = false);
 
-public readonly union ColdReadOutcome(GetDocumentOutcome, QueryDocumentsOutcome, AggregateDocumentsOutcome, VectorSearchOutcome);
+public readonly union ColdReadOutcome(GetDocumentOutcome, ProjectedColdDocument, QueryDocumentsOutcome, AggregateDocumentsOutcome, VectorSearchOutcome);
 
 public sealed partial class DocumentEngine
 {
+    private readonly record struct SnapshotCatalog(CompiledSchemaCatalog Catalog, bool IndependentDeletes, int EstimatedBytes);
+
+    private readonly BoundedLruCache<SnapshotCatalog> _snapshotCatalogs = new(2 * 1024 * 1024, static item => item.EstimatedBytes);
+    private readonly BoundedLruCache<SnapshotPageEntry> _snapshotPages = new(9 * 1024 * 1024, static page => page.EstimatedBytes);
     private Func<string, ColdReadRequest, CancellationToken, ValueTask<ColdReadOutcome?>>? _coldReader;
+
+    public bool TryGetSnapshotNavigation(string snapshotKey, out SnapshotNavigation? navigation)
+    {
+        var found = _snapshotPages.TryGet(snapshotKey, out var entry);
+        navigation = entry.Navigation;
+        return found && entry.Data is null;
+    }
+
+    public void RememberSnapshotNavigation(string snapshotKey, SnapshotNavigation? navigation) =>
+        _snapshotPages.Set(snapshotKey, new SnapshotPageEntry(navigation, null));
+
+    public void ForgetSnapshot(string prefix)
+    {
+        _snapshotCatalogs.RemovePrefix(prefix);
+        _snapshotPages.RemovePrefix(prefix);
+    }
+
+    private static int CatalogBytes(CompiledSchemaCatalog catalog)
+    {
+        long bytes = 4096;
+        foreach (var schema in catalog.Schemas.Values)
+        {
+            bytes += 16384L + 2L * (schema.Description?.Length ?? 0) + 1024L * (schema.Indexes.Count + schema.Relations.Count);
+            foreach (var field in schema.Fields)
+            {
+                bytes += 4096L + 6L * (field.DefaultValue?.Length ?? 0);
+                if (field.AllowedValues is { } values)
+                {
+                    foreach (var value in values) { bytes += 32L + 2L * value.Length; }
+                }
+            }
+        }
+
+        return (int)Math.Min(bytes, int.MaxValue);
+    }
 
     public void SetColdReader(Func<string, ColdReadRequest, CancellationToken, ValueTask<ColdReadOutcome?>> reader) =>
         Volatile.Write(ref _coldReader, reader);
@@ -31,9 +75,11 @@ public sealed partial class DocumentEngine
         string databaseKey, string collection, string id, IReadOnlyList<IncludeSpec>? include,
         IReadOnlyList<string>? select, CancellationToken cancellationToken)
     {
-        var result = await TryReadColdAsync(databaseKey, new ColdReadRequest(collection, new ColdDocumentLookup(id, include)),
+        var result = await TryReadColdAsync(databaseKey, new ColdReadRequest(collection, new ColdDocumentLookup(id, include) { Select = select }),
             cancellationToken).ConfigureAwait(false);
-        if (result is not { } read || read is not GetDocumentOutcome outcome)
+        if (result is not { } read) { return null; }
+        if (read is ProjectedColdDocument projected) { return projected.Document; }
+        if (read is not GetDocumentOutcome outcome)
         {
             return null;
         }
@@ -77,14 +123,15 @@ public sealed partial class DocumentEngine
     public async ValueTask<ColdReadOutcome?> ReadSnapshotAsync(
         ColdReadRequest request, long rawBytes, long expectedEpoch,
         Func<long, int, int, CancellationToken, ValueTask<SnapshotSegment?>> fetch, Action<bool> rememberDeletes, CancellationToken token,
-        SnapshotNavigation? navigation = null)
+        SnapshotNavigation? navigation = null, string? snapshotKey = null)
     {
         if (!SnapshotFile.Available || rawBytes <= 0)
         {
             return null;
         }
 
-        var file = new SnapshotFile(rawBytes, navigation);
+        var pageKey = request.Operation is ColdDocumentLookup && navigation is not null ? snapshotKey : null;
+        var file = new SnapshotFile(rawBytes, navigation, _snapshotPages, pageKey);
         var remainingRaw = 8 * 1024 * 1024;
         var remainingCompressed = 4 * 1024 * 1024;
         CompiledSchemaCatalog? catalog = null;
@@ -113,13 +160,29 @@ public sealed partial class DocumentEngine
                 file.Open(connection);
                 if (catalog is null
                     && await ReadMetaLongAsync(connection, null, RestoreEpochMetaKey, token).ConfigureAwait(false) is long epoch
-                    && epoch == expectedEpoch
-                    && await LoadCatalogForSlotAsync(null, connection, null, token).ConfigureAwait(false) is CompiledSchemaCatalog loaded
-                    && file.Missing is null)
+                    && epoch == expectedEpoch && file.Missing is null)
                 {
-                    catalog = loaded;
-                    rememberDeletes(!loaded.Schemas.Values.Any(static schema => schema.Fields.Any(static field =>
-                        field is { Type: FieldType.Ref, OnDelete: OnDeleteAction.Cascade or OnDeleteAction.SetNull })));
+                    if (snapshotKey is not null && _snapshotCatalogs.TryGet(snapshotKey, out var cached))
+                    {
+                        catalog = cached.Catalog;
+                        rememberDeletes(cached.IndependentDeletes);
+                    }
+                    else if (await LoadCatalogForSlotAsync(null, connection, null, token).ConfigureAwait(false) is CompiledSchemaCatalog loaded
+                        && file.Missing is null)
+                    {
+                        catalog = loaded;
+                        var independent = !loaded.Schemas.Values.Any(static schema => schema.Fields.Any(static field =>
+                            field is { Type: FieldType.Ref, OnDelete: OnDeleteAction.Cascade or OnDeleteAction.SetNull }));
+                        rememberDeletes(independent);
+                        if (snapshotKey is not null)
+                        {
+                            var bytes = CatalogBytes(loaded);
+                            if (bytes <= _snapshotCatalogs.Capacity)
+                            {
+                                _snapshotCatalogs.Set(snapshotKey, new SnapshotCatalog(loaded, independent, bytes));
+                            }
+                        }
+                    }
                 }
 
                 if (catalog is not null)
@@ -156,7 +219,7 @@ public sealed partial class DocumentEngine
         ColdReadOutcome result = request.Operation switch
         {
             ColdDocumentLookup lookup => await ExecuteGetDocumentCatalogAsync(scope, request.Collection,
-                lookup.Id, lookup.Include, null, catalog, scope.Token).ConfigureAwait(false),
+                lookup.Id, lookup.Include, lookup.Select, catalog, scope.Token).ConfigureAwait(false),
             AggregateRequest aggregate => ExecuteAggregateCatalogSync(scope, request.Collection, aggregate, catalog, scope.Token),
             ColdTextSearch search => await ExecuteSearchCatalogAsync(scope, request.Collection, search.Request, search.Expression, catalog, scope.Token).ConfigureAwait(false),
             ColdVectorSearch vector => ExecuteColdVector(scope, request.Collection, vector, catalog),
@@ -165,10 +228,12 @@ public sealed partial class DocumentEngine
         return result switch
         {
             GetDocumentOutcome doc when doc is StorageFailure => null,
+            GetDocumentOutcome doc when doc is StoredDocument row && request.Operation is ColdDocumentLookup { Select.Count: > 0 } =>
+                new ProjectedColdDocument(row),
             QueryDocumentsOutcome query when query is StorageFailure => null,
             AggregateDocumentsOutcome aggregate when aggregate is StorageFailure => null,
             VectorSearchOutcome vector when vector is StorageFailure => null,
-            GetDocumentOutcome or QueryDocumentsOutcome or AggregateDocumentsOutcome or VectorSearchOutcome => result,
+            GetDocumentOutcome or ProjectedColdDocument or QueryDocumentsOutcome or AggregateDocumentsOutcome or VectorSearchOutcome => result,
         };
     }
 

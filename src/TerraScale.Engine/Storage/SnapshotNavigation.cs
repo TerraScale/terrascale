@@ -10,7 +10,7 @@ public sealed class SnapshotNavigation
     private const byte TableBranch = 5;
     private const byte IndexLeaf = 10;
     private const byte TableLeaf = 13;
-    private const int PageBytes = 4096;
+    internal const int PageBytes = 4096;
     public const int EntryBytes = sizeof(uint) + PageBytes;
     public const int MaxBytes = EntryBytes * (1024 * 1024 / EntryBytes);
     private readonly Dictionary<uint, int> _pages = [];

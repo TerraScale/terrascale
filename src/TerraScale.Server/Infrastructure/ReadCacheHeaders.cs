@@ -276,6 +276,19 @@ public static class ReadCacheHeaders
             return tags[0] ?? string.Empty;
         }
 
+        foreach (var tag in tags)
+        {
+            if (string.IsNullOrEmpty(tag))
+            {
+                return JoinNonEmptyTags(tags);
+            }
+        }
+
+        return string.Join(',', tags);
+    }
+
+    private static string JoinNonEmptyTags(ReadOnlySpan<string> tags)
+    {
         var builder = new StringBuilder();
         foreach (var tag in tags)
         {

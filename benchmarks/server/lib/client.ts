@@ -1,7 +1,10 @@
+import { brotliDecompressSync, gunzipSync } from "node:zlib";
+
 export type Reply = {
   readonly status: number;
   readonly head: string;
   readonly body: Buffer;
+  readonly wireBytes: number;
 };
 
 type Pending = {
@@ -23,6 +26,11 @@ function headerValue(head: string, name: string): string | undefined {
 }
 
 export const header = (reply: Reply, name: string): string | undefined => headerValue(reply.head, name.toLowerCase());
+
+export const decoded = (reply: Reply): Buffer => {
+  const encoding = header(reply, "content-encoding");
+  return encoding === "br" ? brotliDecompressSync(reply.body) : encoding === "gzip" ? gunzipSync(reply.body) : reply.body;
+};
 
 function parseChunked(data: Buffer, from: number): { readonly body: Buffer; readonly end: number } | undefined {
   const parts: Buffer[] = [];
@@ -139,12 +147,12 @@ export class Connection {
         this.#expected = end;
         return;
       }
-      this.#complete({ status, head, body: data.subarray(from, end) });
+      this.#complete({ status, head, body: data.subarray(from, end), wireBytes: end });
       return;
     }
     const chunked = parseChunked(data, from);
     if (chunked !== undefined) {
-      this.#complete({ status, head, body: chunked.body });
+      this.#complete({ status, head, body: chunked.body, wireBytes: chunked.end });
     }
   }
 

@@ -15,6 +15,8 @@ internal enum ThresholdCompressionKind : byte
 public sealed class ThresholdCompressionMiddleware(RequestDelegate next)
 {
     public const int MinimumBytes = 4096;
+    internal const int DocumentReadMinimumBytes = 352;
+    private const int GzipDocumentReadMinimumBytes = 768;
     public const int CloudflareApiMinimumBytes = 65536;
 
     private static readonly FrozenSet<string> CompressibleMimeTypes = ResponseCompressionDefaults.MimeTypes
@@ -30,19 +32,21 @@ public sealed class ThresholdCompressionMiddleware(RequestDelegate next)
     public Task InvokeAsync(HttpContext context)
     {
         ArgumentNullException.ThrowIfNull(context);
-        if (context.Request.Headers.ContainsKey("CF-Ray")
-            && ParsedDatabaseRouteFeature.GetOrParse(context) is { IsJsonDocumentEndpoint: true })
+        var route = context.Features.Get<ParsedDatabaseRouteFeature>();
+        var read = IsDocumentRead(context.Request, route);
+        if (route is { IsJsonDocumentEndpoint: true }
+            && (HttpMethods.IsGet(context.Request.Method) || (!read && context.Request.Headers.ContainsKey("CF-Ray"))))
         {
             return next(context);
         }
 
-        var kind = SelectEncoding(context);
+        var kind = SelectEncoding(context, read);
         if (kind == ThresholdCompressionKind.None)
         {
             return next(context);
         }
 
-        if (context.Items.ContainsKey(HttpHardeningMiddleware.TranslatedHeadItemKey))
+        if (context.Features.Get<IItemsFeature>()?.Items.ContainsKey(HttpHardeningMiddleware.TranslatedHeadItemKey) == true)
         {
             context.Response.OnStarting(static state =>
             {
@@ -63,8 +67,15 @@ public sealed class ThresholdCompressionMiddleware(RequestDelegate next)
             return next(context);
         }
 
-        return InvokeWithCompression(context, original, kind, ResolveMinimumBytes(context));
+        return InvokeWithCompression(context, original, kind, read ? DocumentMinimumBytes(kind) : ResolveMinimumBytes(context));
     }
+
+    internal static int DocumentMinimumBytes(ThresholdCompressionKind kind) =>
+        kind == ThresholdCompressionKind.Gzip ? GzipDocumentReadMinimumBytes : DocumentReadMinimumBytes;
+
+    internal static bool IsDocumentRead(HttpRequest request, ParsedDatabaseRouteFeature? route) =>
+        route is { IsJsonDocumentEndpoint: true }
+        && (HttpMethods.IsGet(request.Method) || (HttpMethods.IsPost(request.Method) && route.IsReadOnlyPostPath));
 
     internal static int ResolveMinimumBytes(HttpContext context) =>
         context.Request.Headers.ContainsKey("CF-Ray") && IsCloudflareApiPath(context.Request.Path)
@@ -217,13 +228,17 @@ public sealed class ThresholdCompressionMiddleware(RequestDelegate next)
         return IsCompressibleMimeType(response.ContentType);
     }
 
-    private static ThresholdCompressionKind SelectEncoding(HttpContext context)
+    internal static ThresholdCompressionKind SelectDocumentEncoding(HttpContext context) =>
+        context.Features.Get<IItemsFeature>()?.Items.ContainsKey(HttpHardeningMiddleware.TranslatedHeadItemKey) == true
+            ? ThresholdCompressionKind.None : SelectEncoding(context, true);
+
+    private static ThresholdCompressionKind SelectEncoding(HttpContext context, bool documentRead)
     {
         var request = context.Request;
         var acceptEncoding = request.Headers.AcceptEncoding;
         if (acceptEncoding.Count == 0
             || HttpMethods.IsHead(request.Method)
-            || IsUncompressedRoute(request.Method, request.Path)
+            || (!documentRead && IsUncompressedRoute(request.Method, request.Path))
             || request.Headers.ContainsKey("Upgrade")
             || (HttpMethods.IsConnect(request.Method) && context.WebSockets.IsWebSocketRequest))
         {
@@ -235,7 +250,7 @@ public sealed class ThresholdCompressionMiddleware(RequestDelegate next)
             return ThresholdCompressionKind.None;
         }
 
-        var preferGzip = IsApiDataPath(request.Path);
+        var preferGzip = !documentRead && IsApiDataPath(request.Path);
         if (acceptEncoding.Count == 1 && acceptEncoding[0] is { } single && !single.Contains(';', StringComparison.Ordinal))
         {
             return SelectSimpleEncoding(single.AsSpan(), preferGzip);

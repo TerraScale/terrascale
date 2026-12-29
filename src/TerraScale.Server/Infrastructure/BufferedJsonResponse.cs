@@ -1,0 +1,105 @@
+using System.Buffers;
+using System.IO.Compression;
+using Microsoft.AspNetCore.Http.Features;
+
+namespace TerraScale.Server.Infrastructure;
+
+internal static class BufferedJsonResponse
+{
+    private static readonly ZLibCompressionOptions GzipOptions = new() { CompressionLevel = 2 };
+
+    internal static void NotModified(HttpResponse response, int length)
+    {
+        response.StatusCode = StatusCodes.Status304NotModified;
+        if (length >= ThresholdCompressionMiddleware.DocumentReadMinimumBytes)
+        {
+            ThresholdCompressionFeature.AppendVaryAcceptEncoding(response.Headers);
+        }
+    }
+
+    internal static Task WriteAsync(HttpContext context, ReadOnlyMemory<byte> payload, ReadCacheEntry? entry = null)
+    {
+        var response = context.Response;
+        if (payload.Length < ThresholdCompressionMiddleware.DocumentReadMinimumBytes
+            || response.StatusCode != StatusCodes.Status200OK
+            || !ThresholdCompressionMiddleware.IsDocumentRead(context.Request, context.Features.Get<ParsedDatabaseRouteFeature>())
+            || response.Headers.ContainsKey("Content-Encoding") || response.Headers.ContainsKey("Content-Range"))
+        {
+            return WriteBodyAsync(context, payload);
+        }
+
+        ThresholdCompressionFeature.AppendVaryAcceptEncoding(response.Headers);
+        var kind = HttpMethods.IsGet(context.Request.Method)
+            ? ThresholdCompressionMiddleware.SelectDocumentEncoding(context)
+            : (context.Features.Get<IHttpResponseBodyFeature>() as ThresholdCompressionFeature)?.Kind ?? ThresholdCompressionKind.None;
+        if (kind == ThresholdCompressionKind.None || payload.Length < ThresholdCompressionMiddleware.DocumentMinimumBytes(kind))
+        {
+            return WriteBodyAsync(context, payload);
+        }
+
+        response.Headers.ContentEncoding = kind == ThresholdCompressionKind.Brotli ? "br" : "gzip";
+        if (entry?.Encoded(kind) is { } cached) { return WriteBodyAsync(context, cached); }
+        if (payload.Length <= ReadResponseCache.MaxEntryBytes && kind == ThresholdCompressionKind.Brotli)
+        {
+            return WriteBrotliAsync(context, payload, entry);
+        }
+
+        if (kind == ThresholdCompressionKind.Gzip && entry is not null && Volatile.Read(ref entry.Accessed) != 0 && entry.Owner is { } owner)
+        {
+            using var stream = new MemoryStream(Math.Min(8192, payload.Length));
+            using (var compressor = new GZipStream(stream, GzipOptions, leaveOpen: true))
+            {
+                compressor.Write(payload.Span);
+            }
+
+            var encoded = stream.GetBuffer().AsMemory(0, (int)stream.Length);
+            owner.RememberEncoding(entry, kind, encoded.Span);
+            return WriteBodyAsync(context, encoded);
+        }
+
+        return StreamAsync(context, payload, kind);
+    }
+
+    private static async Task WriteBrotliAsync(HttpContext context, ReadOnlyMemory<byte> payload, ReadCacheEntry? entry)
+    {
+        var rented = ArrayPool<byte>.Shared.Rent(BrotliEncoder.GetMaxCompressedLength(payload.Length));
+        try
+        {
+            if (BrotliEncoder.TryCompress(payload.Span, rented, out var length, quality: 1, window: 18))
+            {
+                var encoded = rented.AsMemory(0, length);
+                if (entry is not null && Volatile.Read(ref entry.Accessed) != 0)
+                {
+                    entry.Owner?.RememberEncoding(entry, ThresholdCompressionKind.Brotli, encoded.Span);
+                }
+
+                await WriteBodyAsync(context, encoded);
+                return;
+            }
+        }
+        finally
+        {
+            ArrayPool<byte>.Shared.Return(rented);
+        }
+
+        await StreamAsync(context, payload, ThresholdCompressionKind.Brotli);
+    }
+
+    private static async Task StreamAsync(HttpContext context, ReadOnlyMemory<byte> payload, ThresholdCompressionKind kind)
+    {
+        var body = context.Response.Body;
+        await using Stream compressor = kind == ThresholdCompressionKind.Brotli
+            ? new BrotliStream(body, CompressionLevel.Fastest, leaveOpen: true)
+            : payload.Length <= ReadResponseCache.MaxEntryBytes
+                ? new GZipStream(body, GzipOptions, leaveOpen: true)
+                : new GZipStream(body, CompressionLevel.Fastest, leaveOpen: true);
+        await compressor.WriteAsync(payload, context.RequestAborted);
+    }
+
+    private static Task WriteBodyAsync(HttpContext context, ReadOnlyMemory<byte> payload)
+    {
+        context.Response.ContentLength = payload.Length;
+        var write = context.Response.BodyWriter.WriteAsync(payload, context.RequestAborted);
+        return write.IsCompletedSuccessfully ? Task.CompletedTask : write.AsTask();
+    }
+}

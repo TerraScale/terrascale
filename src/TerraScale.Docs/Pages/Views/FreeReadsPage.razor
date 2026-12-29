@@ -2,6 +2,7 @@
 <p><strong>Cache hits are free.</strong> Each cache fill uses one database operation. Every hosted plan includes the Free Read CDN by default.</p>
 <nav class="docs-task-links" aria-label="Free repeat reads">
     <a href="#verify">Verify a hit</a>
+    <a href="#single-read">Reduce transfer</a>
     <a href="#usage">Count operations</a>
     <a href="@DashboardUrls.ReadCalculator">Calculator</a>
 </nav>
@@ -16,6 +17,10 @@
 <p>Document lookups, lists, counts and text searches can use the CDN. The SDKs use GET for supported queries with up to 4,095 encoded query bytes and fall back to POST for larger or more complex queries. The CDN can share fills across locations through its upper tier. Complex <code>POST</code> reads go to the origin unless the SDK can serve them locally. Live streams do not use this cache.</p>
 <p>In TypeScript, enable <code>readCache: true</code> to reuse eligible queries, text and vector searches, and aggregates privately for up to 30 seconds. The SDK keys each <code>POST</code> result by credentials, route and request body. A local hit sends no request and uses no database operation. Use <code>cache: 'no-store'</code> to skip local storage. Bookmarks and time-dependent expressions keep their freshness checks.</p>
 <p>For the HTTP API, use the project URL. Send the value of <code>X-TerraScale-Read-Token</code> as a bearer token on eligible reads. Keep API keys and tokens private.</p>
+
+<DocsHeadingAnchor Level="2" Id="single-read" Text="Reduce transfer on the first read" />
+<p>Each document read that reaches the origin counts as one operation, regardless of document size, selected fields or compression. If you only need the status of an order, request <code>GET /projects/{project}/databases/shop/collections/orders/documents/order_42?select=status</code>. You receive the document ID, timestamps and the selected field. Clients that accept Brotli or gzip can also receive compressed responses.</p>
+<p>Use the same selection for repeat reads. With one distinct ID, up to eight simple field names and no related documents, an SDK batch can use the same URL as a direct lookup, even if you request that ID several times. For multiple IDs, one batch query can replace up to 500 individual reads. A batch that reaches the origin as one query uses one operation.</p>
 
 <DocsHeadingAnchor Level="2" Id="verify" Text="Verify a hit" />
 <p>After the <DocsLink Href="/docs/quickstart">TypeScript quickstart</DocsLink>, save this as <code>reads.mjs</code> and run <code>bun reads.mjs</code> on your server with <code>TS_KEY</code> set to a read-only project key. The example makes three sequential reads of the same page of posts.</p>

@@ -228,6 +228,10 @@ public sealed partial class RegionProxyClient : IDisposable
         {
             target.Headers.Remove("Access-Control-Allow-Credentials");
             target.Headers.Remove("Vary");
+            if (upstream.Headers.Vary.Contains("Accept-Encoding", StringComparer.OrdinalIgnoreCase))
+            {
+                target.Headers.Vary = "Accept-Encoding";
+            }
             return;
         }
 

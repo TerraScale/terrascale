@@ -324,7 +324,7 @@ public sealed partial class DocumentEngine
         while ((rc = pStmt != 0 ? (useFastStep ? NativeSqlite.StepFast(pStmt) : NativeSqlite.Step(pStmt)) : raw.sqlite3_step(stmt)) == raw.SQLITE_ROW)
         {
             if (itemCount > 0) { var comma = destination.GetSpan(1); comma[0] = (byte)','; destination.Advance(1); }
-            if (!DocumentCodec.TryWriteRowDirectUtf8(compiled, stmt, pStmt, destination))
+            if (!DocumentCodec.TryWriteRowDirectUtf8(compiled, pStmt, destination))
             {
                 StoredDocumentJsonConverter.WriteDocumentUtf8(destination, DocumentCodec.ReadRowRaw(compiled, stmt, pStmt));
             }

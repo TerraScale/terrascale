@@ -2,6 +2,12 @@ import Foundation
 
 public let terraScaleMaxGetManyIDs = 500
 
+private func isDocumentName(_ value: String) -> Bool {
+    (1...128).contains(value.utf8.count) && value.utf8.allSatisfy { byte in
+        (65...90).contains(byte) || (97...122).contains(byte) || (48...57).contains(byte) || byte == 45 || byte == 95
+    }
+}
+
 private struct CollectionPaths: Sendable {
     let base: String
     let collection: String
@@ -106,6 +112,17 @@ public struct CollectionHandle<T: Codable & Sendable>: Sendable {
             uniqueKeys = ids
         } else {
             uniqueKeys = Array(Set(ids)).sorted()
+        }
+        let select = options?.select ?? []
+        if uniqueKeys.count == 1, let id = uniqueKeys.first, isDocumentName(id),
+           options?.include?.isEmpty ?? true, select.count <= 8, select.allSatisfy(isDocumentName) {
+            let document: StoredDocument<T>?
+            do {
+                document = try await get(id, options: options)
+            } catch let error as TerraScaleError where error.status == 404 && error.code == "document_not_found" {
+                document = nil
+            }
+            return Array(repeating: document, count: ids.count)
         }
         var keyValues: [JSONValue] = []
         keyValues.reserveCapacity(uniqueKeys.count)

@@ -55,7 +55,6 @@ export class ServerNode {
   #child: ChildProcess | undefined;
   #probe: net.Socket | undefined;
   #exit: string | undefined;
-  #starts = 0;
 
   constructor(options: NodeOptions, port: number) {
     this.options = options;
@@ -68,7 +67,15 @@ export class ServerNode {
   }
 
   async start(timeoutMs = 180_000): Promise<number> {
-    const socket = path.join(this.options.workDir, `${this.options.name}-${this.#starts++}.sock`);
+    const directory = fs.mkdtempSync("/tmp/ts-bench-probe-");
+    try {
+      return await this.#startWithProbe(path.join(directory, "probe.sock"), timeoutMs);
+    } finally {
+      fs.rmSync(directory, { recursive: true, force: true });
+    }
+  }
+
+  async #startWithProbe(socket: string, timeoutMs: number): Promise<number> {
     const env: NodeJS.ProcessEnv = {};
     for (const [key, value] of Object.entries(process.env)) {
       if (key === "DOTNET_ROOT" || !scrubbed.some((prefix) => key.startsWith(prefix))) {
@@ -91,7 +98,6 @@ export class ServerNode {
       DOTNET_NOLOGO: "1",
       ...this.options.env,
     });
-    fs.rmSync(socket, { force: true });
     this.#exit = undefined;
     const started = performance.now();
     const child = spawn("taskset", ["-c", this.options.cores, this.options.binary], {

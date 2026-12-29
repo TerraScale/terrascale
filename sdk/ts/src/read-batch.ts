@@ -1,10 +1,27 @@
 import { tryQueryGetParams } from './canonical-query.js';
 import type { ReadDiagnostics } from './diagnostics.js';
-import type { RequestOptions } from './http.js';
+import type { RequestOptions, Transport } from './http.js';
 import { abortedError } from './http-errors.js';
 import type { ReadCacheMode } from './read-cache.js';
 import { createSdkError, fail, ok, type SdkResult } from './result.js';
 import type { IncludeSpec, QueryResponse, StoredDocument } from './types.js';
+
+export function joined(values: readonly string[] | undefined): string | undefined {
+  return values === undefined || values.length === 0 ? undefined : values.join(',');
+}
+
+const documentName = /^[A-Za-z0-9_-]{1,128}$/;
+
+export function canGetSingle(id: string, options?: { readonly include?: readonly string[]; readonly select?: readonly string[] }): boolean {
+  const select = options?.select;
+  return !options?.include?.length && documentName.test(id)
+    && (!select?.length || (select.length <= 8 && select.every(field => typeof field === 'string' && documentName.test(field))));
+}
+
+export function singleBatch<T>(result: SdkResult<T>, count: number): SdkResult<readonly (T | null)[]> {
+  if (!result.ok && (result.error.status !== 404 || result.error.code !== 'document_not_found')) return result;
+  return ok(new Array<T | null>(count).fill(result.ok ? result.data : null));
+}
 
 export function areBatchSimpleTokens(values: readonly string[] | undefined): boolean {
   if (values === undefined) {
@@ -65,11 +82,6 @@ export const DEFAULT_READ_BATCH_WINDOW_MS = 0;
 export const MAX_READ_BATCH_SIZE = 500;
 export const DEFAULT_READ_BATCH_MAX_SIZE = MAX_READ_BATCH_SIZE;
 
-export interface BatchCachedHit {
-  readonly data: StoredDocument<unknown>;
-  readonly stale: boolean;
-}
-
 export interface BatchCallerSpec {
   readonly collectionName: string;
   readonly documentsPath: string;
@@ -84,26 +96,26 @@ export interface BatchCallerSpec {
   readonly cacheMode: ReadCacheMode;
   readonly signal: AbortSignal | undefined;
   readonly bookmarkRaw: string | null;
-  readonly sessionRevision: number;
-  readonly authEpoch: number;
   readonly executeSingle: (signal: AbortSignal | undefined) => Promise<SdkResult<StoredDocument<unknown>>>;
   readonly executeMany: (
     ids: readonly string[],
     signal: AbortSignal | undefined,
   ) => Promise<{ readonly result: SdkResult<QueryResponse<unknown>>; readonly onMissingId?: ((id: string) => void) | undefined }>;
-  readonly lookupCached: (() => Promise<BatchCachedHit | null>) | null;
+  readonly routeKey: string;
 }
 
 interface QueuedCaller {
   readonly id: string;
   readonly docPath: string;
   readonly signal: AbortSignal | undefined;
-  readonly lookupCached: (() => Promise<BatchCachedHit | null>) | null;
+  readonly routeKey: string;
   readonly executeSingle: (signal: AbortSignal | undefined) => Promise<SdkResult<StoredDocument<unknown>>>;
   readonly resolve: (result: SdkResult<StoredDocument<unknown>>) => void;
   settled: boolean;
   onAbort: (() => void) | null;
 }
+
+type CallerGroup = [QueuedCaller, ...QueuedCaller[]];
 
 interface BatchBucket {
   readonly key: string;
@@ -112,7 +124,6 @@ interface BatchBucket {
   readonly select: readonly string[] | undefined;
   readonly cacheMode: ReadCacheMode;
   readonly bookmarkRaw: string | null;
-  readonly hasCacheLookup: boolean;
   readonly executeMany: BatchCallerSpec['executeMany'];
   readonly callers: QueuedCaller[];
   readonly uniqueIds: Set<string>;
@@ -283,9 +294,11 @@ export class ReadBatcher {
   readonly #preferGet: boolean;
   readonly #maxBatchSize: number;
   readonly #diagnostics: ReadDiagnostics;
+  readonly #transport: Transport;
   readonly #buckets = new Map<string, BatchBucket>();
 
-  constructor(options: ReadBatchingOptions, diagnostics: ReadDiagnostics) {
+  constructor(options: ReadBatchingOptions, diagnostics: ReadDiagnostics, transport: Transport) {
+    this.#transport = transport;
     this.#preferGet = options.preferGet === true;
     this.#windowMs = resolveWindowMs(options.windowMs);
     this.#maxBatchSize = resolveMaxBatchSize(options.maxBatchSize);
@@ -297,8 +310,8 @@ export class ReadBatcher {
       return Promise.resolve(fail(abortedError(spec.signal.reason)));
     }
     const key = [
-      spec.sessionRevision,
-      spec.authEpoch,
+      this.#transport.sessionRevision,
+      this.#transport.authEpoch,
       spec.documentsPath,
       spec.includeKey,
       spec.selectKey,
@@ -317,7 +330,6 @@ export class ReadBatcher {
         select: spec.select,
         cacheMode: spec.cacheMode,
         bookmarkRaw: spec.bookmarkRaw,
-        hasCacheLookup: spec.lookupCached !== null,
         executeMany: spec.executeMany,
         callers: [],
         uniqueIds: new Set<string>(),
@@ -333,7 +345,7 @@ export class ReadBatcher {
         id: spec.id,
         docPath: spec.docPath,
         signal: spec.signal,
-        lookupCached: spec.lookupCached,
+        routeKey: spec.routeKey,
         executeSingle: spec.executeSingle,
         resolve: resolve as (result: SdkResult<StoredDocument<unknown>>) => void,
         settled: false,
@@ -409,7 +421,7 @@ export class ReadBatcher {
     }
     this.#buckets.delete(bucket.key);
 
-    const byId = new Map<string, QueuedCaller[]>();
+    const byId = new Map<string, CallerGroup>();
     let activeCount = 0;
     for (const caller of bucket.callers) {
       if (caller.onAbort !== null && caller.signal !== undefined) {
@@ -424,40 +436,42 @@ export class ReadBatcher {
         continue;
       }
       activeCount++;
-      let group = byId.get(caller.id);
+      const group = byId.get(caller.id);
       if (group === undefined) {
-        group = [];
-        byId.set(caller.id, group);
+        byId.set(caller.id, [caller]);
+      } else {
+        group.push(caller);
       }
-      group.push(caller);
     }
     if (activeCount === 0) {
       return;
     }
     this.#diagnostics.recordLogicalRead(activeCount);
-    if (bucket.hasCacheLookup && bucket.bookmarkRaw === null && bucket.cacheMode === 'default' && byId.size > 1) {
+    if (this.#transport.hasReadCache && bucket.bookmarkRaw === null && bucket.cacheMode === 'default' && byId.size > 1) {
       void this.#dispatchWithCache(bucket, byId);
       return;
     }
     this.#dispatchGroups(bucket, byId);
   }
 
-  async #dispatchWithCache(bucket: BatchBucket, byId: Map<string, QueuedCaller[]>): Promise<void> {
-    const entries = [...byId.entries()];
-    const hits = await Promise.all(
-      entries.map(([, callers]) => {
-        const first = callers[0];
-        return first === undefined || first.lookupCached === null ? Promise.resolve(null) : first.lookupCached();
-      }),
-    );
-    const remaining = new Map<string, QueuedCaller[]>();
-    for (let index = 0; index < entries.length; index++) {
-      const [id, callers] = entries[index] as [string, QueuedCaller[]];
-      const first = callers[0];
-      if (first === undefined) {
-        continue;
+  async #dispatchWithCache(bucket: BatchBucket, byId: Map<string, CallerGroup>): Promise<void> {
+    const transport = this.#transport;
+    const { sessionRevision, authEpoch, writeGeneration } = transport;
+    const routes = Array.from(byId.values(), callers => callers[0].routeKey);
+    const hits = await transport.tryLookupCachedReads<StoredDocument<unknown>>(routes);
+    if (sessionRevision !== transport.sessionRevision || authEpoch !== transport.authEpoch) {
+      for (const callers of byId.values()) {
+        for (const caller of callers) settleCaller(caller, fail(abortedError(caller.signal?.reason)));
       }
-      const hit = hits[index] ?? null;
+      return;
+    }
+    const current = writeGeneration === transport.writeGeneration;
+    const remaining = new Map<string, QueuedCaller[]>();
+    let index = 0;
+    for (const [id, callers] of byId) {
+      const first = callers[0];
+      const hit = current ? hits?.[index] ?? null : null;
+      index++;
       if (hit !== null) {
         let delivered = 0;
         for (let i = 0; i < callers.length; i++) {
@@ -469,7 +483,7 @@ export class ReadBatcher {
             settleCaller(caller, fail(abortedError(caller.signal.reason)));
             continue;
           }
-          settleCaller(caller, ok(delivered === 0 ? hit.data : cloneDocument(hit.data)));
+          settleCaller(caller, ok(delivered === 0 ? hit : cloneDocument(hit)));
           delivered++;
         }
         if (delivered > 1) {
@@ -621,15 +635,16 @@ export class ReadBatcher {
 export function createReadBatcher(
   option: boolean | ReadBatchingOptions | undefined,
   diagnostics: ReadDiagnostics,
+  transport: Transport,
 ): ReadBatcher | null {
   if (option === false) {
     return null;
   }
   if (option === undefined || option === true) {
-    return new ReadBatcher({}, diagnostics);
+    return new ReadBatcher({}, diagnostics, transport);
   }
   if (option.enabled === false) {
     return null;
   }
-  return new ReadBatcher(option, diagnostics);
+  return new ReadBatcher(option, diagnostics, transport);
 }

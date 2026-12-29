@@ -144,7 +144,7 @@ export class Transport {
     this.#fetch = config.fetch ?? defaultFetch;
     this.#diagnostics = new ReadDiagnostics(config.diagnostics);
     this.#readCache = createReadCache(config.readCache, this.#diagnostics);
-    this.#batcher = createReadBatcher(config.readBatching, this.#diagnostics);
+    this.#batcher = createReadBatcher(config.readBatching, this.#diagnostics, this);
     const parsedHeaders = parseDefaultHeaders(config.headers, BOOKMARK_HEADER);
     this.#defaultHeaders = parsedHeaders.defaultHeaders;
     this.#hasDefaultHeaders = parsedHeaders.hasDefaultHeaders;
@@ -235,28 +235,23 @@ export class Transport {
     }
   }
 
-  async tryLookupCachedRead<T>(
-    routeKey: string,
-    path: string,
-    cacheMode: ReadCacheMode,
-  ): Promise<{ readonly data: T; readonly stale: boolean } | null> {
-    if (this.#pendingWrites > 0 || this.#readCache === null || cacheMode !== 'default' || this.activeBookmarkFor(path) !== null || this.#defaultIfNoneMatch) {
-      return null;
-    }
+  async tryLookupCachedReads<T>(routes: readonly string[]): Promise<readonly (T | null)[] | null> {
+    const cache = this.#readCache;
+    const first = routes[0];
+    if (this.#pendingWrites > 0 || cache === null || this.#defaultIfNoneMatch || first === undefined) return null;
     const generation = this.#writeGeneration;
     const scope = await this.#resolveCacheScope(undefined);
-    if (scope === null || generation !== this.#writeGeneration) {
-      return null;
-    }
-    const lookup = await this.#readCache.lookup<T>(scope.scopeHash, routeKey, cacheMode);
-    if (lookup.state !== 'hit' || generation !== this.#writeGeneration) {
-      return null;
-    }
-    this.#diagnostics.recordCacheHit(routeKey, lookup.stale, lookup.sizeBytes);
-    if (lookup.stale) {
-      this.#scheduleBackgroundRevalidation(routeKey, scope, lookup.etag, lookup.data, lookup.sizeBytes);
-    }
-    return { data: lookup.data, stale: lookup.stale };
+    if (scope === null || generation !== this.#writeGeneration) return null;
+    const hits = await Promise.all(routes.map(route => cache.lookup<T>(scope.scopeHash, route, 'default')));
+    if (generation !== this.#writeGeneration || this.activeBookmarkFor(first) !== null) return null;
+    return hits.map(lookup => {
+      if (lookup.state !== 'hit') return null;
+      this.#diagnostics.recordCacheHit(lookup.routeKey, lookup.stale, lookup.sizeBytes);
+      if (lookup.stale) {
+        this.#scheduleBackgroundRevalidation(lookup.routeKey, scope, lookup.etag, lookup.data, lookup.sizeBytes);
+      }
+      return lookup.data;
+    });
   }
 
   async storeDecomposedDocument(routeKey: string, data: unknown, meta: ReadCacheEntryMeta): Promise<void> {
@@ -472,10 +467,8 @@ export class Transport {
       this.#diagnostics.recordLogicalRead(1);
     }
 
-    const privatePost = spec.method === 'POST' && spec.options?.headers === undefined &&
-      !this.#auth.source && !!(this.#auth.apiKey || this.#auth.token) && !request.hasBookmark &&
-      !request.hasIfNoneMatch && !request.authOverride && typeof request.init.body === 'string' &&
-      !/"op":"now"/i.test(request.init.body);
+    const privatePost = spec.method === 'POST' && request.readRouteKey !== request.pathWithQuery &&
+      !this.#auth.source && !!(this.#auth.apiKey || this.#auth.token);
     let cacheContext: CacheWriteContext | null = null;
     let revalidation: RevalidationContext | null = null;
 
@@ -501,6 +494,9 @@ export class Transport {
           const lookup = await this.#readCache.lookup<T>(scope.scopeHash, request.readRouteKey, request.cacheMode);
           if (isAborted(external) || request.revision !== this.sessionRevision) {
             return fail(abortedError(external?.reason));
+          }
+          if (cacheContext.writeGeneration !== this.#writeGeneration) {
+            return this.#sendPrepared(spec, request, directMode, consume, null, null);
           }
           if (lookup.state === 'hit') {
             this.#diagnostics.recordCacheHit(request.readRouteKey, lookup.stale, lookup.sizeBytes);
@@ -608,16 +604,21 @@ export class Transport {
       );
       const result = outcome.result;
       if (result.ok) {
-        if (this.#readCache !== null && outcome.responseHeaders !== null) {
-          await finalizeReadCacheSuccess(
-            this.#readCache, this.#diagnostics, spec, request,
-            request.revision === this.sessionRevision && this.#authEpoch === authEpoch,
-            this.#writeGeneration, cacheContext, revalidation, outcome.responseHeaders,
-            outcome.responseStatus, outcome.notModified, result.data, usedEdgeTokenExpiresAtMs,
-          );
-        } else if (spec.onCacheMeta !== undefined) {
-          spec.onCacheMeta(null);
-        }
+        await finalizeReadCacheSuccess(
+          this.#readCache,
+          this.#diagnostics,
+          spec,
+          request,
+          request.revision === this.sessionRevision && this.#authEpoch === authEpoch,
+          this,
+          cacheContext,
+          revalidation,
+          outcome.responseHeaders,
+          outcome.responseStatus,
+          outcome.notModified,
+          result.data,
+          usedEdgeTokenExpiresAtMs,
+        );
         return result;
       }
       const error = result.error.kind === 'network' || result.error.kind === 'timeout'

@@ -88,19 +88,26 @@ pub fn Collection.insert<T: std.Json>(c: Collection<T>, data: T) -> Document<T> 
     fetch<Document<T>>(c.post_call("/documents", object_json(data, "The document")?, false)?)?
 }
 
-pub fn Collection.get<T: std.Json>(c: Collection<T>, id: str) -> Document<T> needs { Api } fails { Error } {
-    fetch<Document<T>>(Call { method: .Get, path: c.document_path(id)?, scope: c.database.scope(), idempotent: true, edge_read: true })?
+pub fn Collection.get<T: std.Json>(c: Collection<T>, id: str, select: Vec<str> = []) -> Document<T> needs { Api } fails { Error } {
+    let query = ""
+    if select.len() > 0 {
+        for field in select {
+            if !simple_field(field) { fail invalid("validation_error", "select takes non-empty field names without commas or surrounding spaces.") }
+        }
+        push_param(mut query, "select", std.text.join(select, ","))
+    }
+    fetch<Document<T>>(Call { method: .Get, path: c.document_path(id)?, query, scope: c.database.scope(), idempotent: true, edge_read: true })?
 }
 
-pub fn Collection.find<T: std.Json>(c: Collection<T>, id: str) -> Option<Document<T>> needs { Api } fails { Error } {
-    let answer = try c.get(id)
+pub fn Collection.find<T: std.Json>(c: Collection<T>, id: str, select: Vec<str> = []) -> Option<Document<T>> needs { Api } fails { Error } {
+    let answer = try c.get(id, select)
     match move answer {
         .Ok(doc) => .Some(doc)
         .Err(err) => if err.code == "document_not_found" { .None } else { fail err }
     }
 }
 
-pub fn Collection.get_many<T: std.Json>(c: Collection<T>, ids: Vec<str>) -> Vec<Document<T>> needs { Api } fails { Error } {
+pub fn Collection.get_many<T: std.Json>(c: Collection<T>, ids: Vec<str>, select: Vec<str> = []) -> Vec<Document<T>> needs { Api } fails { Error } {
     if ids.len() == 0 { return [] }
     let seen: Set<str> = Set.new()
     let unique: Vec<str> = []
@@ -111,8 +118,15 @@ pub fn Collection.get_many<T: std.Json>(c: Collection<T>, ids: Vec<str>) -> Vec<
         }
     }
     if unique.len() > MAX_GET_MANY { fail invalid("validation_error", "get_many accepts at most $MAX_GET_MANY ids.") }
+    if single_lookup(ids, select) {
+        let doc = c.find(ids[0], select)?
+        return match move doc {
+            .Some(found) => [found]
+            .None => []
+        }
+    }
     let count = unique.len()
-    let page = c.query().filter(Filter.any_of("id", unique)).limit(count).include_total(false).run()?
+    let page = c.query().filter(Filter.any_of("id", unique)).select(select).limit(count).include_total(false).run()?
     move page.items
 }
 

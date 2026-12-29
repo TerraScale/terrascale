@@ -264,6 +264,18 @@ func (c *Collection[T]) Get(ctx context.Context, id string, opts *GetOptions) (*
 
 const MaxGetManyIDs = 500
 
+func documentName(value string) bool {
+	if len(value) == 0 || len(value) > 128 {
+		return false
+	}
+	for _, ch := range value {
+		if !(ch >= 'a' && ch <= 'z' || ch >= 'A' && ch <= 'Z' || ch >= '0' && ch <= '9' || ch == '_' || ch == '-') {
+			return false
+		}
+	}
+	return true
+}
+
 func (c *Collection[T]) GetMany(ctx context.Context, ids []string, opts *GetOptions) ([]*StoredDocument[T], error) {
 	if len(ids) > MaxGetManyIDs {
 		return nil, validationError("GetMany accepts up to " + strconv.Itoa(MaxGetManyIDs) + " non-empty document IDs.")
@@ -285,6 +297,20 @@ func (c *Collection[T]) GetMany(ctx context.Context, ids []string, opts *GetOpti
 		}
 	}
 	slices.Sort(keys)
+	if len(keys) == 1 && documentName(keys[0]) && (opts == nil || len(opts.Include) == 0 &&
+		len(opts.Select) <= 8 && !slices.ContainsFunc(opts.Select, func(field string) bool { return !documentName(field) })) {
+		doc, err := c.Get(ctx, keys[0], opts)
+		if err != nil {
+			if failure, ok := AsSdkError(err); !ok || failure.Status != http.StatusNotFound || failure.Code != CodeDocumentNotFound {
+				return nil, err
+			}
+		}
+		results := make([]*StoredDocument[T], len(ids))
+		for i := range results {
+			results[i] = doc
+		}
+		return results, nil
+	}
 	values := make([]any, len(keys))
 	for i, k := range keys {
 		values[i] = k

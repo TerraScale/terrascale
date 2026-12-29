@@ -19,12 +19,11 @@ public sealed partial class TieredStorageService
     private enum BlockKind { Data, Directory, WholeSnapshot }
 
     private const string DocumentSuffix = ".points";
-    private readonly BoundedLruCache<byte[]> _blocks = new(16 * 1024 * 1024, static bytes => Math.Max(4096, bytes.Length));
+    private readonly SnapshotBlockCache _blocks = new();
     private readonly BoundedLruCache<bool> _independentDeletes = new(1024);
     private readonly SemaphoreSlim _coldReads = new(8);
     private sealed record ReadIndex(DatabaseStorageState State, SnapshotRanges? Ranges, ColdDocumentIndex? Documents);
     private readonly SnapshotMetadataCache _metadata;
-    private readonly BoundedLruCache<SnapshotNavigation?> _navigation = new(8 * 1024 * 1024, static pages => pages?.Length ?? 4096);
     private readonly BoundedLruCache<ReadIndex> _indexedSnapshots = new(1024);
     private readonly KeyedGatePool _fetchGates = new();
 
@@ -59,13 +58,13 @@ public sealed partial class TieredStorageService
         await _coldReads.WaitAsync(token);
         try
         {
+            var catalogKey = $"{key}:{state.RawSha256}";
             var single = FitsSingleBlock(state);
             var index = single ? null : await GetIndexAsync(state, key, token);
             if (single)
             {
                 var block = new SnapshotBlock(0, (int)state.CompressedBytes, (int)state.RawBytes, state.RawSha256);
-                var data = await ReadBlockAsync(key, block, state.CompressedBytes, token, BlockKind.WholeSnapshot);
-                if (data is null)
+                if (await ReadBlockAsync(key, block, state.CompressedBytes, token, BlockKind.WholeSnapshot) is not { } data)
                 {
                     return null;
                 }
@@ -73,14 +72,15 @@ public sealed partial class TieredStorageService
                 result = await _engine.ReadSnapshotAsync(request, state.RawBytes, state.RestoreEpoch,
                     (offset, raw, compressed, ct) => ValueTask.FromResult<SnapshotSegment?>(
                         offset == 0 ? new SnapshotSegment(0, data, block.Length) : null),
-                    independent => _independentDeletes.Set(key, independent), token);
+                    independent => _independentDeletes.Set(key, independent), token, snapshotKey: catalogKey);
             }
             else if (index?.Ranges is { } ranges && ranges.HasValidRoot(state.CompressedBytes))
             {
+                using var buffers = request.Operation is ColdDocumentLookup ? new SnapshotReadBuffers() : null;
                 result = await _engine.ReadSnapshotAsync(request, state.RawBytes, state.RestoreEpoch,
-                    (offset, raw, compressed, ct) => ReadFrameAsync(state, ranges, offset, raw, compressed, ct),
+                    (offset, raw, compressed, ct) => ReadFrameAsync(state, ranges, offset, raw, compressed, buffers, ct),
                     independent => _independentDeletes.Set(key, independent), token,
-                    await GetNavigationAsync(state, key, token));
+                    await GetNavigationAsync(state, catalogKey, token), catalogKey);
             }
             else if (request.Operation is ColdDocumentLookup { Include: not { Count: > 0 } } lookup
                 && index?.Documents is { Levels: >= 1 and <= 6, Root: { } root } legacyIndex
@@ -138,19 +138,19 @@ public sealed partial class TieredStorageService
 
     private async ValueTask<SnapshotNavigation?> GetNavigationAsync(DatabaseStorageState state, string key, CancellationToken token)
     {
-        if (_navigation.TryGet(key, out var pages))
+        if (_engine.TryGetSnapshotNavigation(key, out var pages))
         {
             return pages;
         }
 
         using var lease = await _fetchGates.AcquireAsync(key, token);
-        if (_navigation.TryGet(key, out pages))
+        if (_engine.TryGetSnapshotNavigation(key, out pages))
         {
             return pages;
         }
 
         var local = await _metadata.ReadNavigationAsync(state, token);
-        _navigation.Set(key, local);
+        _engine.RememberSnapshotNavigation(key, local);
         return local;
     }
 
@@ -208,7 +208,8 @@ public sealed partial class TieredStorageService
     }
 
     private async ValueTask<SnapshotSegment?> ReadFrameAsync(
-        DatabaseStorageState state, SnapshotRanges ranges, long offset, int remainingRaw, int remainingCompressed, CancellationToken token)
+        DatabaseStorageState state, SnapshotRanges ranges, long offset, int remainingRaw, int remainingCompressed,
+        SnapshotReadBuffers? buffers, CancellationToken token)
     {
         long start = 0;
         var end = state.RawBytes;
@@ -237,9 +238,9 @@ public sealed partial class TieredStorageService
                 return null;
             }
 
-            var page = level == ranges.Levels - 1 && ranges.InlineDirectory is { } inline
+            ReadOnlyMemory<byte>? page = level == ranges.Levels - 1 && ranges.InlineDirectory is { } inline
                 ? inline : await ReadBlockAsync(key, block, state.CompressedBytes, token, BlockKind.Directory);
-            if (page is null || ranges.Child(page, level, offset, ref start, ref end) is not { } child || child.Length <= 0
+            if (page is null || ranges.Child(page.Value.Span, level, offset, ref start, ref end) is not { } child || child.Length <= 0
                 || child.Offset > block.Offset - child.Length)
             {
                 return null;
@@ -250,7 +251,7 @@ public sealed partial class TieredStorageService
 
         return block.RawLength == end - start && block.RawLength <= SnapshotRanges.FrameSize && block.RawLength <= remainingRaw
             && block.Length <= remainingCompressed
-            && await ReadBlockAsync(key, block, state.CompressedBytes, token) is { } data
+            && await ReadBlockAsync(key, block, state.CompressedBytes, token, buffers: buffers) is { } data
             && data.Length == block.RawLength ? new SnapshotSegment(start, data, block.Length) : null;
     }
 
@@ -262,7 +263,7 @@ public sealed partial class TieredStorageService
         for (var level = 0; level < index.Levels; level++)
         {
             if (await ReadBlockAsync(key, block, total, token) is not { } page
-                || JsonSerializer.Deserialize<ColdEntry[]>(page, ServerJson.Options) is not { Length: > 0 and <= 128 } entries)
+                || JsonSerializer.Deserialize<ColdEntry[]>(page.Span, ServerJson.Options) is not { Length: > 0 and <= 128 } entries)
             {
                 return null;
             }
@@ -298,7 +299,7 @@ public sealed partial class TieredStorageService
         }
 
         return await ReadBlockAsync(key, block, total, token) is { } data
-            ? FindDocument(data, collection, id)
+            ? FindDocument(data.Span, collection, id)
             : null;
     }
 
@@ -332,8 +333,9 @@ public sealed partial class TieredStorageService
         return new DocumentNotFound(collection, id);
     }
 
-    private async ValueTask<byte[]?> ReadBlockAsync(
-        string key, SnapshotBlock block, long total, CancellationToken token, BlockKind kind = BlockKind.Data)
+    private async ValueTask<ReadOnlyMemory<byte>?> ReadBlockAsync(
+        string key, SnapshotBlock block, long total, CancellationToken token, BlockKind kind = BlockKind.Data,
+        SnapshotReadBuffers? buffers = null)
     {
         if (block.RawLength is < 0 or > 8 * 1024 * 1024 || block.Length < 1
             || block.Length > Compressor.GetCompressBound(block.RawLength) || block.Offset < 0
@@ -343,13 +345,13 @@ public sealed partial class TieredStorageService
         }
 
         var cacheKey = BlockCacheKey(key, block);
-        if (_blocks.TryGet(cacheKey, out var cached))
+        if (_blocks.TryGet(cacheKey, block.RawLength, decode: false, buffers, out var cached))
         {
             return cached;
         }
 
         using var fetch = await _fetchGates.AcquireAsync(cacheKey, token);
-        if (_blocks.TryGet(cacheKey, out cached))
+        if (_blocks.TryGet(cacheKey, block.RawLength, decode: true, buffers, out cached))
         {
             return cached;
         }
@@ -360,7 +362,7 @@ public sealed partial class TieredStorageService
             var decoded = GC.AllocateUninitializedArray<byte>(block.RawLength);
             if (SnapshotStreamCodec.TryDecodeBlock(local, decoded))
             {
-                _blocks.Set(cacheKey, decoded);
+                _blocks.SetVerified(cacheKey, decoded);
                 return decoded;
             }
         }
@@ -379,19 +381,24 @@ public sealed partial class TieredStorageService
         }
 
         var compressed = ArrayPool<byte>.Shared.Rent(block.Length);
-        byte[] bytes;
         try
         {
             await reader.Content.ReadExactlyAsync(compressed.AsMemory(0, block.Length), token);
             var data = compressed.AsSpan(0, block.Length);
-            if (kind != BlockKind.WholeSnapshot && Convert.ToHexStringLower(SHA256.HashData(data)) != block.Sha256)
+            if (kind == BlockKind.WholeSnapshot)
             {
-                return null;
+                var bytes = GC.AllocateUninitializedArray<byte>(block.RawLength);
+                if (!SnapshotStreamCodec.TryDecodeBlock(data, bytes) || Convert.ToHexStringLower(SHA256.HashData(bytes)) != block.Sha256)
+                {
+                    return null;
+                }
+
+                _blocks.SetVerified(cacheKey, bytes, data);
+                return bytes;
             }
 
-            bytes = GC.AllocateUninitializedArray<byte>(block.RawLength);
-            if (!SnapshotStreamCodec.TryDecodeBlock(data, bytes)
-                || (kind == BlockKind.WholeSnapshot && Convert.ToHexStringLower(SHA256.HashData(bytes)) != block.Sha256))
+            if (Convert.ToHexStringLower(SHA256.HashData(data)) != block.Sha256
+                || _blocks.DecodeAndStore(cacheKey, data, block.RawLength, buffers) is not { } decoded)
             {
                 return null;
             }
@@ -400,18 +407,13 @@ public sealed partial class TieredStorageService
             {
                 await _metadata.SaveDirectoryAsync(block.Sha256, compressed.AsMemory(0, block.Length));
             }
+
+            return decoded;
         }
         finally
         {
             ArrayPool<byte>.Shared.Return(compressed);
         }
-
-        if (bytes.Length <= SnapshotRanges.FrameSize)
-        {
-            _blocks.Set(cacheKey, bytes);
-        }
-
-        return bytes;
     }
 
     [LoggerMessage(EventId = 7445, Level = LogLevel.Warning, Message = "Cold document index unavailable, using the database snapshot")]

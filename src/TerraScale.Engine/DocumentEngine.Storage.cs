@@ -633,9 +633,7 @@ public sealed partial class DocumentEngine
         string id,
         ProjectedSelectPlan? projection)
     {
-        var sql = projection is null
-            ? compiled.SelectByIdPositionalSql
-            : $"SELECT {DocumentCodec.BuildProjectedSelectColumns(projection, "t0")} FROM {compiled.QuotedTable} t0 WHERE t0.id = ?1 LIMIT 1;";
+        var sql = DocumentCodec.SelectByIdSql(compiled, projection);
         if (SqliteRaw.RentStatement(db, state, sql, out var lease, skipClearBindings: true) is { } prepErr)
         {
             return new StorageFailure(SqliteRaw.ExtractErrorDetail(prepErr));

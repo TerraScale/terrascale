@@ -50,7 +50,7 @@ public static class DocsCatalog
             "Free repeat reads",
             "Free Repeat Reads & Edge Read CDN — TerraScale Docs",
             "Database engine",
-            "Serve identical GET reads at $0 from the hosted Free Read CDN with 60s fresh caching, 300s stale-while-revalidate, hit verification and billing math.",
+            "Verify free CDN hits, count origin reads and check the 300-second freshness window and 60-second background refresh window.",
             typeof(FreeReadsPage)),
         new(
             "realtime",

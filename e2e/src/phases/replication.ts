@@ -17,7 +17,8 @@ import { upgradeToPro } from "./files-billing.ts";
 import { removedTenantCount, tenantsBadge } from "./tenant-count.ts";
 import { renamedInEveryRegion } from "./tenant-rename.ts";
 import { keyChangeAcrossNodes } from "./tenant-keys.ts";
-import { serverLimits, PLATFORM_OWNER_EMAIL, reservePorts, resolveDotnetRoot, resolveServerBinary, startLimitMs } from "../server.ts";
+import { serverFeatures, serverLimits, PLATFORM_OWNER_EMAIL, reservePorts, resolveDotnetRoot, resolveServerBinary, startLimitMs } from "../server.ts";
+import { checkProxiedRead } from "./read-cdn.ts";
 import { SseStream } from "../sse.ts";
 
 const peerHeader = "x-terrascale-peer-secret";
@@ -100,6 +101,7 @@ async function runReplication(root: string, nodes: ClusterNode[], step: Step): P
     TS_STRIPE_PRICE_PRO: serverLimits.stripeProPriceId,
     TS_MASTER_KEY_FILE: writeSecret("master_key", masterKey),
     TS_PEER_SECRET_FILE: writeSecret("peer_secret", peerSecret),
+    TS_EDGE_READ_SIGNING_KEY: serverFeatures.edgeReadSigningKey,
     TS_REPLICATION_INTERVAL_MS: "250", TS_REGION_PROXY_READ_LIMIT_MS: "4000",
     TS_INTERNAL_BIND: "127.0.0.1",
     TS_PEERS_FILE: peersFile,
@@ -640,29 +642,26 @@ async function runReplication(root: string, nodes: ClusterNode[], step: Step): P
 
     const listed = await sdk.projects.listDatabases(projectId);
     ok(listed.ok, `SDK listDatabases failed: ${listed.ok ? "" : listed.error.message}`);
-    const gruOnlyMeta = listed.data.find((db) => db.name === "gru_only");
-    const mainMeta = listed.data.find((db) => db.name === "main");
-    equal(gruOnlyMeta?.regions, ["gru"], "listDatabases exposes gru_only regions");
-    equal(mainMeta?.regions, ["fra", "gru"], "listDatabases exposes default global regions for main");
+    equal(listed.data.find(db => db.name === "gru_only")?.regions, ["gru"], "listDatabases exposes gru_only regions");
+    equal(listed.data.find(db => db.name === "main")?.regions, ["fra", "gru"], "listDatabases exposes default global regions for main");
 
     const gruOnlyBase = `${projectBase}/databases/gru_only`;
     const colRes = await h2.post(`${gruOnlyBase}/collections`, { name: "records", mode: "Schemaless" }, { token });
     expectJson(colRes, 201, "create collection via wrong-region node fra-1");
     equal(colRes.headers.get(regionsHeader), "gru", "proxied collection create carries X-TerraScale-Regions: gru");
 
-    const writeRes = await h2.post(`${gruOnlyBase}/collections/records/documents`, { id: "br_1", country: "BR" }, { token });
+    const writeRes = await h2.post(`${gruOnlyBase}/collections/records/documents`, { id: "br_1", country: "BR", text: "shipping ".repeat(180) }, { token });
     expectJson(writeRes, 201, "write document via wrong-region node fra-1"); equal(writeRes.headers.get(regionsHeader), "gru", "proxied write carries X-TerraScale-Regions: gru");
     await slowWriteThroughOtherRegion(n2.url, gruOnlyBase, token, h1);
 
     const readRes = await h2.get(`${gruOnlyBase}/collections/records/documents/br_1`, { token });
-    const readDoc = expectJson(readRes, 200, "read document via wrong-region node fra-1");
-    equal(obj(readDoc["data"], "br_1.data")["country"], "BR", "proxied read returns document data");
+    equal(obj(expectJson(readRes, 200, "read via fra-1")["data"], "br_1.data")["country"], "BR", "proxied read returns document data");
     equal(readRes.headers.get(regionsHeader), "gru", "proxied read carries X-TerraScale-Regions: gru");
     ok((readRes.headers.get("cache-control") ?? "").includes("no-store"), "proxied wrong-region read sets no-store");
+    await checkProxiedRead(h2, projectId, `${gruOnlyBase}/collections/records/documents/br_1`);
 
     const detailsRes = await h2.get(gruOnlyBase, { token });
-    const details = expectJson(detailsRes, 200, "GET database via wrong-region node fra-1");
-    equal(details["regions"], ["gru"], "GET database exposes regions");
+    equal(expectJson(detailsRes, 200, "GET via fra-1")["regions"], ["gru"], "GET database exposes regions");
     equal(detailsRes.headers.get(regionsHeader), "gru", "proxied GET database carries X-TerraScale-Regions: gru");
 
     sdkCalls.length = 0;

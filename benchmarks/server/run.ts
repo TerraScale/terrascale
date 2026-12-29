@@ -5,9 +5,11 @@ import path from "node:path";
 import { spawnSync } from "node:child_process";
 import { parseArgs } from "node:util";
 import { Api } from "./lib/client.ts";
+import { coldReadCosts } from "./lib/cold-read-cost.ts";
 import { loads } from "./lib/loads.ts";
 import { measure, median, type Result } from "./lib/measure.ts";
 import { freePorts, ServerNode } from "./lib/node.ts";
+import { readCosts, warmReadCosts } from "./lib/read-cost.ts";
 import { billing, seedData, type Seed } from "./lib/seed.ts";
 import { consolePages, firstRequests, idle, liveFanout, readsBesideScans, replicatedReads, type Idle } from "./lib/special.ts";
 
@@ -36,7 +38,14 @@ type Cluster = { readonly nodes: readonly ServerNode[]; readonly work: string };
 const nodeCount = Number(values.nodes);
 const names = ["gru-1", "fra-1"].slice(0, nodeCount);
 const only = values.only.split(",").filter((name) => name.length > 0);
+const originRun = only.some(name => name === "read_cost" || name.startsWith("read_cost_"));
+const cdnRun = only.some(name => name === "cdn_fill" || name.startsWith("cdn_fill_"));
+if (originRun && cdnRun) throw new Error("Run read_cost and cdn_fill separately so each starts with an empty response cache");
+const coldRun = only.includes("cold_read_cost");
+const warmRun = only.includes("warm_read_cost");
+if ((coldRun || warmRun) && (nodeCount !== 1 || only.length !== 1)) throw new Error("Run each warm or cold read workload alone on one local node");
 const scale = Number(values.scale);
+if ((originRun || cdnRun || coldRun || warmRun) && (!Number.isFinite(scale) || scale <= 0)) throw new Error("Use a positive --scale");
 const wants = (...keys: readonly string[]): boolean => only.length === 0 || only.some((name) => keys.some((key) => key === name || key.startsWith(`${name}_`)));
 
 const parseServer = (value: string): { readonly label: string; readonly binary: string } => {
@@ -141,20 +150,53 @@ async function ensureSeed(binary: string): Promise<string> {
   return directory;
 }
 
-async function round(label: string, binary: string, seedDirectory: string): Promise<Round> {
+async function startRound(label: string, binary: string, seedDirectory: string) {
   const work = fs.mkdtempSync(path.join(os.tmpdir(), "ts-server-bench-"));
-  spawnSync("cp", ["-a", "--reflink=auto", `${seedDirectory}/.`, work]);
-  const seed = JSON.parse(fs.readFileSync(path.join(work, "seed.json"), "utf8")) as Seed;
-  const current = await cluster(binary, work, {});
-  const results: Result[] = [];
-  const node = current.nodes[0] as ServerNode;
-  const report = (result: Result): void => {
-    results.push(result);
-    console.log(`  ${label.padEnd(10)} ${result.name.padEnd(30)} p50 ${result.p50Ms.toFixed(3).padStart(9)}ms  p99 ${result.p99Ms.toFixed(3).padStart(9)}ms  ${result.instructions.toFixed(0).padStart(12)} instr  ${result.cpuUs.toFixed(0).padStart(8)}us cpu  ${(result.allocated / 1_024).toFixed(1).padStart(9)}KB  gc ${result.pauseMsPerSecond.toFixed(1)}ms/s  jit ${result.jitted}  ${result.digest}`);
+  let started: Cluster | undefined;
+  const cleanup = async () => {
+    if (started !== undefined) await stopAll(started);
+    fs.rmSync(work, { recursive: true, force: true });
   };
   try {
+    const copy = spawnSync("cp", ["-a", "--reflink=auto", `${seedDirectory}/.`, work]);
+    if (copy.status !== 0) throw copy.error ?? new Error(copy.stderr.toString());
+    const seed = JSON.parse(fs.readFileSync(path.join(work, "seed.json"), "utf8")) as Seed;
+    const current = await cluster(binary, work, cdnRun ? { TS_EDGE_READ_SIGNING_KEY: randomBytes(32).toString("hex") } : {});
+    started = current;
+    const node = current.nodes[0]!;
     const [startMs] = await startAll(current);
     const booted = await node.snapshot();
+    const stats = async (idle: Idle | undefined): Promise<Extra> => ({
+      startMs: startMs ?? 0,
+      startInstructions: booted.instructions,
+      startCpuMs: booted.userMs + booted.systemMs,
+      liveHeap: (await node.snapshot(true)).heap,
+      resident: node.residentBytes(),
+      idle,
+    });
+    return { label, current, node, seed, stats, cleanup };
+  } catch (error) {
+    await cleanup();
+    throw error;
+  }
+}
+
+async function round(label: string, binary: string, seedDirectory: string): Promise<Round> {
+  const { current, node, seed, stats, cleanup } = await startRound(label, binary, seedDirectory);
+  const results: Result[] = [];
+  const report = (result: Result): void => {
+    results.push(result);
+    console.log(`  ${label.padEnd(10)} ${result.name.padEnd(30)} p50 ${result.p50Ms.toFixed(3).padStart(9)}ms  p99 ${result.p99Ms.toFixed(3).padStart(9)}ms  ${result.instructions.toFixed(0).padStart(12)} instr  ${result.cpuUs.toFixed(0).padStart(8)}us cpu  ${(result.allocated / 1_024).toFixed(1).padStart(9)}KB  gc ${result.pauseMsPerSecond.toFixed(1)}ms/s  jit ${result.jitted}  ${result.responseBytes === undefined ? "" : `${result.responseBytes.toFixed(0)} response B  `}${result.digest}`);
+  };
+  try {
+    if (originRun || cdnRun) {
+      for (const load of await readCosts(node.url, seed, cdnRun, scale)) {
+        if (wants(load.name)) report(await measure(node.url, current.nodes, load));
+      }
+    }
+    if (coldRun) {
+      for (const result of await coldReadCosts(node, seed, scale)) report(result);
+    }
     if (wants("first_request")) {
       report(await firstRequests(node, seed));
     }
@@ -180,26 +222,12 @@ async function round(label: string, binary: string, seedDirectory: string): Prom
       }
     }
     const settled = wants("idle") ? await idle(node, 12) : undefined;
-    const collected = await node.snapshot(true);
-    return {
-      server: label,
-      nodes: nodeCount,
-      results,
-      extra: {
-        startMs: startMs ?? 0,
-        startInstructions: booted.instructions,
-        startCpuMs: booted.userMs + booted.systemMs,
-        liveHeap: collected.heap,
-        resident: node.residentBytes(),
-        idle: settled,
-      },
-    };
+    return { server: label, nodes: nodeCount, results, extra: await stats(settled) };
   } catch (error) {
     console.error(node.log());
     throw error;
   } finally {
-    await stopAll(current);
-    fs.rmSync(work, { recursive: true, force: true });
+    await cleanup();
   }
 }
 
@@ -222,7 +250,11 @@ function printTable(all: readonly Round[], labels: readonly string[]): void {
     for (const label of labels) {
       const found = pick(label, name);
       if (found.length > 0) {
-        console.log(`  ${label.padEnd(12)}${metrics.map(([title, value, digits]) => `${title} ${spread(found.map(value), digits)}`).join(" | ")}${found[0]?.digest ? ` | ${[...new Set(found.map((result) => result.digest))].join(",")}` : ""}`);
+        const response = found.flatMap(result => result.responseBytes === undefined ? [] : [result.responseBytes]);
+        const opens = found.flatMap(result => result.snapshotOpens === undefined ? [] : [result.snapshotOpens]);
+        const transfer = (response.length === 0 ? "" : ` | response B/op ${spread(response, 0)}`)
+          + (opens.length === 0 ? "" : ` | snapshot opens ${spread(opens, 0)}`);
+        console.log(`  ${label.padEnd(12)}${metrics.map(([title, value, digits]) => `${title} ${spread(found.map(value), digits)}`).join(" | ")}${transfer}${found[0]?.digest ? ` | ${[...new Set(found.map((result) => result.digest))].join(",")}` : ""}`);
       }
     }
   }
@@ -242,15 +274,40 @@ if (first === undefined) {
 const seedDirectory = await ensureSeed(first.binary);
 if (!values["seed-only"]) {
   const all: Round[] = [];
-  for (let number = 0; number < Number(values.rounds); number++) {
-    const order = number % 2 === 0 ? servers : [...servers].reverse();
-    for (const { label, binary } of order) {
-      console.log(`round ${number + 1} ${label}`);
-      all.push(await round(label, binary, seedDirectory));
+  if (warmRun) {
+    const live: Awaited<ReturnType<typeof startRound>>[] = [];
+    try {
+      for (const { label, binary } of servers) live.push(await startRound(label, binary, seedDirectory));
+      const samples = await warmReadCosts(live, Number(values.rounds), scale);
+      for (const [server, rounds] of samples) {
+        const extra = await server.stats(undefined);
+        for (const results of rounds) all.push({ server: server.label, nodes: nodeCount, results, extra });
+      }
+    } finally {
+      await Promise.all(live.map(server => server.cleanup()));
+    }
+  } else {
+    for (let number = 0; number < Number(values.rounds); number++) {
+      const order = number % 2 === 0 ? servers : [...servers].reverse();
+      for (const { label, binary } of order) {
+        console.log(`round ${number + 1} ${label}`);
+        all.push(await round(label, binary, seedDirectory));
+      }
     }
   }
   printTable(all, servers.map((server) => server.label));
   if (values.out.length > 0) {
     fs.writeFileSync(values.out, `${JSON.stringify({ takenAt: new Date().toISOString(), cpu: os.cpus()[0]?.model, load: os.loadavg(), rounds: all }, null, 1)}\n`);
+  }
+  if (originRun || cdnRun || coldRun) {
+    const digests = new Map<string, string>();
+    for (const { results } of all) {
+      for (const { name, digest } of results) {
+        if (!/^(read_cost|cdn_fill|cold_read_cost)_/.test(name)) continue;
+        if (digests.has(name) && digests.get(name) !== digest) throw new Error(`${name} returned different decoded responses`);
+        digests.set(name, digest);
+      }
+    }
+    if (digests.size === 0) throw new Error("No matching read workload");
   }
 }

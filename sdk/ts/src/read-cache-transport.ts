@@ -100,7 +100,7 @@ export async function finalizeReadCacheSuccess(
   spec: CallSpec,
   request: PreparedRequest,
   sameSession: boolean,
-  currentWriteGeneration: number,
+  transport: { readonly writeGeneration: number },
   cacheContext: CacheWriteContext | null,
   revalidation: RevalidationContext | null,
   responseHeaders: Headers | null,
@@ -119,7 +119,7 @@ export async function finalizeReadCacheSuccess(
 
   if (notModified && revalidation !== null) {
     diagnostics.recordCacheRevalidation(revalidation.routeKey, true, revalidation.sizeBytes);
-    if (sameSession && currentWriteGeneration === revalidation.writeGeneration) {
+    if (sameSession && transport.writeGeneration === revalidation.writeGeneration) {
       await cache.refreshOnNotModified(
         revalidation.scopeHash,
         revalidation.routeKey,
@@ -127,6 +127,8 @@ export async function finalizeReadCacheSuccess(
         revalidation.etag,
         responseHeaders,
         minExpiry(revalidation.maxExpiresAtMs, tokenBoundMs),
+        undefined,
+        () => transport.writeGeneration !== revalidation.writeGeneration,
       );
     }
     spec.onCacheMeta?.(null);
@@ -141,7 +143,7 @@ export async function finalizeReadCacheSuccess(
     cacheContext === null ||
     responseStatus !== 200 ||
     !sameSession ||
-    currentWriteGeneration !== cacheContext.writeGeneration
+    transport.writeGeneration !== cacheContext.writeGeneration
   ) {
     spec.onCacheMeta?.(null);
     return;
@@ -156,6 +158,7 @@ export async function finalizeReadCacheSuccess(
     cacheContext.writeGeneration,
     undefined,
     request.revision,
+    () => transport.writeGeneration !== cacheContext.writeGeneration,
   );
   spec.onCacheMeta?.(meta);
 }
