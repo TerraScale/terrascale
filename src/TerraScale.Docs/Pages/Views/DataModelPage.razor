@@ -49,7 +49,7 @@
     <li>Keys limited by tenant type or external ID prefix stay, because they also match tenants created later, including a new one with the same external ID.</li>
     <li>App users keep their accounts and what they have in other tenants. An app user whose personal tenant was deleted gets a new, empty one at the next sign-in while <code>personalDatabases</code> is on.</li>
     <li>The type and external ID are free at once. Creating the tenant again gives it a new ID, so an old key, token or stored ID never reaches the new tenant.</li>
-    <li>A repeated call answers <code>404 tenant_not_found</code>. After a lost answer, repeat the call and treat that code as deleted. Check the code, not only the status.</li>
+    <li>A repeated call answers <code>404 tenant_not_found</code>. After a lost answer, repeat the call and treat that code as deleted. Check the code, not only the status. If a delete ends without an answer or with <code>503</code>, repeat it: some keys may already be revoked.</li>
     <li>Do not rename a tenant while you delete it. <code>POST /projects/{projectId}/tenants</code> creates the tenant when it is missing, so a rename that arrives after the delete creates a new, empty tenant.</li>
     <li>It needs a project admin session or an API key with <code>tenancy:manage</code> and <code>all</code> tenants. A key limited to chosen tenants gets <code>403 tenant_access_limited</code>.</li>
 </ul>

@@ -44,6 +44,8 @@ public sealed record TenantAuthorityCommand(
     SchemaTemplateRequest? Schema = null)
 {
     public long? SystemSinceSeq { get; init; }
+
+    public bool KnowsLaterTenantIds { get; init; }
 }
 
 public sealed record TenantAuthorityLimit(string Resource, string PlanSlug, long Limit, long Used);

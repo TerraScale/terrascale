@@ -51,6 +51,8 @@ public sealed class TenantCatalog(
 {
     private const string RegionsResource = "regions_per_database";
 
+    internal static readonly SystemConflict RequiredTenantDeleted = new("The tenant this API key reaches was deleted. The key cannot create a new one.");
+
     private sealed record Reserved(TenantInfo? Tenant, IReadOnlyList<DatabaseInfo> Databases);
 
     private sealed record RegionPlan(IReadOnlyList<string> Regions);
@@ -289,7 +291,7 @@ public sealed class TenantCatalog(
         };
 
     private TenantAuthorityCommand Command(string kind, ProjectInfo project, string authorityNode, TenantAuditActor actor) =>
-        new(kind, project.Id, authorityNode, config.Region, actor);
+        new(kind, project.Id, authorityNode, config.Region, actor) { KnowsLaterTenantIds = true };
 
     private async ValueTask<TenantDatabaseRoutedOutcome> ProvisionDatabaseAsync(
         ProjectInfo project,
@@ -409,7 +411,7 @@ public sealed class TenantCatalog(
 
             if (requiredTenantId is { } required && !string.Equals(required, tenantId, StringComparison.Ordinal))
             {
-                return new SystemConflict("The tenant this API key reaches was deleted. The key cannot create a new one.");
+                return RequiredTenantDeleted;
             }
         }
         else

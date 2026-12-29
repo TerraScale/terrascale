@@ -250,6 +250,12 @@ public sealed partial class SystemStore
 
     public async ValueTask<ApiKeyRevokeOutcome> RevokeApiKeyAsync(string projectId, string keyId, CancellationToken cancellationToken)
     {
+        using var gate = await _apiKeyGates.AcquireAsync(keyId, cancellationToken);
+        return await RevokeHeldApiKeyAsync(projectId, keyId, cancellationToken);
+    }
+
+    private async ValueTask<ApiKeyRevokeOutcome> RevokeHeldApiKeyAsync(string projectId, string keyId, CancellationToken cancellationToken)
+    {
         var found = await engine.GetDocumentAsync(SystemDb, ApiKeysCol, keyId, cancellationToken: cancellationToken);
         if (found is StoredDocument doc && GetString(doc, "project_id") == projectId)
         {
@@ -288,6 +294,7 @@ public sealed partial class SystemStore
 
     public async ValueTask<ApiKeyRotateOutcome> RotateApiKeyAsync(string projectId, string keyId, CredentialAuthor? rotatedBy, CancellationToken cancellationToken)
     {
+        using var gate = await _apiKeyGates.AcquireAsync(keyId, cancellationToken);
         var found = await engine.GetDocumentAsync(SystemDb, ApiKeysCol, keyId, cancellationToken: cancellationToken);
         return found switch
         {

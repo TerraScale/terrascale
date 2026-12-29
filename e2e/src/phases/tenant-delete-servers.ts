@@ -217,6 +217,42 @@ async function run(servers: TenantServers, step: Step): Promise<void> {
     console.log(`    delete against a new database: ${tally.database.deleted} deleted, ${tally.database.refused} refused; against the same name: ${tally.ensure.gone} answered the old tenant, ${tally.ensure.kept} made a new one`);
   });
 
+  await step("a key change made while a delete runs stays: rights are not given back, a moved key is not revoked, a rotated key keeps its other tenant and a revoked key stays revoked", async () => {
+    const [gone, kept] = [await project.create(deciding, "keys-gone"), await project.create(deciding, "keys-kept")];
+    const kinds = ["narrow", "move", "rotate", "revoke"] as const;
+    const keys = await Promise.all(Array.from({ length: 80 }, async (_, i) => {
+      const kind = kinds[i % kinds.length] as (typeof kinds)[number];
+      return { kind, ...(await project.key(deciding, `${kind}-${i}`, { mode: "selected", ids: kind === "move" ? [gone] : [gone, kept] })) };
+    }));
+    const latest = keys.toSorted((a, b) => (a.id < b.id ? -1 : 1)).slice(40);
+    const only = { mode: "selected", ids: [kept] };
+    const path = (id: string) => `${base()}/keys/${id}`;
+    const change = {
+      narrow: (id: string) => deciding.send("PATCH", path(id), { token: project.token, json: { scopes: ["db:read"], tenants: only } }),
+      move: (id: string) => deciding.send("PATCH", path(id), { token: project.token, json: { tenants: only } }),
+      rotate: (id: string) => deciding.post(`${path(id)}/rotate`, {}, { token: project.token }),
+      revoke: (id: string) => deciding.delete(path(id), { token: project.token }),
+    };
+    const removing = project.remove(deciding, gone);
+    await delay(20);
+    const changed = await Promise.all(latest.map(async (key) => ({ key, answer: await change[key.kind](key.id) })));
+    expectJson(await removing, 200, "the delete");
+    for (const { key, answer } of changed) {
+      if (key.kind === "move" && answer.status === 404) continue;
+      ok([200, 201].includes(answer.status), `${key.kind}: ${answer.status} ${answer.text}`);
+      const secret = key.kind === "rotate" ? str(obj(answer.body, "rotated")["secret"], "secret") : key.secret;
+      const seen = await deciding.get("/auth/key", { token: secret });
+      if (key.kind === "revoke") {
+        equal(seen.status, 401, "a revoked key stays revoked");
+        continue;
+      }
+      const body = obj(expectJson(seen, 200, `${key.kind} after the delete`), "key");
+      equal(obj(body["tenants"], "tenants")["ids"], [kept], `${key.kind}: the key reaches the other tenant only`);
+      equal(body["scopes"], key.kind === "narrow" ? ["db:read"] : ["db:read", "db:write", "tenancy:manage"], `${key.kind}: its scopes`);
+    }
+    expectJson(await project.remove(deciding, kept), 200, "clean up");
+  });
+
   await step("a server that was away during the delete drops its old copy, and without the deciding server nothing changes", async () => {
     const tenantId = await project.create(deciding, "away");
     const key = await project.key(deciding, "away-key", { mode: "selected", ids: [tenantId] });

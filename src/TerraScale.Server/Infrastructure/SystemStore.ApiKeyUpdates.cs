@@ -14,6 +14,7 @@ public sealed partial class SystemStore
             return new SystemValidation("Send scopes, tenants or projectDatabases to change.");
         }
 
+        using var gate = await _apiKeyGates.AcquireAsync(keyId, cancellationToken);
         var found = await engine.GetDocumentAsync(SystemDb, ApiKeysCol, keyId, cancellationToken: cancellationToken);
         if (found is not StoredDocument doc || GetString(doc, "project_id") != projectId)
         {

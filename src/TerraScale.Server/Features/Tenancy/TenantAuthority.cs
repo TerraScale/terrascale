@@ -42,6 +42,9 @@ public sealed partial class TenantAuthority(
     private const string UpdatingMessage =
         "Tenants cannot be deleted until the current TerraScale update has reached every server. Nothing was deleted. Retry in a few minutes.";
 
+    private const string NameUpdatingMessage =
+        "A tenant with this type and external ID was deleted before. It can be created or changed again once the current TerraScale update has reached every server. Retry in a few minutes.";
+
     public string LocalNode => replication.NodeId;
 
     public string LocalRegion => replication.Region;
@@ -89,6 +92,9 @@ public sealed partial class TenantAuthority(
 
     public static TenancyAuthorityUnavailable Updating() =>
         new(UpdatingCode, UpdatingMessage, Retryable: true);
+
+    public static TenancyAuthorityUnavailable NameUpdating() =>
+        new(UpdatingCode, NameUpdatingMessage, Retryable: true);
 
     public static TenancyAuthorityUnavailable Syncing() =>
         new(SyncingCode, RetryMessage, Retryable: true);

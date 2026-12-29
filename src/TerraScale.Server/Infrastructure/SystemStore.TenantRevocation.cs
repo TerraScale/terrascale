@@ -17,7 +17,14 @@ public sealed partial class SystemStore
 
     private readonly union CutoffReadOutcome(TenantTokenCutoff, SystemStorageError);
 
-    private readonly union KeyRevisionOutcome(bool, SystemStorageError);
+    private enum KeyRevision
+    {
+        Unchanged,
+        Narrowed,
+        Revoked,
+    }
+
+    private readonly union KeyRevisionOutcome(KeyRevision, SystemStorageError);
 
     private ValueTask EnsureTenantTokenCutoffsAsync(CancellationToken cancellationToken) =>
         EnsureCollectionAsync(new CreateCollectionRequest(
@@ -55,11 +62,10 @@ public sealed partial class SystemStore
     {
         var revoked = 0;
         var narrowed = 0;
-        var offset = 0;
+        string? after = null;
         while (true)
         {
-            var gone = 0;
-            var page = await QueryProjectKeysAsync(projectId, offset, cancellationToken);
+            var page = await QueryProjectKeysAsync(projectId, after, cancellationToken);
             if (page is SystemStorageError pageFailure)
             {
                 return pageFailure;
@@ -70,20 +76,20 @@ public sealed partial class SystemStore
                 IReadOnlyList<StoredDocument> items => items,
                 SystemStorageError => [],
             };
-            foreach (var doc in docs)
+            foreach (var doc in docs.Where(doc => ListsTenant(StoredTenantAccess(doc), tenantId)))
             {
-                var only = IsOnlyTenant(doc, tenantId);
-                var revised = await ReviseKeyForDeletedTenantAsync(projectId, doc, tenantId, only, cancellationToken);
-                if (revised is SystemStorageError failure)
+                switch (await ReviseKeyForDeletedTenantAsync(projectId, doc.Id, tenantId, cancellationToken))
                 {
-                    return failure;
-                }
-
-                if (revised is true)
-                {
-                    revoked += only ? 1 : 0;
-                    gone += only ? 1 : 0;
-                    narrowed += only ? 0 : 1;
+                    case KeyRevision.Revoked:
+                        revoked++;
+                        break;
+                    case KeyRevision.Narrowed:
+                        narrowed++;
+                        break;
+                    case KeyRevision:
+                        break;
+                    case SystemStorageError failure:
+                        return failure;
                 }
             }
 
@@ -92,19 +98,25 @@ public sealed partial class SystemStore
                 return new TenantKeysRevoked(revoked, narrowed, DateTimeOffset.FromUnixTimeSeconds(cutoff.NotBefore));
             }
 
-            offset += docs.Count - gone;
+            after = docs[^1].Id;
         }
     }
 
-    private async ValueTask<LedgerItemsOutcome> QueryProjectKeysAsync(string projectId, int offset, CancellationToken cancellationToken) =>
-        await engine.QueryAsync(
+    private async ValueTask<LedgerItemsOutcome> QueryProjectKeysAsync(string projectId, string? after, CancellationToken cancellationToken)
+    {
+        List<FilterNode> filters = [EqFilter("project_id", projectId)];
+        if (after is not null)
+        {
+            filters.Add(new FilterNode(FilterOperator.Gt, "id", ToElement(after)));
+        }
+
+        return await engine.QueryAsync(
             SystemDb,
             ApiKeysCol,
             new QueryRequest(
-                Where: new FilterNode(FilterOperator.Eq, "project_id", ToElement(projectId)),
+                Where: new FilterNode(FilterOperator.And, Children: filters),
                 Sort: [new SortSpec("id")],
                 Limit: RevokeScanPage,
-                Offset: offset,
                 IncludeTotal: false),
             cancellationToken) switch
         {
@@ -113,52 +125,53 @@ public sealed partial class SystemStore
             EngineValidationFailure v => new SystemStorageError(v.Message),
             StorageFailure s => new SystemStorageError(s.Detail),
         };
+    }
 
-    private static bool IsOnlyTenant(StoredDocument doc, string tenantId) =>
-        ApiKeyTenantAccess.Resolve(OptionalString(doc, ApiKeyTenantAccessField), StoredScopes(doc)) is
-        {
-            Mode: TenantAccessMode.Selected,
-            TenantIds: [var only],
-            Types.Count: 0,
-            ExternalIdPrefixes.Count: 0,
-        }
-        && string.Equals(only, tenantId, StringComparison.Ordinal)
-        && !ReachesProjectDatabases(doc);
+    private static ApiKeyTenantAccess StoredTenantAccess(StoredDocument doc) =>
+        ApiKeyTenantAccess.Resolve(OptionalString(doc, ApiKeyTenantAccessField), StoredScopes(doc));
 
-    private async ValueTask<KeyRevisionOutcome> ReviseKeyForDeletedTenantAsync(string projectId, StoredDocument doc, string tenantId, bool only, CancellationToken cancellationToken)
+    private static bool ListsTenant(ApiKeyTenantAccess access, string tenantId) =>
+        access.Mode == TenantAccessMode.Selected && access.TenantIds.Contains(tenantId, StringComparer.Ordinal);
+
+    private async ValueTask<KeyRevisionOutcome> ReviseKeyForDeletedTenantAsync(string projectId, string keyId, string tenantId, CancellationToken cancellationToken)
     {
-        var scopes = StoredScopes(doc);
-        var access = ApiKeyTenantAccess.Resolve(OptionalString(doc, ApiKeyTenantAccessField), scopes);
-        if (access.Mode != TenantAccessMode.Selected || !access.TenantIds.Contains(tenantId, StringComparer.Ordinal))
+        using var gate = await _apiKeyGates.AcquireAsync(keyId, cancellationToken);
+        return await engine.GetDocumentAsync(SystemDb, ApiKeysCol, keyId, cancellationToken: cancellationToken) switch
         {
-            return false;
-        }
+            StoredDocument doc when ListsTenant(StoredTenantAccess(doc), tenantId) => await ReviseHeldKeyAsync(projectId, doc, tenantId, cancellationToken),
+            StoredDocument or DocumentNotFound => KeyRevision.Unchanged,
+            CollectionNotFound nf => new SystemStorageError(nf.Name),
+            EngineValidationFailure v => new SystemStorageError(v.Message),
+            StorageFailure s => new SystemStorageError(s.Detail),
+        };
+    }
 
-        if (only)
+    private async ValueTask<KeyRevisionOutcome> ReviseHeldKeyAsync(string projectId, StoredDocument doc, string tenantId, CancellationToken cancellationToken)
+    {
+        var access = StoredTenantAccess(doc);
+        var remaining = access.TenantIds.Where(id => !string.Equals(id, tenantId, StringComparison.Ordinal)).ToArray();
+        var empty = remaining.Length + access.Types.Count + access.ExternalIdPrefixes.Count == 0;
+        if (empty && !ReachesProjectDatabases(doc))
         {
-            return await RevokeApiKeyAsync(projectId, doc.Id, cancellationToken) switch
+            return await RevokeHeldApiKeyAsync(projectId, doc.Id, cancellationToken) switch
             {
-                ApiKeyRevoked => true,
-                SystemNotFound => false,
+                ApiKeyRevoked => KeyRevision.Revoked,
+                SystemNotFound => KeyRevision.Unchanged,
                 SystemStorageError failure => failure,
             };
         }
 
-        var remaining = access.TenantIds.Where(id => !string.Equals(id, tenantId, StringComparison.Ordinal)).ToArray();
-        var next = remaining.Length + access.Types.Count + access.ExternalIdPrefixes.Count == 0
-            ? ApiKeyTenantAccess.ExplicitNone
-            : access with { TenantIds = remaining };
-        var updated = await engine.UpdateDocumentAsync(
+        var next = empty ? ApiKeyTenantAccess.ExplicitNone : access with { TenantIds = remaining };
+        return await engine.UpdateDocumentAsync(
             SystemDb,
             ApiKeysCol,
             doc.Id,
-            BuildJson(ScopeFields(scopes, next, ReachesProjectDatabases(doc))),
+            BuildJson(new Dictionary<string, object?> { [ApiKeyTenantAccessField] = next.ToStored() }),
             partial: true,
-            cancellationToken);
-        return updated switch
+            cancellationToken) switch
         {
-            StoredDocument => true,
-            DocumentNotFound => false,
+            StoredDocument => KeyRevision.Narrowed,
+            DocumentNotFound => KeyRevision.Unchanged,
             CollectionNotFound nf => new SystemStorageError(nf.Name),
             EngineValidationFailure v => new SystemStorageError(v.Message),
             UniqueConstraintFailure u => new SystemStorageError(u.Detail),

@@ -32,6 +32,7 @@ public sealed partial class SystemStore(
     private readonly KeyedGatePool _ownerProjectGates = new();
     private readonly KeyedGatePool _projectDatabaseGates = new();
     private readonly KeyedGatePool _databaseLifecycleGates = new();
+    private readonly KeyedGatePool _apiKeyGates = new();
 
     internal ValueTask<GateLease> AcquireProjectDatabasesGateAsync(string projectId, CancellationToken cancellationToken) =>
         _projectDatabaseGates.AcquireAsync(projectId, cancellationToken);
@@ -47,6 +48,7 @@ public sealed partial class SystemStore(
         _ownerProjectGates.Dispose();
         _projectDatabaseGates.Dispose();
         _databaseLifecycleGates.Dispose();
+        _apiKeyGates.Dispose();
     }
 
     public const string SystemDb = PlatformStorage.SystemDb;

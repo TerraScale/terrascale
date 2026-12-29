@@ -118,6 +118,18 @@ public sealed class TenantAuthorityEndpoint(
         return lookup;
     }
 
+    private async ValueTask<TenantEnsureRoutedOutcome> EnsureForOlderServerAsync(
+        ProjectInfo project,
+        EnsureTenantRequest request,
+        TenantAuthorityCommand command,
+        CancellationToken cancellationToken)
+    {
+        var tenant = TenancyRules.TrimIdentity(request);
+        var firstId = TenantIdentity.TenantId(project.Id, tenant.Type, tenant.ExternalId);
+        var ensured = await catalog.ApplyEnsureAsync(project, command.Kind, tenant, firstId, command.Actor, command.PreferredRegion, cancellationToken);
+        return ensured is SystemConflict conflict && conflict == TenantCatalog.RequiredTenantDeleted ? TenantAuthority.NameUpdating() : ensured;
+    }
+
     private async ValueTask<TenantRemovalOutcome> RemoveAsync(
         ProjectInfo project,
         string tenantId,
@@ -138,6 +150,8 @@ public sealed class TenantAuthorityEndpoint(
                 await publisher.PublishLocalAsync(project, schema, command.Actor, cancellationToken),
             { Kind: TenantAuthorityKinds.Settings, Settings: { } settings } => TenantAuthorityReplies.From(
                 await catalog.ApplySettingsAsync(project, settings, command.Actor, cancellationToken)),
+            { Kind: TenantAuthorityKinds.Tenant, KnowsLaterTenantIds: false, Tenant: { } tenant } => TenantAuthorityReplies.From(
+                await EnsureForOlderServerAsync(project, tenant, command, cancellationToken)),
             { Kind: TenantAuthorityKinds.Tenant or TenantAuthorityKinds.Personal, Tenant: { } tenant } => TenantAuthorityReplies.From(
                 await catalog.ApplyEnsureAsync(project, command.Kind, tenant, command.TenantId, command.Actor, command.PreferredRegion, cancellationToken)),
             { Kind: TenantAuthorityKinds.TenantDatabase, TenantId: { Length: > 0 } tenantId, Database: { } spec } => TenantAuthorityReplies.From(
