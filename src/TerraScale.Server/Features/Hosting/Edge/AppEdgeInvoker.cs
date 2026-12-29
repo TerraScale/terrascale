@@ -582,6 +582,7 @@ internal sealed partial class AppEdgeInvoker : IAppEdgeInvoker
         AppCallOutput output,
         CancellationToken cancellationToken)
     {
+        AppEdgeHeaders.ApplyGuestCorsHeaders(request.Http.Response, output.Meta);
         if (!AppEdgeResponse.TryReadStatus(output.Meta, out var status)
             || status != StatusCodes.Status200OK
             || string.IsNullOrEmpty(kind)

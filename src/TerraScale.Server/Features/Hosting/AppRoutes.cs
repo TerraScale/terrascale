@@ -166,7 +166,8 @@ internal sealed partial class AppRoutes : BackgroundService
             }
             var host = binding.Host.ToLowerInvariant();
             var zone = host.StartsWith("*.", StringComparison.Ordinal) ? host[2..] : host;
-            if (!AppOrigins.IsValidDomain(zone) || zone.EndsWith('.') || IsReservedZone(zone))
+            if (!AppOrigins.IsValidDomain(zone) || zone.EndsWith('.')
+                || IsReservedZone(zone) && !AppPlatformHosts.Allows(host, binding.ProjectId, _platform))
             {
                 throw new InvalidDataException("Use a separate DNS domain for hosted application routes.");
             }

@@ -69,6 +69,7 @@ internal sealed class AppEdgeMiddleware
     private readonly ILogger<AppEdgeMiddleware> _logger;
     private readonly AppEdgeOptions _options;
     private readonly bool _publicUrlIsHttps;
+    private readonly string? _region;
     private readonly AppBookmarkCookie? _bookmarks;
 
     public AppEdgeMiddleware(
@@ -103,6 +104,7 @@ internal sealed class AppEdgeMiddleware
         ArgumentNullException.ThrowIfNull(time);
 
         _bookmarks = bookmarks;
+        _region = config?.Region;
         _next = next;
         _router = router;
         _invoker = invoker;
@@ -322,15 +324,20 @@ internal sealed class AppEdgeMiddleware
 
             context.Response.OnStarting(static state =>
             {
-                var (http, route, isHttps, authenticated, cookies) = ((HttpContext, AppRouteMatch, bool, bool, AppBookmarkCookie?))state;
+                var (http, route, isHttps, authenticated, cookies, region) = ((HttpContext, AppRouteMatch, bool, bool, AppBookmarkCookie?, string?))state;
                 if (http.Features.Get<AppBookmarks>() is { } bookmarks)
                 {
                     cookies?.Write(http, route, bookmarks);
                 }
 
                 AppEdgeHeaders.ApplyFinalSecurityHeaders(http, isHttps, authenticated, route.PreviewVersion is not null);
+                if (region is { Length: > 0 })
+                {
+                    http.Response.Headers[AppEdgeHeaders.RegionHeader] = region;
+                }
+
                 return Task.CompletedTask;
-            }, (context, match, _publicUrlIsHttps, user is not null, _bookmarks));
+            }, (context, match, _publicUrlIsHttps, user is not null, _bookmarks, _region));
 
             var browserTelemetryEnabled = manifest.Observability is { Browser: true } or { Analytics: true };
             if (browserTelemetryEnabled && AppEdgeHeaders.IsObservabilityPath(match.Path))

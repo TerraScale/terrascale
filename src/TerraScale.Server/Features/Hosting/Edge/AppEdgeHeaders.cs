@@ -286,6 +286,27 @@ internal static partial class AppEdgeHeaders
             ? string.Empty
             : address.IsIPv4MappedToIPv6 ? address.MapToIPv4().ToString() : address.ToString();
 
+    internal static void ApplyGuestCorsHeaders(HttpResponse response, JsonElement meta)
+    {
+        if (!meta.TryGetProperty("headers", out var headers) || headers.ValueKind != JsonValueKind.Array
+            || headers.GetArrayLength() > MaxResponseHeaders)
+        {
+            return;
+        }
+
+        foreach (var entry in headers.EnumerateArray())
+        {
+            if (entry.ValueKind == JsonValueKind.Array && entry.GetArrayLength() == 2
+                && entry[0].ValueKind == JsonValueKind.String && entry[1].ValueKind == JsonValueKind.String
+                && entry[0].GetString() is { } name && entry[1].GetString() is { } value
+                && name.ToLowerInvariant() is "access-control-allow-origin" or "access-control-expose-headers" or "access-control-allow-credentials" or "vary"
+                && IsValidHeaderValue(value))
+            {
+                response.Headers[name] = value;
+            }
+        }
+    }
+
     internal static bool TryApplyGuestHeaders(
         AppEdgeRequest request,
         JsonElement headersElement,
@@ -387,6 +408,8 @@ internal static partial class AppEdgeHeaders
         return true;
     }
 
+    internal const string RegionHeader = "X-TerraScale-Region";
+
     internal static void ApplyFinalSecurityHeaders(HttpContext context, bool publicUrlIsHttps, bool authenticated, bool isPreview = false)
     {
         var response = context.Response;
@@ -475,6 +498,7 @@ internal static partial class AppEdgeHeaders
     private static bool ShouldDropResponseHeader(string name, HashSet<string>? connectionTokens) =>
         DroppedResponseHeaders.Contains(name)
         || name.StartsWith("x-ts-", StringComparison.OrdinalIgnoreCase)
+        || string.Equals(name, RegionHeader, StringComparison.OrdinalIgnoreCase)
         || (connectionTokens is not null && connectionTokens.Contains(name));
 
     private static bool TryFilterSecurityHeader(

@@ -360,7 +360,7 @@ internal sealed partial class AppEdgeRouter
                     || !AppOrigins.IsValidProjectId(binding.ProjectId)
                     || NormalizePattern(binding.Host) is not { } hostPattern
                     || NormalizeMount(binding.Path) is null
-                    || IsReservedZone(ZoneOf(hostPattern)))
+                    || IsReservedZone(ZoneOf(hostPattern)) && !AppPlatformHosts.Allows(hostPattern, binding.ProjectId, _platformHost))
                 {
                     return false;
                 }

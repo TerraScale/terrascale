@@ -120,6 +120,7 @@ internal static class AppHostRegistration
             throw new InvalidOperationException("Use a separate domain for TS_APPS_DOMAIN or localhost with TS_LOCAL_DEV.");
         }
 
+        AppPlatformHosts.Validate(config);
         services.AddCloudflareCustomHostnames(config);
         services.AddSingleton<HostedCertificates>();
         services.AddSingleton(static sp => sp.GetRequiredService<HostedCertificates>().Create());
