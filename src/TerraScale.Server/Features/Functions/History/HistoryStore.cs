@@ -29,6 +29,7 @@ public sealed class HistoryStore(ServerConfig server, TimeProvider time) : IAsyn
             foreach (var entry in entries.Concat(countedOnly))
             {
                 await CountAsync(conn, tx, entry, cancellationToken);
+                await LastRunAsync(conn, tx, entry, cancellationToken);
                 if (entry.IssueKey is { } issue && entry.Detail.Error is { } error)
                 {
                     await IssueAsync(conn, tx, entry.ProjectId, entry.Detail, issue, error, cancellationToken);
@@ -95,9 +96,9 @@ public sealed class HistoryStore(ServerConfig server, TimeProvider time) : IAsyn
         await using var command = conn.CreateCommand();
         command.Transaction = tx;
         command.CommandText = $"""
-            INSERT INTO counts (project_id, function, minute_ms, handler, version_number, trigger, invocations, errors, cpu_ms, hist)
-            VALUES (@project, @function, @minute, @handler, @version, @trigger, 1, @error, @cpu, json_set('[0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0]', '$[{bucket}]', 1))
-            ON CONFLICT(project_id, function, minute_ms, handler, version_number, trigger) DO UPDATE SET
+            INSERT INTO call_counts (project_id, function, minute_ms, environment, handler, version_number, trigger, invocations, errors, cpu_ms, hist)
+            VALUES (@project, @function, @minute, @environment, @handler, @version, @trigger, 1, @error, @cpu, json_set('[0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0]', '$[{bucket}]', 1))
+            ON CONFLICT(project_id, function, minute_ms, environment, handler, version_number, trigger) DO UPDATE SET
                 invocations = invocations + 1,
                 errors = errors + excluded.errors,
                 cpu_ms = cpu_ms + excluded.cpu_ms,
@@ -106,11 +107,32 @@ public sealed class HistoryStore(ServerConfig server, TimeProvider time) : IAsyn
         command.Parameters.AddWithValue("@project", entry.ProjectId);
         command.Parameters.AddWithValue("@function", detail.Function);
         command.Parameters.AddWithValue("@minute", minute);
+        command.Parameters.AddWithValue("@environment", detail.Environment);
         command.Parameters.AddWithValue("@handler", detail.Handler);
         command.Parameters.AddWithValue("@version", detail.Version.Number);
         command.Parameters.AddWithValue("@trigger", detail.Trigger);
         command.Parameters.AddWithValue("@error", IsError(detail.Status) ? 1 : 0);
         command.Parameters.AddWithValue("@cpu", detail.CpuMs);
+        await command.ExecuteNonQueryAsync(cancellationToken);
+    }
+
+    private static async ValueTask LastRunAsync(SqliteConnection conn, SqliteTransaction tx, HistoryEntry entry, CancellationToken cancellationToken)
+    {
+        var detail = entry.Detail;
+        await using var command = conn.CreateCommand();
+        command.Transaction = tx;
+        command.CommandText = """
+            INSERT INTO last_runs (project_id, function, environment, handler, started_ms, status)
+            VALUES (@project, @function, @environment, @handler, @started, @status)
+            ON CONFLICT(project_id, function, environment, handler) DO UPDATE SET started_ms = excluded.started_ms, status = excluded.status
+            WHERE excluded.started_ms >= started_ms;
+            """;
+        command.Parameters.AddWithValue("@project", entry.ProjectId);
+        command.Parameters.AddWithValue("@function", detail.Function);
+        command.Parameters.AddWithValue("@environment", detail.Environment);
+        command.Parameters.AddWithValue("@handler", detail.Handler);
+        command.Parameters.AddWithValue("@started", detail.StartedAt.ToUnixTimeMilliseconds());
+        command.Parameters.AddWithValue("@status", detail.Status);
         await command.ExecuteNonQueryAsync(cancellationToken);
     }
 
@@ -302,7 +324,7 @@ public sealed class HistoryStore(ServerConfig server, TimeProvider time) : IAsyn
         await ReadAsync(async conn =>
         {
             await using var command = conn.CreateCommand();
-            command.CommandText = "SELECT minute_ms, handler, version_number, trigger, invocations, errors, cpu_ms, hist FROM counts WHERE project_id = @project AND function = @function AND minute_ms >= @since;";
+            command.CommandText = "SELECT minute_ms, handler, version_number, trigger, invocations, errors, cpu_ms, hist, environment FROM call_counts WHERE project_id = @project AND function = @function AND minute_ms >= @since;";
             command.Parameters.AddWithValue("@project", projectId);
             command.Parameters.AddWithValue("@function", function);
             command.Parameters.AddWithValue("@since", since.ToUnixTimeMilliseconds() / 60_000 * 60_000);
@@ -312,10 +334,41 @@ public sealed class HistoryStore(ServerConfig server, TimeProvider time) : IAsyn
             {
                 rows.Add(new HistoryCountRow(
                     reader.GetInt64(0), reader.GetString(1), reader.GetInt32(2), reader.GetString(3), reader.GetInt64(4), reader.GetInt64(5), reader.GetInt64(6),
-                    JsonSerializer.Deserialize<long[]>(reader.GetString(7)) ?? []));
+                    JsonSerializer.Deserialize<long[]>(reader.GetString(7)) ?? [], reader.GetString(8)));
             }
 
             return (IReadOnlyList<HistoryCountRow>)rows;
+        }, cancellationToken);
+
+    public async ValueTask<HistoryTotals> TotalsAsync(string projectId, string function, DateTimeOffset since, CancellationToken cancellationToken) =>
+        await ReadAsync(async conn =>
+        {
+            var only = function.Length > 0 ? " AND function = @function" : string.Empty;
+            await using var command = conn.CreateCommand();
+            command.Parameters.AddWithValue("@project", projectId);
+            command.Parameters.AddWithValue("@function", function);
+            command.Parameters.AddWithValue("@since", since.ToUnixTimeMilliseconds() / 60_000 * 60_000);
+            command.CommandText = $"SELECT function, environment, SUM(invocations), SUM(errors) FROM call_counts WHERE project_id = @project{only} AND minute_ms >= @since GROUP BY function, environment;";
+            var counts = new List<HistoryTotalRow>();
+            await using (var reader = await command.ExecuteReaderAsync(cancellationToken))
+            {
+                while (await reader.ReadAsync(cancellationToken))
+                {
+                    counts.Add(new HistoryTotalRow(reader.GetString(0), reader.GetString(1), reader.GetInt64(2), reader.GetInt64(3)));
+                }
+            }
+
+            command.CommandText = $"SELECT function, environment, handler, started_ms, status FROM last_runs WHERE project_id = @project{only};";
+            var runs = new List<HistoryLastRunRow>();
+            await using (var reader = await command.ExecuteReaderAsync(cancellationToken))
+            {
+                while (await reader.ReadAsync(cancellationToken))
+                {
+                    runs.Add(new HistoryLastRunRow(reader.GetString(0), reader.GetString(1), reader.GetString(2), DateTimeOffset.FromUnixTimeMilliseconds(reader.GetInt64(3)), reader.GetString(4)));
+                }
+            }
+
+            return new HistoryTotals(counts, runs);
         }, cancellationToken);
 
     public async ValueTask<IReadOnlyList<HistoryIssueRow>> IssuesAsync(string projectId, string function, CancellationToken cancellationToken) =>
@@ -343,7 +396,7 @@ public sealed class HistoryStore(ServerConfig server, TimeProvider time) : IAsyn
         await ReadAsync(async conn =>
         {
             await using var command = conn.CreateCommand();
-            command.CommandText = "SELECT project_id FROM invocations UNION SELECT project_id FROM counts UNION SELECT project_id FROM issues;";
+            command.CommandText = "SELECT project_id FROM invocations UNION SELECT project_id FROM call_counts UNION SELECT project_id FROM issues UNION SELECT project_id FROM last_runs;";
             var projects = new List<string>();
             await using var reader = await command.ExecuteReaderAsync(cancellationToken);
             while (await reader.ReadAsync(cancellationToken))
@@ -358,7 +411,7 @@ public sealed class HistoryStore(ServerConfig server, TimeProvider time) : IAsyn
         await ReadAsync(async conn =>
         {
             await using var command = conn.CreateCommand();
-            command.CommandText = "SELECT function FROM invocations WHERE project_id = @project UNION SELECT function FROM counts WHERE project_id = @project;";
+            command.CommandText = "SELECT function FROM invocations WHERE project_id = @project UNION SELECT function FROM call_counts WHERE project_id = @project UNION SELECT function FROM last_runs WHERE project_id = @project;";
             command.Parameters.AddWithValue("@project", projectId);
             var functions = new List<string>();
             await using var reader = await command.ExecuteReaderAsync(cancellationToken);
@@ -378,7 +431,7 @@ public sealed class HistoryStore(ServerConfig server, TimeProvider time) : IAsyn
             var conn = await OpenAsync(cancellationToken);
             await using var command = conn.CreateCommand();
             var filter = function is null ? "project_id = @project" : "project_id = @project AND function = @function";
-            command.CommandText = $"DELETE FROM invocations WHERE {filter}; DELETE FROM logs WHERE {filter}; DELETE FROM counts WHERE {filter}; DELETE FROM issues WHERE {filter};";
+            command.CommandText = $"DELETE FROM invocations WHERE {filter}; DELETE FROM logs WHERE {filter}; DELETE FROM call_counts WHERE {filter}; DELETE FROM last_runs WHERE {filter}; DELETE FROM issues WHERE {filter};";
             command.Parameters.AddWithValue("@project", projectId);
             if (function is not null)
             {
@@ -404,7 +457,7 @@ public sealed class HistoryStore(ServerConfig server, TimeProvider time) : IAsyn
             command.CommandText = """
                 DELETE FROM invocations WHERE retain_until_ms <= @now;
                 DELETE FROM logs WHERE retain_until_ms <= @now;
-                DELETE FROM counts WHERE minute_ms < @counts;
+                DELETE FROM call_counts WHERE minute_ms < @counts;
                 DELETE FROM issues WHERE last_ms < @counts;
                 PRAGMA wal_checkpoint(PASSIVE);
                 """;
@@ -467,10 +520,16 @@ public sealed class HistoryStore(ServerConfig server, TimeProvider time) : IAsyn
                 CREATE INDEX IF NOT EXISTS idx_logs_function ON logs(project_id, function, seq);
                 CREATE INDEX IF NOT EXISTS idx_logs_at ON logs(at_ms);
                 CREATE INDEX IF NOT EXISTS idx_logs_retain ON logs(retain_until_ms);
-                CREATE TABLE IF NOT EXISTS counts (
-                    project_id TEXT NOT NULL, function TEXT NOT NULL, minute_ms INTEGER NOT NULL, handler TEXT NOT NULL, version_number INTEGER NOT NULL, trigger TEXT NOT NULL,
+                DROP TABLE IF EXISTS counts;
+                CREATE TABLE IF NOT EXISTS call_counts (
+                    project_id TEXT NOT NULL, function TEXT NOT NULL, minute_ms INTEGER NOT NULL, environment TEXT NOT NULL, handler TEXT NOT NULL, version_number INTEGER NOT NULL, trigger TEXT NOT NULL,
                     invocations INTEGER NOT NULL, errors INTEGER NOT NULL, cpu_ms INTEGER NOT NULL, hist TEXT NOT NULL,
-                    PRIMARY KEY (project_id, function, minute_ms, handler, version_number, trigger)
+                    PRIMARY KEY (project_id, function, minute_ms, environment, handler, version_number, trigger)
+                ) WITHOUT ROWID;
+                CREATE INDEX IF NOT EXISTS idx_call_counts_minute ON call_counts(project_id, minute_ms);
+                CREATE TABLE IF NOT EXISTS last_runs (
+                    project_id TEXT NOT NULL, function TEXT NOT NULL, environment TEXT NOT NULL, handler TEXT NOT NULL, started_ms INTEGER NOT NULL, status TEXT NOT NULL,
+                    PRIMARY KEY (project_id, function, environment, handler)
                 ) WITHOUT ROWID;
                 CREATE TABLE IF NOT EXISTS issues (
                     project_id TEXT NOT NULL, function TEXT NOT NULL, issue_key TEXT NOT NULL, type TEXT NOT NULL, message TEXT NOT NULL, top_frame TEXT,

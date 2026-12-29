@@ -138,7 +138,7 @@ app.MapFallback(static (HttpContext context) =>
             StatusCodes.Status404NotFound);
     }
 
-    return RequestAuth.ErrorResult(StatusCodes.Status404NotFound, "not_found", "The requested resource was not found.");
+    return RequestAuth.UnknownRouteResult();
 }).ExcludeFromDescription();
 app.RequireEndpointNames();
 

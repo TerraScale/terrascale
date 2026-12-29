@@ -29,7 +29,7 @@ public sealed class GetEnvironmentStateEndpoint(FunctionsAccess access, Function
     {
         Get("/projects/{projectId}/functions/{function}/environments/{environment}");
         Alias("/functions/{function}/environments/{environment}");
-        Document("Get a function's environment", "Answers the active version, any gradual rollout candidate and the state of every handler of the function in one environment, with the http url when TS_FUNCTIONS_DOMAIN is set and the call name for call handlers. Requires functions:read for API keys.");
+        Document("Get a function's environment", "Answers the active version, any gradual rollout candidate and the state and last run of every handler of the function in one environment, with missingRegions naming the regions that did not answer in time, with the http url when TS_FUNCTIONS_DOMAIN is set and the call name for call handlers. Requires functions:read for API keys.");
         Produces<EnvironmentState>();
     }
 

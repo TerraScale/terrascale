@@ -1,4 +1,5 @@
 using SQLitePCL;
+using TerraScale.Engine.Storage;
 
 namespace TerraScale.Engine;
 
@@ -478,5 +479,53 @@ internal readonly partial struct QueueStore
             StepDoneAndReset(stmt, pStmt, ref insHealthy, ref insReset);
         }
         finally { insLease.Return(insHealthy, alreadyReset: insReset); }
+    }
+
+    internal QueueStatsSampleOutcome GetStatsSample(string queue)
+    {
+        if (!ValidName(queue)) { return Invalid("Use a queue name of 1–96 letters, digits, underscores, colons or hyphens."); }
+        var ownsTransaction = raw.sqlite3_get_autocommit(_db) != 0;
+        if (ownsTransaction && !DocumentEngine.TryBeginDeferredRaw(_db, _rawState, out var failure)) { return failure; }
+        try { return ReadStatsSample(queue); }
+        finally { if (ownsTransaction) { SqliteRaw.RollbackQuietlyRaw(_db, _rawState); } }
+    }
+
+    private QueueStatsSampleOutcome ReadStatsSample(string queue)
+    {
+        if (!HasSchemaReadOnly() || !HasMetaDeletedColumnReadOnly() || !HasMetaCountsColumnsReadOnly()) { return QueueNotFound(queue); }
+        Span<byte> queueBuf = stackalloc byte[96];
+        var queueUtf8 = EncodeAscii(queue, queueBuf);
+        var meta = LoadMeta(queueUtf8);
+        if (meta.Version == 0 || meta.Deleted) { return QueueNotFound(queue); }
+        if (TryGetFastStatsSample(queue, queueUtf8, in meta) is { } fastSample)
+        {
+            return fastSample;
+        }
+        Borrow(StatsOneSql, out var lease);
+        var healthy = false;
+        var wasReset = false;
+        try
+        {
+            var stmt = lease.Stmt!;
+            var pStmt = lease.StmtPtr;
+            BindInt64(stmt, pStmt, 1, _now);
+            BindUtf8Static(stmt, pStmt, 2, queueUtf8);
+            var rc = StepStmt(stmt, pStmt);
+            if (rc == raw.SQLITE_DONE)
+            {
+                var doneReset = Reset(stmt, pStmt);
+                if (doneReset != raw.SQLITE_OK) { ThrowSqliteError(doneReset); }
+                healthy = wasReset = true;
+                return QueueNotFound(queue);
+            }
+            if (rc != raw.SQLITE_ROW) { ThrowSqliteError(rc); }
+            var stats = ReadStatsRow(stmt, pStmt);
+            var nextTransitionMs = ColType(stmt, pStmt, 12) == raw.SQLITE_NULL ? 0L : ColInt64(stmt, pStmt, 12);
+            var resetRc = Reset(stmt, pStmt);
+            if (resetRc != raw.SQLITE_OK) { ThrowSqliteError(resetRc); }
+            healthy = wasReset = true;
+            return new QueueStatsSample(stats, nextTransitionMs);
+        }
+        finally { lease.Return(healthy, alreadyReset: wasReset); }
     }
 }

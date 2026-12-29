@@ -13,13 +13,13 @@ public static class SchemaDraftRules
 {
     public const string FileName = "terrascale.schema.json";
     public const int MaxVersion = 1_000_000;
-    public const int MaxCollections = 64;
+    public const int MaxCollections = 500;
     public const int MaxFields = 256;
     public const int MaxIndexes = 32;
     public const int MaxIndexFields = 8;
     public const int MaxRelations = 32;
     public const int MaxAllowedValues = 256;
-    public const int MaxDefinitionBytes = 256 * 1024;
+    public const int MaxDefinitionBytes = 1536 * 1024;
     public const int MaxVisualFields = 64;
     public const int MaxVisualIndexes = 16;
     public const int MaxVisualRelations = 16;
@@ -151,7 +151,7 @@ public static class SchemaDraftRules
 
         if (template.Collections.Count > MaxCollections)
         {
-            issues.Add($"A template holds at most {MaxCollections} collections.");
+            issues.Add($"A template holds at most {MaxCollections} collections; this one has {template.Collections.Count}.");
         }
 
         var byName = new Dictionary<string, CreateCollectionRequest>(StringComparer.Ordinal);

@@ -272,7 +272,7 @@ public sealed record ObjectInfo(
 
 public sealed record DeletedResponse(string Id, bool Deleted = true);
 
-internal sealed record ItemsResponse<T>(IReadOnlyList<T> Items, string? NextCursor = null)
+internal sealed record ItemsResponse<T>(IReadOnlyList<T> Items, string? NextCursor = null, IReadOnlyList<string>? MissingRegions = null)
 {
-    public ItemPage<T> ToPage() => new(Items, NextCursor);
+    public ItemPage<T> ToPage() => new(Items, NextCursor) { MissingRegions = MissingRegions ?? [] };
 }

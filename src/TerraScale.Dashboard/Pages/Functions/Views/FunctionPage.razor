@@ -1,9 +1,9 @@
 <ConsolePage data-tab="@FunctionsRoutes.Key" data-project="@Model.ProjectId" data-function="@Model.Name">
-    <PageHeader Eyebrow="Functions" Title="@Model.Name" Id="function-header">
+    <PageHeader Eyebrow="Functions" Title="@Model.Name" Id="function-header" ShowHeading="true">
         <Badges>
             @if (Model.Function is { } function)
             {
-                <StatusPill Label="@FunctionsRoutes.HealthLabel(function.Health)" Tone="@FunctionsRoutes.HealthTone(function.Health)" />
+                <HealthPill Health="@function.Health" MissingRegions="@Model.MissingRegions" />
                 @if (Model.Environment != FunctionsRoutes.Production)
                 {
                     <Badge Text="@Model.Environment" Tone="@DashboardTones.Info" />
@@ -51,6 +51,7 @@
                 </a>
             }
         </SubTabBar>
+        <MissingRegions Regions="@Model.MissingRegions" RetryUrl="@Model.RetryUrl" />
         @switch (Model.Data)
         {
             case OverviewData overview:

@@ -7,7 +7,7 @@ using TerraScale.Server.Infrastructure;
 
 namespace TerraScale.Server.Features.Projects;
 
-public sealed class InternalListApiKeysEndpoint(InternalProjectHelper helper, SystemStore systemStore)
+public sealed class InternalListApiKeysEndpoint(InternalProjectHelper helper, SystemStore systemStore, PlatformProductAccess products)
     : Endpoint<PageQuery, IResult>
 {
     public override void Configure()
@@ -33,13 +33,13 @@ public sealed class InternalListApiKeysEndpoint(InternalProjectHelper helper, Sy
             PageRequestInvalid invalid => RequestAuth.ErrorResult(StatusCodes.Status400BadRequest, "validation_error", invalid.Message),
             PageRequest page => await systemStore.ListApiKeysAsync(projectId, page, cancellationToken) switch
             {
-                ItemPage<ApiKeyInfo> items => Results.Json(new ApiKeyListResponse(items.Items, items.NextCursor), ServerJson.Options),
+                ItemPage<ApiKeyInfo> items => Results.Json(new ApiKeyListResponse(await products.ShownAsync(projectId, items.Items, cancellationToken), items.NextCursor), ServerJson.Options),
                 SystemStorageError failure => InternalOAuthHelper.StorageError(failure),
             },
         };
 }
 
-public sealed class InternalCreateApiKeyEndpoint(InternalProjectHelper helper, SystemStore systemStore, AuditStore audit, FleetKeyAccess fleet)
+public sealed class InternalCreateApiKeyEndpoint(InternalProjectHelper helper, SystemStore systemStore, AuditStore audit, FleetKeyAccess fleet, PlatformProductAccess products)
     : Endpoint<CreateApiKeyRequest, IResult>
 {
     public override void Configure()
@@ -67,7 +67,7 @@ public sealed class InternalCreateApiKeyEndpoint(InternalProjectHelper helper, S
         }
 
         var author = InternalOAuthHelper.Operator(HttpContext);
-        var res = await systemStore.CreateApiKeyAsync(project.Id, request, author, fleet.TenantLimits, cancellationToken);
+        var res = await systemStore.CreateApiKeyAsync(project.Id, request, author, fleet.TenantLimits, await products.HasFunctionsAsync(project.Id, cancellationToken), cancellationToken);
         return res switch
         {
             CreatedApiKeyResponse created => await audit.RecordedOperatorAsync(

@@ -10,6 +10,11 @@ public readonly union CreateCollectionOutcome(CollectionDefinition, ApiFailure) 
     static CreateCollectionOutcome ISdkOutcome<CreateCollectionOutcome>.FromFailure(ApiFailure failure) => failure;
 }
 
+public readonly union CreateCollectionsOutcome(CreatedCollections, ApiFailure) : ISdkOutcome<CreateCollectionsOutcome>
+{
+    static CreateCollectionsOutcome ISdkOutcome<CreateCollectionsOutcome>.FromFailure(ApiFailure failure) => failure;
+}
+
 public readonly union GetCollectionOutcome(CollectionDefinition, ApiFailure) : ISdkOutcome<GetCollectionOutcome>
 {
     static GetCollectionOutcome ISdkOutcome<GetCollectionOutcome>.FromFailure(ApiFailure failure) => failure;

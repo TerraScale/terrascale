@@ -15,7 +15,7 @@ public sealed class FunctionsAccess(FunctionsSettings settings, RequestAuth auth
 {
     public bool Enabled => settings.Enabled;
 
-    public static IResult NotFound() => RequestAuth.ErrorResult(StatusCodes.Status404NotFound, "not_found", "Not found.");
+    public static IResult NotFound() => RequestAuth.UnknownRouteResult();
 
     public async ValueTask<bool> StillAllowedAsync(HttpContext context, CancellationToken cancellationToken)
     {

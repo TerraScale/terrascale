@@ -41,6 +41,7 @@ import { tieringBackupsPhase } from "./src/phases/tiering-backups.ts";
 import { uploadBudgetPhase } from "./src/phases/upload-budget.ts";
 import { usageAlertsPhase } from "./src/phases/usage-alerts.ts";
 import { signInBookmarksPhase } from "./src/phases/sign-in-bookmarks.ts";
+import { schemaExchangePhase } from "./src/phases/schema-exchange.ts";
 import { slowUploadsPhase } from "./src/phases/slow-uploads.ts";
 import { Runner, type Step } from "./src/runner.ts";
 import { resolveServerBinary, ServerProcess, startLimitMs } from "./src/server.ts";
@@ -89,6 +90,7 @@ const phases = {
   rolling_upgrade: rollingUpgradePhase,
   local_server: localServerPhase,
   large_transactions: largeTransactionsPhase,
+  schema_exchange: schemaExchangePhase,
 } as const satisfies Record<string, (ctx: Context, step: Step) => Promise<void>>;
 
 type PhaseName = keyof typeof phases;
@@ -99,7 +101,7 @@ const isPhase = (name: string): name is PhaseName => Object.hasOwn(phases, name)
 
 const isolatedLanes: readonly (readonly PhaseName[])[] = [
   ["replication", "bookmark_race", "sign_in_bookmarks", "database_lifecycle", "project_deletion", "usage_alerts", "rolling_upgrade", "cache_purges"],
-  ["retirement", "upload_budget", "slow_uploads", "backup_coverage", "app_payments", "hot_rows", "local_server", "large_transactions", "tenant_delete"],
+  ["retirement", "upload_budget", "slow_uploads", "backup_coverage", "app_payments", "hot_rows", "local_server", "large_transactions", "tenant_delete", "schema_exchange"],
   ["queue_replication"],
   ["queue_owner"],
 ];

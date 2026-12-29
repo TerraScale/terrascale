@@ -1,0 +1,16 @@
+@if (FunctionsRoutes.IsHealthKnown(Health, MissingRegions))
+{
+    <StatusPill Label="@FunctionsRoutes.HealthLabel(Health)" Tone="@FunctionsRoutes.HealthTone(Health)" />
+}
+else
+{
+    <StatusPill Label="Health unknown" Tone="@DashboardTones.Muted" Title="Not every region answered" />
+}
+
+@code {
+    [Parameter, EditorRequired]
+    public FunctionHealth Health { get; set; }
+
+    [Parameter, EditorRequired]
+    public IReadOnlyList<string> MissingRegions { get; set; } = [];
+}

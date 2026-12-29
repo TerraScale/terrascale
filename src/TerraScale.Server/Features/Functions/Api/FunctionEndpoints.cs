@@ -6,7 +6,7 @@ public sealed class ListFunctionsEndpoint(FunctionsAccess access, FunctionServic
     {
         Get("/projects/{projectId}/functions");
         Alias("/functions");
-        Document("List functions", "Lists the project's functions with their production version, health and the last 24 hours of invocations. Filter with health, trigger, q (name contains), includeDeleted and database (functions with a grant on that database in any environment). Requires functions:read for API keys.");
+        Document("List functions", "Lists the project's functions with their production version, health and the last 24 hours of production invocations, counted on the servers of every region. missingRegions names the regions that did not answer in time; the numbers and the health are then those of the other regions. Filter with health, trigger, q (name contains), includeDeleted and database (functions with a grant on that database in any environment). Requires functions:read for API keys.");
         Produces<WireList<FunctionSummary>>();
     }
 
@@ -39,6 +39,7 @@ public sealed class ListFunctionsEndpoint(FunctionsAccess access, FunctionServic
         var trigger = Query("trigger");
         var limit = Limit();
         var items = new List<FunctionSummary>(limit);
+        var totals = await view.TotalsAsync(caller.ProjectId, null, cancellationToken);
         string? next = null;
         for (var index = start; index < records.Count; index++)
         {
@@ -48,7 +49,7 @@ public sealed class ListFunctionsEndpoint(FunctionsAccess access, FunctionServic
                 break;
             }
 
-            var found = await view.SummaryAsync(records[index], cancellationToken);
+            var found = await view.SummaryAsync(records[index], totals, cancellationToken);
             if (found is not FunctionSummary summary)
             {
                 return Problem(FunctionProblem.Of(found));
@@ -60,7 +61,7 @@ public sealed class ListFunctionsEndpoint(FunctionsAccess access, FunctionServic
             }
         }
 
-        return Json(new WireList<FunctionSummary>(items, next));
+        return Json(new WireList<FunctionSummary>(items, next, totals.MissingRegions));
     }
 
     private static bool Targets(GrantRecord grant, string database, IReadOnlyList<EnvironmentRecord> environments)
@@ -109,7 +110,7 @@ public sealed class GetFunctionEndpoint(FunctionsAccess access, FunctionService 
     {
         Get("/projects/{projectId}/functions/{function}");
         Alias("/functions/{function}");
-        Document("Get a function", "Answers the function with its grants, the state of every environment, open issues and the last failure. A soft-deleted function is found with includeDeleted=true. Requires functions:read for API keys.");
+        Document("Get a function", "Answers the function with its grants, the state of every environment, open issues, the last run of every handler and the last failure. missingRegions names the regions that did not answer in time, whose part is not in the answer. A soft-deleted function is found with includeDeleted=true. Requires functions:read for API keys.");
         Produces<FunctionDetail>();
     }
 
@@ -204,7 +205,7 @@ public sealed class DeleteFunctionEndpoint(FunctionsAccess access, FunctionServi
 
         return await functions.DeleteAsync(function, cancellationToken) switch
         {
-            FunctionRecord deleted => await view.SummaryAsync(deleted, cancellationToken) switch
+            FunctionRecord deleted => await view.SummaryAsync(deleted, await view.TotalsAsync(caller.ProjectId, deleted.Name, cancellationToken), cancellationToken) switch
             {
                 FunctionSummary summary => Json(summary),
                 FunctionProblem problem => Problem(problem),

@@ -1,10 +1,11 @@
 using TerraScale.Endpoints;
+using TerraScale.Server.Features.Auth;
 using TerraScale.Server.Features.Projects.Members;
 using TerraScale.Server.Infrastructure;
 
 namespace TerraScale.Server.Features.Projects;
 
-public sealed class ListApiKeysEndpoint(RequestAuth auth, SystemStore systemStore) : Endpoint<PageQuery, IResult>
+public sealed class ListApiKeysEndpoint(RequestAuth auth, SystemStore systemStore, PlatformProductAccess products) : Endpoint<PageQuery, IResult>
 {
     public override void Configure()
     {
@@ -42,7 +43,7 @@ public sealed class ListApiKeysEndpoint(RequestAuth auth, SystemStore systemStor
         var res = await systemStore.ListApiKeysAsync(projectId, page, cancellationToken);
         return res switch
         {
-            ItemPage<ApiKeyInfo> items => Results.Json(new ApiKeyListResponse(items.Items, items.NextCursor), ServerJson.Options),
+            ItemPage<ApiKeyInfo> items => Results.Json(new ApiKeyListResponse(await products.ShownAsync(projectId, items.Items, cancellationToken), items.NextCursor), ServerJson.Options),
             SystemStorageError s => RequestAuth.StorageErrorResult(s.Message),
         };
     }

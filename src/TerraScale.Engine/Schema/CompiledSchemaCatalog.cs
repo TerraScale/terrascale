@@ -778,7 +778,7 @@ internal sealed class CompiledSchemaCatalog(
         foreach (var kvp in schemas)
         {
             IReadOnlyList<DeleteChildEdge> edges = children.TryGetValue(kvp.Key, out var list) ? list : [];
-            compiled[kvp.Key] = new CompiledCollection(kvp.Value, edges);
+            compiled[kvp.Key] = SharedDefinitions.Compile(kvp.Value, edges);
         }
         return new CompiledSchemaCatalog(schemas, compiled, children);
     }

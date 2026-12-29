@@ -34,9 +34,9 @@ else
         </Header>
         <Row Context="handler">
             <tr>
-                <td class="mono">@handler.Name</td>
-                <td>@(handler.LastRunAt is { } last ? DashboardFormat.Date(last) : "Never")</td>
-                <td>
+                <td data-label="Handler" class="mono">@handler.Name</td>
+                <td data-label="Last run">@(handler.LastRunAt is { } last ? DashboardFormat.Date(last) : Model.MissingRegions.Count > 0 ? "Unknown" : "Never")</td>
+                <td data-label="Status">
                     @if (handler.Paused)
                     {
                         <StatusPill Label="Paused" Tone="@DashboardTones.Warn" />
