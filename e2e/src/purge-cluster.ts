@@ -74,7 +74,7 @@ export class PurgeCluster {
   projectId = "";
   database = "";
 
-  private constructor(root: string, names: readonly string[], cdn: CdnStandIn) {
+  private constructor(root: string, names: readonly string[], cdn: CdnStandIn, cacheSeconds: { readonly fresh: number; readonly stale: number }) {
     this.#root = root;
     this.names = names;
     this.cdn = cdn;
@@ -101,14 +101,14 @@ export class PurgeCluster {
       TS_EDGE_READ_SIGNING_KEY: serverFeatures.edgeReadSigningKey,
       TS_CF_ZONE_ID: serverFeatures.cloudflareZoneId,
       TS_CF_PURGE_TOKEN: serverFeatures.cloudflarePurgeToken,
-      TS_READ_CDN_TTL_SECONDS: String(serverFeatures.readCdnTtlSeconds),
-      TS_READ_CDN_SWR_SECONDS: String(serverFeatures.readCdnSwrSeconds),
+      TS_READ_CDN_TTL_SECONDS: String(cacheSeconds.fresh),
+      TS_READ_CDN_SWR_SECONDS: String(cacheSeconds.stale),
     };
   }
 
-  static async start(names: readonly string[], binaryOf: (name: string) => string, oneWayMs: (from: string, to: string) => number = () => 0): Promise<PurgeCluster> {
+  static async start(names: readonly string[], binaryOf: (name: string) => string, oneWayMs: (from: string, to: string) => number = () => 0, cacheSeconds?: { readonly fresh: number; readonly stale: number }): Promise<PurgeCluster> {
     const root = fs.mkdtempSync(path.join(os.tmpdir(), "terrascale-purges-e2e-"));
-    const cluster = new PurgeCluster(root, names, await CdnStandIn.start());
+    const cluster = new PurgeCluster(root, names, await CdnStandIn.start(), cacheSeconds ?? { fresh: serverFeatures.readCdnTtlSeconds, stale: serverFeatures.readCdnSwrSeconds });
     try {
       const { ports } = await reservePorts(names.length * 2);
       names.forEach((name, i) => cluster.#ports.set(name, { port: ports[i * 2] ?? 0, internal: ports[i * 2 + 1] ?? 0 }));

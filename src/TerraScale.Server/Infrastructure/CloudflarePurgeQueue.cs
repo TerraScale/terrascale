@@ -26,17 +26,23 @@ public sealed partial class CloudflarePurgeQueue(
     private const int MaxRetryAfterSeconds = 300;
     private const int MaxTransientRequeueAttempts = 6;
     private const long SecondPurgeMs = 2_000;
+    private const long RemoteGroupMs = 1_000;
     private static readonly TimeSpan StopRepeatDelay = TimeSpan.FromSeconds(1);
     private static readonly TimeSpan RequestTimeout = TimeSpan.FromSeconds(10);
     private static readonly TimeSpan ShutdownFlushTimeout = TimeSpan.FromSeconds(5);
 
     private readonly record struct CollectionPurgeKey(string ProjectId, string Database, string Collection);
 
+    private readonly record struct SecondPurge(long DueMs, bool Own)
+    {
+        public SecondPurge With(SecondPurge other) => new(Math.Max(DueMs, other.DueMs), Own || other.Own);
+    }
+
     private sealed class CollectionPurgeState
     {
         public bool AllDocuments;
         public HashSet<string>? DocumentIds;
-        public long SecondAtMs;
+        public SecondPurge Second;
     }
 
     private readonly record struct Purged;
@@ -55,13 +61,15 @@ public sealed partial class CloudflarePurgeQueue(
     private readonly HashSet<string> _pendingTags = new(StringComparer.Ordinal);
     private readonly HashSet<string> _overflowDatabaseTags = new(StringComparer.Ordinal);
     private readonly Dictionary<CollectionPurgeKey, CollectionPurgeState> _collections = [];
-    private readonly Dictionary<string, long> _secondPurges = new(StringComparer.Ordinal);
+    private readonly Dictionary<string, SecondPurge> _secondPurges = new(StringComparer.Ordinal);
+    private bool _ownWaiting;
+    private long _groupedUntilMs;
     private long _cooldownUntilUtcTicks;
     private int _rateLimitStreak;
     private DateTimeOffset _latestRepeat;
     private int _transientFailureStreak;
 
-    public void EnqueueTag(string tag)
+    public void EnqueueTag(string tag, bool remote = false)
     {
         if (!config.CloudflarePurgeEnabled || string.IsNullOrEmpty(tag))
         {
@@ -70,18 +78,22 @@ public sealed partial class CloudflarePurgeQueue(
 
         lock (_gate)
         {
+            _ownWaiting |= !remote;
             AddTagOrCoalesceLocked(tag);
             if (handouts.HandedOutWithin(SecondPurgeMs, tag))
             {
-                AddSecondLocked(tag, handouts.NowMs + SecondPurgeMs);
+                AddSecondLocked(tag, SecondFor(remote));
             }
         }
     }
+
+    private SecondPurge SecondFor(bool remote) => new(handouts.NowMs + SecondPurgeMs, Own: !remote);
 
     private void RequeueTags(ReadOnlySpan<string> tags, int firstCount)
     {
         lock (_gate)
         {
+            _ownWaiting = true;
             for (var i = 0; i < tags.Length; i++)
             {
                 if (i < firstCount)
@@ -90,20 +102,20 @@ public sealed partial class CloudflarePurgeQueue(
                 }
                 else
                 {
-                    AddSecondLocked(tags[i], 0);
+                    AddSecondLocked(tags[i], new SecondPurge(0, Own: true));
                 }
             }
         }
     }
 
-    private void AddSecondLocked(string tag, long dueMs)
+    private void AddSecondLocked(string tag, SecondPurge second)
     {
         if (_secondPurges.Count >= MaxPendingTags)
         {
             tag = TryExtractDatabaseTag(tag) ?? tag;
         }
 
-        _secondPurges[tag] = Math.Max(dueMs, _secondPurges.GetValueOrDefault(tag));
+        _secondPurges[tag] = _secondPurges.GetValueOrDefault(tag).With(second);
     }
 
     private void AddTagOrCoalesceLocked(string tag)
@@ -176,13 +188,13 @@ public sealed partial class CloudflarePurgeQueue(
     public void EnqueueCreatedDocument(string projectId, string database, string collection) =>
         Enqueue(new CollectionPurgeKey(projectId, database, collection), allDocuments: false, documentId: null);
 
-    public void EnqueueDocument(string projectId, string database, string collection, string? documentId) =>
-        Enqueue(new CollectionPurgeKey(projectId, database, collection), allDocuments: documentId is not { Length: > 0 }, documentId);
+    public void EnqueueDocument(string projectId, string database, string collection, string? documentId, bool remote = false) =>
+        Enqueue(new CollectionPurgeKey(projectId, database, collection), allDocuments: documentId is not { Length: > 0 }, documentId, remote);
 
     public void EnqueueCollection(string projectId, string database, string collection) =>
         Enqueue(new CollectionPurgeKey(projectId, database, collection), allDocuments: true, documentId: null);
 
-    private void Enqueue(CollectionPurgeKey key, bool allDocuments, string? documentId)
+    private void Enqueue(CollectionPurgeKey key, bool allDocuments, string? documentId, bool remote = false)
     {
         if (!config.CloudflarePurgeEnabled || PlatformIdentity.IsProtectedDatabase(key.ProjectId, key.Database))
         {
@@ -191,12 +203,13 @@ public sealed partial class CloudflarePurgeQueue(
 
         lock (_gate)
         {
+            _ownWaiting |= !remote;
             if (!_collections.TryGetValue(key, out var state))
             {
                 if (_collections.Count >= MaxPendingCollections)
                 {
                     AddCoarseDatabaseTagLocked(key.ProjectId, key.Database);
-                    AddSecondLocked(ReadCacheHeaders.DatabaseTag(key.ProjectId, key.Database), handouts.NowMs + SecondPurgeMs);
+                    AddSecondLocked(ReadCacheHeaders.DatabaseTag(key.ProjectId, key.Database), SecondFor(remote));
                     return;
                 }
 
@@ -214,7 +227,7 @@ public sealed partial class CloudflarePurgeQueue(
 
             if (handouts.HandedOutWithin(SecondPurgeMs, key.ProjectId, key.Database, key.Collection, state.AllDocuments ? null : documentId))
             {
-                state.SecondAtMs = handouts.NowMs + SecondPurgeMs;
+                state.Second = state.Second.With(SecondFor(remote));
             }
         }
     }
@@ -316,6 +329,12 @@ public sealed partial class CloudflarePurgeQueue(
         lock (_gate)
         {
             var nowMs = stopping ? long.MaxValue : handouts.NowMs;
+            if (!_ownWaiting && nowMs < _groupedUntilMs && !_secondPurges.Values.Any(purge => purge.Own && purge.DueMs <= nowMs))
+            {
+                return ([], 0);
+            }
+
+            _ownWaiting = false;
             var first = new HashSet<string>(_pendingTags, StringComparer.Ordinal);
             first.UnionWith(_overflowDatabaseTags);
             _pendingTags.Clear();
@@ -325,17 +344,22 @@ public sealed partial class CloudflarePurgeQueue(
                 foreach (var tag in TagsOf(key, state))
                 {
                     first.Add(tag);
-                    if (state.SecondAtMs > nowMs)
+                    if (state.Second.DueMs > nowMs)
                     {
-                        AddSecondLocked(tag, state.SecondAtMs);
+                        AddSecondLocked(tag, state.Second);
                     }
                 }
             }
 
             _collections.Clear();
-            var second = _secondPurges.Where(purge => purge.Value <= nowMs).Select(static purge => purge.Key).ToList();
+            var second = _secondPurges.Where(purge => purge.Value.DueMs <= nowMs).Select(static purge => purge.Key).ToList();
             second.ForEach(tag => _secondPurges.Remove(tag));
             second.RemoveAll(first.Contains);
+            if (first.Count + second.Count > 0 && !stopping)
+            {
+                _groupedUntilMs = nowMs + RemoteGroupMs;
+            }
+
             return ([.. first, .. second], first.Count);
         }
     }

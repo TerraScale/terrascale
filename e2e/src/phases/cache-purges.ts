@@ -11,7 +11,58 @@ const [writer, reader, behind] = names;
 
 const delay = (ms: number): Promise<void> => new Promise((resolve) => setTimeout(resolve, ms));
 
-export async function cachePurgesPhase(_ctx: Context, runStep: Step): Promise<void> {
+export async function cachePurgesPhase(ctx: Context, runStep: Step): Promise<void> {
+  await Promise.all([purgesAcrossServers(ctx, runStep), handoutsAcrossRestarts(runStep)]);
+}
+
+async function handoutsAcrossRestarts(step: Step): Promise<void> {
+  const previous = resolvePreviousServerBinary();
+  const current = resolveServerBinary();
+  const forgottenAfterMs = 61_000;
+  const cluster = await PurgeCluster.start(["gru-1", "fra-1"], () => current, () => 0, { fresh: 1, stale: 0 });
+  const [author, restarted] = ["gru-1", "fra-1"];
+  const purgesAfterWrite = async (id: string): Promise<number> => {
+    cluster.cdn.purges.length = 0;
+    const n = await cluster.write(author, "kept", id);
+    await cluster.settled("kept", [id], n);
+    await delay(700);
+    return cluster.cdn.purges.filter((purge) => purge.node === restarted && purge.tags.some((tag) => tag.endsWith(`:${id}`))).length;
+  };
+  try {
+    await cluster.create("kept", ["unread", "read", "crash", "older"]);
+    await delay(forgottenAfterMs + 1_000);
+
+    await step("a server that restarts normally purges what it handed out before, and nothing else", async () => {
+      ok(await purgesAfterWrite("unread") === 0, "an answer that was never handed out needs no purge");
+      await cluster.read("near", restarted, "kept", "read");
+      await cluster.node(restarted).stop();
+      await cluster.boot(restarted, current);
+      ok(await purgesAfterWrite("unread") === 0, "the restart makes no purge for an answer that was never handed out");
+      ok(await purgesAfterWrite("read") > 0, "an answer handed out before the restart is purged after it");
+    });
+
+    if (previous !== undefined) {
+      await step("a server that ran another version in between purges what that version handed out", async () => {
+        await cluster.node(restarted).stop();
+        await cluster.boot(restarted, previous);
+        await cluster.read("near", restarted, "kept", "older");
+        await cluster.node(restarted).stop();
+        await cluster.boot(restarted, current);
+        ok(await purgesAfterWrite("older") > 0, "an answer that the other version handed out is purged");
+      });
+    }
+
+    await step("a server that was killed purges for every write after its start", async () => {
+      await cluster.node(restarted).kill();
+      await cluster.boot(restarted, current);
+      ok(await purgesAfterWrite("crash") > 0, "nothing is known after a kill, so everything is purged");
+    });
+  } finally {
+    await cluster.close();
+  }
+}
+
+async function purgesAcrossServers(_ctx: Context, runStep: Step): Promise<void> {
   const previous = resolvePreviousServerBinary();
   const current = resolveServerBinary();
   const cluster = await PurgeCluster.start(names, () => current, (from, to) => (from.slice(0, 3) === to.slice(0, 3) ? 0 : betweenRegionsMs));

@@ -120,5 +120,9 @@ public sealed class TerraScaleStartupService(
 
     public Task StopAsync(CancellationToken cancellationToken) => Task.CompletedTask;
 
-    public Task StoppedAsync(CancellationToken cancellationToken) => Task.CompletedTask;
+    public Task StoppedAsync(CancellationToken cancellationToken)
+    {
+        services.GetRequiredService<EdgeHandouts>().Save();
+        return Task.CompletedTask;
+    }
 }

@@ -16,6 +16,7 @@ public sealed class ReadCacheDependencies(DocumentEngine engine, ServerConfig co
 
     public ValueTask<StartupOutcome> InitializeServerAsync(CancellationToken cancellationToken)
     {
+        handouts.Restore();
         if (config.EdgeReadAuthEnabled || config.CloudflarePurgeEnabled)
         {
             _subscriptions =
@@ -155,10 +156,10 @@ public sealed class ReadCacheDependencies(DocumentEngine engine, ServerConfig co
                 continue;
             }
 
-            purgeQueue.EnqueueDocument(projectId, database, collection, documentId);
+            purgeQueue.EnqueueDocument(projectId, database, collection, documentId, remote);
             if (deleteTag is not null)
             {
-                purgeQueue.EnqueueTag(deleteTag);
+                purgeQueue.EnqueueTag(deleteTag, remote);
             }
         }
     }
