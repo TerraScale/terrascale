@@ -158,7 +158,7 @@ public sealed record CollectionDropRelationPayload(string Collection, string Rel
 
 public sealed record DocumentDeletePayload(string Id, IReadOnlyDictionary<string, string>? Refs = null);
 
-public sealed record DatabaseDeletePayload(string DatabaseKey);
+public sealed record DatabaseDeletePayload(string DatabaseKey, string? RecordId = null);
 
 public readonly record struct DatabaseTombstone(string DatabaseKey, long Hlc, string OriginNode);
 

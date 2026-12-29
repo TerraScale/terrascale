@@ -48,7 +48,7 @@ public sealed partial class SystemStore
             records.Add(new TransactionOperation(TransactionOpKind.Create, AuditStore.Collection, null, entry));
         }
 
-        var retired = await engine.RetireDatabaseAsync(key, records, cancellationToken);
+        var retired = await engine.RetireDatabaseAsync(key, info.Id, records, cancellationToken);
         return retired switch
         {
             DatabaseDeleted => AnnounceDatabaseRemoval(info),

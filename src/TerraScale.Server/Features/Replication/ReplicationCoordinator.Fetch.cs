@@ -524,6 +524,11 @@ public sealed partial class ReplicationCoordinator
     {
         if (!_engine.DatabaseExists(databaseKey))
         {
+            if (await _engine.DeleteNamesRecordAsync(databaseKey, SystemStore.DatabasesCol, run.Record.RecordId, cancellationToken) is true)
+            {
+                return await ForgetUnrecordedAsync(databaseKey, run.ChangesSeen, cancellationToken);
+            }
+
             var created = await _engine.CreateEmptyDatabaseAsync(databaseKey, deletesSeen, cancellationToken);
             ReadGateOutcome? stopped = created switch
             {

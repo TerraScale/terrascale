@@ -82,6 +82,7 @@ public sealed partial class DocumentEngine
             && !IsPlatformDatabaseKey(payload.DatabaseKey))
         {
             _pendingRemoteDeletes.AddOrUpdate(payload.DatabaseKey, entry.Hlc, (_, known) => Math.Max(known, entry.Hlc));
+            WakePendingDatabaseDeletes();
         }
     }
 
@@ -136,14 +137,22 @@ public sealed partial class DocumentEngine
     private async ValueTask<RetryPendingDatabaseDeletesOutcome> RunPendingDatabaseDeletePassAsync(CancellationToken cancellationToken, bool waitForRunningPass = false)
     {
         var totals = new PendingDatabaseDeletesRetried(0, 0, 0, 0, 0);
-        if (!DatabaseExists(SystemDatabaseKey) || !await _pendingDeletesGate.WaitAsync(waitForRunningPass ? Timeout.Infinite : 0, cancellationToken).ConfigureAwait(false))
+        if (!DatabaseExists(SystemDatabaseKey))
         {
             return totals;
         }
 
+        if (!await _pendingDeletesGate.WaitAsync(waitForRunningPass ? Timeout.Infinite : 0, cancellationToken).ConfigureAwait(false))
+        {
+            WakePendingDatabaseDeletes();
+            return totals;
+        }
+
+        var settledAll = false;
         try
         {
             var outcome = await ProcessDuePendingDeletesAsync(totals, cancellationToken).ConfigureAwait(false);
+            settledAll = outcome is PendingDatabaseDeletesRetried { StillPending: 0, Attempted: < PendingDeleteBatch };
             Volatile.Write(ref _pendingPassFailure, outcome switch
             {
                 PendingDatabaseDeletesRetried => null,
@@ -154,6 +163,10 @@ public sealed partial class DocumentEngine
         finally
         {
             _pendingDeletesGate.Release();
+            if (!settledAll && !waitForRunningPass)
+            {
+                WakePendingDatabaseDeletes();
+            }
         }
     }
 
