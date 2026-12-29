@@ -28,7 +28,7 @@ def theme(request):
 
 def perform(request, host, case, app):
     headers = case.get("headers", {}).copy()
-    if case["path"] == "/timing":
+    if "spanOutcome" in case:
         trace_id = secrets.token_hex(16)
         headers["traceparent"] = f"00-{trace_id}-{secrets.token_hex(8)}-01"
         request("POST", "/host/ts_telemetry/captureError",
@@ -43,14 +43,19 @@ def perform(request, host, case, app):
     matches = raw.endswith(expected) if case.get("endsWith") else raw == expected
     for key, value in case.get("responseHeaders", {}).items():
         matches &= response_headers.get(key) == value
-    if case["path"] == "/timing" and matches:
+    if "spanOutcome" in case and matches:
         path = f"/projects/00000000000000000000000101/apps/{app}/traces/{trace_id}"
         for attempt in range(5):
             try:
                 rows = request("GET", path)["waterfall"]
                 parents = {row["id"] for row in rows if row["service"] == "runtime" and row["operation"] == "guest_run"}
-                matches = any(row["service"] == "guest" and row["parentId"] in parents for row in rows)
-                break
+                steps = [row for row in rows if row["service"] == "guest" and row["parentId"] in parents]
+                if steps:
+                    matches = any(row["outcome"] == case["spanOutcome"] for row in steps)
+                    break
+                if attempt == 4:
+                    return status, False
+                time.sleep(0.05)
             except RuntimeError as error:
                 if "returned 404" not in str(error) or attempt == 4:
                     return status, False

@@ -247,12 +247,12 @@ typedef struct { ts_str event; ts_str data; ts_number index; ts_json state; ts_j
 static inline ts_transform_input ts_transform_input_read(ts_json root){return TS_INIT(ts_transform_input){ts_text(ts_get(root,TS("event"))),ts_text(ts_get(root,TS("data"))),ts_read_number(ts_get(root,TS("index"))),ts_get(root,TS("state")),ts_get(root,TS("instance"))};}
 typedef struct { ts_str events; ts_str state; ts_number done; } ts_transform_output;
 static inline ts_str ts_transform_output_write(ts_transform_output a){const ts_str empty={NULL,0};(void)empty;(void)a;ts_field f[]={{TS("events"),a.events},{TS("state"),a.state},{TS("done"),a.done.set?(a.done.value?TS("true"):TS("false")):empty}};return ts_object(f,3);}
-typedef struct { ts_str queue; ts_str id; ts_number attempt; ts_json payload; ts_json instance; } ts_on_queue_message_input;
-static inline ts_on_queue_message_input ts_on_queue_message_input_read(ts_json root){return TS_INIT(ts_on_queue_message_input){ts_text(ts_get(root,TS("queue"))),ts_text(ts_get(root,TS("id"))),ts_read_number(ts_get(root,TS("attempt"))),ts_get(root,TS("payload")),ts_get(root,TS("instance"))};}
+typedef struct { ts_str queue; ts_str id; ts_number attempt; ts_json payload; ts_json instance; ts_json tenant; } ts_on_queue_message_input;
+static inline ts_on_queue_message_input ts_on_queue_message_input_read(ts_json root){return TS_INIT(ts_on_queue_message_input){ts_text(ts_get(root,TS("queue"))),ts_text(ts_get(root,TS("id"))),ts_read_number(ts_get(root,TS("attempt"))),ts_get(root,TS("payload")),ts_get(root,TS("instance")),ts_get(root,TS("tenant"))};}
 typedef struct { ts_number ok; } ts_on_queue_message_output;
 static inline ts_str ts_on_queue_message_output_write(ts_on_queue_message_output a){const ts_str empty={NULL,0};(void)empty;(void)a;ts_field f[]={{TS("ok"),a.ok.set?(a.ok.value?TS("true"):TS("false")):empty}};return ts_object(f,1);}
-typedef struct { ts_str id; ts_str export_; ts_number attempt; ts_json payload; ts_str due_at; ts_json instance; } ts_on_job_input;
-static inline ts_on_job_input ts_on_job_input_read(ts_json root){return TS_INIT(ts_on_job_input){ts_text(ts_get(root,TS("id"))),ts_text(ts_get(root,TS("export"))),ts_read_number(ts_get(root,TS("attempt"))),ts_get(root,TS("payload")),ts_text(ts_get(root,TS("dueAt"))),ts_get(root,TS("instance"))};}
+typedef struct { ts_str id; ts_str export_; ts_number attempt; ts_json payload; ts_str due_at; ts_json instance; ts_json tenant; } ts_on_job_input;
+static inline ts_on_job_input ts_on_job_input_read(ts_json root){return TS_INIT(ts_on_job_input){ts_text(ts_get(root,TS("id"))),ts_text(ts_get(root,TS("export"))),ts_read_number(ts_get(root,TS("attempt"))),ts_get(root,TS("payload")),ts_text(ts_get(root,TS("dueAt"))),ts_get(root,TS("instance")),ts_get(root,TS("tenant"))};}
 typedef struct { ts_number ok; } ts_on_job_output;
 static inline ts_str ts_on_job_output_write(ts_on_job_output a){const ts_str empty={NULL,0};(void)empty;(void)a;ts_field f[]={{TS("ok"),a.ok.set?(a.ok.value?TS("true"):TS("false")):empty}};return ts_object(f,1);}
 typedef struct { ts_str name; ts_str scheduled_at; ts_number attempt; ts_json tenant; ts_json instance; } ts_on_cron_input;
@@ -624,20 +624,27 @@ typedef struct { ts_result response; ts_telemetry_span_value value; } ts_telemet
 static inline ts_telemetry_span_result ts_telemetry_span(ts_telemetry_span_args a){
 const ts_str empty={NULL,0};(void)empty;ts_field f[]={{TS("op"),TS("\"span\"")},{TS("name"),a.name.ptr?ts_quote(a.name):empty},{TS("startAgoUs"),a.start_ago_us.set?ts_integer(a.start_ago_us.value):empty},{TS("durationUs"),a.duration_us.set?ts_integer(a.duration_us.value):empty},{TS("parent"),a.parent.ptr?ts_quote(a.parent):empty},{TS("attributes"),a.attributes}};
 ts_result r=ts_call(ts_import_ts_telemetry,ts_object(f,6),empty);return TS_INIT(ts_telemetry_span_result){r,ts_telemetry_span_value_read(r.value)};}
-typedef struct { ts_str name; uint64_t start; } ts_span;
+typedef struct { ts_str name; uint64_t start; bool failed; } ts_span;
 static inline ts_span ts_start_span(ts_str name) {
-  return TS_INIT(ts_span){name, ts_monotonic_ns()};
+  return TS_INIT(ts_span){name, ts_monotonic_ns(), false};
+}
+static inline void ts_span_fail(ts_span *step) {
+  step->failed = true;
 }
 static inline void ts_end_span(ts_span *step) {
   uint64_t end = ts_monotonic_ns();
   int64_t us = end >= step->start ? (int64_t)((end - step->start) / 1000) : 0;
   ts_telemetry_span_args args = TS_INIT(ts_telemetry_span_args){
       step->name, TS_NUM(us), TS_NUM(us), {NULL, 0}, {NULL, 0}};
+  if (step->failed) args.attributes = TS("{\"error\":\"true\"}");
   (void)ts_telemetry_span(args);
 }
 #define TS_SPAN(variable, name) ts_span variable __attribute__((cleanup(ts_end_span))) = ts_start_span(name)
 #ifdef __cplusplus
 }
+#if defined(__cpp_exceptions)
+#include <exception>
+#endif
 namespace terra {
 inline Result<ts_db_insert_value> db_insert(ts_db_insert_args a) noexcept {auto r=ts_db_insert(a);return {r.response,r.value};}
 inline Result<ts_db_get_value> db_get(ts_db_get_args a) noexcept {auto r=ts_db_get(a);return {r.response,r.value};}
@@ -690,11 +697,20 @@ inline Result<ts_telemetry_metric_value> telemetry_metric(ts_telemetry_metric_ar
 inline Result<ts_telemetry_span_value> telemetry_span(ts_telemetry_span_args a) noexcept {auto r=ts_telemetry_span(a);return {r.response,r.value};}
 class Span {
   ts_span step;
+#if defined(__cpp_exceptions)
+  int exceptions = std::uncaught_exceptions();
+#endif
 public:
   explicit Span(ts_str name) noexcept : step(ts_start_span(name)) {}
   Span(const Span &) = delete;
   Span &operator=(const Span &) = delete;
-  ~Span() { ts_end_span(&step); }
+  void fail() noexcept { ts_span_fail(&step); }
+  ~Span() {
+#if defined(__cpp_exceptions)
+    if (std::uncaught_exceptions() > exceptions) fail();
+#endif
+    ts_end_span(&step);
+  }
 };
 }
 #endif

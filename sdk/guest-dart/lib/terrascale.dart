@@ -340,13 +340,21 @@ Json signalsEvent(Json signals) => {'type': 'signals', 'signals': signals};
 
 Future<T> span<T>(String name, FutureOr<T> Function() block) async {
   final start = Stopwatch()..start();
+  var failed = true;
   try {
-    return await block();
+    final result = await block();
+    failed = false;
+    return result;
   } finally {
     try {
       final us = start.elapsedMicroseconds;
-      telemetrySpan(name: name, startAgoUs: us, durationUs: us);
-    } on HostError {}
+      telemetrySpan(
+        name: name,
+        startAgoUs: us,
+        durationUs: us,
+        attributes: failed ? {'error': 'true'} : null,
+      );
+    } catch (_) {}
   }
 }
 

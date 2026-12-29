@@ -537,7 +537,12 @@ internal readonly partial struct QueueStore
         if (maxSeq == 0) { return new QueuePurged(0, Done: true, MaxSeq: 0); }
 
         List<PurgeRow> selected;
-        if (cmd.State == "dead")
+        if (cmd.RemovedTenant is { Length: > 0 } tenant)
+        {
+            selected = QueryPurgeRows("SELECT seq,id,due,dead,lease IS NOT NULL FROM _ts_jobs WHERE queue=?1 AND tenant=?6 AND seq<=?4 LIMIT ?5",
+                queueUtf8, meta.Attempts, maxSeq, limit, tenant);
+        }
+        else if (cmd.State == "dead")
         {
             var deadRows = SelectDeadMerged(queueUtf8, meta.Attempts, maxSeq, limit);
             selected = new List<PurgeRow>(deadRows.Count);

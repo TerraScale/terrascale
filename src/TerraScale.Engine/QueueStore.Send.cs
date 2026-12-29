@@ -369,7 +369,8 @@ internal readonly partial struct QueueStore
     private void CommitSend(ReadOnlySpan<byte> queueUtf8, ReadOnlySpan<SendEntry> entries, int totalBodyBytes, bool simpleUniform, bool hasAnyToken, List<PendingOp>? pending)
     {
         var meta = BumpQueueEnqueued(queueUtf8, entries.Length, needMeta: pending is not null);
-        InsertSendEntries(queueUtf8, _now, entries, simpleUniform);
+        if (simpleUniform && !hasAnyToken) { InsertRows(queueUtf8, _now, entries, true); }
+        else { InsertSendEntries(queueUtf8, _now, entries, simpleUniform); }
         if (hasAnyToken) { InsertSendKeys(queueUtf8, _now, entries); }
         MaybePruneKeys(_now, hasAnyToken);
         if (pending is not null)

@@ -547,18 +547,27 @@ impl Telemetry {
 }
 
 impl Telemetry {
-    pub fn span<T>(&self, name: &str, run: impl FnOnce() -> T) -> T {
-        struct Span<'a>(&'a str, std::time::Instant);
+    pub fn span<T, E>(
+        &self,
+        name: &str,
+        run: impl FnOnce() -> Result<T, E>,
+    ) -> Result<T, E> {
+        struct Span<'a>(&'a str, std::time::Instant, bool);
         impl Drop for Span<'_> {
             fn drop(&mut self) {
                 let us = self.1.elapsed().as_micros() as u64;
-                let req = serde_json::json!({
+                let mut req = serde_json::json!({
                     "op": "span", "name": self.0, "startAgoUs": us, "durationUs": us
                 });
+                if self.2 || std::thread::panicking() {
+                    req["attributes"] = serde_json::json!({"error": "true"});
+                }
                 let _ = call_frame::<Value, Value>(HostFn::Telemetry, &req, &[]);
             }
         }
-        let _span = Span(name, std::time::Instant::now());
-        run()
+        let mut span = Span(name, std::time::Instant::now(), false);
+        let result = run();
+        span.2 = result.is_err();
+        result
     }
 }

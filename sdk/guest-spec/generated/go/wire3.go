@@ -351,12 +351,19 @@ type ExportOnQueueMessageInputInstance struct {
 	Key *string `json:"key,omitempty"`
 }
 
+type ExportOnQueueMessageInputTenantValue struct {
+	Id string `json:"id"`
+	ExternalId string `json:"externalId"`
+	Slug *string `json:"slug,omitempty"`
+}
+
 type ExportOnQueueMessageInput struct {
 	Queue string `json:"queue"`
 	Id string `json:"id"`
 	Attempt int64 `json:"attempt"`
 	Payload json.RawMessage `json:"payload"`
 	Instance *ExportOnQueueMessageInputInstance `json:"instance,omitempty"`
+	Tenant *ExportOnQueueMessageInputTenantValue `json:"tenant,omitempty"`
 }
 
 type ExportOnQueueMessageOutput struct {
@@ -370,6 +377,12 @@ type ExportOnJobInputInstance struct {
 	Key *string `json:"key,omitempty"`
 }
 
+type ExportOnJobInputTenantValue struct {
+	Id string `json:"id"`
+	ExternalId string `json:"externalId"`
+	Slug *string `json:"slug,omitempty"`
+}
+
 type ExportOnJobInput struct {
 	Id string `json:"id"`
 	Export string `json:"export"`
@@ -377,6 +390,7 @@ type ExportOnJobInput struct {
 	Payload json.RawMessage `json:"payload"`
 	DueAt string `json:"dueAt"`
 	Instance *ExportOnJobInputInstance `json:"instance,omitempty"`
+	Tenant *ExportOnJobInputTenantValue `json:"tenant,omitempty"`
 }
 
 type ExportOnJobOutput struct {

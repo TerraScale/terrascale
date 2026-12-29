@@ -35,7 +35,6 @@ internal readonly partial struct QueueStore
             due INTEGER NOT NULL, lane TEXT, attempt INTEGER NOT NULL, lease TEXT, dead INTEGER NOT NULL,
             last_error TEXT, dead_reason TEXT, tenant TEXT NOT NULL DEFAULT '', attempt_limit INTEGER, traceparent TEXT, guest_key TEXT
         );
-        CREATE INDEX IF NOT EXISTS _ts_jobs_tenant ON _ts_jobs(queue,tenant,due) WHERE dead=0;
         CREATE INDEX IF NOT EXISTS _ts_jobs_due ON _ts_jobs(queue,due) WHERE dead=0 AND lane IS NULL;
         CREATE INDEX IF NOT EXISTS _ts_jobs_lane ON _ts_jobs(queue,lane,seq) WHERE dead=0 AND lane IS NOT NULL;
         CREATE UNIQUE INDEX IF NOT EXISTS _ts_jobs_id ON _ts_jobs(queue,id);
@@ -377,13 +376,14 @@ internal readonly partial struct QueueStore
         if (HasSchemaReadOnly())
         {
             var hasLabels = HasLabels();
+            var legacyTenantIndex = hasLabels && CheckSchemaQuery("SELECT 1 FROM sqlite_schema WHERE name='_ts_jobs_tenant' AND (instr(sql,'tenant<>')=0 OR NOT EXISTS (SELECT 1 FROM sqlite_schema WHERE name='_ts_jobs_unlabeled'))");
             var hasDeleted = HasMetaDeletedColumnReadOnly();
             var hasCounts = HasMetaCountsColumnsReadOnly();
             var hasMsgMeta = HasMessageMetaColumnsReadOnly();
             var hasIndex = CheckSchemaQuery(JobsIdIndexCheckSql);
             var hasLeasedIndex = CheckSchemaQuery(JobsLeasedIndexCheckSql);
             var hasDeadIndex = CheckSchemaQuery(JobsDeadIndexCheckSql);
-            if (hasLabels && hasDeleted && hasCounts && hasMsgMeta && hasIndex && hasLeasedIndex && hasDeadIndex)
+            if (hasLabels && !legacyTenantIndex && hasDeleted && hasCounts && hasMsgMeta && hasIndex && hasLeasedIndex && hasDeadIndex)
             {
                 _handleState.Verified = true;
                 _handleState.CreatedInTx = null;
@@ -392,6 +392,11 @@ internal readonly partial struct QueueStore
             }
             var sb = new StringBuilder();
             if (!hasLabels) { sb.Append(LabelMigration); }
+            if (legacyTenantIndex)
+            {
+                sb.Append("DROP INDEX _ts_jobs_tenant;");
+                if (CheckSchemaQuery("SELECT 1 FROM _ts_jobs WHERE tenant<>'' LIMIT 1")) { sb.Append(LabelIndexes); }
+            }
             if (!hasIndex) { sb.Append(JobsIdIndexSql); }
             if (!hasLeasedIndex) { sb.Append(JobsLeasedIndexSql); }
             if (!hasDeadIndex) { sb.Append(JobsDeadIndexSql); }

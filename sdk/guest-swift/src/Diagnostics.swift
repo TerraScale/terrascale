@@ -9,12 +9,16 @@ func fatalError(_ message: @autoclosure () -> String = "", file: StaticString = 
 extension Telemetry {
     static func span<R>(_ name: String, _ operation: () throws -> R) rethrows -> R {
         let start = ContinuousClock.now
+        var failed = true
         defer {
             let elapsed = (ContinuousClock.now - start).components
             let us = elapsed.seconds * 1_000_000 + elapsed.attoseconds / 1_000_000_000_000
-            _ = try? span(.init(name: name, startAgoUs: us, durationUs: us))
+            _ = try? span(.init(name: name, startAgoUs: us, durationUs: us,
+                               attributes: failed ? ["error": .string("true")] : nil))
         }
-        return try operation()
+        let result = try operation()
+        failed = false
+        return result
     }
 }
 

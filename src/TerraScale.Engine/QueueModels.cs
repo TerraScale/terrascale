@@ -27,7 +27,10 @@ public sealed record ReplayQueueCommand(string Queue, string? Id = null, IReadOn
 {
     [System.Text.Json.Serialization.JsonIgnore] public bool DeleteSelected { get; init; }
 }
-public sealed record PurgeQueueCommand(string Queue, string State, int Limit = 250, long? MaxSeq = null);
+public sealed record PurgeQueueCommand(string Queue, string State, int Limit = 250, long? MaxSeq = null)
+{
+    [System.Text.Json.Serialization.JsonIgnore] public string? RemovedTenant { get; init; }
+}
 public readonly union QueueCommand(
     ListQueues,
     GetQueueCommand,

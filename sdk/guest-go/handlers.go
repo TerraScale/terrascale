@@ -14,6 +14,7 @@ type CronEvent struct {
 }
 
 type QueueEvent[T any] struct {
+	Tenant   *Tenant       `json:"tenant,omitempty"`
 	Instance *InstanceInfo `json:"instance,omitempty"`
 	Queue    string        `json:"queue"`
 	ID       string        `json:"id"`
@@ -22,6 +23,7 @@ type QueueEvent[T any] struct {
 }
 
 type JobEvent[T any] struct {
+	Tenant   *Tenant       `json:"tenant,omitempty"`
 	DueAt    string        `json:"dueAt,omitempty"`
 	Instance *InstanceInfo `json:"instance,omitempty"`
 	ID       string        `json:"id"`

@@ -74,11 +74,25 @@ pub const Context = struct {
         context: *Context,
         name: Bytes,
         start: ?u64,
+        failed: bool = false,
+
+        pub fn fail(self: *Span) void {
+            self.failed = true;
+        }
 
         pub fn end(self: Span) void {
             const start = self.start orelse return;
             const us: i64 = @intCast(((now() catch return) -| start) / 1000);
-            _ = api.telemetrySpan(self.context, .{ .name = self.name, .startAgoUs = us, .durationUs = us }) catch return;
+            const attributes = if (self.failed)
+                self.context.parse(std.json.Value, "{\"error\":\"true\"}") catch return
+            else
+                null;
+            _ = api.telemetrySpan(self.context, .{
+                .name = self.name,
+                .startAgoUs = us,
+                .durationUs = us,
+                .attributes = attributes,
+            }) catch return;
         }
     };
 

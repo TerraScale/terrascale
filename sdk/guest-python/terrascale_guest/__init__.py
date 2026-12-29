@@ -142,13 +142,18 @@ def broadcast(room: str, data: str, *, except_self: bool = False) -> dict:
 @contextmanager
 def span(name: str):
     start = monotonic_ns()
+    failed = True
     try:
         yield
+        failed = False
     finally:
-        us = (monotonic_ns() - start) // 1000
         try:
-            telemetry.span(name=name, start_ago_us=us, duration_us=us)
-        except HostError:
+            us = (monotonic_ns() - start) // 1000
+            telemetry.span(
+                name=name, start_ago_us=us, duration_us=us,
+                attributes={"error": "true"} if failed else None,
+            )
+        except Exception:
             pass
 
 

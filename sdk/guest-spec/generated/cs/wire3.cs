@@ -352,12 +352,19 @@ public sealed record ExportOnQueueMessageInputInstance {
     [JsonPropertyName("key")] [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] public string? Key { get; init; }
 }
 
+public sealed record ExportOnQueueMessageInputTenantValue {
+    [JsonPropertyName("id")] public required string Id { get; init; }
+    [JsonPropertyName("externalId")] public required string ExternalId { get; init; }
+    [JsonPropertyName("slug")] [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] public string? Slug { get; init; }
+}
+
 public sealed record ExportOnQueueMessageInput {
     [JsonPropertyName("queue")] public required string Queue { get; init; }
     [JsonPropertyName("id")] public required string Id { get; init; }
     [JsonPropertyName("attempt")] public required long Attempt { get; init; }
     [JsonPropertyName("payload")] public required JsonElement Payload { get; init; }
     [JsonPropertyName("instance")] [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] public ExportOnQueueMessageInputInstance? Instance { get; init; }
+    [JsonPropertyName("tenant")] [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] public ExportOnQueueMessageInputTenantValue? Tenant { get; init; }
 }
 
 public sealed record ExportOnQueueMessageOutput {
@@ -371,6 +378,12 @@ public sealed record ExportOnJobInputInstance {
     [JsonPropertyName("key")] [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] public string? Key { get; init; }
 }
 
+public sealed record ExportOnJobInputTenantValue {
+    [JsonPropertyName("id")] public required string Id { get; init; }
+    [JsonPropertyName("externalId")] public required string ExternalId { get; init; }
+    [JsonPropertyName("slug")] [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] public string? Slug { get; init; }
+}
+
 public sealed record ExportOnJobInput {
     [JsonPropertyName("id")] public required string Id { get; init; }
     [JsonPropertyName("export")] public required string Export { get; init; }
@@ -378,6 +391,7 @@ public sealed record ExportOnJobInput {
     [JsonPropertyName("payload")] public required JsonElement Payload { get; init; }
     [JsonPropertyName("dueAt")] public required string DueAt { get; init; }
     [JsonPropertyName("instance")] [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] public ExportOnJobInputInstance? Instance { get; init; }
+    [JsonPropertyName("tenant")] [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] public ExportOnJobInputTenantValue? Tenant { get; init; }
 }
 
 public sealed record ExportOnJobOutput {

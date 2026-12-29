@@ -142,6 +142,19 @@ app.post("/confirm", (c) => c.text(confirm(c.req.text()) ? "200" : "400"));
 app.post("/consumer", (c) => c.text(consume({ payload: c.req.text() })));
 app.post("/job", (c) => c.text(job({ payload: c.req.text() })));
 app.post("/cron", (c) => c.text(cron({ name: c.req.text() })));
+app.post("/timing-error", async (c) => {
+  const probe = new Error("probe");
+  try {
+    await startSpan("failure", async () => {
+      await Promise.resolve();
+      throw probe;
+    });
+  } catch (error) {
+    if (error !== probe) throw error;
+    return c.text("caught");
+  }
+  return c.text("unexpected");
+});
 app.post("/timing", (c) => {
   const end = startSpan("timing");
   const response = c.text("timed");

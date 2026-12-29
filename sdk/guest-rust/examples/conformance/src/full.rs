@@ -246,6 +246,11 @@ pub fn routes(router: Router) -> Router {
         .post("/cron", |r| {
             Ok(Response::text(200, cron(r.text()?.to_owned())))
         })
+        .post("/timing-error", |_| {
+            let result = telemetry().span("failure", || Err::<(), _>("probe"));
+            let body = if result == Err("probe") { "caught" } else { "unexpected" };
+            Ok(Response::text(200, body))
+        })
         .post("/timing", |_| {
             telemetry().span("timing", || Ok(Response::text(200, "timed")))
         })

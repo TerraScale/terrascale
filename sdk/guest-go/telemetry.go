@@ -500,12 +500,18 @@ func truncateString(s string, maxBytes int) string {
 }
 
 func (t TelemetryClient) Span(name string) func() {
+	return t.SpanWithError(name, nil)
+}
+
+func (t TelemetryClient) SpanWithError(name string, err *error) func() {
 	start := time.Now()
 	return func() {
 		defer func() { _ = recover() }()
 		us := time.Since(start).Microseconds()
-		_, _, _ = callHostRaw(ModuleTelemetry, map[string]any{
-			"op": "span", "name": name, "startAgoUs": us, "durationUs": us,
-		}, nil)
+		meta := map[string]any{"op": "span", "name": name, "startAgoUs": us, "durationUs": us}
+		if err != nil && *err != nil {
+			meta["attributes"] = map[string]string{"error": "true"}
+		}
+		_, _, _ = callHostRaw(ModuleTelemetry, meta, nil)
 	}
 }

@@ -147,6 +147,17 @@ func full(r *ts.Router) {
 	post("/consumer", func(q *ts.Request) string { return consume(&ts.QueueEvent[string]{Payload: string(q.Body)}) })
 	post("/job", func(q *ts.Request) string { return runJob(&ts.JobEvent[string]{Payload: string(q.Body)}) })
 	post("/cron", func(q *ts.Request) string { return runCron(&ts.CronEvent{Name: string(q.Body)}) })
+	post("/timing-error", func(*ts.Request) string {
+		probe := fmt.Errorf("probe")
+		err := func() (err error) {
+			defer ts.Telemetry.SpanWithError("failure", &err)()
+			return probe
+		}()
+		if err == probe {
+			return "caught"
+		}
+		return "unexpected"
+	})
 	post("/timing", func(*ts.Request) string { defer ts.Telemetry.Span("timing")(); return "timed" })
 	r.Post("/host/{module}/{op}", func(q *ts.Request) *ts.Response {
 		var input map[string]json.RawMessage

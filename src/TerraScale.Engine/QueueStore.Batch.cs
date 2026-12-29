@@ -11,6 +11,7 @@ internal readonly partial struct QueueStore
         if (!ValidName(queue)) { return Invalid("Use a queue name of 1–96 letters, digits, underscores, colons or hyphens."); }
         if (items.Count == 0) { return new ReceiveQueueBatchOutcome([]); }
         var totalLimit = 0;
+        var rawBodyOnly = true;
         for (var i = 0; i < items.Count; i++)
         {
             var item = items[i];
@@ -19,6 +20,7 @@ internal readonly partial struct QueueStore
                 return Invalid("Use a limit of 1–100 and visibility of 1–3600 seconds.");
             }
             totalLimit += item.Limit;
+            rawBodyOnly &= item.RawBodyOnly;
         }
         if (totalLimit > MaxBatchMessages) { totalLimit = MaxBatchMessages; }
 
@@ -61,7 +63,7 @@ internal readonly partial struct QueueStore
                 updates.Clear();
                 var fetchLimit = totalLimit - assigned;
                 if (fetchLimit <= 0) { break; }
-                var candidates = ReadReceiveCandidates(queueUtf8, fetchLimit);
+                var candidates = ReadReceiveCandidates(queueUtf8, fetchLimit, rawBodyOnly: rawBodyOnly);
                 long newlyLeased = 0, roundDead = 0;
                 for (var i = 0; i < candidates.Count; i++)
                 {

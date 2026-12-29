@@ -190,6 +190,12 @@ export fn on_ws_close() i32 {
 fn number(ctx: *ts.Context, n: anytype) !void {
     return ctx.text(200, try std.fmt.allocPrint(ctx.allocator, "{d}", .{n}));
 }
+fn failedStep(ctx: *ts.Context) error{Probe}!void {
+    var step = ctx.span("failure");
+    defer step.end();
+    errdefer step.fail();
+    return error.Probe;
+}
 fn full(ctx: *ts.Context, req: ts.Request) !void {
     const body = ctx.request.body;
     var params: [2]Bytes = undefined;
@@ -265,6 +271,10 @@ fn full(ctx: *ts.Context, req: ts.Request) !void {
     if (req.route("POST", "/consumer", &.{})) return ctx.text(200, try consume(ctx, .{ .string = body }));
     if (req.route("POST", "/job", &.{})) return ctx.text(200, try job(ctx, .{ .string = body }));
     if (req.route("POST", "/cron", &.{})) return ctx.text(200, try cron(ctx, body));
+    if (req.route("POST", "/timing-error", &.{})) {
+        failedStep(ctx) catch return ctx.text(200, "caught");
+        return ctx.text(500, "unexpected");
+    }
     if (req.route("POST", "/timing", &.{})) {
         const step = ctx.span("timing");
         defer step.end();

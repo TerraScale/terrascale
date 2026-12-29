@@ -328,6 +328,18 @@ def cron(request):
         return value
 
 
+@app.post("/timing-error")
+def timing_error(request):
+    probe = ValueError("probe")
+    try:
+        with span("failure"):
+            raise probe
+    except ValueError as error:
+        if error is not probe:
+            raise
+        return "caught"
+
+
 @app.post("/timing")
 def timing(request):
     with span("timing"):

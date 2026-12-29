@@ -398,6 +398,8 @@ pub struct CronEvent {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct QueueEvent<T = Value> {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tenant: Option<TenantInfo>,
     pub queue: String,
     pub id: String,
     #[serde(default)]
@@ -408,6 +410,8 @@ pub struct QueueEvent<T = Value> {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct JobEvent<T = Value> {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tenant: Option<TenantInfo>,
     #[serde(default)]
     pub id: String,
     #[serde(default)]

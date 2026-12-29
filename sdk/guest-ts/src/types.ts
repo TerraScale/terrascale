@@ -134,6 +134,7 @@ export interface CronInput {
 }
 
 export interface QueueMessageInput<T = unknown> {
+  readonly tenant?: TenantMeta | null;
   readonly instance?: InstanceMeta;
   readonly queue: string;
   readonly id: string;
@@ -142,6 +143,7 @@ export interface QueueMessageInput<T = unknown> {
 }
 
 export interface JobInput<T = unknown> {
+  readonly tenant?: TenantMeta | null;
   readonly dueAt?: string;
   readonly instance?: InstanceMeta;
   readonly id?: string;

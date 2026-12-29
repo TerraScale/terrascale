@@ -9,8 +9,14 @@ internal readonly partial struct QueueStore
         ALTER TABLE _ts_jobs ADD COLUMN attempt_limit INTEGER;
         ALTER TABLE _ts_jobs ADD COLUMN traceparent TEXT;
         ALTER TABLE _ts_jobs ADD COLUMN guest_key TEXT;
-        CREATE INDEX IF NOT EXISTS _ts_jobs_tenant ON _ts_jobs(queue,tenant,due) WHERE dead=0;
         """;
+
+    private const string LabelIndexes = """
+        CREATE INDEX IF NOT EXISTS _ts_jobs_tenant ON _ts_jobs(queue,tenant,due) WHERE dead=0 AND tenant<>'';
+        CREATE INDEX IF NOT EXISTS _ts_jobs_unlabeled ON _ts_jobs(queue,due) WHERE dead=0 AND tenant='';
+        """;
+
+    private bool HasLabelIndexes() => CheckSchemaQuery("SELECT 1 FROM sqlite_schema WHERE name='_ts_jobs_tenant'");
 
     private bool HasLabels() => _handleState.Verified || CheckSchemaQuery("SELECT 1 FROM pragma_table_info('_ts_jobs') WHERE name='tenant'");
 
@@ -37,6 +43,11 @@ internal readonly partial struct QueueStore
     private void SetLabels(ReadOnlySpan<byte> queue, string id, string? tenant, int? attemptLimit, string? traceparent, string? key)
     {
         if (tenant is null && attemptLimit is null && traceparent is null && key is null) { return; }
+        if (!string.IsNullOrEmpty(tenant) && !HasLabelIndexes())
+        {
+            var rc = raw.sqlite3_exec(_db, LabelIndexes);
+            if (rc != raw.SQLITE_OK) { ThrowSqliteError(rc); }
+        }
         Borrow("UPDATE _ts_jobs SET tenant=?3,attempt_limit=?4,traceparent=?5,guest_key=?6 WHERE queue=?1 AND id=?2", out var lease);
         var healthy = false;
         var reset = false;

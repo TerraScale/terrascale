@@ -8,6 +8,9 @@ internal readonly partial struct QueueStore
     private const string InspectJobStateSql = "SELECT dead, lease IS NOT NULL FROM _ts_jobs WHERE queue=?1 AND id=?2 LIMIT 1";
     private const string HasLaneJobSql = "SELECT 1 FROM _ts_jobs WHERE queue=?1 AND dead=0 AND lane IS NOT NULL LIMIT 1";
     private const string ReceiveUngroupedSql = "SELECT seq,id,body,lane,attempt,created,lease,due,tenant,attempt_limit,traceparent,guest_key,last_error FROM _ts_jobs WHERE queue=?1 AND dead=0 AND lane IS NULL AND due<=?2 ORDER BY due,seq LIMIT ?3";
+    private const string ReceiveRawSql = "SELECT seq,id,body,lane,attempt,created,lease,due,tenant,attempt_limit FROM _ts_jobs WHERE queue=?1 AND dead=0 AND lane IS NULL AND due<=?2 ORDER BY due,seq LIMIT ?3";
+    private const string ReceiveUnlabeledSql = "SELECT seq,id,body,lane,attempt,created,lease,due,tenant,attempt_limit,traceparent,guest_key,last_error FROM _ts_jobs WHERE queue=?1 AND dead=0 AND lane IS NULL AND tenant='' AND due<=?2 ORDER BY due,seq LIMIT ?3";
+    private const string HasLabelSql = "SELECT 1 FROM _ts_jobs WHERE queue=?1 AND dead=0 AND tenant<>'' LIMIT 1";
     private const string ReceiveLaneHeadsSql = """
         WITH RECURSIVE lanes(lane,seq) AS (
             SELECT lane,seq FROM (SELECT lane,seq FROM _ts_jobs WHERE queue=?1 AND dead=0 AND lane IS NOT NULL ORDER BY lane,seq LIMIT 1)
@@ -109,15 +112,20 @@ internal readonly partial struct QueueStore
         finally { lease.Return(healthy, alreadyReset: wasReset); }
     }
 
-    private List<ReceiveCandidate> ReadReceiveCandidates(ReadOnlySpan<byte> queueUtf8, int fetchLimit, string? tenant = null)
+    private List<ReceiveCandidate> ReadReceiveCandidates(ReadOnlySpan<byte> queueUtf8, int fetchLimit, string? tenant = null, bool rawBodyOnly = false)
     {
-        if (tenant is not null)
+        if (tenant is { Length: > 0 })
         {
-            return QueryReceiveRows(ReceiveSelectSql, queueUtf8, fetchLimit, tenant);
+            return HasLabelIndexes() ? QueryReceiveRows(ReceiveSelectSql, queueUtf8, fetchLimit, tenant) : [];
         }
-        var ungrouped = QueryReceiveRows(ReceiveUngroupedSql, queueUtf8, fetchLimit);
+        if (tenant is "" && HasLabelIndexes() && ReadScalarLong(HasLabelSql, queueUtf8, bindNow: false) is not null)
+        {
+            return QueryReceiveRows(ReceiveMixedSql, queueUtf8, fetchLimit);
+        }
+        var sql = tenant is not null ? ReceiveUnlabeledSql : rawBodyOnly ? ReceiveRawSql : ReceiveUngroupedSql;
+        var ungrouped = QueryReceiveRows(sql, queueUtf8, fetchLimit, rawBodyOnly: rawBodyOnly);
         if (!HasAnyLaneJob(queueUtf8)) { return ungrouped; }
-        var grouped = QueryReceiveRows(ReceiveLaneHeadsSql, queueUtf8, fetchLimit);
+        var grouped = QueryReceiveRows(ReceiveLaneHeadsSql, queueUtf8, fetchLimit, rawBodyOnly: rawBodyOnly);
         if (grouped.Count == 0) { return ungrouped; }
         if (ungrouped.Count == 0) { return grouped; }
         var merged = new List<ReceiveCandidate>(Math.Min(fetchLimit, ungrouped.Count + grouped.Count));
@@ -136,7 +144,7 @@ internal readonly partial struct QueueStore
         return merged;
     }
 
-    private List<ReceiveCandidate> QueryReceiveRows(string sql, ReadOnlySpan<byte> queueUtf8, int limit, string? tenant = null)
+    private List<ReceiveCandidate> QueryReceiveRows(string sql, ReadOnlySpan<byte> queueUtf8, int limit, string? tenant = null, bool rawBodyOnly = false)
     {
         Borrow(sql, out var lease);
         var healthy = false;
@@ -166,7 +174,8 @@ internal readonly partial struct QueueStore
                     ColInt64(stmt, pStmt, 7),
                     ColString(stmt, pStmt, 8) is { Length: > 0 } tenantId ? tenantId : null,
                     ColType(stmt, pStmt, 9) == raw.SQLITE_NULL ? null : (int)ColInt64(stmt, pStmt, 9),
-                    OptionalText(stmt, pStmt, 10), OptionalText(stmt, pStmt, 11), OptionalText(stmt, pStmt, 12)));
+                    rawBodyOnly ? null : OptionalText(stmt, pStmt, 10), rawBodyOnly ? null : OptionalText(stmt, pStmt, 11),
+                    rawBodyOnly ? null : OptionalText(stmt, pStmt, 12)));
             }
             var resetRc = Reset(stmt, pStmt);
             if (resetRc != raw.SQLITE_OK) { ThrowSqliteError(resetRc); }
@@ -298,7 +307,7 @@ internal readonly partial struct QueueStore
         return merged;
     }
 
-    private List<PurgeRow> QueryPurgeRows(string sql, ReadOnlySpan<byte> queueUtf8, int maxAttempts, long maxSeq, int limit)
+    private List<PurgeRow> QueryPurgeRows(string sql, ReadOnlySpan<byte> queueUtf8, int maxAttempts, long maxSeq, int limit, string? tenant = null)
     {
         Borrow(sql, out var lease);
         var healthy = false;
@@ -312,6 +321,7 @@ internal readonly partial struct QueueStore
             BindInt64(stmt, pStmt, 3, maxAttempts);
             BindInt64(stmt, pStmt, 4, maxSeq);
             BindInt64(stmt, pStmt, 5, limit);
+            if (tenant is not null) { BindText(stmt, pStmt, 6, tenant); }
             List<PurgeRow> rows = [];
             while (true)
             {

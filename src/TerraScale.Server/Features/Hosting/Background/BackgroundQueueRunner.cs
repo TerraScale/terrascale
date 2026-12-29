@@ -365,6 +365,7 @@ internal sealed partial class BackgroundQueueRunner(
                 ["id"] = message.Id,
                 ["attempt"] = message.Attempt,
                 ["payload"] = payloadNode,
+                ["tenant"] = JsonSerializer.SerializeToNode(tenant, HostingJson.Options),
             };
             var meta = JsonSerializer.SerializeToElement(metaObj);
 

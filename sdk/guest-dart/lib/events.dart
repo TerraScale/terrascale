@@ -344,15 +344,17 @@ final class OnQueueMessageInput {
   final int attempt;
   final Object? payload;
   final HandleInputInstance? instance;
-  const OnQueueMessageInput({required this.queue, required this.id, required this.attempt, this.payload, this.instance});
+  final AuthSessionResultTenant? tenant;
+  const OnQueueMessageInput({required this.queue, required this.id, required this.attempt, this.payload, this.instance, this.tenant});
   factory OnQueueMessageInput.fromJson(Json data) => OnQueueMessageInput(
     queue: data["queue"] as String,
     id: data["id"] as String,
     attempt: data["attempt"] as int,
     payload: data["payload"] == null ? null : data["payload"] as Object,
-    instance: data["instance"] == null ? null : HandleInputInstance.fromJson(data["instance"] as Json)
+    instance: data["instance"] == null ? null : HandleInputInstance.fromJson(data["instance"] as Json),
+    tenant: data["tenant"] == null ? null : AuthSessionResultTenant.fromJson(data["tenant"] as Json)
   );
-  Json toJson() => {"queue": queue, "id": id, "attempt": attempt, if (payload != null) "payload": payload, if (instance != null) "instance": instance};
+  Json toJson() => {"queue": queue, "id": id, "attempt": attempt, if (payload != null) "payload": payload, if (instance != null) "instance": instance, if (tenant != null) "tenant": tenant};
 }
 
 final class EventResult {
@@ -373,16 +375,18 @@ final class OnJobInput {
   final Object? payload;
   final String dueAt;
   final HandleInputInstance? instance;
-  const OnJobInput({required this.id, required this.export, required this.attempt, this.payload, required this.dueAt, this.instance});
+  final AuthSessionResultTenant? tenant;
+  const OnJobInput({required this.id, required this.export, required this.attempt, this.payload, required this.dueAt, this.instance, this.tenant});
   factory OnJobInput.fromJson(Json data) => OnJobInput(
     id: data["id"] as String,
     export: data["export"] as String,
     attempt: data["attempt"] as int,
     payload: data["payload"] == null ? null : data["payload"] as Object,
     dueAt: data["dueAt"] as String,
-    instance: data["instance"] == null ? null : HandleInputInstance.fromJson(data["instance"] as Json)
+    instance: data["instance"] == null ? null : HandleInputInstance.fromJson(data["instance"] as Json),
+    tenant: data["tenant"] == null ? null : AuthSessionResultTenant.fromJson(data["tenant"] as Json)
   );
-  Json toJson() => {"id": id, "export": export, "attempt": attempt, if (payload != null) "payload": payload, "dueAt": dueAt, if (instance != null) "instance": instance};
+  Json toJson() => {"id": id, "export": export, "attempt": attempt, if (payload != null) "payload": payload, "dueAt": dueAt, if (instance != null) "instance": instance, if (tenant != null) "tenant": tenant};
 }
 
 void onJob(FutureOr<EventResult> Function(OnJobInput, Uint8List) handler) => _register("on_job", (meta, body) async => Output(await handler(OnJobInput.fromJson(meta), body)));

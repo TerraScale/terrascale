@@ -3,7 +3,8 @@ namespace TerraScale.Docs.Pages.ViewModels;
 internal static class AppsTraceExamples
 {
     public const string Go = """
-        defer ts.Telemetry.Span("file.read")()
+        var err error
+        defer ts.Telemetry.SpanWithError("file.read", &err)()
         _, body, err := ts.Files("files").Get("hello.txt")
         """;
 
@@ -33,18 +34,22 @@ internal static class AppsTraceExamples
         TS_SPAN(step, TS("file.read"));
         ts_files_get_result f = ts_files_get((ts_files_get_args){
             .bucket = TS("files"), .key = TS("hello.txt")});
+        if (!f.response.ok) ts_span_fail(&step);
         """;
 
     public const string Cpp = """
         terra::Span step(TS("file.read"));
         auto f = terra::files_get(ts_files_get_args{
             .bucket = TS("files"), .key = TS("hello.txt")});
+        if (!f.response.ok) step.fail();
         """;
 
     public const string Zig = """
-        const step = ctx.span("file.read");
+        var step = ctx.span("file.read");
         defer step.end();
+        errdefer step.fail();
         const f = try api.filesGet(ctx, .{ .bucket = "files", .key = "hello.txt" });
+        if (f == .failure) step.fail();
         """;
 
     public const string Kotlin = """

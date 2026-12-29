@@ -273,6 +273,16 @@ static ts_response extended(ts_request r) {
       return ts_plain(200, run_job(ts_on_job_input_read(e)));
     return ts_plain(200, run_cron(ts_on_cron_input_read(e)));
   }
+  if (POST("/timing-error")) {
+#ifdef __cplusplus
+    terra::Span step(TS("failure"));
+    step.fail();
+#else
+    TS_SPAN(step, TS("failure"));
+    ts_span_fail(&step);
+#endif
+    return ts_plain(200, TS("caught"));
+  }
   if (POST("/timing")) {
 #ifdef __cplusplus
     terra::Span step(TS("timing"));

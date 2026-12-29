@@ -392,12 +392,20 @@ pub struct ExportOnQueueMessageInputInstance {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ExportOnQueueMessageInputTenantValue {
+    #[serde(rename = "id")] pub id: String,
+    #[serde(rename = "externalId")] pub external_id: String,
+    #[serde(rename = "slug", skip_serializing_if = "Option::is_none")] pub slug: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ExportOnQueueMessageInput {
     #[serde(rename = "queue")] pub queue: String,
     #[serde(rename = "id")] pub id: String,
     #[serde(rename = "attempt")] pub attempt: i64,
     #[serde(rename = "payload")] pub payload: serde_json::Value,
     #[serde(rename = "instance", skip_serializing_if = "Option::is_none")] pub instance: Option<ExportOnQueueMessageInputInstance>,
+    #[serde(rename = "tenant", skip_serializing_if = "Option::is_none")] pub tenant: Option<ExportOnQueueMessageInputTenantValue>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -414,6 +422,13 @@ pub struct ExportOnJobInputInstance {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ExportOnJobInputTenantValue {
+    #[serde(rename = "id")] pub id: String,
+    #[serde(rename = "externalId")] pub external_id: String,
+    #[serde(rename = "slug", skip_serializing_if = "Option::is_none")] pub slug: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ExportOnJobInput {
     #[serde(rename = "id")] pub id: String,
     #[serde(rename = "export")] pub export: String,
@@ -421,6 +436,7 @@ pub struct ExportOnJobInput {
     #[serde(rename = "payload")] pub payload: serde_json::Value,
     #[serde(rename = "dueAt")] pub due_at: String,
     #[serde(rename = "instance", skip_serializing_if = "Option::is_none")] pub instance: Option<ExportOnJobInputInstance>,
+    #[serde(rename = "tenant", skip_serializing_if = "Option::is_none")] pub tenant: Option<ExportOnJobInputTenantValue>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

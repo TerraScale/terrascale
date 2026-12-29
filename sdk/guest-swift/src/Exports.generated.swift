@@ -237,12 +237,15 @@ public func exportTransform() -> Int32 {
 
 typealias OnQueueMessageInputInstance = HandleInputInstance
 
+typealias OnQueueMessageInputTenant = AuthSessionResultTenant
+
 struct OnQueueMessageInput: Decodable {
     var queue: String
     var id: String
     var attempt: Int64
     var payload: JSONValue
     var instance: OnQueueMessageInputInstance?
+    var tenant: OnQueueMessageInputTenant?
 }
 
 struct OnQueueMessageOutput: Encodable {
@@ -258,6 +261,8 @@ public func exportOnQueueMessage() -> Int32 {
 
 typealias OnJobInputInstance = HandleInputInstance
 
+typealias OnJobInputTenant = AuthSessionResultTenant
+
 struct OnJobInput: Decodable {
     var id: String
     var export: String
@@ -265,6 +270,7 @@ struct OnJobInput: Decodable {
     var payload: JSONValue
     var dueAt: String
     var instance: OnJobInputInstance?
+    var tenant: OnJobInputTenant?
 }
 
 typealias OnJobOutput = OnQueueMessageOutput

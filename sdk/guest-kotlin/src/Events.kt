@@ -207,7 +207,8 @@ data class OnQueueMessageInput(
     val id: String,
     val attempt: Int,
     val payload: JsonElement,
-    val instance: HandleInputInstance? = null
+    val instance: HandleInputInstance? = null,
+    val tenant: AuthSessionResultTenant? = null
 )
 
 @Serializable
@@ -226,7 +227,8 @@ data class OnJobInput(
     val attempt: Int,
     val payload: JsonElement,
     val dueAt: String,
-    val instance: HandleInputInstance? = null
+    val instance: HandleInputInstance? = null,
+    val tenant: AuthSessionResultTenant? = null
 )
 
 fun App.onJob(handler: (OnJobInput, ByteArray) -> EventResult) = register("on_job") { meta, bytes ->

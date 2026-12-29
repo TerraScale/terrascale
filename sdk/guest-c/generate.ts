@@ -47,27 +47,40 @@ for(const h of host){
  c.push("ts_result r=ts_call(ts_import_"+h.module+",ts_object(f,"+(args.length+1)+"),"+(body?"a.body":"empty")+");return TS_INIT("+name+"_result){r,"+name+"_value_read(r.value)};}")
  cpp.push("inline Result<"+name+"_value> "+name.slice(3)+"("+param+") noexcept {auto r="+name+"("+(list.length?"a":"")+");return {r.response,r.value};}")
 }
-c.push(`typedef struct { ts_str name; uint64_t start; } ts_span;
+c.push(`typedef struct { ts_str name; uint64_t start; bool failed; } ts_span;
 static inline ts_span ts_start_span(ts_str name) {
-  return TS_INIT(ts_span){name, ts_monotonic_ns()};
+  return TS_INIT(ts_span){name, ts_monotonic_ns(), false};
+}
+static inline void ts_span_fail(ts_span *step) {
+  step->failed = true;
 }
 static inline void ts_end_span(ts_span *step) {
   uint64_t end = ts_monotonic_ns();
   int64_t us = end >= step->start ? (int64_t)((end - step->start) / 1000) : 0;
   ts_telemetry_span_args args = TS_INIT(ts_telemetry_span_args){
       step->name, TS_NUM(us), TS_NUM(us), {NULL, 0}, {NULL, 0}};
+  if (step->failed) args.attributes = TS("{\\"error\\":\\"true\\"}");
   (void)ts_telemetry_span(args);
 }
 #define TS_SPAN(variable, name) ts_span variable __attribute__((cleanup(ts_end_span))) = ts_start_span(name)`)
 cpp.push(`class Span {
   ts_span step;
+#if defined(__cpp_exceptions)
+  int exceptions = std::uncaught_exceptions();
+#endif
 public:
   explicit Span(ts_str name) noexcept : step(ts_start_span(name)) {}
   Span(const Span &) = delete;
   Span &operator=(const Span &) = delete;
-  ~Span() { ts_end_span(&step); }
+  void fail() noexcept { ts_span_fail(&step); }
+  ~Span() {
+#if defined(__cpp_exceptions)
+    if (std::uncaught_exceptions() > exceptions) fail();
+#endif
+    ts_end_span(&step);
+  }
 };`)
-c.push("#ifdef __cplusplus","}","namespace terra {",...cpp,"}","#endif","#endif","")
+c.push("#ifdef __cplusplus","}","#if defined(__cpp_exceptions)","#include <exception>","#endif","namespace terra {",...cpp,"}","#endif","#endif","")
 const next=c.join("\n")
 if(process.argv.includes("--check")){if(next!==existing)throw Error("Regenerate guest-c with bun generate.ts")}
 else await Bun.write(path,next)

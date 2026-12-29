@@ -104,6 +104,15 @@ fun main() = app {
     post("/consumer") { text(consume(JsonPrimitive(it.body.decodeToString()))) }
     post("/job") { text(reminder(JsonPrimitive(it.body.decodeToString()))) }
     post("/cron") { text(tick(it.body.decodeToString())) }
+    post("/timing-error") {
+        val probe = IllegalStateException("probe")
+        try {
+            span<Response>("failure") { throw probe }
+        } catch (e: IllegalStateException) {
+            if (e !== probe) throw e
+            text("caught")
+        }
+    }
     post("/timing") { span("notes.duration") { text("timed") } }
     post("/host/:module/:op") { request ->
         val module = request.params.getValue("module")

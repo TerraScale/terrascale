@@ -46,13 +46,17 @@ fun signalsEvent(signals: JsonObject) = buildJsonObject {
 
 fun <T> span(name: String, block: () -> T): T {
     val start = TimeSource.Monotonic.markNow()
+    var failed = true
     try {
-        return block()
+        return block().also { failed = false }
     } finally {
         try {
             val us = start.elapsedNow().inWholeMicroseconds
-            if (us in 0..1800000000L) telemetrySpan(name, us.toInt(), us.toInt())
-        } catch (_: HostError) {
+            if (us in 0..1800000000L) {
+                val attributes = if (failed) buildJsonObject { put("error", "true") } else null
+                telemetrySpan(name, us.toInt(), us.toInt(), attributes = attributes)
+            }
+        } catch (_: Throwable) {
         }
     }
 }

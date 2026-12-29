@@ -79,7 +79,9 @@
         </div>
     }
 </div>
-<p>The SDK sends each completed step through <code>ts_telemetry.span</code>. Older servers ignore these steps. A telemetry failure leaves the result or error of your code unchanged.</p>
+<p>The SDK sends each completed step through <code>ts_telemetry.span</code>. The helpers ignore unsupported-operation errors from older servers. A telemetry failure leaves the result or error of your code unchanged.</p>
+<p>The waterfall marks a step as failed when the block throws, a TypeScript promise rejects, a Dart future fails, or a Rust closure returns <code>Err</code>. Returning an ordinary value, including an HTTP error response, completes the step normally. A trap can prevent the helper from sending the step.</p>
+<p>In Go, defer <code>SpanWithError</code> with a pointer to the error the operation sets. For explicit failures, use <code>ts_span_fail(&amp;step)</code> in C or <code>step.fail()</code> in C++ and Zig. C++ also detects exception unwinding when exceptions are enabled.</p>
 <p>Each request can record up to 32 custom steps before sampling. Use fixed names of up to 64 characters. Each step can have up to eight attributes. Keys allow 32 characters and string values allow 64 UTF-8 bytes each.</p>
 <p>Start names and keys with an ASCII letter. Use only ASCII letters, digits and <code>_.:-</code>. Never include secrets, tokens or personal data.</p>
 

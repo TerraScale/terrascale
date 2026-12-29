@@ -347,16 +347,38 @@ export function startSpan(name: string): () => void;
 export function startSpan<T>(name: string, block: () => T): T;
 export function startSpan<T>(name: string, block?: () => T): T | (() => void) {
   const start = Date.now();
-  const end = () => {
+  const end = (failed = false) => {
     const us = Math.max(0, Date.now() - start) * 1000;
     try {
-      callHost<JsonObject>("ts_telemetry", { op: "span", name, startAgoUs: us, durationUs: us });
+      callHost<JsonObject>("ts_telemetry", {
+        op: "span",
+        name,
+        startAgoUs: us,
+        durationUs: us,
+        ...(failed ? { attributes: { error: "true" } } : {}),
+      });
     } catch {}
   };
-  if (!block) return end;
+  if (!block) return () => end();
+  let result: T;
   try {
-    return block();
-  } finally {
-    end();
+    result = block();
+  } catch (error) {
+    end(true);
+    throw error;
   }
+  if (result instanceof Promise) {
+    return result.then(
+      (value: unknown) => {
+        end();
+        return value;
+      },
+      (error: unknown) => {
+        end(true);
+        throw error;
+      },
+    ) as T;
+  }
+  end();
+  return result;
 }

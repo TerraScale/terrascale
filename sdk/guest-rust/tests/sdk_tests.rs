@@ -524,6 +524,7 @@ fn panic_in_app_code_becomes_clean_error() {
     let queue_raw = Frame::from_meta(
         Format::MessagePack,
         &QueueEvent {
+            tenant: None,
             queue: "invoices".to_owned(),
             id: "m1".to_owned(),
             attempt: 1,

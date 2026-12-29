@@ -151,6 +151,18 @@ void main() {
     ..post('/consumer', (r) => Response.text(consume(utf8.decode(r.body))))
     ..post('/job', (r) => Response.text(reminder(utf8.decode(r.body))))
     ..post('/cron', (r) => Response.text(tick(utf8.decode(r.body))))
+    ..post('/timing-error', (_) async {
+      final probe = StateError('probe');
+      try {
+        return await span<Response>('failure', () async {
+          await Future<void>.value();
+          throw probe;
+        });
+      } on StateError catch (error) {
+        if (!identical(error, probe)) rethrow;
+        return Response.text('caught');
+      }
+    })
     ..post(
       '/timing',
       (_) => span('notes.duration', () => Response.text('timed')),

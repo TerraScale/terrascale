@@ -347,12 +347,19 @@ export interface ExportOnQueueMessageInputInstance {
   readonly key?: string;
 }
 
+export interface ExportOnQueueMessageInputTenantValue {
+  readonly id: string;
+  readonly externalId: string;
+  readonly slug?: string | null;
+}
+
 export interface ExportOnQueueMessageInput {
   readonly queue: string;
   readonly id: string;
   readonly attempt: number;
   readonly payload: unknown;
   readonly instance?: ExportOnQueueMessageInputInstance;
+  readonly tenant?: ExportOnQueueMessageInputTenantValue | null;
 }
 
 export interface ExportOnQueueMessageOutput {
@@ -366,6 +373,12 @@ export interface ExportOnJobInputInstance {
   readonly key?: string;
 }
 
+export interface ExportOnJobInputTenantValue {
+  readonly id: string;
+  readonly externalId: string;
+  readonly slug?: string | null;
+}
+
 export interface ExportOnJobInput {
   readonly id: string;
   readonly export: string;
@@ -373,6 +386,7 @@ export interface ExportOnJobInput {
   readonly payload: unknown;
   readonly dueAt: string;
   readonly instance?: ExportOnJobInputInstance;
+  readonly tenant?: ExportOnJobInputTenantValue | null;
 }
 
 export interface ExportOnJobOutput {

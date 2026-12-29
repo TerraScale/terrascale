@@ -186,6 +186,14 @@ private func fullRoutes(_ router: inout Router) {
         try Jobs.schedule(.init(export: "on_job", payload: .string("scheduled"), delaySeconds: 1))
         return .text("accepted")
     }
+    router.route("POST", "/timing-error") { _, _ in
+        enum Probe: Error { case expected }
+        do {
+            return try Telemetry.span("failure") { throw Probe.expected }
+        } catch Probe.expected {
+            return .text("caught")
+        }
+    }
     router.route("POST", "/timing") { _, _ in Telemetry.span("local") { .text("timed") } }
     router.route("POST", "/host/:module/:op") { q, p in try probe(q, module: p.get("module")) }
 }

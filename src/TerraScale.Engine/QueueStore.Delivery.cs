@@ -10,7 +10,14 @@ internal readonly partial struct QueueStore
 
     private const string ReceiveSelectSql = $"""
         SELECT j.seq,j.id,j.body,j.lane,j.attempt,j.created,j.lease,j.due,j.tenant,j.attempt_limit,j.traceparent,j.guest_key,j.last_error FROM _ts_jobs j
-        WHERE j.queue=?1 AND j.dead=0 AND j.due<=?2 AND j.tenant=?4 AND {Head}
+        WHERE j.queue=?1 AND j.dead=0 AND j.due<=?2 AND j.tenant<>'' AND j.tenant=?4 AND {Head}
+        ORDER BY j.due,j.seq LIMIT ?3
+        """;
+
+    private const string ReceiveMixedSql = $"""
+        SELECT j.seq,j.id,j.body,j.lane,j.attempt,j.created,j.lease,j.due,j.tenant,j.attempt_limit,j.traceparent,j.guest_key,j.last_error
+        FROM _ts_jobs j INDEXED BY _ts_jobs_unlabeled
+        WHERE j.queue=?1 AND j.dead=0 AND j.due<=?2 AND j.tenant='' AND {Head}
         ORDER BY j.due,j.seq LIMIT ?3
         """;
 
@@ -96,7 +103,7 @@ internal readonly partial struct QueueStore
             while (true)
             {
                 updates.Clear();
-                var candidates = ReadReceiveCandidates(queueUtf8, cmd.Limit, cmd.Tenant);
+                var candidates = ReadReceiveCandidates(queueUtf8, cmd.Limit, cmd.Tenant, cmd.RawBodyOnly);
                 long newlyLeased = 0, roundDead = 0;
                 for (var i = 0; i < candidates.Count; i++)
                 {
