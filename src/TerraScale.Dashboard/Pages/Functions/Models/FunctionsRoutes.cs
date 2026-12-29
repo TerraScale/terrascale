@@ -118,6 +118,9 @@ public static class FunctionsRoutes
         _ => throw new ArgumentOutOfRangeException(nameof(language)),
     };
 
+    public static bool IsHealthKnown(FunctionHealth health, IReadOnlyList<string> missingRegions) =>
+        health != FunctionHealth.Healthy || missingRegions.Count == 0;
+
     public static string HealthLabel(FunctionHealth health) => health switch
     {
         FunctionHealth.Healthy => "Healthy",

@@ -1,18 +1,15 @@
 @if (Regions.Count > 0)
 {
-    <ErrorBanner Id="function-missing-regions" Tone="@DashboardTones.Warn" Title="@($"{What} from {Names} may be missing")"
-                 Message="@(Regions.Count == 1 ? "A server in this region did not answer in time. Everything the other servers have is shown." : "Servers in these regions did not answer in time. Everything the other servers have is shown.")"
+    <ErrorBanner Id="function-missing-regions" Tone="@DashboardTones.Warn" Title="@($"Invocations from {Names} may be missing")"
+                 Message="@(Regions.Count == 1 ? "A server in this region did not answer in time. The lists and numbers here come from the other servers." : "Servers in these regions did not answer in time. The lists and numbers here come from the other servers.")"
                  RetryUrl="@RetryUrl" />
 }
 
 @code {
-    private string Names => string.Join(" and ", Regions.Select(static code => RegionCatalog.Resolve(code)).Select(static region => $"{region.Name} ({region.Code})"));
+    private string Names => string.Join(" and ", Regions.Select(static code => RegionCatalog.Resolve(code)).Select(static region => $"{region.Name} ({region.Code.ToUpperInvariant()})"));
 
     [Parameter, EditorRequired]
     public IReadOnlyList<string> Regions { get; set; } = [];
-
-    [Parameter, EditorRequired]
-    public string What { get; set; } = string.Empty;
 
     [Parameter]
     public string? RetryUrl { get; set; }

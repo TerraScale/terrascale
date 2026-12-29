@@ -1,9 +1,10 @@
 import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { arr, equal, num, obj, ok, str, type JsonObject } from "../assert.ts";
-import { callWhenAdmitted, until, type FunctionsNode } from "../functions.ts";
+import { activate, call, callWhenAdmitted, until, type FunctionsNode } from "../functions.ts";
 import { expectJson } from "../http.ts";
 import type { Step } from "../runner.ts";
+import { upgradeToPro } from "./files-billing.ts";
 import { openStream } from "./functions-api.ts";
 import type { Project } from "./functions-regions.ts";
 
@@ -117,6 +118,28 @@ export async function functionsHistorySteps(step: Step, gru: FunctionsNode, fra:
     }
   });
 
+  const summary = async (node: FunctionsNode): Promise<JsonObject> => {
+    const listed = expectJson(await node.http.get(`${project.path}/functions`, { token }), 200, "functions");
+    const row = arr(listed["items"], "items").map((item) => obj(item, "item")).find((item) => item["name"] === "say");
+    return { invocations: row?.["invocations24h"], errors: row?.["errors24h"], missing: listed["missingRegions"] };
+  };
+  const handler = async (node: FunctionsNode, environment: string): Promise<unknown[]> => {
+    const detail = expectJson(await node.http.get(base, { token }), 200, "the function");
+    const state = arr(detail["environments"], "environments").map((item) => obj(item, "environment")).find((item) => item["environment"] === environment);
+    const [say] = arr(state?.["handlers"], "handlers").map((item) => obj(item, "handler"));
+    return [Date.parse(String(say?.["lastRunAt"])), say?.["lastStatus"]];
+  };
+  const startOf = async (node: FunctionsNode, id: string): Promise<number> => Date.parse(str(obj((await single(node, id)).body, "call")["startedAt"], "startedAt"));
+
+  await step("functions history: the list and the function count 24 hours and know the last run from every region", async () => {
+    for (const node of nodes) {
+      equal(await summary(node), { invocations: calls.length, errors: 1, missing: [] }, `the list in ${region(node)}`);
+      const detail = expectJson(await node.http.get(base, { token }), 200, "the function");
+      equal([detail["invocations24h"], detail["errors24h"], detail["health"], detail["missingRegions"]], [calls.length, 1, "healthy", []], `the function in ${region(node)}`);
+      equal(await handler(node, "production"), [await startOf(node, calls.at(-1)!.id), "ok"], `the last run in ${region(node)}`);
+    }
+  });
+
   await step("functions history: nobody sees calls of another project, and a server answers another server only with the peer secret", async () => {
     const mine = ids((await list(fra, project, "notes")).items);
     const theirs = ids((await list(fra, other, "notes")).items);
@@ -153,7 +176,13 @@ export async function functionsHistorySteps(step: Step, gru: FunctionsNode, fra:
         const metrics = expectJson(await timed("metrics", () => fra.http.get(`${base}/metrics?range=1h`, { token })), 200, "metrics");
         equal([metrics["missingRegions"], num(obj(metrics["totals"], "totals")["invocations"], "invocations")], [["gru"], inFra.length], "the metrics name gru");
         equal(expectJson(await timed("issues", () => fra.http.get(`${base}/issues`, { token })), 200, "issues")["missingRegions"], ["gru"], "the issues name gru");
-        expectJson(await timed("the function", () => fra.http.get(base, { token })), 200, "the function");
+        const detail = expectJson(await timed("the function", () => fra.http.get(base, { token })), 200, "the function");
+        equal([detail["missingRegions"], detail["invocations24h"]], [["gru"], inFra.length], "the function names gru");
+        equal(await timed("the list", () => summary(fra)), { invocations: inFra.length, errors: 1, missing: ["gru"] }, "the list names gru");
+        for (const page of ["", "&fn=say"]) {
+          const html = (await timed("the console", () => fra.http.get(`/app/functions?projectId=${project.tenant.projectId}${page}`, { headers: { cookie: `ts_session=${token}` } }), pageLimitMs)).text;
+          ok(html.includes('id="function-missing-regions"') && html.includes("Health unknown") && !html.includes('ts-status-pill-label">Healthy'), `the console page ${page} does not call half the numbers healthy`);
+        }
         const consolePage = `/app/functions?projectId=${project.tenant.projectId}&fn=say&view=invocations&inv=${live.id}`;
         const shown = await timed("the console page of a call of gru", () => fra.http.get(consolePage, { headers: { cookie: `ts_session=${token}` } }), pageLimitMs);
         ok(shown.text.includes('id="function-missing-regions"') && shown.text.includes('id="invocation-error"') && shown.text.includes(`invocation-${inFra[0]!}`), "the console page names gru and still lists the calls of fra");
@@ -167,6 +196,27 @@ export async function functionsHistorySteps(step: Step, gru: FunctionsNode, fra:
       await until("the next line of gru in the log of fra", 15_000, async () => (stream.seen("said after the break") && stream.seen('{"regions":[]}') ? true : undefined));
     } finally {
       stream.close();
+    }
+  });
+
+  await step("functions history: metrics, last run and the numbers of the list keep environments apart", async () => {
+    const version = str(obj(expectJson(await gru.http.get(`${base}/environments/production`, { token }), 200, "production")["active"], "active")["id"], "version");
+    const count = async (node: FunctionsNode, query: string): Promise<unknown> => obj(expectJson(await node.http.get(`${base}/metrics?range=1h${query}`, { token }), 200, "metrics")["totals"], "totals")["invocations"];
+    const before = num(await count(gru, ""), "invocations");
+    await upgradeToPro(gru.http, str(expectJson(await gru.http.get("/auth/me", { token }), 200, "me")["id"], "user id"));
+    expectJson(await gru.http.post(`${project.path}/function-environments`, { name: "staging" }, { token }), 201, "create staging");
+    await activate(gru.http, token, project.tenant.projectId, "say", version, "staging");
+    const inStaging = { "x-terrascale-environment": "staging" };
+    const answer = await until("staging to run in fra", 30_000, async () => {
+      const tried = await call(fra.http, token, project.tenant.projectId, "say", "say", { text: "staging" }, inStaging);
+      return tried.status === 200 ? tried : undefined;
+    });
+    const id = str(answer.headers.get("x-terrascale-invocation"), "invocation id");
+    await until("the staging call in the numbers", 15_000, async () => ((await count(gru, "")) === before + 1 ? true : undefined));
+    for (const node of nodes) {
+      equal([await count(node, "&environment=staging"), await count(node, "&environment=production")], [1, before], `metrics by environment in ${region(node)}`);
+      equal(await handler(node, "staging"), [await startOf(node, id), "ok"], `the last run in staging in ${region(node)}`);
+      equal((await summary(node))["invocations"], before, `the list counts production in ${region(node)}`);
     }
   });
 }

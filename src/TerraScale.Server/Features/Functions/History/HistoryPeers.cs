@@ -117,7 +117,7 @@ public sealed class FunctionHistoryPeerEndpoint(PeerAuth peerAuth, HistoryStore 
 
     private async ValueTask<IResult> ServeAsync(HistoryPeerRequest? request, CancellationToken cancellationToken)
     {
-        if (request is null || !Identifiers.IsValidDocumentId(request.ProjectId) || !FunctionNames.IsFunction(request.Function))
+        if (request is null || !Identifiers.IsValidDocumentId(request.ProjectId) || (!FunctionNames.IsFunction(request.Function) && request is not { Op: "totals", Function: "" }))
         {
             return PeerAuth.ErrorResult(StatusCodes.Status400BadRequest, "invalid_request", "A project and a function are required.");
         }
@@ -130,6 +130,7 @@ public sealed class FunctionHistoryPeerEndpoint(PeerAuth peerAuth, HistoryStore 
             "get" when request.InvocationId is { } id => empty with { Detail = await store.GetAsync(request.ProjectId, request.Function, id, cancellationToken) },
             "logs" => empty with { Logs = await store.LogsAsync(request.ProjectId, request.Function, request.AfterSeq, request.Since, cancellationToken) },
             "counts" when request.Since is { } since => empty with { Counts = await store.CountsAsync(request.ProjectId, request.Function, since, cancellationToken) },
+            "totals" when request.Since is { } since => empty with { Totals = await store.TotalsAsync(request.ProjectId, request.Function, since, cancellationToken) },
             "issues" => empty with { Issues = await store.IssuesAsync(request.ProjectId, request.Function, cancellationToken) },
             _ => null,
         };

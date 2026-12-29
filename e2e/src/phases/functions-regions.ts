@@ -218,7 +218,7 @@ export async function functionsRegionsPhase(_ctx: Context, runStep: Step): Promi
       const unknown = "00000000000000000000000002";
       const db = new DatabaseSync(historyFile(gru));
       try {
-        db.prepare("INSERT INTO counts SELECT ?, function, minute_ms, handler, version_number, trigger, invocations, errors, cpu_ms, hist FROM counts WHERE project_id = ?").run(unknown, kept.tenant.projectId);
+        db.prepare("INSERT INTO call_counts SELECT ?, function, minute_ms, environment, handler, version_number, trigger, invocations, errors, cpu_ms, hist FROM call_counts WHERE project_id = ?").run(unknown, kept.tenant.projectId);
       } finally {
         db.close();
       }
@@ -226,7 +226,7 @@ export async function functionsRegionsPhase(_ctx: Context, runStep: Step): Promi
       await gru.node.waitReady(60_000);
       await until("the call history of the deleted project to go", 30_000, async () => (history(gru, past.tenant.projectId) === 0 ? true : undefined));
       ok(history(gru, kept.tenant.projectId) > 0, "the project that exists keeps its call history");
-      ok(count(historyFile(gru), "SELECT COUNT(*) AS n FROM counts WHERE project_id = ?", unknown) > 0, "a project that is only missing, without a delete mark, keeps its call history");
+      ok(count(historyFile(gru), "SELECT COUNT(*) AS n FROM call_counts WHERE project_id = ?", unknown) > 0, "a project that is only missing, without a delete mark, keeps its call history");
 
       await until("functions to run again", 60_000, async () => ((await call(fra.http, token(kept), kept.tenant.projectId, "notes", "count", {})).status === 200 ? true : undefined));
       const stored = records(gru, kept.tenant.projectId);

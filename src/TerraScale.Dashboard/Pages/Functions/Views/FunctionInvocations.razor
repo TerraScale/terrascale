@@ -1,4 +1,3 @@
-<MissingRegions Regions="@Data.MissingRegions" What="Invocations" RetryUrl="@Model.RetryUrl" />
 @if (Data.SelectedError is { } unread)
 {
     <ErrorBanner Id="invocation-error" Error="@unread" />
@@ -57,13 +56,13 @@
     </Header>
     <Row Context="invocation">
         <tr id="@($"invocation-{invocation.Id}")">
-            <td><a href="@PageUrl(Data.Cursor, invocation.Id)" data-on:click="@DashboardNav.Page">@DashboardFormat.Time(invocation.StartedAt)</a></td>
-            <td class="mono">@invocation.Handler</td>
-            <td>@FunctionsRoutes.TriggerLabel(invocation.Trigger)@(invocation.Attempt > 1 ? $", attempt {invocation.Attempt}" : string.Empty)</td>
-            <td class="tabular-nums">v@(invocation.Version.Number)</td>
-            <td><StatusPill Label="@FunctionsRoutes.StatusLabel(invocation.Status)" Tone="@FunctionsRoutes.StatusTone(invocation.Status)" /></td>
-            <td class="ts-num tabular-nums">@invocation.WallMs ms</td>
-            <td class="ts-num tabular-nums">@invocation.CpuMs ms</td>
+            <td data-label="Started"><a href="@PageUrl(Data.Cursor, invocation.Id)" data-on:click="@DashboardNav.Page">@DashboardFormat.Time(invocation.StartedAt)</a></td>
+            <td data-label="Handler" class="mono">@invocation.Handler</td>
+            <td data-label="Trigger">@FunctionsRoutes.TriggerLabel(invocation.Trigger)@(invocation.Attempt > 1 ? $", attempt {invocation.Attempt}" : string.Empty)</td>
+            <td data-label="Version" class="tabular-nums">v@(invocation.Version.Number)</td>
+            <td data-label="Status"><StatusPill Label="@FunctionsRoutes.StatusLabel(invocation.Status)" Tone="@FunctionsRoutes.StatusTone(invocation.Status)" /></td>
+            <td data-label="Wall" class="ts-num tabular-nums">@invocation.WallMs ms</td>
+            <td data-label="CPU" class="ts-num tabular-nums">@invocation.CpuMs ms</td>
         </tr>
     </Row>
 </DataTable>

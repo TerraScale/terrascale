@@ -151,7 +151,10 @@ public sealed record FunctionEnvironmentState(
     IReadOnlyList<FunctionHandlerState> Handlers,
     bool TriggersPaused,
     FunctionVersionRef? Active = null,
-    FunctionCandidate? Candidate = null);
+    FunctionCandidate? Candidate = null)
+{
+    public IReadOnlyList<string> MissingRegions { get; init => field = value ?? []; } = [];
+}
 
 public sealed record FunctionIssueCount(int Open);
 
@@ -170,7 +173,10 @@ public sealed record FunctionDetail(
     FunctionIssueCount Issues,
     string? Description = null,
     FunctionInvocationSummary? LastFailure = null,
-    DateTimeOffset? DeletedAt = null);
+    DateTimeOffset? DeletedAt = null)
+{
+    public IReadOnlyList<string> MissingRegions { get; init => field = value ?? []; } = [];
+}
 
 public sealed record FunctionActor(string Kind, string Id, string Label);
 

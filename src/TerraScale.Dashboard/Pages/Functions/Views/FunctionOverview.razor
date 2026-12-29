@@ -13,7 +13,6 @@
 }
 else
 {
-    <MissingRegions Regions="@Data.MissingRegions" What="Numbers and failures" RetryUrl="@Model.RetryUrl" />
     <MetricSummaryBar AriaLabel="Last 24 hours">
         <div class="ts-metric-item"><span class="ts-label">Invocations, 24 h</span><strong class="tabular-nums">@(Data.Totals is { } totals ? DashboardFormat.Count(totals.Invocations) : "—")</strong></div>
         <div class="ts-metric-item"><span class="ts-label">Errors, 24 h</span><strong class="tabular-nums">@(Data.Totals is { } errors ? DashboardFormat.Count(errors.Errors) : "—")</strong></div>
@@ -35,9 +34,9 @@ else
         </Header>
         <Row Context="handler">
             <tr>
-                <td class="mono">@handler.Name</td>
-                <td>@(handler.LastRunAt is { } last ? DashboardFormat.Date(last) : "Never")</td>
-                <td>
+                <td data-label="Handler" class="mono">@handler.Name</td>
+                <td data-label="Last run">@(handler.LastRunAt is { } last ? DashboardFormat.Date(last) : Model.MissingRegions.Count > 0 ? "Unknown" : "Never")</td>
+                <td data-label="Status">
                     @if (handler.Paused)
                     {
                         <StatusPill Label="Paused" Tone="@DashboardTones.Warn" />

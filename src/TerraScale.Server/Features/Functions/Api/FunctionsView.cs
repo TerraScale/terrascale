@@ -19,8 +19,9 @@ public sealed record FunctionsHttpSettings(string? Domain)
 
 public sealed class FunctionsView(FunctionService functions, FunctionDeployments deployments, FunctionHistory history, FunctionsHttpSettings http)
 {
-    public async ValueTask<FunctionResult<FunctionSummary>> SummaryAsync(FunctionRecord function, CancellationToken cancellationToken)
+    public async ValueTask<FunctionResult<FunctionSummary>> SummaryAsync(FunctionRecord function, ProjectTotals totals, CancellationToken cancellationToken)
     {
+        ArgumentNullException.ThrowIfNull(totals);
         var production = await deployments.DeploymentAsync(function.ProjectId, function.Name, FunctionNames.Production, cancellationToken);
         if (production is not DeploymentRecord deployment)
         {
@@ -28,12 +29,21 @@ public sealed class FunctionsView(FunctionService functions, FunctionDeployments
         }
 
         var handlers = await HandlersAsync(function, deployment.ActiveVersionId, cancellationToken);
-        var (invocations, errors) = await history.Last24hAsync(function.ProjectId, function.Name, cancellationToken);
-        return Summary(function, deployment, handlers, invocations, errors);
+        return Summary(function, deployment, handlers, totals);
     }
+
+    public ValueTask<ProjectTotals> TotalsAsync(string projectId, string? function, CancellationToken cancellationToken) =>
+        history.TotalsAsync(projectId, function, cancellationToken);
 
     public async ValueTask<FunctionResult<FunctionDetail>> DetailAsync(FunctionRecord function, CancellationToken cancellationToken)
     {
+        var totalsTask = TotalsAsync(function.ProjectId, function.Name, cancellationToken).AsTask();
+        var issuesTask = history.IssuesAsync(function.ProjectId, function.Name, cancellationToken).AsTask();
+        var failuresTask = history.ListAsync(function.ProjectId, function.Name, new HistoryFilter("failed", null, null, null, null, null, null), null, 1, cancellationToken).AsTask();
+        await Task.WhenAll(totalsTask, issuesTask, failuresTask);
+        var totals = await totalsTask;
+        var issues = await issuesTask;
+        var failures = await failuresTask;
         var listed = await deployments.EnvironmentsAsync(function.ProjectId, cancellationToken);
         if (listed is not IReadOnlyList<EnvironmentRecord> environments)
         {
@@ -52,7 +62,7 @@ public sealed class FunctionsView(FunctionService functions, FunctionDeployments
             }
 
             var handlers = await HandlersAsync(function, deployment.ActiveVersionId, cancellationToken);
-            states.Add(State(function, environment, deployment, handlers));
+            states.Add(State(function, environment, deployment, handlers, totals));
             if (environment.Name == FunctionNames.Production)
             {
                 production = deployment;
@@ -61,17 +71,12 @@ public sealed class FunctionsView(FunctionService functions, FunctionDeployments
         }
 
         production ??= new DeploymentRecord(function.ProjectId, function.Name, FunctionNames.Production, null, 0, null, null, false, [], function.CreatedAt);
-        var (invocations, errors) = await history.Last24hAsync(function.ProjectId, function.Name, cancellationToken);
-        var summary = Summary(function, production, productionHandlers, invocations, errors);
-        var issuesTask = history.IssuesAsync(function.ProjectId, function.Name, cancellationToken).AsTask();
-        var failuresTask = history.ListAsync(function.ProjectId, function.Name, new HistoryFilter("failed", null, null, null, null, null, null), null, 1, cancellationToken).AsTask();
-        await Task.WhenAll(issuesTask, failuresTask);
-        var issues = await issuesTask;
-        var failures = await failuresTask;
+        var summary = Summary(function, production, productionHandlers, totals);
         return new FunctionDetail(
             summary.Name, summary.Language, summary.CreatedAt, summary.UpdatedAt, summary.Handlers, summary.Production, summary.Health,
             summary.Invocations24h, summary.Errors24h, summary.DeletedAt, function.Description, function.Grants, states,
-            new IssueCount(issues.Items.Count(static issue => issue.Status == "open")), failures.Items.Count > 0 ? failures.Items[0] : null);
+            new IssueCount(issues.Items.Count(static issue => issue.Status == "open")), failures.Items.Count > 0 ? failures.Items[0] : null,
+            [.. totals.MissingRegions.Union(issues.MissingRegions ?? []).Union(failures.MissingRegions ?? []).Order(StringComparer.Ordinal)]);
     }
 
     public async ValueTask<FunctionResult<EnvironmentState>> StateAsync(FunctionRecord function, EnvironmentRecord environment, CancellationToken cancellationToken)
@@ -82,15 +87,16 @@ public sealed class FunctionsView(FunctionService functions, FunctionDeployments
             return FunctionProblem.Of(found);
         }
 
-        return State(function, environment, deployment, await HandlersAsync(function, deployment.ActiveVersionId, cancellationToken));
+        var totals = await TotalsAsync(function.ProjectId, function.Name, cancellationToken);
+        return State(function, environment, deployment, await HandlersAsync(function, deployment.ActiveVersionId, cancellationToken), totals) with { MissingRegions = totals.MissingRegions };
     }
 
-    public EnvironmentState State(FunctionRecord function, EnvironmentRecord environment, DeploymentRecord deployment, IReadOnlyList<HandlerRecord> handlers) =>
+    private EnvironmentState State(FunctionRecord function, EnvironmentRecord environment, DeploymentRecord deployment, IReadOnlyList<HandlerRecord> handlers, ProjectTotals totals) =>
         new(
             environment.Name,
             deployment.ActiveVersionId is { } active ? new VersionRef(active, deployment.ActiveNumber) : null,
             deployment.Candidate is { } candidate ? new CandidateState(new VersionRef(candidate.VersionId, candidate.Number), candidate.Percent, candidate.HaltedAt, candidate.HaltReason) : null,
-            [.. handlers.Select(handler => Handler(function, environment, deployment, handler))],
+            [.. handlers.Select(handler => Handler(function, environment, deployment, handler, totals.LastRuns.GetValueOrDefault((function.Name, environment.Name, handler.Name))))],
             deployment.TriggersPaused);
 
     public async ValueTask<FunctionResult<IReadOnlyList<VersionSummary>>> VersionsAsync(FunctionRecord function, CancellationToken cancellationToken)
@@ -147,12 +153,15 @@ public sealed class FunctionsView(FunctionService functions, FunctionDeployments
         };
     }
 
-    private static FunctionSummary Summary(FunctionRecord function, DeploymentRecord production, IReadOnlyList<HandlerRecord> handlers, long invocations, long errors) =>
-        new(
+    private static FunctionSummary Summary(FunctionRecord function, DeploymentRecord production, IReadOnlyList<HandlerRecord> handlers, ProjectTotals totals)
+    {
+        var (invocations, errors) = totals.Counts.GetValueOrDefault((function.Name, FunctionNames.Production));
+        return new(
             function.Name, function.Language, function.CreatedAt, function.UpdatedAt,
             [.. handlers.Select(static handler => new HandlerSummary(handler.Name, handler.Trigger))],
             new ProductionState(production.ActiveVersionId is { } active ? new VersionRef(active, production.ActiveNumber) : null, production.ActivatedAt),
             Health(production, invocations, errors), invocations, errors, function.DeletedAt);
+    }
 
     private static string Health(DeploymentRecord production, long invocations, long errors) =>
         production.ActiveVersionId is null ? "never_run"
@@ -160,9 +169,9 @@ public sealed class FunctionsView(FunctionService functions, FunctionDeployments
         : errors > 0 && errors * 2 >= invocations ? "failing"
         : "healthy";
 
-    private HandlerState Handler(FunctionRecord function, EnvironmentRecord environment, DeploymentRecord deployment, HandlerRecord handler) =>
+    private HandlerState Handler(FunctionRecord function, EnvironmentRecord environment, DeploymentRecord deployment, HandlerRecord handler, HistoryLastRunRow? lastRun) =>
         new(
-            handler.Name, handler.Trigger, null, null, null, null, null,
+            handler.Name, handler.Trigger, lastRun?.StartedAt, lastRun?.Status, null, null, null,
             handler.Trigger == "http" && environment.Name == FunctionNames.Production && http.Host(function.ProjectId, function.Name) is { } host ? "https://" + host + (handler.Path ?? "/") : null,
             handler.Trigger == "call" ? function.Name + "." + handler.Name : null,
             deployment.TriggersPaused || deployment.PausedTriggers.Contains(handler.Name, StringComparer.Ordinal),

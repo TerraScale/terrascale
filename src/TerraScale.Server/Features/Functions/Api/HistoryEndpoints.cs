@@ -156,7 +156,7 @@ public sealed class GetMetricsEndpoint(FunctionsAccess access, FunctionService f
     {
         Get("/projects/{projectId}/functions/{function}/metrics");
         Alias("/functions/{function}/metrics");
-        Document("Get function metrics", "Answers invocation, error, p50 and p95 latency and CPU series for range 1h, 24h (default), 7d or 30d with totals and a breakdown by version, handler and trigger, optionally for one handler or version, from the servers of every region. missingRegions names the regions that did not answer in time, whose part is not in the answer. Requires functions:read for API keys.");
+        Document("Get function metrics", "Answers invocation, error, p50 and p95 latency and CPU series for range 1h, 24h (default), 7d or 30d with totals and a breakdown by version, handler and trigger, optionally for one environment, handler or version, from the servers of every region. missingRegions names the regions that did not answer in time, whose part is not in the answer. Requires functions:read for API keys.");
         Produces<FunctionMetrics>();
     }
 
@@ -175,7 +175,7 @@ public sealed class GetMetricsEndpoint(FunctionsAccess access, FunctionService f
         }
 
         int? version = int.TryParse(Query("version"), NumberStyles.None, CultureInfo.InvariantCulture, out var number) ? number : null;
-        return Json(await history.MetricsAsync(caller.ProjectId, function.Name, range, bucketMs, span, Query("handler"), version, 0, cancellationToken));
+        return Json(await history.MetricsAsync(caller.ProjectId, function.Name, range, bucketMs, span, Query("environment"), Query("handler"), version, 0, cancellationToken));
     }
 }
 

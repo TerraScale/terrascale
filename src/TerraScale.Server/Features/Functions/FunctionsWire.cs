@@ -39,7 +39,8 @@ public sealed record FunctionDetail(
     IReadOnlyList<GrantRecord> Grants,
     IReadOnlyList<EnvironmentState> Environments,
     IssueCount Issues,
-    InvocationSummary? LastFailure);
+    InvocationSummary? LastFailure,
+    IReadOnlyList<string> MissingRegions);
 
 public sealed record CandidateState(VersionRef Version, int Percent, DateTimeOffset? HaltedAt, string? HaltReason);
 
@@ -61,7 +62,8 @@ public sealed record EnvironmentState(
     VersionRef? Active,
     CandidateState? Candidate,
     IReadOnlyList<HandlerState> Handlers,
-    bool TriggersPaused);
+    bool TriggersPaused,
+    IReadOnlyList<string>? MissingRegions = null);
 
 public sealed record SchemaMismatch(string Database, string BuiltAgainst, string Current);
 

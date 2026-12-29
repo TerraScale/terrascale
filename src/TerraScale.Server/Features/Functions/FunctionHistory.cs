@@ -40,6 +40,11 @@ public sealed record HistoryCursor(DateTimeOffset StartedAt, string Id)
 
 public sealed record LogTail(IReadOnlyList<HistoryLogLine> Lines, IReadOnlyDictionary<string, long> Cursors, IReadOnlyList<string> MissingRegions);
 
+public sealed record ProjectTotals(
+    IReadOnlyDictionary<(string Function, string Environment), (long Invocations, long Errors)> Counts,
+    IReadOnlyDictionary<(string Function, string Environment, string Handler), HistoryLastRunRow> LastRuns,
+    IReadOnlyList<string> MissingRegions);
+
 public sealed partial class FunctionHistory(
     HistoryStore store,
     HistoryPeerClient peers,
@@ -315,7 +320,7 @@ public sealed partial class FunctionHistory(
         _ => null,
     };
 
-    public async ValueTask<FunctionMetrics> MetricsAsync(string projectId, string function, string range, long bucketMs, TimeSpan span, string? handler, int? version, long deadLetters, CancellationToken cancellationToken)
+    public async ValueTask<FunctionMetrics> MetricsAsync(string projectId, string function, string range, long bucketMs, TimeSpan span, string? environment, string? handler, int? version, long deadLetters, CancellationToken cancellationToken)
     {
         var now = time.GetUtcNow();
         var since = now - span;
@@ -324,7 +329,7 @@ public sealed partial class FunctionHistory(
             async () => new HistoryPeerResponse(server.Node, null, null, null, await store.CountsAsync(projectId, function, since, cancellationToken), null),
             cancellationToken);
         var rows = answers.SelectMany(static answer => answer.Counts ?? [])
-            .Where(row => (handler is null || row.Handler == handler) && (version is null || row.Version == version))
+            .Where(row => (environment is null || row.Environment is null || row.Environment == environment) && (handler is null || row.Handler == handler) && (version is null || row.Version == version))
             .ToList();
         var start = since.ToUnixTimeMilliseconds() / bucketMs * bucketMs;
         var buckets = new SortedDictionary<long, (long Invocations, long Errors, long Cpu, long[] Histogram)>();
@@ -369,10 +374,23 @@ public sealed partial class FunctionHistory(
             .Select(static group => new MetricBreakdownItem(group.Key, group.Sum(static row => row.Invocations), group.Sum(static row => row.Errors)))
             .OrderByDescending(static item => item.Invocations)];
 
-    public async ValueTask<(long Invocations, long Errors)> Last24hAsync(string projectId, string function, CancellationToken cancellationToken)
+    public async ValueTask<ProjectTotals> TotalsAsync(string projectId, string? function, CancellationToken cancellationToken)
     {
-        var rows = await store.CountsAsync(projectId, function, time.GetUtcNow().AddHours(-24), cancellationToken);
-        return (rows.Sum(static row => row.Invocations), rows.Sum(static row => row.Errors));
+        var name = function ?? string.Empty;
+        var since = time.GetUtcNow().AddHours(-24);
+        var (answers, missing) = await FanOutAsync(
+            new HistoryPeerRequest("totals", projectId, name, null, null, null, 1, null, null, since),
+            async () => new HistoryPeerResponse(server.Node, null, null, null, null, null, await store.TotalsAsync(projectId, name, since, cancellationToken)),
+            cancellationToken);
+        var parts = answers.Select(static answer => answer.Totals).OfType<HistoryTotals>().ToList();
+        return new ProjectTotals(
+            parts.SelectMany(static part => part.Counts)
+                .GroupBy(static row => (row.Function, row.Environment))
+                .ToDictionary(static group => group.Key, static group => (group.Sum(static row => row.Invocations), group.Sum(static row => row.Errors))),
+            parts.SelectMany(static part => part.LastRuns)
+                .GroupBy(static row => (row.Function, row.Environment, row.Handler))
+                .ToDictionary(static group => group.Key, static group => group.MaxBy(static row => row.StartedAt)!),
+            missing);
     }
 
     [LoggerMessage(EventId = 9402, Level = LogLevel.Warning, Message = "Writing functions history failed with SQLite error {Code}; the batch was dropped")]

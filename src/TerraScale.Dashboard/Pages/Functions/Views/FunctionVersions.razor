@@ -43,13 +43,13 @@
     </Header>
     <Row Context="version">
         <tr id="@($"version-{version.Number}")">
-            <td class="tabular-nums"><a href="@PageUrl(Data.Cursor, version.Id)" data-on:click="@DashboardNav.Page">v@(version.Number)</a></td>
-            <td><StatusPill Label="@FunctionsRoutes.VersionStateLabel(version.State)" Tone="@FunctionsRoutes.VersionStateTone(version.State)" /></td>
-            <td>@DashboardFormat.Date(version.CreatedAt)</td>
-            <td>@version.CreatedBy.Label</td>
-            <td>@version.Message</td>
-            <td class="ts-num tabular-nums">@DashboardFormat.Bytes(version.SizeBytes)</td>
-            <td>@string.Join(", ", version.ActiveIn)</td>
+            <td data-label="Version" class="tabular-nums"><a href="@PageUrl(Data.Cursor, version.Id)" data-on:click="@DashboardNav.Page">v@(version.Number)</a></td>
+            <td data-label="State"><StatusPill Label="@FunctionsRoutes.VersionStateLabel(version.State)" Tone="@FunctionsRoutes.VersionStateTone(version.State)" /></td>
+            <td data-label="Created">@DashboardFormat.Date(version.CreatedAt)</td>
+            <td data-label="By">@version.CreatedBy.Label</td>
+            <td data-label="Message">@version.Message</td>
+            <td data-label="Size" class="ts-num tabular-nums">@DashboardFormat.Bytes(version.SizeBytes)</td>
+            <td data-label="Active in">@string.Join(", ", version.ActiveIn)</td>
             <td>
                 @if (Model.CanDeploy && version.State == FunctionVersionState.Ready && !version.ActiveIn.Contains(Model.Environment, StringComparer.Ordinal))
                 {

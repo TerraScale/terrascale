@@ -45,7 +45,7 @@ internal static partial class FunctionsViewModel
             DashboardError error => new FunctionsListModel(projectId, false, false, [], null, filter, error, cursor),
             Access access => await listTask switch
             {
-                ItemPage<FunctionSummary> page => new FunctionsListModel(projectId, access.CanDeploy, access.CanManage, page.Items, page.NextCursor, filter, Cursor: cursor),
+                ItemPage<FunctionSummary> page => new FunctionsListModel(projectId, access.CanDeploy, access.CanManage, page.Items, page.NextCursor, filter, Cursor: cursor) { MissingRegions = page.MissingRegions },
                 ApiFailure failure => new FunctionsListModel(projectId, access.CanDeploy, access.CanManage, [], null, filter, DashboardErrorMapper.Map(failure), cursor),
             },
         };
