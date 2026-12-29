@@ -63,7 +63,7 @@ internal sealed class RawHandleState(int cacheSizeKb, bool isPooled, bool isExcl
         if (dl > 0)
         {
             if (nowTimestamp >= dl) { _deadlineTripped = true; TryInterrupt(db); }
-            else if (_activeToken.IsCancellationRequested) { TryInterrupt(db); }
+            else { var token = _activeToken; if (token.IsCancellationRequested) { TryInterrupt(db); } }
         }
         return true;
     }
