@@ -5,6 +5,7 @@ import { apiSurfacePhase } from "./src/phases/api-surface.ts";
 import { appPaymentsPhase, appsPhase, prepareStarter } from "./src/phases/apps.ts";
 import { authSecurityPhase } from "./src/phases/auth-security.ts";
 import { authPhase } from "./src/phases/auth.ts";
+import { backupCoveragePhase } from "./src/phases/backup-coverage.ts";
 import { bookmarkRacePhase } from "./src/phases/bookmark-race.ts";
 import { cachePurgesPhase } from "./src/phases/cache-purges.ts";
 import { consoleDataDialogsPhase } from "./src/phases/console-data-dialogs.ts";
@@ -66,6 +67,7 @@ const phases = {
   functions_regions: functionsRegionsPhase,
   functions_capacity: functionsCapacityPhase,
   replication: replicationPhase,
+  backup_coverage: backupCoveragePhase,
   bookmark_race: bookmarkRacePhase,
   sign_in_bookmarks: signInBookmarksPhase,
   cache_purges: cachePurgesPhase,
@@ -91,7 +93,7 @@ const isPhase = (name: string): name is PhaseName => Object.hasOwn(phases, name)
 
 const isolatedLanes: readonly (readonly PhaseName[])[] = [
   ["replication", "bookmark_race", "sign_in_bookmarks", "database_lifecycle", "project_deletion", "usage_alerts", "rolling_upgrade", "cache_purges"],
-  ["retirement", "upload_budget", "slow_uploads", "app_payments", "hot_rows", "local_server", "large_transactions", "tenant_delete"],
+  ["retirement", "upload_budget", "slow_uploads", "backup_coverage", "app_payments", "hot_rows", "local_server", "large_transactions", "tenant_delete"],
 ];
 
 const phasesBesideTheLiveServer: readonly PhaseName[] = ["rolling_upgrade", "cache_purges"];

@@ -1,0 +1,115 @@
+using TerraScale.Engine;
+
+namespace TerraScale.Server.Features.Replication;
+
+public readonly record struct BackupCopyReady(string DatabaseKey);
+
+public readonly record struct BackupCopyNowhere(string DatabaseKey);
+
+public readonly record struct BackupCopyUnsettled(string DatabaseKey, string Reason);
+
+public readonly union BackupCopyOutcome(BackupCopyReady, BackupCopyNowhere, BackupCopyUnsettled);
+
+public sealed partial class ReplicationCoordinator
+{
+    public async ValueTask<BackupCopyOutcome> PrepareBackupCopyAsync(string databaseKey, CancellationToken cancellationToken)
+    {
+        var outcome = await FindBackupCopyAsync(databaseKey, cancellationToken);
+        if (outcome is BackupCopyUnsettled unsettled)
+        {
+            Interlocked.Increment(ref _backupsSkipped);
+            LogBackupSkipped(_logger, databaseKey, unsettled.Reason);
+        }
+
+        return outcome;
+    }
+
+    private async ValueTask<BackupCopyOutcome> FindBackupCopyAsync(string databaseKey, CancellationToken cancellationToken)
+    {
+        if (Volatile.Read(ref _startupFailure) is not null || !CatalogCurrent)
+        {
+            return new BackupCopyUnsettled(databaseKey, "this server has not caught up on the list of databases");
+        }
+
+        if (HasBackupSource(databaseKey))
+        {
+            return CheckReadGate(databaseKey) is GateOpen
+                ? new BackupCopyReady(databaseKey)
+                : await CatchUpForBackupAsync(databaseKey, "this server has not caught up on it from its peers", cancellationToken);
+        }
+
+        var recorded = await CheckRecordedAsync(databaseKey, cancellationToken);
+        return recorded switch
+        {
+            DatabaseRecorded record => await FindElsewhereAsync(record, cancellationToken),
+            DatabaseUnrecorded => new BackupCopyUnsettled(databaseKey, "its record disappeared while the backup was prepared"),
+            StorageFailure failure => new BackupCopyUnsettled(databaseKey, $"its record cannot be read: {failure.Detail}"),
+        };
+    }
+
+    private async ValueTask<BackupCopyOutcome> FindElsewhereAsync(DatabaseRecorded record, CancellationToken cancellationToken)
+    {
+        var databaseKey = record.DatabaseKey;
+        var startedAt = _index.Changes;
+        if (_engine.DatabaseExists(databaseKey))
+        {
+            return await CatchUpForBackupAsync(databaseKey, "the copy on this server is not complete", cancellationToken);
+        }
+
+        var cold = await CheckLocalColdAsync(databaseKey, cancellationToken);
+        if (cold is StorageFailure failure)
+        {
+            return new BackupCopyUnsettled(databaseKey, $"its storage tier cannot be read: {failure.Detail}");
+        }
+
+        if (cold is LocalColdDatabase)
+        {
+            return await CatchUpForBackupAsync(databaseKey, "its copy in object storage is not ready", cancellationToken);
+        }
+
+        var peers = FilterPeersForRegions(_discovery.GetPeers(), record.Regions);
+        var answers = await Task.WhenAll(peers.Select(peer => AskHoldsDataAsync(peer, databaseKey, cancellationToken)));
+        cancellationToken.ThrowIfCancellationRequested();
+        var holders = answers.Where(static answer => answer is PeerHolds).Select(NodeOf).ToArray();
+        if (holders.Length > 0)
+        {
+            _index.Remove(databaseKey, startedAt);
+            return await CatchUpForBackupAsync(databaseKey, $"it could not be copied from {string.Join(", ", holders)}", cancellationToken);
+        }
+
+        var silent = answers.Where(static answer => answer is PeerCannotTell).Select(NodeOf).ToArray();
+        return silent.Length > 0
+            ? new BackupCopyUnsettled(databaseKey, $"no reachable server has a copy, and {string.Join(", ", silent)} cannot be asked")
+            : new BackupCopyNowhere(databaseKey);
+    }
+
+    private async Task<PeerHoldAnswer> AskHoldsDataAsync(PeerDescriptor peer, string databaseKey, CancellationToken cancellationToken)
+    {
+        var answer = await AskHoldsAsync(peer, databaseKey, cancellationToken);
+        return answer is PeerHolds { Row.Cold: false }
+            ? await ProbePullAsync(peer, databaseKey, cancellationToken)
+            : answer;
+    }
+
+    private async ValueTask<BackupCopyOutcome> CatchUpForBackupAsync(string databaseKey, string reason, CancellationToken cancellationToken)
+    {
+        try
+        {
+            await SharedCatchUp(databaseKey).WaitAsync(CatchUpBound, _timeProvider, cancellationToken);
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            return new BackupCopyUnsettled(databaseKey, $"{reason} ({ex.GetType().Name})");
+        }
+
+        return HasBackupSource(databaseKey) && CheckReadGate(databaseKey) is GateOpen
+            ? new BackupCopyReady(databaseKey)
+            : new BackupCopyUnsettled(databaseKey, reason);
+    }
+
+    private bool HasBackupSource(string databaseKey) =>
+        !_unfinished.Contains(databaseKey) && (_engine.DatabaseExists(databaseKey) || _index.Peek(databaseKey).Cold);
+
+    [LoggerMessage(EventId = 7111, Level = LogLevel.Warning, Message = "Scheduled backup of {DatabaseKey} not made yet: {Reason}")]
+    private static partial void LogBackupSkipped(ILogger logger, string databaseKey, string reason);
+}

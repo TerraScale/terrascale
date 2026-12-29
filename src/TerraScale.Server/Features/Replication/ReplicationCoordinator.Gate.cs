@@ -132,24 +132,6 @@ public sealed partial class ReplicationCoordinator
             : new GateCatchingUp(databaseKey);
     }
 
-    public bool ShouldBackUp(string databaseKey)
-    {
-        var caughtUp = CheckReadGate(databaseKey) switch
-        {
-            GateOpen => true,
-            GateCatchingUp => false,
-            GateStale => false,
-            GateUnavailable => false,
-        };
-        if (!caughtUp)
-        {
-            Interlocked.Increment(ref _backupsSkipped);
-            LogBackupSkipped(_logger, databaseKey);
-        }
-
-        return caughtUp;
-    }
-
     public async Task CatchUpLoopAsync(CancellationToken cancellationToken)
     {
         using var timer = new PeriodicTimer(_config.AntiEntropyInterval, _timeProvider);
@@ -442,9 +424,6 @@ public sealed partial class ReplicationCoordinator
 
     [LoggerMessage(EventId = 7118, Level = LogLevel.Warning, Message = "Replication could not catch up {DatabaseKey} from {Behind} peer(s); retrying in the background, reads wait at most the catch-up bound")]
     private static partial void LogCatchUpFailing(ILogger logger, string databaseKey, int behind);
-
-    [LoggerMessage(EventId = 7111, Level = LogLevel.Warning, Message = "Scheduled backup of {DatabaseKey} skipped: this node has not caught up on it from its peers")]
-    private static partial void LogBackupSkipped(ILogger logger, string databaseKey);
 
     [LoggerMessage(EventId = 7129, Level = LogLevel.Error, Message = "Replication background catch-up of {DatabaseKey} failed unexpectedly; it is retried on the next catch-up tick")]
     private static partial void LogCatchUpCrashed(ILogger logger, string databaseKey, Exception exception);

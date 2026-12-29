@@ -2,6 +2,7 @@ using System.Text.Json;
 using TerraScale.Engine;
 using TerraScale.Engine.Query;
 using TerraScale.Server.Features.Databases;
+using TerraScale.Server.Features.Databases.SchemaVersions;
 using TerraScale.Server.Features.Tiering;
 using TerraScale.Server.Infrastructure;
 using TerraScale.Storage;
@@ -32,7 +33,7 @@ public sealed partial class BackupService
         ".tiering-tmp",
     ];
 
-    public async ValueTask<BackupScheduleResult> RunScheduledBackupsAsync(Func<ScheduledBackupTarget, bool>? shouldRunTarget, CancellationToken cancellationToken)
+    public async ValueTask<BackupScheduleResult> RunScheduledBackupsAsync(Func<ScheduledBackupTarget, CancellationToken, ValueTask<bool>>? shouldRunTarget, CancellationToken cancellationToken)
     {
         var created = 0;
         var skipped = 0;
@@ -43,7 +44,7 @@ public sealed partial class BackupService
         var freshness = _config.ScheduleInterval * 0.9;
         await foreach (var target in EnumerateScheduleTargetsAsync(() => failed++, cancellationToken))
         {
-            if (shouldRunTarget is not null && !shouldRunTarget(target))
+            if (shouldRunTarget is not null && !await shouldRunTarget(target, cancellationToken))
             {
                 skipped++;
                 continue;
@@ -81,7 +82,7 @@ public sealed partial class BackupService
                 var completed = outcome switch
                 {
                     BackupInfo => true,
-                    BackupConflict { EmptyDatabase: true } => Skipped(),
+                    BackupConflict { EmptyDatabase: true } => await FindTraceOfDataAsync(target, latest, cancellationToken) is { } trace ? DataMissing(trace) : Skipped(),
                     BackupConflict conflict => CreationFailed(conflict.Message),
                     BackupInvalid invalid => CreationFailed(invalid.Message),
                     BackupTooLarge tooLarge => CreationFailed(tooLarge.Message),
@@ -109,6 +110,13 @@ public sealed partial class BackupService
                 return false;
             }
 
+            bool DataMissing(string trace)
+            {
+                failed++;
+                LogDataMissing(_logger, target.ProjectId, target.DatabaseName, trace);
+                return false;
+            }
+
             bool UploadsHeld()
             {
                 uploadsRefused = true;
@@ -131,6 +139,45 @@ public sealed partial class BackupService
 
         LogScheduleCompleted(_logger, created, skipped, failed, pruned);
         return new BackupScheduleResult(created, skipped, failed, pruned) { UploadsRefused = uploadsRefused };
+    }
+
+    private async ValueTask<string?> FindTraceOfDataAsync(ScheduledBackupTarget target, BackupInfo? latest, CancellationToken cancellationToken)
+    {
+        if (_system is null)
+        {
+            return "its record cannot be read on this server";
+        }
+
+        var lookup = await _system.GetDatabaseByNameAsync(target.ProjectId, target.DatabaseName, cancellationToken);
+        return lookup switch
+        {
+            DatabaseInfo found when latest is not null && latest.CreatedAt >= found.CreatedAt => $"backup {latest.Id} was made of it before",
+            DatabaseInfo found when !SchemaRolloutService.IsCatalogPending(found) => "its record does not show that it was never used",
+            DatabaseInfo => await FindStoredTraceAsync(SystemStore.ResolveEngineKey(target.ProjectId, target.DatabaseName), cancellationToken),
+            SystemNotFound => null,
+            SystemStorageError failure => $"its record cannot be read: {failure.Message}",
+        };
+    }
+
+    private async ValueTask<string?> FindStoredTraceAsync(string databaseKey, CancellationToken cancellationToken)
+    {
+        var epoch = await _store.GetAuthoritativeEpochAsync(databaseKey, cancellationToken);
+        var restored = epoch switch
+        {
+            long value => value > 0 ? "it was restored from a backup before" : null,
+            BackupStorageFailure failure => $"its restore record cannot be read: {failure.Message}",
+        };
+        if (restored is not null || _tiering is null)
+        {
+            return restored;
+        }
+
+        return await _tiering.GetStateAsync(databaseKey, cancellationToken) switch
+        {
+            DatabaseStorageState => "it has a storage tier record",
+            TierStateMissing => null,
+            TierStorageFailure failure => $"its storage tier record cannot be read: {failure.Message}",
+        };
     }
 
     private async ValueTask<bool> IsUnchangedColdBackupAsync(BackupInfo latest, DateTimeOffset now, CancellationToken cancellationToken)
@@ -522,6 +569,9 @@ public sealed partial class BackupService
 
     [LoggerMessage(EventId = 7521, Level = LogLevel.Warning, Message = "Scheduled backup of {ProjectId}/{DatabaseName} failed: {Reason}")]
     private static partial void LogScheduledFailed(ILogger logger, string projectId, string databaseName, string reason);
+
+    [LoggerMessage(EventId = 7532, Level = LogLevel.Error, Message = "Data missing: no server has a copy of {ProjectId}/{DatabaseName}, so it cannot be backed up, and it is not known to be empty: {Trace}")]
+    private static partial void LogDataMissing(ILogger logger, string projectId, string databaseName, string trace);
 
     [LoggerMessage(EventId = 7522, Level = LogLevel.Information, Message = "Reconciled {Count} restore epoch(s) at startup")]
     private static partial void LogReconciled(ILogger logger, int count);
