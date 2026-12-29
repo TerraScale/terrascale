@@ -4,9 +4,8 @@ import kotlinx.serialization.KSerializer
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.SerializationException
 import kotlinx.serialization.json.Json
-import kotlinx.serialization.json.JsonElement
-import kotlinx.serialization.json.JsonObject
-import java.time.Instant
+import java.nio.charset.StandardCharsets
+import java.time.OffsetDateTime
 
 private const val RECEIVE_TIMEOUT_MARGIN_MS: Long = 10_000L
 
@@ -30,9 +29,9 @@ class QueueMessage<T> internal constructor(
 }
 
 @Serializable
-private data class RawQueueDelivery(
+private data class RawQueueDelivery<T>(
     val id: String,
-    val body: JsonElement,
+    val body: T,
     val group: String? = null,
     val attempt: Int,
     val enqueuedAt: String,
@@ -41,14 +40,14 @@ private data class RawQueueDelivery(
 )
 
 @Serializable
-private data class RawQueueReceiveResponse(
-    val messages: List<RawQueueDelivery>,
+private data class RawQueueReceiveResponse<T>(
+    val messages: List<RawQueueDelivery<T>>,
 )
 
 @Serializable
-private data class RawQueueMessageInfo(
+private data class RawQueueMessageInfo<T>(
     val id: String,
-    val body: JsonElement,
+    val body: T,
     val state: String,
     val group: String? = null,
     val attempt: Int,
@@ -60,8 +59,8 @@ private data class RawQueueMessageInfo(
 )
 
 @Serializable
-private data class RawQueueMessagesResponse(
-    val messages: List<RawQueueMessageInfo>,
+private data class RawQueueMessagesResponse<T>(
+    val messages: List<RawQueueMessageInfo<T>>,
     val nextCursor: String? = null,
 )
 
@@ -71,6 +70,7 @@ class QueueHandle<T> internal constructor(
     val database: String,
     val name: String,
     private val serializer: KSerializer<T>,
+    autoBatch: Boolean = true,
 ) {
     private val basePath: String = buildQueueBasePath(projectId, database, name)
     private val sendPath: String = "$basePath/send"
@@ -83,8 +83,15 @@ class QueueHandle<T> internal constructor(
     private val messagesPath: String = "$basePath/messages"
     private val replayPath: String = "$basePath/replay"
     private val purgePath: String = "$basePath/purge"
-    private val isJsonElement: Boolean = serializer === JsonElement.serializer()
-    private val isJsonObject: Boolean = serializer === JsonObject.serializer()
+    private val metricsPath: String = "$basePath/metrics"
+    private val errorsPath: String = "$basePath/errors"
+    private val receiveResponseSerializer: KSerializer<RawQueueReceiveResponse<T>> =
+        RawQueueReceiveResponse.serializer(serializer)
+    private val messagesResponseSerializer: KSerializer<RawQueueMessagesResponse<T>> =
+        RawQueueMessagesResponse.serializer(serializer)
+    private val messageInfoSerializer: KSerializer<RawQueueMessageInfo<T>> =
+        RawQueueMessageInfo.serializer(serializer)
+    private val useAutoBatch: Boolean = transport.autoBatch && autoBatch
 
     suspend fun get(options: RequestOptions? = null): QueueStats {
         return transport.sendJson(
@@ -107,12 +114,25 @@ class QueueHandle<T> internal constructor(
             deduplicationId = options?.deduplicationId,
             group = options?.group,
         )
-        return transport.sendJson(
+        val payloadBytes = sb.toString().toByteArray(StandardCharsets.UTF_8)
+        val idempotent = options?.deduplicationId != null
+        val reqOpts = options?.request
+        if (useAutoBatch && !hasCustomRequestOptions(reqOpts) && payloadBytes.size <= MAX_AUTO_BATCH_BYTES) {
+            val credential = transport.resolveBatchCredential()
+            return transport.queueBatchers.enqueueSend(
+                transport = transport,
+                queuePath = basePath,
+                payloadBytes = payloadBytes,
+                idempotent = idempotent,
+                credential = credential,
+            )
+        }
+        return transport.sendJsonBytes(
             method = "POST",
             path = sendPath,
-            bodyText = sb.toString(),
-            idempotent = options?.deduplicationId != null,
-            options = options?.request,
+            bodyBytes = payloadBytes,
+            idempotent = idempotent,
+            options = reqOpts,
             deserializer = QueueSent.serializer(),
         )
     }
@@ -140,10 +160,10 @@ class QueueHandle<T> internal constructor(
             )
         }
         sb.append("]}")
-        val response = transport.sendJson(
+        val response = transport.sendJsonBytes(
             method = "POST",
             path = batchPath,
-            bodyText = sb.toString(),
+            bodyBytes = sb.toString().toByteArray(StandardCharsets.UTF_8),
             idempotent = idempotent,
             options = options,
             deserializer = QueueBatchSent.serializer(),
@@ -168,12 +188,12 @@ class QueueHandle<T> internal constructor(
         } else {
             options?.request
         }
-        val raw = transport.sendJson(
+        val raw = transport.sendJsonBytes(
             method = "POST",
             path = receivePath,
-            bodyText = bodyText,
+            bodyBytes = bodyText.toByteArray(StandardCharsets.UTF_8),
             options = requestOptions,
-            deserializer = RawQueueReceiveResponse.serializer(),
+            deserializer = receiveResponseSerializer,
         )
         if (raw.messages.isEmpty()) {
             return emptyList()
@@ -185,7 +205,7 @@ class QueueHandle<T> internal constructor(
                     queue = this,
                     id = item.id,
                     lease = item.lease,
-                    body = decodeBody(item.body),
+                    body = item.body,
                     group = item.group,
                     attempt = item.attempt,
                     enqueuedAt = item.enqueuedAt,
@@ -202,11 +222,22 @@ class QueueHandle<T> internal constructor(
 
     suspend fun ack(id: String, lease: String, options: RequestOptions? = null): QueueMutation {
         requireLease(id, lease)
-        val bodyText = buildLeaseBody(id, lease, null, null, null)
-        return transport.sendJson(
+        val payloadBytes = buildLeaseBody(id, lease, null, null, null).toByteArray(StandardCharsets.UTF_8)
+        if (useAutoBatch && !hasCustomRequestOptions(options) && payloadBytes.size <= MAX_AUTO_BATCH_BYTES) {
+            val credential = transport.resolveBatchCredential()
+            return transport.queueBatchers.enqueueAck(
+                transport = transport,
+                queuePath = basePath,
+                id = id,
+                lease = lease,
+                payloadBytes = payloadBytes,
+                credential = credential,
+            )
+        }
+        return transport.sendJsonBytes(
             method = "POST",
             path = ackPath,
-            bodyText = bodyText,
+            bodyBytes = payloadBytes,
             options = options,
             deserializer = QueueMutation.serializer(),
         )
@@ -229,10 +260,10 @@ class QueueHandle<T> internal constructor(
             sb.append('}')
         }
         sb.append("]}")
-        return transport.sendJson(
+        return transport.sendJsonBytes(
             method = "POST",
             path = ackBatchPath,
-            bodyText = sb.toString(),
+            bodyBytes = sb.toString().toByteArray(StandardCharsets.UTF_8),
             options = options,
             deserializer = QueueAckBatchResponse.serializer(),
         )
@@ -253,10 +284,10 @@ class QueueHandle<T> internal constructor(
             throw queueInvalid("error must be at most $MAX_QUEUE_ERROR_LENGTH characters.")
         }
         val bodyText = buildLeaseBody(id, lease, delayMs, null, error)
-        return transport.sendJson(
+        return transport.sendJsonBytes(
             method = "POST",
             path = retryPath,
-            bodyText = bodyText,
+            bodyBytes = bodyText.toByteArray(StandardCharsets.UTF_8),
             options = options?.request,
             deserializer = QueueMutation.serializer(),
         )
@@ -271,10 +302,10 @@ class QueueHandle<T> internal constructor(
         val seconds = options?.visibilitySeconds
         requireIntInRange("visibilitySeconds", seconds, 1, MAX_QUEUE_VISIBILITY_SECONDS)
         val bodyText = buildLeaseBody(id, lease, null, seconds, null)
-        return transport.sendJson(
+        return transport.sendJsonBytes(
             method = "POST",
             path = extendPath,
-            bodyText = bodyText,
+            bodyBytes = bodyText.toByteArray(StandardCharsets.UTF_8),
             options = options?.request,
             deserializer = QueueMutation.serializer(),
         )
@@ -295,10 +326,10 @@ class QueueHandle<T> internal constructor(
             sb.append("\"visibilitySeconds\":").append(configuration.visibilitySeconds)
         }
         sb.append('}')
-        return transport.sendJson(
+        return transport.sendJsonBytes(
             method = "PATCH",
             path = basePath,
-            bodyText = sb.toString(),
+            bodyBytes = sb.toString().toByteArray(StandardCharsets.UTF_8),
             idempotent = true,
             options = options,
             deserializer = QueueStats.serializer(),
@@ -333,20 +364,23 @@ class QueueHandle<T> internal constructor(
             path = messagesPath,
             query = query,
             options = options?.request,
-            deserializer = RawQueueMessagesResponse.serializer(),
+            deserializer = messagesResponseSerializer,
         )
-        val items = raw.messages.map { info ->
-            QueueMessageInfo(
-                id = info.id,
-                body = decodeBody(info.body),
-                state = parseMessageState(info.state),
-                group = info.group,
-                attempt = info.attempt,
-                enqueuedAt = info.enqueuedAt,
-                dueAt = info.dueAt,
-                expiresAt = info.expiresAt,
-                lastError = info.lastError,
-                deadReason = info.deadReason,
+        val items = ArrayList<QueueMessageInfo<T>>(raw.messages.size)
+        for (info in raw.messages) {
+            items.add(
+                QueueMessageInfo(
+                    id = info.id,
+                    body = info.body,
+                    state = parseMessageState(info.state),
+                    group = info.group,
+                    attempt = info.attempt,
+                    enqueuedAt = info.enqueuedAt,
+                    dueAt = info.dueAt,
+                    expiresAt = info.expiresAt,
+                    lastError = info.lastError,
+                    deadReason = info.deadReason,
+                ),
             )
         }
         return QueueMessagesResponse(messages = items, nextCursor = raw.nextCursor)
@@ -360,11 +394,11 @@ class QueueHandle<T> internal constructor(
             method = "GET",
             path = appendPathSegment(messagesPath, id),
             options = options,
-            deserializer = RawQueueMessageInfo.serializer(),
+            deserializer = messageInfoSerializer,
         )
         return QueueMessageInfo(
             id = raw.id,
-            body = decodeBody(raw.body),
+            body = raw.body,
             state = parseMessageState(raw.state),
             group = raw.group,
             attempt = raw.attempt,
@@ -407,10 +441,10 @@ class QueueHandle<T> internal constructor(
             }
             QueueReplayRequest.All -> "{\"all\":true}"
         }
-        return transport.sendJson(
+        return transport.sendJsonBytes(
             method = "POST",
             path = replayPath,
-            bodyText = bodyText,
+            bodyBytes = bodyText.toByteArray(StandardCharsets.UTF_8),
             options = options,
             deserializer = QueueReplayResponse.serializer(),
         )
@@ -418,12 +452,34 @@ class QueueHandle<T> internal constructor(
 
     suspend fun purge(state: QueuePurgeState, options: RequestOptions? = null): QueuePurgeResponse {
         val bodyText = "{\"state\":\"${state.wireValue}\"}"
-        return transport.sendJson(
+        return transport.sendJsonBytes(
             method = "POST",
             path = purgePath,
-            bodyText = bodyText,
+            bodyBytes = bodyText.toByteArray(StandardCharsets.UTF_8),
             options = options,
             deserializer = QueuePurgeResponse.serializer(),
+        )
+    }
+
+    suspend fun metrics(range: String = "24h", options: RequestOptions? = null): QueueMetricsResponse {
+        if (range.isBlank()) {
+            throw queueInvalid("range must not be empty.")
+        }
+        return transport.sendJson(
+            method = "GET",
+            path = metricsPath,
+            query = listOf("range" to range),
+            options = options,
+            deserializer = QueueMetricsResponse.serializer(),
+        )
+    }
+
+    suspend fun errors(options: RequestOptions? = null): QueueErrorsResponse {
+        return transport.sendJson(
+            method = "GET",
+            path = errorsPath,
+            options = options,
+            deserializer = QueueErrorsResponse.serializer(),
         )
     }
 
@@ -443,50 +499,11 @@ class QueueHandle<T> internal constructor(
             QueueDecision.Ack
         }
     }
-
-    @Suppress("UNCHECKED_CAST")
-    private fun decodeBody(element: JsonElement): T {
-        if (isJsonElement) {
-            return element as T
-        }
-        if (isJsonObject && element is JsonObject) {
-            return element as T
-        }
-        return try {
-            transport.json.decodeFromJsonElement(serializer, element)
-        } catch (cause: SerializationException) {
-            throw TerraScaleError(
-                kind = TerraScaleErrorKind.PARSE,
-                code = "invalid_json",
-                message = "Failed to decode queue message body: ${cause.message ?: cause}",
-                cause = cause,
-            )
-        }
-    }
 }
 
-internal suspend fun listQueuesRequest(
-    transport: TerraScaleTransport,
-    projectId: String?,
-    database: String,
-    options: QueueListOptions?,
-): QueueListResponse {
-    requireIntInRange("limit", options?.limit, 1, MAX_QUEUE_RECEIVE)
-    val query = ArrayList<Pair<String, String>>(2)
-    if (options?.limit != null) {
-        query.add("limit" to options.limit.toString())
-    }
-    if (!options?.cursor.isNullOrEmpty()) {
-        query.add("cursor" to options!!.cursor!!)
-    }
-    val path = buildScopedPath(projectId, "databases", database, "queues")
-    return transport.sendJson(
-        method = "GET",
-        path = path,
-        query = query,
-        options = options?.request,
-        deserializer = QueueListResponse.serializer(),
-    )
+private fun hasCustomRequestOptions(options: RequestOptions?): Boolean {
+    if (options == null) return false
+    return options.timeoutMs != null || options.maxAttempts != null || !options.headers.isNullOrEmpty()
 }
 
 internal fun validateQueueName(name: String) {
@@ -540,7 +557,7 @@ private fun <T> appendQueueSendObject(
     }
     val normalizedDeliverAt = if (deliverAt != null) {
         try {
-            Instant.parse(deliverAt).toString()
+            OffsetDateTime.parse(deliverAt).toInstant().toString()
         } catch (_: Exception) {
             throw queueInvalid("deliverAt must be a valid ISO-8601 timestamp.")
         }
@@ -581,7 +598,7 @@ private fun utf8ByteLength(text: String): Int {
         when {
             code < 0x80 -> bytes += 1
             code < 0x800 -> bytes += 2
-            code in 0xD800..0xDBFF && i + 1 < len -> {
+            code in 0xD800..0xDBFF && i + 1 < len && text[i + 1].code in 0xDC00..0xDFFF -> {
                 bytes += 4
                 i++
             }

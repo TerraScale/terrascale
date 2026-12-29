@@ -28,8 +28,16 @@ private val EMPTY_SENT_ONCE = object : RequestBody() {
     override fun writeTo(sink: BufferedSink) {}
 }
 
-internal fun defaultOkHttpClient(): OkHttpClient =
-    OkHttpClient.Builder().connectionPool(ConnectionPool(5, 100, TimeUnit.SECONDS)).build()
+internal fun defaultOkHttpClient(): OkHttpClient {
+    val dispatcher = okhttp3.Dispatcher().apply {
+        maxRequests = 512
+        maxRequestsPerHost = 64
+    }
+    return OkHttpClient.Builder()
+        .dispatcher(dispatcher)
+        .connectionPool(ConnectionPool(64, 100, TimeUnit.SECONDS))
+        .build()
+}
 
 private class SentOnceBytesBody(private val bytes: ByteArray) : RequestBody() {
     override fun contentType() = JSON_MEDIA_TYPE

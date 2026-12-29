@@ -36,31 +36,41 @@ class DatabaseClient internal constructor(
         return collection(collectionName, serializer<T>())
     }
 
-    fun queue(queueName: String): QueueHandle<JsonObject> {
+    fun queue(queueName: String, autoBatch: Boolean = true): QueueHandle<JsonObject> {
         return QueueHandle(
             transport = transport,
             projectId = projectId,
             database = name,
             name = queueName,
             serializer = JsonObject.serializer(),
+            autoBatch = autoBatch,
         )
     }
 
-    fun <T> queue(queueName: String, serializer: KSerializer<T>): QueueHandle<T> {
+    fun <T> queue(queueName: String, serializer: KSerializer<T>, autoBatch: Boolean = true): QueueHandle<T> {
         return QueueHandle(
             transport = transport,
             projectId = projectId,
             database = name,
             name = queueName,
             serializer = serializer,
+            autoBatch = autoBatch,
         )
     }
 
-    inline fun <reified T> typedQueue(queueName: String): QueueHandle<T> {
-        return queue(queueName, serializer<T>())
+    inline fun <reified T> typedQueue(queueName: String, autoBatch: Boolean = true): QueueHandle<T> {
+        return queue(queueName, serializer<T>(), autoBatch)
     }
 
     suspend fun listQueues(options: QueueListOptions? = null): QueueListResponse {
         return listQueuesRequest(transport, projectId, name, options)
+    }
+
+    suspend fun transaction(
+        operations: List<TransactionOperation>,
+        returnDocuments: Boolean = true,
+        options: RequestOptions? = null,
+    ): TransactionResponse {
+        return executeTransactionRequest(transport, projectId, name, operations, returnDocuments, options)
     }
 }
