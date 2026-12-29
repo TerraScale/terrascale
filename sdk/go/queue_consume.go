@@ -12,8 +12,11 @@ import (
 const (
 	DefaultConsumeBatch     = 10
 	DefaultConsumeWait      = 20 * time.Second
-	ackCoalesceDelay        = time.Millisecond
 	maxConsumeAckInFlight   = 4
+	maxConsumeReceivers     = 4
+	maxConsumeAhead         = 500
+	consumeAheadTime        = 500 * time.Millisecond
+	consumeAckBatch         = 100
 	maxConsumeRenewInFlight = 8
 	minConsumeRenewInterval = 500 * time.Millisecond
 )
@@ -340,22 +343,27 @@ func (lt *leaseTracker) run(baseCtx context.Context) {
 }
 
 type consumer struct {
-	q           *NativeQueue
-	handler     QueueHandler
-	batch       int
-	concurrency int
-	wait        time.Duration
-	vis         time.Duration
-	retry       func(*QueueDelivery, error) time.Duration
-	onError     func(error)
-	renew       bool
-	tracker     *leaseTracker
-	pending     atomic.Int64
-	wakeRecv    chan struct{}
-	jobs        chan queuedDelivery
-	acks        chan AckMessage
-	ackWG       sync.WaitGroup
-	workerWG    sync.WaitGroup
+	q            *NativeQueue
+	handler      QueueHandler
+	batch        int
+	concurrency  int
+	wait         time.Duration
+	vis          time.Duration
+	retry        func(*QueueDelivery, error) time.Duration
+	onError      func(error)
+	renew        bool
+	tracker      *leaseTracker
+	base         int
+	ceiling      int
+	pending      atomic.Int64
+	handlerNanos atomic.Int64
+	backlog      atomic.Bool
+	wakeRecv     chan struct{}
+	wakeExtra    chan struct{}
+	jobs         chan queuedDelivery
+	acks         chan AckMessage
+	ackWG        sync.WaitGroup
+	workerWG     sync.WaitGroup
 }
 
 func (q *NativeQueue) Consume(ctx context.Context, handler QueueHandler, opts *ConsumeOptions) error {
@@ -367,12 +375,14 @@ func (q *NativeQueue) Consume(ctx context.Context, handler QueueHandler, opts *C
 	}
 	c := &consumer{q: q, handler: handler, batch: DefaultConsumeBatch, wait: DefaultConsumeWait, renew: true}
 	concurrency := 0
+	fixed := false
 	if opts != nil {
 		if opts.Batch < 0 || opts.Batch > MaxQueueReceiveLimit {
 			return validationError("Batch must be between 1 and 100.")
 		}
 		if opts.Batch > 0 {
 			c.batch = opts.Batch
+			fixed = true
 		}
 		if opts.Wait < 0 || opts.Wait > MaxQueueWait {
 			return validationError("wait must be between 0 and 30s.")
@@ -395,10 +405,18 @@ func (q *NativeQueue) Consume(ctx context.Context, handler QueueHandler, opts *C
 		concurrency = c.batch
 	}
 	c.concurrency = concurrency
-	bufCap := max(concurrency+c.batch, c.batch*2)
-	c.wakeRecv = make(chan struct{}, 4)
-	c.jobs = make(chan queuedDelivery, bufCap)
-	c.acks = make(chan AckMessage, max(bufCap*2, MaxQueueBatchMessages))
+	if fixed {
+		c.base = max(concurrency+c.batch, c.batch*2)
+		c.ceiling = c.base
+	} else {
+		c.batch = MaxQueueReceiveLimit
+		c.base = concurrency + min(concurrency, MaxQueueReceiveLimit)
+		c.ceiling = max(c.base, maxConsumeAhead)
+	}
+	c.wakeRecv = make(chan struct{}, 1)
+	c.wakeExtra = make(chan struct{}, maxConsumeReceivers-1)
+	c.jobs = make(chan queuedDelivery, c.ceiling)
+	c.acks = make(chan AckMessage, max(c.ceiling*2, MaxQueueBatchMessages))
 	if c.renew {
 		c.tracker = newLeaseTracker(q, c.vis, c.report)
 		c.tracker.start(ctx)
@@ -410,32 +428,24 @@ func (q *NativeQueue) Consume(ctx context.Context, handler QueueHandler, opts *C
 		c.workerWG.Add(1)
 		go c.runWorker(ctx)
 	}
-	numReceivers := 1
-	if concurrency > MaxQueueReceiveLimit && bufCap > c.batch {
-		numReceivers = 2
-	}
 	var recvErr error
-	if numReceivers == 1 {
-		recvErr = c.runReceiver(ctx, bufCap)
-	} else {
-		var recvWG sync.WaitGroup
-		var errOnce sync.Once
-		rctx, cancelRecv := context.WithCancel(ctx)
-		for range numReceivers {
-			recvWG.Add(1)
-			go func() {
-				defer recvWG.Done()
-				if err := c.runReceiver(rctx, bufCap); err != nil {
-					errOnce.Do(func() {
-						recvErr = err
-						cancelRecv()
-					})
-				}
-			}()
-		}
-		recvWG.Wait()
-		cancelRecv()
+	var errOnce sync.Once
+	var recvWG sync.WaitGroup
+	rctx, cancelRecv := context.WithCancel(ctx)
+	for i := range maxConsumeReceivers {
+		recvWG.Add(1)
+		go func() {
+			defer recvWG.Done()
+			if err := c.runReceiver(rctx, i > 0); err != nil {
+				errOnce.Do(func() {
+					recvErr = err
+					cancelRecv()
+				})
+			}
+		}()
 	}
+	recvWG.Wait()
+	cancelRecv()
 	close(c.jobs)
 	c.workerWG.Wait()
 	close(c.acks)
@@ -443,16 +453,38 @@ func (q *NativeQueue) Consume(ctx context.Context, handler QueueHandler, opts *C
 	return recvErr
 }
 
-func (c *consumer) reserveSlots(maxBuffered, limit int) int {
+func (c *consumer) capacity() int {
+	spent := c.handlerNanos.Load()
+	if spent <= 0 || c.ceiling == c.base {
+		return c.base
+	}
+	ahead := int64(c.concurrency) * int64(consumeAheadTime) / spent
+	return int(min(max(ahead, int64(c.base)), int64(c.ceiling)))
+}
+
+func (c *consumer) reserveSlots() int {
 	for {
-		cur := int(c.pending.Load())
-		free := maxBuffered - cur
-		if free <= 0 {
+		held := int(c.pending.Load())
+		capacity := c.capacity()
+		take := min(c.batch, capacity-held)
+		if take <= 0 || (held > 0 && take < min(c.batch, (capacity+1)/2)) {
 			return 0
 		}
-		take := min(limit, free)
-		if c.pending.CompareAndSwap(int64(cur), int64(cur+take)) {
+		if c.pending.CompareAndSwap(int64(held), int64(held+take)) {
 			return take
+		}
+	}
+}
+
+func (c *consumer) wake() {
+	select {
+	case c.wakeRecv <- struct{}{}:
+	default:
+	}
+	if c.backlog.Load() {
+		select {
+		case c.wakeExtra <- struct{}{}:
+		default:
 		}
 	}
 }
@@ -462,29 +494,32 @@ func (c *consumer) releaseSlots(n int) {
 		return
 	}
 	c.pending.Add(int64(-n))
-	select {
-	case c.wakeRecv <- struct{}{}:
-	default:
-	}
+	c.wake()
 }
 
-func (c *consumer) runReceiver(ctx context.Context, maxBuffered int) error {
+func (c *consumer) runReceiver(ctx context.Context, extra bool) error {
 	failures := 0
-	limit := c.batch
+	wait, wake := c.wait, c.wakeRecv
+	if extra {
+		wait, wake = 0, c.wakeExtra
+	}
 	for {
 		if ctx.Err() != nil {
 			return nil
 		}
-		reqLimit := c.reserveSlots(maxBuffered, limit)
+		reqLimit := 0
+		if !extra || c.backlog.Load() {
+			reqLimit = c.reserveSlots()
+		}
 		if reqLimit <= 0 {
 			select {
 			case <-ctx.Done():
 				return nil
-			case <-c.wakeRecv:
+			case <-wake:
 			}
 			continue
 		}
-		deliveries, err := c.q.Receive(ctx, &ReceiveOptions{Limit: &reqLimit, Wait: c.wait, Visibility: c.vis})
+		deliveries, err := c.q.Receive(ctx, &ReceiveOptions{Limit: &reqLimit, Wait: wait, Visibility: c.vis})
 		if err != nil {
 			c.releaseSlots(reqLimit)
 			if ctx.Err() != nil {
@@ -501,6 +536,10 @@ func (c *consumer) runReceiver(ctx context.Context, maxBuffered int) error {
 			continue
 		}
 		failures = 0
+		c.backlog.Store(len(deliveries) == reqLimit)
+		if c.backlog.Load() {
+			c.wake()
+		}
 		if unused := reqLimit - len(deliveries); unused > 0 {
 			c.releaseSlots(unused)
 		}
@@ -546,10 +585,18 @@ func (c *consumer) runWorker(ctx context.Context) {
 
 func (c *consumer) doneOne() {
 	c.pending.Add(-1)
-	select {
-	case c.wakeRecv <- struct{}{}:
-	default:
+	c.wake()
+}
+
+func (c *consumer) observe(spent time.Duration) {
+	last := c.handlerNanos.Load()
+	next := max(int64(spent), 1)
+	if last > 0 && next < last {
+		next = max(last-(last-next)/8, 1)
+	} else if last > 0 {
+		next = last + (next-last+1)/2
 	}
+	c.handlerNanos.Store(next)
 }
 
 func (c *consumer) process(ctx context.Context, item *queuedDelivery) {
@@ -571,7 +618,9 @@ func (c *consumer) process(ctx context.Context, item *queuedDelivery) {
 		}
 		hctx = lctx
 	}
+	started := time.Now()
 	err := c.invoke(hctx, delivery)
+	c.observe(time.Since(started))
 	if lctx != nil {
 		lctx.release()
 	}
@@ -602,6 +651,7 @@ func (c *consumer) process(ctx context.Context, item *queuedDelivery) {
 func (c *consumer) runAcker(baseCtx context.Context) {
 	defer c.ackWG.Done()
 	sem := make(chan struct{}, maxConsumeAckInFlight)
+	settled := make(chan struct{}, 1)
 	var fwg sync.WaitGroup
 	flush := func(items []AckMessage) {
 		if len(items) == 0 {
@@ -614,6 +664,10 @@ func (c *consumer) runAcker(baseCtx context.Context) {
 		go func() {
 			defer func() {
 				<-sem
+				select {
+				case settled <- struct{}{}:
+				default:
+				}
 				fwg.Done()
 			}()
 			settle, done := context.WithTimeout(baseCtx, DefaultTimeout)
@@ -629,59 +683,37 @@ func (c *consumer) runAcker(baseCtx context.Context) {
 		}()
 	}
 	batch := make([]AckMessage, 0, MaxQueueBatchMessages)
-	timer := time.NewTimer(ackCoalesceDelay)
-	timer.Stop()
-	defer timer.Stop()
-	flushThreshold := min(max(c.batch, 1), MaxQueueBatchMessages)
-	for first := range c.acks {
-		batch = append(batch, first)
-		closed := false
-		for len(batch) < MaxQueueBatchMessages {
+	open := true
+	for open || len(batch) > 0 {
+		var in <-chan AckMessage
+		if open && len(batch) < MaxQueueBatchMessages {
+			in = c.acks
+		}
+		if in != nil {
 			select {
-			case next, ok := <-c.acks:
+			case next, ok := <-in:
 				if !ok {
-					closed = true
-					break
-				}
-				batch = append(batch, next)
-			default:
-				goto drained
-			}
-			if closed {
-				break
-			}
-		}
-	drained:
-		if !closed && len(batch) < flushThreshold && c.concurrency > 1 && c.pending.Load() > 0 {
-			if !timer.Stop() {
-				select {
-				case <-timer.C:
-				default:
-				}
-			}
-			timer.Reset(ackCoalesceDelay)
-			waiting := true
-			for waiting && len(batch) < MaxQueueBatchMessages {
-				select {
-				case next, ok := <-c.acks:
-					if !ok {
-						closed = true
-						waiting = false
-						break
-					}
+					open = false
+				} else {
 					batch = append(batch, next)
-					if len(batch) >= flushThreshold || c.pending.Load() == 0 {
-						waiting = false
-					}
-				case <-timer.C:
-					waiting = false
 				}
+				continue
+			default:
 			}
 		}
-		flush(batch)
-		batch = batch[:0]
-		if closed {
-			break
+		if len(batch) > 0 && (len(sem) == 0 || (len(batch) >= consumeAckBatch && len(sem) < cap(sem))) {
+			flush(batch)
+			batch = batch[:0]
+			continue
+		}
+		select {
+		case next, ok := <-in:
+			if !ok {
+				open = false
+			} else {
+				batch = append(batch, next)
+			}
+		case <-settled:
 		}
 	}
 	fwg.Wait()
