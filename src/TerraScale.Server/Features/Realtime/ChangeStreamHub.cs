@@ -81,6 +81,20 @@ public sealed partial class ChangeStreamHub : IDisposable
 
     public int TopicCount => _topics.Count;
 
+    public HashSet<string> WatchedDatabases()
+    {
+        var watched = new HashSet<string>(StringComparer.Ordinal);
+        foreach (var (key, _) in _topics)
+        {
+            if (key.Scope is RealtimeTopicScope.Database or RealtimeTopicScope.Collection)
+            {
+                watched.Add(key.Primary);
+            }
+        }
+
+        return watched;
+    }
+
     public long Rejected => Interlocked.Read(ref _rejected);
 
     public SubscribeOutcome SubscribeCollection(string databaseKey, string collection, RealtimeSubscriberIdentity identity) =>

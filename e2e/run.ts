@@ -23,6 +23,7 @@ import { livePhase } from "./src/phases/live.ts";
 import { largeTransactionsPhase } from "./src/phases/large-transactions.ts";
 import { localServerPhase } from "./src/phases/local-server.ts";
 import { mcpPhase } from "./src/phases/mcp.ts";
+import { memoryGuardPhase } from "./src/phases/memory-guard.ts";
 import { platformDogfoodPhase } from "./src/phases/platform-dogfood.ts";
 import { projectDeletionPhase } from "./src/phases/project-deletion.ts";
 import { queuesRealtimePhase } from "./src/phases/queues-realtime.ts";
@@ -91,6 +92,7 @@ const phases = {
   local_server: localServerPhase,
   large_transactions: largeTransactionsPhase,
   schema_exchange: schemaExchangePhase,
+  memory_guard: memoryGuardPhase,
 } as const satisfies Record<string, (ctx: Context, step: Step) => Promise<void>>;
 
 type PhaseName = keyof typeof phases;
@@ -101,7 +103,7 @@ const isPhase = (name: string): name is PhaseName => Object.hasOwn(phases, name)
 
 const isolatedLanes: readonly (readonly PhaseName[])[] = [
   ["replication", "bookmark_race", "sign_in_bookmarks", "database_lifecycle", "project_deletion", "usage_alerts", "rolling_upgrade", "cache_purges"],
-  ["retirement", "upload_budget", "slow_uploads", "backup_coverage", "app_payments", "hot_rows", "local_server", "large_transactions", "tenant_delete", "schema_exchange"],
+  ["retirement", "upload_budget", "slow_uploads", "backup_coverage", "app_payments", "hot_rows", "local_server", "large_transactions", "tenant_delete", "schema_exchange", "memory_guard"],
   ["queue_replication"],
   ["queue_owner"],
 ];

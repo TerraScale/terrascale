@@ -194,6 +194,7 @@ public sealed partial class DocumentEngine
             return await OpenTrackedAsync(slot, cancellationToken).ConfigureAwait(false);
         }
 
+        using var opening = await EnterOpeningAsync(databaseKey, cancellationToken).ConfigureAwait(false);
         var path = DatabasePath(databaseKey);
         var hydrated = hydratedHint;
         if (!File.Exists(path) && Volatile.Read(ref _coldHydrator) is { } hydrator)

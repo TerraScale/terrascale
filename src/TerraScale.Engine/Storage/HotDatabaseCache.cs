@@ -61,7 +61,7 @@ internal sealed class WriteClockCell(string databaseKey)
     }
 }
 
-public sealed class HotDatabaseCache
+public sealed partial class HotDatabaseCache
 {
     public const int DefaultCapacity = 4096;
 
