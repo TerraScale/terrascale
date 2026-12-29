@@ -49,6 +49,7 @@
 
 <DocsHeadingAnchor Level="3" Id="producer-examples" Text="Send a message" />
 <DocsCodeGroup Id="queues-cg-produce" AriaLabel="Send a queue message in each SDK" Tabs="@QueuesSnippets.Produce" />
+<p>Sends and acknowledgements that your code starts at the same time share requests, up to 250 messages each. A call on its own leaves at once, so nothing waits for a batch to fill. Every call still gets its own result, and an invalid message fails alone. To send each call by itself, turn off automatic batching on the client or the queue.</p>
 
 <DocsHeadingAnchor Level="3" Id="consumer-examples" Text="Consume messages" />
 <DocsCodeGroup Id="queues-cg-consume" AriaLabel="Consume queue messages in each SDK" Tabs="@QueuesSnippets.Consume" />
