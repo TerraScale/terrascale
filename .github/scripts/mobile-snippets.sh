@@ -29,9 +29,9 @@ queue_file() {
   consume="$(snippet "$queues" "new(\"$name\", \"$name\", \"\"\"" 2)"
   [[ $name != Kotlin ]] || printf 'package docs\n\n'
   grep -hE '^import ' <<< "$produce"$'\n'"$consume" | sort -u
-  sed '/^import /d; /^\(val\|final\|let\) client = /,$d' <<< "$produce"
+  sed -E -e '/^import /d' -e '/^(val|final|let) client = /,$d' <<< "$produce"
   printf '%s\n' "$queue_helpers"
-  sed -n '/^\(val\|final\|let\) client = /,$p' <<< "$produce"
+  sed -nE '/^(val|final|let) client = /,$p' <<< "$produce"
   sed '/^import /d' <<< "$consume"
   printf '}\n'
 }
