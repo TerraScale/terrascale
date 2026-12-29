@@ -1,0 +1,64 @@
+{
+  "abi": 2,
+  "name": "shop",
+  "component": "dist/shop.wasm",
+  "wire": "json",
+  "instances": "reuse",
+  "limits": {
+    "memoryMb": 128,
+    "timeoutMs": 30000,
+    "concurrency": 16
+  },
+  "databases": {
+    "main": {
+      "name": "shop",
+      "access": "write"
+    }
+  },
+  "buckets": {
+    "files": {
+      "name": "uploads",
+      "access": "write"
+    }
+  },
+  "routes": [
+    {
+      "host": "shop.example.app",
+      "path": "/",
+      "tenant": "none",
+      "reserved": ["www"]
+    }
+  ],
+  "uploads": [
+    {
+      "path": "/upload",
+      "bucket": "files",
+      "prefix": "products/",
+      "maxBytes": 10485760,
+      "access": "authorize"
+    }
+  ],
+  "fetch": {
+    "allow": ["api.example.com"]
+  },
+  "sockets": {
+    "origins": []
+  },
+  "crons": [
+    {
+      "name": "daily_summary",
+      "schedule": "0 3 * * *",
+      "timezone": "UTC",
+      "export": "on_cron"
+    }
+  ],
+  "queues": [
+    {
+      "name": "orders",
+      "database": "main",
+      "export": "on_queue_message",
+      "maxAttempts": 5,
+      "concurrency": 2
+    }
+  ]
+}
