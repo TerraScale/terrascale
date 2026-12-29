@@ -11,7 +11,7 @@ public sealed record FunctionsDenied(IResult Result, bool Transient = false);
 
 public readonly union FunctionsAccessOutcome(FunctionCaller, FunctionsDenied);
 
-public sealed class FunctionsAccess(FunctionsSettings settings, RequestAuth auth, FeatureGateStore features, BillingStore billing, PeerAuth peerAuth, ReplicationCoordinator coordinator)
+public sealed class FunctionsAccess(FunctionsSettings settings, FunctionsKillSwitch killSwitch, RequestAuth auth, FeatureGateStore features, BillingStore billing, PeerAuth peerAuth, ReplicationCoordinator coordinator)
 {
     public bool Enabled => settings.Enabled;
 
@@ -52,6 +52,11 @@ public sealed class FunctionsAccess(FunctionsSettings settings, RequestAuth auth
         if (!settings.Enabled)
         {
             return new FunctionsDenied(NotFound());
+        }
+
+        if (killSwitch.IsActive())
+        {
+            return new FunctionsDenied(new FunctionProblem(StatusCodes.Status503ServiceUnavailable, "functions_unavailable", "Functions are temporarily stopped on this server.", TimeSpan.FromSeconds(30)).ToResult(), true);
         }
 
         var projectId = DatabaseAccess.RouteValue(context, "projectId");

@@ -40,7 +40,7 @@ public sealed class ListVersionsEndpoint(FunctionsAccess access, FunctionService
     }
 }
 
-public sealed class UploadVersionEndpoint(FunctionsAccess access, FunctionService functions, FunctionsView view, BillingStore billing) : FunctionsEndpoint(access)
+public sealed class UploadVersionEndpoint(FunctionsAccess access, FunctionService functions, FunctionsView view, BillingStore billing, FunctionAbuseControl abuse) : FunctionsEndpoint(access)
 {
     private static readonly SemaphoreSlim UploadSlots = new(2, 2);
     private static readonly TimeSpan SlotWait = TimeSpan.FromSeconds(2);
@@ -61,6 +61,11 @@ public sealed class UploadVersionEndpoint(FunctionsAccess access, FunctionServic
         if (found is not FunctionRecord function)
         {
             return Problem(FunctionProblem.Of(found));
+        }
+
+        if (!abuse.AllowUpload(caller.ProjectId, caller.OwnerId, caller.PlanSlug))
+        {
+            return Problem(new FunctionProblem(StatusCodes.Status429TooManyRequests, "functions_upload_rate_limited", "Too many function versions were uploaded for this project; retry shortly.", TimeSpan.FromSeconds(60)));
         }
 
         if (!await UploadSlots.WaitAsync(SlotWait, cancellationToken))

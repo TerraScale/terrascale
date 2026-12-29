@@ -53,12 +53,15 @@ public static class FunctionsApiRegistration
         services.TryAddSingleton<FunctionPlacement>();
         services.TryAddSingleton<FunctionsView>();
         services.TryAddSingleton<EnvironmentsView>();
+        services.TryAddSingleton(static provider => new FunctionsKillSwitch(provider.GetRequiredService<ServerConfig>().DataDirectory));
+        services.TryAddSingleton<FunctionAbuseControl>();
         services.TryAddSingleton<HistoryWorker>();
         if (settings.Enabled)
         {
             services.AddSingleton<IServerInitializer>(static provider => provider.GetRequiredService<FunctionStore>());
             services.AddHostedService(static provider => provider.GetRequiredService<FunctionPreparation>());
             services.AddHostedService(static provider => provider.GetRequiredService<HistoryWorker>());
+            services.AddHostedService(static provider => provider.GetRequiredService<FunctionAbuseControl>());
         }
 
         FunctionsRouting.Register(services);

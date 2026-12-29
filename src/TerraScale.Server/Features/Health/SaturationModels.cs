@@ -27,6 +27,8 @@ public sealed record SaturationReport(
     public RunnerPoolHealth? Functions { get; init; }
 
     public TerraScale.Functions.Capacity.FunctionCapacityReport? FunctionsCapacity { get; init; }
+
+    public TerraScale.Server.Features.Functions.FunctionUsageReport? FunctionsUsage { get; init; }
 }
 
 public sealed record ProcessSaturation(

@@ -130,6 +130,12 @@ public sealed partial class FunctionInvoker(
         }
 
         var plan = available.PlanSlug;
+        var abuse = services.GetService<FunctionAbuseControl>();
+        if (abuse?.IsKillSwitchActive == true)
+        {
+            return Unavailable("functions are temporarily stopped on this server", TimeSpan.FromSeconds(30));
+        }
+
         var language = FunctionNames.Language(version.Language) ?? FunctionLanguage.JavaScript;
         if (engines.For(language) is not { } engine)
         {
@@ -168,9 +174,9 @@ public sealed partial class FunctionInvoker(
             {
                 return admitted switch
                 {
-                    AdmissionBusy { Reason: AdmissionBusyReason.ProjectConcurrency } busy => new FunctionProblem(StatusCodes.Status429TooManyRequests, "functions_project_busy", "This project is already running as many functions as its plan allows on this server.", busy.RetryAfter),
-                    AdmissionBusy busy => Busy(busy.RetryAfter),
-                    AdmissionDeferred deferred => Busy(deferred.RetryAfter),
+                    AdmissionBusy { Reason: AdmissionBusyReason.ProjectConcurrency } busy => Rejected(abuse, request.ProjectId, request.OwnerId, new FunctionProblem(StatusCodes.Status429TooManyRequests, "functions_project_busy", "This project is already running as many functions as its plan allows on this server.", busy.RetryAfter)),
+                    AdmissionBusy busy => Rejected(abuse, request.ProjectId, request.OwnerId, Busy(busy.RetryAfter)),
+                    AdmissionDeferred deferred => Rejected(abuse, request.ProjectId, request.OwnerId, Busy(deferred.RetryAfter)),
                     AdmissionUnavailable unavailable => Unavailable("the functions service is not ready", unavailable.RetryAfter),
                     AdmissionTicket => Busy(TimeSpan.FromSeconds(1)),
                 };
@@ -195,13 +201,27 @@ public sealed partial class FunctionInvoker(
             using var gate = new FunctionHostGate(host, budget, engine.Describe().MaxConcurrentHostCalls);
             var invocation = new FunctionInvocation(invocationId, request.ProjectId, record.Name, version.Id, handler.Name, 1, request.CallDepth, started, functionEvent, env.Settings);
             request.Running?.Invoke();
-            var outcome = await engine.RunAsync(ready, invocation, gate, budget, cancellationToken);
+            using var scope = abuse?.Enter(invocationId, request.OwnerId, request.ProjectId, record.Name, cancellationToken);
+            var callToken = scope?.Token ?? cancellationToken;
+            var outcome = await engine.RunAsync(ready, invocation, gate, budget, callToken);
             request.Parent?.Context.PropagateFrom(context);
-            return await FinishAsync(request, record, version, deployment, candidate, env, plan, context, host, outcome, started, cancellationToken);
+            var completed = await FinishAsync(request, record, version, deployment, candidate, env, plan, context, host, outcome, started, scope?.StoppedByControl == true ? CancellationToken.None : callToken);
+            if (completed is InvokeCompleted done)
+            {
+                abuse?.RecordOutcome(request.ProjectId, request.OwnerId, done.Detail.Status, done.Detail.CpuMs, done.Detail.Usage.EgressBytes);
+            }
+
+            return completed;
         }
     }
 
     private static bool DeploymentChoice(DeploymentRecord deployment, string invocationId) => FunctionDeployments.ChoosesCandidate(deployment, invocationId);
+
+    private static FunctionProblem Rejected(FunctionAbuseControl? abuse, string projectId, string ownerId, FunctionProblem problem)
+    {
+        abuse?.RecordLimitRejection(projectId, ownerId);
+        return problem;
+    }
 
     private static FunctionProblem Busy(TimeSpan retryAfter) =>
         new(StatusCodes.Status503ServiceUnavailable, "functions_busy", "The server is running as many functions as it can; retry shortly.", retryAfter);
