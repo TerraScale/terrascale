@@ -1,0 +1,25 @@
+TerraScale Dart guest
+
+Use Dart SDK 3.14.5 with dart on PATH. From sdk/guest-dart run
+
+bash build.sh example/main.dart dist/app.wasm
+
+The Linux x64 launcher downloads and verifies Bun 1.3.5. With Bun installed directly, bun build.ts takes the same arguments. Keep guest-ts/scripts beside this SDK. The compiler uses dart compile js -O2 with tree shaking. Only the Wasm module is deployed. Keep index.js.map locally for diagnostics.
+
+Use this directory as a path dependency named terrascale_guest or import lib/terrascale.dart directly. Start an App with get or post handlers and call run. Handlers may return Response or Future<Response>. Futures must resolve during the invocation. Timers and Future.delayed are unsupported. Schedule a job for later work. Use print for the app log and keep secrets and personal data out of messages.
+
+Pass the names of extra exports after the output path and register each one in main. Use wire json. The generated functions in lib cover host operations and events. Binary results expose meta and body. HostError has code, message and retryable. Only retry a write when its outcome and idempotency are known.
+
+Collection<Note>('notes', fromJson: Note.fromJson, toJson: (n) => n.toJson()) reads and writes typed documents. Use Filter.eq('title', 'hello') and pass page.nextCursor to the next query. For updates supply the original updatedAt to detect concurrent changes. Use Request.requireUser() for a 401 on anonymous access. Escape untrusted content with escapeHtml before composing HTML.
+
+Local conformance only
+
+Never deploy the conformance app to a public host. It includes a raw host operation probe. Build from this directory with
+
+bash build.sh conformance/main.dart dist/app.wasm before_upload on_start on_stop handle_tool payment_quote payment_confirm on_queue_message on_job on_cron describe_manifest
+
+Use the local guest-spec/conformance/run.py runner with --full. Regenerate both languages with bun scripts/generate.ts and verify with --check.
+
+Background delivery example
+
+Build the background example with extra exports on_queue_message on_job on_cron. Give main write access to a database containing a notes collection. Bind queue inbox to on_queue_message and a cron named daily to on_cron. POST /enqueue with a short plain text marker to send a queue message and schedule a job. GET /deliveries shows the records persisted by each callback. Use only on a private local server.
