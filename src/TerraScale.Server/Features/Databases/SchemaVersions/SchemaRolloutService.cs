@@ -19,6 +19,9 @@ public sealed partial class SchemaRolloutService(
     public const int MaxBatch = 25;
     public const int MaxDatabaseNameLength = 128;
 
+    private const int NamedBlockers = 3;
+    internal const string BlockedPrefix = "blocked: ";
+
     private const int MaxCachedDatabases = 100_000;
     private static readonly TimeSpan SettledLifetime = TimeSpan.FromSeconds(60);
 
@@ -88,14 +91,25 @@ public sealed partial class SchemaRolloutService(
             var resolved = await ResolveAsync(projectId, name, cancellationToken);
             items.Add(resolved switch
             {
-                ResolvedDatabase database when request.Preview => await PreviewAsync(projectId, template, database, cancellationToken),
-                ResolvedDatabase database => await ApplyAsync(projectId, template, database, cancellationToken),
+                ResolvedDatabase database when request.Preview => await CheckHereAsync(template, database, await PreviewAsync(projectId, template, database, cancellationToken), cancellationToken),
+                ResolvedDatabase database => await CheckHereAsync(template, database, await ApplyAsync(projectId, template, database, cancellationToken), cancellationToken),
                 SchemaRolloutItem rejected => rejected,
             });
         }
 
         return new SchemaRolloutResult(items);
     }
+
+    private async ValueTask<SchemaRolloutItem> CheckHereAsync(
+        StoredSchemaTemplate template,
+        ResolvedDatabase target,
+        SchemaRolloutItem item,
+        CancellationToken cancellationToken) =>
+        item.State is SchemaRolloutStates.Applied or SchemaRolloutStates.Current
+            && engine.DatabaseExists(target.EngineKey)
+            && await SchemaPlanner.PlanAsync(engine, target.EngineKey, template.Collections, cancellationToken) is SchemaPlan { IsCurrent: true }
+                ? item with { Complete = true }
+                : item;
 
     private async ValueTask<ResolveDatabaseOutcome> ResolveAsync(string projectId, string name, CancellationToken cancellationToken)
     {
@@ -347,8 +361,9 @@ public sealed partial class SchemaRolloutService(
 
     private static string ReviewMessage(IReadOnlyList<string> changes)
     {
-        var count = changes.Count(static change => change.StartsWith("blocked: ", StringComparison.Ordinal));
-        return $"{count} change(s) are destructive or incompatible and need review. Nothing was applied to this database.";
+        var blocked = changes.Where(static change => change.StartsWith(BlockedPrefix, StringComparison.Ordinal)).Select(static change => change[BlockedPrefix.Length..]).ToArray();
+        var more = blocked.Length > NamedBlockers ? $" {blocked.Length - NamedBlockers} more are in changes, marked '{BlockedPrefix.TrimEnd()}'." : string.Empty;
+        return $"{blocked.Length} change(s) are destructive or incompatible and need review. Nothing was applied to this database. {string.Join(' ', blocked.Take(NamedBlockers))}{more}";
     }
 
     private static SchemaRolloutItem Item(string database, string state, IReadOnlyList<string> changes, string? error) =>

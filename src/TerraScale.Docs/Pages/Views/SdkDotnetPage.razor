@@ -276,6 +276,7 @@
     <tr><td><code>blocked</code></td><td>A change needs a manual migration; <code>Error</code> and <code>Changes</code> explain it</td></tr>
     <tr><td><code>failed</code></td><td>Retry, or run the rollout in a region named in <code>Error</code></td></tr>
 </ApiParameterTable>
+<p>In versions after <span class="tabular-nums">0.5.0</span>, <code>Complete</code> tells whether the server that answered has every collection, field, index and relation of the version in that database. <code>true</code> means that it has everything, <code>false</code> that something is missing there or the database is not loaded, and <code>null</code> that the server is too old to say. Test <code>item.Complete is true</code> before you rely on it, not <code>State</code>: a database can be <code>applied</code> while another server is still receiving the last relations.</p>
 <p>Retrying skips databases already applied and finishes partial work. The helpers keep each switch out of the loops, as described in the <a href="#pagination"><code>CS8655</code> note</a>. See <DocsLink Href="/docs/data-model#roll-out-a-schema">Roll out a schema change</DocsLink>.</p>
 
 <DocsHeadingAnchor Level="3" Id="background-rollouts" Text="Background rollouts" />

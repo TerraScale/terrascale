@@ -289,33 +289,22 @@ public static class SchemaPlanner
 
     private readonly union OrderCreatesOutcome(IReadOnlyList<CreateCollectionRequest>, string);
 
-    private static OrderCreatesOutcome OrderCreates(CreateCollectionRequest[] missing)
-    {
-        var pending = missing.ToDictionary(static collection => collection.Name, StringComparer.Ordinal);
-        var ordered = new List<CreateCollectionRequest>(missing.Length);
-        while (pending.Count > 0)
+    private static OrderCreatesOutcome OrderCreates(CreateCollectionRequest[] missing) =>
+        CollectionOrder.TargetsFirst([.. missing.OrderBy(static collection => collection.Name, StringComparer.Ordinal)]) switch
         {
-            var ready = pending.Values
-                .Where(collection => (collection.Fields ?? []).All(field =>
-                    field.RefCollection is not { } target
-                    || string.Equals(target, collection.Name, StringComparison.Ordinal)
-                    || !pending.ContainsKey(target)))
-                .OrderBy(static collection => collection.Name, StringComparer.Ordinal)
-                .ToArray();
-            if (ready.Length == 0)
-            {
-                return $"collections {string.Join(", ", pending.Keys.Order(StringComparer.Ordinal).Select(static name => $"'{name}'"))} reference each other through ref fields. Publish them across two template versions, adding the cyclic ref field in the second.";
-            }
+            IReadOnlyList<CreateCollectionRequest> ordered => new OrderCreatesOutcome(ordered),
+            CollectionCircle circle => DescribeCircle(circle),
+        };
 
-            foreach (var collection in ready)
-            {
-                ordered.Add(collection);
-                pending.Remove(collection.Name);
-            }
-        }
+    private static string DescribeCircle(CollectionCircle circle) =>
+        $"collections {string.Join(", ", circle.Names.Select(static name => $"'{name}'"))} reference each other through ref fields. Publish them across two template versions, adding the cyclic ref field in the second.";
 
-        return ordered;
-    }
+    public static string? WarnAboutCircle(IReadOnlyList<CreateCollectionRequest> template) =>
+        CollectionOrder.TargetsFirst(template) switch
+        {
+            IReadOnlyList<CreateCollectionRequest> => null,
+            CollectionCircle { Names: var names } => $"A new database cannot start from this version: the references between {string.Join(", ", names.SkipLast(1).Select(static name => $"'{name}'"))} and '{names[^1]}' form a circle.",
+        };
 
     public static string Describe(SchemaStep step) =>
         step switch

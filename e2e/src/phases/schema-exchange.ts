@@ -109,6 +109,19 @@ async function run(root: string, nodes: ClusterNode[], step: Step): Promise<void
     for (const [name, http] of [["gru-1", h1], ["gru-2", h2]] as const) {
       await reaches(`the template on ${name}`, count([...wanted, {}]), async () => count(await collections(http, url)));
     }
+    const answer = async (http: HttpClient): Promise<string> => {
+      const preview = expectJson(await send(http, "POST", `${project}/schema-rollouts`, { template: "suite", version: 1, databases: ["halfway"], preview: true }), 200, "preview");
+      const item = obj(arr(preview["items"], "items")[0], "item");
+      return `${String(item["state"])} ${String(item["complete"])}`;
+    };
+    for (const [name, http] of [["gru-1", h1], ["gru-2", h2]] as const) {
+      await reaches(`${name} says that it has the whole template`, "applied true", () => answer(http));
+    }
+    await n1.stop();
+    expectStatus(await send(h2, "DELETE", `${url}/collections/part_001/relations/parent`), 200, "drop one relation on gru-2");
+    equal(await answer(h2), "applied false", "a server without one relation says so, although the template is recorded as applied");
+    n1.start();
+    await n1.waitReady(startLimitMs);
   });
 
   await step("one creation that points to a dropped collection does not make the receiving server repeat the others", async () => {

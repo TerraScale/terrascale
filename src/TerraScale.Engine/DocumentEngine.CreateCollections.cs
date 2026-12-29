@@ -47,8 +47,13 @@ public sealed partial class DocumentEngine
             return new EngineValidationFailure($"collections must contain between 1 and {MaxCollectionsPerRequest} collections.");
         }
 
-        return await CreateInOneTransactionAsync(databaseKey, requests, skipExisting, relationsApart: false, cancellationToken).ConfigureAwait(false);
+        return await CreateInOneTransactionAsync(databaseKey, TargetsFirst(requests), skipExisting, relationsApart: false, cancellationToken).ConfigureAwait(false);
     }
+
+    private static IReadOnlyList<CreateCollectionRequest> TargetsFirst(IReadOnlyList<CreateCollectionRequest> requests) =>
+        requests.All(static request => request?.Name is not null) && CollectionOrder.TargetsFirst(requests) is IReadOnlyList<CreateCollectionRequest> ordered
+            ? ordered
+            : requests;
 
     public async ValueTask<CreateCollectionsOutcome> CreateSchemaAsync(
         string databaseKey,
