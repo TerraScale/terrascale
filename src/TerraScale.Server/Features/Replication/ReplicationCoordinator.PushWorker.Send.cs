@@ -203,6 +203,15 @@ public sealed partial class ReplicationCoordinator
 
                 delay = NextRetryDelay(delay);
             }
+
+            if (remaining.Count > 0 && Volatile.Read(ref _owner._draining) == 0)
+            {
+                _owner.OwePeer(peer.Node);
+                if (_owner._discovery.IsReachable(peer.Node))
+                {
+                    _owner.NoteActivity();
+                }
+            }
         }
 
         private List<QueuedPush> CollectRetryableItems(
@@ -281,6 +290,15 @@ public sealed partial class ReplicationCoordinator
                 }
 
                 delay = NextRetryDelay(delay);
+            }
+
+            if (Volatile.Read(ref _owner._draining) == 0)
+            {
+                _owner.OwePeer(peer.Node);
+                if (_owner._discovery.IsReachable(peer.Node))
+                {
+                    _owner.NoteActivity();
+                }
             }
 
             return false;
@@ -363,6 +381,10 @@ public sealed partial class ReplicationCoordinator
             if (droppedCount > 0 && Volatile.Read(ref _owner._draining) == 0)
             {
                 Interlocked.Add(ref _owner._droppedOutboundBatches, droppedCount);
+                _owner.OwePeer(Volatile.Read(ref _peer).Node);
+            }
+            else if (_waitWorkTask is not null && Volatile.Read(ref _owner._draining) == 0)
+            {
                 _owner.OwePeer(Volatile.Read(ref _peer).Node);
             }
 

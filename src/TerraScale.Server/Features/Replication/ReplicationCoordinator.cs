@@ -86,7 +86,8 @@ public sealed partial class ReplicationCoordinator : IDisposable, IClusterCopies
         _opLogReport = opLogReport;
         _config = config;
         _discovery = discovery;
-        _discovery.WhenPeersFileChanges(RequestRound);
+        _discovery.WhenPeersFileChanges(NoteActivity);
+        _discovery.WhenPeerReachable(_ => NoteActivity());
         _client = client;
         _blobSync = blobSync;
         _timeProvider = timeProvider;
@@ -192,6 +193,7 @@ public sealed partial class ReplicationCoordinator : IDisposable, IClusterCopies
             var started = _timeProvider.GetTimestamp();
             var wake = ArmRoundWake();
             var before = Mark();
+            OweAddedPeers(before.Peers);
             var healDue = lastHeal == long.MinValue || _timeProvider.GetElapsedTime(lastHeal, started) >= healEvery;
             StartIndexRecovery();
             WarnUnverified();
@@ -250,6 +252,11 @@ public sealed partial class ReplicationCoordinator : IDisposable, IClusterCopies
         if (cursorAdvance == PeerCursorAdvance.WhenContiguous && outcome is ApplyRemoteBatchResult { AppliedEntries.Count: > 0 } applied)
         {
             _latency.RecordPushed(applied.AppliedEntries);
+        }
+
+        if (cursorAdvance == PeerCursorAdvance.WhenContiguous && !string.IsNullOrEmpty(sourcePeerNode))
+        {
+            NotePushGapIfAny(entries, sourcePeerNode, outcome);
         }
 
         return outcome switch
@@ -598,7 +605,7 @@ public sealed partial class ReplicationCoordinator : IDisposable, IClusterCopies
         var status = await _client.GetSyncStatusAsync(peer, hint, cancellationToken);
         if (hint && status is not PeerStatusRead)
         {
-            OwePeer(peer.Node);
+            RestoreOwed(peer.Node);
         }
 
         var response = status switch
@@ -612,6 +619,12 @@ public sealed partial class ReplicationCoordinator : IDisposable, IClusterCopies
         {
             if (status is PeerRejected { StatusCode: StatusCodes.Status403Forbidden })
             {
+                if (!hint)
+                {
+                    OwePeer(peer.Node);
+                    NoteActivity();
+                }
+
                 _discovery.RecordSystemSyncFinished(peer.Node);
                 SettleAllPlatform(peer.Node, pulled: false);
                 return;
@@ -652,6 +665,11 @@ public sealed partial class ReplicationCoordinator : IDisposable, IClusterCopies
             }
 
             var converged = await SyncDatabaseFromPeerAsync(peer, databases[i], cancellationToken);
+            if (!converged)
+            {
+                OwePeerAndWake(peer.Node);
+            }
+
             NotePlatformProgress(databases[i].DatabaseKey, peer.Node, converged);
             if (string.Equals(databases[i].DatabaseKey, SystemStore.SystemDb, StringComparison.Ordinal))
             {
@@ -739,12 +757,6 @@ public sealed partial class ReplicationCoordinator : IDisposable, IClusterCopies
         return true;
     }
 
-    private ReplicationStatusResponse? RecordFailure(PeerUnreachable unreachable)
-    {
-        RecordUnreachable(unreachable);
-        return null;
-    }
-
     public bool IsFormerPeer(string node)
     {
         if (string.Equals(node, _config.NodeId, StringComparison.Ordinal))
@@ -762,33 +774,6 @@ public sealed partial class ReplicationCoordinator : IDisposable, IClusterCopies
         }
 
         return _index.GetPeer(node) is not null;
-    }
-
-    private void RecordUnreachable(PeerUnreachable unreachable)
-    {
-        OwePeer(unreachable.PeerNode);
-        _discovery.RecordFailure(unreachable.PeerNode, unreachable.Reason, unreachable.StartedAt);
-    }
-
-    private ReplicationStatusResponse? RecordRejectedStatus(PeerDescriptor peer, PeerRejected rejected)
-    {
-        RecordRejected(peer, rejected);
-        return null;
-    }
-
-    public static bool IsPeerFault(PeerRejected rejected) => rejected.StatusCode is 0 or >= 500;
-
-    private void RecordRejected(PeerDescriptor peer, PeerRejected rejected)
-    {
-        if (IsPeerFault(rejected))
-        {
-            OwePeer(peer.Node);
-            _discovery.RecordFailure(peer.Node, Describe(rejected), rejected.StartedAt);
-        }
-        else
-        {
-            _discovery.RecordLocalIssue(peer.Node, Describe(rejected));
-        }
     }
 
     [LoggerMessage(EventId = 7110, Level = LogLevel.Warning, Message = "Replication outbound queue full; dropped push of {Count} op(s) for {DatabaseKey} (total dropped {Dropped}); anti-entropy will deliver them")]

@@ -79,7 +79,7 @@ public sealed class GetReplicationStatusEndpoint(
         var request = HttpContext.Request.Headers;
         if (request.ContainsKey(ReplicationStatusSync.HintHeader))
         {
-            coordinator.RequestRound();
+            coordinator.NoteSyncHint();
         }
 
         var peerRegion = coordinator.ResolvePeerRegion(request[PeerAuth.NodeHeaderName].ToString());

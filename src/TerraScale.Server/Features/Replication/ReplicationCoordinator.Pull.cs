@@ -209,6 +209,10 @@ public sealed partial class ReplicationCoordinator
                 {
                     _index.NoteCursor(databaseKey, peer.Node, effectiveCursor);
                     _index.RemoveBehind(databaseKey, peer.Node);
+                    if (page.HasMore && page.HighWaterSeq > effectiveCursor)
+                    {
+                        OwePeerAndWake(peer.Node);
+                    }
                 }
                 else
                 {
@@ -313,6 +317,11 @@ public sealed partial class ReplicationCoordinator
             if (targetSeq >= 0 && step.NextSince >= targetSeq)
             {
                 _index.NoteCursor(databaseKey, peer.Node, step.NextSince);
+                if (pulled is ReplicationPullResponse { HasMore: true } morePage && morePage.HighWaterSeq > step.NextSince)
+                {
+                    OwePeerAndWake(peer.Node);
+                }
+
                 return new PullResult(true, step.OriginMaxHlc, step.Authoritative);
             }
 
