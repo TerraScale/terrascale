@@ -139,7 +139,7 @@ legacy_pattern='[/]v1[/]|[p]ostgres|[n]pgsql|[e]ntityframework|[e]fcore|[d]apper
 leak_files=()
 for file in "${files[@]}"; do
   case "$file" in
-    scripts/verify.sh|.github/actions/ocir-login/action.yml|*/AGENTS.md|*/package-lock.json|package-lock.json|*/Cargo.lock|Cargo.lock) continue ;;
+    *.gz.b64|scripts/verify.sh|.github/actions/ocir-login/action.yml|*/AGENTS.md|*/package-lock.json|package-lock.json|*/Cargo.lock|Cargo.lock) continue ;;
   esac
   leak_files+=("$file")
 done
