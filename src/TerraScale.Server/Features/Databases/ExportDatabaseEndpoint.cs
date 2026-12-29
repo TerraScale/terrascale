@@ -6,17 +6,19 @@ using System.Text.Json;
 using Microsoft.Net.Http.Headers;
 using TerraScale.Endpoints;
 using TerraScale.Engine;
+using TerraScale.Server.Features.Queues;
 using TerraScale.Server.Infrastructure;
 
 namespace TerraScale.Server.Features.Databases;
 
 public sealed record ExportDatabaseRequest(
     [property: Description("Maximum documents in this response, 1-50000, default 50000.")] int? Limit = null,
-    [property: Description("The nextCursor of the last line of the export before this one.")] string? Cursor = null);
+    [property: Description("The nextCursor of the last line of the export before this one.")] string? Cursor = null,
+    [property: Description("Set true to include queue settings, messages (waiting, delayed, dead; in-flight exported as waiting without leases) and valid deduplication keys on the final page, read from the same snapshot.")] bool? IncludeQueues = null);
 
 public readonly union ExportCursorOutcome(DatabaseExportPosition, DocumentQueryInvalid);
 
-public sealed class ExportDatabaseEndpoint(DatabaseAccess dbAccess, DocumentEngine engine, TenantReadView reads) : Endpoint<ExportDatabaseRequest, IResult>
+public sealed class ExportDatabaseEndpoint(DatabaseAccess dbAccess, DocumentEngine engine, TenantReadView reads, QueueAuthority authority) : Endpoint<ExportDatabaseRequest, IResult>
 {
     public override void Configure()
     {
@@ -25,7 +27,7 @@ public sealed class ExportDatabaseEndpoint(DatabaseAccess dbAccess, DocumentEngi
         AuthenticateInHandler();
         Tags("Documents");
         Summary("Export database");
-        Description($"Streams the documents of every collection as application/x-ndjson, read at one moment. Each line is a StoredDocument with its collection in front: {{\"collection\", \"id\", \"createdAt\", \"updatedAt\", \"data\"}}. Lines are ordered by collection name, then by id. The last line is {{\"end\": true, \"documents\": n}}; a response without it is incomplete. When it also has nextCursor, send that as cursor for the next documents, which are read at a later moment. A response holds 1-{DocumentEngine.MaxExportLimit} documents. Requires the read scope or the viewer role.");
+        Description($"Streams the documents of every collection as application/x-ndjson, read at one moment. Each line is a StoredDocument with its collection in front: {{\"collection\", \"id\", \"createdAt\", \"updatedAt\", \"data\"}}. Lines are ordered by collection name, then by id. When includeQueues=true, the final page also streams queue, queueMessage (with in-flight messages exported as waiting without leases) and queueDedup lines from the same snapshot. The last line is {{\"end\": true, \"documents\": n}}; a response without it is incomplete. When it also has nextCursor, send that as cursor for the next documents, which are read at a later moment. A response holds 1-{DocumentEngine.MaxExportLimit} documents. Requires the read scope or the viewer role.");
         Produces<string>(StatusCodes.Status200OK, CollectionExportFormat.NdjsonContentType);
         Produces<ApiError>(StatusCodes.Status400BadRequest);
         Produces<ApiError>(StatusCodes.Status404NotFound);
@@ -62,11 +64,18 @@ public sealed class ExportDatabaseEndpoint(DatabaseAccess dbAccess, DocumentEngi
             }
         }
 
+        var includeQueues = request.IncludeQueues == true;
+        if (includeQueues && !db.Database.IsPlatform && !PlatformIdentity.IsProtectedDatabase(db.Project.Id, db.Database.Name)
+            && await authority.ForwardAsync(HttpContext, db.Database, null, cancellationToken) is { } forwarded)
+        {
+            return forwarded;
+        }
+
         return await reads.ResolveAsync(db.Database, db.EngineKey, cancellationToken) switch
         {
             ApiServiceUnavailable unavailable => unavailable,
-            LiveDatabaseRead => new DatabaseExportResult(engine, db.EngineKey, db.Database.Name, after, limit),
-            TemplateDatabaseRead => new DatabaseExportResult(null, db.EngineKey, db.Database.Name, after, limit),
+            LiveDatabaseRead => new DatabaseExportResult(engine, db.EngineKey, db.Database.Name, after, limit, includeQueues, includeQueues ? authority : null, db.Project.Id, db.Database.Id),
+            TemplateDatabaseRead => new DatabaseExportResult(null, db.EngineKey, db.Database.Name, after, limit, includeQueues),
         };
     }
 
@@ -90,12 +99,29 @@ public sealed class ExportDatabaseEndpoint(DatabaseAccess dbAccess, DocumentEngi
         Base64Url.EncodeToString(Encoding.UTF8.GetBytes($"{position.Collection}/{position.Id}"));
 }
 
-public sealed partial class DatabaseExportResult(DocumentEngine? engine, string databaseKey, string database, DatabaseExportPosition? after, int limit) : IResult
+public sealed partial class DatabaseExportResult(
+    DocumentEngine? engine,
+    string databaseKey,
+    string database,
+    DatabaseExportPosition? after,
+    int limit,
+    bool includeQueues = false,
+    QueueAuthority? authority = null,
+    string projectId = "",
+    string databaseId = "") : IResult
 {
     public async Task ExecuteAsync(HttpContext httpContext)
     {
         ArgumentNullException.ThrowIfNull(httpContext);
         var response = httpContext.Response;
+        using var scope = authority is not null ? authority.EnterScope(projectId, databaseId) : default;
+        using var queueOp = authority is not null ? authority.EnterOperation() : new QueueOpHandle(null, string.Empty, Allowed: true);
+        if (authority is not null && !queueOp.Allowed)
+        {
+            await QueueAuthority.UnavailableWithRetry(httpContext).ExecuteAsync(httpContext);
+            return;
+        }
+
         response.StatusCode = StatusCodes.Status200OK;
         response.ContentType = CollectionExportFormat.Ndjson.ContentType;
         response.Headers.CacheControl = "no-store";
@@ -106,11 +132,11 @@ public sealed partial class DatabaseExportResult(DocumentEngine? engine, string 
 
         var outcome = engine is null
             ? new DatabaseExported(0, null)
-            : await engine.ExportDatabaseAsync(databaseKey, after, limit, response.BodyWriter, httpContext.RequestAborted);
+            : await engine.ExportDatabaseAsync(databaseKey, after, limit, response.BodyWriter, includeQueues, httpContext.RequestAborted);
         switch (outcome)
         {
             case DatabaseExported done:
-                WriteEnd(response.BodyWriter, done);
+                WriteEnd(response.BodyWriter, done, includeQueues);
                 await response.BodyWriter.FlushAsync(httpContext.RequestAborted);
                 return;
             case StorageFailure failure when !response.HasStarted:
@@ -128,7 +154,7 @@ public sealed partial class DatabaseExportResult(DocumentEngine? engine, string 
         }
     }
 
-    private static void WriteEnd(IBufferWriter<byte> destination, DatabaseExported done)
+    private static void WriteEnd(IBufferWriter<byte> destination, DatabaseExported done, bool includeQueues)
     {
         using (var writer = new Utf8JsonWriter(destination))
         {
@@ -138,6 +164,12 @@ public sealed partial class DatabaseExportResult(DocumentEngine? engine, string 
             if (done.Next is { } next)
             {
                 writer.WriteString("nextCursor"u8, ExportDatabaseEndpoint.WriteCursor(next));
+            }
+            else if (includeQueues)
+            {
+                writer.WriteNumber("queues"u8, done.Queues);
+                writer.WriteNumber("queueMessages"u8, done.QueueMessages);
+                writer.WriteNumber("queueDedupKeys"u8, done.QueueDedupKeys);
             }
 
             writer.WriteEndObject();

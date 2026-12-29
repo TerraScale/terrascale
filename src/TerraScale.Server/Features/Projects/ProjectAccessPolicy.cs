@@ -183,6 +183,7 @@ public static class ProjectAccessPolicy
         new(Get, Database, Viewer, ApiKeyScopes.DbRead),
         new(Delete, Database, Admin, ApiKeyScopes.DbAdmin),
         new(Get, Database + "/queues", Viewer, ApiKeyScopes.DbRead),
+        new(Post, Database + "/queues/import", Admin, ApiKeyScopes.DbAdmin),
         new(Get, QueueRoute, Viewer, ApiKeyScopes.DbRead),
         new(Patch, QueueRoute, Admin, ApiKeyScopes.DbAdmin),
         new(Delete, QueueRoute, Admin, ApiKeyScopes.DbAdmin),

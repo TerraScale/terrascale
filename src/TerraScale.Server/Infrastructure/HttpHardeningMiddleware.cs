@@ -104,6 +104,7 @@ public static class RequestBodyLimits
         return StartsWith(path, "/internal/replication/")
             || StartsWith(path, "/internal/strong/")
             || (HttpMethods.IsPost(request.Method) && StartsWith(path, "/app/_/files/") && path.EndsWith("/upload", StringComparison.OrdinalIgnoreCase))
+            || (HttpMethods.IsPost(request.Method) && path.EndsWith("/queues/import", StringComparison.OrdinalIgnoreCase) && (StartsWith(path, "/databases/") || StartsWith(path, "/projects/")))
             || (HttpMethods.IsPut(request.Method) && IsObjectPath(path));
     }
 

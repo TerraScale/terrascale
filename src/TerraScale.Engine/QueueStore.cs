@@ -186,10 +186,11 @@ internal readonly partial struct QueueStore
     }
 
     internal sealed record Settings(string Name, long Version = 0, int Attempts = 5, int Visibility = 30, long Enqueued = 0, long Acknowledged = 0, bool Deleted = false);
+    internal sealed record DedupKeyEntry(string Token, string Id, long Expires);
     internal sealed record Change(string Id, long Due, int Attempt = 0, string? Lease = null, bool Dead = false,
         JsonElement? Body = null, string? Lane = null, string? Token = null, bool Remove = false, bool Insert = false,
-        string? Error = null, string? DeadReason = null);
-    internal sealed record Delta(Settings Settings, long Timestamp, IReadOnlyList<Change> Changes);
+        string? Error = null, string? DeadReason = null, long? Created = null);
+    internal sealed record Delta(Settings Settings, long Timestamp, IReadOnlyList<Change> Changes, IReadOnlyList<DedupKeyEntry>? DedupKeys = null);
 
     private readonly record struct QueueMeta(long Version, int Attempts, int Visibility, long Enqueued, long Acknowledged, bool Deleted = false, long Jobs = 0, long Dead = 0, long Leased = 0);
     private readonly record struct SendEntry(string Id, long Due, JsonElement Body, string? Lane, string? Token, int BodyBytes, ReadOnlyMemory<byte> RawBodyUtf8 = default)

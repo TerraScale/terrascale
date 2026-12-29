@@ -28,7 +28,11 @@ internal readonly partial struct QueueStore
             UpsertQueueMeta(queueUtf8, in meta);
         }
         var changes = delta.Changes;
-        if (changes.Count == 0) { return; }
+        if (changes.Count == 0)
+        {
+            ApplyDedupKeys(queueUtf8, delta.DedupKeys, delta.Timestamp);
+            return;
+        }
 
         var allInsert = changes.Count <= SendQueueCommand.MaxCommitMessages;
         var simpleUniform = true;
@@ -36,7 +40,7 @@ internal readonly partial struct QueueStore
         for (var i = 0; i < changes.Count; i++)
         {
             var item = changes[i];
-            if (item.Remove || !item.Insert)
+            if (item.Remove || !item.Insert || item.Created is not null || item.Error is not null || item.DeadReason is not null || item.Attempt != 0 || item.Dead)
             {
                 allInsert = false;
                 if (item.Insert && item.Token is not null) { hasAnyToken = true; }
@@ -66,11 +70,13 @@ internal readonly partial struct QueueStore
                 UpsertQueueMeta(queueUtf8, in meta);
             }
             finally { ReturnSendBuffer(buffer, changes.Count); }
+            ApplyDedupKeys(queueUtf8, delta.DedupKeys, delta.Timestamp);
             MaybePruneKeys(delta.Timestamp, hasAnyToken);
             return;
         }
 
         ApplyMixedChanges(queueUtf8, delta.Timestamp, changes, hasAnyToken, ref meta);
+        ApplyDedupKeys(queueUtf8, delta.DedupKeys, delta.Timestamp);
     }
 
     private void ApplyMixedChanges(ReadOnlySpan<byte> queueUtf8, long timestamp, IReadOnlyList<Change> changes, bool hasAnyToken, ref QueueMeta meta)
@@ -104,24 +110,36 @@ internal readonly partial struct QueueStore
                 }
                 else if (item.Insert)
                 {
-                    jobsDelta++;
-                    if (!insertRented)
+                    if (item.Created is not null || item.Error is not null || item.DeadReason is not null || item.Attempt != 0 || item.Dead)
                     {
-                        Borrow(InsertGeneralSqls[^1], out insertLease);
-                        insertRented = true;
-                        BindUtf8Static(insertLease.Stmt!, insertLease.StmtPtr, 1, queueUtf8);
-                        BindInt64(insertLease.Stmt!, insertLease.StmtPtr, 2, timestamp);
+                        var bodyUtf8 = item.Body is { ValueKind: not JsonValueKind.Undefined } b ? JsonMarshal.GetRawUtf8Value(b) : "null"u8;
+                        if (TryInsertImportedJob(queueUtf8, item.Id, bodyUtf8, item.Created ?? timestamp, item.Due, item.Lane, item.Attempt, item.Dead, item.Error, item.DeadReason))
+                        {
+                            jobsDelta++;
+                            if (item.Dead) { deadDelta++; }
+                        }
                     }
-                    insertHealthy = insertReset = false;
-                    var iStmt = insertLease.Stmt!;
-                    var iPtr = insertLease.StmtPtr;
-                    if (hasAsciiId) { BindUtf8Static(iStmt, iPtr, 3, idUtf8); } else { BindText(iStmt, iPtr, 3, item.Id); }
-                    var bodyUtf8 = item.Body is { ValueKind: not JsonValueKind.Undefined } b ? JsonMarshal.GetRawUtf8Value(b) : "null"u8;
-                    BindUtf8(iStmt, iPtr, 4, bodyUtf8);
-                    BindInt64(iStmt, iPtr, 5, item.Due);
-                    if (item.Lane is not null) { BindText(iStmt, iPtr, 6, item.Lane); } else { BindNull(iStmt, iPtr, 6); }
-                    StepDoneAndReset(iStmt, iPtr, ref insertHealthy, ref insertReset);
-                    if (bodyUtf8.Length > ClearBindingsThresholdBytes) { BindNull(iStmt, iPtr, 4); }
+                    else
+                    {
+                        jobsDelta++;
+                        if (!insertRented)
+                        {
+                            Borrow(InsertGeneralSqls[^1], out insertLease);
+                            insertRented = true;
+                            BindUtf8Static(insertLease.Stmt!, insertLease.StmtPtr, 1, queueUtf8);
+                            BindInt64(insertLease.Stmt!, insertLease.StmtPtr, 2, timestamp);
+                        }
+                        insertHealthy = insertReset = false;
+                        var iStmt = insertLease.Stmt!;
+                        var iPtr = insertLease.StmtPtr;
+                        if (hasAsciiId) { BindUtf8Static(iStmt, iPtr, 3, idUtf8); } else { BindText(iStmt, iPtr, 3, item.Id); }
+                        var bodyUtf8 = item.Body is { ValueKind: not JsonValueKind.Undefined } b ? JsonMarshal.GetRawUtf8Value(b) : "null"u8;
+                        BindUtf8(iStmt, iPtr, 4, bodyUtf8);
+                        BindInt64(iStmt, iPtr, 5, item.Due);
+                        if (item.Lane is not null) { BindText(iStmt, iPtr, 6, item.Lane); } else { BindNull(iStmt, iPtr, 6); }
+                        StepDoneAndReset(iStmt, iPtr, ref insertHealthy, ref insertReset);
+                        if (bodyUtf8.Length > ClearBindingsThresholdBytes) { BindNull(iStmt, iPtr, 4); }
+                    }
                     if (item.Token is not null)
                     {
                         if (!keyRented)

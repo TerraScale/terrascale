@@ -44,3 +44,10 @@ public sealed record QueueReplayResponse(long Replayed, IReadOnlyList<string> No
 public sealed record QueuePurgeResponse(long Purged);
 
 public sealed record QueueDeletedResponse(string Name, bool Deleted, long DeletedMessages);
+
+public sealed record QueueImportResponse(
+    long Queues,
+    long MessagesImported,
+    long MessagesSkipped,
+    long DedupKeysImported,
+    long DedupKeysSkipped);

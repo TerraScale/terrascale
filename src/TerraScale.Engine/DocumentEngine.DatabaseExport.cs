@@ -10,7 +10,12 @@ namespace TerraScale.Engine;
 
 public readonly record struct DatabaseExportPosition(string Collection, string Id);
 
-public readonly record struct DatabaseExported(int Count, DatabaseExportPosition? Next);
+public readonly record struct DatabaseExported(
+    int Count,
+    DatabaseExportPosition? Next,
+    long Queues = 0,
+    long QueueMessages = 0,
+    long QueueDedupKeys = 0);
 
 public readonly union DatabaseExportOutcome(DatabaseExported, StorageFailure);
 
@@ -51,6 +56,15 @@ public sealed partial class DocumentEngine
         DatabaseExportPosition? after,
         int limit,
         PipeWriter destination,
+        CancellationToken cancellationToken = default) =>
+        await ExportDatabaseAsync(databaseKey, after, limit, destination, includeQueues: false, cancellationToken).ConfigureAwait(false);
+
+    public async ValueTask<DatabaseExportOutcome> ExportDatabaseAsync(
+        string databaseKey,
+        DatabaseExportPosition? after,
+        int limit,
+        PipeWriter destination,
+        bool includeQueues,
         CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(destination);
@@ -59,7 +73,7 @@ public sealed partial class DocumentEngine
         var opened = await OpenExistingAsync(databaseKey, cancellationToken).ConfigureAwait(false);
         return opened switch
         {
-            SqliteConnection conn => await ExportSnapshotAsync(conn, databaseKey, after, limit, destination, cancellationToken).ConfigureAwait(false),
+            SqliteConnection conn => await ExportSnapshotAsync(conn, databaseKey, after, limit, destination, includeQueues, cancellationToken).ConfigureAwait(false),
             DatabaseAbsent => new DatabaseExported(0, null),
             SqliteBusy b => StorageFailure.Busy(b.Detail),
             SqliteStorageFailure f => new StorageFailure(f.Detail),
@@ -72,6 +86,7 @@ public sealed partial class DocumentEngine
         DatabaseExportPosition? after,
         int limit,
         PipeWriter destination,
+        bool includeQueues,
         CancellationToken cancellationToken)
     {
         await using (conn)
@@ -85,11 +100,32 @@ public sealed partial class DocumentEngine
 
             try
             {
-                return await LoadCatalogAsync(databaseKey, conn, transaction: null, cancellationToken).ConfigureAwait(false) switch
+                var outcome = await LoadCatalogAsync(databaseKey, conn, transaction: null, cancellationToken).ConfigureAwait(false) switch
                 {
                     StorageFailure f => f,
                     CompiledSchemaCatalog catalog => await ExportCollectionsAsync(conn, catalog, after, limit, destination, cancellationToken).ConfigureAwait(false),
                 };
+                if (!includeQueues || outcome is not DatabaseExported { Next: null } done || IsPlatformDatabaseKey(databaseKey))
+                {
+                    return outcome;
+                }
+
+                try
+                {
+                    var store = new QueueStore(db, state, timeProvider.GetUtcNow().ToUnixTimeMilliseconds());
+                    var (counts, error) = await store.ExportSnapshotAsync(destination, cancellationToken).ConfigureAwait(false);
+                    return error is { } fail
+                        ? fail
+                        : done with { Queues = counts.Queues, QueueMessages = counts.Messages, QueueDedupKeys = counts.DedupKeys };
+                }
+                catch (SqliteException ex)
+                {
+                    cancellationToken.ThrowIfCancellationRequested();
+                    var primary = ex.SqliteErrorCode & 0xFF;
+                    return primary is raw.SQLITE_BUSY or raw.SQLITE_LOCKED
+                        ? StorageFailure.Busy(ex.Message)
+                        : new StorageFailure(ex.Message);
+                }
             }
             finally
             {
