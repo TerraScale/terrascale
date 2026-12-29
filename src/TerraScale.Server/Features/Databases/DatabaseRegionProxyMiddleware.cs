@@ -514,6 +514,7 @@ public sealed class DatabaseRegionProxyMiddleware(
     private static Task WriteUnavailableAsync(HttpContext context, IReadOnlyList<string> regions, string code, string message)
     {
         context.Response.Headers[DatabaseRegions.RegionsHeader] = DatabaseRegions.FormatHeader(regions);
+        context.Response.Headers.RetryAfter = "5";
         context.Response.Headers.CacheControl = "private, no-store";
         return RequestAuth.ErrorResult(StatusCodes.Status503ServiceUnavailable, code, message).ExecuteAsync(context);
     }
