@@ -46,7 +46,7 @@ public sealed partial class FunctionHost
         }
 
         var name = context.DatabaseFor(logical);
-        if (PlatformIdentity.IsProtectedDatabase(context.ProjectId, name))
+        if (PlatformIdentity.IsHiddenDatabase(context.ProjectId, name))
         {
             return new HostCallRefusal(HostAnswers.Denied("database", $"{logical}:{scope}", $"The database {name} is internal to TerraScale."));
         }

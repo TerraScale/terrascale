@@ -398,6 +398,11 @@ public sealed partial class SystemStore
         }
 
         var db = ToDatabaseInfo(docs[0]);
+        if (Features.UserPools.PoolNames.IsPoolDatabase(db.Name))
+        {
+            return new DatabaseDirectorySlice([], null, 0);
+        }
+
         var isProtected = db.IsPlatform || PlatformIdentity.IsProtectedDatabase(projectId, db.Name);
         if ((exact.AcrossTenants || !includeSystem) && isProtected)
         {
@@ -490,6 +495,7 @@ public sealed partial class SystemStore
         [
             EqFilter("project_id", projectId),
             new FilterNode(FilterOperator.IsNull, "tenant_id"),
+            new FilterNode(FilterOperator.IsNull, KindField),
         ];
         if (!spec.IncludeSystem)
         {

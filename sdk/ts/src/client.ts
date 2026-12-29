@@ -8,6 +8,7 @@ import { DiscoveryClient } from './discovery.js';
 import { FilesClient } from './files.js';
 import { FunctionsClient } from './functions.js';
 import { tokenSource, Transport, type BookmarkStatus, type FetchLike, type TokenProvider, type TransportConfig } from './http.js';
+import { UserPoolsClient } from './user-pools.js';
 import { OAuthClientsClient } from './oauth.js';
 import { ProjectsClient } from './projects.js';
 import { closeQueueBatchers, setDefaultQueueAutoBatch } from './queue-batcher.js';
@@ -59,6 +60,10 @@ export class TerraScaleClient {
     this.discovery = new DiscoveryClient(transport);
     this.analytics = new AnalyticsClient(transport);
     this.databases = new DatabasesClient(transport);
+  }
+
+  userPools(projectId: string): UserPoolsClient {
+    return new UserPoolsClient(this.#transport, projectId);
   }
 
   get url(): string {

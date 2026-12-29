@@ -461,6 +461,11 @@ public sealed class DatabaseAccess : IDisposable
         EdgeReadTokenClaims? claims,
         CancellationToken cancellationToken)
     {
+        if (UserPools.PoolNames.IsPoolDatabase(databaseName))
+        {
+            return DenyNoStore(context, RequestAuth.TenantDatabaseHidden(databaseName));
+        }
+
         if (claims is not null && !await IsReadTokenCallerActiveAsync(project, claims, cancellationToken))
         {
             return DenyNoStore(
@@ -576,6 +581,11 @@ public sealed class DatabaseAccess : IDisposable
         string databaseName,
         CancellationToken cancellationToken)
     {
+        if (UserPools.PoolNames.IsPoolDatabase(databaseName))
+        {
+            return ValueTask.FromResult<DatabaseAccessOutcome>(RequestAuth.TenantDatabaseHidden(databaseName));
+        }
+
         if (!PlatformIdentity.IsProtectedDatabase(project.Id, databaseName))
         {
             if (TryGetStashedDatabase(context, project.Id, databaseName, out var stashed))

@@ -221,6 +221,35 @@ internal static class WebAuthnVerifier
         return CryptographicOperations.FixedTimeEquals(authData[..SHA256.HashSizeInBytes], expectedHash);
     }
 
+    public static bool TryReadCose(string attestationObjectBase64Url, out string cose, out bool userVerified)
+    {
+        cose = string.Empty;
+        userVerified = false;
+        if (!CryptoService.TryBase64UrlDecode(attestationObjectBase64Url, out var bytes)
+            || !WebAuthnCbor.TryDecode(bytes, out var value, out _)
+            || value is not CborMap map
+            || map.FindText("authData") is not CborBytes { Value: { Length: >= 55 } authData })
+        {
+            return false;
+        }
+
+        var start = 55 + BinaryPrimitives.ReadUInt16BigEndian(authData.AsSpan(53, 2));
+        if (start >= authData.Length || !WebAuthnCbor.TryDecode(authData.AsSpan(start), out _, out var consumed))
+        {
+            return false;
+        }
+
+        cose = CryptoService.Base64UrlEncode(authData.AsSpan(start, consumed));
+        userVerified = (authData[32] & FlagUserVerified) != 0;
+        return true;
+    }
+
+    public static (int Algorithm, string Spki)? ReadCoseKey(string? coseBase64Url) =>
+        coseBase64Url is { Length: > 0 and <= 2048 } && CryptoService.TryBase64UrlDecode(coseBase64Url, out var bytes)
+        && WebAuthnCbor.TryDecode(bytes, out var value, out _) && value is CborMap map && ExtractPublicKey(map) is (int algorithm, byte[] spki)
+            ? (algorithm, CryptoService.Base64UrlEncode(spki))
+            : null;
+
     private static (int Algorithm, byte[] Spki)? ExtractPublicKey(CborMap cose)
     {
         if (cose.FindInt(1) is not CborInt kty || cose.FindInt(3) is not CborInt alg)

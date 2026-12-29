@@ -74,18 +74,22 @@ public sealed class SocialAuthAdapter(IHttpClientFactory httpClientFactory, Serv
         var resolved = ResolveProvider(provider);
         return resolved switch
         {
-            SocialProviderReady ready when ready.Provider == Google =>
-                await ExchangeGoogleAsync(ready.Settings, code, codeVerifier, redirectUri, cancellationToken),
-            SocialProviderReady ready => await ExchangeGitHubAsync(ready.Settings, code, codeVerifier, redirectUri, cancellationToken),
+            SocialProviderReady ready => await ExchangeAsync(ready, code, codeVerifier, redirectUri, cancellationToken),
             SocialProviderUnsupported unsupported => unsupported,
             SocialProviderNotConfigured notConfigured => notConfigured,
         };
     }
 
+    internal ValueTask<SocialProfileOutcome> ExchangeAsync(
+        SocialProviderReady ready, string code, string codeVerifier, string redirectUri, CancellationToken cancellationToken) =>
+        ready.Provider == Google
+            ? ExchangeGoogleAsync(ready.Settings, code, codeVerifier, redirectUri, cancellationToken)
+            : ExchangeGitHubAsync(ready.Settings, code, codeVerifier, redirectUri, cancellationToken);
+
     private static SocialProviderOutcome Ready(string provider, SocialProviderConfig settings) =>
         settings.IsConfigured ? new SocialProviderReady(provider, settings) : new SocialProviderNotConfigured(provider);
 
-    private static string AuthorizationUrl(SocialProviderReady ready, string state, string codeChallenge, string redirectUri)
+    internal static string AuthorizationUrl(SocialProviderReady ready, string state, string codeChallenge, string redirectUri)
     {
         var isGoogle = ready.Provider == Google;
         return QueryHelpers.AddQueryString(

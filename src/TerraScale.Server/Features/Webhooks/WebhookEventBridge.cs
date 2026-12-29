@@ -125,6 +125,11 @@ public sealed partial class WebhookEventBridge(
 
     private void OnLocalCommit(CommittedOpBatch batch)
     {
+        if (UserPools.PoolNames.IsPoolKey(batch.DatabaseKey))
+        {
+            return;
+        }
+
         try
         {
             if (string.Equals(batch.DatabaseKey, SystemStore.SystemDb, StringComparison.Ordinal))
@@ -162,6 +167,11 @@ public sealed partial class WebhookEventBridge(
 
     private void OnRemoteApply(CommittedOpBatch batch)
     {
+        if (UserPools.PoolNames.IsPoolKey(batch.DatabaseKey))
+        {
+            return;
+        }
+
         try
         {
             if (string.Equals(batch.DatabaseKey, SystemStore.SystemDb, StringComparison.Ordinal))

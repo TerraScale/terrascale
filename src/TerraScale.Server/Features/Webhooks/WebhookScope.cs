@@ -69,7 +69,7 @@ public static class WebhookScopes
             return scope;
         }
 
-        if (PlatformIdentity.IsProtectedDatabase(projectId, database))
+        if (PlatformIdentity.IsHiddenDatabase(projectId, database))
         {
             return new WebhookInvalid("The internal system database cannot have webhooks.");
         }

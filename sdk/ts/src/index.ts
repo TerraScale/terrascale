@@ -58,6 +58,8 @@ export {
   type DownloadedBackup,
 } from './database.js';
 export { DatabasesClient } from './databases.js';
+export { UserPoolClient, UserPoolsClient } from './user-pools.js';
+export type * from './types-user-pools.js';
 export { OAuthClientsClient } from './oauth.js';
 export { AnalyticsClient, type AnalyticsOptions, type MetricsSummaryOptions } from './analytics.js';
 export { WebhooksClient, type ListDeliveriesOptions } from './webhooks.js';

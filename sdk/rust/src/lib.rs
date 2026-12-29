@@ -22,6 +22,7 @@ pub mod models_account;
 pub mod models_analytics;
 pub mod models_keys;
 pub mod models_tenancy;
+pub mod models_user_pools;
 pub mod models_tenancy_jobs;
 pub mod pagination;
 mod path;
@@ -42,6 +43,7 @@ mod redact;
 mod redirect;
 mod region_hint;
 pub mod schema;
+pub mod user_pools;
 pub mod tenancy;
 pub mod tenant_tokens;
 mod sse;
@@ -104,6 +106,7 @@ pub use models_account::*;
 pub use models_analytics::*;
 pub use models_keys::*;
 pub use models_tenancy::*;
+pub use models_user_pools::*;
 pub use models_tenancy_jobs::*;
 pub use vector_search::{VectorSearchHit, VectorSearchOptions, VectorSearchRequest, VectorSearchResponse, VECTOR_SEARCH_MAX_LIMIT};
 pub use pagination::{stream_cursor_pages, CursorPage, PageOptions};
@@ -129,6 +132,7 @@ pub use queue_metrics::{
     ProjectQueuesResponse, QueueErrorGroup, QueueErrorsResponse, QueueMetricTotals, QueueMetricsResponse,
     QueueMetricsSeriesPoint, QueuePercentiles, QueueRankingItem,
 };
+pub use user_pools::*;
 pub use tenancy::Tenancy;
 pub use read_token::READ_TOKEN_HEADER;
 pub use region_hint::REGIONS_HEADER;

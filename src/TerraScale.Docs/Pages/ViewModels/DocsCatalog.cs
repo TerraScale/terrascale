@@ -102,6 +102,13 @@ public static class DocsCatalog
             "Configure email and social login, MFA, scoped API keys, OAuth/OIDC clients, team roles, audit logs, hosted sign-in pages and multi-provider billing.",
             typeof(AuthAndBillingPage)),
         new(
+            "user-pools",
+            "User pools",
+            "User Pools: Sign-In for Your Own Users — TerraScale Docs",
+            "Platform",
+            "Sign your own users up and in from your server with passwords, MFA, passkeys and Google or GitHub, import ASP.NET Identity hashes and revoke sessions at once.",
+            typeof(UserPoolsPage)),
+        new(
             "apps",
             "Apps",
             "Hosted Apps — TerraScale Docs",

@@ -41,7 +41,7 @@ public sealed partial class WebhookEventBridge
     {
         projectId = string.Empty;
         database = string.Empty;
-        if (!TryGetProjectId(databaseKey, out var project))
+        if (UserPools.PoolNames.IsPoolKey(databaseKey) || !TryGetProjectId(databaseKey, out var project))
         {
             return false;
         }

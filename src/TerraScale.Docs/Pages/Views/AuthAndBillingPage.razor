@@ -6,7 +6,7 @@
     <a href="#oauth-oidc">Set up OAuth</a>
     <a href="#plans">Compare plans</a>
 </nav>
-<p>The console, API and OAuth/OIDC issuer share one base URL and one session on <code>terrascale.tech</code>.</p>
+<p>The console, API and OAuth/OIDC issuer share one base URL and one session on <code>terrascale.tech</code>. These accounts are for people who build with TerraScale. For the users of your own product, see <DocsLink Href="/docs/user-pools">user pools</DocsLink>.</p>
 
 <div class="ts-metric-bar" aria-label="Auth and billing summary">
     <div class="ts-metric-item">
@@ -234,6 +234,7 @@
     <tr><td><code>read</code></td><td>Every <code>GET</code> and <code>HEAD</code> in the project that accepts API keys (except admin areas), plus <code>query</code>, <code>search</code>, <code>aggregate</code>, <code>vector-search</code>, listing queues and dead letters, and realtime <code>events</code>. Session-only routes still refuse API keys</td></tr>
     <tr><td><code>write</code></td><td>Document create, update, upsert and delete, bulk inserts, updates and deletes, transactions, object upload and delete, and sending, receiving, acknowledging, retrying and extending queue messages</td></tr>
     <tr><td><code>auth:users:read</code>, <code>auth:users:write</code>, <code>auth:clients:manage</code></td><td>Narrow scopes for <a href="#app-sign-in">app sign-in</a>: reading app users and their sessions, also disabling, enabling and signing them out, or managing sign-in clients and signing keys. They grant nothing else, so a key holding only these cannot deploy, read data or manage other clients. <code>admin</code> includes all three</td></tr>
+    <tr><td><code>auth:sign-in</code>, <code>auth:pools:manage</code></td><td>Narrow scopes for <DocsLink Href="/docs/user-pools">user pools</DocsLink>: signing users in and checking their sessions, or creating, changing and deleting pools. <code>auth:users:read</code> and <code>auth:users:write</code> also cover the users of pools. <code>admin</code> includes both</td></tr>
     <tr><td><code>admin</code></td><td>Everything else that accepts API keys: databases, collections, fields, indexes, relations, buckets, hydrate and evict, apps, tenancy, tenants, schema templates and rollouts, configuring queues and replaying dead letters, and every backup, webhook and audit log route, including reads of those areas. Session-only routes (keys, OAuth clients, members, feature gates, sign-in page, dashboard) still refuse API keys, and ordinary data reads still need <code>read</code></td></tr>
 </ApiParameterTable>
 <p>Receiving from a <DocsLink Href="/docs/queues">queue</DocsLink> requires <code>write</code>.</p>

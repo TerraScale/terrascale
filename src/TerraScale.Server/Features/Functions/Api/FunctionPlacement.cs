@@ -115,7 +115,7 @@ public sealed class FunctionPlacement(
             .Where(static grant => grant.Kind is "database" or "queue")
             .Select(static grant => grant.Name.Split('/')[0])
             .Select(logical => mappings.Databases.TryGetValue(logical, out var mapped) ? mapped : logical)
-            .Where(name => !PlatformIdentity.IsProtectedDatabase(projectId, name))
+            .Where(name => !PlatformIdentity.IsHiddenDatabase(projectId, name))
             .Distinct(StringComparer.Ordinal)
             .Order(StringComparer.Ordinal);
         var databases = new List<DatabaseInfo>();

@@ -74,6 +74,11 @@ public sealed partial class SystemStore
         for (var i = 0; i < docs.Count; i++)
         {
             var db = ToDatabaseInfo(docs[i]);
+            if (Features.UserPools.PoolNames.IsPoolDatabase(db.Name))
+            {
+                continue;
+            }
+
             if (!includeSystem && (db.IsPlatform || PlatformIdentity.IsProtectedDatabase(projectId, db.Name)))
             {
                 continue;

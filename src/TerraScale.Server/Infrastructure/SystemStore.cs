@@ -88,6 +88,7 @@ public sealed partial class SystemStore(
     internal static IReadOnlyList<string> UserProfileFields { get; } = ["email", "name", EmailVerifiedField];
     private const string RegionsField = "regions";
     private const string ConsistencyField = "consistency";
+    private const string KindField = "kind";
 
     public const int MaxPasswordLength = 256;
 
@@ -458,6 +459,13 @@ public sealed partial class SystemStore(
         return AdmitSession(remembered);
     }
 
+    internal static ReadOnlySpan<char> DatabaseNameOf(string databaseKey)
+    {
+        ArgumentNullException.ThrowIfNull(databaseKey);
+        var separator = databaseKey.StartsWith("p_", StringComparison.Ordinal) ? databaseKey.IndexOf('_', 2) : -1;
+        return separator < 0 ? default : databaseKey.AsSpan(separator + 1);
+    }
+
     public static string ProjectDbKey(string projectId, string databaseName) =>
         $"p_{projectId}_{databaseName}";
 
@@ -559,6 +567,7 @@ public sealed partial class SystemStore(
         new("tenant_state", FieldType.Text),
         new(FirstDatabaseField, FieldType.Text),
         new(ConsistencyField, FieldType.Text),
+        new(KindField, FieldType.Text),
     ];
 
     internal const string FirstDatabaseField = "first_of_project";

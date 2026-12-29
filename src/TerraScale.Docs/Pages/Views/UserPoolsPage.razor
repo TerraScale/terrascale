@@ -1,0 +1,143 @@
+<h1>User pools</h1>
+<p>A user pool holds the people who sign in to your own product. Your server calls it with a project key, and your product shows its own pages and sends its own emails. Pool users are not TerraScale accounts: they cannot open the console or create projects.</p>
+<nav class="docs-task-links" aria-label="User pool tasks">
+    <a href="#create-a-pool">Create a pool</a>
+    <a href="#sign-in">Sign in</a>
+    <a href="#verify-sessions">Verify sessions</a>
+    <a href="#import-users">Import users</a>
+    <a href="#route-table">Routes</a>
+    <a href="#limits">Limits</a>
+</nav>
+
+<div class="ts-metric-bar" aria-label="User pool summary">
+    <div class="ts-metric-item">
+        <span class="muted">Revocation by a server call</span>
+        <strong>At once</strong>
+    </div>
+    <div class="ts-metric-item">
+        <span class="muted">Revocation with the Go verifier</span>
+        <strong>15 s at most</strong>
+    </div>
+    <div class="ts-metric-item">
+        <span class="muted">Access token</span>
+        <strong>5 minutes</strong>
+    </div>
+    <div class="ts-metric-item">
+        <span class="muted">Emails sent by TerraScale</span>
+        <strong>None</strong>
+    </div>
+</div>
+
+<DocsHeadingAnchor Level="2" Id="separation" Text="What a pool separates" />
+<ul>
+    <li><strong>Every pool stands alone.</strong> The same email in two pools is two users, with separate passwords, second factors, passkeys and sessions. No token of one pool works in another.</li>
+    <li><strong>A pool is not a database you can open.</strong> It does not appear in the database list, and the document, export, event and webhook routes answer as if it did not exist.</li>
+    <li><strong>One server decides.</strong> Each pool uses <DocsLink Href="/docs/consistency">strong consistency</DocsLink>. An email is unique, and a code or token works once, on whichever server the request arrives.</li>
+</ul>
+<p>If you host your app on TerraScale and want ready-made sign-in pages, use <DocsLink Href="/docs/auth-and-billing#app-sign-in">app sign-in</DocsLink> instead.</p>
+
+<DocsHeadingAnchor Level="2" Id="create-a-pool" Text="Create a pool" />
+<CodeSnippet Title="Create or change a pool" Language="bash" Code="@UserPoolsSnippets.Create" Id="user-pools-create" />
+<p>Send only what you want to change. Add <code>?regions=gru,fra</code> when you create a pool to choose its regions; they cannot change later. A pool needs at least two servers in its regions. With two regions, sign-ups and sign-ins go on while one server restarts.</p>
+<p>Give your web server a key with only <code>auth:sign-in</code>. It can sign people in, but it cannot list or export users. Keep <code>auth:users:write</code> and <code>auth:pools:manage</code> for your admin tools. Never put a project key in a browser or an app.</p>
+
+<DocsHeadingAnchor Level="2" Id="sign-in" Text="Sign in" />
+<CodeSnippet Title="Password sign-in in Go" Language="go" Code="@UserPoolsSnippets.SignIn" Id="user-pools-sign-in" />
+<p>An unknown user, a wrong password and a disabled user get the same answer after the same work. Ten failures within 15 minutes lock the identifier for 15 minutes. Send the visitor's address in <code>client.ip</code>: the lock then applies to that address, and the whole identifier locks only after 50 failures, so a stranger cannot lock out your user so easily. A network where the user has a live session is not locked by failures elsewhere, so someone on that same network can find out that the account exists. A password reset lifts the locks. An IPv6 network (/64) counts as one address.</p>
+<p>Refresh tokens rotate. A repeat within 30 seconds returns the same new token, so a lost answer does not sign anyone out. Later reuse of an old token ends the session. Every sign-in makes a new session, and a password change or reset ends the earlier ones.</p>
+
+<DocsHeadingAnchor Level="2" Id="verify-sessions" Text="Verify sessions" />
+<CodeSnippet Title="Verify without a call for each request" Language="go" Code="@UserPoolsSnippets.Verify" Id="user-pools-verify" />
+<p>The verifier checks the ES256 signature in your process and follows the revocation stream, which normally tells it about an ended session within a second. If the stream has been silent for 15 seconds, it asks the server for each check until the stream is back. In other languages, verify with the keys from <code>/jwks</code> and follow <code>/revocations</code>, or call <code>/sessions/verify</code>, which is always current. With the keys alone, an ended session works until its access token expires.</p>
+
+<DocsHeadingAnchor Level="2" Id="emails" Text="Send your own emails" />
+<CodeSnippet Title="Password reset with your own mailer" Language="go" Code="@UserPoolsSnippets.Reset" Id="user-pools-reset" />
+<p>A password reset of an account whose email was never verified also removes its passkeys, authenticator app and provider links.</p>
+<p>TerraScale returns the address and a one-time token, and sends nothing. The answer has no <code>delivery</code> when nothing may be sent, for example for an unknown address. Show the visitor the same text in both cases. A reset token lasts 30 minutes and a verification token one day.</p>
+
+<DocsHeadingAnchor Level="2" Id="verify-emails" Text="Verify an email address" />
+<CodeSnippet Title="Verify an email" Language="go" Code="@UserPoolsSnippets.VerifyEmail" Id="user-pools-verify-email" />
+<p>A verification needs two proofs: the token from the email, and either a session of the account or its password. Without the second, the answer is <code>403 account_proof_required</code> and the token stays valid, so your page can ask for the password. This stops a stranger who signs up with someone else's address and waits for that person to click the link. Whoever does not know the password resets it instead.</p>
+<p>A changed email of a user who can already sign in stays in <code>pendingEmail</code> until it is verified. Until then the earlier address signs in and gets the resets. Start the verification with the earlier email or the username; the token goes to the new address. A password change or reset, and the end of all sessions, forget the pending address. After a theft, end all sessions of the user, not only one. Ask for a recent sign-in before you change an address. To change it at once, send <code>email</code> with <code>emailVerified: true</code>, which says that you checked both proofs yourself.</p>
+<p>Turn on <code>requireVerifiedEmail</code> unless you have another proof of the address. Otherwise someone can use an account with an address that is not theirs.</p>
+
+<DocsHeadingAnchor Level="2" Id="social-sign-in" Text="Google and GitHub" />
+<p>Set your own client ID and secret in <code>providers</code> and the exact return URLs in <code>redirectUris</code>. Start returns an authorization URL and a <code>state</code>. Store <code>state</code> in a cookie, compare it when the visitor returns, then finish with the code. TerraScale exchanges the code on the server with PKCE. It links an existing user by email only when both the provider and the pool verified that email.</p>
+
+<DocsHeadingAnchor Level="2" Id="import-users" Text="Import users from another system" />
+<CodeSnippet Title="Import from ASP.NET Core Identity" Language="go" Code="@UserPoolsSnippets.Import" Id="user-pools-import" />
+<ul>
+    <li><strong>Password hashes</strong>: ASP.NET Core Identity v3 (PBKDF2 with HMAC-SHA1, HMAC-SHA256 or HMAC-SHA512 and 1,000 to 600,000 iterations) and v2. Argon2id with <code>m=65536,t=3,p=1</code>. The first correct sign-in replaces the hash with Argon2id. Hashes from the export of another pool work too. A new password has at most 256 characters, but an imported one of up to 512 keeps working. A longer one gets <code>400 password_too_long</code>.</li>
+    <li><strong>Second factors</strong>: the base32 authenticator secret, SHA-256 hashes of recovery codes in hex (of the code as typed, or in upper case without dashes), and passkeys as credential ID and COSE public key. Passkeys keep working only with the same <code>rpId</code>.</li>
+    <li><strong>Repeats are safe</strong>: an existing user stays as it is. With <code>updateExisting</code> the profile is updated, but a password that was upgraded or changed after the import is never replaced. Passkeys, authenticator secrets and provider links are added only when the user is created, so one that you removed does not come back. The row then has the code <code>sign_in_methods_not_imported</code>. A deleted user is created again if your list still has it.</li>
+    <li><strong>Someone was faster</strong>: if a visitor already signed up with the email of a row and never verified it, the row says <code>unverified_account_exists</code>. To keep the account, send its ID in the row: the profile is updated, but the email stays unverified (<code>email_not_marked_verified</code>), because a stranger may have made the account. With <code>replaceUnverified</code>, a row with <code>emailVerified</code> deletes the account and creates the user with a new ID. That also deletes people who signed up honestly and never verified, with their tenant links. A row with only a username fails with <code>username_taken</code> when someone signed up with it.</li>
+</ul>
+
+<DocsHeadingAnchor Level="2" Id="route-table" Text="Routes" />
+<p>All routes start with <code>/projects/{projectId}/user-pools/{pool}</code>. <code>GET /projects/{projectId}/user-pools</code> lists the pools.</p>
+<ApiParameterTable Caption="Admin routes" Headers="@AdminHeaders">
+    <tr><td><code>PUT</code></td><td><code>(the pool)</code></td><td>Create the pool, or change the settings you send</td><td><code>auth:pools:manage</code></td></tr>
+    <tr><td><code>GET</code></td><td><code>(the pool)</code></td><td>Read the settings</td><td>Any of the four</td></tr>
+    <tr><td><code>DELETE</code></td><td><code>?confirm={pool}</code></td><td>Delete the pool with all its users</td><td><code>auth:pools:manage</code></td></tr>
+    <tr><td><code>POST</code></td><td><code>/keys/rotate</code></td><td>Publish a new key, and sign with it 15 seconds later</td><td><code>auth:pools:manage</code></td></tr>
+    <tr><td><code>GET</code></td><td><code>/users?email=&amp;username=&amp;tenantId=&amp;cursor=</code></td><td>List or find users</td><td><code>auth:users:read</code></td></tr>
+    <tr><td><code>POST</code></td><td><code>/users</code></td><td>Create a user</td><td><code>auth:users:write</code></td></tr>
+    <tr><td><code>GET</code></td><td><code>/users/{userId}</code></td><td>Read a user</td><td><code>auth:users:read</code></td></tr>
+    <tr><td><code>PATCH</code></td><td><code>/users/{userId}</code></td><td>Change a user. <code>email</code> with <code>emailVerified: true</code> marks that address as verified</td><td><code>auth:users:write</code></td></tr>
+    <tr><td><code>DELETE</code></td><td><code>/users/{userId}</code></td><td>Delete a user</td><td><code>auth:users:write</code></td></tr>
+    <tr><td><code>POST</code></td><td><code>/users/{userId}/disable</code>, <code>/enable</code></td><td>Block or allow a user</td><td><code>auth:users:write</code></td></tr>
+    <tr><td><code>GET</code></td><td><code>/users/{userId}/sessions</code></td><td>List live sessions</td><td><code>auth:users:read</code></td></tr>
+    <tr><td><code>DELETE</code></td><td><code>/users/{userId}/sessions</code>, <code>/sessions/{sessionId}</code></td><td>End all sessions of a user, or one session</td><td><code>auth:users:write</code></td></tr>
+    <tr><td><code>DELETE</code></td><td><code>/users/{userId}/totp</code></td><td>Remove a lost authenticator app</td><td><code>auth:users:write</code></td></tr>
+    <tr><td><code>GET</code></td><td><code>/users/{userId}/passkeys</code></td><td>List passkeys</td><td><code>auth:users:read</code></td></tr>
+    <tr><td><code>DELETE</code></td><td><code>/users/{userId}/passkeys/{passkeyId}</code></td><td>Remove a passkey</td><td><code>auth:users:write</code></td></tr>
+    <tr><td><code>GET</code></td><td><code>/users/{userId}/tenants</code></td><td>List tenant links</td><td><code>auth:users:read</code></td></tr>
+    <tr><td><code>PUT</code></td><td><code>/users/{userId}/tenants/{tenantId}</code></td><td>Link the user to a <DocsLink Href="/docs/data-model#tenant-databases">tenant</DocsLink>, with an optional role</td><td><code>auth:users:write</code></td></tr>
+    <tr><td><code>POST</code></td><td><code>/import</code></td><td>Import up to 500 users</td><td><code>auth:users:write</code></td></tr>
+    <tr><td><code>GET</code></td><td><code>/export</code></td><td>Export users without secrets</td><td><code>auth:users:read</code></td></tr>
+    <tr><td><code>GET</code></td><td><code>/export/secrets</code></td><td>Export users with password hashes, authenticator secrets and passkeys</td><td><code>auth:pools:manage</code> and <code>auth:users:read</code></td></tr>
+    <tr><td><code>GET</code></td><td><code>/events</code></td><td>Read audit events</td><td><code>auth:users:read</code></td></tr>
+    <tr><td><code>GET</code></td><td><code>/jwks</code>, <code>/revocations</code></td><td>Public keys and the revocation stream</td><td><code>auth:sign-in</code>, <code>auth:users:read</code> or <code>auth:users:write</code></td></tr>
+</ApiParameterTable>
+<ApiParameterTable Caption="Sign-in routes, scope auth:sign-in" Headers="@SignInHeaders">
+    <tr><td><code>POST</code></td><td><code>/sign-up</code></td><td>Create a user with a password</td></tr>
+    <tr><td><code>POST</code></td><td><code>/sign-in</code>, <code>/sign-in/mfa</code></td><td>Sign in with a password, and finish with a second factor</td></tr>
+    <tr><td><code>POST</code></td><td><code>/sessions/refresh</code>, <code>/sessions/verify</code>, <code>/sign-out</code></td><td>Rotate, check and end a session</td></tr>
+    <tr><td><code>POST</code></td><td><code>/password/change</code>, <code>/password/forgot</code>, <code>/password/reset</code></td><td>Change or reset a password</td></tr>
+    <tr><td><code>POST</code></td><td><code>/email/verification</code>, <code>/email/verify</code></td><td>Verify an email</td></tr>
+    <tr><td><code>POST</code></td><td><code>/totp/start</code>, <code>/totp/confirm</code>, <code>/totp/disable</code>, <code>/totp/recovery-codes</code></td><td>Authenticator app and recovery codes</td></tr>
+    <tr><td><code>POST</code></td><td><code>/passkeys/start</code>, <code>/passkeys/finish</code></td><td>Add a passkey</td></tr>
+    <tr><td><code>POST</code></td><td><code>/passkeys/sign-in/start</code>, <code>/passkeys/sign-in/finish</code></td><td>Sign in with a passkey</td></tr>
+    <tr><td><code>POST</code></td><td><code>/social/{provider}/start</code>, <code>/social/{provider}/finish</code></td><td>Sign in with Google or GitHub</td></tr>
+</ApiParameterTable>
+
+<DocsHeadingAnchor Level="2" Id="errors" Text="Errors" />
+<ApiParameterTable Caption="User pool errors" Headers="@ErrorHeaders">
+    <tr><td><code>401</code></td><td><code>invalid_credentials</code></td><td>Unknown user, wrong password or disabled user. The three look the same on purpose</td><td>Show one message for all</td></tr>
+    <tr><td><code>401</code></td><td><code>invalid_session</code></td><td>The session ended, or a token is wrong or expired</td><td>Send the visitor to the sign-in page</td></tr>
+    <tr><td><code>401</code></td><td><code>invalid_code</code></td><td>Wrong or used code of the second factor</td><td>Ask again; five attempts end the challenge</td></tr>
+    <tr><td><code>400</code></td><td><code>invalid_token</code></td><td>A mail token, challenge or state is wrong, expired or used</td><td>Start the step again</td></tr>
+    <tr><td><code>403</code></td><td><code>email_not_verified</code></td><td>The pool requires a verified email</td><td>Offer to send the email again</td></tr>
+    <tr><td><code>403</code></td><td><code>account_proof_required</code></td><td>The email token is right, but nothing proves the account</td><td>Send the access token or ask for the password</td></tr>
+    <tr><td><code>403</code></td><td><code>reauthentication_required</code></td><td>Adding a passkey or an authenticator app needs a sign-in within 15 minutes</td><td>Ask for the sign-in again</td></tr>
+    <tr><td><code>409</code></td><td><code>email_taken</code></td><td>Another user of the pool has this email</td><td>Do not show it at sign-up; send an email to the address instead</td></tr>
+    <tr><td><code>429</code></td><td><code>sign_in_locked</code></td><td>Too many failures</td><td>Wait for <code>Retry-After</code></td></tr>
+    <tr><td><code>503</code></td><td><code>strong_owner_unavailable</code></td><td>No second server can confirm the write; nothing was saved</td><td>Retry after <code>Retry-After</code></td></tr>
+    <tr><td><code>503</code></td><td><code>strong_outcome_unknown</code></td><td>The write may or may not be saved</td><td>Read the state before you send it again</td></tr>
+</ApiParameterTable>
+
+<DocsHeadingAnchor Level="2" Id="limits" Text="Limits for each pool" />
+<ul>
+    <li>100 pools in a project. A pool counts as one database of your plan, and its data counts as storage. Calls to a pool are not counted as operations.</li>
+    <li>Up to 100 sessions, 20 passkeys and 16 KiB of metadata for each user. 100 users for each list or export page, and 500 for each import call.</li>
+    <li>Access tokens last from 1 minute to 1 hour. By default a session ends after 30 days without use, or 90 days after the sign-in.</li>
+    <li>60 sign-ups, sign-ins and starts each minute from one <code>client.ip</code>, 5 emails for one address within 15 minutes, and 30 passkey starts or second-factor sign-ins for one user within 5 minutes.</li>
+    <li>Audit events are kept for 90 days and hold no password, token or code. They hold the <code>client.ip</code> you send, which is removed when you delete the user.</li>
+    <li>A backup cannot replace a pool in place. To keep your own copy, or to move users, use the export with secrets and the import. Recovery codes are not in the export.</li>
+</ul>
+
+@code {
+    private static readonly string[] AdminHeaders = ["Method", "Route", "Purpose", "API key scope"];
+    private static readonly string[] SignInHeaders = ["Method", "Route", "Purpose"];
+    private static readonly string[] ErrorHeaders = ["Status", "Code", "Cause", "What to do"];
+}

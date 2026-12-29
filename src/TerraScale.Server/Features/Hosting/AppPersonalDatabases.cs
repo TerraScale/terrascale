@@ -66,7 +66,7 @@ internal sealed class AppPersonalDatabases(
     private async ValueTask<bool> OwnedAsync(DatabaseInfo database, AppKey key, string userId, CancellationToken ct) =>
         database.ProjectId == key.ProjectId
         && !database.IsPlatform
-        && !PlatformIdentity.IsProtectedDatabase(key.ProjectId, database.Name)
+        && !PlatformIdentity.IsHiddenDatabase(key.ProjectId, database.Name)
         && DatabaseRegions.AllowsRegion(database.Regions, config.Region)
         && TenantAccess.Verify(key.ProjectId, database) is VerifiedTenantBinding bound
         && await store.FindPersonalTenantAsync(key.ProjectId, TenantIdentity.PersonalExternalId(key.Id, userId), ct) is TenantInfo tenant

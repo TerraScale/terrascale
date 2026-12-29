@@ -604,6 +604,7 @@ public static partial class ServicesExtension
             app.UseMiddleware<CookieCsrfMiddleware>();
             app.UseTerraScaleMcp();
             app.UseMiddleware<DatabaseRegionProxyMiddleware>().UseMiddleware<LargeWriteAdmissionMiddleware>();
+            app.UseMiddleware<Features.UserPools.UserPoolMiddleware>();
             var registry = app.Services.GetService<ContainerRegistry>() is not null
                 || (app.Services.GetRequiredService<ContainerAuthorityConfig>().Node is { } authority
                     && app.Services.GetRequiredService<ReplicationConfig>().NodeId != authority);

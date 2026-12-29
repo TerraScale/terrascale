@@ -168,6 +168,10 @@ public static class ApiKeyScopes
     public const string AuthUsersWrite = "auth:users:write";
 
     public const string AuthClientsManage = "auth:clients:manage";
+
+    public const string AuthPoolsManage = "auth:pools:manage";
+
+    public const string AuthSignIn = "auth:sign-in";
 }
 
 public sealed record UpdateProjectRequest(string Name);

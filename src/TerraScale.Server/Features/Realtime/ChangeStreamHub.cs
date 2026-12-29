@@ -304,6 +304,11 @@ public sealed partial class ChangeStreamHub : IDisposable
         }
 
         var batch = item.Batch;
+        if (UserPools.PoolNames.IsPoolKey(batch.DatabaseKey))
+        {
+            return;
+        }
+
         if (!PlatformStorage.IsIdentityStore(batch.DatabaseKey))
         {
             if (_topics.IsEmpty)

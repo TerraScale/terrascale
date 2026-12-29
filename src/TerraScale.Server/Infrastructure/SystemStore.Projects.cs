@@ -330,12 +330,17 @@ public sealed partial class SystemStore
         bool createLocalFile,
         CancellationToken cancellationToken,
         bool firstRun = false,
-        string consistency = Features.Consistency.DatabaseConsistency.Eventual)
+        string consistency = Features.Consistency.DatabaseConsistency.Eventual,
+        bool userPool = false)
     {
         var trimmed = name.Trim();
         if (!Identifiers.IsValidName(trimmed))
         {
             return new SystemValidation("Database name must match ^[a-z][a-z0-9_]{0,62}$.");
+        }
+        if (userPool != Features.UserPools.PoolNames.IsPoolDatabase(trimmed))
+        {
+            return new SystemValidation($"Database names starting with '{Features.UserPools.PoolNames.DatabasePrefix}' are reserved for user pools.");
         }
         if (PlatformIdentity.IsReservedDatabaseName(projectId, trimmed))
         {
@@ -353,6 +358,10 @@ public sealed partial class SystemStore
         if (consistency is not Features.Consistency.DatabaseConsistency.Eventual)
         {
             data[ConsistencyField] = consistency;
+        }
+        if (userPool)
+        {
+            data[KindField] = Features.UserPools.PoolNames.Kind;
         }
         if (firstRun)
         {
@@ -408,7 +417,14 @@ public sealed partial class SystemStore
         };
     }
 
-    public async ValueTask<DatabasePageOutcome> ListDatabasesAsync(string projectId, PageRequest page, CancellationToken cancellationToken)
+    public ValueTask<DatabasePageOutcome> ListDatabasesAsync(string projectId, PageRequest page, CancellationToken cancellationToken) =>
+        ListDatabasesAsync(projectId, new FilterNode(FilterOperator.IsNull, KindField), page, cancellationToken);
+
+    internal ValueTask<DatabasePageOutcome> ListUserPoolDatabasesAsync(string projectId, CancellationToken cancellationToken) =>
+        ListDatabasesAsync(
+            projectId, new FilterNode(FilterOperator.Eq, KindField, ToElement(Features.UserPools.PoolNames.Kind)), new PageRequest(CursorPagination.MaxLimit, 0), cancellationToken);
+
+    private async ValueTask<DatabasePageOutcome> ListDatabasesAsync(string projectId, FilterNode kind, PageRequest page, CancellationToken cancellationToken)
     {
         var res = await engine.QueryAsync(
             SystemDb,
@@ -418,6 +434,7 @@ public sealed partial class SystemStore
                 [
                     new FilterNode(FilterOperator.Eq, "project_id", ToElement(projectId)),
                     new FilterNode(FilterOperator.IsNull, "tenant_id"),
+                    kind,
                 ]),
                 Sort: [new SortSpec("name"), new SortSpec("id")],
                 Limit: page.Limit,

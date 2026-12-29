@@ -43,6 +43,9 @@ public static class AuditActors
 
 public static class AuditActions
 {
+    public const string UserPoolSaved = "user_pool.saved";
+    public const string UserPoolDeleted = "user_pool.deleted";
+    public const string UserPoolKeysRotated = "user_pool.keys_rotated";
     public const string ApiKeyCreated = "api_key.created";
     public const string ApiKeyRotated = "api_key.rotated";
     public const string ApiKeyRevoked = "api_key.revoked";
@@ -126,6 +129,7 @@ public static class AuditActions
 
 public static class AuditTargets
 {
+    public const string UserPool = "user_pool";
     public const string ApiKey = "api_key";
     public const string Member = "member";
     public const string Invite = "invite";

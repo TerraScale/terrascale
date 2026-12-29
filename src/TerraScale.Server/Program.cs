@@ -1,4 +1,5 @@
 using TerraScale.Server.Features.Consistency;
+using TerraScale.Server.Features.UserPools;
 using NATS.Client.Core;
 using TerraScale.Server.Features.Analytics;
 using TerraScale.Server.Features.Mcp;
@@ -87,6 +88,7 @@ if (ServerConfig.ReadSecret(["TS_NATS_URL"], ["TS_NATS_URL_FILE"]) is { Length: 
     builder.Services.AddSingleton<INatsConnection>(_ => new NatsConnection(options));
 }
 builder.Services.AddTerraScaleStrongConsistency();
+builder.Services.AddTerraScaleUserPools();
 builder.Services.AddTerraScaleQueues();
 builder.Services.AddTerraScaleChannels();
 

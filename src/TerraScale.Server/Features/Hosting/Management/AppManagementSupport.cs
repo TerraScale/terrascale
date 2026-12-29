@@ -122,7 +122,7 @@ internal static class AppManagementSupport
             DatabaseInfo db when db.ProjectId == key.ProjectId
                 && db.Name == dbBinding.Name
                 && !db.IsPlatform
-                && !PlatformIdentity.IsProtectedDatabase(key.ProjectId, dbBinding.Name)
+                && !PlatformIdentity.IsHiddenDatabase(key.ProjectId, dbBinding.Name)
                 && db.Tenant is null
                 && !db.Name.StartsWith(TenantIdentity.DatabasePrefix, StringComparison.Ordinal)
                 && DatabaseRegions.AllowsRegion(db.Regions, config.Region) => db,

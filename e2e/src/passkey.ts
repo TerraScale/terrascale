@@ -1,4 +1,4 @@
-import { createHash, generateKeyPairSync, randomBytes, sign, type KeyObject } from "node:crypto";
+import { createHash, createPublicKey, generateKeyPairSync, randomBytes, sign, type KeyObject } from "node:crypto";
 import { obj, str, type JsonObject } from "./assert.ts";
 import { expectJson, type HttpClient } from "./http.ts";
 
@@ -39,6 +39,37 @@ export class Passkey {
       attestationObject: Buffer.concat([Buffer.from([0xa2]), text("fmt"), text("none"), text("authData"), bytes(data)]).toString("base64url"),
     }, { token }), 201, "register passkey");
     return passkey;
+  }
+
+  static create(rpId: string, origin: string): Passkey {
+    const { privateKey } = generateKeyPairSync("ec", { namedCurve: "prime256v1" });
+    return new Passkey(privateKey, rpId, origin);
+  }
+
+  get cose(): string {
+    const jwk = createPublicKey(this.#key).export({ format: "jwk" });
+    return Buffer.concat([
+      Buffer.from([0xa5, 0x01, 0x02, 0x03, 0x26, 0x20, 0x01, 0x21]), bytes(Buffer.from(str(jwk["x"], "jwk.x"), "base64url")),
+      Buffer.from([0x22]), bytes(Buffer.from(str(jwk["y"], "jwk.y"), "base64url")),
+    ]).toString("base64url");
+  }
+
+  get id(): string {
+    return this.#id.toString("base64url");
+  }
+
+  attest(options: JsonObject): JsonObject {
+    const data = Buffer.concat([this.#rpHash, Buffer.from([0x45]), Buffer.alloc(20), Buffer.from([0, this.#id.length]), this.#id, Buffer.from(this.cose, "base64url")]);
+    return {
+      credentialId: this.id,
+      clientDataJson: this.#clientData("webauthn.create", options).toString("base64url"),
+      attestationObject: Buffer.concat([Buffer.from([0xa2]), text("fmt"), text("none"), text("authData"), bytes(data)]).toString("base64url"),
+    };
+  }
+
+  assert(options: JsonObject): JsonObject {
+    const { challengeId: _, ...rest } = this.answer({ ...options, challengeId: "-" });
+    return rest;
   }
 
   answer(options: JsonObject): JsonObject {
