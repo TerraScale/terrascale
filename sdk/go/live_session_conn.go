@@ -46,7 +46,7 @@ func (s *LiveSession) requestLocked() (*liveSent, *SdkError) {
 	var resume map[string]LiveResumeEntry
 	var resumed map[string]struct{}
 	for name, e := range s.entries {
-		if e.invalid != nil {
+		if e.invalid != nil || e.excluded {
 			continue
 		}
 		queries[name] = e.query
@@ -99,8 +99,12 @@ func (s *LiveSession) loop(ctx context.Context, cancel context.CancelFunc) {
 		if sent == nil {
 			return
 		}
+		if s.t == nil {
+			s.broadcast(ctx, LiveStatusError, validationError("Live session has no transport."))
+			return
+		}
 		attemptCtx, attemptCancel := context.WithCancel(ctx)
-		resp, err := s.t.stream(attemptCtx, &call{method: http.MethodPost, path: path, json: sent.body, accept: liveAcceptEventStream, headers: s.cfg.headers, idem: true, contain: true})
+		resp, err := s.t.stream(withSingleAttempt(attemptCtx), &call{method: http.MethodPost, path: path, json: sent.body, accept: liveAcceptEventStream, headers: s.cfg.headers, idem: true, contain: true, maxAttempts: 1})
 		if ctx.Err() != nil {
 			if err == nil {
 				resp.Body.Close()
@@ -155,6 +159,7 @@ func (s *LiveSession) loop(ctx context.Context, cancel context.CancelFunc) {
 			}
 			reauthed = true
 			s.broadcast(ctx, LiveStatusReconnecting, out.err)
+			liveSleep(ctx, streamBackoff(0, base, s.cfg.maxDelay))
 			continue
 		}
 		if out.verified {
@@ -236,11 +241,6 @@ func (s *LiveSession) consume(ctx, attemptCtx context.Context, attemptCancel con
 	if ctx.Err() != nil {
 		return liveOutcome{kind: liveOutcomeAborted}
 	}
-	if due.Load() {
-		pending.verified = verified
-		pending.applied = applied
-		return *pending
-	}
 	if errors.Is(pumpErr, errSSEOverflow) {
 		s.mu.Lock()
 		if ctx.Err() == nil {
@@ -251,6 +251,11 @@ func (s *LiveSession) consume(ctx, attemptCtx context.Context, attemptCancel con
 		}
 		s.mu.Unlock()
 		return liveOutcome{kind: liveOutcomeEnded, err: liveEventTooLargeError(parser.limit()), verified: verified, applied: applied, tooLarge: true}
+	}
+	if due.Load() {
+		pending.verified = verified
+		pending.applied = applied
+		return *pending
 	}
 	var err *SdkError
 	switch {
@@ -293,6 +298,7 @@ func (s *LiveSession) eventLocked(event string, data []byte, retry time.Duration
 		if wire.Q != "" {
 			if e := s.entries[wire.Q]; e != nil && e.invalid == nil {
 				e.failed = liveWireError(wire, string(data))
+				e.excluded = !wire.Retryable
 				e.resume = false
 				e.store.SetStatus(LiveStatusError, e.failed)
 				e.touched = true

@@ -36,7 +36,10 @@ fn known_total(total: Option<i64>) -> Option<u64> {
 }
 
 fn PageBody.into_page<T>(move p: PageBody<T>) -> Page<T> {
-    let cursor = if p.next_cursor is .Some(c) && c.len() == 0 { Option<str>.None } else { p.next_cursor.clone() }
+    let cursor: Option<str> = match move p.next_cursor {
+        .Some(c) => if c.len() == 0 { .None } else { .Some(move c) }
+        .None => .None
+    }
     Page { items: move p.items, total: known_total(p.total), next_cursor: cursor }
 }
 
@@ -80,6 +83,8 @@ pub struct TransactionResult {
     pub collection: str
     pub id: str
     pub document: Option<Document<std.json.Value>>
+    @std.Json(omit_empty: true, rename: "updatedAt") pub updated_at: Option<str> = .None
+    @std.Json(omit_empty: true) pub missing: Option<bool> = .None
 }
 
 @derive(std.Json, Eq, Show)
@@ -178,9 +183,35 @@ pub struct Relation {
 pub struct CollectionDefinition {
     pub name: str
     pub mode: CollectionMode = .Schemaless
+    @std.Json(omit_empty: true) pub description: Option<str> = .None
     @std.Json(omit_empty: true) pub fields: Vec<Field> = []
     @std.Json(omit_empty: true) pub indexes: Vec<Index> = []
     @std.Json(omit_empty: true) pub relations: Vec<Relation> = []
+}
+
+@derive(std.Json, Eq, Show)
+pub struct BulkCreateCollections {
+    pub created: Vec<CollectionDefinition>
+    pub existing: Vec<CollectionDefinition>
+}
+
+@derive(Eq, Show)
+pub struct GetOptions {
+    pub include: Vec<str> = []
+    pub select: Vec<str> = []
+}
+
+@derive(std.Json, Eq, Show)
+pub struct AggregatePlan {
+    pub index: Option<str> = .None
+    pub scan: str = ""
+}
+
+@derive(std.Json, Eq, Show)
+pub struct AggregatePage<R> {
+    pub rows: Vec<R>
+    @std.Json(rename: "nextCursor") pub next_cursor: Option<str> = .None
+    pub numbers: Option<str> = .None
 }
 
 @derive(std.Json)

@@ -82,7 +82,12 @@ public sealed partial class CollectionClient<T>
                 cancellationToken);
 
     public Task<GetTypedDocumentOutcome<T>> GetAsync(string id, CancellationToken cancellationToken = default) =>
-        GetAsync(id, [], cancellationToken);
+        SendDocumentAsync<GetTypedDocumentOutcome<T>>(
+            HttpMethod.Get,
+            Untyped.DocumentPath(id),
+            null,
+            static typed => typed,
+            cancellationToken);
 
     public Task<GetTypedDocumentOutcome<T>> GetAsync(
         string id,

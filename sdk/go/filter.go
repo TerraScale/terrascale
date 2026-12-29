@@ -9,11 +9,15 @@ import (
 )
 
 func toFilterValue(v any) any {
-	switch x := v.(type) {
-	case nil:
-		return nil
-	case string, bool, int, int64, float64:
+	switch v.(type) {
+	case nil, string, bool, int, int64, float64:
 		return v
+	}
+	return toFilterValueSlow(v)
+}
+
+func toFilterValueSlow(v any) any {
+	switch x := v.(type) {
 	case time.Time:
 		return FormatTime(x)
 	case *time.Time:
@@ -33,10 +37,26 @@ func toFilterValue(v any) any {
 			out[i] = FormatTime(item)
 		}
 		return out
+	case []*time.Time:
+		out := make([]any, len(x))
+		for i, item := range x {
+			if item == nil {
+				out[i] = nil
+			} else {
+				out[i] = FormatTime(*item)
+			}
+		}
+		return out
 	case map[string]any:
 		out := make(map[string]any, len(x))
 		for k, item := range x {
 			out[k] = toFilterValue(item)
+		}
+		return out
+	case map[string]time.Time:
+		out := make(map[string]any, len(x))
+		for k, item := range x {
+			out[k] = FormatTime(item)
 		}
 		return out
 	}
@@ -104,11 +124,28 @@ func NotInGroups(fields []string, groups [][]any) FilterNode {
 }
 
 func groupsNode(op FilterOp, fields []string, groups [][]any) FilterNode {
+	if len(fields) == 0 {
+		return FilterNode{Op: op, invalidErr: validationError("fields must contain at least one field name.")}
+	}
+	copiedFields := make([]string, len(fields))
+	for i, field := range fields {
+		if trimJSSpace(field) == "" {
+			return FilterNode{Op: op, invalidErr: validationError("fields must contain only non-blank field names.")}
+		}
+		copiedFields[i] = field
+	}
 	values := make([]any, len(groups))
 	for i, group := range groups {
-		values[i] = append([]any(nil), group...)
+		if len(group) != len(copiedFields) {
+			return FilterNode{Op: op, invalidErr: validationError("each group must contain one value per field.")}
+		}
+		tuple := make([]any, len(group))
+		for j, item := range group {
+			tuple[j] = toFilterValue(item)
+		}
+		values[i] = tuple
 	}
-	return FilterNode{Op: op, Fields: append([]string(nil), fields...), Value: values, HasValue: true}
+	return FilterNode{Op: op, Fields: copiedFields, Value: values, HasValue: true}
 }
 
 func InOf[T any](field string, values []T) FilterNode {
@@ -164,14 +201,14 @@ func Or(nodes ...FilterNode) FilterNode {
 }
 
 func Not(node FilterNode) FilterNode {
-	return FilterNode{Op: OpNot, Children: []FilterNode{node}}
+	return FilterNode{Op: OpNot, Children: []FilterNode{cloneFilter(&node)}}
 }
 
 func Relation(name string, where *FilterNode) FilterNode {
 	if where == nil {
 		return FilterNode{Op: OpRelation, RelationName: name}
 	}
-	inner := *where
+	inner := cloneFilter(where)
 	return FilterNode{Op: OpRelation, RelationName: name, RelationFilter: &inner}
 }
 
@@ -193,9 +230,23 @@ func cloneFilterValue(v any) any {
 	return v
 }
 
+func isScalarFilterValue(v any) bool {
+	switch v.(type) {
+	case nil, string, bool, int, int64, float64:
+		return true
+	}
+	return false
+}
+
 func cloneFilter(n *FilterNode) FilterNode {
 	out := *n
-	out.Value = cloneFilterValue(n.Value)
+	if !isScalarFilterValue(n.Value) {
+		out.Value = cloneFilterValue(n.Value)
+	}
+	out.invalidErr = n.invalidErr
+	if n.Fields != nil {
+		out.Fields = slices.Clone(n.Fields)
+	}
 	if n.Children != nil {
 		out.Children = make([]FilterNode, len(n.Children))
 		for i := range n.Children {
@@ -523,6 +574,10 @@ func canonicalKey(k string) string {
 		if strings.EqualFold(k, "op") {
 			return "op"
 		}
+	case 4:
+		if strings.EqualFold(k, "args") {
+			return "args"
+		}
 	case 5:
 		if strings.EqualFold(k, "field") {
 			return "field"
@@ -552,16 +607,68 @@ func canonicalKey(k string) string {
 
 func isCanonicalMap(m map[string]any) bool {
 	hasOp := false
-	for k := range m {
+	for k, v := range m {
 		c := canonicalKey(k)
 		if c == "" {
 			return false
 		}
 		if c == "op" {
+			switch op := v.(type) {
+			case string:
+				if !isFilterOpName(op) {
+					return false
+				}
+			case FilterOp:
+				if !isFilterOpName(string(op)) {
+					return false
+				}
+			default:
+				return false
+			}
 			hasOp = true
 		}
 	}
 	return hasOp
+}
+
+func canonicalFilterOp(op string) (FilterOp, bool) {
+	for _, name := range filterOpNames {
+		if strings.EqualFold(op, string(name)) {
+			return name, true
+		}
+	}
+	return "", false
+}
+
+func exprFromAny(v any) (Expr, error) {
+	switch x := v.(type) {
+	case Expr:
+		return cloneExpr(&x), nil
+	case *Expr:
+		if x == nil {
+			return Expr{}, validationError("Filter args must contain expression objects.")
+		}
+		return cloneExpr(x), nil
+	case FilterNode:
+		return ExprCond(x), nil
+	case *FilterNode:
+		if x == nil {
+			return Expr{}, validationError("Filter args must contain expression objects.")
+		}
+		return ExprCond(*x), nil
+	}
+	if _, ok := asObject(v); !ok {
+		return Expr{}, validationError("Filter args must contain expression objects.")
+	}
+	raw, err := marshalJSON(v)
+	if err != nil {
+		return Expr{}, err
+	}
+	var e Expr
+	if err := unmarshalExact(raw, &e); err != nil {
+		return Expr{}, err
+	}
+	return e, nil
 }
 
 func canonicalNode(v any) (FilterNode, error) {
@@ -584,13 +691,35 @@ func canonicalFromMap(m map[string]any) (FilterNode, error) {
 	for k, v := range m {
 		switch canonicalKey(k) {
 		case "op":
+			var rawOp string
 			switch op := v.(type) {
 			case string:
-				n.Op = FilterOp(op)
+				rawOp = op
 			case FilterOp:
-				n.Op = op
+				rawOp = string(op)
 			default:
 				return FilterNode{}, filterShapeError(k, "must be a string")
+			}
+			canonOp, ok := canonicalFilterOp(rawOp)
+			if !ok {
+				return FilterNode{}, filterShapeError(k, "is not a supported filter operator")
+			}
+			n.Op = canonOp
+		case "args":
+			if v == nil {
+				continue
+			}
+			if !isArrayValue(v) {
+				return FilterNode{}, filterShapeError(k, "must be an array of expressions")
+			}
+			items := arrayItems(v)
+			n.Args = make([]Expr, len(items))
+			for i, item := range items {
+				expr, err := exprFromAny(item)
+				if err != nil {
+					return FilterNode{}, err
+				}
+				n.Args[i] = expr
 			}
 		case "field":
 			if v == nil {

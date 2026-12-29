@@ -20,6 +20,14 @@ data class SortSpec(
         ),
     )
 
+    internal fun writeCanonicalJson(sb: StringBuilder) {
+        sb.append("{\"direction\":\"")
+        sb.append(direction.wireValue)
+        sb.append("\",\"field\":")
+        appendJsonString(sb, field)
+        sb.append('}')
+    }
+
     companion object {
         fun parse(shorthand: String): SortSpec {
             val trimmed = shorthand.trim()

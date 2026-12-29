@@ -29,7 +29,7 @@ func (t *transport) doRaw(ctx context.Context, c *call, decode func(body []byte,
 		return err
 	}
 	if resp.StatusCode < 200 || resp.StatusCode > 299 {
-		failure := t.errorResponse(resp, ctl, c.idempotent())
+		failure := t.errorResponse(resp, ctl, c.idempotent(), c.atomicWrite)
 		ctl.release()
 		return failure
 	}

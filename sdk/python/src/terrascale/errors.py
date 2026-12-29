@@ -26,30 +26,44 @@ NON_RETRYABLE_CODES: frozenset[str] = frozenset(
     }
 )
 
-_DIGITS_RE = re.compile(r"^[0-9]+$")
 _TITLE_RE = re.compile(r"<title[^>]*>([^<]*)</title>", re.IGNORECASE)
 _CONTROL_RE = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]")
 
 
+_FALLBACK_CODES: dict[int, str] = {
+    400: "bad_request",
+    401: "unauthorized",
+    402: "plan_limit_exceeded",
+    403: "forbidden",
+    404: "not_found",
+    409: "conflict",
+    412: "precondition_failed",
+    413: "payload_too_large",
+    416: "invalid_range",
+    429: "rate_limited",
+    503: "service_unavailable",
+}
+
+_STATUS_CATEGORIES: dict[int, str] = {
+    400: "validation",
+    401: "unauthorized",
+    402: "plan_limit_exceeded",
+    403: "forbidden",
+    404: "not_found",
+    409: "conflict",
+    412: "conflict",
+    413: "payload_too_large",
+    416: "validation",
+    422: "validation",
+    429: "rate_limited",
+    503: "service_unavailable",
+}
+
+
 def categorize_status(status: int) -> str:
-    if status in (400, 416, 422):
-        return "validation"
-    if status == 401:
-        return "unauthorized"
-    if status == 402:
-        return "plan_limit_exceeded"
-    if status == 403:
-        return "forbidden"
-    if status == 404:
-        return "not_found"
-    if status in (409, 412):
-        return "conflict"
-    if status == 413:
-        return "payload_too_large"
-    if status == 429:
-        return "rate_limited"
-    if status == 503:
-        return "service_unavailable"
+    cat = _STATUS_CATEGORIES.get(status)
+    if cat is not None:
+        return cat
     return "server" if status >= 500 else "unexpected"
 
 
@@ -60,25 +74,27 @@ def categorize_error(kind: str, status: int | None) -> str:
 
 
 def fallback_code(status: int) -> str:
-    mapping = {
-        400: "bad_request",
-        401: "unauthorized",
-        402: "plan_limit_exceeded",
-        403: "forbidden",
-        404: "not_found",
-        409: "conflict",
-        412: "precondition_failed",
-        413: "payload_too_large",
-        416: "invalid_range",
-        429: "rate_limited",
-        503: "service_unavailable",
-    }
-    if status in mapping:
-        return mapping[status]
+    code = _FALLBACK_CODES.get(status)
+    if code is not None:
+        return code
     return "server_error" if status >= 500 else "http_error"
 
 
 class TerraScaleError(Exception):
+    __slots__ = (
+        "kind",
+        "category",
+        "code",
+        "message",
+        "status",
+        "request_id",
+        "retry_after_seconds",
+        "outcome_unknown",
+        "region",
+        "failover",
+        "retryable",
+    )
+
     def __init__(
         self,
         kind: str,
@@ -95,7 +111,10 @@ class TerraScaleError(Exception):
     ) -> None:
         super().__init__(message)
         self.kind = kind
-        self.category = categorize_error(kind, status)
+        cat = _STATUS_CATEGORIES.get(status or 0) if kind == "http" else kind
+        if cat is None:
+            cat = "server" if (status or 0) >= 500 else "unexpected"
+        self.category = cat
         self.code = code
         self.message = message
         self.status = status
@@ -104,7 +123,16 @@ class TerraScaleError(Exception):
         self.outcome_unknown = outcome_unknown
         self.region = region
         self.failover = failover
-        self.retryable = self._default_retryable() if retryable is None else retryable
+        if retryable is None:
+            if outcome_unknown or code in NON_RETRYABLE_CODES:
+                retryable = False
+            elif cat in ("rate_limited", "service_unavailable", "network", "timeout"):
+                retryable = True
+            elif cat == "server":
+                retryable = status in (502, 504)
+            else:
+                retryable = False
+        self.retryable = retryable
 
     def _default_retryable(self) -> bool:
         if self.outcome_unknown or self.code in NON_RETRYABLE_CODES:
@@ -139,10 +167,14 @@ class TerraScaleError(Exception):
 
 
 def parse_retry_after(raw: str | None) -> float | None:
-    if not raw or not raw.strip():
+    if not raw:
         return None
-    trimmed = raw.strip()
-    if _DIGITS_RE.match(trimmed):
+    first = raw[0]
+    last = raw[-1]
+    trimmed = raw if (" " < first < "\x7f" and " " < last < "\x7f") else raw.strip()
+    if not trimmed:
+        return None
+    if trimmed.isascii() and trimmed.isdigit():
         return float(int(trimmed))
     try:
         dt = parsedate_to_datetime(trimmed)

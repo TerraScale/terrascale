@@ -12,11 +12,13 @@ internal static class CanonicalQuery
 
     private const int DefaultSearchLimit = 20;
 
+    private static readonly JsonWriterOptions s_fastWriterOptions = new() { SkipValidation = true };
+
     public static string CanonicalWhereJson(FilterNode node)
     {
         ArgumentNullException.ThrowIfNull(node);
         using var buffer = new PooledBufferWriter();
-        using (var writer = new Utf8JsonWriter(buffer))
+        using (var writer = new Utf8JsonWriter(buffer, s_fastWriterOptions))
         {
             WriteFilterNode(writer, node);
         }
@@ -214,6 +216,23 @@ internal static class CanonicalQuery
             encoded = null;
             return true;
         }
+        if (includes.Count == 1)
+        {
+            var single = includes[0];
+            if (single is null
+                || single.As is not null
+                || single.Where is not null
+                || single.Sort is { Count: > 0 }
+                || single.Limit is not null
+                || single.Include is { Count: > 0 }
+                || !IsSimpleToken(single.Relation))
+            {
+                encoded = null;
+                return false;
+            }
+            encoded = single.Relation;
+            return true;
+        }
         var names = new string[includes.Count];
         for (var i = 0; i < includes.Count; i++)
         {
@@ -242,6 +261,16 @@ internal static class CanonicalQuery
             encoded = null;
             return true;
         }
+        if (names.Count == 1)
+        {
+            if (!IsSimpleToken(names[0]))
+            {
+                encoded = null;
+                return false;
+            }
+            encoded = names[0];
+            return true;
+        }
         var items = new string[names.Count];
         for (var i = 0; i < names.Count; i++)
         {
@@ -263,6 +292,17 @@ internal static class CanonicalQuery
             encoded = null;
             return true;
         }
+        if (sorts.Count == 1)
+        {
+            var single = sorts[0];
+            if (single is null || single.Expr is not null || !IsSimpleToken(single.Field) || single.Field[0] is '-' or '+')
+            {
+                encoded = null;
+                return false;
+            }
+            encoded = single.Direction == SortDirection.Desc ? string.Concat("-", single.Field) : single.Field;
+            return true;
+        }
         var entries = new string[sorts.Count];
         for (var i = 0; i < sorts.Count; i++)
         {
@@ -272,7 +312,7 @@ internal static class CanonicalQuery
                 encoded = null;
                 return false;
             }
-            entries[i] = spec.Direction == SortDirection.Desc ? $"-{spec.Field}" : spec.Field;
+            entries[i] = spec.Direction == SortDirection.Desc ? string.Concat("-", spec.Field) : spec.Field;
         }
         encoded = string.Join(',', entries);
         return true;

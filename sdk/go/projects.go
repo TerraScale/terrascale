@@ -19,6 +19,7 @@ type CreateApiKeyOptions struct {
 	Scopes           []ApiKeyScope
 	ExpiresAt        time.Time
 	ExpiresAtText    string
+	LegacyFullAccess bool
 	Tenants          *ApiKeyTenants
 	ProjectDatabases *bool
 }
@@ -103,7 +104,7 @@ func (p *ProjectsClient) ListKeysPage(ctx context.Context, projectID string, opt
 	return fetchPage[ApiKeyInfo](ctx, p.t, acctPageCall(path, opts), "items")
 }
 
-func createKeyBody(name string, opts *CreateApiKeyOptions) json.RawMessage {
+func createKeyBody(name string, opts *CreateApiKeyOptions) (json.RawMessage, error) {
 	b := make([]byte, 0, 96+len(name))
 	b = append(b, `{"name":`...)
 	b = appendJSONString(b, name)
@@ -125,11 +126,16 @@ func createKeyBody(name string, opts *CreateApiKeyOptions) json.RawMessage {
 			b = append(b, `,"expiresAt":`...)
 			b = appendJSONString(b, opts.ExpiresAtText)
 		}
+		if opts.LegacyFullAccess {
+			b = append(b, `,"legacyFullAccess":true`...)
+		}
 		if opts.Tenants != nil {
-			if raw, err := json.Marshal(opts.Tenants); err == nil {
-				b = append(b, `,"tenants":`...)
-				b = append(b, raw...)
+			raw, err := json.Marshal(opts.Tenants)
+			if err != nil {
+				return nil, invalidRequestError("Failed to encode CreateApiKeyOptions.Tenants: "+err.Error(), err)
 			}
+			b = append(b, `,"tenants":`...)
+			b = append(b, raw...)
 		}
 		if opts.ProjectDatabases != nil {
 			b = append(b, `,"projectDatabases":`...)
@@ -140,7 +146,7 @@ func createKeyBody(name string, opts *CreateApiKeyOptions) json.RawMessage {
 			}
 		}
 	}
-	return append(b, '}')
+	return append(b, '}'), nil
 }
 
 func (p *ProjectsClient) CreateKey(ctx context.Context, projectID, name string, opts *CreateApiKeyOptions) (*CreatedApiKeyResponse, error) {
@@ -148,7 +154,19 @@ func (p *ProjectsClient) CreateKey(ctx context.Context, projectID, name string, 
 	if err != nil {
 		return nil, err
 	}
-	return fetchJSON[CreatedApiKeyResponse](ctx, p.t, &call{method: http.MethodPost, path: path, json: createKeyBody(name, opts)})
+	body, err := createKeyBody(name, opts)
+	if err != nil {
+		return nil, err
+	}
+	return fetchJSON[CreatedApiKeyResponse](ctx, p.t, &call{method: http.MethodPost, path: path, json: body})
+}
+
+func (p *ProjectsClient) AddFunctionsAccess(ctx context.Context, projectID, keyID string) (*ApiKeyInfo, error) {
+	path, err := pathOf("projects", projectID, "keys", keyID, "functions-access")
+	if err != nil {
+		return nil, err
+	}
+	return fetchJSON[ApiKeyInfo](ctx, p.t, &call{method: http.MethodPost, path: path})
 }
 
 func (p *ProjectsClient) RotateKey(ctx context.Context, projectID, keyID string) (*CreatedApiKeyResponse, error) {

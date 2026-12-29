@@ -10,7 +10,11 @@ import (
 	"time"
 )
 
-const maxGetQueryBytes = 2048
+const (
+	maxGetQueryBytes   = 2048
+	defaultQueryLimit  = 50
+	defaultSearchLimit = 20
+)
 
 func canonicalFilterParam(where *FilterNode) (string, error) {
 	data, err := appendCanonicalFilter(make([]byte, 0, 96), where)
@@ -21,6 +25,9 @@ func canonicalFilterParam(where *FilterNode) (string, error) {
 }
 
 func appendCanonicalFilter(b []byte, n *FilterNode) ([]byte, error) {
+	if n.invalidErr != nil {
+		return nil, n.invalidErr
+	}
 	b = append(b, '{')
 	first := true
 	sep := func(key string) {
@@ -31,6 +38,18 @@ func appendCanonicalFilter(b []byte, n *FilterNode) ([]byte, error) {
 		b = append(b, key...)
 	}
 	var err error
+	if n.Args != nil {
+		sep(`"args":[`)
+		for i := range n.Args {
+			if i > 0 {
+				b = append(b, ',')
+			}
+			if b, err = appendCanonicalExpr(b, &n.Args[i]); err != nil {
+				return nil, err
+			}
+		}
+		b = append(b, ']')
+	}
 	if n.Children != nil {
 		sep(`"children":[`)
 		for i := range n.Children {
@@ -72,6 +91,47 @@ func appendCanonicalFilter(b []byte, n *FilterNode) ([]byte, error) {
 	return append(b, '}'), nil
 }
 
+func appendCanonicalExpr(b []byte, e *Expr) ([]byte, error) {
+	if err := e.Validate(); err != nil {
+		return nil, err
+	}
+	var err error
+	switch {
+	case e.Cond != nil:
+		return appendCanonicalFilter(b, e.Cond)
+	case e.Op != "":
+		b = append(b, `{"args":[`...)
+		for i := range e.Args {
+			if i > 0 {
+				b = append(b, ',')
+			}
+			if b, err = appendCanonicalExpr(b, &e.Args[i]); err != nil {
+				return nil, err
+			}
+		}
+		b = append(b, `],"op":`...)
+		b = appendJSONString(b, string(e.Op))
+		return append(b, '}'), nil
+	case e.HasValue || e.Value != nil:
+		b = append(b, '{')
+		if e.Type != "" {
+			b = append(b, `"type":`...)
+			b = appendJSONString(b, string(e.Type))
+			b = append(b, ',')
+		}
+		b = append(b, `"value":`...)
+		if b, err = appendCanonicalJSONValue(b, e.Value); err != nil {
+			return nil, err
+		}
+		return append(b, '}'), nil
+	case e.Field != "":
+		b = append(b, `{"field":`...)
+		b = appendJSONString(b, e.Field)
+		return append(b, '}'), nil
+	}
+	return nil, errEmptyExpr
+}
+
 func appendCanonicalJSONValue(b []byte, v any) ([]byte, error) {
 	switch x := v.(type) {
 	case nil:
@@ -105,9 +165,6 @@ func appendCanonicalJSONValue(b []byte, v any) ([]byte, error) {
 	case float64:
 		return appendJSONFloat(b, x, 64)
 	case json.Number:
-		if x == "" {
-			return append(b, '0'), nil
-		}
 		if !isValidJSONNumber(string(x)) {
 			return nil, errors.New("terrascale: invalid json.Number " + strconv.Quote(string(x)))
 		}
@@ -304,9 +361,15 @@ func buildCanonicalQueryParams(req *QueryRequest) (*queryParams, bool, error) {
 	q := &queryParams{pairs: make([]string, 0, 16)}
 	q.add("cursor", req.Cursor)
 	q.add("include", includeStr)
-	q.addBool("includeTotal", req.IncludeTotal)
-	q.addInt("limit", req.Limit)
-	q.addInt("offset", req.Offset)
+	if req.IncludeTotal != nil && !*req.IncludeTotal {
+		q.add("includeTotal", "false")
+	}
+	if req.Limit != nil && *req.Limit != defaultQueryLimit {
+		q.addInt("limit", req.Limit)
+	}
+	if req.Offset != nil && *req.Offset != 0 {
+		q.addInt("offset", req.Offset)
+	}
 	q.add("select", selectStr)
 	q.add("sort", sortStr)
 	if req.Where != nil {
@@ -339,9 +402,15 @@ func buildCanonicalSearchParams(query string, opts *SearchOptions) (*queryParams
 	q := &queryParams{pairs: make([]string, 0, 14)}
 	if opts != nil {
 		q.add("include", includeStr)
-		q.addBool("includeTotal", opts.IncludeTotal)
-		q.addInt("limit", opts.Limit)
-		q.addInt("offset", opts.Offset)
+		if opts.IncludeTotal != nil && !*opts.IncludeTotal {
+			q.add("includeTotal", "false")
+		}
+		if opts.Limit != nil && *opts.Limit != defaultSearchLimit {
+			q.addInt("limit", opts.Limit)
+		}
+		if opts.Offset != nil && *opts.Offset != 0 {
+			q.addInt("offset", opts.Offset)
+		}
 	}
 	q.pairs = append(q.pairs, "q", query)
 	if opts != nil {

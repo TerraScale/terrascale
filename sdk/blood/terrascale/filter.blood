@@ -5,27 +5,124 @@ pub struct Filter {
     priv json: str
 }
 
+fn push_json_val<V: std.Json>(mut b: std.bytes.Bytes, value: V) {
+    let start = b.len()
+    let scratch: [u8; 256] = [0u8; 256]
+    let need: u64 = 0
+    std.Json.to_json(value, mut scratch, mut need)
+    if need == 0 { return }
+    if need <= 256 {
+        b.push_bytes(scratch[0..need])
+        return
+    }
+    b.resize(start + need, 0u8)
+    let at: u64 = 0
+    {
+        let dst: [u8] = b.slice_mut(start, start + need)
+        std.Json.to_json(value, mut dst, mut at)
+    }
+    let written = if at < need { at } else { need }
+    b.truncate(start + written)
+}
+
+fn push_json_object<V: std.Json>(mut b: std.bytes.Bytes, value: V, label: str) fails { Error } {
+    let start = b.len()
+    push_json_val(mut b, value)
+    if b.len() == start || b.byte(start) != '{' {
+        b.truncate(start)
+        fail invalid("invalid_document", "$label must encode to a JSON object.")
+    }
+}
+
+fn push_str_array(mut b: std.bytes.Bytes, items: [str]) {
+    b.push_byte('[')
+    for i in 0..items.len() {
+        if i > 0 { b.push_byte(',') }
+        std.json.push_str(mut b, items[i])
+    }
+    b.push_byte(']')
+}
+
+fn push_json_array<V: std.Json>(mut b: std.bytes.Bytes, items: [V]) {
+    b.push_byte('[')
+    for i in 0..items.len() {
+        if i > 0 { b.push_byte(',') }
+        push_json_val(mut b, items[i])
+    }
+    b.push_byte(']')
+}
+
 fn compare<V: std.Json>(op: str, field: str, value: V) -> Filter {
-    Filter { json: "{\"field\":${std.json.encode(field)},\"op\":\"$op\",\"value\":${std.json.encode(value)}}" }
+    let b = std.bytes.Bytes.with_capacity(field.len() + op.len() + 36)
+    b.push_str("{\"field\":")
+    std.json.push_str(mut b, field)
+    b.push_str(",\"op\":\"")
+    b.push_str(op)
+    b.push_str("\",\"value\":")
+    push_json_val(mut b, value)
+    b.push_byte('}')
+    Filter { json: b.into_str_lossy() }
 }
 
 fn compare_list<V: std.Json>(op: str, field: str, values: [V]) -> Filter {
-    let list = "["
+    let b = std.bytes.Bytes.with_capacity(field.len() + op.len() + values.len() * 8 + 36)
+    b.push_str("{\"field\":")
+    std.json.push_str(mut b, field)
+    b.push_str(",\"op\":\"")
+    b.push_str(op)
+    b.push_str("\",\"value\":[")
     for i in 0..values.len() {
-        if i > 0 { list.push(",") }
-        list.push(std.json.encode(values[i]))
+        if i > 0 { b.push_byte(',') }
+        push_json_val(mut b, values[i])
     }
-    Filter { json: "{\"field\":${std.json.encode(field)},\"op\":\"$op\",\"value\":$list]}" }
+    b.push_str("]}")
+    Filter { json: b.into_str_lossy() }
+}
+
+fn compare_groups<T: std.Json>(op: str, fields: Vec<str>, groups: Vec<Vec<T>>) -> Filter {
+    let b = std.bytes.Bytes.with_capacity(op.len() + fields.len() * 12 + groups.len() * 16 + 36)
+    b.push_str("{\"fields\":")
+    push_str_array(mut b, fields)
+    b.push_str(",\"op\":\"")
+    b.push_str(op)
+    b.push_str("\",\"value\":[")
+    for i in 0..groups.len() {
+        if i > 0 { b.push_byte(',') }
+        push_json_val(mut b, groups[i])
+    }
+    b.push_str("]}")
+    Filter { json: b.into_str_lossy() }
 }
 
 fn group(op: str, filters: [Filter]) -> Filter {
-    let json = "{\"children\":["
+    let est = op.len() + 24
+    for i in 0..filters.len() { est += filters[i].json.len() + 1 }
+    let b = std.bytes.Bytes.with_capacity(est)
+    b.push_str("{\"children\":[")
     for i in 0..filters.len() {
-        if i > 0 { json.push(",") }
-        json.push(filters[i].json)
+        if i > 0 { b.push_byte(',') }
+        b.push_str(filters[i].json)
     }
-    json.push("],\"op\":\"$op\"}")
-    Filter { json }
+    b.push_str("],\"op\":\"")
+    b.push_str(op)
+    b.push_str("\"}")
+    Filter { json: b.into_str_lossy() }
+}
+
+fn group_raw(op: str, first: str, rest: [str]) -> str {
+    let est = op.len() + first.len() + 24
+    for i in 0..rest.len() { est += rest[i].len() + 1 }
+    let b = std.bytes.Bytes.with_capacity(est)
+    b.push_str("{\"children\":[")
+    b.push_str(first)
+    for i in 0..rest.len() {
+        b.push_byte(',')
+        b.push_str(rest[i])
+    }
+    b.push_str("],\"op\":\"")
+    b.push_str(op)
+    b.push_str("\"}")
+    b.into_str_lossy()
 }
 
 pub fn Filter.eq<V: std.Json>(field: str, value: V) -> Filter { compare("Eq", field, value) }
@@ -44,6 +141,26 @@ pub fn Filter.any_of<V: std.Json>(field: str, values: [V]) -> Filter { compare_l
 
 pub fn Filter.none_of<V: std.Json>(field: str, values: [V]) -> Filter { compare_list("NotIn", field, values) }
 
+pub fn Filter.in_groups<T: std.Json>(fields: Vec<str>, groups: Vec<Vec<T>>) -> Filter {
+    compare_groups("In", fields, groups)
+}
+
+pub fn Filter.not_in_groups<T: std.Json>(fields: Vec<str>, groups: Vec<Vec<T>>) -> Filter {
+    compare_groups("NotIn", fields, groups)
+}
+
+pub fn Filter.between<T: std.Json>(field: str, low: T, high: T) -> Filter {
+    let b = std.bytes.Bytes.with_capacity(field.len() + 48)
+    b.push_str("{\"field\":")
+    std.json.push_str(mut b, field)
+    b.push_str(",\"op\":\"Between\",\"value\":[")
+    push_json_val(mut b, low)
+    b.push_byte(',')
+    push_json_val(mut b, high)
+    b.push_str("]}")
+    Filter { json: b.into_str_lossy() }
+}
+
 pub fn Filter.contains(field: str, text: str) -> Filter { compare("Contains", field, text) }
 
 pub fn Filter.icontains(field: str, text: str) -> Filter { compare("IContains", field, text) }
@@ -58,6 +175,14 @@ pub fn Filter.is_null(field: str) -> Filter { compare("IsNull", field, true) }
 
 pub fn Filter.is_not_null(field: str) -> Filter { compare("IsNull", field, false) }
 
+pub fn Filter.is_empty(field: str) -> Filter {
+    let b = std.bytes.Bytes.with_capacity(field.len() + 28)
+    b.push_str("{\"field\":")
+    std.json.push_str(mut b, field)
+    b.push_str(",\"op\":\"IsEmpty\"}")
+    Filter { json: b.into_str_lossy() }
+}
+
 pub fn Filter.exists(field: str, present: bool = true) -> Filter { compare("Exists", field, present) }
 
 pub fn Filter.all(filters: [Filter]) -> Filter { group("And", filters) }
@@ -65,13 +190,27 @@ pub fn Filter.all(filters: [Filter]) -> Filter { group("And", filters) }
 pub fn Filter.any(filters: [Filter]) -> Filter { group("Or", filters) }
 
 pub fn Filter.negate(filter: Filter) -> Filter {
-    Filter { json: "{\"children\":[${filter.json}],\"op\":\"Not\"}" }
+    let b = std.bytes.Bytes.with_capacity(filter.json.len() + 26)
+    b.push_str("{\"children\":[")
+    b.push_str(filter.json)
+    b.push_str("],\"op\":\"Not\"}")
+    Filter { json: b.into_str_lossy() }
 }
 
 pub fn Filter.relation(name: str) -> Filter {
-    Filter { json: "{\"op\":\"Relation\",\"relationName\":${std.json.encode(name)}}" }
+    let b = std.bytes.Bytes.with_capacity(name.len() + 36)
+    b.push_str("{\"op\":\"Relation\",\"relationName\":")
+    std.json.push_str(mut b, name)
+    b.push_byte('}')
+    Filter { json: b.into_str_lossy() }
 }
 
 pub fn Filter.relation_where(name: str, filter: Filter) -> Filter {
-    Filter { json: "{\"op\":\"Relation\",\"relationFilter\":${filter.json},\"relationName\":${std.json.encode(name)}}" }
+    let b = std.bytes.Bytes.with_capacity(name.len() + filter.json.len() + 56)
+    b.push_str("{\"op\":\"Relation\",\"relationFilter\":")
+    b.push_str(filter.json)
+    b.push_str(",\"relationName\":")
+    std.json.push_str(mut b, name)
+    b.push_byte('}')
+    Filter { json: b.into_str_lossy() }
 }

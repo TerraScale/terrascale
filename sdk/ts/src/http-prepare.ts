@@ -33,6 +33,9 @@ export interface PrepareContext {
   readonly pinned: BookmarkMark | null;
   readonly affinity: string | null;
   readonly bookmarkHeader: string;
+  readonly hasMarks?: boolean;
+  readonly lastScope?: string | null;
+  readonly lastScopeMark?: BookmarkMark | null;
 }
 
 export function setRequestHeader(request: PreparedRequest, name: string, value: string | null): void {
@@ -62,14 +65,17 @@ export function prepareRequest(ctx: PrepareContext, spec: CallSpec, accept: stri
   try {
     const customHeaders = spec.options?.headers;
     const scope = bookmarkScope(path);
-    const scopedMark =
-      ctx.forwardBookmarks && !ctx.defaultBookmark
-        ? activeMark(ctx.marks.get(scope), Date.now())
-        : null;
-    const bookmark =
-      ctx.forwardBookmarks && !ctx.defaultBookmark
-        ? newerMark(scopedMark, ctx.pinned)
-        : null;
+    let bookmark: BookmarkMark | null = null;
+    if (ctx.forwardBookmarks && !ctx.defaultBookmark) {
+      const hasMarks = ctx.hasMarks !== undefined ? ctx.hasMarks : ctx.marks.size > 0;
+      if (hasMarks) {
+        const rawMark = ctx.lastScope === scope && ctx.lastScopeMark !== undefined ? ctx.lastScopeMark : ctx.marks.get(scope);
+        const scopedMark = rawMark !== undefined && rawMark !== null ? activeMark(rawMark, Date.now()) : null;
+        bookmark = newerMark(scopedMark, ctx.pinned);
+      } else {
+        bookmark = ctx.pinned;
+      }
+    }
     const affinity = ctx.affinity;
     let headerMap: Record<string, string> | null = null;
     let headers: Headers | null = null;
@@ -77,17 +83,29 @@ export function prepareRequest(ctx: PrepareContext, spec: CallSpec, accept: stri
     let hasBookmark = bookmark !== null || ctx.defaultBookmark;
     let hasIfNoneMatch = ctx.defaultIfNoneMatch;
     if (customHeaders === undefined) {
-      headerMap = ctx.hasDefaultHeaders ? { ...ctx.defaultHeaders } : {};
-      if (spec.accept !== undefined) {
-        headerMap['accept'] = spec.accept;
-      } else if (!ctx.defaultAccept) {
-        headerMap['accept'] = accept;
-      }
-      if (bookmark !== null) {
-        headerMap[ctx.bookmarkHeader] = bookmark.raw;
-      }
-      if (affinity !== null) {
-        headerMap[AFFINITY_HEADER] = affinity;
+      if (!ctx.hasDefaultHeaders && bookmark === null && affinity === null) {
+        if (spec.accept !== undefined || !ctx.defaultAccept) {
+          const acceptVal = spec.accept !== undefined ? spec.accept : accept;
+          headerMap = spec.json !== undefined ? { accept: acceptVal, 'content-type': JSON_MEDIA_TYPE } : { accept: acceptVal };
+        } else {
+          headerMap = spec.json !== undefined ? { 'content-type': JSON_MEDIA_TYPE } : {};
+        }
+      } else {
+        headerMap = ctx.hasDefaultHeaders ? { ...ctx.defaultHeaders } : {};
+        if (spec.accept !== undefined) {
+          headerMap['accept'] = spec.accept;
+        } else if (!ctx.defaultAccept) {
+          headerMap['accept'] = accept;
+        }
+        if (bookmark !== null) {
+          headerMap[ctx.bookmarkHeader] = bookmark.raw;
+        }
+        if (affinity !== null) {
+          headerMap[AFFINITY_HEADER] = affinity;
+        }
+        if (spec.json !== undefined) {
+          headerMap['content-type'] = JSON_MEDIA_TYPE;
+        }
       }
     } else {
       const built = new Headers();
@@ -120,6 +138,9 @@ export function prepareRequest(ctx: PrepareContext, spec: CallSpec, accept: stri
       if (spec.accept !== undefined) {
         built.set('accept', spec.accept);
       }
+      if (spec.json !== undefined) {
+        built.set('content-type', JSON_MEDIA_TYPE);
+      }
       headers = built;
     }
     const init: RequestInit & { duplex?: 'half' } = {
@@ -138,11 +159,6 @@ export function prepareRequest(ctx: PrepareContext, spec: CallSpec, accept: stri
     let stream: ReadableStream<Uint8Array> | null = null;
     if (spec.json !== undefined) {
       init.body = JSON.stringify(spec.json);
-      if (headerMap !== null) {
-        headerMap['content-type'] = JSON_MEDIA_TYPE;
-      } else if (headers !== null) {
-        headers.set('content-type', JSON_MEDIA_TYPE);
-      }
     } else if (spec.body !== undefined) {
       const contentType = spec.contentType ?? inferContentType(spec.body);
       if (headerMap !== null) {

@@ -18,7 +18,19 @@ export type AggregateBody = Omit<AggregateRequest, 'groupBy' | 'groups'> & {
 };
 
 export function hasQueryExpressions(request: QueryRequest): boolean {
-  return (request.computed !== undefined && request.computed.length > 0) || (request.sort?.some((spec) => spec.expr !== undefined) ?? false);
+  if (request.computed !== undefined && request.computed.length > 0) {
+    return true;
+  }
+  const sort = request.sort;
+  if (sort === undefined) {
+    return false;
+  }
+  for (let i = 0; i < sort.length; i++) {
+    if ((sort[i] as SortSpec).expr !== undefined) {
+      return true;
+    }
+  }
+  return false;
 }
 
 function wireSort(spec: SortSpec): WireSortEntry {
@@ -29,11 +41,12 @@ function wireSort(spec: SortSpec): WireSortEntry {
 }
 
 export function toQueryBody(request: QueryRequest): QueryRequest | QueryBody {
-  if (!hasQueryExpressions(request) && request.computed === undefined) {
+  if (request.computed === undefined && !hasQueryExpressions(request)) {
     return request;
   }
   const { sort, select, computed, ...rest } = request;
-  const entries: readonly (string | ComputedSelect)[] = [...(select ?? []), ...(computed ?? [])];
+  const entries: readonly (string | ComputedSelect)[] =
+    select === undefined ? (computed ?? []) : computed === undefined ? select : [...select, ...computed];
   return {
     ...rest,
     ...(sort === undefined ? {} : { sort: sort.map(wireSort) }),

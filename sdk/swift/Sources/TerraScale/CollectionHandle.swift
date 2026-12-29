@@ -2,32 +2,69 @@ import Foundation
 
 public let terraScaleMaxGetManyIDs = 500
 
+private struct CollectionPaths: Sendable {
+    let docsPath: String
+    let docsPrefix: String
+    let queryPath: String
+    let aggPath: String
+    let vectorSearchPath: String
+    let livePath: String
+
+    init(projectId: String?, database: String, name: String) throws {
+        let base = try buildScopedPath(projectId: projectId, segments: ["databases", database])
+        let collection = "\(base)/collections/\(try encodePathSegment(name))"
+        let docs = "\(collection)/documents"
+        self.docsPath = docs
+        self.docsPrefix = "\(docs)/"
+        self.queryPath = "\(collection)/query"
+        self.aggPath = "\(collection)/aggregate"
+        self.vectorSearchPath = "\(collection)/vector-search"
+        self.livePath = "\(base)/live"
+    }
+}
+
 public struct CollectionHandle<T: Codable & Sendable>: Sendable {
     private let transport: TerraScaleTransport
     public let projectId: String?
     public let database: String
     public let name: String
+    private let pathsResult: Result<CollectionPaths, TerraScaleError>
 
     init(transport: TerraScaleTransport, projectId: String?, database: String, name: String) {
         self.transport = transport
         self.projectId = projectId
         self.database = database
         self.name = name
+        do {
+            self.pathsResult = .success(try CollectionPaths(projectId: projectId, database: database, name: name))
+        } catch let error as TerraScaleError {
+            self.pathsResult = .failure(error)
+        } catch {
+            self.pathsResult = .failure(
+                TerraScaleError(kind: .invalid, code: "validation_error", message: error.localizedDescription)
+            )
+        }
     }
 
-    private func documentsPath() throws -> String {
-        try buildScopedPath(projectId: projectId, segments: ["databases", database, "collections", name, "documents"])
+    private func requirePaths() throws -> CollectionPaths {
+        try pathsResult.get()
     }
 
-    private func queryPath() throws -> String {
-        try buildScopedPath(projectId: projectId, segments: ["databases", database, "collections", name, "query"])
+    private func documentPath(_ id: String) throws -> String {
+        let paths = try requirePaths()
+        let encoded = try encodePathSegment(id)
+        var out = ""
+        out.reserveCapacity(paths.docsPrefix.utf8.count + encoded.utf8.count)
+        out.append(paths.docsPrefix)
+        out.append(encoded)
+        return out
     }
 
     public func insert(_ data: T, options: RequestOptions? = nil) async throws -> StoredDocument<T> {
         let body = try encodeDocumentObject(data, label: "Document")
         return try await transport.sendJSON(
             method: "POST",
-            path: try documentsPath(),
+            path: try requirePaths().docsPath,
             bodyData: body,
             idempotent: false,
             options: options,
@@ -37,15 +74,18 @@ public struct CollectionHandle<T: Codable & Sendable>: Sendable {
 
     public func get(_ id: String, options: GetDocumentOptions? = nil) async throws -> StoredDocument<T> {
         var query: [(String, String)] = []
-        if let include = options?.include, !include.isEmpty {
-            query.append(("include", include.joined(separator: ",")))
-        }
-        if let select = options?.select, !select.isEmpty {
-            query.append(("select", select.joined(separator: ",")))
+        if let options {
+            if let include = options.include, !include.isEmpty {
+                query.reserveCapacity(options.select?.isEmpty == false ? 2 : 1)
+                query.append(("include", include.joined(separator: ",")))
+            }
+            if let select = options.select, !select.isEmpty {
+                query.append(("select", select.joined(separator: ",")))
+            }
         }
         return try await transport.sendJSON(
             method: "GET",
-            path: try appendPathSegment(try documentsPath(), segment: id),
+            path: try documentPath(id),
             query: query,
             idempotent: true,
             options: options?.request,
@@ -64,22 +104,46 @@ public struct CollectionHandle<T: Codable & Sendable>: Sendable {
         if ids.isEmpty {
             return []
         }
-        let uniqueKeys = Array(Set(ids)).sorted()
-        let includes = options?.include?.map { IncludeSpec(relation: $0) }
+        let uniqueKeys: [String]
+        if ids.count == 1 {
+            uniqueKeys = ids
+        } else {
+            uniqueKeys = Array(Set(ids)).sorted()
+        }
+        var keyValues: [JSONValue] = []
+        keyValues.reserveCapacity(uniqueKeys.count)
+        for key in uniqueKeys {
+            keyValues.append(.string(key))
+        }
+        let includes: [IncludeSpec]?
+        if let rawIncludes = options?.include, !rawIncludes.isEmpty {
+            var built: [IncludeSpec] = []
+            built.reserveCapacity(rawIncludes.count)
+            for relation in rawIncludes {
+                built.append(IncludeSpec(relation: relation))
+            }
+            includes = built
+        } else {
+            includes = nil
+        }
         let request = QueryRequest(
-            where: Filter.in("id", uniqueKeys.map { .string($0) }),
+            where: Filter.in("id", keyValues),
             include: includes,
             select: options?.select,
             limit: uniqueKeys.count,
             includeTotal: false
         )
         let response = try await runQuery(request, options: options?.request)
-        var byID: [String: StoredDocument<T>] = [:]
-        byID.reserveCapacity(response.items.count)
+        var byID = Dictionary<String, StoredDocument<T>>(minimumCapacity: response.items.count)
         for item in response.items {
             byID[item.id] = item
         }
-        return ids.map { byID[$0] }
+        var result: [StoredDocument<T>?] = []
+        result.reserveCapacity(ids.count)
+        for id in ids {
+            result.append(byID[id])
+        }
+        return result
     }
 
     public func update(
@@ -89,13 +153,10 @@ public struct CollectionHandle<T: Codable & Sendable>: Sendable {
     ) async throws -> StoredDocument<T> {
         let merged = try mergeUnsetPatch(patch, unset: options?.unset)
         let body = try encodeDocumentObject(merged, label: "Update patch")
-        var query: [(String, String)] = []
-        if let expected = options?.expectedUpdatedAt {
-            query.append(("expectedUpdatedAt", expected))
-        }
+        let query: [(String, String)] = options?.expectedUpdatedAt.map { [("expectedUpdatedAt", $0)] } ?? []
         return try await transport.sendJSON(
             method: "PATCH",
-            path: try appendPathSegment(try documentsPath(), segment: id),
+            path: try documentPath(id),
             query: query,
             bodyData: body,
             idempotent: false,
@@ -110,29 +171,24 @@ public struct CollectionHandle<T: Codable & Sendable>: Sendable {
         options: WriteConditionOptions? = nil
     ) async throws -> StoredDocument<T> {
         let body = try encodeDocumentObject(data, label: "Document")
-        var query: [(String, String)] = []
-        if let expected = options?.expectedUpdatedAt {
-            query.append(("expectedUpdatedAt", expected))
-        }
+        let expected = options?.expectedUpdatedAt
+        let query: [(String, String)] = expected.map { [("expectedUpdatedAt", $0)] } ?? []
         return try await transport.sendJSON(
             method: "PUT",
-            path: try appendPathSegment(try documentsPath(), segment: id),
+            path: try documentPath(id),
             query: query,
             bodyData: body,
-            idempotent: options?.expectedUpdatedAt == nil,
+            idempotent: expected == nil,
             options: options?.request,
             as: StoredDocument<T>.self
         )
     }
 
     public func delete(_ id: String, options: WriteConditionOptions? = nil) async throws -> DeletedResponse {
-        var query: [(String, String)] = []
-        if let expected = options?.expectedUpdatedAt {
-            query.append(("expectedUpdatedAt", expected))
-        }
+        let query: [(String, String)] = options?.expectedUpdatedAt.map { [("expectedUpdatedAt", $0)] } ?? []
         return try await transport.sendJSON(
             method: "DELETE",
-            path: try appendPathSegment(try documentsPath(), segment: id),
+            path: try documentPath(id),
             query: query,
             idempotent: false,
             options: options?.request,
@@ -158,10 +214,7 @@ public struct CollectionHandle<T: Codable & Sendable>: Sendable {
         let body = try encodeJSON(AggregateRequest(options: options), label: "Aggregate request")
         let answer: AggregateResponse = try await transport.sendJSON(
             method: "POST",
-            path: try buildScopedPath(
-                projectId: projectId,
-                segments: ["databases", database, "collections", name, "aggregate"]
-            ),
+            path: try requirePaths().aggPath,
             bodyData: body,
             idempotent: true,
             options: options?.request,
@@ -181,10 +234,7 @@ public struct CollectionHandle<T: Codable & Sendable>: Sendable {
         )
         return try await transport.sendJSON(
             method: "POST",
-            path: try buildScopedPath(
-                projectId: projectId,
-                segments: ["databases", database, "collections", name, "vector-search"]
-            ),
+            path: try requirePaths().vectorSearchPath,
             bodyData: body,
             idempotent: true,
             options: options?.request,
@@ -209,22 +259,25 @@ public struct CollectionHandle<T: Codable & Sendable>: Sendable {
     }
 
     public func watchQuery(_ request: QueryRequest, options: WatchOptions? = nil) -> AsyncThrowingStream<QuerySnapshot<T>, Error> {
-        watchQueryStream(
+        let precomputedPath = try? requirePaths().livePath
+        return watchQueryStream(
             transport: transport,
             projectId: projectId,
             database: database,
             collection: name,
             request: request,
             options: options,
+            precomputedPath: precomputedPath,
             as: T.self
         )
     }
 
     public func runQuery(_ request: QueryRequest, options: RequestOptions? = nil) async throws -> QueryResponse<T> {
+        let paths = try requirePaths()
         if let params = tryBuildQueryGetParams(request) {
             return try await transport.sendJSON(
                 method: "GET",
-                path: try documentsPath(),
+                path: paths.docsPath,
                 query: params,
                 idempotent: true,
                 options: options,
@@ -234,7 +287,7 @@ public struct CollectionHandle<T: Codable & Sendable>: Sendable {
         let body = try encodeJSON(request, label: "Query request")
         return try await transport.sendJSON(
             method: "POST",
-            path: try queryPath(),
+            path: paths.queryPath,
             bodyData: body,
             idempotent: true,
             options: options,
@@ -263,10 +316,12 @@ public func mergeUnsetPatch(_ patch: [String: JSONValue], unset: [String]?) thro
     if current.isEmpty && extra.isEmpty {
         return patch
     }
-    var seen: Set<String> = []
+    let total = current.count + extra.count
+    var seen = Set<String>(minimumCapacity: total)
     var ordered: [JSONValue] = []
+    ordered.reserveCapacity(total)
     for item in current {
-        guard case .string(let field) = item, !field.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+        guard case .string(let field) = item, !isBlankString(field) else {
             throw TerraScaleError(
                 kind: .invalid,
                 code: "validation_error",
@@ -278,7 +333,7 @@ public func mergeUnsetPatch(_ patch: [String: JSONValue], unset: [String]?) thro
         }
     }
     for field in extra {
-        if field.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+        if isBlankString(field) {
             throw TerraScaleError(
                 kind: .invalid,
                 code: "validation_error",

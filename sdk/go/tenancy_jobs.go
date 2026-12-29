@@ -105,5 +105,5 @@ func (tc *TenancyClient) ResolveDatabases(ctx context.Context, names []string) (
 	if body.Names == nil {
 		body.Names = []string{}
 	}
-	return fetchJSON[DatabaseDirectoryPage](ctx, tc.t, &call{method: http.MethodPost, path: path, json: body})
+	return fetchJSON[DatabaseDirectoryPage](ctx, tc.t, &call{method: http.MethodPost, path: path, json: body, idem: true})
 }

@@ -40,11 +40,12 @@ type NamedRelation struct {
 }
 
 type CollectionDef struct {
-	Name      string
-	Mode      CollectionMode
-	Fields    []NamedField
-	Relations []NamedRelation
-	Indexes   []IndexSpec
+	Name        string
+	Mode        CollectionMode
+	Description string
+	Fields      []NamedField
+	Relations   []NamedRelation
+	Indexes     []IndexSpec
 }
 
 func Text() FieldSpec { return FieldSpec{Type: FieldText} }
@@ -122,6 +123,19 @@ func DefineCollection(name string, mode CollectionMode) CollectionDef {
 	return CollectionDef{Name: name, Mode: mode}
 }
 
+func DefineRelation(field, targetCollection string) RelationSpec {
+	return RelationSpec{
+		TargetCollection: targetCollection,
+		LocalField:       field,
+		TargetField:      "id",
+	}
+}
+
+func (d CollectionDef) WithDescription(desc string) CollectionDef {
+	d.Description = desc
+	return d
+}
+
 func (d CollectionDef) Field(name string, spec FieldSpec) CollectionDef {
 	fields := make([]NamedField, len(d.Fields), len(d.Fields)+1)
 	copy(fields, d.Fields)
@@ -158,7 +172,11 @@ func (d CollectionDef) Index(spec IndexSpec) CollectionDef {
 }
 
 func (d CollectionDef) ToCreateRequest() CreateCollectionRequest {
-	req := CreateCollectionRequest{Name: d.Name, Mode: collectionModeWire(d.Mode)}
+	req := CreateCollectionRequest{
+		Name:        d.Name,
+		Mode:        collectionModeWire(d.Mode),
+		Description: d.Description,
+	}
 	if len(d.Fields) > 0 {
 		req.Fields = make([]FieldDefinition, len(d.Fields))
 		for i := range d.Fields {

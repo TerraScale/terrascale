@@ -277,7 +277,7 @@ func (l *liveLayer) observeLocked() {
 
 func (l *liveLayer) coveredLocked(m *LiveMutation) bool {
 	for _, e := range l.s.entries {
-		if e.invalid != nil || e.failed != nil {
+		if e.invalid != nil || e.failed != nil || e.excluded {
 			continue
 		}
 		if e.pos == nil || !liveCovered(m, e.pos) {

@@ -5,12 +5,19 @@ namespace TerraScale;
 public abstract class DocumentQueryBuilder<TSelf>
     where TSelf : DocumentQueryBuilder<TSelf>
 {
-    private List<SortSpec>? _sort;
+    private SortSpec? _sort0;
+    private SortSpec? _sort1;
+    private List<SortSpec>? _sortOverflow;
+    private int _sortCount;
     private List<IncludeSpec>? _include;
     private List<string>? _select;
     private List<ComputedField>? _computed;
-    private FilterNode? _where;
-    private List<FilterNode>? _and;
+    private FilterNode? _where0;
+    private FilterNode? _where1;
+    private FilterNode? _where2;
+    private FilterNode? _where3;
+    private List<FilterNode>? _andOverflow;
+    private int _whereCount;
     private int _limit = 50;
     private int _offset;
     private string? _cursor;
@@ -22,86 +29,135 @@ public abstract class DocumentQueryBuilder<TSelf>
 
     private TSelf Self => (TSelf)this;
 
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public TSelf Where(FilterNode filter)
     {
         ArgumentNullException.ThrowIfNull(filter, "next");
-        if (_where is null)
+        return AddWhere(filter);
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private TSelf AddWhere(FilterNode filter)
+    {
+        switch (_whereCount)
         {
-            _where = filter;
-        }
-        else
-        {
-            (_and ??= []).Add(filter);
+            case 0:
+                _where0 = filter;
+                _whereCount = 1;
+                break;
+            case 1:
+                _where1 = filter;
+                _whereCount = 2;
+                break;
+            case 2:
+                _where2 = filter;
+                _whereCount = 3;
+                break;
+            case 3:
+                _where3 = filter;
+                _whereCount = 4;
+                break;
+            default:
+                (_andOverflow ??= []).Add(filter);
+                _whereCount++;
+                break;
         }
         return Self;
     }
 
-    public TSelf Where(string field, FilterValue value) => Where(Filter.Eq(field, value));
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private TSelf AddSort(SortSpec spec)
+    {
+        switch (_sortCount)
+        {
+            case 0:
+                _sort0 = spec;
+                _sortCount = 1;
+                break;
+            case 1:
+                _sort1 = spec;
+                _sortCount = 2;
+                break;
+            default:
+                (_sortOverflow ??= []).Add(spec);
+                _sortCount++;
+                break;
+        }
+        return Self;
+    }
 
-    public TSelf WhereEq(string field, FilterValue value) => Where(Filter.Eq(field, value));
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public TSelf Where(string field, FilterValue value) => AddWhere(Filter.Eq(field, value));
 
-    public TSelf WhereNeq(string field, FilterValue value) => Where(Filter.Neq(field, value));
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public TSelf WhereEq(string field, FilterValue value) => AddWhere(Filter.Eq(field, value));
 
-    public TSelf WhereGt(string field, FilterValue value) => Where(Filter.Gt(field, value));
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public TSelf WhereNeq(string field, FilterValue value) => AddWhere(Filter.Neq(field, value));
 
-    public TSelf WhereGte(string field, FilterValue value) => Where(Filter.Gte(field, value));
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public TSelf WhereGt(string field, FilterValue value) => AddWhere(Filter.Gt(field, value));
 
-    public TSelf WhereLt(string field, FilterValue value) => Where(Filter.Lt(field, value));
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public TSelf WhereGte(string field, FilterValue value) => AddWhere(Filter.Gte(field, value));
 
-    public TSelf WhereLte(string field, FilterValue value) => Where(Filter.Lte(field, value));
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public TSelf WhereLt(string field, FilterValue value) => AddWhere(Filter.Lt(field, value));
 
-    public TSelf WhereIn(string field, params ReadOnlySpan<FilterValue> values) => Where(Filter.In(field, values));
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public TSelf WhereLte(string field, FilterValue value) => AddWhere(Filter.Lte(field, value));
 
-    public TSelf WhereNotIn(string field, params ReadOnlySpan<FilterValue> values) => Where(Filter.NotIn(field, values));
+    public TSelf WhereIn(string field, params ReadOnlySpan<FilterValue> values) => AddWhere(Filter.In(field, values));
 
-    public TSelf WhereContains(string field, string text) => Where(Filter.Contains(field, text));
+    public TSelf WhereNotIn(string field, params ReadOnlySpan<FilterValue> values) => AddWhere(Filter.NotIn(field, values));
 
-    public TSelf WhereIContains(string field, string text) => Where(Filter.IContains(field, text));
+    public TSelf WhereContains(string field, string text) => AddWhere(Filter.Contains(field, text));
 
-    public TSelf WhereStartsWith(string field, string text) => Where(Filter.StartsWith(field, text));
+    public TSelf WhereIContains(string field, string text) => AddWhere(Filter.IContains(field, text));
 
-    public TSelf WhereIsNull(string field) => Where(Filter.IsNull(field));
+    public TSelf WhereStartsWith(string field, string text) => AddWhere(Filter.StartsWith(field, text));
 
-    public TSelf WhereIsNotNull(string field) => Where(Filter.IsNotNull(field));
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public TSelf WhereIsNull(string field) => AddWhere(Filter.IsNull(field));
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public TSelf WhereIsNotNull(string field) => AddWhere(Filter.IsNotNull(field));
 
     public TSelf And(FilterNode filter) => Where(filter);
 
     public TSelf Or(FilterNode filter)
     {
-        _where = Filter.Combine(FilterOperator.Or, CurrentWhere(), filter);
-        _and = null;
+        var combined = Filter.Combine(FilterOperator.Or, CurrentWhere(), filter);
+        _where0 = combined;
+        _where1 = null;
+        _where2 = null;
+        _where3 = null;
+        _andOverflow = null;
+        _whereCount = 1;
         return Self;
     }
 
-    public TSelf Not(FilterNode filter) => Where(Filter.Not(filter));
+    public TSelf Not(FilterNode filter) => AddWhere(Filter.Not(filter));
 
-    public TSelf WhereRelation(string relation, FilterNode? filter = null) => Where(Filter.Relation(relation, filter));
+    public TSelf WhereRelation(string relation, FilterNode? filter = null) => AddWhere(Filter.Relation(relation, filter));
 
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public TSelf SortBy(string field)
     {
         ArgumentException.ThrowIfNullOrEmpty(field);
-        (_sort ??= []).Add(new SortSpec(field));
-        return Self;
+        return AddSort(new SortSpec(field));
     }
 
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public TSelf SortByDesc(string field)
     {
         ArgumentException.ThrowIfNullOrEmpty(field);
-        (_sort ??= []).Add(new SortSpec(field, SortDirection.Desc));
-        return Self;
+        return AddSort(new SortSpec(field, SortDirection.Desc));
     }
 
-    public TSelf SortBy(ExprNode expression)
-    {
-        (_sort ??= []).Add(SortSpec.ByExpr(expression));
-        return Self;
-    }
+    public TSelf SortBy(ExprNode expression) => AddSort(SortSpec.ByExpr(expression));
 
-    public TSelf SortByDesc(ExprNode expression)
-    {
-        (_sort ??= []).Add(SortSpec.ByExpr(expression, SortDirection.Desc));
-        return Self;
-    }
+    public TSelf SortByDesc(ExprNode expression) => AddSort(SortSpec.ByExpr(expression, SortDirection.Desc));
 
     public TSelf Include(string relation, Func<IncludeBuilder, IncludeBuilder>? configure = null)
     {
@@ -127,12 +183,13 @@ public abstract class DocumentQueryBuilder<TSelf>
         return Self;
     }
 
-    public TSelf WhereBetween(string field, FilterValue low, FilterValue high) => Where(Filter.Between(field, low, high));
+    public TSelf WhereBetween(string field, FilterValue low, FilterValue high) => AddWhere(Filter.Between(field, low, high));
 
-    public TSelf WhereIsEmpty(string field) => Where(Filter.IsEmpty(field));
+    public TSelf WhereIsEmpty(string field) => AddWhere(Filter.IsEmpty(field));
 
-    public TSelf WhereFields(FilterOperator op, string left, string right) => Where(Filter.CompareFields(op, left, right));
+    public TSelf WhereFields(FilterOperator op, string left, string right) => AddWhere(Filter.CompareFields(op, left, right));
 
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public TSelf Limit(int limit)
     {
         ArgumentOutOfRangeException.ThrowIfNegativeOrZero(limit);
@@ -140,6 +197,7 @@ public abstract class DocumentQueryBuilder<TSelf>
         return Self;
     }
 
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public TSelf Offset(int offset)
     {
         ArgumentOutOfRangeException.ThrowIfNegative(offset);
@@ -161,7 +219,7 @@ public abstract class DocumentQueryBuilder<TSelf>
 
     public QueryRequest ToRequest() => new(
         CurrentWhere(),
-        _sort is { Count: > 0 } sort ? sort.ToArray() : null,
+        CurrentSort(),
         _include is { Count: > 0 } include ? include.ToArray() : null,
         _select is { Count: > 0 } select ? select.ToArray() : null,
         _limit,
@@ -174,15 +232,90 @@ public abstract class DocumentQueryBuilder<TSelf>
 
     private protected QueryRequest ToFirstRequest() => ToRequest() with { Limit = 1, IncludeTotal = false };
 
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private SortSpec[]? CurrentSort() => _sortCount switch
+    {
+        0 => null,
+        1 => [_sort0!],
+        2 => [_sort0!, _sort1!],
+        _ => BuildSortArray(),
+    };
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private SortSpec[] BuildSortArray()
+    {
+        var overflow = _sortOverflow!;
+        var result = new SortSpec[2 + overflow.Count];
+        result[0] = _sort0!;
+        result[1] = _sort1!;
+        overflow.CopyTo(result, 2);
+        return result;
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private FilterNode? CurrentWhere()
     {
-        if (_where is not { } root || _and is not { Count: > 0 } extra)
+        var count = _whereCount;
+        if (count == 0)
         {
-            return _where;
+            return null;
         }
-        return root.Op == FilterOperator.And && root.Children is { } children
-            ? root with { Children = [.. children, .. extra] }
-            : new FilterNode(FilterOperator.And, Children: [root, .. extra]);
+        var root = _where0!;
+        if (count == 1)
+        {
+            return root;
+        }
+        if (root.Op == FilterOperator.And && root.Children is not null)
+        {
+            return BuildFlattenedWhere(root);
+        }
+        return count switch
+        {
+            2 => new FilterNode(FilterOperator.And, Children: [root, _where1!]),
+            3 => new FilterNode(FilterOperator.And, Children: [root, _where1!, _where2!]),
+            4 => new FilterNode(FilterOperator.And, Children: [root, _where1!, _where2!, _where3!]),
+            _ => BuildOverflowWhere(root),
+        };
+    }
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private FilterNode BuildOverflowWhere(FilterNode root)
+    {
+        var overflow = _andOverflow!;
+        var children = new FilterNode[4 + overflow.Count];
+        children[0] = root;
+        children[1] = _where1!;
+        children[2] = _where2!;
+        children[3] = _where3!;
+        overflow.CopyTo(children, 4);
+        return new FilterNode(FilterOperator.And, Children: children);
+    }
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private FilterNode BuildFlattenedWhere(FilterNode root)
+    {
+        var existing = root.Children!;
+        var extraCount = _whereCount - 1;
+        var children = new FilterNode[existing.Count + extraCount];
+        var idx = 0;
+        for (var i = 0; i < existing.Count; i++)
+        {
+            children[idx++] = existing[i];
+        }
+        children[idx++] = _where1!;
+        if (extraCount >= 2)
+        {
+            children[idx++] = _where2!;
+        }
+        if (extraCount >= 3)
+        {
+            children[idx++] = _where3!;
+        }
+        if (_andOverflow is { } overflow)
+        {
+            overflow.CopyTo(children, idx);
+        }
+        return root with { Children = children };
     }
 }
 

@@ -2,7 +2,15 @@ import { createSdkError, type SdkError } from '../result.js';
 import { healthy, type Entry, type SessionCore } from './core.js';
 import type { OptimisticLayer } from './optimistic.js';
 import { wireError } from './options.js';
-import { cutPosition, parseFrame, parseWireError, parseWireReason, verifyDigest, type LiveWireFrame } from './wire.js';
+import {
+  cutPosition,
+  parseFrame,
+  parseRawAggregateFrame,
+  parseWireError,
+  parseWireReason,
+  verifyDigest,
+  type LiveWireFrame,
+} from './wire.js';
 
 export type Outcome =
   | { readonly kind: 'ended'; readonly error: SdkError; readonly retryMs: number | undefined; readonly shutdown: boolean; readonly oversized?: true }
@@ -20,6 +28,7 @@ export class LiveFrames {
   readonly #layer: OptimisticLayer;
   readonly #reconnect: () => void;
   #verify: boolean;
+  #dirty = false;
 
   constructor(core: SessionCore, layer: OptimisticLayer, reconnect: () => void) {
     this.#core = core;
@@ -29,11 +38,81 @@ export class LiveFrames {
   }
 
   event(event: string, data: string, retryMs: number | undefined): Outcome | null {
+    const outcome = this.#handle(event, data, retryMs, false);
+    if (this.#dirty) {
+      this.#settle();
+    }
+    return outcome;
+  }
+
+  eventBatched(event: string, data: string, retryMs: number | undefined): Outcome | null {
+    const outcome = this.#handle(event, data, retryMs, true);
+    if (outcome !== null && this.#dirty) {
+      this.#settle();
+    }
+    return outcome;
+  }
+
+  flush(): void {
+    if (this.#dirty) {
+      this.#settle();
+    }
+  }
+
+  #handle(event: string, data: string, retryMs: number | undefined, batched: boolean): Outcome | null {
     switch (event) {
       case 'live': {
         const entries = this.#core.entries;
+        let mayHaveAgg = false;
+        if (entries.size === 1) {
+          mayHaveAgg = (entries.values().next().value as Entry).store.kind === 'aggregate';
+        } else if (entries.size > 1) {
+          for (const entry of entries.values()) {
+            if (entry.store.kind === 'aggregate') {
+              mayHaveAgg = true;
+              break;
+            }
+          }
+        }
+        if (mayHaveAgg) {
+          const rawAgg = parseRawAggregateFrame(data);
+          if (rawAgg !== null) {
+            const entry = entries.get(rawAgg.name);
+            if (entry !== undefined && entry.invalid === null && entry.store.kind === 'aggregate') {
+              const core = this.#core;
+              core.framed = true;
+              core.watermark = rawAgg.w;
+              core.status = 'live';
+              core.error = null;
+              if (entry.store.applyRawAggregate(rawAgg.rawAgg, rawAgg.reset, rawAgg.w) === 'resync') {
+                entry.current = false;
+                entry.resume = false;
+                entry.store.invalidate();
+                return { kind: 'resync' };
+              }
+              entry.resume = true;
+              entry.touched = true;
+              entry.current = true;
+              entry.failed = null;
+              entry.position = rawAgg.w;
+              entry.store.setStatus('live', null);
+              if (entries.size > 1) {
+                for (const other of entries.values()) {
+                  if (other !== entry && !other.touched && healthy(other)) {
+                    other.position = rawAgg.w;
+                  }
+                }
+              }
+              this.#dirty = true;
+              if (!batched) {
+                this.#settle();
+              }
+              return null;
+            }
+          }
+        }
         const frame = parseFrame(data);
-        const resync = frame === null ? [...entries.keys()] : this.#apply(frame);
+        const resync = frame === null ? [...entries.keys()] : this.#apply(frame, batched);
         if (resync.length === 0) {
           return null;
         }
@@ -84,10 +163,11 @@ export class LiveFrames {
     entry.failed = error;
     entry.store.setStatus('error', error);
     entry.touched = true;
+    this.#dirty = true;
     this.#settle();
   }
 
-  #apply(frame: LiveWireFrame): readonly string[] {
+  #apply(frame: LiveWireFrame, batched: boolean): readonly string[] {
     const core = this.#core;
     core.framed = true;
     core.watermark = frame.w;
@@ -96,18 +176,21 @@ export class LiveFrames {
     if (frame.sid !== undefined) {
       core.streamId = frame.sid;
     }
+    const entries = core.entries;
+    const hasCuts = frame.c !== undefined;
     let resync: string[] | null = null;
+    let touchedCount = 0;
     const queries = frame.q;
     for (const name in queries) {
       if (!Object.hasOwn(queries, name)) {
         continue;
       }
-      const entry = core.entries.get(name);
+      const entry = entries.get(name);
       if (entry === undefined || entry.invalid !== null) {
         continue;
       }
       const delta: unknown = queries[name];
-      const position = cutPosition(frame, name);
+      const position = hasCuts ? cutPosition(frame, name) : frame.w;
       if (entry.store.applyDelta(delta, position) === 'resync') {
         entry.current = false;
         (resync ??= []).push(name);
@@ -115,22 +198,31 @@ export class LiveFrames {
       }
       entry.resume = true;
       entry.touched = true;
+      touchedCount++;
       entry.current = true;
       entry.failed = null;
       entry.position = position;
       entry.store.setStatus('live', null);
-      this.#check(name, entry, delta);
-    }
-    for (const [name, entry] of core.entries) {
-      if (!entry.touched && healthy(entry)) {
-        entry.position = cutPosition(frame, name);
+      if (this.#verify) {
+        this.#check(name, entry, delta);
       }
     }
-    this.#settle();
+    if (entries.size > touchedCount) {
+      for (const [name, entry] of entries) {
+        if (!entry.touched && healthy(entry)) {
+          entry.position = hasCuts ? cutPosition(frame, name) : frame.w;
+        }
+      }
+    }
+    this.#dirty = true;
+    if (!batched) {
+      this.#settle();
+    }
     return resync ?? NO_RESYNC;
   }
 
   #settle(): void {
+    this.#dirty = false;
     if (this.#layer.size > 0) {
       this.#layer.observe(this.#core.queries());
     }
@@ -143,7 +235,7 @@ export class LiveFrames {
   }
 
   #check(name: string, entry: Entry, delta: unknown): void {
-    if (!this.#verify || entry.store.kind === 'aggregate' || typeof delta !== 'object' || delta === null) {
+    if (entry.store.kind === 'aggregate' || typeof delta !== 'object' || delta === null) {
       return;
     }
     const record = delta as Readonly<Record<string, unknown>>;

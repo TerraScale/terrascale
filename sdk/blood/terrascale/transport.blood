@@ -6,6 +6,10 @@ const AFFINITY_HEADER: str = "x-terrascale-affinity"
 
 const MAX_RETRY_AFTER_MS: u64 = 5_000
 
+const MAX_BOOKMARK_SCOPES: u64 = 1024
+
+const MAX_ERROR_BODY_BYTES: u64 = 65_536
+
 pub struct Config {
     pub url: str = "https://terrascale.tech"
     pub credential: str
@@ -14,6 +18,7 @@ pub struct Config {
     pub bookmark_ttl_ms: u64 = 10_000
     pub max_response_bytes: u64 = 33_554_432
     pub auto_batch: bool = true
+    pub forward_bookmarks: bool = true
 }
 
 pub fn Config.new(credential: str) -> Config { Config { credential: credential.clone() } }
@@ -25,6 +30,8 @@ pub fn Config.with_timeout_ms(move c: Config, timeout_ms: u64) -> Config { Confi
 pub fn Config.with_max_attempts(move c: Config, max_attempts: u64) -> Config { Config { max_attempts, ..c } }
 
 pub fn Config.with_auto_batch(move c: Config, auto_batch: bool) -> Config { Config { auto_batch, ..c } }
+
+pub fn Config.with_forward_bookmarks(move c: Config, enabled: bool) -> Config { Config { forward_bookmarks: enabled, ..c } }
 
 pub struct Call {
     priv method: http.Method
@@ -66,14 +73,19 @@ pub shareable service Api {
     fn jitter(max_ms: u64) -> u64;
 }
 
+struct CheckedConfig {
+    priv root: str
+    priv auth: str
+}
+
 pub layer Live(config: Config): Api needs { http.Client, std.sys.Clock, std.sys.Random } fails { Error } {
-    let root: str = checked_root(config)?
+    let checked: CheckedConfig = checked_config(config)?
     let store: std.sync.Shared<std.sync.Mutex<Session>> = new_session()
     defer close_session(move store)
 
-    fn send(call: Call) -> Reply fails { Error } { send_batched(config, root, store, call)? }
+    fn send(call: Call) -> Reply fails { Error } { send_batched(config, checked.root, checked.auth, store, call)? }
 
-    fn open_stream(call: Call) -> http.OpenedResponse fails { Error } { open_call(config, root, store, call)? }
+    fn open_stream(call: Call) -> http.OpenedResponse fails { Error } { open_call(config, checked.root, checked.auth, store, call)? }
 
     fn read_stream(mut body: http.BodyHandle) -> http.ClientBodyChunk fails { Error } {
         try { http.Client.read_body(mut body, 65_536)? } catch { e => fail client_error(e, true) }
@@ -90,20 +102,32 @@ fn new_session() -> std.sync.Shared<std.sync.Mutex<Session>> {
     std.sync.Shared.new_mutex(Session { marks: Map.new(), affinity: "", affinity_expires_s: 0, batcher: new_queue_batcher() })
 }
 
-fn checked_root(config: Config) -> str fails { Error } {
-    let root = config.url.trim()
-    while root.ends_with("/") { root = root[0..root.len() - 1].clone() }
+fn checked_config(config: Config) -> CheckedConfig fails { Error } {
+    let trimmed = config.url.trim()
+    let tb: [u8] = trimmed
+    let end = tb.len
+    while end > 0 && tb[end - 1] == '/' { end -= 1 }
+    let root = if end == tb.len { move trimmed } else { trimmed[0..end].clone() }
     if !root.starts_with("https://") && !root.starts_with("http://") {
         fail invalid("invalid_request", "Config.url must be an http:// or https:// URL.")
     }
     if root.contains("?") || root.contains("#") {
         fail invalid("invalid_request", "Config.url must not contain a query or a fragment.")
     }
-    if config.credential.trim().len() == 0 {
+    let token = config.credential.trim()
+    let kb: [u8] = token
+    if kb.len == 0 {
         fail invalid("empty_token", "Config.credential must be an API key or an access token.")
     }
+    for i in 0..kb.len {
+        let b = kb[i]
+        if b <= ' ' || b >= 127 {
+            fail invalid("invalid_request", "The credential is not a valid HTTP header value; the request was not sent.")
+        }
+    }
     if config.max_attempts == 0 { fail invalid("invalid_request", "Config.max_attempts must be at least 1.") }
-    move root
+    let auth = "Bearer $token"
+    CheckedConfig { root: move root, auth: move auth }
 }
 
 fn random_below(max_ms: u64) -> u64 needs { std.sys.Random } {
@@ -114,15 +138,48 @@ fn random_below(max_ms: u64) -> u64 needs { std.sys.Random } {
     n % (max_ms + 1)
 }
 
+@inline
+fn is_ascii_ws(b: u8) -> bool { b == ' ' || b == '\t' || b == '\r' || b == '\n' }
+
+fn parse_u64_digits(b: [u8], lo: u64, hi: u64) -> Option<u64> {
+    if lo >= hi { return .None }
+    let acc: u64 = 0
+    for i in lo..hi {
+        let c = b[i]
+        if c < '0' || c > '9' { return .None }
+        let d = (c - '0').to_u64()
+        if acc > (std.u64.MAX - d) / 10 { return .None }
+        acc = acc * 10 + d
+    }
+    .Some(acc)
+}
+
 fn parse_mark(raw: str, expires_ns: u64) -> Option<Mark> {
-    let text = raw.trim()
-    let last = (try text.rfind(":")).ok()?
-    let head: view str = text[0..last]
-    let middle = (try head.rfind(":")).ok()?
-    if middle == 0 { return .None }
-    let seq = std.num.parse_u64(text[middle + 1..last]) ?? { return .None }
-    let hlc = std.num.parse_u64(text[last + 1..text.len()]) ?? { return .None }
-    .Some(Mark { raw: text.clone(), seq, hlc, expires_ns })
+    let b: [u8] = raw
+    let lo: u64 = 0
+    let hi: u64 = b.len
+    while lo < hi && is_ascii_ws(b[lo]) { lo += 1 }
+    while hi > lo && is_ascii_ws(b[hi - 1]) { hi -= 1 }
+    if hi <= lo { return .None }
+    let i = hi
+    while i > lo && b[i - 1] != ':' { i -= 1 }
+    if i <= lo { return .None }
+    let last = i - 1
+    let hlc = parse_u64_digits(b, last + 1, hi)?
+    i = last
+    while i > lo && b[i - 1] != ':' { i -= 1 }
+    if i <= lo { return .None }
+    let middle = i - 1
+    if middle <= lo { return .None }
+    let seq = parse_u64_digits(b, middle + 1, last)?
+    let text = if lo == 0 && hi == b.len { raw.clone() } else { raw[lo..hi].clone() }
+    .Some(Mark { raw: move text, seq, hlc, expires_ns })
+}
+
+fn mark_expiry_ns(now_ns: u64, ttl_ms: u64) -> u64 {
+    let max_ms = std.u64.MAX / 1_000_000
+    let ttl_ns = (if ttl_ms > max_ms { max_ms } else { ttl_ms }) * 1_000_000
+    if ttl_ns > std.u64.MAX - now_ns { std.u64.MAX } else { now_ns + ttl_ns }
 }
 
 fn newer(a: Mark, b: Mark) -> bool { a.hlc > b.hlc || (a.hlc == b.hlc && a.seq >= b.seq) }
@@ -130,14 +187,18 @@ fn newer(a: Mark, b: Mark) -> bool { a.hlc > b.hlc || (a.hlc == b.hlc && a.seq >
 fn session_headers(
     store: std.sync.Shared<std.sync.Mutex<Session>>,
     scope: str,
+    forward_bookmarks: bool,
     now_ns: u64,
-    wall_s: i64,
-) -> (str, str) {
-    std.sync.Shared.with_mutex(store, |mut s: Session| -> (str, str) {
-        let bookmark = ""
-        if s.marks.get_view_str(scope) is .Some(mark) && mark.expires_ns > now_ns { bookmark = mark.raw.clone() }
-        let affinity = if s.affinity_expires_s > wall_s { s.affinity.clone() } else { "" }
-        (bookmark, affinity)
+) -> (str, str, i64) {
+    std.sync.Shared.with_mutex(store, |mut s: Session| -> (str, str, i64) {
+        let bookmark = if forward_bookmarks && s.marks.get_view_str(scope) is .Some(mark) && mark.expires_ns > now_ns {
+            mark.raw.clone()
+        } else {
+            ""
+        }
+        let exp = s.affinity_expires_s
+        let affinity = if exp != 0 { s.affinity.clone() } else { "" }
+        (move bookmark, move affinity, exp)
     })
 }
 
@@ -149,13 +210,25 @@ fn observe(
     affinity: Option<str>,
     now_ns: u64,
 ) {
-    let mark: Option<Mark> = if bookmark is .Some(raw) { parse_mark(raw, now_ns + config.bookmark_ttl_ms * 1_000_000) } else { .None }
-    let routed: Option<(str, i64)> = if call.method != .Get && affinity is .Some(raw) { parse_affinity(raw) } else { .None }
+    let mark: Option<Mark> = if config.forward_bookmarks && bookmark is .Some(raw) {
+        parse_mark(raw, mark_expiry_ns(now_ns, config.bookmark_ttl_ms))
+    } else {
+        .None
+    }
+    let routed: Option<(str, i64)> = if call.method != .Get && affinity is .Some(raw) {
+        parse_affinity(raw)
+    } else {
+        .None
+    }
+    if mark is .None && routed is .None { return }
     std.sync.Shared.with_mutex(store, |mut s: Session| -> () {
         if mark is .Some(next) {
             let keep = if s.marks.get_view_str(call.scope) is .Some(old) { old.expires_ns > now_ns && !newer(next, old) } else { false }
             if !keep {
-                if s.marks.len() >= 1024 { s.marks.clear() }
+                if s.marks.len() >= MAX_BOOKMARK_SCOPES && !s.marks.contains_str(call.scope) {
+                    s.marks.retain { _, existing => existing.expires_ns > now_ns }
+                    if s.marks.len() >= MAX_BOOKMARK_SCOPES { s.marks.clear() }
+                }
                 let _ = s.marks.insert(call.scope.clone(), next.clone())
             }
         }
@@ -167,29 +240,47 @@ fn observe(
 }
 
 fn parse_affinity(raw: str) -> Option<(str, i64)> {
-    let dot = (try raw.rfind(".")).ok()?
-    if dot == 0 { return .None }
-    let expires = std.num.parse_u64(raw[dot + 1..raw.len()]) ?? { return .None }
+    let b: [u8] = raw
+    let i = b.len
+    while i > 0 && b[i - 1] != '.' { i -= 1 }
+    if i <= 1 { return .None }
+    let expires = parse_u64_digits(b, i, b.len)?
     .Some((raw.clone(), std.num.min(expires, 253_402_300_799).to_i64()))
+}
+
+fn build_url(root: str, path: str, query: str) -> str fails { Error } {
+    let extra = if query.len() > 0 { query.len() + 1 } else { 0 }
+    let out = std.bytes.Bytes.with_capacity(root.len() + path.len() + extra)
+    out.push_str(root)
+    out.push_str(path)
+    if query.len() > 0 {
+        out.push_byte('?')
+        out.push_str(query)
+    }
+    out.into_str() ?? { fail invalid("invalid_request", "The request URL is not valid UTF-8.") }
 }
 
 fn build_request(
     config: Config,
     root: str,
+    auth: str,
     store: std.sync.Shared<std.sync.Mutex<Session>>,
     call: Call,
 ) -> http.ClientRequest needs { std.sys.Clock } fails { Error } {
-    let url = "$root${call.path}"
-    if call.query.len() > 0 { url.push("?"); url.push(call.query) }
-    let wall_s = std.sys.Clock.wall().ns / 1_000_000_000
-    let (bookmark, affinity) = session_headers(store, call.scope, std.sys.Clock.now(), wall_s)
+    let url = build_url(root, call.path, call.query)?
+    let (bookmark, affinity, affinity_expires_s) = session_headers(store, call.scope, config.forward_bookmarks, std.sys.Clock.now())
+    let send_affinity = false
+    if affinity_expires_s != 0 && affinity.len() > 0 {
+        let wall_s = std.sys.Clock.wall().ns / 1_000_000_000
+        send_affinity = affinity_expires_s > wall_s
+    }
     let req = http.ClientRequest.new(call.method, url).with_max_response_bytes(config.max_response_bytes)
     if call.body is .Some(body) { req = req.with_json_body(body) }
     try {
-        req = req.with_bearer(config.credential.trim())?
+        req = req.with_header("Authorization", auth)?
         req = req.with_header("accept", "application/json")?
-        if bookmark.len() > 0 { req = req.with_header(BOOKMARK_HEADER, bookmark)? }
-        if affinity.len() > 0 { req = req.with_header(AFFINITY_HEADER, affinity)? }
+        if config.forward_bookmarks && bookmark.len() > 0 { req = req.with_header(BOOKMARK_HEADER, bookmark)? }
+        if send_affinity { req = req.with_header(AFFINITY_HEADER, affinity)? }
     } catch {
         _ => fail invalid("invalid_request", "The credential is not a valid HTTP header value; the request was not sent.")
     }
@@ -199,11 +290,12 @@ fn build_request(
 fn send_once(
     config: Config,
     root: str,
+    auth: str,
     store: std.sync.Shared<std.sync.Mutex<Session>>,
     call: Call,
 ) -> Reply needs { http.Client, std.sys.Clock } fails { Error } {
     let eff_timeout = call.timeout_ms ?? config.timeout_ms
-    let req = build_request(config, root, store, call)?.with_timeout(http.ClientTimeout {
+    let req = build_request(config, root, auth, store, call)?.with_timeout(http.ClientTimeout {
         connect_ms: std.num.min(eff_timeout, 10_000)
         headers_ms: eff_timeout
         total_ms: eff_timeout
@@ -229,11 +321,12 @@ fn retry_delay_ms(err: Error, attempt: u64) -> Option<u64> needs { std.sys.Rando
 fn send_call(
     config: Config,
     root: str,
+    auth: str,
     store: std.sync.Shared<std.sync.Mutex<Session>>,
     call: Call,
 ) -> Reply needs { http.Client, std.sys.Clock, std.sys.Random } fails { Error } {
     loop (attempt: u64 = 1) {
-        let answer = try send_once(config, root, store, call)
+        let answer = try send_once(config, root, auth, store, call)
         match move answer {
             .Ok(reply) => break reply
             .Err(err) => {
@@ -249,23 +342,27 @@ fn send_call(
 fn open_call(
     config: Config,
     root: str,
+    auth: str,
     store: std.sync.Shared<std.sync.Mutex<Session>>,
     call: Call,
 ) -> http.OpenedResponse needs { http.Client, std.sys.Clock } fails { Error } {
-    let req = build_request(config, root, store, call)?.with_timeout(http.ClientTimeout.streaming())
+    let req = build_request(config, root, auth, store, call)?.with_timeout(http.ClientTimeout.streaming())
     req = req.with_header("accept", "text/event-stream") ?? { fail invalid("invalid_request", "Invalid accept header.") }
     let opened = try { http.Client.open(req)? } catch { e => fail client_error(e, true) }
+    observe(store, config, call, opened.header(BOOKMARK_HEADER), opened.header(AFFINITY_HEADER), std.sys.Clock.now())
     if opened.is_ok() { return opened }
     let (status, headers, body) = opened.into_parts()
     let text = read_error_body(mut body)
     body.close_quiet()
-    fail response_error(http.ClientResponse { status, headers, body: text, method: call.method, url: root.clone() }, true, std.sys.Clock.wall())
+    let url = build_url(root, call.path, "")?
+    fail response_error(http.ClientResponse { status, headers, body: text, method: call.method, url }, true, std.sys.Clock.wall())
 }
 
 fn read_error_body(mut body: http.BodyHandle) -> Vec<u8> needs { http.Client } {
     let out: Vec<u8> = []
-    while out.len() < 65_536 {
-        let chunk = http.Client.read_body(mut body, 16_384) ?? { return out }
+    while out.len() < MAX_ERROR_BODY_BYTES {
+        let limit = std.num.min(16_384, MAX_ERROR_BODY_BYTES - out.len())
+        let chunk = http.Client.read_body(mut body, limit) ?? { return out }
         out.append_copy(chunk.data)
         if chunk.done { return out }
     }

@@ -3,6 +3,73 @@ using System.Text.Json.Nodes;
 
 namespace TerraScale;
 
+internal sealed class LiveTouch(bool existed, string? hashBefore, LiveSlot? slot = null)
+{
+    public bool Existed { get; } = existed;
+
+    public string? HashBefore { get; } = hashBefore;
+
+    public LiveSlot? Slot { get; set; } = slot;
+
+    public bool Repositioned { get; set; }
+}
+
+internal sealed class LiveJournal(LiveStore store)
+{
+    private const int MaxTouched = 64;
+
+    private readonly Dictionary<string, LiveTouch> _touched = new(StringComparer.Ordinal);
+
+    public long Epoch { get; private set; } = 1;
+
+    public bool Full { get; private set; } = true;
+
+    public IReadOnlyList<LiveSlot> Order => store.Order;
+
+    public IReadOnlyDictionary<string, LiveTouch> Touched => _touched;
+
+    public bool Contains(string id) => store.Contains(id);
+
+    public List<LiveRow<StoredDocument>> Rows() => store.Rows();
+
+    public void Restart()
+    {
+        _touched.Clear();
+        Full = false;
+        Epoch++;
+    }
+
+    public void Overflow()
+    {
+        Full = true;
+        _touched.Clear();
+    }
+
+    public LiveTouch? Touch(string id, LiveSlot? before)
+    {
+        if (Full)
+        {
+            return null;
+        }
+        if (_touched.TryGetValue(id, out var touch))
+        {
+            if (before is not null)
+            {
+                touch.Slot ??= before;
+            }
+            return touch;
+        }
+        if (_touched.Count >= MaxTouched)
+        {
+            Overflow();
+            return null;
+        }
+        touch = new LiveTouch(before is not null, before?.Hash, before);
+        _touched[id] = touch;
+        return touch;
+    }
+}
+
 internal sealed record LiveRowsFull(IReadOnlyList<LiveRow<StoredDocument>> Rows);
 
 internal sealed record LiveRowsIncremental(LiveJournal Journal);
@@ -29,6 +96,8 @@ internal readonly record struct LiveQueryHealth(bool HoldsSettle, LiveWatermark?
 
 internal interface ILiveView
 {
+    bool HasFeedSubscribers { get; }
+
     void NotifyChanged();
 
     void Complete();
@@ -73,6 +142,8 @@ internal abstract class LiveQueryCore
     public string Collection { get; }
 
     public JsonObject Spec { get; }
+
+    public bool HasFeedSubscribers => _view.HasFeedSubscribers;
 
     protected Lock Gate { get; } = new();
 
@@ -421,23 +492,20 @@ internal sealed class LiveAggregateCore : LiveQueryCore
 
     internal override IReadOnlyList<IReadOnlyDictionary<string, JsonElement>>? TryReuseAggregate(ReadOnlySpan<byte> rawAggregate)
     {
-        lock (Gate)
-        {
-            return _rows is LiveAggregateRows existing && existing.RawUtf8.SequenceEqual(rawAggregate)
-                ? existing
-                : null;
-        }
+        return Volatile.Read(ref _rows) is LiveAggregateRows existing && existing.RawUtf8.SequenceEqual(rawAggregate)
+            ? existing
+            : null;
     }
 
     protected override LiveApplyOutcome ApplyLocked(LiveQueryFrame frame)
     {
         if (frame.Aggregate is { } rows)
         {
-            _rows = rows;
+            Volatile.Write(ref _rows, rows);
         }
         else if (frame.Reset)
         {
-            _rows = [];
+            Volatile.Write(ref _rows, []);
         }
         _digest = frame.Digest ?? _digest;
         _hasData = true;
@@ -446,4 +514,36 @@ internal sealed class LiveAggregateCore : LiveQueryCore
 
     protected override void PublishSnapshotLocked() =>
         _view.Publish(new LiveAggregateSnapshot(_rows, _hasData, Status, Position, Error));
+}
+
+internal static class LiveEvents
+{
+    public static void Raise(Action? handlers)
+    {
+        if (handlers is null)
+        {
+            return;
+        }
+        if (handlers.HasSingleTarget)
+        {
+            try
+            {
+                handlers();
+            }
+            catch (Exception ex) when (ex is not OutOfMemoryException)
+            {
+            }
+            return;
+        }
+        foreach (var handler in handlers.GetInvocationList())
+        {
+            try
+            {
+                ((Action)handler)();
+            }
+            catch (Exception ex) when (ex is not OutOfMemoryException)
+            {
+            }
+        }
+    }
 }

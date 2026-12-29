@@ -167,25 +167,33 @@ type SearchRequest struct {
 }
 
 type TransactionOperation struct {
-	Op         TransactionOpKind `json:"op"`
-	Collection string            `json:"collection"`
-	ID         string            `json:"id,omitempty"`
-	Data       any               `json:"data,omitempty"`
+	Op          TransactionOpKind `json:"op"`
+	Collection  string            `json:"collection"`
+	ID          string            `json:"id,omitempty"`
+	Data        any               `json:"data,omitempty"`
+	IfExists    bool              `json:"ifExists,omitempty"`
+	IfUpdatedAt string            `json:"ifUpdatedAt,omitempty"`
 }
 
 type TransactionRequest struct {
-	Operations []TransactionOperation `json:"operations"`
+	ReturnDocuments *bool                  `json:"returnDocuments,omitempty"`
+	Operations      []TransactionOperation `json:"operations"`
+	Prepare         []TransactionOperation `json:"prepare,omitempty"`
+	CommitTicket    string                 `json:"commitTicket,omitempty"`
 }
 
 type TransactionResultItem struct {
+	UpdatedAt  string                    `json:"updatedAt,omitempty"`
 	Op         TransactionOpKind         `json:"op"`
 	Collection string                    `json:"collection"`
 	ID         string                    `json:"id"`
 	Document   *StoredDocument[Document] `json:"document,omitempty"`
+	Missing    bool                      `json:"missing,omitempty"`
 }
 
 type TransactionResponse struct {
-	Results []TransactionResultItem `json:"results"`
+	Results   []TransactionResultItem `json:"results"`
+	Committed *bool                   `json:"committed,omitempty"`
 }
 
 type DeletedResponse struct {
@@ -238,20 +246,27 @@ type IndexDefinition struct {
 	Unique bool     `json:"unique,omitempty"`
 }
 
+type BulkCreateCollectionsResponse struct {
+	Created  []CollectionDefinition `json:"created"`
+	Existing []CollectionDefinition `json:"existing"`
+}
+
 type CollectionDefinition struct {
-	Name      string               `json:"name"`
-	Mode      CollectionMode       `json:"mode"`
-	Fields    []FieldDefinition    `json:"fields"`
-	Indexes   []IndexDefinition    `json:"indexes"`
-	Relations []RelationDefinition `json:"relations"`
+	Name        string               `json:"name"`
+	Mode        CollectionMode       `json:"mode"`
+	Description string               `json:"description,omitempty"`
+	Fields      []FieldDefinition    `json:"fields"`
+	Indexes     []IndexDefinition    `json:"indexes"`
+	Relations   []RelationDefinition `json:"relations"`
 }
 
 type CreateCollectionRequest struct {
-	Name      string               `json:"name"`
-	Mode      CollectionMode       `json:"mode,omitempty"`
-	Fields    []FieldDefinition    `json:"fields,omitempty"`
-	Indexes   []IndexDefinition    `json:"indexes,omitempty"`
-	Relations []RelationDefinition `json:"relations,omitempty"`
+	Name        string               `json:"name"`
+	Mode        CollectionMode       `json:"mode,omitempty"`
+	Description string               `json:"description,omitempty"`
+	Fields      []FieldDefinition    `json:"fields,omitempty"`
+	Indexes     []IndexDefinition    `json:"indexes,omitempty"`
+	Relations   []RelationDefinition `json:"relations,omitempty"`
 }
 
 type IndexInfo struct {

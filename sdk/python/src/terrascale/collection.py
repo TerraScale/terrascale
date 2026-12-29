@@ -43,7 +43,7 @@ from .models import (
     ReadCacheInfo,
     StoredDocument,
 )
-from .paths import append_segment
+from .paths import validate_segment
 from .query import QueryBuilder
 from .transport import RequestOptions, SyncTransport
 from .vector_search import VectorSearchResponse, build_vector_search_request
@@ -59,9 +59,12 @@ __all__ = [
 
 
 class CollectionHandle:
+    __slots__ = ("_transport", "_paths", "_live_target", "project_id", "database", "name")
+
     def __init__(self, transport: SyncTransport, project_id: str | None, database: str, name: str) -> None:
         self._transport = transport
         self._paths = CollectionPaths(project_id, database, name)
+        self._live_target = LiveTarget(self._paths.live_path, name)
         self.project_id = self._paths.project_id
         self.database = database
         self.name = name
@@ -108,7 +111,7 @@ class CollectionHandle:
     def drop_field(self, field: str, options: RequestOptions | None = None) -> CollectionDefinition:
         raw = self._transport.json(
             "DELETE",
-            append_segment(self._paths.fields_path, field),
+            f"{self._paths.fields_prefix}{validate_segment(field)}",
             idempotent=True,
             options=options,
         )
@@ -126,7 +129,7 @@ class CollectionHandle:
     def drop_relation(self, relation: str, options: RequestOptions | None = None) -> CollectionDefinition:
         raw = self._transport.json(
             "DELETE",
-            append_segment(self._paths.relations_path, relation),
+            f"{self._paths.relations_prefix}{validate_segment(relation)}",
             idempotent=True,
             options=options,
         )
@@ -155,7 +158,7 @@ class CollectionHandle:
     def drop_index(self, name: str, options: RequestOptions | None = None) -> DeletedResponse:
         raw = self._transport.json(
             "DELETE",
-            append_segment(self._paths.indexes_path, name),
+            f"{self._paths.indexes_prefix}{validate_segment(name)}",
             idempotent=True,
             options=options,
         )
@@ -179,7 +182,7 @@ class CollectionHandle:
         query = None if (inc is None and sel is None) else {"include": inc, "select": sel}
         raw, cache_info = self._transport.json_with_cache(
             "GET",
-            append_segment(self._paths.documents_path, document_id),
+            f"{self._paths.documents_prefix}{validate_segment(document_id)}",
             query=query,
             options=options,
         )
@@ -245,7 +248,7 @@ class CollectionHandle:
         query = {"expectedUpdatedAt": expected} if expected is not None else None
         raw = self._transport.json(
             "PATCH",
-            append_segment(self._paths.documents_path, document_id),
+            f"{self._paths.documents_prefix}{validate_segment(document_id)}",
             query=query,
             json_body=body,
             options=options,
@@ -265,7 +268,7 @@ class CollectionHandle:
         query = {"expectedUpdatedAt": expected} if expected is not None else None
         raw = self._transport.json(
             "PUT",
-            append_segment(self._paths.documents_path, document_id),
+            f"{self._paths.documents_prefix}{validate_segment(document_id)}",
             query=query,
             json_body=payload,
             idempotent=expected is None,
@@ -284,7 +287,7 @@ class CollectionHandle:
         query = {"expectedUpdatedAt": expected} if expected is not None else None
         raw = self._transport.json(
             "DELETE",
-            append_segment(self._paths.documents_path, document_id),
+            f"{self._paths.documents_prefix}{validate_segment(document_id)}",
             query=query,
             idempotent=expected is None,
             options=options,
@@ -336,7 +339,7 @@ class CollectionHandle:
     def query(self) -> QueryBuilder:
         return QueryBuilder(
             lambda req, opts: self.run_query_with_cache(req, options=opts),
-            live=(self._transport, LiveTarget(self._paths.live_path, self.name)),
+            live=(self._transport, self._live_target),
         )
 
     def run_query_with_cache(

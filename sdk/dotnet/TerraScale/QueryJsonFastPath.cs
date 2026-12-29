@@ -1,15 +1,14 @@
-using System.Buffers;
 using System.Buffers.Text;
 using System.Diagnostics;
 using System.Reflection;
+using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
 using System.Text.Encodings.Web;
 using System.Text.Json;
-using System.Text.Unicode;
 
 namespace TerraScale;
 
-internal sealed class RawJsonBuilder
+internal ref struct RawJsonBuilder
 {
     private const int InitialBytes = 1024;
 
@@ -22,101 +21,209 @@ internal sealed class RawJsonBuilder
     private const int DefaultSerializerMaxDepth = 64;
 
     [ThreadStatic]
-    private static RawJsonBuilder? t_cached;
+    private static byte[]? t_buffer;
 
-    private static readonly SearchValues<byte> s_plain = SearchValues.Create(
-        " !#$%()*,-./0123456789:;=?@ABCDEFGHIJKLMNOPQRSTUVWXYZ[]^_abcdefghijklmnopqrstuvwxyz{|}~"u8);
+    private static ReadOnlySpan<byte> PlainAscii =>
+    [
+        0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+        0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+        1, 1, 0, 1, 1, 1, 0, 0, 1, 1, 1, 0, 1, 1, 1, 1,
+        1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 0, 1, 0, 1,
+        1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1,
+        1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 0, 1, 1, 1,
+        0, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1,
+        1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 0,
+    ];
+
+    private static ReadOnlySpan<byte> TwoDigits =>
+        "00010203040506070809101112131415161718192021222324252627282930313233343536373839404142434445464748495051525354555657585960616263646566676869707172737475767778798081828384858687888990919293949596979899"u8;
 
     private static readonly int s_serializerMaxDepth = SdkWireJsonContext.Default.Options.MaxDepth is var configured and > 0
         ? configured
         : DefaultSerializerMaxDepth;
 
-    private byte[] _buffer = new byte[InitialBytes];
+    private byte[] _buffer;
     private int _length;
-    private int _writerMaxDepth;
-    private int _serializerMaxDepth;
+    private readonly int _writerMaxDepth;
+    private readonly int _serializerMaxDepth;
 
-    public ReadOnlySpan<byte> Written => _buffer.AsSpan(0, _length);
+    private RawJsonBuilder(byte[] buffer, int writerMaxDepth)
+    {
+        _buffer = buffer;
+        _length = 0;
+        _writerMaxDepth = writerMaxDepth;
+        _serializerMaxDepth = s_serializerMaxDepth;
+    }
 
-    public static RawJsonBuilder? Rent(Utf8JsonWriter writer)
+    public readonly ReadOnlySpan<byte> Written => _buffer.AsSpan(0, _length);
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public static bool TryRent(Utf8JsonWriter writer, out RawJsonBuilder builder)
     {
         var writerOptions = writer.Options;
         if (writerOptions.Indented || !IsKnownEncoder(writerOptions.Encoder))
         {
-            return null;
-        }
-        var builder = t_cached ?? new RawJsonBuilder();
-        t_cached = null;
-        builder._length = 0;
-        builder._writerMaxDepth = writerOptions.MaxDepth == 0 ? DefaultWriterMaxDepth : writerOptions.MaxDepth;
-        builder._serializerMaxDepth = s_serializerMaxDepth;
-        return builder;
-    }
-
-    public static void Return(RawJsonBuilder builder)
-    {
-        if (builder._buffer.Length <= MaxRetainedBytes)
-        {
-            t_cached = builder;
-        }
-    }
-
-    public bool CanOpen(int depth) => depth < _writerMaxDepth;
-
-    public bool CanSerialize(int depth) => depth < _serializerMaxDepth;
-
-    public void Byte(byte value)
-    {
-        Ensure(1);
-        _buffer[_length++] = value;
-    }
-
-    public void Bytes(ReadOnlySpan<byte> value)
-    {
-        Ensure(value.Length);
-        value.CopyTo(_buffer.AsSpan(_length));
-        _length += value.Length;
-    }
-
-    public bool String(string value)
-    {
-        if (value.Length > MaxStringLength)
-        {
+            builder = default;
             return false;
         }
-        Ensure((value.Length * 3) + 2);
-        var start = _length + 1;
-        if (Utf8.FromUtf16(value, _buffer.AsSpan(start), out _, out var written, replaceInvalidSequences: false) != OperationStatus.Done
-            || _buffer.AsSpan(start, written).ContainsAnyExcept(s_plain))
+        var buffer = t_buffer;
+        if (buffer is not null)
         {
-            return false;
+            t_buffer = null;
         }
-        _buffer[_length] = (byte)'"';
-        _length = start + written;
-        _buffer[_length++] = (byte)'"';
+        else
+        {
+            buffer = new byte[InitialBytes];
+        }
+        builder = new RawJsonBuilder(buffer, writerOptions.MaxDepth == 0 ? DefaultWriterMaxDepth : writerOptions.MaxDepth);
         return true;
     }
 
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public readonly void Return()
+    {
+        if (_buffer is not null && _buffer.Length <= MaxRetainedBytes)
+        {
+            t_buffer = _buffer;
+        }
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public readonly bool CanOpen(int depth) => depth < _writerMaxDepth;
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public readonly bool CanSerialize(int depth) => depth < _serializerMaxDepth;
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public void Byte(byte value)
+    {
+        Ensure(1);
+        Unsafe.Add(ref MemoryMarshal.GetArrayDataReference(_buffer), _length++) = value;
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public void Bytes(ReadOnlySpan<byte> value)
+    {
+        var len = value.Length;
+        Ensure(len);
+        value.CopyTo(MemoryMarshal.CreateSpan(ref Unsafe.Add(ref MemoryMarshal.GetArrayDataReference(_buffer), _length), len));
+        _length += len;
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public bool String(string value)
+    {
+        var len = value.Length;
+        if (len > MaxStringLength)
+        {
+            return false;
+        }
+        Ensure(len + 2);
+        ref var dst = ref Unsafe.Add(ref MemoryMarshal.GetArrayDataReference(_buffer), _length);
+        dst = (byte)'"';
+        ref var src = ref MemoryMarshal.GetReference(value.AsSpan());
+        ref var table = ref MemoryMarshal.GetReference(PlainAscii);
+        for (var i = 0; i < len; i++)
+        {
+            var c = Unsafe.Add(ref src, i);
+            if (c >= 128 || Unsafe.Add(ref table, c) == 0)
+            {
+                return false;
+            }
+            Unsafe.Add(ref dst, i + 1) = (byte)c;
+        }
+        Unsafe.Add(ref dst, len + 1) = (byte)'"';
+        _length += len + 2;
+        return true;
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public void Number(long value)
     {
         Ensure(20);
+        ref var dst = ref Unsafe.Add(ref MemoryMarshal.GetArrayDataReference(_buffer), _length);
+        var u = (ulong)value;
+        if (u < 10)
+        {
+            dst = (byte)('0' + (int)u);
+            _length++;
+            return;
+        }
+        if (u < 100)
+        {
+            ref var pair = ref Unsafe.Add(ref MemoryMarshal.GetReference(TwoDigits), (int)u * 2);
+            Unsafe.WriteUnaligned(ref dst, Unsafe.ReadUnaligned<ushort>(ref pair));
+            _length += 2;
+            return;
+        }
+        if (u < 1000)
+        {
+            var v = (int)u;
+            var hi = v / 100;
+            var lo = (v - (hi * 100)) * 2;
+            dst = (byte)('0' + hi);
+            ref var pair = ref Unsafe.Add(ref MemoryMarshal.GetReference(TwoDigits), lo);
+            Unsafe.WriteUnaligned(ref Unsafe.Add(ref dst, 1), Unsafe.ReadUnaligned<ushort>(ref pair));
+            _length += 3;
+            return;
+        }
         Utf8Formatter.TryFormat(value, _buffer.AsSpan(_length), out var written);
         _length += written;
     }
 
-    public void Boolean(bool value) => Bytes(value ? "true"u8 : "false"u8);
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public void Boolean(bool value)
+    {
+        if (BitConverter.IsLittleEndian)
+        {
+            Ensure(5);
+            ref var dst = ref Unsafe.Add(ref MemoryMarshal.GetArrayDataReference(_buffer), _length);
+            if (value)
+            {
+                Unsafe.WriteUnaligned(ref dst, 0x65757274U);
+                _length += 4;
+            }
+            else
+            {
+                Unsafe.WriteUnaligned(ref dst, 0x736C6166U);
+                Unsafe.Add(ref dst, 4) = (byte)'e';
+                _length += 5;
+            }
+            return;
+        }
+        Bytes(value ? "true"u8 : "false"u8);
+    }
 
-    public void Null() => Bytes("null"u8);
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public void Null()
+    {
+        if (BitConverter.IsLittleEndian)
+        {
+            Ensure(4);
+            Unsafe.WriteUnaligned(ref Unsafe.Add(ref MemoryMarshal.GetArrayDataReference(_buffer), _length), 0x6C6C756EU);
+            _length += 4;
+            return;
+        }
+        Bytes("null"u8);
+    }
 
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private static bool IsKnownEncoder(JavaScriptEncoder? encoder) =>
         encoder is null || ReferenceEquals(encoder, JavaScriptEncoder.Default) || ReferenceEquals(encoder, JavaScriptEncoder.UnsafeRelaxedJsonEscaping);
 
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private void Ensure(int count)
     {
         if (_buffer.Length - _length >= count)
         {
             return;
         }
+        Grow(count);
+    }
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private void Grow(int count)
+    {
         var next = new byte[Math.Max(_buffer.Length * 2, _length + count)];
         _buffer.AsSpan(0, _length).CopyTo(next);
         _buffer = next;
@@ -136,25 +243,18 @@ internal static class QueryJsonFastPath
         JsonEncodedText.Encode("limit"),
     ];
 
-    private static readonly Func<RawJsonBuilder, FilterNode, int, bool> s_node = Node;
-
-    private static readonly Func<RawJsonBuilder, SortSpec, int, bool> s_sort = Sort;
-
-    private static readonly Func<RawJsonBuilder, IncludeSpec, int, bool> s_include = Include;
-
-    private static readonly Func<RawJsonBuilder, string, int, bool> s_select = static (b, field, _) => b.String(field);
-
     private static readonly Assembly s_sdkAssembly = typeof(QueryJsonFastPath).Assembly;
 
+    [MethodImpl(MethodImplOptions.AggressiveOptimization)]
     public static bool TryWrite(Utf8JsonWriter writer, QueryRequest value)
     {
-        if (RawJsonBuilder.Rent(writer) is not { } builder)
+        if (!RawJsonBuilder.TryRent(writer, out var builder))
         {
             return false;
         }
         try
         {
-            var first = Request(builder, value, writer.CurrentDepth);
+            var first = Request(ref builder, value, writer.CurrentDepth);
             if (first == NoProperty)
             {
                 return false;
@@ -167,11 +267,12 @@ internal static class QueryJsonFastPath
         }
         finally
         {
-            RawJsonBuilder.Return(builder);
+            builder.Return();
         }
     }
 
-    private static int Request(RawJsonBuilder b, QueryRequest value, int depth)
+    [MethodImpl(MethodImplOptions.AggressiveOptimization)]
+    private static int Request(ref RawJsonBuilder b, QueryRequest value, int depth)
     {
         if (!b.CanOpen(depth))
         {
@@ -186,36 +287,36 @@ internal static class QueryJsonFastPath
         if (value.Where is { } where)
         {
             first = 0;
-            if (!Node(b, where, inner))
+            if (!Node(ref b, where, inner))
             {
                 return NoProperty;
             }
         }
         if (value.Sort is { } sort)
         {
-            first = Property(b, first, 1, ",\"sort\":"u8);
-            if (!Items(b, sort, inner, s_sort))
+            first = Property(ref b, first, 1, ",\"sort\":"u8);
+            if (!WriteList<SortSpec, SortWriter>(ref b, sort, inner))
             {
                 return NoProperty;
             }
         }
         if (value.Include is { } include)
         {
-            first = Property(b, first, 2, ",\"include\":"u8);
-            if (!Items(b, include, inner, s_include))
+            first = Property(ref b, first, 2, ",\"include\":"u8);
+            if (!WriteList<IncludeSpec, IncludeWriter>(ref b, include, inner))
             {
                 return NoProperty;
             }
         }
         if (value.Select is { } select)
         {
-            first = Property(b, first, 3, ",\"select\":"u8);
-            if (!Items(b, select, inner, s_select))
+            first = Property(ref b, first, 3, ",\"select\":"u8);
+            if (!WriteList<string, StringWriter>(ref b, select, inner))
             {
                 return NoProperty;
             }
         }
-        first = Property(b, first, 4, ",\"limit\":"u8);
+        first = Property(ref b, first, 4, ",\"limit\":"u8);
         b.Number(value.Limit);
         b.Bytes(",\"offset\":"u8);
         b.Number(value.Offset);
@@ -239,7 +340,8 @@ internal static class QueryJsonFastPath
         return first;
     }
 
-    private static int Property(RawJsonBuilder b, int first, int index, ReadOnlySpan<byte> separatedName)
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static int Property(ref RawJsonBuilder b, int first, int index, ReadOnlySpan<byte> separatedName)
     {
         if (first == NoProperty)
         {
@@ -249,26 +351,107 @@ internal static class QueryJsonFastPath
         return first;
     }
 
-    private static bool Items<T>(RawJsonBuilder b, IReadOnlyList<T> items, int depth, Func<RawJsonBuilder, T, int, bool> write)
+    private interface IItemWriter<in T>
+    {
+        bool Write(ref RawJsonBuilder b, T item, int depth);
+    }
+
+    private readonly struct NodeWriter : IItemWriter<FilterNode>
+    {
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        public bool Write(ref RawJsonBuilder b, FilterNode item, int depth) => Node(ref b, item, depth);
+    }
+
+    private readonly struct SortWriter : IItemWriter<SortSpec>
+    {
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        public bool Write(ref RawJsonBuilder b, SortSpec item, int depth) => Sort(ref b, item, depth);
+    }
+
+    private readonly struct IncludeWriter : IItemWriter<IncludeSpec>
+    {
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        public bool Write(ref RawJsonBuilder b, IncludeSpec item, int depth) => Include(ref b, item, depth);
+    }
+
+    private readonly struct StringWriter : IItemWriter<string>
+    {
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        public bool Write(ref RawJsonBuilder b, string item, int depth) => b.String(item);
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static bool WriteList<T, TWriter>(ref RawJsonBuilder b, IReadOnlyList<T> items, int depth)
         where T : class
+        where TWriter : struct, IItemWriter<T>
     {
         if (!b.CanOpen(depth))
         {
             return false;
         }
         b.Byte((byte)'[');
+        var inner = depth + 1;
         var ok = items switch
         {
-            T[] array => Dense(b, (ReadOnlySpan<T>)array, depth + 1, write),
-            List<T> list when list.GetType() == typeof(List<T>) =>
-                Dense(b, (ReadOnlySpan<T>)CollectionsMarshal.AsSpan(list), depth + 1, write),
-            _ => IsSdkList(items) && Sequence(b, items, depth + 1, write),
+            T[] array => WriteDense<T, TWriter>(ref b, array, inner),
+            List<T> list when list.GetType() == typeof(List<T>) => WriteDense<T, TWriter>(ref b, CollectionsMarshal.AsSpan(list), inner),
+            _ => IsSdkList(items) && WriteSequence<T, TWriter>(ref b, items, inner),
         };
         if (!ok)
         {
             return false;
         }
         b.Byte((byte)']');
+        return true;
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static bool WriteDense<T, TWriter>(ref RawJsonBuilder b, ReadOnlySpan<T> items, int depth)
+        where T : class
+        where TWriter : struct, IItemWriter<T>
+    {
+        TWriter writer = default;
+        for (var i = 0; i < items.Length; i++)
+        {
+            if (i > 0)
+            {
+                b.Byte((byte)',');
+            }
+            var item = items[i];
+            if (item is null)
+            {
+                b.Null();
+            }
+            else if (!writer.Write(ref b, item, depth))
+            {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    private static bool WriteSequence<T, TWriter>(ref RawJsonBuilder b, IReadOnlyList<T> items, int depth)
+        where T : class
+        where TWriter : struct, IItemWriter<T>
+    {
+        TWriter writer = default;
+        var count = items.Count;
+        for (var i = 0; i < count; i++)
+        {
+            if (i > 0)
+            {
+                b.Byte((byte)',');
+            }
+            var item = items[i];
+            if (item is null)
+            {
+                b.Null();
+            }
+            else if (!writer.Write(ref b, item, depth))
+            {
+                return false;
+            }
+        }
         return true;
     }
 
@@ -294,58 +477,15 @@ internal static class QueryJsonFastPath
         return true;
     }
 
-    private static bool Dense<T>(RawJsonBuilder b, ReadOnlySpan<T> items, int depth, Func<RawJsonBuilder, T, int, bool> write)
-        where T : class
-    {
-        for (var i = 0; i < items.Length; i++)
-        {
-            if (!Item(b, items[i], i > 0, depth, write))
-            {
-                return false;
-            }
-        }
-        return true;
-    }
-
-    private static bool Sequence<T>(RawJsonBuilder b, IReadOnlyList<T> items, int depth, Func<RawJsonBuilder, T, int, bool> write)
-        where T : class
-    {
-        var count = items.Count;
-        for (var i = 0; i < count; i++)
-        {
-            if (!Item(b, items[i], i > 0, depth, write))
-            {
-                return false;
-            }
-        }
-        return true;
-    }
-
-    private static bool Item<T>(RawJsonBuilder b, T? item, bool comma, int depth, Func<RawJsonBuilder, T, int, bool> write)
-        where T : class
-    {
-        if (comma)
-        {
-            b.Byte((byte)',');
-        }
-        if (item is null)
-        {
-            b.Null();
-            return true;
-        }
-        return write(b, item, depth);
-    }
-
-    private static bool Node(RawJsonBuilder b, FilterNode node, int depth)
+    [MethodImpl(MethodImplOptions.AggressiveOptimization)]
+    private static bool Node(ref RawJsonBuilder b, FilterNode node, int depth)
     {
         var inner = depth + 1;
         if (!b.CanOpen(depth) || !b.CanSerialize(inner) || (uint)node.Op > (uint)FilterOperator.IsEmpty || node.Args is not null)
         {
             return false;
         }
-        b.Bytes("{\"op\":\""u8);
-        b.Bytes(OperatorName(node.Op));
-        b.Byte((byte)'"');
+        b.Bytes(OperatorPrefix(node.Op));
         if (node.Field is { } field)
         {
             b.Bytes(",\"field\":"u8);
@@ -357,7 +497,7 @@ internal static class QueryJsonFastPath
         if (node.Fields is { } fields)
         {
             b.Bytes(",\"fields\":"u8);
-            if (!Items(b, fields, inner, s_select))
+            if (!WriteList<string, StringWriter>(ref b, fields, inner))
             {
                 return false;
             }
@@ -365,7 +505,7 @@ internal static class QueryJsonFastPath
         if (node.Value is { } value)
         {
             b.Bytes(",\"value\":"u8);
-            if (!value.TryWriteRaw(b))
+            if (!value.TryWriteRaw(ref b))
             {
                 return false;
             }
@@ -373,7 +513,7 @@ internal static class QueryJsonFastPath
         if (node.Children is { } children)
         {
             b.Bytes(",\"children\":"u8);
-            if (!Items(b, children, inner, s_node))
+            if (!WriteList<FilterNode, NodeWriter>(ref b, children, inner))
             {
                 return false;
             }
@@ -389,7 +529,7 @@ internal static class QueryJsonFastPath
         if (node.RelationFilter is { } relationFilter)
         {
             b.Bytes(",\"relationFilter\":"u8);
-            if (!Node(b, relationFilter, inner))
+            if (!Node(ref b, relationFilter, inner))
             {
                 return false;
             }
@@ -398,27 +538,30 @@ internal static class QueryJsonFastPath
         return true;
     }
 
-    private static bool Sort(RawJsonBuilder b, SortSpec spec, int depth)
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static bool Sort(ref RawJsonBuilder b, SortSpec spec, int depth)
     {
         if (!b.CanOpen(depth) || !b.CanSerialize(depth + 1) || spec.Direction is not (SortDirection.Asc or SortDirection.Desc) || spec.Expr is not null)
         {
             return false;
         }
-        b.Byte((byte)'{');
         if (spec.Field is { } field)
         {
-            b.Bytes("\"field\":"u8);
+            b.Bytes("{\"field\":"u8);
             if (!b.String(field))
             {
                 return false;
             }
-            b.Byte((byte)',');
+            b.Bytes(spec.Direction == SortDirection.Asc ? ",\"direction\":\"Asc\"}"u8 : ",\"direction\":\"Desc\"}"u8);
         }
-        b.Bytes(spec.Direction == SortDirection.Asc ? "\"direction\":\"Asc\"}"u8 : "\"direction\":\"Desc\"}"u8);
+        else
+        {
+            b.Bytes(spec.Direction == SortDirection.Asc ? "{\"direction\":\"Asc\"}"u8 : "{\"direction\":\"Desc\"}"u8);
+        }
         return true;
     }
 
-    private static bool Include(RawJsonBuilder b, IncludeSpec spec, int depth)
+    private static bool Include(ref RawJsonBuilder b, IncludeSpec spec, int depth)
     {
         if (!b.CanOpen(depth))
         {
@@ -448,7 +591,7 @@ internal static class QueryJsonFastPath
         if (spec.Where is { } where)
         {
             b.Bytes(comma ? ",\"where\":"u8 : "\"where\":"u8);
-            if (!Node(b, where, inner))
+            if (!Node(ref b, where, inner))
             {
                 return false;
             }
@@ -457,7 +600,7 @@ internal static class QueryJsonFastPath
         if (spec.Sort is { } sort)
         {
             b.Bytes(comma ? ",\"sort\":"u8 : "\"sort\":"u8);
-            if (!Items(b, sort, inner, s_sort))
+            if (!WriteList<SortSpec, SortWriter>(ref b, sort, inner))
             {
                 return false;
             }
@@ -476,7 +619,7 @@ internal static class QueryJsonFastPath
         if (spec.Include is { } nested)
         {
             b.Bytes(comma ? ",\"include\":"u8 : "\"include\":"u8);
-            if (!Items(b, nested, inner, s_include))
+            if (!WriteList<IncludeSpec, IncludeWriter>(ref b, nested, inner))
             {
                 return false;
             }
@@ -485,29 +628,30 @@ internal static class QueryJsonFastPath
         return true;
     }
 
-    private static ReadOnlySpan<byte> OperatorName(FilterOperator op) => op switch
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static ReadOnlySpan<byte> OperatorPrefix(FilterOperator op) => op switch
     {
-        FilterOperator.Eq => "Eq"u8,
-        FilterOperator.Neq => "Neq"u8,
-        FilterOperator.Gt => "Gt"u8,
-        FilterOperator.Gte => "Gte"u8,
-        FilterOperator.Lt => "Lt"u8,
-        FilterOperator.Lte => "Lte"u8,
-        FilterOperator.In => "In"u8,
-        FilterOperator.Contains => "Contains"u8,
-        FilterOperator.StartsWith => "StartsWith"u8,
-        FilterOperator.EndsWith => "EndsWith"u8,
-        FilterOperator.IsNull => "IsNull"u8,
-        FilterOperator.And => "And"u8,
-        FilterOperator.Or => "Or"u8,
-        FilterOperator.Not => "Not"u8,
-        FilterOperator.Relation => "Relation"u8,
-        FilterOperator.NotIn => "NotIn"u8,
-        FilterOperator.IContains => "IContains"u8,
-        FilterOperator.ArrayContains => "ArrayContains"u8,
-        FilterOperator.Exists => "Exists"u8,
-        FilterOperator.Between => "Between"u8,
-        FilterOperator.IsEmpty => "IsEmpty"u8,
+        FilterOperator.Eq => "{\"op\":\"Eq\""u8,
+        FilterOperator.Neq => "{\"op\":\"Neq\""u8,
+        FilterOperator.Gt => "{\"op\":\"Gt\""u8,
+        FilterOperator.Gte => "{\"op\":\"Gte\""u8,
+        FilterOperator.Lt => "{\"op\":\"Lt\""u8,
+        FilterOperator.Lte => "{\"op\":\"Lte\""u8,
+        FilterOperator.In => "{\"op\":\"In\""u8,
+        FilterOperator.Contains => "{\"op\":\"Contains\""u8,
+        FilterOperator.StartsWith => "{\"op\":\"StartsWith\""u8,
+        FilterOperator.EndsWith => "{\"op\":\"EndsWith\""u8,
+        FilterOperator.IsNull => "{\"op\":\"IsNull\""u8,
+        FilterOperator.And => "{\"op\":\"And\""u8,
+        FilterOperator.Or => "{\"op\":\"Or\""u8,
+        FilterOperator.Not => "{\"op\":\"Not\""u8,
+        FilterOperator.Relation => "{\"op\":\"Relation\""u8,
+        FilterOperator.NotIn => "{\"op\":\"NotIn\""u8,
+        FilterOperator.IContains => "{\"op\":\"IContains\""u8,
+        FilterOperator.ArrayContains => "{\"op\":\"ArrayContains\""u8,
+        FilterOperator.Exists => "{\"op\":\"Exists\""u8,
+        FilterOperator.Between => "{\"op\":\"Between\""u8,
+        FilterOperator.IsEmpty => "{\"op\":\"IsEmpty\""u8,
         _ => throw new UnreachableException(),
     };
 }

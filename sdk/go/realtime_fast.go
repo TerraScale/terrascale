@@ -1,5 +1,12 @@
 package terrascale
 
+import (
+	"encoding/json"
+	"math"
+	"strconv"
+	"strings"
+)
+
 var rtEventKeys = [...]string{"eventType", "lastEventId", "seq", "hlc", "opId", "originNode", "database", "collection", "documentId", "document", "timestamp", "reason", "documentOmitted"}
 
 type rtStrings struct {
@@ -143,4 +150,168 @@ func rtDecodeDocument[T any](raw []byte, dst **T) bool {
 	}
 	*dst = doc
 	return true
+}
+
+type parsedEventID struct {
+	NodeID       string
+	RestoreEpoch int64
+	Seq          string
+	HLC          string
+}
+
+func parseEventID(eventID string) (parsedEventID, bool) {
+	text := eventID
+	if n := len(text); n == 0 || text[0] <= ' ' || text[0] >= 0x7f || text[n-1] <= ' ' || text[n-1] >= 0x7f {
+		text = strings.TrimFunc(eventID, rtIsJSSpace)
+	}
+	c3 := strings.LastIndexByte(text, ':')
+	if c3 < 0 {
+		if !rtDigits(text) {
+			return parsedEventID{}, false
+		}
+		return parsedEventID{Seq: text}, true
+	}
+	c2 := strings.LastIndexByte(text[:c3], ':')
+	if c2 < 0 {
+		seq, hlc := text[:c3], text[c3+1:]
+		if !rtDigits(seq) || !rtDigits(hlc) {
+			return parsedEventID{}, false
+		}
+		return parsedEventID{Seq: seq, HLC: hlc}, true
+	}
+	c1 := strings.LastIndexByte(text[:c2], ':')
+	if c1 < 0 {
+		return parsedEventID{}, false
+	}
+	nodeID, epoch, seq, hlc := text[:c1], text[c1+1:c2], text[c2+1:c3], text[c3+1:]
+	if nodeID == "" || !rtDigits(epoch) || !rtDigits(seq) || !rtDigits(hlc) {
+		return parsedEventID{}, false
+	}
+	return parsedEventID{NodeID: nodeID, RestoreEpoch: rtParseInt(epoch), Seq: seq, HLC: hlc}, true
+}
+
+func rtIsJSSpace(r rune) bool {
+	switch r {
+	case ' ', '\t', '\n', '\v', '\f', '\r':
+		return true
+	}
+	return r > 0x7f && isUnicodeSpace(r)
+}
+
+func rtDigits(s string) bool {
+	if s == "" {
+		return false
+	}
+	for i := 0; i < len(s); i++ {
+		if s[i] < '0' || s[i] > '9' {
+			return false
+		}
+	}
+	return true
+}
+
+func rtParseInt(s string) int64 {
+	if n, err := strconv.ParseInt(s, 10, 64); err == nil {
+		return n
+	}
+	f, err := strconv.ParseFloat(s, 64)
+	if err != nil || math.IsNaN(f) {
+		return 0
+	}
+	if f >= math.MaxInt64 {
+		return math.MaxInt64
+	}
+	if f <= math.MinInt64 {
+		return math.MinInt64
+	}
+	return int64(f)
+}
+
+func rtExactHLC(data []byte, raw json.RawMessage) string {
+	if hlc, ok := rtTopLevelHLC(data); ok {
+		return hlc
+	}
+	if len(raw) == 0 {
+		return "0"
+	}
+	switch raw[0] {
+	case 'n':
+		return "0"
+	case '"':
+		return rawString(raw)
+	case '{', '[':
+		return ""
+	}
+	return string(raw)
+}
+
+func rtTopLevelHLC(data []byte) (string, bool) {
+	depth := 0
+	for i := 0; i < len(data); {
+		switch data[i] {
+		case '"':
+			end := rtSkipString(data, i)
+			if end < 0 {
+				return "", false
+			}
+			if depth == 1 && end-i == 5 && data[i+1] == 'h' && data[i+2] == 'l' && data[i+3] == 'c' {
+				colon := rtSkipSpace(data, end)
+				if colon < len(data) && data[colon] == ':' {
+					return rtHLCValue(data, rtSkipSpace(data, colon+1))
+				}
+			}
+			i = end
+			continue
+		case '{', '[':
+			depth++
+		case '}', ']':
+			depth--
+		}
+		i++
+	}
+	return "", false
+}
+
+func rtSkipString(data []byte, from int) int {
+	for i := from + 1; i < len(data); i++ {
+		switch data[i] {
+		case '\\':
+			i++
+		case '"':
+			return i + 1
+		}
+	}
+	return -1
+}
+
+func rtHLCValue(data []byte, at int) (string, bool) {
+	quoted := at < len(data) && data[at] == '"'
+	start := at
+	if quoted {
+		start++
+	}
+	end := rtDigitsEnd(data, start)
+	if end == start || (quoted && (end >= len(data) || data[end] != '"')) {
+		return "", false
+	}
+	return string(data[start:end]), true
+}
+
+func rtSkipSpace(data []byte, i int) int {
+	for i < len(data) {
+		switch data[i] {
+		case ' ', '\t', '\n', '\r':
+			i++
+			continue
+		}
+		break
+	}
+	return i
+}
+
+func rtDigitsEnd(data []byte, i int) int {
+	for i < len(data) && data[i] >= '0' && data[i] <= '9' {
+		i++
+	}
+	return i
 }

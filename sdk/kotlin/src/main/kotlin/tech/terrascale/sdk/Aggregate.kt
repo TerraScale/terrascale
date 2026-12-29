@@ -103,6 +103,81 @@ private fun aggregateOptionIgnored(message: String): TerraScaleError = TerraScal
     message = message,
 )
 
+internal fun buildAggregateBodyText(options: AggregateOptions?): String {
+    if (options == null) {
+        return "{}"
+    }
+    val sb = StringBuilder(96)
+    sb.append('{')
+    var first = true
+    if (options.where != null) {
+        first = false
+        sb.append("\"where\":")
+        options.where.writeCanonicalJson(sb)
+    }
+    if (options.groupBy != null) {
+        if (!first) {
+            sb.append(',')
+        }
+        first = false
+        sb.append("\"groupBy\":[")
+        var i = 0
+        val size = options.groupBy.size
+        while (i < size) {
+            if (i > 0) {
+                sb.append(',')
+            }
+            appendJsonString(sb, options.groupBy[i])
+            i++
+        }
+        sb.append(']')
+    }
+    if (options.metrics != null) {
+        if (!first) {
+            sb.append(',')
+        }
+        first = false
+        sb.append("\"metrics\":[")
+        var i = 0
+        val size = options.metrics.size
+        while (i < size) {
+            if (i > 0) {
+                sb.append(',')
+            }
+            val metric = options.metrics[i]
+            sb.append("{\"as\":")
+            appendJsonString(sb, metric.alias)
+            sb.append(",\"function\":\"")
+            sb.append(metric.function.wireValue)
+            sb.append('"')
+            if (metric.field != null) {
+                sb.append(",\"field\":")
+                appendJsonString(sb, metric.field)
+            }
+            sb.append('}')
+            i++
+        }
+        sb.append(']')
+    }
+    if (options.explain) {
+        if (!first) {
+            sb.append(',')
+        }
+        first = false
+        sb.append("\"explain\":true")
+    }
+    if (options.numbers != null) {
+        if (!first) {
+            sb.append(',')
+        }
+        sb.append("\"numbers\":\"")
+        sb.append(options.numbers.wireValue)
+        sb.append('"')
+    }
+    sb.append('}')
+    return sb.toString()
+}
+
 internal fun buildAggregateBody(options: AggregateOptions?): JsonObject {
     val entries = LinkedHashMap<String, JsonElement>()
     if (options == null) {

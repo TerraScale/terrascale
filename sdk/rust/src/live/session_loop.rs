@@ -6,7 +6,7 @@ use std::time::Duration;
 
 use super::session::{SessionInner, SessionShared};
 use super::store::DeltaOutcome;
-use super::wire::{parse_frame, parse_wire_error, LiveWatermark, LiveWireError, WireDelta, WireFrame};
+use super::wire::{cuts_of, parse_agg_fast, parse_raw_frame, parse_watermark, parse_wire_error, FastAggFrame, LiveWatermark, LiveWireError, OneOrMany, RawWireFrame, WireDelta};
 use super::{LiveQueryKind, LiveStatus};
 use crate::error::{ErrorKind, SdkError, DIGEST_MISMATCH, EVENT_TOO_LARGE};
 use crate::handler::Reply;
@@ -118,12 +118,31 @@ impl SessionInner {
         self.refresh_where(|store| valid.contains(&store.id));
     }
 
+    pub(crate) fn materialize_watermark(&mut self) {
+        if !self.watermark_dirty {
+            return;
+        }
+        self.watermark_dirty = false;
+        if let Some(parsed) = parse_watermark(&self.pending_w_raw) {
+            let wm = Arc::new(parsed);
+            self.watermark = Some(wm.clone());
+            for entry in self.entries.values_mut() {
+                if entry.store.at_dirty {
+                    entry.store.set_at_and_position(&wm);
+                }
+            }
+        }
+    }
+
     pub(crate) fn event(&mut self, sse: EventRef<'_>, delivered: bool, retry: Option<Duration>) -> Option<Outcome> {
         match sse.event {
             "live" => {
-                let resync = match parse_frame(sse.data) {
-                    Some(frame) => self.apply(frame),
-                    None => self.entries.keys().cloned().collect(),
+                let resync = if let Some(fast) = parse_agg_fast(sse.data) {
+                    self.apply_agg_fast(fast)
+                } else if let Some(frame) = parse_raw_frame(sse.data) {
+                    self.apply_raw(frame)
+                } else {
+                    self.entries.keys().cloned().collect()
                 };
                 if resync.is_empty() {
                     return None;
@@ -167,22 +186,83 @@ impl SessionInner {
         }
     }
 
-    pub(crate) fn apply(&mut self, frame: WireFrame<'_>) -> Vec<String> {
-        let WireFrame { w, c, sid, q } = frame;
-        let watermark = Arc::new(w);
-        let cuts: Option<HashMap<String, Arc<LiveWatermark>>> = if c.is_empty() {
-            None
-        } else {
-            Some(c.into_iter().map(|(alias, cut)| (alias, Arc::new(cut))).collect())
+    fn apply_agg_fast(&mut self, fast: FastAggFrame<'_>) -> Vec<String> {
+        let Some(entry) = self.entries.get_mut(fast.query) else {
+            return Vec::new();
         };
-        let position_of = |name: &str| match &cuts {
-            Some(map) => map.get(name).unwrap_or(&watermark),
-            None => &watermark,
+        if entry.invalid.is_some() {
+            return Vec::new();
+        }
+        let immediate = !self.writes.pending.is_empty();
+        let watermark = if immediate {
+            let Some(wm) = parse_watermark(fast.w_raw).map(Arc::new) else {
+                return vec![fast.query.to_owned()];
+            };
+            self.watermark = Some(wm.clone());
+            self.watermark_dirty = false;
+            Some(wm)
+        } else {
+            self.pending_w_raw.clear();
+            self.pending_w_raw.push_str(fast.w_raw);
+            self.watermark_dirty = true;
+            None
+        };
+        self.status = LiveStatus::Live;
+        self.error = None;
+        if entry.store.apply_agg_fast(fast.reset, fast.agg_raw, watermark.as_ref()) == DeltaOutcome::Resync {
+            return vec![fast.query.to_owned()];
+        }
+        entry.resume = true;
+        entry.store.set_status(LiveStatus::Live, None);
+        entry.store.needs_publish = true;
+        if let Some(wm) = watermark.as_ref() {
+            entry.store.set_position(wm);
+        }
+        let applied_id = entry.store.id;
+        if self.entries.len() > 1 {
+            for entry in self.entries.values_mut() {
+                if entry.invalid.is_some() || entry.store.id == applied_id || !entry.store.is_healthy() {
+                    continue;
+                }
+                match watermark.as_ref() {
+                    Some(wm) => {
+                        entry.store.set_position(wm);
+                    }
+                    None => entry.store.at_dirty = true,
+                }
+            }
+        }
+        self.settle();
+        Vec::new()
+    }
+
+    pub(crate) fn apply_raw(&mut self, frame: RawWireFrame<'_>) -> Vec<String> {
+        let RawWireFrame { w_raw, c, sid, q } = frame;
+        let has_cuts = c.is_some_and(|raw| raw.get().starts_with('{'));
+        let immediate = has_cuts || !self.writes.pending.is_empty();
+        let (watermark, cuts) = if immediate {
+            let Some(wm) = parse_watermark(w_raw) else {
+                return self.entries.keys().cloned().collect();
+            };
+            let cuts: Option<HashMap<String, Arc<LiveWatermark>>> = if has_cuts {
+                let map = cuts_of(&wm, c);
+                if map.is_empty() { None } else { Some(map.into_iter().map(|(alias, cut)| (alias, Arc::new(cut))).collect()) }
+            } else {
+                None
+            };
+            let wm = Arc::new(wm);
+            self.watermark = Some(wm.clone());
+            self.watermark_dirty = false;
+            (Some(wm), cuts)
+        } else {
+            self.pending_w_raw.clear();
+            self.pending_w_raw.push_str(w_raw);
+            self.watermark_dirty = true;
+            (None, None)
         };
         if sid.is_some() {
             self.sid = sid;
         }
-        self.watermark = Some(watermark.clone());
         self.status = LiveStatus::Live;
         self.error = None;
         let mut resync = Vec::new();
@@ -191,19 +271,23 @@ impl SessionInner {
         let mut applied_inline = [0u64; 16];
         let mut applied_overflow: Option<HashSet<u64>> = None;
         let mut disable_verify = false;
-        for (name, delta) in q {
+        let mut apply_one = |name: crate::text::Text<'_>, delta: Option<WireDelta<'_>>| {
             let Some(entry) = self.entries.get_mut(name.as_str()) else {
-                continue;
+                return;
             };
             if entry.invalid.is_some() {
-                continue;
+                return;
             }
-            let position = position_of(name.as_str());
+            let position = match (&cuts, &watermark) {
+                (Some(map), Some(wm)) => Some(map.get(name.as_str()).unwrap_or(wm)),
+                (None, Some(wm)) => Some(wm),
+                _ => None,
+            };
             let expected = delta.as_ref().and_then(WireDelta::digest);
             let reset = delta.as_ref().is_some_and(WireDelta::is_reset);
-            if entry.store.apply_delta(delta, position) == DeltaOutcome::Resync {
+            if entry.store.apply_delta_opt(delta, position) == DeltaOutcome::Resync {
                 resync.push(name.0.into_owned());
-                continue;
+                return;
             }
             let unchecked = !self.verify || entry.store.kind == LiveQueryKind::Aggregate;
             let mismatch = !unchecked && expected.is_some_and(|expected| entry.store.compute_digest() != expected);
@@ -213,13 +297,15 @@ impl SessionInner {
                 let error = SdkError::new(ErrorKind::Parse, DIGEST_MISMATCH, "Live query digest mismatch. Resyncing.", None);
                 entry.store.set_status(LiveStatus::Reconnecting, Some(error));
                 resync.push(name.0.into_owned());
-                continue;
+                return;
             }
             disable_verify |= mismatch;
             entry.resume = true;
             entry.store.set_status(LiveStatus::Live, None);
             entry.store.needs_publish = true;
-            entry.store.set_position(position);
+            if let Some(position) = position {
+                entry.store.set_position(position);
+            }
             if single {
                 applied_count = 1;
             } else if let Some(slot) = applied_inline.get_mut(applied_count) {
@@ -227,6 +313,16 @@ impl SessionInner {
                 applied_count += 1;
             } else {
                 applied_overflow.get_or_insert_default().insert(entry.store.id);
+            }
+        };
+        if let Some(deltas) = q {
+            match deltas {
+                OneOrMany::One((name, delta)) => apply_one(name, delta),
+                OneOrMany::Many(items) => {
+                    for (name, delta) in items {
+                        apply_one(name, delta);
+                    }
+                }
             }
         }
         if disable_verify {
@@ -241,7 +337,15 @@ impl SessionInner {
                 if entry.invalid.is_some() || seen || !entry.store.is_healthy() {
                     continue;
                 }
-                entry.store.set_position(position_of(name));
+                match (&cuts, &watermark) {
+                    (Some(map), Some(wm)) => {
+                        entry.store.set_position(map.get(name).unwrap_or(wm));
+                    }
+                    (None, Some(wm)) => {
+                        entry.store.set_position(wm);
+                    }
+                    _ => entry.store.at_dirty = true,
+                }
             }
         }
         self.settle();
@@ -249,6 +353,7 @@ impl SessionInner {
     }
 
     pub(crate) fn flush(&mut self) {
+        self.materialize_watermark();
         for entry in self.entries.values_mut() {
             if entry.store.needs_publish {
                 entry.store.publish();

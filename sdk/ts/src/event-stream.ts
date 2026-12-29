@@ -103,6 +103,7 @@ export function openEventChunks(
     return { kind: 'dropped', error: callbackError('The response body could not be read', cause) };
   }
   const parser = new SseParser(maxEventBytes);
+  const events: ServerSentEvent[] = [];
   const cancel = (): void => {
     reader.cancel().catch(() => undefined);
   };
@@ -111,7 +112,7 @@ export function openEventChunks(
   let closed = false;
   let pendingDone = false;
   let pendingOverflow = false;
-  let lastActivityAt = Date.now();
+  let lastActivityAt = idleMs !== null ? Date.now() : 0;
   let timer: ReturnType<typeof setTimeout> | undefined;
   const armIdleTimer = (delayMs: number): void => {
     timer = setTimeout(() => {
@@ -165,8 +166,15 @@ export function openEventChunks(
         if (idleMs !== null) {
           lastActivityAt = Date.now();
         }
-        onChunk?.();
-        const events = chunk.done ? parser.flush() : parser.push(chunk.value);
+        if (onChunk !== undefined) {
+          onChunk();
+        }
+        events.length = 0;
+        if (chunk.done) {
+          parser.flushInto(events);
+        } else {
+          parser.pushInto(chunk.value, events);
+        }
         if (events.length > 0) {
           pendingOverflow = parser.overflowed;
           pendingDone = chunk.done;
@@ -185,7 +193,9 @@ export function openEventChunks(
         return;
       }
       closed = true;
-      clearTimeout(timer);
+      if (timer !== undefined) {
+        clearTimeout(timer);
+      }
       signal.removeEventListener('abort', cancel);
       release();
       await reader.cancel().catch(() => undefined);
@@ -201,6 +211,7 @@ export async function consumeEventStream<TStop>(
   maxEventBytes: number,
   onEvent: (sse: ServerSentEvent) => TStop | null,
   onChunk?: () => void,
+  onChunkEnd?: () => void,
 ): Promise<StreamConsumeResult<TStop>> {
   const stream = openEventChunks(opened, signal, idleMs, label, maxEventBytes, onChunk);
   if ('kind' in stream) {
@@ -215,11 +226,17 @@ export async function consumeEventStream<TStop>(
       for (let index = 0; index < step.length; index++) {
         const stop = onEvent(step[index] as ServerSentEvent);
         if (stop !== null) {
+          if (onChunkEnd !== undefined) {
+            onChunkEnd();
+          }
           return { kind: 'stopped', value: stop };
         }
         if (signal.aborted) {
           return ABORTED;
         }
+      }
+      if (onChunkEnd !== undefined) {
+        onChunkEnd();
       }
     }
   } finally {

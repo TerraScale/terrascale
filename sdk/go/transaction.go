@@ -5,6 +5,11 @@ import (
 	"encoding/json"
 )
 
+const (
+	MaxPreparedTransactionOps   = 250
+	MaxPreparedTransactionBytes = 2 << 20
+)
+
 type TransactionExecutor func(ctx context.Context, req TransactionRequest) (*TransactionResponse, error)
 
 type TxCreateOptions struct {
@@ -12,13 +17,20 @@ type TxCreateOptions struct {
 }
 
 type TxUpdateOptions struct {
-	Unset []string
+	IfUpdatedAt string
+	Unset       []string
+}
+
+type TxDeleteOptions struct {
+	IfUpdatedAt string
+	IfExists    bool
 }
 
 type TransactionBuilder struct {
-	exec TransactionExecutor
-	ops  []TransactionOperation
-	err  *SdkError
+	exec            TransactionExecutor
+	ops             []TransactionOperation
+	returnDocuments *bool
+	err             *SdkError
 }
 
 func NewTransactionBuilder(exec TransactionExecutor) *TransactionBuilder {
@@ -43,6 +55,9 @@ func (b *TransactionBuilder) ValidationError() error {
 }
 
 func (b *TransactionBuilder) Create(collection string, data any, opts *TxCreateOptions) *TransactionBuilder {
+	if collection == "" {
+		return b.reject(validationError("Transaction operation collection must not be empty."))
+	}
 	id := ""
 	if opts != nil {
 		id = opts.ID
@@ -51,9 +66,17 @@ func (b *TransactionBuilder) Create(collection string, data any, opts *TxCreateO
 }
 
 func (b *TransactionBuilder) Update(collection, id string, data Patch, opts *TxUpdateOptions) *TransactionBuilder {
+	if collection == "" {
+		return b.reject(validationError("Transaction operation collection must not be empty."))
+	}
+	if id == "" {
+		return b.reject(validationError("Transaction operation id must not be empty."))
+	}
 	var unset []string
+	ifUpdatedAt := ""
 	if opts != nil {
 		unset = opts.Unset
+		ifUpdatedAt = opts.IfUpdatedAt
 	}
 	merged, err := MergeUnsetPatch(data, unset)
 	if err != nil {
@@ -63,19 +86,46 @@ func (b *TransactionBuilder) Update(collection, id string, data Patch, opts *TxU
 	if err != nil {
 		return b.reject(err)
 	}
-	return b.push(TxUpdate, collection, id, json.RawMessage(body))
+	return b.push(TxUpdate, collection, id, json.RawMessage(body), false, ifUpdatedAt)
 }
 
 func (b *TransactionBuilder) Upsert(collection, id string, data any) *TransactionBuilder {
+	if collection == "" {
+		return b.reject(validationError("Transaction operation collection must not be empty."))
+	}
+	if id == "" {
+		return b.reject(validationError("Transaction operation id must not be empty."))
+	}
 	return b.pushDocument(TxUpsert, collection, id, data)
 }
 
-func (b *TransactionBuilder) Delete(collection, id string) *TransactionBuilder {
-	return b.push(TxDelete, collection, id, nil)
+func (b *TransactionBuilder) Delete(collection, id string, opts ...TxDeleteOptions) *TransactionBuilder {
+	if collection == "" {
+		return b.reject(validationError("Transaction operation collection must not be empty."))
+	}
+	if id == "" {
+		return b.reject(validationError("Transaction operation id must not be empty."))
+	}
+	ifExists := false
+	ifUpdatedAt := ""
+	if len(opts) > 0 {
+		ifExists = opts[0].IfExists
+		ifUpdatedAt = opts[0].IfUpdatedAt
+	}
+	return b.push(TxDelete, collection, id, nil, ifExists, ifUpdatedAt)
+}
+
+func (b *TransactionBuilder) ReturnDocuments(enabled bool) *TransactionBuilder {
+	b.returnDocuments = Bool(enabled)
+	return b
 }
 
 func (b *TransactionBuilder) ToRequest() TransactionRequest {
-	return TransactionRequest{Operations: b.Operations()}
+	req := TransactionRequest{Operations: b.Operations()}
+	if b.returnDocuments != nil {
+		req.ReturnDocuments = Bool(*b.returnDocuments)
+	}
+	return req
 }
 
 func (b *TransactionBuilder) Commit(ctx context.Context) (*TransactionResponse, error) {
@@ -104,11 +154,17 @@ func (b *TransactionBuilder) pushDocument(op TransactionOpKind, collection, id s
 	if err != nil {
 		return b.reject(err)
 	}
-	return b.push(op, collection, id, json.RawMessage(body))
+	return b.push(op, collection, id, json.RawMessage(body), false, "")
 }
 
-func (b *TransactionBuilder) push(op TransactionOpKind, collection, id string, data json.RawMessage) *TransactionBuilder {
-	entry := TransactionOperation{Op: op, Collection: collection, ID: id}
+func (b *TransactionBuilder) push(op TransactionOpKind, collection, id string, data json.RawMessage, ifExists bool, ifUpdatedAt string) *TransactionBuilder {
+	entry := TransactionOperation{
+		Op:          op,
+		Collection:  collection,
+		ID:          id,
+		IfExists:    ifExists,
+		IfUpdatedAt: ifUpdatedAt,
+	}
 	if data != nil {
 		entry.Data = data
 	}
@@ -132,5 +188,56 @@ func (b *TransactionBuilder) Enqueue(queue string, body any, opts *SendOptions) 
 	if err != nil {
 		return b.reject(err)
 	}
-	return b.push(TxEnqueue, queue, "", json.RawMessage(data))
+	return b.push(TxEnqueue, queue, "", json.RawMessage(data), false, "")
+}
+
+func prepareTransactionBody(req TransactionRequest) TransactionRequest {
+	return TransactionRequest{
+		ReturnDocuments: req.ReturnDocuments,
+		Operations:      []TransactionOperation{},
+		Prepare:         req.Operations,
+	}
+}
+
+func canRecoverTransaction(req TransactionRequest) bool {
+	if len(req.Operations) == 0 || len(req.Operations) > MaxPreparedTransactionOps {
+		return false
+	}
+	for i := range req.Operations {
+		op := &req.Operations[i]
+		if op.Op != TxUpsert || op.ID == "" || op.IfUpdatedAt != "" {
+			return false
+		}
+	}
+	body, err := marshalJSON(prepareTransactionBody(req))
+	if err != nil {
+		return false
+	}
+	return len(body) <= MaxPreparedTransactionBytes
+}
+
+func confirmTransaction(req TransactionRequest, resp *TransactionResponse) error {
+	if resp == nil || (resp.Committed != nil && !*resp.Committed) || len(resp.Results) != len(req.Operations) {
+		return invalidReceiptError()
+	}
+	for i := range req.Operations {
+		op := &req.Operations[i]
+		item := &resp.Results[i]
+		if item.Op != op.Op || item.Collection != op.Collection || item.ID == "" {
+			return invalidReceiptError()
+		}
+		if op.ID != "" && op.ID != item.ID {
+			return invalidReceiptError()
+		}
+		if item.Missing && (op.Op != TxDelete || !op.IfExists) {
+			return invalidReceiptError()
+		}
+	}
+	return nil
+}
+
+func invalidReceiptError() *SdkError {
+	err := NewSdkError(KindParse, "invalid_response", "Transaction receipt does not match the operations.", 0, nil)
+	err.OutcomeUnknown = true
+	return err
 }

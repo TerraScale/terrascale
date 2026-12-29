@@ -261,10 +261,13 @@ export class LiveConnection {
       maxEventBytes,
       (sse) => {
         retryMs = sse.retry ?? retryMs;
-        return this.#frames.event(sse.event, sse.data, retryMs);
+        return this.#frames.eventBatched(sse.event, sse.data, retryMs);
       },
       () => {
         this.#activeAt = Date.now();
+      },
+      () => {
+        this.#frames.flush();
       },
     );
     switch (end.kind) {

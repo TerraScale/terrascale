@@ -185,6 +185,31 @@ def unwrap_items(raw: Any) -> list[dict[str, Any]]:
 
 
 class CollectionPaths:
+    __slots__ = (
+        "project_id",
+        "database",
+        "name",
+        "collections_path",
+        "live_path",
+        "base_path",
+        "documents_path",
+        "documents_prefix",
+        "query_path",
+        "bulk_insert_path",
+        "bulk_update_path",
+        "bulk_delete_path",
+        "aggregate_path",
+        "search_path",
+        "vector_search_path",
+        "count_path",
+        "fields_path",
+        "fields_prefix",
+        "relations_path",
+        "relations_prefix",
+        "indexes_path",
+        "indexes_prefix",
+    )
+
     def __init__(self, project_id: str | None, database: str, name: str) -> None:
         self.project_id = project_id or ""
         self.database = database
@@ -194,6 +219,7 @@ class CollectionPaths:
         self.live_path = append_static(db_path, "/live")
         self.base_path = append_segment(self.collections_path, name)
         self.documents_path = append_static(self.base_path, "/documents")
+        self.documents_prefix = f"{self.documents_path}/"
         self.query_path = append_static(self.base_path, "/query")
         self.bulk_insert_path = append_static(self.base_path, "/bulk/insert")
         self.bulk_update_path = append_static(self.base_path, "/bulk/update")
@@ -203,5 +229,8 @@ class CollectionPaths:
         self.vector_search_path = append_static(self.base_path, "/vector-search")
         self.count_path = append_static(self.base_path, "/count")
         self.fields_path = append_static(self.base_path, "/fields")
+        self.fields_prefix = f"{self.fields_path}/"
         self.relations_path = append_static(self.base_path, "/relations")
+        self.relations_prefix = f"{self.relations_path}/"
         self.indexes_path = append_static(self.base_path, "/indexes")
+        self.indexes_prefix = f"{self.indexes_path}/"

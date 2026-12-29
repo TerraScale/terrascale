@@ -17,6 +17,10 @@ func (b *BillingClient) Plans(ctx context.Context) ([]BillingPlan, error) {
 	return fetchItems[BillingPlan](ctx, b.t, &call{method: http.MethodGet, path: "/billing/plans"})
 }
 
+func (b *BillingClient) ListProviders(ctx context.Context) ([]PaymentProviderInfo, error) {
+	return fetchItems[PaymentProviderInfo](ctx, b.t, &call{method: http.MethodGet, path: "/billing/providers"})
+}
+
 func (b *BillingClient) Subscription(ctx context.Context) (*BillingSubscription, error) {
 	return fetchJSON[BillingSubscription](ctx, b.t, &call{method: http.MethodGet, path: "/billing/subscription"})
 }
@@ -41,10 +45,42 @@ func (b *BillingClient) GetAccountUsage(ctx context.Context) (*AccountUsage, err
 	return fetchJSON[AccountUsage](ctx, b.t, &call{method: http.MethodGet, path: "/billing/usage"})
 }
 
+func (b *BillingClient) UsageForCurrentProject(ctx context.Context) (*ProjectUsage, error) {
+	return fetchJSON[ProjectUsage](ctx, b.t, &call{method: http.MethodGet, path: "/usage"})
+}
+
 func (b *BillingClient) Usage(ctx context.Context, projectID string) (*ProjectUsage, error) {
 	path, err := scopedPath(projectID, "usage")
 	if err != nil {
 		return nil, err
 	}
 	return fetchJSON[ProjectUsage](ctx, b.t, &call{method: http.MethodGet, path: path})
+}
+
+func (b *BillingClient) ListProjectPlanOverrides(ctx context.Context) ([]ProjectPlanOverrideInfo, error) {
+	return fetchItems[ProjectPlanOverrideInfo](ctx, b.t, &call{method: http.MethodGet, path: "/billing/project-plans"})
+}
+
+func (b *BillingClient) GetProjectPlanOverride(ctx context.Context, projectID string) (*ProjectPlanOverrideInfo, error) {
+	path, err := pathOf("billing", "project-plans", projectID)
+	if err != nil {
+		return nil, err
+	}
+	return fetchJSON[ProjectPlanOverrideInfo](ctx, b.t, &call{method: http.MethodGet, path: path})
+}
+
+func (b *BillingClient) SetProjectPlanOverride(ctx context.Context, projectID string, req SetProjectPlanRequest) (*ProjectPlanOverrideInfo, error) {
+	path, err := pathOf("billing", "project-plans", projectID)
+	if err != nil {
+		return nil, err
+	}
+	return fetchJSON[ProjectPlanOverrideInfo](ctx, b.t, &call{method: http.MethodPut, path: path, json: &req, idem: true})
+}
+
+func (b *BillingClient) ClearProjectPlanOverride(ctx context.Context, projectID string) error {
+	path, err := pathOf("billing", "project-plans", projectID)
+	if err != nil {
+		return err
+	}
+	return b.t.do(ctx, &call{method: http.MethodDelete, path: path, idem: true}, nil)
 }

@@ -44,15 +44,135 @@ type FilterNode struct {
 	RelationName   string
 	RelationFilter *FilterNode
 	Args           []Expr
+	invalidErr     error
+}
+
+func (n FilterNode) Validate() error {
+	if n.invalidErr != nil {
+		return n.invalidErr
+	}
+	for i := range n.Args {
+		if err := n.Args[i].Validate(); err != nil {
+			return err
+		}
+	}
+	for i := range n.Children {
+		if err := n.Children[i].Validate(); err != nil {
+			return err
+		}
+	}
+	if n.RelationFilter != nil {
+		return n.RelationFilter.Validate()
+	}
+	return nil
 }
 
 func (n FilterNode) MarshalJSON() ([]byte, error) {
 	return n.AppendJSON(make([]byte, 0, 64))
 }
 
-func (n *FilterNode) AppendJSON(b []byte) ([]byte, error) {
+func appendSmallInt(b []byte, v int64) []byte {
+	if uint64(v) < 10 {
+		return append(b, byte('0'+v))
+	}
+	if uint64(v) < 100 {
+		return append(b, byte('0'+v/10), byte('0'+v%10))
+	}
+	return appendSmallIntSlow(b, v)
+}
+
+func appendSmallIntSlow(b []byte, v int64) []byte {
+	return strconv.AppendInt(b, v, 10)
+}
+
+func appendFilterOpStart(b []byte, op FilterOp) []byte {
+	if op == OpEq {
+		return append(b, `{"op":"Eq"`...)
+	}
+	if op == OpGte {
+		return append(b, `{"op":"Gte"`...)
+	}
+	return appendFilterOpStartSlow(b, op)
+}
+
+func appendFilterOpStartSlow(b []byte, op FilterOp) []byte {
+	switch op {
+	case OpLt:
+		return append(b, `{"op":"Lt"`...)
+	case OpIsNull:
+		return append(b, `{"op":"IsNull"`...)
+	case OpAnd:
+		return append(b, `{"op":"And"`...)
+	case OpNeq:
+		return append(b, `{"op":"Neq"`...)
+	case OpGt:
+		return append(b, `{"op":"Gt"`...)
+	case OpLte:
+		return append(b, `{"op":"Lte"`...)
+	case OpOr:
+		return append(b, `{"op":"Or"`...)
+	case OpNot:
+		return append(b, `{"op":"Not"`...)
+	case OpIn:
+		return append(b, `{"op":"In"`...)
+	case OpNotIn:
+		return append(b, `{"op":"NotIn"`...)
+	case OpContains:
+		return append(b, `{"op":"Contains"`...)
+	case OpIContains:
+		return append(b, `{"op":"IContains"`...)
+	case OpStartsWith:
+		return append(b, `{"op":"StartsWith"`...)
+	case OpEndsWith:
+		return append(b, `{"op":"EndsWith"`...)
+	case OpArrayContains:
+		return append(b, `{"op":"ArrayContains"`...)
+	case OpExists:
+		return append(b, `{"op":"Exists"`...)
+	case OpRelation:
+		return append(b, `{"op":"Relation"`...)
+	}
 	b = append(b, `{"op":`...)
-	b = appendJSONString(b, string(n.Op))
+	return appendJSONString(b, string(op))
+}
+
+func (n *FilterNode) AppendJSON(b []byte) ([]byte, error) {
+	if n.invalidErr != nil {
+		return nil, n.invalidErr
+	}
+	if n.Fields == nil && n.Args == nil && n.Children == nil && n.RelationName == "" && n.RelationFilter == nil {
+		b = appendFilterOpStart(b, n.Op)
+		if n.Field != "" {
+			b = append(b, `,"field":`...)
+			b = appendJSONString(b, n.Field)
+		}
+		if n.HasValue || n.Value != nil {
+			b = append(b, `,"value":`...)
+			switch x := n.Value.(type) {
+			case string:
+				b = appendJSONString(b, x)
+			case int:
+				b = appendSmallInt(b, int64(x))
+			case bool:
+				if x {
+					b = append(b, "true"...)
+				} else {
+					b = append(b, "false"...)
+				}
+			case int64:
+				b = appendSmallInt(b, x)
+			case nil:
+				b = append(b, "null"...)
+			default:
+				var err error
+				if b, err = appendJSONValueSlow(b, n.Value); err != nil {
+					return nil, err
+				}
+			}
+		}
+		return append(b, '}'), nil
+	}
+	b = appendFilterOpStart(b, n.Op)
 	if n.Field != "" {
 		b = append(b, `,"field":`...)
 		b = appendJSONString(b, n.Field)
@@ -121,13 +241,13 @@ type filterNodeWire struct {
 
 func (n *FilterNode) UnmarshalJSON(data []byte) error {
 	var w filterNodeWire
-	if err := json.Unmarshal(data, &w); err != nil {
+	if err := unmarshalExact(data, &w); err != nil {
 		return err
 	}
 	*n = FilterNode{Op: w.Op, Field: w.Field, Fields: w.Fields, Children: w.Children, RelationName: w.RelationName, RelationFilter: w.RelationFilter, Args: w.Args}
 	if len(w.Value) > 0 {
 		n.HasValue = true
-		if err := json.Unmarshal(w.Value, &n.Value); err != nil {
+		if err := unmarshalExact(w.Value, &n.Value); err != nil {
 			return err
 		}
 	}
@@ -138,14 +258,25 @@ var errUnsupportedNumber = errors.New("terrascale: NaN and Inf cannot be encoded
 
 func appendJSONValue(b []byte, v any) ([]byte, error) {
 	switch x := v.(type) {
-	case nil:
-		return append(b, "null"...), nil
 	case string:
 		return appendJSONString(b, x), nil
-	case bool:
-		return strconv.AppendBool(b, x), nil
 	case int:
-		return strconv.AppendInt(b, int64(x), 10), nil
+		return appendSmallInt(b, int64(x)), nil
+	case bool:
+		if x {
+			return append(b, "true"...), nil
+		}
+		return append(b, "false"...), nil
+	case int64:
+		return appendSmallInt(b, x), nil
+	case nil:
+		return append(b, "null"...), nil
+	}
+	return appendJSONValueSlow(b, v)
+}
+
+func appendJSONValueSlow(b []byte, v any) ([]byte, error) {
+	switch x := v.(type) {
 	case int8:
 		return strconv.AppendInt(b, int64(x), 10), nil
 	case int16:
@@ -245,10 +376,36 @@ func appendJSONFloat(b []byte, f float64, bits int) ([]byte, error) {
 
 const hexDigits = "0123456789abcdef"
 
+var jsonSafeChar = [256]byte{
+	' ': 1, '!': 1, '#': 1, '$': 1, '%': 1, '&': 1, '\'': 1, '(': 1,
+	')': 1, '*': 1, '+': 1, ',': 1, '-': 1, '.': 1, '/': 1,
+	'0': 1, '1': 1, '2': 1, '3': 1, '4': 1, '5': 1, '6': 1, '7': 1, '8': 1, '9': 1,
+	':': 1, ';': 1, '<': 1, '=': 1, '>': 1, '?': 1, '@': 1,
+	'A': 1, 'B': 1, 'C': 1, 'D': 1, 'E': 1, 'F': 1, 'G': 1, 'H': 1, 'I': 1, 'J': 1,
+	'K': 1, 'L': 1, 'M': 1, 'N': 1, 'O': 1, 'P': 1, 'Q': 1, 'R': 1, 'S': 1, 'T': 1,
+	'U': 1, 'V': 1, 'W': 1, 'X': 1, 'Y': 1, 'Z': 1,
+	'[': 1, ']': 1, '^': 1, '_': 1, '`': 1,
+	'a': 1, 'b': 1, 'c': 1, 'd': 1, 'e': 1, 'f': 1, 'g': 1, 'h': 1, 'i': 1, 'j': 1,
+	'k': 1, 'l': 1, 'm': 1, 'n': 1, 'o': 1, 'p': 1, 'q': 1, 'r': 1, 's': 1, 't': 1,
+	'u': 1, 'v': 1, 'w': 1, 'x': 1, 'y': 1, 'z': 1,
+	'{': 1, '|': 1, '}': 1, '~': 1, 0x7f: 1,
+}
+
 func appendJSONString(b []byte, s string) []byte {
+	for i := 0; i < len(s); i++ {
+		if jsonSafeChar[s[i]] == 0 {
+			return appendJSONStringSlow(append(b, '"'), s, i)
+		}
+	}
 	b = append(b, '"')
-	start := 0
-	for i := 0; i < len(s); {
+	b = append(b, s...)
+	return append(b, '"')
+}
+
+func appendJSONStringSlow(b []byte, s string, start int) []byte {
+	b = append(b, s[:start]...)
+	i := start
+	for i < len(s) {
 		c := s[i]
 		if c < utf8.RuneSelf {
 			if c >= 0x20 && c != '"' && c != '\\' {

@@ -1,0 +1,367 @@
+namespace terrascale
+
+@derive(std.Json, Copy)
+struct TestDoc {
+    x: i64
+}
+
+@derive(std.Json)
+struct TestPatch {
+    name: str
+    @std.Json(rename: "$$unset") unset: Vec<str>
+}
+
+fn test_collection() -> Collection<TestDoc> {
+    project("proj_test").db("testdb").collection("items")
+}
+
+fn ok_or_none<T>(move r: Result<T, Error>) -> Option<T> {
+    match move r {
+        .Ok(v) => .Some(move v)
+        .Err(_) => .None
+    }
+}
+
+fn err_of<T>(move r: Result<T, Error>) -> Option<Error> {
+    match move r {
+        .Ok(_) => .None
+        .Err(e) => .Some(move e)
+    }
+}
+
+fn is_validation_err(r: Result<(), Error>) -> bool {
+    match r {
+        .Err(e) => e.kind == .Invalid && e.code == "validation_error"
+        .Ok(_) => false
+    }
+}
+
+test "parse_mark accepts valid 19-digit HLC and trims whitespace" {
+    let raw = "  node-a:42:1700000000000000123  "
+    let .Some(m) = parse_mark(raw, 999) else { assert false; return }
+    assert m.raw == "node-a:42:1700000000000000123"
+    assert m.seq == 42
+    assert m.hlc == 1_700_000_000_000_000_123
+    assert m.expires_ns == 999
+}
+
+test "parse_mark allows colons inside origin" {
+    let raw = "us:east:zone-1:7:1234567890123456789"
+    let .Some(m) = parse_mark(raw, 500) else { assert false; return }
+    assert m.raw == raw
+    assert m.seq == 7
+    assert m.hlc == 1_234_567_890_123_456_789
+}
+
+test "parse_mark rejects whitespace-only origin and malformed inputs" {
+    assert parse_mark("", 100) is .None
+    assert parse_mark("   ", 100) is .None
+    assert parse_mark(":1:100", 100) is .None
+    assert parse_mark("   :1:100", 100) is .None
+    assert parse_mark("\t\r\n:1:100", 100) is .None
+    assert parse_mark("node:abc:100", 100) is .None
+    assert parse_mark("node:1:xyz", 100) is .None
+    assert parse_mark("node::100", 100) is .None
+    assert parse_mark("node:1:", 100) is .None
+    assert parse_mark("onlyonepart", 100) is .None
+    assert parse_mark("two:100", 100) is .None
+    assert parse_mark("node:1:99999999999999999999", 100) is .None
+    assert parse_mark("node:99999999999999999999:1", 100) is .None
+}
+
+test "newer compares hlc then seq with tie breaking" {
+    let a = Mark { raw: "a:1:100", seq: 1, hlc: 100, expires_ns: 0 }
+    let b = Mark { raw: "b:2:100", seq: 2, hlc: 100, expires_ns: 0 }
+    let c = Mark { raw: "c:0:101", seq: 0, hlc: 101, expires_ns: 0 }
+    assert newer(c, b)
+    assert !newer(b, c)
+    assert newer(b, a)
+    assert !newer(a, b)
+    assert newer(a, a)
+}
+
+test "parse_affinity parses valid, expired, clamped, and rejects malformed" {
+    let .Some((val, exp)) = parse_affinity("gru.node-1.1893456000") else { assert false; return }
+    assert val == "gru.node-1.1893456000"
+    assert exp == 1_893_456_000
+
+    let .Some((_, expired_exp)) = parse_affinity("fra.node-2.1") else { assert false; return }
+    assert expired_exp == 1
+    assert expired_exp < 1_700_000_000
+
+    let .Some((_, clamped_exp)) = parse_affinity("sjc.node-3.999999999999") else { assert false; return }
+    assert clamped_exp == 253_402_300_799
+
+    assert parse_affinity("") is .None
+    assert parse_affinity(".123") is .None
+    assert parse_affinity("nodot123") is .None
+    assert parse_affinity("node.") is .None
+    assert parse_affinity("node.abc") is .None
+    assert parse_affinity("node.-1") is .None
+    assert parse_affinity("node.99999999999999999999") is .None
+}
+
+test "push_segment handles ASCII unreserved fast path and percent encoding" {
+    let path = ""
+    assert (try push_segment(mut path, "AZaz09-_.~")).is_ok()
+    assert path == "/AZaz09-_.~"
+
+    let enc = ""
+    assert (try push_segment(mut enc, "hello world/a?b#c%d")).is_ok()
+    assert enc == "/hello%20world%2Fa%3Fb%23c%25d"
+
+    let uni = ""
+    assert (try push_segment(mut uni, "caf\u{e9}")).is_ok()
+    assert uni == "/caf%C3%A9"
+}
+
+test "push_segment_bytes matches push_segment for clean and encoded inputs" {
+    let out = std.bytes.Bytes.new()
+    assert (try push_segment_bytes(mut out, "users-1_v2.0~ok")).is_ok()
+    assert (try push_segment_bytes(mut out, "a b/c?d")).is_ok()
+    let s = out.into_str()?
+    assert s == "/users-1_v2.0~ok/a%20b%2Fc%3Fd"
+}
+
+test "push_segment and push_segment_bytes reject invalid segments" {
+    let bad: Vec<str> = ["", ".", "..", "a\\b", "a\nb", "a\tb", "a\rb", "a\0b", "a\u{7f}b"]
+    for seg in bad {
+        let p = ""
+        assert is_validation_err(try push_segment(mut p, seg))
+        let b = std.bytes.Bytes.new()
+        assert is_validation_err(try push_segment_bytes(mut b, seg))
+    }
+}
+
+test "Filter comparison and membership constructors emit canonical JSON" {
+    assert Filter.eq("a", "x").json == "{\"field\":\"a\",\"op\":\"Eq\",\"value\":\"x\"}"
+    assert Filter.neq("a", 1i64).json == "{\"field\":\"a\",\"op\":\"Neq\",\"value\":1}"
+    assert Filter.gt("n", 2i64).json == "{\"field\":\"n\",\"op\":\"Gt\",\"value\":2}"
+    assert Filter.gte("n", 3i64).json == "{\"field\":\"n\",\"op\":\"Gte\",\"value\":3}"
+    assert Filter.lt("n", 4i64).json == "{\"field\":\"n\",\"op\":\"Lt\",\"value\":4}"
+    assert Filter.lte("n", 5i64).json == "{\"field\":\"n\",\"op\":\"Lte\",\"value\":5}"
+    assert Filter.any_of("k", ["x", "y"]).json == "{\"field\":\"k\",\"op\":\"In\",\"value\":[\"x\",\"y\"]}"
+    assert Filter.none_of("k", [1i64, 2i64]).json == "{\"field\":\"k\",\"op\":\"NotIn\",\"value\":[1,2]}"
+    assert Filter.between("n", 1i64, 9i64).json == "{\"field\":\"n\",\"op\":\"Between\",\"value\":[1,9]}"
+    assert Filter.is_empty("tags").json == "{\"field\":\"tags\",\"op\":\"IsEmpty\"}"
+    assert Filter.is_null("opt").json == "{\"field\":\"opt\",\"op\":\"IsNull\",\"value\":true}"
+    assert Filter.is_not_null("opt").json == "{\"field\":\"opt\",\"op\":\"IsNull\",\"value\":false}"
+}
+
+test "Filter group, negate, and relation constructors emit canonical JSON" {
+    let groups: Vec<Vec<i64>> = [[1i64, 2i64], [3i64, 4i64]]
+    assert Filter.in_groups(["a", "b"], groups).json
+        == "{\"fields\":[\"a\",\"b\"],\"op\":\"In\",\"value\":[[1,2],[3,4]]}"
+    assert Filter.not_in_groups(["a", "b"], groups).json
+        == "{\"fields\":[\"a\",\"b\"],\"op\":\"NotIn\",\"value\":[[1,2],[3,4]]}"
+
+    let f1 = Filter.eq("a", 1i64)
+    let f2 = Filter.eq("b", 2i64)
+    assert Filter.all([f1.clone(), f2.clone()]).json
+        == "{\"children\":[{\"field\":\"a\",\"op\":\"Eq\",\"value\":1},{\"field\":\"b\",\"op\":\"Eq\",\"value\":2}],\"op\":\"And\"}"
+    assert Filter.any([f1.clone(), f2]).json
+        == "{\"children\":[{\"field\":\"a\",\"op\":\"Eq\",\"value\":1},{\"field\":\"b\",\"op\":\"Eq\",\"value\":2}],\"op\":\"Or\"}"
+    assert Filter.negate(f1).json
+        == "{\"children\":[{\"field\":\"a\",\"op\":\"Eq\",\"value\":1}],\"op\":\"Not\"}"
+    assert Filter.relation("author").json
+        == "{\"op\":\"Relation\",\"relationName\":\"author\"}"
+    assert Filter.relation_where("author", Filter.eq("a", 1i64)).json
+        == "{\"op\":\"Relation\",\"relationFilter\":{\"field\":\"a\",\"op\":\"Eq\",\"value\":1},\"relationName\":\"author\"}"
+}
+
+test "Query chained filters flatten into a single And group" {
+    let col = test_collection()
+    let single = col.query().where_eq("a", 1i64)
+    assert single.effective_filter() == "{\"field\":\"a\",\"op\":\"Eq\",\"value\":1}"
+
+    let chained = col.query()
+        .where_eq("a", 1i64)
+        .where_gt("b", 2i64)
+        .filter(Filter.is_not_null("c"))
+        .where_eq("d", "ok")
+    let expected = "{\"children\":[{\"field\":\"a\",\"op\":\"Eq\",\"value\":1},{\"field\":\"b\",\"op\":\"Gt\",\"value\":2},{\"field\":\"c\",\"op\":\"IsNull\",\"value\":false},{\"field\":\"d\",\"op\":\"Eq\",\"value\":\"ok\"}],\"op\":\"And\"}"
+    assert chained.effective_filter() == expected
+}
+
+test "canonical_query_params elides defaults and sorts keys" {
+    let empty = canonical_query_params("", [], [], [], .Some(50), .Some(0), .None, .Some(true))
+    assert empty == .Some("")
+
+    let kept_false = canonical_query_params("", [], [], [], .Some(50), .Some(0), .None, .Some(false))
+    assert kept_false == .Some("includeTotal=false")
+
+    let full = canonical_query_params(
+        "{\"field\":\"a\",\"op\":\"Eq\",\"value\":1}",
+        [Sort { field: "score", direction: .Desc }, Sort { field: "id", direction: .Asc }],
+        [Include.new("author"), Include.new("tags")],
+        ["id", "title"],
+        .Some(25),
+        .Some(10),
+        .Some("cur 1"),
+        .Some(false),
+    )
+    let .Some(qs) = full else { assert false; return }
+    assert qs.starts_with("cursor=cur+1&include=author%2Ctags&includeTotal=false&limit=25&offset=10&select=id%2Ctitle&sort=-score%2Cid&where=")
+}
+
+test "canonical_query_params rejects complex include, bad sort, and >2048B" {
+    let named = [Include.new("author").named("writer")]
+    assert canonical_query_params("", [], named, [], .None, .None, .None, .None) is .None
+
+    let filtered = [Include.new("author").filter(Filter.eq("active", true))]
+    assert canonical_query_params("", [], filtered, [], .None, .None, .None, .None) is .None
+
+    let bad_sort = [Sort { field: "-score", direction: .Asc }]
+    assert canonical_query_params("", bad_sort, [], [], .None, .None, .None, .None) is .None
+
+    let big = ""
+    for _ in 0..2049 { big.push("a") }
+    assert canonical_query_params(big, [], [], [], .None, .None, .None, .None) is .None
+    assert canonical_query_params("", [], [], [], .None, .None, .Some(big), .None) is .None
+}
+
+test "canonical_search_params elides limit=20 and offset=0" {
+    let default_qs = canonical_search_params("hello world", "", [], [], .Some(20), .Some(0), .Some(true))
+    assert default_qs == .Some("q=hello+world")
+
+    let custom_qs = canonical_search_params("hi", "{\"k\":1}", [Include.new("author")], ["id"], .Some(10), .Some(5), .Some(false))
+    let .Some(qs) = custom_qs else { assert false; return }
+    assert qs == "include=author&includeTotal=false&limit=10&offset=5&q=hi&select=id&where=%7B%22k%22%3A1%7D"
+
+    let big = ""
+    for _ in 0..2049 { big.push("x") }
+    assert canonical_search_params(big, "", [], [], .None, .None, .None) is .None
+}
+
+test "canonical_count_params handles empty, valid, and >2048B" {
+    assert canonical_count_params("") == .Some("")
+    assert canonical_count_params("{\"a\":1}") == .Some("where=%7B%22a%22%3A1%7D")
+    let big = ""
+    for _ in 0..2049 { big.push("z") }
+    assert canonical_count_params(big) is .None
+}
+
+test "error_body parses flat, nested, operation, requestId, and rejects malformed" {
+    let flat: [u8] = "{\"code\":\"bad_input\",\"message\":\"nope\",\"requestId\":\"req-1\",\"operation\":{\"index\":2,\"collection\":\"posts\",\"id\":\"doc-9\"}}"
+    let .Some(p1) = error_body(flat) else { assert false; return }
+    assert p1.code == .Some("bad_input")
+    assert p1.message == .Some("nope")
+    assert p1.request_id == .Some("req-1")
+    assert p1.operation == .Some(ErrorOperation { index: 2, collection: "posts", id: "doc-9" })
+
+    let nested: [u8] = "{\"code\":\"outer\",\"requestId\":\"req-outer\",\"error\":{\"code\":\"inner\",\"message\":\"inner msg\",\"requestId\":\"req-inner\",\"operation\":{\"index\":0,\"collection\":\"users\",\"id\":\"u1\"}}}"
+    let .Some(p2) = error_body(nested) else { assert false; return }
+    assert p2.code == .Some("inner")
+    assert p2.message == .Some("inner msg")
+    assert p2.request_id == .Some("req-inner")
+    assert p2.operation == .Some(ErrorOperation { index: 0, collection: "users", id: "u1" })
+
+    let empty: [u8] = ""
+    assert error_body(empty) is .None
+    let arr: [u8] = "[1,2,3]"
+    assert error_body(arr) is .None
+    let bad: [u8] = "{not valid json"
+    let parsed_bad = error_body(bad)
+    if parsed_bad is .Some(pb) {
+        assert pb.code is .None
+        assert pb.message is .None
+    }
+}
+
+test "merge_unset deduplicates, merges existing unset, and handles empty patch" {
+    let .Some(unchanged) = ok_or_none(try merge_unset("{\"a\":1}", [])) else { assert false; return }
+    assert unchanged == "{\"a\":1}"
+
+    let .Some(empty_add) = ok_or_none(try merge_unset("{}", ["b", "a", "b"])) else { assert false; return }
+    assert empty_add == "{\"$$unset\":[\"b\",\"a\"]}"
+
+    let existing_json = std.json.encode(TestPatch { name: "ok", unset: ["x", "y"] })
+    let .Some(merged) = ok_or_none(try merge_unset(existing_json, ["y", "z", "x"])) else { assert false; return }
+    assert merged == "{\"name\":\"ok\",\"$$unset\":[\"x\",\"y\",\"z\"]}"
+
+    let .Some(bad_err) = err_of(try merge_unset("{\"$$unset\":\"not-array\"}", ["a"])) else { assert false; return }
+    assert bad_err.code == "validation_error"
+
+    let .Some(ws_err) = err_of(try merge_unset("{\"a\":1}", ["   "])) else { assert false; return }
+    assert ws_err.code == "validation_error"
+}
+
+test "validate_watch_query rejects offset, cursor, and limit above 500" {
+    let col = test_collection()
+    assert (try validate_watch_query(col.query().limit(500))).is_ok()
+    assert is_validation_err(try validate_watch_query(col.query().offset(0)))
+    assert is_validation_err(try validate_watch_query(col.query().cursor("abc")))
+    assert is_validation_err(try validate_watch_query(col.query().limit(501)))
+}
+
+test "confirm_receipt accepts matching receipt and rejects mismatches with outcome_unknown" {
+    let ops: Vec<Operation> = [
+        Operation { op: .Create, collection: "posts", id: "" },
+        Operation { op: .Update, collection: "users", id: "u1" },
+    ]
+    let good = Results {
+        committed: .Some(true)
+        results: [
+            TransactionResult { op: .Create, collection: "posts", id: "p1", document: .None },
+            TransactionResult { op: .Update, collection: "users", id: "u1", document: .None },
+        ]
+    }
+    assert (try confirm_receipt(ops, good)).is_ok()
+
+    let not_committed = Results {
+        committed: .Some(false)
+        results: [
+            TransactionResult { op: .Create, collection: "posts", id: "p1", document: .None },
+            TransactionResult { op: .Update, collection: "users", id: "u1", document: .None },
+        ]
+    }
+    let .Some(e1) = err_of(try confirm_receipt(ops, not_committed)) else { assert false; return }
+    assert e1.outcome_unknown && e1.code == "invalid_response"
+
+    let wrong_count = Results {
+        committed: .Some(true)
+        results: [TransactionResult { op: .Create, collection: "posts", id: "p1", document: .None }]
+    }
+    let .Some(e2) = err_of(try confirm_receipt(ops, wrong_count)) else { assert false; return }
+    assert e2.outcome_unknown
+
+    let wrong_op = Results {
+        committed: .Some(true)
+        results: [
+            TransactionResult { op: .Delete, collection: "posts", id: "p1", document: .None },
+            TransactionResult { op: .Update, collection: "users", id: "u1", document: .None },
+        ]
+    }
+    let .Some(e3) = err_of(try confirm_receipt(ops, wrong_op)) else { assert false; return }
+    assert e3.outcome_unknown
+
+    let wrong_col = Results {
+        committed: .Some(true)
+        results: [
+            TransactionResult { op: .Create, collection: "other", id: "p1", document: .None },
+            TransactionResult { op: .Update, collection: "users", id: "u1", document: .None },
+        ]
+    }
+    let .Some(e4) = err_of(try confirm_receipt(ops, wrong_col)) else { assert false; return }
+    assert e4.outcome_unknown
+
+    let wrong_id = Results {
+        committed: .Some(true)
+        results: [
+            TransactionResult { op: .Create, collection: "posts", id: "p1", document: .None },
+            TransactionResult { op: .Update, collection: "users", id: "u2", document: .None },
+        ]
+    }
+    let .Some(e5) = err_of(try confirm_receipt(ops, wrong_id)) else { assert false; return }
+    assert e5.outcome_unknown
+
+    let empty_id = Results {
+        committed: .Some(true)
+        results: [
+            TransactionResult { op: .Create, collection: "posts", id: "", document: .None },
+            TransactionResult { op: .Update, collection: "users", id: "u1", document: .None },
+        ]
+    }
+    let .Some(e6) = err_of(try confirm_receipt(ops, empty_id)) else { assert false; return }
+    assert e6.outcome_unknown
+}

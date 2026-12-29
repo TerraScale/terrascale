@@ -1,3 +1,4 @@
+using System.Buffers;
 using System.Net;
 using System.Net.Http.Headers;
 using System.Text;
@@ -10,7 +11,17 @@ internal static class SdkPath
 
     private const string EscapedNul = "%00";
 
-    public static string Segment(string? value) => value is { Length: > 0 } text ? Uri.EscapeDataString(text) : string.Empty;
+    private static readonly SearchValues<char> s_unreserved = SearchValues.Create(
+        "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-._~");
+
+    public static string Segment(string? value)
+    {
+        if (value is not { Length: > 0 } text)
+        {
+            return string.Empty;
+        }
+        return text.AsSpan().ContainsAnyExcept(s_unreserved) ? Uri.EscapeDataString(text) : text;
+    }
 
     private const string EscapedSlash = "%2F";
 
@@ -27,6 +38,28 @@ internal static class SdkPath
         if (query >= 0)
         {
             route = route[..query];
+        }
+        var hasPercent = route.IndexOf('%') >= 0;
+        if (!hasPercent)
+        {
+            while (true)
+            {
+                var slash = route.IndexOf('/');
+                var segment = slash >= 0 ? route[..slash] : route;
+                if (segment.IsEmpty)
+                {
+                    return Invalid("Request paths must not contain empty segments (check for empty ids, names or keys).");
+                }
+                if (segment.Length <= 2 && (segment is "." or ".."))
+                {
+                    return Invalid("Request paths must not contain '.' or '..' segments.");
+                }
+                if (slash < 0)
+                {
+                    return null;
+                }
+                route = route[(slash + 1)..];
+            }
         }
         foreach (var range in route.Split('/'))
         {
@@ -71,7 +104,9 @@ internal static class SdkPath
             {
                 builder.Append('&');
             }
-            builder.Append(Uri.EscapeDataString(name)).Append('=').Append(Uri.EscapeDataString(text));
+            builder.Append(name.AsSpan().ContainsAnyExcept(s_unreserved) ? Uri.EscapeDataString(name) : name)
+                .Append('=')
+                .Append(text.AsSpan().ContainsAnyExcept(s_unreserved) ? Uri.EscapeDataString(text) : text);
         }
         return builder?.ToString() ?? path;
     }

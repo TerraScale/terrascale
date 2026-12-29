@@ -5,10 +5,13 @@ import (
 	"math"
 	"net/http"
 	"strconv"
-	"strings"
 )
 
-const VectorSearchMaxLimit = 100
+const (
+	VectorSearchMaxLimit      = 100
+	VectorSearchMaxDimensions = 4096
+	VectorSearchDefaultLimit  = 10
+)
 
 type VectorSearchOptions struct {
 	Where *FilterNode
@@ -32,11 +35,14 @@ type VectorSearchResponse struct {
 }
 
 func (c *Collection[T]) VectorSearch(ctx context.Context, field string, vector []float64, opts *VectorSearchOptions) (*VectorSearchResponse, error) {
-	if strings.TrimSpace(field) == "" {
+	if trimJSSpace(field) == "" {
 		return nil, validationError("field must be a non-empty field name.")
 	}
 	if len(vector) == 0 {
 		return nil, validationError("vector must be a non-empty array of numbers.")
+	}
+	if len(vector) > VectorSearchMaxDimensions {
+		return nil, validationError("vector must contain at most " + strconv.Itoa(VectorSearchMaxDimensions) + " dimensions.")
 	}
 	for _, v := range vector {
 		if math.IsNaN(v) || math.IsInf(v, 0) {
@@ -48,8 +54,10 @@ func (c *Collection[T]) VectorSearch(ctx context.Context, field string, vector [
 		if opts.Limit != nil && (*opts.Limit < 1 || *opts.Limit > VectorSearchMaxLimit) {
 			return nil, validationError("limit must be an integer between 1 and " + strconv.Itoa(VectorSearchMaxLimit) + ".")
 		}
-		req.Where = opts.Where
-		req.Limit = opts.Limit
+		req.Where = cloneFilterPtr(opts.Where)
+		if opts.Limit != nil {
+			req.Limit = Int(*opts.Limit)
+		}
 	}
 	path, err := c.ref.sub("vector-search")
 	if err != nil {

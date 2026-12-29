@@ -187,7 +187,10 @@ func (db *Database) DownloadBackup(ctx context.Context, backupID string) (*Downl
 	if err != nil {
 		return nil, err
 	}
-	obj := newDownloadedObject(backupID, resp)
+	obj, err := newDownloadedObject(backupID, resp, nil)
+	if err != nil {
+		return nil, err
+	}
 	name := backupFileName(headerValue(resp.Header, canonContentDisposition))
 	return &DownloadedBackup{DownloadedObject: *obj, BackupID: backupID, FileName: name}, nil
 }

@@ -57,8 +57,11 @@ internal sealed class ServerSentEventReader : IDisposable
     private int _start;
     private int _end;
     private int _scanned;
+    private int _singleDataOffset;
+    private int _singleDataLength;
     private string? _eventType;
     private bool _hasData;
+    private bool _hasSingleData;
     private bool _bomChecked;
     private bool _skipLineFeed;
     private bool _completed;
@@ -99,21 +102,86 @@ internal sealed class ServerSentEventReader : IDisposable
     }
 
     [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.AggressiveOptimization)]
+    public bool TryReadNext(out ServerSentEvent sse, out SseReadOutcome? failure)
+    {
+        if (_disposed)
+        {
+            sse = default;
+            failure = new SseStreamEnded("disposed");
+            return false;
+        }
+        ResetCurrentEvent();
+        if (DrainBuffered() is not { } ready)
+        {
+            sse = default;
+            failure = null;
+            return false;
+        }
+        if (ready is ServerSentEvent parsed)
+        {
+            sse = parsed;
+            failure = null;
+            return true;
+        }
+        sse = default;
+        failure = ready;
+        return false;
+    }
+
+    [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.AggressiveOptimization)]
+    public ValueTask<SseReadOutcome> ContinueReadAsync(CancellationToken cancellationToken)
+    {
+        if (_disposed)
+        {
+            return new(new SseStreamEnded("disposed"));
+        }
+        if (cancellationToken.IsCancellationRequested)
+        {
+            ResetCurrentEvent();
+            return new(new SseStreamEnded("cancelled"));
+        }
+        return ReadMoreAsync(cancellationToken);
+    }
+
+    [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.AggressiveOptimization)]
     public ValueTask<SseReadOutcome> NextAsync(CancellationToken cancellationToken)
     {
         if (_disposed)
         {
             return new(new SseStreamEnded("disposed"));
         }
-        _eventType = null;
-        _data.Clear();
-        _hasData = false;
-        _overflow = false;
+        ResetCurrentEvent();
         if (cancellationToken.IsCancellationRequested)
         {
             return new(new SseStreamEnded("cancelled"));
         }
         return DrainBuffered() is { } ready ? new(ready) : ReadMoreAsync(cancellationToken);
+    }
+
+    [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.AggressiveInlining)]
+    private void ResetCurrentEvent()
+    {
+        _eventType = null;
+        if (_data.WrittenCount > 0)
+        {
+            _data.Clear();
+        }
+        _hasData = false;
+        _hasSingleData = false;
+        _singleDataOffset = 0;
+        _singleDataLength = 0;
+        _overflow = false;
+    }
+
+    [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.AggressiveInlining)]
+    private void SpillSingleData()
+    {
+        if (!_hasSingleData)
+        {
+            return;
+        }
+        _data.Write(_buffer.AsSpan(_singleDataOffset, _singleDataLength));
+        _hasSingleData = false;
     }
 
     private async ValueTask<SseReadOutcome> ReadMoreAsync(CancellationToken cancellationToken)
@@ -172,9 +240,10 @@ internal sealed class ServerSentEventReader : IDisposable
         }
         if (_start < _end)
         {
-            var tail = _buffer.AsSpan(_start, _end - _start);
+            var tailStart = _start;
+            var tailLen = _end - _start;
             _start = _end;
-            _ = ProcessLine(tail);
+            _ = ProcessLine(_buffer.AsSpan(tailStart, tailLen), tailStart);
         }
         return new SseStreamEnded("end_of_stream");
     }
@@ -182,6 +251,7 @@ internal sealed class ServerSentEventReader : IDisposable
     [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.AggressiveOptimization)]
     private bool PrepareSpace()
     {
+        SpillSingleData();
         if (_start == _end)
         {
             _start = 0;
@@ -266,10 +336,11 @@ internal sealed class ServerSentEventReader : IDisposable
                     next++;
                 }
             }
-            var line = buffer.AsSpan(_start, end - _start);
+            var lineStart = _start;
+            var lineLength = end - lineStart;
             _start = next;
             _lineSeen = true;
-            if (ProcessLine(line) is { } dispatched)
+            if (ProcessLine(buffer.AsSpan(lineStart, lineLength), lineStart) is { } dispatched)
             {
                 return (SseReadOutcome?)dispatched;
             }
@@ -297,83 +368,164 @@ internal sealed class ServerSentEventReader : IDisposable
     }
 
     [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.AggressiveOptimization)]
-    private ServerSentEvent? ProcessLine(ReadOnlySpan<byte> line)
+    private ServerSentEvent? ProcessLine(ReadOnlySpan<byte> line, int lineOffset)
     {
         if (line.IsEmpty)
         {
             _lastEventId = _idBuffer;
-            if (_hasData && _data.WrittenCount > 0)
+            if (_hasData)
             {
-                return new ServerSentEvent(
-                    _lastEventId,
-                    _eventType is { Length: > 0 } named ? named : DefaultEventType,
-                    _data.WrittenMemory,
-                    _retry);
+                if (_hasSingleData)
+                {
+                    if (_singleDataLength > 0)
+                    {
+                        return new ServerSentEvent(
+                            _lastEventId,
+                            _eventType is { Length: > 0 } named ? named : DefaultEventType,
+                            _buffer.AsMemory(_singleDataOffset, _singleDataLength),
+                            _retry);
+                    }
+                }
+                else if (_data.WrittenCount > 0)
+                {
+                    return new ServerSentEvent(
+                        _lastEventId,
+                        _eventType is { Length: > 0 } named ? named : DefaultEventType,
+                        _data.WrittenMemory,
+                        _retry);
+                }
             }
-            _eventType = null;
-            _data.Clear();
-            _hasData = false;
+            ResetCurrentEvent();
             return null;
         }
-        if (line[0] == (byte)':')
+        var first = line[0];
+        if (first == (byte)':')
         {
             return null;
         }
-        if (line.StartsWith("data:"u8))
+        if (first == (byte)'d' && line.StartsWith("data:"u8))
         {
-            var payload = line[5..];
-            if (!payload.IsEmpty && payload[0] == (byte)' ')
+            var payloadOffset = lineOffset + 5;
+            var payloadLength = line.Length - 5;
+            if (payloadLength > 0 && _buffer[payloadOffset] == (byte)' ')
             {
-                payload = payload[1..];
+                payloadOffset++;
+                payloadLength--;
             }
-            var separator = _hasData ? 1 : 0;
-            if (_data.WrittenCount + separator + payload.Length > _maxEventBytes)
+            if (!_hasData)
+            {
+                if (payloadLength > _maxEventBytes)
+                {
+                    _overflow = true;
+                    return null;
+                }
+                _singleDataOffset = payloadOffset;
+                _singleDataLength = payloadLength;
+                _hasSingleData = true;
+                _hasData = true;
+                return null;
+            }
+            SpillSingleData();
+            if (_data.WrittenCount + 1 + payloadLength > _maxEventBytes)
             {
                 _overflow = true;
                 return null;
             }
-            if (_hasData)
-            {
-                _data.Write(LineFeed);
-            }
-            _data.Write(payload);
-            _hasData = true;
+            _data.Write(LineFeed);
+            _data.Write(_buffer.AsSpan(payloadOffset, payloadLength));
             return null;
         }
-        var colon = line.IndexOf((byte)':');
-        var name = colon < 0 ? line : line[..colon];
-        var value = colon < 0 ? ReadOnlySpan<byte>.Empty : line[(colon + 1)..];
-        if (!value.IsEmpty && value[0] == (byte)' ')
+        if (first == (byte)'i' && line.StartsWith("id:"u8))
         {
-            value = value[1..];
-        }
-        if (name.SequenceEqual("data"u8))
-        {
-            var separator = _hasData ? 1 : 0;
-            if (_data.WrittenCount + separator + value.Length > _maxEventBytes)
+            var valueOffset = lineOffset + 3;
+            var valueLength = line.Length - 3;
+            if (valueLength > 0 && _buffer[valueOffset] == (byte)' ')
             {
-                _overflow = true;
-                return null;
+                valueOffset++;
+                valueLength--;
             }
-            if (_hasData)
-            {
-                _data.Write(LineFeed);
-            }
-            _data.Write(value);
-            _hasData = true;
-        }
-        else if (name.SequenceEqual("id"u8))
-        {
+            var value = _buffer.AsSpan(valueOffset, valueLength);
             if (!value.Contains((byte)0))
             {
                 _idBuffer = Encoding.UTF8.GetString(value);
             }
+            return null;
+        }
+        if (first == (byte)'e' && line.StartsWith("event:"u8))
+        {
+            var valueOffset = lineOffset + 6;
+            var valueLength = line.Length - 6;
+            if (valueLength > 0 && _buffer[valueOffset] == (byte)' ')
+            {
+                valueOffset++;
+                valueLength--;
+            }
+            _eventType = EventTypeOf(_buffer.AsSpan(valueOffset, valueLength));
+            return null;
+        }
+        if (first == (byte)'r' && line.StartsWith("retry:"u8))
+        {
+            var valueOffset = lineOffset + 6;
+            var valueLength = line.Length - 6;
+            if (valueLength > 0 && _buffer[valueOffset] == (byte)' ')
+            {
+                valueOffset++;
+                valueLength--;
+            }
+            if (int.TryParse(_buffer.AsSpan(valueOffset, valueLength), NumberStyles.None, CultureInfo.InvariantCulture, out var ms))
+            {
+                _retry = ms;
+            }
+            return null;
+        }
+        var colon = line.IndexOf((byte)':');
+        var name = colon < 0 ? line : line[..colon];
+        var fValueOffset = colon < 0 ? lineOffset + line.Length : lineOffset + colon + 1;
+        var fValueLength = colon < 0 ? 0 : line.Length - colon - 1;
+        if (fValueLength > 0 && _buffer[fValueOffset] == (byte)' ')
+        {
+            fValueOffset++;
+            fValueLength--;
+        }
+        var fValue = _buffer.AsSpan(fValueOffset, fValueLength);
+        if (name.SequenceEqual("data"u8))
+        {
+            if (!_hasData)
+            {
+                if (fValueLength > _maxEventBytes)
+                {
+                    _overflow = true;
+                    return null;
+                }
+                _singleDataOffset = fValueOffset;
+                _singleDataLength = fValueLength;
+                _hasSingleData = true;
+                _hasData = true;
+            }
+            else
+            {
+                SpillSingleData();
+                if (_data.WrittenCount + 1 + fValueLength > _maxEventBytes)
+                {
+                    _overflow = true;
+                    return null;
+                }
+                _data.Write(LineFeed);
+                _data.Write(fValue);
+            }
+        }
+        else if (name.SequenceEqual("id"u8))
+        {
+            if (!fValue.Contains((byte)0))
+            {
+                _idBuffer = Encoding.UTF8.GetString(fValue);
+            }
         }
         else if (name.SequenceEqual("event"u8))
         {
-            _eventType = EventTypeOf(value);
+            _eventType = EventTypeOf(fValue);
         }
-        else if (name.SequenceEqual("retry"u8) && int.TryParse(value, NumberStyles.None, CultureInfo.InvariantCulture, out var ms))
+        else if (name.SequenceEqual("retry"u8) && int.TryParse(fValue, NumberStyles.None, CultureInfo.InvariantCulture, out var ms))
         {
             _retry = ms;
         }
@@ -381,22 +533,21 @@ internal sealed class ServerSentEventReader : IDisposable
     }
 
     [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.AggressiveOptimization)]
-    private static string EventTypeOf(ReadOnlySpan<byte> value) =>
-        value switch
-        {
-            [] => string.Empty,
-            _ when value.SequenceEqual("message"u8) => DefaultEventType,
-            _ when value.SequenceEqual("live"u8) => LiveWire.LiveEvent,
-            _ when value.SequenceEqual("error"u8) => LiveWire.ErrorEvent,
-            _ when value.SequenceEqual("insert"u8) => ChangeEventTypes.Insert,
-            _ when value.SequenceEqual("update"u8) => ChangeEventTypes.Update,
-            _ when value.SequenceEqual("delete"u8) => ChangeEventTypes.Delete,
-            _ when value.SequenceEqual("overflow"u8) => ChangeEventTypes.Overflow,
-            _ when value.SequenceEqual("shutdown"u8) => ChangeEventTypes.Shutdown,
-            _ when value.SequenceEqual("revoked"u8) => ChangeEventTypes.Revoked,
-            _ when value.SequenceEqual("closed"u8) => ChangeEventTypes.Closed,
-            _ => Encoding.UTF8.GetString(value),
-        };
+    private static string EventTypeOf(ReadOnlySpan<byte> value) => value.Length switch
+    {
+        0 => string.Empty,
+        4 when value.SequenceEqual("live"u8) => LiveWire.LiveEvent,
+        5 when value.SequenceEqual("error"u8) => LiveWire.ErrorEvent,
+        6 when value.SequenceEqual("insert"u8) => ChangeEventTypes.Insert,
+        6 when value.SequenceEqual("update"u8) => ChangeEventTypes.Update,
+        6 when value.SequenceEqual("delete"u8) => ChangeEventTypes.Delete,
+        6 when value.SequenceEqual("closed"u8) => ChangeEventTypes.Closed,
+        7 when value.SequenceEqual("message"u8) => DefaultEventType,
+        7 when value.SequenceEqual("revoked"u8) => ChangeEventTypes.Revoked,
+        8 when value.SequenceEqual("overflow"u8) => ChangeEventTypes.Overflow,
+        8 when value.SequenceEqual("shutdown"u8) => ChangeEventTypes.Shutdown,
+        _ => Encoding.UTF8.GetString(value),
+    };
 
     public static string TooLargeMessage(int limitBytes, string option) =>
         string.Create(CultureInfo.InvariantCulture, $"A server-sent event exceeded the {limitBytes}-byte limit, so the stream reconnects with backoff. Raise {option} to accept larger events.");

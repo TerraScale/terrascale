@@ -207,9 +207,9 @@ func fallbackHTTPCode(for status: Int) -> String {
 }
 
 func parseHTTPError(status: Int, headers: [String: String], bodyData: Data) -> TerraScaleError {
-    var normalized: [String: String] = [:]
+    var normalized = Dictionary<String, String>(minimumCapacity: headers.count)
     for (key, value) in headers {
-        normalized[key.lowercased()] = value
+        normalized[lowercasedASCII(key)] = value
     }
     let bodyText = String(data: bodyData, encoding: .utf8) ?? ""
     let parsed = tryDecodeJSONValue(bodyData)
@@ -219,9 +219,9 @@ func parseHTTPError(status: Int, headers: [String: String], bodyData: Data) -> T
     let message = pickString(body, keys: ["message", "error_description", "detail", "title"])
         ?? (body == nil ? plainErrorMessage(status: status, contentType: normalized["content-type"], text: bodyText) : nil)
         ?? statusMessage(status)
-    let headerRequestId = normalized[terraScaleRequestIDHeader]?.trimmingCharacters(in: .whitespacesAndNewlines)
+    let headerRequestId = normalized[terraScaleRequestIDHeader].map(trimWhitespace)
     let requestId = pickString(body, keys: ["requestId"]) ?? (headerRequestId?.isEmpty == false ? headerRequestId : nil)
-    let rawRegion = normalized[terraScaleRegionHeader]?.trimmingCharacters(in: .whitespacesAndNewlines)
+    let rawRegion = normalized[terraScaleRegionHeader].map(trimWhitespace)
     let region = rawRegion?.isEmpty == false ? rawRegion : nil
     let failover = parseFailoverRegions(normalized[terraScaleFailoverHeader])
     return TerraScaleError(
@@ -292,13 +292,40 @@ private func extractHTMLTitle(_ html: String) -> String {
     return raw.components(separatedBy: .whitespacesAndNewlines).filter { !$0.isEmpty }.joined(separator: " ")
 }
 
+private final class HTTPDateFormatterBox: @unchecked Sendable {
+    private let lock = NSLock()
+    private let formatter: DateFormatter
+
+    init() {
+        let formatter = DateFormatter()
+        formatter.locale = Locale(identifier: "en_US_POSIX")
+        formatter.timeZone = TimeZone(secondsFromGMT: 0)
+        formatter.dateFormat = "EEE',' dd MMM yyyy HH':'mm':'ss 'GMT'"
+        self.formatter = formatter
+    }
+
+    func date(from string: String) -> Date? {
+        lock.lock()
+        defer { lock.unlock() }
+        return formatter.date(from: string)
+    }
+}
+
+private let sharedHTTPDateFormatter = HTTPDateFormatterBox()
+
 private func parseFailoverRegions(_ raw: String?) -> [String]? {
     guard let raw else {
         return nil
     }
-    let regions = raw.split(separator: ",")
-        .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
-        .filter { !$0.isEmpty }
+    let parts = raw.split(separator: ",")
+    var regions: [String] = []
+    regions.reserveCapacity(parts.count)
+    for part in parts {
+        let trimmed = trimWhitespace(String(part))
+        if !trimmed.isEmpty {
+            regions.append(trimmed)
+        }
+    }
     return regions.isEmpty ? nil : regions
 }
 
@@ -306,18 +333,18 @@ private func parseRetryAfterSeconds(_ raw: String?) -> Int? {
     guard let raw else {
         return nil
     }
-    let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+    let trimmed = trimWhitespace(raw)
     guard !trimmed.isEmpty else {
         return nil
     }
-    if trimmed.utf8.allSatisfy({ $0 >= 0x30 && $0 <= 0x39 }) {
-        return Int(trimmed) ?? Int.max
+    let utf8 = trimmed.utf8
+    if utf8.allSatisfy({ $0 >= 0x30 && $0 <= 0x39 }) {
+        guard let value = parseUInt64ASCII(utf8, from: utf8.startIndex, to: utf8.endIndex) else {
+            return Int.max
+        }
+        return value > UInt64(Int.max) ? Int.max : Int(value)
     }
-    let formatter = DateFormatter()
-    formatter.locale = Locale(identifier: "en_US_POSIX")
-    formatter.timeZone = TimeZone(secondsFromGMT: 0)
-    formatter.dateFormat = "EEE',' dd MMM yyyy HH':'mm':'ss 'GMT'"
-    guard let date = formatter.date(from: trimmed) else {
+    guard let date = sharedHTTPDateFormatter.date(from: trimmed) else {
         return nil
     }
     let delta = date.timeIntervalSinceNow

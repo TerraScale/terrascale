@@ -1,4 +1,4 @@
-import { appendQuery, type QueryParams } from './http-path.js';
+import { type QueryParams } from './http-path.js';
 import type { FilterNode, IncludeSpec, QueryRequest, SearchRequest, SortSpec } from './types.js';
 
 export const MAX_GET_QUERY_LENGTH = 2048;
@@ -6,6 +6,53 @@ export const MAX_GET_QUERY_LENGTH = 2048;
 const DEFAULT_QUERY_LIMIT = 50;
 
 const DEFAULT_SEARCH_LIMIT = 20;
+
+const FORM_UNSAFE = /%20|[!'()~]/g;
+
+function formEscape(match: string): string {
+  return match === '%20' ? '+' : `%${match.charCodeAt(0).toString(16).toUpperCase()}`;
+}
+
+function isFormSafe(value: string): boolean {
+  for (let index = 0; index < value.length; index++) {
+    const code = value.charCodeAt(index);
+    if (
+      (code >= 65 && code <= 90) ||
+      (code >= 97 && code <= 122) ||
+      (code >= 48 && code <= 57) ||
+      code === 42 ||
+      code === 45 ||
+      code === 46 ||
+      code === 95
+    ) {
+      continue;
+    }
+    return false;
+  }
+  return true;
+}
+
+function formEncode(value: string): string {
+  if (isFormSafe(value)) {
+    return value;
+  }
+  let encoded: string;
+  try {
+    encoded = encodeURIComponent(value);
+  } catch {
+    return new URLSearchParams([['', value]]).toString().slice(1);
+  }
+  return encoded.replace(FORM_UNSAFE, formEscape);
+}
+
+function isSorted(keys: string[]): boolean {
+  for (let i = 1; i < keys.length; i++) {
+    if ((keys[i - 1] as string) > (keys[i] as string)) {
+      return false;
+    }
+  }
+  return true;
+}
 
 function serializeValue(value: unknown, stack: object[]): string | undefined | null {
   if (value === null) {
@@ -38,8 +85,12 @@ function serializeValue(value: unknown, stack: object[]): string | undefined | n
   stack.push(object);
   try {
     if (Array.isArray(object)) {
+      const len = object.length;
+      if (len === 0) {
+        return '[]';
+      }
       let text = '[';
-      for (let index = 0; index < object.length; index++) {
+      for (let index = 0; index < len; index++) {
         if (index > 0) {
           text += ',';
         }
@@ -52,10 +103,18 @@ function serializeValue(value: unknown, stack: object[]): string | undefined | n
       return `${text}]`;
     }
     const record = object as Readonly<Record<string, unknown>>;
-    const keys = Object.keys(record).sort();
+    const keys = Object.keys(record);
+    const keyLen = keys.length;
+    if (keyLen === 0) {
+      return '{}';
+    }
+    if (keyLen > 1 && !isSorted(keys)) {
+      keys.sort();
+    }
     let text = '{';
     let first = true;
-    for (const key of keys) {
+    for (let i = 0; i < keyLen; i++) {
+      const key = keys[i] as string;
       const encoded = serializeValue(record[key], stack);
       if (encoded === null) {
         return null;
@@ -81,15 +140,27 @@ export function canonicalJson(value: unknown): string | null {
 }
 
 function isSimpleToken(value: string): boolean {
-  return value.length > 0 && value.trim() === value && !value.includes(',');
+  const len = value.length;
+  if (len === 0) {
+    return false;
+  }
+  const first = value.charCodeAt(0);
+  const last = value.charCodeAt(len - 1);
+  if (first <= 32 || last <= 32 || first >= 160 || last >= 160) {
+    if (value.trim() !== value) {
+      return false;
+    }
+  }
+  return value.indexOf(',') === -1;
 }
 
 function encodeIncludes(includes: readonly IncludeSpec[] | undefined): string | null | undefined {
   if (includes === undefined || includes.length === 0) {
     return undefined;
   }
-  const names: string[] = [];
-  for (const spec of includes) {
+  const len = includes.length;
+  if (len === 1) {
+    const spec = includes[0] as IncludeSpec;
     if (
       spec.as !== undefined ||
       spec.where !== undefined ||
@@ -100,49 +171,123 @@ function encodeIncludes(includes: readonly IncludeSpec[] | undefined): string | 
     ) {
       return null;
     }
-    names.push(spec.relation);
+    return spec.relation;
   }
-  return names.join(',');
+  let out = '';
+  for (let i = 0; i < len; i++) {
+    const spec = includes[i] as IncludeSpec;
+    if (
+      spec.as !== undefined ||
+      spec.where !== undefined ||
+      (spec.sort !== undefined && spec.sort.length > 0) ||
+      spec.limit !== undefined ||
+      (spec.include !== undefined && spec.include.length > 0) ||
+      !isSimpleToken(spec.relation)
+    ) {
+      return null;
+    }
+    out = i === 0 ? spec.relation : `${out},${spec.relation}`;
+  }
+  return out;
 }
 
 function encodeSorts(sorts: readonly SortSpec[] | undefined): string | null | undefined {
   if (sorts === undefined || sorts.length === 0) {
     return undefined;
   }
-  const entries: string[] = [];
-  for (const spec of sorts) {
+  const len = sorts.length;
+  if (len === 1) {
+    const spec = sorts[0] as SortSpec;
+    const field = spec.field;
     if (
       spec.expr !== undefined ||
-      !isSimpleToken(spec.field) ||
-      spec.field.startsWith('-') ||
-      spec.field.startsWith('+') ||
+      !isSimpleToken(field) ||
+      field.charCodeAt(0) === 45 ||
+      field.charCodeAt(0) === 43 ||
       (spec.direction !== 'Asc' && spec.direction !== 'Desc')
     ) {
       return null;
     }
-    entries.push(spec.direction === 'Desc' ? `-${spec.field}` : spec.field);
+    return spec.direction === 'Desc' ? `-${field}` : field;
   }
-  return entries.join(',');
+  let out = '';
+  for (let i = 0; i < len; i++) {
+    const spec = sorts[i] as SortSpec;
+    const field = spec.field;
+    if (
+      spec.expr !== undefined ||
+      !isSimpleToken(field) ||
+      field.charCodeAt(0) === 45 ||
+      field.charCodeAt(0) === 43 ||
+      (spec.direction !== 'Asc' && spec.direction !== 'Desc')
+    ) {
+      return null;
+    }
+    const token = spec.direction === 'Desc' ? `-${field}` : field;
+    out = i === 0 ? token : `${out},${token}`;
+  }
+  return out;
 }
 
 function encodeSelect(select: readonly string[] | undefined): string | null | undefined {
   if (select === undefined || select.length === 0) {
     return undefined;
   }
-  for (const field of select) {
+  const len = select.length;
+  if (len === 1) {
+    const field = select[0] as string;
+    return isSimpleToken(field) ? field : null;
+  }
+  let out = '';
+  for (let i = 0; i < len; i++) {
+    const field = select[i] as string;
     if (!isSimpleToken(field)) {
       return null;
     }
+    out = i === 0 ? field : `${out},${field}`;
   }
-  return select.join(',');
+  return out;
 }
 
-function encodeIfFits(params: QueryParams): string | null {
-  const encoded = appendQuery('', params);
-  return encoded.length === 0 || encoded.length - 1 <= MAX_GET_QUERY_LENGTH ? encoded : null;
+function encodeQueryFields(
+  cursor: string | undefined,
+  include: string | undefined,
+  includeTotal: string | undefined,
+  limit: string | undefined,
+  offset: string | undefined,
+  select: string | undefined,
+  sort: string | undefined,
+  where: string | undefined,
+): string | null {
+  let out = '';
+  if (cursor !== undefined) {
+    out += `?cursor=${formEncode(cursor)}`;
+  }
+  if (include !== undefined) {
+    out += `${out === '' ? '?' : '&'}include=${formEncode(include)}`;
+  }
+  if (includeTotal !== undefined) {
+    out += `${out === '' ? '?' : '&'}includeTotal=${includeTotal}`;
+  }
+  if (limit !== undefined) {
+    out += `${out === '' ? '?' : '&'}limit=${limit}`;
+  }
+  if (offset !== undefined) {
+    out += `${out === '' ? '?' : '&'}offset=${offset}`;
+  }
+  if (select !== undefined) {
+    out += `${out === '' ? '?' : '&'}select=${formEncode(select)}`;
+  }
+  if (sort !== undefined) {
+    out += `${out === '' ? '?' : '&'}sort=${formEncode(sort)}`;
+  }
+  if (where !== undefined) {
+    out += `${out === '' ? '?' : '&'}where=${formEncode(where)}`;
+  }
+  return out.length === 0 || out.length - 1 <= MAX_GET_QUERY_LENGTH ? out : null;
 }
 
-function buildQueryParams(request: QueryRequest): QueryParams | null {
+export function tryQueryGetQuery(request: QueryRequest): string | null {
   if (request.computed !== undefined && request.computed.length > 0) {
     return null;
   }
@@ -176,29 +321,50 @@ function buildQueryParams(request: QueryRequest): QueryParams | null {
   const includeTotal = request.includeTotal === false ? 'false' : undefined;
   const limit = request.limit !== undefined && request.limit !== DEFAULT_QUERY_LIMIT ? String(request.limit) : undefined;
   const offset = request.offset !== undefined && request.offset !== 0 ? String(request.offset) : undefined;
-  return {
-    cursor,
-    include,
-    includeTotal,
-    limit,
-    offset,
-    select,
-    sort,
-    where,
-  };
-}
-
-export function tryQueryGetQuery(request: QueryRequest): string | null {
-  const params = buildQueryParams(request);
-  return params === null ? null : encodeIfFits(params);
+  return encodeQueryFields(cursor, include, includeTotal, limit, offset, select, sort, where);
 }
 
 export function tryQueryGetParams(request: QueryRequest): QueryParams | null {
-  const params = buildQueryParams(request);
-  return params !== null && encodeIfFits(params) !== null ? params : null;
+  if (request.computed !== undefined && request.computed.length > 0) {
+    return null;
+  }
+  const include = encodeIncludes(request.include);
+  if (include === null) {
+    return null;
+  }
+  const sort = encodeSorts(request.sort);
+  if (sort === null) {
+    return null;
+  }
+  const select = encodeSelect(request.select);
+  if (select === null) {
+    return null;
+  }
+  if (request.limit !== undefined && !Number.isInteger(request.limit)) {
+    return null;
+  }
+  if (request.offset !== undefined && !Number.isInteger(request.offset)) {
+    return null;
+  }
+  let where: string | undefined;
+  if (request.where !== undefined) {
+    const serialized = canonicalJson(request.where);
+    if (serialized === null) {
+      return null;
+    }
+    where = serialized;
+  }
+  const cursor = request.cursor !== undefined && request.cursor !== '' ? request.cursor : undefined;
+  const includeTotal = request.includeTotal === false ? 'false' : undefined;
+  const limit = request.limit !== undefined && request.limit !== DEFAULT_QUERY_LIMIT ? String(request.limit) : undefined;
+  const offset = request.offset !== undefined && request.offset !== 0 ? String(request.offset) : undefined;
+  if (encodeQueryFields(cursor, include, includeTotal, limit, offset, select, sort, where) === null) {
+    return null;
+  }
+  return { cursor, include, includeTotal, limit, offset, select, sort, where };
 }
 
-function buildSearchParams(request: SearchRequest): QueryParams | null {
+export function trySearchGetQuery(request: SearchRequest): string | null {
   const include = encodeIncludes(request.include);
   if (include === null) {
     return null;
@@ -221,23 +387,29 @@ function buildSearchParams(request: SearchRequest): QueryParams | null {
     }
     where = serialized;
   }
-  const includeTotal = request.includeTotal === false ? 'false' : undefined;
-  const limit = request.limit !== undefined && request.limit !== DEFAULT_SEARCH_LIMIT ? String(request.limit) : undefined;
-  const offset = request.offset !== undefined && request.offset !== 0 ? String(request.offset) : undefined;
-  return {
-    include,
-    includeTotal,
-    limit,
-    offset,
-    q: request.query,
-    select,
-    where,
-  };
-}
-
-export function trySearchGetQuery(request: SearchRequest): string | null {
-  const params = buildSearchParams(request);
-  return params === null ? null : encodeIfFits(params);
+  let out = '';
+  if (include !== undefined) {
+    out += `?include=${formEncode(include)}`;
+  }
+  if (request.includeTotal === false) {
+    out += `${out === '' ? '?' : '&'}includeTotal=false`;
+  }
+  if (request.limit !== undefined && request.limit !== DEFAULT_SEARCH_LIMIT) {
+    out += `${out === '' ? '?' : '&'}limit=${request.limit}`;
+  }
+  if (request.offset !== undefined && request.offset !== 0) {
+    out += `${out === '' ? '?' : '&'}offset=${request.offset}`;
+  }
+  if (request.query !== undefined) {
+    out += `${out === '' ? '?' : '&'}q=${formEncode(request.query)}`;
+  }
+  if (select !== undefined) {
+    out += `${out === '' ? '?' : '&'}select=${formEncode(select)}`;
+  }
+  if (where !== undefined) {
+    out += `${out === '' ? '?' : '&'}where=${formEncode(where)}`;
+  }
+  return out.length === 0 || out.length - 1 <= MAX_GET_QUERY_LENGTH ? out : null;
 }
 
 export function tryCountGetQuery(where: FilterNode | undefined): string | null {
@@ -248,5 +420,6 @@ export function tryCountGetQuery(where: FilterNode | undefined): string | null {
   if (serialized === null) {
     return null;
   }
-  return encodeIfFits({ where: serialized });
+  const out = `?where=${formEncode(serialized)}`;
+  return out.length - 1 <= MAX_GET_QUERY_LENGTH ? out : null;
 }

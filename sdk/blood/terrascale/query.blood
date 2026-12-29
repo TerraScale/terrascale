@@ -41,11 +41,12 @@ struct QueryBody {
 pub struct Query<T> {
     priv collection: Collection<T>
     priv body: QueryBody
+    priv filters: Vec<str> = []
 }
 
 pub struct Pager<T> {
     priv query: Query<T>
-    priv seen: Vec<str>
+    priv seen: Set<str>
     priv done: bool
 }
 
@@ -58,10 +59,32 @@ pub fn Include.filter(move i: Include, filter: Filter) -> Include { Include { fi
 pub fn Collection.query<T>(c: Collection<T>) -> Query<T> { Query { collection: c.clone(), body: QueryBody {} } }
 
 pub fn Query.filter<T>(move q: Query<T>, filter: Filter) -> Query<T> {
-    q.body.filter = if q.body.filter.len() == 0 { filter.json.clone() } else {
-        Filter.all([Filter { json: q.body.filter.clone() }, filter.clone()]).json
+    if q.body.filter.len() == 0 {
+        q.body.filter = filter.json.clone()
+    } else {
+        q.filters.push(filter.json.clone())
     }
     q
+}
+
+pub fn Query.where_eq<T, V: std.Json>(move q: Query<T>, field: str, value: V) -> Query<T> {
+    q.filter(Filter.eq(field, value))
+}
+
+pub fn Query.where_gt<T, V: std.Json>(move q: Query<T>, field: str, value: V) -> Query<T> {
+    q.filter(Filter.gt(field, value))
+}
+
+pub fn Query.where_gte<T, V: std.Json>(move q: Query<T>, field: str, value: V) -> Query<T> {
+    q.filter(Filter.gte(field, value))
+}
+
+pub fn Query.where_lt<T, V: std.Json>(move q: Query<T>, field: str, value: V) -> Query<T> {
+    q.filter(Filter.lt(field, value))
+}
+
+pub fn Query.where_lte<T, V: std.Json>(move q: Query<T>, field: str, value: V) -> Query<T> {
+    q.filter(Filter.lte(field, value))
 }
 
 pub fn Query.sort<T>(move q: Query<T>, field: str, direction: Direction = .Asc) -> Query<T> {
@@ -99,8 +122,124 @@ pub fn Query.include_total<T>(move q: Query<T>, include: bool = true) -> Query<T
     q
 }
 
+fn Query.effective_filter<T>(q: Query<T>) -> str {
+    if q.filters.len() == 0 {
+        q.body.filter.clone()
+    } else {
+        group_raw("And", q.body.filter, q.filters)
+    }
+}
+
+fn Query.to_body<T>(q: Query<T>) -> QueryBody {
+    if q.filters.len() == 0 {
+        q.body.clone()
+    } else {
+        QueryBody { filter: q.effective_filter(), ..q.body.clone() }
+    }
+}
+
+fn encode_query_body(
+    query: str,
+    where_json: str,
+    sort: [Sort],
+    include: [Include],
+    select: [str],
+    limit: Option<u64>,
+    offset: Option<u64>,
+    cursor: Option<str>,
+    include_total: Option<bool>,
+) -> str {
+    let b = std.bytes.Bytes.with_capacity(where_json.len() + query.len() + 96)
+    b.push_byte('{')
+    let first = true
+    if query.len() > 0 {
+        b.push_str("\"query\":")
+        std.json.push_str(mut b, query)
+        first = false
+    }
+    if where_json.len() > 0 {
+        if !first { b.push_byte(',') }
+        b.push_str("\"where\":")
+        b.push_str(where_json)
+        first = false
+    }
+    if sort.len() > 0 {
+        if !first { b.push_byte(',') }
+        b.push_str("\"sort\":")
+        push_json_array(mut b, sort)
+        first = false
+    }
+    if include.len() > 0 {
+        if !first { b.push_byte(',') }
+        b.push_str("\"include\":")
+        push_json_array(mut b, include)
+        first = false
+    }
+    if select.len() > 0 {
+        if !first { b.push_byte(',') }
+        b.push_str("\"select\":")
+        push_str_array(mut b, select)
+        first = false
+    }
+    if limit is .Some(n) {
+        if !first { b.push_byte(',') }
+        b.push_str("\"limit\":")
+        b.push_u64(n)
+        first = false
+    }
+    if offset is .Some(n) {
+        if !first { b.push_byte(',') }
+        b.push_str("\"offset\":")
+        b.push_u64(n)
+        first = false
+    }
+    if cursor is .Some(c) && c.len() > 0 {
+        if !first { b.push_byte(',') }
+        b.push_str("\"cursor\":")
+        std.json.push_str(mut b, c)
+        first = false
+    }
+    if include_total is .Some(flag) {
+        if !first { b.push_byte(',') }
+        b.push_str(if flag { "\"includeTotal\":true" } else { "\"includeTotal\":false" })
+    }
+    b.push_byte('}')
+    b.into_str_lossy()
+}
+
 pub fn Query.run<T: std.Json>(q: Query<T>) -> Page<T> needs { Api } fails { Error } {
-    fetch<PageBody<T>>(q.collection.post_call("/query", std.json.encode(q.body), true)?)?.into_page()
+    let where_json = q.effective_filter()
+    let get_query = canonical_query_params(
+        where_json,
+        q.body.sort,
+        q.body.include,
+        q.body.select,
+        q.body.limit,
+        q.body.offset,
+        q.body.cursor,
+        q.body.include_total,
+    )
+    if get_query is .Some(params) {
+        return fetch<PageBody<T>>(Call {
+            method: .Get
+            path: q.collection.path("/documents")?
+            query: params
+            scope: q.collection.database.scope()
+            idempotent: true
+        })?.into_page()
+    }
+    let body = encode_query_body(
+        "",
+        where_json,
+        q.body.sort,
+        q.body.include,
+        q.body.select,
+        q.body.limit,
+        q.body.offset,
+        q.body.cursor,
+        q.body.include_total,
+    )
+    fetch<PageBody<T>>(q.collection.post_call("/query", move body, true)?)?.into_page()
 }
 
 pub fn Query.first<T: std.Json>(q: Query<T>) -> Option<Document<T>> needs { Api } fails { Error } {
@@ -115,12 +254,33 @@ pub fn Collection.search<T: std.Json>(
     offset: u64 = 0,
     filter: Option<Filter> = .None,
 ) -> Page<T> needs { Api } fails { Error } {
-    let body = QueryBody { query: text.clone(), filter: filter_json(filter), limit: .Some(limit), offset: .Some(offset) }
-    fetch<PageBody<T>>(c.post_call("/search", std.json.encode(body), true)?)?.into_page()
+    if text.trim().len() == 0 {
+        fail invalid("validation_error", "search text must not be empty.")
+    }
+    if limit == 0 {
+        fail invalid("validation_error", "limit must be at least 1.")
+    }
+    let where_json = filter_json(filter)
+    let get_query = canonical_search_params(text, where_json, [], [], .Some(limit), .Some(offset), .None)
+    if get_query is .Some(params) {
+        return fetch<PageBody<T>>(Call {
+            method: .Get
+            path: c.path("/search")?
+            query: params
+            scope: c.database.scope()
+            idempotent: true
+        })?.into_page()
+    }
+    let body = encode_query_body(text, where_json, [], [], [], .Some(limit), .Some(offset), .None, .None)
+    fetch<PageBody<T>>(c.post_call("/search", move body, true)?)?.into_page()
 }
 
 pub fn Query.pages<T>(q: Query<T>) -> Pager<T> {
-    Pager { query: q.clone(), seen: if q.body.cursor is .Some(c) { [c.clone()] } else { [] }, done: false }
+    let seen: Set<str> = Set.new()
+    if q.body.cursor is .Some(c) && c.len() > 0 {
+        let _ = seen.insert(c.clone())
+    }
+    Pager { query: q.clone(), seen, done: false }
 }
 
 pub fn Pager.next<T: std.Json>(mut p: Pager<T>) -> Option<Page<T>> needs { Api } fails { Error } {
@@ -128,13 +288,10 @@ pub fn Pager.next<T: std.Json>(mut p: Pager<T>) -> Option<Page<T>> needs { Api }
     let page = p.query.run()?
     match page.next_cursor {
         .Some(cursor) => {
-            for old in p.seen {
-                if old == cursor {
-                    p.done = true
-                    fail Error { kind: .Parse, code: "invalid_cursor", message: "The server returned a cursor that was already used; paging stopped." }
-                }
+            if !p.seen.insert(cursor.clone()) {
+                p.done = true
+                fail Error { kind: .Parse, code: "invalid_cursor", message: "The server returned a cursor that was already used; paging stopped." }
             }
-            p.seen.push(cursor.clone())
             p.query.body.cursor = .Some(cursor.clone())
             p.query.body.offset = .None
             p.query.body.include_total = .Some(false)

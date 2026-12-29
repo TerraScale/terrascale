@@ -1,6 +1,62 @@
 package terrascale
 
+import (
+	"encoding/json"
+	"strconv"
+	"strings"
+)
+
 type ExprOp string
+type ExprValueType = FieldType
+
+const (
+	ExprText     ExprValueType = FieldText
+	ExprWhole    ExprValueType = FieldWhole
+	ExprReal     ExprValueType = FieldReal
+	ExprBool     ExprValueType = FieldBool
+	ExprDateTime ExprValueType = FieldDateTime
+)
+
+type DateTruncUnit string
+
+const (
+	DateTruncMinute DateTruncUnit = "minute"
+	DateTruncHour   DateTruncUnit = "hour"
+	DateTruncDay    DateTruncUnit = "day"
+	DateTruncWeek   DateTruncUnit = "week"
+	DateTruncMonth  DateTruncUnit = "month"
+	DateTruncYear   DateTruncUnit = "year"
+)
+
+type DateStepUnit string
+
+const (
+	DateStepSecond DateStepUnit = "second"
+	DateStepMinute DateStepUnit = "minute"
+	DateStepHour   DateStepUnit = "hour"
+	DateStepDay    DateStepUnit = "day"
+	DateStepWeek   DateStepUnit = "week"
+	DateStepMonth  DateStepUnit = "month"
+	DateStepYear   DateStepUnit = "year"
+)
+
+type JSONTypeName string
+
+const (
+	JSONTypeNull   JSONTypeName = "null"
+	JSONTypeBool   JSONTypeName = "bool"
+	JSONTypeNumber JSONTypeName = "number"
+	JSONTypeString JSONTypeName = "string"
+	JSONTypeArray  JSONTypeName = "array"
+	JSONTypeObject JSONTypeName = "object"
+)
+
+const (
+	exprMinArgs  = 2
+	exprMaxArgs  = 32
+	exprRoundMin = 0
+	exprRoundMax = 15
+)
 
 const (
 	ExprOpAdd       ExprOp = "Add"
@@ -184,4 +240,153 @@ func cloneExprPtr(e *Expr) *Expr {
 	}
 	out := cloneExpr(e)
 	return &out
+}
+
+func validateExprMany(op ExprOp, args []Expr) error {
+	if len(args) < exprMinArgs || len(args) > exprMaxArgs {
+		return validationError(string(op) + " takes " + strconv.Itoa(exprMinArgs) + " to " + strconv.Itoa(exprMaxArgs) + " arguments.")
+	}
+	return nil
+}
+
+func validateExprRoundDigits(digits int) error {
+	if digits < exprRoundMin || digits > exprRoundMax {
+		return validationError("Round digits must be between " + strconv.Itoa(exprRoundMin) + " and " + strconv.Itoa(exprRoundMax) + ".")
+	}
+	return nil
+}
+
+func validateExprZone(zone string) error {
+	if trimJSSpace(zone) == "" {
+		return validationError("timezone must not be blank.")
+	}
+	return nil
+}
+
+func validateDateTruncUnit(unit string) error {
+	if strings.EqualFold(unit, string(DateStepSecond)) {
+		return validationError("DateTrunc takes year, month, week, day, hour or minute.")
+	}
+	switch DateTruncUnit(strings.ToLower(unit)) {
+	case DateTruncMinute, DateTruncHour, DateTruncDay, DateTruncWeek, DateTruncMonth, DateTruncYear:
+		return nil
+	}
+	return validationError("DateTrunc takes year, month, week, day, hour or minute.")
+}
+
+func validateDateStepUnit(unit string) error {
+	switch DateStepUnit(strings.ToLower(unit)) {
+	case DateStepSecond, DateStepMinute, DateStepHour, DateStepDay, DateStepWeek, DateStepMonth, DateStepYear:
+		return nil
+	}
+	return validationError("date unit must be second, minute, hour, day, week, month or year.")
+}
+
+func exprLiteralInt(e *Expr) (int, bool) {
+	if e == nil || e.Cond != nil || e.Op != "" || (!e.HasValue && e.Value == nil) {
+		return 0, false
+	}
+	switch v := e.Value.(type) {
+	case int:
+		return v, true
+	case int8:
+		return int(v), true
+	case int16:
+		return int(v), true
+	case int32:
+		return int(v), true
+	case int64:
+		return int(v), true
+	case float64:
+		if float64(int(v)) == v {
+			return int(v), true
+		}
+	case json.Number:
+		if n, err := strconv.Atoi(string(v)); err == nil {
+			return n, true
+		}
+	}
+	return 0, false
+}
+
+func exprLiteralString(e *Expr) (string, bool) {
+	if e == nil || e.Cond != nil || e.Op != "" || (!e.HasValue && e.Value == nil) {
+		return "", false
+	}
+	s, ok := e.Value.(string)
+	return s, ok
+}
+
+func validateFilterExprs(n *FilterNode) error {
+	if n == nil {
+		return nil
+	}
+	if n.invalidErr != nil {
+		return n.invalidErr
+	}
+	for i := range n.Args {
+		if err := n.Args[i].Validate(); err != nil {
+			return err
+		}
+	}
+	for i := range n.Children {
+		if err := validateFilterExprs(&n.Children[i]); err != nil {
+			return err
+		}
+	}
+	return validateFilterExprs(n.RelationFilter)
+}
+
+func (e Expr) Validate() error {
+	switch {
+	case e.Cond != nil:
+		return validateFilterExprs(e.Cond)
+	case e.Op != "":
+		for i := range e.Args {
+			if err := e.Args[i].Validate(); err != nil {
+				return err
+			}
+		}
+		switch e.Op {
+		case ExprOpAdd, ExprOpMul, ExprOpLeast, ExprOpGreatest, ExprOpCoalesce, ExprOpConcat:
+			return validateExprMany(e.Op, e.Args)
+		case ExprOpRound:
+			if len(e.Args) == 2 {
+				if digits, ok := exprLiteralInt(&e.Args[1]); ok {
+					return validateExprRoundDigits(digits)
+				}
+			}
+		case ExprOpYear, ExprOpMonth, ExprOpDay, ExprOpHour, ExprOpMinute, ExprOpWeekday:
+			if len(e.Args) == 2 {
+				if zone, ok := exprLiteralString(&e.Args[1]); ok {
+					return validateExprZone(zone)
+				}
+			}
+		case ExprOpDateTrunc:
+			if len(e.Args) >= 2 {
+				if unit, ok := exprLiteralString(&e.Args[1]); ok {
+					if err := validateDateTruncUnit(unit); err != nil {
+						return err
+					}
+				}
+			}
+			if len(e.Args) == 3 {
+				if zone, ok := exprLiteralString(&e.Args[2]); ok {
+					return validateExprZone(zone)
+				}
+			}
+		case ExprOpDateAdd, ExprOpDateDiff:
+			if len(e.Args) == 3 {
+				if unit, ok := exprLiteralString(&e.Args[2]); ok {
+					return validateDateStepUnit(unit)
+				}
+			}
+		}
+		return nil
+	case e.HasValue || e.Value != nil:
+		return nil
+	case e.Field != "":
+		return nil
+	}
+	return validationError("expression must have a field, value, op, or condition.")
 }

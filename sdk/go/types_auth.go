@@ -53,8 +53,12 @@ func IsMfaChallenge(r *LoginResponse) bool {
 }
 
 var (
-	loginMfaTrue         = []byte("true")
-	errLoginResponseType = errors.New("login response must be a JSON object")
+	loginMfaTrue             = []byte("true")
+	loginMfaFalse            = []byte("false")
+	errLoginResponseType     = errors.New("login response must be a JSON object")
+	errLoginMfaRequired      = errors.New("login response mfaRequired must be a boolean")
+	errLoginMissingChallenge = errors.New("login response requires challengeToken when mfaRequired is true")
+	errLoginMissingToken     = errors.New("login response requires token when mfaRequired is false")
 )
 
 type loginWire struct {
@@ -69,13 +73,30 @@ func (r *LoginResponse) UnmarshalJSON(data []byte) error {
 		return errLoginResponseType
 	}
 	var w loginWire
-	if err := json.Unmarshal(data, &w); err != nil {
+	if err := unmarshalExact(data, &w); err != nil {
 		return err
 	}
-	if bytes.Equal(w.MfaRequired, loginMfaTrue) {
+	mfaRequired := false
+	if raw := bytes.TrimSpace(w.MfaRequired); len(raw) > 0 {
+		switch {
+		case bytes.Equal(raw, loginMfaTrue):
+			mfaRequired = true
+		case bytes.Equal(raw, loginMfaFalse):
+			mfaRequired = false
+		default:
+			return errLoginMfaRequired
+		}
+	}
+	if mfaRequired {
+		if w.ChallengeToken == "" {
+			return errLoginMissingChallenge
+		}
 		r.Auth = nil
 		r.Challenge = &MfaChallengeResponse{MfaRequired: true, ChallengeToken: w.ChallengeToken}
 		return nil
+	}
+	if w.Token == "" {
+		return errLoginMissingToken
 	}
 	r.Challenge = nil
 	r.Auth = &AuthResponse{Token: w.Token, User: w.User}

@@ -290,14 +290,16 @@ async function sendDirectRequest<T>(
       return { result: fail(redirected), responseHeaders: null, responseStatus: null, notModified: false };
     }
     observe(request, response, authEpoch);
-    if (response.status === 304 && revalidation !== null) {
+    const resHeaders = response.headers;
+    const status = response.status;
+    if (status === 304 && revalidation !== null) {
       try {
         await response.text();
       } catch {
       }
       return {
         result: ok(structuredClone(revalidation.data) as T),
-        responseHeaders: response.headers,
+        responseHeaders: resHeaders,
         responseStatus: 304,
         notModified: true,
       };
@@ -306,23 +308,23 @@ async function sendDirectRequest<T>(
     try {
       text = await response.text();
     } catch (cause) {
-      return { result: fail({ ...directFailure(signal, timeoutMs, cause), status: response.status }), responseHeaders: response.headers, responseStatus: response.status, notModified: false };
+      return { result: fail({ ...directFailure(signal, timeoutMs, cause), status }), responseHeaders: resHeaders, responseStatus: status, notModified: false };
     }
     if (!response.ok) {
-      return { result: fail(httpError(response, text)), responseHeaders: response.headers, responseStatus: response.status, notModified: false };
+      return { result: fail(httpError(response, text)), responseHeaders: resHeaders, responseStatus: status, notModified: false };
     }
     if (mode === MODE_TEXT) {
-      return { result: ok(text as T), responseHeaders: response.headers, responseStatus: response.status, notModified: false };
+      return { result: ok(text as T), responseHeaders: resHeaders, responseStatus: status, notModified: false };
     }
-    const parsed = parseJson<T>(text, response.status);
+    const parsed = parseJson<T>(text, status);
     if (!parsed.ok) {
-      return { result: parsed, responseHeaders: response.headers, responseStatus: response.status, notModified: false };
+      return { result: parsed, responseHeaders: resHeaders, responseStatus: status, notModified: false };
     }
     const finalResult: SdkResult<T> =
       mode === MODE_JSON_HEADERS
-        ? ok({ data: parsed.data, headers: response.headers, status: response.status } as T)
+        ? ok({ data: parsed.data, headers: resHeaders, status } as T)
         : parsed;
-    return { result: finalResult, responseHeaders: response.headers, responseStatus: response.status, notModified: false };
+    return { result: finalResult, responseHeaders: resHeaders, responseStatus: status, notModified: false };
   } finally {
     if (timer !== undefined) {
       clearTimeout(timer);
@@ -613,6 +615,7 @@ async function sendManagedRequest<T>(
     return { result: fail(redirected), responseHeaders: null, responseStatus: null, notModified: false };
   }
   observe(request, response, authEpoch);
+  const resHeaders = response.headers;
   if (response.status === 304 && revalidation !== null) {
     try {
       await response.text();
@@ -622,11 +625,11 @@ async function sendManagedRequest<T>(
     }
     return {
       result: ok(structuredClone(revalidation.data) as T),
-      responseHeaders: response.headers,
+      responseHeaders: resHeaders,
       responseStatus: 304,
       notModified: true,
     };
   }
   const result = await consume({ response: stall === null ? response : watchResponse(response, stall), classify, release, stopTimer });
-  return { result, responseHeaders: response.headers, responseStatus: response.status, notModified: false };
+  return { result, responseHeaders: resHeaders, responseStatus: response.status, notModified: false };
 }

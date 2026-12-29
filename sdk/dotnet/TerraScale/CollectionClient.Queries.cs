@@ -31,7 +31,7 @@ public sealed partial class CollectionClient
         }
         return Transport.SendBodyAsync<AggregateRequest, AggregateResponse, CountDocumentsOutcome>(
             HttpMethod.Post,
-            $"{Path}/aggregate",
+            AggregatePath,
             new AggregateRequest(where, null, [new AggregateMetric(CountAlias, AggregateFunction.Count)]),
             SdkWireJsonContext.Default.AggregateRequest,
             SdkWireJsonContext.Default.AggregateResponse,
@@ -72,7 +72,7 @@ public sealed partial class CollectionClient
         CanonicalQuery.ValidateVectorSearchRequest(request);
         return Transport.SendBodyAsync<VectorSearchRequest, VectorSearchResponse, VectorSearchOutcome>(
             HttpMethod.Post,
-            $"{Path}/vector-search",
+            VectorSearchPath,
             request,
             SdkWireJsonContext.Default.VectorSearchRequest,
             SdkWireJsonContext.Default.VectorSearchResponse,

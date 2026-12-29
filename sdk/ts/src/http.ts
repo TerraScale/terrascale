@@ -3,7 +3,7 @@ import { activeMark, bookmarkScope, newerMark, resolveBookmarkTtlMs, toMark, typ
 import { CF_CACHE_STATUS_HEADER, ReadDiagnostics, type ReadDiagnosticsOptions, type ReadDiagnosticsSnapshot } from './diagnostics.js';
 import { abortedError, originHost, consumeJson, consumeJsonWithHeaders, consumeStream, consumeText, resolveTimeout, timeoutError, type JsonWithHeaders, type OpenResponse } from './http-errors.js';
 import { trimTrailingSlashes, type RequestPath } from './http-path.js';
-import { prepareRequest, setRequestHeader } from './http-prepare.js';
+import { prepareRequest, setRequestHeader, type PrepareContext } from './http-prepare.js';
 import { applyReadToken, executeAttempt, MODE_JSON, MODE_JSON_HEADERS, MODE_TEXT, parseDefaultHeaders, resolveAttemptAuthSync, resolveRequestLimits, runFastPostJson, validateProvidedToken, type Consume, type DirectMode, type ResolvedAttemptAuth } from './http-send.js';
 import { InFlightReads } from './in-flight-reads.js';
 import { createReadBatcher, type ReadBatcher, type ReadBatchingOptions } from './read-batch.js';
@@ -78,12 +78,9 @@ export const BOOKMARK_STATUS_HEADER = 'x-terrascale-bookmark-status';
 
 const ANY_MEDIA_TYPE = ['*', '*'].join('/');
 const JSON_MEDIA_TYPE = 'application/json';
-
+const PERF = globalThis.performance;
 const defaultFetch: FetchLike = (input, init) => globalThis.fetch(input, init);
-
-function isAborted(signal: AbortSignal | undefined): boolean {
-  return signal?.aborted === true;
-}
+const isAborted = (signal: AbortSignal | undefined): boolean => signal?.aborted === true;
 
 function isCoalesceSafeOptions(options: RequestOptions | undefined): boolean {
   if (options === undefined) {
@@ -129,12 +126,15 @@ export class Transport {
   readonly #regionHints: RegionHintCache;
   #pinned: BookmarkMark | null;
   #latest: BookmarkMark | null;
+  #lastScope: string | null = null;
+  #lastScopeMark: BookmarkMark | null = null;
   #lastBearer: string | null = null;
   #lastAuthHeader: string | null = null;
   #authEpoch = 0;
   #writeGeneration = 0;
   #lastAuthScopeHash: string | null = null;
   readonly #fastAuth = (bearer: string | null): string | null => this.#formatAuth(bearer);
+  readonly #prepareCtx: { -readonly [K in keyof PrepareContext]: PrepareContext[K] };
   readonly #observe = (request: PreparedRequest, response: Response, authEpoch: number): void => {
     this.#observeResponse(request, response, authEpoch);
   };
@@ -171,10 +171,33 @@ export class Transport {
     this.#pinned = toMark(auth.bookmark);
     auth.bookmark = this.#pinned?.raw ?? null;
     let latest = this.#pinned;
-    for (const mark of this.#marks.values()) {
+    for (const [scopeKey, mark] of this.#marks) {
       latest = newerMark(latest, mark);
+      this.#lastScope = scopeKey;
+      this.#lastScopeMark = mark;
     }
     this.#latest = latest;
+    this.#prepareCtx = {
+      sessionRevision: this.sessionRevision,
+      root: this.#root,
+      filesRoot: this.#filesRoot,
+      defaultHeaders: this.#defaultHeaders,
+      hasDefaultHeaders: this.#hasDefaultHeaders,
+      headerError: this.#headerError,
+      defaultAccept: this.#defaultAccept,
+      defaultBookmark: this.#defaultBookmark,
+      defaultIfNoneMatch: this.#defaultIfNoneMatch,
+      forwardBookmarks: this.#config.forwardBookmarks !== false,
+      credentials: this.#config.credentials,
+      exclusiveAuth: this.#auth.exclusive === true,
+      marks: this.#marks,
+      pinned: this.#pinned,
+      affinity: this.#affinity.value,
+      bookmarkHeader: BOOKMARK_HEADER,
+      hasMarks: this.#marks.size > 0,
+      lastScope: this.#lastScope,
+      lastScopeMark: this.#lastScopeMark,
+    };
   }
 
   transactionLimits(options?: RequestOptions): { deadline: number | null; attempts: number } | null {
@@ -198,17 +221,15 @@ export class Transport {
   flushReadBatches(): void { this.#batcher?.flushAll(); }
 
   activeBookmarkFor(path: string): string | null {
-    if (this.#defaultBookmark) {
-      return this.#defaultHeaders[BOOKMARK_HEADER] ?? '';
-    }
-    if (this.#config.forwardBookmarks === false) {
-      return null;
-    }
+    if (this.#defaultBookmark) return this.#defaultHeaders[BOOKMARK_HEADER] ?? '';
+    if (this.#config.forwardBookmarks === false) return null;
+    if (this.#marks.size === 0) return this.#pinned?.raw ?? null;
     const scope = bookmarkScope(path);
-    const scoped = this.#marks.get(scope);
+    const scoped = scope === this.#lastScope ? this.#lastScopeMark : this.#marks.get(scope) ?? null;
     const active = activeMark(scoped, Date.now());
-    if (scoped !== undefined && active === null) {
+    if (scoped !== null && active === null) {
       this.#marks.delete(scope);
+      if (scope === this.#lastScope) { this.#lastScope = null; this.#lastScopeMark = null; }
     }
     return newerMark(active, this.#pinned)?.raw ?? null;
   }
@@ -279,27 +300,29 @@ export class Transport {
     this.#pinned = mark;
     this.#latest = mark;
     this.#auth.bookmark = mark?.raw ?? null;
-    if (mark === null) {
-      this.#marks.clear();
-    }
+    if (mark === null) { this.#marks.clear(); this.#lastScope = null; this.#lastScopeMark = null; }
   }
 
   observeBookmark(raw: string | null, scope: string): void {
-    if (raw === null) {
-      return;
-    }
+    if (raw === null) return;
     const now = Date.now();
     const expiresAt = this.#bookmarkTtlMs > 0 ? now + this.#bookmarkTtlMs : undefined;
-    const current = activeMark(this.#marks.get(scope), now);
+    const currentRaw = scope === this.#lastScope ? this.#lastScopeMark : this.#marks.get(scope) ?? null;
+    const current = activeMark(currentRaw, now);
     if (raw === current?.raw) {
       if (expiresAt !== undefined) {
-        this.#marks.set(scope, { raw: current.raw, parsed: current.parsed, expiresAt });
+        const refreshed = { raw: current.raw, parsed: current.parsed, expiresAt };
+        this.#marks.set(scope, refreshed);
+        this.#lastScope = scope;
+        this.#lastScopeMark = refreshed;
       }
       return;
     }
     const mark = toMark(raw, expiresAt);
     if (mark !== null && newerMark(current, mark) === mark) {
       this.#marks.set(scope, mark);
+      this.#lastScope = scope;
+      this.#lastScopeMark = mark;
       this.#latest = newerMark(this.#latest, mark);
     }
   }
@@ -578,42 +601,28 @@ export class Transport {
         countedSend = true;
         this.#diagnostics.recordReadRequestSent();
       }
-      const started = globalThis.performance?.now() ?? Date.now();
+      const started = PERF !== undefined ? PERF.now() : Date.now();
       const outcome = await executeAttempt(
-        this.#fetch,
-        this.#observe,
-        request,
-        this.#formatAuth(token),
-        authEpoch,
-        limits,
-        external,
-        directMode,
-        consume,
-        revalidation,
+        this.#fetch, this.#observe, request, this.#formatAuth(token), authEpoch, limits, external, directMode, consume, revalidation,
       );
       const result = outcome.result;
       if (result.ok) {
-        await finalizeReadCacheSuccess(
-          this.#readCache,
-          this.#diagnostics,
-          spec,
-          request,
-          request.revision === this.sessionRevision && this.#authEpoch === authEpoch,
-          this.#writeGeneration,
-          cacheContext,
-          revalidation,
-          outcome.responseHeaders,
-          outcome.responseStatus,
-          outcome.notModified,
-          result.data,
-          usedEdgeTokenExpiresAtMs,
-        );
+        if (this.#readCache !== null && outcome.responseHeaders !== null) {
+          await finalizeReadCacheSuccess(
+            this.#readCache, this.#diagnostics, spec, request,
+            request.revision === this.sessionRevision && this.#authEpoch === authEpoch,
+            this.#writeGeneration, cacheContext, revalidation, outcome.responseHeaders,
+            outcome.responseStatus, outcome.notModified, result.data, usedEdgeTokenExpiresAtMs,
+          );
+        } else if (spec.onCacheMeta !== undefined) {
+          spec.onCacheMeta(null);
+        }
         return result;
       }
       const error = result.error.kind === 'network' || result.error.kind === 'timeout'
         ? {
             ...result.error,
-            elapsedMs: Math.max(0, Math.round((globalThis.performance?.now() ?? Date.now()) - started)),
+            elapsedMs: Math.max(0, Math.round((PERF !== undefined ? PERF.now() : Date.now()) - started)),
             responseHeadersReceived: outcome.responseHeaders !== null,
             originHost: originHost(request.url),
           }
@@ -752,47 +761,34 @@ export class Transport {
   }
 
   #observeResponse(request: PreparedRequest, response: Response, authEpoch: number): void {
-    if (request.revision !== this.sessionRevision) {
-      return;
-    }
-    if (request.init.method !== 'GET' && request.init.method !== 'HEAD' && !(request.init.method === 'POST' && isReadOnlyPostPath(request.pathWithQuery))) {
+    if (request.revision !== this.sessionRevision) return;
+    const method = request.init.method;
+    if (method !== 'GET' && method !== 'HEAD' && !(method === 'POST' && isReadOnlyPostPath(request.pathWithQuery))) {
       this.#reads.clear();
     }
-    if (request.isDocumentRead && (response.ok || response.status === 304)) {
-      this.#diagnostics.recordCfResponse(request.pathWithQuery, response.headers.get(CF_CACHE_STATUS_HEADER));
+    const headers = response.headers;
+    const status = response.status;
+    if (request.isDocumentRead && (response.ok || status === 304)) {
+      this.#diagnostics.recordCfResponse(request.pathWithQuery, headers.get(CF_CACHE_STATUS_HEADER));
     }
-    this.observeBookmark(response.headers.get(BOOKMARK_HEADER), request.scope);
-    this.#affinity.observe(request.init.method, response.headers);
-    if (request.dbKey !== null && response.status < 500) {
-      this.#regionHints.observe(request.dbKey, response.headers.get(REGIONS_HEADER));
+    this.observeBookmark(headers.get(BOOKMARK_HEADER), request.scope);
+    this.#affinity.observe(method, headers);
+    if (request.dbKey !== null && status < 500) {
+      this.#regionHints.observe(request.dbKey, headers.get(REGIONS_HEADER));
     }
-    if ((response.ok || response.status === 304) && !request.authOverride && this.#auth.exclusive !== true && this.#authEpoch === authEpoch) {
-      this.#readTokens.observe(response.headers.get(READ_TOKEN_HEADER), request.inferredProject, request.credential);
+    if ((response.ok || status === 304) && !request.authOverride && this.#auth.exclusive !== true && this.#authEpoch === authEpoch) {
+      this.#readTokens.observe(headers.get(READ_TOKEN_HEADER), request.inferredProject, request.credential);
     }
   }
 
   #prepare(spec: CallSpec, accept: string): SdkResult<PreparedRequest> {
-    return prepareRequest(
-      {
-        sessionRevision: this.sessionRevision,
-        root: this.#root,
-        filesRoot: this.#filesRoot,
-        defaultHeaders: this.#defaultHeaders,
-        hasDefaultHeaders: this.#hasDefaultHeaders,
-        headerError: this.#headerError,
-        defaultAccept: this.#defaultAccept,
-        defaultBookmark: this.#defaultBookmark,
-        defaultIfNoneMatch: this.#defaultIfNoneMatch,
-        forwardBookmarks: this.#config.forwardBookmarks !== false,
-        credentials: this.#config.credentials,
-        exclusiveAuth: this.#auth.exclusive === true,
-        marks: this.#marks,
-        pinned: this.#pinned,
-        affinity: this.#affinity.value,
-        bookmarkHeader: BOOKMARK_HEADER,
-      },
-      spec,
-      accept,
-    );
+    const ctx = this.#prepareCtx;
+    ctx.sessionRevision = this.sessionRevision;
+    ctx.pinned = this.#pinned;
+    ctx.affinity = this.#affinity.value;
+    ctx.hasMarks = this.#marks.size > 0;
+    ctx.lastScope = this.#lastScope;
+    ctx.lastScopeMark = this.#lastScopeMark;
+    return prepareRequest(ctx, spec, accept);
   }
 }

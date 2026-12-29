@@ -1,17 +1,29 @@
 use crate::collection::SearchOptions;
+use crate::enums::SortDirection;
 use crate::error::{SdkError, SdkResult};
-use crate::filter::FilterNode;
+use crate::filter::{format_u64_buf, write_filter_canonical, FilterNode};
 use crate::models::{IncludeSpec, QueryRequest, SortSpec};
 
 const MAX_GET_QUERY_BYTES: usize = 2048;
 
 pub(crate) type QueryPairs = Vec<(&'static str, Option<String>)>;
 
+#[inline]
+fn fmt_u32(value: u32) -> String {
+    let mut buf = [0u8; 20];
+    let slice = format_u64_buf(u64::from(value), &mut buf);
+    std::str::from_utf8(slice).unwrap_or_default().to_owned()
+}
+
+#[inline]
+fn fmt_bool(value: bool) -> String {
+    String::from(if value { "true" } else { "false" })
+}
+
 pub(crate) fn canonical_filter_json(filter: &FilterNode) -> SdkResult<String> {
-    let value = serde_json::to_value(filter)
-        .map_err(|e| SdkError::invalid_request(format!("Failed to serialize filter: {e}")))?;
-    serde_json::to_string(&value)
-        .map_err(|e| SdkError::invalid_request(format!("Failed to serialize filter: {e}")))
+    let mut buf = Vec::with_capacity(128);
+    write_filter_canonical(&mut buf, filter)?;
+    String::from_utf8(buf).map_err(|e| SdkError::invalid_request(format!("Failed to serialize filter: {e}")))
 }
 
 fn shorthand_field_valid(value: &str) -> bool {
@@ -22,32 +34,53 @@ fn shorthand_select(fields: Option<&[String]>) -> Option<Option<String>> {
     let Some(fields) = fields.filter(|slice| !slice.is_empty()) else {
         return Some(None);
     };
-    if fields.iter().any(|field| !shorthand_field_valid(field)) {
-        return None;
+    let mut cap = fields.len().saturating_sub(1);
+    for field in fields {
+        if !shorthand_field_valid(field) {
+            return None;
+        }
+        cap += field.len();
     }
-    Some(Some(fields.join(",")))
+    let mut out = String::with_capacity(cap);
+    for (i, field) in fields.iter().enumerate() {
+        if i > 0 {
+            out.push(',');
+        }
+        out.push_str(field);
+    }
+    Some(Some(out))
 }
 
 fn shorthand_sort(sorts: &[SortSpec]) -> Option<Option<String>> {
     if sorts.is_empty() {
         return Some(None);
     }
-    let mut parts = Vec::with_capacity(sorts.len());
+    let mut cap = sorts.len().saturating_sub(1);
     for spec in sorts {
         let field = spec.field.as_ref();
         if !shorthand_field_valid(field) || field.starts_with('-') || field.starts_with('+') {
             return None;
         }
-        parts.push(spec.shorthand());
+        cap += field.len() + usize::from(spec.direction == Some(SortDirection::Desc));
     }
-    Some(Some(parts.join(",")))
+    let mut out = String::with_capacity(cap);
+    for (i, spec) in sorts.iter().enumerate() {
+        if i > 0 {
+            out.push(',');
+        }
+        if spec.direction == Some(SortDirection::Desc) {
+            out.push('-');
+        }
+        out.push_str(spec.field.as_ref());
+    }
+    Some(Some(out))
 }
 
 fn shorthand_include(specs: &[IncludeSpec]) -> Option<Option<String>> {
     if specs.is_empty() {
         return Some(None);
     }
-    let mut parts = Vec::with_capacity(specs.len());
+    let mut cap = specs.len().saturating_sub(1);
     for spec in specs {
         let has_alias = spec.alias.as_deref().is_some_and(|a| !a.is_empty());
         let has_sort = spec.sort.as_ref().is_some_and(|s| !s.is_empty());
@@ -58,9 +91,16 @@ fn shorthand_include(specs: &[IncludeSpec]) -> Option<Option<String>> {
         if !shorthand_field_valid(&spec.relation) {
             return None;
         }
-        parts.push(spec.relation.as_str());
+        cap += spec.relation.len();
     }
-    Some(Some(parts.join(",")))
+    let mut out = String::with_capacity(cap);
+    for (i, spec) in specs.iter().enumerate() {
+        if i > 0 {
+            out.push(',');
+        }
+        out.push_str(&spec.relation);
+    }
+    Some(Some(out))
 }
 
 fn form_encoded_len(value: &str) -> usize {
@@ -111,9 +151,9 @@ pub(crate) fn canonical_query_params(request: &QueryRequest) -> SdkResult<Option
     let mut pairs = Vec::with_capacity(8);
     push_opt(&mut pairs, "cursor", request.cursor.as_deref().filter(|c| !c.is_empty()).map(str::to_owned));
     push_opt(&mut pairs, "include", include);
-    push_opt(&mut pairs, "includeTotal", request.include_total.map(|v| v.to_string()));
-    push_opt(&mut pairs, "limit", request.limit.map(|v| v.to_string()));
-    push_opt(&mut pairs, "offset", request.offset.map(|v| v.to_string()));
+    push_opt(&mut pairs, "includeTotal", request.include_total.map(fmt_bool));
+    push_opt(&mut pairs, "limit", request.limit.map(fmt_u32));
+    push_opt(&mut pairs, "offset", request.offset.map(fmt_u32));
     push_opt(&mut pairs, "select", select);
     push_opt(&mut pairs, "sort", sort);
     if let Some(filter) = request.filter.as_ref() {
@@ -145,9 +185,9 @@ pub(crate) fn canonical_search_params(
     };
     let mut pairs = Vec::with_capacity(7);
     push_opt(&mut pairs, "include", include);
-    push_opt(&mut pairs, "includeTotal", options.and_then(|o| o.include_total).map(|v| v.to_string()));
-    push_opt(&mut pairs, "limit", options.and_then(|o| o.limit).map(|v| v.to_string()));
-    push_opt(&mut pairs, "offset", options.and_then(|o| o.offset).map(|v| v.to_string()));
+    push_opt(&mut pairs, "includeTotal", options.and_then(|o| o.include_total).map(fmt_bool));
+    push_opt(&mut pairs, "limit", options.and_then(|o| o.limit).map(fmt_u32));
+    push_opt(&mut pairs, "offset", options.and_then(|o| o.offset).map(fmt_u32));
     pairs.push(("q", Some(query.to_owned())));
     push_opt(&mut pairs, "select", select);
     if let Some(filter) = options.and_then(|o| o.filter.as_ref()) {

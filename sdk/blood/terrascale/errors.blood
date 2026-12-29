@@ -1,5 +1,7 @@
 namespace terrascale
 
+const MAX_RETRY_AFTER_HEADER_MS: u64 = 86_400_000
+
 @derive(Copy, Eq, Show)
 pub enum ErrorKind {
     Invalid
@@ -31,6 +33,13 @@ pub enum ErrorCategory {
 }
 
 @derive(Eq, Show)
+pub struct ErrorOperation {
+    pub index: u64
+    pub collection: str
+    pub id: str
+}
+
+@derive(Eq, Show)
 pub struct Error {
     pub kind: ErrorKind
     pub code: str
@@ -41,6 +50,18 @@ pub struct Error {
     pub retry_after_ms: Option<u64> = .None
     pub retryable: bool = false
     pub outcome_unknown: bool = false
+    pub operation: Option<ErrorOperation> = .None
+}
+
+struct ErrorPayload {
+    priv code: Option<str> = .None
+    priv error_text: Option<str> = .None
+    priv message: Option<str> = .None
+    priv error_description: Option<str> = .None
+    priv detail: Option<str> = .None
+    priv title: Option<str> = .None
+    priv request_id: Option<str> = .None
+    priv operation: Option<ErrorOperation> = .None
 }
 
 pub fn Error.category(e: Error) -> ErrorCategory {
@@ -88,6 +109,7 @@ fn fallback_code(status: u16) -> str {
         402 => "plan_limit_exceeded"
         403 => "forbidden"
         404 => "not_found"
+        408 => "request_timeout"
         409 => "conflict"
         412 => "precondition_failed"
         413 => "payload_too_large"
@@ -118,26 +140,108 @@ fn text_field(body: std.json.Value, key: str) -> Option<str> {
     if body.get_view(key) is .Some(v) && v.as_str() is .Some(s) && s.len() > 0 { .Some(s) } else { .None }
 }
 
-fn first_text(body: std.json.Value, keys: [str]) -> Option<str> {
-    for key in keys {
-        if text_field(body, key) is .Some(s) { return .Some(s) }
-    }
-    .None
+@inline
+fn key_is(key: [u8], lit: str) -> bool {
+    let lb: [u8] = lit
+    std.bytes.eq(key, lb)
 }
 
-fn error_body(bytes: [u8]) -> Option<std.json.Value> {
-    let outer = (try std.json.Value.parse_bytes(bytes)).ok()?
-    if !outer.is_object() { return .None }
-    if outer.get_view("error") is .Some(nested) && nested.is_object() { return .Some(nested.to_owned()) }
-    .Some(outer)
+fn cursor_nonempty_str(c: std.json.Cursor) -> Option<str> {
+    let s = c.as_str() ?? { return .None }
+    if s.len() > 0 { .Some(move s) } else { .None }
+}
+
+fn parse_operation(mut c: std.json.Cursor) -> Option<ErrorOperation> {
+    let kind = c.kind() ?? { return .None }
+    if kind != .Object { return .None }
+    let index: u64 = 0
+    let collection = ""
+    let id = ""
+    let found = false
+    while true {
+        let .Some(field) = c.next_field() ?? { break } else { break }
+        if key_is(field.key_raw, "index") {
+            if (try field.value.as_u64()) is .Ok(n) { index = n; found = true }
+        } else if key_is(field.key_raw, "collection") {
+            if cursor_nonempty_str(field.value) is .Some(s) { collection = move s; found = true }
+        } else if key_is(field.key_raw, "id") {
+            if cursor_nonempty_str(field.value) is .Some(s) { id = move s; found = true }
+        }
+    }
+    if found { .Some(ErrorOperation { index, collection, id }) } else { .None }
+}
+
+fn scan_error_object(mut c: std.json.Cursor, mut out: ErrorPayload, allow_nested: bool) -> bool {
+    let kind = c.kind() ?? { return false }
+    if kind != .Object { return false }
+    let nested: Option<ErrorPayload> = .None
+    while true {
+        let .Some(field) = c.next_field() ?? { break } else { break }
+        if key_is(field.key_raw, "code") {
+            if out.code is .None { out.code = cursor_nonempty_str(field.value) }
+        } else if key_is(field.key_raw, "error") {
+            if allow_nested && (try field.value.kind()) is .Ok(.Object) {
+                let inner = ErrorPayload {}
+                let inner_cursor = field.value
+                if scan_error_object(mut inner_cursor, mut inner, false) { nested = .Some(move inner) }
+            } else if out.error_text is .None {
+                out.error_text = cursor_nonempty_str(field.value)
+            }
+        } else if key_is(field.key_raw, "message") {
+            if out.message is .None { out.message = cursor_nonempty_str(field.value) }
+        } else if key_is(field.key_raw, "error_description") {
+            if out.error_description is .None { out.error_description = cursor_nonempty_str(field.value) }
+        } else if key_is(field.key_raw, "detail") {
+            if out.detail is .None { out.detail = cursor_nonempty_str(field.value) }
+        } else if key_is(field.key_raw, "title") {
+            if out.title is .None { out.title = cursor_nonempty_str(field.value) }
+        } else if key_is(field.key_raw, "requestId") {
+            if out.request_id is .None { out.request_id = cursor_nonempty_str(field.value) }
+        } else if key_is(field.key_raw, "operation") {
+            if out.operation is .None {
+                let op_cursor = field.value
+                out.operation = parse_operation(mut op_cursor)
+            }
+        }
+    }
+    if nested is .Some(inner) {
+        if inner.code is .Some(v) { out.code = .Some(move v) }
+        if inner.error_text is .Some(v) { out.error_text = .Some(move v) }
+        if inner.message is .Some(v) { out.message = .Some(move v) }
+        if inner.error_description is .Some(v) { out.error_description = .Some(move v) }
+        if inner.detail is .Some(v) { out.detail = .Some(move v) }
+        if inner.title is .Some(v) { out.title = .Some(move v) }
+        if inner.request_id is .Some(v) { out.request_id = .Some(move v) }
+        if inner.operation is .Some(v) { out.operation = .Some(move v) }
+    }
+    true
+}
+
+fn error_body(bytes: [u8]) -> Option<ErrorPayload> {
+    if bytes.len == 0 { return .None }
+    let payload = ErrorPayload {}
+    let cursor = std.json.Cursor.new(bytes)
+    if !scan_error_object(mut cursor, mut payload, true) { return .None }
+    .Some(move payload)
+}
+
+fn first_opt(move a: Option<str>, move b: Option<str>, move c: Option<str>, move d: Option<str>) -> Option<str> {
+    if a is .Some(v) { return .Some(move v) }
+    if b is .Some(v) { return .Some(move v) }
+    if c is .Some(v) { return .Some(move v) }
+    move d
 }
 
 fn retry_after_ms(raw: Option<str>, now: std.time.Timestamp) -> Option<u64> {
     let text = raw.clone()?
-    if http.parse_retry_after_secs(text) is .Some(secs) { return .Some(if secs > 86_400 { 86_400_000 } else { secs * 1000 }) }
+    if http.parse_retry_after_secs(text) is .Some(secs) {
+        return .Some(if secs > 86_400 { MAX_RETRY_AFTER_HEADER_MS } else { secs * 1000 })
+    }
     let at = http.parse_date_at(text, now)?
     let ns = std.time.between(now, at).ns
-    .Some(if ns <= 0 { 0 } else { ns.to_u64() / 1_000_000 })
+    if ns <= 0 { return .Some(0) }
+    let ms = ns.to_u64() / 1_000_000
+    .Some(if ms > MAX_RETRY_AFTER_HEADER_MS { MAX_RETRY_AFTER_HEADER_MS } else { ms })
 }
 
 fn is_redirect(status: u16) -> bool {
@@ -147,21 +251,22 @@ fn is_redirect(status: u16) -> bool {
     }
 }
 
-fn path_start(url: str) -> u64 {
+fn path_start(url: view str) -> u64 {
     let scheme = url.find("://") ?? { return 0 }
     url.find_from("/", scheme + 3) ?? url.len()
 }
 
-fn without_query(url: str) -> str {
+fn without_query(url: str) -> view str {
     let end = url.find("?") ?? url.len()
-    url[0..end].clone()
+    url[0..end]
 }
 
 fn redirect_error(resp: http.ClientResponse) -> Error {
     let message = "This address redirects to another address. Use the final address as Config.url."
-    let target = without_query(resp.header("location") ?? "")
+    let location = resp.header("location") ?? ""
+    let target: view str = without_query(location)
     if target.starts_with("https://") || target.starts_with("http://") {
-        let sent = without_query(resp.url)
+        let sent: view str = without_query(resp.url)
         let route: view str = sent[path_start(sent)..sent.len()]
         let end = if route.len() > 0 && target.ends_with(route) { target.len() - route.len() } else { path_start(target) }
         message = "This address redirects to ${target[0..end]}. Use that as Config.url."
@@ -171,19 +276,22 @@ fn redirect_error(resp: http.ClientResponse) -> Error {
 
 fn response_error(resp: http.ClientResponse, idempotent: bool, now: std.time.Timestamp) -> Error {
     if is_redirect(resp.status) { return redirect_error(resp) }
-    let body = error_body(resp.bytes())
     let code: Option<str> = .None
     let message: Option<str> = .None
     let request_id = resp.header("x-request-id")
-    if body is .Some(b) {
-        code = first_text(b, ["code", "error"])
-        message = first_text(b, ["message", "error_description", "detail", "title"])
-        if text_field(b, "requestId") is .Some(id) { request_id = .Some(id) }
+    let operation: Option<ErrorOperation> = .None
+    if error_body(resp.bytes()) is .Some(b) {
+        code = if b.code is .Some(v) { .Some(move v) } else { move b.error_text }
+        message = first_opt(move b.message, move b.error_description, move b.detail, move b.title)
+        if b.request_id is .Some(id) { request_id = .Some(move id) }
+        operation = move b.operation
     }
     let status = resp.status
     let known = code ?? fallback_code(status)
     let gateway = status == 502 || status == 503 || status == 504
+    let timed_out = status == 408
     let final_code = never_retry(known)
+    let unknown_code = known == "transaction_unknown" || known == "function_outcome_unknown"
     Error {
         kind: .Http
         code: known
@@ -192,8 +300,9 @@ fn response_error(resp: http.ClientResponse, idempotent: bool, now: std.time.Tim
         request_id
         served_by: resp.header("x-terrascale-region")
         retry_after_ms: retry_after_ms(resp.header("retry-after"), now)
-        retryable: !final_code && (status == 429 || (gateway && idempotent))
-        outcome_unknown: !final_code && gateway && !idempotent
+        retryable: !final_code && !unknown_code && (status == 429 || (gateway && idempotent))
+        outcome_unknown: !idempotent && (unknown_code || (!final_code && (gateway || timed_out)))
+        operation
     }
 }
 

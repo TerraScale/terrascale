@@ -23,62 +23,163 @@ _RECONNECT_BASE_SECONDS = 0.25
 _RECONNECT_MAX_SECONDS = 10.0
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class QuerySnapshot:
     items: list[StoredDocument]
     total: int | None = None
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class LiveTarget:
     path: str
     collection: str
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class _SseEvent:
     event: str
     data: str
     retry_seconds: float | None
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class _Reconnect:
     delay_seconds: float | None
 
 
 class _SseDecoder:
+    __slots__ = ("_event", "_data_first", "_data_extra", "_retry")
+
     def __init__(self) -> None:
         self._event = ""
-        self._data: list[str] = []
+        self._data_first: str | None = None
+        self._data_extra: list[str] | None = None
         self._retry: float | None = None
 
     def feed(self, line: str) -> _SseEvent | None:
-        if line == "":
-            if not self._data and not self._event:
+        if not line:
+            first = self._data_first
+            ev = self._event
+            if first is None and not ev:
                 return None
-            event = _SseEvent(self._event or "message", "\n".join(self._data), self._retry)
+            extra = self._data_extra
+            if extra is not None:
+                data = "\n".join(extra)
+                self._data_extra = None
+            else:
+                data = "" if first is None else first
+            event = _SseEvent(ev or "message", data, self._retry)
             self._event = ""
-            self._data = []
+            self._data_first = None
             self._retry = None
             return event
-        if line.startswith(":"):
+        if line[0] == ":":
             return None
         name, sep, value = line.partition(":")
-        if sep and value.startswith(" "):
+        if sep and value and value[0] == " ":
             value = value[1:]
         if name == "event":
             self._event = value
         elif name == "data":
-            self._data.append(value)
+            first = self._data_first
+            if first is None:
+                self._data_first = value
+            else:
+                extra = self._data_extra
+                if extra is None:
+                    self._data_extra = [first, value]
+                else:
+                    extra.append(value)
         elif name == "retry" and value.isascii() and value.isdigit():
             self._retry = int(value) / 1000.0
         return None
 
 
+class _SseByteDecoder:
+    __slots__ = ("_buf", "_event", "_data_first", "_data_extra", "_retry")
+
+    def __init__(self) -> None:
+        self._buf = b""
+        self._event = b""
+        self._data_first: bytes | None = None
+        self._data_extra: list[bytes] | None = None
+        self._retry: float | None = None
+
+    def feed(self, chunk: bytes) -> list[tuple[bytes, bytes, float | None]]:
+        if not chunk:
+            return []
+        buf = self._buf + chunk if self._buf else chunk
+        if b"\n" not in buf:
+            self._buf = buf
+            return []
+        lines = buf.split(b"\n")
+        self._buf = lines.pop()
+        events: list[tuple[bytes, bytes, float | None]] = []
+        event_name = self._event
+        data_first = self._data_first
+        data_extra = self._data_extra
+        retry = self._retry
+        for line in lines:
+            if line and line[-1] == 13:
+                line = line[:-1]
+            if not line:
+                if data_first is not None or event_name:
+                    if data_extra is not None:
+                        data = b"\n".join(data_extra)
+                        data_extra = None
+                    else:
+                        data = b"" if data_first is None else data_first
+                    events.append((event_name or b"message", data, retry))
+                    event_name = b""
+                    data_first = None
+                    retry = None
+            elif line.startswith(b"data: "):
+                val = line[6:]
+                if data_first is None:
+                    data_first = val
+                elif data_extra is None:
+                    data_extra = [data_first, val]
+                else:
+                    data_extra.append(val)
+            elif line.startswith(b"event: "):
+                event_name = line[7:]
+            elif line[0] == 58:
+                continue
+            else:
+                name, sep, value = line.partition(b":")
+                if sep and value and value[0] == 32:
+                    value = value[1:]
+                if name == b"data":
+                    if data_first is None:
+                        data_first = value
+                    elif data_extra is None:
+                        data_extra = [data_first, value]
+                    else:
+                        data_extra.append(value)
+                elif name == b"event":
+                    event_name = value
+                elif name == b"retry" and value.isdigit():
+                    retry = int(value) / 1000.0
+        self._event = event_name
+        self._data_first = data_first
+        self._data_extra = data_extra
+        self._retry = retry
+        return events
+
+
 def watch_body(target: LiveTarget, request: Mapping[str, Any]) -> dict[str, Any]:
     query = {"collection": target.collection, **request}
     return {"snapshots": True, "queries": {WATCH_ALIAS: query}}
+
+
+def _parse_payload_bytes(event_name: str, data: bytes) -> dict[str, Any]:
+    try:
+        payload = json.loads(data) if data else {}
+    except (ValueError, UnicodeDecodeError) as exc:
+        raise TerraScaleError("parse", "invalid_json", f"Live {event_name} event carried invalid JSON: {exc}") from exc
+    if not isinstance(payload, dict):
+        raise TerraScaleError("parse", "parse_error", f"Live {event_name} event must carry a JSON object.")
+    return payload
 
 
 def _parse_payload(event: _SseEvent) -> dict[str, Any]:
@@ -109,12 +210,30 @@ def _snapshot(payload: Mapping[str, Any]) -> QuerySnapshot | None:
             "The server sent an incremental live update; watch() requires full snapshots.",
         )
     put = entry.get("put", [])
-    if not isinstance(put, list) or not all(isinstance(row, dict) for row in put):
+    if type(put) is not list and not isinstance(put, list):
         raise TerraScaleError("parse", "parse_error", 'Live snapshot "put" must be an array of documents.')
+    items: list[StoredDocument] = []
+    append = items.append
+    doc_cls = StoredDocument
+    for row in put:
+        if type(row) is not dict and not isinstance(row, dict):
+            raise TerraScaleError("parse", "parse_error", 'Live snapshot "put" must be an array of documents.')
+        data = row.get("data")
+        doc_id = row.get("id", "")
+        created_at = row.get("createdAt", "")
+        updated_at = row.get("updatedAt", "")
+        append(
+            doc_cls(
+                doc_id if type(doc_id) is str else str(doc_id),
+                created_at if type(created_at) is str else str(created_at),
+                updated_at if type(updated_at) is str else str(updated_at),
+                data.copy() if type(data) is dict else (dict(data) if isinstance(data, dict) else {}),
+            )
+        )
     total = entry.get("total")
     if total is not None and (isinstance(total, bool) or not isinstance(total, int)):
         raise TerraScaleError("parse", "parse_error", 'Live snapshot "total" must be an integer.')
-    return QuerySnapshot([StoredDocument.from_dict(row) for row in put], total)
+    return QuerySnapshot(items, total)
 
 
 def _text(payload: Mapping[str, Any], key: str, fallback: str) -> str:
@@ -122,19 +241,38 @@ def _text(payload: Mapping[str, Any], key: str, fallback: str) -> str:
     return value if isinstance(value, str) and value else fallback
 
 
+def _handle_bytes(event_name: bytes, data: bytes, retry_seconds: float | None) -> QuerySnapshot | _Reconnect | None:
+    if event_name == b"live":
+        return _snapshot(_parse_payload_bytes("live", data))
+    if event_name == b"shutdown":
+        return _Reconnect(retry_seconds)
+    if event_name == b"error":
+        payload = _parse_payload_bytes("error", data)
+        code = _text(payload, "code", "live_query_error")
+        raise TerraScaleError("live", code, _text(payload, "message", "The live query failed."), retryable=False)
+    if event_name == b"revoked":
+        reason = _text(_parse_payload_bytes("revoked", data), "reason", "revoked")
+        raise TerraScaleError("live", reason, f"The live query was revoked: {reason}.", retryable=False)
+    if event_name == b"closed":
+        reason = _text(_parse_payload_bytes("closed", data), "reason", "closed")
+        raise TerraScaleError("live", reason, f"The server closed the live query: {reason}.", retryable=False)
+    return None
+
+
 def _handle(event: _SseEvent) -> QuerySnapshot | _Reconnect | None:
-    if event.event == "live":
+    ev = event.event
+    if ev == "live":
         return _snapshot(_parse_payload(event))
-    if event.event == "shutdown":
+    if ev == "shutdown":
         return _Reconnect(event.retry_seconds)
-    if event.event == "error":
+    if ev == "error":
         payload = _parse_payload(event)
         code = _text(payload, "code", "live_query_error")
         raise TerraScaleError("live", code, _text(payload, "message", "The live query failed."), retryable=False)
-    if event.event == "revoked":
+    if ev == "revoked":
         reason = _text(_parse_payload(event), "reason", "revoked")
         raise TerraScaleError("live", reason, f"The live query was revoked: {reason}.", retryable=False)
-    if event.event == "closed":
+    if ev == "closed":
         reason = _text(_parse_payload(event), "reason", "closed")
         raise TerraScaleError("live", reason, f"The server closed the live query: {reason}.", retryable=False)
     return None
@@ -199,6 +337,8 @@ def _exhausted(failures: int, last: TerraScaleError | None) -> TerraScaleError:
 
 @final
 class QueryWatch(Iterator[QuerySnapshot]):
+    __slots__ = ("_transport", "_path", "_body", "_options", "_closed", "_stop", "_response", "_snapshots", "_last_live_bytes", "_last_snapshot")
+
     def __init__(
         self,
         transport: SyncTransport,
@@ -213,6 +353,8 @@ class QueryWatch(Iterator[QuerySnapshot]):
         self._closed = False
         self._stop = threading.Event()
         self._response: httpx.Response | None = None
+        self._last_live_bytes: bytes | None = None
+        self._last_snapshot: QuerySnapshot | None = None
         self._snapshots = self._run()
 
     @property
@@ -269,22 +411,29 @@ class QueryWatch(Iterator[QuerySnapshot]):
                     if self._closed:
                         return
                     _require_event_stream(response)
-                    decoder = _SseDecoder()
-                    for line in response.iter_lines():
-                        event = decoder.feed(line)
-                        if event is None:
+                    decoder = _SseByteDecoder()
+                    for chunk in response.iter_bytes():
+                        for ev_name, ev_data, ev_retry in decoder.feed(chunk):
+                            if ev_name == b"live" and ev_data == self._last_live_bytes and self._last_snapshot is not None:
+                                outcome: QuerySnapshot | _Reconnect | None = self._last_snapshot
+                            else:
+                                outcome = _handle_bytes(ev_name, ev_data, ev_retry)
+                                if ev_name == b"live" and isinstance(outcome, QuerySnapshot):
+                                    self._last_live_bytes = ev_data
+                                    self._last_snapshot = outcome
+                            if self._closed:
+                                return
+                            if isinstance(outcome, QuerySnapshot):
+                                failures = 0
+                                last = None
+                                yield outcome
+                            elif isinstance(outcome, _Reconnect):
+                                hint = outcome.delay_seconds
+                                count_failure = False
+                                break
+                        else:
                             continue
-                        outcome = _handle(event)
-                        if self._closed:
-                            return
-                        if isinstance(outcome, QuerySnapshot):
-                            failures = 0
-                            last = None
-                            yield outcome
-                        elif isinstance(outcome, _Reconnect):
-                            hint = outcome.delay_seconds
-                            count_failure = False
-                            break
+                        break
             except TerraScaleError as error:
                 if self._closed:
                     return
@@ -310,6 +459,8 @@ class QueryWatch(Iterator[QuerySnapshot]):
 
 @final
 class AsyncQueryWatch(AsyncIterator[QuerySnapshot]):
+    __slots__ = ("_transport", "_path", "_body", "_options", "_closed", "_stop", "_response", "_snapshots", "_last_live_bytes", "_last_snapshot")
+
     def __init__(
         self,
         transport: AsyncTransport,
@@ -324,6 +475,8 @@ class AsyncQueryWatch(AsyncIterator[QuerySnapshot]):
         self._closed = False
         self._stop: asyncio.Event | None = None
         self._response: httpx.Response | None = None
+        self._last_live_bytes: bytes | None = None
+        self._last_snapshot: QuerySnapshot | None = None
         self._snapshots = self._run()
 
     @property
@@ -395,22 +548,29 @@ class AsyncQueryWatch(AsyncIterator[QuerySnapshot]):
                     if self._closed:
                         return
                     _require_event_stream(response)
-                    decoder = _SseDecoder()
-                    async for line in response.aiter_lines():
-                        event = decoder.feed(line)
-                        if event is None:
+                    decoder = _SseByteDecoder()
+                    async for chunk in response.aiter_bytes():
+                        for ev_name, ev_data, ev_retry in decoder.feed(chunk):
+                            if ev_name == b"live" and ev_data == self._last_live_bytes and self._last_snapshot is not None:
+                                outcome: QuerySnapshot | _Reconnect | None = self._last_snapshot
+                            else:
+                                outcome = _handle_bytes(ev_name, ev_data, ev_retry)
+                                if ev_name == b"live" and isinstance(outcome, QuerySnapshot):
+                                    self._last_live_bytes = ev_data
+                                    self._last_snapshot = outcome
+                            if self._closed:
+                                return
+                            if isinstance(outcome, QuerySnapshot):
+                                failures = 0
+                                last = None
+                                yield outcome
+                            elif isinstance(outcome, _Reconnect):
+                                hint = outcome.delay_seconds
+                                count_failure = False
+                                break
+                        else:
                             continue
-                        outcome = _handle(event)
-                        if self._closed:
-                            return
-                        if isinstance(outcome, QuerySnapshot):
-                            failures = 0
-                            last = None
-                            yield outcome
-                        elif isinstance(outcome, _Reconnect):
-                            hint = outcome.delay_seconds
-                            count_failure = False
-                            break
+                        break
             except TerraScaleError as error:
                 if self._closed:
                     return

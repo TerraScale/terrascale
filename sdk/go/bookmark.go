@@ -20,12 +20,10 @@ type ParsedBookmark struct {
 }
 
 const (
-	bmOnes  = 0x0101010101010101
 	bmHighs = 0x8080808080808080
 	bmZeros = 0x3030303030303030
+	bmMask  = 0x000000FF000000FF
 )
-
-var bmPow10 = [...]uint64{1, 10, 100, 1000, 10000, 100000, 1000000, 10000000, 100000000}
 
 func bmLoad(s string) uint64 {
 	_ = s[7]
@@ -37,61 +35,56 @@ func bmNonDigits(a uint64) uint64 {
 	return (((a &^ bmHighs) + 0x7676767676767676) | a) & bmHighs
 }
 
+func bmHasNonDigit(a uint64) uint64 {
+	return ((a + 0x7676767676767676) | a) & bmHighs
+}
+
 func bmDigits8(a uint64) uint64 {
-	a = a*10 + a>>8
-	return ((a&0x000000FF000000FF)*(100+1000000<<32) + ((a>>16)&0x000000FF000000FF)*(1+10000<<32)) >> 32
+	a = (a * 0x0a01) >> 8
+	return ((a&bmMask)*(100+1000000<<32) + ((a>>16)&bmMask)*(1+10000<<32)) >> 32
 }
 
 func ParseBookmark(text string) (ParsedBookmark, bool) {
+	if b, ok := parseBookmarkFast19(text); ok {
+		return b, true
+	}
+	return parseBookmarkSlow(text)
+}
+
+func parseBookmarkFast19(text string) (ParsedBookmark, bool) {
 	n := len(text)
-	if n < 16 || text[0] <= ' ' || text[0] >= 0x80 {
-		return parseBookmarkSlow(text)
-	}
-	p := 0
-	x := bmLoad(text) ^ 0x3a3a3a3a3a3a3a3a
-	if z := (x - bmOnes) &^ x & bmHighs; z != 0 {
-		p = bits.TrailingZeros64(z) >> 3
-	} else {
-		p = 8
-		for p < n && text[p] != ':' {
-			p++
+	if n >= 28 {
+		wLo := bmLoad(text[n-8:]) ^ bmZeros
+		wHi := bmLoad(text[n-16:]) ^ bmZeros
+		wTop := bmLoad(text[n-24:])
+		if byte(wTop>>32) != ':' {
+			return ParsedBookmark{}, false
 		}
-	}
-	if p == 0 || p+9 > n {
-		return parseBookmarkSlow(text)
-	}
-	a := bmLoad(text[p+1:]) ^ bmZeros
-	m := bmNonDigits(a)
-	if m == 0 {
-		return parseBookmarkSlow(text)
-	}
-	k := bits.TrailingZeros64(m) >> 3
-	q := p + 1 + k
-	if k == 0 || text[q] != ':' {
-		return parseBookmarkSlow(text)
-	}
-	seq := bmDigits8(a << (64 - 8*k))
-	i := q + 1
-	if n-i > 19 || n-i < 1 {
-		return parseBookmarkSlow(text)
-	}
-	var hlc uint64
-	for n-i >= 8 {
-		a := bmLoad(text[i:]) ^ bmZeros
-		if bmNonDigits(a) != 0 {
-			return parseBookmarkSlow(text)
+		top := (wTop >> 40) ^ 0x303030
+		if (bmHasNonDigit(wLo)|bmHasNonDigit(wHi)) != 0 || (((top+0x767676)|top)&0x808080) != 0 {
+			return ParsedBookmark{}, false
 		}
-		hlc = hlc*100000000 + bmDigits8(a)
-		i += 8
-	}
-	if r := n - i; r > 0 {
-		a := (bmLoad(text[n-8:]) ^ bmZeros) &^ (1<<(64-8*r) - 1)
-		if bmNonDigits(a) != 0 {
-			return parseBookmarkSlow(text)
+		q := n - 20
+		wSeq := bmLoad(text[q-8:])
+		a := wSeq ^ bmZeros
+		m := bmNonDigits(a)
+		if m == 0 {
+			return ParsedBookmark{}, false
 		}
-		hlc = hlc*bmPow10[r] + bmDigits8(a)
+		lz := bits.LeadingZeros64(m)
+		if lz == 0 || byte(wSeq>>(uint(56-lz)&63)) != ':' {
+			return ParsedBookmark{}, false
+		}
+		p := q - (lz >> 3) - 1
+		if p <= 0 || text[0] <= ' ' || text[0] >= 0x80 {
+			return ParsedBookmark{}, false
+		}
+		seq := bmDigits8(a & (^uint64(0) << (uint(64-lz) & 63)))
+		dTop := uint64(byte(top))*100 + uint64(byte(top>>8))*10 + uint64(byte(top>>16))
+		hlc := dTop*10000000000000000 + bmDigits8(wHi)*100000000 + bmDigits8(wLo)
+		return ParsedBookmark{OriginNode: text[:p], Seq: seq, HLC: hlc}, true
 	}
-	return ParsedBookmark{OriginNode: text[:p], Seq: seq, HLC: hlc}, true
+	return ParsedBookmark{}, false
 }
 
 func parseBookmarkSlow(raw string) (ParsedBookmark, bool) {
@@ -152,19 +145,97 @@ func (e *bookmarkEntry) active(now time.Time) bool {
 	return e != nil && (e.expiresAt.IsZero() || now.Before(e.expiresAt))
 }
 
+type fastBookmark struct {
+	scope    string
+	anyScope bool
+	entry    *bookmarkEntry
+}
+
 type CausalBookmark struct {
-	current  atomic.Pointer[bookmarkEntry]
-	hasState atomic.Bool
-	mu       sync.RWMutex
-	pinned   *bookmarkEntry
-	scoped   map[string]*bookmarkEntry
-	ttl      time.Duration
+	current atomic.Pointer[bookmarkEntry]
+	fast    atomic.Pointer[fastBookmark]
+	hasAny  atomic.Bool
+	mu      sync.RWMutex
+	pinned  *bookmarkEntry
+	scoped  map[string]*bookmarkEntry
+	ttl     time.Duration
+	nowFn   func() time.Time
+}
+
+func (b *CausalBookmark) empty() bool {
+	return b == nil || !b.hasAny.Load()
+}
+
+func (b *CausalBookmark) syncFastLocked() {
+	n := len(b.scoped)
+	if n == 0 {
+		if b.pinned == nil {
+			b.fast.Store(nil)
+			b.hasAny.Store(false)
+			return
+		}
+		b.fast.Store(&fastBookmark{anyScope: true, entry: b.pinned})
+		b.hasAny.Store(true)
+		return
+	}
+	if n == 1 {
+		for k, v := range b.scoped {
+			b.fast.Store(&fastBookmark{scope: k, anyScope: k == "", entry: newerEntry(v, b.pinned)})
+			b.hasAny.Store(true)
+			return
+		}
+	}
+	b.fast.Store(nil)
+	b.hasAny.Store(true)
+}
+
+func trimBookmarkSpace(raw string) string {
+	if raw == "" || (raw[0] > ' ' && raw[len(raw)-1] > ' ') {
+		return raw
+	}
+	return strings.TrimSpace(raw)
 }
 
 func NewCausalBookmark(raw string) *CausalBookmark {
 	b := &CausalBookmark{ttl: DefaultBookmarkTTL}
 	b.Set(raw)
 	return b
+}
+
+func newCausalBookmarkWith(raw string, ttl time.Duration, nowFn func() time.Time) *CausalBookmark {
+	if ttl <= 0 {
+		ttl = DefaultBookmarkTTL
+	}
+	b := &CausalBookmark{ttl: ttl, nowFn: nowFn}
+	b.Set(raw)
+	return b
+}
+
+func (b *CausalBookmark) now() time.Time {
+	if b.nowFn != nil {
+		return b.nowFn()
+	}
+	return time.Now()
+}
+
+func (b *CausalBookmark) clone() *CausalBookmark {
+	b.mu.RLock()
+	out := &CausalBookmark{
+		pinned: b.pinned,
+		ttl:    b.ttl,
+		nowFn:  b.nowFn,
+	}
+	if len(b.scoped) > 0 {
+		out.scoped = make(map[string]*bookmarkEntry, len(b.scoped))
+		for k, v := range b.scoped {
+			out.scoped[k] = v
+		}
+	}
+	out.current.Store(b.current.Load())
+	out.fast.Store(b.fast.Load())
+	out.hasAny.Store(b.hasAny.Load())
+	b.mu.RUnlock()
+	return out
 }
 
 func (b *CausalBookmark) effectiveTTL() time.Duration {
@@ -175,7 +246,7 @@ func (b *CausalBookmark) effectiveTTL() time.Duration {
 }
 
 func (b *CausalBookmark) Get() string {
-	now := time.Now()
+	now := b.now()
 	if e := b.current.Load(); e.active(now) {
 		return e.raw
 	}
@@ -189,7 +260,7 @@ func (b *CausalBookmark) Get() string {
 }
 
 func (b *CausalBookmark) Parsed() (ParsedBookmark, bool) {
-	now := time.Now()
+	now := b.now()
 	if e := b.current.Load(); e.active(now) {
 		return e.parsed, true
 	}
@@ -209,25 +280,32 @@ func (b *CausalBookmark) Set(raw string) {
 		b.pinned = nil
 		b.scoped = nil
 		b.current.Store(nil)
-		b.hasState.Store(false)
+		b.syncFastLocked()
 		b.mu.Unlock()
 		return
 	}
-	entry := &bookmarkEntry{raw: strings.TrimSpace(raw), parsed: parsed}
+	entry := &bookmarkEntry{raw: trimBookmarkSpace(raw), parsed: parsed}
 	b.pinned = entry
 	b.current.Store(entry)
-	b.hasState.Store(true)
+	b.syncFastLocked()
 	b.mu.Unlock()
 }
 
 func (b *CausalBookmark) Observe(raw string) bool {
-	return b.observeScope("", raw, time.Now())
+	return b.observeScope("", raw, b.now())
 }
 
 func (b *CausalBookmark) activeFor(scope string, now time.Time) string {
-	if !b.hasState.Load() {
+	if !b.hasAny.Load() {
 		return ""
 	}
+	if f := b.fast.Load(); f != nil && (f.anyScope || f.scope == scope) && f.entry.active(now) {
+		return f.entry.raw
+	}
+	return b.activeForSlow(scope, now)
+}
+
+func (b *CausalBookmark) activeForSlow(scope string, now time.Time) string {
 	b.mu.RLock()
 	pinned := b.pinned
 	var scoped *bookmarkEntry
@@ -253,6 +331,7 @@ func (b *CausalBookmark) activeFor(scope string, now time.Time) string {
 			}
 			global = nil
 		}
+		b.syncFastLocked()
 		b.mu.Unlock()
 	}
 	best := newerEntry(newerEntry(scoped, global), pinned)
@@ -280,19 +359,28 @@ func (b *CausalBookmark) observeScope(scope, raw string, now time.Time) bool {
 	if !ok {
 		return false
 	}
-	trimmed := strings.TrimSpace(raw)
+	trimmed := trimBookmarkSpace(raw)
 	expiresAt := now.Add(b.effectiveTTL())
-	next := &bookmarkEntry{raw: trimmed, parsed: candidate, expiresAt: expiresAt}
 
 	b.mu.Lock()
 	if b.scoped == nil {
 		b.scoped = make(map[string]*bookmarkEntry)
 	}
 	existing := b.scoped[scope]
+	existingActive := existing != nil && existing.active(now)
+	storeScoped := !existingActive || existing.raw == trimmed || candidate.NewerThan(existing.parsed)
+	cur := b.current.Load()
+	curActive := cur != nil && cur.active(now)
+	storeCur := !curActive || candidate.NewerThan(cur.parsed) || (cur.raw == trimmed && !cur.expiresAt.IsZero())
+	if !storeScoped && !storeCur {
+		b.mu.Unlock()
+		return false
+	}
+	next := &bookmarkEntry{raw: trimmed, parsed: candidate, expiresAt: expiresAt}
 	updated := false
-	if existing != nil && existing.active(now) && existing.raw == trimmed {
+	if existingActive && existing.raw == trimmed {
 		b.scoped[scope] = next
-	} else if existing == nil || !existing.active(now) || candidate.NewerThan(existing.parsed) {
+	} else if !existingActive || candidate.NewerThan(existing.parsed) {
 		if existing == nil && len(b.scoped) >= maxScopedBookmarks {
 			for k, v := range b.scoped {
 				if !v.active(now) {
@@ -307,14 +395,15 @@ func (b *CausalBookmark) observeScope(scope, raw string, now time.Time) bool {
 		updated = true
 	}
 
-	cur := b.current.Load()
-	if cur == nil || !cur.active(now) || candidate.NewerThan(cur.parsed) {
+	if !curActive || candidate.NewerThan(cur.parsed) {
 		b.current.Store(next)
 		updated = true
 	} else if cur.raw == trimmed && !cur.expiresAt.IsZero() {
 		b.current.Store(next)
 	}
-	b.hasState.Store(true)
+	if storeScoped {
+		b.syncFastLocked()
+	}
 	b.mu.Unlock()
 	return updated
 }
@@ -324,9 +413,28 @@ func (b *CausalBookmark) Reached(target string) bool {
 	if !ok {
 		return true
 	}
+	now := b.now()
 	cur := b.current.Load()
-	if cur == nil {
-		return false
+	if cur.active(now) {
+		return !want.NewerThan(cur.parsed)
 	}
-	return !want.NewerThan(cur.parsed)
+	b.mu.RLock()
+	pinned := b.pinned
+	b.mu.RUnlock()
+	if pinned != nil {
+		return !want.NewerThan(pinned.parsed)
+	}
+	return false
+}
+
+func isGlobalRoute(path string) bool {
+	route := path
+	if idx := strings.IndexByte(route, '?'); idx >= 0 {
+		route = route[:idx]
+	}
+	switch route {
+	case "/discovery", "/health", "/ready", "/regions":
+		return true
+	}
+	return false
 }

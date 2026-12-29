@@ -1,5 +1,6 @@
 using System.Globalization;
 using System.Runtime.CompilerServices;
+using System.Text.Json.Serialization.Metadata;
 
 namespace TerraScale;
 
@@ -19,6 +20,7 @@ public sealed class ChangeSubscription : IAsyncDisposable
     private string? _lastEventId;
     private SubscriptionEnd? _end;
     private ApiFailure? _error;
+    private bool _hasError;
     private bool _fromNow;
     private string? _deserializationError;
     private int _reading;
@@ -42,16 +44,7 @@ public sealed class ChangeSubscription : IAsyncDisposable
 
     public bool Resumable => _scope.Resumable;
 
-    public string? LastEventId
-    {
-        get
-        {
-            lock (_gate)
-            {
-                return _lastEventId;
-            }
-        }
-    }
+    public string? LastEventId => Volatile.Read(ref _lastEventId);
 
     public SubscriptionEnd? End
     {
@@ -68,6 +61,10 @@ public sealed class ChangeSubscription : IAsyncDisposable
     {
         get
         {
+            if (!Volatile.Read(ref _hasError))
+            {
+                return null;
+            }
             lock (_gate)
             {
                 return _error;
@@ -86,7 +83,76 @@ public sealed class ChangeSubscription : IAsyncDisposable
         }
     }
 
-    public async IAsyncEnumerable<ChangeStreamEvent> ReadAllAsync([EnumeratorCancellation] CancellationToken cancellationToken = default)
+    public IAsyncEnumerable<ChangeStreamEvent> ReadAllAsync(CancellationToken cancellationToken = default) =>
+        ReadAllCoreAsync<object, CollectionChangeEvent, ChangeStreamEvent>(
+            null,
+            null,
+            null,
+            static (parser, received, fallbackId, _, _, _, out parsed, out parseError) =>
+            {
+                var step = ToStep(parser.Parse(received, fallbackId));
+                parsed = step.Change;
+                parseError = step.Error;
+                return parsed is not null;
+            },
+            static change => change,
+            static resync => resync,
+            static change => change.IsOverflow,
+            static change => change.OverflowReason,
+            static change => change.EventId,
+            cancellationToken);
+
+    internal IAsyncEnumerable<ChangeStreamEvent<T>> ReadAllTypedAsync<T>(
+        JsonTypeInfo<T> typeInfo,
+        ITerraScaleDocumentCodec<T>? codec,
+        Action<string?> onDeserializationError,
+        CancellationToken cancellationToken) =>
+        ReadAllCoreAsync<T, CollectionChangeEvent<T>, ChangeStreamEvent<T>>(
+            typeInfo,
+            codec,
+            onDeserializationError,
+            static (parser, received, fallbackId, info, docCodec, onError, out typed, out parseError) =>
+            {
+                if (!parser.TryParseTyped(received, fallbackId, info!, docCodec, out typed, out var deserError, out parseError))
+                {
+                    return false;
+                }
+                if (deserError is not null)
+                {
+                    onError?.Invoke(deserError);
+                }
+                return true;
+            },
+            static change => change,
+            static resync => resync,
+            static change => change.IsOverflow,
+            static change => change.OverflowReason,
+            static change => change.Raw.EventId,
+            cancellationToken);
+
+    private delegate bool EventParserFunc<TInfo, TItem>(
+        ChangeEventParser parser,
+        ServerSentEvent received,
+        string? fallbackId,
+        JsonTypeInfo<TInfo>? typeInfo,
+        ITerraScaleDocumentCodec<TInfo>? codec,
+        Action<string?>? onDeserializationError,
+        out TItem? parsed,
+        out string? parseError)
+        where TItem : class;
+
+    private async IAsyncEnumerable<TOut> ReadAllCoreAsync<TInfo, TItem, TOut>(
+        JsonTypeInfo<TInfo>? typeInfo,
+        ITerraScaleDocumentCodec<TInfo>? codec,
+        Action<string?>? onDeserializationError,
+        EventParserFunc<TInfo, TItem> parse,
+        Func<TItem, TOut> wrapItem,
+        Func<ChangeResync, TOut> wrapResync,
+        Func<TItem, bool> isOverflow,
+        Func<TItem, string?> overflowReason,
+        Func<TItem, string> eventIdOf,
+        [EnumeratorCancellation] CancellationToken cancellationToken)
+        where TItem : class
     {
         if (Interlocked.Exchange(ref _reading, 1) != 0)
         {
@@ -103,34 +169,63 @@ public sealed class ChangeSubscription : IAsyncDisposable
         var parser = new ChangeEventParser();
         var resyncs = _options.ResyncOnOverflow && _options.Reconnect;
         var oversized = false;
+        var idleEnabled = IdleWatchdog.IsEnabled(_options.IdleTimeout);
         ApiFailure? lastFailure = null;
         ChangeResync? resync = null;
+        var currentEventId = Volatile.Read(ref _lastEventId);
         while (CurrentConnection() is { } connection)
         {
             var stop = StreamStop.Reconnect;
             var applied = false;
             var endedTooLarge = false;
-            using (var idle = CancellationTokenSource.CreateLinkedTokenSource(token))
-            using (var watchdog = new IdleWatchdog(_transport.TimeProvider, _options.IdleTimeout, idle))
-            using (var reader = new ServerSentEventReader(connection.Stream, watchdog.Touch, _options.MaxEventBytes))
+            var idle = idleEnabled ? CancellationTokenSource.CreateLinkedTokenSource(token) : null;
+            var watchdog = idle is not null ? new IdleWatchdog(_transport.TimeProvider, _options.IdleTimeout, idle) : null;
+            var readToken = idle?.Token ?? token;
+            try
             {
+                Action? onActivity = watchdog is not null ? watchdog.Touch : null;
+                using var reader = new ServerSentEventReader(connection.Stream, onActivity, _options.MaxEventBytes);
                 while (stop == StreamStop.Reconnect)
                 {
-                    SseReadOutcome outcome = await reader.NextAsync(idle.Token).ConfigureAwait(false);
-                    var read = ToStep(outcome);
-                    var next = read.Event;
-                    if (read.Failure is { } transportFailure)
+                    ServerSentEvent received;
+                    if (!reader.TryReadNext(out received, out var syncOutcome))
                     {
-                        lastFailure = transportFailure;
-                        endedTooLarge = read.TooLarge;
+                        if (syncOutcome is not null)
+                        {
+                            var syncRead = ToStep(syncOutcome.Value);
+                            if (syncRead.Failure is { } syncFailure)
+                            {
+                                lastFailure = syncFailure;
+                                endedTooLarge = syncRead.TooLarge;
+                            }
+                            break;
+                        }
+                        var outcome = await reader.ContinueReadAsync(readToken).ConfigureAwait(false);
+                        if (outcome is ServerSentEvent asyncEvent)
+                        {
+                            received = asyncEvent;
+                        }
+                        else
+                        {
+                            var read = ToStep(outcome);
+                            if (read.Failure is { } transportFailure)
+                            {
+                                lastFailure = transportFailure;
+                                endedTooLarge = read.TooLarge;
+                            }
+                            break;
+                        }
                     }
-                    if (next is not { } received)
+                    if (received.RetryMilliseconds is { } ms)
                     {
-                        break;
+                        retryDelay = TimeSpan.FromMilliseconds(ms);
                     }
-                    retryDelay = received.RetryMilliseconds is { } ms ? TimeSpan.FromMilliseconds(ms) : retryDelay;
-                    var previousEventId = LastEventId;
-                    RememberEventId(received.Id);
+                    var previousEventId = currentEventId;
+                    if (received.Id is { Length: > 0 } receivedId)
+                    {
+                        currentEventId = receivedId;
+                        Volatile.Write(ref _lastEventId, receivedId);
+                    }
                     stop = Classify(received);
                     if (stop == StreamStop.Shutdown)
                     {
@@ -138,42 +233,59 @@ public sealed class ChangeSubscription : IAsyncDisposable
                     }
                     if (stop == StreamStop.Terminal)
                     {
-                        Finish(new SubscriptionClosed(TerminalReason(received), LastEventId));
+                        Finish(new SubscriptionClosed(TerminalReason(received), currentEventId));
                         break;
                     }
-                    var parsed = parser.Parse(received, LastEventId);
-                    var step = ToStep(parsed);
-                    if (step.Change is not { } item)
+                    if (!parse(parser, received, currentEventId, typeInfo, codec, onDeserializationError, out var item, out var parseError) || item is null)
                     {
-                        RecordDeserializationError(step.Error);
+                        RecordDeserializationError(parseError);
                         continue;
                     }
-                    lastFailure = null;
-                    applied = true;
-                    RecordError(null);
-                    if (item.IsOverflow && resyncs)
+                    if (lastFailure is not null)
                     {
-                        resync = new ChangeResync(item.OverflowReason ?? string.Empty, previousEventId);
-                        ResetPosition();
-                        stop = StreamStop.Resync;
-                        break;
+                        lastFailure = null;
+                        RecordError(null);
                     }
-                    if (item.IsOverflow)
+                    else if (Volatile.Read(ref _hasError))
                     {
-                        RememberEventId(item.EventId);
+                        RecordError(null);
+                    }
+                    applied = true;
+                    if (isOverflow(item))
+                    {
+                        if (resyncs)
+                        {
+                            resync = new ChangeResync(overflowReason(item) ?? string.Empty, previousEventId);
+                            currentEventId = null;
+                            ResetPosition();
+                            stop = StreamStop.Resync;
+                            break;
+                        }
+                        var overflowId = eventIdOf(item);
+                        if (overflowId.Length > 0)
+                        {
+                            currentEventId = overflowId;
+                            Volatile.Write(ref _lastEventId, overflowId);
+                        }
                         stop = StreamStop.Overflow;
                     }
-                    yield return item;
+                    yield return wrapItem(item);
                 }
-                if (stop != StreamStop.Resync)
+                if (stop != StreamStop.Resync && reader.LastEventId is { Length: > 0 } readerId)
                 {
-                    RememberEventId(reader.LastEventId);
+                    currentEventId = readerId;
+                    Volatile.Write(ref _lastEventId, readerId);
                 }
-                if (watchdog.Fired && !token.IsCancellationRequested)
+                if (watchdog is { Fired: true } && !token.IsCancellationRequested)
                 {
                     lastFailure = new TransportFailure(
                         string.Create(CultureInfo.InvariantCulture, $"No data or heartbeat received for {_options.IdleTimeout.TotalSeconds:0.#}s; the connection was presumed dead."));
                 }
+            }
+            finally
+            {
+                watchdog?.Dispose();
+                idle?.Dispose();
             }
 
             await ReleaseConnectionAsync(connection).ConfigureAwait(false);
@@ -192,7 +304,7 @@ public sealed class ChangeSubscription : IAsyncDisposable
             }
             if (stop == StreamStop.Overflow)
             {
-                Finish(new SubscriptionClosed(SubscriptionCloseReasons.Overflow, LastEventId));
+                Finish(new SubscriptionClosed(SubscriptionCloseReasons.Overflow, currentEventId));
                 yield break;
             }
             if (stop == StreamStop.Terminal)
@@ -211,7 +323,7 @@ public sealed class ChangeSubscription : IAsyncDisposable
                 }
                 if (!_options.Reconnect || attempts >= _options.MaxReconnectAttempts)
                 {
-                    Finish(lastFailure is { } failure ? failure : new SubscriptionClosed(resync is null ? SubscriptionCloseReasons.StreamEnded : SubscriptionCloseReasons.Overflow, LastEventId));
+                    Finish(lastFailure is { } failure ? failure : new SubscriptionClosed(resync is null ? SubscriptionCloseReasons.StreamEnded : SubscriptionCloseReasons.Overflow, currentEventId));
                     yield break;
                 }
 
@@ -260,7 +372,7 @@ public sealed class ChangeSubscription : IAsyncDisposable
             if (resync is { } signal)
             {
                 resync = null;
-                yield return signal;
+                yield return wrapResync(signal);
             }
         }
     }
@@ -396,12 +508,21 @@ public sealed class ChangeSubscription : IAsyncDisposable
         }
     }
 
-    private static StreamStop Classify(ServerSentEvent received) => received.EventType switch
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static StreamStop Classify(ServerSentEvent received)
     {
-        ChangeEventTypes.Shutdown => StreamStop.Shutdown,
-        ChangeEventTypes.Revoked or ChangeEventTypes.Closed => StreamStop.Terminal,
-        _ => StreamStop.Reconnect,
-    };
+        var type = received.EventType;
+        if (type.Length is not (6 or 7 or 8))
+        {
+            return StreamStop.Reconnect;
+        }
+        return type switch
+        {
+            ChangeEventTypes.Shutdown => StreamStop.Shutdown,
+            ChangeEventTypes.Revoked or ChangeEventTypes.Closed => StreamStop.Terminal,
+            _ => StreamStop.Reconnect,
+        };
+    }
 
     private static string TerminalReason(ServerSentEvent received) =>
         ServerSentEventReader.TerminationReason(received);
@@ -416,23 +537,11 @@ public sealed class ChangeSubscription : IAsyncDisposable
         }
     }
 
-    private void RememberEventId(string? id)
-    {
-        if (id is not { Length: > 0 })
-        {
-            return;
-        }
-        lock (_gate)
-        {
-            _lastEventId = id;
-        }
-    }
-
     private void ResetPosition()
     {
+        Volatile.Write(ref _lastEventId, null);
         lock (_gate)
         {
-            _lastEventId = null;
             _fromNow = true;
         }
     }
@@ -442,6 +551,7 @@ public sealed class ChangeSubscription : IAsyncDisposable
         lock (_gate)
         {
             _error = error;
+            Volatile.Write(ref _hasError, error is not null);
         }
     }
 

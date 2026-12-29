@@ -119,48 +119,61 @@ type liveStore struct {
 	owner      any
 	onClose    func(*liveStore)
 
-	snapshot   atomic.Pointer[LiveSnapshot]
-	closed     atomic.Bool
-	lmu        sync.Mutex
-	listeners  atomic.Pointer[[]*liveListener]
-	lclosed    bool
-	mu         sync.Mutex
-	rows       map[string]*liveNode
-	order      []*liveNode
-	digest     string
-	hasDigest  bool
-	total      int64
-	hasTotal   bool
-	aggregates []LiveAggregateRow
-	aggBuf     []byte
-	aggSpans   [][2]int
-	aggRaw     bool
-	aggGen     uint64
-	snapAggGen uint64
-	status     LiveStatus
-	err        *SdkError
-	at         *LiveWatermark
-	version    uint64
-	server     []*LiveRow
-	shared     bool
-	touched    []string
-	rebase     bool
-	cellServer bool
-	cell       *liveIndex
+	snapshot      atomic.Pointer[LiveSnapshot]
+	closed        atomic.Bool
+	lmu           sync.Mutex
+	listeners     atomic.Pointer[[]*liveListener]
+	lclosed       bool
+	mu            sync.Mutex
+	rows          map[string]*liveNode
+	order         []*liveNode
+	digest        string
+	hasDigest     bool
+	digestTrusted bool
+	total         int64
+	hasTotal      bool
+	aggregates    []LiveAggregateRow
+	aggRawBuf     []byte
+	aggHasRaw     bool
+	aggPending    bool
+	aggGen        uint64
+	snapGen       uint64
+	status        LiveStatus
+	err           *SdkError
+	at            *LiveWatermark
+	version       uint64
+	server        []*LiveRow
+	shared        bool
+	itemsDirty    bool
+	pubItems      []*LiveRow
+	pubTotal      int64
+	pubHasTotal   bool
+	pubAggGen     uint64
+	pubStatus     LiveStatus
+	pubErr        *SdkError
+	pubAt         *LiveWatermark
+	lastTotal     *int64
+	touched       []string
+	rebase        bool
+	cellServer    bool
+	cell          *liveIndex
 }
 
 func newLiveStore(opts liveStoreOptions) *liveStore {
 	s := &liveStore{
-		name:       opts.Name,
-		collection: opts.Collection,
-		kind:       opts.Kind,
-		owner:      opts.Owner,
-		onClose:    opts.OnClose,
-		rows:       make(map[string]*liveNode),
-		status:     LiveStatusConnecting,
-		server:     emptyLiveItems,
-		shared:     true,
-		cellServer: true,
+		name:          opts.Name,
+		collection:    opts.Collection,
+		kind:          opts.Kind,
+		owner:         opts.Owner,
+		onClose:       opts.OnClose,
+		rows:          make(map[string]*liveNode),
+		digestTrusted: true,
+		status:        LiveStatusConnecting,
+		server:        emptyLiveItems,
+		pubItems:      emptyLiveItems,
+		pubStatus:     LiveStatusConnecting,
+		shared:        true,
+		cellServer:    true,
 	}
 	s.cell = &liveIndex{items: emptyLiveItems}
 	s.snapshot.Store(&LiveSnapshot{Items: emptyLiveItems, Status: LiveStatusConnecting, index: s.cell})
@@ -171,8 +184,14 @@ func (s *liveStore) Name() string        { return s.name }
 func (s *liveStore) Collection() string  { return s.collection }
 func (s *liveStore) Kind() LiveQueryKind { return s.kind }
 func (s *liveStore) Owner() any          { return s.owner }
-func (s *liveStore) Get() *LiveSnapshot  { return s.snapshot.Load() }
 func (s *liveStore) Closed() bool        { return s.closed.Load() }
+
+func (s *liveStore) Get() *LiveSnapshot {
+	if snap := s.snapshot.Load(); snap != nil {
+		return snap
+	}
+	return s.materializeSnapshot()
+}
 
 func (s *liveStore) Status() LiveStatus {
 	s.mu.Lock()
@@ -193,7 +212,7 @@ func (s *liveStore) Invalidate() {
 }
 
 func (s *liveStore) invalidateLocked() {
-	s.hasDigest, s.digest = false, ""
+	s.hasDigest, s.digest, s.digestTrusted = false, "", true
 }
 
 func (s *liveStore) Subscribe(listener func()) func() {
@@ -350,20 +369,29 @@ type liveNodeUndo struct {
 	hash string
 }
 
+type liveRemoveUndo struct {
+	node *liveNode
+	pos  int
+}
+
+type liveMoveUndo struct {
+	node *liveNode
+	from int
+	to   int
+}
+
 type liveUndo struct {
-	reset      bool
-	rows       map[string]*liveNode
-	order      []*liveNode
-	server     []*LiveRow
-	shared     bool
-	hasTotal   bool
-	total      int64
-	rebase     bool
-	touchedLen int
-	version    uint64
-	removed    []*liveNode
-	added      []string
-	mutated    []liveNodeUndo
+	reset, copied, shared, hasTotal, rebase, itemsDirty bool
+	rows                                                map[string]*liveNode
+	order                                               []*liveNode
+	server                                              []*LiveRow
+	total                                               int64
+	touchedLen                                          int
+	version                                             uint64
+	removed                                             []liveRemoveUndo
+	added                                               []string
+	mutated                                             []liveNodeUndo
+	moves                                               []liveMoveUndo
 }
 
 func (s *liveStore) applyWire(w *deltaWire, at *LiveWatermark, verify bool) liveDeltaOutcome {
@@ -378,37 +406,63 @@ func (s *liveStore) resyncLocked() liveDeltaOutcome {
 }
 
 func (s *liveStore) rollbackLocked(u *liveUndo) {
-	s.version = u.version
-	s.hasTotal, s.total = u.hasTotal, u.total
-	s.rebase = true
-	s.touched = s.touched[:0]
-	s.server = u.server
-	s.shared = u.shared
+	s.version, s.hasTotal, s.total, s.itemsDirty = u.version, u.hasTotal, u.total, u.itemsDirty
+	s.rebase, s.touched = true, s.touched[:0]
 	if u.reset {
-		s.rows = u.rows
-		s.order = u.order
+		s.rows, s.order, s.server, s.shared = u.rows, u.order, u.server, u.shared
 		s.invalidateLocked()
 		return
 	}
-	for _, id := range u.added {
-		delete(s.rows, id)
+	if u.copied {
+		for _, id := range u.added {
+			delete(s.rows, id)
+		}
+		for _, r := range u.removed {
+			r.node.detached = false
+			s.rows[r.node.id] = r.node
+		}
+		for i := len(u.mutated) - 1; i >= 0; i-- {
+			m := u.mutated[i]
+			m.node.row, m.node.hash, m.node.detached = m.row, m.hash, false
+		}
+		s.server, s.shared, s.order = u.server, u.shared, s.order[:0]
+		for i, row := range u.server {
+			n := s.rows[row.ID]
+			n.pos, n.detached = i, false
+			s.order = append(s.order, n)
+		}
+		s.invalidateLocked()
+		return
 	}
-	for _, n := range u.removed {
-		n.detached = false
-		s.rows[n.id] = n
+	for i := len(u.moves) - 1; i >= 0; i-- {
+		mv := u.moves[i]
+		if mv.to < 0 {
+			mv.node.detached = false
+		} else {
+			s.cut(mv.to)
+		}
+		s.place(mv.node, mv.from)
+	}
+	for i := len(u.added) - 1; i >= 0; i-- {
+		delete(s.rows, u.added[i])
+		last := len(s.order) - 1
+		s.order[last], s.server[last] = nil, nil
+		s.order, s.server = s.order[:last], s.server[:last]
 	}
 	for i := len(u.mutated) - 1; i >= 0; i-- {
 		m := u.mutated[i]
-		m.node.row = m.row
-		m.node.hash = m.hash
-		m.node.detached = false
+		m.node.row, m.node.hash, m.node.detached = m.row, m.hash, false
+		if p := s.position(m.node); p >= 0 {
+			s.server[p] = m.row
+		}
 	}
-	s.order = s.order[:0]
-	for i, row := range u.server {
-		n := s.rows[row.ID]
-		n.pos = i
-		n.detached = false
-		s.order = append(s.order, n)
+	for i := len(u.removed) - 1; i >= 0; i-- {
+		r := u.removed[i]
+		r.node.detached = false
+		s.rows[r.node.id] = r.node
+		if r.pos >= 0 {
+			s.place(r.node, r.pos)
+		}
 	}
 	s.invalidateLocked()
 }
@@ -418,27 +472,16 @@ func (s *liveStore) applyLocked(w *deltaWire, at *LiveWatermark, verify bool) li
 		return s.resyncLocked()
 	}
 	u := liveUndo{
-		reset:      bool(w.Reset),
-		rows:       s.rows,
-		order:      s.order,
-		server:     s.server,
-		shared:     s.shared,
-		hasTotal:   s.hasTotal,
-		total:      s.total,
-		rebase:     s.rebase,
-		touchedLen: len(s.touched),
-		version:    s.version,
+		reset: bool(w.Reset), copied: s.shared, rows: s.rows, order: s.order,
+		server: s.server, shared: s.shared, hasTotal: s.hasTotal, total: s.total,
+		rebase: s.rebase, touchedLen: len(s.touched), version: s.version, itemsDirty: s.itemsDirty,
 	}
 	previous := s.rows
 	if w.Reset {
 		s.rows = make(map[string]*liveNode, len(previous))
 		s.order = make([]*liveNode, 0, len(previous))
 		s.server = make([]*LiveRow, 0, len(previous))
-		s.shared = false
-		s.rebase = true
-		s.hasTotal, s.total = false, 0
-	} else {
-		s.shared = true
+		s.shared, s.rebase, s.itemsDirty, s.hasTotal, s.total = false, true, true, false, 0
 	}
 	s.version++
 	if w.Rm.present {
@@ -451,19 +494,26 @@ func (s *liveStore) applyLocked(w *deltaWire, at *LiveWatermark, verify bool) li
 	if w.Put.present {
 		s.put(w.Put.v, previous, &u)
 	}
-	if w.Mv.present && !s.move(w.Mv.v) {
+	if w.Mv.present && !s.moveUndo(w.Mv.v, &u) {
 		s.rollbackLocked(&u)
 		return liveDeltaResync
 	}
 	if w.Total.present {
 		s.hasTotal, s.total = w.Total.has, w.Total.v
 	}
-	if verify && w.D != "" && s.digestLocked() != string(w.D) {
-		s.rollbackLocked(&u)
-		return liveDeltaDigest
+	digestMatched := true
+	if verify && w.D != "" {
+		digestMatched = s.digestLocked() == string(w.D)
+		if !digestMatched && !bool(w.Reset) && s.digestTrusted {
+			s.rollbackLocked(&u)
+			return liveDeltaDigest
+		}
 	}
 	if w.Agg.ok {
 		s.applyAggregatesLocked(&w.Agg)
+	}
+	if bool(w.Reset) && w.D != "" {
+		s.digestTrusted = digestMatched
 	}
 	if w.D != "" {
 		s.digest, s.hasDigest = string(w.D), true
@@ -511,26 +561,34 @@ func (s *liveStore) position(n *liveNode) int {
 
 func (s *liveStore) cut(p int) {
 	s.writable()
+	s.itemsDirty = true
 	s.order = slices.Delete(s.order, p, p+1)
 	s.server = slices.Delete(s.server, p, p+1)
+	for i := p; i < len(s.order); i++ {
+		s.order[i].pos = i
+	}
 }
 
 func (s *liveStore) place(n *liveNode, p int) {
 	s.writable()
+	s.itemsDirty = true
 	s.order = slices.Insert(s.order, p, n)
 	s.server = slices.Insert(s.server, p, n.row)
-	n.pos = p
+	for i := p; i < len(s.order); i++ {
+		s.order[i].pos = i
+	}
 }
 
 func (s *liveStore) remove(ids []string, u *liveUndo) {
 	for _, id := range ids {
 		if n, ok := s.rows[id]; ok {
 			delete(s.rows, id)
-			if !u.reset {
-				u.removed = append(u.removed, n)
-			}
 			s.touch(id)
-			if p := s.position(n); p >= 0 {
+			p := s.position(n)
+			if !u.reset {
+				u.removed = append(u.removed, liveRemoveUndo{node: n, pos: p})
+			}
+			if p >= 0 {
 				s.cut(p)
 			}
 		}
@@ -545,6 +603,7 @@ func (s *liveStore) setRow(n *liveNode, row *LiveRow) {
 	s.touch(n.id)
 	if p := s.position(n); p >= 0 {
 		s.writable()
+		s.itemsDirty = true
 		s.server[p] = row
 	}
 }
@@ -602,6 +661,11 @@ func (s *liveStore) put(rows []liveWireRow, previous map[string]*liveNode, u *li
 }
 
 func (s *liveStore) move(moves []liveWireMove) bool {
+	return s.moveUndo(moves, nil)
+}
+
+func (s *liveStore) moveUndo(moves []liveWireMove, u *liveUndo) bool {
+	track := u != nil && !u.reset && !u.copied
 	for i := range moves {
 		m := &moves[i]
 		n, ok := s.rows[m.ID]
@@ -614,6 +678,9 @@ func (s *liveStore) move(moves []liveWireMove) bool {
 		}
 		if m.AfterID == nil {
 			if p != 0 {
+				if track {
+					u.moves = append(u.moves, liveMoveUndo{node: n, from: p, to: 0})
+				}
 				s.cut(p)
 				s.place(n, 0)
 			}
@@ -625,6 +692,9 @@ func (s *liveStore) move(moves []liveWireMove) bool {
 			q = s.position(anchor)
 		}
 		if q < 0 {
+			if track {
+				u.moves = append(u.moves, liveMoveUndo{node: n, from: p, to: -1})
+			}
 			s.cut(p)
 			n.detached = true
 			s.rebase = true
@@ -633,11 +703,15 @@ func (s *liveStore) move(moves []liveWireMove) bool {
 		if q+1 == p {
 			continue
 		}
-		s.cut(p)
+		to := q + 1
 		if q > p {
-			q--
+			to = q
 		}
-		s.place(n, q+1)
+		if track {
+			u.moves = append(u.moves, liveMoveUndo{node: n, from: p, to: to})
+		}
+		s.cut(p)
+		s.place(n, to)
 	}
 	return true
 }
@@ -681,43 +755,15 @@ func (s *liveStore) Refresh() {
 }
 
 func (s *liveStore) refreshLocked() bool {
-	previous := s.snapshot.Load()
-	items := s.server
-	fromServer := sameSlice(items, s.server)
-	reused := sameLiveItems(items, previous.Items)
-	if reused {
-		items = previous.Items
-		if fromServer && !s.rebase {
-			s.touched = s.touched[:0]
-		}
-	}
-	if sameSlice(items, s.server) {
-		s.shared = true
-	}
-	totalSame := sameTotal(previous.Total, s.hasTotal, s.total)
-	if reused && totalSame && s.aggGen == s.snapAggGen && s.status == previous.Status && s.err == previous.Err && s.at == previous.At {
+	totalSame := s.hasTotal == s.pubHasTotal && (!s.hasTotal || s.total == s.pubTotal)
+	if !s.itemsDirty && totalSame && s.aggGen == s.pubAggGen && s.status == s.pubStatus && s.err == s.pubErr && s.at == s.pubAt {
 		return false
 	}
-	if !reused {
-		if items == nil {
-			items = emptyLiveItems
-		}
-		s.cell = s.nextCellLocked(items, fromServer)
-	}
-	total := previous.Total
-	if !totalSame {
-		total = s.totalPtrLocked()
-	}
-	s.snapAggGen = s.aggGen
-	s.snapshot.Store(&LiveSnapshot{
-		Items:         items[:len(items):len(items)],
-		Total:         total,
-		AggregateRows: s.aggregates,
-		Status:        s.status,
-		Err:           s.err,
-		At:            s.at,
-		index:         s.cell,
-	})
+	s.pubHasTotal, s.pubTotal = s.hasTotal, s.total
+	s.pubAggGen = s.aggGen
+	s.pubStatus, s.pubErr, s.pubAt = s.status, s.err, s.at
+	s.snapGen++
+	s.snapshot.Store(nil)
 	return true
 }
 

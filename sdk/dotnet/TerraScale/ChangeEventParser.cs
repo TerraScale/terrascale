@@ -1,4 +1,5 @@
 using System.Text.Json;
+using System.Text.Json.Serialization.Metadata;
 
 namespace TerraScale;
 
@@ -57,15 +58,81 @@ internal sealed class ChangeEventParser
     public ChangeParseOutcome Parse(ServerSentEvent sse, string? fallbackId)
     {
         var data = sse.DataUtf8.Span;
-        return TryParse(data, out var wire)
-            ? ServerSentEventReader.ToChangeEvent(sse, wire, fallbackId)
+        return TryParseEvent(sse, data, fallbackId, out var parsed)
+            ? parsed
             : ServerSentEventReader.ToChangeEvent(sse, data, fallbackId);
     }
 
     [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.AggressiveOptimization)]
-    private bool TryParse(ReadOnlySpan<byte> data, out ChangeEventWire? wire)
+    public bool TryParseTyped<T>(
+        ServerSentEvent sse,
+        string? fallbackId,
+        JsonTypeInfo<T> typeInfo,
+        ITerraScaleDocumentCodec<T>? codec,
+        out CollectionChangeEvent<T>? typed,
+        out string? deserializationError,
+        out string? parseError)
     {
-        wire = null;
+        var data = sse.DataUtf8.Span;
+        if (TryParseEventTyped(sse, data, fallbackId, typeInfo, codec, out typed, out deserializationError))
+        {
+            parseError = null;
+            return true;
+        }
+        var outcome = ServerSentEventReader.ToChangeEvent(sse, data, fallbackId);
+        return outcome switch
+        {
+            CollectionChangeEvent raw => BuildTypedFallback(raw, typeInfo, codec, out typed, out deserializationError, out parseError),
+            ChangeParseFailed failed => FailTyped(failed.Message, out typed, out deserializationError, out parseError),
+        };
+    }
+
+    private static bool BuildTypedFallback<T>(
+        CollectionChangeEvent raw,
+        JsonTypeInfo<T> typeInfo,
+        ITerraScaleDocumentCodec<T>? codec,
+        out CollectionChangeEvent<T>? typed,
+        out string? deserializationError,
+        out string? parseError)
+    {
+        var document = default(T);
+        deserializationError = null;
+        if (raw.Document is { ValueKind: not (JsonValueKind.Undefined or JsonValueKind.Null) } element)
+        {
+            try
+            {
+                document = TypedDocumentReader.ReadValue(System.Runtime.InteropServices.JsonMarshal.GetRawUtf8Value(element), typeInfo, codec);
+            }
+            catch (JsonException ex)
+            {
+                deserializationError = $"Document '{raw.DocumentId}' in event '{raw.EventId}' does not match {typeof(T).Name}: {ex.Message}";
+            }
+            catch (Exception ex) when (ex is not OutOfMemoryException)
+            {
+                deserializationError = $"Document '{raw.DocumentId}' in event '{raw.EventId}' could not be converted to {typeof(T).Name}: {ex.GetType().Name}: {ex.Message}";
+            }
+        }
+        typed = new CollectionChangeEvent<T>(raw, document) { DeserializationError = deserializationError };
+        parseError = null;
+        return true;
+    }
+
+    private static bool FailTyped<T>(
+        string message,
+        out CollectionChangeEvent<T>? typed,
+        out string? deserializationError,
+        out string? parseError)
+    {
+        typed = null;
+        deserializationError = null;
+        parseError = message;
+        return false;
+    }
+
+    [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.AggressiveOptimization)]
+    private bool TryParseEvent(ServerSentEvent sse, ReadOnlySpan<byte> data, string? fallbackId, out CollectionChangeEvent? parsed)
+    {
+        parsed = null;
         try
         {
             var reader = new Utf8JsonReader(data);
@@ -77,7 +144,7 @@ internal sealed class ChangeEventParser
             long hlc = 0;
             string? opId = null;
             string? originNode = null;
-            string? eventType = null;
+            string? wireEventType = null;
             string? database = null;
             string? collection = null;
             string? documentId = null;
@@ -115,7 +182,7 @@ internal sealed class ChangeEventParser
                     HlcField => TryInt64(ref reader, out hlc),
                     OpIdField => TryString(ref reader, out opId),
                     OriginNodeField => _originNode.TryRead(ref reader, out originNode),
-                    EventTypeField => _eventType.TryRead(ref reader, out eventType),
+                    EventTypeField => _eventType.TryRead(ref reader, out wireEventType),
                     DatabaseField => _database.TryRead(ref reader, out database),
                     CollectionField => _collection.TryRead(ref reader, out collection),
                     DocumentIdField => TryString(ref reader, out documentId),
@@ -134,13 +201,187 @@ internal sealed class ChangeEventParser
             {
                 return false;
             }
-            wire = new ChangeEventWire(seq, hlc, opId, originNode, eventType, database, collection, documentId, document, timestamp, reason, lastEventId, documentOmitted);
+            parsed = BuildEvent(sse, fallbackId, seq, hlc, opId, originNode, wireEventType, database, collection, documentId, document, timestamp, reason, lastEventId, documentOmitted);
             return true;
         }
         catch (Exception ex) when (ex is JsonException or InvalidOperationException or FormatException or OverflowException or ArgumentException)
         {
             return false;
         }
+    }
+
+    [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.AggressiveOptimization)]
+    private bool TryParseEventTyped<T>(
+        ServerSentEvent sse,
+        ReadOnlySpan<byte> data,
+        string? fallbackId,
+        JsonTypeInfo<T> typeInfo,
+        ITerraScaleDocumentCodec<T>? codec,
+        out CollectionChangeEvent<T>? typed,
+        out string? deserializationError)
+    {
+        typed = null;
+        deserializationError = null;
+        try
+        {
+            var reader = new Utf8JsonReader(data);
+            if (!reader.Read() || reader.TokenType != JsonTokenType.StartObject)
+            {
+                return false;
+            }
+            long seq = 0;
+            long hlc = 0;
+            string? opId = null;
+            string? originNode = null;
+            string? wireEventType = null;
+            string? database = null;
+            string? collection = null;
+            string? documentId = null;
+            JsonElement? document = null;
+            T? decoded = default;
+            Exception? decodeFailure = null;
+            DateTimeOffset? timestamp = null;
+            string? reason = null;
+            string? lastEventId = null;
+            string? documentOmitted = null;
+            var seen = 0;
+            while (true)
+            {
+                if (!reader.Read())
+                {
+                    return false;
+                }
+                if (reader.TokenType == JsonTokenType.EndObject)
+                {
+                    break;
+                }
+                if (reader.TokenType != JsonTokenType.PropertyName || reader.ValueIsEscaped)
+                {
+                    return false;
+                }
+                var field = PropertyField(reader.ValueSpan);
+                var flag = FieldFlag(field);
+                if (!reader.Read() || (seen & flag) != 0)
+                {
+                    return false;
+                }
+                seen |= flag;
+                if (field is DocumentField)
+                {
+                    if (reader.TokenType == JsonTokenType.Null)
+                    {
+                        document = null;
+                        continue;
+                    }
+                    var docStart = checked((int)reader.TokenStartIndex);
+                    var snapshot = reader;
+                    try
+                    {
+                        decoded = codec is not null
+                            ? codec.Read(ref reader)
+                            : JsonSerializer.Deserialize(ref reader, typeInfo);
+                    }
+                    catch (Exception ex) when (ex is not OutOfMemoryException)
+                    {
+                        reader = snapshot;
+                        reader.Skip();
+                        decodeFailure = ex;
+                    }
+                    var docEnd = checked((int)reader.BytesConsumed);
+                    document = JsonElement.Parse(data.Slice(docStart, docEnd - docStart));
+                    continue;
+                }
+                var ok = field switch
+                {
+                    UnknownField => Skip(ref reader),
+                    SeqField => TryInt64(ref reader, out seq),
+                    HlcField => TryInt64(ref reader, out hlc),
+                    OpIdField => TryString(ref reader, out opId),
+                    OriginNodeField => _originNode.TryRead(ref reader, out originNode),
+                    EventTypeField => _eventType.TryRead(ref reader, out wireEventType),
+                    DatabaseField => _database.TryRead(ref reader, out database),
+                    CollectionField => _collection.TryRead(ref reader, out collection),
+                    DocumentIdField => TryString(ref reader, out documentId),
+                    DocumentField => true,
+                    TimestampField => TryTimestamp(ref reader, out timestamp),
+                    ReasonField => TryString(ref reader, out reason),
+                    LastEventIdField => TryString(ref reader, out lastEventId),
+                    DocumentOmittedField => TryString(ref reader, out documentOmitted),
+                };
+                if (!ok)
+                {
+                    return false;
+                }
+            }
+            if (reader.Read())
+            {
+                return false;
+            }
+            var raw = BuildEvent(sse, fallbackId, seq, hlc, opId, originNode, wireEventType, database, collection, documentId, document, timestamp, reason, lastEventId, documentOmitted);
+            if (decodeFailure is not null)
+            {
+                deserializationError = decodeFailure is JsonException or FormatException or InvalidOperationException
+                    ? $"Document '{raw.DocumentId}' in event '{raw.EventId}' does not match {typeof(T).Name}: {decodeFailure.Message}"
+                    : $"Document '{raw.DocumentId}' in event '{raw.EventId}' could not be converted to {typeof(T).Name}: {decodeFailure.GetType().Name}: {decodeFailure.Message}";
+            }
+            typed = new CollectionChangeEvent<T>(raw, decoded) { DeserializationError = deserializationError };
+            return true;
+        }
+        catch (Exception ex) when (ex is JsonException or InvalidOperationException or FormatException or OverflowException or ArgumentException)
+        {
+            return false;
+        }
+    }
+
+    [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.AggressiveInlining)]
+    private static CollectionChangeEvent BuildEvent(
+        ServerSentEvent sse,
+        string? fallbackId,
+        long seq,
+        long hlc,
+        string? opId,
+        string? originNode,
+        string? wireEventType,
+        string? database,
+        string? collection,
+        string? documentId,
+        JsonElement? document,
+        DateTimeOffset? timestamp,
+        string? reason,
+        string? lastEventId,
+        string? documentOmitted)
+    {
+        var eventType = sse.EventType is { Length: > 0 } named && named != "message" ? named : wireEventType ?? "message";
+        var overflow = string.Equals(eventType, ChangeEventTypes.Overflow, StringComparison.Ordinal);
+        var eventId = (overflow ? lastEventId ?? sse.Id : sse.Id) ?? fallbackId ?? string.Empty;
+        if (seq == 0 || hlc == 0)
+        {
+            var (idSeq, idHlc) = ServerSentEventReader.ParseEventId(eventId);
+            if (seq == 0)
+            {
+                seq = idSeq;
+            }
+            if (hlc == 0)
+            {
+                hlc = idHlc;
+            }
+        }
+        return new CollectionChangeEvent(
+            eventId,
+            seq,
+            hlc,
+            opId ?? string.Empty,
+            originNode ?? string.Empty,
+            eventType,
+            database ?? string.Empty,
+            collection ?? string.Empty,
+            documentId ?? string.Empty,
+            document is { ValueKind: not JsonValueKind.Null and not JsonValueKind.Undefined } validDoc ? validDoc : null,
+            timestamp ?? DateTimeOffset.MinValue,
+            overflow ? reason ?? string.Empty : null)
+        {
+            DocumentOmitted = documentOmitted is { Length: > 0 } omitted ? omitted : null,
+        };
     }
 
     [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.AggressiveOptimization)]

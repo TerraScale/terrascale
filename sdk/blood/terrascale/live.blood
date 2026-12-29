@@ -2,6 +2,10 @@ namespace terrascale
 
 const MAX_RECONNECTS: u64 = 8
 
+const MAX_SHUTDOWN_RECONNECTS: u64 = 8
+
+const MAX_WATCH_LIMIT: u64 = 500
+
 @derive(Eq, Show)
 pub struct Snapshot<T> {
     pub items: Vec<Document<T>>
@@ -21,46 +25,88 @@ struct LiveQuery<T> {
     priv total: Option<i64>
 }
 
-@derive(std.Json)
-struct LiveQueries<T> {
-    priv watch: Option<LiveQuery<T>>
-}
-
-@derive(std.Json)
-struct LiveFrame<T> {
-    priv q: Option<LiveQueries<T>>
-}
-
 enum Signal<T> {
     Ignore
     Snapshot { value: Snapshot<T> }
     Reconnect { hint_ms: Option<u64> }
 }
 
-
 fn live_error(code: str, message: str) -> Error { Error { kind: .Live, code: code.clone(), message: message.clone() } }
 
-fn payload_text(data: str, key: str, fallback: str) -> str {
-    let body = (try std.json.Value.parse(data)).ok() ?? { return fallback.clone() }
-    text_field(body, key) ?? fallback.clone()
+fn live_parse_error(bad: std.json.Bad) -> Error {
+    parse_error("The live update does not match the expected type: ${bad.format()}", .None, .None)
+}
+
+struct ErrorFallback {
+    priv code_key: str
+    priv code: str
+    priv message_key: str
+    priv message: str
+}
+
+fn read_error_event(data: str, spec: ErrorFallback) -> Error {
+    let code: Option<str> = .None
+    let message: Option<str> = .None
+    let cursor = std.json.Cursor.new(data)
+    try {
+        while true {
+            let .Some(field) = cursor.next_field()? else { break }
+            if code is .None && spec.code_key.len() > 0 && field.key_eq(spec.code_key) {
+                if field.value.kind()? is .Str {
+                    let text = field.value.as_str()?
+                    if text.len() > 0 { code = .Some(text) }
+                }
+            } else if message is .None && spec.message_key.len() > 0 && field.key_eq(spec.message_key) {
+                if field.value.kind()? is .Str {
+                    let text = field.value.as_str()?
+                    if text.len() > 0 { message = .Some(text) }
+                }
+            }
+            if (code is .Some || spec.code_key.len() == 0) && (message is .Some || spec.message_key.len() == 0) { break }
+        }
+        live_error(code ?? spec.code.clone(), message ?? spec.message.clone())
+    } catch {
+        std.json.Bad { .. } => live_error(spec.code, spec.message)
+    }
+}
+
+fn decode_live_signal<T: std.Json>(data: str) -> Signal<T> fails { Error } {
+    let root = std.json.Cursor.new(data)
+    let queries = try { root.opt_field("q")? } catch { bad => fail live_parse_error(bad) }
+    let .Some(q_cursor) = queries else { return .Ignore }
+    let watch = try { q_cursor.opt_field("watch")? } catch { bad => fail live_parse_error(bad) }
+    let .Some(w_cursor) = watch else { return .Ignore }
+    let reset = try { w_cursor.opt_bool("reset")? } catch { bad => fail live_parse_error(bad) }
+    if !(reset ?? false) {
+        fail Error { kind: .Parse, code: "live_delta_unsupported", message: "The server sent an incremental live update; watch needs full snapshots." }
+    }
+    let entry = try { w_cursor.decode<LiveQuery<T>>()? } catch { bad => fail live_parse_error(bad) }
+    .Snapshot { value: Snapshot { items: move entry.put, total: known_total(entry.total) } }
 }
 
 fn read_signal<T: std.Json>(event: http.SseEvent) -> Signal<T> fails { Error } {
     let data = event.data
     match event.event {
-        "live" => {
-            let frame = try { std.json.decode<LiveFrame<T>>(data)? } catch {
-                bad => fail parse_error("The live update does not match the expected type: ${bad.format()}", .None, .None)
-            }
-            let .Some(queries) = move frame.q else { return .Ignore }
-            let .Some(entry) = move queries.watch else { return .Ignore }
-            if !entry.reset { fail Error { kind: .Parse, code: "live_delta_unsupported", message: "The server sent an incremental live update; watch needs full snapshots." } }
-            .Snapshot { value: Snapshot { items: move entry.put, total: known_total(entry.total) } }
-        }
+        "live" => decode_live_signal<T>(data)?
         "shutdown" => .Reconnect { hint_ms: event.retry }
-        "error" => fail live_error(payload_text(data, "code", "live_query_error"), payload_text(data, "message", "The live query failed."))
-        "revoked" => fail live_error(payload_text(data, "reason", "revoked"), "The live query was revoked.")
-        "closed" => fail live_error(payload_text(data, "reason", "closed"), "The server closed the live query.")
+        "error" => fail read_error_event(data, ErrorFallback {
+            code_key: "code"
+            code: "live_query_error"
+            message_key: "message"
+            message: "The live query failed."
+        })
+        "revoked" => fail read_error_event(data, ErrorFallback {
+            code_key: "reason"
+            code: "revoked"
+            message_key: ""
+            message: "The live query was revoked."
+        })
+        "closed" => fail read_error_event(data, ErrorFallback {
+            code_key: "reason"
+            code: "closed"
+            message_key: ""
+            message: "The server closed the live query."
+        })
         _ => .Ignore
     }
 }
@@ -83,19 +129,105 @@ fn require_event_stream(opened: http.OpenedResponse) -> Option<Error> {
     })
 }
 
+fn validate_watch_query<T>(q: Query<T>) fails { Error } {
+    if q.body.offset is .Some(_) {
+        fail invalid("validation_error", "Live watch does not support offset.")
+    }
+    if q.body.cursor is .Some(_) {
+        fail invalid("validation_error", "Live watch does not support cursor.")
+    }
+    if q.body.limit is .Some(n) && n > MAX_WATCH_LIMIT {
+        fail invalid("validation_error", "Live watch limit must be at most $MAX_WATCH_LIMIT.")
+    }
+}
+
+fn push_json<V: std.Json>(mut out: std.bytes.Bytes, value: V) {
+    let start = out.len()
+    let probe: [u8; 256] = [0u8; 256]
+    let need: u64 = 0
+    std.Json.to_json(value, mut probe, mut need)
+    if need == 0 { return }
+    if need <= 256 {
+        out.push_bytes(probe[0..need])
+        return
+    }
+    out.resize(start + need, 0u8)
+    let at: u64 = 0
+    {
+        let dst = out.slice_mut(start, start + need)
+        std.Json.to_json(value, mut dst, mut at)
+    }
+    if at < need { out.truncate(start + at) }
+}
+
+fn build_watch_body<T>(q: Query<T>) -> str fails { Error } {
+    let body = q.body
+    let filter_json = q.effective_filter()
+    let out = std.bytes.Bytes.with_capacity(128 + q.collection.name.len() + body.query.len() + filter_json.len())
+    out.push_str("{\"snapshots\":true,\"queries\":{\"watch\":{\"collection\":")
+    std.json.push_str(mut out, q.collection.name)
+    if body.query.len() > 0 {
+        out.push_str(",\"query\":")
+        std.json.push_str(mut out, body.query)
+    }
+    if filter_json.len() > 0 {
+        out.push_str(",\"where\":")
+        out.push_str(filter_json)
+    }
+    if body.sort.len() > 0 {
+        out.push_str(",\"sort\":")
+        push_json(mut out, body.sort)
+    }
+    if body.include.len() > 0 {
+        out.push_str(",\"include\":")
+        push_json(mut out, body.include)
+    }
+    if body.select.len() > 0 {
+        out.push_str(",\"select\":")
+        push_json(mut out, body.select)
+    }
+    if body.limit is .Some(n) {
+        out.push_str(",\"limit\":")
+        out.push_u64(n)
+    }
+    if body.include_total is .Some(flag) {
+        out.push_str(if flag { ",\"includeTotal\":true" } else { ",\"includeTotal\":false" })
+    }
+    out.push_str("}}}")
+    try { out.into_str()? } catch {
+        _ => fail invalid("validation_error", "The live query request could not be encoded as UTF-8.")
+    }
+}
+
+fn reset_parser(mut p: http.SseParser) {
+    p.line.clear()
+    p.data.clear()
+    p.event_type = ""
+    p.last_id = ""
+    p.retry_ms = .None
+    p.event_retry = .None
+    p.has_data = false
+    p.first_line = true
+    p.pending_lf = false
+    p.discard_line = false
+    p.cancelled = false
+}
+
 pub fn Query.watch<T: std.Json>(
     q: Query<T>,
     on_snapshot: Snapshot<T> -> Watch fails E,
 ) needs { Api } fails { Error, E } {
-    let request = QueryBody { collection: q.collection.name.clone(), ..q.body.clone() }
+    validate_watch_query(q)?
     let call = Call {
         method: .Post
         path: "${q.collection.database.path()?}/live"
         scope: q.collection.database.scope()
-        body: .Some("{\"snapshots\":true,\"queries\":{\"watch\":${std.json.encode(request)}}}")
+        body: .Some(build_watch_body(q)?)
         idempotent: true
     }
+    let parser = http.SseParser.new()
     let failures: u64 = 0
+    let shutdowns: u64 = 0
     while true {
         let hint: Option<u64> = .None
         let last: Option<Error> = .None
@@ -115,32 +247,37 @@ pub fn Query.watch<T: std.Json>(
                 }
                 let (_, _, body) = opened.into_parts()
                 defer Api.close_stream(move body)
-                let parser = http.SseParser.new()
+                reset_parser(mut parser)
                 let open = true
                 while open {
                     let part = try Api.read_stream(mut body)
                     match move part {
                         .Err(err) => {
+                            if !err.retryable { fail err }
+                            hint = err.retry_after_ms
                             last = .Some(err)
                             open = false
                         }
                         .Ok(chunk) => {
-                            let at: u64 = 0
-                            while open {
-                                let next = parser.step(chunk.data, mut at) ?? {
-                                    fail parse_error("The live stream carried an invalid event.", .None, .None)
-                                }
-                                let .Some(event) = next else { break }
-                                match read_signal<T>(event)? {
-                                    .Ignore => {}
-                                    .Snapshot { value } => {
-                                        failures = 0
-                                        if on_snapshot(value)? == .Stop { return }
+                            if chunk.data.len() > 0 {
+                                let at: u64 = 0
+                                while open {
+                                    let next = parser.step(chunk.data, mut at) ?? {
+                                        fail parse_error("The live stream carried an invalid event.", .None, .None)
                                     }
-                                    .Reconnect { hint_ms } => {
-                                        hint = hint_ms
-                                        counted = false
-                                        open = false
+                                    let .Some(event) = next else { break }
+                                    match read_signal<T>(event)? {
+                                        .Ignore => {}
+                                        .Snapshot { value } => {
+                                            failures = 0
+                                            shutdowns = 0
+                                            if on_snapshot(value)? == .Stop { return }
+                                        }
+                                        .Reconnect { hint_ms } => {
+                                            hint = hint_ms
+                                            counted = false
+                                            open = false
+                                        }
                                     }
                                 }
                             }
@@ -156,7 +293,13 @@ pub fn Query.watch<T: std.Json>(
                 let detail = if last is .Some(err) { ": ${err.message}" } else { "" }
                 fail Error { kind: .Network, code: "live_disconnected", message: "The live query could not reconnect after $MAX_RECONNECTS attempts$detail" }
             }
+            Api.pause(reconnect_delay_ms(failures, hint))
+        } else {
+            shutdowns = shutdowns + 1
+            if shutdowns > MAX_SHUTDOWN_RECONNECTS {
+                fail Error { kind: .Network, code: "live_disconnected", message: "The live query could not reconnect after $MAX_SHUTDOWN_RECONNECTS consecutive shutdowns." }
+            }
+            Api.pause(reconnect_delay_ms(shutdowns, hint))
         }
-        Api.pause(reconnect_delay_ms(failures, hint))
     }
 }

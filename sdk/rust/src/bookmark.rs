@@ -30,28 +30,149 @@ pub struct BookmarkRef<'a> {
     pub hlc: u64,
 }
 
-fn number(text: &str) -> Option<u64> {
-    if text.is_empty() || !text.bytes().all(|byte| byte.is_ascii_digit()) {
+#[inline]
+fn is_ascii_ws(b: u8) -> bool {
+    b <= b' ' && matches!(b, b' ' | b'\t' | b'\r' | b'\n' | 0x0b | 0x0c)
+}
+
+#[inline]
+fn trim_fast(raw: &str) -> &str {
+    let bytes = raw.as_bytes();
+    let Some(&first) = bytes.first() else {
+        return raw;
+    };
+    let last = bytes.last().copied().unwrap_or(first);
+    if first > b' ' && first < 0x80 && last > b' ' && last < 0x80 {
+        return raw;
+    }
+    let mut start = 0usize;
+    let mut rem = bytes;
+    while let [b, rest @ ..] = rem {
+        if !is_ascii_ws(*b) {
+            break;
+        }
+        start += 1;
+        rem = rest;
+    }
+    let mut end = bytes.len();
+    while let [rest @ .., b] = rem {
+        if !is_ascii_ws(*b) {
+            break;
+        }
+        end -= 1;
+        rem = rest;
+    }
+    let Some(trimmed) = raw.get(start..end) else {
+        return raw.trim();
+    };
+    if rem.first().is_some_and(|&b| b >= 0x80) || rem.last().is_some_and(|&b| b >= 0x80) {
+        trimmed.trim()
+    } else {
+        trimmed
+    }
+}
+
+#[inline]
+fn parse_u64_8_swar(bytes: [u8; 8]) -> Option<u64> {
+    let v = u64::from_le_bytes(bytes);
+    if ((v.wrapping_add(0x4646_4646_4646_4646) | v.wrapping_sub(0x3030_3030_3030_3030)) & 0x8080_8080_8080_8080) != 0 {
         return None;
     }
-    text.parse().ok()
+    let val = ((v & 0x0f0f_0f0f_0f0f_0f0f).wrapping_mul((10 << 8) + 1)) >> 8;
+    let val = ((val & 0x00ff_00ff_00ff_00ff).wrapping_mul((100 << 16) + 1)) >> 16;
+    Some(((val & 0x0000_ffff_0000_ffff).wrapping_mul((10_000 << 32) + 1)) >> 32)
+}
+
+#[inline]
+fn parse_u64_4_swar(bytes: [u8; 4]) -> Option<u64> {
+    let v = u32::from_le_bytes(bytes);
+    if ((v.wrapping_add(0x4646_4646) | v.wrapping_sub(0x3030_3030)) & 0x8080_8080) != 0 {
+        return None;
+    }
+    let val = ((v & 0x0f0f_0f0f).wrapping_mul((10 << 8) + 1)) >> 8;
+    Some(u64::from(((val & 0x00ff_00ff).wrapping_mul((100 << 16) + 1)) >> 16))
+}
+
+#[inline]
+fn parse_u64_ascii(mut bytes: &[u8]) -> Option<u64> {
+    if bytes.is_empty() {
+        return None;
+    }
+    if bytes.len() <= 19 {
+        let mut acc = 0u64;
+        while let Some((chunk, rest)) = bytes.split_first_chunk::<8>() {
+            acc = acc * 100_000_000 + parse_u64_8_swar(*chunk)?;
+            bytes = rest;
+        }
+        if let Some((chunk, rest)) = bytes.split_first_chunk::<4>() {
+            acc = acc * 10_000 + parse_u64_4_swar(*chunk)?;
+            bytes = rest;
+        }
+        for &b in bytes {
+            let d = b.wrapping_sub(b'0');
+            if d > 9 {
+                return None;
+            }
+            acc = acc * 10 + u64::from(d);
+        }
+        return Some(acc);
+    }
+    let mut acc = 0u64;
+    for &b in bytes {
+        let d = b.wrapping_sub(b'0');
+        if d > 9 {
+            return None;
+        }
+        acc = acc.checked_mul(10)?.checked_add(u64::from(d))?;
+    }
+    Some(acc)
+}
+
+#[inline]
+fn rfind_colon(bytes: &[u8]) -> Option<usize> {
+    let mut rem = bytes;
+    while let [rest @ .., b] = rem {
+        if *b == b':' {
+            return Some(rest.len());
+        }
+        rem = rest;
+    }
+    None
+}
+
+#[inline]
+fn parse_trimmed_bookmark(raw: &str) -> Option<(BookmarkRef<'_>, &str)> {
+    let text = trim_fast(raw);
+    let bytes = text.as_bytes();
+    let hlc_sep = rfind_colon(bytes)?;
+    if hlc_sep == 0 {
+        return None;
+    }
+    let head = bytes.get(..hlc_sep)?;
+    let seq_sep = rfind_colon(head)?;
+    if seq_sep == 0 {
+        return None;
+    }
+    let origin_bytes = head.get(..seq_sep)?;
+    let hlc = parse_u64_ascii(bytes.get(hlc_sep + 1..)?)?;
+    let seq = parse_u64_ascii(head.get(seq_sep + 1..)?)?;
+    let origin = text.get(..origin_bytes.len())?;
+    let non_empty = origin_bytes.first().is_some_and(|&b| b > b' ' && b < 0x80)
+        || origin_bytes.iter().any(|&b| b > b' ' && b < 0x80)
+        || !origin.trim().is_empty();
+    if !non_empty {
+        return None;
+    }
+    Some((BookmarkRef { origin_node: origin, seq, hlc }, text))
 }
 
 impl<'a> BookmarkRef<'a> {
+    #[inline]
     pub fn parse(raw: &'a str) -> Option<Self> {
-        let text = raw.trim();
-        let hlc_sep = text.rfind(':').filter(|&at| at > 0)?;
-        let head = text.get(..hlc_sep)?;
-        let seq_sep = head.rfind(':').filter(|&at| at > 0)?;
-        let origin = head.get(..seq_sep)?;
-        if origin.trim().is_empty() {
-            return None;
-        }
-        let seq = number(head.get(seq_sep + 1..)?)?;
-        let hlc = number(text.get(hlc_sep + 1..)?)?;
-        Some(Self { origin_node: origin, seq, hlc })
+        parse_trimmed_bookmark(raw).map(|(parsed, _)| parsed)
     }
 
+    #[inline]
     pub fn is_newer_than(&self, other: Option<&BookmarkRef<'_>>) -> bool {
         match other {
             None => true,
@@ -59,35 +180,40 @@ impl<'a> BookmarkRef<'a> {
         }
     }
 
+    #[inline]
     pub fn to_owned_bookmark(&self) -> CausalBookmark {
         CausalBookmark { origin_node: self.origin_node.to_owned(), seq: self.seq, hlc: self.hlc }
     }
 }
 
 impl CausalBookmark {
+    #[inline]
     pub fn parse(raw: &str) -> Option<Self> {
         BookmarkRef::parse(raw).map(|parsed| parsed.to_owned_bookmark())
     }
 
+    #[inline]
     pub fn borrowed(&self) -> BookmarkRef<'_> {
         BookmarkRef { origin_node: &self.origin_node, seq: self.seq, hlc: self.hlc }
     }
 
+    #[inline]
     pub fn is_newer_than(&self, other: Option<&CausalBookmark>) -> bool {
         self.borrowed().is_newer_than(other.map(CausalBookmark::borrowed).as_ref())
     }
 }
 
+#[inline]
 pub fn parse_bookmark(raw: Option<&str>) -> Option<CausalBookmark> {
     raw.and_then(CausalBookmark::parse)
 }
 
 pub fn affinity_expiry(raw: &str) -> Option<u64> {
-    let (region, expiry) = raw.trim().rsplit_once('.')?;
+    let (region, expiry) = trim_fast(raw).rsplit_once('.')?;
     if region.is_empty() {
         return None;
     }
-    number(expiry)
+    parse_u64_ascii(expiry.as_bytes())
 }
 
 fn unix_now() -> u64 {
@@ -130,7 +256,8 @@ impl BookmarkState {
 #[derive(Debug, Clone, Default)]
 pub struct BookmarkTracker {
     state: Arc<RwLock<BookmarkState>>,
-    has_state: Arc<AtomicBool>,
+    has_bookmarks: Arc<AtomicBool>,
+    has_affinity: Arc<AtomicBool>,
 }
 
 impl BookmarkTracker {
@@ -140,16 +267,31 @@ impl BookmarkTracker {
         tracker
     }
 
+    #[inline]
+    pub(crate) fn has_bookmarks(&self) -> bool {
+        self.has_bookmarks.load(Ordering::Acquire)
+    }
+
+    #[inline]
+    pub(crate) fn has_affinity(&self) -> bool {
+        self.has_affinity.load(Ordering::Acquire)
+    }
+
     pub fn detached(&self) -> Self {
         let snapshot = self.state.read().unwrap_or_else(PoisonError::into_inner).clone();
-        let has = snapshot.raw.is_some()
-            || snapshot.pinned.is_some()
-            || !snapshot.scoped.is_empty()
-            || snapshot.affinity.is_some();
-        Self { state: Arc::new(RwLock::new(snapshot)), has_state: Arc::new(AtomicBool::new(has)) }
+        let has_bookmarks = snapshot.raw.is_some() || snapshot.pinned.is_some() || !snapshot.scoped.is_empty();
+        let has_affinity = snapshot.affinity.is_some();
+        Self {
+            state: Arc::new(RwLock::new(snapshot)),
+            has_bookmarks: Arc::new(AtomicBool::new(has_bookmarks)),
+            has_affinity: Arc::new(AtomicBool::new(has_affinity)),
+        }
     }
 
     pub fn get(&self) -> Option<Arc<str>> {
+        if !self.has_bookmarks() {
+            return None;
+        }
         let now = Instant::now();
         let guard = self.state.read().unwrap_or_else(PoisonError::into_inner);
         let active_raw = match (&guard.raw, guard.observed_expires_at) {
@@ -161,7 +303,7 @@ impl BookmarkTracker {
     }
 
     pub fn active_for(&self, scope: Option<&str>) -> Option<Arc<str>> {
-        if !self.has_state.load(Ordering::Acquire) {
+        if !self.has_bookmarks() {
             return None;
         }
         let now = Instant::now();
@@ -201,6 +343,9 @@ impl BookmarkTracker {
     }
 
     pub fn parsed(&self) -> Option<CausalBookmark> {
+        if !self.has_bookmarks() {
+            return None;
+        }
         let now = Instant::now();
         let guard = self.state.read().unwrap_or_else(PoisonError::into_inner);
         let active = match (&guard.parsed, guard.observed_expires_at) {
@@ -212,21 +357,21 @@ impl BookmarkTracker {
     }
 
     pub fn set(&self, raw: Option<&str>) {
-        let parsed = parse_bookmark(raw);
-        let stored = match (&parsed, raw) {
-            (Some(_), Some(text)) => Some(Arc::<str>::from(text.trim())),
-            _ => None,
+        let parsed = raw.and_then(parse_trimmed_bookmark);
+        let (stored, owned) = match parsed {
+            Some((bookmark, trimmed)) => (Some(Arc::<str>::from(trimmed)), Some(bookmark.to_owned_bookmark())),
+            None => (None, None),
         };
+        let has_value = stored.is_some();
         let mut guard = self.state.write().unwrap_or_else(PoisonError::into_inner);
-        guard.pinned = stored.clone().zip(parsed.clone());
+        guard.pinned = stored.clone().zip(owned.clone());
         guard.raw = stored;
-        guard.parsed = parsed;
+        guard.parsed = owned;
         guard.observed_expires_at = None;
         if guard.pinned.is_none() {
             guard.scoped.clear();
         }
-        let has = guard.pinned.is_some() || guard.affinity.is_some();
-        self.has_state.store(has, Ordering::Release);
+        self.has_bookmarks.store(has_value, Ordering::Release);
     }
 
     pub fn observe(&self, raw: &str) -> bool {
@@ -234,27 +379,42 @@ impl BookmarkTracker {
     }
 
     pub fn observe_for(&self, scope: Option<&str>, raw: &str) -> bool {
-        let Some(candidate) = BookmarkRef::parse(raw) else {
+        let Some((candidate, trimmed)) = parse_trimmed_bookmark(raw) else {
             return false;
         };
         let now = Instant::now();
         let expires_at = now + DEFAULT_BOOKMARK_TTL;
-        let trimmed = raw.trim();
         let key = scope.unwrap_or("");
         let mut guard = self.state.write().unwrap_or_else(PoisonError::into_inner);
         let mut updated = false;
+        let mut shared_raw: Option<Arc<str>> = None;
 
-        let scoped_active = guard.scoped.get(key).filter(|entry| now < entry.expires_at);
-        if let Some(existing) = scoped_active {
-            if existing.raw.as_ref() == trimmed {
-                if let Some(entry) = guard.scoped.get_mut(key) {
-                    entry.expires_at = expires_at;
+        if let Some(existing) = guard.scoped.get_mut(key) {
+            if now < existing.expires_at {
+                if existing.raw.as_ref() == trimmed {
+                    existing.expires_at = expires_at;
+                } else if candidate.is_newer_than(Some(&existing.parsed.borrowed())) {
+                    let raw_arc = shared_raw.get_or_insert_with(|| Arc::from(trimmed)).clone();
+                    existing.raw = raw_arc;
+                    if existing.parsed.origin_node != candidate.origin_node {
+                        existing.parsed.origin_node.clear();
+                        existing.parsed.origin_node.push_str(candidate.origin_node);
+                    }
+                    existing.parsed.seq = candidate.seq;
+                    existing.parsed.hlc = candidate.hlc;
+                    existing.expires_at = expires_at;
+                    updated = true;
                 }
-            } else if candidate.is_newer_than(Some(&existing.parsed.borrowed())) {
-                guard.scoped.insert(
-                    key.to_owned(),
-                    ScopedBookmark { raw: Arc::from(trimmed), parsed: candidate.to_owned_bookmark(), expires_at },
-                );
+            } else {
+                let raw_arc = shared_raw.get_or_insert_with(|| Arc::from(trimmed)).clone();
+                existing.raw = raw_arc;
+                if existing.parsed.origin_node != candidate.origin_node {
+                    existing.parsed.origin_node.clear();
+                    existing.parsed.origin_node.push_str(candidate.origin_node);
+                }
+                existing.parsed.seq = candidate.seq;
+                existing.parsed.hlc = candidate.hlc;
+                existing.expires_at = expires_at;
                 updated = true;
             }
         } else {
@@ -264,9 +424,10 @@ impl BookmarkTracker {
                     guard.scoped.clear();
                 }
             }
+            let raw_arc = shared_raw.get_or_insert_with(|| Arc::from(trimmed)).clone();
             guard.scoped.insert(
                 key.to_owned(),
-                ScopedBookmark { raw: Arc::from(trimmed), parsed: candidate.to_owned_bookmark(), expires_at },
+                ScopedBookmark { raw: raw_arc, parsed: candidate.to_owned_bookmark(), expires_at },
             );
             updated = true;
         }
@@ -274,20 +435,32 @@ impl BookmarkTracker {
         let latest_active = guard.observed_expires_at.is_none_or(|exp| now < exp);
         let latest_parsed = if latest_active { guard.parsed.as_ref() } else { None };
         if !latest_active || candidate.is_newer_than(latest_parsed.map(CausalBookmark::borrowed).as_ref()) {
-            guard.raw = Some(Arc::from(trimmed));
-            guard.parsed = Some(candidate.to_owned_bookmark());
+            let raw_arc = shared_raw.unwrap_or_else(|| Arc::from(trimmed));
+            guard.raw = Some(raw_arc);
+            match guard.parsed.as_mut() {
+                Some(existing) => {
+                    if existing.origin_node != candidate.origin_node {
+                        existing.origin_node.clear();
+                        existing.origin_node.push_str(candidate.origin_node);
+                    }
+                    existing.seq = candidate.seq;
+                    existing.hlc = candidate.hlc;
+                }
+                None => guard.parsed = Some(candidate.to_owned_bookmark()),
+            }
             guard.observed_expires_at = Some(expires_at);
             updated = true;
         } else if guard.raw.as_deref() == Some(trimmed) && guard.observed_expires_at.is_some() {
             guard.observed_expires_at = Some(expires_at);
         }
-        self.has_state.store(true, Ordering::Release);
-
+        if updated {
+            self.has_bookmarks.store(true, Ordering::Release);
+        }
         updated
     }
 
     pub fn affinity(&self) -> Option<Arc<str>> {
-        if !self.has_state.load(Ordering::Acquire) {
+        if !self.has_affinity() {
             return None;
         }
         let now = unix_now();
@@ -302,6 +475,7 @@ impl BookmarkTracker {
         let mut guard = self.state.write().unwrap_or_else(PoisonError::into_inner);
         if guard.affinity.as_ref().is_some_and(|current| current.expires <= now) {
             guard.affinity = None;
+            self.has_affinity.store(false, Ordering::Release);
         }
         guard.affinity.as_ref().map(|current| current.raw.clone())
     }
@@ -310,17 +484,18 @@ impl BookmarkTracker {
         let Some(expires) = affinity_expiry(raw) else {
             return false;
         };
-        let text = raw.trim();
+        let text = trim_fast(raw);
         let now = unix_now();
         let mut guard = self.state.write().unwrap_or_else(PoisonError::into_inner);
         if guard.affinity.as_ref().is_some_and(|current| current.expires <= now) {
             guard.affinity = None;
+            self.has_affinity.store(false, Ordering::Release);
         }
         if expires <= now || guard.affinity.as_ref().is_some_and(|current| current.expires > expires || &*current.raw == text) {
             return false;
         }
         guard.affinity = Some(Affinity { raw: Arc::from(text), expires });
-        self.has_state.store(true, Ordering::Release);
+        self.has_affinity.store(true, Ordering::Release);
         true
     }
 }

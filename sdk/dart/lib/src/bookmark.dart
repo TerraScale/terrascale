@@ -1,75 +1,159 @@
 import 'errors.dart';
 import 'path.dart';
 
-final RegExp _bookmarkPattern = RegExp(r'^(.+):([0-9]+):([0-9]+)$', dotAll: true);
-final RegExp _databaseScopePattern = RegExp(r'^(?:/projects/([^/?]+))?/databases/([^/?]+)');
+const bool _isJs = identical(0, 0.0);
+const String _projectsPrefix = '/projects/';
+const String _databasesSegment = '/databases/';
 
 String bookmarkScope(String path) {
-  final match = _databaseScopePattern.firstMatch(path);
-  if (match == null) {
+  final len = path.length;
+  var pos = 0;
+  var projStart = 0;
+  var projEnd = 0;
+  if (len > 10 && path.startsWith(_projectsPrefix)) {
+    projStart = 10;
+    final slash = path.indexOf('/', projStart);
+    if (slash < 0 || slash == projStart) {
+      return '';
+    }
+    final q = path.indexOf('?', projStart);
+    if (q >= 0 && q < slash) {
+      return '';
+    }
+    projEnd = slash;
+    pos = slash;
+  }
+  if (!path.startsWith(_databasesSegment, pos)) {
     return '';
   }
-  return '${match.group(1) ?? ''}/${match.group(2) ?? ''}';
+  final dbStart = pos + 11;
+  if (dbStart >= len) {
+    return '';
+  }
+  var dbEnd = dbStart;
+  while (dbEnd < len) {
+    final c = path.codeUnitAt(dbEnd);
+    if (c == 0x2F || c == 0x3F) {
+      break;
+    }
+    dbEnd++;
+  }
+  if (dbEnd == dbStart) {
+    return '';
+  }
+  final db = path.substring(dbStart, dbEnd);
+  if (projEnd == 0) {
+    return '/$db';
+  }
+  return '${path.substring(projStart, projEnd)}/$db';
 }
 
-final class _ParsedBookmark {
-  const _ParsedBookmark(this.originNode, this.seq, this.hlc);
+final class _BookmarkMark {
+  const _BookmarkMark(this.raw, this.seq, this.hlc);
 
-  final String originNode;
+  final String raw;
   final int seq;
   final int hlc;
 }
 
-final class _BookmarkMark {
-  const _BookmarkMark(this.raw, this.parsed);
+bool _isWhitespace(int code) => code <= 0x20 || code == 0xA0 || code == 0xFEFF;
 
-  final String raw;
-  final _ParsedBookmark parsed;
+String _trimFast(String raw) {
+  final len = raw.length;
+  if (len == 0) {
+    return raw;
+  }
+  final first = raw.codeUnitAt(0);
+  final last = raw.codeUnitAt(len - 1);
+  if (!_isWhitespace(first) && !_isWhitespace(last)) {
+    return raw;
+  }
+  return raw.trim();
 }
 
-_ParsedBookmark? _parseBookmark(String? raw) {
+int? _parseNonNegativeInt(String value, int start, int end) {
+  final digits = end - start;
+  if (digits <= 0) {
+    return null;
+  }
+  final maxDirect = _isJs ? 15 : 18;
+  if (digits <= maxDirect || (!_isJs && digits == 19 && value.codeUnitAt(start) <= 0x38)) {
+    var result = 0;
+    for (var i = start; i < end; i++) {
+      final d = value.codeUnitAt(i) - 0x30;
+      if (d < 0 || d > 9) {
+        return null;
+      }
+      result = result * 10 + d;
+    }
+    return result;
+  }
+  for (var i = start; i < end; i++) {
+    final d = value.codeUnitAt(i) - 0x30;
+    if (d < 0 || d > 9) {
+      return null;
+    }
+  }
+  final parsed = int.tryParse(value.substring(start, end));
+  return parsed != null && parsed >= 0 ? parsed : null;
+}
+
+_BookmarkMark? _toBookmarkMark(String? raw, {bool alreadyTrimmed = false, bool alreadyValidated = false}) {
   if (raw == null) {
     return null;
   }
-  final trimmed = raw.trim();
-  if (trimmed.isEmpty || !isValidHeaderValue(trimmed)) {
+  final trimmed = alreadyTrimmed ? raw : _trimFast(raw);
+  final len = trimmed.length;
+  if (len == 0 || (!alreadyValidated && !isValidHeaderValue(trimmed))) {
     return null;
   }
-  final match = _bookmarkPattern.firstMatch(trimmed);
-  if (match == null) {
+  var i = len - 1;
+  while (i >= 0) {
+    final c = trimmed.codeUnitAt(i);
+    if (c < 0x30 || c > 0x39) {
+      break;
+    }
+    i--;
+  }
+  if (i <= 0 || i == len - 1 || trimmed.codeUnitAt(i) != 0x3A) {
     return null;
   }
-  final seq = int.tryParse(match.group(2)!);
-  final hlc = int.tryParse(match.group(3)!);
-  if (seq == null || hlc == null || seq < 0 || hlc < 0) {
+  final hlcStart = i + 1;
+  final seqEnd = i;
+  i--;
+  while (i >= 0) {
+    final c = trimmed.codeUnitAt(i);
+    if (c < 0x30 || c > 0x39) {
+      break;
+    }
+    i--;
+  }
+  if (i <= 0 || i == seqEnd - 1 || trimmed.codeUnitAt(i) != 0x3A) {
     return null;
   }
-  return _ParsedBookmark(match.group(1)!, seq, hlc);
-}
-
-bool _isNewerBookmark(_ParsedBookmark candidate, _ParsedBookmark? current) {
-  if (current == null) {
-    return true;
-  }
-  return candidate.hlc > current.hlc || (candidate.hlc == current.hlc && candidate.seq > current.seq);
-}
-
-_BookmarkMark? _toBookmarkMark(String? raw) {
-  final parsed = _parseBookmark(raw);
-  if (parsed == null || raw == null) {
+  final seqStart = i + 1;
+  final seq = _parseNonNegativeInt(trimmed, seqStart, seqEnd);
+  if (seq == null) {
     return null;
   }
-  return _BookmarkMark(raw.trim(), parsed);
+  final hlc = _parseNonNegativeInt(trimmed, hlcStart, len);
+  if (hlc == null) {
+    return null;
+  }
+  return _BookmarkMark(trimmed, seq, hlc);
 }
 
 _BookmarkMark? _newerMark(_BookmarkMark? left, _BookmarkMark? right) {
   if (left == null) {
     return right;
   }
-  if (right == null || !_isNewerBookmark(right.parsed, left.parsed)) {
+  if (right == null) {
     return left;
   }
-  return right;
+  if (right.hlc > left.hlc || (right.hlc == left.hlc && right.seq > left.seq)) {
+    return right;
+  }
+  return left;
 }
 
 final class BookmarkState {
@@ -88,7 +172,7 @@ final class BookmarkState {
       clear();
       return;
     }
-    final trimmed = raw.trim();
+    final trimmed = _trimFast(raw);
     if (trimmed.isEmpty) {
       clear();
       return;
@@ -100,7 +184,7 @@ final class BookmarkState {
         message: 'The bookmark is not a valid HTTP header value.',
       );
     }
-    final mark = _toBookmarkMark(trimmed);
+    final mark = _toBookmarkMark(trimmed, alreadyTrimmed: true, alreadyValidated: true);
     _pinned = mark;
     _latest = mark;
     if (mark == null) {
@@ -128,9 +212,15 @@ final class BookmarkState {
       return;
     }
     final mark = _toBookmarkMark(raw);
-    if (mark != null && identical(_newerMark(current, mark), mark)) {
+    if (mark == null) {
+      return;
+    }
+    if (current == null || mark.hlc > current.hlc || (mark.hlc == current.hlc && mark.seq > current.seq)) {
       _marks[scope] = mark;
-      _latest = _newerMark(_latest, mark);
+      final latest = _latest;
+      if (latest == null || mark.hlc > latest.hlc || (mark.hlc == latest.hlc && mark.seq > latest.seq)) {
+        _latest = mark;
+      }
     }
   }
 }

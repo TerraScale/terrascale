@@ -20,7 +20,18 @@ final class CollectionHandle<T> {
     required DocumentEncoder<T> toJson,
   })  : _transport = transport,
         _fromJson = fromJson,
-        _toJson = toJson;
+        _toJson = toJson {
+    final base = buildScopedPath(projectId, <String>['databases', database, 'collections', name]);
+    _docsPath = '$base/documents';
+    _docsPrefix = '$_docsPath/';
+    _queryPath = '$base/query';
+    _countPath = '$base/count';
+    _aggPath = '$base/aggregate';
+    _searchPath = '$base/search';
+    _vectorSearchPath = '$base/vector-search';
+    _bulkPath = '$base/bulk';
+    _livePath = buildScopedPath(projectId, <String>['databases', database, 'live']);
+  }
 
   final TerraScaleTransport _transport;
   final String? projectId;
@@ -28,16 +39,25 @@ final class CollectionHandle<T> {
   final String name;
   final DocumentDecoder<T> _fromJson;
   final DocumentEncoder<T> _toJson;
+  late final String _docsPath;
+  late final String _docsPrefix;
+  late final String _queryPath;
+  late final String _countPath;
+  late final String _aggPath;
+  late final String _searchPath;
+  late final String _vectorSearchPath;
+  late final String _bulkPath;
+  late final String _livePath;
 
-  String _documentsPath() => buildScopedPath(projectId, <String>['databases', database, 'collections', name, 'documents']);
-
-  String _queryPath() => buildScopedPath(projectId, <String>['databases', database, 'collections', name, 'query']);
+  String get countPath => _countPath;
+  String get searchPath => _searchPath;
+  String get bulkPath => _bulkPath;
 
   Future<StoredDocument<T>> insert(T data, {RequestOptions? options}) async {
     final payload = _toJson(data);
     final json = await _transport.requestJsonObject(
       method: 'POST',
-      path: _documentsPath(),
+      path: _docsPath,
       jsonBody: payload,
       idempotent: false,
       options: options,
@@ -51,7 +71,7 @@ final class CollectionHandle<T> {
     final query = include == null && select == null ? null : <String, String?>{'include': include, 'select': select};
     final json = await _transport.requestJsonObject(
       method: 'GET',
-      path: appendPathSegment(_documentsPath(), id),
+      path: '$_docsPrefix${encodePathSegment(id)}',
       query: query,
       idempotent: true,
       options: options?.request,
@@ -60,26 +80,40 @@ final class CollectionHandle<T> {
   }
 
   Future<List<StoredDocument<T>?>> getMany(List<String> ids, {GetDocumentOptions? options}) async {
-    if (ids.length > maxGetManyIds || ids.any((id) => id.isEmpty)) {
+    final len = ids.length;
+    if (len > maxGetManyIds) {
       throw TerraScaleError(
         kind: TerraScaleErrorKind.invalid,
         code: 'validation_error',
         message: 'getMany accepts up to $maxGetManyIds non-empty document IDs.',
       );
     }
-    if (ids.isEmpty) {
+    if (len == 0) {
       return List<StoredDocument<T>?>.empty(growable: false);
     }
     final requested = List<String>.of(ids, growable: false);
+    for (var i = 0; i < len; i++) {
+      if (requested[i].isEmpty) {
+        throw TerraScaleError(
+          kind: TerraScaleErrorKind.invalid,
+          code: 'validation_error',
+          message: 'getMany accepts up to $maxGetManyIds non-empty document IDs.',
+        );
+      }
+    }
     final uniqueKeys = requested.toSet().toList()..sort();
-    final includes = options?.include?.map((relation) => IncludeSpec(relation: relation)).toList(growable: false);
+    final rawInclude = options?.include;
+    final includes = rawInclude == null || rawInclude.isEmpty
+        ? null
+        : List<IncludeSpec>.generate(rawInclude.length, (i) => IncludeSpec(relation: rawInclude[i]), growable: false);
+    final rawSelect = options?.select;
     final response = await runQuery(
       QueryRequest(
         where: Filter.inList('id', uniqueKeys),
         limit: uniqueKeys.length,
         includeTotal: false,
-        include: includes != null && includes.isNotEmpty ? includes : null,
-        select: options?.select != null && options!.select!.isNotEmpty ? options.select : null,
+        include: includes,
+        select: rawSelect != null && rawSelect.isNotEmpty ? rawSelect : null,
       ),
       options: options?.request,
     );
@@ -88,7 +122,7 @@ final class CollectionHandle<T> {
       byId[item.id] = item;
     }
     return List<StoredDocument<T>?>.unmodifiable(
-      requested.map((id) => byId[id]),
+      List<StoredDocument<T>?>.generate(len, (i) => byId[requested[i]], growable: false),
     );
   }
 
@@ -97,7 +131,7 @@ final class CollectionHandle<T> {
     final expected = resolveExpectedUpdatedAt(options?.expectedUpdatedAt);
     final json = await _transport.requestJsonObject(
       method: 'PATCH',
-      path: appendPathSegment(_documentsPath(), id),
+      path: '$_docsPrefix${encodePathSegment(id)}',
       query: expected == null ? null : <String, String?>{'expectedUpdatedAt': expected},
       jsonBody: body,
       idempotent: false,
@@ -111,7 +145,7 @@ final class CollectionHandle<T> {
     final expected = resolveExpectedUpdatedAt(options?.expectedUpdatedAt);
     final json = await _transport.requestJsonObject(
       method: 'PUT',
-      path: appendPathSegment(_documentsPath(), id),
+      path: '$_docsPrefix${encodePathSegment(id)}',
       query: expected == null ? null : <String, String?>{'expectedUpdatedAt': expected},
       jsonBody: payload,
       idempotent: expected == null,
@@ -124,7 +158,7 @@ final class CollectionHandle<T> {
     final expected = resolveExpectedUpdatedAt(options?.expectedUpdatedAt);
     final json = await _transport.requestJsonObject(
       method: 'DELETE',
-      path: appendPathSegment(_documentsPath(), id),
+      path: '$_docsPrefix${encodePathSegment(id)}',
       query: expected == null ? null : <String, String?>{'expectedUpdatedAt': expected},
       idempotent: expected == null,
       options: options?.request,
@@ -150,7 +184,7 @@ final class CollectionHandle<T> {
   Future<VectorSearchResponse> vectorSearch(String field, List<num> vector, {VectorSearchOptions? options}) async {
     final json = await _transport.requestJsonObject(
       method: 'POST',
-      path: buildScopedPath(projectId, <String>['databases', database, 'collections', name, 'vector-search']),
+      path: _vectorSearchPath,
       jsonBody: buildVectorSearchBody(field, vector, options),
       idempotent: true,
       options: options?.request,
@@ -161,7 +195,7 @@ final class CollectionHandle<T> {
   Future<AggregateResponse> aggregate({AggregateOptions? options}) async {
     final json = await _transport.requestJsonObject(
       method: 'POST',
-      path: buildScopedPath(projectId, <String>['databases', database, 'collections', name, 'aggregate']),
+      path: _aggPath,
       jsonBody: buildAggregateBody(options),
       idempotent: true,
       options: options?.request,
@@ -185,6 +219,7 @@ final class CollectionHandle<T> {
       request: request,
       decode: _fromJson,
       options: options,
+      livePath: _livePath,
     );
   }
 
@@ -194,7 +229,7 @@ final class CollectionHandle<T> {
     if (getParams != null) {
       json = await _transport.requestJsonObject(
         method: 'GET',
-        path: _documentsPath(),
+        path: _docsPath,
         query: getParams,
         idempotent: true,
         options: options,
@@ -202,7 +237,7 @@ final class CollectionHandle<T> {
     } else {
       json = await _transport.requestJsonObject(
         method: 'POST',
-        path: _queryPath(),
+        path: _queryPath,
         jsonBody: request.toJson(),
         idempotent: true,
         options: options,
@@ -213,8 +248,8 @@ final class CollectionHandle<T> {
 }
 
 JsonMap mergeUnsetPatch(JsonMap patch, List<String>? unset) {
-  final hasExisting = patch.containsKey(r'$unset');
-  final existing = hasExisting ? patch[r'$unset'] : null;
+  final existing = patch[r'$unset'];
+  final hasExisting = existing != null || patch.containsKey(r'$unset');
   if (!hasExisting && unset == null) {
     return patch;
   }
@@ -235,7 +270,8 @@ JsonMap mergeUnsetPatch(JsonMap patch, List<String>? unset) {
     return patch;
   }
   final merged = <String>{};
-  for (final entry in current) {
+  for (var i = 0; i < current.length; i++) {
+    final entry = current[i];
     if (entry is! String || entry.trim().isEmpty) {
       throw TerraScaleError(
         kind: TerraScaleErrorKind.invalid,
@@ -245,7 +281,8 @@ JsonMap mergeUnsetPatch(JsonMap patch, List<String>? unset) {
     }
     merged.add(entry);
   }
-  for (final entry in extra) {
+  for (var i = 0; i < extra.length; i++) {
+    final entry = extra[i];
     if (entry.trim().isEmpty) {
       throw TerraScaleError(
         kind: TerraScaleErrorKind.invalid,
@@ -264,6 +301,9 @@ JsonMap mergeUnsetPatch(JsonMap patch, List<String>? unset) {
 String? _joinNonEmpty(List<String>? values) {
   if (values == null || values.isEmpty) {
     return null;
+  }
+  if (values.length == 1) {
+    return values[0];
   }
   return values.join(',');
 }

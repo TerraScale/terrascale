@@ -5,172 +5,31 @@ import (
 	"context"
 	"errors"
 	"io"
-	"net"
 	"net/http"
 	"net/url"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
 )
 
-const (
-	DefaultTimeout               = 30 * time.Second
-	NoTimeout      time.Duration = -1
-)
-
-const (
-	HeaderBookmark       = "X-TerraScale-Bookmark"
-	HeaderBookmarkStatus = "X-TerraScale-Bookmark-Status"
-	HeaderRequestID      = "X-Request-ID"
-	HeaderSignature      = "X-TerraScale-Signature"
-	HeaderEvent          = "X-TerraScale-Event"
-	HeaderDelivery       = "X-TerraScale-Delivery"
-	HeaderSHA256         = "X-TerraScale-Sha256"
-	HeaderIfNoneMatch    = "If-None-Match"
-	HeaderLastEventID    = "Last-Event-ID"
-	HeaderRetryAfter     = "Retry-After"
-	HeaderAffinity       = "X-TerraScale-Affinity"
-	HeaderRegion         = "X-TerraScale-Region"
-	HeaderFailover       = "X-TerraScale-Failover"
-	HeaderLiveStream     = "X-TerraScale-Live-Stream"
-)
-
-const (
-	mediaJSON    = "application/json"
-	mediaAny     = "*/*"
-	maxErrorBody = 1 << 20
-)
-
-var (
-	canonBookmark       = http.CanonicalHeaderKey(HeaderBookmark)
-	canonBookmarkStatus = http.CanonicalHeaderKey(HeaderBookmarkStatus)
-	canonRequestID      = http.CanonicalHeaderKey(HeaderRequestID)
-	canonLastEventID    = http.CanonicalHeaderKey(HeaderLastEventID)
-	canonIfNoneMatch    = http.CanonicalHeaderKey(HeaderIfNoneMatch)
-	canonSHA256         = http.CanonicalHeaderKey(HeaderSHA256)
-	canonAffinity       = http.CanonicalHeaderKey(HeaderAffinity)
-	canonRegion         = http.CanonicalHeaderKey(HeaderRegion)
-	canonFailover       = http.CanonicalHeaderKey(HeaderFailover)
-	canonLiveStream     = http.CanonicalHeaderKey(HeaderLiveStream)
-	acceptJSONValue     = []string{mediaJSON}
-	acceptAnyValue      = []string{mediaAny}
-	contentJSONValue    = []string{mediaJSON}
-)
-
-type RequestOptions struct {
-	Headers     http.Header
-	Timeout     time.Duration
-	MaxAttempts int
-}
-
-type requestOptionsKey struct{}
-
-func WithRequestOptions(ctx context.Context, opts RequestOptions) context.Context {
-	return context.WithValue(ctx, requestOptionsKey{}, &opts)
-}
-
-func requestOptionsFrom(ctx context.Context) *RequestOptions {
-	if v, ok := ctx.Value(requestOptionsKey{}).(*RequestOptions); ok {
-		return v
-	}
-	return nil
-}
-
-var (
-	sharedClientOnce sync.Once
-	sharedClient     *http.Client
-)
-
-func NewHTTPTransport() *http.Transport {
-	dialer := &net.Dialer{Timeout: 30 * time.Second, KeepAlive: 30 * time.Second}
-	return &http.Transport{
-		Proxy:                 http.ProxyFromEnvironment,
-		DialContext:           dialer.DialContext,
-		MaxIdleConns:          512,
-		MaxIdleConnsPerHost:   256,
-		MaxConnsPerHost:       0,
-		IdleConnTimeout:       90 * time.Second,
-		TLSHandshakeTimeout:   10 * time.Second,
-		ExpectContinueTimeout: time.Second,
-		ForceAttemptHTTP2:     true,
-		DisableCompression:    false,
-	}
-}
-
-func sharedHTTPClient() *http.Client {
-	sharedClientOnce.Do(func() {
-		sharedClient = &http.Client{Transport: NewHTTPTransport()}
-	})
-	return sharedClient
-}
-
-type credential struct {
-	raw    string
-	header []string
-}
-
-func newCredential(raw string) *credential {
-	if raw == "" {
-		return nil
-	}
-	return &credential{raw: raw, header: []string{"Bearer " + raw}}
-}
-
-type transportConfig struct {
-	root             string
-	filesRoot        string
-	regionURLs       map[string]string
-	client           *http.Client
-	guarded          *http.Client
-	headers          http.Header
-	headerErr        error
-	hasAccept        bool
-	hasBookmark      bool
-	hasAffinity      bool
-	forwardBookmarks bool
-	autoBatch        bool
-	timeout          time.Duration
-	attempts         int
-}
-
 type transport struct {
-	cfg          *transportConfig
-	token        atomic.Pointer[credential]
-	apiKey       *credential
-	source       *tokenSource
-	exclusive    bool
-	bookmark     *CausalBookmark
-	affinity     regionAffinity
-	readTokens   *readTokenCache
-	regionHints  *regionHintCache
-	queueBatcher *queueBatchHub
-}
-
-func newTransportConfig(root, filesRoot string, regionURLs map[string]string, client *http.Client, headers http.Header, timeout time.Duration, attempts int, forward, autoBatch bool) *transportConfig {
-	cfg := &transportConfig{
-		root:             trimTrailingSlashes(root),
-		filesRoot:        trimTrailingSlashes(filesRoot),
-		regionURLs:       regionURLs,
-		client:           client,
-		forwardBookmarks: forward,
-		autoBatch:        autoBatch,
-		timeout:          timeout,
-		attempts:         attempts,
-	}
-	cfg.guarded = guardRedirects(client)
-	cfg.headers = make(http.Header, len(headers))
-	for name, values := range headers {
-		if err := checkHeader(name, values); err != nil {
-			cfg.headerErr = err
-			continue
-		}
-		canon := http.CanonicalHeaderKey(name)
-		cfg.headers[canon] = append([]string(nil), values...)
-	}
-	_, cfg.hasAccept = cfg.headers["Accept"]
-	_, cfg.hasBookmark = cfg.headers[canonBookmark]
-	_, cfg.hasAffinity = cfg.headers[canonAffinity]
-	return cfg
+	cfg                *transportConfig
+	token              atomic.Pointer[credential]
+	authEpoch          atomic.Uint64
+	apiKey             *credential
+	source             *tokenSource
+	exclusive          bool
+	bookmark           *CausalBookmark
+	lastBookmarkStatus atomic.Pointer[string]
+	affinity           regionAffinity
+	readTokens         *readTokenCache
+	regionHints        *regionHintCache
+	diagnostics        *readDiagnostics
+	inFlight           *inFlightReads
+	readBatcher        *readBatcher
+	readCache          *readCache
+	queueBatcher       *queueBatchHub
 }
 
 func newTransport(cfg *transportConfig, token string, apiKey *credential, source *tokenSource, bookmark string) *transport {
@@ -178,7 +37,7 @@ func newTransport(cfg *transportConfig, token string, apiKey *credential, source
 		cfg:         cfg,
 		apiKey:      apiKey,
 		source:      source,
-		bookmark:    NewCausalBookmark(bookmark),
+		bookmark:    newCausalBookmarkWith(bookmark, cfg.bookmarkTTL, cfg.now),
 		readTokens:  newReadTokenCache(),
 		regionHints: newRegionHintCache(cfg.root, cfg.regionURLs),
 	}
@@ -187,10 +46,29 @@ func newTransport(cfg *transportConfig, token string, apiKey *credential, source
 	return t
 }
 
+func (t *transport) now() time.Time {
+	if t.cfg.now != nil {
+		return t.cfg.now()
+	}
+	return time.Now()
+}
+
 func (t *transport) derive(out *transport) *transport {
 	out.affinity.inherit(&t.affinity)
 	out.regionHints = t.regionHints
+	out.diagnostics = t.diagnostics
+	out.readCache = t.readCache
+	if t.diagnostics != nil {
+		out.inFlight = newInFlightReads(t.diagnostics)
+	}
+	if t.readBatcher != nil {
+		out.readBatcher = cloneReadBatcher(t.readBatcher, t.diagnostics)
+	}
 	return out
+}
+
+func (t *transport) isAPIKey() bool {
+	return !t.exclusive && t.token.Load() == nil && t.source == nil && t.apiKey != nil
 }
 
 func (t *transport) tokenValue() string {
@@ -201,17 +79,43 @@ func (t *transport) tokenValue() string {
 }
 
 func (t *transport) setToken(token string) {
+	var oldScopeHash string
+	if t.readCache != nil {
+		oldScopeHash, _, _ = t.resolveCacheScope(context.Background(), nil, nil)
+	}
+	t.authEpoch.Add(1)
 	t.token.Store(newCredential(token))
 	t.readTokens.clear()
+	t.inFlight.invalidate()
+	if t.readCache != nil {
+		t.readCache.bumpAuthEpoch()
+		if oldScopeHash != "" {
+			t.readCache.purgeScope(context.Background(), oldScopeHash, "token_change")
+		}
+	}
+}
+
+func (t *transport) lastBookmarkStatusValue() string {
+	if p := t.lastBookmarkStatus.Load(); p != nil {
+		return *p
+	}
+	return ""
+}
+
+func (t *transport) setLastBookmarkStatus(status string) {
+	s := strings.TrimSpace(status)
+	t.lastBookmarkStatus.Store(&s)
 }
 
 func (t *transport) withToken(token string) *transport {
-	out := t.derive(newTransport(t.cfg, token, nil, nil, t.bookmark.Get()))
+	out := t.derive(newTransport(t.cfg, token, nil, nil, ""))
+	out.bookmark = t.bookmark.clone()
 	out.exclusive = true
 	return out
 }
 
 func (t *transport) withHeaders(headers http.Header) *transport {
+	s := t.cfg.settings()
 	merged := make(http.Header, len(t.cfg.headers)+len(headers))
 	for name, values := range t.cfg.headers {
 		merged[name] = values
@@ -219,136 +123,77 @@ func (t *transport) withHeaders(headers http.Header) *transport {
 	for name, values := range headers {
 		merged[http.CanonicalHeaderKey(name)] = values
 	}
-	cfg := newTransportConfig(t.cfg.root, t.cfg.filesRoot, t.cfg.regionURLs, t.cfg.client, merged, t.cfg.timeout, t.cfg.attempts, t.cfg.forwardBookmarks, t.cfg.autoBatch)
+	s.headers = merged
+	cfg := newTransportConfig(s)
 	if cfg.headerErr == nil {
 		cfg.headerErr = t.cfg.headerErr
 	}
-	out := t.derive(newTransport(cfg, t.tokenValue(), t.apiKey, t.source, t.bookmark.Get()))
+	out := t.derive(newTransport(cfg, t.tokenValue(), t.apiKey, t.source, ""))
+	out.bookmark = t.bookmark.clone()
+	out.exclusive = t.exclusive
+	return out
+}
+
+func (t *transport) withRequestOptions(opts RequestOptions) *transport {
+	s := t.cfg.settings()
+	if len(opts.Headers) > 0 {
+		merged := make(http.Header, len(t.cfg.headers)+len(opts.Headers))
+		for name, values := range t.cfg.headers {
+			merged[name] = values
+		}
+		for name, values := range opts.Headers {
+			merged[http.CanonicalHeaderKey(name)] = values
+		}
+		s.headers = merged
+	}
+	if opts.Timeout != 0 {
+		s.timeout = opts.Timeout
+	}
+	if opts.ProgressTimeout > 0 {
+		s.progressTimeout = opts.ProgressTimeout
+	}
+	if opts.MaxAttempts > 0 {
+		s.attempts = opts.MaxAttempts
+	}
+	cfg := newTransportConfig(s)
+	if cfg.headerErr == nil {
+		cfg.headerErr = t.cfg.headerErr
+	}
+	out := t.derive(newTransport(cfg, t.tokenValue(), t.apiKey, t.source, ""))
+	out.bookmark = t.bookmark.clone()
 	out.exclusive = t.exclusive
 	return out
 }
 
 type call struct {
-	method        string
-	path          string
-	query         *queryParams
-	json          any
-	rawJSON       []byte
-	body          io.Reader
-	contentLength int64
-	contentType   string
-	accept        string
-	headers       http.Header
-	allow         []int
-	idem          bool
-	long          bool
-	grace         time.Duration
-	contain       bool
-	files         bool
-	readToken     bool
-	readProject   string
+	method          string
+	path            string
+	query           *queryParams
+	json            any
+	rawJSON         []byte
+	body            io.Reader
+	contentLength   int64
+	contentType     string
+	accept          string
+	headers         http.Header
+	allow           []int
+	idem            bool
+	long            bool
+	grace           time.Duration
+	contain         bool
+	files           bool
+	readToken       bool
+	readProject     string
+	maxAttempts     int
+	atomicWrite     bool
+	dbKey           string
+	dbKeySet        bool
+	notGlobal       bool
+	inferredProject bool
 }
 
 func (c *call) idempotent() bool {
 	return c.idem || c.method == http.MethodGet || c.method == http.MethodHead
-}
-
-type reqCtl struct {
-	parent               context.Context
-	ctx                  context.Context
-	cancel               context.CancelCauseFunc
-	timer                *time.Timer
-	timeout              time.Duration
-	deadline             time.Time
-	watch                *progressWatch
-	attempts             int
-	override             bool
-	useReadToken         bool
-	checkedReadToken     bool
-	initialReadToken     *cachedReadToken
-	credential           string
-	readProject          string
-	rewrittenReadProject string
-	inferredProject      bool
-	dbKey                string
-	pinnedOrigin         string
-}
-
-func (r *reqCtl) stopTimer() {
-	if r.timer != nil {
-		r.timer.Stop()
-	}
-}
-
-func (r *reqCtl) release() {
-	r.stopTimer()
-	if r.watch != nil {
-		r.watch.stop()
-	}
-	if r.cancel != nil {
-		r.cancel(nil)
-	}
-}
-
-func (r *reqCtl) classify(err error) *SdkError {
-	var sdkErr *SdkError
-	if errors.As(err, &sdkErr) {
-		return sdkErr
-	}
-	if r.cancel != nil {
-		switch context.Cause(r.ctx) {
-		case errRequestTimeout:
-			return timeoutError("Request timed out after "+r.timeout.String()+".", errRequestTimeout)
-		case errNoProgress:
-			return timeoutError("Request made no progress for "+r.watch.limit.String()+".", errNoProgress)
-		}
-	}
-	if r.parent.Err() != nil {
-		return contextError(r.parent, err)
-	}
-	return networkError(err)
-}
-
-func (t *transport) resolveTimeout(opts *RequestOptions, long bool) time.Duration {
-	if opts != nil && opts.Timeout != 0 {
-		return opts.Timeout
-	}
-	if long {
-		return 0
-	}
-	if t.cfg.timeout != 0 {
-		return t.cfg.timeout
-	}
-	return DefaultTimeout
-}
-
-func (t *transport) resolveAttempts(opts *RequestOptions) int {
-	if opts != nil && opts.MaxAttempts > 0 {
-		return opts.MaxAttempts
-	}
-	if t.cfg.attempts > 0 {
-		return t.cfg.attempts
-	}
-	return DefaultMaxAttempts
-}
-
-func ensureNow(now *time.Time) time.Time {
-	if now.IsZero() {
-		*now = time.Now()
-	}
-	return *now
-}
-
-func applyCallHeaders(dst, src http.Header, override *bool) error {
-	for name, values := range src {
-		if err := checkHeader(name, values); err != nil {
-			return err
-		}
-		canon := http.CanonicalHeaderKey(name)
-		dst[canon] = values
-		*override = *override || canon == "Authorization"
-	}
-	return nil
 }
 
 func (t *transport) prepare(ctx context.Context, c *call, accept string) (*http.Request, *reqCtl, error) {
@@ -362,29 +207,67 @@ func (t *transport) prepare(ctx context.Context, c *call, accept string) (*http.
 		return nil, nil, t.cfg.headerErr
 	}
 	opts := requestOptionsFrom(ctx)
-	body, isJSON, err := c.encodeBody()
-	if err != nil {
-		return nil, nil, err
+	ctl := &reqCtl{
+		parent:   ctx,
+		ctx:      ctx,
+		attempts: t.resolveAttempts(opts, c.maxAttempts),
+		override: t.cfg.hasAuth && !t.exclusive,
+	}
+	var body io.Reader
+	var bodyReader *nopCloseBytesReader
+	isJSON := false
+	if c.rawJSON != nil {
+		isJSON = true
+		ctl.bodyReader.Reset(c.rawJSON)
+		bodyReader = &ctl.bodyReader
+		body = bodyReader
+	} else if c.json != nil {
+		encoded, err := marshalJSON(c.json)
+		if err != nil {
+			return nil, nil, invalidRequestError("Failed to encode request body: "+err.Error(), err)
+		}
+		isJSON = true
+		ctl.bodyReader.Reset(encoded)
+		bodyReader = &ctl.bodyReader
+		body = bodyReader
+	} else if c.body != nil {
+		body = c.body
 	}
 	var now time.Time
-	ctl := &reqCtl{parent: ctx, ctx: ctx, attempts: t.resolveAttempts(opts)}
 	timeout := t.resolveTimeout(opts, c.long)
 	if timeout > 0 && c.grace > 0 {
 		timeout += c.grace
 	}
-	if timeout > 0 || c.long {
+	needWatch := c.long || (opts != nil && opts.ProgressTimeout > 0)
+	if timeout > 0 {
+		wallNow := time.Now()
+		deadline := wallNow.Add(timeout)
+		if t.cfg.now == nil {
+			now = wallNow
+		}
+		useTimer := true
+		if !needWatch {
+			if dl, ok := ctx.Deadline(); ok && !deadline.Before(dl) {
+				useTimer = false
+			}
+		}
+		if useTimer || needWatch {
+			reqCtx, cancel := context.WithCancelCause(ctx)
+			ctl.ctx = reqCtx
+			ctl.cancel = cancel
+		}
+		if useTimer {
+			ctl.timeout = timeout
+			ctl.deadline = deadline
+			ctl.th = acquireTimeoutHandle(timeout, ctl)
+		}
+	} else if needWatch {
 		reqCtx, cancel := context.WithCancelCause(ctx)
 		ctl.ctx = reqCtx
 		ctl.cancel = cancel
 	}
-	if timeout > 0 {
-		now = time.Now()
-		ctl.timeout = timeout
-		ctl.deadline = now.Add(timeout)
-		ctl.timer = time.AfterFunc(timeout, func() { ctl.cancel(errRequestTimeout) })
-	}
-	if c.long {
-		ctl.watch = newProgressWatch(DefaultProgressTimeout, ctl.cancel)
+	if needWatch {
+		ctl.watch = newProgressWatch(t.resolveProgressTimeout(opts), ctl.cancel)
 	}
 	root := t.cfg.root
 	dbKey := ""
@@ -392,23 +275,30 @@ func (t *transport) prepare(ctx context.Context, c *call, accept string) (*http.
 	if c.files {
 		root = t.cfg.filesRoot
 	} else {
-		dbKey = databaseRouteKey(c.path)
+		if c.dbKeySet {
+			dbKey = c.dbKey
+		} else {
+			dbKey = fastDatabaseRouteKey(c.path)
+		}
 		if dbKey != "" && !t.regionHints.empty() {
-			if pinned := t.regionHints.get(dbKey, ensureNow(&now)); pinned != "" {
+			if pinned := t.regionHints.get(dbKey, ensureNowWith(&now, t.cfg.now)); pinned != "" {
 				root, pinnedOrigin = pinned, pinned
 			}
 		}
 	}
 	bm := ""
-	if t.cfg.forwardBookmarks && !t.cfg.hasBookmark {
-		bm = t.bookmark.activeFor(dbKey, ensureNow(&now))
+	if t.cfg.forwardBookmarks && !t.cfg.hasBookmark && !t.bookmark.empty() && (c.notGlobal || !isGlobalRoute(c.path)) {
+		bm = t.bookmark.activeFor(dbKey, ensureNowWith(&now, t.cfg.now))
 	}
-	inferredProject := isInferredProjectPath(c.path)
+	inferredProject := c.inferredProject
+	if !c.dbKeySet {
+		inferredProject = isInferredProjectPath(c.path)
+	}
 	reqPath := c.path
-	if c.readToken && t.source == nil && !t.cfg.hasBookmark && bm == "" && (opts == nil || len(opts.Headers) == 0) && len(c.headers) == 0 {
+	if c.readToken && t.source == nil && !ctl.override && !t.cfg.hasBookmark && bm == "" && (opts == nil || len(opts.Headers) == 0) && len(c.headers) == 0 {
 		ctl.checkedReadToken = true
 		if !t.readTokens.empty() {
-			if tok := t.readTokens.get(c.readProject, t.staticToken(), ensureNow(&now)); tok != nil {
+			if tok := t.readTokens.get(c.readProject, t.staticToken(), ensureNowWith(&now, t.cfg.now)); tok != nil {
 				ctl.initialReadToken = tok
 				if !c.files && dbKey != "" && c.readProject == "" && inferredProject {
 					ctl.rewrittenReadProject = tok.projectID
@@ -417,10 +307,16 @@ func (t *transport) prepare(ctx context.Context, c *call, accept string) (*http.
 			}
 		}
 	}
-	req, err := http.NewRequestWithContext(ctl.ctx, c.method, buildURL(root, reqPath, c.query), body)
-	if err != nil {
-		ctl.release()
-		return nil, nil, invalidRequestError("Failed to prepare request: "+err.Error(), err)
+	var req *http.Request
+	if !c.files && pinnedOrigin == "" && c.query.empty() && t.cfg.parsedRoot != nil && !hasPathSpecial(reqPath) {
+		req = newFastRequest(ctl.ctx, c.method, t.cfg.parsedRoot, reqPath, bodyReader, body, len(t.cfg.headers)+4)
+	} else {
+		var err error
+		req, err = http.NewRequestWithContext(ctl.ctx, c.method, buildURL(root, reqPath, c.query), body)
+		if err != nil {
+			ctl.release()
+			return nil, nil, invalidRequestError("Failed to prepare request: "+err.Error(), err)
+		}
 	}
 	if c.body != nil {
 		if c.contentLength > 0 {
@@ -436,8 +332,10 @@ func (t *transport) prepare(ctx context.Context, c *call, accept string) (*http.
 		h = make(http.Header, len(t.cfg.headers)+6)
 		req.Header = h
 	}
-	for name, values := range t.cfg.headers {
-		h[name] = values
+	if len(t.cfg.headers) > 0 {
+		for name, values := range t.cfg.headers {
+			h[name] = values
+		}
 	}
 	if !t.cfg.hasAccept {
 		switch accept {
@@ -453,7 +351,7 @@ func (t *transport) prepare(ctx context.Context, c *call, accept string) (*http.
 		h[canonBookmark] = []string{bm}
 	}
 	if !t.cfg.hasAffinity && !t.affinity.empty() {
-		if value := t.affinity.header(ensureNow(&now)); value != nil {
+		if value := t.affinity.header(ensureNowWith(&now, t.cfg.now)); value != nil {
 			h[canonAffinity] = value
 		}
 	}
@@ -463,9 +361,11 @@ func (t *transport) prepare(ctx context.Context, c *call, accept string) (*http.
 			return nil, nil, err
 		}
 	}
-	if err := applyCallHeaders(h, c.headers, &ctl.override); err != nil {
-		ctl.release()
-		return nil, nil, err
+	if len(c.headers) > 0 {
+		if err := applyCallHeaders(h, c.headers, &ctl.override); err != nil {
+			ctl.release()
+			return nil, nil, err
+		}
 	}
 	if c.accept != "" {
 		h["Accept"] = []string{c.accept}
@@ -493,14 +393,20 @@ func (t *transport) send(ctx context.Context, c *call, accept string) (*http.Res
 		return nil, nil, err
 	}
 	idem := c.idempotent()
+	writeCall := isWrite(c.method, c.path)
 	replay := replayable(req)
 	refreshed := false
 	readTokenExhausted := false
 	pinFallback := false
+	pinFallbackUsed := false
 	rewrittenReadProject := ctl.rewrittenReadProject
 	var renewed *bearer
 	for attempt, sends := 1, 1; ; attempt, sends = attempt+1, sends+1 {
+		if ctl.watch != nil {
+			ctl.watch.reset()
+		}
 		var attemptNow time.Time
+		startEpoch := t.authEpoch.Load()
 		cur, authErr := t.attemptBearer(ctl, renewed)
 		if authErr != nil {
 			ctl.release()
@@ -512,7 +418,7 @@ func (t *transport) send(ctx context.Context, c *call, accept string) (*http.Res
 			if sends == 1 && ctl.checkedReadToken {
 				usedReadToken = ctl.initialReadToken
 			} else if !t.readTokens.empty() {
-				attemptNow = time.Now()
+				attemptNow = t.now()
 				usedReadToken = t.readTokens.get(ctl.readProject, cur.raw, attemptNow)
 			}
 		}
@@ -525,7 +431,7 @@ func (t *transport) send(ctx context.Context, c *call, accept string) (*http.Res
 					desiredRoot = desiredPin
 				}
 			} else if !pinFallback && !t.regionHints.empty() {
-				if pinned := t.regionHints.get(ctl.dbKey, ensureNow(&attemptNow)); pinned != "" {
+				if pinned := t.regionHints.get(ctl.dbKey, ensureNowWith(&attemptNow, t.cfg.now)); pinned != "" {
 					desiredRoot, desiredPin = pinned, pinned
 				}
 			}
@@ -555,34 +461,52 @@ func (t *transport) send(ctx context.Context, c *call, accept string) (*http.Res
 			cur.apply(req.Header, t.cfg.headers["Authorization"])
 		}
 		guarded := usedReadToken != nil || (cur.provided && !ctl.override)
-		resp, failure := t.attempt(ctl, req, c, sends, idem, guarded)
+		resp, failure := t.attempt(ctl, req, c, sends, idem, guarded, writeCall, startEpoch)
 		if failure == nil {
 			return resp, ctl, nil
 		}
 		fallback := ctl.pinnedOrigin != "" && ctl.dbKey != "" && isPinFallbackFailure(failure)
 		firstPinFallback := fallback && !pinFallback
 		if fallback {
-			t.regionHints.evict(ctl.dbKey, ctl.pinnedOrigin)
+			t.regionHints.markFailed(ctl.dbKey, ctl.pinnedOrigin, t.now())
 			pinFallback = true
 		}
 		if usedReadToken != nil && replay && failure.Kind == KindHTTP && failure.Status == http.StatusUnauthorized {
 			t.readTokens.evict(usedReadToken.projectID, usedReadToken.raw)
 			readTokenExhausted = true
+			if !ctl.canRetryNow() {
+				ctl.release()
+				return nil, nil, failure
+			}
 			attempt--
 			continue
 		}
 		if cur.provided && !ctl.override && replay && !refreshed && failure.Kind == KindHTTP && failure.Status == http.StatusUnauthorized {
+			if !ctl.canRetryNow() {
+				ctl.release()
+				return nil, nil, failure
+			}
 			refreshed = true
 			if next, ok := t.renew(ctl.ctx, cur.raw); ok {
+				if !ctl.canRetryNow() {
+					ctl.release()
+					return nil, nil, failure
+				}
 				renewed = &next
 				attempt--
 				continue
 			}
 		}
-		if firstPinFallback && idem && replay {
-			attempt--
+		if firstPinFallback && idem && replay && !pinFallbackUsed && ctl.attempts > 1 {
+			pinFallbackUsed = true
+			if !ctl.canRetryNow() || failure.OutcomeUnknown || neverRetryable(failure.Code) {
+				ctl.release()
+				return nil, nil, failure
+			}
+			continue
 		}
-		wait, again := ctl.retryWait(failure, attempt, replay, fallback && idem)
+		socketReset := failure.socketReset && !writeCall
+		wait, again := ctl.retryWait(failure, attempt, replay, fallback && idem, socketReset)
 		if !again {
 			ctl.release()
 			return nil, nil, failure
@@ -607,8 +531,9 @@ func (t *transport) attemptBearer(ctl *reqCtl, renewed *bearer) (bearer, *SdkErr
 	return t.bearer(ctl.ctx)
 }
 
-func (t *transport) attempt(ctl *reqCtl, req *http.Request, c *call, sends int, idem, guarded bool) (*http.Response, *SdkError) {
-	sent, probe, err := attemptRequest(req, sends, idem)
+func (t *transport) attempt(ctl *reqCtl, req *http.Request, c *call, sends int, idem, guarded, writeCall bool, startEpoch uint64) (*http.Response, *SdkError) {
+	attemptStart := time.Now()
+	sent, probe, err := attemptRequest(req, sends, idem, c.atomicWrite, writeCall)
 	if err != nil {
 		return nil, invalidRequestError("Failed to replay request body: "+err.Error(), err)
 	}
@@ -616,27 +541,46 @@ func (t *transport) attempt(ctl *reqCtl, req *http.Request, c *call, sends int, 
 	if err != nil {
 		failure := ctl.classify(err)
 		failure.unreached = probe.unreached()
-		return nil, failure.markOutcome(idem)
+		failure.socketReset = isSocketReset(err, probe.connReused())
+		failure.Elapsed = time.Since(attemptStart)
+		failure.OriginHost = requestHost(req.URL)
+		failure.ResponseHeadersReceived = false
+		return nil, failure.markOutcomeFor(idem, c.atomicWrite)
 	}
-	if isRedirect(resp.StatusCode) && isWrite(c.method, c.path) {
+	putConnProbe(probe)
+	if isRedirect(resp.StatusCode) && writeCall {
 		resp.Body.Close()
-		return nil, redirectError(resp, c.path)
+		failure := redirectError(resp, c.path)
+		failure.Elapsed = time.Since(attemptStart)
+		failure.OriginHost = requestHost(req.URL)
+		failure.ResponseHeadersReceived = true
+		return nil, failure
+	}
+	if t.diagnostics != nil && (c.method == http.MethodGet || c.method == http.MethodHead) {
+		t.diagnostics.recordCFResponse(c.path, resp.Header.Get(cfCacheStatusHeader))
 	}
 	var respNow time.Time
+	if values := resp.Header[canonBookmarkStatus]; len(values) > 0 {
+		t.setLastBookmarkStatus(values[0])
+	}
 	if values := resp.Header[canonBookmark]; len(values) > 0 {
-		t.bookmark.observeScope(ctl.dbKey, values[0], ensureNow(&respNow))
+		t.bookmark.observeScope(ctl.dbKey, values[0], ensureNowWith(&respNow, t.cfg.now))
 	}
-	if values := resp.Header[canonAffinity]; len(values) > 0 {
-		t.affinity.observe(values[0])
-	}
-	if ctl.dbKey != "" {
-		if values := resp.Header[canonRegions]; len(values) > 0 {
-			t.regionHints.observe(ctl.dbKey, values[0], ensureNow(&respNow))
+	if writeCall {
+		if values := resp.Header[canonAffinity]; len(values) > 0 {
+			t.affinity.observe(values[0])
 		}
 	}
-	if !ctl.override && resp.StatusCode >= 200 && resp.StatusCode < 400 {
-		if values := resp.Header[canonReadToken]; len(values) > 0 {
-			t.readTokens.observe(values[0], ctl.credential, ctl.inferredProject, ensureNow(&respNow))
+	if ctl.dbKey != "" && resp.StatusCode < http.StatusInternalServerError {
+		if values := resp.Header[canonRegions]; len(values) > 0 {
+			t.regionHints.observe(ctl.dbKey, values[0], ensureNowWith(&respNow, t.cfg.now))
+		}
+	}
+	if !t.exclusive && !ctl.override && ((resp.StatusCode >= 200 && resp.StatusCode < 300) || resp.StatusCode == http.StatusNotModified) {
+		if values := resp.Header[canonReadToken]; len(values) > 0 && t.authEpoch.Load() == startEpoch {
+			for _, raw := range values {
+				t.readTokens.observe(raw, ctl.credential, ctl.inferredProject, ensureNowWith(&respNow, t.cfg.now))
+			}
 		}
 	}
 	if ctl.watch != nil {
@@ -645,16 +589,30 @@ func (t *transport) attempt(ctl *reqCtl, req *http.Request, c *call, sends int, 
 	if allowed(c.allow, resp.StatusCode) || !(retryableStatus(resp.StatusCode) || (ctl.pinnedOrigin != "" && resp.StatusCode >= 500) || guarded && resp.StatusCode == http.StatusUnauthorized) {
 		return resp, nil
 	}
-	return nil, t.errorResponse(resp, ctl, idem)
+	failure := t.errorResponse(resp, ctl, idem, c.atomicWrite)
+	failure.Elapsed = time.Since(attemptStart)
+	failure.OriginHost = requestHost(req.URL)
+	failure.ResponseHeadersReceived = true
+	return nil, failure
 }
 
-func (t *transport) errorResponse(resp *http.Response, ctl *reqCtl, idem bool) *SdkError {
-	buf, err := t.readBody(resp, ctl, maxErrorBody)
+func (t *transport) errorResponse(resp *http.Response, ctl *reqCtl, idem, atomicWrite bool) *SdkError {
+	partial, err := readAllPartial(resp.Body, maxErrorBody)
+	resp.Body.Close()
 	if err != nil {
-		return rtSdkError(err).markOutcome(idem)
+		failure := ctl.classify(err)
+		if ctl.pinnedOrigin != "" && ctl.dbKey != "" && isPinFallbackFailure(failure) {
+			t.regionHints.markFailed(ctl.dbKey, ctl.pinnedOrigin, t.now())
+		}
+		if ctl.parent.Err() != nil {
+			out := rtSdkError(failure)
+			out.ResponseHeadersReceived = true
+			return out.markOutcomeFor(idem, atomicWrite)
+		}
 	}
-	defer putBuffer(buf)
-	return httpError(resp, buf.Bytes()).markOutcome(idem)
+	out := httpError(resp, partial)
+	out.ResponseHeadersReceived = true
+	return out.markOutcomeFor(idem, atomicWrite)
 }
 
 func (t *transport) readBody(resp *http.Response, ctl *reqCtl, limit int64) (*bytes.Buffer, error) {
@@ -669,8 +627,9 @@ func (t *transport) readBody(resp *http.Response, ctl *reqCtl, limit int64) (*by
 	if err != nil {
 		putBuffer(buf)
 		failure := ctl.classify(err)
+		failure.ResponseHeadersReceived = true
 		if ctl.pinnedOrigin != "" && ctl.dbKey != "" && isPinFallbackFailure(failure) {
-			t.regionHints.evict(ctl.dbKey, ctl.pinnedOrigin)
+			t.regionHints.markFailed(ctl.dbKey, ctl.pinnedOrigin, t.now())
 		}
 		return nil, failure
 	}
@@ -683,22 +642,52 @@ func (t *transport) do(ctx context.Context, c *call, out any) error {
 }
 
 func (t *transport) doWithHeaders(ctx context.Context, c *call, out any) (http.Header, int, error) {
+	if t.readCache != nil || t.inFlight != nil || t.diagnostics != nil {
+		if c.method == http.MethodGet && !c.files && c.accept == "" {
+			return t.doReadWithCache(ctx, c, out)
+		}
+		resp, ctl, err := t.sendTracked(ctx, c, mediaJSON)
+		if err != nil {
+			return nil, 0, err
+		}
+		return t.finishJSONResponse(resp, ctl, c, out)
+	}
 	resp, ctl, err := t.send(ctx, c, mediaJSON)
 	if err != nil {
 		return nil, 0, err
 	}
+	return t.finishJSONResponse(resp, ctl, c, out)
+}
+
+func (t *transport) finishJSONResponse(resp *http.Response, ctl *reqCtl, c *call, out any) (http.Header, int, error) {
 	if resp.StatusCode < 200 || resp.StatusCode > 299 {
-		failure := t.errorResponse(resp, ctl, c.idempotent())
+		failure := t.errorResponse(resp, ctl, c.idempotent(), c.atomicWrite)
+		if resp.Request != nil {
+			failure.OriginHost = requestHost(resp.Request.URL)
+		}
 		ctl.release()
 		return nil, resp.StatusCode, failure
 	}
 	buf, err := t.readBody(resp, ctl, 0)
 	ctl.release()
 	if err != nil {
-		return nil, 0, rtSdkError(err).markOutcome(c.idempotent())
+		failure := rtSdkError(err)
+		failure.ResponseHeadersReceived = true
+		if resp.Request != nil {
+			failure.OriginHost = requestHost(resp.Request.URL)
+		}
+		return nil, 0, failure.markOutcomeFor(c.idempotent(), c.atomicWrite)
 	}
 	defer putBuffer(buf)
 	if err := decodeBody(buf.Bytes(), resp.StatusCode, out); err != nil {
+		var sdkErr *SdkError
+		if errors.As(err, &sdkErr) {
+			sdkErr.ResponseHeadersReceived = true
+			if resp.Request != nil {
+				sdkErr.OriginHost = requestHost(resp.Request.URL)
+			}
+			sdkErr.markOutcomeFor(c.idempotent(), c.atomicWrite)
+		}
 		return nil, resp.StatusCode, err
 	}
 	return resp.Header, resp.StatusCode, nil
@@ -729,7 +718,7 @@ func (t *transport) stream(ctx context.Context, c *call) (*http.Response, error)
 	if accept == "" {
 		accept = mediaAny
 	}
-	resp, ctl, err := t.send(ctx, c, accept)
+	resp, ctl, err := t.sendTracked(ctx, c, accept)
 	if err != nil {
 		return nil, err
 	}
@@ -738,18 +727,12 @@ func (t *transport) stream(ctx context.Context, c *call) (*http.Response, error)
 		resp.Body = &streamBody{ReadCloser: resp.Body, ctl: ctl}
 		return resp, nil
 	}
-	failure := t.errorResponse(resp, ctl, c.idempotent())
+	failure := t.errorResponse(resp, ctl, c.idempotent(), c.atomicWrite)
+	if resp.Request != nil {
+		failure.OriginHost = requestHost(resp.Request.URL)
+	}
 	ctl.release()
 	return nil, failure
-}
-
-func allowed(list []int, status int) bool {
-	for _, s := range list {
-		if s == status {
-			return true
-		}
-	}
-	return false
 }
 
 func fetchJSON[T any](ctx context.Context, t *transport, c *call) (*T, error) {
@@ -763,36 +746,4 @@ func fetchJSON[T any](ctx context.Context, t *transport, c *call) (*T, error) {
 func fetchItems[T any](ctx context.Context, t *transport, c *call) ([]T, error) {
 	items, _, err := fetchArrayField[T](ctx, t, c, "items", "an")
 	return items, err
-}
-
-func checkHeader(name string, values []string) error {
-	if name == "" {
-		return invalidRequestError("Failed to prepare request: empty header name.", nil)
-	}
-	for i := 0; i < len(name); i++ {
-		if !isTokenByte(name[i]) {
-			return invalidRequestError("Failed to prepare request: invalid header name "+name+".", nil)
-		}
-	}
-	for _, v := range values {
-		for i := 0; i < len(v); i++ {
-			c := v[i]
-			if c == '\r' || c == '\n' || c == 0 {
-				return invalidRequestError("Failed to prepare request: invalid value for header "+name+".", nil)
-			}
-		}
-	}
-	return nil
-}
-
-func isTokenByte(c byte) bool {
-	switch {
-	case 'a' <= c && c <= 'z', 'A' <= c && c <= 'Z', '0' <= c && c <= '9':
-		return true
-	}
-	switch c {
-	case '!', '#', '$', '%', '&', '\'', '*', '+', '-', '.', '^', '_', '`', '|', '~':
-		return true
-	}
-	return false
 }

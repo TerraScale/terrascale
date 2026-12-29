@@ -33,12 +33,24 @@ func IsEmpty(field string) FilterNode {
 	return FilterNode{Op: OpIsEmpty, Field: field}
 }
 
+func IsEmptyExpr(x Expr) FilterNode {
+	return FilterArgs(OpIsEmpty, x)
+}
+
 func IsJSONNull(field string) FilterNode {
-	return Compare(OpEq, ExprTypeOf(ExprField(field)), ExprValue("null"))
+	return IsJSONNullExpr(ExprField(field))
+}
+
+func IsJSONNullExpr(x Expr) FilterNode {
+	return Compare(OpEq, ExprTypeOf(x), ExprValue(string(JSONTypeNull)))
 }
 
 func IsMissing(field string) FilterNode {
-	return Compare(OpEq, ExprTypeOf(ExprField(field)), ExprValue("missing"))
+	return IsMissingExpr(ExprField(field))
+}
+
+func IsMissingExpr(x Expr) FilterNode {
+	return Compare(OpEq, ExprTypeOf(x), ExprValue("missing"))
 }
 
 func InExpr(x Expr, values []any) FilterNode {
@@ -61,8 +73,24 @@ func (b *QueryBuilder[T]) WhereBetween(field string, low, high any) *QueryBuilde
 	return b.withWhere(OpAnd, Between(field, low, high))
 }
 
+func (b *QueryBuilder[T]) WhereBetweenExpr(expr, min, max Expr) *QueryBuilder[T] {
+	return b.withWhere(OpAnd, BetweenExpr(expr, min, max))
+}
+
 func (b *QueryBuilder[T]) WhereIsEmpty(field string) *QueryBuilder[T] {
 	return b.withWhere(OpAnd, IsEmpty(field))
+}
+
+func (b *QueryBuilder[T]) WhereIsEmptyExpr(expr Expr) *QueryBuilder[T] {
+	return b.withWhere(OpAnd, IsEmptyExpr(expr))
+}
+
+func (b *QueryBuilder[T]) WhereIsJSONNull(field string) *QueryBuilder[T] {
+	return b.withWhere(OpAnd, IsJSONNull(field))
+}
+
+func (b *QueryBuilder[T]) WhereIsMissing(field string) *QueryBuilder[T] {
+	return b.withWhere(OpAnd, IsMissing(field))
 }
 
 func (b *QueryBuilder[T]) SelectExpr(as string, expr Expr) *QueryBuilder[T] {
@@ -81,4 +109,12 @@ func (b *QueryBuilder[T]) SortExpr(expr Expr, dir SortDirection) *QueryBuilder[T
 	}
 	x.b.st.sort = &x.l
 	return &x.b
+}
+
+func (b *QueryBuilder[T]) SortExprAsc(expr Expr) *QueryBuilder[T] {
+	return b.SortExpr(expr, Asc)
+}
+
+func (b *QueryBuilder[T]) SortExprDesc(expr Expr) *QueryBuilder[T] {
+	return b.SortExpr(expr, Desc)
 }

@@ -20,15 +20,16 @@ type ObjectInfo struct {
 }
 
 type ObjectMetadata struct {
-	Key           string
-	Status        int
-	NotModified   bool
-	ContentType   string
-	ContentLength int64
-	ETag          string
-	LastModified  string
-	SHA256        string
-	Header        http.Header
+	Key                string
+	Status             int
+	NotModified        bool
+	ContentType        string
+	ContentLength      int64
+	ContentDisposition string
+	ETag               string
+	LastModified       string
+	SHA256             string
+	Header             http.Header
 }
 
 type CreateWebhookRequest struct {

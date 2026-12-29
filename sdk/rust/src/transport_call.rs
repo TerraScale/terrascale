@@ -2,9 +2,15 @@ use reqwest::header::{HeaderMap, HeaderName, HeaderValue};
 use reqwest::Method;
 use serde::Serialize;
 use std::time::Duration;
+use tokio::time::Instant;
 
 use crate::error::{SdkError, SdkResult};
 use crate::pagination::PageOptions;
+use crate::progress::millis;
+use crate::transport::MAX_RETRY_AFTER;
+
+const BACKOFF_BASE_MS: u64 = 100;
+const BACKOFF_CAP_MS: u64 = 2_000;
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub enum TimeoutSetting {
@@ -87,7 +93,7 @@ pub(crate) struct Call<'a> {
     pub grace: Duration,
     pub use_files_url: bool,
     pub use_read_token: bool,
-    pub project_id: Option<String>,
+    pub project_id: Option<&'a str>,
 }
 
 impl<'a> Call<'a> {
@@ -153,9 +159,9 @@ impl<'a> Call<'a> {
         self
     }
 
-    pub fn edge_read(mut self, project_id: Option<&str>) -> Self {
+    pub fn edge_read(mut self, project_id: Option<&'a str>) -> Self {
         self.use_read_token = true;
-        self.project_id = project_id.filter(|p| !p.is_empty()).map(str::to_owned);
+        self.project_id = project_id.filter(|p| !p.is_empty());
         self
     }
 
@@ -222,4 +228,46 @@ impl<'a> Call<'a> {
 pub struct JsonWithHeaders<T> {
     pub data: T,
     pub headers: HeaderMap,
+}
+
+pub(crate) fn bearer(value: &str) -> SdkResult<HeaderValue> {
+    let mut header = HeaderValue::from_str(&format!("Bearer {value}"))
+        .map_err(|e| SdkError::invalid_request(format!("Failed to prepare request: invalid credential: {e}")))?;
+    header.set_sensitive(true);
+    Ok(header)
+}
+
+pub(crate) fn content_header(content_type: &str) -> SdkResult<HeaderValue> {
+    HeaderValue::from_str(content_type)
+        .map_err(|e| SdkError::invalid_request(format!("Failed to prepare request: invalid content type: {e}")))
+}
+
+pub(crate) async fn with_deadline<T>(
+    deadline: Option<Instant>,
+    limit: Option<Duration>,
+    work: impl std::future::Future<Output = T>,
+) -> SdkResult<T> {
+    match deadline {
+        None => Ok(work.await),
+        Some(deadline) => match tokio::time::timeout_at(deadline, work).await {
+            Ok(value) => Ok(value),
+            Err(_) => Err(SdkError::timeout(limit.map_or(0, millis))),
+        },
+    }
+}
+
+pub(crate) fn unsafe_method(method: &Method) -> bool {
+    *method == Method::POST || *method == Method::PUT || *method == Method::PATCH || *method == Method::DELETE
+}
+
+pub(crate) fn retry_delay(attempt: u32, error: &SdkError) -> Option<Duration> {
+    match error.retry_after_seconds {
+        Some(seconds) if seconds > MAX_RETRY_AFTER.as_secs() => None,
+        Some(seconds) if seconds > 0 => Some(Duration::from_secs(seconds)),
+        _ => {
+            let exponent = attempt.saturating_sub(1).min(16);
+            let cap = BACKOFF_BASE_MS.saturating_mul(1u64 << exponent).min(BACKOFF_CAP_MS);
+            Some(Duration::from_millis(crate::ulid::random_u64() % cap.saturating_add(1)))
+        }
+    }
 }

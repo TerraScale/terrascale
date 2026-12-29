@@ -41,7 +41,7 @@ def build_vector_search_request(
     return req
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class VectorSearchHit:
     id: str
     score: float
@@ -54,7 +54,7 @@ class VectorSearchHit:
         return {"id": self.id, "score": self.score}
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class VectorSearchResponse:
     items: list[VectorSearchHit]
 

@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"strconv"
 	"strings"
+	"time"
 )
 
 type ErrorKind string
@@ -41,164 +42,207 @@ const (
 )
 
 const (
-	CodeUnauthorized             = "unauthorized"
-	CodeInvalidCredentials       = "invalid_credentials"
-	CodeForbidden                = "forbidden"
-	CodeConflict                 = "conflict"
-	CodeValidationError          = "validation_error"
-	CodeProjectNotFound          = "project_not_found"
-	CodeDatabaseNotFound         = "database_not_found"
-	CodeCollectionNotFound       = "collection_not_found"
-	CodeCollectionExists         = "collection_exists"
-	CodeDocumentNotFound         = "document_not_found"
-	CodeKeyNotFound              = "key_not_found"
-	CodeBucketNotFound           = "bucket_not_found"
-	CodeObjectNotFound           = "object_not_found"
-	CodeInvalidKey               = "invalid_key"
-	CodeUniqueViolation          = "unique_violation"
-	CodeForeignKeyViolation      = "foreign_key_violation"
-	CodeStorageError             = "storage_error"
-	CodePlanLimitExceeded        = "plan_limit_exceeded"
-	CodePlanNotFound             = "plan_not_found"
-	CodePlanNotPurchasable       = "plan_not_purchasable"
-	CodeBillingNotConfigured     = "billing_not_configured"
-	CodeNoBillingCustomer        = "no_billing_customer"
-	CodeRateLimited              = "rate_limited"
-	CodeOAuthClientNotFound      = "oauth_client_not_found"
-	CodeObjectTooLarge           = "object_too_large"
-	CodeBackupNotFound           = "backup_not_found"
-	CodeBackupConflict           = "backup_conflict"
-	CodeBackupCorrupt            = "backup_corrupt"
-	CodeBackupTooLarge           = "backup_too_large"
-	CodeEvictionConflict         = "eviction_conflict"
-	CodeDatabaseEmpty            = "database_empty"
-	CodeTieringDisabled          = "tiering_disabled"
-	CodeFeatureUnavailable       = "feature_unavailable"
-	CodeStorageUnavailable       = "storage_unavailable"
-	CodeWebhookNotFound          = "webhook_not_found"
-	CodeWebhookLimitExceeded     = "webhook_limit_exceeded"
-	CodeInvalidRange             = "invalid_range"
-	CodeInvalidDatabase          = "invalid_database"
-	CodeInvalidCursor            = "invalid_cursor"
-	CodeRealtimeCapacityExceeded = "realtime_capacity_exceeded"
-	CodeOwnerSessionRequired     = "owner_session_required"
-	CodeCsrfBlocked              = "csrf_blocked"
-	CodeInternalError            = "internal_error"
-	CodeDatabaseBusy             = "database_busy"
-	CodeQueryTimeout             = "query_timeout"
-	CodeTransactionTimeout       = "transaction_timeout"
-	CodeInsufficientScope        = "insufficient_scope"
-	CodeInsufficientRole         = "insufficient_role"
-	CodeInviteNotFound           = "invite_not_found"
-	CodeInviteEmailMismatch      = "invite_email_mismatch"
-	CodeMemberNotFound           = "member_not_found"
-	CodeOwnerImmutable           = "owner_immutable"
-	CodePreconditionFailed       = "precondition_failed"
-	CodeAuthBusy                 = "auth_busy"
-	CodeColdStorageUnavailable   = "cold_storage_unavailable"
-	CodePayloadTooLarge          = "payload_too_large"
-	CodeObjectStorageError       = "object_storage_error"
-	CodeObjectStorageUnavailable = "object_storage_unavailable"
-	CodeSessionNotFound          = "session_not_found"
-	CodeIndexNotFound            = "index_not_found"
-	CodePublicClient             = "public_client"
-	CodeInvalidEvents            = "invalid_events"
-	CodeInvalidDocumentID        = "invalid_document_id"
-	CodeInvalidLimit             = "invalid_limit"
-	CodeInvalidReturnURL         = "invalid_return_url"
-	CodeProviderNotSupported     = "provider_not_supported"
-	CodeProviderNotConfigured    = "provider_not_configured"
-	CodeSnapshotStale            = "snapshot_stale"
-	CodeSnapshotCorrupt          = "snapshot_corrupt"
-	CodeDatabaseDeleted          = "database_deleted"
-	CodeWebhookPingRateLimited   = "webhook_ping_rate_limited"
-	CodeServiceUnavailable       = "service_unavailable"
-	CodeUnsupportedMediaType     = "unsupported_media_type"
-	CodeInvalidGrant             = "invalid_grant"
-	CodeInvalidClient            = "invalid_client"
-	CodeInvalidScope             = "invalid_scope"
-	CodeInvalidToken             = "invalid_token"
-	CodeUnsupportedGrantType     = "unsupported_grant_type"
-	CodeUnsupportedTokenType     = "unsupported_token_type"
-	CodeTemporarilyUnavailable   = "temporarily_unavailable"
-	CodeCredentialsRevoked       = "credentials_revoked"
-	CodeAPIKeyRevoked            = "api_key_revoked"
-	CodeProjectDeleted           = "project_deleted"
-	CodeIdleTimeout              = "idle_timeout"
-	CodeStreamEnded              = "stream_ended"
-	CodeEventTooLarge            = "event_too_large"
-	CodeInvalidEventStream       = "invalid_event_stream"
-	CodeSignatureMissing         = "signature_missing"
-	CodeSignatureMalformed       = "signature_malformed"
-	CodeSignatureExpired         = "signature_expired"
-	CodeSignatureMismatch        = "signature_mismatch"
-	CodeMissingSecret            = "missing_secret"
-	CodeCryptoUnavailable        = "crypto_unavailable"
-	CodeNotFound                 = "not_found"
-	CodeBadRequest               = "bad_request"
-	CodeServerError              = "server_error"
-	CodeHTTPError                = "http_error"
-	CodeRedirected               = "redirected"
-	CodeNetworkError             = "network_error"
-	CodeTimeout                  = "timeout"
-	CodeAborted                  = "aborted"
-	CodeParseError               = "parse_error"
-	CodeAggregateOptionIgnored   = "aggregate_option_ignored"
-	CodeInvalidRequest           = "invalid_request"
-	CodeInvalidDocument          = "invalid_document"
-	CodeInvalidJSON              = "invalid_json"
-	CodeEmptyResponse            = "empty_response"
-	CodeDeliveryInProgress       = "delivery_in_progress"
-	CodeUserNotFound             = "user_not_found"
-	CodeServerShuttingDown       = "server_shutting_down"
-	CodeDigestMismatch           = "digest_mismatch"
-	CodeSettleTimeout            = "settle_timeout"
-	CodeEmptyToken               = "empty_token"
-	CodeTokenUnavailable         = "token_unavailable"
-	CodeCallbackPanicked         = "callback_panicked"
-	CodeUnknownRegion            = "unknown_region"
-	CodeRegionUnavailable        = "region_unavailable"
-	CodeUpstreamUnavailable      = "upstream_unavailable"
-	CodeUpstreamTimeout          = "upstream_timeout"
-	CodeEmailUnverified          = "email_unverified"
-	CodeSubscriptionExists       = "subscription_exists"
-	CodeSubscriptionActive       = "subscription_active"
-	CodeBillingCustomerShared    = "billing_customer_shared"
-	CodeBillingProviderError     = "billing_provider_error"
-	CodeStripeError              = "stripe_error"
-	CodeQuotaUnavailable         = "quota_unavailable"
-	CodeFeatureDisabled          = "feature_disabled"
-	CodeApiKeyRequired           = "api_key_required"
-	CodePasswordRequired         = "password_required"
-	CodeInvalidPassword          = "invalid_password"
-	CodeMfaCodeRequired          = "mfa_code_required"
-	CodeReauthenticationRequired = "reauthentication_required"
-	CodeInvalidMfaCode           = "invalid_mfa_code"
-	CodeInvalidMfaChallenge      = "invalid_mfa_challenge"
-	CodeLastAuthMethod           = "last_auth_method"
-	CodeMfaNotPending            = "mfa_not_pending"
-	CodeSocialIdentityNotFound   = "social_identity_not_found"
-	CodeInvalidBookmark          = "invalid_bookmark"
-	CodeProjectMismatch          = "project_mismatch"
+	CodeUnauthorized               = "unauthorized"
+	CodeInvalidCredentials         = "invalid_credentials"
+	CodeForbidden                  = "forbidden"
+	CodeConflict                   = "conflict"
+	CodeValidationError            = "validation_error"
+	CodeProjectNotFound            = "project_not_found"
+	CodeDatabaseNotFound           = "database_not_found"
+	CodeCollectionNotFound         = "collection_not_found"
+	CodeCollectionExists           = "collection_exists"
+	CodeDocumentNotFound           = "document_not_found"
+	CodeKeyNotFound                = "key_not_found"
+	CodeBucketNotFound             = "bucket_not_found"
+	CodeObjectNotFound             = "object_not_found"
+	CodeInvalidKey                 = "invalid_key"
+	CodeUniqueViolation            = "unique_violation"
+	CodeForeignKeyViolation        = "foreign_key_violation"
+	CodeStorageError               = "storage_error"
+	CodePlanLimitExceeded          = "plan_limit_exceeded"
+	CodePlanNotFound               = "plan_not_found"
+	CodePlanNotPurchasable         = "plan_not_purchasable"
+	CodeBillingNotConfigured       = "billing_not_configured"
+	CodeNoBillingCustomer          = "no_billing_customer"
+	CodeRateLimited                = "rate_limited"
+	CodeOAuthClientNotFound        = "oauth_client_not_found"
+	CodeObjectTooLarge             = "object_too_large"
+	CodeBackupNotFound             = "backup_not_found"
+	CodeBackupConflict             = "backup_conflict"
+	CodeBackupCorrupt              = "backup_corrupt"
+	CodeBackupTooLarge             = "backup_too_large"
+	CodeEvictionConflict           = "eviction_conflict"
+	CodeDatabaseEmpty              = "database_empty"
+	CodeTieringDisabled            = "tiering_disabled"
+	CodeFeatureUnavailable         = "feature_unavailable"
+	CodeStorageUnavailable         = "storage_unavailable"
+	CodeWebhookNotFound            = "webhook_not_found"
+	CodeWebhookLimitExceeded       = "webhook_limit_exceeded"
+	CodeInvalidRange               = "invalid_range"
+	CodeInvalidDatabase            = "invalid_database"
+	CodeInvalidCursor              = "invalid_cursor"
+	CodeRealtimeCapacityExceeded   = "realtime_capacity_exceeded"
+	CodeOwnerSessionRequired       = "owner_session_required"
+	CodeCsrfBlocked                = "csrf_blocked"
+	CodeInternalError              = "internal_error"
+	CodeDatabaseBusy               = "database_busy"
+	CodeQueryTimeout               = "query_timeout"
+	CodeTransactionTimeout         = "transaction_timeout"
+	CodeInsufficientScope          = "insufficient_scope"
+	CodeInsufficientRole           = "insufficient_role"
+	CodeInviteNotFound             = "invite_not_found"
+	CodeInviteEmailMismatch        = "invite_email_mismatch"
+	CodeMemberNotFound             = "member_not_found"
+	CodeOwnerImmutable             = "owner_immutable"
+	CodePreconditionFailed         = "precondition_failed"
+	CodeAuthBusy                   = "auth_busy"
+	CodeColdStorageUnavailable     = "cold_storage_unavailable"
+	CodePayloadTooLarge            = "payload_too_large"
+	CodeObjectStorageError         = "object_storage_error"
+	CodeObjectStorageUnavailable   = "object_storage_unavailable"
+	CodeSessionNotFound            = "session_not_found"
+	CodeIndexNotFound              = "index_not_found"
+	CodePublicClient               = "public_client"
+	CodeInvalidEvents              = "invalid_events"
+	CodeInvalidDocumentID          = "invalid_document_id"
+	CodeInvalidLimit               = "invalid_limit"
+	CodeInvalidReturnURL           = "invalid_return_url"
+	CodeProviderNotSupported       = "provider_not_supported"
+	CodeProviderNotConfigured      = "provider_not_configured"
+	CodeSnapshotStale              = "snapshot_stale"
+	CodeSnapshotCorrupt            = "snapshot_corrupt"
+	CodeDatabaseDeleted            = "database_deleted"
+	CodeWebhookPingRateLimited     = "webhook_ping_rate_limited"
+	CodeServiceUnavailable         = "service_unavailable"
+	CodeUnsupportedMediaType       = "unsupported_media_type"
+	CodeInvalidGrant               = "invalid_grant"
+	CodeInvalidClient              = "invalid_client"
+	CodeInvalidScope               = "invalid_scope"
+	CodeInvalidToken               = "invalid_token"
+	CodeUnsupportedGrantType       = "unsupported_grant_type"
+	CodeUnsupportedTokenType       = "unsupported_token_type"
+	CodeTemporarilyUnavailable     = "temporarily_unavailable"
+	CodeCredentialsRevoked         = "credentials_revoked"
+	CodeAPIKeyRevoked              = "api_key_revoked"
+	CodeProjectDeleted             = "project_deleted"
+	CodeIdleTimeout                = "idle_timeout"
+	CodeStreamEnded                = "stream_ended"
+	CodeEventTooLarge              = "event_too_large"
+	CodeInvalidEventStream         = "invalid_event_stream"
+	CodeSignatureMissing           = "signature_missing"
+	CodeSignatureMalformed         = "signature_malformed"
+	CodeSignatureExpired           = "signature_expired"
+	CodeSignatureMismatch          = "signature_mismatch"
+	CodeMissingSecret              = "missing_secret"
+	CodeCryptoUnavailable          = "crypto_unavailable"
+	CodeNotFound                   = "not_found"
+	CodeBadRequest                 = "bad_request"
+	CodeServerError                = "server_error"
+	CodeHTTPError                  = "http_error"
+	CodeRedirected                 = "redirected"
+	CodeNetworkError               = "network_error"
+	CodeTimeout                    = "timeout"
+	CodeAborted                    = "aborted"
+	CodeParseError                 = "parse_error"
+	CodeAggregateOptionIgnored     = "aggregate_option_ignored"
+	CodeInvalidRequest             = "invalid_request"
+	CodeInvalidDocument            = "invalid_document"
+	CodeInvalidJSON                = "invalid_json"
+	CodeEmptyResponse              = "empty_response"
+	CodeDeliveryInProgress         = "delivery_in_progress"
+	CodeUserNotFound               = "user_not_found"
+	CodeServerShuttingDown         = "server_shutting_down"
+	CodeDigestMismatch             = "digest_mismatch"
+	CodeSettleTimeout              = "settle_timeout"
+	CodeEmptyToken                 = "empty_token"
+	CodeTokenUnavailable           = "token_unavailable"
+	CodeCallbackPanicked           = "callback_panicked"
+	CodeUnknownRegion              = "unknown_region"
+	CodeRegionUnavailable          = "region_unavailable"
+	CodeUpstreamUnavailable        = "upstream_unavailable"
+	CodeUpstreamTimeout            = "upstream_timeout"
+	CodeEmailUnverified            = "email_unverified"
+	CodeSubscriptionExists         = "subscription_exists"
+	CodeSubscriptionActive         = "subscription_active"
+	CodeBillingCustomerShared      = "billing_customer_shared"
+	CodeBillingProviderError       = "billing_provider_error"
+	CodeStripeError                = "stripe_error"
+	CodeQuotaUnavailable           = "quota_unavailable"
+	CodeFeatureDisabled            = "feature_disabled"
+	CodeApiKeyRequired             = "api_key_required"
+	CodePasswordRequired           = "password_required"
+	CodeInvalidPassword            = "invalid_password"
+	CodeMfaCodeRequired            = "mfa_code_required"
+	CodeReauthenticationRequired   = "reauthentication_required"
+	CodeInvalidMfaCode             = "invalid_mfa_code"
+	CodeInvalidMfaChallenge        = "invalid_mfa_challenge"
+	CodeLastAuthMethod             = "last_auth_method"
+	CodeMfaNotPending              = "mfa_not_pending"
+	CodeSocialIdentityNotFound     = "social_identity_not_found"
+	CodeInvalidBookmark            = "invalid_bookmark"
+	CodeProjectMismatch            = "project_mismatch"
+	CodePersonalDatabasesDisabled  = "personal_databases_disabled"
+	CodePersonalDatabaseBlocked    = "personal_database_blocked"
+	CodePersonalDatabasePending    = "personal_database_pending"
+	CodeUnsupportedRuntime         = "unsupported_runtime"
+	CodeInvalidSpec                = "invalid_spec"
+	CodeInvalidQuery               = "invalid_query"
+	CodeLimitExceeded              = "limit_exceeded"
+	CodeStorageFailure             = "storage_failure"
+	CodeVectorSearchBudgetExceeded = "vector_search_budget_exceeded"
+	CodeKeyRevoked                 = "key_revoked"
+	CodeTenantNotFound             = "tenant_not_found"
+	CodeTenantHasDatabases         = "tenant_has_databases"
+	CodeTenantAccessLimited        = "tenant_access_limited"
+	CodeHostingDisabled            = "hosting_disabled"
+	CodeEmailUnavailable           = "email_unavailable"
+	CodeWebhooksUnavailable        = "webhooks_unavailable"
+	CodeFunctionsBusy              = "functions_busy"
+	CodeFunctionsProjectBusy       = "functions_project_busy"
+	CodeFunctionsUnavailable       = "functions_unavailable"
+	CodeFunctionOutcomeUnknown     = "function_outcome_unknown"
+	CodeTransactionUnknown         = "transaction_unknown"
+	CodeInvalidResponse            = "invalid_response"
+	CodeIncompleteExport           = "incomplete_export"
+	CodeQueueInvalidOptions        = "queue_invalid_options"
+	CodeQueueInvalidRecord         = "queue_invalid_record"
+	CodeJobsRegionNotSingle        = "jobs_region_not_single"
+	CodeJobsInvalidOptions         = "jobs_invalid_options"
+	CodeJobsInvalidRecord          = "jobs_invalid_record"
+	CodeJobNotFound                = "job_not_found"
+	CodeJobExists                  = "job_exists"
+	CodeJobConflict                = "job_conflict"
 )
 
+type ErrorOperation struct {
+	Index      int    `json:"index"`
+	Collection string `json:"collection,omitempty"`
+	ID         string `json:"id,omitempty"`
+}
+
 type SdkError struct {
-	Kind              ErrorKind
-	Category          ErrorCategory
-	Status            int
-	Code              string
-	Message           string
-	RequestID         string
-	RetryAfterSeconds int
-	HasRetryAfter     bool
-	OutcomeUnknown    bool
-	Region            string
-	Failover          []string
-	Body              []byte
-	Cause             error
-	unreached         bool
-	wire              bool
-	wireRetryable     bool
+	Kind                    ErrorKind
+	Category                ErrorCategory
+	Status                  int
+	Code                    string
+	Message                 string
+	RequestID               string
+	RetryAfterSeconds       int
+	HasRetryAfter           bool
+	OutcomeUnknown          bool
+	Region                  string
+	Failover                []string
+	Operation               *ErrorOperation
+	Databases               []string
+	Elapsed                 time.Duration
+	OriginHost              string
+	ResponseHeadersReceived bool
+	Body                    []byte
+	Cause                   error
+	unreached               bool
+	socketReset             bool
+	wire                    bool
+	wireRetryable           bool
 }
 
 func (e *SdkError) Error() string {
@@ -245,7 +289,7 @@ func (e *SdkError) Retryable() bool {
 
 func neverRetryable(code string) bool {
 	switch code {
-	case CodeFeatureUnavailable, CodeBillingNotConfigured, CodeProviderNotConfigured, CodeTieringDisabled, CodeQueryTimeout, CodeTransactionTimeout:
+	case CodeFeatureUnavailable, CodeBillingNotConfigured, CodeProviderNotConfigured, CodeTieringDisabled, CodeQueryTimeout, CodeTransactionTimeout, CodeHostingDisabled, CodeEmailUnavailable, CodeWebhooksUnavailable:
 		return true
 	}
 	return false
@@ -260,7 +304,36 @@ func retryableStatus(status int) bool {
 }
 
 func (e *SdkError) markOutcome(idempotent bool) *SdkError {
-	if idempotent || e.unreached || neverRetryable(e.Code) {
+	return e.markOutcomeFor(idempotent, false)
+}
+
+func (e *SdkError) markOutcomeFor(idempotent, atomicWrite bool) *SdkError {
+	if e.Code == CodeFunctionOutcomeUnknown {
+		e.OutcomeUnknown = true
+		e.wireRetryable = false
+		return e
+	}
+	if e.Kind == KindHTTP && e.Status == http.StatusServiceUnavailable && (e.Code == CodeFunctionsBusy || e.Code == CodeFunctionsUnavailable) {
+		e.OutcomeUnknown = false
+		return e
+	}
+	if e.unreached || neverRetryable(e.Code) {
+		return e
+	}
+	if atomicWrite {
+		switch e.Kind {
+		case KindNetwork, KindTimeout, KindParse, KindAborted:
+			e.OutcomeUnknown = true
+			e.wireRetryable = false
+		case KindHTTP:
+			if e.Status == http.StatusRequestTimeout || e.Status == http.StatusInternalServerError || e.Status == http.StatusBadGateway || e.Status == http.StatusServiceUnavailable || e.Status == http.StatusGatewayTimeout {
+				e.OutcomeUnknown = true
+				e.wireRetryable = false
+			}
+		}
+		return e
+	}
+	if idempotent {
 		return e
 	}
 	switch e.Kind {
@@ -273,11 +346,14 @@ func (e *SdkError) markOutcome(idempotent bool) *SdkError {
 }
 
 func streamReconnectable(e *SdkError) bool {
+	if e.wire {
+		return e.wireRetryable
+	}
 	switch e.Kind {
 	case KindNetwork, KindTimeout:
 		return true
 	case KindHTTP:
-		return e.Status >= http.StatusInternalServerError || e.Status == http.StatusRequestTimeout || e.Status == http.StatusTooManyRequests
+		return e.Status >= http.StatusInternalServerError || e.Status == http.StatusRequestTimeout || e.Status == http.StatusTooEarly || e.Status == http.StatusTooManyRequests
 	}
 	return false
 }

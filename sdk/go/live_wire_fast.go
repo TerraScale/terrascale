@@ -1,7 +1,7 @@
 package terrascale
 
 import (
-	"encoding/json"
+	"strconv"
 	"sync/atomic"
 )
 
@@ -201,136 +201,35 @@ func (p *fastJSON) key() (string, bool) {
 	return p.str()
 }
 
-func fastWatermark(b []byte) (*LiveWatermark, bool) {
-	p := fastJSON{b: b}
-	w, ok := fastWatermarkAt(&p)
-	return w, ok && p.done()
-}
-
-func fastVector(b []byte) (map[string]json.Number, bool) {
-	p := fastJSON{b: b}
-	vv, ok := fastVectorAt(&p, nil, "")
-	return vv, ok && p.done()
-}
-
-func fastWatermarkAt(p *fastJSON) (*LiveWatermark, bool) {
-	if p.peek() != '{' {
-		return nil, false
-	}
-	w := &LiveWatermark{}
-	var seen [4]bool
-	var rawS []byte
-	ok := p.membersRaw(func(key []byte) bool {
-		name, known := knownJSONKeyBytes(key, "e", "n", "s", "vv")
-		if !known {
-			return false
-		}
-		switch name {
-		case "e":
-			if seen[0] || !isJSONNumberStart(p.peek()) {
-				return false
-			}
-			start := p.i
-			if !p.skip(1) {
-				return false
-			}
-			seen[0] = true
-			w.E = json.Number(internBytes(p.b[start:p.i]))
-			return true
-		case "s":
-			if seen[2] || !isJSONNumberStart(p.peek()) {
-				return false
-			}
-			start := p.i
-			if !p.skip(1) {
-				return false
-			}
-			seen[2] = true
-			rawS = p.b[start:p.i]
-			w.S = json.Number(rawS)
-			return true
-		case "n":
-			if seen[1] || p.peek() != '"' {
-				return false
-			}
-			s, ok := p.key()
-			if !ok {
-				return false
-			}
-			seen[1], w.N = true, s
-			return true
-		case "vv":
-			if seen[3] || p.peek() != '{' {
-				return false
-			}
-			seen[3] = true
-			vv, ok := fastVectorAt(p, rawS, w.S)
-			if !ok {
-				return false
-			}
-			w.VV = vv
-			return true
-		}
-		return p.skip(1)
-	})
-	return w, ok && seen[0] && seen[1] && seen[2] && seen[3]
-}
-
-func fastVectorAt(p *fastJSON, hintBytes []byte, hintNum json.Number) (map[string]json.Number, bool) {
-	vv := make(map[string]json.Number, 2)
-	var keys [8]string
-	seen := keys[:0]
-	ok := p.members(func(key string) bool {
-		for _, k := range seen {
-			if k == key {
-				return false
-			}
-		}
-		seen = append(seen, key)
-		c := p.peek()
-		start := p.i
-		if !p.skip(1) {
-			return false
-		}
-		if isJSONNumberStart(c) {
-			v := p.b[start:p.i]
-			if len(hintBytes) > 0 && string(v) == string(hintBytes) {
-				vv[key] = hintNum
-			} else {
-				vv[key] = json.Number(v)
-			}
-		}
-		return true
-	})
-	return vv, ok
-}
-
 type liveFrameQuery struct {
 	name string
 	raw  []byte
 	wire *deltaWire
 }
 
+type singleLiveQuery struct {
+	q [1]liveFrameQuery
+	d deltaWire
+}
+
 func parseLiveFrame(data []byte, lookup func(string) *liveStore) (liveFrameHead, []liveFrameQuery, bool) {
 	var w *LiveWatermark
+	var single *singleLiveQuery
 	var queries []liveFrameQuery
 	var cutRaw []byte
 	sid := ""
 	seenQ, seenC, seenSid := false, false, false
 	p := fastJSON{b: data}
 	ok := firstJSONByte(data) == '{' && p.membersRaw(func(key []byte) bool {
-		name, known := knownJSONKeyBytes(key, "w", "q", "c", "sid")
-		switch {
-		case !known:
-			return false
-		case name == "w":
+		switch string(key) {
+		case "w":
 			if w != nil {
 				return false
 			}
 			var ok bool
 			w, ok = fastWatermarkAt(&p)
 			return ok
-		case name == "c":
+		case "c":
 			start := p.i
 			if !p.skip(1) {
 				return false
@@ -340,7 +239,7 @@ func parseLiveFrame(data []byte, lookup func(string) *liveStore) (liveFrameHead,
 				cutRaw = p.b[start:p.i]
 			}
 			return true
-		case name == "sid":
+		case "sid":
 			start := p.i
 			if !p.skip(1) {
 				return false
@@ -350,13 +249,13 @@ func parseLiveFrame(data []byte, lookup func(string) *liveStore) (liveFrameHead,
 				sid, _ = decodeJSONString(p.b[start:p.i])
 			}
 			return true
-		case name == "q":
+		case "q":
 			if seenQ || p.peek() != '{' {
 				return false
 			}
 			seenQ = true
-			queries = make([]liveFrameQuery, 0, 1)
-			return p.members(func(query string) bool {
+			return p.membersRaw(func(qkey []byte) bool {
+				query := internBytes(qkey)
 				for i := range queries {
 					if queries[i].name == query {
 						return false
@@ -367,7 +266,13 @@ func parseLiveFrame(data []byte, lookup func(string) *liveStore) (liveFrameHead,
 				if lookup != nil {
 					store = lookup(query)
 				}
-				d := new(deltaWire)
+				var d *deltaWire
+				if single == nil {
+					single = new(singleLiveQuery)
+					d = &single.d
+				} else {
+					d = new(deltaWire)
+				}
 				if !fastDeltaAt(&p, d, store) {
 					p.i = start
 					if !p.skip(2) {
@@ -375,9 +280,18 @@ func parseLiveFrame(data []byte, lookup func(string) *liveStore) (liveFrameHead,
 					}
 					d = nil
 				}
-				queries = append(queries, liveFrameQuery{name: query, raw: p.b[start:p.i], wire: d})
+				entry := liveFrameQuery{name: query, raw: p.b[start:p.i], wire: d}
+				if len(queries) == 0 && single != nil {
+					single.q[0] = entry
+					queries = single.q[:1]
+				} else {
+					queries = append(queries, entry)
+				}
 				return true
 			})
+		}
+		if _, known := knownJSONKeyBytes(key, "w", "q", "c", "sid"); !known {
+			return false
 		}
 		return p.skip(1)
 	}) && p.done()
@@ -397,7 +311,7 @@ func parseLiveFrame(data []byte, lookup func(string) *liveStore) (liveFrameHead,
 	return liveFrameHead{w: &frame.W, cuts: cuts, sid: sid}, queries, true
 }
 
-func fastFieldOp(p *fastJSON) (liveWireFieldOp, bool) {
+func fastFieldOp(p *fastJSON, arena *[]string) (liveWireFieldOp, bool) {
 	var op liveWireFieldOp
 	if !p.eat('[') || p.peek() != '"' || p.i+3 > len(p.b) || p.b[p.i+2] != '"' {
 		return op, false
@@ -414,15 +328,60 @@ func fastFieldOp(p *fastJSON) (liveWireFieldOp, bool) {
 	if !p.eat(',') {
 		return op, false
 	}
-	path := make([]string, 0, 2)
+	var path []string
+	var startIdx int
+	inArena := arena != nil
+	if inArena {
+		startIdx = len(*arena)
+	}
 	if !p.list(func() bool {
-		if len(path) >= 64 || p.peek() != '"' {
+		if inArena && len(*arena)-startIdx >= 64 || !inArena && len(path) >= 64 {
 			return false
 		}
-		s, ok := p.key()
-		path = append(path, s)
-		return ok
-	}) || len(path) == 0 {
+		c := p.peek()
+		var seg string
+		if c == '"' {
+			s, ok := p.key()
+			if !ok {
+				return false
+			}
+			seg = s
+		} else if c >= '0' && c <= '9' {
+			start := p.i
+			if !p.skip(1) {
+				return false
+			}
+			idx, ok := parseNonNegIntBytes(p.b[start:p.i])
+			if !ok {
+				return false
+			}
+			seg = strconv.Itoa(idx)
+		} else {
+			return false
+		}
+		if inArena {
+			if len(*arena) < cap(*arena) {
+				*arena = append(*arena, seg)
+			} else {
+				path = make([]string, len(*arena)-startIdx, len(*arena)-startIdx+4)
+				copy(path, (*arena)[startIdx:])
+				path = append(path, seg)
+				inArena = false
+			}
+		} else {
+			path = append(path, seg)
+		}
+		return true
+	}) {
+		return op, false
+	}
+	if inArena {
+		n := len(*arena)
+		if n == startIdx {
+			return op, false
+		}
+		path = (*arena)[startIdx:n:n]
+	} else if len(path) == 0 {
 		return op, false
 	}
 	op.Path = path
@@ -442,7 +401,19 @@ func fastFieldOp(p *fastJSON) (liveWireFieldOp, bool) {
 
 func fastChanges(b []byte) ([]liveWireChange, bool) {
 	p := fastJSON{b: b}
-	out := make([]liveWireChange, 0, 1)
+	out, ok := fastChangesAt(&p)
+	return out, ok && p.done()
+}
+
+type singleChange struct {
+	c     [1]liveWireChange
+	ops   [4]liveWireFieldOp
+	paths [8]string
+}
+
+func fastChangesAt(p *fastJSON) ([]liveWireChange, bool) {
+	var sc *singleChange
+	var out []liveWireChange
 	ok := p.list(func() bool {
 		if !p.eat('[') {
 			return false
@@ -455,36 +426,50 @@ func fastChanges(b []byte) ([]liveWireChange, bool) {
 		if !ok || !p.eat(',') {
 			return false
 		}
-		ops := make([]liveWireFieldOp, 0, 4)
+		var ops []liveWireFieldOp
+		var arena []string
+		if sc == nil {
+			sc = new(singleChange)
+			ops = sc.ops[:0]
+			arena = sc.paths[:0]
+		} else {
+			ops = make([]liveWireFieldOp, 0, 4)
+			arena = make([]string, 0, 8)
+		}
 		if !p.list(func() bool {
-			op, ok := fastFieldOp(&p)
+			op, ok := fastFieldOp(p, &arena)
 			ops = append(ops, op)
 			return ok
 		}) {
 			return false
 		}
-		out = append(out, liveWireChange{ID: id, Hash: hash, Ops: ops})
+		entry := liveWireChange{ID: id, Hash: hash, Ops: ops}
+		if len(out) == 0 {
+			sc.c[0] = entry
+			out = sc.c[:1]
+		} else {
+			out = append(out, entry)
+		}
 		return p.eat(']')
 	})
-	return out, ok && p.done()
+	return out, ok
 }
 
 func fastRows(b []byte) ([]liveWireRow, bool) {
 	p := fastJSON{b: b}
+	out, ok := fastRowsAt(&p)
+	return out, ok && p.done()
+}
+
+func fastRowsAt(p *fastJSON) ([]liveWireRow, bool) {
 	out := make([]liveWireRow, 0, 1)
 	ok := p.list(func() bool {
 		var r liveWireRow
 		var seen [5]bool
 		ok := p.membersRaw(func(key []byte) bool {
-			name, known := knownJSONKeyBytes(key, "id", "h", "createdAt", "updatedAt", "data")
-			if !known {
-				return false
-			}
 			var slot int
 			var target *string
-			switch name {
-			case "":
-				return p.skip(2)
+			switch string(key) {
 			case "id":
 				slot, target = 0, &r.ID
 			case "h":
@@ -503,6 +488,11 @@ func fastRows(b []byte) ([]liveWireRow, bool) {
 					r.Data = v.(map[string]any)
 				}
 				return ok
+			default:
+				if _, known := knownJSONKeyBytes(key, "id", "h", "createdAt", "updatedAt", "data"); !known {
+					return false
+				}
+				return p.skip(2)
 			}
 			if seen[slot] {
 				return false
@@ -518,164 +508,166 @@ func fastRows(b []byte) ([]liveWireRow, bool) {
 		out = append(out, r)
 		return true
 	})
-	return out, ok && p.done()
+	return out, ok
 }
 
 func fastIDs(b []byte) ([]string, bool) {
 	p := fastJSON{b: b}
+	out, ok := fastIDsAt(&p)
+	return out, ok && p.done()
+}
+
+func fastIDsAt(p *fastJSON) ([]string, bool) {
 	out := make([]string, 0, 1)
 	ok := p.list(func() bool {
 		s, ok := p.text()
 		out = append(out, s)
 		return ok
 	})
-	return out, ok && p.done()
+	return out, ok
+}
+
+func fastMovesAt(p *fastJSON) ([]liveWireMove, bool) {
+	out := make([]liveWireMove, 0, 1)
+	ok := p.list(func() bool {
+		if !p.eat('[') {
+			return false
+		}
+		id, ok := p.text()
+		if !ok || !p.eat(',') {
+			return false
+		}
+		c := p.peek()
+		var mv liveWireMove
+		mv.ID = id
+		if c == 'n' {
+			if _, ok := p.literal("null", nil); !ok {
+				return false
+			}
+		} else if c == '"' {
+			after, ok := p.str()
+			if !ok {
+				return false
+			}
+			mv.AfterID = &after
+		} else {
+			return false
+		}
+		out = append(out, mv)
+		return p.eat(']')
+	})
+	return out, ok
 }
 
 func fastDeltaAt(p *fastJSON, d *deltaWire, store *liveStore) bool {
 	return p.peek() == '{' && p.membersRaw(func(key []byte) bool {
-		name, known := knownJSONKeyBytes(key, "d", "reset", "total", "rm", "put", "chg", "mv", "agg")
-		if !known {
-			return false
-		}
-		if name == "agg" && p.peek() == '[' {
-			return fastAggregates(p, &d.Agg, store)
-		}
-		start := p.i
-		if !p.skip(1) {
-			return false
-		}
-		var target json.Unmarshaler
-		switch name {
-		case "":
-			return true
+		switch string(key) {
 		case "d":
-			target = &d.D
+			if p.peek() == '"' {
+				s, ok := p.str()
+				if !ok {
+					return false
+				}
+				d.D = deltaText(s)
+				return true
+			}
+			start := p.i
+			if !p.skip(1) {
+				return false
+			}
+			return d.D.UnmarshalJSON(p.b[start:p.i]) == nil
 		case "reset":
-			target = &d.Reset
-		case "total":
-			target = &d.Total
-		case "rm":
-			target = &d.Rm
-		case "put":
-			target = &d.Put
-		case "chg":
-			target = &d.Chg
-		case "mv":
-			target = &d.Mv
-		case "agg":
-			target = &d.Agg
-		}
-		return target.UnmarshalJSON(p.b[start:p.i]) == nil
-	})
-}
-
-func fastAggregates(p *fastJSON, agg *deltaAggregates, store *liveStore) bool {
-	var prev []LiveAggregateRow
-	var prevBuf []byte
-	var prevSpans [][2]int
-	if store != nil {
-		store.mu.Lock()
-		prev = store.aggregates
-		if store.aggRaw {
-			prevBuf, prevSpans = store.aggBuf, store.aggSpans
-		}
-	}
-	size := max(len(prev), 4)
-	rows := make([]LiveAggregateRow, 0, size)
-	spans := make([][2]int, 0, size)
-	changed := prev == nil
-	allExact := store != nil && len(prevSpans) > 0
-	ok := p.list(func() bool {
-		start := p.i
-		if start >= len(p.b) {
-			return false
-		}
-		if p.b[start] != '{' {
-			allExact = false
-			_, ok := p.value(1)
-			return ok
-		}
-		i := len(rows)
-		var before map[string]any
-		if i < len(prev) {
-			before = prev[i]
-			if i < len(prevSpans) {
-				raw := prevBuf[prevSpans[i][0]:prevSpans[i][1]]
-				rest := p.b[start:]
-				if len(rest) > len(raw) && string(rest[:len(raw)]) == string(raw) && jsonDelimiter(rest[len(raw)]) {
-					p.i = start + len(raw)
-					rows = append(rows, before)
-					spans = append(spans, [2]int{start, p.i})
+			if p.peek() == 't' {
+				if _, ok := p.literal("true", nil); ok {
+					d.Reset = true
 					return true
 				}
+				return false
 			}
+			start := p.i
+			if !p.skip(1) {
+				return false
+			}
+			return d.Reset.UnmarshalJSON(p.b[start:p.i]) == nil
+		case "total":
+			start := p.i
+			if !p.skip(1) {
+				return false
+			}
+			return d.Total.UnmarshalJSON(p.b[start:p.i]) == nil
+		case "rm":
+			d.Rm.present = true
+			if p.peek() == '[' {
+				start := p.i
+				if ids, ok := fastIDsAt(p); ok {
+					d.Rm.v, d.Rm.ok = ids, true
+					return true
+				}
+				p.i = start
+			}
+			start := p.i
+			if !p.skip(1) {
+				return false
+			}
+			return d.Rm.UnmarshalJSON(p.b[start:p.i]) == nil
+		case "put":
+			d.Put.present = true
+			if p.peek() == '[' {
+				start := p.i
+				if rows, ok := fastRowsAt(p); ok {
+					d.Put.v, d.Put.ok = rows, true
+					return true
+				}
+				p.i = start
+			}
+			start := p.i
+			if !p.skip(1) {
+				return false
+			}
+			return d.Put.UnmarshalJSON(p.b[start:p.i]) == nil
+		case "chg":
+			d.Chg.present = true
+			if p.peek() == '[' {
+				start := p.i
+				if changes, ok := fastChangesAt(p); ok {
+					d.Chg.v, d.Chg.ok = changes, true
+					return true
+				}
+				p.i = start
+			}
+			start := p.i
+			if !p.skip(1) {
+				return false
+			}
+			return d.Chg.UnmarshalJSON(p.b[start:p.i]) == nil
+		case "mv":
+			d.Mv.present = true
+			if p.peek() == '[' {
+				start := p.i
+				if moves, ok := fastMovesAt(p); ok {
+					d.Mv.v, d.Mv.ok = moves, true
+					return true
+				}
+				p.i = start
+			}
+			start := p.i
+			if !p.skip(1) {
+				return false
+			}
+			return d.Mv.UnmarshalJSON(p.b[start:p.i]) == nil
+		case "agg":
+			if p.peek() == '[' {
+				return fastAggregates(p, &d.Agg, store)
+			}
+			start := p.i
+			if !p.skip(1) {
+				return false
+			}
+			return d.Agg.UnmarshalJSON(p.b[start:p.i]) == nil
 		}
-		allExact = false
-		row, same, ok := p.objectSame(1, before)
-		if !ok {
+		if _, known := knownJSONKeyBytes(key, "d", "reset", "total", "rm", "put", "chg", "mv", "agg"); !known {
 			return false
 		}
-		if same {
-			row = before
-		} else {
-			changed = true
-		}
-		rows = append(rows, row)
-		spans = append(spans, [2]int{start, p.i})
-		return true
+		return p.skip(1)
 	})
-	if store != nil {
-		store.mu.Unlock()
-	}
-	if !ok {
-		return false
-	}
-	*agg = deltaAggregates{
-		ok:       true,
-		fast:     true,
-		changed:  changed || len(rows) != len(prev),
-		allExact: allExact && len(rows) == len(prevSpans),
-		v:        rows,
-		src:      p.b,
-		spans:    spans,
-	}
-	return true
-}
-
-func jsonDelimiter(c byte) bool {
-	switch c {
-	case ',', ']', '}', ' ', '\t', '\n', '\r':
-		return true
-	}
-	return false
-}
-
-func (s *liveStore) applyAggregatesLocked(agg *deltaAggregates) {
-	if !agg.fast {
-		s.aggRaw = false
-		if next, changed := shareAggregates(s.aggregates, agg.v); changed {
-			s.aggregates = next
-			s.aggGen++
-		}
-		return
-	}
-	if agg.changed {
-		s.aggregates = agg.v
-		s.aggGen++
-	} else if agg.allExact && s.aggRaw {
-		return
-	}
-	buf := s.aggBuf[:0]
-	spans := s.aggSpans[:0]
-	for _, span := range agg.spans {
-		start := len(buf)
-		buf = append(buf, agg.src[span[0]:span[1]]...)
-		spans = append(spans, [2]int{start, len(buf)})
-	}
-	if cap(buf) > sseMaxRetained {
-		s.aggBuf, s.aggSpans, s.aggRaw = nil, nil, false
-		return
-	}
-	s.aggBuf, s.aggSpans, s.aggRaw = buf, spans, true
 }

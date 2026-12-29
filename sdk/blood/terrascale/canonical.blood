@@ -1,0 +1,175 @@
+namespace terrascale
+
+const MAX_GET_QUERY_BYTES: u64 = 2048
+
+const DEFAULT_QUERY_LIMIT: u64 = 50
+
+const DEFAULT_SEARCH_LIMIT: u64 = 20
+
+fn is_simple_token(value: str) -> bool {
+    let n = value.len()
+    if n == 0 || value.contains(",") { return false }
+    let first = value.byte(0)
+    let last = value.byte(n - 1)
+    if first <= 32 || last <= 32 || first >= 160 || last >= 160 {
+        if value.trim().len() != n { return false }
+    }
+    true
+}
+
+fn encode_includes(includes: [Include]) -> Option<str> {
+    if includes.len() == 0 { return .Some("") }
+    let out = ""
+    for i in 0..includes.len() {
+        let spec = includes[i]
+        if spec.name is .Some(_)
+            || spec.filter.len() > 0
+            || spec.sort.len() > 0
+            || spec.limit is .Some(_)
+            || spec.include.len() > 0
+            || !is_simple_token(spec.relation)
+        {
+            return .None
+        }
+        if i > 0 { out.push(",") }
+        out.push(spec.relation)
+    }
+    .Some(out)
+}
+
+fn encode_sorts(sorts: [Sort]) -> Option<str> {
+    if sorts.len() == 0 { return .Some("") }
+    let out = ""
+    for i in 0..sorts.len() {
+        let field = sorts[i].field
+        if !is_simple_token(field) || field.starts_with("-") || field.starts_with("+") {
+            return .None
+        }
+        if i > 0 { out.push(",") }
+        if sorts[i].direction == .Desc { out.push("-") }
+        out.push(field)
+    }
+    .Some(out)
+}
+
+fn encode_select(fields: [str]) -> Option<str> {
+    if fields.len() == 0 { return .Some("") }
+    let out = ""
+    for i in 0..fields.len() {
+        let field = fields[i]
+        if !is_simple_token(field) { return .None }
+        if i > 0 { out.push(",") }
+        out.push(field)
+    }
+    .Some(out)
+}
+
+fn push_form_param(mut query: str, name: str, value: str) {
+    if query.len() > 0 { query.push("&") }
+    query.push(name)
+    query.push("=")
+    std.enc.push_percent(mut query, value, .Form)
+}
+
+fn push_u64_param(mut query: str, name: str, value: u64) {
+    if query.len() > 0 { query.push("&") }
+    query.push(name)
+    query.push("=")
+    std.text.push_u64(mut query, value)
+}
+
+fn push_raw_param(mut query: str, name: str, value: str) {
+    if query.len() > 0 { query.push("&") }
+    query.push(name)
+    query.push("=")
+    query.push(value)
+}
+
+fn canonical_query_params(
+    where_json: str,
+    sort: [Sort],
+    include: [Include],
+    select: [str],
+    limit: Option<u64>,
+    offset: Option<u64>,
+    cursor: Option<str>,
+    include_total: Option<bool>,
+) -> Option<str> {
+    if where_json.len() > MAX_GET_QUERY_BYTES { return .None }
+    if cursor is .Some(c) && c.len() > MAX_GET_QUERY_BYTES { return .None }
+    let include_str = encode_includes(include)?
+    let select_str = encode_select(select)?
+    let sort_str = encode_sorts(sort)?
+    let out = ""
+    if cursor is .Some(c) && c.len() > 0 {
+        push_form_param(mut out, "cursor", c)
+    }
+    if include_str.len() > 0 {
+        push_form_param(mut out, "include", include_str)
+    }
+    if include_total == .Some(false) {
+        push_raw_param(mut out, "includeTotal", "false")
+    }
+    if limit is .Some(n) && n != DEFAULT_QUERY_LIMIT {
+        push_u64_param(mut out, "limit", n)
+    }
+    if offset is .Some(n) && n != 0 {
+        push_u64_param(mut out, "offset", n)
+    }
+    if select_str.len() > 0 {
+        push_form_param(mut out, "select", select_str)
+    }
+    if sort_str.len() > 0 {
+        push_form_param(mut out, "sort", sort_str)
+    }
+    if where_json.len() > 0 {
+        push_form_param(mut out, "where", where_json)
+    }
+    if out.len() > MAX_GET_QUERY_BYTES { return .None }
+    .Some(out)
+}
+
+fn canonical_search_params(
+    text: str,
+    where_json: str,
+    include: [Include],
+    select: [str],
+    limit: Option<u64>,
+    offset: Option<u64>,
+    include_total: Option<bool>,
+) -> Option<str> {
+    if text.len() > MAX_GET_QUERY_BYTES || where_json.len() > MAX_GET_QUERY_BYTES { return .None }
+    let include_str = encode_includes(include)?
+    let select_str = encode_select(select)?
+    let out = ""
+    if include_str.len() > 0 {
+        push_form_param(mut out, "include", include_str)
+    }
+    if include_total == .Some(false) {
+        push_raw_param(mut out, "includeTotal", "false")
+    }
+    if limit is .Some(n) && n != DEFAULT_SEARCH_LIMIT {
+        push_u64_param(mut out, "limit", n)
+    }
+    if offset is .Some(n) && n != 0 {
+        push_u64_param(mut out, "offset", n)
+    }
+    push_form_param(mut out, "q", text)
+    if select_str.len() > 0 {
+        push_form_param(mut out, "select", select_str)
+    }
+    if where_json.len() > 0 {
+        push_form_param(mut out, "where", where_json)
+    }
+    if out.len() > MAX_GET_QUERY_BYTES { return .None }
+    .Some(out)
+}
+
+fn canonical_count_params(where_json: str) -> Option<str> {
+    if where_json.len() == 0 { return .Some("") }
+    if where_json.len() > MAX_GET_QUERY_BYTES { return .None }
+    let out = ""
+    push_form_param(mut out, "where", where_json)
+    if out.len() > MAX_GET_QUERY_BYTES { return .None }
+    .Some(out)
+}

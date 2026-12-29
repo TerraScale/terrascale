@@ -12,6 +12,12 @@ import (
 
 var headerType = reflect.TypeFor[http.Header]()
 
+func redactedText(v any, secrets ...string) string {
+	var b strings.Builder
+	formatRedacted(&b, v, secrets...)
+	return b.String()
+}
+
 func formatRedacted(w io.Writer, v any, secrets ...string) {
 	rv := reflect.ValueOf(v)
 	rt := rv.Type()
@@ -132,6 +138,8 @@ func (o SubscribeOptions) Format(f fmt.State, _ rune)   { formatRedacted(f, o) }
 func (o ObjectMetadata) Format(f fmt.State, _ rune)     { formatRedacted(f, o) }
 func (o DownloadedObject) Format(f fmt.State, _ rune)   { formatRedacted(f, o) }
 func (o DownloadedBackup) Format(f fmt.State, _ rune)   { formatRedacted(f, o) }
+func (o DownloadedExport) String() string               { return redactedText(o) }
+func (o DownloadedExport) GoString() string             { return redactedText(o) }
 func (o LiveCacheOptions) Format(f fmt.State, _ rune)   { formatRedacted(f, o) }
 
 func (r RegisterRequest) Format(f fmt.State, _ rune) { formatRedacted(f, r, "Password") }

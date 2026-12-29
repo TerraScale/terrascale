@@ -1,3 +1,5 @@
+import 'dart:collection';
+
 import 'errors.dart';
 
 typedef JsonMap = Map<String, Object?>;
@@ -60,7 +62,7 @@ final class StoredDocument<T> {
         cause: json,
       );
     }
-    final dataMap = coerceJsonMap(rawData, 'StoredDocument.data');
+    final dataMap = rawData is JsonMap ? rawData : coerceJsonMap(rawData, 'StoredDocument.data');
     return StoredDocument<T>(
       id: id,
       createdAt: createdAt,
@@ -84,6 +86,14 @@ final class QueryResponse<T> {
     this.nextCursor,
   }) : items = List<StoredDocument<T>>.unmodifiable(items);
 
+  QueryResponse._wrap({
+    required List<StoredDocument<T>> items,
+    required this.total,
+    required this.limit,
+    required this.offset,
+    this.nextCursor,
+  }) : items = UnmodifiableListView<StoredDocument<T>>(items);
+
   factory QueryResponse.fromJson(JsonMap json, DocumentDecoder<T> decodeData) {
     final rawItems = json['items'];
     final total = json['total'];
@@ -106,20 +116,32 @@ final class QueryResponse<T> {
         cause: json,
       );
     }
-    final decodedItems = <StoredDocument<T>>[];
-    for (final entry in rawItems) {
-      if (entry is! Map<Object?, Object?>) {
-        throw TerraScaleError(
-          kind: TerraScaleErrorKind.parse,
-          code: 'parse_error',
-          message: 'Expected each item in QueryResponse.items to be a JSON object.',
-          cause: entry,
-        );
-      }
-      decodedItems.add(StoredDocument<T>.fromJson(coerceJsonMap(entry, 'QueryResponse.items[]'), decodeData));
+    final count = rawItems.length;
+    final List<StoredDocument<T>> items;
+    if (count == 0) {
+      items = const <Never>[];
+    } else {
+      final decodedItems = List<StoredDocument<T>>.generate(
+        count,
+        (i) {
+          final entry = rawItems[i];
+          if (entry is! Map<Object?, Object?>) {
+            throw TerraScaleError(
+              kind: TerraScaleErrorKind.parse,
+              code: 'parse_error',
+              message: 'Expected each item in QueryResponse.items to be a JSON object.',
+              cause: entry,
+            );
+          }
+          final map = entry is JsonMap ? entry : coerceJsonMap(entry, 'QueryResponse.items[]');
+          return StoredDocument<T>.fromJson(map, decodeData);
+        },
+        growable: false,
+      );
+      items = decodedItems;
     }
-    return QueryResponse<T>(
-      items: decodedItems,
+    return QueryResponse<T>._wrap(
+      items: items,
       total: total.toInt(),
       limit: limit.toInt(),
       offset: offset.toInt(),
@@ -219,6 +241,9 @@ String? resolveExpectedUpdatedAt(Object? value) {
 }
 
 JsonMap coerceJsonMap(Map<Object?, Object?> raw, String label) {
+  if (raw is JsonMap) {
+    return raw;
+  }
   final result = <String, Object?>{};
   for (final entry in raw.entries) {
     final key = entry.key;

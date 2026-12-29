@@ -52,12 +52,20 @@ type QueueClient struct {
 type Queue[T any] struct {
 	client *QueueClient
 	name   string
+	decode func(json.RawMessage) (T, error)
 }
 
 const (
-	maxQueueScanRounds     = 4
-	maxQueueEnqueueRetries = 3
-	maxQueueScanLimit      = 100
+	DefaultQueueMaxAttempts  = 5
+	DefaultVisibilityTimeout = 30 * time.Second
+	MinVisibilityTimeout     = time.Second
+	DefaultRetryBaseDelay    = time.Second
+	DefaultRetryMaxDelay     = 5 * time.Minute
+	DefaultQueueScanLimit    = 16
+	MaxQueueScanLimit        = 100
+	MaxQueueLeaseMessages    = 100
+	maxQueueScanRounds       = 4
+	maxQueueEnqueueRetries   = 3
 )
 
 func defaultConsumerID() string {
@@ -77,21 +85,21 @@ func (db *Database) Queues(opts *QueueOptions) (*QueueClient, error) {
 		o.Collection = DefaultQueueCollection
 	}
 	if o.VisibilityTimeout == 0 {
-		o.VisibilityTimeout = 30 * time.Second
+		o.VisibilityTimeout = DefaultVisibilityTimeout
 	}
 	if o.MaxAttempts == 0 {
-		o.MaxAttempts = 5
+		o.MaxAttempts = DefaultQueueMaxAttempts
 	}
 	if o.RetryBaseDelay == nil {
-		o.RetryBaseDelay = Ptr(time.Second)
+		o.RetryBaseDelay = Ptr(DefaultRetryBaseDelay)
 	} else {
 		o.RetryBaseDelay = Ptr(*o.RetryBaseDelay)
 	}
 	if o.RetryMaxDelay == 0 {
-		o.RetryMaxDelay = 5 * time.Minute
+		o.RetryMaxDelay = DefaultRetryMaxDelay
 	}
 	if o.ScanLimit == 0 {
-		o.ScanLimit = 16
+		o.ScanLimit = DefaultQueueScanLimit
 	}
 	if o.KeepCompletedKeys == nil {
 		o.KeepCompletedKeys = Bool(true)
@@ -110,20 +118,26 @@ func (db *Database) Queues(opts *QueueOptions) (*QueueClient, error) {
 	return &QueueClient{db: db, opts: o, store: CollectionOf[queueFields](db, o.Collection), docs: db.Collection(o.Collection)}, nil
 }
 
+func queueInvalidOptions(message string) *SdkError {
+	return NewSdkError(KindInvalid, "queue_invalid_options", message, 0, nil)
+}
+
 func validateQueueOptions(o QueueOptions) error {
 	switch {
+	case !isValidQueueCollection(o.Collection):
+		return queueInvalidOptions("Collection must match ^[a-z][a-z0-9_]{0,62}$.")
 	case !IsValidQueueTenant(o.Tenant):
-		return validationError("Tenant must be at most 128 characters of letters, digits, '_', '-', '.' or ':'.")
+		return queueInvalidOptions("Tenant must be at most 128 characters of letters, digits, '_', '-', '.' or ':'.")
 	case o.MaxAttempts < 1:
-		return validationError("MaxAttempts must be at least 1.")
-	case o.ScanLimit < 1 || o.ScanLimit > maxQueueScanLimit:
-		return validationError("ScanLimit must be between 1 and 100.")
-	case o.VisibilityTimeout < time.Second:
-		return validationError("VisibilityTimeout must be at least one second.")
+		return queueInvalidOptions("MaxAttempts must be at least 1.")
+	case o.ScanLimit < 1 || o.ScanLimit > MaxQueueScanLimit:
+		return queueInvalidOptions("ScanLimit must be between 1 and 100.")
+	case o.VisibilityTimeout < MinVisibilityTimeout:
+		return queueInvalidOptions("VisibilityTimeout must be at least one second.")
 	case *o.RetryBaseDelay < 0:
-		return validationError("RetryBaseDelay must be zero or more.")
+		return queueInvalidOptions("RetryBaseDelay must be zero or more.")
 	case o.RetryMaxDelay < *o.RetryBaseDelay:
-		return validationError("RetryMaxDelay must be at least RetryBaseDelay.")
+		return queueInvalidOptions("RetryMaxDelay must be at least RetryBaseDelay.")
 	}
 	return nil
 }
@@ -155,15 +169,33 @@ func (q *QueueClient) ForTenant(tenant string) (*QueueClient, error) {
 
 func QueueOf[T any](client *QueueClient, name string) (*Queue[T], error) {
 	if !IsValidQueueName(name) {
-		return nil, validationError("Queue name must be 1 to 128 characters of letters, digits, '_', '-', '.' or ':'.")
+		return nil, queueInvalidOptions("Queue name must be 1 to 128 characters of letters, digits, '_', '-', '.' or ':'.")
 	}
 	return &Queue[T]{client: client, name: name}, nil
+}
+
+func QueueOfWithDecoder[T any](client *QueueClient, name string, decode func(json.RawMessage) (T, error)) (*Queue[T], error) {
+	if !IsValidQueueName(name) {
+		return nil, queueInvalidOptions("Queue name must be 1 to 128 characters of letters, digits, '_', '-', '.' or ':'.")
+	}
+	if decode == nil {
+		return nil, queueInvalidOptions("decode function must not be nil.")
+	}
+	return &Queue[T]{client: client, name: name, decode: decode}, nil
+}
+
+func isQueueExists(err error) bool {
+	sdkErr, ok := AsSdkError(err)
+	if !ok {
+		return false
+	}
+	return sdkErr.Status == http.StatusConflict || sdkErr.Code == CodeCollectionExists
 }
 
 func (q *QueueClient) Ensure(ctx context.Context) (*QueueStoreReady, error) {
 	store := q.docs
 	created, err := store.Create(ctx)
-	if err != nil && ErrorCode(err) != CodeCollectionExists {
+	if err != nil && !isQueueExists(err) {
 		return nil, err
 	}
 	def := created
@@ -178,7 +210,7 @@ func (q *QueueClient) Ensure(ctx context.Context) (*QueueStoreReady, error) {
 			return ready, nil
 		}
 	}
-	if _, err := store.CreateIndex(ctx, QueueScanIndex, QueueScanIndexFields(), false); err != nil {
+	if _, err := store.CreateIndex(ctx, QueueScanIndex, QueueScanIndexFields(), false); err != nil && !isQueueDuplicate(err) {
 		return nil, err
 	}
 	return ready, nil
@@ -190,6 +222,10 @@ func (q *Queue[T]) Name() string {
 
 func (q *Queue[T]) Tenant() string {
 	return q.client.opts.Tenant
+}
+
+func (q *Queue[T]) CollectionName() string {
+	return q.client.opts.Collection
 }
 
 func (q *Queue[T]) Client() *QueueClient {
@@ -252,7 +288,7 @@ func (q *Queue[T]) Enqueue(ctx context.Context, payload T, opts *EnqueueOptions)
 }
 
 func (q *Queue[T]) readDuplicate(ctx context.Context, id, key string) (*QueueEnqueued, error) {
-	doc, err := q.client.store.Get(ctx, id, nil)
+	doc, err := q.client.store.Get(withNoStoreCache(ctx), id, nil)
 	if err != nil {
 		return nil, err
 	}
@@ -304,11 +340,11 @@ func isQueueDuplicate(err error) bool {
 
 func IsQueueStale(err error) bool {
 	sdkErr, ok := AsSdkError(err)
-	if !ok || sdkErr.Kind != KindHTTP {
+	if !ok {
 		return false
 	}
-	return sdkErr.Code == CodePreconditionFailed || sdkErr.Code == CodeDocumentNotFound ||
-		sdkErr.Status == http.StatusNotFound || sdkErr.Status == http.StatusPreconditionFailed
+	return sdkErr.Status == http.StatusNotFound || sdkErr.Status == http.StatusPreconditionFailed ||
+		sdkErr.Code == CodePreconditionFailed || sdkErr.Code == CodeDocumentNotFound
 }
 
 func queueDelayMillis(d time.Duration) int64 {

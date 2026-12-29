@@ -276,6 +276,7 @@ fn store_batch_outcomes(
 fn execute_send_job(
     config: Config,
     root: str,
+    auth: str,
     store: std.sync.Shared<std.sync.Mutex<Session>>,
     move job: LeaderJob,
 ) -> Vec<(u64, Result<Reply, Error>)> needs { http.Client, std.sys.Clock, std.sys.Random } {
@@ -290,7 +291,7 @@ fn execute_send_job(
             body: .Some(w.payload.clone())
             idempotent: job.idempotent
         }
-        let ans = try send_call(config, root, store, single)
+        let ans = try send_call(config, root, auth, store, single)
         outcomes.push((w.id, move ans))
         return outcomes
     }
@@ -307,7 +308,7 @@ fn execute_send_job(
         body: .Some(body)
         idempotent: job.idempotent
     }
-    let answer = try send_call(config, root, store, batch_call)
+    let answer = try send_call(config, root, auth, store, batch_call)
     match move answer {
         .Ok(reply) => {
             let decoded = try std.json.decode<QueueBatchSent>(reply.body)
@@ -354,7 +355,7 @@ fn execute_send_job(
                         body: .Some(w.payload.clone())
                         idempotent: job.idempotent
                     }
-                    let ans = try send_call(config, root, store, single)
+                    let ans = try send_call(config, root, auth, store, single)
                     outcomes.push((w.id, move ans))
                 }
             } else {
@@ -379,6 +380,7 @@ fn has_duplicate_msg_id(items: [BatchWaiter]) -> bool {
 fn execute_ack_job(
     config: Config,
     root: str,
+    auth: str,
     store: std.sync.Shared<std.sync.Mutex<Session>>,
     move job: LeaderJob,
 ) -> Vec<(u64, Result<Reply, Error>)> needs { http.Client, std.sys.Clock, std.sys.Random } {
@@ -393,7 +395,7 @@ fn execute_ack_job(
             body: .Some(w.payload.clone())
             idempotent: false
         }
-        let ans = try send_call(config, root, store, single)
+        let ans = try send_call(config, root, auth, store, single)
         outcomes.push((w.id, move ans))
         return outcomes
     }
@@ -408,7 +410,7 @@ fn execute_ack_job(
         body: .Some(std.json.encode(QueueAckBatchBody { messages: refs }))
         idempotent: false
     }
-    let answer = try send_call(config, root, store, batch_call)
+    let answer = try send_call(config, root, auth, store, batch_call)
     match move answer {
         .Ok(reply) => {
             let decoded = try std.json.decode<QueueAckBatchResult>(reply.body)
@@ -425,7 +427,7 @@ fn execute_ack_job(
                                 body: .Some(w.payload.clone())
                                 idempotent: false
                             }
-                            let ans = try send_call(config, root, store, single)
+                            let ans = try send_call(config, root, auth, store, single)
                             outcomes.push((w.id, move ans))
                         }
                         return outcomes
@@ -472,7 +474,7 @@ fn execute_ack_job(
                         body: .Some(w.payload.clone())
                         idempotent: false
                     }
-                    let ans = try send_call(config, root, store, single)
+                    let ans = try send_call(config, root, auth, store, single)
                     outcomes.push((w.id, move ans))
                 }
             } else {
@@ -488,20 +490,21 @@ fn execute_ack_job(
 fn send_batched(
     config: Config,
     root: str,
+    auth: str,
     store: std.sync.Shared<std.sync.Mutex<Session>>,
     call: Call,
 ) -> Reply needs { http.Client, std.sys.Clock, std.sys.Random } fails { Error } {
     if !config.auto_batch || !call.auto_batch {
-        return send_call(config, root, store, call)?
+        return send_call(config, root, auth, store, call)?
     }
     let .Some((is_ack, single_path, batch_path)) = batch_paths(call) else {
-        return send_call(config, root, store, call)?
+        return send_call(config, root, auth, store, call)?
     }
     let .Some(raw_body) = call.body.clone() else {
-        return send_call(config, root, store, call)?
+        return send_call(config, root, auth, store, call)?
     }
     if !is_ack && raw_body.len() > MAX_AUTO_BATCH_BODY_BYTES {
-        return send_call(config, root, store, call)?
+        return send_call(config, root, auth, store, call)?
     }
     let key = lane_key(is_ack, batch_path, call.idempotent)
     let my_id: u64 = 0
@@ -525,12 +528,12 @@ fn send_batched(
     })
     if closed_now { fail cancelled_error() }
     if go_direct {
-        let single_res = try send_call(config, root, store, call)
+        let single_res = try send_call(config, root, auth, store, call)
         promote_next_leader(store, key, single_path, batch_path, call.scope, is_ack, call.idempotent)
         return single_res?
     }
     let .Some((payload, msg_id, lease, size)) = take_waiter_payload(call, is_ack) else {
-        return send_call(config, root, store, call)?
+        return send_call(config, root, auth, store, call)?
     }
     let my_flag = std.sync.Shared.with_mutex(store, |mut s: Session| -> Option<std.sync.Shared<std.sync.WaitFlag>> {
         if s.batcher.closed {
@@ -574,7 +577,7 @@ fn send_batched(
             .Some(f) => std.sync.Shared.release(move f)
             .None => ()
         }
-        let single_res = try send_call(config, root, store, call)
+        let single_res = try send_call(config, root, auth, store, call)
         promote_next_leader(store, key, single_path, batch_path, call.scope, is_ack, call.idempotent)
         return single_res?
     }
@@ -618,9 +621,9 @@ fn send_batched(
         let j_ack = job.is_ack
         let j_idem = job.idempotent
         let outcomes = if j_ack {
-            execute_ack_job(config, root, store, move job)
+            execute_ack_job(config, root, auth, store, move job)
         } else {
-            execute_send_job(config, root, store, move job)
+            execute_send_job(config, root, auth, store, move job)
         }
         store_batch_outcomes(store, mut outcomes)
         promote_next_leader(store, j_key, j_single, j_batch, j_scope, j_ack, j_idem)

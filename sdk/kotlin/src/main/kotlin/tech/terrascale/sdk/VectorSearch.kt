@@ -25,6 +25,46 @@ data class VectorSearchResponse(
     val items: List<VectorSearchHit>,
 )
 
+internal fun buildVectorSearchBodyText(field: String, vector: List<Double>, where: FilterNode?, limit: Int?): String {
+    if (field.isBlank()) {
+        throw vectorSearchInvalid("vectorSearch requires a non-empty field name.")
+    }
+    if (vector.isEmpty()) {
+        throw vectorSearchInvalid("vectorSearch requires a non-empty vector of finite numbers.")
+    }
+    if (limit != null && (limit < 1 || limit > MAX_VECTOR_SEARCH_LIMIT)) {
+        throw vectorSearchInvalid("vectorSearch limit must be between 1 and $MAX_VECTOR_SEARCH_LIMIT.")
+    }
+    val sb = StringBuilder(vector.size * 12 + 48)
+    sb.append("{\"field\":")
+    appendJsonString(sb, field)
+    sb.append(",\"vector\":[")
+    var i = 0
+    val size = vector.size
+    while (i < size) {
+        val v = vector[i]
+        if (!v.isFinite()) {
+            throw vectorSearchInvalid("vectorSearch requires a non-empty vector of finite numbers.")
+        }
+        if (i > 0) {
+            sb.append(',')
+        }
+        sb.append(v)
+        i++
+    }
+    sb.append(']')
+    if (where != null) {
+        sb.append(",\"where\":")
+        where.writeCanonicalJson(sb)
+    }
+    if (limit != null) {
+        sb.append(",\"limit\":")
+        sb.append(limit)
+    }
+    sb.append('}')
+    return sb.toString()
+}
+
 internal fun buildVectorSearchBody(field: String, vector: List<Double>, where: FilterNode?, limit: Int?): JsonObject {
     if (field.isBlank()) {
         throw vectorSearchInvalid("vectorSearch requires a non-empty field name.")

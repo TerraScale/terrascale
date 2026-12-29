@@ -224,15 +224,19 @@ function applyAtCloned(
   return copy;
 }
 
-export function applyFieldOps<TRow extends LiveRowData>(row: TRow, ops: readonly LiveWireFieldOp[]): TRow | null {
+export function applyFieldOps<TRow extends LiveRowData>(
+  row: TRow,
+  ops: readonly LiveWireFieldOp[],
+  inPlace = false,
+): TRow | null {
   const length = ops.length;
   if (length === 0) {
     return row;
   }
   let currentRow: Container = row as unknown as Container;
-  let rowCloned = false;
+  let rowCloned = inPlace;
   let currentData: Container | null = null;
-  let dataCloned = false;
+  let dataCloned = inPlace;
   let cloned: Set<object> | null = null;
   for (let index = 0; index < length; index++) {
     const op = ops[index];
@@ -399,6 +403,137 @@ function parseObject(data: string): Readonly<Record<string, unknown>> | null {
   } catch {
     return null;
   }
+}
+
+export interface RawAggregateFrame {
+  readonly w: LiveWatermark;
+  readonly name: string;
+  readonly reset: boolean;
+  readonly rawAgg: string;
+}
+
+let cachedAggNode = '';
+let cachedAggName = '';
+
+function parseWatermarkFast(data: string, qIdx: number): LiveWatermark | null {
+  if (!data.startsWith('{"w":{"e":', 0)) {
+    return null;
+  }
+  let i = 10;
+  let e = 0;
+  while (i < qIdx) {
+    const c = data.charCodeAt(i);
+    if (c < 48 || c > 57) break;
+    e = e * 10 + (c - 48);
+    i++;
+  }
+  if (i === 10 || !data.startsWith(',"n":"', i)) {
+    return null;
+  }
+  const nStart = i + 6;
+  let n: string;
+  let nEnd: number;
+  const cn = cachedAggNode;
+  if (cn.length > 0 && data.startsWith(cn, nStart) && data.startsWith('","s":', nStart + cn.length)) {
+    n = cn;
+    nEnd = nStart + cn.length;
+  } else {
+    nEnd = data.indexOf('","s":', nStart);
+    if (nEnd <= nStart || nEnd >= qIdx) return null;
+    n = data.slice(nStart, nEnd);
+    if (n.indexOf('"') !== -1 || n.indexOf('\\') !== -1) return null;
+    cachedAggNode = n;
+  }
+  i = nEnd + 6;
+  const sStart = i;
+  let s = 0;
+  while (i < qIdx) {
+    const c = data.charCodeAt(i);
+    if (c < 48 || c > 57) break;
+    s = s * 10 + (c - 48);
+    i++;
+  }
+  if (i === sStart || !data.startsWith(',"vv":{"', i)) {
+    return null;
+  }
+  const vnStart = i + 8;
+  if (!data.startsWith(n, vnStart)) {
+    return null;
+  }
+  const vnEnd = vnStart + n.length;
+  if (data.charCodeAt(vnEnd) !== 34 || data.charCodeAt(vnEnd + 1) !== 58) {
+    return null;
+  }
+  i = vnEnd + 2;
+  const vsStart = i;
+  let vs = 0;
+  while (i < qIdx) {
+    const c = data.charCodeAt(i);
+    if (c < 48 || c > 57) break;
+    vs = vs * 10 + (c - 48);
+    i++;
+  }
+  if (i === vsStart || i + 3 !== qIdx || data.charCodeAt(i) !== 125 || data.charCodeAt(i + 1) !== 125 || data.charCodeAt(i + 2) !== 44) {
+    return null;
+  }
+  return { e, n, s, vv: { [n]: vs } };
+}
+
+export function parseRawAggregateFrame(data: string): RawAggregateFrame | null {
+  const len = data.length;
+  if (
+    len < 24 ||
+    data.charCodeAt(0) !== 123 ||
+    data.charCodeAt(len - 1) !== 125 ||
+    data.charCodeAt(len - 2) !== 125 ||
+    data.charCodeAt(len - 3) !== 125 ||
+    data.charCodeAt(len - 4) !== 93
+  ) {
+    return null;
+  }
+  const qIdx = data.indexOf('"q":{"');
+  if (qIdx <= 0 || qIdx > 512) {
+    return null;
+  }
+  const nameStart = qIdx + 6;
+  let name: string;
+  let nameEnd: number;
+  const cm = cachedAggName;
+  if (cm.length > 0 && data.startsWith(cm, nameStart) && data.startsWith('":{', nameStart + cm.length)) {
+    name = cm;
+    nameEnd = nameStart + cm.length;
+  } else {
+    nameEnd = data.indexOf('":{', nameStart);
+    if (nameEnd <= nameStart) return null;
+    name = data.slice(nameStart, nameEnd);
+    if (name.indexOf('"') !== -1 || name.indexOf('\\') !== -1) return null;
+    cachedAggName = name;
+  }
+  const bodyStart = nameEnd + 3;
+  let reset = false;
+  let aggStart = -1;
+  if (data.startsWith('"agg":[', bodyStart)) {
+    aggStart = bodyStart + 6;
+  } else if (data.startsWith('"reset":true,"agg":[', bodyStart)) {
+    reset = true;
+    aggStart = bodyStart + 19;
+  } else if (data.startsWith('"reset":false,"agg":[', bodyStart)) {
+    aggStart = bodyStart + 20;
+  } else {
+    return null;
+  }
+  if (data.indexOf(']}', aggStart) !== len - 4) {
+    return null;
+  }
+  const w = parseWatermarkFast(data, qIdx);
+  if (w !== null) {
+    return { w, name, reset, rawAgg: data.slice(aggStart, len - 3) };
+  }
+  const prefix = parseObject(`${data.slice(0, qIdx)}"q":{}}`);
+  if (prefix === null || !isWatermark(prefix['w']) || prefix['c'] !== undefined || prefix['sid'] !== undefined) {
+    return null;
+  }
+  return { w: prefix['w'], name, reset, rawAgg: data.slice(aggStart, len - 3) };
 }
 
 export function parseFrame(data: string): LiveWireFrame | null {

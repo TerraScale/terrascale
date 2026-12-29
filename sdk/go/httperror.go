@@ -31,6 +31,28 @@ func pickRaw(values ...json.RawMessage) string {
 	return ""
 }
 
+func parseErrorOperation(raw json.RawMessage) *ErrorOperation {
+	if firstJSONByte(raw) != '{' {
+		return nil
+	}
+	var op ErrorOperation
+	if json.Unmarshal(raw, &op) != nil {
+		return nil
+	}
+	return &op
+}
+
+func parseErrorDatabases(raw json.RawMessage) []string {
+	if firstJSONByte(raw) != '[' {
+		return nil
+	}
+	var dbs []string
+	if json.Unmarshal(raw, &dbs) != nil || len(dbs) == 0 {
+		return nil
+	}
+	return dbs
+}
+
 func httpError(resp *http.Response, body []byte) *SdkError {
 	status := resp.StatusCode
 	var env map[string]json.RawMessage
@@ -38,20 +60,39 @@ func httpError(resp *http.Response, body []byte) *SdkError {
 	code := ""
 	message := ""
 	requestID := ""
+	var op *ErrorOperation
+	var dbs []string
 	if isObject {
-		code = pickRaw(env["code"], env["error"])
-		message = pickRaw(env["message"], env["error_description"], env["detail"], env["title"])
-		requestID = rawString(env["requestId"])
 		if nested := env["error"]; firstJSONByte(nested) == '{' {
 			var inner map[string]json.RawMessage
 			if json.Unmarshal(nested, &inner) == nil {
-				if code == "" {
-					code = rawString(inner["code"])
+				code = pickRaw(inner["code"], env["code"])
+				message = pickRaw(
+					inner["message"], inner["error_description"], inner["detail"], inner["title"],
+					env["message"], env["error_description"], env["detail"], env["title"],
+				)
+				requestID = pickRaw(inner["requestId"], env["requestId"])
+				op = parseErrorOperation(inner["operation"])
+				if op == nil {
+					op = parseErrorOperation(env["operation"])
 				}
-				if message == "" {
-					message = rawString(inner["message"])
+				dbs = parseErrorDatabases(inner["databases"])
+				if len(dbs) == 0 {
+					dbs = parseErrorDatabases(env["databases"])
 				}
+			} else {
+				code = pickRaw(env["code"])
+				message = pickRaw(env["message"], env["error_description"], env["detail"], env["title"])
+				requestID = rawString(env["requestId"])
+				op = parseErrorOperation(env["operation"])
+				dbs = parseErrorDatabases(env["databases"])
 			}
+		} else {
+			code = pickRaw(env["code"], env["error"])
+			message = pickRaw(env["message"], env["error_description"], env["detail"], env["title"])
+			requestID = rawString(env["requestId"])
+			op = parseErrorOperation(env["operation"])
+			dbs = parseErrorDatabases(env["databases"])
 		}
 	}
 	if code == "" {
@@ -70,6 +111,8 @@ func httpError(resp *http.Response, body []byte) *SdkError {
 	}
 	err := NewSdkError(KindHTTP, code, message, status, nil)
 	err.RequestID = requestID
+	err.Operation = op
+	err.Databases = dbs
 	if len(body) > 0 {
 		err.Body = append([]byte(nil), body...)
 	}

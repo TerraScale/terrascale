@@ -86,12 +86,22 @@ public struct QueryRequest: Sendable, Equatable, Codable {
         let entries = try container.decodeIfPresent([JSONValue].self, forKey: .select)
         var fields: [String] = []
         var computedFields: [ComputedField] = []
-        for entry in entries ?? [] {
-            if let name = entry.stringValue {
-                fields.append(name)
-            } else {
-                let data = try JSONEncoder().encode(entry)
-                computedFields.append(try JSONDecoder().decode(ComputedField.self, from: data))
+        if let entries {
+            fields.reserveCapacity(entries.count)
+            for entry in entries {
+                if let name = entry.stringValue {
+                    fields.append(name)
+                } else if let obj = entry.objectValue,
+                          let alias = obj["as"]?.stringValue,
+                          let exprValue = obj["expr"] {
+                    computedFields.append(ComputedField(as: alias, expr: Expr(node: exprValue)))
+                } else {
+                    throw DecodingError.dataCorruptedError(
+                        forKey: .select,
+                        in: container,
+                        debugDescription: "Select entry must be a field name string or computed field object."
+                    )
+                }
             }
         }
         self.init(
@@ -113,7 +123,20 @@ public struct QueryRequest: Sendable, Equatable, Codable {
         try container.encodeIfPresent(sort, forKey: .sort)
         try container.encodeIfPresent(include, forKey: .include)
         if select != nil || computed != nil {
-            let entries = (select ?? []).map { JSONValue.string($0) } + (computed ?? []).map { $0.toJSONValue() }
+            let selectCount = select?.count ?? 0
+            let computedCount = computed?.count ?? 0
+            var entries: [JSONValue] = []
+            entries.reserveCapacity(selectCount + computedCount)
+            if let select {
+                for field in select {
+                    entries.append(.string(field))
+                }
+            }
+            if let computed {
+                for item in computed {
+                    entries.append(item.toJSONValue())
+                }
+            }
             try container.encode(entries, forKey: .select)
         }
         try container.encodeIfPresent(limit, forKey: .limit)
@@ -284,11 +307,15 @@ public struct QueryBuilder<T: Codable & Sendable>: Sendable {
     }
 
     public func sort(_ field: String, direction: SortDirection = .asc) -> QueryBuilder<T> {
-        copy(sorts: sorts + [SortSpec(field: field, direction: direction)])
+        var next = sorts
+        next.append(SortSpec(field: field, direction: direction))
+        return copy(sorts: next)
     }
 
     public func sort(_ expr: Expr, direction: SortDirection = .asc) -> QueryBuilder<T> {
-        copy(sorts: sorts + [SortSpec(expr: expr, direction: direction)])
+        var next = sorts
+        next.append(SortSpec(expr: expr, direction: direction))
+        return copy(sorts: next)
     }
 
     public func whereExpression(_ condition: Expr) -> QueryBuilder<T> {
@@ -316,7 +343,9 @@ public struct QueryBuilder<T: Codable & Sendable>: Sendable {
     }
 
     public func includeSpec(_ spec: IncludeSpec) -> QueryBuilder<T> {
-        copy(includes: includes + [spec])
+        var next = includes
+        next.append(spec)
+        return copy(includes: next)
     }
 
     public func select(_ fields: [String]) -> QueryBuilder<T> {
@@ -324,7 +353,9 @@ public struct QueryBuilder<T: Codable & Sendable>: Sendable {
     }
 
     public func select(as alias: String, _ expr: Expr) -> QueryBuilder<T> {
-        copy(computedFields: computedFields + [ComputedField(as: alias, expr: expr)])
+        var next = computedFields
+        next.append(ComputedField(as: alias, expr: expr))
+        return copy(computedFields: next)
     }
 
     public func limit(_ value: Int) -> QueryBuilder<T> {
@@ -424,12 +455,13 @@ func tryBuildQueryGetParams(_ request: QueryRequest) -> [(String, String)]? {
     }
     var whereParam: String?
     if let filter = request.where {
-        guard let canonical = filter.toJSONValue().canonicalJSONString() else {
+        guard let canonical = filter.canonicalJSONString() else {
             return nil
         }
         whereParam = canonical
     }
     var params: [(String, String)] = []
+    params.reserveCapacity(8)
     if let cursor = request.cursor, !cursor.isEmpty {
         params.append(("cursor", cursor))
     }
@@ -454,24 +486,34 @@ func tryBuildQueryGetParams(_ request: QueryRequest) -> [(String, String)]? {
     if let whereParam {
         params.append(("where", whereParam))
     }
-    let encoded = encodeQueryString(params)
-    if !encoded.isEmpty && encoded.count - 1 > terraScaleMaxGetQueryLength {
+    if !params.isEmpty && encodedQueryLength(params, stopAfter: terraScaleMaxGetQueryLength) > terraScaleMaxGetQueryLength {
         return nil
     }
     return params
 }
 
 private func isSimpleToken(_ value: String) -> Bool {
-    !value.isEmpty && value.trimmingCharacters(in: .whitespacesAndNewlines) == value && !value.contains(",")
+    let utf8 = value.utf8
+    guard let first = utf8.first, let last = utf8.last else {
+        return false
+    }
+    if first >= 0x80 || last >= 0x80 {
+        return trimWhitespace(value) == value && !utf8.contains(0x2C)
+    }
+    if isASCIIWhitespace(first) || isASCIIWhitespace(last) {
+        return false
+    }
+    return !utf8.contains(0x2C)
 }
 
 private func encodeSimpleIncludes(_ includes: [IncludeSpec]?) -> String?? {
     guard let includes, !includes.isEmpty else {
         return .some(nil)
     }
-    var names: [String] = []
-    names.reserveCapacity(includes.count)
-    for spec in includes {
+    var out = ""
+    out.reserveCapacity(includes.count * 12)
+    for index in 0..<includes.count {
+        let spec = includes[index]
         if spec.as != nil
             || spec.where != nil
             || (spec.sort?.isEmpty == false)
@@ -480,34 +522,54 @@ private func encodeSimpleIncludes(_ includes: [IncludeSpec]?) -> String?? {
             || !isSimpleToken(spec.relation) {
             return nil
         }
-        names.append(spec.relation)
+        if index > 0 {
+            out.append(",")
+        }
+        out.append(spec.relation)
     }
-    return .some(names.joined(separator: ","))
+    return .some(out)
 }
 
 private func encodeSimpleSorts(_ sorts: [SortSpec]?) -> String?? {
     guard let sorts, !sorts.isEmpty else {
         return .some(nil)
     }
-    var entries: [String] = []
-    entries.reserveCapacity(sorts.count)
-    for spec in sorts {
-        if !isSimpleToken(spec.field) || spec.field.hasPrefix("-") || spec.field.hasPrefix("+") {
+    var out = ""
+    out.reserveCapacity(sorts.count * 12)
+    for index in 0..<sorts.count {
+        let spec = sorts[index]
+        if !isSimpleToken(spec.field) {
             return nil
         }
-        entries.append(spec.direction == .desc ? "-\(spec.field)" : spec.field)
+        if let first = spec.field.utf8.first, first == 0x2D || first == 0x2B {
+            return nil
+        }
+        if index > 0 {
+            out.append(",")
+        }
+        if spec.direction == .desc {
+            out.append("-")
+        }
+        out.append(spec.field)
     }
-    return .some(entries.joined(separator: ","))
+    return .some(out)
 }
 
 private func encodeSimpleSelect(_ select: [String]?) -> String?? {
     guard let select, !select.isEmpty else {
         return .some(nil)
     }
-    for field in select {
+    var out = ""
+    out.reserveCapacity(select.count * 10)
+    for index in 0..<select.count {
+        let field = select[index]
         if !isSimpleToken(field) {
             return nil
         }
+        if index > 0 {
+            out.append(",")
+        }
+        out.append(field)
     }
-    return .some(select.joined(separator: ","))
+    return .some(out)
 }

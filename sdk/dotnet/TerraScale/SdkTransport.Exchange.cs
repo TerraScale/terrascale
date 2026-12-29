@@ -124,7 +124,7 @@ internal sealed partial class SdkTransport
                 }
                 ObserveBookmarks(response, dbKey);
                 ObserveAffinity(method, response);
-                if (regionHints is not null && dbKey is not null && response.Headers.TryGetValues(EdgeHeaders.Regions, out var regionValues))
+                if (regionHints is not null && dbKey is not null && response.Headers.NonValidated.TryGetValues(EdgeHeaders.Regions, out var regionValues))
                 {
                     foreach (var value in regionValues)
                     {
@@ -318,6 +318,10 @@ internal sealed partial class SdkTransport
 
     private static bool IsGlobalNonReplicatedRoute(string path)
     {
+        if (path.Length > 0 && path[0] == 'p')
+        {
+            return false;
+        }
         var route = path.AsSpan();
         var queryIndex = route.IndexOf('?');
         if (queryIndex >= 0)
@@ -377,7 +381,7 @@ internal sealed partial class SdkTransport
 
     private void ObserveBookmarks(HttpResponseMessage response, string? scope)
     {
-        if (response.Headers.TryGetValues(CausalBookmark.HeaderName, out var values))
+        if (response.Headers.NonValidated.TryGetValues(CausalBookmark.HeaderName, out var values))
         {
             foreach (var value in values)
             {
@@ -385,7 +389,7 @@ internal sealed partial class SdkTransport
             }
         }
 
-        if (response.Headers.TryGetValues(CausalBookmark.StatusHeaderName, out var statuses))
+        if (response.Headers.NonValidated.TryGetValues(CausalBookmark.StatusHeaderName, out var statuses))
         {
             foreach (var status in statuses)
             {
@@ -396,7 +400,7 @@ internal sealed partial class SdkTransport
 
     private void ObserveAffinity(HttpMethod method, HttpResponseMessage response)
     {
-        if (Unsafe(method) && response.Headers.TryGetValues(EdgeHeaders.Affinity, out var values))
+        if (Unsafe(method) && response.Headers.NonValidated.TryGetValues(EdgeHeaders.Affinity, out var values))
         {
             foreach (var value in values)
             {
@@ -407,7 +411,7 @@ internal sealed partial class SdkTransport
 
     private void ObserveReadToken(HttpResponseMessage response, string path, string? credential)
     {
-        if (response.Headers.TryGetValues(EdgeHeaders.ReadToken, out var values))
+        if (response.Headers.NonValidated.TryGetValues(EdgeHeaders.ReadToken, out var values))
         {
             var inferredProject = EdgeReadTokenCache.IsInferredProjectPath(path);
             foreach (var value in values)
