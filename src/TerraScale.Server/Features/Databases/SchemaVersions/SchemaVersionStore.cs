@@ -107,11 +107,6 @@ public sealed class SchemaTemplateStore(DocumentEngine engine, TimeProvider time
             return resolved;
         }
 
-        if (await FindCircleAsync(projectId, template, cancellationToken) is { } refused)
-        {
-            return refused;
-        }
-
         var payload = JsonSerializer.SerializeToElement(
             new Dictionary<string, object>
             {
@@ -132,52 +127,6 @@ public sealed class SchemaTemplateStore(DocumentEngine engine, TimeProvider time
             DocumentNotFound missing => new SchemaVersionStorageFailure($"Document '{missing.Id}' not found."),
             EngineValidationFailure v => new SchemaVersionStorageFailure(v.Message),
             ForeignKeyFailure fk => new SchemaVersionStorageFailure(fk.Detail),
-            StorageFailure s => new SchemaVersionStorageFailure(s.Detail),
-        };
-    }
-
-    private async ValueTask<PublishSchemaTemplateOutcome?> FindCircleAsync(string projectId, SchemaTemplateRequest template, CancellationToken cancellationToken)
-    {
-        if (CollectionOrder.TargetsFirst(template.Collections) is IReadOnlyList<CreateCollectionRequest>)
-        {
-            return null;
-        }
-
-        var earlier = await GetEarlierAsync(projectId, template, cancellationToken);
-        return earlier switch
-        {
-            StoredSchemaTemplate stored => RefuseCircle([.. template.Collections.ExceptBy(stored.Collections.Select(static collection => collection.Name), static collection => collection.Name, StringComparer.Ordinal)]),
-            SchemaTemplateMissing => RefuseCircle(template.Collections),
-            SchemaVersionStorageFailure failure => failure,
-        };
-    }
-
-    private static PublishSchemaTemplateOutcome? RefuseCircle(IReadOnlyList<CreateCollectionRequest> added) =>
-        CollectionOrder.TargetsFirst(added) switch
-        {
-            IReadOnlyList<CreateCollectionRequest> => null,
-            CollectionCircle circle => new SchemaTemplateInvalid($"This template cannot be applied: {SchemaPlanner.DescribeCircle(circle)}"),
-        };
-
-    private async ValueTask<GetSchemaTemplateOutcome> GetEarlierAsync(string projectId, SchemaTemplateRequest template, CancellationToken cancellationToken)
-    {
-        var request = new QueryRequest(
-            Where: new FilterNode(FilterOperator.And, Children:
-            [
-                Eq("project_id", projectId),
-                Eq("name", template.Name),
-                new FilterNode(FilterOperator.Lt, "version", JsonSerializer.SerializeToElement(template.Version, ServerJson.Options)),
-            ]),
-            Sort: [new SortSpec("version", SortDirection.Desc)],
-            Limit: 1,
-            IncludeTotal: false);
-        var found = await engine.QueryAsync(SystemDb, TemplatesCollection, request, cancellationToken);
-        return found switch
-        {
-            QueryResponse { Items: [var doc, ..] } => ReadTemplate(doc) is { } stored ? stored : new SchemaVersionStorageFailure($"An earlier version of schema template '{template.Name}' is unreadable."),
-            QueryResponse => new SchemaTemplateMissing(template.Name, template.Version),
-            CollectionNotFound nf => new SchemaVersionStorageFailure($"Collection '{nf.Name}' not found."),
-            EngineValidationFailure v => new SchemaVersionStorageFailure(v.Message),
             StorageFailure s => new SchemaVersionStorageFailure(s.Detail),
         };
     }

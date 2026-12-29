@@ -34,7 +34,7 @@ public sealed class TenantSchemaPublisher(
         };
         return reply switch
         {
-            { Status: TenantAuthorityStatuses.Ok, Schema: { } schema } => schema,
+            { Status: TenantAuthorityStatuses.Ok, Schema: { } schema } => schema with { Warning = SchemaPlanner.WarnAboutCircle(schema.Collections) },
             { Status: TenantAuthorityStatuses.Conflict, Message: { } message } => new ApiConflict(message, "schema_template_immutable"),
             { Status: TenantAuthorityStatuses.Invalid, Message: { } message } => new ApiBadRequest(message, "validation_error"),
             { Status: TenantAuthorityStatuses.FeatureDisabled } => SchemaVersionEndpointSupport.Disabled(),

@@ -63,10 +63,10 @@ export async function largeTemplates(ctx: Context): Promise<void> {
   const linked = (name: string, ...targets: readonly string[]) => ({ name, mode: "Schema", fields: targets.map((target) => ({ name: `${target}_id`, type: "Ref", refCollection: target })) });
   const ring = (version: number, items: readonly object[]) => http.post(`${base}/schema-templates`, { name: "ring", version, collections: items }, { token });
   const circle = [linked("egg", "hen"), linked("hen", "egg", "hen"), linked("nest", "egg")];
-  const circular = str(expectJson(await ring(1, circle), 400, "ref fields that form a circle")["message"], "refusal");
-  ok(circular.includes("collections 'egg', 'hen' reference each other") && circular.includes("two template versions"), `the refusal names only the circle and the way out: ${circular}`);
-  expectJson(await ring(1, [linked("egg"), circle[1] ?? {}, circle[2] ?? {}]), 200, "a collection may refer to itself");
-  expectJson(await ring(2, circle), 200, "the next version may close the circle");
+  const plain = expectJson(await ring(1, [linked("egg"), circle[1] ?? {}, circle[2] ?? {}]), 200, "a collection may refer to itself");
+  equal(plain["warning"], undefined, "no warning without a circle");
+  const warned = "A new database cannot start from this version: the references between 'egg' and 'hen' form a circle.";
+  equal(expectJson(await ring(2, circle), 200, "the next version closes the circle")["warning"], warned, "publishing a circle warns");
 
   const roll = async (name: string, version: number, preview: boolean) =>
     obj(arr(expectJson(await http.post(`${base}/schema-rollouts`, { template: "ring", version, databases: [name], preview }, { token }), 200, `roll out ring ${version}`)["items"], "items")[0], "item");
@@ -80,8 +80,20 @@ export async function largeTemplates(ctx: Context): Promise<void> {
   equal([(await roll("farm", 1, true))["complete"], (await roll("farm", 2, true))["complete"]], [true, false], "a preview tells which version the database has completely");
   const closed = await roll("farm", 2, false);
   equal([closed["state"], closed["complete"]], ["applied", true], "the circle is added to a database that has the collections");
+  const first = await http.post(`${base}/schema-templates`, { name: "knot", version: 1, collections: circle }, { token });
+  equal(expectJson(first, 200, "a first version with a circle")["warning"], warned, "a first version with a circle warns too");
+  const barn = await create("barn");
+  expectJson(await http.post(`${barn}/bulk/create`, { collections: [linked("egg"), circle[1] ?? {}, circle[2] ?? {}] }, { token }), 201, "the collections without the circle");
+  for (const [name, state] of [["farm", "current"], ["barn", "applied"]] as const) {
+    const rolled = expectJson(await http.post(`${base}/schema-rollouts`, { template: "knot", version: 1, databases: [name], preview: false }, { token }), 200, `roll out to ${name}`);
+    const item = obj(arr(rolled["items"], "items")[0], "item");
+    equal([item["state"], item["complete"]], [state, true], `${name} has the collections and takes a first version with a circle`);
+  }
   await create("empty");
-  equal((await roll("empty", 2, false))["state"], "blocked", "a new database cannot start with a circle");
+  const stuck = await roll("empty", 2, false);
+  equal(stuck["state"], "blocked", "a new database cannot start with a circle");
+  const why = str(stuck["error"], "error");
+  ok(why.includes("collections 'egg', 'hen' reference each other") && why.includes("two template versions"), `applying names the circle and the way out: ${why}`);
 
   const other = await create("other");
   expectJson(await http.post(`${other}/bulk/create`, { collections: ["egg", "hen", "nest"].map((name) => ({ name, mode: "Hybrid", fields: [] })) }, { token }), 201, "collections with another mode");

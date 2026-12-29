@@ -296,8 +296,15 @@ public static class SchemaPlanner
             CollectionCircle circle => DescribeCircle(circle),
         };
 
-    public static string DescribeCircle(CollectionCircle circle) =>
+    private static string DescribeCircle(CollectionCircle circle) =>
         $"collections {string.Join(", ", circle.Names.Select(static name => $"'{name}'"))} reference each other through ref fields. Publish them across two template versions, adding the cyclic ref field in the second.";
+
+    public static string? WarnAboutCircle(IReadOnlyList<CreateCollectionRequest> template) =>
+        CollectionOrder.TargetsFirst(template) switch
+        {
+            IReadOnlyList<CreateCollectionRequest> => null,
+            CollectionCircle { Names: var names } => $"A new database cannot start from this version: the references between {string.Join(", ", names.SkipLast(1).Select(static name => $"'{name}'"))} and '{names[^1]}' form a circle.",
+        };
 
     public static string Describe(SchemaStep step) =>
         step switch

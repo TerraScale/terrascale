@@ -84,7 +84,8 @@ public sealed record SchemaTemplateInfo(
     string Name,
     int Version,
     IReadOnlyList<CreateCollectionRequest> Collections,
-    DateTimeOffset CreatedAt);
+    DateTimeOffset CreatedAt,
+    [property: Description("Only in the answer of publishing: what limits the use of this version. Absent when nothing does.")] string? Warning = null);
 
 public sealed record SchemaTemplateList(IReadOnlyList<SchemaTemplateInfo> Items, string? NextCursor = null);
 
