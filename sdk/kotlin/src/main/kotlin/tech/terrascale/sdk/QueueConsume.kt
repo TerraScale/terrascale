@@ -17,7 +17,6 @@ import kotlinx.coroutines.withTimeoutOrNull
 import java.time.Instant
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicBoolean
-import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicLong
 import java.util.concurrent.atomic.AtomicReference
 import kotlin.math.max
@@ -48,13 +47,16 @@ data class QueueConsumeSummary(
     val leaseLost: Long,
 )
 
-private const val CONSUME_MIN_BACKOFF_MS: Long = 250L
-private const val CONSUME_MAX_BACKOFF_MS: Long = 30_000L
+private const val CONSUME_MIN_BACKOFF_MS: Long = 100L
+private const val CONSUME_MAX_BACKOFF_MS: Long = 5_000L
 private const val CONSUME_MAX_RETRY_DELAY_MS: Long = 300_000L
-private const val CONSUME_EXTEND_RETRY_MS: Long = 2_000L
-private const val CONSUME_MIN_EXTEND_DELAY_MS: Long = 200L
+private const val CONSUME_EXTEND_RETRY_MS: Long = 1_000L
+private const val CONSUME_MIN_EXTEND_DELAY_MS: Long = 500L
 private const val CONSUME_ACK_MAX_IN_FLIGHT: Int = 4
-private const val CONSUME_MAX_FETCHERS: Int = 4
+private const val CONSUME_ACK_BATCH_THRESHOLD: Int = 100
+private const val CONSUME_MAX_RECEIVERS: Int = 4
+private const val CONSUME_MAX_AHEAD: Int = 500
+private const val CONSUME_AHEAD_TIME_NANOS: Long = 500_000_000L
 
 private fun defaultRetryDelayMs(attempt: Int): Long {
     val shift = (attempt - 1).coerceIn(0, 16)
@@ -95,6 +97,11 @@ private class ActiveLease(
     @Volatile var extending: Boolean = false,
     val done: AtomicBoolean = AtomicBoolean(false),
     val lost: AtomicBoolean = AtomicBoolean(false),
+)
+
+private class QueuedItem<T>(
+    val message: QueueMessage<T>,
+    val activeLease: ActiveLease?,
 )
 
 private class LeaseExtender<T>(
@@ -200,33 +207,16 @@ private class ConsumeAckBatcher<T>(
     private val lock = Any()
     private val pending = ArrayDeque<QueueLeaseRef>()
     private var inFlight = 0
-    private var closed = false
+    private var closing = false
     private val idleSignal = Channel<Unit>(Channel.CONFLATED)
 
     fun enqueue(ref: QueueLeaseRef) {
         val batch: List<QueueLeaseRef>?
         synchronized(lock) {
             pending.addLast(ref)
-            batch = popBatchIfSlotLocked()
+            batch = popBatchIfEligibleLocked()
         }
         if (batch != null) {
-            dispatch(batch)
-        }
-    }
-
-    fun enqueueBatch(refs: List<QueueLeaseRef>) {
-        if (refs.isEmpty()) return
-        val toSend = ArrayList<List<QueueLeaseRef>>()
-        synchronized(lock) {
-            for (ref in refs) {
-                pending.addLast(ref)
-            }
-            while (true) {
-                val batch = popBatchIfSlotLocked() ?: break
-                toSend.add(batch)
-            }
-        }
-        for (batch in toSend) {
             dispatch(batch)
         }
     }
@@ -234,9 +224,9 @@ private class ConsumeAckBatcher<T>(
     suspend fun flushAndClose() {
         val toSend = ArrayList<List<QueueLeaseRef>>()
         synchronized(lock) {
-            closed = true
+            closing = true
             while (true) {
-                val batch = popBatchIfSlotLocked() ?: break
+                val batch = popBatchIfEligibleLocked() ?: break
                 toSend.add(batch)
             }
         }
@@ -250,8 +240,13 @@ private class ConsumeAckBatcher<T>(
         }
     }
 
-    private fun popBatchIfSlotLocked(): List<QueueLeaseRef>? {
-        if (inFlight >= CONSUME_ACK_MAX_IN_FLIGHT || pending.isEmpty()) {
+    private fun popBatchIfEligibleLocked(): List<QueueLeaseRef>? {
+        if (pending.isEmpty()) {
+            return null
+        }
+        val canSend = inFlight == 0 ||
+            (inFlight < CONSUME_ACK_MAX_IN_FLIGHT && (closing || pending.size >= CONSUME_ACK_BATCH_THRESHOLD))
+        if (!canSend) {
             return null
         }
         val count = min(pending.size, MAX_QUEUE_BATCH)
@@ -284,7 +279,7 @@ private class ConsumeAckBatcher<T>(
                 val isIdle: Boolean
                 synchronized(lock) {
                     inFlight--
-                    next = popBatchIfSlotLocked()
+                    next = popBatchIfEligibleLocked()
                     isIdle = inFlight == 0 && pending.isEmpty()
                 }
                 if (next != null) {
@@ -315,22 +310,26 @@ internal suspend fun <T> consumeQueue(
     val waitMs = options.waitMs
     val maxMessages = options.maxMessages ?: Long.MAX_VALUE
     val fallbackVisibility = options.visibilitySeconds ?: DEFAULT_QUEUE_VISIBILITY_SECONDS
-    val maxPrefetch = if (concurrency <= 1) 0 else min(concurrency, MAX_QUEUE_RECEIVE)
+    val base = concurrency + min(concurrency, MAX_QUEUE_RECEIVE)
+    val ceiling = max(base, CONSUME_MAX_AHEAD)
 
     val receivedCount = AtomicLong(0L)
     val acknowledgedCount = AtomicLong(0L)
     val retriedCount = AtomicLong(0L)
     val failedCount = AtomicLong(0L)
     val leaseLostCount = AtomicLong(0L)
-    val totalHandlerMs = AtomicLong(0L)
-    val finishedHandlers = AtomicLong(0L)
+    val handlerNanos = AtomicLong(0L)
+    val backlog = AtomicBoolean(false)
 
     val stateLock = Any()
     var inFlight = 0
-    var reservedFetch = 0
-    var stopped = false
-    val readyBuffer = ArrayDeque<QueueMessage<T>>()
-    val stateChanged = Channel<Unit>(Channel.CONFLATED)
+    var requested = 0
+    var stopFetching = false
+    var cancelled = false
+    val readyBuffer = ArrayDeque<QueuedItem<T>>()
+    val wakeMain = Channel<Unit>(Channel.CONFLATED)
+    val wakeExtra = Channel<Unit>(CONSUME_MAX_RECEIVERS - 1)
+    val drainDone = Channel<Unit>(Channel.CONFLATED)
     val fatalErrorRef = AtomicReference<TerraScaleError?>(null)
 
     val workerSupervisor = SupervisorJob()
@@ -343,13 +342,69 @@ internal suspend fun <T> consumeQueue(
     }
     val extenderJob = leaseExtender?.let { ext -> workerScope.launch { ext.run() } }
 
-    fun allowedPrefetchLocked(): Int {
-        if (maxPrefetch == 0) return 0
-        val count = finishedHandlers.get()
-        if (count == 0L) return maxPrefetch
-        val avgMs = totalHandlerMs.get() / count
-        val safeBudgetMs = fallbackVisibility * 250L
-        return if (avgMs * concurrency < safeBudgetMs) maxPrefetch else 0
+    fun wakeReceivers() {
+        wakeMain.trySend(Unit)
+        if (backlog.get()) {
+            wakeExtra.trySend(Unit)
+        }
+    }
+
+    fun wakeAll() {
+        wakeMain.trySend(Unit)
+        repeat(CONSUME_MAX_RECEIVERS - 1) {
+            wakeExtra.trySend(Unit)
+        }
+    }
+
+    fun capacity(): Int {
+        val spent = handlerNanos.get()
+        if (spent <= 0L || ceiling == base) {
+            return base
+        }
+        val ahead = (concurrency.toLong() * CONSUME_AHEAD_TIME_NANOS) / spent
+        return min(max(ahead, base.toLong()), ceiling.toLong()).toInt()
+    }
+
+    fun observeHandler(spentNanos: Long) {
+        val sample = max(spentNanos, 1L)
+        while (true) {
+            val last = handlerNanos.get()
+            val next = when {
+                last <= 0L -> sample
+                sample < last -> max(last - (last - sample) / 8L, 1L)
+                else -> last + (sample - last + 1L) / 2L
+            }
+            if (handlerNanos.compareAndSet(last, next)) {
+                return
+            }
+        }
+    }
+
+    fun reserveSlotsLocked(): Int {
+        val held = requested + readyBuffer.size + inFlight
+        val cap = capacity()
+        var take = min(MAX_QUEUE_RECEIVE, cap - held)
+        if (maxMessages != Long.MAX_VALUE) {
+            val remaining = maxMessages - (receivedCount.get() + requested)
+            if (remaining < take.toLong()) {
+                take = remaining.toInt()
+            }
+        }
+        if (take <= 0) {
+            return 0
+        }
+        val threshold = min(MAX_QUEUE_RECEIVE, (cap + 1) / 2)
+        if (held > 0 && take < threshold) {
+            if (maxMessages == Long.MAX_VALUE) {
+                return 0
+            }
+            val remaining = maxMessages - (receivedCount.get() + requested)
+            if (remaining >= threshold.toLong()) {
+                return 0
+            }
+        }
+        requested += take
+        return take
     }
 
     val releaseJobs = ConcurrentHashMap.newKeySet<Job>()
@@ -371,21 +426,20 @@ internal suspend fun <T> consumeQueue(
         }
     }
 
-    val fetcherCount = if (concurrency <= 1) {
-        1
-    } else {
-        min(CONSUME_MAX_FETCHERS, max(2, (concurrency + MAX_QUEUE_RECEIVE - 1) / MAX_QUEUE_RECEIVE))
-    }
-
     val activeHandlers = ConcurrentHashMap.newKeySet<Job>()
 
     fun dispatchReadyLocked() {
-        while (!stopped && inFlight < concurrency && readyBuffer.isNotEmpty()) {
-            val message = readyBuffer.removeFirst()
+        while (!cancelled && inFlight < concurrency && readyBuffer.isNotEmpty()) {
+            val item = readyBuffer.removeFirst()
+            val message = item.message
+            val activeLease = item.activeLease
+            if (activeLease != null && activeLease.lost.get()) {
+                leaseExtender?.unregister(activeLease)
+                continue
+            }
             inFlight++
             lateinit var job: Job
             job = workerScope.launch(start = CoroutineStart.LAZY) {
-                val activeLease = leaseExtender?.register(message.id, message.lease, message.expiresAt)
                 val startedAt = System.nanoTime()
                 var decision: QueueDecision = QueueDecision.Ack
                 var thrown: Throwable? = null
@@ -394,11 +448,9 @@ internal suspend fun <T> consumeQueue(
                 } catch (cause: Throwable) {
                     thrown = cause
                 } finally {
-                    val elapsedMs = (System.nanoTime() - startedAt) / 1_000_000L
-                    totalHandlerMs.addAndGet(elapsedMs)
-                    finishedHandlers.incrementAndGet()
+                    observeHandler(System.nanoTime() - startedAt)
                     if (activeLease != null) {
-                        leaseExtender.unregister(activeLease)
+                        leaseExtender?.unregister(activeLease)
                     }
                 }
 
@@ -406,7 +458,7 @@ internal suspend fun <T> consumeQueue(
                     if (activeLease != null && activeLease.lost.get()) {
                         return@launch
                     }
-                    if (thrown is CancellationException && synchronized(stateLock) { stopped }) {
+                    if (thrown is CancellationException && synchronized(stateLock) { cancelled }) {
                         try {
                             withContext(NonCancellable) {
                                 queue.retry(message.id, message.lease, QueueRetryOptions(delayMs = 0L))
@@ -469,8 +521,11 @@ internal suspend fun <T> consumeQueue(
                     synchronized(stateLock) {
                         inFlight--
                         dispatchReadyLocked()
+                        if (stopFetching && readyBuffer.isEmpty() && inFlight == 0) {
+                            drainDone.trySend(Unit)
+                        }
                     }
-                    stateChanged.trySend(Unit)
+                    wakeReceivers()
                 }
             }
             activeHandlers.add(job)
@@ -479,44 +534,28 @@ internal suspend fun <T> consumeQueue(
     }
 
     val parentContext = currentCoroutineContext()
-    val fetcherJobs = ArrayList<Job>(fetcherCount)
-    val drainDone = Channel<Unit>(Channel.CONFLATED)
+    val receiverJobs = ArrayList<Job>(CONSUME_MAX_RECEIVERS)
 
-    for (f in 0 until fetcherCount) {
-        fetcherJobs.add(
+    for (r in 0 until CONSUME_MAX_RECEIVERS) {
+        val extra = r > 0
+        val recvWait = if (extra) 0L else waitMs
+        val wake = if (extra) wakeExtra else wakeMain
+        receiverJobs.add(
             workerScope.launch {
-                var backoffMs = CONSUME_MIN_BACKOFF_MS
+                var failures = 0
                 while (parentContext.isActive) {
                     val reqLimit: Int
                     synchronized(stateLock) {
-                        if (stopped) return@launch
-                        val held = inFlight + readyBuffer.size + reservedFetch
-                        val target = concurrency + allowedPrefetchLocked()
-                        val remainingMax = if (maxMessages == Long.MAX_VALUE) {
-                            Long.MAX_VALUE
-                        } else {
-                            maxMessages - (receivedCount.get() + reservedFetch)
+                        if (stopFetching) return@launch
+                        if (receivedCount.get() >= maxMessages) {
+                            stopFetching = true
+                            wakeAll()
+                            return@launch
                         }
-                        if (remainingMax <= 0L) {
-                            if (receivedCount.get() >= maxMessages) {
-                                drainDone.trySend(Unit)
-                                return@launch
-                            }
-                            reqLimit = 0
-                        } else {
-                            val room = min(MAX_QUEUE_RECEIVE.toLong(), min((target - held).toLong(), remainingMax)).toInt()
-                            if (room > 0) {
-                                reservedFetch += room
-                                reqLimit = room
-                            } else {
-                                reqLimit = 0
-                            }
-                        }
+                        reqLimit = if (!extra || backlog.get()) reserveSlotsLocked() else 0
                     }
                     if (reqLimit <= 0) {
-                        withTimeoutOrNull(50L) {
-                            stateChanged.receive()
-                        }
+                        wake.receive()
                         continue
                     }
 
@@ -524,33 +563,38 @@ internal suspend fun <T> consumeQueue(
                         queue.receive(
                             QueueReceiveOptions(
                                 limit = reqLimit,
-                                waitMs = waitMs,
+                                waitMs = recvWait,
                                 visibilitySeconds = options.visibilitySeconds,
                             ),
                         )
                     } catch (_: CancellationException) {
                         synchronized(stateLock) {
-                            reservedFetch -= reqLimit
+                            requested -= reqLimit
                         }
-                        stateChanged.trySend(Unit)
+                        wakeAll()
                         return@launch
                     } catch (error: TerraScaleError) {
                         synchronized(stateLock) {
-                            reservedFetch -= reqLimit
+                            requested -= reqLimit
                         }
                         if (error.kind == TerraScaleErrorKind.ABORTED || !parentContext.isActive) {
-                            stateChanged.trySend(Unit)
+                            wakeAll()
                             return@launch
                         }
                         if (!error.isRetryable) {
                             fatalErrorRef.compareAndSet(null, error)
-                            synchronized(stateLock) { stopped = true }
+                            synchronized(stateLock) {
+                                stopFetching = true
+                                cancelled = true
+                            }
+                            wakeAll()
                             drainDone.trySend(Unit)
                             return@launch
                         }
                         options.onError?.invoke(error)
-                        val wait = max(backoffMs, (error.retryAfterSeconds ?: 0) * 1000L)
-                        backoffMs = min(CONSUME_MAX_BACKOFF_MS, backoffMs * 2L)
+                        failures++
+                        val backoff = min(CONSUME_MAX_BACKOFF_MS, CONSUME_MIN_BACKOFF_MS shl min(failures, 6))
+                        val wait = max(backoff, (error.retryAfterSeconds ?: 0) * 1000L)
                         try {
                             delay(wait)
                         } catch (_: CancellationException) {
@@ -559,29 +603,37 @@ internal suspend fun <T> consumeQueue(
                         continue
                     }
 
-                    backoffMs = CONSUME_MIN_BACKOFF_MS
+                    failures = 0
+                    backlog.set(messages.size == reqLimit)
                     var toRelease: List<QueueMessage<T>>? = null
                     synchronized(stateLock) {
-                        reservedFetch -= reqLimit
-                        if (stopped || !parentContext.isActive) {
+                        requested -= reqLimit
+                        if (cancelled || !parentContext.isActive) {
                             toRelease = messages
                         } else if (messages.isNotEmpty()) {
                             receivedCount.addAndGet(messages.size.toLong())
                             for (msg in messages) {
-                                readyBuffer.addLast(msg)
+                                val active = leaseExtender?.register(msg.id, msg.lease, msg.expiresAt)
+                                readyBuffer.addLast(QueuedItem(msg, active))
                             }
                             dispatchReadyLocked()
                             if (receivedCount.get() >= maxMessages) {
-                                drainDone.trySend(Unit)
+                                stopFetching = true
+                                wakeAll()
+                                if (readyBuffer.isEmpty() && inFlight == 0) {
+                                    drainDone.trySend(Unit)
+                                }
+                                return@launch
                             }
                         }
                     }
                     val release = toRelease
                     if (release != null) {
                         releaseMessages(release)
+                        wakeAll()
                         return@launch
                     }
-                    stateChanged.trySend(Unit)
+                    wakeReceivers()
                 }
             },
         )
@@ -589,7 +641,9 @@ internal suspend fun <T> consumeQueue(
 
     try {
         while (parentContext.isActive) {
-            val done = synchronized(stateLock) { stopped || receivedCount.get() >= maxMessages }
+            val done = synchronized(stateLock) {
+                cancelled || (stopFetching && readyBuffer.isEmpty() && inFlight == 0)
+            }
             if (done) break
             withTimeoutOrNull(100L) {
                 drainDone.receive()
@@ -599,16 +653,28 @@ internal suspend fun <T> consumeQueue(
         withContext(NonCancellable) {
             val bufferedToRelease = ArrayList<QueueMessage<T>>()
             synchronized(stateLock) {
-                stopped = true
-                while (readyBuffer.isNotEmpty()) {
-                    bufferedToRelease.add(readyBuffer.removeFirst())
+                stopFetching = true
+                if (!parentContext.isActive || fatalErrorRef.get() != null) {
+                    cancelled = true
+                }
+                if (cancelled) {
+                    while (readyBuffer.isNotEmpty()) {
+                        val item = readyBuffer.removeFirst()
+                        if (item.activeLease != null) {
+                            leaseExtender?.unregister(item.activeLease)
+                        }
+                        bufferedToRelease.add(item.message)
+                    }
+                } else {
+                    dispatchReadyLocked()
                 }
             }
-            for (fetcher in fetcherJobs) {
-                fetcher.cancel()
+            wakeAll()
+            for (receiver in receiverJobs) {
+                receiver.cancel()
             }
-            for (fetcher in fetcherJobs) {
-                fetcher.join()
+            for (receiver in receiverJobs) {
+                receiver.join()
             }
             if (bufferedToRelease.isNotEmpty()) {
                 releaseMessages(bufferedToRelease)
@@ -623,7 +689,8 @@ internal suspend fun <T> consumeQueue(
             extenderJob?.join()
             ackBatcher.flushAndClose()
             workerScope.cancel()
-            stateChanged.close()
+            wakeMain.close()
+            wakeExtra.close()
             drainDone.close()
         }
     }
