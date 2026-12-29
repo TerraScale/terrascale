@@ -11,6 +11,13 @@ namespace TerraScale.Server.Features.Backups;
 
 public readonly record struct ScheduledBackupTarget(string ProjectId, string DatabaseName, IReadOnlyList<string> Regions);
 
+public enum BackupTurn
+{
+    Skip,
+    Now,
+    AfterOthers,
+}
+
 public readonly record struct BackupScheduleResult(int Created, int Skipped, int Failed, int Pruned)
 {
     public bool UploadsRefused { get; init; }
@@ -33,7 +40,10 @@ public sealed partial class BackupService
         ".tiering-tmp",
     ];
 
-    public async ValueTask<BackupScheduleResult> RunScheduledBackupsAsync(Func<ScheduledBackupTarget, CancellationToken, ValueTask<bool>>? shouldRunTarget, CancellationToken cancellationToken)
+    public async ValueTask<BackupScheduleResult> RunScheduledBackupsAsync(
+        Func<ScheduledBackupTarget, BackupTurn> chooseTurn,
+        Func<ScheduledBackupTarget, CancellationToken, ValueTask<bool>> prepare,
+        CancellationToken cancellationToken)
     {
         var created = 0;
         var skipped = 0;
@@ -42,14 +52,8 @@ public sealed partial class BackupService
         var uploadsRefused = false;
         var now = _timeProvider.GetUtcNow();
         var freshness = _config.ScheduleInterval * 0.9;
-        await foreach (var target in EnumerateScheduleTargetsAsync(() => failed++, cancellationToken))
+        await foreach (var target in OrderTargetsAsync(chooseTurn, prepare, () => skipped++, () => failed++, cancellationToken))
         {
-            if (shouldRunTarget is not null && !await shouldRunTarget(target, cancellationToken))
-            {
-                skipped++;
-                continue;
-            }
-
             BackupInfo? latest = null;
             var targetFailed = false;
             await foreach (var item in EnumerateBackupsAsync(target.ProjectId, target.DatabaseName, Failed, cancellationToken))
@@ -414,6 +418,43 @@ public sealed partial class BackupService
         {
             onFailure(failure.Message);
             return null;
+        }
+    }
+
+    private async IAsyncEnumerable<ScheduledBackupTarget> OrderTargetsAsync(
+        Func<ScheduledBackupTarget, BackupTurn> chooseTurn,
+        Func<ScheduledBackupTarget, CancellationToken, ValueTask<bool>> prepare,
+        Action onSkipped,
+        Action onScanFailure,
+        [System.Runtime.CompilerServices.EnumeratorCancellation] CancellationToken cancellationToken)
+    {
+        var afterOthers = new List<ScheduledBackupTarget>();
+        await foreach (var target in EnumerateScheduleTargetsAsync(onScanFailure, cancellationToken))
+        {
+            switch (chooseTurn(target))
+            {
+                case BackupTurn.Now:
+                    yield return target;
+                    break;
+                case BackupTurn.AfterOthers:
+                    afterOthers.Add(target);
+                    break;
+                case BackupTurn.Skip:
+                    onSkipped();
+                    break;
+            }
+        }
+
+        foreach (var target in afterOthers)
+        {
+            if (await prepare(target, cancellationToken))
+            {
+                yield return target;
+            }
+            else
+            {
+                onSkipped();
+            }
         }
     }
 

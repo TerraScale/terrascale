@@ -111,11 +111,17 @@ public sealed partial class BackupSchedulerWorker(
         try
         {
             var result = await backups.RunScheduledBackupsAsync(
+                target =>
+                {
+                    var turn = EvaluateTarget(target, out var deferred);
+                    retryNeeded |= deferred;
+                    return turn;
+                },
                 async (target, token) =>
                 {
-                    var evaluated = await EvaluateTargetAsync(target, token);
-                    retryNeeded |= evaluated == TargetReadiness.RetryLater;
-                    return evaluated == TargetReadiness.Ready;
+                    var ready = await PrepareTargetAsync(target, token);
+                    retryNeeded |= !ready;
+                    return ready;
                 },
                 stoppingToken);
             if (result.UploadsRefused)
@@ -143,42 +149,42 @@ public sealed partial class BackupSchedulerWorker(
         || discovery is null
         || discovery.GetPeers().All(peer => string.CompareOrdinal(engine.NodeId, peer.Node) < 0);
 
-    private enum TargetReadiness
-    {
-        NotOwner,
-        RetryLater,
-        Ready,
-    }
-
-    private async ValueTask<TargetReadiness> EvaluateTargetAsync(ScheduledBackupTarget target, CancellationToken cancellationToken)
+    private BackupTurn EvaluateTarget(ScheduledBackupTarget target, out bool deferred)
     {
         var ownership = EvaluateOwnership(
             target.Regions,
             engine.NodeId,
             serverConfig?.Region,
             discovery);
-        if (ownership == TargetOwnership.DeferredRegionDegraded)
+        deferred = ownership == TargetOwnership.DeferredRegionDegraded;
+        if (deferred)
         {
             LogRegionDegradedDeferred(logger, target.ProjectId, target.DatabaseName, serverConfig?.Region ?? "local");
-            return TargetReadiness.RetryLater;
         }
 
         if (ownership != TargetOwnership.Owner)
         {
-            return TargetReadiness.NotOwner;
+            return BackupTurn.Skip;
         }
 
+        return coordinator is null || coordinator.HasReadyBackupCopy(SystemStore.ProjectDbKey(target.ProjectId, target.DatabaseName))
+            ? BackupTurn.Now
+            : BackupTurn.AfterOthers;
+    }
+
+    private async ValueTask<bool> PrepareTargetAsync(ScheduledBackupTarget target, CancellationToken cancellationToken)
+    {
         if (coordinator is null)
         {
-            return TargetReadiness.Ready;
+            return true;
         }
 
         var copy = await coordinator.PrepareBackupCopyAsync(SystemStore.ProjectDbKey(target.ProjectId, target.DatabaseName), cancellationToken);
         return copy switch
         {
-            BackupCopyReady => TargetReadiness.Ready,
-            BackupCopyNowhere => TargetReadiness.Ready,
-            BackupCopyUnsettled => TargetReadiness.RetryLater,
+            BackupCopyReady => true,
+            BackupCopyNowhere => true,
+            BackupCopyUnsettled => false,
         };
     }
 

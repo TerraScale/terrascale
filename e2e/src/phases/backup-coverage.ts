@@ -7,13 +7,15 @@ import path from "node:path";
 import { arr, equal, obj, ok, str } from "../assert.ts";
 import { ClusterNode } from "../cluster.ts";
 import type { Context } from "../context.ts";
-import { expectJson, HttpClient } from "../http.ts";
+import { expectJson, HttpClient, type HttpResponse } from "../http.ts";
 import type { Step } from "../runner.ts";
 import { reservePorts, resolveDotnetRoot, resolveServerBinary, serverLimits, startLimitMs } from "../server.ts";
 import { upgradeToPro } from "./files-billing.ts";
 import { directoryOf } from "./tenant-lifecycle.ts";
 
 const delay = (ms: number): Promise<void> => new Promise((resolve) => setTimeout(resolve, ms));
+
+const places = ["fra-1", "gru-1", "sjc-1"] as const;
 
 class Gateway {
   readonly blocked = new Set<string>();
@@ -65,10 +67,14 @@ export async function backupCoveragePhase(_ctx: Context, step: Step): Promise<vo
 }
 
 async function runBackupCoverage(root: string, nodes: ClusterNode[], gateways: Gateway[], step: Step): Promise<void> {
-  const [ownerPort, ownerInternal, otherPort, otherInternal] = (await reservePorts(4)).ports;
-  ok(ownerPort !== undefined && ownerInternal !== undefined && otherPort !== undefined && otherInternal !== undefined, "four reserved ports");
-  const [toOwner, toOther] = await Promise.all([Gateway.start(ownerInternal), Gateway.start(otherInternal)]);
-  gateways.push(toOwner.gateway, toOther.gateway);
+  const { ports } = await reservePorts(places.length * 2);
+  const port = (index: number): number => {
+    const found = ports[index];
+    ok(found !== undefined, `reserved port ${index}`);
+    return found;
+  };
+  const started = await Promise.all(places.map((_, i) => Gateway.start(port(i * 2 + 1))));
+  gateways.push(...started.map(({ gateway }) => gateway));
   const shared = {
     TS_MASTER_KEY: randomBytes(24).toString("hex"),
     TS_PEER_SECRET: randomBytes(24).toString("hex"),
@@ -79,26 +85,24 @@ async function runBackupCoverage(root: string, nodes: ClusterNode[], gateways: G
     TS_TENANCY_AUTHORITY_NODE: "gru-1",
     TS_STRIPE_WEBHOOK_SECRET: serverLimits.stripeWebhookSecret,
     TS_STRIPE_PRICE_PRO: serverLimits.stripeProPriceId,
-    TS_BACKUPS_SCHEDULE_ENABLED: "true",
     TS_BACKUPS_PACE_MS: "0",
   };
-  const regionOf = (name: string): string => name.slice(0, 3);
-  const create = (name: string, port: number, internalPort: number, peer: string, peerPort: number): ClusterNode => {
+  const ownerSchedule = { TS_BACKUPS_SCHEDULE_ENABLED: "false" };
+  const [owner, other, third] = places.map((name, i) => {
     const dataDir = path.join(root, name);
     fs.mkdirSync(dataDir, { recursive: true });
     const peersFile = path.join(root, `${name}-peers.json`);
-    fs.writeFileSync(peersFile, JSON.stringify([
-      { nodeId: name, region: regionOf(name), host: "127.0.0.1", internalHttpPort: internalPort },
-      { nodeId: peer, region: regionOf(peer), host: "127.0.0.1", internalHttpPort: peerPort },
-    ]));
-    const node = new ClusterNode(resolveServerBinary(), resolveDotnetRoot(), { name, region: regionOf(name), port, internalPort, dataDir, env: { ...shared, TS_PEERS_FILE: peersFile, TS_INTERNAL_PORT: String(internalPort) } });
+    fs.writeFileSync(peersFile, JSON.stringify(places.map((nodeId, peer) => ({ nodeId, region: nodeId.slice(0, 3), host: "127.0.0.1", internalHttpPort: peer === i ? port(i * 2 + 1) : started[peer]?.port }))));
+    const internalPort = port(i * 2 + 1);
+    const env = Object.assign(i === 0 ? ownerSchedule : { TS_BACKUPS_SCHEDULE_ENABLED: "false" }, shared, { TS_PEERS_FILE: peersFile, TS_INTERNAL_PORT: String(internalPort) });
+    const node = new ClusterNode(resolveServerBinary(), resolveDotnetRoot(), { name, region: name.slice(0, 3), port: port(i * 2), internalPort, dataDir, env });
     nodes.push(node);
     return node;
-  };
-  const owner = create("fra-1", ownerPort, ownerInternal, "gru-1", toOther.port);
-  const other = create("gru-1", otherPort, otherInternal, "fra-1", toOwner.port);
+  });
+  ok(owner !== undefined && other !== undefined && third !== undefined, "three servers");
   const atOwner = new HttpClient(owner.url);
   const atOther = new HttpClient(other.url);
+  const atThird = new HttpClient(third.url);
   let token = "";
   let base = "";
   let unused = "";
@@ -113,12 +117,20 @@ async function runBackupCoverage(root: string, nodes: ClusterNode[], gateways: G
     files.forEach((file) => fs.rmSync(file));
   };
   const linesAbout = (name: string): string[] => owner.logs.dump().split("\n").filter((line) => line.includes(name) && /backup|Data missing/i.test(line));
+  const retried = async (send: () => Promise<HttpResponse>): Promise<HttpResponse> => {
+    const deadline = Date.now() + 30_000;
+    for (;;) {
+      const answer = await send();
+      if (answer.status !== 503 || !answer.text.includes("replication_catching_up") || Date.now() > deadline) return answer;
+      await delay(150);
+    }
+  };
   const add = async (client: HttpClient, name: string, id: string): Promise<void> => {
-    expectJson(await client.post(`${base}/databases/${name}/collections/notes/documents`, { id, n: 1 }, { token }), 201, `write ${id} to ${name}`);
+    expectJson(await retried(() => client.post(`${base}/databases/${name}/collections/notes/documents`, { id, n: 1 }, { token })), 201, `write ${id} to ${name}`);
   };
   const fill = async (client: HttpClient, name: string): Promise<void> => {
     expectJson(await client.post(`${base}/databases`, { name }, { token }), 201, `create ${name}`);
-    expectJson(await client.post(`${base}/databases/${name}/collections`, { name: "notes", mode: "Schemaless" }, { token }), 201, `create ${name}.notes`);
+    expectJson(await retried(() => client.post(`${base}/databases/${name}/collections`, { name: "notes", mode: "Schemaless" }, { token })), 201, `create ${name}.notes`);
     await add(client, name, "first");
   };
   const has = async (client: HttpClient, name: string, id: string): Promise<boolean> =>
@@ -133,6 +145,7 @@ async function runBackupCoverage(root: string, nodes: ClusterNode[], gateways: G
   const runBackups = async (): Promise<void> => {
     const runs = (): number => owner.logs.dump().split("Scheduled backups finished").length;
     const before = runs();
+    ownerSchedule.TS_BACKUPS_SCHEDULE_ENABLED = "true";
     owner.start();
     await owner.waitReady(startLimitMs);
     await until("the scheduled backups run", () => runs() > before, 60_000);
@@ -154,7 +167,7 @@ async function runBackupCoverage(root: string, nodes: ClusterNode[], gateways: G
     equal(seen, expected, "what the backup run did with each database");
   };
 
-  await step("two servers hold databases in every state a backup can meet", async () => {
+  await step("three servers hold databases in every state a backup can meet", async () => {
     nodes.forEach((node) => node.start());
     await Promise.all(nodes.map((node) => node.waitReady(startLimitMs)));
     const registered = expectJson(await atOwner.post("/auth/register", { email: `backup-${randomBytes(4).toString("hex")}@example.com`, password: "correct-horse-battery-staple", name: "Backup" }), 201, "register");
@@ -163,7 +176,7 @@ async function runBackupCoverage(root: string, nodes: ClusterNode[], gateways: G
     const project = str(expectJson(await atOwner.post("/projects", { name: "backup" }, { token: session }), 201, "create project")["id"], "project id");
     base = `/projects/${project}`;
     token = str(expectJson(await atOwner.post(`${base}/keys`, { name: "backup", scopes: ["read", "write", "admin"] }, { token: session }), 201, "create key")["secret"], "api key");
-    await until("the key reaches the other server", async () => (await atOther.get(`${base}/databases`, { token })).status === 200);
+    await until("the key reaches every server", async () => (await atOther.get(`${base}/databases`, { token })).status === 200 && (await atThird.get(`${base}/databases`, { token })).status === 200);
     const template = { name: "tasks", version: 1, collections: [{ name: "notes", mode: "Schema", fields: [{ name: "n", type: "Text" }] }] };
     expectJson(await atOwner.post(`${base}/schema-templates`, template, { token }), 200, "publish template");
     const types = [{ key: "club", label: "Club", databases: [{ name: "main", template: "tasks", version: 1 }] }];
@@ -171,31 +184,31 @@ async function runBackupCoverage(root: string, nodes: ClusterNode[], gateways: G
     const tenant = str(expectJson(await atOwner.post(`${base}/tenants`, { type: "club", externalId: "club", displayName: "Club" }, { token }), 200, "create tenant")["id"], "tenant id");
     unused = str((await directoryOf(atOwner, project, tenant, token))[0]?.["name"], "tenant database");
     for (const name of ["healthy", "elsewhere", "behind", "lost", "onlydown"]) await fill(atOwner, name);
-    for (const name of ["healthy", "elsewhere", "behind", "lost", "onlydown"]) await until(`${name} reaches the other server`, () => has(atOther, name, "first"));
-    equal(filesOf(owner, unused).length + filesOf(other, unused).length, 0, "the unused database has no file");
+    for (const name of ["healthy", "elsewhere", "behind", "lost", "onlydown"]) await until(`${name} reaches every server`, async () => (await has(atOther, name, "first")) && (await has(atThird, name, "first")));
+    equal(nodes.flatMap((node) => filesOf(node, unused)).length, 0, "the unused database has no file");
   });
 
   await step("each database is saved, named as missing, or passed over in silence when it was never used", async () => {
-    await Promise.all([owner.stop(), other.stop()]);
+    await Promise.all(nodes.map((node) => node.stop()));
     loseFile(owner, "elsewhere");
-    loseFile(owner, "lost");
-    loseFile(other, "lost");
+    nodes.forEach((node) => loseFile(node, "lost"));
     other.start();
-    await other.waitReady(startLimitMs);
+    third.start();
+    await Promise.all([other.waitReady(startLimitMs), third.waitReady(startLimitMs)]);
     expectJson(await atOther.post(`${base}/databases`, { name: "newcomer" }, { token }), 201, "create newcomer");
     await add(atOther, "behind", "second");
-    toOther.gateway.blocked.add("behind");
-    toOwner.gateway.blocked.add("behind");
+    gateways.forEach((gateway) => gateway.blocked.add("behind"));
     await runBackups();
     await expectReports({ unused: "0 saved, quiet", healthy: "1 saved, quiet", elsewhere: "1 saved, quiet", newcomer: "1 saved, quiet", behind: "0 saved, warning", lost: "0 saved, error" });
+    const order = ["newcomer", "elsewhere"].map((name) => owner.logs.dump().indexOf(`_${name} completed`));
+    ok((order[0] ?? 0) < (order[1] ?? 0), "databases that are here are saved before one that has to be copied first");
     ok(await has(atOwner, "elsewhere", "first"), "the copy fetched for the backup holds the data");
   });
 
-  await step("a database that caught up is saved, and one whose only server is down is never taken for an empty one", async () => {
-    toOther.gateway.blocked.clear();
-    toOwner.gateway.blocked.clear();
+  await step("a database that caught up is saved, and one whose other servers are down is never taken for an empty one", async () => {
+    gateways.forEach((gateway) => gateway.blocked.clear());
     await until("the owner catches up", () => has(atOwner, "behind", "second"));
-    await Promise.all([owner.stop(), other.stop()]);
+    await Promise.all(nodes.map((node) => node.stop()));
     loseFile(owner, "onlydown");
     const before = linesAbout(unused).length;
     await runBackups();

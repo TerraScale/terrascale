@@ -12,6 +12,11 @@ public readonly union BackupCopyOutcome(BackupCopyReady, BackupCopyNowhere, Back
 
 public sealed partial class ReplicationCoordinator
 {
+    private const string NotCaughtUp = "this server has not caught up on it from its peers";
+
+    public bool HasReadyBackupCopy(string databaseKey) =>
+        HasBackupSource(databaseKey) && CheckReadGate(databaseKey) is GateOpen;
+
     public async ValueTask<BackupCopyOutcome> PrepareBackupCopyAsync(string databaseKey, CancellationToken cancellationToken)
     {
         var outcome = await FindBackupCopyAsync(databaseKey, cancellationToken);
@@ -33,9 +38,9 @@ public sealed partial class ReplicationCoordinator
 
         if (HasBackupSource(databaseKey))
         {
-            return CheckReadGate(databaseKey) is GateOpen
+            return HasReadyBackupCopy(databaseKey)
                 ? new BackupCopyReady(databaseKey)
-                : await CatchUpForBackupAsync(databaseKey, "this server has not caught up on it from its peers", cancellationToken);
+                : await CatchUpForBackupAsync(databaseKey, NotCaughtUp, cancellationToken);
         }
 
         var recorded = await CheckRecordedAsync(databaseKey, cancellationToken);
@@ -95,16 +100,29 @@ public sealed partial class ReplicationCoordinator
     {
         try
         {
-            await SharedCatchUp(databaseKey).WaitAsync(CatchUpBound, _timeProvider, cancellationToken);
+            await FetchAndCompareAsync(databaseKey).WaitAsync(CatchUpBound, _timeProvider, cancellationToken);
+        }
+        catch (TimeoutException)
+        {
+            return new BackupCopyUnsettled(databaseKey, $"fetching it from its peers takes longer than {CatchUpBound.TotalSeconds:0} seconds and goes on in the background");
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
         {
-            return new BackupCopyUnsettled(databaseKey, $"{reason} ({ex.GetType().Name})");
+            return new BackupCopyUnsettled(databaseKey, $"fetching it from its peers failed: {ex.GetType().Name}");
         }
 
-        return HasBackupSource(databaseKey) && CheckReadGate(databaseKey) is GateOpen
+        return HasReadyBackupCopy(databaseKey)
             ? new BackupCopyReady(databaseKey)
-            : new BackupCopyUnsettled(databaseKey, reason);
+            : new BackupCopyUnsettled(databaseKey, HasBackupSource(databaseKey) ? NotCaughtUp : reason);
+    }
+
+    private async Task FetchAndCompareAsync(string databaseKey)
+    {
+        await SharedCatchUp(databaseKey);
+        if (HasBackupSource(databaseKey) && !HasReadyBackupCopy(databaseKey))
+        {
+            await SharedCatchUp(databaseKey);
+        }
     }
 
     private bool HasBackupSource(string databaseKey) =>
