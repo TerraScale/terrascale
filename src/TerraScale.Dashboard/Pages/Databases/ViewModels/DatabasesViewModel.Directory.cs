@@ -44,21 +44,22 @@ public sealed partial class DatabasesViewModel
         DashboardTones.Info,
         ApiErrorCodes.ValidationError);
 
-    private static async Task<DirectoryResolution> ResolveAsync(
+    private async Task<DirectoryResolution> ResolveAsync(
         TerraScaleClient sdk,
         string projectId,
         WorkspaceView view,
         DatabasesQuery query,
         bool interactive,
+        DateTimeOffset now,
         CancellationToken cancellationToken)
     {
         if (query.Database.Length > 0)
         {
             return await LookupAsync(sdk, projectId, query.Database, cancellationToken) switch
             {
-                DatabaseLookupFound found => await OpenAsync(sdk, projectId, query, found.Info, null, interactive, cancellationToken),
-                DatabaseLookupMissing => await DirectoryAsync(sdk, projectId, view, query.Directory(), interactive, cancellationToken) with { Notice = StaleDatabase },
-                ApiFailure failure => await DirectoryAsync(sdk, projectId, view, query.Directory(), interactive, cancellationToken) with
+                DatabaseLookupFound found => await OpenAsync(sdk, projectId, query, found.Info, null, interactive, now, cancellationToken),
+                DatabaseLookupMissing => await DirectoryAsync(sdk, projectId, view, query.Directory(), interactive, now, cancellationToken) with { Notice = StaleDatabase },
+                ApiFailure failure => await DirectoryAsync(sdk, projectId, view, query.Directory(), interactive, now, cancellationToken) with
                 {
                     Effective = query,
                     Error = DashboardErrorMapper.Map(failure),
@@ -66,15 +67,16 @@ public sealed partial class DatabasesViewModel
             };
         }
 
-        return await DirectoryAsync(sdk, projectId, view, query, interactive, cancellationToken);
+        return await DirectoryAsync(sdk, projectId, view, query, interactive, now, cancellationToken);
     }
 
-    private static async Task<DirectoryResolution> DirectoryAsync(
+    private async Task<DirectoryResolution> DirectoryAsync(
         TerraScaleClient sdk,
         string projectId,
         WorkspaceView view,
         DatabasesQuery query,
         bool interactive,
+        DateTimeOffset now,
         CancellationToken cancellationToken)
     {
         if (query.View == DatabasesViews.Schemas)
@@ -85,7 +87,7 @@ public sealed partial class DatabasesViewModel
 
         if (query.View == DatabasesViews.Tenants && query.Tenant.Length > 0)
         {
-            return await TenantAsync(sdk, projectId, query, interactive, cancellationToken);
+            return await TenantAsync(sdk, projectId, query, interactive, now, cancellationToken);
         }
 
         if (query.View == DatabasesViews.Tenants && query.AcrossTenants)
@@ -166,7 +168,7 @@ public sealed partial class DatabasesViewModel
         return new DirectoryResolution(TenantsOf(first), query with { Tenant = string.Empty }, null, null);
     }
 
-    private static async Task<DirectoryResolution> TenantAsync(TerraScaleClient sdk, string projectId, DatabasesQuery query, bool interactive, CancellationToken cancellationToken)
+    private async Task<DirectoryResolution> TenantAsync(TerraScaleClient sdk, string projectId, DatabasesQuery query, bool interactive, DateTimeOffset now, CancellationToken cancellationToken)
     {
         var tenancy = sdk.Tenancy(projectId);
         var tenantTask = tenancy.GetTenantAsync(query.Tenant, cancellationToken);
@@ -178,7 +180,7 @@ public sealed partial class DatabasesViewModel
         return tenantOutcome switch
         {
             TenantInfo tenant when !query.Overview && page.Error is null && page.Rows.Count == 1 && page.NextCursor is null && query.Search.Length == 0 && query.IsFirstPage =>
-                await OpenAsync(sdk, projectId, effective, page.Rows[0].Info, new TenantContext(tenant, false, templates), interactive, cancellationToken),
+                await OpenAsync(sdk, projectId, effective, page.Rows[0].Info, new TenantContext(tenant, false, templates), interactive, now, cancellationToken),
             TenantInfo tenant => new DirectoryResolution(new TenantDatabases(tenant, page, templates), effective, notice, null),
             ApiFailure { StatusCode: StatusCodes.Status404NotFound } => await TenantListAsync(sdk, projectId, query with { Tenant = string.Empty, Search = string.Empty, Cursor = string.Empty, Overview = false }, cancellationToken) with { Notice = StaleTenant },
             ApiFailure failure => await TenantListAsync(sdk, projectId, query with { Tenant = string.Empty, Overview = false }, cancellationToken) with
@@ -191,16 +193,17 @@ public sealed partial class DatabasesViewModel
 
     private sealed record TenantContext(TenantInfo Tenant, bool HasSiblings, IReadOnlyList<SchemaTemplateInfo> Templates);
 
-    private static async Task<DirectoryResolution> OpenAsync(
+    private async Task<DirectoryResolution> OpenAsync(
         TerraScaleClient sdk,
         string projectId,
         DatabasesQuery query,
         DatabaseInfo info,
         TenantContext? known,
         bool interactive,
+        DateTimeOffset now,
         CancellationToken cancellationToken)
     {
-        var detailTask = DetailAsync(sdk, projectId, info.Name, query.Collection, query.Range, cancellationToken);
+        var detailTask = DetailAsync(sdk, projectId, info.Name, query.Collection, query.Range, now, cancellationToken);
         var recentTask = interactive ? RecordRecentAsync(sdk, projectId, info.Name, cancellationToken) : null;
         var context = info.Tenant is { } binding
             ? known ?? await TenantContextAsync(sdk, projectId, binding.TenantId, cancellationToken)

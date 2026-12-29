@@ -1,3 +1,4 @@
+using NATS.Client.Core;
 using TerraScale.Server.Features.Analytics;
 using TerraScale.Server.Features.Mcp;
 using TerraScale.Server.Features.ContainerDeployments;
@@ -78,6 +79,14 @@ var builder = WebApplication.CreateBuilder(new WebApplicationOptions
 builder.AddTerraScaleHost(config, security);
 builder.AddTerraScaleTelemetry(config, trustedProxies);
 
+if (ServerConfig.ReadSecret(["TS_NATS_URL"], ["TS_NATS_URL_FILE"]) is { Length: > 0 } broker)
+{
+    var options = RegionalBrokers.Configure(broker, config.Region);
+    builder.Services.AddSingleton<INatsConnection>(_ => new NatsConnection(options));
+}
+builder.Services.AddTerraScaleQueues();
+builder.Services.AddTerraScaleChannels();
+
 builder.Services
     .AddTerraScaleCore(config, security, productionConfig)
     .AddSingleton<StalledWorkWatchdog>()
@@ -129,7 +138,7 @@ app.MapFallback(static (HttpContext context) =>
             StatusCodes.Status404NotFound);
     }
 
-    return RequestAuth.ErrorResult(StatusCodes.Status404NotFound, "not_found", "The requested resource was not found.");
+    return RequestAuth.UnknownRouteResult();
 }).ExcludeFromDescription();
 app.RequireEndpointNames();
 

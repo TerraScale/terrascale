@@ -117,7 +117,11 @@ public sealed partial class ReplicationCoordinator
         new($"Database '{databaseKey}' has a pending restore tie adoption.");
 
     private ChangeIndexPage KeyAnswer(ChangeIndexRow? row) =>
-        new(_config.NodeId, _index.Incarnation, _index.DurableGeneration, row is null ? [] : [row], false) { Certain = true };
+        new(_config.NodeId, _index.Incarnation, _index.DurableGeneration, row is null ? [] : [row], false)
+        {
+            Certain = true,
+            Ready = IsQueueNodeReady,
+        };
 
     public bool TryGetPushSummary(string databaseKey, ApplyRemoteBatchResult result, out long lastSeq, out long maxHlc)
     {

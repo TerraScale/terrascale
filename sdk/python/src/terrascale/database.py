@@ -14,8 +14,20 @@ from .models import (
     TransactionResponse,
 )
 from .paths import append_segment, append_static, scoped_path
+from .queue import AsyncQueueHandle, QueueHandle
+from .queue_models import MAX_QUEUE_LIST_LIMIT, QueueListPage, check_int_range
 from .transaction import AsyncTransactionBuilder, TransactionBuilder
 from .transport import AsyncTransport, RequestOptions, SyncTransport
+
+
+def _queue_list_query(limit: int | None, cursor: str | None) -> dict[str, str | None] | None:
+    check_int_range("limit", limit, 1, MAX_QUEUE_LIST_LIMIT)
+    if limit is None and not cursor:
+        return None
+    return {
+        "limit": str(limit) if limit is not None else None,
+        "cursor": cursor if cursor else None,
+    }
 
 
 def _unwrap_items(raw: Any) -> list[dict[str, Any]]:
@@ -51,6 +63,7 @@ class DatabaseClient:
         self.name = name
         self._base_path = scoped_path(self.project_id or None, "databases", name)
         self._collections_path = append_static(self._base_path, "/collections")
+        self._queues_path = append_static(self._base_path, "/queues")
         self._transactions_path = append_static(self._base_path, "/transactions")
 
     @property
@@ -59,6 +72,19 @@ class DatabaseClient:
 
     def collection(self, name: str) -> CollectionHandle:
         return CollectionHandle(self._transport, self.project_id or None, self.name, name)
+
+    def queue(self, name: str) -> QueueHandle:
+        return QueueHandle(self._transport, self._queues_path, name)
+
+    def list_queues(
+        self,
+        *,
+        limit: int | None = None,
+        cursor: str | None = None,
+        options: RequestOptions | None = None,
+    ) -> QueueListPage:
+        raw = self._transport.json("GET", self._queues_path, query=_queue_list_query(limit, cursor), options=options)
+        return QueueListPage.from_dict(raw)
 
     def get(self, options: RequestOptions | None = None) -> DatabaseDetails:
         raw = self._transport.json("GET", self._base_path, options=options)
@@ -122,6 +148,7 @@ class AsyncDatabaseClient:
         self.name = name
         self._base_path = scoped_path(self.project_id or None, "databases", name)
         self._collections_path = append_static(self._base_path, "/collections")
+        self._queues_path = append_static(self._base_path, "/queues")
         self._transactions_path = append_static(self._base_path, "/transactions")
 
     @property
@@ -130,6 +157,19 @@ class AsyncDatabaseClient:
 
     def collection(self, name: str) -> AsyncCollectionHandle:
         return AsyncCollectionHandle(self._transport, self.project_id or None, self.name, name)
+
+    def queue(self, name: str) -> AsyncQueueHandle:
+        return AsyncQueueHandle(self._transport, self._queues_path, name)
+
+    async def list_queues(
+        self,
+        *,
+        limit: int | None = None,
+        cursor: str | None = None,
+        options: RequestOptions | None = None,
+    ) -> QueueListPage:
+        raw = await self._transport.json("GET", self._queues_path, query=_queue_list_query(limit, cursor), options=options)
+        return QueueListPage.from_dict(raw)
 
     async def get(self, options: RequestOptions | None = None) -> DatabaseDetails:
         raw = await self._transport.json("GET", self._base_path, options=options)

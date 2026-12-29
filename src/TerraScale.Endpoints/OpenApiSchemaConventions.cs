@@ -64,6 +64,25 @@ internal static class OpenApiSchemaConventions
             schema.Examples ??= [JsonNode.Parse(example)!];
         }
 
+        switch (OwnName(typeInfo.Type))
+        {
+            case "QueueDelivery":
+                schema.Required?.Remove("group");
+                break;
+            case "QueueMessageInfo":
+                schema.Required?.Remove("group");
+                schema.Required?.Remove("dueAt");
+                schema.Required?.Remove("expiresAt");
+                schema.Required?.Remove("lastError");
+                schema.Required?.Remove("deadReason");
+                break;
+            case "QueueStats":
+                schema.Required?.Remove("oldestReadyAt");
+                schema.Required?.Remove("oldestExpiredLeaseAt");
+                schema.Required?.Remove("lastReceivedAt");
+                break;
+        }
+
         if (context.JsonPropertyInfo is { Name: BulkInsertDocuments } property && OwnName(property.DeclaringType) is BulkInsertRequest)
         {
             schema.Items = new OpenApiSchema

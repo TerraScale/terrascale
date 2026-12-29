@@ -3,21 +3,18 @@ from __future__ import annotations
 import asyncio
 import copy
 import json
-import random
-import re
 import time
 from collections.abc import AsyncIterator, Iterator, Mapping
 from contextlib import asynccontextmanager, contextmanager
-from dataclasses import dataclass, replace
+from dataclasses import replace
 from typing import Any
-from urllib.parse import quote, urlparse
+from urllib.parse import quote
 
 import httpx
 
 from .cache import (
     AFFINITY_HEADER,
     BOOKMARK_HEADER,
-    DEFAULT_BOOKMARK_TTL_SECONDS,
     READ_TOKEN_HEADER,
     REGIONS_HEADER,
     AffinityState,
@@ -33,164 +30,36 @@ from .cache import (
     is_inferred_project_path,
 )
 from .errors import (
-    MAX_RETRY_AFTER_SECONDS,
     REQUEST_ID_HEADER,
     TerraScaleError,
     http_error_from_response,
     judge_retry,
 )
 from .models import ReadCacheInfo
-from .paths import append_query, trim_trailing_slashes
-
-DEFAULT_TIMEOUT_SECONDS = 30.0
-DEFAULT_MAX_ATTEMPTS = 3
-_BASE_DELAY_SECONDS = 0.1
-_MAX_DELAY_SECONDS = 2.0
-STREAM_READ_TIMEOUT_SECONDS = 60.0
-
-_HEADER_NAME_RE = re.compile(r"^[!#$%&'*+.^_`|~0-9A-Za-z-]+$")
-_BAD_HEADER_VALUE_RE = re.compile(r"[^\t\x20-\x7e\x80-\xff]")
-_UNSAFE_METHODS: frozenset[str] = frozenset({"POST", "PUT", "PATCH", "DELETE"})
-_READ_ONLY_POST_SUFFIXES: tuple[str, ...] = (
-    "/query",
-    "/search",
-    "/vector-search",
-    "/aggregate",
-    "/count",
-    "/database-directory/resolve",
-    "/invites/preview",
+from .paths import append_query
+from .transport_helpers import (
+    DEFAULT_MAX_ATTEMPTS,
+    DEFAULT_TIMEOUT_SECONDS,
+    STREAM_READ_TIMEOUT_SECONDS,
+    PreparedCall,
+    RequestOptions,
+    TransportConfig,
+    is_cacheable_response as _is_cacheable_response,
+    is_mutating_call as _is_mutating_call,
+    is_pin_fallback_error as _is_pin_fallback_error,
+    normalize_headers as _normalize_headers,
+    parse_json_bytes as _parse_json_bytes,
+    redirect_error as _redirect_error,
+    retry_delay_seconds as _retry_delay_seconds,
+    validate_base_url as _validate_base_url,
+    validate_header_value as _validate_header_value,
+    handle_fast_post_response as _handle_fast_post_response,
+    fast_post_error_delay as _fast_post_error_delay,
+    fast_post_exception as _fast_post_exception,
 )
 
 
-def _is_read_only_post_path(path: str) -> bool:
-    route = path.split("?", 1)[0]
-    return any(route.endswith(suffix) for suffix in _READ_ONLY_POST_SUFFIXES)
-
-
-def _is_mutating_call(method: str, path: str) -> bool:
-    if method not in _UNSAFE_METHODS:
-        return False
-    return not (method == "POST" and _is_read_only_post_path(path))
-
-
-def _redirect_error(path: str, response: httpx.Response) -> TerraScaleError | None:
-    if response.status_code not in (301, 302, 303, 307, 308):
-        return None
-    message = "This address redirects to another address. Use the final address as the base URL."
-    try:
-        target = response.url.join(response.headers["location"])
-        if target.host:
-            landing = target.raw_path.decode("ascii").split("?", 1)[0]
-            route = path.split("?", 1)[0]
-            prefix = landing[: -len(route)] if landing.endswith(route) else ""
-            message = f"This address redirects to {target.scheme}://{target.netloc.decode('ascii')}{prefix}. Use that as the base URL."
-    except (KeyError, ValueError, httpx.InvalidURL):
-        pass
-    return TerraScaleError("http", "redirected", message, status=response.status_code)
-
-
-@dataclass(frozen=True)
-class RequestOptions:
-    timeout: float | None = None
-    max_attempts: int | None = None
-    headers: Mapping[str, str] | None = None
-    bypass_cache: bool = False
-
-
-@dataclass(frozen=True)
-class TransportConfig:
-    base_url: str
-    api_key: str | None = None
-    token: str | None = None
-    timeout: float | None = DEFAULT_TIMEOUT_SECONDS
-    max_attempts: int = DEFAULT_MAX_ATTEMPTS
-    forward_bookmarks: bool = True
-    bookmark_ttl: float = DEFAULT_BOOKMARK_TTL_SECONDS
-    etag_cache_size: int = 256
-    headers: Mapping[str, str] | None = None
-    region_urls: Mapping[str, str] | None = None
-
-
-@dataclass
-class PreparedCall:
-    method: str
-    path: str
-    path_with_query: str
-    scope: str
-    db_key: str | None
-    read_project_key: str | None
-    inferred_project: bool
-    idempotent: bool
-    auth_override: bool
-    has_bookmark: bool
-    bypass_cache: bool
-    headers: dict[str, str]
-    body_bytes: bytes | None
-    timeout: float | None
-    max_attempts: int
-    revision: int
-
-
-def _validate_base_url(base_url: str) -> str:
-    if not isinstance(base_url, str) or not base_url.strip():
-        raise TerraScaleError("invalid", "invalid_request", "base_url must be a non-empty HTTP(S) URL.")
-    parsed = urlparse(base_url.strip())
-    if parsed.scheme not in ("http", "https") or not parsed.netloc:
-        raise TerraScaleError("invalid", "invalid_request", "base_url must be a valid http:// or https:// URL.")
-    return trim_trailing_slashes(base_url.strip())
-
-
-def _validate_header_value(value: str) -> bool:
-    return not bool(_BAD_HEADER_VALUE_RE.search(value))
-
-
-def _normalize_headers(headers: Mapping[str, str] | None) -> dict[str, str]:
-    out: dict[str, str] = {}
-    if not headers:
-        return out
-    for raw_name, raw_value in headers.items():
-        name = str(raw_name).lower()
-        value = str(raw_value)
-        if not _HEADER_NAME_RE.match(name) or not _validate_header_value(value):
-            raise TerraScaleError(
-                "invalid",
-                "invalid_request",
-                f"Header {raw_name!r} has an invalid HTTP name or value; the request was not sent.",
-            )
-        out[name] = value
-    return out
-
-
-def _retry_delay_seconds(error: TerraScaleError, attempt: int) -> float | None:
-    if error.retry_after_seconds is not None:
-        if error.retry_after_seconds > MAX_RETRY_AFTER_SECONDS:
-            return None
-        return error.retry_after_seconds
-    cap: float = min(_MAX_DELAY_SECONDS, _BASE_DELAY_SECONDS * (2 ** min(attempt - 1, 16)))
-    return random.random() * cap
-
-
-def _is_pin_fallback_error(error: TerraScaleError) -> bool:
-    return error.kind in ("network", "timeout") or (error.kind == "http" and error.status is not None and error.status >= 500)
-
-
-def _is_cacheable_response(response: httpx.Response) -> bool:
-    if response.status_code != 200:
-        return False
-    etag = response.headers.get("etag")
-    if not etag:
-        return False
-    cache_control = response.headers.get("cache-control", "").lower()
-    return "no-store" not in cache_control
-
-
-def _parse_json_bytes(raw: bytes, status: int) -> Any:
-    if not raw or not raw.strip():
-        raise TerraScaleError("parse", "empty_response", "Expected a JSON response body but the body was empty.", status=status)
-    try:
-        return json.loads(raw.decode("utf-8"))
-    except (ValueError, UnicodeDecodeError) as exc:
-        raise TerraScaleError("parse", "invalid_json", f"Failed to parse JSON response: {exc}", status=status) from exc
+_EMPTY_CACHE_INFO = ReadCacheInfo()
 
 
 class TransportState:
@@ -211,6 +80,106 @@ class TransportState:
         self.session_revision = 1
         self.auth_epoch = 0
         self.last_read_cache_info: ReadCacheInfo | None = None
+        self._cached_bearer_source: str | None = None
+        self._cached_bearer_header: str | None = None
+        self._has_default_auth = "authorization" in self.default_headers
+        self._has_default_bookmark = BOOKMARK_HEADER in self.default_headers
+        self._has_default_affinity = AFFINITY_HEADER in self.default_headers
+        self._base_post_headers = dict(self.default_headers)
+        self._base_post_headers.setdefault("accept", "application/json")
+        self._base_post_headers["content-type"] = "application/json"
+        self._cached_fast_headers: httpx.Headers | None = None
+        self._cached_fast_headers_bearer: str | None = None
+        self._url_cache: dict[str, httpx.URL] = {}
+
+    def fast_post_headers(self, scope: str) -> httpx.Headers | dict[str, str] | None:
+        if self._has_default_auth or self._has_default_bookmark or self._has_default_affinity:
+            return None
+        bearer = self._bearer_header()
+        if bearer is None:
+            return None
+        bookmark = self.bookmarks.for_scope(scope) if self.forward_bookmarks else None
+        affinity = self.affinity.value
+        if bookmark is None and affinity is None:
+            if self._cached_fast_headers is None or self._cached_fast_headers_bearer != bearer:
+                self._cached_fast_headers = httpx.Headers({**self._base_post_headers, "authorization": bearer})
+                self._cached_fast_headers_bearer = bearer
+            return self._cached_fast_headers
+        headers = {**self._base_post_headers, "authorization": bearer}
+        if bookmark is not None:
+            headers[BOOKMARK_HEADER] = bookmark
+        if affinity is not None:
+            headers[AFFINITY_HEADER] = affinity
+        return headers
+
+    def cached_url(self, url: str) -> httpx.URL:
+        cached = self._url_cache.get(url)
+        if cached is None:
+            cached = httpx.URL(url)
+            if len(self._url_cache) < 512:
+                self._url_cache[url] = cached
+        return cached
+
+    def _bearer_header(self) -> str | None:
+        if self.token is not None:
+            if self.token == "":
+                raise TerraScaleError("invalid", "empty_token", "The supplied token is empty; the request was not sent.")
+            bearer = self.token
+        elif self.api_key:
+            bearer = self.api_key
+        else:
+            return None
+        if bearer == self._cached_bearer_source and self._cached_bearer_header is not None:
+            return self._cached_bearer_header
+        if not _validate_header_value(bearer):
+            raise TerraScaleError("invalid", "invalid_request", "The token or API key is not a valid HTTP header value; the request was not sent.")
+        header = f"Bearer {bearer}"
+        self._cached_bearer_source = bearer
+        self._cached_bearer_header = header
+        return header
+
+    def prepare_fast_post(
+        self,
+        path: str,
+        scope: str,
+        db_key: str,
+        body_bytes: bytes,
+        *,
+        idempotent: bool,
+        options: RequestOptions | None,
+    ) -> PreparedCall:
+        if options is not None and options.headers:
+            return self.prepare("POST", path, body_bytes=body_bytes, idempotent=idempotent, options=options)
+        headers = dict(self._base_post_headers)
+        bookmark: str | None = None
+        if self.forward_bookmarks and not self._has_default_bookmark:
+            bookmark = self.bookmarks.for_scope(scope)
+            if bookmark is not None:
+                headers[BOOKMARK_HEADER] = bookmark
+        if not self._has_default_affinity:
+            affinity = self.affinity.value
+            if affinity is not None:
+                headers[AFFINITY_HEADER] = affinity
+        eff_timeout = self.timeout if (options is None or options.timeout is None) else options.timeout
+        eff_attempts = self.max_attempts if (options is None or options.max_attempts is None) else max(1, int(options.max_attempts))
+        return PreparedCall(
+            method="POST",
+            path=path,
+            path_with_query=path,
+            scope=scope,
+            db_key=db_key,
+            read_project_key=None,
+            inferred_project=False,
+            idempotent=idempotent,
+            auth_override=self._has_default_auth,
+            has_bookmark=bookmark is not None or self._has_default_bookmark,
+            bypass_cache=True,
+            headers=headers,
+            body_bytes=body_bytes,
+            timeout=eff_timeout,
+            max_attempts=eff_attempts,
+            revision=self.session_revision,
+        )
 
     @property
     def bookmark(self) -> str | None:
@@ -231,6 +200,8 @@ class TransportState:
             self.read_tokens.clear()
         self.auth_epoch += 1
         self.token = token
+        self._cached_bearer_source = None
+        self._cached_bearer_header = None
 
     def clear_read_cache(self) -> None:
         self.etag_cache.clear()
@@ -243,6 +214,7 @@ class TransportState:
         *,
         query: Mapping[str, str | None] | None = None,
         json_body: Any = None,
+        body_bytes: bytes | None = None,
         idempotent: bool | None = None,
         options: RequestOptions | None = None,
     ) -> PreparedCall:
@@ -267,10 +239,12 @@ class TransportState:
                     auth_override = True
                 if key == BOOKMARK_HEADER:
                     has_bookmark = bool(value)
-        body_bytes: bytes | None = None
-        if json_body is not None:
+        payload_bytes: bytes | None = body_bytes
+        if payload_bytes is not None:
+            headers["content-type"] = "application/json"
+        elif json_body is not None:
             try:
-                body_bytes = json.dumps(json_body, separators=(",", ":"), ensure_ascii=False, allow_nan=False).encode("utf-8")
+                payload_bytes = json.dumps(json_body, separators=(",", ":"), ensure_ascii=False, allow_nan=False).encode("utf-8")
             except (TypeError, ValueError) as exc:
                 raise TerraScaleError("invalid", "invalid_request", f"Failed to serialize JSON request body: {exc}") from exc
             headers["content-type"] = "application/json"
@@ -295,7 +269,7 @@ class TransportState:
             has_bookmark=has_bookmark,
             bypass_cache=bypass_cache,
             headers=headers,
-            body_bytes=body_bytes,
+            body_bytes=payload_bytes,
             timeout=eff_timeout,
             max_attempts=eff_attempts,
             revision=self.session_revision,
@@ -312,25 +286,21 @@ class TransportState:
         origin = pinned_origin or self.root
         url = f"{origin}{call.path_with_query}"
         used_edge_token: str | None = None
-        bearer: str | None = None
+        bearer_header: str | None = None
         if not edge_token_failed and call.read_project_key is not None:
             cached_token = self.read_tokens.get(call.read_project_key)
             if cached_token is not None:
-                bearer = used_edge_token = cached_token.token
+                used_edge_token = cached_token.token
+                if not _validate_header_value(used_edge_token):
+                    raise TerraScaleError("invalid", "invalid_request", "The token or API key is not a valid HTTP header value; the request was not sent.")
+                bearer_header = f"Bearer {used_edge_token}"
                 if call.inferred_project:
                     url = f"{origin}/projects/{quote(cached_token.project_id, safe='')}{call.path_with_query}"
         if used_edge_token is None:
-            if self.token is not None:
-                if self.token == "":
-                    raise TerraScaleError("invalid", "empty_token", "The supplied token is empty; the request was not sent.")
-                bearer = self.token
-            elif self.api_key:
-                bearer = self.api_key
-        if bearer is not None and not _validate_header_value(bearer):
-            raise TerraScaleError("invalid", "invalid_request", "The token or API key is not a valid HTTP header value; the request was not sent.")
-        req_headers = dict(call.headers)
-        if not call.auth_override and bearer is not None:
-            req_headers["authorization"] = f"Bearer {bearer}"
+            bearer_header = self._bearer_header()
+        req_headers = call.headers if (call.auth_override and call.method == "POST" and call.bypass_cache) else dict(call.headers)
+        if not call.auth_override and bearer_header is not None:
+            req_headers["authorization"] = bearer_header
         cached_entry: CachedETagEntry | None = None
         if (
             call.method == "GET"
@@ -403,11 +373,13 @@ class TransportState:
 
         raw_bytes = response.content
         parsed = _parse_json_bytes(raw_bytes, response.status_code)
+        if call.method != "GET":
+            return parsed, _EMPTY_CACHE_INFO
         etag = response.headers.get("etag")
         cache_control = response.headers.get("cache-control")
         cdn_cache_control = response.headers.get("cloudflare-cdn-cache-control")
         cache_tag = response.headers.get("cache-tag")
-        if call.method == "GET" and call.revision == self.session_revision:
+        if call.revision == self.session_revision:
             if _is_cacheable_response(response) and etag:
                 self.etag_cache.put(
                     call.revision,
@@ -433,8 +405,7 @@ class TransportState:
             from_cache=False,
             request_id=req_id,
         )
-        if call.method == "GET":
-            self.last_read_cache_info = info
+        self.last_read_cache_info = info
         return parsed, info
 
     def prepare_stream(self, path: str, json_body: Any, options: RequestOptions | None) -> PreparedCall:
@@ -507,6 +478,7 @@ class SyncTransport:
         *,
         query: Mapping[str, str | None] | None = None,
         json_body: Any = None,
+        body_bytes: bytes | None = None,
         idempotent: bool | None = None,
         options: RequestOptions | None = None,
     ) -> Any:
@@ -515,10 +487,50 @@ class SyncTransport:
             path,
             query=query,
             json_body=json_body,
+            body_bytes=body_bytes,
             idempotent=idempotent,
             options=options,
         )
         return data
+
+    def fast_post(
+        self,
+        path: str,
+        scope: str,
+        db_key: str,
+        body_bytes: bytes,
+        *,
+        idempotent: bool = False,
+        options: RequestOptions | None = None,
+    ) -> Any:
+        initial_attempt = 1
+        if options is None and self.state.region_hints.get(db_key) is None:
+            fast = self.state.fast_post_headers(scope)
+            if fast is not None:
+                if self.state.etag_cache.enabled:
+                    self.state.etag_cache.clear()
+                url = self.state.cached_url(f"{self.state.root}{path}")
+                delay: float | None = None
+                try:
+                    response = self._client.post(url, headers=fast, content=body_bytes, timeout=self.state.timeout, follow_redirects=False)
+                except httpx.HTTPError as exc:
+                    delay = _fast_post_exception(self.state, exc, idempotent=idempotent, judge_retry_fn=judge_retry)
+                else:
+                    ok, payload = _handle_fast_post_response(
+                        self.state, path, scope, db_key, response, idempotent=idempotent,
+                        bookmark_header=BOOKMARK_HEADER, affinity_header=AFFINITY_HEADER, regions_header=REGIONS_HEADER,
+                        http_error_fn=http_error_from_response, judge_retry_fn=judge_retry,
+                    )
+                    if ok:
+                        return payload
+                    delay = _fast_post_error_delay(payload)
+                if delay:
+                    time.sleep(delay)
+                initial_attempt = 2
+        call = self.state.prepare_fast_post(path, scope, db_key, body_bytes, idempotent=idempotent, options=options)
+        if self.state.etag_cache.enabled:
+            self.state.etag_cache.clear()
+        return self._send_prepared(call, initial_attempt)[0]
 
     def json_with_cache(
         self,
@@ -527,6 +539,7 @@ class SyncTransport:
         *,
         query: Mapping[str, str | None] | None = None,
         json_body: Any = None,
+        body_bytes: bytes | None = None,
         idempotent: bool | None = None,
         options: RequestOptions | None = None,
     ) -> tuple[Any, ReadCacheInfo]:
@@ -535,14 +548,18 @@ class SyncTransport:
             path,
             query=query,
             json_body=json_body,
+            body_bytes=body_bytes,
             idempotent=idempotent,
             options=options,
         )
         if _is_mutating_call(call.method, call.path):
             self.state.etag_cache.clear()
+        return self._send_prepared(call)
+
+    def _send_prepared(self, call: PreparedCall, initial_attempt: int = 1) -> tuple[Any, ReadCacheInfo]:
         edge_token_failed = False
         pin_fallback = False
-        attempt = 1
+        attempt = initial_attempt
         while True:
             auth_epoch = self.state.auth_epoch
             pinned_before = None if (pin_fallback or call.db_key is None) else self.state.region_hints.get(call.db_key)
@@ -555,7 +572,7 @@ class SyncTransport:
             try:
                 response = self._client.request(
                     call.method,
-                    url,
+                    self.state.cached_url(url),
                     headers=req_headers,
                     content=call.body_bytes,
                     timeout=call.timeout,
@@ -629,6 +646,7 @@ class AsyncTransport:
         *,
         query: Mapping[str, str | None] | None = None,
         json_body: Any = None,
+        body_bytes: bytes | None = None,
         idempotent: bool | None = None,
         options: RequestOptions | None = None,
     ) -> Any:
@@ -637,10 +655,52 @@ class AsyncTransport:
             path,
             query=query,
             json_body=json_body,
+            body_bytes=body_bytes,
             idempotent=idempotent,
             options=options,
         )
         return data
+
+    async def fast_post(
+        self,
+        path: str,
+        scope: str,
+        db_key: str,
+        body_bytes: bytes,
+        *,
+        idempotent: bool = False,
+        options: RequestOptions | None = None,
+    ) -> Any:
+        initial_attempt = 1
+        if options is None and self.state.region_hints.get(db_key) is None:
+            fast = self.state.fast_post_headers(scope)
+            if fast is not None:
+                if self.state.etag_cache.enabled:
+                    self.state.etag_cache.clear()
+                self.state.in_flight.clear()
+                url = self.state.cached_url(f"{self.state.root}{path}")
+                delay: float | None = None
+                try:
+                    response = await self._client.post(url, headers=fast, content=body_bytes, timeout=self.state.timeout, follow_redirects=False)
+                except httpx.HTTPError as exc:
+                    delay = _fast_post_exception(self.state, exc, idempotent=idempotent, judge_retry_fn=judge_retry)
+                else:
+                    ok, payload = _handle_fast_post_response(
+                        self.state, path, scope, db_key, response, idempotent=idempotent,
+                        bookmark_header=BOOKMARK_HEADER, affinity_header=AFFINITY_HEADER, regions_header=REGIONS_HEADER,
+                        http_error_fn=http_error_from_response, judge_retry_fn=judge_retry,
+                    )
+                    if ok:
+                        return payload
+                    delay = _fast_post_error_delay(payload)
+                if delay:
+                    await asyncio.sleep(delay)
+                initial_attempt = 2
+        call = self.state.prepare_fast_post(path, scope, db_key, body_bytes, idempotent=idempotent, options=options)
+        if self.state.etag_cache.enabled:
+            self.state.etag_cache.clear()
+        self.state.in_flight.clear()
+        return (await self._send_prepared(call, initial_attempt))[0]
 
     async def json_with_cache(
         self,
@@ -649,6 +709,7 @@ class AsyncTransport:
         *,
         query: Mapping[str, str | None] | None = None,
         json_body: Any = None,
+        body_bytes: bytes | None = None,
         idempotent: bool | None = None,
         options: RequestOptions | None = None,
     ) -> tuple[Any, ReadCacheInfo]:
@@ -657,6 +718,7 @@ class AsyncTransport:
             path,
             query=query,
             json_body=json_body,
+            body_bytes=body_bytes,
             idempotent=idempotent,
             options=options,
         )
@@ -680,10 +742,10 @@ class AsyncTransport:
             self.state.in_flight.clear()
         return await self._send_prepared(call)
 
-    async def _send_prepared(self, call: PreparedCall) -> tuple[Any, ReadCacheInfo]:
+    async def _send_prepared(self, call: PreparedCall, initial_attempt: int = 1) -> tuple[Any, ReadCacheInfo]:
         edge_token_failed = False
         pin_fallback = False
-        attempt = 1
+        attempt = initial_attempt
         while True:
             auth_epoch = self.state.auth_epoch
             pinned_before = None if (pin_fallback or call.db_key is None) else self.state.region_hints.get(call.db_key)
@@ -696,7 +758,7 @@ class AsyncTransport:
             try:
                 response = await self._client.request(
                     call.method,
-                    url,
+                    self.state.cached_url(url),
                     headers=req_headers,
                     content=call.body_bytes,
                     timeout=call.timeout,

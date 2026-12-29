@@ -99,6 +99,16 @@ using (var keeping = new StandIn(_ => $"HTTP/1.1 409 Conflict\r\nContent-Type: a
     Check(keeping.Heads.TryDequeue(out var asked) && asked.StartsWith("DELETE /projects/p/tenants/t ", StringComparison.Ordinal), "a tenant delete used another address");
 }
 
+failures += await QueueTests.RunAsync().ConfigureAwait(false);
+const string made = """{"created":[{"name":"shelf","mode":"Schemaless","fields":[],"indexes":[],"relations":[]}],"existing":[]}""";
+using (var making = new StandIn(_ => $"HTTP/1.1 201 Created\r\nContent-Type: application/json\r\nContent-Length: {made.Length}\r\n\r\n{made}"))
+{
+    using var client = new TerraScaleClient(new Uri($"http://127.0.0.1:{making.Port}"), "secret");
+    var created = await client.Database("d").CreateCollectionsAsync([new CreateCollectionRequest("shelf")], skipExisting: true).ConfigureAwait(false);
+    Check(created is CreatedCollections { Created: [{ Name: "shelf" }], Existing: [] }, "bulk create does not read the created collections");
+    Check(making.Heads.TryDequeue(out var asked) && asked.StartsWith("POST /databases/d/collections/bulk/create ", StringComparison.Ordinal), "bulk create used another address");
+}
+
 Console.WriteLine(failures == 0 ? "ok" : $"{failures} checks failed");
 return failures == 0 ? 0 : 1;
 

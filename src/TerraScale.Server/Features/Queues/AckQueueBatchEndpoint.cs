@@ -1,0 +1,158 @@
+using System.Text.Json;
+using Microsoft.Extensions.Options;
+using TerraScale.Endpoints;
+using TerraScale.Endpoints.Binding;
+using TerraScale.Engine;
+using TerraScale.Server.Features.Databases;
+using TerraScale.Server.Infrastructure;
+
+namespace TerraScale.Server.Features.Queues;
+
+public sealed class AckQueueBatchEndpoint(DatabaseAccess dbAccess, QueueService queues) : Endpoint<QueueAckBatchRequest, IResult>
+{
+    private const int MaxBufferedBytes = 256 * 1024;
+
+    public override void Configure()
+    {
+        Post(QueueEndpointSupport.ProjectBase + "/{queue}/ack/batch");
+        Alias(QueueEndpointSupport.DatabaseBase + "/{queue}/ack/batch");
+        AuthenticateInHandler();
+        Tags(QueueEndpointSupport.Tag);
+        Summary("Acknowledge messages");
+        Description("Atomically acknowledges 1 to 250 received messages in a single commit. Entries whose lease expired or is no longer active are returned in lost without failing the other acknowledgements. Requires the write scope for API keys.");
+        Produces<ApiError>(StatusCodes.Status403Forbidden);
+        Produces<ApiError>(StatusCodes.Status503ServiceUnavailable);
+        Produces<QueueAckBatchResponse>(StatusCodes.Status200OK);
+        Produces<ApiError>(StatusCodes.Status400BadRequest);
+        Produces<ApiError>(StatusCodes.Status404NotFound);
+    }
+
+    protected override async ValueTask<Bound<QueueAckBatchRequest>> BindAsync(CancellationToken cancellationToken)
+    {
+        var request = HttpContext.Request;
+        if (request.ContentLength is not (> 0 and <= MaxBufferedBytes) || request.QueryString.HasValue
+            || !DirectJson.IsUtf8JsonContentType(request.ContentType))
+        {
+            return await base.BindAsync(cancellationToken);
+        }
+
+        var read = await DirectJson.ReadJsonBodyUtf8Async(HttpContext, cancellationToken);
+        if (read is not PooledUtf8Body body)
+        {
+            return new Validation("The JSON request body is invalid.");
+        }
+
+        using (body)
+        {
+            try
+            {
+                if (TryParseSimpleBatch(body.Span, out var batch)) { return batch; }
+                var options = HttpContext.RequestServices.GetRequiredService<IOptions<Microsoft.AspNetCore.Http.Json.JsonOptions>>().Value.SerializerOptions;
+                var parsed = JsonSerializer.Deserialize(body.Span, options.GetTypeInfo<QueueAckBatchRequest>());
+                return parsed is null ? new Validation("A JSON request body is required.") : parsed;
+            }
+            catch (JsonException)
+            {
+                return new Validation("The JSON request body is invalid.");
+            }
+        }
+    }
+
+    private static bool TryParseSimpleBatch(ReadOnlySpan<byte> utf8, out QueueAckBatchRequest result)
+    {
+        result = default!;
+        var reader = new Utf8JsonReader(utf8);
+        if (!reader.Read() || reader.TokenType != JsonTokenType.StartObject) { return false; }
+        if (!reader.Read() || reader.TokenType != JsonTokenType.PropertyName || !reader.ValueTextEquals("messages"u8)) { return false; }
+        if (!reader.Read() || reader.TokenType != JsonTokenType.StartArray) { return false; }
+
+        List<QueueAckBatchItemRequest> list = [];
+        while (reader.Read())
+        {
+            if (reader.TokenType == JsonTokenType.EndArray) { break; }
+            if (reader.TokenType != JsonTokenType.StartObject || list.Count >= QueueEndpointSupport.MaxBatchMessages) { return false; }
+            string? id = null;
+            string? lease = null;
+            while (reader.Read())
+            {
+                if (reader.TokenType == JsonTokenType.EndObject) { break; }
+                if (reader.TokenType != JsonTokenType.PropertyName) { return false; }
+                if (reader.ValueTextEquals("id"u8))
+                {
+                    if (!reader.Read() || reader.TokenType != JsonTokenType.String) { return false; }
+                    id = reader.GetString();
+                }
+                else if (reader.ValueTextEquals("lease"u8))
+                {
+                    if (!reader.Read() || reader.TokenType != JsonTokenType.String) { return false; }
+                    lease = reader.GetString();
+                }
+                else { return false; }
+            }
+            if (id is null || lease is null) { return false; }
+            list.Add(new QueueAckBatchItemRequest(id, lease));
+        }
+
+        if (list.Count == 0 || !reader.Read() || reader.TokenType != JsonTokenType.EndObject || reader.Read()) { return false; }
+        result = new QueueAckBatchRequest(list);
+        return true;
+    }
+
+    public override async ValueTask<IResult> HandleAsync(QueueAckBatchRequest request, CancellationToken cancellationToken)
+    {
+        var access = await QueueEndpointSupport.AuthorizeAsync(dbAccess, HttpContext, cancellationToken);
+        if (access.Database is not { } db)
+        {
+            return access.Error!;
+        }
+
+        if (request.Messages is not { Count: > 0 and <= QueueEndpointSupport.MaxBatchMessages } messages)
+        {
+            return QueueEndpointSupport.Invalid($"messages must contain 1 to {QueueEndpointSupport.MaxBatchMessages} items.");
+        }
+
+        var items = new AckQueueBatchItem[messages.Count];
+        for (var i = 0; i < messages.Count; i++)
+        {
+            var entry = messages[i];
+            if (entry is null || string.IsNullOrEmpty(entry.Id) || string.IsNullOrEmpty(entry.Lease))
+            {
+                return QueueEndpointSupport.Invalid($"messages[{i}]: id and lease are required.");
+            }
+            items[i] = new AckQueueBatchItem(entry.Id, entry.Lease);
+        }
+
+        var outcome = await queues.AckBatchGroupedAsync(db.EngineKey, QueueEndpointSupport.Queue(HttpContext), items, cancellationToken);
+        return outcome switch
+        {
+            AckQueueBatchOutcome ok => WriteBatchResult(HttpContext, items, ok),
+            QueueFailure failure => QueueEndpointSupport.Failure(failure),
+            StorageFailure storage => RequestAuth.MapEngineError(storage),
+        };
+    }
+
+    private static IResult WriteBatchResult(HttpContext context, AckQueueBatchItem[] items, AckQueueBatchOutcome ok)
+    {
+        List<string> lost = [];
+        for (var i = 0; i < ok.Results.Length; i++)
+        {
+            if (ok.Results[i] is not QueueMutation)
+            {
+                lost.Add(items[i].Id);
+            }
+        }
+        QueueEndpointSupport.Work(context, written: ok.AckedCount);
+        return DirectJson.Write((ok.AckedCount, lost), static (writer, state) =>
+        {
+            writer.WriteStartObject();
+            writer.WriteNumber("acknowledged"u8, state.AckedCount);
+            writer.WriteStartArray("lost"u8);
+            for (var i = 0; i < state.lost.Count; i++)
+            {
+                writer.WriteStringValue(state.lost[i]);
+            }
+            writer.WriteEndArray();
+            writer.WriteEndObject();
+        });
+    }
+}

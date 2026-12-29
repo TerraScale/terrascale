@@ -55,10 +55,17 @@ public static class DocsCatalog
         new(
             "realtime",
             "Realtime",
-            "Realtime Live Queries & SSE Feeds — TerraScale Docs",
+            "Realtime Live Queries & SSE Change Streams — TerraScale Docs",
             "Database engine",
-            "Stream reactive live query diffs, full snapshots and resumable change feeds over Server-Sent Events with causal consistency across every SDK.",
+            "Watch query results with TerraScale Live and stream resumable changes over Server-Sent Events.",
             typeof(RealtimePage)),
+        new(
+            "queues",
+            "Queues",
+            "Durable Message Queues & Workers — TerraScale Docs",
+            "Database engine",
+            "Send delayed, deduplicated and ordered messages inside each database, consume with leases and batch acknowledgements, and replay dead letters.",
+            typeof(QueuesPage)),
         new(
             "sdk-dotnet",
             ".NET SDK",

@@ -54,11 +54,8 @@ public static class FunctionsApiRegistration
             services.AddHostedService(static provider => provider.GetRequiredService<FunctionPreparation>());
             services.AddHostedService(static provider => provider.GetRequiredService<HistoryWorker>());
         }
-        else
-        {
-            FunctionsOffRouting.Register(services);
-        }
 
+        FunctionsRouting.Register(services);
         return services;
     }
 

@@ -364,3 +364,21 @@ func fastUnmarshal[T any](raw []byte) (*T, bool) {
 	}
 	return out, true
 }
+
+func fastUnmarshalInto(raw []byte, out any) bool {
+	rv := reflect.ValueOf(out)
+	if rv.Kind() != reflect.Pointer || rv.IsNil() {
+		return false
+	}
+	elem := rv.Elem()
+	plan := fdPlanFor(elem.Type())
+	if plan == nil {
+		return false
+	}
+	p := fastJSON{b: raw}
+	if plan.decode(&p, elem, 1) && p.done() {
+		return true
+	}
+	elem.SetZero()
+	return false
+}

@@ -159,7 +159,7 @@ public sealed class CreateSchemaTemplateEndpoint(RequestAuth auth, TenantSchemaP
         AuthenticateInHandler();
         Tags(SchemaVersionEndpointSupport.Tag);
         Summary("Publish schema template version");
-        Description("Publishes an immutable schema template version: collections with typed fields, indexes and relationships between the template's own collections. Publishing the same name, version and collections again returns the stored version; different collections under a published version are rejected, so publish a new version instead. Requires an admin session or the admin scope for API keys.");
+        Description($"Publishes an immutable schema template version: 1-{SchemaTemplateValidator.MaxCollections} collections with typed fields, indexes and relationships between the template's own collections, in any order, at most {SchemaTemplateValidator.MaxDefinitionBytes / 1024} KiB. The collections a database does not have yet are created in one transaction: all of them or none. Publishing the same name, version and collections again returns the stored version; different collections under a published version are rejected, so publish a new version instead. Requires an admin session or the admin scope for API keys.");
     }
 
     public override async ValueTask<CreateSchemaTemplateResult> HandleAsync(SchemaTemplateRequest request, CancellationToken cancellationToken)

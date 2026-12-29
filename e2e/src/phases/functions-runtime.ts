@@ -259,7 +259,7 @@ export async function functionsRuntimeCallsPhase(_ctx: Context, step: Step): Pro
     const fn = "calls";
     const tenants = [await createTenant(http, "fncalls_a", "main"), await createTenant(http, "fncalls_b", "main")] as const;
     for (const tenant of tenants) {
-      await allowFunctions(http, owner.token, str(expectJson(await http.get("/auth/me", { token: tenant.userToken }), 200, "me")["id"], "user id"));
+      await allowFunctions(http, owner.token, tenant);
       expectJson(await http.post(`/projects/${tenant.projectId}/functions`, { name: fn, language: "javascript" }, { token: tenant.userToken }), 201, "create the function");
       const version = await deployReady(http, tenant.userToken, tenant.projectId, fn, roundTripHandlers);
       await activate(http, tenant.userToken, tenant.projectId, fn, version.id);

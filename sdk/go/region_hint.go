@@ -169,15 +169,31 @@ func databaseRouteKey(path string) string {
 	if route == "" {
 		return ""
 	}
-	parts := strings.Split(route, "/")
-	if parts[0] == "databases" {
-		if len(parts) < 2 || parts[1] == "" {
+	first, rest, hasRest := strings.Cut(route, "/")
+	if !hasRest {
+		return ""
+	}
+	if first == "databases" {
+		db, _, _ := strings.Cut(rest, "/")
+		if db == "" {
 			return ""
 		}
-		return "/" + unescapeSegment(parts[1])
+		return "/" + unescapeSegment(db)
 	}
-	if parts[0] == "projects" && len(parts) >= 4 && parts[2] == "databases" && parts[1] != "" && parts[3] != "" {
-		return unescapeSegment(parts[1]) + "/" + unescapeSegment(parts[3])
+	if first == "projects" {
+		proj, afterProj, ok := strings.Cut(rest, "/")
+		if !ok || proj == "" {
+			return ""
+		}
+		kind, afterKind, ok := strings.Cut(afterProj, "/")
+		if !ok || kind != "databases" {
+			return ""
+		}
+		db, _, _ := strings.Cut(afterKind, "/")
+		if db == "" {
+			return ""
+		}
+		return unescapeSegment(proj) + "/" + unescapeSegment(db)
 	}
 	return ""
 }

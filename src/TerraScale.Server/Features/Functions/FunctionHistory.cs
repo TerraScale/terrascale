@@ -38,7 +38,12 @@ public sealed record HistoryCursor(DateTimeOffset StartedAt, string Id)
     }
 }
 
-public sealed record LogTail(IReadOnlyList<HistoryLogLine> Lines, IReadOnlyDictionary<string, long> Cursors);
+public sealed record LogTail(IReadOnlyList<HistoryLogLine> Lines, IReadOnlyDictionary<string, long> Cursors, IReadOnlyList<string> MissingRegions);
+
+public sealed record ProjectTotals(
+    IReadOnlyDictionary<(string Function, string Environment), (long Invocations, long Errors)> Counts,
+    IReadOnlyDictionary<(string Function, string Environment, string Handler), HistoryLastRunRow> LastRuns,
+    IReadOnlyList<string> MissingRegions);
 
 public sealed partial class FunctionHistory(
     HistoryStore store,
@@ -157,47 +162,56 @@ public sealed partial class FunctionHistory(
     public ValueTask PurgeProjectAsync(string projectId, CancellationToken cancellationToken) =>
         store.PurgeAsync(projectId, null, cancellationToken);
 
-    private IReadOnlyList<PeerDescriptor> RegionPeers() =>
-        [.. discovery.GetPeers().Where(peer => string.Equals(peer.Region, server.Region, StringComparison.Ordinal)
-            && !string.Equals(peer.Node, server.Node, StringComparison.Ordinal))];
+    private List<Task<PeerAnswer>> AskPeers(Func<PeerDescriptor, HistoryPeerRequest> request, CancellationToken cancellationToken) =>
+        [.. discovery.GetPeers().Select(async peer => new PeerAnswer(
+            peer,
+            discovery.IsReachable(peer.Node)
+                ? await peers.AskAsync(peer, request(peer), cancellationToken)
+                : new HistoryPeerMissing(peer.Node, "the node is not reachable")))];
 
-    private async Task<List<HistoryPeerResponse>> FanOutAsync(HistoryPeerRequest request, Func<Task<HistoryPeerResponse>> local, CancellationToken cancellationToken)
+    private static IReadOnlyList<string> RegionsOf(IEnumerable<PeerDescriptor> silent) =>
+        [.. silent.Select(static peer => peer.Region).Distinct(StringComparer.Ordinal).Order(StringComparer.Ordinal)];
+
+    private static async Task<(List<HistoryPeerResponse> Answers, IReadOnlyList<string> MissingRegions)> GatherAsync(List<Task<PeerAnswer>> asked)
     {
-        var tasks = new List<Task<HistoryPeerOutcome>>();
-        foreach (var peer in RegionPeers())
+        var answers = new List<HistoryPeerResponse>();
+        var silent = new List<PeerDescriptor>();
+        foreach (var (peer, outcome) in await Task.WhenAll(asked))
         {
-            tasks.Add(peers.AskAsync(peer, request, cancellationToken));
-        }
-
-        var mine = local();
-        await Task.WhenAll(tasks.Cast<Task>().Append(mine));
-        var answers = new List<HistoryPeerResponse> { await mine };
-        foreach (var task in tasks)
-        {
-            switch (await task)
+            switch (outcome)
             {
                 case HistoryPeerResponse answer:
                     answers.Add(answer);
                     break;
                 case HistoryPeerMissing:
+                    silent.Add(peer);
                     break;
             }
         }
 
-        return answers;
+        return (answers, RegionsOf(silent));
+    }
+
+    private async Task<(List<HistoryPeerResponse> Answers, IReadOnlyList<string> MissingRegions)> FanOutAsync(HistoryPeerRequest request, Func<Task<HistoryPeerResponse>> local, CancellationToken cancellationToken)
+    {
+        var asked = AskPeers(_ => request, cancellationToken);
+        var mine = await local();
+        var (answers, missing) = await GatherAsync(asked);
+        answers.Insert(0, mine);
+        return (answers, missing);
     }
 
     public async ValueTask<WireList<InvocationSummary>> ListAsync(string projectId, string function, HistoryFilter filter, string? cursor, int limit, CancellationToken cancellationToken)
     {
         var after = HistoryCursor.Decode(cursor);
         var request = new HistoryPeerRequest("list", projectId, function, filter, after?.StartedAt, after?.Id, limit + 1, null, null, null);
-        var answers = await FanOutAsync(
+        var (answers, missing) = await FanOutAsync(
             request,
             async () => new HistoryPeerResponse(server.Node, await store.ListAsync(projectId, function, filter, after?.StartedAt, after?.Id, limit + 1, cancellationToken), null, null, null, null),
             cancellationToken);
         var merged = answers.SelectMany(static answer => answer.Items ?? [])
             .DistinctBy(static item => item.Id)
-            .OrderByDescending(static item => item.StartedAt)
+            .OrderByDescending(static item => item.StartedAt.ToUnixTimeMilliseconds())
             .ThenByDescending(static item => item.Id, StringComparer.Ordinal)
             .Take(limit + 1)
             .ToList();
@@ -208,10 +222,10 @@ public sealed partial class FunctionHistory(
             next = new HistoryCursor(merged[^1].StartedAt, merged[^1].Id).Encode();
         }
 
-        return new WireList<InvocationSummary>(merged, next);
+        return new WireList<InvocationSummary>(merged, next, missing);
     }
 
-    public async ValueTask<InvocationDetail?> GetAsync(string projectId, string function, string id, CancellationToken cancellationToken)
+    public async ValueTask<FunctionResult<InvocationDetail>> GetAsync(string projectId, string function, string id, CancellationToken cancellationToken)
     {
         if (await store.GetAsync(projectId, function, id, cancellationToken) is { } local)
         {
@@ -219,64 +233,66 @@ public sealed partial class FunctionHistory(
         }
 
         var request = new HistoryPeerRequest("get", projectId, function, null, null, null, 1, id, null, null);
+        var silent = new List<PeerDescriptor>();
+        await foreach (var asked in Task.WhenEach(AskPeers(_ => request, cancellationToken)))
+        {
+            var (peer, outcome) = await asked;
+            switch (outcome)
+            {
+                case HistoryPeerResponse { Detail: { } found }:
+                    return found;
+                case HistoryPeerResponse:
+                    break;
+                case HistoryPeerMissing:
+                    silent.Add(peer);
+                    break;
+            }
+        }
+
         var tag = id.Length == 26 ? id[22..] : string.Empty;
-        var candidates = RegionPeers().OrderByDescending(peer => NodeTag(peer.Node) == tag).ToList();
-        foreach (var peer in candidates.Where(peer => NodeTag(peer.Node) == tag))
-        {
-            if (await peers.AskAsync(peer, request, cancellationToken) is HistoryPeerResponse { Detail: { } found })
-            {
-                return found;
-            }
-        }
-
-        var rest = candidates.Where(peer => NodeTag(peer.Node) != tag).Select(peer => peers.AskAsync(peer, request, cancellationToken)).ToList();
-        foreach (var task in rest)
-        {
-            if (await task is HistoryPeerResponse { Detail: { } found })
-            {
-                return found;
-            }
-        }
-
-        return null;
+        var ranOnKnownNode = NodeTag(server.Node) == tag || discovery.GetPeers().Any(peer => NodeTag(peer.Node) == tag);
+        var missing = RegionsOf(ranOnKnownNode ? silent.Where(peer => NodeTag(peer.Node) == tag) : silent);
+        return missing.Count == 0
+            ? FunctionProblem.NotFound("not_found", $"The invocation {id} was not found; it may be older than the plan's history retention.")
+            : new FunctionProblem(
+                StatusCodes.Status503ServiceUnavailable,
+                "region_unavailable",
+                $"The invocation {id} may have run in {string.Join(", ", missing)}, which did not answer in time. Retry shortly.",
+                TimeSpan.FromSeconds(10));
     }
 
     public async ValueTask<LogTail> TailAsync(string projectId, string function, IReadOnlyDictionary<string, long>? cursors, DateTimeOffset? since, CancellationToken cancellationToken)
     {
-        var answers = new List<HistoryLogPage>();
-        var tasks = new List<Task<HistoryPeerOutcome>>();
-        foreach (var peer in RegionPeers())
-        {
-            long? after = cursors is not null && cursors.TryGetValue(peer.Node, out var seq) ? seq : null;
-            tasks.Add(peers.AskAsync(peer, new HistoryPeerRequest("logs", projectId, function, null, null, null, 1, null, after, after is null ? since ?? time.GetUtcNow() : null), cancellationToken));
-        }
+        long? After(string node) => cursors is not null && cursors.TryGetValue(node, out var seq) ? seq : null;
+        DateTimeOffset? Since(long? after) => after is null ? since ?? time.GetUtcNow() : null;
 
-        long? mine = cursors is not null && cursors.TryGetValue(server.Node, out var own) ? own : null;
-        answers.Add(await store.LogsAsync(projectId, function, mine, mine is null ? since ?? time.GetUtcNow() : null, cancellationToken));
-        foreach (var task in tasks)
-        {
-            if (await task is HistoryPeerResponse { Logs: { } page })
+        var asked = AskPeers(
+            peer =>
             {
-                answers.Add(page);
-            }
-        }
-
+                var after = After(peer.Node);
+                return new HistoryPeerRequest("logs", projectId, function, null, null, null, 1, null, after, Since(after));
+            },
+            cancellationToken);
+        var mine = After(server.Node);
+        var own = await store.LogsAsync(projectId, function, mine, Since(mine), cancellationToken);
+        var (answers, missing) = await GatherAsync(asked);
+        List<HistoryLogPage> pages = [own, .. answers.Select(static answer => answer.Logs).OfType<HistoryLogPage>()];
         var next = new Dictionary<string, long>(cursors ?? new Dictionary<string, long>(), StringComparer.Ordinal);
-        foreach (var page in answers)
+        foreach (var page in pages)
         {
             next[page.Node] = page.Through;
         }
 
-        return new LogTail([.. answers.SelectMany(static page => page.Lines).OrderBy(static line => line.Line.At)], next);
+        return new LogTail([.. pages.SelectMany(static page => page.Lines).OrderBy(static line => line.Line.At)], next, missing);
     }
 
-    public async ValueTask<IReadOnlyList<FunctionIssue>> IssuesAsync(string projectId, string function, CancellationToken cancellationToken)
+    public async ValueTask<WireList<FunctionIssue>> IssuesAsync(string projectId, string function, CancellationToken cancellationToken)
     {
-        var answers = await FanOutAsync(
+        var (answers, missing) = await FanOutAsync(
             new HistoryPeerRequest("issues", projectId, function, null, null, null, 1, null, null, null),
             async () => new HistoryPeerResponse(server.Node, null, null, null, null, await store.IssuesAsync(projectId, function, cancellationToken)),
             cancellationToken);
-        return [.. answers.SelectMany(static answer => answer.Issues ?? [])
+        return new WireList<FunctionIssue>([.. answers.SelectMany(static answer => answer.Issues ?? [])
             .GroupBy(static issue => issue.Key, StringComparer.Ordinal)
             .Select(static group =>
             {
@@ -292,7 +308,7 @@ public sealed partial class FunctionHistory(
                     [.. group.SelectMany(static issue => issue.Versions).Distinct().Order()],
                     "open");
             })
-            .OrderByDescending(static issue => issue.LastSeenAt)];
+            .OrderByDescending(static issue => issue.LastSeenAt)], null, missing);
     }
 
     public static (TimeSpan Span, long BucketMs)? Range(string? range) => range switch
@@ -304,16 +320,16 @@ public sealed partial class FunctionHistory(
         _ => null,
     };
 
-    public async ValueTask<FunctionMetrics> MetricsAsync(string projectId, string function, string range, long bucketMs, TimeSpan span, string? handler, int? version, long deadLetters, CancellationToken cancellationToken)
+    public async ValueTask<FunctionMetrics> MetricsAsync(string projectId, string function, string range, long bucketMs, TimeSpan span, string? environment, string? handler, int? version, long deadLetters, CancellationToken cancellationToken)
     {
         var now = time.GetUtcNow();
         var since = now - span;
-        var answers = await FanOutAsync(
+        var (answers, missing) = await FanOutAsync(
             new HistoryPeerRequest("counts", projectId, function, null, null, null, 1, null, null, since),
             async () => new HistoryPeerResponse(server.Node, null, null, null, await store.CountsAsync(projectId, function, since, cancellationToken), null),
             cancellationToken);
         var rows = answers.SelectMany(static answer => answer.Counts ?? [])
-            .Where(row => (handler is null || row.Handler == handler) && (version is null || row.Version == version))
+            .Where(row => (environment is null || row.Environment is null || row.Environment == environment) && (handler is null || row.Handler == handler) && (version is null || row.Version == version))
             .ToList();
         var start = since.ToUnixTimeMilliseconds() / bucketMs * bucketMs;
         var buckets = new SortedDictionary<long, (long Invocations, long Errors, long Cpu, long[] Histogram)>();
@@ -350,7 +366,7 @@ public sealed partial class FunctionHistory(
         return new FunctionMetrics(range, bucketMs, series, totals, new MetricBreakdown(
             Breakdown(rows, static row => row.Version.ToString(CultureInfo.InvariantCulture)),
             Breakdown(rows, static row => row.Handler),
-            Breakdown(rows, static row => row.Trigger)));
+            Breakdown(rows, static row => row.Trigger)), missing);
     }
 
     private static IReadOnlyList<MetricBreakdownItem> Breakdown(List<HistoryCountRow> rows, Func<HistoryCountRow, string> key) =>
@@ -358,14 +374,29 @@ public sealed partial class FunctionHistory(
             .Select(static group => new MetricBreakdownItem(group.Key, group.Sum(static row => row.Invocations), group.Sum(static row => row.Errors)))
             .OrderByDescending(static item => item.Invocations)];
 
-    public async ValueTask<(long Invocations, long Errors)> Last24hAsync(string projectId, string function, CancellationToken cancellationToken)
+    public async ValueTask<ProjectTotals> TotalsAsync(string projectId, string? function, CancellationToken cancellationToken)
     {
-        var rows = await store.CountsAsync(projectId, function, time.GetUtcNow().AddHours(-24), cancellationToken);
-        return (rows.Sum(static row => row.Invocations), rows.Sum(static row => row.Errors));
+        var name = function ?? string.Empty;
+        var since = time.GetUtcNow().AddHours(-24);
+        var (answers, missing) = await FanOutAsync(
+            new HistoryPeerRequest("totals", projectId, name, null, null, null, 1, null, null, since),
+            async () => new HistoryPeerResponse(server.Node, null, null, null, null, null, await store.TotalsAsync(projectId, name, since, cancellationToken)),
+            cancellationToken);
+        var parts = answers.Select(static answer => answer.Totals).OfType<HistoryTotals>().ToList();
+        return new ProjectTotals(
+            parts.SelectMany(static part => part.Counts)
+                .GroupBy(static row => (row.Function, row.Environment))
+                .ToDictionary(static group => group.Key, static group => (group.Sum(static row => row.Invocations), group.Sum(static row => row.Errors))),
+            parts.SelectMany(static part => part.LastRuns)
+                .GroupBy(static row => (row.Function, row.Environment, row.Handler))
+                .ToDictionary(static group => group.Key, static group => group.MaxBy(static row => row.StartedAt)!),
+            missing);
     }
 
     [LoggerMessage(EventId = 9402, Level = LogLevel.Warning, Message = "Writing functions history failed with SQLite error {Code}; the batch was dropped")]
     private static partial void LogWriteFailed(ILogger logger, int code);
+
+    private readonly record struct PeerAnswer(PeerDescriptor Peer, HistoryPeerOutcome Outcome);
 
     private readonly record struct PendingEntry(HistoryEntry? Entry, bool Stored, TaskCompletionSource? Written);
 

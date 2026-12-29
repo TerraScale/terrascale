@@ -88,6 +88,13 @@ public sealed class AppShellEndpoint(DashboardSession session, DashboardSdkFacto
             return Results.Redirect(SetupRoutes.PageUrl());
         }
 
+        if (tab.Key == DashboardTabs.DatabasesKey
+            && requested.Length > 0
+            && TerraScale.Dashboard.Pages.Queues.Models.QueuesRoutes.RedirectFromDatabases(HttpContext.Request.Query, requested) is { } queueRedirect)
+        {
+            return Results.Redirect(queueRedirect);
+        }
+
         state = await ShellViewModel.WithFirstStepsAsync(HttpContext, client, user, state, cancellationToken);
         ShellRequest.RememberProject(HttpContext, state.ActiveProject);
         var initial = await tabRenderer.RenderAsync(user, client, tab, state, HttpContext.Request.Query, cancellationToken);

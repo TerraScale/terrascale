@@ -11,6 +11,14 @@
                Info="@Opened.Info"
                TenantDisplayName="@Opened.Tenant?.DisplayName"
                Crumbs="@Model.Crumbs(Opened.Info.Tenant?.TenantId)">
+    <TabBadges Context="tabKey">
+        @if (Options.ChannelsEnabled && !Model.IsPlatformDatabase(Detail.Name) && tabKey == DatabasesRoutes.RealtimeTab)
+        {
+            var channels = Detail.Channels;
+            <CountBadge Count="@CollectionCounts.Known(channels.Channels.Count, !channels.Skipped && channels.Error is null)"
+                        Noun="@(new CountNoun("local channel", "local channels"))" />
+        }
+    </TabBadges>
     <Actions>
         @if (Model.Preferences.Available)
         {
@@ -84,6 +92,20 @@
             <SchemaEditor Context="@SchemaEditorContext.From(Model, Detail)" />
         }
     </div>
+
+    @if (Options.ChannelsEnabled)
+    {
+        <div id="db-realtime" role="tabpanel" aria-labelledby="tab-db-realtime" tabindex="0" data-show="$_dbTab === 'realtime'" style="display: none">
+            @if (Model.IsPlatformDatabase(Detail.Name))
+            {
+                <p class="muted">Realtime channels are disabled for this platform database.</p>
+            }
+            else
+            {
+                <RealtimePanel Model="@Model" Detail="@Detail" />
+            }
+        </div>
+    }
 
     <div id="db-regions" role="tabpanel" aria-labelledby="tab-db-regions" tabindex="0" data-show="$_dbTab === 'regions'" style="display: none">
         <DatabaseRegionsPanel Model="@Model" Detail="@Detail" ActiveRegions="@ActiveRegions" RegionItems="@RegionItems" />
@@ -188,11 +210,16 @@
         }
     }
 
-    private const string TabFromHash =
-        "$_dbTab = ['#db-schema', '#databases-schema', '#schema-builder', '#db-collections', '#database-collections'].includes(location.hash) ? 'schema' "
+    private string TabFromHash =>
+        "if (location.hash === '#db-queues' || location.hash === '#database-queues' || location.hash === '#database-dead-letters' || new URLSearchParams(location.search).has('queue')) { "
+        + "const p = new URLSearchParams(location.search); const q = new URLSearchParams(); if (p.get('projectId')) q.set('projectId', p.get('projectId')); if (p.get('db')) q.set('db', p.get('db')); if (p.get('queue')) q.set('queue', p.get('queue')); location.replace('/app/queues?' + q.toString()); } "
+        + "else { $_dbTab = ['#db-schema', '#databases-schema', '#schema-builder', '#db-collections', '#database-collections'].includes(location.hash) ? 'schema' "
+        + (Options.ChannelsEnabled
+            ? ": ['#db-realtime', '#database-realtime'].includes(location.hash) || location.hash.startsWith('#database-publish-') || location.hash.startsWith('#database-realtime-') ? 'realtime' "
+            : string.Empty)
         + ": ['#db-regions', '#database-regions'].includes(location.hash) ? 'regions' "
         + ": ['#db-backups', '#database-backups'].includes(location.hash) ? 'backups' "
         + ": ['#db-connect', '#database-connect'].includes(location.hash) ? 'connect' "
-        + ": ['#db-danger', '#database-danger'].includes(location.hash) ? 'danger' : 'overview'";
+        + ": ['#db-danger', '#database-danger'].includes(location.hash) ? 'danger' : 'overview'; }";
 
 }

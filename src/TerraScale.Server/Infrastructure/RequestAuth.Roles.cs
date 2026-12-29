@@ -75,6 +75,13 @@ public sealed partial class RequestAuth
         };
     }
 
+    internal async ValueTask<bool> CanUserReadProjectAsync(string projectId, string userId, CancellationToken cancellationToken) =>
+        await systemStore.GetProjectAsync(projectId, cancellationToken) switch
+        {
+            ProjectInfo project => await CanUserReadProjectAsync(project, userId, cancellationToken),
+            SystemNotFound or SystemStorageError => false,
+        };
+
     internal async ValueTask<bool> CanUserReadProjectAsync(ProjectInfo project, string userId, CancellationToken cancellationToken)
     {
         if (string.Equals(project.OwnerId, userId, StringComparison.Ordinal))

@@ -8,6 +8,7 @@
     <a href="#watch-a-query">Watch a query</a>
     <a href="#datastar">Use Datastar</a>
     <a href="#raw-change-streams">Stream writes</a>
+    <DocsLink Href="/docs/queues">Queue background work</DocsLink>
 </nav>
 
 <DocsHeadingAnchor Level="2" Id="watch-a-query" Text="Watch a query" />
@@ -326,6 +327,17 @@
     <li>.NET: <DocsLink Href="/docs/sdk-dotnet#realtime"><code>collection.SubscribeAsync()</code></DocsLink> returns an outcome holding a <code>CollectionSubscription&lt;T&gt;</code>; <DocsLink Href="/docs/sdk-dotnet#database-and-project-streams"><code>db.SubscribeAsync()</code> and <code>client.Projects.SubscribeAsync(projectId)</code></DocsLink> return a <code>SubscribeChangesOutcome</code> holding a <code>ChangeSubscription</code>. Both expose <code>ReadAllAsync()</code> and an <code>End</code> union explaining why the stream stopped.</li>
     <li>Go: <DocsLink Href="/docs/sdk-go#realtime"><code>collection.Subscribe(ctx, opts)</code>, <code>db.Subscribe(ctx, opts)</code> and <code>client.Projects().Subscribe(ctx, projectId, opts)</code></DocsLink> return a subscription whose <code>Events()</code> yields an <code>iter.Seq2[CollectionChangeEvent[T], error]</code> with automatic reconnect and resync.</li>
     <li>Rust: <DocsLink Href="/docs/sdk-rust#realtime"><code>collection.subscribe()</code>, <code>db.subscribe()</code> and <code>client.projects().subscribe(...)</code></DocsLink> return <code>SdkResult&lt;ChangeSubscription&lt;T&gt;&gt;</code> readable via <code>next().await</code> or <code>into_stream()</code>.</li>
+</ul>
+
+<DocsHeadingAnchor Level="2" Id="queues" Text="Queues" />
+<p>Queue documentation moved to <DocsLink Href="/docs/queues">Queues</DocsLink>. Use queues when work must not be lost, retried on failure, ordered within a group, or delayed up to 7 days.</p>
+<ul id="queue-routes">
+    <li id="send-messages"><DocsLink Href="/docs/queues#send-messages">Send messages and batches</DocsLink></li>
+    <li id="receive-and-settle"><DocsLink Href="/docs/queues#receive-and-settle">Receive, acknowledge, retry and extend</DocsLink></li>
+    <li id="queue-lifecycle"><DocsLink Href="/docs/queues#guarantees">Guarantees and lifecycle</DocsLink></li>
+    <li id="dead-letters-and-settings"><DocsLink Href="/docs/queues#dead-letters-and-settings">Dead letters and queue settings</DocsLink></li>
+    <li id="queue-errors"><DocsLink Href="/docs/queues#limits-and-errors">Limits and errors</DocsLink></li>
+    <li id="messaging-metrics"><DocsLink Href="/docs/queues#console-and-metrics">Console Queues page and metrics</DocsLink></li>
 </ul>
 
 @code {

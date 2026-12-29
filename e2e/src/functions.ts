@@ -2,7 +2,7 @@ import { randomBytes, randomUUID } from "node:crypto";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { equal, field, num, ok, str, type JsonObject } from "./assert.ts";
+import { arr, equal, field, num, obj, ok, str, type JsonObject } from "./assert.ts";
 import { ClusterNode } from "./cluster.ts";
 import { expectJson, expectStatus, HttpClient, type HttpResponse } from "./http.ts";
 import { linkToken, waitForMail } from "./mail.ts";
@@ -148,10 +148,17 @@ export async function signInByMail(httpClient: HttpClient, mailDir: string, emai
   return { token: str(signedIn["token"], "token"), userId: str(field(signedIn, "user.id", "user"), "user id"), email };
 }
 
-export async function allowFunctions(httpClient: HttpClient, ownerToken: string, userId: string): Promise<void> {
+export async function allowFunctions(httpClient: HttpClient, ownerToken: string, tenant: Tenant, addToKeys = true): Promise<void> {
+  const token = tenant.userToken;
+  const tenantId = str(expectJson(await httpClient.get("/auth/me", { token }), 200, "me")["id"], "user id");
   const gate = "/projects/00000000000000000000000001/auth/features/functions";
   expectStatus(await httpClient.send("PUT", gate, { token: ownerToken, json: { enabled: false } }), 204, "functions stay off for everyone else");
-  expectStatus(await httpClient.send("PUT", gate, { token: ownerToken, json: { tenantId: userId, enabled: true } }), 204, "allow functions for one owner");
+  expectStatus(await httpClient.send("PUT", gate, { token: ownerToken, json: { tenantId, enabled: true } }), 204, "allow functions for one owner");
+  if (!addToKeys) return;
+  const keys = `/projects/${tenant.projectId}/keys`;
+  for (const key of arr(expectJson(await httpClient.get(keys, { token }), 200, "keys")["items"], "keys")) {
+    expectJson(await httpClient.post(`${keys}/${str(obj(key, "key")["id"], "key id")}/functions-access`, {}, { token }), 200, "add functions to a key made before");
+  }
 }
 
 export type Part = { readonly name: string; readonly bytes: Uint8Array; readonly contentType?: string; readonly role?: string };

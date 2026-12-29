@@ -43,6 +43,17 @@ pub fn Transaction.delete(mut t: Transaction, collection: str, id: str) fails { 
     t.operations.push(Operation { op: .Delete, collection: collection.clone(), id: checked_id(id)? })
 }
 
+pub fn Transaction.enqueue<V: std.Json>(
+    mut t: Transaction,
+    queue: str,
+    body: V,
+    options: QueueSendOptions = QueueSendOptions {},
+) fails { Error } {
+    let name = checked_queue_name(queue)?
+    let payload = encode_send_json(body, options)?
+    t.operations.push(Operation { op: .Enqueue, collection: name, data: payload })
+}
+
 pub fn Transaction.commit(move t: Transaction) -> Vec<TransactionResult> needs { Api } fails { Error } {
     if t.operations.len() == 0 { fail invalid("validation_error", "A transaction needs at least one operation.") }
     let answer = fetch<Results>(Call {

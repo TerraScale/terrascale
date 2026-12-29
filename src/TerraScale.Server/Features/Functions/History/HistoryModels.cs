@@ -24,7 +24,13 @@ public sealed record HistoryLogLine(long Seq, string InvocationId, string Handle
 
 public sealed record HistoryLogPage(string Node, long Through, IReadOnlyList<HistoryLogLine> Lines);
 
-public sealed record HistoryCountRow(long MinuteMs, string Handler, int Version, string Trigger, long Invocations, long Errors, long CpuMs, long[] Histogram);
+public sealed record HistoryCountRow(long MinuteMs, string Handler, int Version, string Trigger, long Invocations, long Errors, long CpuMs, long[] Histogram, string? Environment = null);
+
+public sealed record HistoryTotalRow(string Function, string Environment, long Invocations, long Errors);
+
+public sealed record HistoryLastRunRow(string Function, string Environment, string Handler, DateTimeOffset StartedAt, string Status);
+
+public sealed record HistoryTotals(IReadOnlyList<HistoryTotalRow> Counts, IReadOnlyList<HistoryLastRunRow> LastRuns);
 
 public sealed record HistoryIssueRow(
     string Key,
@@ -54,7 +60,8 @@ public sealed record HistoryPeerResponse(
     InvocationDetail? Detail,
     HistoryLogPage? Logs,
     IReadOnlyList<HistoryCountRow>? Counts,
-    IReadOnlyList<HistoryIssueRow>? Issues);
+    IReadOnlyList<HistoryIssueRow>? Issues,
+    HistoryTotals? Totals = null);
 
 public static class HistoryRetention
 {

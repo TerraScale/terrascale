@@ -65,6 +65,30 @@ public sealed class TransactionBuilder
 
     public TransactionBuilder Delete<TDocument>(string id) => Delete(DatabaseClient.CollectionNameOf<TDocument>(), id);
 
+    public TransactionBuilder Enqueue(string queue, JsonElement body, QueueSendOptions? options = null)
+    {
+        ArgumentException.ThrowIfNullOrEmpty(queue);
+        if (MessagingNames.Validate("queue", queue) is { } invalidName)
+        {
+            throw new ArgumentException(invalidName.Message, nameof(queue));
+        }
+        var wire = NativeQueueClient.ToWire(body, options, out var failure)
+            ?? throw new ArgumentException(failure?.Message ?? "Invalid queue message.", nameof(body));
+        return Add(TransactionOpKind.Enqueue, queue, null, JsonSerializer.SerializeToElement(wire, SdkWireJsonContext.Default.QueueSendWire));
+    }
+
+    public TransactionBuilder Enqueue<TMessage>(string queue, TMessage body, QueueSendOptions? options = null) =>
+        Enqueue(queue, ToElement(body), options);
+
+    public TransactionBuilder Enqueue<TMessage>(string queue, TMessage body, JsonTypeInfo<TMessage> typeInfo, QueueSendOptions? options = null) =>
+        Enqueue(queue, ToElement(body, typeInfo), options);
+
+    public TransactionBuilder Enqueue(NativeQueueClient queue, JsonElement body, QueueSendOptions? options = null)
+    {
+        ArgumentNullException.ThrowIfNull(queue);
+        return Enqueue(queue.Name, body, options);
+    }
+
     public TransactionRequest ToRequest() => new([.. _operations]);
 
     public Task<CommitTransactionOutcome> CommitAsync(CancellationToken cancellationToken = default) =>

@@ -27,7 +27,7 @@ internal static partial class OpLogApplier
         """;
 
     public static bool IsKnownKind(string? kind) =>
-        kind is OpLogKinds.CollectionCreate
+        kind is OpLogKinds.Queue or OpLogKinds.CollectionCreate
             or OpLogKinds.CollectionAddField
             or OpLogKinds.CollectionDescriptionSet
             or OpLogKinds.CollectionAddRelation
@@ -62,6 +62,7 @@ internal static partial class OpLogApplier
         SqliteConnection conn, SqliteTransaction tx, CompiledSchemaCatalog catalog, OpLogEntry entry,
         CollectionHistoryCache? histories, string now, WatermarkAccumulator? watermarks, CancellationToken cancellationToken)
     {
+        if (entry.Kind == OpLogKinds.Queue) { return await StageQueueAsync(conn, tx, entry, now, watermarks, cancellationToken).ConfigureAwait(false); }
         var history = await ReadHistoryAsync(conn, tx, entry.Collection, histories, cancellationToken).ConfigureAwait(false);
         return history switch
         {

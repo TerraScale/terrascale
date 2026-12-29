@@ -1,0 +1,58 @@
+<aside class="@PanelClass" id="@Id" aria-label="@AriaLabel" data-side-inspector data-ignore-morph>
+    <div class="ts-q-inspector-head">
+        <div class="ts-q-inspector-title">
+            @if (Eyebrow is { Length: > 0 })
+            {
+                <span class="muted ts-meta-text">@Eyebrow</span>
+            }
+            @if (Title is { Length: > 0 })
+            {
+                <span class="ts-q-inspector-id">@Title</span>
+            }
+        </div>
+        @if (CloseHref is { Length: > 0 })
+        {
+            <a class="ts-btn ts-btn-ghost ts-btn-icon" href="@CloseHref" data-on:click="@CloseOnClick" aria-label="@CloseLabel" title="@CloseLabel">
+                @UiIcons.Svg("X", 15)
+            </a>
+        }
+        else
+        {
+            <button type="button" class="ts-btn ts-btn-ghost ts-btn-icon" data-on:click="@CloseOnClick" aria-label="@CloseLabel" title="@CloseLabel">
+                @UiIcons.Svg("X", 15)
+            </button>
+        }
+    </div>
+    @ChildContent
+</aside>
+
+@code {
+    [Parameter, EditorRequired]
+    public string Id { get; set; } = string.Empty;
+
+    [Parameter]
+    public string AriaLabel { get; set; } = "Inspector";
+
+    [Parameter]
+    public string? Eyebrow { get; set; }
+
+    [Parameter]
+    public string? Title { get; set; }
+
+    [Parameter]
+    public string? CloseHref { get; set; }
+
+    [Parameter]
+    public string? CloseOnClick { get; set; }
+
+    [Parameter]
+    public string CloseLabel { get; set; } = "Close inspector";
+
+    [Parameter]
+    public string? Class { get; set; }
+
+    [Parameter]
+    public RenderFragment? ChildContent { get; set; }
+
+    private string PanelClass => Class is { Length: > 0 } ? $"ts-q-inspector {Class}" : "ts-q-inspector";
+}

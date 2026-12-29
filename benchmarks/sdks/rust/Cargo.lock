@@ -1064,7 +1064,7 @@ dependencies = [
 
 [[package]]
 name = "terrascale-sdk"
-version = "0.1.0"
+version = "0.4.0"
 dependencies = [
  "bytes",
  "futures-core",
@@ -1084,6 +1084,7 @@ name = "terrascale-sdk-bench"
 version = "0.1.0"
 dependencies = [
  "futures-util",
+ "reqwest",
  "serde",
  "serde_json",
  "terrascale-sdk",

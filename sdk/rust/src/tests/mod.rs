@@ -10,6 +10,7 @@ mod live;
 mod live_session;
 mod projects;
 mod query;
+mod queue;
 mod realtime;
 mod redirect;
 mod server;

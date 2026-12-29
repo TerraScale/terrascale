@@ -26,6 +26,9 @@ import { localServerPhase } from "./src/phases/local-server.ts";
 import { mcpPhase } from "./src/phases/mcp.ts";
 import { platformDogfoodPhase } from "./src/phases/platform-dogfood.ts";
 import { projectDeletionPhase } from "./src/phases/project-deletion.ts";
+import { queuesRealtimePhase } from "./src/phases/queues-realtime.ts";
+import { queueReplicationPhase } from "./src/phases/queue-replication.ts";
+import { queueOwnerPhase } from "./src/phases/queue-owner.ts";
 import { readCdnPhase } from "./src/phases/read-cdn.ts";
 import { replicationPhase } from "./src/phases/replication.ts";
 import { responseSizesPhase } from "./src/phases/response-sizes.ts";
@@ -39,6 +42,7 @@ import { tieringBackupsPhase } from "./src/phases/tiering-backups.ts";
 import { uploadBudgetPhase } from "./src/phases/upload-budget.ts";
 import { usageAlertsPhase } from "./src/phases/usage-alerts.ts";
 import { signInBookmarksPhase } from "./src/phases/sign-in-bookmarks.ts";
+import { schemaExchangePhase } from "./src/phases/schema-exchange.ts";
 import { slowUploadsPhase } from "./src/phases/slow-uploads.ts";
 import { wasmAppsRealtimePhase } from "./src/phases/wasm-apps-realtime.ts";
 import { wasmInstancesPhase } from "./src/phases/wasm-instances.ts";
@@ -59,6 +63,9 @@ const phases = {
   mcp: mcpPhase,
   read_cdn: readCdnPhase,
   live: livePhase,
+  queues_realtime: queuesRealtimePhase,
+  queue_replication: queueReplicationPhase,
+  queue_owner: queueOwnerPhase,
   files_billing: filesBillingPhase,
   team_audit: teamAuditPhase,
   console_data_dialogs: consoleDataDialogsPhase,
@@ -96,6 +103,7 @@ const phases = {
   rolling_upgrade: rollingUpgradePhase,
   local_server: localServerPhase,
   large_transactions: largeTransactionsPhase,
+  schema_exchange: schemaExchangePhase,
 } as const satisfies Record<string, (ctx: Context, step: Step) => Promise<void>>;
 
 type PhaseName = keyof typeof phases;
@@ -106,7 +114,9 @@ const isPhase = (name: string): name is PhaseName => Object.hasOwn(phases, name)
 
 const isolatedLanes: readonly (readonly PhaseName[])[] = [
   ["replication", "bookmark_race", "sign_in_bookmarks", "database_lifecycle", "project_deletion", "usage_alerts", "rolling_upgrade", "cache_purges"],
-  ["retirement", "upload_budget", "slow_uploads", "backup_coverage", "app_payments", "hot_rows", "local_server", "large_transactions", "tenant_delete", "custom_hostnames", "wasm_apps", "wasm_apps_realtime", "wasm_verticals"],
+  ["retirement", "upload_budget", "slow_uploads", "backup_coverage", "app_payments", "hot_rows", "local_server", "large_transactions", "tenant_delete", "schema_exchange", "custom_hostnames", "wasm_apps", "wasm_apps_realtime", "wasm_verticals"],
+  ["queue_replication"],
+  ["queue_owner"],
 ];
 
 const phasesBesideTheLiveServer: readonly PhaseName[] = ["rolling_upgrade", "cache_purges"];

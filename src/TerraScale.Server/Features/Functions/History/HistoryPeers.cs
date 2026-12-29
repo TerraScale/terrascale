@@ -1,3 +1,4 @@
+using System.Collections.Concurrent;
 using System.Net;
 using System.Net.Http.Json;
 using System.Text.Json;
@@ -9,7 +10,7 @@ using TerraScale.Server.Infrastructure;
 
 namespace TerraScale.Server.Features.Functions.History;
 
-public sealed record HistoryPeerMissing(string Node, string Reason);
+public sealed record HistoryPeerMissing(string Node, string Reason, bool TimedOut = false);
 
 public readonly union HistoryPeerOutcome(HistoryPeerResponse, HistoryPeerMissing);
 
@@ -19,11 +20,13 @@ public sealed class HistoryPeerClient : IDisposable
 {
     public const string Path = "internal/functions/history";
     public static readonly TimeSpan Timeout = TimeSpan.FromSeconds(2);
+    public static readonly TimeSpan SkipAfterTimeout = TimeSpan.FromSeconds(5);
 
     private readonly HttpClient http;
     private readonly ReplicationConfig replication;
     private readonly ServerConfig server;
     private readonly TimeProvider time;
+    private readonly ConcurrentDictionary<string, long> timedOutAt = new(StringComparer.Ordinal);
 
     public HistoryPeerClient(ReplicationConfig replication, ServerConfig server, TimeProvider time)
     {
@@ -33,12 +36,26 @@ public sealed class HistoryPeerClient : IDisposable
         http = InternalPeerHttpFactory.CreateClient(connectTimeout: Timeout, maxConnectionsPerServer: 32);
     }
 
-    public async Task<HistoryPeerOutcome> AskAsync(PeerDescriptor peer, HistoryPeerRequest request, CancellationToken cancellationToken) =>
-        await SendAsync<HistoryPeerRequest, HistoryPeerResponse>(peer, Path, request, cancellationToken) switch
+    public async Task<HistoryPeerOutcome> AskAsync(PeerDescriptor peer, HistoryPeerRequest request, CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(peer);
+        if (timedOutAt.TryGetValue(peer.Node, out var at) && time.GetElapsedTime(at) < SkipAfterTimeout)
         {
-            HistoryPeerResponse body => body,
+            return new HistoryPeerMissing(peer.Node, "the node did not answer in time a moment ago");
+        }
+
+        var outcome = await SendAsync<HistoryPeerRequest, HistoryPeerResponse>(peer, Path, request, cancellationToken) switch
+        {
+            HistoryPeerResponse body => (HistoryPeerOutcome)body,
             HistoryPeerMissing missing => missing,
         };
+        if (outcome is HistoryPeerMissing { TimedOut: true })
+        {
+            timedOutAt[peer.Node] = time.GetTimestamp();
+        }
+
+        return outcome;
+    }
 
     public async Task<PeerReply<TResponse>> SendAsync<TRequest, TResponse>(PeerDescriptor peer, string path, TRequest request, CancellationToken cancellationToken)
         where TResponse : class
@@ -68,7 +85,7 @@ public sealed class HistoryPeerClient : IDisposable
         }
         catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
         {
-            return new HistoryPeerMissing(peer.Node, "the node did not answer in time");
+            return new HistoryPeerMissing(peer.Node, "the node did not answer in time", true);
         }
         catch (Exception error) when (error is HttpRequestException or IOException or JsonException)
         {
@@ -100,7 +117,7 @@ public sealed class FunctionHistoryPeerEndpoint(PeerAuth peerAuth, HistoryStore 
 
     private async ValueTask<IResult> ServeAsync(HistoryPeerRequest? request, CancellationToken cancellationToken)
     {
-        if (request is null || !Identifiers.IsValidDocumentId(request.ProjectId) || !FunctionNames.IsFunction(request.Function))
+        if (request is null || !Identifiers.IsValidDocumentId(request.ProjectId) || (!FunctionNames.IsFunction(request.Function) && request is not { Op: "totals", Function: "" }))
         {
             return PeerAuth.ErrorResult(StatusCodes.Status400BadRequest, "invalid_request", "A project and a function are required.");
         }
@@ -113,6 +130,7 @@ public sealed class FunctionHistoryPeerEndpoint(PeerAuth peerAuth, HistoryStore 
             "get" when request.InvocationId is { } id => empty with { Detail = await store.GetAsync(request.ProjectId, request.Function, id, cancellationToken) },
             "logs" => empty with { Logs = await store.LogsAsync(request.ProjectId, request.Function, request.AfterSeq, request.Since, cancellationToken) },
             "counts" when request.Since is { } since => empty with { Counts = await store.CountsAsync(request.ProjectId, request.Function, since, cancellationToken) },
+            "totals" when request.Since is { } since => empty with { Totals = await store.TotalsAsync(request.ProjectId, request.Function, since, cancellationToken) },
             "issues" => empty with { Issues = await store.IssuesAsync(request.ProjectId, request.Function, cancellationToken) },
             _ => null,
         };

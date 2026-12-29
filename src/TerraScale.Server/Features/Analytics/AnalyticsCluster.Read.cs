@@ -284,7 +284,7 @@ public sealed partial class AnalyticsCluster
         return new AnalyticsPartialResponse(
             node,
             region,
-            [.. rollup.Series.OrderBy(static pair => pair.Key).Select(static pair => new AnalyticsPartialBucket(pair.Key, RollupValues.FromTotals(pair.Value, trim: true)))],
+            [.. rollup.Series.OrderBy(static pair => pair.Key).Select(pair => new AnalyticsPartialBucket(pair.Key, RollupValues.FromTotals(pair.Value, trim: true), rollup.MessagingAt(pair.Key)))],
             [.. rollup.Endpoints.OrderBy(static pair => pair.Key, StringComparer.Ordinal).Select(static pair => new AnalyticsPartialGroup(pair.Key, RollupValues.FromTotals(pair.Value, trim: true)))])
         {
             NotRecordedThrough = rollup.NotRecordedThrough,
@@ -305,6 +305,16 @@ public sealed partial class AnalyticsCluster
             if (RollupValues.ToTotals(bucket.Values ?? []) is { } values)
             {
                 rollup.AddBucket(bucket.Bucket, values);
+                if (bucket.Messaging is { } traffic)
+                {
+                    if (traffic.QueueRequests < 0 || traffic.RealtimeRequests < 0 || traffic.Errors < 0 || traffic.BytesOut < 0
+                        || traffic.QueueRequests > values.Requests - traffic.RealtimeRequests || traffic.Errors > values.Errors || traffic.BytesOut > values.BytesOut)
+                    {
+                        return new NodeShare(peer.Node, peer.Region, null, Missing(peer.Node, peer.Region, window, "the peer included invalid messaging totals"));
+                    }
+
+                    rollup.AddMessaging(window.Floor(bucket.Bucket), traffic);
+                }
             }
         }
 

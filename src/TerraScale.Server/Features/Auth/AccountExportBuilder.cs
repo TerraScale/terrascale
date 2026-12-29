@@ -21,7 +21,8 @@ public sealed class AccountExportBuilder(
     BillingStore billingStore,
     WebhookStore webhookStore,
     ProjectTeamStore teamStore,
-    TimeProvider timeProvider)
+    TimeProvider timeProvider,
+    PlatformProductAccess products)
 {
     private readonly union ProjectExportOutcome(AccountExportProject, SystemStorageError);
 
@@ -248,7 +249,7 @@ public sealed class AccountExportBuilder(
             project.Id,
             project.Name,
             project.CreatedAt,
-            [.. (keys is IReadOnlyList<ApiKeyInfo> keyList ? keyList : []).Select(static k => new AccountExportApiKey(k.Id, k.Name, k.Prefix, k.Scopes, k.CreatedAt, k.ExpiresAt, k.LastUsedAt))],
+            [.. (keys is IReadOnlyList<ApiKeyInfo> keyList ? await products.ShownAsync(project.Id, keyList, cancellationToken) : []).Select(static k => new AccountExportApiKey(k.Id, k.Name, k.Prefix, k.Scopes, k.CreatedAt, k.ExpiresAt, k.LastUsedAt))],
             [.. (databases is IReadOnlyList<DatabaseInfo> dbList ? dbList : []).Select(static d => new AccountExportDatabase(d.Id, d.Name, d.CreatedAt))],
             exportedBuckets,
             [.. (webhooks is IReadOnlyList<WebhookRecord> hooks ? hooks : []).Select(static w => new AccountExportWebhook(w.Id, w.Url, w.Events, w.Enabled, w.Description, w.CreatedAt, w.UpdatedAt))]);

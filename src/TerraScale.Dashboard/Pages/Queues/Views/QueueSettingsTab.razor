@@ -1,0 +1,107 @@
+@using TerraScale.Dashboard.Pages.Queues.Models
+
+@{
+    var stats = Data.Stats;
+    var totalMessages = stats.Ready + stats.Delayed + stats.InFlight + stats.Dead;
+}
+
+@if (!Model.CanAdminister)
+{
+    <AdminRoleNotice Id="queue-settings-noperm" What="Queue settings" />
+}
+else
+{
+    <div class="ts-q-settings-grid">
+        <section class="ts-card">
+            <div class="ts-card-header">
+                <h3>Delivery settings</h3>
+            </div>
+            <div class="ts-card-body">
+                <form id="@QueuesRoutes.SettingsFormId" method="post" action="@Model.ActionUrl("configure")" data-on:submit__prevent="@ConsoleActions.Submit(Model.ActionUrl("configure"))" class="ts-stack">
+                    <input type="hidden" name="db" value="@Model.Query.Database" />
+                    <input type="hidden" name="queue" value="@stats.Name" />
+                    <FormField Label="Max attempts" For="queue-settings-attempts" Hint="Deliveries before a message moves to dead letters (1 to 100).">
+                        <input class="ts-input input tabular-nums" id="queue-settings-attempts" name="maxAttempts" type="number" min="1" max="100" step="1" required value="@stats.MaxAttempts" />
+                    </FormField>
+                    <FormField Label="Visibility timeout (seconds)" For="queue-settings-visibility" Hint="Lease duration before another consumer can take it (1 to 3,600).">
+                        <input class="ts-input input tabular-nums" id="queue-settings-visibility" name="visibilitySeconds" type="number" min="1" max="3600" step="1" required value="@stats.VisibilitySeconds" />
+                    </FormField>
+                    <div>
+                        <button type="submit" class="ts-btn ts-btn-primary btn btn-primary">Save settings</button>
+                    </div>
+                </form>
+            </div>
+        </section>
+
+        <section class="ts-card">
+            <div class="ts-card-header">
+                <h3>Purge &amp; delete</h3>
+            </div>
+            <div class="ts-card-body ts-stack">
+                <div class="ts-q-danger-row">
+                    <div>
+                        <strong>Purge ready</strong>
+                        <p class="muted ts-meta-text">@($"{DashboardFormat.Count(stats.Ready)} ready {(stats.Ready == 1 ? "message" : "messages")}")</p>
+                    </div>
+                    <button type="button" class="ts-btn ts-btn-secondary ts-btn-sm btn btn-secondary btn-sm"
+                            data-dialog-open="@QueuesRoutes.PurgeModalId"
+                            data-queue-purge-open=""
+                            data-queue-purge-db="@Model.Query.Database"
+                            data-queue-purge-queue="@stats.Name"
+                            data-queue-purge-state="@QueueText.ReadyState"
+                            data-queue-purge-count="@DashboardFormat.Count(stats.Ready)"
+                            disabled="@(stats.Ready == 0)">Purge ready</button>
+                </div>
+                <div class="ts-q-danger-row">
+                    <div>
+                        <strong>Purge delayed</strong>
+                        <p class="muted ts-meta-text">@($"{DashboardFormat.Count(stats.Delayed)} delayed {(stats.Delayed == 1 ? "message" : "messages")}")</p>
+                    </div>
+                    <button type="button" class="ts-btn ts-btn-secondary ts-btn-sm btn btn-secondary btn-sm"
+                            data-dialog-open="@QueuesRoutes.PurgeModalId"
+                            data-queue-purge-open=""
+                            data-queue-purge-db="@Model.Query.Database"
+                            data-queue-purge-queue="@stats.Name"
+                            data-queue-purge-state="@QueueText.DelayedState"
+                            data-queue-purge-count="@DashboardFormat.Count(stats.Delayed)"
+                            disabled="@(stats.Delayed == 0)">Purge delayed</button>
+                </div>
+                <div class="ts-q-danger-row">
+                    <div>
+                        <strong>Purge dead</strong>
+                        <p class="muted ts-meta-text">@($"{DashboardFormat.Count(stats.Dead)} dead {(stats.Dead == 1 ? "letter" : "letters")}")</p>
+                    </div>
+                    <button type="button" class="ts-btn ts-btn-secondary ts-btn-sm btn btn-secondary btn-sm"
+                            data-dialog-open="@QueuesRoutes.PurgeModalId"
+                            data-queue-purge-open=""
+                            data-queue-purge-db="@Model.Query.Database"
+                            data-queue-purge-queue="@stats.Name"
+                            data-queue-purge-state="@QueueText.DeadState"
+                            data-queue-purge-count="@DashboardFormat.Count(stats.Dead)"
+                            disabled="@(stats.Dead == 0)">Purge dead</button>
+                </div>
+                <hr class="ts-menu-sep" />
+                <div class="ts-q-danger-row">
+                    <div>
+                        <strong>Delete queue</strong>
+                        <p class="muted ts-meta-text">@(totalMessages > 0 ? $"{DashboardFormat.Count(totalMessages)} messages remain. Force delete is required." : "This queue is empty.")</p>
+                    </div>
+                    <button type="button" class="ts-btn ts-btn-danger ts-btn-sm btn btn-danger btn-sm"
+                            data-dialog-open="@QueuesRoutes.DeleteModalId"
+                            data-queue-delete-open=""
+                            data-queue-delete-db="@Model.Query.Database"
+                            data-queue-delete-queue="@stats.Name"
+                            data-queue-delete-total="@totalMessages">Delete queue…</button>
+                </div>
+            </div>
+        </section>
+    </div>
+}
+
+@code {
+    [Parameter, EditorRequired]
+    public QueuesTabModel Model { get; set; } = default!;
+
+    [Parameter, EditorRequired]
+    public QueueDetailContent Data { get; set; } = default!;
+}

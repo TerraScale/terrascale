@@ -1,4 +1,5 @@
 @inject DashboardAssets StaticAssets
+@inject DashboardOptions Options
 <DocumentShell FollowSystem="true" Title="@DashboardTabs.Title(Tab)" BodyClass="app-page">
     <HeadContent>
         <link rel="stylesheet" href="@StaticAssets["console.css"]" />
@@ -23,6 +24,7 @@
         <script src="@StaticAssets["assets/asset-version.js"]" defer></script>
         <link rel="stylesheet" href="@StaticAssets["schema-editor.css"]" />
         <link rel="stylesheet" href="@StaticAssets["schema-editor-review.css"]" />
+        <link rel="stylesheet" href="@StaticAssets["queues.css"]" />
         @if (User.Products.Functions)
         {
             <link rel="stylesheet" href="@StaticAssets["functions.css"]" />
@@ -44,6 +46,7 @@
         <script src="@StaticAssets["assets/name-fix.js"]" defer></script>
         <script src="@StaticAssets["files.js"]" defer></script>
         <script src="@StaticAssets["explorer.js"]" defer></script>
+        <script src="@StaticAssets["queues.js"]" defer></script>
         @if (User.Products.Functions)
         {
             <script type="module" src="@StaticAssets["functions-editor.js"]"></script>
@@ -126,7 +129,7 @@
             </div>
         </aside>
         <div class="ts-route-progress" aria-hidden="true" data-effect="@SettleExpression" data-class:is-loading="@($"${DashboardTabs.LoadingSignal}")"></div>
-        <WorkspaceMain ShellVersion="@ShellVersion" User="@User" Tab="@Tab" Projects="@Projects" ActiveProjectId="@ActiveProjectId" ProjectsError="@ProjectsError" Summary="@Summary" PlatformOwner="@PlatformOwner" Early="@Early" StreamUrl="@StreamUrl" InitialContent="@InitialContent" />
+        <WorkspaceMain ShellVersion="@ShellVersion" User="@User" Options="@Options" Tab="@Tab" Projects="@Projects" ActiveProjectId="@ActiveProjectId" ProjectsError="@ProjectsError" Summary="@Summary" PlatformOwner="@PlatformOwner" Early="@Early" StreamUrl="@StreamUrl" InitialContent="@InitialContent" />
     </div>
     <Toast />
     <ConfirmModal />

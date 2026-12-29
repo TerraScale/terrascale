@@ -1,0 +1,22 @@
+@if (Regions.Count > 0)
+{
+    <ErrorBanner Id="@Id"
+                 Tone="@DashboardTones.Warn"
+                 Title="@($"Queue data from {Names} may be missing")"
+                 Message="@(Regions.Count == 1 ? "A server in this region did not answer in time. Numbers from the other regions are shown." : "Servers in these regions did not answer in time. Numbers from the other regions are shown.")"
+                 RetryUrl="@RetryUrl" />
+}
+
+@code {
+    [Parameter, EditorRequired]
+    public IReadOnlyList<string> Regions { get; set; } = [];
+
+    [Parameter]
+    public string Id { get; set; } = "queues-missing-regions";
+
+    [Parameter]
+    public string? RetryUrl { get; set; }
+
+    private string Names =>
+        string.Join(" and ", Regions.Select(static code => RegionCatalog.Resolve(code)).Select(static region => $"{region.Name} ({region.Code.ToUpperInvariant()})"));
+}

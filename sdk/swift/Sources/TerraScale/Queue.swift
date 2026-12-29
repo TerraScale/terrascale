@@ -1,0 +1,666 @@
+import Foundation
+
+private let receiveTimeoutMarginSeconds: TimeInterval = 10
+
+public struct QueueMessage<T: Codable & Sendable>: Sendable {
+    private let queue: QueueHandle<T>
+    public let id: String
+    public let lease: String
+    public let body: T
+    public let group: String?
+    public let attempt: Int
+    public let enqueuedAt: String
+    public let expiresAt: String
+
+    init(
+        queue: QueueHandle<T>,
+        id: String,
+        lease: String,
+        body: T,
+        group: String?,
+        attempt: Int,
+        enqueuedAt: String,
+        expiresAt: String
+    ) {
+        self.queue = queue
+        self.id = id
+        self.lease = lease
+        self.body = body
+        self.group = group
+        self.attempt = attempt
+        self.enqueuedAt = enqueuedAt
+        self.expiresAt = expiresAt
+    }
+
+    public var ref: QueueLeaseRef {
+        QueueLeaseRef(id: id, lease: lease)
+    }
+
+    public func ack(options: RequestOptions? = nil) async throws -> QueueMutation {
+        try await queue.ack(id: id, lease: lease, options: options)
+    }
+
+    public func retry(options: QueueRetryOptions? = nil) async throws -> QueueMutation {
+        try await queue.retry(id: id, lease: lease, options: options)
+    }
+
+    public func extend(options: QueueExtendOptions? = nil) async throws -> QueueMutation {
+        try await queue.extend(id: id, lease: lease, options: options)
+    }
+}
+
+private struct RawQueueDelivery<T: Codable & Sendable>: Codable, Sendable {
+    let id: String
+    let body: T
+    let group: String?
+    let attempt: Int
+    let enqueuedAt: String
+    let lease: String
+    let expiresAt: String
+}
+
+private struct RawQueueReceiveResponse<T: Codable & Sendable>: Codable, Sendable {
+    let messages: [RawQueueDelivery<T>]
+}
+
+private struct QueueAckBatchPayload: Encodable {
+    let messages: [QueueLeaseRef]
+}
+
+private struct QueueReplaySinglePayload: Encodable {
+    let id: String
+}
+
+private struct QueueReplayBatchPayload: Encodable {
+    let ids: [String]
+}
+
+private struct QueueReplayAllPayload: Encodable {
+    let all: Bool
+}
+
+private struct QueuePurgePayload: Encodable {
+    let state: String
+}
+
+public struct QueueHandle<T: Codable & Sendable>: Sendable {
+    private let transport: TerraScaleTransport
+    public let projectId: String?
+    public let database: String
+    public let name: String
+    private let prebuiltBasePath: Result<String, TerraScaleError>
+
+    init(transport: TerraScaleTransport, projectId: String?, database: String, name: String) {
+        self.transport = transport
+        self.projectId = projectId
+        self.database = database
+        self.name = name
+        do {
+            try validateQueueName(name)
+            self.prebuiltBasePath = .success(
+                try buildScopedPath(projectId: projectId, segments: ["databases", database, "queues", name])
+            )
+        } catch let error as TerraScaleError {
+            self.prebuiltBasePath = .failure(error)
+        } catch {
+            self.prebuiltBasePath = .failure(
+                TerraScaleError(kind: .invalid, code: "validation_error", message: String(describing: error))
+            )
+        }
+    }
+
+    private func basePath() throws -> String {
+        switch prebuiltBasePath {
+        case let .success(path):
+            return path
+        case let .failure(error):
+            throw error
+        }
+    }
+
+    public func get(options: RequestOptions? = nil) async throws -> QueueStats {
+        try await transport.sendJSON(
+            method: "GET",
+            path: try basePath(),
+            options: options,
+            as: QueueStats.self
+        )
+    }
+
+    public func send(_ body: T, options: QueueSendOptions? = nil) async throws -> QueueSent {
+        let data = try encodeQueueSendObject(
+            body: body,
+            encoder: JSONEncoder(),
+            delayMs: options?.delayMs,
+            deliverAt: options?.deliverAt,
+            deduplicationId: options?.deduplicationId,
+            group: options?.group
+        )
+        return try await transport.sendJSON(
+            method: "POST",
+            path: "\(try basePath())/send",
+            bodyData: data,
+            idempotent: options?.deduplicationId != nil,
+            options: options?.request,
+            as: QueueSent.self
+        )
+    }
+
+    public func sendBatch(_ messages: [QueueBatchMessage<T>], options: RequestOptions? = nil) async throws -> [QueueSent] {
+        guard !messages.isEmpty, messages.count <= terraScaleMaxQueueBatch else {
+            throw queueInvalid("A queue batch holds 1 to \(terraScaleMaxQueueBatch) messages.")
+        }
+        let encoder = JSONEncoder()
+        var data = Data("{\"messages\":[".utf8)
+        data.reserveCapacity(messages.count * 64 + 16)
+        var idempotent = true
+        for (index, message) in messages.enumerated() {
+            if index > 0 {
+                data.append(0x2C)
+            }
+            if message.deduplicationId == nil {
+                idempotent = false
+            }
+            let item = try encodeQueueSendObject(
+                body: message.body,
+                encoder: encoder,
+                delayMs: message.delayMs,
+                deliverAt: message.deliverAt,
+                deduplicationId: message.deduplicationId,
+                group: message.group
+            )
+            data.append(item)
+        }
+        data.append(contentsOf: "]}".utf8)
+        let response: QueueBatchSent = try await transport.sendJSON(
+            method: "POST",
+            path: "\(try basePath())/batch",
+            bodyData: data,
+            idempotent: idempotent,
+            options: options,
+            as: QueueBatchSent.self
+        )
+        return response.messages
+    }
+
+    public func receive(options: QueueReceiveOptions? = nil) async throws -> [QueueMessage<T>] {
+        try requireQueueIntInRange("limit", options?.limit, min: 1, max: terraScaleMaxQueueReceive)
+        try requireQueueIntInRange("waitMs", options?.waitMs, min: 0, max: terraScaleMaxQueueWaitMs)
+        try requireQueueIntInRange(
+            "visibilitySeconds",
+            options?.visibilitySeconds,
+            min: 1,
+            max: terraScaleMaxQueueVisibilitySeconds
+        )
+        let bodyData = buildReceiveBody(
+            limit: options?.limit,
+            waitMs: options?.waitMs,
+            visibilitySeconds: options?.visibilitySeconds
+        )
+        let requestOptions: RequestOptions?
+        if let waitMs = options?.waitMs, waitMs > 0, options?.request?.timeout == nil {
+            requestOptions = RequestOptions(
+                timeout: TimeInterval(waitMs) / 1000.0 + receiveTimeoutMarginSeconds,
+                maxAttempts: options?.request?.maxAttempts,
+                headers: options?.request?.headers
+            )
+        } else {
+            requestOptions = options?.request
+        }
+        let raw: RawQueueReceiveResponse<T> = try await transport.sendJSON(
+            method: "POST",
+            path: "\(try basePath())/receive",
+            bodyData: bodyData,
+            options: requestOptions,
+            as: RawQueueReceiveResponse<T>.self
+        )
+        return raw.messages.map { item in
+            QueueMessage(
+                queue: self,
+                id: item.id,
+                lease: item.lease,
+                body: item.body,
+                group: item.group,
+                attempt: item.attempt,
+                enqueuedAt: item.enqueuedAt,
+                expiresAt: item.expiresAt
+            )
+        }
+    }
+
+    public func ack(_ message: QueueLeaseRef, options: RequestOptions? = nil) async throws -> QueueMutation {
+        try await ack(id: message.id, lease: message.lease, options: options)
+    }
+
+    public func ack(id: String, lease: String, options: RequestOptions? = nil) async throws -> QueueMutation {
+        try requireLease(id: id, lease: lease)
+        let data = buildLeaseBody(id: id, lease: lease, delayMs: nil, visibilitySeconds: nil, error: nil)
+        return try await transport.sendJSON(
+            method: "POST",
+            path: "\(try basePath())/ack",
+            bodyData: data,
+            options: options,
+            as: QueueMutation.self
+        )
+    }
+
+    public func ackBatch(_ messages: [QueueLeaseRef], options: RequestOptions? = nil) async throws -> QueueAckBatchResponse {
+        guard !messages.isEmpty, messages.count <= terraScaleMaxQueueBatch else {
+            throw queueInvalid("ackBatch holds 1 to \(terraScaleMaxQueueBatch) messages.")
+        }
+        var data = Data("{\"messages\":[".utf8)
+        data.reserveCapacity(messages.count * 80 + 16)
+        for (index, message) in messages.enumerated() {
+            try requireLease(id: message.id, lease: message.lease)
+            if index > 0 {
+                data.append(0x2C)
+            }
+            data.append(contentsOf: "{\"id\":".utf8)
+            appendJSONString(&data, message.id)
+            data.append(contentsOf: ",\"lease\":".utf8)
+            appendJSONString(&data, message.lease)
+            data.append(0x7D)
+        }
+        data.append(contentsOf: "]}".utf8)
+        return try await transport.sendJSON(
+            method: "POST",
+            path: "\(try basePath())/ack/batch",
+            bodyData: data,
+            options: options,
+            as: QueueAckBatchResponse.self
+        )
+    }
+
+    public func retry(_ message: QueueLeaseRef, options: QueueRetryOptions? = nil) async throws -> QueueMutation {
+        try await retry(id: message.id, lease: message.lease, options: options)
+    }
+
+    public func retry(id: String, lease: String, options: QueueRetryOptions? = nil) async throws -> QueueMutation {
+        try requireLease(id: id, lease: lease)
+        if let delayMs = options?.delayMs, delayMs < 0 {
+            throw queueInvalid("delayMs must be a non-negative integer.")
+        }
+        if let error = options?.error, error.count > terraScaleMaxQueueErrorLength {
+            throw queueInvalid("error must be at most \(terraScaleMaxQueueErrorLength) characters.")
+        }
+        let data = buildLeaseBody(
+            id: id,
+            lease: lease,
+            delayMs: options?.delayMs,
+            visibilitySeconds: nil,
+            error: options?.error
+        )
+        return try await transport.sendJSON(
+            method: "POST",
+            path: "\(try basePath())/retry",
+            bodyData: data,
+            options: options?.request,
+            as: QueueMutation.self
+        )
+    }
+
+    public func extend(_ message: QueueLeaseRef, options: QueueExtendOptions? = nil) async throws -> QueueMutation {
+        try await extend(id: message.id, lease: message.lease, options: options)
+    }
+
+    public func extend(id: String, lease: String, options: QueueExtendOptions? = nil) async throws -> QueueMutation {
+        try requireLease(id: id, lease: lease)
+        try requireQueueIntInRange(
+            "visibilitySeconds",
+            options?.visibilitySeconds,
+            min: 1,
+            max: terraScaleMaxQueueVisibilitySeconds
+        )
+        let data = buildLeaseBody(
+            id: id,
+            lease: lease,
+            delayMs: nil,
+            visibilitySeconds: options?.visibilitySeconds,
+            error: nil
+        )
+        return try await transport.sendJSON(
+            method: "POST",
+            path: "\(try basePath())/extend",
+            bodyData: data,
+            options: options?.request,
+            as: QueueMutation.self
+        )
+    }
+
+    public func configure(_ configuration: QueueConfiguration, options: RequestOptions? = nil) async throws -> QueueStats {
+        try requireQueueIntInRange("maxAttempts", configuration.maxAttempts, min: 1, max: terraScaleMaxQueueAttempts)
+        try requireQueueIntInRange(
+            "visibilitySeconds",
+            configuration.visibilitySeconds,
+            min: 1,
+            max: terraScaleMaxQueueVisibilitySeconds
+        )
+        var parts: [String] = []
+        if let maxAttempts = configuration.maxAttempts {
+            parts.append("\"maxAttempts\":\(maxAttempts)")
+        }
+        if let visibilitySeconds = configuration.visibilitySeconds {
+            parts.append("\"visibilitySeconds\":\(visibilitySeconds)")
+        }
+        let data = Data("{\(parts.joined(separator: ","))}".utf8)
+        return try await transport.sendJSON(
+            method: "PATCH",
+            path: try basePath(),
+            bodyData: data,
+            idempotent: true,
+            options: options,
+            as: QueueStats.self
+        )
+    }
+
+    public func delete(options: QueueDeleteOptions? = nil) async throws -> QueueDeletedResponse {
+        let query: [(String, String)] = options?.force == true ? [("force", "true")] : []
+        return try await transport.sendJSON(
+            method: "DELETE",
+            path: try basePath(),
+            query: query,
+            idempotent: true,
+            options: options?.request,
+            as: QueueDeletedResponse.self
+        )
+    }
+
+    public func listMessages(options: QueueBrowseOptions? = nil) async throws -> QueueMessagesResponse<T> {
+        let state = options?.state ?? .ready
+        try requireQueueIntInRange("limit", options?.limit, min: 1, max: terraScaleMaxQueueReceive)
+        var query: [(String, String)] = [("state", state.rawValue)]
+        if let limit = options?.limit {
+            query.append(("limit", String(limit)))
+        }
+        if let cursor = options?.cursor, !cursor.isEmpty {
+            query.append(("cursor", cursor))
+        }
+        return try await transport.sendJSON(
+            method: "GET",
+            path: "\(try basePath())/messages",
+            query: query,
+            options: options?.request,
+            as: QueueMessagesResponse<T>.self
+        )
+    }
+
+    public func getMessage(_ id: String, options: RequestOptions? = nil) async throws -> QueueMessageInfo<T> {
+        guard !id.isEmpty else {
+            throw queueInvalid("Message id must not be empty.")
+        }
+        let path = try appendPathSegment("\(try basePath())/messages", segment: id)
+        return try await transport.sendJSON(
+            method: "GET",
+            path: path,
+            options: options,
+            as: QueueMessageInfo<T>.self
+        )
+    }
+
+    public func replay(_ request: QueueReplayRequest, options: RequestOptions? = nil) async throws -> QueueReplayResponse {
+        let data: Data
+        switch request {
+        case let .single(id):
+            guard !id.isEmpty else {
+                throw queueInvalid("Message id must not be empty.")
+            }
+            data = try JSONEncoder().encode(QueueReplaySinglePayload(id: id))
+        case let .batch(ids):
+            guard !ids.isEmpty, ids.count <= terraScaleMaxQueueReplayIDs else {
+                throw queueInvalid("ids must contain 1 to \(terraScaleMaxQueueReplayIDs) message IDs.")
+            }
+            data = try JSONEncoder().encode(QueueReplayBatchPayload(ids: ids))
+        case .all:
+            data = try JSONEncoder().encode(QueueReplayAllPayload(all: true))
+        }
+        return try await transport.sendJSON(
+            method: "POST",
+            path: "\(try basePath())/replay",
+            bodyData: data,
+            options: options,
+            as: QueueReplayResponse.self
+        )
+    }
+
+    public func purge(_ state: QueuePurgeState, options: RequestOptions? = nil) async throws -> QueuePurgeResponse {
+        let data = try JSONEncoder().encode(QueuePurgePayload(state: state.rawValue))
+        return try await transport.sendJSON(
+            method: "POST",
+            path: "\(try basePath())/purge",
+            bodyData: data,
+            options: options,
+            as: QueuePurgeResponse.self
+        )
+    }
+
+    public func consume(
+        options: QueueConsumeOptions = QueueConsumeOptions(),
+        handler: @escaping @Sendable (QueueMessage<T>) async throws -> QueueDecision
+    ) async throws -> QueueConsumeSummary {
+        try await consumeQueue(self, options: options, handler: handler)
+    }
+
+    public func consume(
+        options: QueueConsumeOptions = QueueConsumeOptions(),
+        handler: @escaping @Sendable (QueueMessage<T>) async throws -> Void
+    ) async throws -> QueueConsumeSummary {
+        try await consumeQueue(self, options: options) { message in
+            try await handler(message)
+            return .ack
+        }
+    }
+}
+
+func listQueuesRequest(
+    transport: TerraScaleTransport,
+    projectId: String?,
+    database: String,
+    options: QueueListOptions?
+) async throws -> QueueListResponse {
+    try requireQueueIntInRange("limit", options?.limit, min: 1, max: terraScaleMaxQueueReceive)
+    var query: [(String, String)] = []
+    if let limit = options?.limit {
+        query.append(("limit", String(limit)))
+    }
+    if let cursor = options?.cursor, !cursor.isEmpty {
+        query.append(("cursor", cursor))
+    }
+    let path = try buildScopedPath(projectId: projectId, segments: ["databases", database, "queues"])
+    return try await transport.sendJSON(
+        method: "GET",
+        path: path,
+        query: query,
+        options: options?.request,
+        as: QueueListResponse.self
+    )
+}
+
+func validateQueueName(_ name: String) throws {
+    guard !name.isEmpty, name.utf8.count <= terraScaleMaxQueueResourceNameLength else {
+        throw queueInvalid(
+            "Queue names must be 1 to \(terraScaleMaxQueueResourceNameLength) characters.",
+            code: "invalid_name"
+        )
+    }
+    for byte in name.utf8 {
+        let valid = (byte >= 0x41 && byte <= 0x5A)
+            || (byte >= 0x61 && byte <= 0x7A)
+            || (byte >= 0x30 && byte <= 0x39)
+            || byte == 0x5F
+            || byte == 0x3A
+            || byte == 0x2D
+        if !valid {
+            throw queueInvalid(
+                "Invalid queue name '\(name)': use 1 to \(terraScaleMaxQueueResourceNameLength) letters, digits, '_', ':' or '-'.",
+                code: "invalid_name"
+            )
+        }
+    }
+}
+
+private func encodeQueueSendObject<T: Encodable>(
+    body: T,
+    encoder: JSONEncoder,
+    delayMs: Int64?,
+    deliverAt: String?,
+    deduplicationId: String?,
+    group: String?
+) throws -> Data {
+    let bodyData: Data
+    do {
+        if let jsonValue = body as? JSONValue {
+            bodyData = try encoder.encode(jsonValue)
+        } else {
+            bodyData = try encoder.encode(body)
+        }
+    } catch {
+        throw queueInvalid("Queue message body could not be encoded as JSON.", code: "invalid_document")
+    }
+    if bodyData.count > terraScaleMaxQueueBodyBytes {
+        throw TerraScaleError(
+            kind: .invalid,
+            code: "payload_too_large",
+            message: "Queue message body is \(bodyData.count) bytes; the limit is \(terraScaleMaxQueueBodyBytes)."
+        )
+    }
+    if let delayMs, delayMs < 0 || delayMs > terraScaleMaxQueueDelayMs {
+        throw queueInvalid("delayMs must be an integer from 0 to \(terraScaleMaxQueueDelayMs).")
+    }
+    if delayMs != nil, deliverAt != nil {
+        throw queueInvalid("Pass delayMs or deliverAt, not both.")
+    }
+    var normalizedDeliverAt: String?
+    if let deliverAt {
+        guard let date = parseISO8601Date(deliverAt) else {
+            throw queueInvalid("deliverAt must be a valid ISO-8601 timestamp.")
+        }
+        normalizedDeliverAt = formatISO8601(date)
+    }
+    if let deduplicationId, deduplicationId.isEmpty {
+        throw queueInvalid("deduplicationId must not be empty.")
+    }
+    if let group, group.isEmpty {
+        throw queueInvalid("group must not be empty.")
+    }
+    var data = Data("{\"body\":".utf8)
+    data.reserveCapacity(bodyData.count + 48)
+    data.append(bodyData)
+    if let delayMs {
+        data.append(contentsOf: ",\"delayMs\":\(delayMs)".utf8)
+    }
+    if let normalizedDeliverAt {
+        data.append(contentsOf: ",\"deliverAt\":".utf8)
+        appendJSONString(&data, normalizedDeliverAt)
+    }
+    if let deduplicationId {
+        data.append(contentsOf: ",\"deduplicationId\":".utf8)
+        appendJSONString(&data, deduplicationId)
+    }
+    if let group {
+        data.append(contentsOf: ",\"group\":".utf8)
+        appendJSONString(&data, group)
+    }
+    data.append(0x7D)
+    return data
+}
+
+private func buildReceiveBody(limit: Int?, waitMs: Int?, visibilitySeconds: Int?) -> Data {
+    var parts: [String] = []
+    if let limit {
+        parts.append("\"limit\":\(limit)")
+    }
+    if let waitMs {
+        parts.append("\"waitMs\":\(waitMs)")
+    }
+    if let visibilitySeconds {
+        parts.append("\"visibilitySeconds\":\(visibilitySeconds)")
+    }
+    return Data("{\(parts.joined(separator: ","))}".utf8)
+}
+
+private func buildLeaseBody(
+    id: String,
+    lease: String,
+    delayMs: Int64?,
+    visibilitySeconds: Int?,
+    error: String?
+) -> Data {
+    var data = Data("{\"id\":".utf8)
+    data.reserveCapacity(id.utf8.count + lease.utf8.count + 48)
+    appendJSONString(&data, id)
+    data.append(contentsOf: ",\"lease\":".utf8)
+    appendJSONString(&data, lease)
+    if let delayMs {
+        data.append(contentsOf: ",\"delayMs\":\(delayMs)".utf8)
+    }
+    if let visibilitySeconds {
+        data.append(contentsOf: ",\"visibilitySeconds\":\(visibilitySeconds)".utf8)
+    }
+    if let error {
+        data.append(contentsOf: ",\"error\":".utf8)
+        appendJSONString(&data, error)
+    }
+    data.append(0x7D)
+    return data
+}
+
+func appendJSONString(_ data: inout Data, _ value: String) {
+    data.append(0x22)
+    for byte in value.utf8 {
+        switch byte {
+        case 0x22:
+            data.append(0x5C); data.append(0x22)
+        case 0x5C:
+            data.append(0x5C); data.append(0x5C)
+        case 0x08:
+            data.append(0x5C); data.append(0x62)
+        case 0x0C:
+            data.append(0x5C); data.append(0x66)
+        case 0x0A:
+            data.append(0x5C); data.append(0x6E)
+        case 0x0D:
+            data.append(0x5C); data.append(0x72)
+        case 0x09:
+            data.append(0x5C); data.append(0x74)
+        case 0x00..<0x20:
+            let hex = Array("0123456789abcdef".utf8)
+            data.append(contentsOf: [0x5C, 0x75, 0x30, 0x30, hex[Int((byte >> 4) & 0x0F)], hex[Int(byte & 0x0F)]])
+        default:
+            data.append(byte)
+        }
+    }
+    data.append(0x22)
+}
+
+private func requireLease(id: String, lease: String) throws {
+    if id.isEmpty || lease.isEmpty {
+        throw queueInvalid("A queue message id and lease are required.")
+    }
+}
+
+func requireQueueIntInRange(_ name: String, _ value: Int?, min: Int, max: Int) throws {
+    if let value, value < min || value > max {
+        throw queueInvalid("\(name) must be an integer from \(min) to \(max).")
+    }
+}
+
+func queueInvalid(_ message: String, code: String = "validation_error") -> TerraScaleError {
+    TerraScaleError(kind: .invalid, code: code, message: message)
+}
+
+func parseISO8601Date(_ raw: String) -> Date? {
+    let fractional = ISO8601DateFormatter()
+    fractional.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+    if let date = fractional.date(from: raw) {
+        return date
+    }
+    let plain = ISO8601DateFormatter()
+    plain.formatOptions = [.withInternetDateTime]
+    return plain.date(from: raw)
+}
+
+func formatISO8601(_ date: Date) -> String {
+    let formatter = ISO8601DateFormatter()
+    formatter.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+    return formatter.string(from: date)
+}

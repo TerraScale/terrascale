@@ -567,7 +567,7 @@ public sealed partial class DocumentEngine
                 continue;
             }
 
-            var parsed = EngineJson.ParseSchema(rows[i].Value);
+            var parsed = SharedDefinitions.Parse(rows[i].Value);
             var err = parsed switch
             {
                 CollectionDefinition def => AddSchema(map, def),

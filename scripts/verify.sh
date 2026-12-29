@@ -258,6 +258,13 @@ else
   bun scripts/contrast.ts
 fi
 
+step "system call lists check"
+if ((only_packages)); then
+  echo "skipped: the checks without --only-packages run it"
+else
+  bun scripts/system-calls.ts
+fi
+
 step "console page consistency check"
 console_issues=""
 console_renderer=src/TerraScale.Dashboard/Runtime/WorkspaceTabRenderer.cs

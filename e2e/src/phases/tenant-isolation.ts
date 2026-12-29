@@ -9,6 +9,7 @@ import { createTenant } from "../tenant.ts";
 import { tenantCount } from "./tenant-count.ts";
 import { tenantDelete } from "./tenant-delete.ts";
 import { tenantKeys } from "./tenant-keys.ts";
+import { largeTemplates } from "./large-templates.ts";
 import { tenantLifecycle } from "./tenant-lifecycle.ts";
 import { tenantRename } from "./tenant-rename.ts";
 
@@ -86,6 +87,8 @@ export async function tenantIsolationPhase(ctx: Context, step: Step): Promise<vo
   await step("API keys and tenant tokens reach only the tenants they are given, never more than their key, and stop at once when revoked or rotated", () => tenantKeys(ctx));
 
   await step("tenants reserve pinned databases once beside ordinary ones, activate on first write and keep data through a blocked rollout", () => tenantLifecycle(ctx));
+
+  await step("a template with 500 collections and relations in both directions is created whole by the first write, searched and rolled forward, and 501 are refused with the limit", () => largeTemplates(ctx));
 
   await step("the Tenants tab counts every tenant on every view, with no, cold or deleted databases, and an open page follows", () => tenantCount(ctx));
 

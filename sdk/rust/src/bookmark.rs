@@ -1,4 +1,5 @@
 use std::collections::HashMap;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, PoisonError, RwLock};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
@@ -129,6 +130,7 @@ impl BookmarkState {
 #[derive(Debug, Clone, Default)]
 pub struct BookmarkTracker {
     state: Arc<RwLock<BookmarkState>>,
+    has_state: Arc<AtomicBool>,
 }
 
 impl BookmarkTracker {
@@ -140,7 +142,11 @@ impl BookmarkTracker {
 
     pub fn detached(&self) -> Self {
         let snapshot = self.state.read().unwrap_or_else(PoisonError::into_inner).clone();
-        Self { state: Arc::new(RwLock::new(snapshot)) }
+        let has = snapshot.raw.is_some()
+            || snapshot.pinned.is_some()
+            || !snapshot.scoped.is_empty()
+            || snapshot.affinity.is_some();
+        Self { state: Arc::new(RwLock::new(snapshot)), has_state: Arc::new(AtomicBool::new(has)) }
     }
 
     pub fn get(&self) -> Option<Arc<str>> {
@@ -155,6 +161,9 @@ impl BookmarkTracker {
     }
 
     pub fn active_for(&self, scope: Option<&str>) -> Option<Arc<str>> {
+        if !self.has_state.load(Ordering::Acquire) {
+            return None;
+        }
         let now = Instant::now();
         let key = scope.unwrap_or("");
         let (expired_scoped, expired_global, result) = {
@@ -216,6 +225,8 @@ impl BookmarkTracker {
         if guard.pinned.is_none() {
             guard.scoped.clear();
         }
+        let has = guard.pinned.is_some() || guard.affinity.is_some();
+        self.has_state.store(has, Ordering::Release);
     }
 
     pub fn observe(&self, raw: &str) -> bool {
@@ -270,11 +281,15 @@ impl BookmarkTracker {
         } else if guard.raw.as_deref() == Some(trimmed) && guard.observed_expires_at.is_some() {
             guard.observed_expires_at = Some(expires_at);
         }
+        self.has_state.store(true, Ordering::Release);
 
         updated
     }
 
     pub fn affinity(&self) -> Option<Arc<str>> {
+        if !self.has_state.load(Ordering::Acquire) {
+            return None;
+        }
         let now = unix_now();
         {
             let guard = self.state.read().unwrap_or_else(PoisonError::into_inner);
@@ -305,6 +320,7 @@ impl BookmarkTracker {
             return false;
         }
         guard.affinity = Some(Affinity { raw: Arc::from(text), expires });
+        self.has_state.store(true, Ordering::Release);
         true
     }
 }

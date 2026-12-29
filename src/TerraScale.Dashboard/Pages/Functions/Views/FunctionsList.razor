@@ -42,6 +42,7 @@
     }
     else
     {
+        <MissingRegions Regions="@Model.MissingRegions" RetryUrl="@Model.PageUrl" />
         <MetricSummaryBar AriaLabel="Functions in the last 24 hours">
             <div class="ts-metric-item" id="functions-invocations-stat">
                 <span class="ts-label">Invocations, 24 h</span>
@@ -53,7 +54,7 @@
             </div>
             <div class="ts-metric-item" id="functions-failing-stat">
                 <span class="ts-label">Failing</span>
-                <strong class="tabular-nums">@DashboardFormat.Count(Model.Failing)</strong>
+                <strong class="tabular-nums">@(Model.Failing == 0 && Model.MissingRegions.Count > 0 ? "—" : DashboardFormat.Count(Model.Failing))</strong>
             </div>
         </MetricSummaryBar>
         @if (Model.Filter.Database.Length > 0)
@@ -79,21 +80,21 @@
             </Header>
             <Row Context="function">
                 <tr id="@($"function-row-{function.Name}")">
-                    <td><a class="mono" href="@FunctionsRoutes.FunctionUrl(Model.ProjectId, function.Name)" data-on:click="@DashboardNav.Page">@function.Name</a></td>
-                    <td class="mono">@string.Join(", ", function.Handlers.Select(static handler => handler.Name))</td>
-                    <td class="tabular-nums">@(function.Production.Version is { } version ? $"v{version.Number}" : "Not deployed")</td>
-                    <td>
+                    <td data-label="Name"><a class="mono" href="@FunctionsRoutes.FunctionUrl(Model.ProjectId, function.Name)" data-on:click="@DashboardNav.Page">@function.Name</a></td>
+                    <td data-label="Handlers" class="mono">@string.Join(", ", function.Handlers.Select(static handler => handler.Name))</td>
+                    <td data-label="Production" class="tabular-nums">@(function.Production.Version is { } version ? $"v{version.Number}" : "Not deployed")</td>
+                    <td data-label="Health">
                         @if (function.DeletedAt is not null)
                         {
                             <StatusPill Label="Deleted" Tone="@DashboardTones.Muted" ShowDot="false" />
                         }
                         else
                         {
-                            <StatusPill Label="@FunctionsRoutes.HealthLabel(function.Health)" Tone="@FunctionsRoutes.HealthTone(function.Health)" />
+                            <HealthPill Health="@function.Health" MissingRegions="@Model.MissingRegions" />
                         }
                     </td>
-                    <td class="ts-num tabular-nums">@DashboardFormat.Count(function.Invocations24h)</td>
-                    <td class="ts-num tabular-nums">@DashboardFormat.Count(function.Errors24h)</td>
+                    <td data-label="Invocations, 24 h" class="ts-num tabular-nums">@DashboardFormat.Count(function.Invocations24h)</td>
+                    <td data-label="Errors" class="ts-num tabular-nums">@DashboardFormat.Count(function.Errors24h)</td>
                 </tr>
             </Row>
         </DataTable>

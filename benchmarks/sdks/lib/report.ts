@@ -102,12 +102,23 @@ export function renderTable(outcomes: readonly SdkOutcome[]): string {
     return lines.join("\n");
   }
   const headers = ["benchmark (ms latencies)", ...columns.map((o) => `${o.sdk} (${o.bench?.runtime.name} ${o.bench?.runtime.version})`)];
-  const rows: string[][] = BENCH_ORDER.map((name) => [name, ...columns.map((o) => cell(o.bench?.benchmarks.find((b) => b.name === name)))]);
+  const known = new Set<string>(BENCH_ORDER);
+  const extraNames: string[] = [];
+  for (const outcome of columns) {
+    for (const row of outcome.bench?.benchmarks ?? []) {
+      if (!known.has(row.name)) {
+        known.add(row.name);
+        extraNames.push(row.name);
+      }
+    }
+  }
+  const allNames = [...BENCH_ORDER, ...extraNames];
+  const rows: string[][] = allNames.map((name) => [name, ...columns.map((o) => cell(o.bench?.benchmarks.find((b) => b.name === name)))]);
   const widths = headers.map((h, i) => Math.max(h.length, ...rows.map((r) => (r[i] ?? "").length)));
   const sep = widths.map((w) => "-".repeat(w)).join("-+-");
   lines.push(headers.map((h, i) => pad(h, widths[i] ?? 0)).join(" | "), sep);
   for (const [index, row] of rows.entries()) {
-    if (index === 8) {
+    if (index === 8 || (extraNames.length > 0 && index === BENCH_ORDER.length)) {
       lines.push(sep);
     }
     lines.push(row.map((c, i) => pad(c, widths[i] ?? 0)).join(" | "));

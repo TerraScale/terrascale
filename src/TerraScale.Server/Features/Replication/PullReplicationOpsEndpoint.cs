@@ -111,6 +111,7 @@ public sealed class PullReplicationOpsEndpoint(
                 RestoreEpoch = batch.RestoreEpoch,
                 Exists = true,
                 SystemSeq = coordinator.SystemSeq,
+                QueueCompactedThrough = batch.QueueCompactedThrough,
             }),
             StorageFailure failure => PeerAuth.ErrorResult(StatusCodes.Status409Conflict, "database_unavailable", failure.Detail),
         };

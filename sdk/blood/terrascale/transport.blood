@@ -30,6 +30,7 @@ pub struct Call {
     priv scope: str = ""
     priv body: Option<str> = .None
     priv idempotent: bool = false
+    priv timeout_ms: Option<u64> = .None
 }
 
 pub struct Reply {
@@ -195,11 +196,12 @@ fn send_once(
     store: std.sync.Shared<std.sync.Mutex<Session>>,
     call: Call,
 ) -> Reply needs { http.Client, std.sys.Clock } fails { Error } {
+    let eff_timeout = call.timeout_ms ?? config.timeout_ms
     let req = build_request(config, root, store, call)?.with_timeout(http.ClientTimeout {
-        connect_ms: std.num.min(config.timeout_ms, 10_000)
-        headers_ms: config.timeout_ms
-        total_ms: config.timeout_ms
-        idle_ms: config.timeout_ms
+        connect_ms: std.num.min(eff_timeout, 10_000)
+        headers_ms: eff_timeout
+        total_ms: eff_timeout
+        idle_ms: eff_timeout
     })
     let resp = try { http.Client.execute(req)? } catch { e => fail client_error(e, call.idempotent) }
     observe(store, config, call, resp.header(BOOKMARK_HEADER), resp.header(AFFINITY_HEADER), std.sys.Clock.now())

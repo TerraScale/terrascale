@@ -1,0 +1,517 @@
+namespace terrascale
+
+const DEFAULT_CONSUME_WAIT_MS: u64 = 20_000
+
+const MIN_BACKOFF_MS: u64 = 250
+
+const MAX_BACKOFF_MS: u64 = 30_000
+
+const MAX_RETRY_DELAY_MS: u64 = 300_000
+
+const EXTEND_RETRY_MS: u64 = 2_000
+
+const MIN_EXTEND_MS: u64 = 500
+
+@derive(Copy, Eq, Show)
+pub enum QueueDecision {
+    Ack
+    Retry
+    RetryAfter { delay_ms: u64 }
+}
+
+@derive(Copy, Eq, Show)
+pub struct ConsumeOptions {
+    pub concurrency: u64 = 1
+    pub wait_ms: u64 = DEFAULT_CONSUME_WAIT_MS
+    pub visibility_seconds: Option<u64> = .None
+    pub auto_extend: bool = true
+    pub max_messages: Option<u64> = .None
+    pub retry_delay_ms: Option<u64> = .None
+}
+
+@derive(Copy, Eq, Show)
+pub struct ConsumeSummary {
+    pub received: u64 = 0
+    pub acknowledged: u64 = 0
+    pub retried: u64 = 0
+    pub failed: u64 = 0
+    pub lease_lost: u64 = 0
+}
+
+struct LeaseEntry {
+    priv id: str
+    priv lease: str
+    priv next_ns: u64
+    priv done: bool
+    priv lost: bool
+}
+
+struct DueLeases {
+    priv ids: Vec<str>
+    priv leases: Vec<str>
+}
+
+struct PumpStep {
+    priv keep: bool
+    priv got: u64
+    priv backoff: u64
+}
+
+struct ConsumerState {
+    priv received: u64 = 0
+    priv acknowledged: u64 = 0
+    priv retried: u64 = 0
+    priv failed: u64 = 0
+    priv lease_lost: u64 = 0
+    priv stop_extender: bool = false
+    priv failure: Option<Error> = .None
+    priv leases: Vec<LeaseEntry> = []
+}
+
+fn default_retry_delay_ms(attempt: u64) -> u64 {
+    let shift: u64 = if attempt > 1 { std.num.min(attempt - 1, 16) } else { 0 }
+    let delay: u64 = 1_000
+    for _ in 0..shift { delay = std.num.min(delay * 2, MAX_RETRY_DELAY_MS) }
+    delay
+}
+
+fn truncate_error(text: str) -> str {
+    if text.len() <= MAX_QUEUE_ERROR_LEN { return text.clone() }
+    let end = MAX_QUEUE_ERROR_LEN
+    while end > 0 && (text.byte(end) & 192) == 128 { end = end - 1 }
+    text[0..end].clone()
+}
+
+fn extend_interval_ms(expires_at: str, now_ns: i64, fallback_s: u64) -> u64 {
+    let parsed = try std.time.parse_rfc3339(expires_at)
+    if parsed is .Ok(ts) {
+        let diff_ns = ts.ns - now_ns
+        if diff_ns > 0 {
+            return std.num.max(MIN_EXTEND_MS, (diff_ns.to_u64() / 1_000_000) / 2)
+        }
+        return MIN_EXTEND_MS
+    }
+    std.num.max(MIN_EXTEND_MS, fallback_s * 500)
+}
+
+fn validate_consume(options: ConsumeOptions) fails { Error } {
+    if options.concurrency == 0 || options.concurrency > MAX_QUEUE_RECEIVE {
+        fail invalid("validation_error", "concurrency must be between 1 and $MAX_QUEUE_RECEIVE.")
+    }
+    if options.wait_ms > MAX_QUEUE_WAIT_MS {
+        fail invalid("validation_error", "wait_ms must be between 0 and $MAX_QUEUE_WAIT_MS.")
+    }
+    if options.visibility_seconds is .Some(s) && (s == 0 || s > MAX_VISIBILITY_SECONDS) {
+        fail invalid("validation_error", "visibility_seconds must be between 1 and $MAX_VISIBILITY_SECONDS.")
+    }
+    if options.max_messages is .Some(m) && m == 0 {
+        fail invalid("validation_error", "max_messages must be at least 1.")
+    }
+}
+
+fn add_acked(state: view std.sync.Mutex<ConsumerState>, acked: u64, lost: u64) {
+    state.with { mut s =>
+        s.acknowledged = s.acknowledged + acked
+        s.lease_lost = s.lease_lost + lost
+    }
+}
+
+fn add_lost(state: view std.sync.Mutex<ConsumerState>, n: u64) {
+    state.with { mut s => s.lease_lost = s.lease_lost + n }
+}
+
+fn add_retried(state: view std.sync.Mutex<ConsumerState>) {
+    state.with { mut s => s.retried = s.retried + 1 }
+}
+
+fn add_failed(state: view std.sync.Mutex<ConsumerState>) {
+    state.with { mut s => s.failed = s.failed + 1 }
+}
+
+fn flush_ack_chunk<T>(q: Queue<T>, chunk: Vec<QueueLeaseRef>, state: view std.sync.Mutex<ConsumerState>) needs { Api } {
+    let count = chunk.len()
+    let answer = try q.ack_batch(chunk)
+    match move answer {
+        .Ok(res) => add_acked(state, res.acknowledged, res.lost.len())
+        .Err(err) => if err.code == CODE_LEASE_LOST { add_lost(state, count) }
+    }
+}
+
+fn run_acker<T>(
+    q: Queue<T>,
+    ack_ch: view std.sync.Channel<QueueLeaseRef>,
+    state: view std.sync.Mutex<ConsumerState>,
+) needs { Api } {
+    while true {
+        let first = try ack_ch.recv()
+        let .Ok(item) = move first else { return }
+        let pending: Vec<QueueLeaseRef> = [move item]
+        let _ = ack_ch.drain(mut pending)
+        let offset: u64 = 0
+        while offset < pending.len() {
+            let chunk: Vec<QueueLeaseRef> = []
+            let count: u64 = 0
+            while offset < pending.len() && count < MAX_QUEUE_ACK_BATCH {
+                chunk.push(pending[offset].clone())
+                offset = offset + 1
+                count = count + 1
+            }
+            flush_ack_chunk(q, chunk, state)
+        }
+    }
+}
+
+fn collect_due(state: view std.sync.Mutex<ConsumerState>, now: u64) -> Option<DueLeases> {
+    state.with { mut s =>
+        if s.stop_extender { return .None }
+        let ids: Vec<str> = []
+        let leases: Vec<str> = []
+        let keep: Vec<LeaseEntry> = []
+        while (try s.leases.pop()).ok() is .Some(item) {
+            if !item.done && !item.lost {
+                if item.next_ns <= now {
+                    ids.push(item.id.clone())
+                    leases.push(item.lease.clone())
+                }
+                keep.push(move item)
+            }
+        }
+        while (try keep.pop()).ok() is .Some(item) {
+            s.leases.push(move item)
+        }
+        if ids.len() == 0 { .None } else { .Some(DueLeases { ids, leases }) }
+    }
+}
+
+fn is_extender_stopped(state: view std.sync.Mutex<ConsumerState>) -> bool {
+    state.with { s => s.stop_extender }
+}
+
+fn extend_one<T>(
+    q: Queue<T>,
+    id: str,
+    lease: str,
+    vis: Option<u64>,
+    fallback_s: u64,
+    state: view std.sync.Mutex<ConsumerState>,
+) needs { Api, std.sys.Clock } {
+    let answer = try q.extend(id, lease, vis)
+    match move answer {
+        .Ok(res) => {
+            let interval_ms = extend_interval_ms(res.expires_at ?? "", std.sys.Clock.wall().ns, fallback_s)
+            let next_ns = std.sys.Clock.now() + interval_ms * 1_000_000
+            state.with { mut s =>
+                for j in 0..s.leases.len() {
+                    if !s.leases[j].done && s.leases[j].id == id && s.leases[j].lease == lease {
+                        s.leases[j].next_ns = next_ns
+                    }
+                }
+            }
+        }
+        .Err(err) => {
+            if err.code == CODE_LEASE_LOST {
+                state.with { mut s =>
+                    s.lease_lost = s.lease_lost + 1
+                    for j in 0..s.leases.len() {
+                        if s.leases[j].id == id && s.leases[j].lease == lease {
+                            s.leases[j].lost = true
+                        }
+                    }
+                }
+            } else {
+                let retry_ns = std.sys.Clock.now() + EXTEND_RETRY_MS * 1_000_000
+                state.with { mut s =>
+                    for j in 0..s.leases.len() {
+                        if !s.leases[j].done && s.leases[j].id == id && s.leases[j].lease == lease {
+                            s.leases[j].next_ns = retry_ns
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+fn run_extender<T>(
+    q: Queue<T>,
+    vis: Option<u64>,
+    state: view std.sync.Mutex<ConsumerState>,
+) needs { Api, std.sys.Clock } {
+    let fallback_s = match vis {
+        .Some(s) => s
+        .None => DEFAULT_QUEUE_VISIBILITY_SECONDS
+    }
+    loop {
+        if is_extender_stopped(state) { break }
+        let maybe_due = collect_due(state, std.sys.Clock.now())
+        match move maybe_due {
+            .None => std.sys.Clock.sleep(std.time.millis(200))
+            .Some(due) => {
+                for i in 0..due.ids.len() {
+                    extend_one(q, due.ids[i], due.leases[i], vis, fallback_s, state)
+                }
+            }
+        }
+    }
+}
+
+fn mark_entry_done(state: view std.sync.Mutex<ConsumerState>, id: str, lease: str) -> bool {
+    state.with { mut s =>
+        let was_lost = false
+        for i in 0..s.leases.len() {
+            if s.leases[i].id == id && s.leases[i].lease == lease {
+                s.leases[i].done = true
+                if s.leases[i].lost { was_lost = true }
+            }
+        }
+        was_lost
+    }
+}
+
+fn settle_retry<T>(
+    q: Queue<T>,
+    id: str,
+    lease: str,
+    delay_ms: Option<u64>,
+    err_text: Option<str>,
+    state: view std.sync.Mutex<ConsumerState>,
+) needs { Api } {
+    let res = try q.retry(id, lease, delay_ms, err_text)
+    match move res {
+        .Ok(_) => add_retried(state)
+        .Err(e) => if e.code == CODE_LEASE_LOST { add_lost(state, 1) }
+    }
+}
+
+fn register_lease(
+    state: view std.sync.Mutex<ConsumerState>,
+    id: str,
+    lease: str,
+    expires_at: str,
+    fallback_s: u64,
+) needs { std.sys.Clock } {
+    let interval_ms = extend_interval_ms(expires_at, std.sys.Clock.wall().ns, fallback_s)
+    let entry = LeaseEntry {
+        id: id.clone()
+        lease: lease.clone()
+        next_ns: std.sys.Clock.now() + interval_ms * 1_000_000
+        done: false
+        lost: false
+    }
+    state.with { mut s => s.leases.push(entry.clone()) }
+}
+
+fn handle_delivery<T: std.Json>(
+    q: Queue<T>,
+    move msg: QueueDelivery<T>,
+    options: ConsumeOptions,
+    handler: QueueDelivery<T> -> std.Result<QueueDecision, str>,
+    ack_ch: Option<view std.sync.Channel<QueueLeaseRef>>,
+    state: view std.sync.Mutex<ConsumerState>,
+) needs { Api, std.sys.Clock } {
+    let id = msg.id.clone()
+    let lease = msg.lease.clone()
+    let attempt = msg.attempt
+    let expires_at = msg.expires_at.clone()
+    if options.auto_extend {
+        let fallback_s = options.visibility_seconds ?? DEFAULT_QUEUE_VISIBILITY_SECONDS
+        register_lease(state, id, lease, expires_at, fallback_s)
+    }
+    let outcome = handler(msg)
+    let lease_expired = if options.auto_extend { mark_entry_done(state, id, lease) } else { false }
+    if lease_expired {
+        if outcome is .Err { add_failed(state) }
+        return
+    }
+    match move outcome {
+        .Err(err_text) => {
+            add_failed(state)
+            let delay = options.retry_delay_ms ?? default_retry_delay_ms(attempt)
+            let delay_opt: Option<u64> = if delay > 0 { .Some(delay) } else { .None }
+            settle_retry(q, id, lease, delay_opt, .Some(truncate_error(err_text)), state)
+        }
+        .Ok(.Retry) => settle_retry(q, id, lease, .None, .None, state)
+        .Ok(.RetryAfter { delay_ms }) => {
+            let delay_opt: Option<u64> = if delay_ms > 0 { .Some(delay_ms) } else { .None }
+            settle_retry(q, id, lease, delay_opt, .None, state)
+        }
+        .Ok(.Ack) => {
+            let ref_item = QueueLeaseRef { id: id.clone(), lease: lease.clone() }
+            if ack_ch is .Some(ch) {
+                let _ = ch.send(move ref_item)
+            } else {
+                flush_ack_chunk(q, [move ref_item], state)
+            }
+        }
+    }
+}
+
+fn dispatch_batch<T: std.Json>(
+    q: Queue<T>,
+    options: ConsumeOptions,
+    handler: QueueDelivery<T> -> std.Result<QueueDecision, str>,
+    mut messages: Vec<QueueDelivery<T>>,
+    work_ch: view std.sync.Channel<QueueDelivery<T>>,
+    state: view std.sync.Mutex<ConsumerState>,
+) -> u64 needs { Api, std.tasks.Tasks, std.sys.Clock } {
+    let seen: u64 = 0
+    let reversed: Vec<QueueDelivery<T>> = []
+    while (try messages.pop()).ok() is .Some(item) {
+        reversed.push(move item)
+    }
+    while (try reversed.pop()).ok() is .Some(msg) {
+        seen = seen + 1
+        if options.concurrency > 1 {
+            let _ = work_ch.send(move msg)
+        } else {
+            handle_delivery(q, move msg, options, handler, .None, state)
+        }
+    }
+    seen
+}
+
+fn pump_step<T: std.Json>(
+    q: Queue<T>,
+    options: ConsumeOptions,
+    handler: QueueDelivery<T> -> std.Result<QueueDecision, str>,
+    tok: std.tasks.CancelToken,
+    work_ch: view std.sync.Channel<QueueDelivery<T>>,
+    room: u64,
+    state: view std.sync.Mutex<ConsumerState>,
+    backoff: u64,
+) -> PumpStep needs { Api, std.tasks.Tasks, std.sys.Clock } {
+    let answer = try q.receive(QueueReceiveOptions {
+        limit: .Some(room)
+        wait_ms: .Some(options.wait_ms)
+        visibility_seconds: options.visibility_seconds
+    })
+    match move answer {
+        .Err(err) => {
+            if tok.is_cancelled() { return PumpStep { keep: false, got: 0, backoff } }
+            if !err.retryable {
+                state.with { mut s => s.failure = .Some(err.clone()) }
+                return PumpStep { keep: false, got: 0, backoff }
+            }
+            let wait = if err.retry_after_ms is .Some(ms) && ms > backoff { ms } else { backoff }
+            let next_backoff = std.num.min(MAX_BACKOFF_MS, backoff * 2)
+            let _ = tok.wait_timeout(wait * 1_000_000)
+            PumpStep { keep: true, got: 0, backoff: next_backoff }
+        }
+        .Ok(messages) => {
+            let n = dispatch_batch(q, options, handler, mut messages, work_ch, state)
+            PumpStep { keep: true, got: n, backoff: MIN_BACKOFF_MS }
+        }
+    }
+}
+
+fn is_flag_set(flag: view std.sync.Mutex<bool>) -> bool {
+    flag.with { v => v }
+}
+
+fn pump_receive<T: std.Json>(
+    q: Queue<T>,
+    options: ConsumeOptions,
+    handler: QueueDelivery<T> -> std.Result<QueueDecision, str>,
+    tok: std.tasks.CancelToken,
+    stop: view std.sync.Mutex<bool>,
+    work_ch: view std.sync.Channel<QueueDelivery<T>>,
+    state: view std.sync.Mutex<ConsumerState>,
+) needs { Api, std.tasks.Tasks, std.sys.Clock } {
+    let limit_total: u64 = match options.max_messages {
+        .Some(m) => m
+        .None => 0
+    }
+    let has_limit = limit_total > 0
+    let total = loop (seen: u64 = 0, backoff: u64 = MIN_BACKOFF_MS) {
+        if tok.is_cancelled() || is_flag_set(stop) { break seen }
+        if has_limit && seen >= limit_total { break seen }
+        let room = if has_limit && limit_total - seen < options.concurrency { limit_total - seen } else { options.concurrency }
+        let step = pump_step(q, options, handler, tok, work_ch, room, state, backoff)
+        if !step.keep { break seen }
+        continue(seen + step.got, step.backoff)
+    }
+    state.with { mut s => s.received = total }
+    if options.concurrency > 1 {
+        std.sync.Channel.close(work_ch)
+    }
+}
+
+fn run_workers_and_pump<T: std.Json + std.Portable>(
+    remaining: u64,
+    q: Queue<T>,
+    options: ConsumeOptions,
+    handler: QueueDelivery<T> -> std.Result<QueueDecision, str>,
+    tok: std.tasks.CancelToken,
+    stop: view std.sync.Mutex<bool>,
+    work_ch: view std.sync.Channel<QueueDelivery<T>>,
+    ack_ch: view std.sync.Channel<QueueLeaseRef>,
+    state: view std.sync.Mutex<ConsumerState>,
+) needs { Api, std.tasks.Tasks, std.sys.Clock } {
+    if remaining == 0 {
+        pump_receive(q, options, handler, tok, stop, work_ch, state)
+        return
+    }
+    scope {
+        let wt = fork {
+            while true {
+                let next_msg = try work_ch.recv()
+                let .Ok(msg) = move next_msg else { break }
+                handle_delivery(q, move msg, options, handler, .Some(ack_ch), state)
+            }
+        }
+        run_workers_and_pump(remaining - 1, q, options, handler, tok, stop, work_ch, ack_ch, state)
+        std.tasks.Task.join_ok(move wt)
+    }
+}
+
+pub fn Queue.consume_until<T: std.Json + std.Portable>(
+    q: Queue<T>,
+    options: ConsumeOptions,
+    stop: view std.sync.Mutex<bool>,
+    handler: QueueDelivery<T> -> std.Result<QueueDecision, str>,
+) -> ConsumeSummary needs { Api, std.tasks.Tasks, std.sys.Clock } fails { Error } {
+    validate_consume(options)?
+    let state: std.sync.Mutex<ConsumerState> = std.sync.Mutex.new(ConsumerState {})
+    let ack_ch = std.sync.Channel.unbounded<QueueLeaseRef>()
+    let work_ch = std.sync.Channel.new<QueueDelivery<T>>(options.concurrency)
+    let worker_count: u64 = if options.concurrency > 1 { options.concurrency } else { 0 }
+
+    scope {
+        let tok = std.tasks.scope_token()
+        let at = fork {
+            if options.concurrency > 1 { run_acker(q, ack_ch, state) }
+        }
+        let et = fork {
+            if options.auto_extend { run_extender(q, options.visibility_seconds, state) }
+        }
+        run_workers_and_pump(worker_count, q, options, handler, tok, stop, work_ch, ack_ch, state)
+        state.with { mut s => s.stop_extender = true }
+        std.tasks.Task.join_ok(move et)
+        std.sync.Channel.close(ack_ch)
+        std.tasks.Task.join_ok(move at)
+    }
+
+    std.sync.Channel.release(move work_ch)
+    std.sync.Channel.release(move ack_ch)
+    let done = std.sync.Mutex.into_inner(move state)
+    let summary = ConsumeSummary {
+        received: done.received
+        acknowledged: done.acknowledged
+        retried: done.retried
+        failed: done.failed
+        lease_lost: done.lease_lost
+    }
+    if done.failure is .Some(err) { fail err }
+    summary
+}
+
+pub fn Queue.consume<T: std.Json + std.Portable>(
+    q: Queue<T>,
+    options: ConsumeOptions = ConsumeOptions {},
+    handler: QueueDelivery<T> -> std.Result<QueueDecision, str>,
+) -> ConsumeSummary needs { Api, std.tasks.Tasks, std.sys.Clock } fails { Error } {
+    let never_stop = std.sync.Mutex.new(false)
+    let result = try q.consume_until(options, never_stop, handler)
+    let _ = std.sync.Mutex.into_inner(move never_stop)
+    result?
+}

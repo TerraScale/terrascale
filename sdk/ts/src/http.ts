@@ -1,16 +1,16 @@
 import { AffinityState } from './affinity.js';
 import { activeMark, bookmarkScope, newerMark, resolveBookmarkTtlMs, toMark, type BookmarkMark } from './bookmark.js';
 import { CF_CACHE_STATUS_HEADER, ReadDiagnostics, type ReadDiagnosticsOptions, type ReadDiagnosticsSnapshot } from './diagnostics.js';
-import { abortedError, originHost, consumeJson, consumeJsonWithHeaders, consumeStream, consumeText, timeoutError, type JsonWithHeaders, type OpenResponse } from './http-errors.js';
+import { abortedError, originHost, consumeJson, consumeJsonWithHeaders, consumeStream, consumeText, resolveTimeout, timeoutError, type JsonWithHeaders, type OpenResponse } from './http-errors.js';
 import { trimTrailingSlashes, type RequestPath } from './http-path.js';
 import { prepareRequest, setRequestHeader } from './http-prepare.js';
-import { applyReadToken, executeAttempt, MODE_JSON, MODE_JSON_HEADERS, MODE_TEXT, parseDefaultHeaders, resolveAttemptAuthSync, resolveRequestLimits, validateProvidedToken, type Consume, type DirectMode, type ResolvedAttemptAuth } from './http-send.js';
+import { applyReadToken, executeAttempt, MODE_JSON, MODE_JSON_HEADERS, MODE_TEXT, parseDefaultHeaders, resolveAttemptAuthSync, resolveRequestLimits, runFastPostJson, validateProvidedToken, type Consume, type DirectMode, type ResolvedAttemptAuth } from './http-send.js';
 import { InFlightReads } from './in-flight-reads.js';
 import { createReadBatcher, type ReadBatcher, type ReadBatchingOptions } from './read-batch.js';
 import { finalizeReadCacheSuccess, resolveTransportCacheScope, type CacheWriteContext, type ResolvedCacheScope } from './read-cache-transport.js';
 import { createReadCache, isReadOnlyPostPath, type ReadCache, type ReadCacheEntryMeta, type ReadCacheMode, type ReadCacheOptions } from './read-cache.js';
 import { READ_TOKEN_HEADER, ReadTokenCache, resolveFilesBaseUrl } from './read-token.js';
-import { isPinFallbackError, RegionHintCache, REGIONS_HEADER } from './region-hint.js';
+import { isPinFallbackError, RegionHintCache, REGIONS_HEADER, databaseRouteKey } from './region-hint.js';
 import type { CallSpec, JsonRequestOptions, PreparedRequest, RevalidationContext } from './request-types.js';
 import { createSdkError, fail, ok, withRetryInfo, type SdkError, type SdkResult } from './result.js';
 import { isSocketReset, judge, pause, resolveAttempts, retryDelay } from './retry.js';
@@ -134,6 +134,7 @@ export class Transport {
   #authEpoch = 0;
   #writeGeneration = 0;
   #lastAuthScopeHash: string | null = null;
+  readonly #fastAuth = (bearer: string | null): string | null => this.#formatAuth(bearer);
   readonly #observe = (request: PreparedRequest, response: Response, authEpoch: number): void => {
     this.#observeResponse(request, response, authEpoch);
   };
@@ -307,11 +308,14 @@ export class Transport {
   get filesBaseUrl(): string { return this.#filesRoot; }
   get token(): string | null { return this.#auth.token; }
   get refreshable(): boolean { return this.#auth.exclusive !== true && this.#auth.token === null && this.#auth.source !== undefined; }
-
+  async authorization(): Promise<SdkResult<string | null>> {
+    const { token, apiKey, source } = this.#auth;
+    if (token === null && source !== undefined) { const fetched = await source.get(); return fetched.ok ? ok(this.#formatAuth(fetched.data)) : fetched; }
+    return ok(this.#formatAuth(token || (token === null && apiKey ? apiKey : null)));
+  }
   setToken(token: string | null): void {
     this.#batcher?.flushAll();
-    const previousToken = this.#auth.token;
-    const previousScope = this.#lastAuthScopeHash;
+    const previousToken = this.#auth.token; const previousScope = this.#lastAuthScopeHash;
     if (token !== previousToken) {
       this.#writeGeneration++;
       this.#reads.clear();
@@ -389,31 +393,28 @@ export class Transport {
     );
   }
 
-  json<T>(spec: CallSpec): Promise<SdkResult<T>> {
-    return this.#call<T>(spec, JSON_MEDIA_TYPE, MODE_JSON, consumeJson);
-  }
-
+  json<T>(spec: CallSpec): Promise<SdkResult<T>> { return this.#call<T>(spec, JSON_MEDIA_TYPE, MODE_JSON, consumeJson); }
   noContent(spec: CallSpec): Promise<SdkResult<void>> {
     return this.#call<void>(spec, JSON_MEDIA_TYPE, null, async (opened) => {
-      const result = await consumeText(opened);
-      if (!result.ok) {
-        return result;
-      }
-      const status = opened.response.status;
-      return status === 204 ? ok(undefined) : fail(createSdkError('parse', 'parse_error', 'Expected HTTP 204 No Content.', status));
+      const r = await consumeText(opened);
+      return !r.ok ? r : opened.response.status === 204 ? ok(undefined) : fail(createSdkError('parse', 'parse_error', 'Expected HTTP 204 No Content.', opened.response.status));
     });
   }
-
-  text(spec: CallSpec): Promise<SdkResult<string>> {
-    return this.#call<string>(spec, spec.accept ?? ANY_MEDIA_TYPE, MODE_TEXT, consumeText);
-  }
-
-  jsonWithHeaders<T>(method: HttpMethod, path: RequestPath, options?: JsonRequestOptions): Promise<SdkResult<JsonWithHeaders<T>>> {
-    return this.#call<JsonWithHeaders<T>>({ ...options, method, path }, JSON_MEDIA_TYPE, MODE_JSON_HEADERS, consumeJsonWithHeaders);
-  }
-
-  stream(spec: CallSpec): Promise<SdkResult<OpenResponse>> {
-    return this.#call(spec, spec.accept ?? ANY_MEDIA_TYPE, null, (opened) => consumeStream(opened, spec.allowStatus));
+  text(spec: CallSpec): Promise<SdkResult<string>> { return this.#call<string>(spec, spec.accept ?? ANY_MEDIA_TYPE, MODE_TEXT, consumeText); }
+  jsonWithHeaders<T>(method: HttpMethod, path: RequestPath, options?: JsonRequestOptions): Promise<SdkResult<JsonWithHeaders<T>>> { return this.#call<JsonWithHeaders<T>>({ ...options, method, path }, JSON_MEDIA_TYPE, MODE_JSON_HEADERS, consumeJsonWithHeaders); }
+  stream(spec: CallSpec): Promise<SdkResult<OpenResponse>> { return this.#call(spec, spec.accept ?? ANY_MEDIA_TYPE, null, (opened) => consumeStream(opened, spec.allowStatus)); }
+  fastPostJson<T>(path: RequestPath, body: string, idempotent: boolean, options?: RequestOptions): Promise<SdkResult<T>> {
+    if (typeof path !== 'string') return Promise.resolve(fail(path.invalid));
+    if (this.#headerError !== null || this.#hasDefaultHeaders || options?.headers !== undefined || this.#config.credentials !== undefined) {
+      return this.json<T>({ method: 'POST', path, body, contentType: JSON_MEDIA_TYPE, idempotent, options });
+    }
+    if (isAborted(options?.signal)) return Promise.resolve(fail(abortedError(options?.signal?.reason)));
+    return runFastPostJson<T>({
+      fetchFn: this.#fetch, root: this.#root, auth: this.#auth, formatAuth: this.#fastAuth,
+      regionHints: this.#regionHints, dbKey: this.#regionHints.canPin ? databaseRouteKey(path) : null, path, body, idempotent,
+      maxAttempts: resolveAttempts(options?.maxAttempts, this.#config.maxAttempts),
+      timeoutMs: resolveTimeout(options?.timeoutMs, this.#config.timeoutMs, DEFAULT_TIMEOUT_MS), signal: options?.signal,
+    });
   }
 
   async #call<T>(spec: CallSpec, accept: string, directMode: DirectMode | null, consume: Consume<T>): Promise<SdkResult<T>> {

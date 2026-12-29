@@ -12,7 +12,7 @@ public sealed class ListInvocationsEndpoint(FunctionsAccess access, FunctionServ
     {
         Get("/projects/{projectId}/functions/{function}/invocations");
         Alias("/functions/{function}/invocations");
-        Document("List invocations", "Lists the function's invocations newest first from every server in the region, filtered by status, trigger, handler, version, from and to, and kept for the plan's history retention (Free 24 hours, Hobby 7 days, Pro 30 days, Enterprise 90 days). Successes above 100 per second per function are sampled. Requires Member, or functions:logs for API keys.");
+        Document("List invocations", "Lists the function's invocations newest first from the servers of every region, filtered by status, trigger, handler, version, from and to, and kept for the plan's history retention (Free 24 hours, Hobby 7 days, Pro 30 days, Enterprise 90 days). Successes above 100 per second per function are sampled. missingRegions names the regions that did not answer in time, whose part is not in the answer. Requires Member, or functions:logs for API keys.");
         Produces<WireList<InvocationSummary>>();
     }
 
@@ -39,7 +39,7 @@ public sealed class GetInvocationEndpoint(FunctionsAccess access, FunctionServic
     {
         Get("/projects/{projectId}/functions/{function}/invocations/{invocation}");
         Alias("/functions/{function}/invocations/{invocation}");
-        Document("Get an invocation", "Answers one invocation with its event and output (secrets redacted, output truncated at 64 KiB), logs, host call timeline, error frames and usage, read from the server that ran it. Requires Member, or functions:logs for API keys.");
+        Document("Get an invocation", "Answers one invocation with its event and output (secrets redacted, output truncated at 64 KiB), logs, host call timeline, error frames and usage, read from the server that ran it in any region. Answers 503 region_unavailable when that server did not answer in time. Requires Member, or functions:logs for API keys.");
         Produces<InvocationDetail>();
     }
 
@@ -52,9 +52,11 @@ public sealed class GetInvocationEndpoint(FunctionsAccess access, FunctionServic
         }
 
         var id = RouteValue("invocation");
-        return await history.GetAsync(caller.ProjectId, function.Name, id, cancellationToken) is { } detail
-            ? Json(detail)
-            : Problem(FunctionProblem.NotFound("not_found", $"The invocation {id} was not found; it may be older than the plan's history retention."));
+        return await history.GetAsync(caller.ProjectId, function.Name, id, cancellationToken) switch
+        {
+            InvocationDetail detail => Json(detail),
+            FunctionProblem problem => Problem(problem),
+        };
     }
 }
 
@@ -72,7 +74,7 @@ public sealed class StreamLogsEndpoint(FunctionsAccess access, FunctionService f
     {
         Get("/projects/{projectId}/functions/{function}/logs/stream");
         Alias("/functions/{function}/logs/stream");
-        Document("Stream logs", "Streams the function's log lines as server-sent events from every server in the region: event log carries a log line with its invocationId, handler and version, and event gap carries { droppedLines } when the client fell behind. A stream ends after 30 minutes; reconnect to continue. Requires Member, or functions:logs for API keys.");
+        Document("Stream logs", "Streams the function's log lines as server-sent events from the servers of every region: event log carries a log line with its invocationId, handler and version, event gap carries { droppedLines } when the client fell behind, and event missing carries { regions } when the regions that do not answer change, with an empty list when all answer again; their lines follow when they answer. A stream ends after 30 minutes; reconnect to continue. Requires Member, or functions:logs for API keys.");
         ProducesSse();
     }
 
@@ -91,6 +93,7 @@ public sealed class StreamLogsEndpoint(FunctionsAccess access, FunctionService f
             var until = time.GetUtcNow() + MaxStream;
             var recheckAt = time.GetUtcNow() + RecheckInterval;
             IReadOnlyDictionary<string, long>? cursors = null;
+            IReadOnlyList<string> missing = [];
             var since = time.GetUtcNow();
             while (!token.IsCancellationRequested && !client.IsClosed && time.GetUtcNow() < until)
             {
@@ -106,6 +109,12 @@ public sealed class StreamLogsEndpoint(FunctionsAccess access, FunctionService f
 
                 var tail = await history.TailAsync(projectId, function.Name, cursors, since, token);
                 cursors = tail.Cursors;
+                if (!missing.SequenceEqual(tail.MissingRegions))
+                {
+                    missing = tail.MissingRegions;
+                    await client.SendEventAsync("missing", [JsonSerializer.Serialize(new { regions = missing }, ServerJson.Options)], cancellationToken: token);
+                }
+
                 var lines = tail.Lines;
                 if (lines.Count > MaxLinesPerPoll)
                 {
@@ -147,7 +156,7 @@ public sealed class GetMetricsEndpoint(FunctionsAccess access, FunctionService f
     {
         Get("/projects/{projectId}/functions/{function}/metrics");
         Alias("/functions/{function}/metrics");
-        Document("Get function metrics", "Answers invocation, error, p50 and p95 latency and CPU series for range 1h, 24h (default), 7d or 30d with totals and a breakdown by version, handler and trigger, optionally for one handler or version, from every server in the region. Requires functions:read for API keys.");
+        Document("Get function metrics", "Answers invocation, error, p50 and p95 latency and CPU series for range 1h, 24h (default), 7d or 30d with totals and a breakdown by version, handler and trigger, optionally for one environment, handler or version, from the servers of every region. missingRegions names the regions that did not answer in time, whose part is not in the answer. Requires functions:read for API keys.");
         Produces<FunctionMetrics>();
     }
 
@@ -166,7 +175,7 @@ public sealed class GetMetricsEndpoint(FunctionsAccess access, FunctionService f
         }
 
         int? version = int.TryParse(Query("version"), NumberStyles.None, CultureInfo.InvariantCulture, out var number) ? number : null;
-        return Json(await history.MetricsAsync(caller.ProjectId, function.Name, range, bucketMs, span, Query("handler"), version, 0, cancellationToken));
+        return Json(await history.MetricsAsync(caller.ProjectId, function.Name, range, bucketMs, span, Query("environment"), Query("handler"), version, 0, cancellationToken));
     }
 }
 
@@ -176,7 +185,7 @@ public sealed class ListIssuesEndpoint(FunctionsAccess access, FunctionService f
     {
         Get("/projects/{projectId}/functions/{function}/issues");
         Alias("/functions/{function}/issues");
-        Document("List issues", "Lists the function's errors grouped by type and top user code frame, with counts, first and last seen times and the versions they happened in, from every server in the region. Requires Member, or functions:logs for API keys.");
+        Document("List issues", "Lists the function's errors grouped by type and top user code frame, with counts, first and last seen times and the versions they happened in, from the servers of every region. missingRegions names the regions that did not answer in time, whose part is not in the answer. Requires Member, or functions:logs for API keys.");
         Produces<WireList<FunctionIssue>>();
     }
 
@@ -188,10 +197,11 @@ public sealed class ListIssuesEndpoint(FunctionsAccess access, FunctionService f
             return Problem(FunctionProblem.Of(found));
         }
 
-        var issues = await history.IssuesAsync(caller.ProjectId, function.Name, cancellationToken);
+        var answer = await history.IssuesAsync(caller.ProjectId, function.Name, cancellationToken);
+        var issues = answer.Items;
         var start = Query("cursor") is { } cursor ? Math.Max(0, issues.ToList().FindIndex(issue => issue.Id == cursor) + 1) : 0;
         var limit = Limit();
         var page = issues.Skip(start).Take(limit).ToList();
-        return Json(new WireList<FunctionIssue>(page, start + limit < issues.Count ? page[^1].Id : null));
+        return Json(new WireList<FunctionIssue>(page, start + limit < issues.Count ? page[^1].Id : null, answer.MissingRegions));
     }
 }

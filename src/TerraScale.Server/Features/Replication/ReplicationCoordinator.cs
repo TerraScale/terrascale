@@ -150,12 +150,8 @@ public sealed partial class ReplicationCoordinator : IDisposable, IClusterCopies
                 && key.AsSpan().IndexOfAny('/', '\\', '\0') < 0
                 && !key.Contains("..", StringComparison.Ordinal)));
 
-    public CommitBookmarkSlot BeginCommitScope()
-    {
-        var slot = new CommitBookmarkSlot();
-        _currentSlot.Value = slot;
-        return slot;
-    }
+    internal CommitBookmarkSlot? CurrentCommitScope => _currentSlot.Value;
+    public CommitBookmarkSlot BeginCommitScope() { var slot = new CommitBookmarkSlot(); _currentSlot.Value = slot; return slot; }
 
     public void Dispose()
     {

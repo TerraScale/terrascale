@@ -75,7 +75,7 @@ public abstract class DatabaseActionEndpoint(DashboardTabScopes scopes, Database
         return fields.Length == 0 ? url : $"{url}&{fields}";
     }
 
-    protected virtual bool ToastOnly => ActionPath is "collections/create";
+    protected virtual bool ToastOnly => ActionPath is "collections/create" or "channels/broadcast";
 
     protected abstract ValueTask<DatabaseCommandOutcome> RunAsync(
         DashboardTabScope scope,

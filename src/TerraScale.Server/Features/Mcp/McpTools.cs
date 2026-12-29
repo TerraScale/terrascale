@@ -1,9 +1,10 @@
 using System.Text.Json;
+using TerraScale.Server.Features.Auth;
 using TerraScale.Server.Infrastructure;
 
 namespace TerraScale.Server.Features.Mcp;
 
-internal sealed class McpTools(McpCatalog catalog, McpPipeline pipeline, RequestAuth auth, ServerConfig config, SystemStore store, AppsMcpTools apps)
+internal sealed class McpTools(McpCatalog catalog, McpPipeline pipeline, RequestAuth auth, ServerConfig config, SystemStore store, PlatformProductAccess products, AppsMcpTools apps)
 {
     public async Task<McpResult> CallAsync(HttpContext context, string name, JsonElement args)
     {
@@ -68,7 +69,7 @@ internal sealed class McpTools(McpCatalog catalog, McpPipeline pipeline, Request
                     return caller switch
                     {
                         UnauthorizedCaller => new McpSuccess(new { authenticated = false, authType = "anonymous", projectId = project, database, context = new { projectId = project, database }, message = "Call login with method info for sign-in options or send a bearer token." }),
-                        AuthenticatedApiKey keyCaller => new McpSuccess(new { authenticated = true, authType = "api_key", keyCaller.KeyId, keyCaller.ProjectId, scopes = ApiKeyScopePolicy.ToNames(keyCaller.Scopes), database, context = new { projectId = project, database } }),
+                        AuthenticatedApiKey keyCaller => new McpSuccess(new { authenticated = true, authType = "api_key", keyCaller.KeyId, keyCaller.ProjectId, scopes = await products.ShownScopesAsync(keyCaller, context.RequestAborted), database, context = new { projectId = project, database } }),
                         AuthenticatedUser => await client.ProjectsAsync(true, project, database),
                     };
                 }

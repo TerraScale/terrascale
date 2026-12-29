@@ -32,4 +32,31 @@ public struct DatabaseClient: Sendable {
             name: name
         )
     }
+
+    public func queue(_ name: String) -> QueueHandle<JSONValue> {
+        QueueHandle<JSONValue>(
+            transport: transport,
+            projectId: projectId,
+            database: self.name,
+            name: name
+        )
+    }
+
+    public func queue<T: Codable & Sendable>(_ name: String, as type: T.Type) -> QueueHandle<T> {
+        QueueHandle<T>(
+            transport: transport,
+            projectId: projectId,
+            database: self.name,
+            name: name
+        )
+    }
+
+    public func listQueues(options: QueueListOptions? = nil) async throws -> QueueListResponse {
+        try await listQueuesRequest(
+            transport: transport,
+            projectId: projectId,
+            database: self.name,
+            options: options
+        )
+    }
 }

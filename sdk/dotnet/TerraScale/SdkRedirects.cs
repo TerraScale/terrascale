@@ -25,15 +25,23 @@ internal static class SdkRedirects
         {
             return true;
         }
-        var route = $"/{RouteOf(path)}";
+        var route = RouteSpan(path);
         foreach (var suffix in ReadOnlyPosts)
         {
-            if (route.EndsWith(suffix, StringComparison.Ordinal))
+            var suf = suffix.AsSpan();
+            if (route.EndsWith(suf, StringComparison.Ordinal) || (route.Length == suf.Length - 1 && route.SequenceEqual(suf[1..])))
             {
                 return false;
             }
         }
         return true;
+    }
+
+    private static ReadOnlySpan<char> RouteSpan(string path)
+    {
+        var span = path.AsSpan();
+        var query = span.IndexOf('?');
+        return (query >= 0 ? span[..query] : span).TrimStart('/');
     }
 
     public static bool IsRedirect(HttpStatusCode status) => (int)status is 301 or 302 or 303 or 307 or 308;

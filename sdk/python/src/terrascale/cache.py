@@ -118,34 +118,36 @@ class BookmarkState:
         if mark is None:
             self._marks.clear()
 
-    @_locked
     def for_scope(self, scope: str, now: float | None = None) -> str | None:
-        current_time = time.monotonic() if now is None else now
-        scoped = self._marks.get(scope)
-        if scoped is not None and scoped.expires_at is not None and current_time >= scoped.expires_at:
-            self._marks.pop(scope, None)
-            scoped = None
-        mark = newer_mark(scoped, self._pinned)
-        return mark.raw if mark is not None else None
+        if not self._marks and self._pinned is None:
+            return None
+        with self._lock:
+            current_time = time.monotonic() if now is None else now
+            scoped = self._marks.get(scope)
+            if scoped is not None and scoped.expires_at is not None and current_time >= scoped.expires_at:
+                self._marks.pop(scope, None)
+                scoped = None
+            mark = newer_mark(scoped, self._pinned)
+            return mark.raw if mark is not None else None
 
-    @_locked
     def observe(self, raw: str | None, scope: str, now: float | None = None) -> None:
         if not raw:
             return
-        current_time = time.monotonic() if now is None else now
-        expires_at = (current_time + self._ttl_seconds) if self._ttl_seconds > 0 else None
-        current = self._marks.get(scope)
-        if current is not None and current.expires_at is not None and current_time >= current.expires_at:
-            self._marks.pop(scope, None)
-            current = None
-        if current is not None and raw == current.raw:
-            if expires_at is not None:
-                self._marks[scope] = BookmarkMark(current.raw, current.parsed, expires_at)
-            return
-        mark = to_bookmark_mark(raw, expires_at)
-        if mark is not None and newer_mark(current, mark) is mark:
-            self._marks[scope] = mark
-            self._latest = newer_mark(self._latest, mark)
+        with self._lock:
+            current_time = time.monotonic() if now is None else now
+            expires_at = (current_time + self._ttl_seconds) if self._ttl_seconds > 0 else None
+            current = self._marks.get(scope)
+            if current is not None and current.expires_at is not None and current_time >= current.expires_at:
+                self._marks.pop(scope, None)
+                current = None
+            if current is not None and raw == current.raw:
+                if expires_at is not None:
+                    self._marks[scope] = BookmarkMark(current.raw, current.parsed, expires_at)
+                return
+            mark = to_bookmark_mark(raw, expires_at)
+            if mark is not None and newer_mark(current, mark) is mark:
+                self._marks[scope] = mark
+                self._latest = newer_mark(self._latest, mark)
 
 
 @dataclass(frozen=True)
@@ -256,9 +258,11 @@ class ReadTokenCache:
         if inferred is not None and inferred.token == token:
             self._entries.pop("", None)
 
-    @_locked
     def clear(self) -> None:
-        self._entries.clear()
+        if not self._entries:
+            return
+        with self._lock:
+            self._entries.clear()
 
     def _put(self, key: str, entry: CachedReadToken) -> None:
         existing = self._entries.get(key)
@@ -308,58 +312,9 @@ class RegionHintCache:
                 if region and _REGION_LABEL_RE.match(region) and parsed.scheme in ("http", "https") and parsed.netloc:
                     self._region_urls[region] = trim_trailing_slashes(url)
         self._entries: OrderedDict[str, tuple[str, float]] = OrderedDict()
+        self._origin_template: tuple[str, str, str] | None = self._build_origin_template()
 
-    @_locked
-    def get(self, db_key: str, now: float | None = None) -> str | None:
-        current_time = time.time() if now is None else now
-        entry = self._entries.get(db_key)
-        if entry is None:
-            return None
-        origin, expires_at = entry
-        if expires_at > current_time:
-            return origin
-        self._entries.pop(db_key, None)
-        return None
-
-    @_locked
-    def observe(self, db_key: str, header_value: str | None, now: float | None = None) -> None:
-        if not header_value:
-            return
-        region: str | None = None
-        for part in header_value.split(","):
-            candidate = part.strip().lower()
-            if candidate and _REGION_LABEL_RE.match(candidate):
-                region = candidate
-                break
-        if region is None:
-            return
-        origin = self._resolve_origin(region)
-        if origin is None or origin == self._base_url:
-            return
-        current_time = time.time() if now is None else now
-        if db_key not in self._entries and len(self._entries) >= REGION_HINT_MAX_ENTRIES:
-            expired = [k for k, (_, exp) in self._entries.items() if exp <= current_time]
-            for k in expired:
-                self._entries.pop(k, None)
-            if len(self._entries) >= REGION_HINT_MAX_ENTRIES:
-                self._entries.popitem(last=False)
-        self._entries.pop(db_key, None)
-        self._entries[db_key] = (origin, current_time + REGION_HINT_TTL_SECONDS)
-
-    @_locked
-    def evict(self, db_key: str, origin: str) -> None:
-        current = self._entries.get(db_key)
-        if current is not None and current[0] == origin:
-            self._entries.pop(db_key, None)
-
-    @_locked
-    def clear(self) -> None:
-        self._entries.clear()
-
-    def _resolve_origin(self, region: str) -> str | None:
-        override = self._region_urls.get(region)
-        if override is not None:
-            return override
+    def _build_origin_template(self) -> tuple[str, str, str] | None:
         parsed = urlparse(self._base_url)
         if parsed.scheme not in ("http", "https") or not parsed.hostname:
             return None
@@ -368,10 +323,71 @@ class RegionHintCache:
             return None
         if host.startswith("www.") and "." in host[4:]:
             host = host[4:]
+        port = f":{parsed.port}" if parsed.port else ""
+        return parsed.scheme, host, port
+
+    def get(self, db_key: str, now: float | None = None) -> str | None:
+        if not self._entries:
+            return None
+        with self._lock:
+            current_time = time.time() if now is None else now
+            entry = self._entries.get(db_key)
+            if entry is None:
+                return None
+            origin, expires_at = entry
+            if expires_at > current_time:
+                return origin
+            self._entries.pop(db_key, None)
+            return None
+
+    def observe(self, db_key: str, header_value: str | None, now: float | None = None) -> None:
+        if not header_value:
+            return
+        with self._lock:
+            region: str | None = None
+            for part in header_value.split(","):
+                candidate = part.strip().lower()
+                if candidate and _REGION_LABEL_RE.match(candidate):
+                    region = candidate
+                    break
+            if region is None:
+                return
+            origin = self._resolve_origin(region)
+            if origin is None or origin == self._base_url:
+                return
+            current_time = time.time() if now is None else now
+            if db_key not in self._entries and len(self._entries) >= REGION_HINT_MAX_ENTRIES:
+                expired = [k for k, (_, exp) in self._entries.items() if exp <= current_time]
+                for k in expired:
+                    self._entries.pop(k, None)
+                if len(self._entries) >= REGION_HINT_MAX_ENTRIES:
+                    self._entries.popitem(last=False)
+            self._entries.pop(db_key, None)
+            self._entries[db_key] = (origin, current_time + REGION_HINT_TTL_SECONDS)
+
+    @_locked
+    def evict(self, db_key: str, origin: str) -> None:
+        current = self._entries.get(db_key)
+        if current is not None and current[0] == origin:
+            self._entries.pop(db_key, None)
+
+    def clear(self) -> None:
+        if not self._entries:
+            return
+        with self._lock:
+            self._entries.clear()
+
+    def _resolve_origin(self, region: str) -> str | None:
+        override = self._region_urls.get(region)
+        if override is not None:
+            return override
+        template = self._origin_template
+        if template is None:
+            return None
+        scheme, host, port = template
         if host.startswith(f"{region}."):
             return None
-        port = f":{parsed.port}" if parsed.port else ""
-        return f"{parsed.scheme}://{region}.{host}{port}"
+        return f"{scheme}://{region}.{host}{port}"
 
 
 @dataclass(frozen=True)
@@ -417,9 +433,11 @@ class ETagReadCache:
     def delete(self, revision: int, url: str) -> None:
         self._entries.pop((revision, url), None)
 
-    @_locked
     def clear(self) -> None:
-        self._entries.clear()
+        if not self._entries:
+            return
+        with self._lock:
+            self._entries.clear()
 
 
 def _consume_task_exception(task: asyncio.Task[Any]) -> None:

@@ -18,7 +18,8 @@ internal static class DatabasesRenderer
         bool interactive,
         DashboardLiveEvent? trigger,
         DashboardError? actionError,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken,
+        DashboardTabScopes? scopes = null)
     {
         ArgumentNullException.ThrowIfNull(viewModel);
         ArgumentNullException.ThrowIfNull(writer);
@@ -52,20 +53,37 @@ internal static class DatabasesRenderer
             cancellationToken);
 }
 
-public sealed class DatabasesTabEndpoint(DashboardTabScopes scopes, DashboardLiveFeed live, DatabasesViewModel viewModel) : WorkspaceTabEndpoint(scopes, live)
+public sealed class DatabasesTabEndpoint : WorkspaceTabEndpoint
 {
+    private readonly DashboardTabScopes _scopes;
+    private readonly DatabasesViewModel _viewModel;
+
+    public DatabasesTabEndpoint(DashboardTabScopes scopes, DashboardLiveFeed live, DatabasesViewModel viewModel) : base(scopes, live)
+    {
+        _scopes = scopes;
+        _viewModel = viewModel;
+    }
+
     protected override string TabKey => DatabasesRoutes.Key;
 
     protected override ValueTask RenderAsync(DatastarWriter writer, DashboardTabScope scope, WorkspaceView view, CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(view);
-        return DatabasesRenderer.RenderAsync(viewModel, writer, scope, view, DatabasesQuery.From(view), true, null, null, cancellationToken);
+        return DatabasesRenderer.RenderAsync(_viewModel, writer, scope, view, DatabasesQuery.From(view), true, null, null, cancellationToken, _scopes);
     }
 }
 
-public sealed class DatabasesStreamEndpoint(DashboardTabScopes scopes, DashboardLiveFeed live, DatabasesViewModel viewModel)
-    : WorkspaceStreamEndpoint(scopes, live)
+public sealed class DatabasesStreamEndpoint : WorkspaceStreamEndpoint
 {
+    private readonly DashboardTabScopes _scopes;
+    private readonly DatabasesViewModel _viewModel;
+
+    public DatabasesStreamEndpoint(DashboardTabScopes scopes, DashboardLiveFeed live, DatabasesViewModel viewModel) : base(scopes, live)
+    {
+        _scopes = scopes;
+        _viewModel = viewModel;
+    }
+
     protected override string TabKey => DatabasesRoutes.Key;
 
     protected override bool Accepts(DashboardLiveEvent live, WorkspaceView view) => DatabasesRoutes.Relevant(live);
@@ -78,6 +96,6 @@ public sealed class DatabasesStreamEndpoint(DashboardTabScopes scopes, Dashboard
         CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(view);
-        return DatabasesRenderer.RenderAsync(viewModel, writer, scope, view, DatabasesQuery.From(view), false, trigger, null, cancellationToken);
+        return DatabasesRenderer.RenderAsync(_viewModel, writer, scope, view, DatabasesQuery.From(view), false, trigger, null, cancellationToken, _scopes);
     }
 }

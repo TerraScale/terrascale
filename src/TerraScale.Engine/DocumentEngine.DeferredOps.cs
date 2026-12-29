@@ -516,7 +516,11 @@ public sealed partial class DocumentEngine
         for (var i = 0; i < applied.Count; i++)
         {
             var entry = applied[i];
-            if (IsDocumentKind(entry.Kind))
+            if (string.Equals(entry.Kind, OpLogKinds.Queue, StringComparison.Ordinal))
+            {
+                keys.Add(QueueWaitKey(entry.Payload));
+            }
+            else if (IsDocumentKind(entry.Kind))
             {
                 if (entry.DocId is { Length: > 0 } docId)
                 {
@@ -537,11 +541,36 @@ public sealed partial class DocumentEngine
 
     private static string CollectionWaitKey(string collection) => $"col:{collection}";
 
+    private static string QueueWaitKey(string? payload)
+    {
+        if (string.IsNullOrEmpty(payload)) { return "queue:ts_queues"; }
+        try
+        {
+            using var doc = System.Text.Json.JsonDocument.Parse(payload);
+            if (doc.RootElement.TryGetProperty("settings", out var settings)
+                && settings.TryGetProperty("name", out var nameEl)
+                && nameEl.ValueKind == System.Text.Json.JsonValueKind.String
+                && nameEl.GetString() is { Length: > 0 } name)
+            {
+                return $"queue:{name}";
+            }
+        }
+        catch (System.Text.Json.JsonException)
+        {
+        }
+        return "queue:ts_queues";
+    }
+
     private static async ValueTask<WaitKeyOutcome> ResolveWaitKeyAsync(SqliteConnection conn, SchemaCache cache, OpLogEntry entry, RemoteOpDeferred deferred, CancellationToken cancellationToken)
     {
         if (deferred.WaitsOnDrop)
         {
             return OpLogWriter.DropWaitKey(entry.Collection);
+        }
+
+        if (string.Equals(entry.Kind, OpLogKinds.Queue, StringComparison.Ordinal))
+        {
+            return QueueWaitKey(entry.Payload);
         }
 
         if (!IsDocumentKind(entry.Kind))

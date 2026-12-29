@@ -1,4 +1,5 @@
 @using TerraScale.Dashboard.Pages.Analytics.Models
+@inject DashboardOptions Options
 
 <div id="database-overview" data-database="@Detail.Name" data-range="@Detail.Range" data-refine-scope>
     <section class="ts-flat-section">
@@ -232,6 +233,42 @@
             </section>
         </div>
     </section>
+
+    @if (Options.ChannelsEnabled && !Model.IsPlatformDatabase(Detail.Name))
+    {
+        var realtimeHealth = Detail.Channels.OverallHealth(RealtimeTraffic);
+        <div class="ts-db-tiles">
+            <section class="ts-db-tile" id="database-realtime-tile" aria-labelledby="database-realtime-tile-title">
+                <header class="ts-db-tile-head">
+                    <div class="ts-row ts-messaging-title-row">
+                        <h4 class="ts-db-tile-title" id="database-realtime-tile-title">Realtime</h4>
+                        <StatusPill Label="@realtimeHealth.Label" Tone="@realtimeHealth.Tone" Title="@realtimeHealth.Detail" />
+                    </div>
+                    <a class="ts-db-tile-link" href="@DatabasesRoutes.TabUrl(Model.ProjectId, Detail.Name, DatabasesRoutes.RealtimeTab, null, Model.SelectedTenantId)" data-on:click="@OpenTab(DatabasesRoutes.RealtimeTab)">Open</a>
+                </header>
+                @if (Detail.Channels.Error is { NeedsAdminRole: true })
+                {
+                    <p class="muted ts-meta-text">Admin role required to inspect realtime channels.</p>
+                }
+                else
+                {
+                    <div class="ts-db-figure">
+                        <strong class="stat-value tabular-nums">@DashboardFormat.Count(Detail.Channels.Subscribers)</strong>
+                        <span class="muted">@(Detail.Channels.Subscribers == 1 ? "open subscriber" : "open subscribers")</span>
+                    </div>
+                    <dl class="ts-db-tile-meta">
+                        <div><dt>Recent channels</dt><dd class="mono">@DashboardFormat.Count(Detail.Channels.Channels.Count)</dd></div>
+                        <div><dt>Present</dt><dd class="mono">@DashboardFormat.Count(Detail.Channels.Present)</dd></div>
+                        <div><dt>Published</dt><dd class="mono">@DashboardFormat.Count(Detail.Channels.Published)</dd></div>
+                        @if (RealtimeTraffic is { Requests: > 0 } rt)
+                        {
+                            <div><dt>@($"API · {Detail.Range}")</dt><dd class="mono">@DashboardFormat.Compact(rt.Requests)</dd></div>
+                        }
+                    </dl>
+                }
+            </section>
+        </div>
+    }
 </div>
 
 @code {
@@ -266,6 +303,8 @@
         : null;
 
     private BackupInfo? LatestBackup => Detail.Backups.OrderByDescending(static backup => backup.CreatedAt).FirstOrDefault();
+
+    private AnalyticsEndpointStat? RealtimeTraffic => MessagingText.EndpointTraffic(Detail.Analytics, MessagingText.RealtimeEndpointGroup);
 
     private IReadOnlyList<string> DisplayRegions => ActiveRegions.Count > 0
         ? ActiveRegions

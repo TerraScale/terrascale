@@ -46,7 +46,7 @@ export class ClusterNode {
     return this.#exited;
   }
 
-  start(): void {
+  start(launcher?: readonly [string, ...string[]]): void {
     const env: NodeJS.ProcessEnv = {};
     for (const [key, value] of Object.entries(process.env)) {
       if (!scrubbedPrefixes.some((prefix) => key.startsWith(prefix))) {
@@ -68,7 +68,11 @@ export class ClusterNode {
       env["DOTNET_ROOT"] = this.#dotnetRoot;
     }
     this.#exited = undefined;
-    const child = spawn(this.#binary, [], { cwd: this.spec.dataDir, env, stdio: ["ignore", "pipe", "pipe"] });
+    const child = spawn(launcher?.[0] ?? this.#binary, launcher ? [...launcher.slice(1), this.#binary] : [], {
+      cwd: this.spec.dataDir,
+      env,
+      stdio: ["ignore", "pipe", "pipe"],
+    });
     child.stdout?.on("data", (chunk: Buffer) => this.logs.push(`${this.spec.name} out`, chunk));
     child.stderr?.on("data", (chunk: Buffer) => this.logs.push(`${this.spec.name} err`, chunk));
     this.#exit = new Promise((resolve) => {

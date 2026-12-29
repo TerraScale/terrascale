@@ -44,6 +44,7 @@ TRANSACTION_OP_TO_WIRE: dict[str, str] = {
     "update": "Update",
     "upsert": "Upsert",
     "delete": "Delete",
+    "enqueue": "Enqueue",
 }
 
 FILTER_OPERATOR_TO_WIRE: dict[str, str] = {

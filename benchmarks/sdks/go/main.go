@@ -229,8 +229,12 @@ func emit(report *Report) {
 }
 
 func main() {
-	if len(os.Args) < 2 || (os.Args[1] != "bench" && os.Args[1] != "e2e") {
-		fatal(fmt.Errorf("usage: terrascale-go-bench bench|e2e"))
+	if len(os.Args) < 2 || (os.Args[1] != "bench" && os.Args[1] != "e2e" && os.Args[1] != "queue") {
+		fatal(fmt.Errorf("usage: terrascale-go-bench bench|e2e|queue"))
+	}
+	if os.Args[1] == "queue" {
+		runQueueBenchMain()
+		return
 	}
 	env := readEnv()
 	report := &Report{

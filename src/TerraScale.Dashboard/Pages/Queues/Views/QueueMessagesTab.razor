@@ -1,0 +1,188 @@
+@using TerraScale.Dashboard.Pages.Queues.Models
+
+@{
+    var stats = Data.Stats;
+    var state = Model.Query.State;
+    var isDelayedTab = state == QueueText.DelayedState;
+    var isInFlightTab = state == QueueText.InFlightState;
+    var isDeadTab = state == QueueText.DeadState;
+    var hasInspector = Data.InspectedMessage is not null || Data.MessageNotFoundId is { Length: > 0 };
+    var totalForTab = state switch
+    {
+        QueueText.DeadState => stats.Dead,
+        QueueText.DelayedState => stats.Delayed,
+        QueueText.InFlightState => stats.InFlight,
+        _ => stats.Ready,
+    };
+}
+
+<SubTabBar AriaLabel="Message states" Id="queue-state-tabs">
+    @StateTab(QueueText.ReadyState, "Ready", stats.Ready, false)
+    @StateTab(QueueText.DelayedState, "Delayed", stats.Delayed, false)
+    @StateTab(QueueText.InFlightState, "In flight", stats.InFlight, false)
+    @StateTab(QueueText.DeadState, "Dead", stats.Dead, stats.Dead > 0)
+</SubTabBar>
+
+<div class="@(hasInspector ? "ts-q-workspace has-inspector" : "ts-q-workspace")">
+    <div class="ts-q-list-pane">
+        <div class="ts-q-toolbar">
+            <form action="@DashboardTabs.PageUrl(QueuesRoutes.Key, Model.ProjectId)" method="get" class="table-filter ts-table-filter" role="search">
+                <input type="hidden" name="projectId" value="@Model.ProjectId" />
+                <input type="hidden" name="db" value="@Model.Query.Database" />
+                <input type="hidden" name="queue" value="@stats.Name" />
+                <input type="hidden" name="tab" value="@QueuesRoutes.MessagesTab" />
+                <input type="hidden" name="state" value="@state" />
+                <div class="ts-table-filter-row">
+                    <div class="table-filter-field ts-table-filter-field">
+                        <span class="table-filter-icon ts-table-filter-icon" aria-hidden="true">@UiIcons.Svg("Search", 15)</span>
+                        <input class="ts-input input ts-table-filter-input"
+                               id="queue-msg-filter"
+                               name="message"
+                               type="search"
+                               value="@Model.Query.Message"
+                               placeholder="Filter this page or exact ID…"
+                               aria-label="Filter this page or open exact message ID"
+                               autocomplete="off"
+                               spellcheck="false"
+                               data-bind="_qMsgFilter"
+                               data-ignore-morph />
+                    </div>
+                    <button type="submit" class="ts-btn ts-btn-secondary ts-btn-sm btn btn-secondary btn-sm" id="queue-exact-id-btn" hidden="@(!QueueText.IsUlid(Model.Query.Message))">Open ID</button>
+                </div>
+            </form>
+        </div>
+
+        @if (Data.MessagesError is not null)
+        {
+            <ErrorBanner Error="@Data.MessagesError" Id="queue-messages-error" RetryUrl="@Model.CurrentUrl" RetryLabel="Retry" />
+        }
+
+        <DataTable TItem="QueueMessageInfo"
+                   Items="@Data.Messages"
+                   Id="queue-messages-table"
+                   Flush="true"
+                   Compact="true"
+                   Phone="TablePhoneLayout.Own"
+                   Class="ts-q-table ts-q-msg-cards"
+                   Caption="@($"{stats.Name} {state} messages")"
+                   EmptyIcon="CheckCircle"
+                   EmptyTitle="No messages here"
+                   EmptyMessage="Messages in this state appear here automatically.">
+            <Header>
+                <th scope="col">Message</th>
+                <th scope="col">@(isDeadTab ? "Error" : "Payload")</th>
+                @if (isDelayedTab)
+                {
+                    <th scope="col">Due</th>
+                }
+                else if (isInFlightTab)
+                {
+                    <th scope="col">Lease</th>
+                }
+                <th scope="col" class="ts-num">Attempts</th>
+                <th scope="col" class="ts-num"><span class="sr-only">Actions</span></th>
+            </Header>
+            <Row Context="msg">
+                @{
+                    var isSelected = Data.InspectedMessage is not null && string.Equals(Data.InspectedMessage.Id, msg.Id, StringComparison.Ordinal);
+                    var preview = QueueText.Body(msg.Body);
+                    var errorPreview = QueueText.ErrorPreview(msg.LastError);
+                    var filterText = DashboardFilter.Text(msg.Id, msg.Group, errorPreview, QueueText.DeadReasonLabel(msg.DeadReason), preview);
+                }
+                <tr class="@(isSelected ? "ts-q-row-selected ts-q-msg-no-check" : "ts-q-msg-no-check")"
+                    data-msg-row="@msg.Id"
+                    data-filter-text="@filterText"
+                    data-show="(!$_qMsgFilter.trim() || (el.dataset.filterText || '').includes($_qMsgFilter.trim().toLowerCase()))">
+                    <td class="ts-q-title-cell">
+                        <div class="ts-q-cell-stack">
+                            <div class="ts-q-id-row">
+                                <CopyPill Value="@msg.Id" Display="@QueueText.ShortMessageId(msg.Id)" Label="message ID" />
+                            </div>
+                            <div class="ts-row ts-q-msg-submeta" style="gap: 6px">
+                                <span class="ts-q-cell-meta">@QueueText.Ago(msg.EnqueuedAt, Model.RenderedAt)</span>
+                                @if (msg.Group is { Length: > 0 } group)
+                                {
+                                    <Badge Text="@group" Mono="true" Title="Group" />
+                                }
+                            </div>
+                        </div>
+                    </td>
+                    <td class="ts-q-main-cell">
+                        @if (isDeadTab)
+                        {
+                            <div class="ts-q-error-cell">
+                                @if (errorPreview.Length > 0)
+                                {
+                                    <span class="ts-q-error-text">@errorPreview</span>
+                                }
+                                else if (msg.DeadReason is { Length: > 0 } reason)
+                                {
+                                    <span class="ts-q-cell-meta is-danger">@QueueText.DeadReasonLabel(reason)</span>
+                                }
+                            </div>
+                        }
+                        else
+                        {
+                            <code class="ts-q-body-preview">@preview</code>
+                        }
+                    </td>
+                    @if (isDelayedTab)
+                    {
+                        <td class="tabular-nums">@QueueText.Age(msg.DueAt, Model.RenderedAt)</td>
+                    }
+                    else if (isInFlightTab)
+                    {
+                        <td class="tabular-nums">@QueueText.Age(msg.ExpiresAt, Model.RenderedAt)</td>
+                    }
+                    <td class="ts-num tabular-nums ts-q-attempts-cell">@($"{DashboardFormat.Count(msg.Attempt)}/{DashboardFormat.Count(stats.MaxAttempts)}")</td>
+                    <td class="ts-num ts-q-actions-cell">
+                        <a class="ts-btn ts-btn-ghost ts-btn-sm btn btn-ghost btn-sm"
+                           href="@QueuesRoutes.QueueUrl(Model.ProjectId, Model.Query.Database, stats.Name, QueuesRoutes.MessagesTab, state, msg.Id, Model.Query.Range, Model.Query.Cursor)"
+                           data-on:click="@DashboardNav.Page">Inspect</a>
+                    </td>
+                </tr>
+            </Row>
+        </DataTable>
+
+        @if (Model.Query.Cursor.Length > 0 || Data.MessagesCursor is { Length: > 0 })
+        {
+            <PaginationBar Id="queue-messages-pager"
+                           Summary="@($"Showing {DashboardFormat.Count(Data.Messages.Count)} of {DashboardFormat.Count(totalForTab)}")"
+                           PrevHref="@(Model.Query.Cursor.Length > 0 ? QueuesRoutes.QueueUrl(Model.ProjectId, Model.Query.Database, stats.Name, QueuesRoutes.MessagesTab, state, range: Model.Query.Range) : null)"
+                           PrevLabel="First page"
+                           NextHref="@(Data.MessagesCursor is { Length: > 0 } next ? QueuesRoutes.QueueUrl(Model.ProjectId, Model.Query.Database, stats.Name, QueuesRoutes.MessagesTab, state, range: Model.Query.Range, cursor: next) : null)"
+                           NextLabel="Older messages"
+                           AriaLabel="Message pagination" />
+        }
+    </div>
+
+    @if (hasInspector)
+    {
+        <QueueMessageInspector Database="@Model.Query.Database"
+                               Queue="@stats"
+                               Message="@Data.InspectedMessage"
+                               NotFoundId="@Data.MessageNotFoundId"
+                               RenderedAt="@Model.RenderedAt"
+                               CanAdminister="@Model.CanAdminister"
+                               ReplayUrl="@Model.ActionUrl("replay")"
+                               CloseHref="@QueuesRoutes.QueueUrl(Model.ProjectId, Model.Query.Database, stats.Name, QueuesRoutes.MessagesTab, state, range: Model.Query.Range, cursor: Model.Query.Cursor)"
+                               CloseOnClick="@DashboardNav.Page" />
+    }
+</div>
+
+@code {
+    [Parameter, EditorRequired]
+    public QueuesTabModel Model { get; set; } = default!;
+
+    [Parameter, EditorRequired]
+    public QueueDetailContent Data { get; set; } = default!;
+
+    private RenderFragment StateTab(string stateKey, string label, long count, bool isDanger) =>
+        @<a class="@(Model.Query.State == stateKey ? "ts-subtab is-active" : "ts-subtab")"
+            href="@QueuesRoutes.QueueUrl(Model.ProjectId, Model.Query.Database, Data.Stats.Name, QueuesRoutes.MessagesTab, stateKey, range: Model.Query.Range)"
+            aria-current="@(Model.Query.State == stateKey ? "page" : null)"
+            data-on:click="@DashboardNav.Page">
+            <span>@label</span>
+            <CountBadge Count="@CollectionCounts.Known(count, true)" Noun="@(new CountNoun("message", "messages"))" Class="@(isDanger ? "is-danger" : null)" />
+        </a>;
+}

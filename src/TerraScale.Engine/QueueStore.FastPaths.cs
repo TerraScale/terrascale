@@ -1,0 +1,531 @@
+using SQLitePCL;
+using TerraScale.Engine.Storage;
+
+namespace TerraScale.Engine;
+
+internal readonly partial struct QueueStore
+{
+    private const string InspectJobStateSql = "SELECT dead, lease IS NOT NULL FROM _ts_jobs WHERE queue=?1 AND id=?2 LIMIT 1";
+    private const string HasLaneJobSql = "SELECT 1 FROM _ts_jobs WHERE queue=?1 AND dead=0 AND lane IS NOT NULL LIMIT 1";
+    private const string ReceiveUngroupedSql = "SELECT seq,id,body,lane,attempt,created,lease,due FROM _ts_jobs WHERE queue=?1 AND dead=0 AND lane IS NULL AND due<=?2 ORDER BY due,seq LIMIT ?3";
+    private const string ReceiveLaneHeadsSql = """
+        WITH RECURSIVE lanes(lane,seq) AS (
+            SELECT lane,seq FROM (SELECT lane,seq FROM _ts_jobs WHERE queue=?1 AND dead=0 AND lane IS NOT NULL ORDER BY lane,seq LIMIT 1)
+            UNION ALL
+            SELECT j.lane,j.seq FROM lanes l
+            JOIN _ts_jobs j ON j.seq=(SELECT n.seq FROM _ts_jobs n WHERE n.queue=?1 AND n.dead=0 AND n.lane>l.lane ORDER BY n.lane,n.seq LIMIT 1)
+        )
+        SELECT j.seq,j.id,j.body,j.lane,j.attempt,j.created,j.lease,j.due
+        FROM lanes l JOIN _ts_jobs j ON j.seq=l.seq
+        WHERE j.due<=?2
+        ORDER BY j.due,j.seq LIMIT ?3
+        """;
+    private const string NextDueUngroupedSql = "SELECT due FROM _ts_jobs WHERE queue=?1 AND dead=0 AND lane IS NULL ORDER BY due ASC LIMIT 1";
+    private const string MaxDueUngroupedSql = "SELECT due FROM _ts_jobs WHERE queue=?1 AND dead=0 AND lane IS NULL ORDER BY due DESC LIMIT 1";
+    private const string NextFutureDueUngroupedSql = "SELECT due FROM _ts_jobs WHERE queue=?1 AND dead=0 AND lane IS NULL AND due>?2 ORDER BY due ASC LIMIT 1";
+    private const string CountFutureUngroupedSql = "SELECT COUNT(*) FROM _ts_jobs WHERE queue=?1 AND dead=0 AND lane IS NULL AND due>?2";
+    private const string NextDueLaneHeadsSql = """
+        WITH RECURSIVE lanes(lane,seq) AS (
+            SELECT lane,seq FROM (SELECT lane,seq FROM _ts_jobs WHERE queue=?1 AND dead=0 AND lane IS NOT NULL ORDER BY lane,seq LIMIT 1)
+            UNION ALL
+            SELECT j.lane,j.seq FROM lanes l
+            JOIN _ts_jobs j ON j.seq=(SELECT n.seq FROM _ts_jobs n WHERE n.queue=?1 AND n.dead=0 AND n.lane>l.lane ORDER BY n.lane,n.seq LIMIT 1)
+        )
+        SELECT j.due FROM lanes l JOIN _ts_jobs j ON j.seq=l.seq
+        ORDER BY j.due ASC LIMIT 1
+        """;
+    private const string NextFutureDueLaneHeadsSql = """
+        WITH RECURSIVE lanes(lane,seq) AS (
+            SELECT lane,seq FROM (SELECT lane,seq FROM _ts_jobs WHERE queue=?1 AND dead=0 AND lane IS NOT NULL ORDER BY lane,seq LIMIT 1)
+            UNION ALL
+            SELECT j.lane,j.seq FROM lanes l
+            JOIN _ts_jobs j ON j.seq=(SELECT n.seq FROM _ts_jobs n WHERE n.queue=?1 AND n.dead=0 AND n.lane>l.lane ORDER BY n.lane,n.seq LIMIT 1)
+        )
+        SELECT j.due FROM lanes l JOIN _ts_jobs j ON j.seq=l.seq
+        WHERE j.due>?2
+        ORDER BY j.due ASC LIMIT 1
+        """;
+    private const string LeasedSummarySql = "SELECT due,attempt FROM _ts_jobs WHERE queue=?1 AND dead=0 AND lease IS NOT NULL";
+    private const string DeadChunkExplicitSql = "SELECT seq,id,due FROM _ts_jobs WHERE queue=?1 AND dead=1 AND seq<=?2 ORDER BY due,seq LIMIT ?3";
+    private const string DeadChunkImplicitSql = "SELECT seq,id,due FROM _ts_jobs WHERE queue=?1 AND dead=0 AND lease IS NOT NULL AND due<=?2 AND attempt>=?3 AND seq<=?4 ORDER BY due,seq LIMIT ?5";
+    private const string PurgeReadyUngroupedSql = "SELECT seq,id,due,0,lease IS NOT NULL FROM _ts_jobs WHERE queue=?1 AND dead=0 AND lane IS NULL AND due<=?2 AND seq<=?4 AND (lease IS NULL OR attempt<?3) ORDER BY due,seq LIMIT ?5";
+    private const string PurgeReadyGroupedSql = "SELECT seq,id,due,0,lease IS NOT NULL FROM _ts_jobs WHERE queue=?1 AND dead=0 AND lane IS NOT NULL AND due<=?2 AND seq<=?4 AND (lease IS NULL OR attempt<?3) ORDER BY due,seq LIMIT ?5";
+    private const string PurgeDelayedUngroupedSql = "SELECT seq,id,due,0,0 FROM _ts_jobs WHERE queue=?1 AND dead=0 AND lane IS NULL AND due>?2 AND seq<=?4 AND lease IS NULL ORDER BY due,seq LIMIT ?5";
+    private const string PurgeDelayedGroupedSql = "SELECT seq,id,due,0,0 FROM _ts_jobs WHERE queue=?1 AND dead=0 AND lane IS NOT NULL AND due>?2 AND seq<=?4 AND lease IS NULL ORDER BY due,seq LIMIT ?5";
+
+    private readonly record struct ReceiveCandidate(long Seq, string Id, byte[] BodyUtf8, string? Lane, int Attempt, long Created, bool HadLease, long Due);
+    private readonly record struct DeadRow(long Seq, string Id, long Due, bool ExplicitDead);
+    private readonly record struct PurgeRow(long Seq, string Id, long Due, bool WasDead, bool WasLeased);
+
+    private bool TryInspectJobState(ReadOnlySpan<byte> queueUtf8, string id, out bool dead, out bool leased)
+    {
+        dead = false;
+        leased = false;
+        Borrow(InspectJobStateSql, out var lease);
+        var healthy = false;
+        var wasReset = false;
+        Span<byte> idBuf = stackalloc byte[64];
+        try
+        {
+            var stmt = lease.Stmt!;
+            var pStmt = lease.StmtPtr;
+            BindUtf8Static(stmt, pStmt, 1, queueUtf8);
+            if (TryEncodeAscii(id, idBuf, out var idUtf8)) { BindUtf8Static(stmt, pStmt, 2, idUtf8); } else { BindText(stmt, pStmt, 2, id); }
+            var rc = StepStmt(stmt, pStmt);
+            var found = false;
+            if (rc == raw.SQLITE_ROW)
+            {
+                found = true;
+                dead = ColInt64(stmt, pStmt, 0) != 0;
+                leased = ColInt64(stmt, pStmt, 1) != 0;
+            }
+            else if (rc != raw.SQLITE_DONE) { ThrowSqliteError(rc); }
+            var resetRc = Reset(stmt, pStmt);
+            if (resetRc != raw.SQLITE_OK) { ThrowSqliteError(resetRc); }
+            healthy = wasReset = true;
+            return found;
+        }
+        finally { lease.Return(healthy, alreadyReset: wasReset); }
+    }
+
+    private bool HasAnyLaneJob(ReadOnlySpan<byte> queueUtf8)
+    {
+        Borrow(HasLaneJobSql, out var lease);
+        var healthy = false;
+        var wasReset = false;
+        try
+        {
+            var stmt = lease.Stmt!;
+            var pStmt = lease.StmtPtr;
+            BindUtf8Static(stmt, pStmt, 1, queueUtf8);
+            var rc = StepStmt(stmt, pStmt);
+            if (rc != raw.SQLITE_ROW && rc != raw.SQLITE_DONE) { ThrowSqliteError(rc); }
+            var found = rc == raw.SQLITE_ROW;
+            var resetRc = Reset(stmt, pStmt);
+            if (resetRc != raw.SQLITE_OK) { ThrowSqliteError(resetRc); }
+            healthy = wasReset = true;
+            return found;
+        }
+        finally { lease.Return(healthy, alreadyReset: wasReset); }
+    }
+
+    private List<ReceiveCandidate> ReadReceiveCandidates(ReadOnlySpan<byte> queueUtf8, int fetchLimit)
+    {
+        var ungrouped = QueryReceiveRows(ReceiveUngroupedSql, queueUtf8, fetchLimit);
+        if (!HasAnyLaneJob(queueUtf8)) { return ungrouped; }
+        var grouped = QueryReceiveRows(ReceiveLaneHeadsSql, queueUtf8, fetchLimit);
+        if (grouped.Count == 0) { return ungrouped; }
+        if (ungrouped.Count == 0) { return grouped; }
+        var merged = new List<ReceiveCandidate>(Math.Min(fetchLimit, ungrouped.Count + grouped.Count));
+        int i = 0, j = 0;
+        while (merged.Count < fetchLimit && (i < ungrouped.Count || j < grouped.Count))
+        {
+            if (j >= grouped.Count || (i < ungrouped.Count && CompareDueSeq(ungrouped[i].Due, ungrouped[i].Seq, grouped[j].Due, grouped[j].Seq) <= 0))
+            {
+                merged.Add(ungrouped[i++]);
+            }
+            else
+            {
+                merged.Add(grouped[j++]);
+            }
+        }
+        return merged;
+    }
+
+    private List<ReceiveCandidate> QueryReceiveRows(string sql, ReadOnlySpan<byte> queueUtf8, int limit)
+    {
+        Borrow(sql, out var lease);
+        var healthy = false;
+        var wasReset = false;
+        try
+        {
+            var stmt = lease.Stmt!;
+            var pStmt = lease.StmtPtr;
+            BindUtf8Static(stmt, pStmt, 1, queueUtf8);
+            BindInt64(stmt, pStmt, 2, _now);
+            BindInt64(stmt, pStmt, 3, limit);
+            List<ReceiveCandidate> list = [];
+            while (true)
+            {
+                var rc = StepStmt(stmt, pStmt);
+                if (rc == raw.SQLITE_DONE) { break; }
+                if (rc != raw.SQLITE_ROW) { ThrowSqliteError(rc); }
+                list.Add(new ReceiveCandidate(
+                    ColInt64(stmt, pStmt, 0),
+                    ColString(stmt, pStmt, 1),
+                    ColTextSpan(stmt, pStmt, 2).ToArray(),
+                    ColType(stmt, pStmt, 3) == raw.SQLITE_NULL ? null : ColString(stmt, pStmt, 3),
+                    (int)ColInt64(stmt, pStmt, 4),
+                    ColInt64(stmt, pStmt, 5),
+                    ColType(stmt, pStmt, 6) != raw.SQLITE_NULL,
+                    ColInt64(stmt, pStmt, 7)));
+            }
+            var resetRc = Reset(stmt, pStmt);
+            if (resetRc != raw.SQLITE_OK) { ThrowSqliteError(resetRc); }
+            healthy = wasReset = true;
+            return list;
+        }
+        finally { lease.Return(healthy, alreadyReset: wasReset); }
+    }
+
+    private long? ReadScalarLong(string sql, ReadOnlySpan<byte> queueUtf8, bool bindNow)
+    {
+        Borrow(sql, out var lease);
+        var healthy = false;
+        var wasReset = false;
+        try
+        {
+            var stmt = lease.Stmt!;
+            var pStmt = lease.StmtPtr;
+            BindUtf8Static(stmt, pStmt, 1, queueUtf8);
+            if (bindNow) { BindInt64(stmt, pStmt, 2, _now); }
+            var rc = StepStmt(stmt, pStmt);
+            long? result = null;
+            if (rc == raw.SQLITE_ROW) { if (ColType(stmt, pStmt, 0) != raw.SQLITE_NULL) { result = ColInt64(stmt, pStmt, 0); } }
+            else if (rc != raw.SQLITE_DONE) { ThrowSqliteError(rc); }
+            var resetRc = Reset(stmt, pStmt);
+            if (resetRc != raw.SQLITE_OK) { ThrowSqliteError(resetRc); }
+            healthy = wasReset = true;
+            return result;
+        }
+        finally { lease.Return(healthy, alreadyReset: wasReset); }
+    }
+
+    private static int CompareDueSeq(long aDue, long aSeq, long bDue, long bSeq)
+    {
+        var cmp = aDue.CompareTo(bDue);
+        return cmp != 0 ? cmp : aSeq.CompareTo(bSeq);
+    }
+
+    private List<DeadRow> SelectDeadMerged(ReadOnlySpan<byte> queueUtf8, int maxAttempts, long maxSeq, int limit)
+    {
+        List<DeadRow> explicitRows = [];
+        Borrow(DeadChunkExplicitSql, out var expLease);
+        var expHealthy = false;
+        var expReset = false;
+        try
+        {
+            var stmt = expLease.Stmt!;
+            var pStmt = expLease.StmtPtr;
+            BindUtf8Static(stmt, pStmt, 1, queueUtf8);
+            BindInt64(stmt, pStmt, 2, maxSeq);
+            BindInt64(stmt, pStmt, 3, limit);
+            while (true)
+            {
+                var rc = StepStmt(stmt, pStmt);
+                if (rc == raw.SQLITE_DONE) { break; }
+                if (rc != raw.SQLITE_ROW) { ThrowSqliteError(rc); }
+                explicitRows.Add(new DeadRow(ColInt64(stmt, pStmt, 0), ColString(stmt, pStmt, 1), ColInt64(stmt, pStmt, 2), true));
+            }
+            var resetRc = Reset(stmt, pStmt);
+            if (resetRc != raw.SQLITE_OK) { ThrowSqliteError(resetRc); }
+            expHealthy = expReset = true;
+        }
+        finally { expLease.Return(expHealthy, alreadyReset: expReset); }
+
+        List<DeadRow> implicitRows = [];
+        Borrow(DeadChunkImplicitSql, out var impLease);
+        var impHealthy = false;
+        var impReset = false;
+        try
+        {
+            var stmt = impLease.Stmt!;
+            var pStmt = impLease.StmtPtr;
+            BindUtf8Static(stmt, pStmt, 1, queueUtf8);
+            BindInt64(stmt, pStmt, 2, _now);
+            BindInt64(stmt, pStmt, 3, maxAttempts);
+            BindInt64(stmt, pStmt, 4, maxSeq);
+            BindInt64(stmt, pStmt, 5, limit);
+            while (true)
+            {
+                var rc = StepStmt(stmt, pStmt);
+                if (rc == raw.SQLITE_DONE) { break; }
+                if (rc != raw.SQLITE_ROW) { ThrowSqliteError(rc); }
+                implicitRows.Add(new DeadRow(ColInt64(stmt, pStmt, 0), ColString(stmt, pStmt, 1), ColInt64(stmt, pStmt, 2), false));
+            }
+            var resetRc = Reset(stmt, pStmt);
+            if (resetRc != raw.SQLITE_OK) { ThrowSqliteError(resetRc); }
+            impHealthy = impReset = true;
+        }
+        finally { impLease.Return(impHealthy, alreadyReset: impReset); }
+
+        if (implicitRows.Count == 0) { return explicitRows; }
+        if (explicitRows.Count == 0) { return implicitRows; }
+        var merged = new List<DeadRow>(Math.Min(limit, explicitRows.Count + implicitRows.Count));
+        int i = 0, j = 0;
+        while (merged.Count < limit && (i < explicitRows.Count || j < implicitRows.Count))
+        {
+            if (j >= implicitRows.Count || (i < explicitRows.Count && CompareDueSeq(explicitRows[i].Due, explicitRows[i].Seq, implicitRows[j].Due, implicitRows[j].Seq) <= 0))
+            {
+                merged.Add(explicitRows[i++]);
+            }
+            else
+            {
+                merged.Add(implicitRows[j++]);
+            }
+        }
+        return merged;
+    }
+
+    private List<PurgeRow> SelectPurgeMerged(string ungroupedSql, string groupedSql, ReadOnlySpan<byte> queueUtf8, int maxAttempts, long maxSeq, int limit)
+    {
+        var ungrouped = QueryPurgeRows(ungroupedSql, queueUtf8, maxAttempts, maxSeq, limit);
+        if (!HasAnyLaneJob(queueUtf8)) { return ungrouped; }
+        var grouped = QueryPurgeRows(groupedSql, queueUtf8, maxAttempts, maxSeq, limit);
+        if (grouped.Count == 0) { return ungrouped; }
+        if (ungrouped.Count == 0) { return grouped; }
+        var merged = new List<PurgeRow>(Math.Min(limit, ungrouped.Count + grouped.Count));
+        int i = 0, j = 0;
+        while (merged.Count < limit && (i < ungrouped.Count || j < grouped.Count))
+        {
+            if (j >= grouped.Count || (i < ungrouped.Count && CompareDueSeq(ungrouped[i].Due, ungrouped[i].Seq, grouped[j].Due, grouped[j].Seq) <= 0))
+            {
+                merged.Add(ungrouped[i++]);
+            }
+            else
+            {
+                merged.Add(grouped[j++]);
+            }
+        }
+        return merged;
+    }
+
+    private List<PurgeRow> QueryPurgeRows(string sql, ReadOnlySpan<byte> queueUtf8, int maxAttempts, long maxSeq, int limit)
+    {
+        Borrow(sql, out var lease);
+        var healthy = false;
+        var wasReset = false;
+        try
+        {
+            var stmt = lease.Stmt!;
+            var pStmt = lease.StmtPtr;
+            BindUtf8Static(stmt, pStmt, 1, queueUtf8);
+            BindInt64(stmt, pStmt, 2, _now);
+            BindInt64(stmt, pStmt, 3, maxAttempts);
+            BindInt64(stmt, pStmt, 4, maxSeq);
+            BindInt64(stmt, pStmt, 5, limit);
+            List<PurgeRow> rows = [];
+            while (true)
+            {
+                var rc = StepStmt(stmt, pStmt);
+                if (rc == raw.SQLITE_DONE) { break; }
+                if (rc != raw.SQLITE_ROW) { ThrowSqliteError(rc); }
+                rows.Add(new PurgeRow(ColInt64(stmt, pStmt, 0), ColString(stmt, pStmt, 1), ColInt64(stmt, pStmt, 2), ColInt64(stmt, pStmt, 3) != 0, ColInt64(stmt, pStmt, 4) != 0));
+            }
+            var resetRc = Reset(stmt, pStmt);
+            if (resetRc != raw.SQLITE_OK) { ThrowSqliteError(resetRc); }
+            healthy = wasReset = true;
+            return rows;
+        }
+        finally { lease.Return(healthy, alreadyReset: wasReset); }
+    }
+
+    private QueueStatsSample? TryGetFastStatsSample(string queue, ReadOnlySpan<byte> queueUtf8, in QueueMeta meta)
+    {
+        if (HasAnyLaneJob(queueUtf8)) { return null; }
+        var unleased = Math.Max(0L, meta.Jobs - meta.Dead - meta.Leased);
+        long inFlight = 0, expiredLeases = 0, implicitDead = 0;
+        long? minExpiredDue = null, minInFlightDue = null;
+        if (meta.Leased > 0)
+        {
+            Borrow(LeasedSummarySql, out var leasedLease);
+            var healthy = false;
+            var wasReset = false;
+            try
+            {
+                var stmt = leasedLease.Stmt!;
+                var pStmt = leasedLease.StmtPtr;
+                BindUtf8Static(stmt, pStmt, 1, queueUtf8);
+                while (true)
+                {
+                    var rc = StepStmt(stmt, pStmt);
+                    if (rc == raw.SQLITE_DONE) { break; }
+                    if (rc != raw.SQLITE_ROW) { ThrowSqliteError(rc); }
+                    var due = ColInt64(stmt, pStmt, 0);
+                    var attempt = (int)ColInt64(stmt, pStmt, 1);
+                    if (due > _now)
+                    {
+                        inFlight++;
+                        if (minInFlightDue is null || due < minInFlightDue.Value) { minInFlightDue = due; }
+                    }
+                    else if (attempt >= meta.Attempts)
+                    {
+                        implicitDead++;
+                    }
+                    else
+                    {
+                        expiredLeases++;
+                        if (minExpiredDue is null || due < minExpiredDue.Value) { minExpiredDue = due; }
+                    }
+                }
+                var resetRc = Reset(stmt, pStmt);
+                if (resetRc != raw.SQLITE_OK) { ThrowSqliteError(resetRc); }
+                healthy = wasReset = true;
+            }
+            finally { leasedLease.Return(healthy, alreadyReset: wasReset); }
+        }
+
+        long readyUnleased = 0, delayed = 0;
+        long? oldestReadyDue = minExpiredDue, minFutureDue = minInFlightDue;
+        var minDead0 = unleased > 0 || meta.Leased > 0 ? ReadScalarLong(NextDueUngroupedSql, queueUtf8, bindNow: false) : null;
+        var maxDead0 = minDead0 is not null ? ReadScalarLong(MaxDueUngroupedSql, queueUtf8, bindNow: false) : null;
+        if (minDead0 is not null && maxDead0 is not null)
+        {
+            if (minDead0.Value > _now)
+            {
+                readyUnleased = 0;
+                delayed = unleased;
+                if (minFutureDue is null || minDead0.Value < minFutureDue.Value) { minFutureDue = minDead0.Value; }
+            }
+            else if (maxDead0.Value <= _now)
+            {
+                delayed = 0;
+                readyUnleased = unleased;
+                if (oldestReadyDue is null || minDead0.Value < oldestReadyDue.Value) { oldestReadyDue = minDead0.Value; }
+            }
+            else
+            {
+                var futureAll = ReadScalarLong(CountFutureUngroupedSql, queueUtf8, bindNow: true) ?? 0L;
+                delayed = Math.Max(0L, futureAll - inFlight);
+                readyUnleased = Math.Max(0L, unleased - delayed);
+                if (readyUnleased > 0 && (oldestReadyDue is null || minDead0.Value < oldestReadyDue.Value)) { oldestReadyDue = minDead0.Value; }
+                var nextFuture = ReadScalarLong(NextFutureDueUngroupedSql, queueUtf8, bindNow: true);
+                if (nextFuture is { } nf && (minFutureDue is null || nf < minFutureDue.Value)) { minFutureDue = nf; }
+            }
+        }
+
+        var stats = new QueueStats(
+            queue,
+            readyUnleased + expiredLeases,
+            delayed,
+            inFlight,
+            meta.Dead + implicitDead,
+            expiredLeases,
+            oldestReadyDue is { } ord ? At(ord) : null,
+            minExpiredDue is { } med ? At(med) : null,
+            null,
+            meta.Attempts,
+            meta.Visibility,
+            meta.Enqueued,
+            meta.Acknowledged);
+        return new QueueStatsSample(stats, minFutureDue ?? 0L);
+    }
+
+    private void ReplayTakenRow(string sql, ReadOnlySpan<byte> queueUtf8, string? id, long seq, long due)
+    {
+        string rQueue, rId;
+        byte[] rBody;
+        long rCreated;
+        string? rLane, rError;
+        var found = false;
+        Borrow(sql, out var takeLease);
+        var takeHealthy = false;
+        var takeReset = false;
+        Span<byte> idBuf = stackalloc byte[64];
+        try
+        {
+            var stmt = takeLease.Stmt!;
+            var pStmt = takeLease.StmtPtr;
+            if (id is not null)
+            {
+                BindUtf8Static(stmt, pStmt, 1, queueUtf8);
+                if (TryEncodeAscii(id, idBuf, out var idUtf8)) { BindUtf8Static(stmt, pStmt, 2, idUtf8); } else { BindText(stmt, pStmt, 2, id); }
+            }
+            else
+            {
+                BindInt64(stmt, pStmt, 1, seq);
+            }
+            rQueue = string.Empty;
+            rId = string.Empty;
+            rBody = [];
+            rCreated = 0;
+            rLane = null;
+            rError = null;
+            var rc = StepStmt(stmt, pStmt);
+            if (rc == raw.SQLITE_ROW)
+            {
+                found = true;
+                rQueue = ColString(stmt, pStmt, 0);
+                rId = ColString(stmt, pStmt, 1);
+                rBody = ColTextSpan(stmt, pStmt, 2).ToArray();
+                rCreated = ColInt64(stmt, pStmt, 3);
+                rLane = ColType(stmt, pStmt, 4) == raw.SQLITE_NULL ? null : ColString(stmt, pStmt, 4);
+                rError = ColType(stmt, pStmt, 5) == raw.SQLITE_NULL ? null : ColString(stmt, pStmt, 5);
+                var doneRc = StepStmt(stmt, pStmt);
+                if (doneRc != raw.SQLITE_DONE) { ThrowSqliteError(doneRc); }
+            }
+            else if (rc != raw.SQLITE_DONE) { ThrowSqliteError(rc); }
+            var resetRc = Reset(stmt, pStmt);
+            if (resetRc != raw.SQLITE_OK) { ThrowSqliteError(resetRc); }
+            takeHealthy = takeReset = true;
+        }
+        finally { takeLease.Return(takeHealthy, alreadyReset: takeReset); }
+
+        if (!found) { return; }
+        Borrow(ReplayReinsertSql, out var insLease);
+        var insHealthy = false;
+        var insReset = false;
+        try
+        {
+            var stmt = insLease.Stmt!;
+            var pStmt = insLease.StmtPtr;
+            BindText(stmt, pStmt, 1, rQueue);
+            BindText(stmt, pStmt, 2, rId);
+            BindUtf8(stmt, pStmt, 3, rBody);
+            BindInt64(stmt, pStmt, 4, rCreated);
+            BindInt64(stmt, pStmt, 5, due);
+            if (rLane is not null) { BindText(stmt, pStmt, 6, rLane); } else { BindNull(stmt, pStmt, 6); }
+            if (rError is not null) { BindText(stmt, pStmt, 7, rError); } else { BindNull(stmt, pStmt, 7); }
+            StepDoneAndReset(stmt, pStmt, ref insHealthy, ref insReset);
+        }
+        finally { insLease.Return(insHealthy, alreadyReset: insReset); }
+    }
+
+    internal QueueStatsSampleOutcome GetStatsSample(string queue)
+    {
+        if (!ValidName(queue)) { return Invalid("Use a queue name of 1–96 letters, digits, underscores, colons or hyphens."); }
+        var ownsTransaction = raw.sqlite3_get_autocommit(_db) != 0;
+        if (ownsTransaction && !DocumentEngine.TryBeginDeferredRaw(_db, _rawState, out var failure)) { return failure; }
+        try { return ReadStatsSample(queue); }
+        finally { if (ownsTransaction) { SqliteRaw.RollbackQuietlyRaw(_db, _rawState); } }
+    }
+
+    private QueueStatsSampleOutcome ReadStatsSample(string queue)
+    {
+        if (!HasSchemaReadOnly() || !HasMetaDeletedColumnReadOnly() || !HasMetaCountsColumnsReadOnly()) { return QueueNotFound(queue); }
+        Span<byte> queueBuf = stackalloc byte[96];
+        var queueUtf8 = EncodeAscii(queue, queueBuf);
+        var meta = LoadMeta(queueUtf8);
+        if (meta.Version == 0 || meta.Deleted) { return QueueNotFound(queue); }
+        if (TryGetFastStatsSample(queue, queueUtf8, in meta) is { } fastSample)
+        {
+            return fastSample;
+        }
+        Borrow(StatsOneSql, out var lease);
+        var healthy = false;
+        var wasReset = false;
+        try
+        {
+            var stmt = lease.Stmt!;
+            var pStmt = lease.StmtPtr;
+            BindInt64(stmt, pStmt, 1, _now);
+            BindUtf8Static(stmt, pStmt, 2, queueUtf8);
+            var rc = StepStmt(stmt, pStmt);
+            if (rc == raw.SQLITE_DONE)
+            {
+                var doneReset = Reset(stmt, pStmt);
+                if (doneReset != raw.SQLITE_OK) { ThrowSqliteError(doneReset); }
+                healthy = wasReset = true;
+                return QueueNotFound(queue);
+            }
+            if (rc != raw.SQLITE_ROW) { ThrowSqliteError(rc); }
+            var stats = ReadStatsRow(stmt, pStmt);
+            var nextTransitionMs = ColType(stmt, pStmt, 12) == raw.SQLITE_NULL ? 0L : ColInt64(stmt, pStmt, 12);
+            var resetRc = Reset(stmt, pStmt);
+            if (resetRc != raw.SQLITE_OK) { ThrowSqliteError(resetRc); }
+            healthy = wasReset = true;
+            return new QueueStatsSample(stats, nextTransitionMs);
+        }
+        finally { lease.Return(healthy, alreadyReset: wasReset); }
+    }
+}

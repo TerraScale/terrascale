@@ -30,6 +30,57 @@ export 'src/models.dart'
         UpdateDocumentOptions,
         WriteConditionOptions;
 export 'src/query.dart' show IncludeSpec, ListDocumentsOptions, QueryBuilder, QueryRequest, QueryWatcher, maxGetQueryLength;
+export 'src/queue.dart'
+    show
+        QueueAckBatchResponse,
+        QueueBatchMessage,
+        QueueBrowseOptions,
+        QueueConfiguration,
+        QueueDecoder,
+        QueueDeleteOptions,
+        QueueDeletedResponse,
+        QueueEncoder,
+        QueueExtendOptions,
+        QueueHandle,
+        QueueLeaseRef,
+        QueueListOptions,
+        QueueListResponse,
+        QueueMessage,
+        QueueMessageInfo,
+        QueueMessageState,
+        QueueMessagesResponse,
+        QueueMutation,
+        QueuePurgeResponse,
+        QueuePurgeState,
+        QueueReceiveOptions,
+        QueueReplayRequest,
+        QueueReplayResponse,
+        QueueRetryOptions,
+        QueueSendOptions,
+        QueueSent,
+        QueueStats,
+        defaultQueueVisibilitySeconds,
+        defaultQueueWaitMs,
+        maxQueueAttempts,
+        maxQueueBatch,
+        maxQueueBodyBytes,
+        maxQueueDelayMs,
+        maxQueueErrorLength,
+        maxQueueReceive,
+        maxQueueReplayIds,
+        maxQueueResourceNameLength,
+        maxQueueVisibilitySeconds,
+        maxQueueWaitMs,
+        queueCodeLeaseLost;
+export 'src/queue_consume.dart'
+    show
+        QueueAckDecision,
+        QueueCancelToken,
+        QueueConsumeOptions,
+        QueueConsumeSummary,
+        QueueDecision,
+        QueueHandler,
+        QueueRetryDecision;
 export 'src/read_token.dart' show readTokenHeader;
 export 'src/token.dart' show TokenProvider, TokenRequest;
 export 'src/transport.dart' show bookmarkHeader, defaultMaxAttempts, defaultRequestTimeout, maxRetryAfterSeconds;

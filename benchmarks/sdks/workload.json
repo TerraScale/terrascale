@@ -17,5 +17,45 @@
     "micro_aggregate_diff": { "frames": 50000, "rows": 50 },
     "micro_bookmark_observe": { "count": 1000000, "distinct": 1024 },
     "micro_query_build": { "count": 200000 }
+  },
+  "queues": {
+    "runs": 5,
+    "warmupSeconds": 3,
+    "measureSeconds": 60,
+    "payloadBytes": [256, 4096],
+    "variants": ["http", "sdk"],
+    "scenarios": {
+      "queue_send_single_c1": { "op": "send_single", "concurrency": 1, "batchSize": 1 },
+      "queue_send_single_c64": { "op": "send_single", "concurrency": 64, "batchSize": 1 },
+      "queue_send_batch_100": { "op": "send_batch", "concurrency": 1, "batchSize": 100 },
+      "queue_receive_ack_c1": { "op": "receive_ack", "concurrency": 1, "batchSize": 1 },
+      "queue_receive_ack_c64": { "op": "receive_ack", "concurrency": 64, "batchSize": 1 },
+      "queue_consume_c1": { "op": "consume", "concurrency": 1, "batchSize": 1 },
+      "queue_consume_c16": { "op": "consume", "concurrency": 16, "batchSize": 1 },
+      "queue_consume_c64": { "op": "consume", "concurrency": 64, "batchSize": 1 },
+      "queue_wakeup": { "op": "wakeup", "concurrency": 1, "batchSize": 1, "waitMs": 20000 }
+    },
+    "report": {
+      "nameFormat": "<scenario>_<payloadBytes>b_<variant>",
+      "unit": "msgs",
+      "extraKeys": [
+        "scenario",
+        "payloadBytes",
+        "variant",
+        "concurrency",
+        "batchSize",
+        "runs",
+        "msgs",
+        "acked",
+        "verified",
+        "cpuMsTotal",
+        "cpuMsPerMsg",
+        "allocBytesPerMsg",
+        "medianOpsPerSec",
+        "minOpsPerSec",
+        "maxOpsPerSec",
+        "runOpsPerSec"
+      ]
+    }
   }
 }

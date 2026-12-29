@@ -19,9 +19,9 @@
         </Header>
         <Row Context="item">
             <tr>
-                <td class="tabular-nums">v@(item.Key)</td>
-                <td class="ts-num tabular-nums">@DashboardFormat.Count(item.Invocations)</td>
-                <td class="ts-num tabular-nums">@DashboardFormat.Count(item.Errors)</td>
+                <td data-label="Version" class="tabular-nums">v@(item.Key)</td>
+                <td data-label="Invocations" class="ts-num tabular-nums">@DashboardFormat.Count(item.Invocations)</td>
+                <td data-label="Errors" class="ts-num tabular-nums">@DashboardFormat.Count(item.Errors)</td>
             </tr>
         </Row>
     </DataTable>

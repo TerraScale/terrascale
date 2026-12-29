@@ -19,6 +19,8 @@ public sealed record FunctionsListModel(
     DashboardError? Error = null,
     string? Cursor = null)
 {
+    public IReadOnlyList<string> MissingRegions { get; init; } = [];
+
     public const string CreateDrawerId = "functions-create-drawer";
     public const string CreateFormId = "functions-create-form";
 
@@ -60,6 +62,14 @@ public sealed record FunctionPageModel(
 
     public string ActionUrl(string action) => FunctionsRoutes.ActionUrl(ProjectId, action);
 
+    public IReadOnlyList<string> MissingRegions => [.. (Function?.MissingRegions ?? []).Union(Data switch
+    {
+        OverviewData overview => overview.MissingRegions,
+        InvocationsData invocations => invocations.MissingRegions,
+        MetricsData metrics => metrics.Metrics.MissingRegions,
+        NoViewData or ViewFailed or CodeData or TestData or VersionsData or SettingsData => [],
+    }).Order(StringComparer.Ordinal)];
+
     public FunctionEnvironmentState? EnvironmentState =>
         Function?.Environments.FirstOrDefault(state => string.Equals(state.Environment, Environment, StringComparison.Ordinal));
 }
@@ -73,7 +83,7 @@ public sealed record NoViewData
 
 public sealed record ViewFailed(DashboardError Error);
 
-public sealed record OverviewData(IReadOnlyList<FunctionIssue> Issues, IReadOnlyList<FunctionInvocationSummary> Failures, FunctionMetricsTotals? Totals);
+public sealed record OverviewData(IReadOnlyList<FunctionIssue> Issues, IReadOnlyList<FunctionInvocationSummary> Failures, FunctionMetricsTotals? Totals, IReadOnlyList<string> MissingRegions);
 
 public sealed record CodeData(FunctionVersionSummary? Version, FunctionSources? Sources, DashboardError? SourcesError);
 
@@ -84,7 +94,9 @@ public sealed record InvocationsData(
     string? NextCursor,
     FunctionInvocationFilter Filter,
     FunctionInvocationDetail? Selected,
-    string Cursor);
+    DashboardError? SelectedError,
+    string Cursor,
+    IReadOnlyList<string> MissingRegions);
 
 public sealed record MetricsData(FunctionMetricsRange Range, FunctionMetrics Metrics);
 

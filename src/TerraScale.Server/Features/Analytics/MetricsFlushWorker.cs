@@ -1,4 +1,5 @@
 using TerraScale.Server.Features.Billing;
+using TerraScale.Server.Features.Queues;
 
 namespace TerraScale.Server.Features.Analytics;
 
@@ -10,7 +11,9 @@ public sealed partial class MetricsFlushWorker(
     TimeProvider timeProvider,
     ILogger<MetricsFlushWorker> logger,
     BillingStore? billing = null,
-    BillingEmailService? notices = null) : BackgroundService
+    BillingEmailService? notices = null,
+    QueueMetricsCluster? queueMetrics = null,
+    QueueMetricsRecorder? queueRecorder = null) : BackgroundService
 {
     private const int MaxBillingAttempts = 5;
 
@@ -48,6 +51,26 @@ public sealed partial class MetricsFlushWorker(
         await _flushGate.WaitAsync(cancellationToken);
         try
         {
+            if (queueRecorder is not null)
+            {
+                store.AttachQueueRecorder(queueRecorder);
+            }
+
+            if (queueMetrics is not null)
+            {
+                await queueMetrics.RefreshActiveGaugesAsync(cancellationToken);
+            }
+
+            var queueOutcome = await store.FlushQueuesAsync(cancellationToken);
+            if (queueOutcome is AnalyticsStorageFailure queueFailure)
+            {
+                await FlushFailed(queueFailure);
+            }
+            else if (queueOutcome is AnalyticsFlushed { Buckets: > 0 })
+            {
+                _walDirty = true;
+            }
+
             var outcome = await store.FlushAsync(cancellationToken);
             await (outcome switch
             {
@@ -154,6 +177,11 @@ public sealed partial class MetricsFlushWorker(
 
     public override async Task StartAsync(CancellationToken cancellationToken)
     {
+        if (queueRecorder is not null)
+        {
+            store.AttachQueueRecorder(queueRecorder);
+        }
+
         if (_billingQueue)
         {
             await MeterBillingAsync(cancellationToken, recover: true);

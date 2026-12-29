@@ -1,0 +1,240 @@
+@using TerraScale.Dashboard.Pages.Queues.Models
+
+@{
+    var stats = Data.Stats;
+    var hasInspector = Data.InspectedMessage is not null || Data.MessageNotFoundId is { Length: > 0 };
+}
+
+@if (Data.Errors.Groups.Count > 0)
+{
+    <section class="ts-q-list-pane" aria-label="Error groups" id="queue-error-groups">
+        <DataTable TItem="QueueErrorGroupView" Items="@Data.Errors.Groups" Id="queue-error-groups-table" Flush="true" Compact="true" Class="ts-q-table" Caption="Grouped dead-letter errors">
+            <Header>
+                <th scope="col">Error</th>
+                <th scope="col" class="ts-num">Count</th>
+                <th scope="col">Last seen</th>
+                <th scope="col" class="ts-num"><span class="sr-only">Actions</span></th>
+            </Header>
+            <Row Context="group">
+                <tr>
+                    <td>
+                        <div class="ts-q-error-cell">
+                            <span class="ts-q-error-text">
+                                @group.DisplayText
+                                @if (group.HasSimilar)
+                                {
+                                    <span class="ts-q-similar"> and similar</span>
+                                }
+                            </span>
+                            <a class="ts-q-cell-meta mono"
+                               href="@QueuesRoutes.QueueUrl(Model.ProjectId, Model.Query.Database, stats.Name, QueuesRoutes.DeadTab, QueueText.DeadState, group.ExampleMessageId, Model.Query.Range)"
+                               data-on:click="@DashboardNav.Page">@($"Example: {QueueText.ShortMessageId(group.ExampleMessageId)}")</a>
+                        </div>
+                    </td>
+                    <td class="ts-num tabular-nums"><strong>@DashboardFormat.Count(group.Count)</strong></td>
+                    <td class="tabular-nums">@QueueText.Ago(group.LastSeenAt, Model.RenderedAt)</td>
+                    <td class="ts-num">
+                        @if (Model.CanAdminister)
+                        {
+                            <form action="@Model.ActionUrl("replay-group")" method="post" data-on:submit__prevent="@ConsoleActions.Submit(Model.ActionUrl("replay-group"))">
+                                <input type="hidden" name="db" value="@Model.Query.Database" />
+                                <input type="hidden" name="queue" value="@stats.Name" />
+                                <input type="hidden" name="signature" value="@group.Signature" />
+                                <button type="submit" class="ts-btn ts-btn-secondary ts-btn-sm btn btn-secondary btn-sm">
+                                    @UiIcons.Svg("RefreshCw", 14)
+                                    <span>Replay group</span>
+                                </button>
+                            </form>
+                        }
+                    </td>
+                </tr>
+            </Row>
+        </DataTable>
+        @if (Data.Errors.Truncated)
+        {
+            <p class="ts-hint">@($"Grouped from the first {DashboardFormat.Count(Data.Errors.Scanned)} dead letters.")</p>
+        }
+    </section>
+}
+
+<div class="@(hasInspector ? "ts-q-workspace has-inspector" : "ts-q-workspace")">
+    <div class="ts-q-list-pane">
+        <div class="ts-q-toolbar">
+            <form action="@DashboardTabs.PageUrl(QueuesRoutes.Key, Model.ProjectId)" method="get" class="table-filter ts-table-filter" role="search">
+                <input type="hidden" name="projectId" value="@Model.ProjectId" />
+                <input type="hidden" name="db" value="@Model.Query.Database" />
+                <input type="hidden" name="queue" value="@stats.Name" />
+                <input type="hidden" name="tab" value="@QueuesRoutes.DeadTab" />
+                <div class="ts-table-filter-row">
+                    <div class="table-filter-field ts-table-filter-field">
+                        <span class="table-filter-icon ts-table-filter-icon" aria-hidden="true">@UiIcons.Svg("Search", 15)</span>
+                        <input class="ts-input input ts-table-filter-input"
+                               id="queue-msg-filter"
+                               name="message"
+                               type="search"
+                               value="@Model.Query.Message"
+                               placeholder="Filter this page or exact ID…"
+                               aria-label="Filter this page or open exact message ID"
+                               autocomplete="off"
+                               spellcheck="false"
+                               data-bind="_qMsgFilter"
+                               data-ignore-morph />
+                    </div>
+                    <button type="submit" class="ts-btn ts-btn-secondary ts-btn-sm btn btn-secondary btn-sm" id="queue-exact-id-btn" hidden="@(!QueueText.IsUlid(Model.Query.Message))">Open ID</button>
+                </div>
+            </form>
+            @if (Model.CanAdminister && stats.Dead > 0)
+            {
+                <button type="button"
+                        class="ts-btn ts-btn-primary ts-btn-sm btn btn-primary btn-sm"
+                        data-dialog-open="@QueuesRoutes.ReplayAllModalId"
+                        data-queue-replay-all-open=""
+                        data-queue-replay-all-db="@Model.Query.Database"
+                        data-queue-replay-all-queue="@stats.Name"
+                        data-queue-replay-all-count="@DashboardFormat.Count(stats.Dead)">
+                    @UiIcons.Svg("RefreshCw", 14)
+                    <span>@($"Replay all ({DashboardFormat.Count(stats.Dead)})")</span>
+                </button>
+            }
+        </div>
+
+        @if (Model.CanAdminister)
+        {
+            <div class="ts-q-bulk-bar" id="queue-bulk-bar" role="status" hidden>
+                <strong id="queue-bulk-count">0 dead letters selected</strong>
+                <div class="ts-row" style="gap: 8px">
+                    <button type="button" class="ts-btn ts-btn-ghost ts-btn-sm btn btn-ghost btn-sm" id="queue-bulk-clear">Clear</button>
+                    <form action="@Model.ActionUrl("replay-selected")" method="post" data-on:submit__prevent="@ConsoleActions.Submit(Model.ActionUrl("replay-selected"))">
+                        <input type="hidden" name="db" value="@Model.Query.Database" />
+                        <input type="hidden" name="queue" value="@stats.Name" />
+                        <input type="hidden" name="messageIds" id="queue-bulk-ids" value="" />
+                        <button type="submit" class="ts-btn ts-btn-primary ts-btn-sm btn btn-primary btn-sm">
+                            @UiIcons.Svg("RefreshCw", 14)
+                            <span>Replay selected</span>
+                        </button>
+                    </form>
+                </div>
+            </div>
+        }
+
+        <DataTable TItem="QueueMessageInfo"
+                   Items="@Data.Messages"
+                   Id="queue-dead-table"
+                   Flush="true"
+                   Compact="true"
+                   Phone="TablePhoneLayout.Own"
+                   Class="ts-q-table ts-q-msg-cards"
+                   Caption="@($"{stats.Name} dead letters")"
+                   EmptyIcon="CheckCircle"
+                   EmptyTitle="No dead letters"
+                   EmptyMessage="@($"All messages in {stats.Name} are processing cleanly.")">
+            <Header>
+                @if (Model.CanAdminister)
+                {
+                    <th scope="col" class="ts-q-check-col">
+                        <input type="checkbox" id="queue-check-all" aria-label="Select all dead letters on this page" />
+                    </th>
+                }
+                <th scope="col">Message</th>
+                <th scope="col">Error</th>
+                <th scope="col" class="ts-num">Attempts</th>
+                <th scope="col" class="ts-num"><span class="sr-only">Actions</span></th>
+            </Header>
+            <Row Context="msg">
+                @{
+                    var isSelected = Data.InspectedMessage is not null && string.Equals(Data.InspectedMessage.Id, msg.Id, StringComparison.Ordinal);
+                    var errorPreview = QueueText.ErrorPreview(msg.LastError);
+                    var rowClass = string.Join(" ", new[] { isSelected ? "ts-q-row-selected" : string.Empty, !Model.CanAdminister ? "ts-q-msg-no-check" : string.Empty }.Where(static s => s.Length > 0));
+                    var filterText = DashboardFilter.Text(msg.Id, msg.Group, errorPreview, QueueText.DeadReasonLabel(msg.DeadReason), QueueText.Body(msg.Body));
+                }
+                <tr class="@rowClass" data-msg-row="@msg.Id" data-filter-text="@filterText"
+                    data-show="(!$_qMsgFilter.trim() || (el.dataset.filterText || '').includes($_qMsgFilter.trim().toLowerCase()))">
+                    @if (Model.CanAdminister)
+                    {
+                        <td class="ts-q-check-col">
+                            <input type="checkbox" class="ts-q-msg-check" data-msg-id="@msg.Id" aria-label="@($"Select message {msg.Id}")" />
+                        </td>
+                    }
+                    <td class="ts-q-title-cell">
+                        <div class="ts-q-cell-stack">
+                            <div class="ts-q-id-row">
+                                <CopyPill Value="@msg.Id" Display="@QueueText.ShortMessageId(msg.Id)" Label="message ID" />
+                            </div>
+                            <div class="ts-row ts-q-msg-submeta" style="gap: 6px">
+                                <span class="ts-q-cell-meta">@QueueText.Ago(msg.EnqueuedAt, Model.RenderedAt)</span>
+                                @if (msg.Group is { Length: > 0 } group)
+                                {
+                                    <Badge Text="@group" Mono="true" Title="Group" />
+                                }
+                            </div>
+                        </div>
+                    </td>
+                    <td class="ts-q-main-cell">
+                        <div class="ts-q-error-cell">
+                            @if (errorPreview.Length > 0)
+                            {
+                                <span class="ts-q-error-text">@errorPreview</span>
+                            }
+                            else if (msg.DeadReason is { Length: > 0 } reason)
+                            {
+                                <span class="ts-q-cell-meta is-danger">@QueueText.DeadReasonLabel(reason)</span>
+                            }
+                        </div>
+                    </td>
+                    <td class="ts-num tabular-nums ts-q-attempts-cell">@($"{DashboardFormat.Count(msg.Attempt)}/{DashboardFormat.Count(stats.MaxAttempts)}")</td>
+                    <td class="ts-num ts-q-actions-cell">
+                        <div class="ts-q-row-actions">
+                            @if (Model.CanAdminister)
+                            {
+                                <form action="@Model.ActionUrl("replay")" method="post" data-on:submit__prevent="@ConsoleActions.Submit(Model.ActionUrl("replay"))">
+                                    <input type="hidden" name="db" value="@Model.Query.Database" />
+                                    <input type="hidden" name="queue" value="@stats.Name" />
+                                    <input type="hidden" name="messageId" value="@msg.Id" />
+                                    <button type="submit" class="ts-btn ts-btn-secondary ts-btn-sm btn btn-secondary btn-sm">
+                                        @UiIcons.Svg("RefreshCw", 14)
+                                        <span>Replay</span>
+                                    </button>
+                                </form>
+                            }
+                            <a class="ts-btn ts-btn-ghost ts-btn-sm btn btn-ghost btn-sm"
+                               href="@QueuesRoutes.QueueUrl(Model.ProjectId, Model.Query.Database, stats.Name, QueuesRoutes.DeadTab, QueueText.DeadState, msg.Id, Model.Query.Range, Model.Query.Cursor)"
+                               data-on:click="@DashboardNav.Page">Inspect</a>
+                        </div>
+                    </td>
+                </tr>
+            </Row>
+        </DataTable>
+
+        @if (Model.Query.Cursor.Length > 0 || Data.MessagesCursor is { Length: > 0 })
+        {
+            <PaginationBar Id="queue-dead-pager"
+                           Summary="@($"Showing {DashboardFormat.Count(Data.Messages.Count)} of {DashboardFormat.Count(stats.Dead)}")"
+                           PrevHref="@(Model.Query.Cursor.Length > 0 ? QueuesRoutes.QueueUrl(Model.ProjectId, Model.Query.Database, stats.Name, QueuesRoutes.DeadTab, range: Model.Query.Range) : null)"
+                           PrevLabel="First page"
+                           NextHref="@(Data.MessagesCursor is { Length: > 0 } next ? QueuesRoutes.QueueUrl(Model.ProjectId, Model.Query.Database, stats.Name, QueuesRoutes.DeadTab, range: Model.Query.Range, cursor: next) : null)"
+                           NextLabel="Older messages"
+                           AriaLabel="Dead letters pagination" />
+        }
+    </div>
+
+    @if (hasInspector)
+    {
+        <QueueMessageInspector Database="@Model.Query.Database"
+                               Queue="@stats"
+                               Message="@Data.InspectedMessage"
+                               NotFoundId="@Data.MessageNotFoundId"
+                               RenderedAt="@Model.RenderedAt"
+                               CanAdminister="@Model.CanAdminister"
+                               ReplayUrl="@Model.ActionUrl("replay")"
+                               CloseHref="@QueuesRoutes.QueueUrl(Model.ProjectId, Model.Query.Database, stats.Name, QueuesRoutes.DeadTab, range: Model.Query.Range, cursor: Model.Query.Cursor)"
+                               CloseOnClick="@DashboardNav.Page" />
+    }
+</div>
+
+@code {
+    [Parameter, EditorRequired]
+    public QueuesTabModel Model { get; set; } = default!;
+
+    [Parameter, EditorRequired]
+    public QueueDetailContent Data { get; set; } = default!;
+}

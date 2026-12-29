@@ -4,7 +4,8 @@ using System.Text.Json;
 namespace TerraScale;
 
 public sealed record AppDatabase(string Name, string Id, bool ReadOnly);
-public sealed record AppRelease(string Version, DateTimeOffset CreatedAt, int Bytes, AppDatabase? Database = null);
+public sealed record AppRelease(string Version, DateTimeOffset CreatedAt, int Bytes, AppDatabase? Database = null,
+    IReadOnlyList<string>? Queues = null);
 
 public sealed record HostedAppInfo(
     string ProjectId,
@@ -80,7 +81,8 @@ public sealed record InvokeHostedAppResponse(
     string Version,
     int DurationMs);
 
-public sealed record DeployAppRequest(byte[] Component, string? ExpectedVersion = null, string? Database = null, bool ReadOnly = false, bool CreateOnly = false)
+public sealed record DeployAppRequest(byte[] Component, string? ExpectedVersion = null, string? Database = null, bool ReadOnly = false,
+    bool CreateOnly = false, IReadOnlyList<string>? Queues = null)
 {
     public const int MaxPackageBytes = 1024 * 1024;
     public const int MaxComponentBytes = 4 * MaxPackageBytes;

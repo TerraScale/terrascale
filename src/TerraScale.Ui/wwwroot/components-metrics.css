@@ -439,6 +439,18 @@
     animation: ts-chart-line-draw 620ms var(--ts-ease-enter) both;
   }
 
+  .chart-line.is-dashed {
+    stroke-dasharray: 7 5;
+  }
+
+  .chart-swatch.is-dashed {
+    background: transparent;
+    border-top: 2px dashed currentColor;
+    height: 0;
+    border-radius: 0;
+    align-self: center;
+  }
+
   .chart-area {
     opacity: 0.16;
     fill: currentColor;

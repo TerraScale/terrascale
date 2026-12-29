@@ -26,6 +26,7 @@ public static class ProjectAccessPolicy
     private const string Delete = "DELETE";
     private const string Database = "/databases/{database}";
     private const string Collection = Database + "/collections/{collection}";
+    private const string QueueRoute = Database + "/queues/{queue}";
     private const string Backups = Database + "/backups";
     private const string Webhook = "/webhooks/{webhookId}";
     private const string Bucket = "/buckets/{bucket}";
@@ -51,6 +52,8 @@ public static class ProjectAccessPolicy
         new(Delete, "", Owner, SessionOnly),
         new(Get, "/audit", Admin, ApiKeyScopes.AuditRead),
         new(Get, "/analytics", Viewer, ApiKeyScopes.MetricsRead),
+        new(Get, "/queues", Viewer, ApiKeyScopes.DbRead),
+        new(Get, "/queue-metrics", Viewer, ApiKeyScopes.DbRead),
         new(Get, "/metrics/summary", Viewer, ApiKeyScopes.MetricsRead),
         new(Get, "/usage", Viewer, ApiKeyScopes.MetricsRead),
         new(Get, "/containers/usage", Owner, SessionOnly),
@@ -245,6 +248,26 @@ public static class ProjectAccessPolicy
         new(Post, "/databases", Member, ApiKeyScopes.DbAdmin),
         new(Get, Database, Viewer, ApiKeyScopes.DbRead),
         new(Delete, Database, Admin, ApiKeyScopes.DbAdmin),
+        new(Get, Database + "/queues", Viewer, ApiKeyScopes.DbRead),
+        new(Get, QueueRoute, Viewer, ApiKeyScopes.DbRead),
+        new(Patch, QueueRoute, Admin, ApiKeyScopes.DbAdmin),
+        new(Delete, QueueRoute, Admin, ApiKeyScopes.DbAdmin),
+        new(Post, QueueRoute + "/send", Member, ApiKeyScopes.DbWrite),
+        new(Post, QueueRoute + "/batch", Member, ApiKeyScopes.DbWrite),
+        new(Post, QueueRoute + "/receive", Member, ApiKeyScopes.DbWrite),
+        new(Post, QueueRoute + "/ack", Member, ApiKeyScopes.DbWrite),
+        new(Post, QueueRoute + "/ack/batch", Member, ApiKeyScopes.DbWrite),
+        new(Post, QueueRoute + "/retry", Member, ApiKeyScopes.DbWrite),
+        new(Post, QueueRoute + "/extend", Member, ApiKeyScopes.DbWrite),
+        new(Get, QueueRoute + "/messages", Viewer, ApiKeyScopes.DbRead),
+        new(Get, QueueRoute + "/messages/{id}", Viewer, ApiKeyScopes.DbRead),
+        new(Get, QueueRoute + "/metrics", Viewer, ApiKeyScopes.DbRead),
+        new(Get, QueueRoute + "/errors", Viewer, ApiKeyScopes.DbRead),
+        new(Post, QueueRoute + "/replay", Admin, ApiKeyScopes.DbAdmin),
+        new(Post, QueueRoute + "/purge", Admin, ApiKeyScopes.DbAdmin),
+        new(Get, Database + "/channels", Viewer, ApiKeyScopes.LiveRead),
+        new(Get, Database + "/channels/socket", Member, ApiKeyScopes.LiveRead | ApiKeyScopes.DbWrite),
+        new(Post, Database + "/channels/{channel}/broadcast", Member, ApiKeyScopes.DbWrite),
         new(Post, Database + "/transactions", Member, ApiKeyScopes.DbWrite),
         new(Post, Database + "/live", Viewer, ApiKeyScopes.LiveRead),
         new(Get, Database + "/live", Viewer, ApiKeyScopes.LiveRead),

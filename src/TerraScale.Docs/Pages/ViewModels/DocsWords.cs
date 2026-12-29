@@ -23,6 +23,7 @@ public static class DocsWords
         ["signup", "register", "registration"],
         ["signout", "logout"],
         ["realtime", "live", "subscribe", "stream", "watch"],
+        ["queue", "queues", "worker", "consumer", "producer", "dlq"],
         ["file", "storage", "bucket", "upload", "object"],
         ["schedule", "scheduled", "cron", "job", "timer"],
         ["backup", "restore", "snapshot"],

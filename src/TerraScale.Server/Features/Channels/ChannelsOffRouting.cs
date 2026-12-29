@@ -2,27 +2,27 @@ using Microsoft.AspNetCore.Routing;
 using Microsoft.AspNetCore.Routing.Matching;
 using TerraScale.Endpoints;
 
-namespace TerraScale.Server.Features.Functions.Api;
+namespace TerraScale.Server.Features.Channels;
 
-public sealed class FunctionsRoute
+public sealed class ChannelsRoute
 {
-    public static readonly FunctionsRoute Instance = new();
+    public static readonly ChannelsRoute Instance = new();
 
-    private FunctionsRoute()
+    private ChannelsRoute()
     {
     }
 
-    public static bool On(Endpoint endpoint) => endpoint.Metadata.GetMetadata<FunctionsRoute>() is not null;
+    public static bool On(Endpoint endpoint) => endpoint.Metadata.GetMetadata<ChannelsRoute>() is not null;
 }
 
-public sealed class FunctionsOffRouting : MatcherPolicy, IEndpointSelectorPolicy
+public sealed class ChannelsOffRouting : MatcherPolicy, IEndpointSelectorPolicy
 {
     public override int Order => 0;
 
     public bool AppliesToEndpoints(IReadOnlyList<Endpoint> endpoints)
     {
         ArgumentNullException.ThrowIfNull(endpoints);
-        return endpoints.Any(FunctionsRoute.On);
+        return endpoints.Any(ChannelsRoute.On);
     }
 
     public Task ApplyAsync(HttpContext httpContext, CandidateSet candidates)
@@ -30,7 +30,7 @@ public sealed class FunctionsOffRouting : MatcherPolicy, IEndpointSelectorPolicy
         ArgumentNullException.ThrowIfNull(candidates);
         for (var i = 0; i < candidates.Count; i++)
         {
-            if (FunctionsRoute.On(candidates[i].Endpoint))
+            if (ChannelsRoute.On(candidates[i].Endpoint))
             {
                 candidates.SetValidity(i, false);
             }
@@ -41,12 +41,12 @@ public sealed class FunctionsOffRouting : MatcherPolicy, IEndpointSelectorPolicy
 
     public static void Register(IServiceCollection services)
     {
-        services.AddSingleton<MatcherPolicy, FunctionsOffRouting>();
+        services.AddSingleton<MatcherPolicy, ChannelsOffRouting>();
         services.AddTerraScaleEndpoints(Array.Empty<EndpointRegistration>(), static options =>
         {
             var previous = options.ShouldIncludeInOpenApi;
             options.ShouldIncludeInOpenApi = description =>
-                !description.ActionDescriptor.EndpointMetadata.OfType<FunctionsRoute>().Any() && (previous?.Invoke(description) ?? true);
+                !description.ActionDescriptor.EndpointMetadata.OfType<ChannelsRoute>().Any() && (previous?.Invoke(description) ?? true);
         });
     }
 }

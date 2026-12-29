@@ -4,7 +4,9 @@ import { setRequestHeader } from './http-prepare.js';
 import { Stall, watchResponse, watchUpload } from './progress.js';
 import type { ReadTokenCache } from './read-token.js';
 import type { CallSpec, PreparedRequest, RevalidationContext } from './request-types.js';
-import { fail, ok, type SdkError, type SdkResult } from './result.js';
+import { createSdkError, fail, ok, withRetryInfo, type SdkError, type SdkResult } from './result.js';
+import { isPinFallbackError, type RegionHintCache } from './region-hint.js';
+import { judge, pause, retryDelay } from './retry.js';
 
 export type DirectMode = 0 | 1 | 2;
 export const MODE_JSON: DirectMode = 0;
@@ -324,6 +326,253 @@ async function sendDirectRequest<T>(
   } finally {
     if (timer !== undefined) {
       clearTimeout(timer);
+    }
+  }
+}
+
+const JSON_REDIRECT_STATUSES: ReadonlySet<number> = new Set([301, 302, 303, 307, 308]);
+const NO_AUTH_JSON_HEADERS: Readonly<Record<string, string>> = Object.freeze({
+  'content-type': 'application/json',
+  accept: 'application/json',
+});
+let lastFastAuth: string | null = null;
+let lastFastHeaders: Readonly<Record<string, string>> = NO_AUTH_JSON_HEADERS;
+
+function fastHeadersFor(authorization: string | null): Readonly<Record<string, string>> {
+  if (authorization === null) {
+    return NO_AUTH_JSON_HEADERS;
+  }
+  if (authorization !== lastFastAuth) {
+    lastFastAuth = authorization;
+    lastFastHeaders = Object.freeze({
+      authorization,
+      'content-type': 'application/json',
+      accept: 'application/json',
+    });
+  }
+  return lastFastHeaders;
+}
+
+export interface FastPostSpec {
+  readonly fetchFn: FetchLike;
+  readonly url: string;
+  readonly defaultRoot: string;
+  readonly path: string;
+  readonly body: string;
+  readonly authorization: string | null;
+  readonly timeoutMs: number | null;
+  readonly signal: AbortSignal | undefined;
+  readonly readRegions: boolean;
+}
+
+export async function sendFastJson<T>(spec: FastPostSpec): Promise<{
+  readonly result: SdkResult<T>;
+  readonly status: number | null;
+  readonly regionsHeader: string | null;
+}> {
+  const init: RequestInit = {
+    method: 'POST',
+    headers: fastHeadersFor(spec.authorization) as HeadersInit,
+    body: spec.body,
+    redirect: 'manual',
+  };
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  let controller: AbortController | undefined;
+  let timedOut = false;
+  let signal: AbortSignal | null = null;
+  let onAbort: (() => void) | undefined;
+  const external = spec.signal;
+  if (external !== undefined) {
+    if (external.aborted) {
+      return { result: fail(abortedError(external.reason)), status: null, regionsHeader: null };
+    }
+    if (spec.timeoutMs === null) {
+      signal = external;
+      init.signal = external;
+    } else {
+      controller = new AbortController();
+      onAbort = (): void => {
+        controller?.abort(external.reason);
+      };
+      external.addEventListener('abort', onAbort, { once: true });
+      timer = setTimeout(() => {
+        timedOut = true;
+        controller?.abort();
+      }, spec.timeoutMs);
+      signal = controller.signal;
+      init.signal = signal;
+    }
+  } else if (spec.timeoutMs !== null) {
+    if (USE_SIGNAL_TIMEOUT) {
+      signal = AbortSignal.timeout(spec.timeoutMs);
+      init.signal = signal;
+    } else {
+      controller = new AbortController();
+      signal = controller.signal;
+      init.signal = signal;
+      timer = setTimeout(abortController, spec.timeoutMs, controller);
+    }
+  }
+  try {
+    let response: Response;
+    try {
+      response = await spec.fetchFn(spec.url, init);
+    } catch (cause) {
+      if (external?.aborted === true) {
+        return { result: fail(abortedError(external.reason ?? cause)), status: null, regionsHeader: null };
+      }
+      if (timedOut || (external === undefined && signal !== null && signal.aborted)) {
+        return { result: fail(timeoutError(spec.timeoutMs ?? 0, cause)), status: null, regionsHeader: null };
+      }
+      return { result: fail(networkError(cause)), status: null, regionsHeader: null };
+    }
+    if (!isResponse(response)) {
+      return { result: fail(callbackError('The fetch function did not resolve to a Response', undefined)), status: null, regionsHeader: null };
+    }
+    if (response.redirected === true || response.type === 'opaqueredirect' || JSON_REDIRECT_STATUSES.has(response.status)) {
+      void response.body?.cancel().catch(() => undefined);
+      const location = response.redirected ? response.url : response.headers.get('location');
+      let target = 'another address';
+      if (location !== null && location !== '') {
+        try {
+          const parsedUrl = new URL(location, spec.url);
+          const prefix = spec.path !== '' && parsedUrl.pathname.endsWith(spec.path) ? parsedUrl.pathname.slice(0, -spec.path.length) : '';
+          target = `${parsedUrl.origin}${prefix}`;
+        } catch {
+        }
+      }
+      return {
+        result: fail(
+          createSdkError(
+            'http',
+            'redirected',
+            target === 'another address'
+              ? 'This address redirects to another address. Use the final address as the base URL.'
+              : `This address redirects to ${target}. Use that as the base URL.`,
+            response.status === 0 ? null : response.status,
+          ),
+        ),
+        status: response.status,
+        regionsHeader: null,
+      };
+    }
+    const status = response.status;
+    const regionsHeader = spec.readRegions && status < 500 ? response.headers.get('x-terrascale-regions') : null;
+    if (!response.ok) {
+      let text = '';
+      try {
+        text = await response.text();
+      } catch (cause) {
+        if (external?.aborted === true) {
+          return { result: fail(abortedError(external.reason ?? cause)), status, regionsHeader };
+        }
+        return { result: fail({ ...directFailure(signal, spec.timeoutMs ?? 0, cause), status }), status, regionsHeader };
+      }
+      return { result: fail(httpError(response, text)), status, regionsHeader };
+    }
+    let data: T;
+    try {
+      data = (await response.json()) as T;
+    } catch (cause) {
+      if (external?.aborted === true) {
+        return { result: fail(abortedError(external.reason ?? cause)), status, regionsHeader };
+      }
+      if (timedOut || (external === undefined && signal !== null && signal.aborted)) {
+        return { result: fail({ ...directFailure(signal, spec.timeoutMs ?? 0, cause), status }), status, regionsHeader };
+      }
+      return { result: fail(createSdkError('parse', 'invalid_json', `Failed to parse JSON response: ${String(cause)}`, status, cause)), status, regionsHeader };
+    }
+    return { result: ok(data), status, regionsHeader };
+  } finally {
+    if (timer !== undefined) {
+      clearTimeout(timer);
+    }
+    if (onAbort !== undefined && external !== undefined) {
+      external.removeEventListener('abort', onAbort);
+    }
+  }
+}
+
+export interface FastPostLoopSpec {
+  readonly fetchFn: FetchLike;
+  readonly root: string;
+  readonly auth: SessionState;
+  readonly formatAuth: (token: string | null) => string | null;
+  readonly regionHints: RegionHintCache;
+  readonly dbKey: string | null;
+  readonly path: string;
+  readonly body: string;
+  readonly idempotent: boolean;
+  readonly maxAttempts: number;
+  readonly timeoutMs: number | null;
+  readonly signal: AbortSignal | undefined;
+}
+
+export async function runFastPostJson<T>(spec: FastPostLoopSpec): Promise<SdkResult<T>> {
+  const deadline = spec.timeoutMs === null ? null : Date.now() + spec.timeoutMs;
+  let refreshed = false;
+  let pinFallback = false;
+  let renewedToken: string | null = null;
+  for (let attempt = 1; ; attempt++) {
+    const pinned = !pinFallback && spec.dbKey !== null ? spec.regionHints.get(spec.dbKey) : null;
+    const origin = pinned ?? spec.root;
+    const authStep = resolveAttemptAuthSync(spec.auth, renewedToken);
+    const resolvedAuth = authStep.ready ? authStep.result : validateProvidedToken(await authStep.pending);
+    if (!resolvedAuth.ok) {
+      return resolvedAuth;
+    }
+    const remaining = deadline === null ? null : Math.max(1, deadline - Date.now());
+    if (deadline !== null && Date.now() >= deadline) {
+      return fail(withRetryInfo(timeoutError(spec.timeoutMs ?? 0, undefined), true, false));
+    }
+    const { result, status, regionsHeader } = await sendFastJson<T>({
+      fetchFn: spec.fetchFn,
+      url: `${origin}${spec.path}`,
+      defaultRoot: spec.root,
+      path: spec.path,
+      body: spec.body,
+      authorization: spec.formatAuth(resolvedAuth.data.token),
+      timeoutMs: remaining,
+      signal: spec.signal,
+      readRegions: spec.dbKey !== null,
+    });
+    if (spec.dbKey !== null && status !== null && status < 500 && regionsHeader !== null) {
+      spec.regionHints.observe(spec.dbKey, regionsHeader);
+    }
+    if (result.ok) {
+      return result;
+    }
+    const error = result.error;
+    if (pinned !== null && spec.dbKey !== null && isPinFallbackError(error)) {
+      spec.regionHints.markFailed(spec.dbKey, pinned);
+      pinFallback = true;
+    }
+    if (error.kind === 'http' && error.status === 401 && resolvedAuth.data.provided && !refreshed) {
+      refreshed = true;
+      const source = spec.auth.source;
+      const latest = source?.last ?? null;
+      const next = latest !== null && latest !== resolvedAuth.data.token ? ok(latest) : await source?.refresh();
+      if (next !== undefined && next.ok && next.data !== null && next.data !== resolvedAuth.data.token) {
+        renewedToken = next.data;
+        attempt--;
+        continue;
+      }
+    }
+    if (error.kind !== 'http' && error.kind !== 'network' && error.kind !== 'timeout') {
+      return result;
+    }
+    const fallback = pinned !== null && pinFallback;
+    const verdict = judge(error, spec.idempotent, fallback);
+    const annotated = fail(withRetryInfo(error, verdict.retry, verdict.outcomeUnknown));
+    if (!verdict.retry || attempt >= spec.maxAttempts) {
+      return annotated;
+    }
+    const delay = fallback && error.retryAfterSeconds === undefined ? 0 : retryDelay(error, attempt);
+    if (delay === null || (deadline !== null && Date.now() + delay >= deadline)) {
+      return annotated;
+    }
+    if (delay > 0 && !(await pause(delay, spec.signal))) {
+      return fail(abortedError(spec.signal?.reason));
     }
   }
 }

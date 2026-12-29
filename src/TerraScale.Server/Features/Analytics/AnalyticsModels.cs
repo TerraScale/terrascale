@@ -39,7 +39,11 @@ public sealed record AnalyticsSeriesPoint(
     public long ClientClosed { get; init; }
 
     public long LatencySamples { get; init; }
+
+    public MessagingTraffic? Messaging { get; init; }
 }
+
+public sealed record MessagingTraffic(long QueueRequests, long RealtimeRequests, long Errors, long BytesOut);
 
 public sealed record EndpointBreakdownItem(string EndpointGroup, long Requests, long Errors, double P95Ms, long BytesOut)
 {

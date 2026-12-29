@@ -1,0 +1,191 @@
+<h1>Queues</h1>
+<p>Queues store durable messages inside each database so background workers can process them reliably. Send a message from your app, lease it from a worker, and acknowledge it when the work succeeds.</p>
+<nav class="docs-task-links" aria-label="Queue examples">
+    <a href="#sdk-examples">SDK examples</a>
+    <a href="#send-messages">Send messages</a>
+    <a href="#safe-consumers">Safe consumers</a>
+    <a href="#enqueue-in-a-transaction">Enqueue in a transaction</a>
+    <a href="#route-table">Route table</a>
+    <a href="#limits-and-errors">Limits and errors</a>
+</nav>
+
+<div class="ts-metric-bar" aria-label="Queue defaults and limits">
+    <div class="ts-metric-item">
+        <span class="muted">Delivery</span>
+        <strong>At least once</strong>
+    </div>
+    <div class="ts-metric-item">
+        <span class="muted">Deduplication</span>
+        <strong>24 hours</strong>
+    </div>
+    <div class="ts-metric-item">
+        <span class="muted">Max delay</span>
+        <strong>7 days</strong>
+    </div>
+    <div class="ts-metric-item">
+        <span class="muted">Max body</span>
+        <strong>256 KiB</strong>
+    </div>
+</div>
+
+<DocsHeadingAnchor Level="2" Id="guarantees" Text="What a queue guarantees" />
+<ul>
+    <li><strong>At least once delivery.</strong> A received message stays leased until it is acknowledged, retried, or its lease expires. If a worker crashes or takes too long, the message becomes ready again.</li>
+    <li><strong>Order within a group.</strong> Messages that share a <code>group</code> are delivered one at a time in the order they were sent. Messages without a group have no ordering guarantee.</li>
+    <li><strong>Deduplication for 24 hours.</strong> A repeated send with the same <code>deduplicationId</code> within 24 hours returns the original message <code>id</code> with <code>"duplicate": true</code> and enqueues nothing new.</li>
+    <li><strong>Delays up to 7 days.</strong> Hold a message with <code>delayMs</code> or an ISO 8601 UTC <code>deliverAt</code> timestamp. Set only one of them.</li>
+    <li><strong>Bodies up to 256 KiB.</strong> The <code>body</code> field accepts any JSON value, including <code>null</code>.</li>
+    <li><strong>Attempts and leases.</strong> Sending to a new queue name creates it with <code>maxAttempts: 5</code> and <code>visibilitySeconds: 30</code>. Configure <code>maxAttempts</code> from 1 to 100 and <code>visibilitySeconds</code> from 1 to 3,600.</li>
+    <li><strong>Dead letters.</strong> When a message uses up all attempts without an acknowledgement, it moves to the <code>dead</code> state with <code>deadReason: "max_attempts"</code> and its <code>lastError</code> text (up to 2,000 characters).</li>
+    <li><strong>Single owner per database.</strong> One server owns a database's queues and delivers from its own database file. Other servers forward queue calls to that owner. If no owner is reachable, queue requests return <code>503 queue_owner_unavailable</code> so two regions cannot deliver the same message at once.</li>
+    <li><strong>Backups include queues.</strong> Database backups and restores keep queue state at the snapshot time. Restoring an older backup can cause previously completed messages to be delivered again. Database exports include collections only.</li>
+</ul>
+
+<p>For live query results on screen, use <DocsLink Href="/docs/realtime#terrascale-live">TerraScale Live</DocsLink>. For an ordered log of document writes, use <DocsLink Href="/docs/realtime#raw-change-streams">raw change streams</DocsLink>.</p>
+
+<DocsHeadingAnchor Level="2" Id="sdk-examples" Text="Producer and consumer examples" />
+<p>Every SDK covers native queue operations and includes a <code>consume</code> loop that acknowledges in batches, extends leases for long handlers, retries failures with their error text, and never acknowledges a message whose handler failed.</p>
+<p>The Python, Kotlin, Dart, Swift, and Blood SDKs are available from source only. The TypeScript, .NET, Go, and Rust native queue clients are also in source until released beyond SDK 0.1.0; see <DocsLink Href="/docs/quickstart#integrations">source installs</DocsLink>.</p>
+
+<DocsHeadingAnchor Level="3" Id="producer-examples" Text="Send a message" />
+<DocsCodeGroup Id="queues-cg-produce" AriaLabel="Send a queue message in each SDK" Tabs="@QueuesSnippets.Produce" />
+
+<DocsHeadingAnchor Level="3" Id="consumer-examples" Text="Consume messages" />
+<DocsCodeGroup Id="queues-cg-consume" AriaLabel="Consume queue messages in each SDK" Tabs="@QueuesSnippets.Consume" />
+
+<div class="ts-callout ts-callout-warn">
+    <div class="ts-stack-xs">
+        <strong>Mobile apps and trial client notices</strong>
+        <p><strong>Kotlin, Dart, and Swift:</strong> never ship a project API key inside a mobile app. Sign the user in through your backend and pass a short-lived token with <code>tokenProvider</code> (Kotlin, Swift) or <code>getToken</code> (Dart). Run background queue workers on a trusted server.</p>
+        <p><strong>Blood:</strong> the Blood SDK is a trial client. Do not use it for production traffic while the TLS stack of the Blood language is unaudited.</p>
+    </div>
+</div>
+
+<DocsHeadingAnchor Level="2" Id="send-messages" Text="Send messages over HTTP" />
+<p>Queue names use 1 to 96 letters, digits, <code>_</code>, <code>:</code> or <code>-</code>. Sending to a queue that does not exist creates it with default settings.</p>
+<CodeSnippet Title="Send a delayed, deduplicated message" Language="Shell" Code="@QueuesSnippets.QuickstartSend" Id="queues-code-send" />
+<ApiParameterTable Caption="Send properties" Headers="@PropertyHeaders">
+    <tr><td><code>body</code></td><td>Required. Any JSON value up to 256 KiB, including <code>null</code></td></tr>
+    <tr><td><code>delayMs</code> or <code>deliverAt</code></td><td>Delay in milliseconds or ISO 8601 UTC timestamp, up to 7 days ahead. Provide at most one</td></tr>
+    <tr><td><code>deduplicationId</code></td><td>1 to 128 characters. Repeats within 24 hours return the original <code>id</code> with <code>"duplicate": true</code></td></tr>
+    <tr><td><code>group</code></td><td>1 to 128 characters. Messages in the same group are delivered one at a time in order</td></tr>
+</ApiParameterTable>
+<CodeSnippet Title="Send up to 250 messages in one batch" Language="Shell" Code="@QueuesSnippets.QuickstartBatch" Id="queues-code-batch" />
+<p>A batch adds 1 to 250 messages atomically in a request body of up to 2 MiB. Each message counts as one database operation and returns a receipt in order.</p>
+
+<DocsHeadingAnchor Level="2" Id="receive-and-settle" Text="Receive and settle" />
+<p><code>receive</code> leases up to <code>limit</code> messages (1 to 100, default 1). Pass <code>waitMs</code> (up to 30,000) to wait for new work instead of returning an empty array immediately. Each lease lasts the queue's <code>visibilitySeconds</code> unless overridden per request (1 to 3,600).</p>
+<CodeSnippet Title="Long-poll for messages" Language="Shell" Code="@QueuesSnippets.QuickstartReceive" Id="queues-code-receive" />
+<CodeSnippet Title="Acknowledge, retry or extend a lease" Language="Shell" Code="@QueuesSnippets.QuickstartSettle" Id="queues-code-settle" />
+<ApiParameterTable Caption="Settling a leased message" Headers="@SettleHeaders">
+    <tr><td><code>ack</code></td><td><code>id</code>, <code>lease</code></td><td>Removes the message for good</td></tr>
+    <tr><td><code>ack/batch</code></td><td><code>messages</code>: array of 1–250 <code>{ id, lease }</code></td><td>Acknowledges many messages in one request and returns <code>acknowledged</code> and <code>lost</code></td></tr>
+    <tr><td><code>retry</code></td><td><code>id</code>, <code>lease</code>, optional <code>delayMs</code>, optional <code>error</code></td><td>Releases the message for another attempt. Without <code>delayMs</code>, backoff grows exponentially with jitter up to 5 minutes</td></tr>
+    <tr><td><code>extend</code></td><td><code>id</code>, <code>lease</code>, optional <code>visibilitySeconds</code></td><td>Extends the lease and returns the new <code>expiresAt</code></td></tr>
+</ApiParameterTable>
+
+<DocsHeadingAnchor Level="2" Id="safe-consumers" Text="Write a consumer that tolerates a repeat" />
+<p>Delivery is at least once. A network timeout after processing, a crash before acknowledgement, or a lease that expires while a handler is still running can cause the same message to arrive again.</p>
+<ol>
+    <li><strong>Key side effects on the message ID.</strong> Record <code>message.id</code> inside the same transaction as your document write, or use an idempotency key with downstream providers. If the record already exists, acknowledge the repeat and stop.</li>
+    <li><strong>Stop when a lease is lost.</strong> If <code>ack</code>, <code>retry</code>, or <code>extend</code> returns <code>409 lease_lost</code>, another worker may already own the message. Cancel any remaining work for it and do not retry the settle call.</li>
+    <li><strong>Extend long jobs.</strong> For work that can outlast <code>visibilitySeconds</code>, call <code>extend</code> before expiry. The SDK <code>consume</code> loops extend active leases automatically.</li>
+    <li><strong>Never acknowledge failures.</strong> Catch handler errors and call <code>retry</code> with short diagnostic text (truncated to 2,000 characters) so it appears in <code>lastError</code> if the message reaches <code>maxAttempts</code>.</li>
+</ol>
+<CodeSnippet Title="Idempotent handler keyed on message.id" Language="TypeScript" Code="@QueuesSnippets.IdempotentHandler" Id="queues-code-idempotent" />
+
+<DocsHeadingAnchor Level="3" Id="batch-acknowledge" Text="Batch acknowledge" />
+<p>When processing many messages, settle completed leases together with <code>POST .../queues/{queue}/ack/batch</code>. The request takes <code>{ "messages": [{ "id", "lease" }] }</code> with up to 250 entries and returns <code>{ "acknowledged", "lost" }</code>. Treat every ID in <code>lost</code> like a <code>409 lease_lost</code> error.</p>
+<CodeSnippet Title="Acknowledge a batch of leases" Language="Shell" Code="@QueuesSnippets.QuickstartAckBatch" Id="queues-code-ack-batch" />
+<p>A plain HTTP loop without an SDK looks like this:</p>
+<CodeSnippet Title="Minimal HTTP worker loop" Language="JavaScript" Code="@QueuesSnippets.HttpWorker" Id="queues-code-http-worker" />
+
+<DocsHeadingAnchor Level="2" Id="enqueue-in-a-transaction" Text="Enqueue in a transaction" />
+<p>Add an <code>Enqueue</code> operation inside a database transaction so document writes and queued messages commit together or roll back together. A worker never receives a message for a write that failed.</p>
+<p>The <code>data</code> object accepts the same <code>body</code>, <code>delayMs</code>, <code>deliverAt</code>, <code>deduplicationId</code>, and <code>group</code> fields as <code>.../send</code>. See <DocsLink Href="/docs/querying#enqueue-in-a-transaction">transaction enqueue details</DocsLink>.</p>
+<CodeSnippet Title="Write an order and enqueue its fulfilment together" Language="JSON" Code="@MessagingSnippets.TransactionEnqueue" Id="queues-code-tx-enqueue" />
+
+<DocsHeadingAnchor Level="2" Id="dead-letters-and-settings" Text="Dead letters and queue settings" />
+<p>Browsing messages never leases them, never increments <code>attempt</code>, and never returns a lease token. When a message fails all attempts, inspect its <code>lastError</code>, fix the underlying issue, and replay it with a fresh attempt count.</p>
+<CodeSnippet Title="Queue stats response: GET .../queues" Language="JSON" Code="@QueuesSnippets.StatsResponse" Id="queues-code-stats" />
+<CodeSnippet Title="Browse dead letters, replay and purge" Language="Shell" Code="@QueuesSnippets.DeadLetters" Id="queues-code-dead" />
+<p><code>PATCH .../queues/{queue}</code> creates the queue if absent and updates <code>maxAttempts</code> and <code>visibilitySeconds</code>. <code>POST .../queues/{queue}/purge</code> removes <code>ready</code>, <code>delayed</code>, or <code>dead</code> messages and never touches messages that are <code>in_flight</code>. <code>DELETE .../queues/{queue}</code> requires <code>force=true</code> when messages remain.</p>
+
+<DocsHeadingAnchor Level="2" Id="route-table" Text="Route table" />
+<p>Database queue routes exist under both <code>/projects/{projectId}/databases/{database}/queues</code> (sessions or keys) and the key-inferred short prefix <code>/databases/{database}/queues</code>.</p>
+<ApiParameterTable Caption="Database queue routes and API key scopes" Headers="@RouteHeaders">
+    <tr><td><code style="white-space:nowrap;overflow-wrap:normal">GET</code></td><td><code>.../queues</code></td><td>List queues with counts, oldest times, settings and totals (<code>limit</code> 1–100, <code>cursor</code>)</td><td><code>read</code></td></tr>
+    <tr><td><code style="white-space:nowrap;overflow-wrap:normal">GET</code></td><td><code>.../queues/{queue}</code></td><td>Stats for one queue</td><td><code>read</code></td></tr>
+    <tr><td><code style="white-space:nowrap;overflow-wrap:normal">PATCH</code></td><td><code>.../queues/{queue}</code></td><td>Create if absent and update <code>maxAttempts</code> and <code>visibilitySeconds</code></td><td><code>admin</code></td></tr>
+    <tr><td><code style="white-space:nowrap;overflow-wrap:normal">DELETE</code></td><td><code>.../queues/{queue}</code></td><td>Delete an empty queue, or pass <code>force=true</code> to delete with messages</td><td><code>admin</code></td></tr>
+    <tr><td><code style="white-space:nowrap;overflow-wrap:normal">POST</code></td><td><code>.../queues/{queue}/send</code></td><td>Send one message; returns <code>{ id, duplicate }</code></td><td><code>write</code></td></tr>
+    <tr><td><code style="white-space:nowrap;overflow-wrap:normal">POST</code></td><td><code>.../queues/{queue}/batch</code></td><td>Send 1 to 250 messages atomically; returns receipts in order</td><td><code>write</code></td></tr>
+    <tr><td><code style="white-space:nowrap;overflow-wrap:normal">POST</code></td><td><code>.../queues/{queue}/receive</code></td><td>Lease up to 100 messages with optional long polling (<code>waitMs</code> up to 30,000)</td><td><code>write</code></td></tr>
+    <tr><td><code style="white-space:nowrap;overflow-wrap:normal">POST</code></td><td><code>.../queues/{queue}/ack</code></td><td>Acknowledge one delivery</td><td><code>write</code></td></tr>
+    <tr><td><code style="white-space:nowrap;overflow-wrap:normal">POST</code></td><td><code>.../queues/{queue}/ack/batch</code></td><td>Acknowledge up to 250 deliveries; returns <code>{ acknowledged, lost }</code></td><td><code>write</code></td></tr>
+    <tr><td><code style="white-space:nowrap;overflow-wrap:normal">POST</code></td><td><code>.../queues/{queue}/retry</code></td><td>Release a lease for another attempt with optional <code>delayMs</code> and <code>error</code></td><td><code>write</code></td></tr>
+    <tr><td><code style="white-space:nowrap;overflow-wrap:normal">POST</code></td><td><code>.../queues/{queue}/extend</code></td><td>Extend a lease and return the new <code>expiresAt</code></td><td><code>write</code></td></tr>
+    <tr><td><code style="white-space:nowrap;overflow-wrap:normal">GET</code></td><td><code>.../queues/{queue}/messages</code></td><td>Browse messages by <code>state</code> (<code>ready</code>, <code>delayed</code>, <code>in_flight</code>, <code>dead</code>), <code>limit</code> 1–100, <code>cursor</code></td><td><code>read</code></td></tr>
+    <tr><td><code style="white-space:nowrap;overflow-wrap:normal">GET</code></td><td><code>.../queues/{queue}/messages/{id}</code></td><td>Inspect one message without leasing or exposing its lease token</td><td><code>read</code></td></tr>
+    <tr><td><code style="white-space:nowrap;overflow-wrap:normal">POST</code></td><td><code>.../queues/{queue}/replay</code></td><td>Replay dead messages by <code>id</code>, <code>ids</code> (up to 100), or <code>all: true</code></td><td><code>admin</code></td></tr>
+    <tr><td><code style="white-space:nowrap;overflow-wrap:normal">POST</code></td><td><code>.../queues/{queue}/purge</code></td><td>Purge <code>ready</code>, <code>delayed</code>, or <code>dead</code> messages (never <code>in_flight</code>)</td><td><code>admin</code></td></tr>
+</ApiParameterTable>
+<p>The project overview and queue metrics API contract defines four additional read routes:</p>
+<ApiParameterTable Caption="Queue overview and metrics routes" Headers="@RouteHeaders">
+    <tr><td><code style="white-space:nowrap;overflow-wrap:normal">GET</code></td><td><code>/projects/{projectId}/queues</code></td><td>List queues across the project (<code>limit</code>, <code>cursor</code>, <code>database</code>, <code>search</code>, <code>sort</code>)</td><td><code>read</code></td></tr>
+    <tr><td><code style="white-space:nowrap;overflow-wrap:normal">GET</code></td><td><code>/projects/{projectId}/queue-metrics</code></td><td>Project totals, time series and rankings (<code>range</code>, optional <code>database</code>)</td><td><code>read</code></td></tr>
+    <tr><td><code style="white-space:nowrap;overflow-wrap:normal">GET</code></td><td><code>.../queues/{queue}/metrics</code></td><td>Totals and time series for one queue (<code>range</code>)</td><td><code>read</code></td></tr>
+    <tr><td><code style="white-space:nowrap;overflow-wrap:normal">GET</code></td><td><code>.../queues/{queue}/errors</code></td><td>Grouped dead-letter error signatures for one queue</td><td><code>read</code></td></tr>
+</ApiParameterTable>
+
+<DocsHeadingAnchor Level="2" Id="limits-and-errors" Text="Limits and errors" />
+<ApiParameterTable Caption="Queue limits and defaults" Headers="@LimitHeaders">
+    <tr><td>Queue name</td><td>1 to 96 chars (letters, digits, <code>_</code>, <code>:</code>, <code>-</code>)</td></tr>
+    <tr><td>Message body</td><td>256 KiB (any JSON value, including <code>null</code>)</td></tr>
+    <tr><td>Single send request body</td><td>512 KiB max HTTP body</td></tr>
+    <tr><td>Batch send</td><td>1 to 250 messages, 2 MiB max HTTP body</td></tr>
+    <tr><td>Batch acknowledge</td><td>1 to 250 entries</td></tr>
+    <tr><td>Receive limit</td><td>1 to 100 messages (default 1)</td></tr>
+    <tr><td>Long poll (<code>waitMs</code>)</td><td>0 to 30,000 ms (30 seconds)</td></tr>
+    <tr><td>Delay (<code>delayMs</code> / <code>deliverAt</code>)</td><td>Up to 7 days (604,800,000 ms)</td></tr>
+    <tr><td>Deduplication window</td><td>24 hours (86,400,000 ms), ID length 1 to 128 chars</td></tr>
+    <tr><td>Ordering group</td><td>1 to 128 chars</td></tr>
+    <tr><td>Attempts (<code>maxAttempts</code>)</td><td>1 to 100 (default 5)</td></tr>
+    <tr><td>Lease duration (<code>visibilitySeconds</code>)</td><td>1 to 3,600 seconds (default 30)</td></tr>
+    <tr><td>Stored <code>lastError</code></td><td>Truncated at 2,000 characters</td></tr>
+    <tr><td>Replay <code>ids</code></td><td>1 to 100 IDs per request</td></tr>
+    <tr><td>List and browse <code>limit</code></td><td>1 to 100 (default 100 for queues, 50 for messages)</td></tr>
+</ApiParameterTable>
+
+<ApiParameterTable Caption="Queue error codes and recovery" Headers="@ErrorHeaders">
+    <tr><td><code>400</code></td><td><code>validation_error</code></td><td>Invalid name, body, delay, state, limit, or batch size</td><td>Fix the request fields before retrying</td></tr>
+    <tr><td><code>401</code></td><td><code>unauthorized</code></td><td>Missing or invalid credentials</td><td>Refresh the session token or check the API key</td></tr>
+    <tr><td><code>403</code></td><td><code>insufficient_scope</code></td><td>Key lacks the scope listed in the route table</td><td>Use a key with the required scope</td></tr>
+    <tr><td><code>404</code></td><td><code>queue_not_found</code></td><td>No queue with that name exists in the database</td><td>Send a message or call <code>PATCH</code> to create it, or verify the queue name</td></tr>
+    <tr><td><code>404</code></td><td><code>message_not_found</code></td><td>The message was already acknowledged, purged, or never existed</td><td>Remove it from your UI or retry list</td></tr>
+    <tr><td><code>409</code></td><td><code>lease_lost</code></td><td>The lease expired or another worker received or settled the message</td><td>Stop working on that message if possible and do not retry the settle call</td></tr>
+    <tr><td><code>409</code></td><td><code>queue_not_empty</code></td><td>Deleting a queue that still holds messages</td><td>Purge messages first or pass <code>force=true</code></td></tr>
+    <tr><td><code>503</code></td><td><code>queue_owner_unavailable</code></td><td>The database's queue owner cannot be reached right now</td><td>Retry with a delay (exponential backoff with jitter); reuse <code>deduplicationId</code> on uncertain sends</td></tr>
+    <tr><td><code>503</code></td><td><code>queue_broker_unavailable</code></td><td>Queue delivery coordination is temporarily unavailable</td><td>Retry with a delay; reuse <code>deduplicationId</code> on uncertain sends</td></tr>
+</ApiParameterTable>
+
+<DocsHeadingAnchor Level="2" Id="legacy-document-queues" Text="Older document-backed queue clients" />
+<p>Earlier SDKs include a separate queue client that stores messages as ordinary documents inside database collections: <code>db.Queues(...)</code> in .NET and Go, <code>createQueueClient(db)</code> in TypeScript, and <code>Queues.Prepare</code> in hosted apps.</p>
+<p>Use native queues (<code>db.Queue(...)</code> or the HTTP routes on this page) for all new work. The older document-backed clients keep working unchanged side by side with native queues, using separate storage even when queue names match.</p>
+
+<DocsHeadingAnchor Level="2" Id="console-and-metrics" Text="Console Queues page and metrics" />
+<p>The console includes a dedicated <strong>Queues</strong> page in the main menu with a live view of queues and metrics.</p>
+<ul>
+    <li><strong>Overview.</strong> Shows every queue in the project or database with ready, delayed, in-flight, dead, and expired-lease counts plus the oldest ready age. Filter, search, and sort to spot backlogs and failures quickly.</li>
+    <li><strong>One queue.</strong> Browse messages by state without leasing them or exposing lease tokens. Inspect payloads and <code>lastError</code>, send a test message, update <code>maxAttempts</code> and <code>visibilitySeconds</code>, purge ready/delayed/dead messages, or delete the queue.</li>
+    <li><strong>Dead letters with replay.</strong> Review messages that exhausted their attempts and replay one message, a selected batch, or all dead letters with a fresh attempt count.</li>
+    <li><strong>Metrics.</strong> Track sent, received, acknowledged, retried, expired leases, dead-lettered, replayed, purged, and bytes sent alongside wait and processing latency percentiles (<code>p50</code>, <code>p95</code>, <code>p99</code>) and grouped dead-letter error signatures.</li>
+</ul>
+
+@code {
+    private static readonly string[] PropertyHeaders = ["Property", "Notes"];
+    private static readonly string[] SettleHeaders = ["Route", "Body", "Effect"];
+    private static readonly string[] RouteHeaders = ["Method", "Route", "Purpose", "API key scope"];
+    private static readonly string[] LimitHeaders = ["Limit", "Value"];
+    private static readonly string[] ErrorHeaders = ["Status", "Code", "Cause", "What to do"];
+}

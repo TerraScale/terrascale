@@ -51,12 +51,10 @@ public static class ApiKeyScopePolicy
         + "files:read, files:write, files:admin, live:subscribe, webhooks:manage, tenancy:manage, metrics:read, audit:read, "
         + "auth:users:read, auth:users:write, auth:clients:manage";
 
-    private static readonly bool FunctionsOffered =
-        Environment.GetEnvironmentVariable(TerraScale.Functions.Hosting.FunctionsSettings.EnabledVariable)?.Trim().ToLowerInvariant() is "1" or "true" or "on";
+    private const string FunctionsPrefix = "functions:";
 
-    private static readonly string ValidScopeNames = FunctionsOffered
-        ? BaseScopeNames + ", functions:read, functions:invoke, functions:deploy, functions:logs, functions:secrets, functions:manage"
-        : BaseScopeNames;
+    private const string ScopeNamesWithFunctions = BaseScopeNames
+        + ", functions:read, functions:invoke, functions:deploy, functions:logs, functions:secrets, functions:manage";
 
     private static readonly (ApiKeyScopes Scope, string Name)[] GranularScopes =
     [
@@ -90,27 +88,28 @@ public static class ApiKeyScopePolicy
     ];
 
     private static readonly string[] ProjectInferredRoots = ["databases", "buckets", "webhooks", "events", "analytics", "metrics", "usage", "audit",
-        "schema-templates", "schema-rollouts", "schema-rollout-jobs", "functions", "function-environments", "function-secrets"];
+        "schema-templates", "schema-rollouts", "schema-rollout-jobs", "functions", "function-environments", "function-secrets", "queues", "queue-metrics"];
 
-    public static ApiKeyScopesParseOutcome Parse(IReadOnlyList<string>? requested)
+    public static ApiKeyScopesParseOutcome Parse(IReadOnlyList<string>? requested, bool functions)
     {
+        var valid = functions ? ScopeNamesWithFunctions : BaseScopeNames;
         if (requested is null)
         {
-            return new ApiKeyScopesParsed(FunctionsOffered ? ApiKeyScopes.LegacyAll | ApiKeyScopes.Functions : ApiKeyScopes.LegacyAll);
+            return new ApiKeyScopesParsed(functions ? ApiKeyScopes.LegacyAll | ApiKeyScopes.Functions : ApiKeyScopes.LegacyAll);
         }
 
         if (requested.Count is 0 or > MaxRequestedScopes)
         {
-            return new ApiKeyScopesInvalid($"scopes must list between 1 and {MaxRequestedScopes} values from {ValidScopeNames}.");
+            return new ApiKeyScopesInvalid($"scopes must list between 1 and {MaxRequestedScopes} values from {valid}.");
         }
 
         var scopes = ApiKeyScopes.None;
         for (var i = 0; i < requested.Count; i++)
         {
-            var scope = FromRequestedName(requested[i]);
+            var scope = FromRequestedName(requested[i], functions);
             if (scope == ApiKeyScopes.None)
             {
-                return new ApiKeyScopesInvalid($"scopes may only contain values from {ValidScopeNames}.");
+                return new ApiKeyScopesInvalid($"scopes may only contain values from {valid}.");
             }
 
             scopes |= scope;
@@ -143,7 +142,7 @@ public static class ApiKeyScopePolicy
     public static IReadOnlyList<string> ToNames(ApiKeyScopes scopes)
     {
         var names = new List<string>(16);
-        var remaining = FunctionsOffered ? scopes : scopes & ~ApiKeyScopes.Functions;
+        var remaining = scopes;
         if ((remaining & ApiKeyScopes.Read) == ApiKeyScopes.Read)
         {
             names.Add(ReadScope);
@@ -176,6 +175,12 @@ public static class ApiKeyScopePolicy
         return names;
     }
 
+    public static bool NamesFunctions(IReadOnlyList<string>? names) =>
+        names is not null && names.Any(static name => name.StartsWith(FunctionsPrefix, StringComparison.Ordinal));
+
+    public static IReadOnlyList<string>? WithoutFunctions(IReadOnlyList<string>? names) =>
+        names is null ? null : [.. names.Where(static name => !name.StartsWith(FunctionsPrefix, StringComparison.Ordinal))];
+
     public static string Describe(ApiKeyScopes scope) => string.Join(" + ", ToNames(scope));
 
     public static bool IsProjectInferredRoot(ReadOnlySpan<char> segment)
@@ -207,11 +212,11 @@ public static class ApiKeyScopePolicy
         return added;
     }
 
-    private static ApiKeyScopes FromRequestedName(string? name) => (FunctionsOffered, name?.Trim().ToLowerInvariant()) switch
+    private static ApiKeyScopes FromRequestedName(string? name, bool functions) => (functions, name?.Trim().ToLowerInvariant()) switch
     {
         (true, ReadScope) => ApiKeyScopes.ReadWithFunctions,
         (true, AdminScope) => ApiKeyScopes.AdminWithFunctions,
-        (false, { } offered) when offered.StartsWith("functions:", StringComparison.Ordinal) => ApiKeyScopes.None,
+        (false, { } offered) when offered.StartsWith(FunctionsPrefix, StringComparison.Ordinal) => ApiKeyScopes.None,
         (true or false, _) => FromName(name),
     };
 

@@ -8,6 +8,7 @@ namespace TerraScale.Engine.Replication;
 
 public static class OpLogKinds
 {
+    public const string Queue = "queue_change";
     public const string CollectionCreate = "col_create";
     public const string CollectionAddField = "col_add_field";
     public const string CollectionDescriptionSet = "col_description_set";
@@ -37,6 +38,9 @@ public sealed record OpLogEntry(
     string CreatedAt)
 {
     public CollectionEpoch? Epoch { get; init; }
+
+    [JsonIgnore]
+    public int PayloadByteCount { get; init; }
 }
 
 [JsonConverter(typeof(CollectionEpochJsonConverter))]
@@ -299,6 +303,8 @@ public sealed record OpLogBatch(
     long RestoreEpoch)
 {
     public long CompactedThrough { get; init; }
+
+    public long QueueCompactedThrough { get; init; }
 }
 
 public readonly union PullOpLogBatchOutcome(OpLogBatch, StorageFailure);

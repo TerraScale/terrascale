@@ -1,0 +1,58 @@
+@using TerraScale.Dashboard.Pages.Queues.Models
+
+@{
+    var stats = Data.Stats;
+    var hasExpired = QueueText.HasExpiredLeases(stats.ExpiredLeases, stats.OldestExpiredLeaseAt, Model.RenderedAt);
+    var isWaiting = QueueText.IsNoConsumer(stats.Ready, stats.InFlight, stats.OldestReadyAt, stats.LastReceivedAt, stats.VisibilitySeconds, Model.RenderedAt);
+    var metrics = Data.Metrics;
+}
+
+<QueueMissingRegions Regions="@(metrics?.MissingRegions ?? [])" Id="queue-missing-regions" RetryUrl="@Model.CurrentUrl" />
+
+@if (Data.MetricsError is not null)
+{
+    <ErrorBanner Error="@Data.MetricsError" Id="queue-metrics-error" Tone="@DashboardTones.Warn" RetryUrl="@Model.CurrentUrl" RetryLabel="Retry" />
+}
+
+<MetricSummaryBar Id="queue-detail-metrics" Class="ts-q-metrics" AriaLabel="@($"Queue counters for {stats.Name}")">
+    <div class="ts-metric-item">
+        <span class="stat-label">Ready</span>
+        <strong class="stat-value tabular-nums">@DashboardFormat.Count(stats.Ready)</strong>
+        <span class="stat-sub">Waiting to be leased</span>
+    </div>
+    <div class="ts-metric-item">
+        <span class="stat-label">Delayed</span>
+        <strong class="stat-value tabular-nums">@DashboardFormat.Count(stats.Delayed)</strong>
+        <span class="stat-sub">Scheduled for later</span>
+    </div>
+    <div class="ts-metric-item">
+        <span class="stat-label">In flight</span>
+        <strong class="@(hasExpired ? "stat-value tabular-nums text-warn" : "stat-value tabular-nums")">@DashboardFormat.Count(stats.InFlight)</strong>
+        <span class="@(hasExpired ? "stat-sub text-warn" : "stat-sub")">@(hasExpired ? $"{DashboardFormat.Count(stats.ExpiredLeases)} expired {(stats.ExpiredLeases == 1 ? "lease" : "leases")}" : $"{QueueText.Visibility(stats.VisibilitySeconds)} lease")</span>
+    </div>
+    <div class="ts-metric-item">
+        <span class="stat-label">Dead</span>
+        <strong class="@(stats.Dead > 0 ? "stat-value tabular-nums text-danger" : "stat-value tabular-nums")">@DashboardFormat.Count(stats.Dead)</strong>
+        <span class="stat-sub">@(stats.Dead > 0 ? "Used all attempts" : "None failing")</span>
+    </div>
+    <div class="ts-metric-item">
+        <span class="stat-label">Oldest ready</span>
+        <strong class="stat-value tabular-nums">@QueueText.Age(stats.OldestReadyAt, Model.RenderedAt)</strong>
+        <span class="@(isWaiting ? "stat-sub text-warn" : "stat-sub")">@($"Read: {QueueText.Ago(stats.LastReceivedAt, Model.RenderedAt)}")</span>
+    </div>
+    <div class="ts-metric-item">
+        <span class="stat-label">Acknowledged</span>
+        <strong class="stat-value tabular-nums">@DashboardFormat.Count(stats.Acknowledged)</strong>
+        <span class="stat-sub tabular-nums">@($"of {DashboardFormat.Count(stats.Enqueued)} sent")</span>
+    </div>
+</MetricSummaryBar>
+
+<QueueMetricsCharts IdPrefix="queue-detail" Metrics="@metrics" MetricsUnavailable="@Data.MetricsUnavailable" />
+
+@code {
+    [Parameter, EditorRequired]
+    public QueuesTabModel Model { get; set; } = default!;
+
+    [Parameter, EditorRequired]
+    public QueueDetailContent Data { get; set; } = default!;
+}

@@ -29,6 +29,7 @@ public sealed partial class AnalyticsCluster
                     Status5xx = point.Status5xx,
                     ClientClosed = point.ClientClosed,
                     LatencySamples = timed,
+                    Messaging = rollup.MessagingAt(bucket),
                 });
             }
             else

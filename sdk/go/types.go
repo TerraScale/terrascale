@@ -64,10 +64,11 @@ const (
 type TransactionOpKind string
 
 const (
-	TxCreate TransactionOpKind = "Create"
-	TxUpdate TransactionOpKind = "Update"
-	TxUpsert TransactionOpKind = "Upsert"
-	TxDelete TransactionOpKind = "Delete"
+	TxCreate  TransactionOpKind = "Create"
+	TxUpdate  TransactionOpKind = "Update"
+	TxUpsert  TransactionOpKind = "Upsert"
+	TxDelete  TransactionOpKind = "Delete"
+	TxEnqueue TransactionOpKind = "Enqueue"
 )
 
 type StoredDocument[T any] struct {

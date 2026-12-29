@@ -1,0 +1,392 @@
+@using TerraScale.Dashboard.Pages.Queues.Models
+
+@inject DashboardOptions Options
+
+@{
+    var health = QueueText.ProjectHealth(Data.Rows, Model.RenderedAt);
+    var deadRow = Data.Rows.FirstOrDefault(static r => r.Dead > 0);
+    var expiredRow = Data.Rows.FirstOrDefault(r => QueueText.HasExpiredLeases(r.ExpiredLeases, r.OldestExpiredLeaseAt, Model.RenderedAt));
+    var metrics = Data.Metrics;
+    var observedAt = Data.ObservedAt ?? metrics?.ObservedAt;
+    var hasManyQueues = Data.Rows.Count > 10 || Data.NextCursor is { Length: > 0 } || Data.Other is not null;
+    var showRankings = metrics is not null && hasManyQueues && (metrics.TopByVolume.Count > 0 || metrics.TopByFailures.Count > 0 || metrics.TopByWaitingTime.Count > 0);
+    var hasAnySparkline = Data.Rows.Any(static r => r.Sparkline.Count > 0);
+    var isEmptyState = !Data.ColdDatabase && Data.Error is null && Data.Rows.Count == 0 && Model.Query.Search.Length == 0 && Model.Query.Cursor.Length == 0 && Data.Other is null;
+    var totals = metrics?.Totals;
+    var prev = metrics?.PreviousTotals;
+    var backlogNow = Data.Rows.Sum(static r => r.Ready + r.Delayed + r.InFlight) + (Data.Other is { } o ? o.Ready + o.Delayed + o.InFlight : 0);
+    var sentDelta = totals is not null && prev is not null ? QueueText.Delta(totals.Sent, prev.Sent) : null;
+    var ackDelta = totals is not null && prev is not null ? QueueText.Delta(totals.Acknowledged, prev.Acknowledged) : null;
+    var waitDelta = totals is not null && prev is not null ? QueueText.DeltaMs(totals.WaitP95Ms, prev.WaitP95Ms) : null;
+    var procDelta = totals is not null && prev is not null ? QueueText.DeltaMs(totals.ProcessP95Ms, prev.ProcessP95Ms) : null;
+}
+
+<PageHeader Title="Queues" Id="queues-header" ShowHeading="true">
+    <Badges>
+        <NewBadge Stage="@ReleaseStage.New" />
+    </Badges>
+    <Actions>
+        @if (!isEmptyState)
+        {
+            <RangeSegmentedControl AriaLabel="Time range">
+                @foreach (var range in QueuesRoutes.Ranges)
+                {
+                    <a class="@(range == Model.Query.Range ? "ts-segmented-item is-active" : "ts-segmented-item")"
+                       aria-current="@(range == Model.Query.Range ? "page" : null)"
+                       data-range-option="@range"
+                       href="@QueuesRoutes.ProjectUrl(Model.ProjectId, Model.Query.Database, range, Model.Query.Search, Model.Query.Sort)"
+                       data-on:click="@DashboardNav.Refine">@range</a>
+                }
+            </RangeSegmentedControl>
+            @if (Model.CanAdminister && Model.Databases.Count > 0)
+            {
+                <button type="button"
+                        class="ts-btn ts-btn-secondary ts-btn-sm btn btn-secondary btn-sm"
+                        data-slideover-open="@QueuesRoutes.NewSlideOverId">
+                    @UiIcons.Svg("Plus", 14)
+                    <span>New queue</span>
+                </button>
+                <button type="button"
+                        class="ts-btn ts-btn-primary ts-btn-sm btn btn-primary btn-sm"
+                        data-slideover-open="@QueuesRoutes.SendSlideOverId">
+                    @UiIcons.Svg("Send", 14)
+                    <span>Send message</span>
+                </button>
+            }
+        }
+    </Actions>
+</PageHeader>
+
+<div class="ts-q-health-line" id="queues-project-health" data-has-data="@(Data.Error is null ? "1" : null)">
+    <div class="ts-q-health-main">
+        <StatusPill Label="@health.Label" Tone="@health.Tone" Title="@health.Detail" />
+        <span class="ts-q-health-summary">@health.Detail</span>
+        @if (observedAt is { } obs)
+        {
+            <span class="ts-q-live-meta">@($"Observed {DashboardFormat.Time(obs)}")</span>
+        }
+    </div>
+    <div class="ts-q-health-actions">
+        <button type="button"
+                class="ts-btn ts-btn-ghost ts-btn-sm btn btn-ghost btn-sm"
+                data-on:click="@ConsoleActions.Get(Model.RefreshUrl)">
+            @UiIcons.Svg("RefreshCw", 14)
+            <span>Refresh</span>
+        </button>
+    </div>
+</div>
+
+<QueueMissingRegions Regions="@(Data.MissingRegions.Count > 0 ? Data.MissingRegions : metrics?.MissingRegions ?? [])" RetryUrl="@Model.CurrentUrl" />
+
+@if (Data.ColdDatabase)
+{
+    <EmptyState Title="Database is in cold storage"
+                Message="@($"Return {Model.Query.Database} to active storage to inspect queue counts, expired leases, and dead letters.")"
+                Icon="Clock"
+                Id="queues-cold">
+        <a class="ts-btn ts-btn-secondary btn btn-secondary"
+           href="@QueuesRoutes.ProjectUrl(Model.ProjectId)"
+           data-on:click="@DashboardNav.Page">All databases</a>
+    </EmptyState>
+}
+else if (Data.Error is { NeedsAdminRole: true })
+{
+    <AdminRoleNotice Id="queues-noperm" What="Queues" />
+}
+else if (Data.Error is not null && Data.Rows.Count == 0)
+{
+    <ErrorBanner Error="@Data.Error" Id="queues-error" RetryUrl="@Model.CurrentUrl" RetryLabel="Retry" />
+}
+else if (Data.Rows.Count == 0 && Model.Query.Search.Length == 0 && Model.Query.Cursor.Length == 0 && Data.Other is null)
+{
+    <EmptyState Title="No queues yet"
+                Message="Run background jobs reliably with automatic retries, delays, and dead-letter inspection."
+                Icon="Inbox"
+                Id="queues-empty">
+        @if (Model.CanAdminister && Model.Databases.Count > 0)
+        {
+            <button type="button" class="ts-btn ts-btn-primary btn btn-primary" data-slideover-open="@QueuesRoutes.SendSlideOverId">
+                @UiIcons.Svg("Send", 14)
+                <span>Send first message</span>
+            </button>
+            <button type="button" class="ts-btn ts-btn-secondary btn btn-secondary" data-slideover-open="@QueuesRoutes.NewSlideOverId">
+                @UiIcons.Svg("Plus", 14)
+                <span>New queue</span>
+            </button>
+        }
+        <a class="ts-btn ts-btn-ghost btn btn-ghost" href="@($"{DashboardUrls.Docs}/queues")" target="_blank" rel="noopener">
+            <span>Read the guide</span>
+            @UiIcons.Svg("ExternalLink", 14)
+        </a>
+    </EmptyState>
+    <div class="ts-q-empty-code">
+        <DocsCodeGroup Id="queues-empty-code"
+                       AriaLabel="Queue SDK examples"
+                       Tabs="@QueueSnippets.Tabs(Options.PublicUri, Model.ProjectId, Model.Databases.FirstOrDefault()?.Name ?? "main", "emails")" />
+    </div>
+}
+else
+{
+    @if (Data.Error is not null)
+    {
+        <ErrorBanner Error="@Data.Error" Id="queues-error" RetryUrl="@Model.CurrentUrl" RetryLabel="Retry" />
+    }
+    @if (Data.MetricsError is not null)
+    {
+        <ErrorBanner Error="@Data.MetricsError" Id="queues-metrics-error" Tone="@DashboardTones.Warn" RetryUrl="@Model.CurrentUrl" RetryLabel="Retry" />
+    }
+
+    @if (deadRow is not null)
+    {
+        <div class="ts-callout ts-callout-danger" role="status" id="queues-dead-alert">
+            <span class="ts-callout-icon" aria-hidden="true">@UiIcons.Svg("AlertTriangle", 18)</span>
+            <div class="ts-callout-body">
+                <strong class="ts-callout-title">@($"{DashboardFormat.Count(Data.Rows.Sum(static r => r.Dead))} {(Data.Rows.Sum(static r => r.Dead) == 1 ? "message needs" : "messages need")} attention")</strong>
+                <p class="ts-callout-text">@($"Start with {deadRow.Name} ({DashboardFormat.Count(deadRow.Dead)}).")</p>
+            </div>
+            <div class="ts-callout-actions">
+                <a class="ts-btn ts-btn-secondary ts-btn-sm btn btn-secondary btn-sm"
+                   href="@QueuesRoutes.QueueUrl(Model.ProjectId, deadRow.Database, deadRow.Name, QueuesRoutes.DeadTab)"
+                   data-on:click="@DashboardNav.Page">Inspect @deadRow.Name</a>
+            </div>
+        </div>
+    }
+    else if (expiredRow is not null)
+    {
+        <div class="ts-callout ts-callout-warn" role="status" id="queues-expired-alert">
+            <span class="ts-callout-icon" aria-hidden="true">@UiIcons.Svg("Clock", 18)</span>
+            <div class="ts-callout-body">
+                <strong class="ts-callout-title">@($"A consumer took {DashboardFormat.Count(expiredRow.ExpiredLeases)} {(expiredRow.ExpiredLeases == 1 ? "message" : "messages")} in {expiredRow.Name} and did not finish in time")</strong>
+                <p class="ts-callout-text">@($"Those messages are ready again. Oldest expired lease: {QueueText.Ago(expiredRow.OldestExpiredLeaseAt, Model.RenderedAt)}.")</p>
+            </div>
+            <div class="ts-callout-actions">
+                <a class="ts-btn ts-btn-secondary ts-btn-sm btn btn-secondary btn-sm"
+                   href="@QueuesRoutes.QueueUrl(Model.ProjectId, expiredRow.Database, expiredRow.Name, QueuesRoutes.MessagesTab)"
+                   data-on:click="@DashboardNav.Page">Inspect @expiredRow.Name</a>
+            </div>
+        </div>
+    }
+
+    <MetricSummaryBar Id="queues-project-kpis" Class="ts-q-metrics" AriaLabel="Queue totals for selected range">
+        <div class="ts-metric-item">
+            <span class="stat-label">Sent</span>
+            <strong class="stat-value tabular-nums">@(totals is not null ? DashboardFormat.Count(totals.Sent) : "—")</strong>
+            <span class="stat-sub">@(sentDelta?.Text ?? Model.Query.Range)</span>
+        </div>
+        <div class="ts-metric-item">
+            <span class="stat-label">Processed</span>
+            <strong class="stat-value tabular-nums">@(totals is not null ? DashboardFormat.Count(totals.Acknowledged) : "—")</strong>
+            <span class="stat-sub">@(ackDelta?.Text ?? "Acknowledged")</span>
+        </div>
+        <div class="ts-metric-item">
+            <span class="stat-label">Failed attempts</span>
+            <strong class="@(totals is { Failed: > 0 } ? "stat-value tabular-nums text-danger" : "stat-value tabular-nums")">@(totals is not null ? DashboardFormat.Count(totals.Failed) : "—")</strong>
+            <span class="stat-sub">@(totals is null ? "Retried, expired, dead" : totals.DeadLettered > 0 ? $"{DashboardFormat.Count(totals.DeadLettered)} became {(totals.DeadLettered == 1 ? "a dead letter" : "dead letters")}" : "None became dead letters")</span>
+        </div>
+        <div class="ts-metric-item">
+            <span class="stat-label">p95 wait</span>
+            <strong class="stat-value tabular-nums">@(totals is not null ? QueueText.Milliseconds(totals.WaitP95Ms) : "—")</strong>
+            <span class="stat-sub">@(waitDelta?.Text ?? "Enqueue to lease")</span>
+        </div>
+        <div class="ts-metric-item">
+            <span class="stat-label">p95 process</span>
+            <strong class="stat-value tabular-nums">@(totals is not null ? QueueText.Milliseconds(totals.ProcessP95Ms) : "—")</strong>
+            <span class="stat-sub">@(procDelta?.Text ?? "Lease to ack")</span>
+        </div>
+        <div class="ts-metric-item">
+            <span class="stat-label">Backlog</span>
+            <strong class="stat-value tabular-nums">@DashboardFormat.Count(backlogNow)</strong>
+            <span class="stat-sub">Ready + delayed + in flight</span>
+        </div>
+    </MetricSummaryBar>
+
+    <section class="ts-q-list-pane" aria-label="All queues">
+        <form class="ts-q-toolbar" method="get" action="@DashboardTabs.PageUrl(QueuesRoutes.Key, Model.ProjectId)">
+            <input type="hidden" name="projectId" value="@Model.ProjectId" />
+            <input type="hidden" name="range" value="@Model.Query.Range" />
+            <div class="ts-q-filter-wrap">
+                <input class="ts-input input ts-table-filter-input"
+                       id="queues-search-input"
+                       name="q"
+                       type="search"
+                       value="@Model.Query.Search"
+                       placeholder="Search queues or databases…"
+                       aria-label="Search queues" />
+                @if (Model.Databases.Count > 1)
+                {
+                    <select class="ts-select select mono" name="db" aria-label="Filter by database" data-q-autosubmit>
+                        <option value="">All databases</option>
+                        @foreach (var db in Model.Databases)
+                        {
+                            <option value="@db.Name" selected="@(string.Equals(db.Name, Model.Query.Database, StringComparison.Ordinal))">@db.Name</option>
+                        }
+                    </select>
+                }
+                <select class="ts-select select" name="sort" aria-label="Sort queues" data-q-autosubmit>
+                    @foreach (var option in QueuesRoutes.Sorts)
+                    {
+                        <option value="@option.Key" selected="@(option.Key == Model.Query.Sort)">@option.Label</option>
+                    }
+                </select>
+                <button type="submit" class="ts-btn ts-btn-secondary ts-btn-sm btn btn-secondary btn-sm">Apply</button>
+            </div>
+        </form>
+
+        <DataTable TItem="QueueRow" Items="@Data.Rows" Id="queues-table" Flush="true" Compact="true" Class="ts-q-table" Caption="All queues" EmptyIcon="Inbox"
+                   EmptyTitle="No matching queues" EmptyMessage="Clear the search or database filter to view queues.">
+            <Header>
+                <th scope="col">Queue</th>
+                <th scope="col">Database</th>
+                <th scope="col">Depth</th>
+                <th scope="col" class="ts-num">Dead</th>
+                <th scope="col">Oldest ready</th>
+                @if (hasAnySparkline)
+                {
+                    <th scope="col">Trend (24h)</th>
+                }
+                <th scope="col" class="ts-num">p95 wait</th>
+                <th scope="col" class="ts-num"><span class="sr-only">Actions</span></th>
+            </Header>
+            <Row Context="row">
+                @{
+                    var rowHealth = QueueText.RowHealth(row, Model.RenderedAt);
+                    var targetTab = row.Dead > 0 ? QueuesRoutes.DeadTab : QueuesRoutes.DefaultTab;
+                    var rateText = QueueText.Rate(row.Rate);
+                }
+                <tr data-queue="@row.Name" data-database="@row.Database">
+                    <td>
+                        <div class="ts-q-cell-stack">
+                            <a class="ts-q-name-link" href="@QueuesRoutes.QueueUrl(Model.ProjectId, row.Database, row.Name, targetTab, range: Model.Query.Range)" data-on:click="@DashboardNav.Page">@row.Name</a>
+                            <div><StatusPill Label="@rowHealth.Label" Tone="@rowHealth.Tone" Title="@rowHealth.Detail" /></div>
+                        </div>
+                    </td>
+                    <td><Badge Text="@row.Database" Mono="true" /></td>
+                    <td>
+                        <div class="ts-q-cell-stack">
+                            <span class="ts-q-depth-line">
+                                <strong>@DashboardFormat.Count(row.Ready)</strong> <span class="ts-q-depth-muted">ready</span>
+                                · <strong>@DashboardFormat.Count(row.Delayed)</strong> <span class="ts-q-depth-muted">delayed</span>
+                                · <strong>@DashboardFormat.Count(row.InFlight)</strong> <span class="ts-q-depth-muted">in flight</span>
+                            </span>
+                            @if (rateText.Length > 0)
+                            {
+                                <span class="ts-q-rate">@rateText</span>
+                            }
+                        </div>
+                    </td>
+                    <td class="ts-num">
+                        @if (row.Dead > 0)
+                        {
+                            <a href="@QueuesRoutes.QueueUrl(Model.ProjectId, row.Database, row.Name, QueuesRoutes.DeadTab, range: Model.Query.Range)" data-on:click="@DashboardNav.Page">
+                                <StatusPill Label="@DashboardFormat.Count(row.Dead)" Tone="@DashboardTones.Danger" ShowDot="false" Class="tabular-nums" />
+                            </a>
+                        }
+                        else
+                        {
+                            <span class="muted tabular-nums">0</span>
+                        }
+                    </td>
+                    <td class="tabular-nums">@QueueText.Age(row.OldestReadyAt, Model.RenderedAt)</td>
+                    @if (hasAnySparkline)
+                    {
+                        var spark = QueueText.SparklinePath(row.Sparkline);
+                        var sparkTotal = row.Sparkline.Sum(static v => (long)(v ?? 0d));
+                        var sparkPeak = row.Sparkline.Count > 0 ? row.Sparkline.Max(static v => (long)(v ?? 0d)) : 0L;
+                        var sparkLabel = $"Sent per hour over 24 hours: {DashboardFormat.Count(sparkTotal)} total, peak {DashboardFormat.Count(sparkPeak)} per hour";
+                        <td>
+                            @if (spark.Length > 0)
+                            {
+                                <svg class="ts-q-spark" viewBox="0 0 88 22" width="88" height="22" role="img" aria-label="@sparkLabel">
+                                    <title>@sparkLabel</title>
+                                    <path d="@spark" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" />
+                                </svg>
+                                <span class="sr-only">@sparkLabel</span>
+                            }
+                            else
+                            {
+                                <span class="muted">—</span>
+                            }
+                        </td>
+                    }
+                    <td class="ts-num tabular-nums">@QueueText.Milliseconds(row.WaitP95Ms)</td>
+                    <td class="ts-num">
+                        <div class="ts-q-row-actions">
+                            <a class="ts-btn ts-btn-ghost ts-btn-sm btn btn-ghost btn-sm"
+                               href="@QueuesRoutes.QueueUrl(Model.ProjectId, row.Database, row.Name, targetTab, range: Model.Query.Range)"
+                               data-on:click="@DashboardNav.Page">Open</a>
+                            @if (Model.CanAdminister)
+                            {
+                                <button type="button"
+                                        class="ts-btn ts-btn-ghost ts-btn-sm btn btn-ghost btn-sm"
+                                        data-slideover-open="@QueuesRoutes.SendSlideOverId"
+                                        data-queue-send-db="@row.Database"
+                                        data-queue-send-open="@row.Name">Send</button>
+                            }
+                        </div>
+                    </td>
+                </tr>
+            </Row>
+        </DataTable>
+
+        @if (Data.Other is { } other)
+        {
+            <p class="ts-hint" id="queues-other-summary">
+                @($"Plus more queues across other databases ({DashboardFormat.Count(other.Ready)} ready, {DashboardFormat.Count(other.Dead)} dead). Use the search or database filter to open one.")
+            </p>
+        }
+
+        @if (Model.Query.Cursor.Length > 0 || Data.NextCursor is { Length: > 0 })
+        {
+            <PaginationBar Id="queues-pager"
+                           Summary="@($"Showing {DashboardFormat.Count(Data.Rows.Count)} {(Data.Rows.Count == 1 ? "queue" : "queues")}")"
+                           PrevHref="@(Model.Query.Cursor.Length > 0 ? QueuesRoutes.ProjectUrl(Model.ProjectId, Model.Query.Database, Model.Query.Range, Model.Query.Search, Model.Query.Sort) : null)"
+                           PrevLabel="First page"
+                           NextHref="@(Data.NextCursor is { Length: > 0 } next ? QueuesRoutes.ProjectUrl(Model.ProjectId, Model.Query.Database, Model.Query.Range, Model.Query.Search, Model.Query.Sort, next) : null)"
+                           NextLabel="More queues"
+                           AriaLabel="Queue list pagination" />
+        }
+    </section>
+
+    <QueueMetricsCharts IdPrefix="queues-project" Metrics="@metrics" MetricsUnavailable="@Data.MetricsUnavailable" />
+
+    @if (showRankings && metrics is not null)
+    {
+        <div class="ts-q-rankings">
+            @RankingCard("Top by volume (sent + processed)", metrics.TopByVolume, static r => DashboardFormat.Count(r.Sent + r.Acknowledged))
+            @RankingCard("Top by failures", metrics.TopByFailures, static r => DashboardFormat.Count(r.Failed))
+            @RankingCard("Top by wait time", metrics.TopByWaitingTime, static r => QueueText.Milliseconds(r.WaitP95Ms))
+        </div>
+    }
+}
+
+@code {
+    [Parameter, EditorRequired]
+    public QueuesTabModel Model { get; set; } = default!;
+
+    [Parameter, EditorRequired]
+    public ProjectQueuesContent Data { get; set; } = default!;
+
+    private RenderFragment RankingCard(string title, IReadOnlyList<QueueRankingRow> items, Func<QueueRankingRow, string> value) =>
+        @<section class="ts-q-rank-card">
+            <h3>@title</h3>
+            @if (items.Count == 0)
+            {
+                <p class="muted ts-meta-text">None in this range.</p>
+            }
+            else
+            {
+                <ul class="ts-q-rank-list">
+                    @foreach (var item in items.Take(5))
+                    {
+                        <li>
+                            <a href="@QueuesRoutes.QueueUrl(Model.ProjectId, item.Database, item.Name, range: Model.Query.Range)" data-on:click="@DashboardNav.Page">
+                                <span class="mono">@item.Name</span>
+                                <span class="ts-q-cell-meta">@item.Database</span>
+                            </a>
+                            <strong class="mono tabular-nums">@value(item)</strong>
+                        </li>
+                    }
+                </ul>
+            }
+        </section>;
+}

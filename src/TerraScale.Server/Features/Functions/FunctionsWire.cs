@@ -2,7 +2,7 @@ using System.Text.Json;
 
 namespace TerraScale.Server.Features.Functions;
 
-public sealed record WireList<T>(IReadOnlyList<T> Items, string? NextCursor = null);
+public sealed record WireList<T>(IReadOnlyList<T> Items, string? NextCursor = null, IReadOnlyList<string>? MissingRegions = null);
 
 public sealed record VersionRef(string Id, int Number);
 
@@ -39,7 +39,8 @@ public sealed record FunctionDetail(
     IReadOnlyList<GrantRecord> Grants,
     IReadOnlyList<EnvironmentState> Environments,
     IssueCount Issues,
-    InvocationSummary? LastFailure);
+    InvocationSummary? LastFailure,
+    IReadOnlyList<string> MissingRegions);
 
 public sealed record CandidateState(VersionRef Version, int Percent, DateTimeOffset? HaltedAt, string? HaltReason);
 
@@ -61,7 +62,8 @@ public sealed record EnvironmentState(
     VersionRef? Active,
     CandidateState? Candidate,
     IReadOnlyList<HandlerState> Handlers,
-    bool TriggersPaused);
+    bool TriggersPaused,
+    IReadOnlyList<string>? MissingRegions = null);
 
 public sealed record SchemaMismatch(string Database, string BuiltAgainst, string Current);
 
@@ -169,7 +171,7 @@ public sealed record MetricBreakdownItem(string Key, long Invocations, long Erro
 
 public sealed record MetricBreakdown(IReadOnlyList<MetricBreakdownItem> Version, IReadOnlyList<MetricBreakdownItem> Handler, IReadOnlyList<MetricBreakdownItem> Trigger);
 
-public sealed record FunctionMetrics(string Range, long BucketMs, MetricSeries Series, MetricTotals Totals, MetricBreakdown Breakdown);
+public sealed record FunctionMetrics(string Range, long BucketMs, MetricSeries Series, MetricTotals Totals, MetricBreakdown Breakdown, IReadOnlyList<string> MissingRegions);
 
 public sealed record IssueFrame(string? Function, string? File, int? Line);
 

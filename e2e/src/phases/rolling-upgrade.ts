@@ -2,10 +2,11 @@ import { randomBytes } from "node:crypto";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { equal, num, obj, ok, str } from "../assert.ts";
+import { arr, equal, num, obj, ok, str } from "../assert.ts";
 import { ClusterNode } from "../cluster.ts";
 import type { Context } from "../context.ts";
 import { expectJson, expectStatus, HttpClient } from "../http.ts";
+import { linkedCollections, relationsIn } from "../linked-schema.ts";
 import { linkToken, waitForMail } from "../mail.ts";
 import { resolvePreviousServerBinary, resolveRuntimeOf } from "../previous-server.ts";
 import type { Step } from "../runner.ts";
@@ -232,6 +233,42 @@ async function run(root: string, nodes: ClusterNode[], runStep: Step, previous: 
     }
   };
 
+  const large = linkedCollections(100);
+  const largeDatabases = new Map<string, string>();
+  const largeTenant = async (tenant: string, writer: Site): Promise<void> => {
+    const project = `/projects/${upgradeProject}`;
+    const id = str(expectJson(await first.http.post(`${project}/tenants`, { type: "organization", externalId: tenant, displayName: tenant }, { token }), 200, `tenant ${tenant}`)["id"], "tenant id");
+    const listed = expectJson(await first.http.get(`${project}/database-directory?tenantId=${id}`, { token }), 200, "directory");
+    const name = str(obj(obj(arr(listed["items"], "items")[0], "entry")["database"], "database")["name"], "database name");
+    const url = `${project}/databases/${name}`;
+    const known = Date.now() + 30_000;
+    while ((await writer.http.get(url, { token })).status !== 200 && Date.now() < known) await delay(150);
+    expectJson(await writer.http.send("POST", `${url}/collections/part_000/documents`, { token, json: { id: tenant, title: `lantern ${tenant}` }, timeoutMs: 60_000 }), 201, `first write of ${tenant} through ${writer.build}`);
+    largeDatabases.set(tenant, url);
+    await largeSettled(`${tenant}, set up by ${writer.build}`);
+  };
+  const largeSettled = async (situation: string): Promise<void> => {
+    for (const site of sites) {
+      for (const [tenant, url] of largeDatabases) {
+        const deadline = Date.now() + 30_000;
+        let state = "";
+        const wanted = `${large.length} collections, ${relationsIn(large)} relations, search finds ${tenant}, plain search answers 200`;
+        while (state !== wanted && Date.now() < deadline) {
+          if (state !== "") await delay(150);
+          const [listed, found, plain] = await Promise.all([
+            site.http.get(`${url}/collections`, { token }),
+            site.http.post(`${url}/collections/part_000/search`, { query: "lantern" }, { token }),
+            site.http.post(`${url}/collections/part_001/search`, { query: "lantern" }, { token }),
+          ]);
+          const items = listed.status === 200 ? arr(expectJson(listed, 200, "collections")["items"], "items") : [];
+          const hits = found.status === 200 ? arr(expectJson(found, 200, "search")["items"], "items").map((item) => obj(item, "hit")["id"]) : [];
+          state = `${items.length} collections, ${relationsIn(items)} relations, search finds ${hits.join(",")}, plain search answers ${plain.status}`;
+        }
+        equal(state, wanted, `${situation}: ${tenant} on ${site.name} (${site.build})`);
+      }
+    }
+  };
+
   await step("the live server runs on both nodes with an account, a database, documents and files", async () => {
     await Promise.all(sites.map((site) => boot(site, previous)));
     token = str(expectJson(await first.http.post("/auth/register", { email, password, name: "Upgrade" }), 201, "register")["token"], "token");
@@ -261,15 +298,26 @@ async function run(root: string, nodes: ClusterNode[], runStep: Step, previous: 
     await renamesProject("half");
   });
 
+  await step("a template with 100 collections published by this build is set up by either build and complete on both", async () => {
+    const project = `/projects/${upgradeProject}`;
+    expectJson(await first.http.post(`${project}/schema-templates`, { name: "suite", version: 1, collections: large }, { token }), 200, "publish 100 collections");
+    expectJson(await first.http.send("PUT", `${project}/tenancy`, { token, json: { personalDatabases: false, types: [{ key: "organization", label: "Organization", databases: [{ name: "main", template: "suite", version: 1 }] }] } }), 200, "tenancy");
+    await largeTenant("made_by_new", first);
+    await largeTenant("made_by_live", second);
+  });
+
   await step("this build on both nodes keeps everything", async () => {
     await replace(second, current, "full");
     await overruledDelete(second, first);
     await settled("full, after a delete was overruled");
+    await largeSettled("full");
   });
 
   await step("a node rolled back to the live server reads what this build wrote and works beside it", async () => {
     await replace(first, previous, "back");
     await renamesProject("back");
+    await largeSettled("back");
+    await largeTenant("made_after_back", first);
   });
 
   await step("rolled back completely and upgraded again, nothing is lost", async () => {
@@ -277,5 +325,6 @@ async function run(root: string, nodes: ClusterNode[], runStep: Step, previous: 
     await Promise.all(sites.map((site) => boot(site, current)));
     await settled("forward, after the restart");
     await exchange("forward");
+    await largeSettled("forward");
   });
 }

@@ -229,6 +229,7 @@ type call struct {
 	path          string
 	query         *queryParams
 	json          any
+	rawJSON       []byte
 	body          io.Reader
 	contentLength int64
 	contentType   string
@@ -237,6 +238,7 @@ type call struct {
 	allow         []int
 	idem          bool
 	long          bool
+	grace         time.Duration
 	contain       bool
 	files         bool
 	readToken     bool
@@ -356,21 +358,16 @@ func (t *transport) prepare(ctx context.Context, c *call, accept string) (*http.
 		return nil, nil, t.cfg.headerErr
 	}
 	opts := requestOptionsFrom(ctx)
-	var body io.Reader
-	var jsonBody []byte
-	if c.json != nil {
-		encoded, err := marshalJSON(c.json)
-		if err != nil {
-			return nil, nil, invalidRequestError("Failed to encode request body: "+err.Error(), err)
-		}
-		jsonBody = encoded
-		body = bytes.NewReader(encoded)
-	} else if c.body != nil {
-		body = c.body
+	body, isJSON, err := c.encodeBody()
+	if err != nil {
+		return nil, nil, err
 	}
 	var now time.Time
 	ctl := &reqCtl{parent: ctx, ctx: ctx, attempts: t.resolveAttempts(opts)}
 	timeout := t.resolveTimeout(opts, c.long)
+	if timeout > 0 && c.grace > 0 {
+		timeout += c.grace
+	}
 	if timeout > 0 || c.long {
 		reqCtx, cancel := context.WithCancelCause(ctx)
 		ctl.ctx = reqCtx
@@ -469,7 +466,7 @@ func (t *transport) prepare(ctx context.Context, c *call, accept string) (*http.
 	if c.accept != "" {
 		h["Accept"] = []string{c.accept}
 	}
-	if jsonBody != nil {
+	if isJSON {
 		h["Content-Type"] = contentJSONValue
 	} else if c.body != nil {
 		ct := c.contentType

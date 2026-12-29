@@ -42,7 +42,7 @@ export type WireSortDirection = 'Asc' | 'Desc';
 
 export type WireAggregateFunction = 'Count' | 'Sum' | 'Avg' | 'Min' | 'Max';
 
-export type WireTransactionOpKind = 'Create' | 'Update' | 'Upsert' | 'Delete';
+export type WireTransactionOpKind = 'Create' | 'Update' | 'Upsert' | 'Delete' | 'Enqueue';
 
 export interface ApiErrorOperation {
   readonly index: number;

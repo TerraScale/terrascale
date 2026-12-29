@@ -1,4 +1,5 @@
 using System.Globalization;
+using TerraScale.Server.Features.Queues;
 using TerraScale.Endpoints;
 using TerraScale.Engine;
 using TerraScale.Engine.Query;
@@ -8,7 +9,7 @@ using TerraScale.Server.Infrastructure;
 
 namespace TerraScale.Server.Features.Databases;
 
-public sealed class TransactionEndpoint(DatabaseAccess dbAccess, DocumentEngine engine, CloudflarePurgeQueue purgeQueue, DatabaseCatchUp catchUp, RequestAuth auth, TransactionTickets tickets, LargeWriteTurns turns) : Endpoint<TransactionRequest, IResult>
+public sealed class TransactionEndpoint(DatabaseAccess dbAccess, DocumentEngine engine, CloudflarePurgeQueue purgeQueue, DatabaseCatchUp catchUp, RequestAuth auth, TransactionTickets tickets, LargeWriteTurns turns, QueueService queues, QueueAuthority authority) : Endpoint<TransactionRequest, IResult>
 {
     public override void Configure()
     {
@@ -17,7 +18,9 @@ public sealed class TransactionEndpoint(DatabaseAccess dbAccess, DocumentEngine 
         AuthenticateInHandler();
         Tags("Transactions");
         Summary("Run transaction");
-        Description($"Atomically applies up to {DocumentEngine.MaxTransactionOperations} Create, Update, Upsert and Delete operations across collections, with a body of up to 32 MiB; all succeed or none do. A Delete with ifExists accepts a document that is not there. With returnDocuments: false the response holds the updatedAt of each written document instead of the document. With ifUpdatedAt on an Update, Upsert or Delete, the transaction is refused with 412 when that document has another version. An error names the operation that failed. Above 250 operations or a body of 2 MiB, more than 5 s of writer time rolls everything back with 422 transaction_timeout, which must not be retried unchanged. Transactions of more than 1,000 operations take a turn per processor core first; when none comes within 10 s the answer is 429 large_write_busy with Retry-After and nothing is written. Each committed transaction item counts as one database operation. A rollback counts as zero. Requires the write scope for API keys.");
+        Description($"Atomically applies up to {DocumentEngine.MaxTransactionOperations} Create, Update, Upsert, Delete and Enqueue operations across collections, with a body of up to 32 MiB; all succeed or none do. Enqueue takes a queue name in collection and a send request in data. A Delete with ifExists accepts a document that is not there. With returnDocuments: false the response holds the updatedAt of each written document instead of the document. With ifUpdatedAt on an Update, Upsert or Delete, the transaction is refused with 412 when that document has another version. An error names the operation that failed. Above 250 operations or a body of 2 MiB, more than 5 s of writer time rolls everything back with 422 transaction_timeout, which must not be retried unchanged. Transactions of more than 1,000 operations take a turn per processor core first; when none comes within 10 s the answer is 429 large_write_busy with Retry-After and nothing is written. Each committed transaction item counts as one database operation. A rollback counts as zero. Requires the write scope for API keys.");
+        Produces<ApiError>(StatusCodes.Status403Forbidden);
+        Produces<ApiError>(StatusCodes.Status503ServiceUnavailable);
         Produces<ApiError>(StatusCodes.Status402PaymentRequired);
         Produces<TransactionResponse>(StatusCodes.Status200OK);
         Produces<ApiError>(StatusCodes.Status409Conflict);
@@ -87,17 +90,31 @@ public sealed class TransactionEndpoint(DatabaseAccess dbAccess, DocumentEngine 
             }
         }
 
+        var hasEnqueue = request.Operations?.Any(static op => op?.Op == TransactionOpKind.Enqueue) == true;
+        if (hasEnqueue
+            && await authority.ForwardAsync(HttpContext, db.Database, request, cancellationToken) is { } forwarded)
+        {
+            return forwarded;
+        }
+
+        using var scope = hasEnqueue ? authority.EnterScope(db.Database.ProjectId, db.Database.Id) : default;
         using var batch = new BatchReservation(HttpContext);
         if (request.Operations is { Count: > 0 and <= DocumentEngine.MaxTransactionOperations } items && !batch.TryReserve(items.Count))
         {
             return BatchReservation.Exceeded();
         }
 
-        return await LargeWrites.InTurnAsync(await turns.EnterAsync(db.Project.Id, request.Operations?.Count ?? 0, cancellationToken), () => InTurnAsync(db, request, versions, batch, cancellationToken));
+        return await LargeWrites.InTurnAsync(await turns.EnterAsync(db.Project.Id, request.Operations?.Count ?? 0, cancellationToken), () => InTurnAsync(db, request, versions, batch, hasEnqueue, cancellationToken));
     }
 
-    private async ValueTask<IResult> InTurnAsync(AuthorizedDatabase db, TransactionRequest request, TransactionVersions? versions, BatchReservation batch, CancellationToken cancellationToken)
+    private async ValueTask<IResult> InTurnAsync(AuthorizedDatabase db, TransactionRequest request, TransactionVersions? versions, BatchReservation batch, bool hasEnqueue, CancellationToken cancellationToken)
     {
+        using var queueOp = hasEnqueue ? authority.EnterOperation() : new QueueOpHandle(null, string.Empty, Allowed: true);
+        if (hasEnqueue && !queueOp.Allowed)
+        {
+            return QueueAuthority.UnavailableWithRetry(HttpContext);
+        }
+
         var (res, trace, refused) = await RunAsync(db.EngineKey, request, versions, cancellationToken);
         if (refused is { } undecided)
         {
@@ -116,7 +133,7 @@ public sealed class TransactionEndpoint(DatabaseAccess dbAccess, DocumentEngine 
 
         return res switch
         {
-            TransactionResponse resp => Committed(db, resp, request.ReturnDocuments, batch, versions is not null),
+            TransactionResponse resp => Committed(db, resp, request.ReturnDocuments, batch, versions is not null, trace),
             CollectionNotFound nf => At(RequestAuth.MapEngineError(nf), request, trace),
             DocumentNotFound dnf => At(RequestAuth.MapEngineError(dnf), request, trace),
             EngineValidationFailure v => At(RequestAuth.MapEngineError(v), request, trace),
@@ -154,12 +171,20 @@ public sealed class TransactionEndpoint(DatabaseAccess dbAccess, DocumentEngine 
             ? result.At(new ApiErrorOperation(index, failed.Collection, failed.Id))
             : error;
 
-    private IResult Committed(AuthorizedDatabase db, TransactionResponse resp, bool returnDocuments, BatchReservation batch, bool recoverable)
+    private IResult Committed(AuthorizedDatabase db, TransactionResponse resp, bool returnDocuments, BatchReservation batch, bool recoverable, TransactionTrace trace)
     {
         batch.Commit(resp.Results.Count);
+        if (trace.Enqueues is { Count: > 0 } enqueues)
+        {
+            queues.RecordTransactionEnqueues(db.EngineKey, enqueues);
+        }
         foreach (var item in resp.Results)
         {
-            if (item is { Missing: false, Collection.Length: > 0 })
+            if (item.Op == TransactionOpKind.Enqueue)
+            {
+                queues.Notify(db.EngineKey, item.Collection);
+            }
+            else if (item is { Missing: false, Collection.Length: > 0 })
             {
                 purgeQueue.EnqueueDocument(db.Project.Id, db.Database.Name, item.Collection, item.Id);
             }

@@ -44,6 +44,9 @@ internal static class DirectJson
     private static readonly Action<Utf8JsonWriter, long> CountWriter = WriteCountResponse;
     private static readonly Action<Utf8JsonWriter, string> DeletedWriter = WriteDeletedResponse;
 
+    public static IResult Write<T>(T value, Action<Utf8JsonWriter, T> write) =>
+        new DirectJsonResult<T>(value, write, StatusCodes.Status200OK);
+
     public static IResult Document(StoredDocument document, int statusCode = StatusCodes.Status200OK) =>
         new DirectJsonResult<StoredDocument>(document, StoredDocumentWriter, statusCode, StoredDocumentDirectWriter);
 
@@ -437,6 +440,7 @@ internal static class DirectJson
         TransactionOpKind.Update => "Update"u8,
         TransactionOpKind.Upsert => "Upsert"u8,
         TransactionOpKind.Delete => "Delete"u8,
+        TransactionOpKind.Enqueue => "Enqueue"u8,
         _ => throw new ArgumentOutOfRangeException(nameof(op), op, "Unknown transaction op kind."),
     };
 

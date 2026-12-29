@@ -1,0 +1,610 @@
+using System.Collections.Concurrent;
+using TerraScale.Engine;
+using TerraScale.Server.Features.Replication;
+
+namespace TerraScale.Server.Features.Queues;
+
+public sealed partial class QueueService : IDisposable
+{
+    public const int MaxWaitMs = 30_000;
+    public const int MaxWaitingReceivers = 10_000;
+    private const int MaxCachedQueues = 4_096;
+
+    private static readonly TimeSpan DueSlack = TimeSpan.FromMilliseconds(5);
+    private static readonly TimeSpan PastDueRecheck = TimeSpan.FromSeconds(1);
+
+    private readonly DocumentEngine _engine;
+    private readonly TimeProvider _time;
+    private readonly QueueMetricsRecorder? _metrics;
+    private readonly QueueAuthority? _authority;
+    private readonly ILogger<QueueService>? _logger;
+    private readonly ConcurrentDictionary<(string DatabaseKey, string Queue), QueueSignal> _signals = new();
+    private readonly ConcurrentDictionary<(string DatabaseKey, string Queue), long> _lastReceivedAt = new();
+    private readonly IDisposable _deleted;
+    private readonly IDisposable _restored;
+    private readonly CancellationTokenRegistration _stopping;
+    private int _totalWaiters;
+    private volatile bool _stopped;
+
+    public QueueService(
+        DocumentEngine engine,
+        TimeProvider time,
+        IHostApplicationLifetime lifetime,
+        ReplicationCoordinator replication,
+        QueueMetricsRecorder? metrics = null,
+        QueueAuthority? authority = null,
+        ILogger<QueueService>? logger = null)
+    {
+        ArgumentNullException.ThrowIfNull(engine);
+        ArgumentNullException.ThrowIfNull(time);
+        ArgumentNullException.ThrowIfNull(lifetime);
+        _engine = engine;
+        _replication = replication;
+        _time = time;
+        _metrics = metrics;
+        _authority = authority;
+        _logger = logger;
+        _deleted = engine.AddDatabaseDeletedListener(deleted =>
+        {
+            _metrics?.RemoveDatabase(deleted.DatabaseKey);
+            NotifyDatabase(deleted.DatabaseKey);
+        });
+        _restored = engine.AddDatabaseRestoredListener(restored =>
+        {
+            _metrics?.RemoveDatabase(restored.DatabaseKey);
+            NotifyDatabase(restored.DatabaseKey);
+        });
+        _stopping = lifetime.ApplicationStopping.Register(static state => ((QueueService)state!).Stop(), this);
+    }
+
+    public async ValueTask<QueueOutcome> ExecuteAsync(string databaseKey, QueueCommand command, int waitMs, CancellationToken cancellationToken)
+    {
+        var outcome = await ExecuteCoreAsync(databaseKey, command, waitMs, cancellationToken).ConfigureAwait(false);
+        if (outcome is StorageFailure failure && _logger is not null)
+        {
+            LogQueueStorageFailure(_logger, databaseKey, failure.Detail);
+        }
+        _metrics?.Record(databaseKey, command, outcome);
+        return outcome;
+    }
+
+    [LoggerMessage(EventId = 7490, Level = LogLevel.Error, Message = "Queue storage failure on database {DatabaseKey}: {Detail}")]
+    private static partial void LogQueueStorageFailure(ILogger logger, string databaseKey, string detail);
+
+    private async ValueTask<QueueOutcome> ExecuteCoreAsync(string databaseKey, QueueCommand command, int waitMs, CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(databaseKey);
+
+        if (command is ListQueues listCommand)
+        {
+            return await ListQueuesCachedAsync(databaseKey, listCommand, cancellationToken).ConfigureAwait(false);
+        }
+
+        if (command is GetQueueCommand getCommand)
+        {
+            return await GetQueueStatsCachedAsync(databaseKey, getCommand.Queue, cancellationToken).ConfigureAwait(false);
+        }
+
+        if (command is DeleteQueueCommand deleteCommand)
+        {
+            return await DeleteChunkedAsync(databaseKey, deleteCommand, cancellationToken).ConfigureAwait(false);
+        }
+
+        if (command is ReplayQueueCommand { All: true } replayAll)
+        {
+            return await ReplayAllChunkedAsync(databaseKey, replayAll, cancellationToken).ConfigureAwait(false);
+        }
+
+        if (command is PurgeQueueCommand purgeCommand)
+        {
+            return await PurgeChunkedAsync(databaseKey, purgeCommand, cancellationToken).ConfigureAwait(false);
+        }
+
+        if (command is ReceiveQueueCommand { WaitOnly: false } receive)
+        {
+            return waitMs > 0 && !_stopped
+                ? await ReceiveAsync(databaseKey, receive, Math.Min(waitMs, MaxWaitMs), cancellationToken).ConfigureAwait(false)
+                : await ReceiveGroupedAsync(databaseKey, receive, cancellationToken).ConfigureAwait(false);
+        }
+
+        if (command is SettleQueueCommand { Action: "ack" } ack)
+        {
+            return await AckGroupedAsync(databaseKey, ack, cancellationToken).ConfigureAwait(false);
+        }
+
+        if (command is SendQueueCommand send && CanCombine(send, out var bytes))
+        {
+            return await PublishAsync(databaseKey, send, bytes, cancellationToken).ConfigureAwait(false);
+        }
+
+        var statsQueue = MutationQueue(command);
+        var statsToken = statsQueue is not null ? BeginStatsMutation(databaseKey, statsQueue) : default;
+        var statsDone = false;
+        QueueOutcome outcome;
+        try
+        {
+            outcome = await OwnedQueueAsync(databaseKey, command, cancellationToken).ConfigureAwait(false);
+            if (command is ConfigureQueueCommand configured && outcome is QueueStats configuredStats)
+            {
+                if (statsQueue is not null) { EndStatsMutationInvalidate(statsToken); statsDone = true; }
+                NotifyLocal(databaseKey, configured.Queue);
+                return EnrichStats(databaseKey, configuredStats);
+            }
+
+            if (Wakes(command, outcome) is { } queue)
+            {
+                if (statsQueue is not null) { EndStatsMutationInvalidate(statsToken); statsDone = true; }
+                NotifyLocal(databaseKey, queue, WakeCount(command, outcome));
+            }
+            return outcome;
+        }
+        catch
+        {
+            if (statsQueue is not null) { EndStatsMutationInvalidate(statsToken); statsDone = true; }
+            throw;
+        }
+        finally
+        {
+            if (statsQueue is not null && !statsDone) { EndStatsMutationNoChange(statsToken); }
+        }
+    }
+
+    private QueueStats EnrichStats(string databaseKey, QueueStats stats) =>
+        _lastReceivedAt.TryGetValue((databaseKey, stats.Name), out var ms)
+            ? stats with { LastReceivedAt = DateTimeOffset.FromUnixTimeMilliseconds(ms) }
+            : stats;
+
+    private async ValueTask<QueueOutcome> DeleteChunkedAsync(string databaseKey, DeleteQueueCommand command, CancellationToken cancellationToken)
+    {
+        long totalDeleted = 0;
+        while (true)
+        {
+            var statsToken = BeginStatsMutation(databaseKey, command.Queue);
+            var statsDone = false;
+            QueueOutcome outcome;
+            try
+            {
+                outcome = await OwnedQueueAsync(databaseKey, command, cancellationToken).ConfigureAwait(false);
+                if (outcome is not QueueDeleted deleted)
+                {
+                    return outcome;
+                }
+                totalDeleted += deleted.DeletedMessages;
+                if (deleted.DeletedMessages > 0 || deleted.Done)
+                {
+                    EndStatsMutationInvalidate(statsToken);
+                    statsDone = true;
+                }
+                if (deleted.Done)
+                {
+                    InvalidateStats(databaseKey, command.Queue);
+                    _lastReceivedAt.TryRemove((databaseKey, command.Queue), out _);
+                    _statsCache.TryRemove((databaseKey, command.Queue), out _);
+                    NotifyLocal(databaseKey, command.Queue);
+                    return new QueueDeleted(deleted.Name, totalDeleted, Done: true);
+                }
+            }
+            catch
+            {
+                EndStatsMutationInvalidate(statsToken);
+                statsDone = true;
+                throw;
+            }
+            finally
+            {
+                if (!statsDone) { EndStatsMutationNoChange(statsToken); }
+            }
+        }
+    }
+
+    private async ValueTask<QueueOutcome> ReplayAllChunkedAsync(string databaseKey, ReplayQueueCommand command, CancellationToken cancellationToken)
+    {
+        long totalReplayed = 0;
+        long? maxSeq = command.MaxSeq;
+        while (true)
+        {
+            var step = command with { MaxSeq = maxSeq };
+            var statsToken = BeginStatsMutation(databaseKey, command.Queue);
+            var statsDone = false;
+            try
+            {
+                var outcome = await OwnedQueueAsync(databaseKey, step, cancellationToken).ConfigureAwait(false);
+                if (outcome is not QueueReplayed replayed)
+                {
+                    return outcome;
+                }
+                totalReplayed += replayed.Replayed;
+                maxSeq ??= replayed.MaxSeq;
+                if (replayed.Replayed > 0)
+                {
+                    EndStatsMutationInvalidate(statsToken);
+                    statsDone = true;
+                }
+                if (replayed.Done)
+                {
+                    if (totalReplayed > 0)
+                    {
+                        NotifyLocal(databaseKey, command.Queue);
+                    }
+                    return new QueueReplayed(totalReplayed, [], Done: true, MaxSeq: maxSeq ?? 0);
+                }
+            }
+            catch
+            {
+                EndStatsMutationInvalidate(statsToken);
+                statsDone = true;
+                throw;
+            }
+            finally
+            {
+                if (!statsDone) { EndStatsMutationNoChange(statsToken); }
+            }
+        }
+    }
+
+    private async ValueTask<QueueOutcome> PurgeChunkedAsync(string databaseKey, PurgeQueueCommand command, CancellationToken cancellationToken)
+    {
+        long totalPurged = 0;
+        long? maxSeq = command.MaxSeq;
+        while (true)
+        {
+            var step = command with { MaxSeq = maxSeq };
+            var statsToken = BeginStatsMutation(databaseKey, command.Queue);
+            var statsDone = false;
+            try
+            {
+                var outcome = await OwnedQueueAsync(databaseKey, step, cancellationToken).ConfigureAwait(false);
+                if (outcome is not QueuePurged purged)
+                {
+                    return outcome;
+                }
+                totalPurged += purged.Purged;
+                maxSeq ??= purged.MaxSeq;
+                if (purged.Purged > 0)
+                {
+                    EndStatsMutationInvalidate(statsToken);
+                    statsDone = true;
+                }
+                if (purged.Done)
+                {
+                    if (totalPurged > 0)
+                    {
+                        NotifyLocal(databaseKey, command.Queue);
+                    }
+                    return new QueuePurged(totalPurged, Done: true, MaxSeq: maxSeq ?? 0);
+                }
+            }
+            catch
+            {
+                EndStatsMutationInvalidate(statsToken);
+                statsDone = true;
+                throw;
+            }
+            finally
+            {
+                if (!statsDone) { EndStatsMutationNoChange(statsToken); }
+            }
+        }
+    }
+
+    private void RecordLastReceivedAt(string databaseKey, string queue, long nowMs)
+    {
+        var key = (databaseKey, queue);
+        if (!_lastReceivedAt.ContainsKey(key) && _lastReceivedAt.Count >= MaxCachedQueues)
+        {
+            var removed = 0;
+            foreach (var existing in _lastReceivedAt.Keys)
+            {
+                if (_lastReceivedAt.TryRemove(existing, out _) && ++removed >= 64) { break; }
+            }
+        }
+        _lastReceivedAt[key] = nowMs;
+    }
+
+    public void Notify(string databaseKey, string queue)
+    {
+        ArgumentNullException.ThrowIfNull(databaseKey);
+        ArgumentNullException.ThrowIfNull(queue);
+        InvalidateStats(databaseKey, queue);
+        NotifyLocal(databaseKey, queue);
+    }
+
+    private void NotifyLocal(string databaseKey, string queue, int count = int.MaxValue)
+    {
+        if (count <= 0) { return; }
+        if (_signals.TryGetValue((databaseKey, queue), out var signal))
+        {
+            signal.Wake(count);
+        }
+    }
+
+    public void Dispose()
+    {
+        _deleted.Dispose();
+        _restored.Dispose();
+        _stopping.Dispose();
+        Stop();
+    }
+
+    private static string? MutationQueue(QueueCommand command) =>
+        command switch
+        {
+            SendQueueCommand send => send.Queue,
+            SettleQueueCommand settle => settle.Queue,
+            ConfigureQueueCommand configure => configure.Queue,
+            ReplayQueueCommand replay => replay.Queue,
+            DeleteQueueCommand delete => delete.Queue,
+            PurgeQueueCommand purge => purge.Queue,
+            ListQueues or GetQueueCommand or ReceiveQueueCommand or BrowseQueueMessagesCommand or GetQueueMessageCommand => null,
+        };
+
+    private static string? Wakes(QueueCommand command, QueueOutcome outcome) =>
+        command switch
+        {
+            SendQueueCommand send => outcome is QueueSent sent && sent.Messages.Any(static receipt => !receipt.Duplicate) ? send.Queue : null,
+            SettleQueueCommand settle => outcome is QueueMutation ? settle.Queue : null,
+            ConfigureQueueCommand configure => outcome is QueueStats ? configure.Queue : null,
+            ReplayQueueCommand replay => outcome is QueueReplayed { Replayed: > 0 } ? replay.Queue : null,
+            ListQueues or GetQueueCommand or DeleteQueueCommand or ReceiveQueueCommand or BrowseQueueMessagesCommand or GetQueueMessageCommand or PurgeQueueCommand => null,
+        };
+
+    private static int WakeCount(QueueCommand command, QueueOutcome outcome) =>
+        command switch
+        {
+            SendQueueCommand => outcome is QueueSent sent ? sent.Messages.Count(static r => !r.Duplicate) : 0,
+            SettleQueueCommand => 1,
+            ReplayQueueCommand => outcome is QueueReplayed replayed ? (replayed.Replayed > int.MaxValue ? int.MaxValue : (int)replayed.Replayed) : 0,
+            ConfigureQueueCommand or DeleteQueueCommand or ListQueues or GetQueueCommand or ReceiveQueueCommand or BrowseQueueMessagesCommand or GetQueueMessageCommand or PurgeQueueCommand => int.MaxValue,
+        };
+
+    private async ValueTask<QueueOutcome> ReceiveAsync(string databaseKey, ReceiveQueueCommand receive, int waitMs, CancellationToken cancellationToken)
+    {
+        var waiting = Interlocked.Increment(ref _totalWaiters);
+        if (waiting > MaxWaitingReceivers)
+        {
+            Interlocked.Decrement(ref _totalWaiters);
+            return new QueueFailure(503, "queue_waiters_full", "Too many waiting queue receivers on this server. Retry shortly.");
+        }
+
+        var started = _time.GetTimestamp();
+        var budget = TimeSpan.FromMilliseconds(waitMs);
+        var key = (databaseKey, receive.Queue);
+        var signal = Acquire(key);
+        try
+        {
+            while (true)
+            {
+                var generation = signal.Generation;
+                var outcome = await ReceiveGroupedAsync(databaseKey, receive, cancellationToken).ConfigureAwait(false);
+                if (outcome is not QueueReceived { Messages.Count: 0 } empty || _stopped)
+                {
+                    return outcome;
+                }
+
+                if (empty.DeadLettered > 0 || empty.LeasesExpired > 0)
+                {
+                    _metrics?.Record(databaseKey, receive, empty);
+                }
+
+                var remaining = budget - _time.GetElapsedTime(started);
+                if (remaining <= TimeSpan.Zero)
+                {
+                    return empty;
+                }
+
+                if (empty.MoreReady)
+                {
+                    await Task.Yield();
+                    continue;
+                }
+
+                if (empty.NextDueAt is { } due)
+                {
+                    var untilDue = due - _time.GetUtcNow();
+                    var dueWait = untilDue > TimeSpan.Zero ? untilDue + DueSlack : PastDueRecheck;
+                    remaining = dueWait < remaining ? dueWait : remaining;
+                }
+
+                var woken = await signal.WaitAsync(generation, remaining, _time, cancellationToken).ConfigureAwait(false);
+                _ = woken;
+            }
+        }
+        finally
+        {
+            Release(key, signal);
+            Interlocked.Decrement(ref _totalWaiters);
+        }
+    }
+
+    private QueueSignal Acquire((string DatabaseKey, string Queue) key)
+    {
+        while (true)
+        {
+            var signal = _signals.GetOrAdd(key, static _ => new QueueSignal());
+            if (signal.TryEnter())
+            {
+                return signal;
+            }
+        }
+    }
+
+    private void Release((string DatabaseKey, string Queue) key, QueueSignal signal)
+    {
+        if (signal.Leave())
+        {
+            _signals.TryRemove(new KeyValuePair<(string DatabaseKey, string Queue), QueueSignal>(key, signal));
+        }
+    }
+
+    private void NotifyDatabase(string databaseKey)
+    {
+        foreach (var key in _lastReceivedAt.Keys)
+        {
+            if (string.Equals(key.DatabaseKey, databaseKey, StringComparison.Ordinal))
+            {
+                _lastReceivedAt.TryRemove(key, out _);
+            }
+        }
+        InvalidateDatabaseStats(databaseKey);
+        foreach (var (key, signal) in _signals)
+        {
+            if (string.Equals(key.DatabaseKey, databaseKey, StringComparison.Ordinal))
+            {
+                signal.Wake(int.MaxValue);
+            }
+        }
+    }
+
+    private void Stop()
+    {
+        _stopped = true;
+        foreach (var signal in _signals.Values)
+        {
+            signal.Wake(int.MaxValue);
+        }
+    }
+
+    private sealed class QueueSignal
+    {
+        private readonly Lock _gate = new();
+        private readonly LinkedList<TaskCompletionSource<bool>> _queue = new();
+        private long _generation;
+        private int _refs;
+        private bool _retired;
+
+        public long Generation
+        {
+            get
+            {
+                lock (_gate)
+                {
+                    return _generation;
+                }
+            }
+        }
+
+        public bool TryEnter()
+        {
+            lock (_gate)
+            {
+                if (_retired)
+                {
+                    return false;
+                }
+
+                _refs++;
+                return true;
+            }
+        }
+
+        public bool Leave()
+        {
+            lock (_gate)
+            {
+                _refs--;
+                if (_refs > 0)
+                {
+                    return false;
+                }
+
+                _retired = true;
+                return true;
+            }
+        }
+
+        public async Task<bool> WaitAsync(long observedGeneration, TimeSpan timeout, TimeProvider time, CancellationToken cancellationToken)
+        {
+            TaskCompletionSource<bool> tcs;
+            LinkedListNode<TaskCompletionSource<bool>> node;
+            lock (_gate)
+            {
+                if (_generation != observedGeneration)
+                {
+                    return true;
+                }
+
+                tcs = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+                node = _queue.AddLast(tcs);
+            }
+
+            var passBaton = false;
+            try
+            {
+                await tcs.Task.WaitAsync(timeout, time, cancellationToken).ConfigureAwait(false);
+                return true;
+            }
+            catch (TimeoutException)
+            {
+                passBaton = RemoveOrFlagPass(node, tcs);
+                return false;
+            }
+            catch (OperationCanceledException)
+            {
+                passBaton = RemoveOrFlagPass(node, tcs);
+                throw;
+            }
+            finally
+            {
+                if (passBaton)
+                {
+                    Wake(1);
+                }
+            }
+        }
+
+        private bool RemoveOrFlagPass(LinkedListNode<TaskCompletionSource<bool>> node, TaskCompletionSource<bool> tcs)
+        {
+            lock (_gate)
+            {
+                if (node.List is not null)
+                {
+                    _queue.Remove(node);
+                    return false;
+                }
+                return tcs.Task.IsCompletedSuccessfully;
+            }
+        }
+
+        public void Wake(int count)
+        {
+            if (count <= 0)
+            {
+                return;
+            }
+
+            List<TaskCompletionSource<bool>>? toWake = null;
+            TaskCompletionSource<bool>? single = null;
+            lock (_gate)
+            {
+                _generation++;
+                while (count > 0 && _queue.First is { } first)
+                {
+                    _queue.RemoveFirst();
+                    if (single is null && toWake is null)
+                    {
+                        single = first.Value;
+                    }
+                    else
+                    {
+                        toWake ??= new List<TaskCompletionSource<bool>>(4) { single! };
+                        single = null;
+                        toWake.Add(first.Value);
+                    }
+                    count--;
+                }
+            }
+
+            if (single is not null)
+            {
+                single.TrySetResult(true);
+            }
+            else if (toWake is not null)
+            {
+                for (var i = 0; i < toWake.Count; i++)
+                {
+                    toWake[i].TrySetResult(true);
+                }
+            }
+        }
+    }
+}

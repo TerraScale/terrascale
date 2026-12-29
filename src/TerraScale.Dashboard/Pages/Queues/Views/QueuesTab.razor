@@ -1,0 +1,23 @@
+@using TerraScale.Dashboard.Pages.Queues.Models
+
+<ConsolePage data-tab="queues" data-range="@Model.Query.Range" data-refine-scope>
+    <div class="ts-q-root" id="queues-page" data-stream-url="@StreamUrl" data-signals__ifmissing="{_qFilter: '', _qStatus: 'all', _qMsgFilter: ''}">
+        <div id="queues-stale-slot"></div>
+        @if (Model.Content is QueueDetailContent detail)
+        {
+            <QueueDetailPage Model="@Model" Data="@detail" />
+        }
+        else if (Model.Content is ProjectQueuesContent project)
+        {
+            <ProjectQueuesPage Model="@Model" Data="@project" />
+        }
+        <QueuesDialogs Model="@Model" />
+    </div>
+</ConsolePage>
+
+@code {
+    [Parameter, EditorRequired]
+    public QueuesTabModel Model { get; set; } = default!;
+
+    private string StreamUrl => QueuesRoutes.StreamUrl(Model.ProjectId, Model.Query);
+}

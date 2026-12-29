@@ -106,13 +106,14 @@ public sealed partial class SystemStore
     }
 
     public async ValueTask<ApiKeyCreateOutcome> CreateApiKeyAsync(string projectId, string name, CancellationToken cancellationToken) =>
-        await CreateApiKeyAsync(projectId, new CreateApiKeyRequest(name), null, limitsEnforceable: false, cancellationToken);
+        await CreateApiKeyAsync(projectId, new CreateApiKeyRequest(name), null, limitsEnforceable: false, functions: false, cancellationToken);
 
     public async ValueTask<ApiKeyCreateOutcome> CreateApiKeyAsync(
         string projectId,
         CreateApiKeyRequest request,
         CredentialAuthor? createdBy,
         bool limitsEnforceable,
+        bool functions,
         CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(request);
@@ -122,7 +123,7 @@ public sealed partial class SystemStore
             return new SystemValidation($"API key name must be between 1 and {MaxApiKeyNameLength} printable characters.");
         }
 
-        var scopes = ApiKeyScopePolicy.Parse(request.Scopes);
+        var scopes = ApiKeyScopePolicy.Parse(request.Scopes, functions);
         return scopes switch
         {
             ApiKeyScopesParsed parsed => ApiKeyTenantAccess.Parse(request.Tenants, parsed.Scopes) switch

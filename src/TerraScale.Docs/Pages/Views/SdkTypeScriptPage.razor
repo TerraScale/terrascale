@@ -523,6 +523,9 @@
 <CodeSnippet Language="TypeScript" Title="Process one order" Code="@SdkTypeScriptSnippets.ConsumeQueue" Id="sdk-typescript-consume-queue" />
 
 <DocsHeadingAnchor Level="2" Id="realtime" Text="Realtime" />
+<p>The SDK source includes <DocsLink Href="/docs/queues">queues</DocsLink>. For release 0.1.0 use the HTTP examples in that guide.</p>
+<p><code>db.queue(name)</code> sends work to the same native queue as the HTTP API and hosted workers. <code>createJobQueue</code> from <code>@@terrascale/sdk/jobs</code> stores jobs separately for a <DocsLink Href="/docs/apps#scheduled-jobs">backend worker</DocsLink>.</p>
+<CodeSnippet Language="TypeScript" Title="Queue a job" Code="@MessagingSnippets.TypeScript" Id="sdk-typescript-messaging" />
 <p>For raw insert, update and delete feeds, <code>subscribe()</code> opens a <DocsLink Href="/docs/realtime#raw-change-streams">raw change stream</DocsLink> at three scopes with automatic <code>Last-Event-ID</code> resume:</p>
 <ApiParameterTable Caption="Change stream scopes" Headers="@StreamScopeHeaders">
     <tr><td><code>collection.subscribe(options)</code></td><td>One collection</td><td><code>afterSeq</code>, <code>lastEventId</code></td></tr>
