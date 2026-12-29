@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:collection';
 import 'dart:math' as math;
 
 import 'errors.dart';
@@ -83,11 +84,16 @@ final class QueueConsumeSummary {
   final int leaseLost;
 }
 
-const int _minBackoffMs = 250;
-const int _maxBackoffMs = 30000;
+const int _minBackoffMs = 100;
+const int _maxBackoffMs = 5000;
 const int _maxRetryDelayMs = 300000;
-const int _extendRetryMs = 2000;
+const int _extendRetryMs = 1000;
 const int _minExtendDelayMs = 500;
+const int _ackMaxInFlight = 4;
+const int _ackBatchThreshold = 100;
+const int _maxReceivers = 4;
+const int _maxAhead = 500;
+const int _aheadTimeMicros = 500000;
 
 int _defaultRetryDelayMs(int attempt) {
   final shift = (attempt - 1).clamp(0, 16);
@@ -106,12 +112,13 @@ String _truncateError(Object cause) {
   return text.length > maxQueueErrorLength ? text.substring(0, maxQueueErrorLength) : text;
 }
 
-int _computeExtendDelayMs(String expiresAt, int fallbackVisibilitySeconds) {
+int _computeNextExtendAtMs(String expiresAt, int fallbackVisibilitySeconds) {
+  final now = DateTime.now().millisecondsSinceEpoch;
   final parsed = DateTime.tryParse(expiresAt);
   final remaining = parsed == null
       ? fallbackVisibilitySeconds * 1000
-      : parsed.toUtc().difference(DateTime.now().toUtc()).inMilliseconds;
-  return math.max(_minExtendDelayMs, remaining ~/ 2);
+      : parsed.toUtc().millisecondsSinceEpoch - now;
+  return now + math.max(_minExtendDelayMs, remaining ~/ 2);
 }
 
 final class _Counters {
@@ -122,69 +129,203 @@ final class _Counters {
   int leaseLost = 0;
 }
 
-final class _AckBatcher<T> {
-  _AckBatcher({
+final class _ActiveLease {
+  _ActiveLease({
+    required this.id,
+    required this.lease,
+    required this.nextExtendAtMs,
+  });
+
+  final String id;
+  final String lease;
+  int nextExtendAtMs;
+  bool extending = false;
+  bool done = false;
+  bool lost = false;
+}
+
+final class _QueuedItem<T> {
+  const _QueuedItem(this.message, this.lease);
+
+  final QueueMessage<T> message;
+  final _ActiveLease? lease;
+}
+
+final class _LeaseExtender<T> {
+  _LeaseExtender({
     required this.queue,
-    required this.concurrency,
+    required this.visibilitySeconds,
+    required this.fallbackVisibility,
     required this.counters,
     required this.onError,
   });
 
   final QueueHandle<T> queue;
-  final int concurrency;
+  final int? visibilitySeconds;
+  final int fallbackVisibility;
   final _Counters counters;
   final void Function(TerraScaleError error)? onError;
-  final List<QueueLeaseRef> _pending = <QueueLeaseRef>[];
-  Completer<void>? _flushLoop;
-  bool _closed = false;
+  final Map<String, _ActiveLease> _leases = <String, _ActiveLease>{};
+  Timer? _timer;
+  bool _stopped = false;
 
-  void enqueue(QueueLeaseRef ref, {required bool hasOtherInFlight}) {
-    _pending.add(ref);
-    if (_flushLoop == null) {
-      _flushLoop = Completer<void>();
-      unawaited(_run(yieldOnce: concurrency > 1 && !_closed && hasOtherInFlight && _pending.length < maxQueueBatch));
+  _ActiveLease register(String id, String lease, String expiresAt) {
+    final nextAt = _computeNextExtendAtMs(expiresAt, fallbackVisibility);
+    final active = _ActiveLease(id: id, lease: lease, nextExtendAtMs: nextAt);
+    _leases[id] = active;
+    _reschedule();
+    return active;
+  }
+
+  void unregister(_ActiveLease active) {
+    active.done = true;
+    _leases.remove(active.id);
+    if (_leases.isEmpty) {
+      _timer?.cancel();
+      _timer = null;
     }
+  }
+
+  void stop() {
+    _stopped = true;
+    _timer?.cancel();
+    _timer = null;
+    _leases.clear();
+  }
+
+  void _reschedule() {
+    if (_stopped || _leases.isEmpty) {
+      return;
+    }
+    final now = DateTime.now().millisecondsSinceEpoch;
+    var earliest = 1 << 62;
+    for (final active in _leases.values) {
+      if (active.done || active.lost || active.extending) {
+        continue;
+      }
+      if (active.nextExtendAtMs < earliest) {
+        earliest = active.nextExtendAtMs;
+      }
+    }
+    if (earliest == 1 << 62) {
+      return;
+    }
+    final delayMs = (earliest - now).clamp(50, 1000);
+    _timer?.cancel();
+    _timer = Timer(Duration(milliseconds: delayMs), _tick);
+  }
+
+  void _tick() {
+    _timer = null;
+    if (_stopped || _leases.isEmpty) {
+      return;
+    }
+    final now = DateTime.now().millisecondsSinceEpoch;
+    final due = <_ActiveLease>[];
+    for (final active in _leases.values) {
+      if (!active.done && !active.lost && !active.extending && active.nextExtendAtMs <= now) {
+        active.extending = true;
+        due.add(active);
+      }
+    }
+    for (final active in due) {
+      unawaited(_extendOne(active));
+    }
+    _reschedule();
+  }
+
+  Future<void> _extendOne(_ActiveLease active) async {
+    try {
+      final extended = await queue.extend(
+        active.id,
+        active.lease,
+        options: visibilitySeconds == null
+            ? null
+            : QueueExtendOptions(visibilitySeconds: visibilitySeconds),
+      );
+      if (!active.done && !_stopped) {
+        final next = extended.expiresAt ??
+            DateTime.now().toUtc().add(Duration(seconds: fallbackVisibility)).toIso8601String();
+        active.nextExtendAtMs = _computeNextExtendAtMs(next, fallbackVisibility);
+      }
+    } on TerraScaleError catch (error) {
+      if (error.code == queueCodeLeaseLost) {
+        if (!active.lost) {
+          active.lost = true;
+          counters.leaseLost++;
+        }
+        _leases.remove(active.id);
+      } else if (!active.done && !_stopped) {
+        onError?.call(error);
+        active.nextExtendAtMs = DateTime.now().millisecondsSinceEpoch + _extendRetryMs;
+      }
+    } finally {
+      active.extending = false;
+      if (!_stopped) {
+        _reschedule();
+      }
+    }
+  }
+}
+
+final class _AckBatcher<T> {
+  _AckBatcher({
+    required this.queue,
+    required this.counters,
+    required this.onError,
+  });
+
+  final QueueHandle<T> queue;
+  final _Counters counters;
+  final void Function(TerraScaleError error)? onError;
+  final Queue<QueueLeaseRef> _pending = Queue<QueueLeaseRef>();
+  int _inFlight = 0;
+  bool _closing = false;
+  Completer<void>? _idleCompleter;
+
+  void enqueue(QueueLeaseRef ref) {
+    _pending.addLast(ref);
+    _pump();
   }
 
   Future<void> flushAndClose() async {
-    _closed = true;
-    final active = _flushLoop;
-    if (active != null) {
-      await active.future;
-    }
-    if (_pending.isNotEmpty) {
-      await _drain();
+    _closing = true;
+    _pump();
+    while (_inFlight > 0 || _pending.isNotEmpty) {
+      final completer = _idleCompleter ??= Completer<void>();
+      await completer.future;
     }
   }
 
-  Future<void> _run({required bool yieldOnce}) async {
-    try {
-      if (yieldOnce) {
-        await Future<void>.value();
-      }
-      await _drain();
-    } finally {
-      final done = _flushLoop;
-      _flushLoop = null;
-      done?.complete();
-    }
-  }
-
-  Future<void> _drain() async {
-    while (_pending.isNotEmpty) {
+  void _pump() {
+    while (_pending.isNotEmpty &&
+        (_inFlight == 0 ||
+            (_inFlight < _ackMaxInFlight && (_closing || _pending.length >= _ackBatchThreshold)))) {
       final count = math.min(_pending.length, maxQueueBatch);
-      final batch = _pending.sublist(0, count);
-      _pending.removeRange(0, count);
-      try {
-        final result = await queue.ackBatch(batch);
-        counters.acknowledged += result.acknowledged;
-        counters.leaseLost += result.lost.length;
-      } on TerraScaleError catch (error) {
-        if (error.code == queueCodeLeaseLost) {
-          counters.leaseLost += batch.length;
-        } else {
-          onError?.call(error);
-        }
+      final batch = List<QueueLeaseRef>.generate(count, (_) => _pending.removeFirst(), growable: false);
+      _inFlight++;
+      unawaited(_sendBatch(batch));
+    }
+  }
+
+  Future<void> _sendBatch(List<QueueLeaseRef> batch) async {
+    try {
+      final result = await queue.ackBatch(batch);
+      counters.acknowledged += result.acknowledged;
+      counters.leaseLost += result.lost.length;
+    } on TerraScaleError catch (error) {
+      if (error.code == queueCodeLeaseLost) {
+        counters.leaseLost += batch.length;
+      } else {
+        onError?.call(error);
+      }
+    } finally {
+      _inFlight--;
+      _pump();
+      if (_inFlight == 0 && _pending.isEmpty) {
+        final idle = _idleCompleter;
+        _idleCompleter = null;
+        idle?.complete();
       }
     }
   }
@@ -215,52 +356,26 @@ Future<bool> _sleepCancellable(int delayMs, QueueCancelToken? cancelToken) async
   return done.future;
 }
 
-Future<List<QueueMessage<T>>?> _receiveCancellable<T>(
-  QueueHandle<T> queue,
-  QueueReceiveOptions receiveOptions,
-  QueueCancelToken? cancelToken,
-) async {
-  if (cancelToken == null) {
-    return queue.receive(options: receiveOptions);
-  }
-  if (cancelToken.isCancelled) {
-    return null;
-  }
-  final receiveFuture = queue.receive(options: receiveOptions);
-  var wonCancel = false;
-  final winner = await Future.any<Object?>(<Future<Object?>>[
-    receiveFuture.then<Object?>((messages) => messages),
-    cancelToken.onCancel.then<Object?>((_) {
-      wonCancel = true;
-      return null;
-    }),
-  ]);
-  if (wonCancel || cancelToken.isCancelled) {
-    if (winner is List<QueueMessage<T>> && winner.isNotEmpty) {
-      unawaited(_releaseMessages(queue, winner));
-    } else if (wonCancel) {
-      unawaited(
-        receiveFuture.then<void>(
-          (messages) {
-            if (messages.isNotEmpty) {
-              unawaited(_releaseMessages(queue, messages));
-            }
-          },
-          onError: (_) {},
-        ),
-      );
-    }
-    return null;
-  }
-  return winner as List<QueueMessage<T>>?;
-}
-
 Future<void> _releaseMessages<T>(QueueHandle<T> queue, List<QueueMessage<T>> messages) async {
-  for (final msg in messages) {
-    try {
-      await queue.retry(msg.id, msg.lease, options: const QueueRetryOptions(delayMs: 0));
-    } catch (_) {}
+  if (messages.isEmpty) {
+    return;
   }
+  var next = 0;
+  final workers = math.min(4, messages.length);
+  await Future.wait<void>(
+    List<Future<void>>.generate(workers, (_) async {
+      while (true) {
+        final i = next++;
+        if (i >= messages.length) {
+          return;
+        }
+        final msg = messages[i];
+        try {
+          await queue.retry(msg.id, msg.lease, options: const QueueRetryOptions(delayMs: 0));
+        } catch (_) {}
+      }
+    }),
+  );
 }
 
 Future<QueueConsumeSummary> consumeQueue<T>(
@@ -268,7 +383,9 @@ Future<QueueConsumeSummary> consumeQueue<T>(
   QueueHandler<T> handler,
   QueueConsumeOptions options,
 ) async {
-  requireQueueIntInRange('concurrency', options.concurrency, 1, maxQueueReceive);
+  if (options.concurrency < 1) {
+    throw queueInvalid('concurrency must be at least 1.');
+  }
   requireQueueIntInRange('waitMs', options.waitMs, 0, maxQueueWaitMs);
   requireQueueIntInRange(
     'visibilitySeconds',
@@ -285,184 +402,370 @@ Future<QueueConsumeSummary> consumeQueue<T>(
   final waitMs = options.waitMs;
   final cancelToken = options.cancelToken;
   final fallbackVisibility = options.visibilitySeconds ?? defaultQueueVisibilitySeconds;
+  final int base = concurrency + math.min<int>(concurrency, maxQueueReceive);
+  final int ceiling = math.max<int>(base, _maxAhead);
+
   final counters = _Counters();
   final running = <Future<void>>{};
+  final readyBuffer = Queue<_QueuedItem<T>>();
   final ackBatcher = _AckBatcher<T>(
     queue: queue,
-    concurrency: concurrency,
     counters: counters,
     onError: options.onError,
   );
+  final leaseExtender = options.autoExtend
+      ? _LeaseExtender<T>(
+          queue: queue,
+          visibilitySeconds: options.visibilitySeconds,
+          fallbackVisibility: fallbackVisibility,
+          counters: counters,
+          onError: options.onError,
+        )
+      : null;
 
-  var backoffMs = _minBackoffMs;
+  var requested = 0;
+  var stopFetching = false;
+  var cancelled = false;
+  var backlog = false;
+  var handlerMicros = 0;
   TerraScaleError? fatalError;
+  Completer<void>? mainWake;
+  final extraWake = Queue<Completer<void>>();
+  final pendingReleases = <Future<void>>[];
+  Completer<void>? drainComplete;
 
-  Future<void> processMessage(QueueMessage<T> message) async {
-    var stoppedExtend = false;
-    var leaseLost = false;
-    Timer? extendTimer;
-
-    void scheduleExtend(String expiresAt) {
-      if (!options.autoExtend || stoppedExtend) {
-        return;
-      }
-      final delayMs = _computeExtendDelayMs(expiresAt, fallbackVisibility);
-      extendTimer = Timer(Duration(milliseconds: delayMs), () {
-        unawaited(() async {
-          if (stoppedExtend) {
-            return;
-          }
-          try {
-            final extended = await queue.extend(
-              message.id,
-              message.lease,
-              options: options.visibilitySeconds == null
-                  ? null
-                  : QueueExtendOptions(visibilitySeconds: options.visibilitySeconds),
-            );
-            if (stoppedExtend) {
-              return;
-            }
-            scheduleExtend(
-              extended.expiresAt ??
-                  DateTime.now().toUtc().add(Duration(milliseconds: delayMs * 2)).toIso8601String(),
-            );
-          } on TerraScaleError catch (error) {
-            if (stoppedExtend) {
-              return;
-            }
-            if (error.code == queueCodeLeaseLost) {
-              leaseLost = true;
-              stoppedExtend = true;
-              counters.leaseLost++;
-            } else {
-              options.onError?.call(error);
-              scheduleExtend(
-                DateTime.now().toUtc().add(const Duration(milliseconds: _extendRetryMs)).toIso8601String(),
-              );
-            }
-          }
-        }());
-      });
+  void wakeMain() {
+    final w = mainWake;
+    if (w != null && !w.isCompleted) {
+      mainWake = null;
+      w.complete();
     }
-
-    scheduleExtend(message.expiresAt);
-    QueueDecision? decision;
-    Object? thrown;
-    try {
-      decision = await handler(message);
-    } catch (cause) {
-      thrown = cause;
-    } finally {
-      stoppedExtend = true;
-      extendTimer?.cancel();
-    }
-
-    if (leaseLost) {
-      return;
-    }
-
-    if (thrown != null) {
-      counters.failed++;
-      options.onHandlerError?.call(thrown, message.id);
-      final retryDelay = _retryDelayFor(options, message.attempt, thrown);
-      try {
-        await queue.retry(
-          message.id,
-          message.lease,
-          options: QueueRetryOptions(
-            delayMs: retryDelay > 0 ? retryDelay : null,
-            error: _truncateError(thrown),
-          ),
-        );
-        counters.retried++;
-      } on TerraScaleError catch (error) {
-        if (error.code == queueCodeLeaseLost) {
-          counters.leaseLost++;
-        } else {
-          options.onError?.call(error);
-        }
-      }
-      return;
-    }
-
-    if (decision is QueueRetryDecision) {
-      try {
-        await queue.retry(
-          message.id,
-          message.lease,
-          options: QueueRetryOptions(
-            delayMs: decision.delayMs > 0 ? decision.delayMs : null,
-          ),
-        );
-        counters.retried++;
-      } on TerraScaleError catch (error) {
-        if (error.code == queueCodeLeaseLost) {
-          counters.leaseLost++;
-        } else {
-          options.onError?.call(error);
-        }
-      }
-      return;
-    }
-
-    ackBatcher.enqueue(message.ref, hasOtherInFlight: running.length > 1);
   }
 
-  while ((cancelToken == null || !cancelToken.isCancelled) &&
-      (maxMessages == null || counters.received < maxMessages)) {
-    if (running.length >= concurrency) {
-      await Future.any<void>(running);
-      continue;
-    }
-    final remaining = maxMessages == null ? concurrency : maxMessages - counters.received;
-    final room = math.min(concurrency - running.length, remaining);
-    final List<QueueMessage<T>>? messages;
-    try {
-      messages = await _receiveCancellable<T>(
-        queue,
-        QueueReceiveOptions(
-          limit: room,
-          waitMs: waitMs,
-          visibilitySeconds: options.visibilitySeconds,
-        ),
-        cancelToken,
-      );
-    } on TerraScaleError catch (error) {
-      if (error.kind == TerraScaleErrorKind.aborted || cancelToken?.isCancelled == true) {
-        break;
+  void wakeAll() {
+    wakeMain();
+    while (extraWake.isNotEmpty) {
+      final w = extraWake.removeFirst();
+      if (!w.isCompleted) {
+        w.complete();
       }
-      if (!error.isRetryable) {
-        fatalError = error;
-        break;
-      }
-      options.onError?.call(error);
-      final wait = math.max(backoffMs, (error.retryAfterSeconds ?? 0) * 1000);
-      backoffMs = math.min(_maxBackoffMs, backoffMs * 2);
-      if (!await _sleepCancellable(wait, cancelToken)) {
-        break;
-      }
-      continue;
     }
-    if (messages == null) {
-      break;
+  }
+
+  void wakeReceivers() {
+    wakeMain();
+    if (backlog && extraWake.isNotEmpty) {
+      final w = extraWake.removeFirst();
+      if (!w.isCompleted) {
+        w.complete();
+      }
     }
-    backoffMs = _minBackoffMs;
-    for (final message in messages) {
-      counters.received++;
+  }
+
+  int capacity() {
+    if (handlerMicros <= 0 || ceiling == base) {
+      return base;
+    }
+    final ahead = (concurrency * _aheadTimeMicros) ~/ handlerMicros;
+    if (ahead < base) {
+      return base;
+    }
+    return ahead > ceiling ? ceiling : ahead;
+  }
+
+  void observeHandler(int spentMicros) {
+    final sample = spentMicros < 1 ? 1 : spentMicros;
+    if (handlerMicros <= 0) {
+      handlerMicros = sample;
+    } else if (sample < handlerMicros) {
+      final next = handlerMicros - ((handlerMicros - sample) ~/ 8);
+      handlerMicros = next < 1 ? 1 : next;
+    } else {
+      handlerMicros = handlerMicros + ((sample - handlerMicros + 1) ~/ 2);
+    }
+  }
+
+  int reserveSlots() {
+    final held = requested + readyBuffer.length + running.length;
+    final cap = capacity();
+    var take = math.min(maxQueueReceive, cap - held);
+    if (maxMessages != null) {
+      final remaining = maxMessages - (counters.received + requested);
+      if (remaining < take) {
+        take = remaining;
+      }
+    }
+    if (take <= 0) {
+      return 0;
+    }
+    if (held > 0 && maxMessages == null && take < math.min(maxQueueReceive, (cap + 1) ~/ 2)) {
+      return 0;
+    }
+    if (held > 0 && maxMessages != null) {
+      final remaining = maxMessages - (counters.received + requested);
+      if (remaining >= math.min(maxQueueReceive, (cap + 1) ~/ 2) &&
+          take < math.min(maxQueueReceive, (cap + 1) ~/ 2)) {
+        return 0;
+      }
+    }
+    requested += take;
+    return take;
+  }
+
+  void dispatchReady() {
+    while (!cancelled && running.length < concurrency && readyBuffer.isNotEmpty) {
+      final item = readyBuffer.removeFirst();
+      final message = item.message;
+      final activeLease = item.lease;
+      if (activeLease != null && activeLease.lost) {
+        leaseExtender?.unregister(activeLease);
+        continue;
+      }
       late final Future<void> task;
-      task = processMessage(message).whenComplete(() {
+      task = () async {
+        final sw = Stopwatch()..start();
+        QueueDecision? decision;
+        Object? thrown;
+        try {
+          decision = await handler(message);
+        } catch (cause) {
+          thrown = cause;
+        } finally {
+          sw.stop();
+          observeHandler(sw.elapsedMicroseconds);
+          if (activeLease != null) {
+            leaseExtender?.unregister(activeLease);
+          }
+        }
+
+        if (activeLease != null && activeLease.lost) {
+          return;
+        }
+
+        if (thrown != null) {
+          counters.failed++;
+          options.onHandlerError?.call(thrown, message.id);
+          final retryDelay = _retryDelayFor(options, message.attempt, thrown);
+          try {
+            await queue.retry(
+              message.id,
+              message.lease,
+              options: QueueRetryOptions(
+                delayMs: retryDelay > 0 ? retryDelay : null,
+                error: _truncateError(thrown),
+              ),
+            );
+            counters.retried++;
+          } on TerraScaleError catch (error) {
+            if (error.code == queueCodeLeaseLost) {
+              if (activeLease == null || !activeLease.lost) {
+                if (activeLease != null) {
+                  activeLease.lost = true;
+                }
+                counters.leaseLost++;
+              }
+            } else {
+              options.onError?.call(error);
+            }
+          }
+          return;
+        }
+
+        if (decision is QueueRetryDecision) {
+          try {
+            await queue.retry(
+              message.id,
+              message.lease,
+              options: QueueRetryOptions(
+                delayMs: decision.delayMs > 0 ? decision.delayMs : null,
+              ),
+            );
+            counters.retried++;
+          } on TerraScaleError catch (error) {
+            if (error.code == queueCodeLeaseLost) {
+              if (activeLease == null || !activeLease.lost) {
+                if (activeLease != null) {
+                  activeLease.lost = true;
+                }
+                counters.leaseLost++;
+              }
+            } else {
+              options.onError?.call(error);
+            }
+          }
+          return;
+        }
+
+        ackBatcher.enqueue(message.ref);
+      }()
+          .whenComplete(() {
         running.remove(task);
+        dispatchReady();
+        wakeReceivers();
+        if (stopFetching && readyBuffer.isEmpty && running.isEmpty) {
+          final done = drainComplete;
+          if (done != null && !done.isCompleted) {
+            drainComplete = null;
+            done.complete();
+          }
+        }
       });
       running.add(task);
     }
   }
 
+  final cancelDone = Completer<void>();
+  if (cancelToken != null) {
+    unawaited(
+      cancelToken.onCancel.then((_) {
+        stopFetching = true;
+        cancelled = true;
+        if (!cancelDone.isCompleted) {
+          cancelDone.complete();
+        }
+        wakeAll();
+      }),
+    );
+  }
+
+  Future<void> receiverLoop({required bool extra}) async {
+    var failures = 0;
+    final recvWait = extra ? 0 : waitMs;
+    while (!stopFetching && (cancelToken == null || !cancelToken.isCancelled)) {
+      if (maxMessages != null && counters.received >= maxMessages) {
+        stopFetching = true;
+        wakeAll();
+        return;
+      }
+      final reqLimit = (!extra || backlog) ? reserveSlots() : 0;
+      if (reqLimit <= 0) {
+        if (extra) {
+          final w = Completer<void>();
+          extraWake.addLast(w);
+          await w.future;
+        } else {
+          final w = mainWake ??= Completer<void>();
+          await w.future;
+        }
+        continue;
+      }
+      List<QueueMessage<T>> messages;
+      try {
+        final future = queue.receive(
+          options: QueueReceiveOptions(
+            limit: reqLimit,
+            waitMs: recvWait,
+            visibilitySeconds: options.visibilitySeconds,
+          ),
+        );
+        if (cancelToken != null) {
+          final won = await Future.any<Object?>(<Future<Object?>>[
+            future.then<Object?>((m) => m),
+            cancelDone.future.then<Object?>((_) => null),
+          ]);
+          if (won == null || cancelled || cancelToken.isCancelled) {
+            requested -= reqLimit;
+            if (won is List<QueueMessage<T>> && won.isNotEmpty) {
+              pendingReleases.add(_releaseMessages(queue, won));
+            } else if (won == null) {
+              final lateRelease = future.then<void>(
+                (lateMessages) async {
+                  if (lateMessages.isNotEmpty) {
+                    await _releaseMessages(queue, lateMessages);
+                  }
+                },
+                onError: (_) {},
+              );
+              pendingReleases.add(lateRelease);
+            }
+            wakeAll();
+            return;
+          }
+          messages = won as List<QueueMessage<T>>;
+        } else {
+          messages = await future;
+        }
+      } on TerraScaleError catch (error) {
+        requested -= reqLimit;
+        if (error.kind == TerraScaleErrorKind.aborted || cancelToken?.isCancelled == true) {
+          wakeAll();
+          return;
+        }
+        if (!error.isRetryable) {
+          fatalError ??= error;
+          stopFetching = true;
+          cancelled = true;
+          wakeAll();
+          return;
+        }
+        options.onError?.call(error);
+        failures++;
+        final backoff = math.min(_maxBackoffMs, _minBackoffMs << math.min(failures, 6));
+        final wait = math.max(backoff, (error.retryAfterSeconds ?? 0) * 1000);
+        if (!await _sleepCancellable(wait, cancelToken)) {
+          wakeAll();
+          return;
+        }
+        continue;
+      }
+      requested -= reqLimit;
+      failures = 0;
+      backlog = messages.length == reqLimit;
+      if (cancelled || cancelToken?.isCancelled == true) {
+        if (messages.isNotEmpty) {
+          pendingReleases.add(_releaseMessages(queue, messages));
+        }
+        wakeAll();
+        return;
+      }
+      if (messages.isNotEmpty) {
+        counters.received += messages.length;
+        for (final msg in messages) {
+          final active = leaseExtender?.register(msg.id, msg.lease, msg.expiresAt);
+          readyBuffer.addLast(_QueuedItem<T>(msg, active));
+        }
+        dispatchReady();
+        if (maxMessages != null && counters.received >= maxMessages) {
+          stopFetching = true;
+          wakeAll();
+          return;
+        }
+      }
+      wakeReceivers();
+    }
+  }
+
+  await Future.wait<void>(
+    List<Future<void>>.generate(_maxReceivers, (i) => receiverLoop(extra: i > 0)),
+  );
+  stopFetching = true;
+  if (!cancelled && (readyBuffer.isNotEmpty || running.isNotEmpty)) {
+    dispatchReady();
+    while (!cancelled && (readyBuffer.isNotEmpty || running.isNotEmpty)) {
+      final done = drainComplete ??= Completer<void>();
+      await done.future;
+    }
+  }
+  if (readyBuffer.isNotEmpty) {
+    final leftover = <QueueMessage<T>>[];
+    while (readyBuffer.isNotEmpty) {
+      final item = readyBuffer.removeFirst();
+      if (item.lease != null) {
+        leaseExtender?.unregister(item.lease!);
+      }
+      leftover.add(item.message);
+    }
+    pendingReleases.add(_releaseMessages(queue, leftover));
+  }
   await Future.wait<void>(running.toList(growable: false));
+  leaseExtender?.stop();
   await ackBatcher.flushAndClose();
+  if (pendingReleases.isNotEmpty) {
+    await Future.wait<void>(pendingReleases);
+  }
 
   if (fatalError != null) {
-    throw fatalError;
+    throw fatalError!;
   }
 
   return QueueConsumeSummary(

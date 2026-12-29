@@ -72,6 +72,28 @@ export 'src/queue.dart'
         maxQueueVisibilitySeconds,
         maxQueueWaitMs,
         queueCodeLeaseLost;
+export 'src/queue_extra_models.dart'
+    show
+        AnalyticsCoverage,
+        AnalyticsMissingNode,
+        AnalyticsNodeCoverage,
+        ProjectQueueEntry,
+        ProjectQueueListOptions,
+        ProjectQueueMetricsResponse,
+        ProjectQueueOther,
+        ProjectQueueSort,
+        ProjectQueuesResponse,
+        QueueErrorGroup,
+        QueueErrorsResponse,
+        QueueMetricTotals,
+        QueueMetricsResponse,
+        QueueMetricsSeriesPoint,
+        QueuePercentiles,
+        QueueRankingItem,
+        TransactionOpKind,
+        TransactionOperation,
+        TransactionResponse,
+        TransactionResultItem;
 export 'src/queue_consume.dart'
     show
         QueueAckDecision,
