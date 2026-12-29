@@ -130,7 +130,8 @@ public sealed record TransactionOperation(
     string Collection,
     string? Id = null,
     JsonElement? Data = null,
-    [property: Description("For Delete: a document that is not there is no error. The result item then has missing: true. Default false.")] bool IfExists = false);
+    [property: Description("For Delete: a document that is not there is no error. The result item then has missing: true. Default false.")] bool IfExists = false,
+    [property: Description("For Update, Upsert and Delete: the updatedAt you last read. When the document has another version, the whole transaction is refused with 412. Checked on the receiving server before any operation runs.")] string? IfUpdatedAt = null);
 
 public sealed record TransactionRequest(
     IReadOnlyList<TransactionOperation> Operations,
@@ -177,7 +178,8 @@ public sealed record TransactionResultItem(
     string Collection,
     string Id,
     StoredDocument? Document,
-    [property: Description("True for a Delete with ifExists that found no document. Left out otherwise.")] bool Missing = false);
+    [property: Description("True for a Delete with ifExists that found no document. Left out otherwise.")] bool Missing = false,
+    [property: Description("With returnDocuments: false, the version of the written document, to send as ifUpdatedAt or expectedUpdatedAt. Left out otherwise.")] DateTimeOffset? UpdatedAt = null);
 
 [JsonConverter(typeof(TransactionResponseJsonConverter))]
 public sealed record TransactionResponse(
@@ -349,7 +351,7 @@ public sealed class TransactionResponseJsonConverter : JsonConverter<Transaction
             var item = results[i];
             var col = item.Collection;
             var id = item.Id;
-            StoredDocumentJsonConverter.EnsureSpan(destination, ref dst, ref pos, 96 + (col?.Length ?? 0) + (id?.Length ?? 0));
+            StoredDocumentJsonConverter.EnsureSpan(destination, ref dst, ref pos, 160 + (col?.Length ?? 0) + (id?.Length ?? 0));
             if (i > 0)
             {
                 dst[pos++] = (byte)',';
@@ -402,6 +404,13 @@ public sealed class TransactionResponseJsonConverter : JsonConverter<Transaction
             {
                 ",\"missing\":true"u8.CopyTo(dst.Slice(pos));
                 pos += 15;
+            }
+
+            if (item.UpdatedAt is { } version)
+            {
+                ",\"updatedAt\":"u8.CopyTo(dst.Slice(pos));
+                pos += 13;
+                pos += StoredDocumentJsonConverter.WriteCachedUtcTimestampQuoted(version, dst.Slice(pos), ref cachedTs, cachedTsBuf, ref cachedTsLen);
             }
 
             if (item.Document is { } doc)
@@ -475,12 +484,13 @@ public sealed class TransactionResponseJsonConverter : JsonConverter<Transaction
         string? id = null;
         StoredDocument? document = null;
         var missing = false;
+        DateTimeOffset? updatedAt = null;
 
         while (reader.Read())
         {
             if (reader.TokenType == JsonTokenType.EndObject)
             {
-                return new TransactionResultItem(op, collection!, id!, document, missing);
+                return new TransactionResultItem(op, collection!, id!, document, missing, updatedAt);
             }
 
             if (reader.TokenType != JsonTokenType.PropertyName)
@@ -513,6 +523,10 @@ public sealed class TransactionResponseJsonConverter : JsonConverter<Transaction
             else if (string.Equals(name, "missing", StringComparison.OrdinalIgnoreCase))
             {
                 missing = reader.TokenType == JsonTokenType.True;
+            }
+            else if (string.Equals(name, "updatedAt", StringComparison.OrdinalIgnoreCase))
+            {
+                updatedAt = reader.TokenType == JsonTokenType.Null ? null : reader.GetDateTimeOffset();
             }
             else
             {
@@ -547,6 +561,11 @@ public sealed class TransactionResponseJsonConverter : JsonConverter<Transaction
                 writer.WriteBoolean("missing"u8, true);
             }
 
+            if (item.UpdatedAt is { } version)
+            {
+                writer.WriteString("updatedAt"u8, version);
+            }
+
             if (item.Document is not null)
             {
                 writer.WritePropertyName("document"u8);
@@ -573,6 +592,11 @@ public sealed class TransactionResponseJsonConverter : JsonConverter<Transaction
             if (item.Missing)
             {
                 writer.WriteBoolean(StoredDocumentJsonConverter.PropertyName(options, "Missing"), true);
+            }
+
+            if (item.UpdatedAt is { } version)
+            {
+                writer.WriteString(StoredDocumentJsonConverter.PropertyName(options, "UpdatedAt"), version);
             }
 
             var docProp = StoredDocumentJsonConverter.PropertyName(options, "Document");

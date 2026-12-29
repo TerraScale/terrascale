@@ -175,7 +175,7 @@ public sealed class StoredDocumentJsonConverter : JsonConverter<StoredDocument>
     }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    private static int WriteCachedUtcTimestampQuoted(
+    internal static int WriteCachedUtcTimestampQuoted(
         DateTimeOffset value, Span<byte> dst, ref DateTimeOffset cachedTs, scoped Span<byte> cachedTsBuf, ref int cachedTsLen)
     {
         if (cachedTsLen > 0 && value.EqualsExact(cachedTs)) { cachedTsBuf.Slice(0, cachedTsLen).CopyTo(dst); return cachedTsLen; }

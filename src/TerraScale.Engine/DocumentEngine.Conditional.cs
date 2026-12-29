@@ -208,7 +208,7 @@ public sealed partial class DocumentEngine
         CompiledSchemaCatalog catalog,
         TransactionTrace? trace,
         CancellationToken cancellationToken) =>
-        await ExecuteTransactionOperationsAsync(conn, databaseKey, request, catalog, expected: null, trace, cancellationToken).ConfigureAwait(false) switch
+        await ExecuteTransactionOperationsAsync(conn, databaseKey, request, catalog, trace?.Guards, trace, cancellationToken).ConfigureAwait(false) switch
         {
             TransactionResponse response => response,
             CollectionNotFound nf => nf,
@@ -217,7 +217,7 @@ public sealed partial class DocumentEngine
             UniqueConstraintFailure u => u,
             ForeignKeyFailure fk => fk,
             StorageFailure f => f,
-            PreconditionFailed => new StorageFailure("Precondition check ended in an inconsistent state."),
+            PreconditionFailed unmet => RefuseUnmetGuard(trace, unmet),
         };
 
     private async ValueTask<ConditionalTransactionOutcome> ExecuteTransactionConditionalCoreAsync(
@@ -314,6 +314,7 @@ public sealed partial class DocumentEngine
         TransactionRequest request,
         CompiledSchemaCatalog catalog,
         IReadOnlyList<DateTimeOffset?> expected,
+        TransactionTrace? trace,
         CancellationToken cancellationToken)
     {
         for (var i = 0; i < expected.Count; i++)
@@ -323,6 +324,7 @@ public sealed partial class DocumentEngine
                 continue;
             }
 
+            trace?.Reach(i);
             var op = request.Operations[i];
             if (op?.Collection is not { } collection || op.Id is not { } id)
             {

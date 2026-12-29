@@ -264,6 +264,8 @@ public sealed partial class DocumentEngine
                 return false;
             }
 
+            if (trace?.Guards is { } guards && CheckGuardsRaw(db, state, databaseKey, operations, catalog, guards, trace, cancellationToken) is { } unmet) { outcome = unmet; return true; }
+
             for (var i = 0; i < operations.Count; i++)
             {
                 var op = operations[i];

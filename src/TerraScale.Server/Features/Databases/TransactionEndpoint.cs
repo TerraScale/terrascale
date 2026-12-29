@@ -16,10 +16,11 @@ public sealed class TransactionEndpoint(DatabaseAccess dbAccess, DocumentEngine 
         AuthenticateInHandler();
         Tags("Transactions");
         Summary("Run transaction");
-        Description("Atomically applies up to 250 Create, Update, Upsert and Delete operations across collections; all succeed or none do. A Delete with ifExists accepts a document that is not there. With returnDocuments: false the response leaves out the written documents. An error names the operation that failed. Each committed transaction item counts as one database operation. A rollback counts as zero. Requires the write scope for API keys.");
+        Description("Atomically applies up to 250 Create, Update, Upsert and Delete operations across collections; all succeed or none do. A Delete with ifExists accepts a document that is not there. With ifUpdatedAt on an Update, Upsert or Delete, the transaction is refused with 412 when that document has another version. With returnDocuments: false the response holds the updatedAt of each written document instead of the document. An error names the operation that failed. Each committed transaction item counts as one database operation. A rollback counts as zero. Requires the write scope for API keys.");
         Produces<ApiError>(StatusCodes.Status402PaymentRequired);
         Produces<TransactionResponse>(StatusCodes.Status200OK);
         Produces<ApiError>(StatusCodes.Status409Conflict);
+        Produces<ApiError>(StatusCodes.Status412PreconditionFailed);
     }
 
     public override async ValueTask<IResult> HandleAsync(TransactionRequest request, CancellationToken cancellationToken)
@@ -97,6 +98,11 @@ public sealed class TransactionEndpoint(DatabaseAccess dbAccess, DocumentEngine 
             return RequestAuth.ErrorResult(409, "transaction_conflict", "A prepared document changed before commit.");
         }
 
+        if (trace.Unmet is { } unmet)
+        {
+            return At(Preconditions.Failed(unmet), request, trace);
+        }
+
         return res switch
         {
             TransactionResponse resp => Committed(db, resp, request.ReturnDocuments, batch, versions is not null),
@@ -148,7 +154,7 @@ public sealed class TransactionEndpoint(DatabaseAccess dbAccess, DocumentEngine 
             }
         }
 
-        var response = returnDocuments ? resp : new TransactionResponse([.. resp.Results.Select(static item => item with { Document = null })]);
+        var response = returnDocuments ? resp : new TransactionResponse([.. resp.Results.Select(static item => item with { Document = null, UpdatedAt = item.Document?.UpdatedAt })]);
         return recoverable ? TransactionTickets.Response(response) : DirectJson.Transaction(response);
     }
 }

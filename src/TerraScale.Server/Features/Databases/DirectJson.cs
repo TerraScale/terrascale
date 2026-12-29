@@ -417,6 +417,11 @@ internal static class DirectJson
             writer.WriteBoolean("missing"u8, true);
         }
 
+        if (item.UpdatedAt is { } version)
+        {
+            writer.WriteString("updatedAt"u8, version);
+        }
+
         if (item.Document is { } doc)
         {
             writer.WritePropertyName("document"u8);

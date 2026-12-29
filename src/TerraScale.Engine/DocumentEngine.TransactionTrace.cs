@@ -9,6 +9,10 @@ public sealed class TransactionTrace
 
     public bool VersionConflict { get; internal set; }
 
+    public PreconditionFailed? Unmet { get; internal set; }
+
+    internal IReadOnlyList<DateTimeOffset?>? Guards { get; set; }
+
     public int? Operation { get; private set; }
 
     internal bool OneByOne { get; set; }
@@ -52,6 +56,11 @@ public sealed partial class DocumentEngine
 
     private async ValueTask<TransactionOutcome> ExecuteTracedAsync(string databaseKey, TransactionRequest request, TransactionTrace trace, CancellationToken cancellationToken)
     {
+        if (ReadTransactionGuards(request, trace) is { } invalid)
+        {
+            return invalid;
+        }
+
         var outcome = await ExecuteTransactionCoreAsync(databaseKey, request, trace, cancellationToken).ConfigureAwait(false);
         if (trace is not { Operation: null, RanTogether: true } || outcome is not (UniqueConstraintFailure or ForeignKeyFailure or EngineValidationFailure))
         {

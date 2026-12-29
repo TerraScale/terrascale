@@ -624,7 +624,7 @@ public sealed partial class DocumentEngine(string dataDirectory, TimeProvider ti
             }
         }
 
-        if (expected is not null && CheckTransactionPreconditions(conn, databaseKey, request, catalog, expected, cancellationToken) is { } unmet)
+        if (expected is not null && CheckTransactionPreconditions(conn, databaseKey, request, catalog, expected, trace, cancellationToken) is { } unmet)
         {
             await SqliteAdapter.RollbackQuietlyAsync(tx).ConfigureAwait(false);
             return unmet;
