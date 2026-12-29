@@ -4,7 +4,8 @@ public static class KeyAccessLevels
 {
     public const int TenantLimits = 1;
     public const int AppReleases = 2;
-    public const int Current = AppReleases;
+    public const int QueueLabels = 3;
+    public const int Current = QueueLabels;
 }
 
 public sealed class FleetKeyAccess(PeerDiscovery discovery, PeerHttpClient peers, ServerConfig config)

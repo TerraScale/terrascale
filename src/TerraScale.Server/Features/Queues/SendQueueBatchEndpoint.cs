@@ -8,7 +8,7 @@ using TerraScale.Server.Features.Databases;
 
 namespace TerraScale.Server.Features.Queues;
 
-public sealed class SendQueueBatchEndpoint(DatabaseAccess dbAccess, QueueService queues) : Endpoint<QueueBatchRequest, IResult>
+public sealed class SendQueueBatchEndpoint(DatabaseAccess dbAccess, QueueService queues, Replication.FleetKeyAccess fleet) : Endpoint<QueueBatchRequest, IResult>
 {
     private const int MaxBufferedBatchBytes = 2 * 1024 * 1024;
 
@@ -19,7 +19,7 @@ public sealed class SendQueueBatchEndpoint(DatabaseAccess dbAccess, QueueService
         AuthenticateInHandler();
         Tags(QueueEndpointSupport.Tag);
         Summary("Send messages");
-        Description("Atomically adds 1 to 250 messages, each shaped like a single send, and returns one receipt per message in order. Each message counts as one database operation. Requires the write scope for API keys.");
+        Description("Each message may include tenant, an internal tenant ID used as a label. A tenant database accepts only its own ID. Atomically adds 1 to 250 messages, each shaped like a single send, and returns one receipt per message in order. Each message counts as one database operation. Requires the write scope for API keys.");
         Produces<ApiError>(StatusCodes.Status403Forbidden);
         Produces<ApiError>(StatusCodes.Status503ServiceUnavailable);
         Produces<QueueBatchResponse>(StatusCodes.Status200OK);
@@ -118,6 +118,7 @@ public sealed class SendQueueBatchEndpoint(DatabaseAccess dbAccess, QueueService
         var sends = new QueueSend[messages.Count];
         for (var i = 0; i < messages.Count; i++)
         {
+            if (QueueEndpointSupport.CheckLabel(db, messages[i]?.Tenant, fleet) is { } denied) { return denied; }
             if (!QueueEndpointSupport.TryToSend(messages[i], out sends[i], out var error))
             {
                 return QueueEndpointSupport.Invalid($"messages[{i}]: {error}");

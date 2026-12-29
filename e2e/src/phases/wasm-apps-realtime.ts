@@ -144,6 +144,12 @@ export async function wasmAppsRealtimePhase(_ctx: Context, step: Step, fixturePr
     });
 
     await step("process queued messages via on_queue_message and verify cron manifest registration", async () => {
+      const sdkModule = "../../../sdk/ts/src/client.ts";
+      const { createClient } = await import(sdkModule);
+      const queue = createClient({ url: http.baseUrl, token: owner.token }).db(projectId, "appdb").queue("orders");
+      const sdkMarker = randomUUID();
+      const receipt = await queue.send({ orderId: sdkMarker });
+      ok(receipt.ok, "native SDK send");
       const jobMarker = `order-${randomUUID().slice(0, 8)}`;
       const sent = parseJsonReply(
         await sendToApp(http.baseUrl, origin, "POST", "/queue/send", {
@@ -160,7 +166,8 @@ export async function wasmAppsRealtimePhase(_ctx: Context, step: Step, fixturePr
       while (Date.now() < deadline && !processed) {
         const list = parseJsonReply(await sendToApp(http.baseUrl, origin, "GET", "/queue/items"), 200, "list queue_runs");
         const items = arr(obj(list["result"], "queue_runs page")["items"], "queue_runs items");
-        processed = items.some((item) => JSON.stringify(item).includes(jobMarker));
+        processed = items.some((item) => JSON.stringify(item).includes(jobMarker))
+          && items.some((item) => JSON.stringify(item).includes(sdkMarker));
         if (!processed) {
           await new Promise((resolve) => setTimeout(resolve, 150));
         }

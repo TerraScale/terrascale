@@ -142,7 +142,7 @@ public static partial class AppManifestReader
             var queueName = nameRes.Value!;
             if (!IsQueueName(queueName))
             {
-                return HostingError.Invalid($"{itemPath}.name must be 1 to {MaxQueueNameLength} characters using ASCII letters, digits, '_', '-', '.' or ':'.");
+                return HostingError.Invalid($"{itemPath}.name must be 1 to {MaxQueueNameLength} characters using ASCII letters, digits, '_', '-' or ':'.");
             }
 
             if (!seen.Add(queueName))

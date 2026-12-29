@@ -241,10 +241,10 @@ public sealed class JobsModule(AppJobStore store, TimeProvider time, Replication
 
         if (hasDelay)
         {
-            if (delayEl.ValueKind != JsonValueKind.Number || !delayEl.TryGetDouble(out var seconds) || !double.IsFinite(seconds) || seconds < 0 || seconds > AppQueueFormat.MaxDelaySeconds)
+            if (delayEl.ValueKind != JsonValueKind.Number || !delayEl.TryGetDouble(out var seconds) || !double.IsFinite(seconds) || seconds < 0 || seconds > AppQueueFormat.MaxJobDelaySeconds)
             {
                 dueAt = default;
-                error = $"delaySeconds must be a number between 0 and {AppQueueFormat.MaxDelaySeconds}.";
+                error = $"delaySeconds must be a number between 0 and {AppQueueFormat.MaxJobDelaySeconds}.";
                 return false;
             }
 

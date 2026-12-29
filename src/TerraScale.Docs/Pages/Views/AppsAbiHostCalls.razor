@@ -55,9 +55,9 @@
 </ApiParameterTable>
 
 <DocsHeadingAnchor Level="3" Id="ts-queues" Text="ts_queues" />
-<p>Queues live in the bound project database inside <code>queue_messages</code>. If <code>queue</code> matches a manifest entry, <code>database</code> defaults to that binding; otherwise pass a write-enabled <code>database</code> binding. Lease defaults to 30 s (1..43,200 s). Delay is 0..2,592,000 s. Batch <code>max</code> is 1..100 (default 1).</p>
+<p>Apps use the native queues of the bound project database. The database owner handles each operation. A different server forwards the operation once or returns a retryable error. If <code>queue</code> matches a manifest entry, <code>database</code> defaults to that binding; otherwise pass a write-enabled <code>database</code> binding. Lease defaults to 30 s (1..3,600 s). Delay is 0..604,800 s. Use 1–96 ASCII letters, digits, underscores, hyphens or colons for a queue name. A JSON payload can use up to 256 KiB and a deduplication key can have 1–128 characters. Batch <code>max</code> is 1..100 (default 1).</p>
 <ApiParameterTable Caption="ts_queues operations" Headers="@OpHeaders">
-    <tr><td><code>send</code></td><td><code>queue</code>, <code>payload</code>, <code>delaySeconds?</code>, <code>dedupeKey?</code></td><td><code>{id, visibleAt, deduplicated: false}</code> or <code>{id, deduplicated: true, state}</code>.</td></tr>
+    <tr><td><code>send</code></td><td><code>queue</code>, <code>payload</code>, <code>delaySeconds?</code>, <code>dedupeKey?</code></td><td><code>{id, visibleAt, deduplicated: false}</code> or <code>{id, deduplicated: true}</code>.</td></tr>
     <tr><td><code>receive</code></td><td><code>queue</code>, <code>max?</code>, <code>leaseSeconds?</code></td><td><code>{messages: [{id, queue, payload, attempt, maxAttempts, enqueuedAt, expiresAt, lease, key?, lastError?}]}</code>.</td></tr>
     <tr><td><code>ack</code></td><td><code>queue</code>, <code>id</code>, <code>lease</code></td><td><code>{id, acked: true}</code>.</td></tr>
     <tr><td><code>retry</code></td><td><code>queue</code>, <code>id</code>, <code>lease</code>, <code>delaySeconds?</code>, <code>error?</code></td><td><code>{id, retried: true, attempt, visibleAt}</code> or <code>{id, retried: false, deadLettered: true, reason, attempts}</code>.</td></tr>

@@ -148,6 +148,7 @@ public sealed class ReceiveQueueMessagesEndpoint(DatabaseAccess dbAccess, QueueS
                 writer.WritePropertyName("body"u8);
                 if (message.RawBodyUtf8 is { } raw) { writer.WriteRawValue(raw, skipInputValidation: true); }
                 else { message.Body.WriteTo(writer); }
+                if (message.Tenant is { } tenant) { writer.WriteString("tenant"u8, tenant); }
                 if (message.Group is { } group) { writer.WriteString("group"u8, group); }
                 writer.WriteNumber("attempt"u8, message.Attempt);
                 writer.WriteString("enqueuedAt"u8, message.EnqueuedAt);

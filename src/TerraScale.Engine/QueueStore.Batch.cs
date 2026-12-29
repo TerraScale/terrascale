@@ -66,7 +66,7 @@ internal readonly partial struct QueueStore
                 for (var i = 0; i < candidates.Count; i++)
                 {
                     var c = candidates[i];
-                    if (c.HadLease && c.Attempt >= meta.Attempts)
+                    if (c.HadLease && c.Attempt >= (c.AttemptLimit ?? meta.Attempts))
                     {
                         updates.Add(new UpdateEntry(c.Seq, c.Id, _now, c.Attempt, null, true));
                         deadLettered++;
@@ -100,7 +100,7 @@ internal readonly partial struct QueueStore
                     var body = item.RawBodyOnly ? EngineJson.NullElement : ParseBody(c.BodyUtf8);
                     var rawBody = item.RawBodyOnly ? c.BodyUtf8 : null;
                     (deliveries[callerIdx] ??= new List<QueueDelivery>(item.Limit)).Add(
-                        new QueueDelivery(c.Id, body, c.Lane, c.Attempt + 1, At(c.Created), leaseToken, callerExpiresAt[callerIdx], rawBody, c.Due));
+                        new QueueDelivery(c.Id, body, GroupName(c.Tenant, c.Lane), c.Attempt + 1, At(c.Created), leaseToken, callerExpiresAt[callerIdx], rawBody, c.Due) { Tenant = c.Tenant, MaxAttempts = c.AttemptLimit ?? meta.Attempts, Traceparent = c.Traceparent, Key = c.Key, LastError = c.LastError });
                     assigned++;
                 }
 

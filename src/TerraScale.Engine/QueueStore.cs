@@ -33,8 +33,9 @@ internal readonly partial struct QueueStore
         CREATE TABLE IF NOT EXISTS _ts_jobs (
             seq INTEGER PRIMARY KEY AUTOINCREMENT, queue TEXT NOT NULL, id TEXT NOT NULL, body TEXT NOT NULL, created INTEGER NOT NULL,
             due INTEGER NOT NULL, lane TEXT, attempt INTEGER NOT NULL, lease TEXT, dead INTEGER NOT NULL,
-            last_error TEXT, dead_reason TEXT
+            last_error TEXT, dead_reason TEXT, tenant TEXT NOT NULL DEFAULT '', attempt_limit INTEGER, traceparent TEXT, guest_key TEXT
         );
+        CREATE INDEX IF NOT EXISTS _ts_jobs_tenant ON _ts_jobs(queue,tenant,due) WHERE dead=0;
         CREATE INDEX IF NOT EXISTS _ts_jobs_due ON _ts_jobs(queue,due) WHERE dead=0 AND lane IS NULL;
         CREATE INDEX IF NOT EXISTS _ts_jobs_lane ON _ts_jobs(queue,lane,seq) WHERE dead=0 AND lane IS NOT NULL;
         CREATE UNIQUE INDEX IF NOT EXISTS _ts_jobs_id ON _ts_jobs(queue,id);
@@ -88,9 +89,9 @@ internal readonly partial struct QueueStore
     private const string UpdateJobBySeqSql = "UPDATE _ts_jobs SET due=?2,attempt=?3,lease=?4,dead=?5 WHERE seq=?1";
     private const string UpdateDeadJobBySeqSql = "UPDATE _ts_jobs SET due=?2,attempt=?3,lease=NULL,dead=1,dead_reason=?4 WHERE seq=?1";
     private const string RetryJobBySeqSql = "UPDATE _ts_jobs SET due=?2,attempt=?3,lease=NULL,dead=?4,last_error=COALESCE(?5,last_error),dead_reason=?6 WHERE seq=?1";
-    private const string ReplayTakeByIdSql = "DELETE FROM _ts_jobs WHERE queue=?1 AND id=?2 RETURNING queue,id,body,created,lane,last_error";
-    private const string ReplayTakeBySeqSql = "DELETE FROM _ts_jobs WHERE seq=?1 RETURNING queue,id,body,created,lane,last_error";
-    private const string ReplayReinsertSql = "INSERT INTO _ts_jobs(queue,id,body,created,due,lane,attempt,lease,dead,last_error,dead_reason) VALUES(?1,?2,?3,?4,?5,?6,0,NULL,0,?7,NULL)";
+    private const string ReplayTakeByIdSql = "DELETE FROM _ts_jobs WHERE queue=?1 AND id=?2 RETURNING queue,id,body,created,lane,last_error,tenant,attempt_limit,traceparent,guest_key";
+    private const string ReplayTakeBySeqSql = "DELETE FROM _ts_jobs WHERE seq=?1 RETURNING queue,id,body,created,lane,last_error,tenant,attempt_limit,traceparent,guest_key";
+    private const string ReplayReinsertSql = "INSERT INTO _ts_jobs(queue,id,body,created,due,lane,attempt,lease,dead,last_error,dead_reason,tenant,attempt_limit,traceparent,guest_key) VALUES(?1,?2,?3,?4,?5,?6,0,NULL,0,?7,NULL,?8,?9,?10,?11)";
     private const string DeleteJobSql = "DELETE FROM _ts_jobs WHERE queue=?1 AND id=?2";
     private const string DeleteKeysForQueueSql = "DELETE FROM _ts_job_keys WHERE queue=?1";
     private const string FindKeySql = "SELECT id FROM _ts_job_keys WHERE queue=?1 AND token=?2 AND expires>?3";
@@ -100,13 +101,13 @@ internal readonly partial struct QueueStore
 
     private const string StatsAllSql = """
         SELECT q.name,q.attempts,q.visibility,q.enqueued,q.acknowledged,
-            COUNT(*) FILTER(WHERE j.dead=0 AND j.due<=?1 AND (j.lease IS NULL OR j.attempt<q.attempts)),
+            COUNT(*) FILTER(WHERE j.dead=0 AND j.due<=?1 AND (j.lease IS NULL OR j.attempt<COALESCE(j.attempt_limit,q.attempts))),
             COUNT(*) FILTER(WHERE j.dead=0 AND j.due>?1 AND j.lease IS NULL),
             COUNT(*) FILTER(WHERE j.dead=0 AND j.due>?1 AND j.lease IS NOT NULL),
-            COUNT(*) FILTER(WHERE j.dead=1 OR (j.lease IS NOT NULL AND j.attempt>=q.attempts AND j.due<=?1)),
-            COUNT(*) FILTER(WHERE j.dead=0 AND j.lease IS NOT NULL AND j.due<=?1 AND j.attempt<q.attempts),
-            MIN(j.due) FILTER(WHERE j.dead=0 AND j.due<=?1 AND (j.lease IS NULL OR j.attempt<q.attempts)),
-            MIN(j.due) FILTER(WHERE j.dead=0 AND j.lease IS NOT NULL AND j.due<=?1 AND j.attempt<q.attempts)
+            COUNT(*) FILTER(WHERE j.dead=1 OR (j.lease IS NOT NULL AND j.attempt>=COALESCE(j.attempt_limit,q.attempts) AND j.due<=?1)),
+            COUNT(*) FILTER(WHERE j.dead=0 AND j.lease IS NOT NULL AND j.due<=?1 AND j.attempt<COALESCE(j.attempt_limit,q.attempts)),
+            MIN(j.due) FILTER(WHERE j.dead=0 AND j.due<=?1 AND (j.lease IS NULL OR j.attempt<COALESCE(j.attempt_limit,q.attempts))),
+            MIN(j.due) FILTER(WHERE j.dead=0 AND j.lease IS NOT NULL AND j.due<=?1 AND j.attempt<COALESCE(j.attempt_limit,q.attempts))
         FROM _ts_queues q LEFT JOIN _ts_jobs j ON j.queue=q.name
         WHERE q.deleted=0
         GROUP BY q.name ORDER BY q.name LIMIT ?2
@@ -114,13 +115,13 @@ internal readonly partial struct QueueStore
 
     private const string StatsPageSql = """
         SELECT q.name,q.attempts,q.visibility,q.enqueued,q.acknowledged,
-            COUNT(*) FILTER(WHERE j.dead=0 AND j.due<=?1 AND (j.lease IS NULL OR j.attempt<q.attempts)),
+            COUNT(*) FILTER(WHERE j.dead=0 AND j.due<=?1 AND (j.lease IS NULL OR j.attempt<COALESCE(j.attempt_limit,q.attempts))),
             COUNT(*) FILTER(WHERE j.dead=0 AND j.due>?1 AND j.lease IS NULL),
             COUNT(*) FILTER(WHERE j.dead=0 AND j.due>?1 AND j.lease IS NOT NULL),
-            COUNT(*) FILTER(WHERE j.dead=1 OR (j.lease IS NOT NULL AND j.attempt>=q.attempts AND j.due<=?1)),
-            COUNT(*) FILTER(WHERE j.dead=0 AND j.lease IS NOT NULL AND j.due<=?1 AND j.attempt<q.attempts),
-            MIN(j.due) FILTER(WHERE j.dead=0 AND j.due<=?1 AND (j.lease IS NULL OR j.attempt<q.attempts)),
-            MIN(j.due) FILTER(WHERE j.dead=0 AND j.lease IS NOT NULL AND j.due<=?1 AND j.attempt<q.attempts)
+            COUNT(*) FILTER(WHERE j.dead=1 OR (j.lease IS NOT NULL AND j.attempt>=COALESCE(j.attempt_limit,q.attempts) AND j.due<=?1)),
+            COUNT(*) FILTER(WHERE j.dead=0 AND j.lease IS NOT NULL AND j.due<=?1 AND j.attempt<COALESCE(j.attempt_limit,q.attempts)),
+            MIN(j.due) FILTER(WHERE j.dead=0 AND j.due<=?1 AND (j.lease IS NULL OR j.attempt<COALESCE(j.attempt_limit,q.attempts))),
+            MIN(j.due) FILTER(WHERE j.dead=0 AND j.lease IS NOT NULL AND j.due<=?1 AND j.attempt<COALESCE(j.attempt_limit,q.attempts))
         FROM _ts_queues q LEFT JOIN _ts_jobs j ON j.queue=q.name
         WHERE q.deleted=0 AND q.name>?3
         GROUP BY q.name ORDER BY q.name LIMIT ?2
@@ -128,13 +129,13 @@ internal readonly partial struct QueueStore
 
     private const string StatsOneSql = """
         SELECT q.name,q.attempts,q.visibility,q.enqueued,q.acknowledged,
-            COUNT(*) FILTER(WHERE j.dead=0 AND j.due<=?1 AND (j.lease IS NULL OR j.attempt<q.attempts)),
+            COUNT(*) FILTER(WHERE j.dead=0 AND j.due<=?1 AND (j.lease IS NULL OR j.attempt<COALESCE(j.attempt_limit,q.attempts))),
             COUNT(*) FILTER(WHERE j.dead=0 AND j.due>?1 AND j.lease IS NULL),
             COUNT(*) FILTER(WHERE j.dead=0 AND j.due>?1 AND j.lease IS NOT NULL),
-            COUNT(*) FILTER(WHERE j.dead=1 OR (j.lease IS NOT NULL AND j.attempt>=q.attempts AND j.due<=?1)),
-            COUNT(*) FILTER(WHERE j.dead=0 AND j.lease IS NOT NULL AND j.due<=?1 AND j.attempt<q.attempts),
-            MIN(j.due) FILTER(WHERE j.dead=0 AND j.due<=?1 AND (j.lease IS NULL OR j.attempt<q.attempts)),
-            MIN(j.due) FILTER(WHERE j.dead=0 AND j.lease IS NOT NULL AND j.due<=?1 AND j.attempt<q.attempts),
+            COUNT(*) FILTER(WHERE j.dead=1 OR (j.lease IS NOT NULL AND j.attempt>=COALESCE(j.attempt_limit,q.attempts) AND j.due<=?1)),
+            COUNT(*) FILTER(WHERE j.dead=0 AND j.lease IS NOT NULL AND j.due<=?1 AND j.attempt<COALESCE(j.attempt_limit,q.attempts)),
+            MIN(j.due) FILTER(WHERE j.dead=0 AND j.due<=?1 AND (j.lease IS NULL OR j.attempt<COALESCE(j.attempt_limit,q.attempts))),
+            MIN(j.due) FILTER(WHERE j.dead=0 AND j.lease IS NOT NULL AND j.due<=?1 AND j.attempt<COALESCE(j.attempt_limit,q.attempts)),
             MIN(j.due) FILTER(WHERE j.dead=0 AND j.due>?1)
         FROM _ts_queues q LEFT JOIN _ts_jobs j ON j.queue=q.name
         WHERE q.name=?2 AND q.deleted=0 GROUP BY q.name
@@ -188,11 +189,11 @@ internal readonly partial struct QueueStore
     internal sealed record Settings(string Name, long Version = 0, int Attempts = 5, int Visibility = 30, long Enqueued = 0, long Acknowledged = 0, bool Deleted = false);
     internal sealed record Change(string Id, long Due, int Attempt = 0, string? Lease = null, bool Dead = false,
         JsonElement? Body = null, string? Lane = null, string? Token = null, bool Remove = false, bool Insert = false,
-        string? Error = null, string? DeadReason = null);
+        string? Error = null, string? DeadReason = null, string? Tenant = null, int? AttemptLimit = null, string? Traceparent = null, string? GuestKey = null);
     internal sealed record Delta(Settings Settings, long Timestamp, IReadOnlyList<Change> Changes);
 
     private readonly record struct QueueMeta(long Version, int Attempts, int Visibility, long Enqueued, long Acknowledged, bool Deleted = false, long Jobs = 0, long Dead = 0, long Leased = 0);
-    private readonly record struct SendEntry(string Id, long Due, JsonElement Body, string? Lane, string? Token, int BodyBytes, ReadOnlyMemory<byte> RawBodyUtf8 = default)
+    private readonly record struct SendEntry(string Id, long Due, JsonElement Body, string? Lane, string? Token, int BodyBytes, ReadOnlyMemory<byte> RawBodyUtf8 = default, string? Tenant = null, int? AttemptLimit = null, string? Traceparent = null, string? GuestKey = null)
     {
         public ReadOnlySpan<byte> BodyUtf8Span() =>
             !RawBodyUtf8.IsEmpty ? RawBodyUtf8.Span : System.Runtime.InteropServices.JsonMarshal.GetRawUtf8Value(Body);
@@ -375,13 +376,14 @@ internal readonly partial struct QueueStore
         var sql = Schema;
         if (HasSchemaReadOnly())
         {
+            var hasLabels = HasLabels();
             var hasDeleted = HasMetaDeletedColumnReadOnly();
             var hasCounts = HasMetaCountsColumnsReadOnly();
             var hasMsgMeta = HasMessageMetaColumnsReadOnly();
             var hasIndex = CheckSchemaQuery(JobsIdIndexCheckSql);
             var hasLeasedIndex = CheckSchemaQuery(JobsLeasedIndexCheckSql);
             var hasDeadIndex = CheckSchemaQuery(JobsDeadIndexCheckSql);
-            if (hasDeleted && hasCounts && hasMsgMeta && hasIndex && hasLeasedIndex && hasDeadIndex)
+            if (hasLabels && hasDeleted && hasCounts && hasMsgMeta && hasIndex && hasLeasedIndex && hasDeadIndex)
             {
                 _handleState.Verified = true;
                 _handleState.CreatedInTx = null;
@@ -389,6 +391,7 @@ internal readonly partial struct QueueStore
                 return false;
             }
             var sb = new StringBuilder();
+            if (!hasLabels) { sb.Append(LabelMigration); }
             if (!hasIndex) { sb.Append(JobsIdIndexSql); }
             if (!hasLeasedIndex) { sb.Append(JobsLeasedIndexSql); }
             if (!hasDeadIndex) { sb.Append(JobsDeadIndexSql); }

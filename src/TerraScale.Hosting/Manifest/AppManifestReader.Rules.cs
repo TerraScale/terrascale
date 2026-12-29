@@ -7,14 +7,14 @@ namespace TerraScale.Hosting;
 
 public static partial class AppManifestReader
 {
-    private const int MaxQueueNameLength = 128;
+    private const int MaxQueueNameLength = 96;
     private const int MaxExportNameLength = 64;
 
     private static readonly SearchValues<char> ExportTailChars =
         SearchValues.Create("abcdefghijklmnopqrstuvwxyz0123456789_");
 
     private static readonly SearchValues<char> QueueNameChars =
-        SearchValues.Create("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789_-.:");
+        SearchValues.Create("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789_-:");
 
     private static readonly SearchValues<char> ReservedLabelChars =
         SearchValues.Create("abcdefghijklmnopqrstuvwxyz0123456789-");
@@ -295,7 +295,7 @@ public static partial class AppManifestReader
         || (left != "/" && right.StartsWith(left + "/", StringComparison.Ordinal))
         || (right != "/" && left.StartsWith(right + "/", StringComparison.Ordinal));
 
-    private static bool IsQueueName(string? value) =>
+    public static bool IsQueueName(string? value) =>
         value is { Length: >= 1 and <= MaxQueueNameLength }
         && value.AsSpan().IndexOfAnyExcept(QueueNameChars) < 0;
 

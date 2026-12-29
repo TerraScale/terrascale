@@ -7,7 +7,7 @@ internal readonly partial struct QueueStore
 {
     private const string InspectJobStateSql = "SELECT dead, lease IS NOT NULL FROM _ts_jobs WHERE queue=?1 AND id=?2 LIMIT 1";
     private const string HasLaneJobSql = "SELECT 1 FROM _ts_jobs WHERE queue=?1 AND dead=0 AND lane IS NOT NULL LIMIT 1";
-    private const string ReceiveUngroupedSql = "SELECT seq,id,body,lane,attempt,created,lease,due FROM _ts_jobs WHERE queue=?1 AND dead=0 AND lane IS NULL AND due<=?2 ORDER BY due,seq LIMIT ?3";
+    private const string ReceiveUngroupedSql = "SELECT seq,id,body,lane,attempt,created,lease,due,tenant,attempt_limit,traceparent,guest_key,last_error FROM _ts_jobs WHERE queue=?1 AND dead=0 AND lane IS NULL AND due<=?2 ORDER BY due,seq LIMIT ?3";
     private const string ReceiveLaneHeadsSql = """
         WITH RECURSIVE lanes(lane,seq) AS (
             SELECT lane,seq FROM (SELECT lane,seq FROM _ts_jobs WHERE queue=?1 AND dead=0 AND lane IS NOT NULL ORDER BY lane,seq LIMIT 1)
@@ -15,7 +15,7 @@ internal readonly partial struct QueueStore
             SELECT j.lane,j.seq FROM lanes l
             JOIN _ts_jobs j ON j.seq=(SELECT n.seq FROM _ts_jobs n WHERE n.queue=?1 AND n.dead=0 AND n.lane>l.lane ORDER BY n.lane,n.seq LIMIT 1)
         )
-        SELECT j.seq,j.id,j.body,j.lane,j.attempt,j.created,j.lease,j.due
+        SELECT j.seq,j.id,j.body,j.lane,j.attempt,j.created,j.lease,j.due,j.tenant,j.attempt_limit,j.traceparent,j.guest_key,j.last_error
         FROM lanes l JOIN _ts_jobs j ON j.seq=l.seq
         WHERE j.due<=?2
         ORDER BY j.due,j.seq LIMIT ?3
@@ -45,15 +45,15 @@ internal readonly partial struct QueueStore
         WHERE j.due>?2
         ORDER BY j.due ASC LIMIT 1
         """;
-    private const string LeasedSummarySql = "SELECT due,attempt FROM _ts_jobs WHERE queue=?1 AND dead=0 AND lease IS NOT NULL";
+    private const string LeasedSummarySql = "SELECT due,attempt,attempt_limit FROM _ts_jobs WHERE queue=?1 AND dead=0 AND lease IS NOT NULL";
     private const string DeadChunkExplicitSql = "SELECT seq,id,due FROM _ts_jobs WHERE queue=?1 AND dead=1 AND seq<=?2 ORDER BY due,seq LIMIT ?3";
-    private const string DeadChunkImplicitSql = "SELECT seq,id,due FROM _ts_jobs WHERE queue=?1 AND dead=0 AND lease IS NOT NULL AND due<=?2 AND attempt>=?3 AND seq<=?4 ORDER BY due,seq LIMIT ?5";
-    private const string PurgeReadyUngroupedSql = "SELECT seq,id,due,0,lease IS NOT NULL FROM _ts_jobs WHERE queue=?1 AND dead=0 AND lane IS NULL AND due<=?2 AND seq<=?4 AND (lease IS NULL OR attempt<?3) ORDER BY due,seq LIMIT ?5";
-    private const string PurgeReadyGroupedSql = "SELECT seq,id,due,0,lease IS NOT NULL FROM _ts_jobs WHERE queue=?1 AND dead=0 AND lane IS NOT NULL AND due<=?2 AND seq<=?4 AND (lease IS NULL OR attempt<?3) ORDER BY due,seq LIMIT ?5";
+    private const string DeadChunkImplicitSql = "SELECT seq,id,due FROM _ts_jobs WHERE queue=?1 AND dead=0 AND lease IS NOT NULL AND due<=?2 AND attempt>=COALESCE(attempt_limit,?3) AND seq<=?4 ORDER BY due,seq LIMIT ?5";
+    private const string PurgeReadyUngroupedSql = "SELECT seq,id,due,0,lease IS NOT NULL FROM _ts_jobs WHERE queue=?1 AND dead=0 AND lane IS NULL AND due<=?2 AND seq<=?4 AND (lease IS NULL OR attempt<COALESCE(attempt_limit,?3)) ORDER BY due,seq LIMIT ?5";
+    private const string PurgeReadyGroupedSql = "SELECT seq,id,due,0,lease IS NOT NULL FROM _ts_jobs WHERE queue=?1 AND dead=0 AND lane IS NOT NULL AND due<=?2 AND seq<=?4 AND (lease IS NULL OR attempt<COALESCE(attempt_limit,?3)) ORDER BY due,seq LIMIT ?5";
     private const string PurgeDelayedUngroupedSql = "SELECT seq,id,due,0,0 FROM _ts_jobs WHERE queue=?1 AND dead=0 AND lane IS NULL AND due>?2 AND seq<=?4 AND lease IS NULL ORDER BY due,seq LIMIT ?5";
     private const string PurgeDelayedGroupedSql = "SELECT seq,id,due,0,0 FROM _ts_jobs WHERE queue=?1 AND dead=0 AND lane IS NOT NULL AND due>?2 AND seq<=?4 AND lease IS NULL ORDER BY due,seq LIMIT ?5";
 
-    private readonly record struct ReceiveCandidate(long Seq, string Id, byte[] BodyUtf8, string? Lane, int Attempt, long Created, bool HadLease, long Due);
+    private readonly record struct ReceiveCandidate(long Seq, string Id, byte[] BodyUtf8, string? Lane, int Attempt, long Created, bool HadLease, long Due, string? Tenant, int? AttemptLimit, string? Traceparent, string? Key, string? LastError);
     private readonly record struct DeadRow(long Seq, string Id, long Due, bool ExplicitDead);
     private readonly record struct PurgeRow(long Seq, string Id, long Due, bool WasDead, bool WasLeased);
 
@@ -109,8 +109,12 @@ internal readonly partial struct QueueStore
         finally { lease.Return(healthy, alreadyReset: wasReset); }
     }
 
-    private List<ReceiveCandidate> ReadReceiveCandidates(ReadOnlySpan<byte> queueUtf8, int fetchLimit)
+    private List<ReceiveCandidate> ReadReceiveCandidates(ReadOnlySpan<byte> queueUtf8, int fetchLimit, string? tenant = null)
     {
+        if (tenant is not null)
+        {
+            return QueryReceiveRows(ReceiveSelectSql, queueUtf8, fetchLimit, tenant);
+        }
         var ungrouped = QueryReceiveRows(ReceiveUngroupedSql, queueUtf8, fetchLimit);
         if (!HasAnyLaneJob(queueUtf8)) { return ungrouped; }
         var grouped = QueryReceiveRows(ReceiveLaneHeadsSql, queueUtf8, fetchLimit);
@@ -132,7 +136,7 @@ internal readonly partial struct QueueStore
         return merged;
     }
 
-    private List<ReceiveCandidate> QueryReceiveRows(string sql, ReadOnlySpan<byte> queueUtf8, int limit)
+    private List<ReceiveCandidate> QueryReceiveRows(string sql, ReadOnlySpan<byte> queueUtf8, int limit, string? tenant = null)
     {
         Borrow(sql, out var lease);
         var healthy = false;
@@ -144,6 +148,7 @@ internal readonly partial struct QueueStore
             BindUtf8Static(stmt, pStmt, 1, queueUtf8);
             BindInt64(stmt, pStmt, 2, _now);
             BindInt64(stmt, pStmt, 3, limit);
+            if (tenant is not null) { BindText(stmt, pStmt, 4, tenant); }
             List<ReceiveCandidate> list = [];
             while (true)
             {
@@ -158,7 +163,10 @@ internal readonly partial struct QueueStore
                     (int)ColInt64(stmt, pStmt, 4),
                     ColInt64(stmt, pStmt, 5),
                     ColType(stmt, pStmt, 6) != raw.SQLITE_NULL,
-                    ColInt64(stmt, pStmt, 7)));
+                    ColInt64(stmt, pStmt, 7),
+                    ColString(stmt, pStmt, 8) is { Length: > 0 } tenantId ? tenantId : null,
+                    ColType(stmt, pStmt, 9) == raw.SQLITE_NULL ? null : (int)ColInt64(stmt, pStmt, 9),
+                    OptionalText(stmt, pStmt, 10), OptionalText(stmt, pStmt, 11), OptionalText(stmt, pStmt, 12)));
             }
             var resetRc = Reset(stmt, pStmt);
             if (resetRc != raw.SQLITE_OK) { ThrowSqliteError(resetRc); }
@@ -328,7 +336,7 @@ internal readonly partial struct QueueStore
         long? minExpiredDue = null, minInFlightDue = null;
         if (meta.Leased > 0)
         {
-            Borrow(LeasedSummarySql, out var leasedLease);
+            Borrow(ReadSql(LeasedSummarySql), out var leasedLease);
             var healthy = false;
             var wasReset = false;
             try
@@ -348,7 +356,7 @@ internal readonly partial struct QueueStore
                         inFlight++;
                         if (minInFlightDue is null || due < minInFlightDue.Value) { minInFlightDue = due; }
                     }
-                    else if (attempt >= meta.Attempts)
+                    else if (attempt >= (ColType(stmt, pStmt, 2) == raw.SQLITE_NULL ? meta.Attempts : ColInt64(stmt, pStmt, 2)))
                     {
                         implicitDead++;
                     }
@@ -416,7 +424,9 @@ internal readonly partial struct QueueStore
         string rQueue, rId;
         byte[] rBody;
         long rCreated;
-        string? rLane, rError;
+        string? rLane, rError, traceparent = null, key = null;
+        var tenant = string.Empty;
+        int? attemptLimit = null;
         var found = false;
         Borrow(sql, out var takeLease);
         var takeHealthy = false;
@@ -451,6 +461,10 @@ internal readonly partial struct QueueStore
                 rCreated = ColInt64(stmt, pStmt, 3);
                 rLane = ColType(stmt, pStmt, 4) == raw.SQLITE_NULL ? null : ColString(stmt, pStmt, 4);
                 rError = ColType(stmt, pStmt, 5) == raw.SQLITE_NULL ? null : ColString(stmt, pStmt, 5);
+                tenant = ColString(stmt, pStmt, 6);
+                if (ColType(stmt, pStmt, 7) != raw.SQLITE_NULL) { attemptLimit = (int)ColInt64(stmt, pStmt, 7); }
+                traceparent = OptionalText(stmt, pStmt, 8);
+                key = OptionalText(stmt, pStmt, 9);
                 var doneRc = StepStmt(stmt, pStmt);
                 if (doneRc != raw.SQLITE_DONE) { ThrowSqliteError(doneRc); }
             }
@@ -476,6 +490,10 @@ internal readonly partial struct QueueStore
             BindInt64(stmt, pStmt, 5, due);
             if (rLane is not null) { BindText(stmt, pStmt, 6, rLane); } else { BindNull(stmt, pStmt, 6); }
             if (rError is not null) { BindText(stmt, pStmt, 7, rError); } else { BindNull(stmt, pStmt, 7); }
+            BindText(stmt, pStmt, 8, tenant);
+            if (attemptLimit is { } limit) { BindInt64(stmt, pStmt, 9, limit); } else { BindNull(stmt, pStmt, 9); }
+            BindOptional(stmt, pStmt, 10, traceparent);
+            BindOptional(stmt, pStmt, 11, key);
             StepDoneAndReset(stmt, pStmt, ref insHealthy, ref insReset);
         }
         finally { insLease.Return(insHealthy, alreadyReset: insReset); }
@@ -501,7 +519,7 @@ internal readonly partial struct QueueStore
         {
             return fastSample;
         }
-        Borrow(StatsOneSql, out var lease);
+        Borrow(ReadSql(StatsOneSql), out var lease);
         var healthy = false;
         var wasReset = false;
         try

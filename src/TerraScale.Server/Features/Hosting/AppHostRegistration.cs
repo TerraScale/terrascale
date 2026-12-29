@@ -253,7 +253,9 @@ internal static class AppHostRegistration
         services.AddSingleton<DbTransactions>();
         services.AddSingleton<DbModule>();
 
-        services.AddSingleton<AppQueueStore>();
+        services.AddSingleton<AppNativeQueues>();
+        services.AddSingleton<AppQueuePeer>();
+        services.AddSingleton<AppQueueReceiver>();
         services.AddSingleton<QueuesModule>();
         services.AddSingleton<AppJobStore>();
         services.AddSingleton<AppTickStore>();

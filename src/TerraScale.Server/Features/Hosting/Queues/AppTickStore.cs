@@ -71,7 +71,7 @@ public sealed partial class AppTickStore(DocumentEngine engine, HostingDatabase 
             return HostFailure.Invalid("Tenant id must be 1 to 128 characters.");
         }
 
-        if (!AppQueueFormat.IsValidQueueName(cron))
+        if (!AppQueueFormat.IsValidCronName(cron))
         {
             return HostFailure.Invalid("Cron name is invalid.");
         }

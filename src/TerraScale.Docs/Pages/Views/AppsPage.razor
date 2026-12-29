@@ -113,7 +113,7 @@
     <tr><td>Secrets</td><td>200 secrets per app, 64 KiB each (<code>text</code>, <code>pem</code> or <code>pkcs12</code>)</td></tr>
     <tr><td>Live stream state</td><td>16 KiB per connection</td></tr>
     <tr><td>WebSocket &amp; room messages</td><td>64 KiB including metadata; 1,000 rooms/app, 10,000 listeners/room, 1,000 msg/s/app</td></tr>
-    <tr><td>Background queues &amp; jobs</td><td>Queues: 100 receive batch, 20 max attempts, 43,200 s max lease. Jobs: 1,000 pending/app, 512 KiB payload, 30-day max delay</td></tr>
+    <tr><td>Background queues &amp; jobs</td><td>Queues: 100 receive batch, 20 max attempts, 3,600 s max lease. Jobs: 1,000 pending/app, 512 KiB payload, 30-day max delay</td></tr>
     <tr><td>Logs</td><td>200 guest lines per invocation; in-memory ring holds 1,000 entries / 1 MiB per app and 20,000 entries / 32 MiB per server</td></tr>
     <tr><td>Guest error text</td><td>Truncated to 4 KiB before logging</td></tr>
     <tr><td>Instance lifetime</td><td>Fresh per call by default, or long-lived until eviction or a fault</td></tr>

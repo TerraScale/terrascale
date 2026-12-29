@@ -1,11 +1,10 @@
 using System.Globalization;
 using System.Text;
 using System.Text.Json;
-using System.Text.Json.Nodes;
+using TerraScale.Server.Features.Queues;
 using Microsoft.OpenApi;
 using TerraScale.Endpoints;
 using TerraScale.Engine;
-using TerraScale.Engine.Query;
 using TerraScale.Hosting;
 using TerraScale.Server.Features.Databases;
 using TerraScale.Server.Features.Hosting.Queues;
@@ -17,6 +16,25 @@ namespace TerraScale.Server.Features.Hosting.Management;
 
 internal static class AppDeadLetterSupport
 {
+    internal static async ValueTask<IResult?> RouteAsync(HttpContext context, QueueAuthority authority,
+        DatabaseInfo db, AppDeadMessageBatchRequest? batch, CancellationToken ct)
+    {
+        var body = context.Request.Body;
+        var length = context.Request.ContentLength;
+        using var copy = new MemoryStream(batch is null ? [] : JsonSerializer.SerializeToUtf8Bytes(batch, HostingJson.Options));
+        try
+        {
+            context.Request.Body = copy;
+            context.Request.ContentLength = copy.Length;
+            return await authority.ForwardAsync(context, db, null, ct).ConfigureAwait(false);
+        }
+        finally
+        {
+            context.Request.Body = body;
+            context.Request.ContentLength = length;
+        }
+    }
+
     internal const int MaxPayloadBytes = 4096;
     internal const int MaxBatchIds = 100;
 
@@ -118,7 +136,8 @@ internal static class AppDeadLetterSupport
 
 public sealed class ListAppDeadMessagesEndpoint(
     RequestAuth auth,
-    DocumentEngine? engine = null,
+    QueueService? queues = null,
+    QueueAuthority? authority = null,
     SystemStore? system = null,
     ServerConfig? config = null,
     AppReleaseStore? releases = null,
@@ -147,7 +166,7 @@ public sealed class ListAppDeadMessagesEndpoint(
 
     public override ValueTask<IResult> HandleAsync(CancellationToken cancellationToken)
     {
-        if (releases is null || resolveLimits is null || engine is null || system is null || config is null)
+        if (releases is null || resolveLimits is null || queues is null || authority is null || system is null || config is null)
         {
             return ValueTask.FromResult(AppEndpointSupport.Disabled());
         }
@@ -181,31 +200,22 @@ public sealed class ListAppDeadMessagesEndpoint(
 
             var rawCursor = HttpContext.Request.Query["cursor"].ToString();
             var cursor = string.IsNullOrEmpty(rawCursor) ? null : rawCursor;
-            var where = new FilterNode(
-                FilterOperator.And,
-                Children:
-                [
-                    new FilterNode(FilterOperator.Eq, AppQueueFormat.Queue, JsonSerializer.SerializeToElement(queueName, HostingJson.Options)),
-                    new FilterNode(FilterOperator.Eq, AppQueueFormat.State, JsonSerializer.SerializeToElement(AppQueueFormat.Dead, HostingJson.Options)),
-                ]);
-            var query = new QueryRequest(
-                Where: where,
-                Sort: [new SortSpec("id", SortDirection.Desc)],
-                Limit: limit,
-                Cursor: cursor,
-                IncludeTotal: false);
-
-            var dbKey = SystemStore.ProjectDbKey(key.ProjectId, db!.Name);
-            var result = await engine.QueryAsync(dbKey, AppQueueFormat.Collection, query, cancellationToken).ConfigureAwait(false);
-            return result switch
+            if (await authority.ForwardAsync(HttpContext, db!, null, cancellationToken).ConfigureAwait(false) is { } forwarded) { return forwarded; }
+            var dbKey = SystemStore.ResolveEngineKey(key.ProjectId, db!.Name);
+            using var scope = authority.EnterScope(key.ProjectId, db.Id);
+            var items = new List<QueueMessageInfo>(limit);
+            do
             {
-                QueryResponse page => Results.Json(
-                    new AppDeadMessageListResponse(queueName, MapItems(page.Items, includePayload), page.NextCursor),
-                    HostingJson.Options),
-                CollectionNotFound => Results.Json(new AppDeadMessageListResponse(queueName, [], null), HostingJson.Options),
-                EngineValidationFailure => AppManagementSupport.BadRequest("Invalid dead-letter query or cursor."),
-                StorageFailure => AppEndpointSupport.Error(HostingError.Storage()),
-            };
+                var result = await queues.ExecuteAsync(dbKey, new BrowseQueueMessagesCommand(queueName, "dead",
+                    Math.Min(100, limit - items.Count), cursor), 0, cancellationToken).ConfigureAwait(false);
+                if (result is QueueFailure { Status: 404 }) { cursor = null; break; }
+                if (result is QueueFailure { Status: 400 }) { return AppManagementSupport.BadRequest("Invalid dead-letter query or cursor."); }
+                if (result is not QueueMessagesPage page) { return QueueAuthority.UnavailableWithRetry(HttpContext); }
+                items.AddRange(page.Messages);
+                cursor = page.NextCursor;
+            }
+            while (items.Count < limit && cursor is not null);
+            return Results.Json(new AppDeadMessageListResponse(queueName, MapItems(items, includePayload), cursor), HostingJson.Options);
         }, cancellationToken);
     }
 
@@ -226,21 +236,17 @@ public sealed class ListAppDeadMessagesEndpoint(
         };
     }
 
-    private static AppDeadMessageItem[] MapItems(IReadOnlyList<StoredDocument> docs, bool includePayload)
+    private static AppDeadMessageItem[] MapItems(List<QueueMessageInfo> docs, bool includePayload)
     {
         var items = new List<AppDeadMessageItem>(docs.Count);
         for (var i = 0; i < docs.Count; i++)
         {
-            if (!AppQueueRecord.TryRead(docs[i], out var msg))
-            {
-                continue;
-            }
-
-            var rawPayload = msg.Payload.ValueKind is JsonValueKind.Undefined or JsonValueKind.Null
+            var msg = docs[i];
+            var rawPayload = msg.Body.ValueKind is JsonValueKind.Undefined or JsonValueKind.Null
                 ? string.Empty
-                : msg.Payload.GetRawText();
+                : msg.Body.GetRawText();
             var sizeBytes = rawPayload.Length == 0 ? 0 : Encoding.UTF8.GetByteCount(rawPayload);
-            var failedAt = msg.FinishedAtMs is { } ms ? DateTimeOffset.FromUnixTimeMilliseconds(ms) : (DateTimeOffset?)null;
+            var failedAt = msg.DueAt;
             var tenantId = string.IsNullOrEmpty(msg.Tenant) ? null : msg.Tenant;
 
             if (includePayload)
@@ -248,7 +254,7 @@ public sealed class ListAppDeadMessagesEndpoint(
                 var (text, truncated) = AppDeadLetterSupport.TruncateUtf8(rawPayload, AppDeadLetterSupport.MaxPayloadBytes);
                 items.Add(new AppDeadMessageItem(
                     msg.Id,
-                    msg.Attempts,
+                    msg.Attempt,
                     msg.MaxAttempts,
                     failedAt,
                     msg.DeadReason,
@@ -263,7 +269,7 @@ public sealed class ListAppDeadMessagesEndpoint(
             {
                 items.Add(new AppDeadMessageItem(
                     msg.Id,
-                    msg.Attempts,
+                    msg.Attempt,
                     msg.MaxAttempts,
                     failedAt,
                     msg.DeadReason,
@@ -280,12 +286,12 @@ public sealed class ListAppDeadMessagesEndpoint(
 public sealed class RetryAppDeadMessagesEndpoint(
     RequestAuth auth,
     AuditStore audit,
-    DocumentEngine? engine = null,
+    QueueService? queues = null,
+    QueueAuthority? authority = null,
     SystemStore? system = null,
     ServerConfig? config = null,
     AppReleaseStore? releases = null,
-    ResolveAppLimits? resolveLimits = null,
-    TimeProvider? time = null)
+    ResolveAppLimits? resolveLimits = null)
     : Endpoint<AppDeadMessageBatchRequest, IResult>
 {
     public override void Configure()
@@ -304,7 +310,7 @@ public sealed class RetryAppDeadMessagesEndpoint(
 
     public override ValueTask<IResult> HandleAsync(AppDeadMessageBatchRequest request, CancellationToken cancellationToken)
     {
-        if (releases is null || resolveLimits is null || engine is null || system is null || config is null || time is null)
+        if (releases is null || resolveLimits is null || queues is null || authority is null || system is null || config is null)
         {
             return ValueTask.FromResult(AppEndpointSupport.Disabled());
         }
@@ -323,63 +329,14 @@ public sealed class RetryAppDeadMessagesEndpoint(
                 return dbError;
             }
 
-            var dbKey = SystemStore.ProjectDbKey(key.ProjectId, db!.Name);
-            var nowMs = time.GetUtcNow().ToUnixTimeMilliseconds();
-            var retried = new List<string>(ids.Length);
-            var skipped = new List<AppDeadMessageSkipped>();
-            var patch = JsonSerializer.SerializeToElement(new JsonObject
-            {
-                [AppQueueFormat.State] = AppQueueFormat.Ready,
-                [AppQueueFormat.Attempts] = 0,
-                [AppQueueFormat.VisibleAt] = nowMs,
-                [AppQueueFormat.UnsetKey] = new JsonArray(
-                    AppQueueFormat.LeaseOwner,
-                    AppQueueFormat.LeaseId,
-                    AppQueueFormat.DeadReason,
-                    AppQueueFormat.FinishedAt),
-            });
-
-            for (var i = 0; i < ids.Length; i++)
-            {
-                var id = ids[i];
-                var existing = await engine.GetDocumentAsync(dbKey, AppQueueFormat.Collection, id, cancellationToken: cancellationToken).ConfigureAwait(false);
-                if (existing is not StoredDocument doc)
-                {
-                    skipped.Add(new AppDeadMessageSkipped(id, "not_found"));
-                    continue;
-                }
-
-                if (!AppQueueRecord.TryRead(doc, out var msg) || !string.Equals(msg.Queue, queueName, StringComparison.Ordinal))
-                {
-                    skipped.Add(new AppDeadMessageSkipped(id, "not_found"));
-                    continue;
-                }
-
-                if (!string.Equals(msg.State, AppQueueFormat.Dead, StringComparison.Ordinal))
-                {
-                    skipped.Add(new AppDeadMessageSkipped(id, "not_dead"));
-                    continue;
-                }
-
-                var updated = await engine.UpdateDocumentConditionalAsync(
-                    dbKey,
-                    AppQueueFormat.Collection,
-                    id,
-                    patch,
-                    partial: true,
-                    doc.UpdatedAt.ToString("O", CultureInfo.InvariantCulture),
-                    cancellationToken).ConfigureAwait(false);
-
-                if (updated is StoredDocument)
-                {
-                    retried.Add(id);
-                }
-                else
-                {
-                    skipped.Add(new AppDeadMessageSkipped(id, "conflict"));
-                }
-            }
-
+            if (await AppDeadLetterSupport.RouteAsync(HttpContext, authority, db!, request, cancellationToken).ConfigureAwait(false) is { } forwarded) { return forwarded; }
+            using var scope = authority.EnterScope(key.ProjectId, db!.Id);
+            var command = new ReplayQueueCommand(queueName, Ids: ids) { DeleteSelected = false };
+            var result = await queues.ExecuteAsync(SystemStore.ResolveEngineKey(key.ProjectId, db.Name), command, 0, cancellationToken).ConfigureAwait(false);
+            if (result is QueueFailure { Status: 404 }) { result = new QueueReplayed(0, ids); }
+            if (result is not QueueReplayed changed) { return QueueAuthority.UnavailableWithRetry(HttpContext); }
+            var retried = ids.Except(changed.NotFound, StringComparer.Ordinal).ToList();
+            var skipped = changed.NotFound.Select(id => new AppDeadMessageSkipped(id, "not_found")).ToList();
             var response = new RetryAppDeadMessagesResponse(queueName, retried, skipped);
             return await audit.RecordedAsync(
                 HttpContext,
@@ -398,7 +355,8 @@ public sealed class RetryAppDeadMessagesEndpoint(
 public sealed class DeleteAppDeadMessagesEndpoint(
     RequestAuth auth,
     AuditStore audit,
-    DocumentEngine? engine = null,
+    QueueService? queues = null,
+    QueueAuthority? authority = null,
     SystemStore? system = null,
     ServerConfig? config = null,
     AppReleaseStore? releases = null,
@@ -421,7 +379,7 @@ public sealed class DeleteAppDeadMessagesEndpoint(
 
     public override ValueTask<IResult> HandleAsync(AppDeadMessageBatchRequest request, CancellationToken cancellationToken)
     {
-        if (releases is null || resolveLimits is null || engine is null || system is null || config is null)
+        if (releases is null || resolveLimits is null || queues is null || authority is null || system is null || config is null)
         {
             return ValueTask.FromResult(AppEndpointSupport.Disabled());
         }
@@ -440,49 +398,14 @@ public sealed class DeleteAppDeadMessagesEndpoint(
                 return dbError;
             }
 
-            var dbKey = SystemStore.ProjectDbKey(key.ProjectId, db!.Name);
-            var deleted = new List<string>(ids.Length);
-            var skipped = new List<AppDeadMessageSkipped>();
-
-            for (var i = 0; i < ids.Length; i++)
-            {
-                var id = ids[i];
-                var existing = await engine.GetDocumentAsync(dbKey, AppQueueFormat.Collection, id, cancellationToken: cancellationToken).ConfigureAwait(false);
-                if (existing is not StoredDocument doc)
-                {
-                    skipped.Add(new AppDeadMessageSkipped(id, "not_found"));
-                    continue;
-                }
-
-                if (!AppQueueRecord.TryRead(doc, out var msg) || !string.Equals(msg.Queue, queueName, StringComparison.Ordinal))
-                {
-                    skipped.Add(new AppDeadMessageSkipped(id, "not_found"));
-                    continue;
-                }
-
-                if (!string.Equals(msg.State, AppQueueFormat.Dead, StringComparison.Ordinal))
-                {
-                    skipped.Add(new AppDeadMessageSkipped(id, "not_dead"));
-                    continue;
-                }
-
-                var removed = await engine.DeleteDocumentConditionalAsync(
-                    dbKey,
-                    AppQueueFormat.Collection,
-                    id,
-                    doc.UpdatedAt.ToString("O", CultureInfo.InvariantCulture),
-                    cancellationToken).ConfigureAwait(false);
-
-                if (removed is DocumentDeleted)
-                {
-                    deleted.Add(id);
-                }
-                else
-                {
-                    skipped.Add(new AppDeadMessageSkipped(id, "conflict"));
-                }
-            }
-
+            if (await AppDeadLetterSupport.RouteAsync(HttpContext, authority, db!, request, cancellationToken).ConfigureAwait(false) is { } forwarded) { return forwarded; }
+            using var scope = authority.EnterScope(key.ProjectId, db!.Id);
+            var command = new ReplayQueueCommand(queueName, Ids: ids) { DeleteSelected = true };
+            var result = await queues.ExecuteAsync(SystemStore.ResolveEngineKey(key.ProjectId, db.Name), command, 0, cancellationToken).ConfigureAwait(false);
+            if (result is QueueFailure { Status: 404 }) { result = new QueueReplayed(0, ids); }
+            if (result is not QueueReplayed changed) { return QueueAuthority.UnavailableWithRetry(HttpContext); }
+            var deleted = ids.Except(changed.NotFound, StringComparer.Ordinal).ToList();
+            var skipped = changed.NotFound.Select(id => new AppDeadMessageSkipped(id, "not_found")).ToList();
             var response = new DeleteAppDeadMessagesResponse(queueName, deleted, skipped);
             return await audit.RecordedAsync(
                 HttpContext,

@@ -1,6 +1,5 @@
 using System.Text.Json;
 using System.Text.Json.Nodes;
-using TerraScale.Engine.Replication;
 using TerraScale.Hosting;
 using TerraScale.Server.Features.Hosting.Queues;
 
@@ -8,7 +7,6 @@ namespace TerraScale.Server.Features.Hosting.Background;
 
 internal sealed partial class BackgroundQueueRunner(
     BackgroundAppRegistry registry,
-    IBackgroundCluster cluster,
     IBackgroundQueueSource queueSource,
     IBackgroundInvoker invoker,
     BackgroundScheduler scheduler,
@@ -23,7 +21,6 @@ internal sealed partial class BackgroundQueueRunner(
     private readonly Dictionary<(string AppId, string QueueName), int> _inFlight = [];
     private readonly BackgroundWakeSignal _wake = new();
     private DateTimeOffset? _nextScheduledWake;
-    private DateTimeOffset _nextFallbackPoll;
     private int _roundRobinIndex;
     private long _pollCycles;
 
@@ -45,84 +42,23 @@ internal sealed partial class BackgroundQueueRunner(
         }
     }
 
-    public void OnCommitted(CommittedOpBatch batch)
+    public void OnQueueChanged(string database, string queue)
     {
-        if (!registry.HasAnyQueueDatabase)
+        if (!registry.TryGetQueuesForDatabase(database, out var targets)) { return; }
+        lock (_gate)
         {
-            return;
-        }
-
-        if (!registry.TryGetQueuesForDatabase(batch.DatabaseKey, out var targets))
-        {
-            return;
-        }
-
-        var woke = false;
-        var now = time.GetUtcNow();
-        DateTimeOffset? earliestFuture = null;
-
-        for (var i = 0; i < batch.Entries.Count; i++)
-        {
-            var entry = batch.Entries[i];
-            if (string.Equals(entry.Collection, CommittedOpBatch.CollectionInvalidated, StringComparison.Ordinal))
+            foreach (var target in targets)
             {
-                MarkTargetsDirty(targets);
-                woke = true;
-                continue;
-            }
-
-            if (!string.Equals(entry.Collection, AppQueueFormat.Collection, StringComparison.Ordinal))
-            {
-                continue;
-            }
-
-            if (entry.Kind == OpLogKinds.DocumentDelete)
-            {
-                continue;
-            }
-
-            var queueName = TryReadQueueName(entry.Payload);
-            var visibleAt = TryReadVisibleAt(entry.Payload);
-            if (visibleAt is { } vis && vis > now)
-            {
-                if (earliestFuture is null || vis < earliestFuture.Value)
-                {
-                    earliestFuture = vis;
-                }
-
-                continue;
-            }
-
-            if (queueName is null)
-            {
-                MarkTargetsDirty(targets);
-                woke = true;
-                continue;
-            }
-
-            lock (_gate)
-            {
-                for (var j = 0; j < targets.Length; j++)
-                {
-                    if (string.Equals(targets[j].QueueName, queueName, StringComparison.Ordinal))
-                    {
-                        _dirty.Add((targets[j].Key.Id, queueName));
-                        woke = true;
-                    }
-                }
+                if (target.QueueName == queue) { _dirty.Add((target.Key.Id, queue)); }
             }
         }
+        Signal();
+    }
 
-        if (earliestFuture is { } wakeAt)
-        {
-            ScheduleWake(wakeAt);
-            woke = true;
-        }
-
-        if (woke)
-        {
-            Signal();
-        }
+    public void OnOwnerChanged()
+    {
+        MarkTargetsDirty(registry.AllQueues);
+        Signal();
     }
 
     public void Signal() => _wake.Signal();
@@ -132,7 +68,6 @@ internal sealed partial class BackgroundQueueRunner(
         var now = time.GetUtcNow();
         lock (_gate)
         {
-            _nextFallbackPoll = now + options.QueueFallbackPollInterval;
             var all = registry.AllQueues;
             for (var i = 0; i < all.Length; i++)
             {
@@ -204,13 +139,8 @@ internal sealed partial class BackgroundQueueRunner(
                 return TimeSpan.Zero;
             }
 
-            var target = _nextFallbackPoll;
-            if (_nextScheduledWake is { } scheduled && scheduled < target)
-            {
-                target = scheduled;
-            }
-
-            var delay = target - now;
+            if (_nextScheduledWake is not { } scheduled) { return null; }
+            var delay = scheduled - now;
             if (delay <= TimeSpan.Zero)
             {
                 return TimeSpan.Zero;
@@ -235,24 +165,17 @@ internal sealed partial class BackgroundQueueRunner(
         }
 
         var result = new List<BackgroundQueueTarget>();
-        var fallbackDue = false;
         var scheduledDue = false;
 
         lock (_gate)
         {
-            if (now >= _nextFallbackPoll)
-            {
-                fallbackDue = true;
-                _nextFallbackPoll = now + options.QueueFallbackPollInterval;
-            }
-
             if (_nextScheduledWake is { } wakeAt && now >= wakeAt)
             {
                 scheduledDue = true;
                 _nextScheduledWake = null;
             }
 
-            if (fallbackDue || scheduledDue)
+            if (scheduledDue)
             {
                 var start = _roundRobinIndex % all.Length;
                 _roundRobinIndex = (start + 1) % all.Length;
@@ -285,7 +208,6 @@ internal sealed partial class BackgroundQueueRunner(
 
     private async ValueTask PollTargetsAsync(List<BackgroundQueueTarget> targets, CancellationToken stoppingToken)
     {
-        var peers = cluster.GetPeers(options.TakeoverSilence);
 
         for (var i = 0; i < targets.Count; i++)
         {
@@ -310,17 +232,7 @@ internal sealed partial class BackgroundQueueRunner(
 
             if (!scheduler.HasCapacityForApp(app.Key.Id, app.Manifest.Limits.Concurrency))
             {
-                lock (_gate)
-                {
-                    _dirty.Add((target.Key.Id, target.QueueName));
-                }
-
-                continue;
-            }
-
-            var regions = await cluster.GetAppRegionsAsync(app, stoppingToken).ConfigureAwait(false);
-            if (!BackgroundOwnership.IsOwner(app.Key.Id, regions, cluster.SelfNode, cluster.SelfRegion, peers))
-            {
+                ScheduleWake(time.GetUtcNow().AddMilliseconds(100));
                 continue;
             }
 
@@ -337,6 +249,7 @@ internal sealed partial class BackgroundQueueRunner(
                     for (var m = 0; m < batch.Messages.Count; m++)
                     {
                         var message = batch.Messages[m];
+                        ScheduleWake(message.ExpiresAt);
                         IncrementInFlight(target);
                         var capturedApp = app;
                         var capturedTarget = target;
@@ -356,9 +269,13 @@ internal sealed partial class BackgroundQueueRunner(
                     }
 
                     break;
+                case AppQueueBatch { NextDueAt: { } due }:
+                    ScheduleWake(due);
+                    break;
                 case AppQueueBatch:
                     break;
                 case HostFailure failure:
+                    if (failure.Retryable) { ScheduleWake(time.GetUtcNow().AddSeconds(5)); }
                     LogQueueReceiveFailed(logger, app.Key.Id, target.QueueName, failure.Code);
                     break;
             }
@@ -377,7 +294,7 @@ internal sealed partial class BackgroundQueueRunner(
             AppTenant? tenant = null;
             if (!string.IsNullOrEmpty(message.Tenant))
             {
-                tenant = tenancy is not null
+                tenant = app.Manifest.Tenancy is { Required: true } && tenancy is not null
                     ? await tenancy.ResolveTenantAsync(app.Key, message.Tenant, stoppingToken).ConfigureAwait(false)
                     : await queueSource.ResolveTenantAsync(app.Key, message.Tenant, stoppingToken).ConfigureAwait(false);
             }
@@ -404,6 +321,12 @@ internal sealed partial class BackgroundQueueRunner(
                     await queueSource.DeadLetterAsync(app, target, message, AppQueueFormat.ReasonTenantForbidden, stoppingToken).ConfigureAwait(false);
                     return;
                 }
+            }
+
+            else if (!string.IsNullOrEmpty(message.Tenant) && tenant is null)
+            {
+                await queueSource.DeadLetterAsync(app, target, message, AppQueueFormat.ReasonTenantNotFound, stoppingToken).ConfigureAwait(false);
+                return;
             }
 
             var targetVersion = app.Version;
@@ -578,70 +501,6 @@ internal sealed partial class BackgroundQueueRunner(
             {
                 _inFlight.Remove(key);
             }
-        }
-    }
-
-    private static string? TryReadQueueName(string? payload)
-    {
-        if (string.IsNullOrEmpty(payload))
-        {
-            return null;
-        }
-
-        try
-        {
-            using var doc = JsonDocument.Parse(payload);
-            var root = doc.RootElement;
-            if (root.ValueKind != JsonValueKind.Object)
-            {
-                return null;
-            }
-
-            if (root.TryGetProperty("data", out var data) && data.ValueKind == JsonValueKind.Object)
-            {
-                root = data;
-            }
-
-            return root.TryGetProperty(AppQueueFormat.Queue, out var q) && q.ValueKind == JsonValueKind.String
-                ? q.GetString()
-                : null;
-        }
-        catch (JsonException)
-        {
-            return null;
-        }
-    }
-
-    private static DateTimeOffset? TryReadVisibleAt(string? payload)
-    {
-        if (string.IsNullOrEmpty(payload))
-        {
-            return null;
-        }
-
-        try
-        {
-            using var doc = JsonDocument.Parse(payload);
-            var root = doc.RootElement;
-            if (root.ValueKind != JsonValueKind.Object)
-            {
-                return null;
-            }
-
-            if (root.TryGetProperty("data", out var data) && data.ValueKind == JsonValueKind.Object)
-            {
-                root = data;
-            }
-
-            return root.TryGetProperty(AppQueueFormat.VisibleAt, out var v)
-                && v.ValueKind == JsonValueKind.Number
-                && v.TryGetInt64(out var ms)
-                    ? DateTimeOffset.FromUnixTimeMilliseconds(ms)
-                    : null;
-        }
-        catch (JsonException)
-        {
-            return null;
         }
     }
 

@@ -100,14 +100,14 @@ public sealed partial class QueueService : IDisposable
             return await PurgeChunkedAsync(databaseKey, purgeCommand, cancellationToken).ConfigureAwait(false);
         }
 
-        if (command is ReceiveQueueCommand { WaitOnly: false } receive)
+        if (command is ReceiveQueueCommand { WaitOnly: false, Tenant: null } receive)
         {
             return waitMs > 0 && !_stopped
                 ? await ReceiveAsync(databaseKey, receive, Math.Min(waitMs, MaxWaitMs), cancellationToken).ConfigureAwait(false)
                 : await ReceiveGroupedAsync(databaseKey, receive, cancellationToken).ConfigureAwait(false);
         }
 
-        if (command is SettleQueueCommand { Action: "ack" } ack)
+        if (command is SettleQueueCommand { Action: "ack", Tenant: null } ack)
         {
             return await AckGroupedAsync(databaseKey, ack, cancellationToken).ConfigureAwait(false);
         }
@@ -124,6 +124,15 @@ public sealed partial class QueueService : IDisposable
         try
         {
             outcome = await OwnedQueueAsync(databaseKey, command, cancellationToken).ConfigureAwait(false);
+            if (command is ReceiveQueueCommand { Tenant: not null } scoped && outcome is QueueReceived received &&
+                (received.Messages.Count > 0 || received.DeadLettered > 0))
+            {
+                EndStatsMutationReceived(statsToken, received.Messages, received.DeadLettered);
+                statsDone = true;
+                if (received.DeadLettered > 0) { NotifyLocal(databaseKey, scoped.Queue, received.DeadLettered); }
+                return outcome;
+            }
+
             if (command is ConfigureQueueCommand configured && outcome is QueueStats configuredStats)
             {
                 if (statsQueue is not null) { EndStatsMutationInvalidate(statsToken); statsDone = true; }
@@ -309,9 +318,12 @@ public sealed partial class QueueService : IDisposable
         NotifyLocal(databaseKey, queue);
     }
 
+    internal event Action<string, string>? QueueChanged;
+
     private void NotifyLocal(string databaseKey, string queue, int count = int.MaxValue)
     {
         if (count <= 0) { return; }
+        QueueChanged?.Invoke(databaseKey, queue);
         if (_signals.TryGetValue((databaseKey, queue), out var signal))
         {
             signal.Wake(count);
@@ -329,6 +341,7 @@ public sealed partial class QueueService : IDisposable
     private static string? MutationQueue(QueueCommand command) =>
         command switch
         {
+            ReceiveQueueCommand { Tenant: not null } receive => receive.Queue,
             SendQueueCommand send => send.Queue,
             SettleQueueCommand settle => settle.Queue,
             ConfigureQueueCommand configure => configure.Queue,

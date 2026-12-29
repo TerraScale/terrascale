@@ -12,12 +12,14 @@ using TerraScale.Server.Features.Hosting.Identity;
 using TerraScale.Server.Features.Hosting.Queues;
 using TerraScale.Server.Features.Projects.Audit;
 using TerraScale.Server.Features.Replication;
+using TerraScale.Server.Features.Queues;
 using TerraScale.Server.Infrastructure;
 
 namespace TerraScale.Server.Features.Hosting.Management;
 
 public sealed class GetAppTriggersEndpoint(
     RequestAuth auth,
+    QueueService nativeQueues,
     DocumentEngine? engine = null,
     HostingDatabase? database = null,
     SystemStore? system = null,
@@ -84,10 +86,11 @@ public sealed class GetAppTriggersEndpoint(
                 }
 
                 var dbKey = SystemStore.ProjectDbKey(key.ProjectId, db.Name);
-                var waiting = await CountQueueStateAsync(engine, dbKey, queue.Name, AppQueueFormat.Ready, cancellationToken).ConfigureAwait(false);
-                var running = await CountQueueStateAsync(engine, dbKey, queue.Name, AppQueueFormat.Leased, cancellationToken).ConfigureAwait(false);
-                var dead = await CountQueueStateAsync(engine, dbKey, queue.Name, AppQueueFormat.Dead, cancellationToken).ConfigureAwait(false);
-                queues[i] = new AppQueueTriggerItem(queue.Name, queue.Database, queue.Export, queue.MaxAttempts, queue.Concurrency, true, waiting, running, dead);
+                var stats = await nativeQueues.ExecuteAsync(dbKey, new GetQueueCommand(queue.Name), 0, cancellationToken).ConfigureAwait(false);
+                var counts = stats is QueueStats info ? info : null;
+                queues[i] = new AppQueueTriggerItem(queue.Name, queue.Database, queue.Export, queue.MaxAttempts, queue.Concurrency,
+                    counts is not null || stats is QueueFailure { Status: 404 }, (counts?.Ready ?? 0) + (counts?.Delayed ?? 0),
+                    counts?.InFlight ?? 0, counts?.Dead ?? 0);
             }
 
             return Results.Json(new AppTriggersResponse(record.Version, crons, queues), HostingJson.Options);
@@ -133,27 +136,6 @@ public sealed class GetAppTriggersEndpoint(
             attempts,
             finishedMs is { } ms ? DateTimeOffset.FromUnixTimeMilliseconds(ms) : null,
             lastError);
-    }
-
-    private static async ValueTask<long> CountQueueStateAsync(
-        DocumentEngine engine,
-        string engineKey,
-        string queueName,
-        string state,
-        CancellationToken cancellationToken)
-    {
-        var where = new FilterNode(
-            FilterOperator.And,
-            Children:
-            [
-                new FilterNode(FilterOperator.Eq, AppQueueFormat.Queue, JsonSerializer.SerializeToElement(queueName, HostingJson.Options)),
-                new FilterNode(FilterOperator.Eq, AppQueueFormat.State, JsonSerializer.SerializeToElement(state, HostingJson.Options)),
-            ]);
-        return await engine.CountDocumentsAsync(engineKey, AppQueueFormat.Collection, where, cancellationToken).ConfigureAwait(false) switch
-        {
-            long count => count,
-            CollectionNotFound or EngineValidationFailure or StorageFailure => 0,
-        };
     }
 
     private static string? ReadString(IReadOnlyDictionary<string, JsonElement> data, string field) =>
@@ -422,7 +404,8 @@ internal sealed class RunAppCronEndpoint(
 public sealed class RetryAppQueueMessageEndpoint(
     RequestAuth auth,
     AuditStore audit,
-    DocumentEngine? engine = null,
+    QueueService? queues = null,
+    QueueAuthority? authority = null,
     SystemStore? system = null,
     ServerConfig? config = null,
     AppReleaseStore? releases = null,
@@ -447,7 +430,7 @@ public sealed class RetryAppQueueMessageEndpoint(
 
     public override ValueTask<IResult> HandleAsync(CancellationToken cancellationToken)
     {
-        if (releases is null || resolveLimits is null || engine is null || system is null || config is null || time is null)
+        if (releases is null || resolveLimits is null || queues is null || authority is null || system is null || config is null || time is null)
         {
             return ValueTask.FromResult(AppEndpointSupport.Disabled());
         }
@@ -480,53 +463,17 @@ public sealed class RetryAppQueueMessageEndpoint(
                 return RequestAuth.ErrorResult(StatusCodes.Status503ServiceUnavailable, "database_unavailable", "The queue database is unavailable in this region.");
             }
 
-            var dbKey = SystemStore.ProjectDbKey(key.ProjectId, db.Name);
-            var existing = await engine.GetDocumentAsync(dbKey, AppQueueFormat.Collection, messageId, cancellationToken: cancellationToken).ConfigureAwait(false);
-            if (existing is not StoredDocument doc)
-            {
-                return existing switch
-                {
-                    DocumentNotFound or CollectionNotFound => AppManagementSupport.NotFound("message_not_found", "The queue message was not found."),
-                    EngineValidationFailure => AppManagementSupport.BadRequest("Message id is invalid."),
-                    StorageFailure => AppEndpointSupport.Error(HostingError.Storage()),
-                    StoredDocument => AppEndpointSupport.Error(HostingError.Failed()),
-                };
-            }
-
-            if (!AppQueueRecord.TryRead(doc, out var message) || !string.Equals(message.Queue, queueName, StringComparison.Ordinal))
-            {
-                return AppManagementSupport.NotFound("message_not_found", "The queue message was not found.");
-            }
-
-            if (!string.Equals(message.State, AppQueueFormat.Dead, StringComparison.Ordinal))
-            {
-                return AppManagementSupport.Conflict("queue_message_not_dead", "Only dead messages can be retried.");
-            }
-
+            if (await AppDeadLetterSupport.RouteAsync(HttpContext, authority, db, null, cancellationToken).ConfigureAwait(false) is { } forwarded) { return forwarded; }
+            using var scope = authority.EnterScope(key.ProjectId, db.Id);
+            var dbKey = SystemStore.ResolveEngineKey(key.ProjectId, db.Name);
+            var existing = await queues.ExecuteAsync(dbKey, new GetQueueMessageCommand(queueName, messageId), 0, cancellationToken).ConfigureAwait(false);
+            if (existing is not QueueMessageInfo message) { return AppManagementSupport.NotFound("message_not_found", "The queue message was not found."); }
+            if (message.State != "dead") { return AppManagementSupport.Conflict("queue_message_not_dead", "Only dead messages can be retried."); }
+            var result = await queues.ExecuteAsync(dbKey, new ReplayQueueCommand(queueName, Id: messageId), 0, cancellationToken).ConfigureAwait(false);
+            if (result is QueueFailure { Status: 503 }) { return QueueAuthority.UnavailableWithRetry(HttpContext); }
+            if (result is not QueueReplayed { Replayed: 1 }) { return AppManagementSupport.Conflict("app_conflict", "The message changed while retrying."); }
             var nowMs = time.GetUtcNow().ToUnixTimeMilliseconds();
-            var patch = new JsonObject
-            {
-                [AppQueueFormat.State] = AppQueueFormat.Ready,
-                [AppQueueFormat.Attempts] = 0,
-                [AppQueueFormat.VisibleAt] = nowMs,
-                [AppQueueFormat.UnsetKey] = new JsonArray(
-                    AppQueueFormat.LeaseOwner,
-                    AppQueueFormat.LeaseId,
-                    AppQueueFormat.DeadReason,
-                    AppQueueFormat.FinishedAt),
-            };
-            var updated = await engine.UpdateDocumentConditionalAsync(
-                dbKey,
-                AppQueueFormat.Collection,
-                messageId,
-                JsonSerializer.SerializeToElement(patch),
-                partial: true,
-                doc.UpdatedAt.ToString("O", System.Globalization.CultureInfo.InvariantCulture),
-                cancellationToken).ConfigureAwait(false);
-
-            return updated switch
-            {
-                StoredDocument => await audit.RecordedAsync(
+            return await audit.RecordedAsync(
                     HttpContext,
                     Results.Json(
                         new RetryAppQueueMessageResponse(
@@ -541,11 +488,7 @@ public sealed class RetryAppQueueMessageEndpoint(
                     AppManagementAuditActions.AppQueueMessageRetried,
                     AuditTargets.App,
                     key.Name,
-                    AuditStore.Details(("queue", queueName), ("message_id", messageId))).ConfigureAwait(false),
-                PreconditionFailed or DocumentNotFound => AppManagementSupport.Conflict("app_conflict", "The message changed while retrying. Refresh and try again."),
-                EngineValidationFailure => AppManagementSupport.BadRequest("Could not retry the queue message."),
-                UniqueConstraintFailure or ForeignKeyFailure or CollectionNotFound or StorageFailure => AppEndpointSupport.Error(HostingError.Storage()),
-            };
+                    AuditStore.Details(("queue", queueName), ("message_id", messageId))).ConfigureAwait(false);
         }, cancellationToken);
     }
 }

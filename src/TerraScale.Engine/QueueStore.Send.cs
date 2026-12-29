@@ -57,7 +57,7 @@ internal readonly partial struct QueueStore
                 {
                     var item = changes[i];
                     var body = item.Body is { ValueKind: not JsonValueKind.Undefined } b ? b : EngineJson.NullElement;
-                    buffer[i] = new SendEntry(item.Id, item.Due, body, item.Lane, item.Token, JsonMarshal.GetRawUtf8Value(body).Length);
+                    buffer[i] = new SendEntry(item.Id, item.Due, body, item.Lane, item.Token, JsonMarshal.GetRawUtf8Value(body).Length, default, item.Tenant, item.AttemptLimit, item.Traceparent, item.GuestKey);
                 }
                 var entries = buffer.AsSpan(0, changes.Count);
                 InsertSendEntries(queueUtf8, delta.Timestamp, entries, simpleUniform);
@@ -121,6 +121,7 @@ internal readonly partial struct QueueStore
                     BindInt64(iStmt, iPtr, 5, item.Due);
                     if (item.Lane is not null) { BindText(iStmt, iPtr, 6, item.Lane); } else { BindNull(iStmt, iPtr, 6); }
                     StepDoneAndReset(iStmt, iPtr, ref insertHealthy, ref insertReset);
+                    SetLabels(queueUtf8, item.Id, item.Tenant, item.AttemptLimit, item.Traceparent, item.GuestKey);
                     if (bodyUtf8.Length > ClearBindingsThresholdBytes) { BindNull(iStmt, iPtr, 4); }
                     if (item.Token is not null)
                     {
@@ -238,7 +239,7 @@ internal readonly partial struct QueueStore
             }
             var bodyUtf8 = single.BodyUtf8Span();
             if (bodyUtf8.Length > MaxBodyBytes) { return Invalid("Message bodies cannot exceed 256 KiB."); }
-            if (single.DeduplicationId is null)
+            if (single.DeduplicationId is null && single.Tenant is null && single.AttemptLimit is null && single.Traceparent is null)
             {
                 return SendSingleNoDedup(queueUtf8, single, bodyUtf8, pending, out mutated);
             }
@@ -275,7 +276,7 @@ internal readonly partial struct QueueStore
             {
                 var item = messages[i];
                 var bytes = item.BodyUtf8Span().Length;
-                var token = item.DeduplicationId;
+                var token = ScopeValue(item.Tenant, item.DeduplicationId);
                 if (token is not null)
                 {
                     seen ??= new(StringComparer.Ordinal);
@@ -322,11 +323,11 @@ internal readonly partial struct QueueStore
                     ? Math.Max(_now, deliverAt.ToUnixTimeMilliseconds())
                     : item.DelayMs is > 0 ? _now + item.DelayMs.Value : _now;
                 if (due != _now) { chunkHasDelay = true; }
-                if (item.Group is not null) { chunkHasLane = true; }
+                if (item.Group is not null || item.Tenant is not null || item.AttemptLimit is not null || item.Traceparent is not null) { chunkHasLane = true; }
 
-                buffer[batchCount++] = new SendEntry(id, due, item.Body, item.Group, token, bytes, item.RawBodyUtf8);
+                buffer[batchCount++] = new SendEntry(id, due, item.Body, ScopeValue(item.Tenant, item.Group), token, bytes, item.RawBodyUtf8, item.Tenant, item.AttemptLimit, item.Traceparent, item.DeduplicationId);
                 if (batchCount > maxUsed) { maxUsed = batchCount; }
-                receipts[i] = new QueueReceipt(id, false);
+                receipts[i] = new QueueReceipt(id, false) { VisibleAt = At(due) };
             }
 
             if (batchCount > 0)
@@ -362,7 +363,7 @@ internal readonly partial struct QueueStore
                 : SerializeSingleSendDeltaGeneral(in meta, queueUtf8, _now, id, due, bodyUtf8, item.Group, token: null);
             pending.Add(new PendingOp(OpLogKinds.Queue, "ts_queues", null, string.Empty, 0, payloadUtf8));
         }
-        return new QueueSent([new QueueReceipt(id, false)]);
+        return new QueueSent([new QueueReceipt(id, false) { VisibleAt = At(due) }]);
     }
 
     private void CommitSend(ReadOnlySpan<byte> queueUtf8, ReadOnlySpan<SendEntry> entries, int totalBodyBytes, bool simpleUniform, bool hasAnyToken, List<PendingOp>? pending)
@@ -408,6 +409,15 @@ internal readonly partial struct QueueStore
     }
 
     private void InsertSendEntries(ReadOnlySpan<byte> queueUtf8, long timestamp, ReadOnlySpan<SendEntry> entries, bool simpleUniform)
+    {
+        InsertRows(queueUtf8, timestamp, entries, simpleUniform);
+        foreach (ref readonly var item in entries)
+        {
+            SetLabels(queueUtf8, item.Id, item.Tenant, item.AttemptLimit, item.Traceparent, item.GuestKey);
+        }
+    }
+
+    private void InsertRows(ReadOnlySpan<byte> queueUtf8, long timestamp, ReadOnlySpan<SendEntry> entries, bool simpleUniform)
     {
         var offset = 0;
         var remaining = entries.Length;

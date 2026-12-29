@@ -7,7 +7,7 @@ using TerraScale.Server.Infrastructure;
 
 namespace TerraScale.Server.Features.Hosting.Queues;
 
-public sealed class QueuesModule(AppQueueStore store) : IAppHostModule
+public sealed class QueuesModule(AppNativeQueues store) : IAppHostModule
 {
     public string Name => "ts_queues";
 
@@ -62,14 +62,19 @@ public sealed class QueuesModule(AppQueueStore store) : IAppHostModule
         }
 
         var dedupeKey = ReadOptionalString(meta, "dedupeKey", out var dedupeValid);
-        if (!dedupeValid)
+        if (!dedupeValid || dedupeKey is { Length: 0 or > 128 })
         {
-            return HostFailure.Invalid("dedupeKey must be a string.");
+            return HostFailure.Invalid("dedupeKey must be a string of 1 to 128 characters.");
         }
 
         var payload = meta.TryGetProperty("payload", out var payloadElement)
             ? payloadElement
             : JsonSerializer.SerializeToElement<object?>(null);
+
+        if (System.Runtime.InteropServices.JsonMarshal.GetRawUtf8Value(payload).Length > 256 * 1024)
+        {
+            return HostFailure.Invalid("Queue payloads cannot exceed 256 KiB.");
+        }
 
         if (!TryResolveTenant(invocation, out var tenant, out var tenantError))
         {
@@ -94,7 +99,7 @@ public sealed class QueuesModule(AppQueueStore store) : IAppHostModule
                 new { id = ok.Id, visibleAt = ok.VisibleAt.ToString("O", CultureInfo.InvariantCulture), deduplicated = false },
                 ServerJson.Options)),
             AppQueueDuplicate dup => new HostAnswer(JsonSerializer.SerializeToElement(
-                new { id = dup.Id, deduplicated = true, state = dup.State },
+                new { id = dup.Id, deduplicated = true },
                 ServerJson.Options)),
             HostFailure failure => failure,
         };
@@ -353,7 +358,7 @@ public sealed class QueuesModule(AppQueueStore store) : IAppHostModule
         maxAttempts = null;
         if (!AppQueueFormat.IsValidQueueName(queue))
         {
-            error = HostFailure.Invalid($"queue must be 1 to {AppQueueFormat.MaxNameLength} valid characters.");
+            error = HostFailure.Invalid($"queue must be 1 to {AppQueueFormat.MaxNameLength} ASCII letters, digits, '_', '-' or ':'.");
             return false;
         }
 

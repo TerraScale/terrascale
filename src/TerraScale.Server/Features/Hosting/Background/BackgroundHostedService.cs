@@ -4,6 +4,7 @@ using TerraScale.Engine.Replication;
 using TerraScale.Hosting;
 using TerraScale.Server.Features.Hosting.Queues;
 using TerraScale.Server.Infrastructure;
+using TerraScale.Server.Features.Queues;
 
 namespace TerraScale.Server.Features.Hosting.Background;
 
@@ -17,6 +18,8 @@ internal sealed partial class BackgroundHostedService : BackgroundService
     private readonly BackgroundScheduler _scheduler;
     private readonly BackgroundCronRunner _cronRunner;
     private readonly BackgroundQueueRunner _queueRunner;
+    private readonly QueueAuthority _authority;
+    private readonly QueueService _queues;
     private readonly BackgroundJobRunner _jobRunner;
     private readonly ILogger<BackgroundHostedService> _logger;
     private readonly Func<AppKey, AppQueueBinding, CancellationToken, ValueTask<string?>> _resolveEngineKey;
@@ -31,6 +34,8 @@ internal sealed partial class BackgroundHostedService : BackgroundService
         IBackgroundAppSource appSource,
         IBackgroundCluster cluster,
         IBackgroundQueueSource queueSource,
+        QueueAuthority authority,
+        QueueService queues,
         IBackgroundInvoker invoker,
         AppTickStore tickStore,
         AppJobStore jobStore,
@@ -55,7 +60,9 @@ internal sealed partial class BackgroundHostedService : BackgroundService
             options,
             webLoad is null ? null : () => webLoad.Current >= options.WebPressureThreshold);
         _cronRunner = new BackgroundCronRunner(_registry, cluster, invoker, _scheduler, tickStore, engine, database, time, options, logger, tenancy, releaseResolver);
-        _queueRunner = new BackgroundQueueRunner(_registry, cluster, queueSource, invoker, _scheduler, time, options, logger, tenancy, releaseResolver);
+        _authority = authority;
+        _queues = queues;
+        _queueRunner = new BackgroundQueueRunner(_registry, queueSource, invoker, _scheduler, time, options, logger, tenancy, releaseResolver);
         _jobRunner = new BackgroundJobRunner(_registry, appSource, cluster, invoker, _scheduler, jobStore, engine, database, time, options, logger, tenancy, releaseResolver);
 
         _registry.AppChanged += OnAppChanged;
@@ -72,6 +79,8 @@ internal sealed partial class BackgroundHostedService : BackgroundService
         _stoppingToken = stoppingToken;
         _scheduler.Bind(stoppingToken);
 
+        _authority.OwnerChanged += _queueRunner.OnOwnerChanged;
+        _queues.QueueChanged += _queueRunner.OnQueueChanged;
         _releaseSub = _appSource.Subscribe(OnReleaseChanged);
         _localCommitSub = _engine.AddLocalCommitListener(OnCommitted);
         _remoteApplySub = _engine.AddRemoteApplyListener(OnCommitted);
@@ -230,12 +239,12 @@ internal sealed partial class BackgroundHostedService : BackgroundService
             ScheduleReload();
         }
 
-        _queueRunner.OnCommitted(batch);
         _jobRunner.OnCommitted(batch);
     }
 
     private void OnRestored(DatabaseRestoredEvent restored)
     {
+        _queueRunner.OnOwnerChanged();
         if (!string.Equals(restored.DatabaseKey, _database.DatabaseKey, StringComparison.Ordinal)
             || _stoppingToken.IsCancellationRequested)
         {
@@ -266,6 +275,8 @@ internal sealed partial class BackgroundHostedService : BackgroundService
 
     private void DisposeSubscriptions()
     {
+        _authority.OwnerChanged -= _queueRunner.OnOwnerChanged;
+        _queues.QueueChanged -= _queueRunner.OnQueueChanged;
         Interlocked.Exchange(ref _releaseSub, null)?.Dispose();
         Interlocked.Exchange(ref _localCommitSub, null)?.Dispose();
         Interlocked.Exchange(ref _remoteApplySub, null)?.Dispose();

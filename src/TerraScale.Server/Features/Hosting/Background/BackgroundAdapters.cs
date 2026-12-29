@@ -242,8 +242,8 @@ internal sealed class BackgroundClusterAdapter(
 }
 
 internal sealed class BackgroundQueueAdapter(
-    AppQueueStore queueStore,
-    SystemStore systemStore,
+    AppNativeQueues queueStore,
+    AppTenants tenants,
     TimeProvider time,
     BackgroundOptions options) : IBackgroundQueueSource
 {
@@ -332,11 +332,7 @@ internal sealed class BackgroundQueueAdapter(
             cancellationToken);
 
     public async ValueTask<AppTenant?> ResolveTenantAsync(AppKey key, string tenantId, CancellationToken cancellationToken) =>
-        await systemStore.GetTenantAsync(key.ProjectId, tenantId, cancellationToken).ConfigureAwait(false) switch
-        {
-            TenantInfo info => new AppTenant(info.Id, info.ExternalId, AppTenants.NormalizeSlug(info.ExternalId)),
-            SystemNotFound or SystemStorageError => null,
-        };
+        await tenants.FromIdAsync(key.ProjectId, tenantId, cancellationToken).ConfigureAwait(false) is AppTenant tenant ? tenant : null;
 
     private AppInvocation CreateInvocation(BackgroundAppSnapshot app, BackgroundQueueTarget target)
     {
