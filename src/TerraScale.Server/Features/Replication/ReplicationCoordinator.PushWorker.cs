@@ -78,8 +78,10 @@ public sealed partial class ReplicationCoordinator
             }
             catch (Exception ex)
             {
-                LogPeerPushWorkerCrashed(_owner._logger, Volatile.Read(ref _peer).Node, ex);
-                _owner.RemovePeerWorker(Volatile.Read(ref _peer).Node, this);
+                var node = Volatile.Read(ref _peer).Node;
+                LogPeerPushWorkerCrashed(_owner._logger, node, ex);
+                _owner.OwePeerAndWake(node);
+                _owner.RemovePeerWorker(node, this);
                 Complete();
                 DiscardAllQueued();
             }
@@ -192,6 +194,7 @@ public sealed partial class ReplicationCoordinator
             catch (Exception ex)
             {
                 LogPeerPushWorkerCrashed(_owner._logger, peer.Node, ex);
+                _owner.OwePeerAndWake(peer.Node);
             }
             finally
             {

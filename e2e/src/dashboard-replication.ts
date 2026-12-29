@@ -3,6 +3,11 @@ import { equal, ok, str } from "./assert.ts";
 import { expectStatus, type HttpClient } from "./http.ts";
 
 export async function insertThroughConsole(h1: HttpClient, h2: HttpClient, token: string, projectId: string): Promise<string> {
+  const warm = (tab: string) =>
+    h2.get(`/app/_/navigate?to=${encodeURIComponent(`/app/${tab}?projectId=${projectId}`)}`, {
+      headers: { cookie: `ts_session=${token}`, accept: "text/event-stream", "datastar-request": "true" },
+    });
+  await Promise.all([warm("keys"), warm("overview")]);
   const query = `projectId=${projectId}&db=main&col=orders`;
   const inserted = await h1.form(`/app/_/explorer/insert?${query}`, { json: JSON.stringify({ id: "o_gru", from: "gru" }) }, {
     headers: { origin: h1.baseUrl, cookie: `ts_session=${token}`, "datastar-request": "true" },

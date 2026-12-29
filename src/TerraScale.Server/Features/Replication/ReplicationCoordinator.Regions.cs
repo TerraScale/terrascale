@@ -186,29 +186,35 @@ public sealed partial class ReplicationCoordinator
     private async ValueTask<IReadOnlyList<PeerDescriptor>> FilterPeersForDatabaseAsync(
         string databaseKey,
         IReadOnlyList<PeerDescriptor> peers,
+        CancellationToken cancellationToken) =>
+        (await FilterPeersForDatabaseWithStatusAsync(databaseKey, peers, cancellationToken)).Peers;
+
+    private async ValueTask<(IReadOnlyList<PeerDescriptor> Peers, bool LookupFailed)> FilterPeersForDatabaseWithStatusAsync(
+        string databaseKey,
+        IReadOnlyList<PeerDescriptor> peers,
         CancellationToken cancellationToken)
     {
         if (peers.Count == 0)
         {
-            return peers;
+            return (peers, false);
         }
 
         if (!IsTenantKey(databaseKey))
         {
-            return PlatformReplication.IsStore(databaseKey) ? FilterPeersForPlatform(peers) : peers;
+            return (PlatformReplication.IsStore(databaseKey) ? FilterPeersForPlatform(peers) : peers, false);
         }
 
         if (_regionCache.TryGet(databaseKey, out var cached))
         {
-            return FilterPeersForRegions(peers, cached.Regions);
+            return (FilterPeersForRegions(peers, cached.Regions), false);
         }
 
         var recorded = await LookupRegionsAsync(databaseKey, cancellationToken);
         return recorded switch
         {
-            DatabaseRecorded record => FilterPeersForRegions(peers, record.Regions),
-            DatabaseUnrecorded => [],
-            StorageFailure => [],
+            DatabaseRecorded record => (FilterPeersForRegions(peers, record.Regions), false),
+            DatabaseUnrecorded => ([], false),
+            StorageFailure => ([], true),
         };
     }
 

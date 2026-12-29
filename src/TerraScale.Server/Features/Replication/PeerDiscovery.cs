@@ -25,6 +25,7 @@ public sealed partial class PeerDiscovery : IDisposable
     private long _reachabilityChanges;
     private string? _lastRejection;
     private Action? _peersFileChanged;
+    private Action<string>? _peerReachable;
 
     public PeerDiscovery(ReplicationConfig config, TimeProvider timeProvider, ILogger<PeerDiscovery> logger)
     {
@@ -37,6 +38,8 @@ public sealed partial class PeerDiscovery : IDisposable
     }
 
     public void WhenPeersFileChanges(Action callback) => Volatile.Write(ref _peersFileChanged, callback);
+
+    public void WhenPeerReachable(Action<string> callback) => Volatile.Write(ref _peerReachable, callback);
 
     private void MarkFileChanged()
     {
@@ -148,16 +151,23 @@ public sealed partial class PeerDiscovery : IDisposable
     {
         var now = _timeProvider.GetUtcNow();
         var stamp = _timeProvider.GetTimestamp();
+        var becameReachable = false;
         lock (_gate)
         {
             _firstContact.TryAdd(node, now);
             if (_health.TryGetValue(node, out var previous) && !previous.Reachable)
             {
                 Interlocked.Increment(ref _reachabilityChanges);
+                becameReachable = true;
             }
 
             _health[node] = new PeerHealth(true, now, null, stamp);
             Interlocked.Increment(ref _version);
+        }
+
+        if (becameReachable)
+        {
+            Volatile.Read(ref _peerReachable)?.Invoke(node);
         }
     }
 

@@ -118,9 +118,14 @@ public sealed partial class ReplicationCoordinator
     {
         var allPeers = _discovery.GetPeers();
         ReconcilePeerWorkersIfChanged(allPeers);
-        var peers = await FilterPeersForDatabaseAsync(request.DatabaseKey, allPeers, cancellationToken);
+        var (peers, lookupFailed) = await FilterPeersForDatabaseWithStatusAsync(request.DatabaseKey, allPeers, cancellationToken);
         if (peers.Count == 0)
         {
+            if (lookupFailed)
+            {
+                OweAllPeersAndWake(allPeers);
+            }
+
             SignalPushCompleted(request.DatabaseKey);
             return;
         }
@@ -150,7 +155,7 @@ public sealed partial class ReplicationCoordinator
             {
                 var dropped = Interlocked.Increment(ref _droppedOutboundBatches);
                 LogPeerOutboundDropped(_logger, peer.Node, request.Entries.Count, request.DatabaseKey, dropped);
-                OwePeer(peer.Node);
+                OwePeerAndWake(peer.Node);
             }
         }
 
@@ -285,7 +290,7 @@ public sealed partial class ReplicationCoordinator
         Encoding.UTF8.GetByteCount(entry.Payload) + EntryEstimateOverheadBytes;
 
     private static bool IsRetryablePushStatus(int statusCode) =>
-        statusCode is 0 or StatusCodes.Status429TooManyRequests or >= StatusCodes.Status500InternalServerError;
+        statusCode is 0 or StatusCodes.Status408RequestTimeout or StatusCodes.Status429TooManyRequests or >= StatusCodes.Status500InternalServerError;
 
     [LoggerMessage(EventId = 7180, Level = LogLevel.Warning, Message = "Replication peer {PeerNode} outbound queue full; dropped push of {Count} op(s) for {DatabaseKey} (total dropped {Dropped}); anti-entropy will deliver them")]
     private static partial void LogPeerOutboundDropped(ILogger logger, string peerNode, int count, string databaseKey, long dropped);
