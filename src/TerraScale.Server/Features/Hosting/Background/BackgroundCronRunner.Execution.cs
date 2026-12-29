@@ -76,52 +76,70 @@ internal sealed partial class BackgroundCronRunner
                 continue;
             }
 
-            if (tenancy is null || !await tenancy.IsAllowedAsync(task.Entry.App.Key, task.Tenancy, task.Tenant, stoppingToken).ConfigureAwait(false))
+            if (task.Tenancy is { } binding && (tenancy is null ||
+                !await tenancy.IsAllowedAsync(task.Entry.App.Key, binding, task.Tenant, stoppingToken).ConfigureAwait(false)))
             {
                 continue;
             }
 
             var regions = await cluster.GetAppRegionsAsync(task.Entry.App, stoppingToken).ConfigureAwait(false);
-            if (!BackgroundOwnership.IsOwner(task.Entry.App.Key.Id, regions, cluster.SelfNode, cluster.SelfRegion, peers))
+            if (BackgroundOwnership.IsOwner(task.Entry.App.Key.Id, regions, cluster.SelfNode, cluster.SelfRegion, peers))
             {
-                continue;
-            }
-
-            var targetVersion = await ResolveVersionAsync(task.Entry.App, task.Tenant, stoppingToken).ConfigureAwait(false);
-            if (registry.IsExportPaused(task.Entry.App.Key.Id, targetVersion, task.Entry.Binding.Export))
-            {
-                continue;
-            }
-
-            var claim = await tickStore.ClaimAsync(
-                task.Entry.App.Key,
-                task.Entry.Binding.Name,
-                task.Slot,
-                options.LeaseDuration,
-                cluster.SelfNode,
-                options.MaxCronAttempts,
-                task.Tenant.Id,
-                stoppingToken).ConfigureAwait(false);
-
-            switch (claim)
-            {
-                case AppTickClaimed won:
-                    Interlocked.Increment(ref _tenantDispatched);
-                    var capturedTask = task;
-                    var capturedVersion = targetVersion;
-                    scheduler.TryEnqueue(
-                        capturedTask.Entry.App.Key.Id,
-                        capturedTask.Entry.App.Manifest.Limits.Concurrency,
-                        ct => ExecuteTickAsync(capturedTask.Entry, won.Tick, capturedTask.Tenant, capturedVersion, ct));
-                    break;
-                case AppTickAlreadyClaimed or AppTickExhausted:
-                    break;
-                case HostFailure failure:
-                    LogTickClaimFailed(logger, task.Entry.App.Key.Id, task.Entry.Binding.Name, failure.Code);
-                    break;
+                await DispatchAsync(task, stoppingToken).ConfigureAwait(false);
             }
         }
     }
+
+    private void Retry(TenantCronTask task)
+    {
+        var delay = TimeSpan.FromSeconds(1 << Math.Min(task.Retries, 5));
+        var next = time.GetUtcNow() + delay;
+        var cutoff = task.Slot + options.MaxCronCatchUp;
+        if (next > cutoff) { next = cutoff; }
+        lock (_gate)
+        {
+            _tenantHeap.Enqueue(task with { RunAt = next, Retries = task.Retries + 1 }, next);
+        }
+    }
+
+    private async ValueTask DispatchAsync(TenantCronTask task, CancellationToken ct)
+    {
+        var entry = task.Entry;
+        if (task.Slot + options.MaxCronCatchUp <= time.GetUtcNow())
+        {
+            LogSlotExpired(logger, entry.App.Key.Id, entry.Binding.Name, task.Slot, task.Retries);
+            return;
+        }
+
+        var targetVersion = await ResolveVersionAsync(entry.App, task.Tenant, ct).ConfigureAwait(false);
+        if (registry.IsExportPaused(entry.App.Key.Id, targetVersion, entry.Binding.Export)) { return; }
+        using var reservation = scheduler.Reserve(entry.App.Key.Id, entry.App.Manifest.Limits.Concurrency);
+        if (reservation is null || (task.Tenant is null && entry.InFlight))
+        {
+            Retry(task);
+            return;
+        }
+
+        var claim = await tickStore.ClaimAsync(entry.App.Key, entry.Binding.Name, task.Slot,
+            options.LeaseDuration, cluster.SelfNode, options.MaxCronAttempts, task.Tenant?.Id, ct).ConfigureAwait(false);
+        switch (claim)
+        {
+            case AppTickClaimed won:
+                if (task.Tenant is null) { entry.InFlight = true; }
+                else { Interlocked.Increment(ref _tenantDispatched); }
+                reservation.Start(token => ExecuteTickAsync(entry, won.Tick, task.Tenant, targetVersion, token));
+                break;
+            case AppTickAlreadyClaimed or AppTickExhausted:
+                break;
+            case HostFailure failure:
+                LogTickClaimFailed(logger, entry.App.Key.Id, entry.Binding.Name, failure.Code);
+                Retry(task);
+                break;
+        }
+    }
+
+    [LoggerMessage(Level = LogLevel.Error, Message = "Cron {App}/{Cron} slot {Slot} expired after {Retries} retries without a durable claim.")]
+    private static partial void LogSlotExpired(ILogger logger, string app, string cron, DateTimeOffset slot, int retries);
 
     private async ValueTask<string> ResolveVersionAsync(
         BackgroundAppSnapshot app,
@@ -152,6 +170,11 @@ internal sealed partial class BackgroundCronRunner
             if (!entry.Active)
             {
                 await tickStore.FailAsync(tick.Id, tick.LeaseToken!, "cron_removed", stoppingToken).ConfigureAwait(false);
+                return;
+            }
+
+            if (await tickStore.ExtendLeaseAsync(tick.Id, tick.LeaseToken!, options.LeaseDuration, stoppingToken).ConfigureAwait(false) is not AppTickExtended)
+            {
                 return;
             }
 
@@ -238,7 +261,7 @@ internal sealed partial class BackgroundCronRunner
     {
         lock (_gate)
         {
-            if (_entries.Count == 0 || now < _nextRecoveryUtc)
+            if (now < _nextRecoveryUtc)
             {
                 return;
             }
@@ -246,10 +269,13 @@ internal sealed partial class BackgroundCronRunner
             _nextRecoveryUtc = now + options.LeaseDuration;
         }
 
+        var floor = now - options.MaxCronCatchUp;
+        await tickStore.CloseExpiredAsync(floor, stoppingToken).ConfigureAwait(false);
         var where = new FilterNode(
             FilterOperator.And,
             Children:
             [
+                new FilterNode(FilterOperator.Gte, "slot_at", JsonSerializer.SerializeToElement(floor.ToUnixTimeMilliseconds())),
                 new FilterNode(FilterOperator.Eq, "state", JsonSerializer.SerializeToElement(AppTickStates.Running)),
                 new FilterNode(FilterOperator.Lte, "lease_until", JsonSerializer.SerializeToElement(now.ToUnixTimeMilliseconds())),
             ]);
@@ -259,103 +285,83 @@ internal sealed partial class BackgroundCronRunner
             Limit: options.CronRecoveryBatch,
             IncludeTotal: false);
 
-        if (await engine.QueryAsync(database.DatabaseKey, AppTickStore.Collection, query, stoppingToken).ConfigureAwait(false) is not QueryResponse page)
+        string? cursor = null;
+        do
         {
-            return;
-        }
-
-        var peers = cluster.GetPeers(options.TakeoverSilence);
-        for (var i = 0; i < page.Items.Count; i++)
-        {
-            var item = page.Items[i];
-            if (!item.Data.TryGetValue("app_id", out var appIdEl) || appIdEl.ValueKind != JsonValueKind.String
-                || !item.Data.TryGetValue("cron", out var cronEl) || cronEl.ValueKind != JsonValueKind.String
-                || !item.Data.TryGetValue("slot_at", out var slotEl) || slotEl.ValueKind != JsonValueKind.Number || !slotEl.TryGetInt64(out var slotMs))
+            if (await engine.QueryAsync(database.DatabaseKey, AppTickStore.Collection, query with { Cursor = cursor }, stoppingToken).ConfigureAwait(false) is not QueryResponse page)
             {
-                continue;
+                return;
             }
 
-            var appId = appIdEl.GetString()!;
-            var cronName = cronEl.GetString()!;
-            CronEntry? entry;
-            lock (_gate)
+            var peers = cluster.GetPeers(options.TakeoverSilence);
+            for (var i = 0; i < page.Items.Count; i++)
             {
-                _entries.TryGetValue((appId, cronName), out entry);
-            }
-
-            if (entry is null || !entry.Active || entry.InFlight)
-            {
-                continue;
-            }
-
-            var regions = await cluster.GetAppRegionsAsync(entry.App, stoppingToken).ConfigureAwait(false);
-            if (!BackgroundOwnership.IsOwner(entry.App.Key.Id, regions, cluster.SelfNode, cluster.SelfRegion, peers))
-            {
-                continue;
-            }
-
-            var slot = DateTimeOffset.FromUnixTimeMilliseconds(slotMs);
-            if (slot < now - options.MaxCronCatchUp)
-            {
-                continue;
-            }
-
-            var tenantId = item.Data.TryGetValue("tenant_id", out var tidEl) && tidEl.ValueKind == JsonValueKind.String
-                ? tidEl.GetString()
-                : null;
-            AppTenant? tenant = null;
-            if (!string.IsNullOrEmpty(tenantId))
-            {
-                tenant = tenancy is null ? null : await tenancy.ResolveTenantAsync(entry.App.Key, tenantId, stoppingToken).ConfigureAwait(false);
-            }
-
-            if (entry.App.Manifest.Tenancy is { Required: true } tenancyBinding)
-            {
-                if (tenancy is null || !await tenancy.IsAllowedAsync(entry.App.Key, tenancyBinding, tenant, stoppingToken).ConfigureAwait(false))
+                var item = page.Items[i];
+                if (!item.Data.TryGetValue("app_id", out var appIdEl) || appIdEl.ValueKind != JsonValueKind.String
+                    || !item.Data.TryGetValue("cron", out var cronEl) || cronEl.ValueKind != JsonValueKind.String
+                    || !item.Data.TryGetValue("slot_at", out var slotEl) || slotEl.ValueKind != JsonValueKind.Number || !slotEl.TryGetInt64(out var slotMs))
                 {
                     continue;
                 }
-            }
 
-            var targetVersion = await ResolveVersionAsync(entry.App, tenant, stoppingToken).ConfigureAwait(false);
-            if (registry.IsExportPaused(entry.App.Key.Id, targetVersion, entry.Binding.Export))
-            {
-                continue;
-            }
-
-            var claim = await tickStore.ClaimAsync(
-                entry.App.Key,
-                cronName,
-                slot,
-                options.LeaseDuration,
-                cluster.SelfNode,
-                options.MaxCronAttempts,
-                tenantId,
-                stoppingToken).ConfigureAwait(false);
-
-            if (claim is AppTickClaimed won)
-            {
-                if (tenant is null)
+                var appId = appIdEl.GetString()!;
+                var cronName = cronEl.GetString()!;
+                CronEntry? entry;
+                lock (_gate)
                 {
-                    entry.InFlight = true;
+                    _entries.TryGetValue((appId, cronName), out entry);
                 }
 
-                var captured = entry;
-                var capturedTenant = tenant;
-                var capturedVersion = targetVersion;
-                scheduler.TryEnqueue(
-                    entry.App.Key.Id,
-                    entry.App.Manifest.Limits.Concurrency,
-                    ct => ExecuteTickAsync(captured, won.Tick, capturedTenant, capturedVersion, ct),
-                    onDropped: () =>
+                if (entry is null || !entry.Active || entry.InFlight)
+                {
+                    continue;
+                }
+
+                var regions = await cluster.GetAppRegionsAsync(entry.App, stoppingToken).ConfigureAwait(false);
+                if (!BackgroundOwnership.IsOwner(entry.App.Key.Id, regions, cluster.SelfNode, cluster.SelfRegion, peers))
+                {
+                    continue;
+                }
+
+                var slot = DateTimeOffset.FromUnixTimeMilliseconds(slotMs);
+                if (slot < now - options.MaxCronCatchUp)
+                {
+                    continue;
+                }
+
+                var tenantId = item.Data.TryGetValue("tenant_id", out var tidEl) && tidEl.ValueKind == JsonValueKind.String
+                    ? tidEl.GetString()
+                    : null;
+                AppTenant? tenant = null;
+                if (!string.IsNullOrEmpty(tenantId))
+                {
+                    tenant = tenancy is null ? null : await tenancy.ResolveTenantAsync(entry.App.Key, tenantId, stoppingToken).ConfigureAwait(false);
+                }
+
+                if (tenantId is not null && tenant is null) { continue; }
+                if (entry.App.Manifest.Tenancy is { Required: true } tenancyBinding)
+                {
+                    if (tenancy is null || !await tenancy.IsAllowedAsync(entry.App.Key, tenancyBinding, tenant, stoppingToken).ConfigureAwait(false))
                     {
-                        if (capturedTenant is null)
-                        {
-                            captured.InFlight = false;
-                        }
-                    });
+                        continue;
+                    }
+                }
+
+                using var reservation = scheduler.Reserve(entry.App.Key.Id, entry.App.Manifest.Limits.Concurrency);
+                if (reservation is null) { continue; }
+                var targetVersion = await ResolveVersionAsync(entry.App, tenant, stoppingToken).ConfigureAwait(false);
+                if (registry.IsExportPaused(entry.App.Key.Id, targetVersion, entry.Binding.Export)) { continue; }
+                if (await tickStore.ClaimAsync(entry.App.Key, cronName, slot, options.LeaseDuration,
+                    cluster.SelfNode, options.MaxCronAttempts, tenantId, stoppingToken).ConfigureAwait(false) is AppTickClaimed won)
+                {
+                    if (tenant is null) { entry.InFlight = true; }
+                    reservation.Start(ct => ExecuteTickAsync(entry, won.Tick, tenant, targetVersion, ct));
+                }
             }
+
+            cursor = page.NextCursor;
         }
+        while (cursor is not null);
     }
 
     private async ValueTask MaybeCleanupAsync(DateTimeOffset now, CancellationToken stoppingToken)

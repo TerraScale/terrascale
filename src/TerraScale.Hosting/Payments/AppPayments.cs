@@ -105,8 +105,11 @@ public readonly record struct PaymentMembershipLost;
 public readonly union PaymentTenantResult(AppTenant, PaymentTenantUnavailable, PaymentMembershipLost, HostingError);
 public delegate ValueTask<PaymentTenantResult> ResolvePaymentTenant(AppKey authKey, string userId, string tenantId, CancellationToken ct);
 
+public sealed record PaymentConfirmation(AppKey Key, string Reference, AppPayment? Payment = null, string? Merchant = null, string? Session = null);
+public delegate ValueTask<HostingResult?> RoutePaymentConfirmation(PaymentConfirmation confirmation, CancellationToken ct);
+
 public sealed class AppPayments(
-    AppMerchantDirectory merchants, PaymentStore store, InvokeAppPayment invoke, TimeProvider time, ResolvePaymentTenant? resolveTenant = null) : IDisposable
+    AppMerchantDirectory merchants, PaymentStore store, InvokeAppPayment invoke, TimeProvider time, ResolvePaymentTenant? resolveTenant = null, RoutePaymentConfirmation? route = null) : IDisposable
 {
     public const string QuoteExport = "payment_quote";
     public const string ConfirmExport = "payment_confirm";
@@ -266,7 +269,7 @@ public sealed class AppPayments(
         return record switch
         {
             SavedOrder found when found.Order.Confirmed || merchant.Provider == "local" =>
-                await ConfirmAsync(key, found, ct) switch
+                await RouteCheckoutAsync(key, found, ct) switch
                 {
                     HostingSuccess => new CheckoutRedirect(page),
                     HostingError error => error,
@@ -334,12 +337,35 @@ public sealed class AppPayments(
 
     private async ValueTask<HostingResult> MatchAsync(AppKey key, AppMerchant merchant, PaymentNotice notice, CancellationToken ct)
     {
-        var reference = notice.Payment.Reference;
-        using var lease = await gates.AcquireAsync(key.Id + "/" + reference, ct);
-        return await store.ReadAsync(key, reference, ct) switch
+        return await RequestConfirmationAsync(new PaymentConfirmation(key, notice.Payment.Reference,
+            notice.Payment, merchant.Id, notice.Session), ct).ConfigureAwait(false);
+    }
+
+    private async ValueTask<HostingResult> RouteCheckoutAsync(AppKey key, SavedOrder stored, CancellationToken ct)
+    {
+        var order = stored.Order;
+        var request = new PaymentConfirmation(key, order.Payment.Reference, order.Payment, order.Merchant, order.Session);
+        if (route is not null && await route(request, ct).ConfigureAwait(false) is { } remote) { return remote; }
+        return await ConfirmAsync(key, stored, ct).ConfigureAwait(false);
+    }
+
+    private async ValueTask<HostingResult> RequestConfirmationAsync(PaymentConfirmation request, CancellationToken ct)
+    {
+        if (route is not null && await route(request, ct).ConfigureAwait(false) is { } remote) { return remote; }
+        return await ConfirmOnOwnerAsync(request, ct).ConfigureAwait(false);
+    }
+
+    public async ValueTask<HostingResult> ConfirmOnOwnerAsync(PaymentConfirmation request, CancellationToken ct)
+    {
+        var key = request.Key;
+        using var lease = await gates.AcquireAsync(key.Id + "/" + request.Reference, ct);
+        return await store.ReadAsync(key, request.Reference, ct) switch
         {
-            SavedOrder found when found.Order.Payment == notice.Payment && found.Order.Merchant == merchant.Id
-                && found.Order.Session.Length != 0 && found.Order.Session == notice.Session => await ConfirmAsync(key, found, ct),
+            SavedOrder found when request.Payment is null && found.Order.Confirmed => await ConfirmAsync(key, found, ct),
+            SavedOrder found when found.Order.Payment == request.Payment && found.Order.Merchant == request.Merchant
+                && found.Order.Session == request.Session && (found.Order.Session.Length != 0 || found.Order.Confirmed
+                    || merchants.Find(key, found.Order.Merchant)?.Provider == "local") => await ConfirmAsync(key, found, ct),
+            SavedOrder or MissingOrder when request.Payment is null => HostingError.Missing(),
             SavedOrder or MissingOrder => HostingError.Conflict(),
             HostingError error => error,
         };
@@ -347,19 +373,25 @@ public sealed class AppPayments(
 
     private async ValueTask<HostingResult> ConfirmAsync(AppKey key, SavedOrder stored, CancellationToken ct)
     {
-        if (stored.Order.Applied)
+        if (stored.Order.Applied) { return new HostingSuccess(); }
+        var now = time.GetUtcNow();
+        if (stored.Order.ClaimUntil > now)
         {
-            return new HostingSuccess();
+            return new HostingError(503, "payment_claimed", "Confirmation is in progress. Retry this receipt shortly.");
         }
 
-        PaymentSaved confirmed = stored.Order.Confirmed
-            ? stored
-            : await store.SaveAsync(key, stored, stored.Order with { Confirmed = true }, ct);
-        return confirmed switch
+        var claim = stored.Order with { Confirmed = true, ClaimUntil = now.AddMinutes(2) };
+        if (await store.SaveAsync(key, stored, claim, ct).ConfigureAwait(false) is not SavedOrder claimed)
         {
-            SavedOrder record => await ApplyAsync(key, record, ct),
-            HostingError error => error,
-        };
+            return HostingError.Storage();
+        }
+
+        var result = await ApplyAsync(key, claimed, ct).ConfigureAwait(false);
+        if (result is HostingError)
+        {
+            _ = await store.SaveAsync(key, claimed, claim with { ClaimUntil = null }, CancellationToken.None).ConfigureAwait(false);
+        }
+        return result;
     }
 
     public async ValueTask<HostingResult> RetryAsync(AppKey key, string reference, CancellationToken ct)
@@ -370,13 +402,7 @@ public sealed class AppPayments(
             return HostingError.Invalid("Supply the order reference.");
         }
 
-        using var lease = await gates.AcquireAsync(key.Id + "/" + reference, ct);
-        return await store.ReadAsync(key, reference, ct) switch
-        {
-            SavedOrder { Order.Confirmed: true } found => await ConfirmAsync(key, found, ct),
-            SavedOrder or MissingOrder => HostingError.Missing(),
-            HostingError error => error,
-        };
+        return await RequestConfirmationAsync(new PaymentConfirmation(key, reference), ct).ConfigureAwait(false);
     }
 
     private async ValueTask<HostingResult> ApplyAsync(AppKey key, SavedOrder record, CancellationToken ct)
@@ -398,7 +424,7 @@ public sealed class AppPayments(
             if (reason is not null)
             {
                 if (order.AttentionReason != reason
-                    && await store.SaveAsync(key, record, order with { AttentionReason = reason }, ct) is HostingError failure)
+                    && await store.SaveAsync(key, record, order with { AttentionReason = reason, ClaimUntil = null }, ct) is HostingError failure)
                 {
                     return failure;
                 }
@@ -426,7 +452,7 @@ public sealed class AppPayments(
         return await invoke(key, user, tenant, new AppCall(ConfirmExport, meta), ct) switch
         {
             AppCallOutput output when IsAcceptedConfirmation(output.Meta, payment) =>
-                await store.SaveAsync(key, record, order with { Applied = true, AttentionReason = null }, ct) switch
+                await store.SaveAsync(key, record, order with { Applied = true, AttentionReason = null, ClaimUntil = null }, ct) switch
                 {
                     SavedOrder => new HostingSuccess(),
                     HostingError error => error,

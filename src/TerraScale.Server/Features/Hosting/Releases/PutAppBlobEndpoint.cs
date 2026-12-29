@@ -38,7 +38,7 @@ public sealed class PutAppBlobEndpoint(RequestAuth auth, FleetKeyAccess fleet, A
         return access switch
         {
             AccessDenied denied => AppEndpointSupport.Denied(denied),
-            AuthorizedProjectAccess when fleet.CheckAppUpgrade(HttpContext) is { } blocked => blocked,
+            AuthorizedProjectAccess when await fleet.CheckAppUpgradeAsync(HttpContext) is { } blocked => blocked,
             AuthorizedProjectAccess granted => await UploadAsync(releases, granted.Project.Id, cancellationToken).ConfigureAwait(false),
         };
     }

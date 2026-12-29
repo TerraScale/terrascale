@@ -226,13 +226,10 @@ internal sealed partial class BackgroundJobRunner(
                 continue;
             }
 
-            if (!scheduler.HasCapacityForApp(status.App.Key.Id, status.App.Manifest.Limits.Concurrency))
+            using var reservation = scheduler.Reserve(status.App.Key.Id, status.App.Manifest.Limits.Concurrency);
+            if (reservation is null)
             {
-                lock (_gate)
-                {
-                    _dirty = true;
-                }
-
+                ScheduleWake(now.AddMilliseconds(250));
                 continue;
             }
 
@@ -243,10 +240,7 @@ internal sealed partial class BackgroundJobRunner(
                     claimedApps.Add(status.App.Key.Id);
                     var job = batch.Jobs[0];
                     var capturedApp = status.App;
-                    scheduler.TryEnqueue(
-                        capturedApp.Key.Id,
-                        capturedApp.Manifest.Limits.Concurrency,
-                        ct => ExecuteJobAsync(capturedApp, job, ct));
+                    reservation.Start(ct => ExecuteJobAsync(capturedApp, job, ct));
                     break;
                 case AppJobClaimBatch:
                     break;
@@ -323,6 +317,12 @@ internal sealed partial class BackgroundJobRunner(
                 }
             }
 
+            else if (!string.IsNullOrEmpty(job.TenantId) && tenant is null)
+            {
+                await jobStore.FailPermanentlyAsync(job.Id, job.LeaseToken!, AppQueueFormat.ReasonTenantNotFound, stoppingToken).ConfigureAwait(false);
+                return;
+            }
+
             var targetVersion = app.Version;
             if (releaseResolver is not null)
             {
@@ -331,6 +331,11 @@ internal sealed partial class BackgroundJobRunner(
                     AppReleaseLookupEntry found => found.Release.Version,
                     HostingError => app.Version,
                 };
+            }
+
+            if (await jobStore.ExtendLeaseAsync(job.Id, job.LeaseToken!, options.LeaseDuration, stoppingToken).ConfigureAwait(false) is not AppJobExtended)
+            {
+                return;
             }
 
             await using var renewer = new BackgroundLeaseRenewer(
@@ -353,6 +358,7 @@ internal sealed partial class BackgroundJobRunner(
                 ["export"] = job.Export,
                 ["attempt"] = job.Attempts,
                 ["payload"] = payloadNode,
+                ["tenant"] = JsonSerializer.SerializeToNode(tenant, HostingJson.Options),
                 ["dueAt"] = job.DueAt.ToUniversalTime().ToString("O", CultureInfo.InvariantCulture),
             });
 

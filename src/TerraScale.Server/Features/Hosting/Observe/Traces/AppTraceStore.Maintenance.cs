@@ -66,10 +66,10 @@ internal sealed partial class AppTraceStore
     public async ValueTask<AppTraceFlushOutcome> DeleteProjectAsync(string projectId, CancellationToken cancellationToken)
     {
         ArgumentException.ThrowIfNullOrEmpty(projectId);
-        recorder.RemoveProject(projectId);
         await _gate.WaitAsync(cancellationToken).ConfigureAwait(false);
         try
         {
+            recorder.RemoveProject(projectId);
             return await ExecuteAsync<AppTraceFlushOutcome>(
                 async (conn, ct) =>
                 {

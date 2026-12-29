@@ -94,6 +94,7 @@ internal static class AppHostRegistration
     internal static IServiceCollection AddHostedApps(this IServiceCollection services, ServerConfig config)
     {
         services.AddSingleton<CertificateChecks>();
+        services.AddHostedService<Queues.AppRemovalWorker>();
         var domain = Environment.GetEnvironmentVariable("TS_APPS_DOMAIN")?.Trim().TrimEnd('.').ToLowerInvariant();
         var file = Environment.GetEnvironmentVariable("TS_APP_ROUTES_FILE");
         if (string.IsNullOrEmpty(domain) && config.LocalServer is not null)
@@ -298,6 +299,8 @@ internal static class AppHostRegistration
                     HostingError error => error,
                 };
         });
+        services.AddSingleton<PaymentAuthority>();
+        services.AddSingleton<RoutePaymentConfirmation>(static sp => sp.GetRequiredService<PaymentAuthority>().RouteAsync);
         services.AddSingleton<InvokeAppPayment>(static sp =>
         {
             var invoker = sp.GetRequiredService<IAppEdgeInvoker>();

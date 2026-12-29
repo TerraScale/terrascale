@@ -29,11 +29,17 @@ public sealed class FleetKeyAccess(PeerDiscovery discovery, PeerHttpClient peers
 
     internal bool AppScopes => config.IsLocalDev || Level >= KeyAccessLevels.AppReleases;
 
-    internal IResult? CheckAppUpgrade(HttpContext context)
+    internal async ValueTask<IResult?> CheckAppUpgradeAsync(HttpContext context)
     {
         if (AppScopes)
         {
-            return null;
+            var features = context.RequestServices.GetRequiredService<Auth.FeatureGateStore>();
+            return await features.EvaluateAsync(Infrastructure.PlatformIdentity.ProjectId, Auth.PlatformFeatures.Apps, null, context.RequestAborted).ConfigureAwait(false) switch
+            {
+                Auth.FeatureDecision { Enabled: true } => null,
+                Auth.FeatureDecision => Auth.PlatformFeatures.Disabled(),
+                Infrastructure.SystemStorageError => Infrastructure.RequestAuth.ErrorResult(503, "feature_unavailable", "Feature availability could not be checked."),
+            };
         }
 
         context.Response.Headers.RetryAfter = "30";

@@ -193,6 +193,19 @@ internal static class QueueEndpointSupport
     public static IResult Unexpected() =>
         RequestAuth.ErrorResult(StatusCodes.Status500InternalServerError, "internal_error", "The queue returned an unexpected result.");
 
+    public static async ValueTask<IResult?> CheckLabelsAsync(HttpContext context, AuthorizedDatabase db, Replication.FleetKeyAccess fleet, CancellationToken ct)
+    {
+        if (fleet.Level < Replication.KeyAccessLevels.QueueLabels) { return QueueAuthority.Unavailable(); }
+        if (await fleet.CheckAppUpgradeAsync(context).ConfigureAwait(false) is { } blocked) { return blocked; }
+        var features = context.RequestServices.GetRequiredService<Auth.FeatureGateStore>();
+        return await features.EvaluateAsync(PlatformIdentity.ProjectId, Auth.PlatformFeatures.Apps, db.Project.OwnerId, ct).ConfigureAwait(false) switch
+        {
+            Auth.FeatureDecision { Enabled: true } => null,
+            Auth.FeatureDecision => Auth.PlatformFeatures.Disabled(),
+            SystemStorageError => QueueAuthority.Unavailable(),
+        };
+    }
+
     public static IResult? CheckLabel(AuthorizedDatabase db, string? tenant, Replication.FleetKeyAccess fleet)
     {
         if (tenant is null) { return null; }

@@ -37,7 +37,7 @@ public sealed class CreateAppReleaseEndpoint(RequestAuth auth, FleetKeyAccess fl
         return access switch
         {
             AccessDenied denied => AppEndpointSupport.Denied(denied),
-            AuthorizedProjectAccess when fleet.CheckAppUpgrade(HttpContext) is { } blocked => blocked,
+            AuthorizedProjectAccess when await fleet.CheckAppUpgradeAsync(HttpContext) is { } blocked => blocked,
             AuthorizedProjectAccess granted => await CreateAsync(releases, granted.Project.Id, request, cancellationToken).ConfigureAwait(false),
         };
     }

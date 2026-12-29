@@ -86,6 +86,7 @@ public sealed class SendQueueMessageEndpoint(DatabaseAccess dbAccess, QueueServi
         }
 
         if (QueueEndpointSupport.CheckLabel(db, request.Tenant, fleet) is { } denied) { return denied; }
+        if (request.Tenant is not null && await QueueEndpointSupport.CheckLabelsAsync(HttpContext, db, fleet, cancellationToken) is { } blocked) { return blocked; }
         if (!QueueEndpointSupport.TryToSend(request, out var send, out var error))
         {
             return QueueEndpointSupport.Invalid(error);

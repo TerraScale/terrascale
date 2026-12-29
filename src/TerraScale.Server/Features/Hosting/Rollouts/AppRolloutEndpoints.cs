@@ -90,7 +90,7 @@ public sealed class StartAppRolloutEndpoint(
         return access switch
         {
             AccessDenied denied => AppEndpointSupport.Denied(denied),
-            AuthorizedProjectAccess when fleet.CheckAppUpgrade(HttpContext) is { } blocked => blocked,
+            AuthorizedProjectAccess when await fleet.CheckAppUpgradeAsync(HttpContext) is { } blocked => blocked,
             AuthorizedProjectAccess granted => await StartAsync(rollouts, granted.Project.Id, request, cancellationToken).ConfigureAwait(false),
         };
     }
@@ -171,7 +171,7 @@ public sealed class UpdateAppRolloutEndpoint(RequestAuth auth, FleetKeyAccess fl
         return access switch
         {
             AccessDenied denied => AppEndpointSupport.Denied(denied),
-            AuthorizedProjectAccess when fleet.CheckAppUpgrade(HttpContext) is { } blocked => blocked,
+            AuthorizedProjectAccess when await fleet.CheckAppUpgradeAsync(HttpContext) is { } blocked => blocked,
             AuthorizedProjectAccess granted => await UpdateAsync(rollouts, granted.Project.Id, request, cancellationToken).ConfigureAwait(false),
         };
     }
@@ -236,7 +236,7 @@ public sealed class FinishAppRolloutEndpoint(
         return access switch
         {
             AccessDenied denied => AppEndpointSupport.Denied(denied),
-            AuthorizedProjectAccess when fleet.CheckAppUpgrade(HttpContext) is { } blocked => blocked,
+            AuthorizedProjectAccess when await fleet.CheckAppUpgradeAsync(HttpContext) is { } blocked => blocked,
             AuthorizedProjectAccess granted => await FinishAsync(rollouts, granted.Project.Id, request, cancellationToken).ConfigureAwait(false),
         };
     }
@@ -438,7 +438,7 @@ public sealed class ArmAppAutoRollbackEndpoint(
         return access switch
         {
             AccessDenied denied => AppEndpointSupport.Denied(denied),
-            AuthorizedProjectAccess when fleet.CheckAppUpgrade(HttpContext) is { } blocked => blocked,
+            AuthorizedProjectAccess when await fleet.CheckAppUpgradeAsync(HttpContext) is { } blocked => blocked,
             AuthorizedProjectAccess granted => await ArmAsync(rollouts, granted.Project.Id, request, cancellationToken).ConfigureAwait(false),
         };
     }

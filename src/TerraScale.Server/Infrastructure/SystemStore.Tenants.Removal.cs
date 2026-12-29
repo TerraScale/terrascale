@@ -22,13 +22,27 @@ public sealed partial class SystemStore
     internal const string UsedTenantIdsCol = "used_tenant_ids";
     internal const int MaxListedTenantDatabases = 100;
 
-    private ValueTask<StartupOutcome> EnsureUsedTenantIdsAsync(CancellationToken cancellationToken) =>
-        EnsureTenancyCollectionAsync(
+    internal const string AppRemovalsCol = "hosted_app_removals";
+
+    private async ValueTask<StartupOutcome> EnsureUsedTenantIdsAsync(CancellationToken cancellationToken)
+    {
+        var ready = await EnsureTenancyCollectionAsync(new CreateCollectionRequest(AppRemovalsCol, CollectionMode.Schema,
+            [
+                new FieldDefinition("project_id", FieldType.Text, Required: true, MaxLength: 128),
+                new FieldDefinition("tenant_id", FieldType.Text, MaxLength: 128),
+            ]), cancellationToken);
+        if (ready is StartupFailed failed) { return failed; }
+        return await EnsureTenancyCollectionAsync(
             new CreateCollectionRequest(
                 UsedTenantIdsCol,
                 CollectionMode.Schema,
                 [new FieldDefinition("project_id", FieldType.Ref, Required: true, RefCollection: ProjectsCol, OnDelete: OnDeleteAction.Cascade)]),
             cancellationToken);
+    }
+
+    internal static TransactionOperation AppRemoval(string projectId, string? tenantId = null) =>
+        new(TransactionOpKind.Upsert, AppRemovalsCol, tenantId is null ? "p_" + projectId : "t_" + projectId + "_" + tenantId,
+            BuildJson(new Dictionary<string, object?> { ["project_id"] = projectId, ["tenant_id"] = tenantId }));
 
     internal async ValueTask<TenantLookupOutcome> FindTenantAsync(string projectId, string type, string externalId, CancellationToken cancellationToken) =>
         await GetTenantAsync(projectId, TenantIdentity.TenantId(projectId, type, externalId), cancellationToken) switch
@@ -91,6 +105,7 @@ public sealed partial class SystemStore
         List<TransactionOperation> operations =
         [
             new(TransactionOpKind.Upsert, UsedTenantIdsCol, firstId, BuildJson(new Dictionary<string, object?> { ["project_id"] = tenant.ProjectId })),
+            AppRemoval(tenant.ProjectId, tenant.Id),
             new(TransactionOpKind.Delete, TenantsCol, tenant.Id),
             new(TransactionOpKind.Delete, PersonalTenantJobs.JobsCollection, firstId, IfExists: true),
             new(TransactionOpKind.Create, AuditStore.Collection, null, auditEntry),

@@ -125,6 +125,8 @@ public sealed class SendQueueBatchEndpoint(DatabaseAccess dbAccess, QueueService
             }
         }
 
+        if (sends.Any(static send => send.Tenant is not null)
+            && await QueueEndpointSupport.CheckLabelsAsync(HttpContext, db, fleet, cancellationToken) is { } blocked) { return blocked; }
         using var batch = new BatchReservation(HttpContext);
         if (!batch.TryReserve(sends.Length))
         {

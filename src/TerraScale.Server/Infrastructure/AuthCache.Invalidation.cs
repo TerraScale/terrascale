@@ -26,6 +26,7 @@ public sealed partial class AuthCache
         "audit_logs",
         SystemStore.KeyTenantReachCol,
         SystemStore.UsedTenantIdsCol,
+        SystemStore.AppRemovalsCol,
         AuthFailures.Collection,
         "auth_features",
         "auth_pages",

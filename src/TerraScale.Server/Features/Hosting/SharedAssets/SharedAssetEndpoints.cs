@@ -292,7 +292,7 @@ public sealed class MissingSharedAssetBlobsEndpoint(RequestAuth auth, FleetKeyAc
         return access switch
         {
             AccessDenied denied => AppEndpointSupport.Denied(denied),
-            AuthorizedProjectAccess when fleet.CheckAppUpgrade(HttpContext) is { } blocked => blocked,
+            AuthorizedProjectAccess when await fleet.CheckAppUpgradeAsync(HttpContext) is { } blocked => blocked,
             AuthorizedProjectAccess granted => await service.MissingBlobsAsync(
                 new SharedAssetBundleKey(granted.Project.Id, DatabaseAccess.RouteValue(HttpContext, "bundle")),
                 request.Digests,
@@ -338,7 +338,7 @@ public sealed class PutSharedAssetBlobEndpoint(RequestAuth auth, FleetKeyAccess 
         return access switch
         {
             AccessDenied denied => AppEndpointSupport.Denied(denied),
-            AuthorizedProjectAccess when fleet.CheckAppUpgrade(HttpContext) is { } blocked => blocked,
+            AuthorizedProjectAccess when await fleet.CheckAppUpgradeAsync(HttpContext) is { } blocked => blocked,
             AuthorizedProjectAccess granted => await UploadAsync(service, granted.Project.Id, cancellationToken).ConfigureAwait(false),
         };
     }
@@ -449,7 +449,7 @@ public sealed class CreateSharedAssetVersionEndpoint(
         return access switch
         {
             AccessDenied denied => AppEndpointSupport.Denied(denied),
-            AuthorizedProjectAccess when fleet.CheckAppUpgrade(HttpContext) is { } blocked => blocked,
+            AuthorizedProjectAccess when await fleet.CheckAppUpgradeAsync(HttpContext) is { } blocked => blocked,
             AuthorizedProjectAccess granted => await CreateAsync(granted.Project.Id, request, service, cancellationToken).ConfigureAwait(false),
         };
     }
@@ -511,7 +511,7 @@ public sealed class RollbackSharedAssetBundleEndpoint(
         return access switch
         {
             AccessDenied denied => AppEndpointSupport.Denied(denied),
-            AuthorizedProjectAccess when fleet.CheckAppUpgrade(HttpContext) is { } blocked => blocked,
+            AuthorizedProjectAccess when await fleet.CheckAppUpgradeAsync(HttpContext) is { } blocked => blocked,
             AuthorizedProjectAccess granted => await RollbackAsync(granted.Project.Id, request, service, cancellationToken).ConfigureAwait(false),
         };
     }
@@ -573,7 +573,7 @@ public sealed class DeleteSharedAssetBundleEndpoint(
         return access switch
         {
             AccessDenied denied => AppEndpointSupport.Denied(denied),
-            AuthorizedProjectAccess when fleet.CheckAppUpgrade(HttpContext) is { } blocked => blocked,
+            AuthorizedProjectAccess when await fleet.CheckAppUpgradeAsync(HttpContext) is { } blocked => blocked,
             AuthorizedProjectAccess granted => await DeleteAsync(granted.Project.Id, service, cancellationToken).ConfigureAwait(false),
         };
     }

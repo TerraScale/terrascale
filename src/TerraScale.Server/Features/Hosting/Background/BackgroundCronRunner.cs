@@ -40,9 +40,10 @@ internal sealed partial class BackgroundCronRunner(
     private sealed record TenantCronTask(
         CronEntry Entry,
         DateTimeOffset Slot,
-        AppTenant Tenant,
-        AppTenancyBinding Tenancy,
-        DateTimeOffset RunAt);
+        AppTenant? Tenant,
+        AppTenancyBinding? Tenancy,
+        DateTimeOffset RunAt,
+        int Retries = 0);
 
     private readonly Lock _gate = new();
     private readonly Dictionary<(string AppId, string CronName), CronEntry> _entries = new();
@@ -345,7 +346,7 @@ internal sealed partial class BackgroundCronRunner(
         {
             if (_entries.Count == 0 && _tenantHeap.Count == 0)
             {
-                return null;
+                return options.LeaseDuration;
             }
 
             DateTimeOffset? earliest = null;
@@ -425,11 +426,6 @@ internal sealed partial class BackgroundCronRunner(
                     continue;
                 }
 
-                if (entry.InFlight)
-                {
-                    continue;
-                }
-
                 if (registry.IsExportPaused(entry.App.Key.Id, entry.App.Version, entry.Binding.Export))
                 {
                     continue;
@@ -467,33 +463,7 @@ internal sealed partial class BackgroundCronRunner(
                 continue;
             }
 
-            var claim = await tickStore.ClaimAsync(
-                entry.App.Key,
-                entry.Binding.Name,
-                slot,
-                options.LeaseDuration,
-                cluster.SelfNode,
-                options.MaxCronAttempts,
-                tenantId: null,
-                cancellationToken: stoppingToken).ConfigureAwait(false);
-
-            switch (claim)
-            {
-                case AppTickClaimed won:
-                    entry.InFlight = true;
-                    var capturedEntry = entry;
-                    scheduler.TryEnqueue(
-                        entry.App.Key.Id,
-                        entry.App.Manifest.Limits.Concurrency,
-                        ct => ExecuteTickAsync(capturedEntry, won.Tick, tenant: null, entry.App.Version, ct),
-                        onDropped: () => capturedEntry.InFlight = false);
-                    break;
-                case AppTickAlreadyClaimed or AppTickExhausted:
-                    break;
-                case HostFailure failure:
-                    LogTickClaimFailed(logger, entry.App.Key.Id, entry.Binding.Name, failure.Code);
-                    break;
-            }
+            await DispatchAsync(new TenantCronTask(entry, slot, null, null, now), stoppingToken).ConfigureAwait(false);
         }
     }
 }

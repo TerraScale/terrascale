@@ -43,6 +43,7 @@
 <DocsCodeGroup Id="apps-services-queues" AriaLabel="Queue operations by language" Tabs="@QueuesTabs" />
 
 <DocsHeadingAnchor Level="2" Id="jobs" Text="Scheduled jobs and crons (ts_jobs)" />
+<p>Payment confirmation is delivered at least once. A crash after the handler writes its result can cause another call with the same <code>receipt</code>. Store that ID with the order update in one transaction and return the saved result on retries.</p>
 <p>Use <code>ts_jobs</code> for one-off delayed executions: <code>schedule</code> (with <code>runAt</code> or <code>delaySeconds</code>, up to 30 days ahead, optional <code>dedupeKey</code>, payload up to 512 KiB, max 1,000 pending jobs per app), <code>get</code> and <code>cancel</code>. Use manifest <code>crons</code> for recurring schedules using standard 5-field cron expressions and an IANA <code>timezone</code> (default <code>UTC</code>).</p>
 <p>Daylight-saving transitions follow fixed rules: a skipped wall-clock time runs once at the end of the gap, and a repeated wall-clock time runs once at its first occurrence. For jobs run by your own Node.js, Bun or Deno worker outside hosted apps, see <code>terrascale/jobs</code> in the <DocsLink Href="/docs/sdk-typescript">TypeScript SDK</DocsLink>.</p>
 <div class="ts-callout ts-callout-warn">

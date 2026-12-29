@@ -1,3 +1,7 @@
+using System.Net.Http.Json;
+using Microsoft.AspNetCore.Routing;
+using TerraScale.Server.Features.Replication;
+using TerraScale.Server.Features.Tenancy;
 using System.Text.Json;
 using TerraScale.Endpoints;
 using TerraScale.Engine;
@@ -114,4 +118,57 @@ public sealed class RetryAppPaymentEndpoint(RequestAuth auth, SystemStore system
                 HostingError error => AppEndpointSupport.Error(error),
             };
         }, cancellationToken);
+}
+
+internal sealed record ConfirmationReply(HostingError? Error);
+
+internal sealed class PaymentAuthority(TenantAuthority authority, ReplicationConfig config) : IDisposable
+{
+    internal const string Path = "/internal/hosting/payment-confirm";
+    private readonly HttpClient _client = InternalPeerHttpFactory.CreateClient(connectTimeout: TimeSpan.FromSeconds(2));
+
+    public async ValueTask<HostingResult?> RouteAsync(PaymentConfirmation confirmation, CancellationToken ct)
+    {
+        var route = authority.Resolve();
+        if (route is TenantAuthorityLocal) { return null; }
+        if (route is not TenantAuthorityRemote remote) { return HostingError.Storage(); }
+        try
+        {
+            using var request = new HttpRequestMessage(HttpMethod.Post, new Uri(remote.Peer.Url + Path, UriKind.Absolute));
+            request.Headers.TryAddWithoutValidation(PeerAuth.HeaderName, config.PeerSecretValue);
+            request.Headers.TryAddWithoutValidation(PeerAuth.NodeHeaderName, config.NodeId);
+            request.Content = JsonContent.Create(confirmation, options: ServerJson.Options);
+            using var response = await _client.SendAsync(request, ct).ConfigureAwait(false);
+            if (!response.IsSuccessStatusCode) { return HostingError.Storage(); }
+            var reply = await response.Content.ReadFromJsonAsync<ConfirmationReply>(ServerJson.Options, ct).ConfigureAwait(false);
+            if (reply is null) { return HostingError.Storage(); }
+            return reply.Error is { } error ? error : new HostingSuccess();
+        }
+        catch (Exception ex) when (ex is HttpRequestException or IOException or JsonException || ex is OperationCanceledException && !ct.IsCancellationRequested)
+        {
+            return HostingError.Storage();
+        }
+    }
+
+    public void Dispose() => _client.Dispose();
+}
+
+internal sealed class ConfirmPaymentEndpoint(PeerAuth auth, TenantAuthority authority, AppPayments? payments = null)
+    : Endpoint<PaymentConfirmation, IResult>
+{
+    public override void Configure()
+    {
+        Post(PaymentAuthority.Path);
+        AuthenticateInHandler();
+        Metadata(new ExcludeFromDescriptionAttribute());
+        Tags("Hosting");
+    }
+
+    public override async ValueTask<IResult> HandleAsync(PaymentConfirmation request, CancellationToken cancellationToken)
+    {
+        if (auth.Verify(HttpContext) is not PeerAuthorized) { return Results.Unauthorized(); }
+        if (payments is null || authority.Resolve() is not TenantAuthorityLocal) { return Results.StatusCode(503); }
+        var result = await payments.ConfirmOnOwnerAsync(request, cancellationToken).ConfigureAwait(false);
+        return Results.Json(new ConfirmationReply(result is HostingError error ? error : null), ServerJson.Options);
+    }
 }

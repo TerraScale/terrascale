@@ -214,6 +214,7 @@ internal sealed class AppTraceRecorder
                 return new AppTraceDropped(session.TraceId, session.SpanId, QueueFull: true);
             }
 
+            if (_removedProjects.Contains(segment.ProjectId)) { return new AppTraceDropped(session.TraceId, session.SpanId, QueueFull: false); }
             _pending.Enqueue(segment);
             TrackKeptTraceLocked(session.TraceId);
             if (deferredChildren is not null)
@@ -226,6 +227,7 @@ internal sealed class AppTraceRecorder
                         break;
                     }
 
+                    if (_removedProjects.Contains(deferredChildren[i].ProjectId)) { continue; }
                     _pending.Enqueue(deferredChildren[i] with { SampleReason = reason });
                     Interlocked.Increment(ref _keptCount);
                 }
@@ -336,7 +338,7 @@ internal sealed class AppTraceRecorder
             var count = Math.Min(items.Count, Math.Max(0, remaining));
             for (var i = 0; i < count; i++)
             {
-                _pending.Enqueue(items[i]);
+                if (!_removedProjects.Contains(items[i].ProjectId)) { _pending.Enqueue(items[i]); }
             }
 
             var lost = items.Count - count;
@@ -420,11 +422,14 @@ internal sealed class AppTraceRecorder
         }
     }
 
+    private readonly HashSet<string> _removedProjects = new(StringComparer.Ordinal);
+
     public void RemoveProject(string projectId)
     {
         ArgumentException.ThrowIfNullOrEmpty(projectId);
         lock (_gate)
         {
+            _removedProjects.Add(projectId);
             if (_pending.Count == 0)
             {
                 return;

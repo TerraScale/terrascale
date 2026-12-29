@@ -94,7 +94,7 @@ public sealed class CreateAppPreviewEndpoint(RequestAuth auth, FleetKeyAccess fl
         return access switch
         {
             AccessDenied denied => AppEndpointSupport.Denied(denied),
-            AuthorizedProjectAccess when fleet.CheckAppUpgrade(HttpContext) is { } blocked => blocked,
+            AuthorizedProjectAccess when await fleet.CheckAppUpgradeAsync(HttpContext) is { } blocked => blocked,
             AuthorizedProjectAccess granted => await CreateAsync(rollouts, granted.Project.Id, request, cancellationToken).ConfigureAwait(false),
         };
     }
@@ -204,7 +204,7 @@ public sealed class PromoteAppPreviewEndpoint(
         return access switch
         {
             AccessDenied denied => AppEndpointSupport.Denied(denied),
-            AuthorizedProjectAccess when fleet.CheckAppUpgrade(HttpContext) is { } blocked => blocked,
+            AuthorizedProjectAccess when await fleet.CheckAppUpgradeAsync(HttpContext) is { } blocked => blocked,
             AuthorizedProjectAccess granted => await PromoteAsync(rollouts, granted.Project.Id, request, cancellationToken).ConfigureAwait(false),
         };
     }

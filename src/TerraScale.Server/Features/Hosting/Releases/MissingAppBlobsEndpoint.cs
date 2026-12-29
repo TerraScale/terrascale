@@ -35,7 +35,7 @@ public sealed class MissingAppBlobsEndpoint(RequestAuth auth, FleetKeyAccess fle
         return access switch
         {
             AccessDenied denied => AppEndpointSupport.Denied(denied),
-            AuthorizedProjectAccess when fleet.CheckAppUpgrade(HttpContext) is { } blocked => blocked,
+            AuthorizedProjectAccess when await fleet.CheckAppUpgradeAsync(HttpContext) is { } blocked => blocked,
             AuthorizedProjectAccess granted => await CheckAsync(releases, granted.Project.Id, request, cancellationToken).ConfigureAwait(false),
         };
     }

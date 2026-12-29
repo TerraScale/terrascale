@@ -45,12 +45,53 @@ internal sealed class BackgroundScheduler(
 
     public void Bind(CancellationToken stoppingToken) => _stoppingToken = stoppingToken;
 
+    internal sealed class Reservation(BackgroundScheduler scheduler, string appId) : IDisposable
+    {
+        private int _used;
+
+        public void Start(Func<CancellationToken, ValueTask> execute)
+        {
+            if (Interlocked.Exchange(ref _used, 1) == 0)
+            {
+                scheduler.StartItems([new WorkItem(appId, 1, execute, null)]);
+            }
+        }
+
+        public void Dispose()
+        {
+            if (Interlocked.Exchange(ref _used, 1) == 0)
+            {
+                scheduler.Release(appId);
+            }
+        }
+    }
+
+    public Reservation? Reserve(string appId, int appLimit)
+    {
+        lock (_gate)
+        {
+            if (_stoppingToken.IsCancellationRequested || !HasCapacityForApp(appId, appLimit))
+            {
+                return null;
+            }
+
+            _runningByApp[appId] = _runningByApp.GetValueOrDefault(appId) + 1;
+            _runningTotal++;
+            return new Reservation(this, appId);
+        }
+    }
+
     public bool TryEnqueue(string appId, int appLimit, Func<CancellationToken, ValueTask> execute, Action? onDropped = null)
     {
         var effectiveLimit = Math.Clamp(appLimit, 1, Math.Max(1, options.MaxConcurrentPerApp));
         List<WorkItem>? toStart;
         lock (_gate)
         {
+            if (PendingCount >= Math.Max(64, options.MaxConcurrentPerServer * 4))
+            {
+                onDropped?.Invoke();
+                return false;
+            }
             if (!_pending.TryGetValue(appId, out var queue))
             {
                 queue = new Queue<WorkItem>();
@@ -215,25 +256,30 @@ internal sealed class BackgroundScheduler(
         }
         finally
         {
-            List<WorkItem>? toStart;
-            lock (_gate)
-            {
-                _runningTotal = Math.Max(0, _runningTotal - 1);
-                if (_runningByApp.TryGetValue(item.AppId, out var current) && current > 1)
-                {
-                    _runningByApp[item.AppId] = current - 1;
-                }
-                else
-                {
-                    _runningByApp.Remove(item.AppId);
-                }
+            Release(item.AppId);
+        }
+    }
 
-                RemoveCompletedLocked();
-                toStart = DequeueRunnableLocked();
+    private void Release(string appId)
+    {
+        List<WorkItem>? toStart;
+        lock (_gate)
+        {
+            _runningTotal = Math.Max(0, _runningTotal - 1);
+            if (_runningByApp.TryGetValue(appId, out var current) && current > 1)
+            {
+                _runningByApp[appId] = current - 1;
+            }
+            else
+            {
+                _runningByApp.Remove(appId);
             }
 
-            StartItems(toStart);
+            RemoveCompletedLocked();
+            toStart = DequeueRunnableLocked();
         }
+
+        StartItems(toStart);
     }
 
     private void RemoveCompletedLocked()

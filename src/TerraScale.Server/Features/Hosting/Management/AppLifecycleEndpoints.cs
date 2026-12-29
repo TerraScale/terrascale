@@ -389,7 +389,7 @@ public sealed class RollbackHostedAppEndpoint(RequestAuth auth, Replication.Flee
         return AppManagementSupport.WithProjectAsync(HttpContext, auth, async projectId =>
         {
             var key = new AppKey(projectId, DatabaseAccess.RouteValue(HttpContext, "app"));
-            if (fleet.CheckAppUpgrade(HttpContext) is { } blocked)
+            if (await fleet.CheckAppUpgradeAsync(HttpContext) is { } blocked)
             {
                 return blocked;
             }

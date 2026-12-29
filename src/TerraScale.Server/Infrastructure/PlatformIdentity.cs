@@ -28,6 +28,7 @@ public static class PlatformIdentity
         SystemStore.KeyTenantReachCol,
         SystemStore.TenantTokenCutoffsCol,
         SystemStore.UsedTenantIdsCol,
+        SystemStore.AppRemovalsCol,
         "auth_ledger",
         "auth_failures",
         Features.Auth.FeatureGateStore.Collection,

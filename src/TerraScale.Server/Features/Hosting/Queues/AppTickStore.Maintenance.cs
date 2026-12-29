@@ -70,6 +70,25 @@ public sealed partial class AppTickStore
         return new AppTickRecoveredBatch(recovered);
     }
 
+    internal async ValueTask CloseExpiredAsync(DateTimeOffset floor, CancellationToken ct)
+    {
+        var now = NowMs();
+        var request = new QueryRequest(Where: new FilterNode(FilterOperator.And, Children:
+        [
+            new FilterNode(FilterOperator.Eq, "state", JsonSerializer.SerializeToElement(AppTickStates.Running)),
+            new FilterNode(FilterOperator.Lt, "slot_at", JsonSerializer.SerializeToElement(floor.ToUnixTimeMilliseconds())),
+            new FilterNode(FilterOperator.Lte, "lease_until", JsonSerializer.SerializeToElement(now)),
+        ]), Limit: 128, IncludeTotal: false);
+        if (await engine.QueryAsync(database.DatabaseKey, Collection, request, ct).ConfigureAwait(false) is not QueryResponse page) { return; }
+        foreach (var row in page.Items)
+        {
+            if (TryRead(row, out var tick))
+            {
+                _ = await RecoverExistingAsync(tick, now, TimeSpan.FromSeconds(1), string.Empty, 0, ct).ConfigureAwait(false);
+            }
+        }
+    }
+
     public async ValueTask<AppTickCleanupOutcome> CleanupAsync(
         TimeSpan olderThan,
         int batchSize = 500,

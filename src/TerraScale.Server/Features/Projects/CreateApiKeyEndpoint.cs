@@ -48,7 +48,7 @@ public sealed class CreateApiKeyEndpoint(RequestAuth auth, SystemStore systemSto
 
     private async ValueTask<IResult> CreateKeyAsync(string projectId, CreateApiKeyRequest request, CredentialAuthor? createdBy, CancellationToken cancellationToken)
     {
-        if (ApiKeyScopePolicy.RequestsAppUpgrade(request.Scopes) && fleet.CheckAppUpgrade(HttpContext) is { } blocked)
+        if (ApiKeyScopePolicy.RequestsAppUpgrade(request.Scopes) && await fleet.CheckAppUpgradeAsync(HttpContext) is { } blocked)
         {
             return blocked;
         }
