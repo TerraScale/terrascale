@@ -1,3 +1,8 @@
+<MissingRegions Regions="@Data.MissingRegions" What="Invocations" RetryUrl="@Model.RetryUrl" />
+@if (Data.SelectedError is { } unread)
+{
+    <ErrorBanner Id="invocation-error" Error="@unread" />
+}
 @if (Data.Selected is { } selected)
 {
     <section class="ts-flat-section" id="invocation-detail" aria-labelledby="invocation-detail-title">
@@ -45,8 +50,8 @@
 
 <FunctionFilters ProjectId="@Model.ProjectId" Page="@Model" Invocation="@Data.Filter" />
 <DataTable TItem="FunctionInvocationSummary" Items="@Data.Items" Id="function-invocations" Flush="true" Caption="Invocations"
-           EmptyTitle="@(Filtered ? "No matching invocations" : "No invocations yet")"
-           EmptyMessage="@(Filtered ? "Change or clear the filters to see more invocations." : "Invocations appear here as soon as a handler runs.")" EmptyIcon="Activity">
+           EmptyTitle="@(Data.MissingRegions.Count > 0 ? "No invocations in the regions that answered" : Filtered ? "No matching invocations" : "No invocations yet")"
+           EmptyMessage="@(Data.MissingRegions.Count > 0 ? "Try again in a moment to see the invocations of every region." : Filtered ? "Change or clear the filters to see more invocations." : "Invocations appear here as soon as a handler runs.")" EmptyIcon="Activity">
     <Header>
         <tr><th scope="col">Started</th><th scope="col">Handler</th><th scope="col">Trigger</th><th scope="col">Version</th><th scope="col">Status</th><th scope="col" class="ts-num">Wall</th><th scope="col" class="ts-num">CPU</th></tr>
     </Header>

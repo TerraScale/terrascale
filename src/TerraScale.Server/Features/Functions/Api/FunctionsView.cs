@@ -63,12 +63,15 @@ public sealed class FunctionsView(FunctionService functions, FunctionDeployments
         production ??= new DeploymentRecord(function.ProjectId, function.Name, FunctionNames.Production, null, 0, null, null, false, [], function.CreatedAt);
         var (invocations, errors) = await history.Last24hAsync(function.ProjectId, function.Name, cancellationToken);
         var summary = Summary(function, production, productionHandlers, invocations, errors);
-        var issues = await history.IssuesAsync(function.ProjectId, function.Name, cancellationToken);
-        var failures = await history.ListAsync(function.ProjectId, function.Name, new HistoryFilter("failed", null, null, null, null, null, null), null, 1, cancellationToken);
+        var issuesTask = history.IssuesAsync(function.ProjectId, function.Name, cancellationToken).AsTask();
+        var failuresTask = history.ListAsync(function.ProjectId, function.Name, new HistoryFilter("failed", null, null, null, null, null, null), null, 1, cancellationToken).AsTask();
+        await Task.WhenAll(issuesTask, failuresTask);
+        var issues = await issuesTask;
+        var failures = await failuresTask;
         return new FunctionDetail(
             summary.Name, summary.Language, summary.CreatedAt, summary.UpdatedAt, summary.Handlers, summary.Production, summary.Health,
             summary.Invocations24h, summary.Errors24h, summary.DeletedAt, function.Description, function.Grants, states,
-            new IssueCount(issues.Count(static issue => issue.Status == "open")), failures.Items.Count > 0 ? failures.Items[0] : null);
+            new IssueCount(issues.Items.Count(static issue => issue.Status == "open")), failures.Items.Count > 0 ? failures.Items[0] : null);
     }
 
     public async ValueTask<FunctionResult<EnvironmentState>> StateAsync(FunctionRecord function, EnvironmentRecord environment, CancellationToken cancellationToken)

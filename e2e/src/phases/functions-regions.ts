@@ -8,6 +8,7 @@ import type { Context } from "../context.ts";
 import { expectJson, expectStatus, type HttpResponse } from "../http.ts";
 import type { Step } from "../runner.ts";
 import { createKey, createTenant, type Tenant } from "../tenant.ts";
+import { functionsHistorySteps, sayCode } from "./functions-history.ts";
 import { activate, allowFunctions, call, callWhenAdmitted, manifest, settled, signInByMail, startFunctionsPair, until, uploadModule, type FunctionsNode, type FunctionsPair } from "../functions.ts";
 import { resolveServerBinary, resolveDotnetRoot } from "../server.ts";
 
@@ -21,7 +22,7 @@ export async function count(ctx) {
 }
 `;
 
-type Project = { readonly tenant: Tenant; readonly path: string };
+export type Project = { readonly tenant: Tenant; readonly path: string };
 
 const problem = (answer: HttpResponse): unknown => (answer.body as JsonObject | undefined)?.["code"];
 
@@ -29,10 +30,10 @@ async function startRegions(name: string, previous?: string): Promise<FunctionsP
   return startFunctionsPair(name, { TS_FUNCTIONS_TEST_ENGINE: "0" }, [{ region: "gru", binary: previous }, { region: "fra" }]);
 }
 
-async function deploy(gru: FunctionsNode, fra: FunctionsNode, project: Project, fn: string, grants: readonly JsonObject[]): Promise<string> {
+async function deploy(gru: FunctionsNode, fra: FunctionsNode, project: Project, fn: string, grants: readonly JsonObject[], handlers: readonly string[] = ["add", "count"], source = code): Promise<string> {
   const token = project.tenant.userToken;
   expectJson(await gru.http.post(`${project.path}/functions`, { name: fn, language: "javascript" }, { token }), 201, `create ${fn}`);
-  const version = str(expectJson(await uploadModule(gru.http, token, project.tenant.projectId, fn, manifest(["add", "count"]), code), 201, `upload ${fn}`)["id"], "version id");
+  const version = str(expectJson(await uploadModule(gru.http, token, project.tenant.projectId, fn, manifest(handlers), source), 201, `upload ${fn}`)["id"], "version id");
   const checked = await until(`${fn} to be checked`, 60_000, async () => {
     const found = expectJson(await gru.http.get(`${project.path}/functions/${fn}/versions/${version}`, { token }), 200, "version");
     return found["state"] === "preparing" ? undefined : found;
@@ -153,6 +154,13 @@ export async function functionsRegionsPhase(_ctx: Context, runStep: Step): Promi
     });
     if (project === undefined) return;
     const kept = project;
+    await step("functions regions: a second project with a function of the same name, and a function without a database", async () => {
+      earlier = await createProject(gru, fra, ownerToken, "fnearlier");
+      equal((await callWhenAdmitted(gru.http, token(earlier), earlier.tenant.projectId, "notes", "count", {})).status, 200, "a call in the second project");
+      await deploy(gru, fra, kept, "say", [], ["say"], sayCode);
+    });
+    if (earlier === undefined) return;
+    await functionsHistorySteps(step, gru, fra, kept, earlier);
 
     await step("functions regions: a function whose databases share no region is refused before it starts", async () => {
       expectJson(await gru.http.post(`${kept.path}/databases`, { name: "far", regions: ["fra"] }, { token: token(kept) }), 201, "a database in fra");
@@ -171,10 +179,8 @@ export async function functionsRegionsPhase(_ctx: Context, runStep: Step): Promi
     });
 
     await step("functions regions: a server lost during a call that was sent on answers outcome unknown, and without a server in the region nothing runs", async () => {
-      earlier = await createProject(gru, fra, ownerToken, "fnearlier");
-      const ran = earlier.tenant;
-      equal((await callWhenAdmitted(gru.http, ran.userToken, ran.projectId, "notes", "count", {})).status, 200, "a call in the earlier project");
-      await until("its call history", 15_000, async () => (history(gru, ran.projectId) > 0 ? true : undefined));
+      const ran = earlier!.tenant;
+      await until("the call history of the earlier project", 15_000, async () => (history(gru, ran.projectId) > 0 ? true : undefined));
       const before = await notes(gru, kept);
       let early: HttpResponse | undefined;
       const send = (): Promise<HttpResponse> => call(fra.http, token(kept), kept.tenant.projectId, "notes", "add", { text: "lost", ms: 8_000 }).then((answer) => (early = answer));

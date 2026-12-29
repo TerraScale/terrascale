@@ -57,7 +57,7 @@ async function join(node: FunctionsNode, owner: Tenant, role: Role): Promise<str
   return token;
 }
 
-async function openStream(httpClient: HttpClient, projectId: string, fn: string, token: string): Promise<{ readonly seen: (text: string) => boolean; readonly ended: Promise<void>; readonly close: () => void }> {
+export async function openStream(httpClient: HttpClient, projectId: string, fn: string, token: string): Promise<{ readonly seen: (text: string) => boolean; readonly ended: Promise<void>; readonly close: () => void }> {
   const controller = new AbortController();
   const response = await fetch(`${httpClient.baseUrl}/projects/${projectId}/functions/${fn}/logs/stream`, { headers: { authorization: `Bearer ${token}`, accept: "text/event-stream" }, signal: controller.signal });
   equal(response.status, 200, "the log stream opens");

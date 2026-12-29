@@ -73,7 +73,7 @@ public sealed record NoViewData
 
 public sealed record ViewFailed(DashboardError Error);
 
-public sealed record OverviewData(IReadOnlyList<FunctionIssue> Issues, IReadOnlyList<FunctionInvocationSummary> Failures, FunctionMetricsTotals? Totals);
+public sealed record OverviewData(IReadOnlyList<FunctionIssue> Issues, IReadOnlyList<FunctionInvocationSummary> Failures, FunctionMetricsTotals? Totals, IReadOnlyList<string> MissingRegions);
 
 public sealed record CodeData(FunctionVersionSummary? Version, FunctionSources? Sources, DashboardError? SourcesError);
 
@@ -84,7 +84,9 @@ public sealed record InvocationsData(
     string? NextCursor,
     FunctionInvocationFilter Filter,
     FunctionInvocationDetail? Selected,
-    string Cursor);
+    DashboardError? SelectedError,
+    string Cursor,
+    IReadOnlyList<string> MissingRegions);
 
 public sealed record MetricsData(FunctionMetricsRange Range, FunctionMetrics Metrics);
 

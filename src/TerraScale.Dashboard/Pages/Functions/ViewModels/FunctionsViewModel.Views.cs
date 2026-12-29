@@ -27,11 +27,14 @@ internal static partial class FunctionsViewModel
         var failures = client.Functions.ListInvocationsAsync(projectId, name, new FunctionInvocationFilter(Status: FunctionInvocationStatus.Failed), environment, null, 5, cancellationToken);
         var metrics = client.Functions.GetMetricsAsync(projectId, name, FunctionMetricsRange.Day, environment, null, null, cancellationToken);
         await Task.WhenAll(issues, failures, metrics);
-        return new OverviewData(ItemsOf(await issues), ItemsOf(await failures), await metrics switch
+        var (openIssues, issuesMissing) = PartOf(await issues);
+        var (lastFailures, failuresMissing) = PartOf(await failures);
+        var day = await metrics switch
         {
-            FunctionMetrics found => found.Totals,
+            FunctionMetrics found => found,
             ApiFailure => null,
-        });
+        };
+        return new OverviewData(openIssues, lastFailures, day?.Totals, [.. issuesMissing.Union(failuresMissing).Union(day?.MissingRegions ?? []).Order(StringComparer.Ordinal)]);
     }
 
     private static async ValueTask<FunctionsViewData> CodeAsync(TerraScaleClient client, string projectId, FunctionDetail detail, string environment, CancellationToken cancellationToken)
@@ -129,14 +132,24 @@ internal static partial class FunctionsViewModel
         {
             ApiFailure failure => new ViewFailed(DashboardErrorMapper.Map(failure)),
             ItemPage<FunctionInvocationSummary> page => detailTask is null
-                ? new InvocationsData(page.Items, page.NextCursor, filter, null, view["cursor"])
+                ? new InvocationsData(page.Items, page.NextCursor, filter, null, null, view["cursor"], page.MissingRegions)
                 : await detailTask switch
                 {
-                    FunctionInvocationDetail detail => new InvocationsData(page.Items, page.NextCursor, filter, detail, view["cursor"]),
-                    ApiFailure failure => new ViewFailed(DashboardErrorMapper.Map(failure)),
+                    FunctionInvocationDetail detail => new InvocationsData(page.Items, page.NextCursor, filter, detail, null, view["cursor"], page.MissingRegions),
+                    ApiFailure failure => new InvocationsData(page.Items, page.NextCursor, filter, null, UnreadInvocation(failure), view["cursor"], page.MissingRegions),
                 },
         };
     }
+
+    private static DashboardError UnreadInvocation(ApiFailure failure) =>
+        DashboardErrorMapper.Map(failure) is { Code: not "region_unavailable" } error
+            ? error
+            : new DashboardError(
+                "This invocation can’t be shown right now",
+                "It may have run in a region that did not answer. Try again in a moment.",
+                StatusCodes.Status503ServiceUnavailable,
+                DashboardTones.Warn,
+                "region_unavailable");
 
     private static async ValueTask<FunctionsViewData> MetricsAsync(
         TerraScaleClient client, string projectId, string name, string environment, WorkspaceView view, CancellationToken cancellationToken)
@@ -175,10 +188,10 @@ internal static partial class FunctionsViewModel
             ApiFailure failure => new SettingsData([], DashboardErrorMapper.Map(failure)),
         };
 
-    private static IReadOnlyList<T> ItemsOf<T>(ListPageOutcome<T> outcome) => outcome switch
+    private static (IReadOnlyList<T> Items, IReadOnlyList<string> MissingRegions) PartOf<T>(ListPageOutcome<T> outcome) => outcome switch
     {
-        ItemPage<T> page => page.Items,
-        ApiFailure => [],
+        ItemPage<T> page => (page.Items, page.MissingRegions),
+        ApiFailure => ([], []),
     };
 
     private static FunctionVersionSummary Summary(FunctionVersionDetail detail) => new(

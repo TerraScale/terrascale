@@ -164,6 +164,8 @@ public readonly record struct PageOptions(int? Limit = null, string? Cursor = nu
 
 public sealed record ItemPage<T>(IReadOnlyList<T> Items, string? NextCursor)
 {
+    public IReadOnlyList<string> MissingRegions { get; init; } = [];
+
     [JsonIgnore]
     public bool HasMore => NextCursor is { Length: > 0 };
 }

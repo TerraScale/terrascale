@@ -304,7 +304,10 @@ public sealed record FunctionMetrics(
     long BucketMs,
     FunctionMetricsSeries Series,
     FunctionMetricsTotals Totals,
-    FunctionMetricsBreakdown Breakdown);
+    FunctionMetricsBreakdown Breakdown)
+{
+    public IReadOnlyList<string> MissingRegions { get; init => field = value ?? []; } = [];
+}
 
 public sealed record FunctionTopFrame(string? Function = null, string? File = null, int? Line = null);
 

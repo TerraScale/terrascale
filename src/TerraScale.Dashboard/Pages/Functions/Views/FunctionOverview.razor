@@ -13,6 +13,7 @@
 }
 else
 {
+    <MissingRegions Regions="@Data.MissingRegions" What="Numbers and failures" RetryUrl="@Model.RetryUrl" />
     <MetricSummaryBar AriaLabel="Last 24 hours">
         <div class="ts-metric-item"><span class="ts-label">Invocations, 24 h</span><strong class="tabular-nums">@(Data.Totals is { } totals ? DashboardFormat.Count(totals.Invocations) : "—")</strong></div>
         <div class="ts-metric-item"><span class="ts-label">Errors, 24 h</span><strong class="tabular-nums">@(Data.Totals is { } errors ? DashboardFormat.Count(errors.Errors) : "—")</strong></div>
