@@ -20,6 +20,7 @@ const (
 	MaxQueueReplayIDs         = 100
 	MaxNativeQueueErrorLength = 2000
 	MaxResourceNameLength     = 96
+	MaxQueueMetadataLength    = 128
 	DefaultQueueVisibility    = 30 * time.Second
 )
 
@@ -176,6 +177,17 @@ type NativeQueue struct {
 	ackBatchPath string
 	retryPath    string
 	extendPath   string
+	noAutoBatch  bool
+}
+
+func (q *NativeQueue) WithAutoBatch(enabled bool) *NativeQueue {
+	cp := *q
+	cp.noAutoBatch = !enabled
+	return &cp
+}
+
+func (q *NativeQueue) usesAutoBatch(ctx context.Context) bool {
+	return !q.noAutoBatch && q.db.t.cfg.autoBatch && q.db.t.queueBatcher != nil && requestOptionsFrom(ctx) == nil
 }
 
 type queueSendWire struct {
@@ -322,9 +334,13 @@ func (q *NativeQueue) Delete(ctx context.Context, force bool) (*DeleteQueueResul
 
 func (q *NativeQueue) Send(ctx context.Context, body any, opts *SendOptions) (*SentMessage, error) {
 	path := q.sendPath
-	if path == "" {
+	batchPath := q.batchPath
+	if path == "" || batchPath == "" {
 		var err error
 		if path, err = q.path("send"); err != nil {
+			return nil, err
+		}
+		if batchPath, err = q.path("batch"); err != nil {
 			return nil, err
 		}
 	}
@@ -337,8 +353,12 @@ func (q *NativeQueue) Send(ctx context.Context, body any, opts *SendOptions) (*S
 	if err := encodeQueueSendInto(buf, msg); err != nil {
 		return nil, err
 	}
+	idem := msg.DeduplicationID != ""
+	if q.usesAutoBatch(ctx) && buf.Len() <= maxAutoBatchBodyBytes {
+		return q.db.t.queueBatcher.send(ctx, path, batchPath, idem, buf.Bytes())
+	}
 	var out *SentMessage
-	err := q.db.t.doRaw(ctx, &call{method: http.MethodPost, path: path, rawJSON: buf.Bytes()}, func(data []byte, status int) error {
+	err := q.db.t.doRaw(ctx, &call{method: http.MethodPost, path: path, rawJSON: buf.Bytes(), idem: idem}, func(data []byte, status int) error {
 		var derr error
 		out, derr = decodeFastSentMessage(data, status)
 		return derr
@@ -357,13 +377,20 @@ func (q *NativeQueue) SendBatch(ctx context.Context, messages []QueueMessage) ([
 	if len(messages) == 0 || len(messages) > MaxQueueBatchMessages {
 		return nil, validationError("A queue batch must contain 1 to " + strconv.Itoa(MaxQueueBatchMessages) + " messages.")
 	}
+	allIdem := true
+	for i := range messages {
+		if messages[i].DeduplicationID == "" {
+			allIdem = false
+			break
+		}
+	}
 	buf := getBuffer()
 	defer putBuffer(buf)
 	if err := encodeQueueBatchInto(buf, messages); err != nil {
 		return nil, err
 	}
 	var out []SentMessage
-	err := q.db.t.doRaw(ctx, &call{method: http.MethodPost, path: path, rawJSON: buf.Bytes()}, func(data []byte, status int) error {
+	err := q.db.t.doRaw(ctx, &call{method: http.MethodPost, path: path, rawJSON: buf.Bytes(), idem: allIdem}, func(data []byte, status int) error {
 		var derr error
 		out, derr = decodeFastSentBatch(data, status, len(messages))
 		return derr
@@ -420,14 +447,21 @@ func (q *NativeQueue) Receive(ctx context.Context, opts *ReceiveOptions) ([]Queu
 
 func (q *NativeQueue) Ack(ctx context.Context, id, lease string) (*LeaseResult, error) {
 	path := q.ackPath
-	if path == "" {
+	batchPath := q.ackBatchPath
+	if path == "" || batchPath == "" {
 		var err error
 		if path, err = q.path("ack"); err != nil {
+			return nil, err
+		}
+		if batchPath, err = q.path("ack/batch"); err != nil {
 			return nil, err
 		}
 	}
 	if id == "" || lease == "" {
 		return nil, validationError("Message id and lease are required.")
+	}
+	if q.usesAutoBatch(ctx) {
+		return q.db.t.queueBatcher.ack(ctx, path, batchPath, id, lease)
 	}
 	var scratch [160]byte
 	raw := appendQueueAck(scratch[:0], id, lease)
@@ -552,8 +586,10 @@ func (q *NativeQueue) Replay(ctx context.Context, req ReplayRequest) (*ReplayRes
 	if modes != 1 {
 		return nil, validationError("Supply exactly one of id, ids or all: true.")
 	}
-	if req.IDs != nil && (len(req.IDs) == 0 || len(req.IDs) > MaxQueueReplayIDs) {
-		return nil, validationError("ids must contain 1 to " + strconv.Itoa(MaxQueueReplayIDs) + " message IDs.")
+	if req.IDs != nil {
+		if err := validateQueueReplayIDs(req.IDs); err != nil {
+			return nil, err
+		}
 	}
 	return fetchJSON[ReplayResult](ctx, q.db.t, &call{method: http.MethodPost, path: path, json: &req})
 }
@@ -606,7 +642,26 @@ func ceilMillis(d time.Duration) int64 {
 	return int64((d + time.Millisecond - 1) / time.Millisecond)
 }
 
+func validateSendOptions(opts SendOptions) error {
+	if opts.Delay < 0 || opts.Delay > MaxQueueDelay {
+		return validationError("Queue message delay must be between 0 and 7 days.")
+	}
+	if opts.Delay > 0 && opts.DeliverAt != nil {
+		return validationError("Set either a delay or deliverAt, not both.")
+	}
+	if len(opts.DeduplicationID) > MaxQueueMetadataLength {
+		return validationError("deduplicationId must be at most " + strconv.Itoa(MaxQueueMetadataLength) + " characters.")
+	}
+	if len(opts.Group) > MaxQueueMetadataLength {
+		return validationError("group must be at most " + strconv.Itoa(MaxQueueMetadataLength) + " characters.")
+	}
+	return nil
+}
+
 func encodeQueueMessage(msg QueueMessage) (*queueSendWire, error) {
+	if err := validateSendOptions(msg.SendOptions); err != nil {
+		return nil, err
+	}
 	raw, err := marshalJSON(msg.Body)
 	if err != nil {
 		return nil, invalidDocumentError("Queue message body could not be encoded as JSON: " + err.Error())
@@ -615,12 +670,6 @@ func encodeQueueMessage(msg QueueMessage) (*queueSendWire, error) {
 		return nil, validationError("Queue message bodies must be at most 256 KiB.")
 	}
 	wire := &queueSendWire{Body: raw, DeduplicationID: msg.DeduplicationID, Group: msg.Group}
-	if msg.Delay < 0 || msg.Delay > MaxQueueDelay {
-		return nil, validationError("Queue message delay must be between 0 and 7 days.")
-	}
-	if msg.Delay > 0 && msg.DeliverAt != nil {
-		return nil, validationError("Set either a delay or deliverAt, not both.")
-	}
 	if msg.Delay > 0 {
 		ms := ceilMillis(msg.Delay)
 		wire.DelayMs = &ms

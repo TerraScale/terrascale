@@ -24,6 +24,8 @@ pub const MAX_QUEUE_REPLAY_IDS: u64 = 100
 
 pub const MAX_RESOURCE_NAME_LEN: u64 = 96
 
+pub const MAX_QUEUE_METADATA_LEN: u64 = 128
+
 pub const DEFAULT_QUEUE_VISIBILITY_SECONDS: u64 = 30
 
 pub const RECEIVE_TIMEOUT_MARGIN_MS: u64 = 10_000
@@ -32,6 +34,7 @@ pub const RECEIVE_TIMEOUT_MARGIN_MS: u64 = 10_000
 pub struct Queue<T> {
     priv database: Database
     priv name: str
+    priv auto_batch: bool = true
 }
 
 @derive(std.Json, Eq, Show)
@@ -252,6 +255,10 @@ pub fn QueueReplayRequest.all() -> QueueReplayRequest {
 
 pub fn Queue.name<T>(q: Queue<T>) -> str { q.name.clone() }
 
+pub fn Queue.with_auto_batch<T>(q: Queue<T>, enabled: bool) -> Queue<T> {
+    Queue { database: q.database.clone(), name: q.name.clone(), auto_batch: enabled }
+}
+
 pub fn QueueDelivery.lease_ref<T>(d: QueueDelivery<T>) -> QueueLeaseRef {
     QueueLeaseRef { id: d.id.clone(), lease: d.lease.clone() }
 }
@@ -320,11 +327,11 @@ fn encode_send_json<T: std.Json>(body: T, options: QueueSendOptions) -> str fail
     if options.deliver_at is .Some(at) && at.trim().len() == 0 {
         fail invalid("validation_error", "deliver_at must not be empty.")
     }
-    if options.deduplication_id is .Some(dedup) && dedup.len() == 0 {
-        fail invalid("validation_error", "deduplication_id must not be empty.")
+    if options.deduplication_id is .Some(dedup) && (dedup.len() == 0 || dedup.len() > MAX_QUEUE_METADATA_LEN) {
+        fail invalid("validation_error", "deduplication_id must be 1 to $MAX_QUEUE_METADATA_LEN characters.")
     }
-    if options.group is .Some(group) && group.len() == 0 {
-        fail invalid("validation_error", "group must not be empty.")
+    if options.group is .Some(group) && (group.len() == 0 || group.len() > MAX_QUEUE_METADATA_LEN) {
+        fail invalid("validation_error", "group must be 1 to $MAX_QUEUE_METADATA_LEN characters.")
     }
     let tail = std.json.encode(QueueSendTail {
         delay_ms: options.delay_ms
@@ -392,6 +399,7 @@ pub fn Queue.send<T: std.Json>(
         scope: q.database.scope()
         body: .Some(payload)
         idempotent: options.deduplication_id is .Some
+        auto_batch: q.auto_batch
     })?
 }
 
@@ -466,6 +474,7 @@ pub fn Queue.ack<T>(q: Queue<T>, id: str, lease: str) -> QueueMutation needs { A
         path: q.action_path("ack")?
         scope: q.database.scope()
         body: .Some(ref_body)
+        auto_batch: q.auto_batch
     })?
 }
 
@@ -496,6 +505,9 @@ pub fn Queue.retry<T>(
 ) -> QueueMutation needs { Api } fails { Error } {
     if id.len() == 0 || lease.len() == 0 {
         fail invalid("validation_error", "A queue message id and lease are required.")
+    }
+    if delay_ms is .Some(ms) && ms > MAX_QUEUE_DELAY_MS {
+        fail invalid("validation_error", "delay_ms must be between 0 and $MAX_QUEUE_DELAY_MS.")
     }
     let body = QueueSettleBody {
         id: id.clone()
@@ -579,6 +591,9 @@ pub fn Queue.replay<T>(q: Queue<T>, request: QueueReplayRequest) -> QueueReplayR
     if request.ids is .Some(ids) {
         if ids.len() == 0 || ids.len() > MAX_QUEUE_REPLAY_IDS {
             fail invalid("validation_error", "ids must contain 1 to $MAX_QUEUE_REPLAY_IDS message IDs.")
+        }
+        for i in 0..ids.len() {
+            if ids[i].len() == 0 { fail invalid("validation_error", "Message id must not be empty.") }
         }
         modes = modes + 1
     }

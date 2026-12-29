@@ -147,16 +147,21 @@ fn run_acker<T>(
         let .Ok(item) = move first else { return }
         let pending: Vec<QueueLeaseRef> = [move item]
         let _ = ack_ch.drain(mut pending)
-        let offset: u64 = 0
-        while offset < pending.len() {
+        let rev: Vec<QueueLeaseRef> = []
+        while (try pending.pop()).ok() is .Some(r) {
+            rev.push(move r)
+        }
+        while rev.len() > 0 {
             let chunk: Vec<QueueLeaseRef> = []
             let count: u64 = 0
-            while offset < pending.len() && count < MAX_QUEUE_ACK_BATCH {
-                chunk.push(pending[offset].clone())
-                offset = offset + 1
+            while count < MAX_QUEUE_ACK_BATCH {
+                let .Some(r) = (try rev.pop()).ok() else { break }
+                chunk.push(move r)
                 count = count + 1
             }
-            flush_ack_chunk(q, chunk, state)
+            if chunk.len() > 0 {
+                flush_ack_chunk(q, chunk, state)
+            }
         }
     }
 }
@@ -235,6 +240,7 @@ fn extend_one<T>(
 fn run_extender<T>(
     q: Queue<T>,
     vis: Option<u64>,
+    stop_flag: view std.sync.WaitFlag,
     state: view std.sync.Mutex<ConsumerState>,
 ) needs { Api, std.sys.Clock } {
     let fallback_s = match vis {
@@ -245,9 +251,10 @@ fn run_extender<T>(
         if is_extender_stopped(state) { break }
         let maybe_due = collect_due(state, std.sys.Clock.now())
         match move maybe_due {
-            .None => std.sys.Clock.sleep(std.time.millis(200))
+            .None => { let _ = stop_flag.wait_timeout(200_000_000u64) }
             .Some(due) => {
                 for i in 0..due.ids.len() {
+                    if is_extender_stopped(state) { break }
                     extend_one(q, due.ids[i], due.leases[i], vis, fallback_s, state)
                 }
             }
@@ -346,6 +353,28 @@ fn handle_delivery<T: std.Json>(
     }
 }
 
+fn flush_pending_acks<T>(
+    q: Queue<T>,
+    mut pending: Vec<QueueLeaseRef>,
+    state: view std.sync.Mutex<ConsumerState>,
+) needs { Api } {
+    if pending.len() == 0 { return }
+    let rev: Vec<QueueLeaseRef> = []
+    while (try pending.pop()).ok() is .Some(r) { rev.push(move r) }
+    while rev.len() > 0 {
+        let chunk: Vec<QueueLeaseRef> = []
+        let count: u64 = 0
+        while count < MAX_QUEUE_ACK_BATCH {
+            let .Some(r) = (try rev.pop()).ok() else { break }
+            chunk.push(move r)
+            count = count + 1
+        }
+        if chunk.len() > 0 {
+            flush_ack_chunk(q, chunk, state)
+        }
+    }
+}
+
 fn dispatch_batch<T: std.Json>(
     q: Queue<T>,
     options: ConsumeOptions,
@@ -359,14 +388,48 @@ fn dispatch_batch<T: std.Json>(
     while (try messages.pop()).ok() is .Some(item) {
         reversed.push(move item)
     }
+    if options.concurrency > 1 {
+        while (try reversed.pop()).ok() is .Some(msg) {
+            seen = seen + 1
+            let _ = work_ch.send(move msg)
+        }
+        return seen
+    }
+    let pending_acks: Vec<QueueLeaseRef> = []
     while (try reversed.pop()).ok() is .Some(msg) {
         seen = seen + 1
-        if options.concurrency > 1 {
-            let _ = work_ch.send(move msg)
+        let id = msg.id.clone()
+        let lease = msg.lease.clone()
+        let attempt = msg.attempt
+        let expires_at = msg.expires_at.clone()
+        if options.auto_extend {
+            let fallback_s = options.visibility_seconds ?? DEFAULT_QUEUE_VISIBILITY_SECONDS
+            register_lease(state, id, lease, expires_at, fallback_s)
+        }
+        let outcome = handler(msg)
+        let lease_expired = if options.auto_extend { mark_entry_done(state, id, lease) } else { false }
+        if lease_expired {
+            if outcome is .Err { add_failed(state) }
         } else {
-            handle_delivery(q, move msg, options, handler, .None, state)
+            match move outcome {
+                .Err(err_text) => {
+                    add_failed(state)
+                    let delay = options.retry_delay_ms ?? default_retry_delay_ms(attempt)
+                    let delay_opt: Option<u64> = if delay > 0 { .Some(delay) } else { .None }
+                    settle_retry(q, id, lease, delay_opt, .Some(truncate_error(err_text)), state)
+                }
+                .Ok(.Retry) => settle_retry(q, id, lease, .None, .None, state)
+                .Ok(.RetryAfter { delay_ms }) => {
+                    let delay_opt: Option<u64> = if delay_ms > 0 { .Some(delay_ms) } else { .None }
+                    settle_retry(q, id, lease, delay_opt, .None, state)
+                }
+                .Ok(.Ack) => {
+                    pending_acks.push(QueueLeaseRef { id: id.clone(), lease: lease.clone() })
+                }
+            }
         }
     }
+    flush_pending_acks(q, mut pending_acks, state)
     seen
 }
 
@@ -422,10 +485,11 @@ fn pump_receive<T: std.Json>(
         .None => 0
     }
     let has_limit = limit_total > 0
+    let batch_size = if options.concurrency == 1 { 10u64 } else { options.concurrency }
     let total = loop (seen: u64 = 0, backoff: u64 = MIN_BACKOFF_MS) {
         if tok.is_cancelled() || is_flag_set(stop) { break seen }
         if has_limit && seen >= limit_total { break seen }
-        let room = if has_limit && limit_total - seen < options.concurrency { limit_total - seen } else { options.concurrency }
+        let room = if has_limit && limit_total - seen < batch_size { limit_total - seen } else { batch_size }
         let step = pump_step(q, options, handler, tok, work_ch, room, state, backoff)
         if !step.keep { break seen }
         continue(seen + step.got, step.backoff)
@@ -472,8 +536,10 @@ pub fn Queue.consume_until<T: std.Json + std.Portable>(
 ) -> ConsumeSummary needs { Api, std.tasks.Tasks, std.sys.Clock } fails { Error } {
     validate_consume(options)?
     let state: std.sync.Mutex<ConsumerState> = std.sync.Mutex.new(ConsumerState {})
+    let ext_stop = std.sync.WaitFlag.new()
     let ack_ch = std.sync.Channel.unbounded<QueueLeaseRef>()
-    let work_ch = std.sync.Channel.new<QueueDelivery<T>>(options.concurrency)
+    let work_cap = if options.concurrency > 1 { options.concurrency * 2 } else { 1 }
+    let work_ch = std.sync.Channel.new<QueueDelivery<T>>(work_cap)
     let worker_count: u64 = if options.concurrency > 1 { options.concurrency } else { 0 }
 
     scope {
@@ -482,10 +548,11 @@ pub fn Queue.consume_until<T: std.Json + std.Portable>(
             if options.concurrency > 1 { run_acker(q, ack_ch, state) }
         }
         let et = fork {
-            if options.auto_extend { run_extender(q, options.visibility_seconds, state) }
+            if options.auto_extend { run_extender(q, options.visibility_seconds, ext_stop, state) }
         }
         run_workers_and_pump(worker_count, q, options, handler, tok, stop, work_ch, ack_ch, state)
         state.with { mut s => s.stop_extender = true }
+        ext_stop.notify_all()
         std.tasks.Task.join_ok(move et)
         std.sync.Channel.close(ack_ch)
         std.tasks.Task.join_ok(move at)

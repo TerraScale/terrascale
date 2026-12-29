@@ -10,9 +10,12 @@ import (
 )
 
 const (
-	DefaultConsumeBatch = 10
-	DefaultConsumeWait  = 20 * time.Second
-	ackCoalesceDelay    = time.Millisecond
+	DefaultConsumeBatch     = 10
+	DefaultConsumeWait      = 20 * time.Second
+	ackCoalesceDelay        = time.Millisecond
+	maxConsumeAckInFlight   = 4
+	maxConsumeRenewInFlight = 8
+	minConsumeRenewInterval = 500 * time.Millisecond
 )
 
 type QueueHandler func(ctx context.Context, delivery *QueueDelivery) error
@@ -102,52 +105,74 @@ type trackedLease struct {
 }
 
 type leaseTracker struct {
-	q        *NativeQueue
-	vis      time.Duration
-	interval time.Duration
-	onError  func(error)
-	mu       sync.Mutex
-	entries  map[string]*trackedLease
-	wake     chan struct{}
-	stop     chan struct{}
-	wg       sync.WaitGroup
+	q         *NativeQueue
+	vis       time.Duration
+	hasVis    bool
+	interval  time.Duration
+	onError   func(error)
+	mu        sync.Mutex
+	entries   map[*trackedLease]struct{}
+	wake      chan struct{}
+	stop      chan struct{}
+	cancelExt context.CancelFunc
+	wg        sync.WaitGroup
 }
 
 func newLeaseTracker(q *NativeQueue, vis time.Duration, onError func(error)) *leaseTracker {
+	hasVis := vis > 0
 	if vis == 0 {
 		vis = DefaultQueueVisibility
 	}
 	return &leaseTracker{
 		q:        q,
 		vis:      vis,
-		interval: vis / 2,
+		hasVis:   hasVis,
+		interval: max(vis/2, minConsumeRenewInterval),
 		onError:  onError,
-		entries:  make(map[string]*trackedLease),
+		entries:  make(map[*trackedLease]struct{}),
 		wake:     make(chan struct{}, 1),
 		stop:     make(chan struct{}),
 	}
 }
 
 func (lt *leaseTracker) start(ctx context.Context) {
+	baseCtx, cancel := context.WithCancel(context.WithoutCancel(ctx))
+	lt.cancelExt = cancel
 	lt.wg.Add(1)
-	go lt.run(context.WithoutCancel(ctx))
+	go lt.run(baseCtx)
 }
 
 func (lt *leaseTracker) close() {
 	close(lt.stop)
+	if lt.cancelExt != nil {
+		lt.cancelExt()
+	}
 	lt.wg.Wait()
 }
 
-func (lt *leaseTracker) track(id, lease string) *trackedLease {
+func (lt *leaseTracker) initialInterval(expiresAt string, now time.Time) time.Duration {
+	interval := lt.interval
+	if !lt.hasVis && expiresAt != "" {
+		if exp, err := time.Parse(time.RFC3339Nano, expiresAt); err == nil {
+			half := exp.Sub(now) / 2
+			if half > 0 {
+				interval = min(interval, max(half, minConsumeRenewInterval))
+			}
+		}
+	}
+	return interval
+}
+
+func (lt *leaseTracker) track(id, lease, expiresAt string) *trackedLease {
 	now := time.Now()
 	e := &trackedLease{
 		id:      id,
 		lease:   lease,
-		renewAt: now.Add(lt.interval),
+		renewAt: now.Add(lt.initialInterval(expiresAt, now)),
 	}
 	lt.mu.Lock()
 	wasEmpty := len(lt.entries) == 0
-	lt.entries[id] = e
+	lt.entries[e] = struct{}{}
 	lt.mu.Unlock()
 	if wasEmpty {
 		select {
@@ -180,12 +205,59 @@ func (lt *leaseTracker) untrack(e *trackedLease) bool {
 	lt.mu.Lock()
 	e.done = true
 	e.cancel = nil
-	if cur, ok := lt.entries[e.id]; ok && cur == e {
-		delete(lt.entries, e.id)
-	}
+	delete(lt.entries, e)
 	lost := e.lost.Load()
 	lt.mu.Unlock()
 	return lost
+}
+
+func (lt *leaseTracker) extendOne(baseCtx context.Context, e *trackedLease) {
+	extCtx, done := context.WithTimeout(baseCtx, DefaultTimeout)
+	var vis time.Duration
+	if lt.hasVis {
+		vis = lt.vis
+	}
+	res, err := lt.q.Extend(extCtx, e.id, e.lease, vis)
+	done()
+	if err == nil {
+		now := time.Now()
+		var exp string
+		if res != nil {
+			exp = res.ExpiresAt
+		}
+		next := now.Add(lt.initialInterval(exp, now))
+		lt.mu.Lock()
+		if !e.done {
+			e.renewAt = next
+		}
+		lt.mu.Unlock()
+		return
+	}
+	if baseCtx.Err() != nil {
+		return
+	}
+	if ErrorCode(err) == CodeLeaseLost {
+		lt.mu.Lock()
+		e.lost.Store(true)
+		cancel := e.cancel
+		delete(lt.entries, e)
+		lt.mu.Unlock()
+		if cancel != nil {
+			cancel()
+		}
+		if lt.onError != nil {
+			lt.onError(err)
+		}
+		return
+	}
+	lt.mu.Lock()
+	if !e.done {
+		e.renewAt = time.Now().Add(min(lt.interval/4, time.Second))
+	}
+	lt.mu.Unlock()
+	if lt.onError != nil {
+		lt.onError(err)
+	}
 }
 
 func (lt *leaseTracker) run(baseCtx context.Context) {
@@ -198,7 +270,7 @@ func (lt *leaseTracker) run(baseCtx context.Context) {
 		var earliest time.Time
 		now := time.Now()
 		due = due[:0]
-		for _, e := range lt.entries {
+		for e := range lt.entries {
 			if e.done || e.lost.Load() {
 				continue
 			}
@@ -212,51 +284,38 @@ func (lt *leaseTracker) run(baseCtx context.Context) {
 		}
 		lt.mu.Unlock()
 
-		for _, e := range due {
+		if len(due) == 1 {
 			select {
 			case <-lt.stop:
 				return
 			default:
 			}
-			extCtx, done := context.WithTimeout(baseCtx, DefaultTimeout)
-			_, err := lt.q.Extend(extCtx, e.id, e.lease, lt.vis)
-			done()
-			if err == nil {
-				lt.mu.Lock()
-				if !e.done {
-					e.renewAt = time.Now().Add(lt.interval)
-				}
-				lt.mu.Unlock()
-				continue
-			}
-			if ErrorCode(err) == CodeLeaseLost {
-				var cancel func()
-				lt.mu.Lock()
-				e.lost.Store(true)
-				cancel = e.cancel
-				if cur, ok := lt.entries[e.id]; ok && cur == e {
-					delete(lt.entries, e.id)
-				}
-				lt.mu.Unlock()
-				if cancel != nil {
-					cancel()
-				}
-				if lt.onError != nil {
-					lt.onError(err)
-				}
-				continue
-			}
-			lt.mu.Lock()
-			if !e.done {
-				e.renewAt = time.Now().Add(min(lt.interval/4, time.Second))
-			}
-			lt.mu.Unlock()
-			if lt.onError != nil {
-				lt.onError(err)
-			}
+			lt.extendOne(baseCtx, due[0])
+			continue
 		}
-
-		if len(due) > 0 {
+		if len(due) > 1 {
+			workers := min(len(due), maxConsumeRenewInFlight)
+			ch := make(chan *trackedLease, len(due))
+			for _, e := range due {
+				ch <- e
+			}
+			close(ch)
+			var rwg sync.WaitGroup
+			for range workers {
+				rwg.Add(1)
+				go func() {
+					defer rwg.Done()
+					for e := range ch {
+						select {
+						case <-lt.stop:
+							return
+						default:
+						}
+						lt.extendOne(baseCtx, e)
+					}
+				}()
+			}
+			rwg.Wait()
 			continue
 		}
 
@@ -337,7 +396,7 @@ func (q *NativeQueue) Consume(ctx context.Context, handler QueueHandler, opts *C
 	}
 	c.concurrency = concurrency
 	bufCap := max(concurrency+c.batch, c.batch*2)
-	c.wakeRecv = make(chan struct{}, 1)
+	c.wakeRecv = make(chan struct{}, 4)
 	c.jobs = make(chan queuedDelivery, bufCap)
 	c.acks = make(chan AckMessage, max(bufCap*2, MaxQueueBatchMessages))
 	if c.renew {
@@ -351,12 +410,62 @@ func (q *NativeQueue) Consume(ctx context.Context, handler QueueHandler, opts *C
 		c.workerWG.Add(1)
 		go c.runWorker(ctx)
 	}
-	recvErr := c.runReceiver(ctx, bufCap)
+	numReceivers := 1
+	if concurrency > MaxQueueReceiveLimit && bufCap > c.batch {
+		numReceivers = 2
+	}
+	var recvErr error
+	if numReceivers == 1 {
+		recvErr = c.runReceiver(ctx, bufCap)
+	} else {
+		var recvWG sync.WaitGroup
+		var errOnce sync.Once
+		rctx, cancelRecv := context.WithCancel(ctx)
+		for range numReceivers {
+			recvWG.Add(1)
+			go func() {
+				defer recvWG.Done()
+				if err := c.runReceiver(rctx, bufCap); err != nil {
+					errOnce.Do(func() {
+						recvErr = err
+						cancelRecv()
+					})
+				}
+			}()
+		}
+		recvWG.Wait()
+		cancelRecv()
+	}
 	close(c.jobs)
 	c.workerWG.Wait()
 	close(c.acks)
 	c.ackWG.Wait()
 	return recvErr
+}
+
+func (c *consumer) reserveSlots(maxBuffered, limit int) int {
+	for {
+		cur := int(c.pending.Load())
+		free := maxBuffered - cur
+		if free <= 0 {
+			return 0
+		}
+		take := min(limit, free)
+		if c.pending.CompareAndSwap(int64(cur), int64(cur+take)) {
+			return take
+		}
+	}
+}
+
+func (c *consumer) releaseSlots(n int) {
+	if n <= 0 {
+		return
+	}
+	c.pending.Add(int64(-n))
+	select {
+	case c.wakeRecv <- struct{}{}:
+	default:
+	}
 }
 
 func (c *consumer) runReceiver(ctx context.Context, maxBuffered int) error {
@@ -366,8 +475,8 @@ func (c *consumer) runReceiver(ctx context.Context, maxBuffered int) error {
 		if ctx.Err() != nil {
 			return nil
 		}
-		free := maxBuffered - int(c.pending.Load())
-		if free <= 0 {
+		reqLimit := c.reserveSlots(maxBuffered, limit)
+		if reqLimit <= 0 {
 			select {
 			case <-ctx.Done():
 				return nil
@@ -375,9 +484,9 @@ func (c *consumer) runReceiver(ctx context.Context, maxBuffered int) error {
 			}
 			continue
 		}
-		reqLimit := min(limit, free)
 		deliveries, err := c.q.Receive(ctx, &ReceiveOptions{Limit: &reqLimit, Wait: c.wait, Visibility: c.vis})
 		if err != nil {
+			c.releaseSlots(reqLimit)
 			if ctx.Err() != nil {
 				return nil
 			}
@@ -392,15 +501,17 @@ func (c *consumer) runReceiver(ctx context.Context, maxBuffered int) error {
 			continue
 		}
 		failures = 0
+		if unused := reqLimit - len(deliveries); unused > 0 {
+			c.releaseSlots(unused)
+		}
 		if len(deliveries) == 0 {
 			continue
 		}
-		c.pending.Add(int64(len(deliveries)))
 		for i := range deliveries {
 			d := deliveries[i]
 			var entry *trackedLease
 			if c.tracker != nil {
-				entry = c.tracker.track(d.ID, d.Lease)
+				entry = c.tracker.track(d.ID, d.Lease, d.ExpiresAt)
 			}
 			item := queuedDelivery{delivery: d, lease: entry}
 			select {
@@ -410,8 +521,8 @@ func (c *consumer) runReceiver(ctx context.Context, maxBuffered int) error {
 				if c.tracker != nil {
 					c.tracker.untrack(entry)
 				}
-				for j := i + 1; j < len(deliveries); j++ {
-					c.doneOne()
+				if rem := len(deliveries) - i - 1; rem > 0 {
+					c.releaseSlots(rem)
 				}
 				return nil
 			}
@@ -490,26 +601,38 @@ func (c *consumer) process(ctx context.Context, item *queuedDelivery) {
 
 func (c *consumer) runAcker(baseCtx context.Context) {
 	defer c.ackWG.Done()
+	sem := make(chan struct{}, maxConsumeAckInFlight)
+	var fwg sync.WaitGroup
+	flush := func(items []AckMessage) {
+		if len(items) == 0 {
+			return
+		}
+		cp := make([]AckMessage, len(items))
+		copy(cp, items)
+		sem <- struct{}{}
+		fwg.Add(1)
+		go func() {
+			defer func() {
+				<-sem
+				fwg.Done()
+			}()
+			settle, done := context.WithTimeout(baseCtx, DefaultTimeout)
+			res, err := c.q.AckBatch(settle, cp)
+			done()
+			if err != nil {
+				c.report(err)
+			} else if res != nil && len(res.Lost) > 0 {
+				for _, id := range res.Lost {
+					c.report(NewSdkError(KindHTTP, CodeLeaseLost, "Lease lost for message "+id+".", 409, nil))
+				}
+			}
+		}()
+	}
 	batch := make([]AckMessage, 0, MaxQueueBatchMessages)
 	timer := time.NewTimer(ackCoalesceDelay)
 	timer.Stop()
 	defer timer.Stop()
-	flush := func() {
-		if len(batch) == 0 {
-			return
-		}
-		settle, done := context.WithTimeout(baseCtx, DefaultTimeout)
-		res, err := c.q.AckBatch(settle, batch)
-		done()
-		if err != nil {
-			c.report(err)
-		} else if res != nil && len(res.Lost) > 0 {
-			for _, id := range res.Lost {
-				c.report(NewSdkError(KindHTTP, CodeLeaseLost, "Lease lost for message "+id+".", 409, nil))
-			}
-		}
-		batch = batch[:0]
-	}
+	flushThreshold := min(max(c.batch, 1), MaxQueueBatchMessages)
 	for first := range c.acks {
 		batch = append(batch, first)
 		closed := false
@@ -529,43 +652,39 @@ func (c *consumer) runAcker(baseCtx context.Context) {
 			}
 		}
 	drained:
-		if closed || len(batch) >= MaxQueueBatchMessages || c.concurrency == 1 || c.pending.Load() == 0 {
-			flush()
-			if closed {
-				return
-			}
-			continue
-		}
-		if !timer.Stop() {
-			select {
-			case <-timer.C:
-			default:
-			}
-		}
-		timer.Reset(ackCoalesceDelay)
-		waiting := true
-		for waiting && len(batch) < MaxQueueBatchMessages {
-			select {
-			case next, ok := <-c.acks:
-				if !ok {
-					closed = true
-					waiting = false
-					break
+		if !closed && len(batch) < flushThreshold && c.concurrency > 1 && c.pending.Load() > 0 {
+			if !timer.Stop() {
+				select {
+				case <-timer.C:
+				default:
 				}
-				batch = append(batch, next)
-				if c.pending.Load() == 0 {
+			}
+			timer.Reset(ackCoalesceDelay)
+			waiting := true
+			for waiting && len(batch) < MaxQueueBatchMessages {
+				select {
+				case next, ok := <-c.acks:
+					if !ok {
+						closed = true
+						waiting = false
+						break
+					}
+					batch = append(batch, next)
+					if len(batch) >= flushThreshold || c.pending.Load() == 0 {
+						waiting = false
+					}
+				case <-timer.C:
 					waiting = false
 				}
-			case <-timer.C:
-				waiting = false
 			}
 		}
-		flush()
+		flush(batch)
+		batch = batch[:0]
 		if closed {
-			return
+			break
 		}
 	}
-	flush()
+	fwg.Wait()
 }
 
 func (c *consumer) invoke(ctx context.Context, delivery *QueueDelivery) (err error) {

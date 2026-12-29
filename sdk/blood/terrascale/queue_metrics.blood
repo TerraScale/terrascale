@@ -1,0 +1,274 @@
+namespace terrascale
+
+@derive(std.Json, Eq, Show)
+pub struct AnalyticsNodeCoverage {
+    pub node: str
+    @std.Json(rename: "region") pub r#region: str
+}
+
+@derive(std.Json, Eq, Show)
+pub struct AnalyticsMissingNode {
+    pub node: str
+    @std.Json(rename: "region") pub r#region: str
+    pub since: str
+    pub reason: str
+}
+
+@derive(std.Json, Eq, Show)
+pub struct AnalyticsCoverage {
+    pub complete: bool
+    pub nodes: Vec<AnalyticsNodeCoverage> = []
+    pub missing: Vec<AnalyticsMissingNode> = []
+}
+
+@derive(std.Json, Eq, Show)
+@std.Json(rename_all: "camelCase")
+pub struct ProjectQueueEntry {
+    pub database: str
+    pub name: str
+    pub ready: u64 = 0
+    pub delayed: u64 = 0
+    pub in_flight: u64 = 0
+    pub dead: u64 = 0
+    pub oldest_ready_age_ms: Option<i64> = .None
+    pub last_received_at: Option<str> = .None
+    @std.Json(rename: "sent24h") pub sent_24h: u64 = 0
+    @std.Json(rename: "received24h") pub received_24h: u64 = 0
+    @std.Json(rename: "acknowledged24h") pub acknowledged_24h: u64 = 0
+    @std.Json(rename: "retried24h") pub retried_24h: u64 = 0
+    @std.Json(rename: "leasesExpired24h") pub leases_expired_24h: u64 = 0
+    @std.Json(rename: "deadLettered24h") pub dead_lettered_24h: u64 = 0
+    @std.Json(rename: "replayed24h") pub replayed_24h: u64 = 0
+    @std.Json(rename: "purged24h") pub purged_24h: u64 = 0
+    @std.Json(rename: "bytesSent24h") pub bytes_sent_24h: u64 = 0
+    @std.Json(rename: "waitP95Ms") pub wait_p95_ms: Option<f64> = .None
+    @std.Json(rename: "processP95Ms") pub process_p95_ms: Option<f64> = .None
+    pub observed_at: str = ""
+    @std.Json(rename: "sentHourly24h") pub sent_hourly_24h: Option<Vec<u64>> = .None
+}
+
+@derive(std.Json, Eq, Show)
+@std.Json(rename_all: "camelCase")
+pub struct ProjectQueueOther {
+    @std.Json(rename: "sent24h") pub sent_24h: u64 = 0
+    @std.Json(rename: "acknowledged24h") pub acknowledged_24h: u64 = 0
+    @std.Json(rename: "deadLettered24h") pub dead_lettered_24h: u64 = 0
+    pub ready: u64 = 0
+    pub delayed: u64 = 0
+    pub in_flight: u64 = 0
+    pub dead: u64 = 0
+}
+
+@derive(std.Json, Eq, Show)
+@std.Json(rename_all: "camelCase")
+pub struct ProjectQueuesPage {
+    pub project_id: str = ""
+    pub queues: Vec<ProjectQueueEntry> = []
+    pub next_cursor: Option<str> = .None
+    pub observed_at: Option<str> = .None
+    pub coverage: Option<AnalyticsCoverage> = .None
+    pub other: Option<ProjectQueueOther> = .None
+}
+
+@derive(std.Json, Copy, Eq, Show)
+@std.Json(rename_all: "camelCase")
+pub struct QueuePercentiles {
+    @std.Json(rename: "p50Ms") pub p50_ms: Option<f64> = .None
+    @std.Json(rename: "p95Ms") pub p95_ms: Option<f64> = .None
+    @std.Json(rename: "p99Ms") pub p99_ms: Option<f64> = .None
+    pub samples: u64 = 0
+}
+
+@derive(std.Json, Copy, Eq, Show)
+@std.Json(rename_all: "camelCase")
+pub struct QueueMetricTotals {
+    pub sent: u64 = 0
+    pub received: u64 = 0
+    pub acknowledged: u64 = 0
+    pub retried: u64 = 0
+    pub leases_expired: u64 = 0
+    pub dead_lettered: u64 = 0
+    pub replayed: u64 = 0
+    pub purged: u64 = 0
+    pub bytes_sent: u64 = 0
+    pub wait_ms: QueuePercentiles
+    pub process_ms: QueuePercentiles
+}
+
+@derive(std.Json, Eq, Show)
+@std.Json(rename_all: "camelCase")
+pub struct QueueMetricsSeriesPoint {
+    pub bucket_start: str = ""
+    pub sent: u64 = 0
+    pub received: u64 = 0
+    pub acknowledged: u64 = 0
+    pub retried: u64 = 0
+    pub leases_expired: u64 = 0
+    pub dead_lettered: u64 = 0
+    pub replayed: u64 = 0
+    pub purged: u64 = 0
+    pub bytes_sent: u64 = 0
+    pub ready: u64 = 0
+    pub delayed: u64 = 0
+    pub in_flight: u64 = 0
+    pub dead: u64 = 0
+    pub oldest_ready_age_ms: Option<i64> = .None
+    pub last_received_at: Option<str> = .None
+    pub wait_ms: QueuePercentiles
+    pub process_ms: QueuePercentiles
+}
+
+@derive(std.Json, Eq, Show)
+@std.Json(rename_all: "camelCase")
+pub struct QueueRankingItem {
+    pub database: str = ""
+    pub name: str = ""
+    pub sent: u64 = 0
+    pub acknowledged: u64 = 0
+    pub retried: u64 = 0
+    pub leases_expired: u64 = 0
+    pub dead_lettered: u64 = 0
+    pub bytes_sent: u64 = 0
+    @std.Json(rename: "waitP95Ms") pub wait_p95_ms: Option<f64> = .None
+    @std.Json(rename: "processP95Ms") pub process_p95_ms: Option<f64> = .None
+    pub ready: u64 = 0
+    pub dead: u64 = 0
+}
+
+@derive(std.Json, Eq, Show)
+@std.Json(rename_all: "camelCase")
+pub struct ProjectQueueMetrics {
+    pub project_id: str = ""
+    pub range: str = ""
+    pub database: Option<str> = .None
+    pub observed_at: Option<str> = .None
+    pub totals: QueueMetricTotals
+    pub previous_totals: QueueMetricTotals
+    pub series: Vec<QueueMetricsSeriesPoint> = []
+    pub top_by_volume: Vec<QueueRankingItem> = []
+    pub top_by_failures: Vec<QueueRankingItem> = []
+    pub top_by_waiting_time: Vec<QueueRankingItem> = []
+    pub coverage: Option<AnalyticsCoverage> = .None
+}
+
+@derive(std.Json, Eq, Show)
+@std.Json(rename_all: "camelCase")
+pub struct QueueMetrics {
+    pub project_id: str = ""
+    pub database: str = ""
+    pub queue: str = ""
+    pub range: str = ""
+    pub observed_at: Option<str> = .None
+    pub totals: QueueMetricTotals
+    pub previous_totals: QueueMetricTotals
+    pub series: Vec<QueueMetricsSeriesPoint> = []
+    pub coverage: Option<AnalyticsCoverage> = .None
+}
+
+@derive(std.Json, Eq, Show)
+@std.Json(rename_all: "camelCase")
+pub struct QueueErrorGroup {
+    pub signature: str = ""
+    pub count: u64 = 0
+    pub first_seen_at: str = ""
+    pub last_seen_at: str = ""
+    pub example_message_id: str = ""
+    pub example_error: Option<str> = .None
+}
+
+@derive(std.Json, Eq, Show)
+@std.Json(rename_all: "camelCase")
+pub struct QueueErrors {
+    pub project_id: str = ""
+    pub database: str = ""
+    pub queue: str = ""
+    pub scanned: u64 = 0
+    pub truncated: bool = false
+    pub groups: Vec<QueueErrorGroup> = []
+}
+
+@derive(Eq, Show)
+pub struct ProjectQueuesOptions {
+    pub limit: Option<u64> = .None
+    pub cursor: str = ""
+    pub database: str = ""
+    pub search: str = ""
+    pub sort: str = ""
+}
+
+fn valid_queue_sort(sort: str) -> bool {
+    match sort {
+        "" | "problems" | "depth" | "throughput" | "failures" | "name" => true
+        _ => false
+    }
+}
+
+fn fetch_project_queues(path: str, options: ProjectQueuesOptions) -> ProjectQueuesPage needs { Api } fails { Error } {
+    if options.limit is .Some(n) && (n == 0 || n > 100) {
+        fail invalid("validation_error", "limit must be between 1 and 100.")
+    }
+    if !valid_queue_sort(options.sort) {
+        fail invalid("validation_error", "sort must be one of problems, depth, throughput, failures or name.")
+    }
+    let query = ""
+    if options.limit is .Some(n) { push_param(mut query, "limit", "$n") }
+    if options.cursor.len() > 0 { push_param(mut query, "cursor", options.cursor) }
+    if options.database.len() > 0 { push_param(mut query, "database", options.database) }
+    if options.search.len() > 0 { push_param(mut query, "search", options.search) }
+    if options.sort.len() > 0 { push_param(mut query, "sort", options.sort) }
+    fetch<ProjectQueuesPage>(Call {
+        method: .Get
+        path: path.clone()
+        query
+        idempotent: true
+    })?
+}
+
+pub fn list_project_queues(options: ProjectQueuesOptions = ProjectQueuesOptions {}) -> ProjectQueuesPage needs { Api } fails { Error } {
+    fetch_project_queues("/queues", options)?
+}
+
+pub fn Project.list_queues(p: Project, options: ProjectQueuesOptions = ProjectQueuesOptions {}) -> ProjectQueuesPage needs { Api } fails { Error } {
+    fetch_project_queues("${scoped(.Some(p.id.clone()))?}/queues", options)?
+}
+
+fn fetch_project_queue_metrics(path: str, range: str, database: str) -> ProjectQueueMetrics needs { Api } fails { Error } {
+    let query = ""
+    if range.len() > 0 { push_param(mut query, "range", range) }
+    if database.len() > 0 { push_param(mut query, "database", database) }
+    fetch<ProjectQueueMetrics>(Call {
+        method: .Get
+        path: path.clone()
+        query
+        idempotent: true
+    })?
+}
+
+pub fn get_project_queue_metrics(range: str = "", database: str = "") -> ProjectQueueMetrics needs { Api } fails { Error } {
+    fetch_project_queue_metrics("/queue-metrics", range, database)?
+}
+
+pub fn Project.get_queue_metrics(p: Project, range: str = "", database: str = "") -> ProjectQueueMetrics needs { Api } fails { Error } {
+    fetch_project_queue_metrics("${scoped(.Some(p.id.clone()))?}/queue-metrics", range, database)?
+}
+
+pub fn Queue.metrics<T>(q: Queue<T>, range: str = "") -> QueueMetrics needs { Api } fails { Error } {
+    let query = ""
+    if range.len() > 0 { push_param(mut query, "range", range) }
+    fetch<QueueMetrics>(Call {
+        method: .Get
+        path: q.action_path("metrics")?
+        query
+        scope: q.database.scope()
+        idempotent: true
+    })?
+}
+
+pub fn Queue.errors<T>(q: Queue<T>) -> QueueErrors needs { Api } fails { Error } {
+    fetch<QueueErrors>(Call {
+        method: .Get
+        path: q.action_path("errors")?
+        scope: q.database.scope()
+        idempotent: true
+    })?
+}
