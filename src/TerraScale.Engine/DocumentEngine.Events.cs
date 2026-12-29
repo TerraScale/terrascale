@@ -22,6 +22,7 @@ public sealed partial class DocumentEngine
     private readonly Lock _listenerLock = new();
     private Action<CommittedOpBatch>[] _localCommitListeners = [];
     private Action<CommittedOpBatch>[] _remoteApplyListeners = [];
+    private Action<string>[] _remoteSupersededListeners = [];
     private Action<DatabaseOpenedEvent>[] _openedListeners = [];
     private Action<DatabaseCreatedEvent>[] _createdListeners = [];
     private Action<DatabaseDeletedEvent>[] _deletedListeners = [];
@@ -36,6 +37,9 @@ public sealed partial class DocumentEngine
 
     public IDisposable AddRemoteApplyListener(Action<CommittedOpBatch> listener) =>
         Subscribe(ref _remoteApplyListeners, listener);
+
+    public IDisposable AddRemoteSupersededListener(Action<string> listener) =>
+        Subscribe(ref _remoteSupersededListeners, listener);
 
     public IDisposable AddDatabaseOpenedListener(Action<DatabaseOpenedEvent> listener) =>
         Subscribe(ref _openedListeners, listener);
@@ -157,6 +161,14 @@ public sealed partial class DocumentEngine
         }
     }
 
+    private void RaiseRemoteSuperseded(RemoteBatchTally tally)
+    {
+        if (tally.LoggedSuperseded)
+        {
+            Raise(Volatile.Read(ref _remoteSupersededListeners), tally.DatabaseKey, tally.DatabaseKey);
+        }
+    }
+
     private void RaiseDatabaseOpened(DatabaseOpenedEvent opened)
     {
         BumpDatabaseWriteEpoch(opened.DatabaseKey);
@@ -225,6 +237,7 @@ public sealed partial class DocumentEngine
         {
             _localCommitListeners = Without(_localCommitListeners, listener);
             _remoteApplyListeners = Without(_remoteApplyListeners, listener);
+            _remoteSupersededListeners = Without(_remoteSupersededListeners, listener);
             _openedListeners = Without(_openedListeners, listener);
             _deletedListeners = Without(_deletedListeners, listener);
             _restoredListeners = Without(_restoredListeners, listener);

@@ -82,7 +82,10 @@ public sealed partial class DocumentEngine
 
     private readonly union RetainedRowOutcome(RetainedRow, NothingRetained, StorageFailure);
 
-    private readonly record struct CompactionSurvey(CompactionState State, CompactionWindow Window, IReadOnlyList<long> Candidates, RetainedRow? OldestRetained, bool StaleBookmarks);
+    private readonly record struct CompactionSurvey(CompactionState State, CompactionWindow Window, IReadOnlyList<long> Candidates, RetainedRow? OldestRetained, bool StaleBookmarks)
+    {
+        public bool RemovableTail { get; init; }
+    }
 
     private readonly union CompactionSurveyOutcome(CompactionSurvey, StorageFailure);
 
@@ -174,9 +177,15 @@ public sealed partial class DocumentEngine
             CompactionParameters(window.Horizon, plan, [("@scanned", scanned), ("@limit", (long)plan.BatchSize * plan.MaxBatches)]),
             static reader => reader.GetInt64(0),
             cancellationToken).ConfigureAwait(false);
+        var tail = await HasRemovableTailAsync(conn, tx, plan, state, cancellationToken).ConfigureAwait(false);
+        if (tail is StorageFailure tailFailure)
+        {
+            return tailFailure;
+        }
+
         return found switch
         {
-            IReadOnlyList<long> rows => new CompactionSurvey(state, window, rows, oldest, stale is true),
+            IReadOnlyList<long> rows => new CompactionSurvey(state, window, rows, oldest, stale is true) { RemovableTail = tail is true },
             SqliteBusy b => StorageFailure.Busy(b.Detail),
             SqliteStorageFailure f => new StorageFailure(f.Detail),
         };
@@ -326,6 +335,25 @@ public sealed partial class DocumentEngine
             longest = done.GateHold > longest ? done.GateHold : longest;
         }
 
+        var more = survey.Candidates.Count >= (long)batchSize * plan.MaxBatches;
+        var tailWaits = survey.RemovableTail && !more && !TailIsPassed(survey.State, plan);
+        if (survey.RemovableTail && !more && !tailWaits)
+        {
+            var tail = await RunCompactionWriteAsync(
+                databaseKey,
+                plan,
+                (conn, tx) => ReplaceTailAsync(conn, tx, plan, survey.State.LastSeq, cancellationToken),
+                cancellationToken).ConfigureAwait(false);
+            if (tail is not CompactionBatch replaced)
+            {
+                return MapBatchStop(tail);
+            }
+
+            removed += replaced.Removed;
+            floor = Math.Max(floor, replaced.MaxRemovedSeq);
+            longest = replaced.GateHold > longest ? replaced.GateHold : longest;
+        }
+
         var bookmarks = survey.StaleBookmarks
             ? await PruneBookmarksAsync(databaseKey, plan, cancellationToken).ConfigureAwait(false)
             : new CompactionBatch(0, 0, TimeSpan.Zero);
@@ -342,7 +370,6 @@ public sealed partial class DocumentEngine
         }
 
         longest = expired.GateHold > longest ? expired.GateHold : longest;
-        var more = survey.Candidates.Count >= (long)batchSize * plan.MaxBatches;
         var frontier = survey.OldestRetained is { } retained && retained.Seq <= survey.Window.Horizon ? retained.Seq - 1 : survey.Window.Horizon;
         return new OpLogCompactionPass(
             databaseKey,
@@ -361,6 +388,7 @@ public sealed partial class DocumentEngine
             longest)
         {
             DeleteEffectsExpireAt = DeleteEffectsExpireAt(databaseKey),
+            TailWaits = tailWaits,
         };
     }
 

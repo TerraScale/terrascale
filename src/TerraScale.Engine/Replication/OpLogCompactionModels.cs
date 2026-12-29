@@ -41,6 +41,8 @@ public sealed record OpLogCompactionPass(
     TimeSpan LongestGateHold)
 {
     public DateTimeOffset? DeleteEffectsExpireAt { get; init; }
+
+    public bool TailWaits { get; init; }
 }
 
 public readonly record struct OpLogCompactionCold(string DatabaseKey);

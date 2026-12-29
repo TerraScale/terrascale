@@ -183,6 +183,8 @@ public sealed partial class DocumentEngine
             {
                 tally.AnnouncePending();
             }
+
+            RaiseRemoteSuperseded(tally);
         }
     }
 

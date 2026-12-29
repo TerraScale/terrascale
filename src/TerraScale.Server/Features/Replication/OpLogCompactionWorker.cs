@@ -53,6 +53,7 @@ public sealed partial class OpLogCompactionWorker(
         [
             engine.AddLocalCommitListener(OnCommitted),
             engine.AddRemoteApplyListener(OnCommitted),
+            engine.AddRemoteSupersededListener(OnGrown),
             engine.AddDatabaseDeletedListener(deleted => Forget(deleted.DatabaseKey)),
             engine.AddDatabaseRestoredListener(restored => Restart(restored.DatabaseKey)),
         ];
@@ -312,6 +313,11 @@ public sealed partial class OpLogCompactionWorker(
             return now;
         }
 
+        if (pass.TailWaits && pass.HeldBy is OpLogNotHeld)
+        {
+            return now + config.Interval;
+        }
+
         return pass.HeldBy switch
         {
             OpLogHeldByPeer => now + (PeerHeldRecheck > config.Interval && !holdAdvancedDuringPass ? PeerHeldRecheck : config.Interval),
@@ -398,12 +404,14 @@ public sealed partial class OpLogCompactionWorker(
         }
     }
 
-    private void OnCommitted(CommittedOpBatch batch)
+    private void OnCommitted(CommittedOpBatch batch) => OnGrown(batch.DatabaseKey);
+
+    private void OnGrown(string databaseKey)
     {
         var due = timeProvider.GetUtcNow() + config.Interval;
         lock (_lock)
         {
-            _due.TryAdd(batch.DatabaseKey, due);
+            _due.TryAdd(databaseKey, due);
         }
     }
 
