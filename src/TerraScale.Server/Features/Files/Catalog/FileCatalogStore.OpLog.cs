@@ -89,29 +89,38 @@ public sealed partial class FileCatalogStore
         return _db.WriteAsync<CatalogRemoteApplyOutcome>(
             async (conn, tx, ct) =>
             {
-                var nowMs = _timeProvider.GetUtcNow().ToUnixTimeMilliseconds();
-                var relayed = await ApplyAndRelayLockedAsync(conn, tx, ops, nowMs, ct);
-                var verdict = RelayVerdict(relayed);
-                if (verdict is not bool)
+                ClearPendingCacheFileDeletes();
+                try
                 {
-                    await tx.RollbackAsync(ct);
-                    return verdict;
-                }
+                    var nowMs = _timeProvider.GetUtcNow().ToUnixTimeMilliseconds();
+                    var relayed = await ApplyAndRelayLockedAsync(conn, tx, ops, nowMs, ct);
+                    var verdict = RelayVerdict(relayed);
+                    if (verdict is not bool)
+                    {
+                        await tx.RollbackAsync(ct);
+                        return verdict;
+                    }
 
-                await WritePeerCursorLockedAsync(conn, tx, advance, nowMs, ct);
-                await tx.CommitAsync(ct);
-                if (ops.Count > 0)
+                    await WritePeerCursorLockedAsync(conn, tx, advance, nowMs, ct);
+                    await tx.CommitAsync(ct);
+                    DeletePendingCacheFiles(TakePendingCacheFileDeletes());
+                    if (ops.Count > 0)
+                    {
+                        ClearCatalogCachesLocked();
+                    }
+
+                    if (advance.CaughtUpHlc is not null)
+                    {
+                        NotePeerSynced(advance.PeerNode);
+                    }
+
+                    NotifyRemoteApplied();
+                    return true;
+                }
+                finally
                 {
-                    ClearCatalogCachesLocked();
+                    ClearPendingCacheFileDeletes();
                 }
-
-                if (advance.CaughtUpHlc is not null)
-                {
-                    NotePeerSynced(advance.PeerNode);
-                }
-
-                NotifyRemoteApplied();
-                return true;
             },
             ex => new FileCatalogStorageError($"Failed to apply remote file ops: {ex.Message}"),
             msg => new FileCatalogStorageError(msg),
@@ -131,47 +140,56 @@ public sealed partial class FileCatalogStore
         return _db.WriteAsync<CatalogUnitOutcome>(
             async (conn, tx, ct) =>
             {
-                var legacyRows = new List<FileOpLogRecord>(deletes.Count);
-                for (var i = 0; i < deletes.Count; i++)
+                ClearPendingCacheFileDeletes();
+                try
                 {
-                    var item = deletes[i];
-                    var bucketId = await ResolveBucketIdLockedAsync(conn, tx, item.ProjectId, string.Empty, item.BucketName, ct);
-                    if (bucketId.Length == 0)
+                    var legacyRows = new List<FileOpLogRecord>(deletes.Count);
+                    for (var i = 0; i < deletes.Count; i++)
                     {
-                        continue;
+                        var item = deletes[i];
+                        var bucketId = await ResolveBucketIdLockedAsync(conn, tx, item.ProjectId, string.Empty, item.BucketName, ct);
+                        if (bucketId.Length == 0)
+                        {
+                            continue;
+                        }
+
+                        var op = new FileOpLogRecord(
+                            0,
+                            item.Hlc,
+                            LegacyOriginPrefix + item.OriginNode,
+                            item.ObjectKey is null ? FileOpKind.BucketDelete : FileOpKind.ObjectDelete,
+                            item.ProjectId,
+                            bucketId,
+                            item.ObjectKey,
+                            null,
+                            null,
+                            SerializeBucketNamePayload(item.BucketName));
+                        if (await HoldsLegacyVersionLockedAsync(conn, tx, op, ct))
+                        {
+                            legacyRows.Add(op);
+                        }
                     }
 
-                    var op = new FileOpLogRecord(
-                        0,
-                        item.Hlc,
-                        LegacyOriginPrefix + item.OriginNode,
-                        item.ObjectKey is null ? FileOpKind.BucketDelete : FileOpKind.ObjectDelete,
-                        item.ProjectId,
-                        bucketId,
-                        item.ObjectKey,
-                        null,
-                        null,
-                        SerializeBucketNamePayload(item.BucketName));
-                    if (await HoldsLegacyVersionLockedAsync(conn, tx, op, ct))
+                    var relayed = await ApplyAndRelayLockedAsync(conn, tx, legacyRows, _timeProvider.GetUtcNow().ToUnixTimeMilliseconds(), ct);
+                    if (RelayResult(relayed) is FileCatalogStorageError failure)
                     {
-                        legacyRows.Add(op);
+                        await tx.RollbackAsync(ct);
+                        return failure;
                     }
-                }
 
-                var relayed = await ApplyAndRelayLockedAsync(conn, tx, legacyRows, _timeProvider.GetUtcNow().ToUnixTimeMilliseconds(), ct);
-                if (RelayResult(relayed) is FileCatalogStorageError failure)
+                    await tx.CommitAsync(ct);
+                    DeletePendingCacheFiles(TakePendingCacheFileDeletes());
+                    if (legacyRows.Count > 0)
+                    {
+                        ClearCatalogCachesLocked();
+                    }
+
+                    return true;
+                }
+                finally
                 {
-                    await tx.RollbackAsync(ct);
-                    return failure;
+                    ClearPendingCacheFileDeletes();
                 }
-
-                await tx.CommitAsync(ct);
-                if (legacyRows.Count > 0)
-                {
-                    ClearCatalogCachesLocked();
-                }
-
-                return true;
             },
             ex => new FileCatalogStorageError($"Failed to apply legacy file deletes: {ex.Message}"),
             msg => new FileCatalogStorageError(msg),
@@ -478,6 +496,9 @@ public sealed partial class FileCatalogStore
 
     private static string? ReadJsonString(JsonElement root, string propertyName) =>
         root.TryGetProperty(propertyName, out var el) && el.ValueKind == JsonValueKind.String ? el.GetString() : null;
+
+    private static bool ReadJsonBool(JsonElement root, string propertyName) =>
+        root.TryGetProperty(propertyName, out var el) && el.ValueKind == JsonValueKind.True;
 
     private static long? ReadJsonLong(JsonElement root, string propertyName) =>
         root.TryGetProperty(propertyName, out var el) && el.ValueKind == JsonValueKind.Number && el.TryGetInt64(out var value) ? value : null;

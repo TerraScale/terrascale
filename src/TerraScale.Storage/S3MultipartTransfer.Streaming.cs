@@ -31,19 +31,40 @@ internal sealed partial class S3MultipartTransfer
         await using var source = new IdleTimeoutStream(content, _config.IdleReadTimeout, _transport.TimeProvider, leaveOpen: true);
         using var sha = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
         var digest = new RunningDigest(sha, TracksCrc(options));
-        var first = ArrayPool<byte>.Shared.Rent(partSize);
+        var firstTarget = options.ContentLength is { } declaredLength && declaredLength >= 0 && declaredLength <= partSize
+            ? Math.Min(partSize, Math.Max(1, (int)declaredLength + 1))
+            : partSize;
+        var first = ArrayPool<byte>.Shared.Rent(firstTarget);
         byte[]? second = null;
         try
         {
-            var firstFill = await FillAsync(source, first, 0, partSize, options.MaxBytes, 0, cancellationToken).ConfigureAwait(false);
+            var firstFill = await FillAsync(source, first, 0, firstTarget, options.MaxBytes, 0, cancellationToken).ConfigureAwait(false);
             if (firstFill.ExceededLimit)
             {
                 return StorageError.TooLarge(options.MaxBytes);
             }
 
-            digest.Append(first.AsSpan(0, firstFill.BytesRead));
+            var firstBytes = firstFill.BytesRead;
+            var reachedEof = firstFill.ReachedEof;
+            if (!reachedEof && firstBytes < partSize)
+            {
+                var expanded = ArrayPool<byte>.Shared.Rent(partSize);
+                Buffer.BlockCopy(first, 0, expanded, 0, firstBytes);
+                ArrayPool<byte>.Shared.Return(first);
+                first = expanded;
+                var rest = await FillAsync(source, first, firstBytes, partSize, options.MaxBytes, firstBytes, cancellationToken).ConfigureAwait(false);
+                if (rest.ExceededLimit)
+                {
+                    return StorageError.TooLarge(options.MaxBytes);
+                }
+
+                firstBytes += rest.BytesRead;
+                reachedEof = rest.ReachedEof;
+            }
+
+            digest.Append(first.AsSpan(0, firstBytes));
             var secondPeek = 0;
-            if (!firstFill.ReachedEof)
+            if (!reachedEof)
             {
                 second = ArrayPool<byte>.Shared.Rent(partSize);
                 secondPeek = await source.ReadAsync(second.AsMemory(0, partSize), cancellationToken).ConfigureAwait(false);
@@ -51,21 +72,21 @@ internal sealed partial class S3MultipartTransfer
 
             if (secondPeek == 0)
             {
-                if (firstFill.BytesRead < options.ContentLength)
+                if (firstBytes < options.ContentLength)
                 {
                     return StorageError.Io("Source stream ended before its declared length.");
                 }
 
-                return await PutDigestedBufferAsync(key, objectKey, first.AsMemory(0, firstFill.BytesRead), digest, options, lease, cancellationToken)
+                return await PutDigestedBufferAsync(key, objectKey, first.AsMemory(0, firstBytes), digest, options, lease, cancellationToken)
                     .ConfigureAwait(false);
             }
 
-            if (secondPeek > options.MaxBytes - firstFill.BytesRead)
+            if (secondPeek > options.MaxBytes - firstBytes)
             {
                 return StorageError.TooLarge(options.MaxBytes);
             }
 
-            var producer = new StreamPartProducer(source, partSize, options.MaxBytes, digest, first, firstFill.BytesRead, second!, secondPeek);
+            var producer = new StreamPartProducer(source, partSize, options.MaxBytes, digest, first, firstBytes, second!, secondPeek);
             first = null;
             second = null;
             return await UploadMultipartAsync(key, objectKey, options, lease, digest, producer.ProduceAsync, producer.Release, cancellationToken)

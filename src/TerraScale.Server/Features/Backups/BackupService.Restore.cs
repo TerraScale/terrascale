@@ -274,8 +274,11 @@ public sealed partial class BackupService
                     }
                 }
 
-                var indexKey = BackupObjectStorage.IndexObjectKey(projectId, databaseName, backup.Id);
-                _ = await _storage.Client.DeleteAsync(indexKey, cancellationToken);
+                if (_config.IncrementalEnabled || IsIncremental(backup))
+                {
+                    var indexKey = BackupObjectStorage.IndexObjectKey(projectId, databaseName, backup.Id);
+                    _ = await _storage.Client.DeleteAsync(indexKey, cancellationToken);
+                }
 
                 var removed = await _store.DeleteAsync(backup.Id, cancellationToken);
                 var error = removed switch

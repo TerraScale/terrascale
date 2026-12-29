@@ -278,7 +278,7 @@ public sealed partial class FileCatalogStore
 
         if (live == 0)
         {
-            _ = await CleanupProjectTailLockedAsync(conn, tx, projectId, nowMs, cancellationToken);
+            _ = await CleanupProjectTailLockedAsync(conn, tx, projectId, originNode, nowMs, cancellationToken);
         }
     }
 
@@ -286,6 +286,7 @@ public sealed partial class FileCatalogStore
         SqliteConnection conn,
         SqliteTransaction tx,
         string projectId,
+        string originNode,
         long nowMs,
         CancellationToken cancellationToken)
     {
@@ -304,9 +305,22 @@ public sealed partial class FileCatalogStore
             }
         }
 
+        var enqueueRemoteDelete = ShouldEnqueueRemoteDelete(originNode);
         for (var i = 0; i < unreferencedBlobs.Count; i++)
         {
             var (blobId, storageKey) = unreferencedBlobs[i];
+            await DeleteFetchJobLockedAsync(conn, tx, blobId, cancellationToken);
+            if (!enqueueRemoteDelete)
+            {
+                await TrackPendingCacheDeleteLockedAsync(conn, tx, blobId, cancellationToken);
+                await using var delCmd = conn.CreateCommand();
+                delCmd.Transaction = tx;
+                delCmd.CommandText = "DELETE FROM blobs WHERE blob_id = @blobId AND ref_count <= 0 AND NOT EXISTS (SELECT 1 FROM objects WHERE blob_id = @blobId);";
+                delCmd.Parameters.AddWithValue("@blobId", blobId);
+                await delCmd.ExecuteNonQueryAsync(cancellationToken);
+                continue;
+            }
+
             await using (var markCmd = conn.CreateCommand())
             {
                 markCmd.Transaction = tx;
@@ -324,7 +338,7 @@ public sealed partial class FileCatalogStore
         delStatsCmd.CommandText = "DELETE FROM project_storage_stats WHERE project_id = @projectId;";
         delStatsCmd.Parameters.AddWithValue("@projectId", projectId);
         await delStatsCmd.ExecuteNonQueryAsync(cancellationToken);
-        return unreferencedBlobs.Count > 0;
+        return enqueueRemoteDelete && unreferencedBlobs.Count > 0;
     }
 
     private static FileBucketRecord ReadBucket(SqliteDataReader reader) =>

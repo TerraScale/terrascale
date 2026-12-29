@@ -514,27 +514,40 @@ public sealed partial class FileStorageWorker(
 
     private async ValueTask EvictIdleLocalCacheAsync(CancellationToken cancellationToken)
     {
-        var cutoff = timeProvider.GetUtcNow() - tiering.BlobIdleAfter;
-        var listed = await catalog.ListEvictionCandidatesAsync(cutoff, EvictionBatchLimit, cancellationToken);
-        var candidates = listed switch
-        {
-            IReadOnlyList<LocalCacheRecord> items => items,
-            FileCatalogStorageError err => LogEmptyCache(err.Message),
-        };
-        for (var i = 0; i < candidates.Count; i++)
-        {
-            var entry = candidates[i];
-            files.DeleteLocalCacheFile(entry.LocalPath);
-            var removed = await catalog.RemoveCachedBlobAsync(entry.BlobId, cancellationToken);
-            _ = removed switch
-            {
-                bool => true,
-                FileCatalogStorageError err => LogRemoveCacheFailure(err.Message),
-            };
-        }
-
         var total = await catalog.GetTotalCachedBytesAsync(cancellationToken);
         files.SetCachedBytesEstimate(total);
+
+        if (total > files.MaxCacheBytes / 2)
+        {
+            var cutoff = timeProvider.GetUtcNow() - tiering.BlobIdleAfter;
+            var listed = await catalog.ListEvictionCandidatesAsync(cutoff, EvictionBatchLimit, cancellationToken);
+            var candidates = listed switch
+            {
+                IReadOnlyList<LocalCacheRecord> items => items,
+                FileCatalogStorageError err => LogEmptyCache(err.Message),
+            };
+            for (var i = 0; i < candidates.Count; i++)
+            {
+                var entry = candidates[i];
+                files.DeleteLocalCacheFile(entry.LocalPath);
+                var removed = await catalog.RemoveCachedBlobAsync(entry.BlobId, cancellationToken);
+                var ok = removed switch
+                {
+                    bool => true,
+                    FileCatalogStorageError err => LogRemoveCacheFailure(err.Message),
+                };
+                if (ok)
+                {
+                    total = Math.Max(0L, total - entry.SizeBytes);
+                }
+            }
+
+            if (candidates.Count > 0)
+            {
+                total = await catalog.GetTotalCachedBytesAsync(cancellationToken);
+                files.SetCachedBytesEstimate(total);
+            }
+        }
 
         while (total > files.MaxCacheBytes && !cancellationToken.IsCancellationRequested)
         {

@@ -60,36 +60,45 @@ public sealed partial class FileCatalogStore
         return _db.WriteAsync<CatalogRemoteApplyOutcome>(
             async (conn, tx, ct) =>
             {
-                var nowMs = _timeProvider.GetUtcNow().ToUnixTimeMilliseconds();
-                var relayed = await ApplyAndRelayLockedAsync(conn, tx, page.Items, nowMs, ct);
-                var verdict = RelayVerdict(relayed);
-                if (verdict is not bool)
+                ClearPendingCacheFileDeletes();
+                try
                 {
-                    await tx.RollbackAsync(ct);
-                    return verdict;
-                }
+                    var nowMs = _timeProvider.GetUtcNow().ToUnixTimeMilliseconds();
+                    var relayed = await ApplyAndRelayLockedAsync(conn, tx, page.Items, nowMs, ct);
+                    var verdict = RelayVerdict(relayed);
+                    if (verdict is not bool)
+                    {
+                        await tx.RollbackAsync(ct);
+                        return verdict;
+                    }
 
-                var reconciled = page.From.Phase switch
-                {
-                    FileSnapshotPhase.Buckets => await ReconcileBucketsLockedAsync(conn, tx, page, nowMs, ct),
-                    FileSnapshotPhase.Objects => await ReconcileObjectsLockedAsync(conn, tx, page, nowMs, ct),
-                    _ => new ReconcileResult(0, []),
-                };
-                var persisted = await PersistHoldsLockedAsync(conn, tx, reconciled.Held, ct);
-                NoteSnapshotCopying(page.PeerNode);
-                await tx.CommitAsync(ct);
-                if (page.Items.Count > 0 || reconciled.Removed > 0)
-                {
-                    ClearCatalogCachesLocked();
-                }
+                    var reconciled = page.From.Phase switch
+                    {
+                        FileSnapshotPhase.Buckets => await ReconcileBucketsLockedAsync(conn, tx, page, nowMs, ct),
+                        FileSnapshotPhase.Objects => await ReconcileObjectsLockedAsync(conn, tx, page, nowMs, ct),
+                        _ => new ReconcileResult(0, []),
+                    };
+                    var persisted = await PersistHoldsLockedAsync(conn, tx, reconciled.Held, ct);
+                    NoteSnapshotCopying(page.PeerNode);
+                    await tx.CommitAsync(ct);
+                    DeletePendingCacheFiles(TakePendingCacheFileDeletes());
+                    if (page.Items.Count > 0 || reconciled.Removed > 0)
+                    {
+                        ClearCatalogCachesLocked();
+                    }
 
-                NoteHolds(persisted.Stored, persisted.Fresh);
-                if (reconciled.Removed > 0)
-                {
-                    LogReconcileDeleted(_logger, page.From.Phase.ToString(), reconciled.Removed, page.Horizon);
-                }
+                    NoteHolds(persisted.Stored, persisted.Fresh);
+                    if (reconciled.Removed > 0)
+                    {
+                        LogReconcileDeleted(_logger, page.From.Phase.ToString(), reconciled.Removed, page.Horizon);
+                    }
 
-                return true;
+                    return true;
+                }
+                finally
+                {
+                    ClearPendingCacheFileDeletes();
+                }
             },
             ex => new FileCatalogStorageError($"Failed to apply file catalog snapshot page: {ex.Message}"),
             msg => new FileCatalogStorageError(msg),

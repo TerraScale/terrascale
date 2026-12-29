@@ -54,4 +54,11 @@ internal abstract class ObjectBackend
         string objectKey,
         string uploadId,
         CancellationToken cancellationToken);
+
+    public virtual bool TryGetRecentHealthy(TimeSpan maxAge, out DateTimeOffset checkedAt, out double latencyMs)
+    {
+        checkedAt = default;
+        latencyMs = 0;
+        return false;
+    }
 }

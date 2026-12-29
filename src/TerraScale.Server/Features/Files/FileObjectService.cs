@@ -1,5 +1,4 @@
 using System.Diagnostics.CodeAnalysis;
-using System.Globalization;
 using TerraScale.Server.Features.Files.Catalog;
 using TerraScale.Server.Features.Tiering;
 using TerraScale.Storage;
@@ -220,19 +219,7 @@ public sealed partial class FileObjectService : IDisposable
             : null;
 
         catalog.SetJobSignal(SignalJobs);
-    }
-
-    private static void SweepUnfinishedCacheFiles(string directory)
-    {
-        if (!Directory.Exists(directory))
-        {
-            return;
-        }
-
-        foreach (var path in Directory.EnumerateFiles(directory, "*.tmp"))
-        {
-            StorageStreams.DeleteQuietly(path);
-        }
+        catalog.SetLocalCacheEvictHandler(OnLocalCacheBlobRemoved);
     }
 
     public ObjectStoreClient BlobClient => _blobClient;
@@ -240,24 +227,6 @@ public sealed partial class FileObjectService : IDisposable
     public bool IsRemoteEnabled { get; }
 
     public long MaxCacheBytes { get; }
-
-    public void SetCachedBytesEstimate(long totalBytes) =>
-        Interlocked.Exchange(ref _cachedBytesEstimate, Math.Max(0L, totalBytes));
-
-    public void AdjustCachedBytesEstimate(long deltaBytes)
-    {
-        while (true)
-        {
-            var current = Interlocked.Read(ref _cachedBytesEstimate);
-            var updated = deltaBytes > 0 && current > long.MaxValue - deltaBytes
-                ? long.MaxValue
-                : Math.Max(0L, current + deltaBytes);
-            if (Interlocked.CompareExchange(ref _cachedBytesEstimate, updated, current) == current)
-            {
-                return;
-            }
-        }
-    }
 
     public void SignalJobs()
     {
@@ -324,32 +293,50 @@ public sealed partial class FileObjectService : IDisposable
             SkipSidecar: true,
             Upload: ObjectUploadClass.Customer);
 
-        ObjectPutOutcome uploaded;
+        var writeThroughCap = Math.Min(MaxCachedBlobBytes, MaxWriteThroughCacheBytes);
+        UploadCacheCaptureStream? capture = ShouldWriteThroughCache(declaredLength, writeThroughCap)
+            ? new UploadCacheCaptureStream(body, (int)writeThroughCap)
+            : null;
+        var uploadStream = (Stream?)capture ?? body;
+
         try
         {
-            uploaded = await _blobClient.PutStreamAsync(storageKey, body, putOptions, cancellationToken);
+            ObjectPutOutcome uploaded;
+            try
+            {
+                uploaded = await _blobClient.PutStreamAsync(storageKey, uploadStream, putOptions, cancellationToken);
+            }
+            catch (Exception ex) when (ex is not OutOfMemoryException)
+            {
+                await CleanupOrphanedBlobAsync(storageKey, blobId);
+                throw;
+            }
+
+            return uploaded switch
+            {
+                ObjectPutResult put => await CommitUploadedBlobAsync(
+                    projectId,
+                    bucket,
+                    key,
+                    blobId,
+                    storageKey,
+                    contentType,
+                    put,
+                    conditions,
+                    replacementBytes,
+                    capture),
+                StorageError { Code: StorageError.TooLargeCode } => new FileBlobTooLarge(maxBytes),
+                StorageError { Code: StorageError.InvalidKeyCode } err => new FileBlobInvalidKey(err.Detail),
+                StorageError err => LogAndFailWrite(bucket.Name, key, $"{err.Code}: {err.Detail}"),
+            };
         }
-        catch (Exception ex) when (ex is not OutOfMemoryException)
+        finally
         {
-            await CleanupOrphanedBlobAsync(storageKey, blobId);
-            throw;
+            if (capture is not null)
+            {
+                await capture.DisposeAsync();
+            }
         }
-        return uploaded switch
-        {
-            ObjectPutResult put => await CommitUploadedBlobAsync(
-                projectId,
-                bucket,
-                key,
-                blobId,
-                storageKey,
-                contentType,
-                put,
-                conditions,
-                replacementBytes),
-            StorageError { Code: StorageError.TooLargeCode } => new FileBlobTooLarge(maxBytes),
-            StorageError { Code: StorageError.InvalidKeyCode } err => new FileBlobInvalidKey(err.Detail),
-            StorageError err => LogAndFailWrite(bucket.Name, key, $"{err.Code}: {err.Detail}"),
-        };
     }
 
     public async ValueTask<FileStreamReadOutcome> OpenReadStreamAsync(
@@ -440,26 +427,6 @@ public sealed partial class FileObjectService : IDisposable
         };
     }
 
-    public void DeleteLocalCacheFile(string localPath)
-    {
-        if (string.IsNullOrEmpty(localPath))
-        {
-            return;
-        }
-
-        try
-        {
-            if (File.Exists(localPath))
-            {
-                File.Delete(localPath);
-            }
-        }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
-        {
-            LogLocalCacheDeleteFailed(_logger, localPath, ex.Message);
-        }
-    }
-
     public void Dispose()
     {
         if (Interlocked.Exchange(ref _disposed, 1) != 0)
@@ -484,7 +451,8 @@ public sealed partial class FileObjectService : IDisposable
         string contentType,
         ObjectPutResult put,
         ObjectWriteConditions conditions,
-        long replacementBytes)
+        long replacementBytes,
+        UploadCacheCaptureStream? capture)
     {
         var shaBytes = Convert.FromHexString(put.Sha256);
         var etag = $"\"{put.Sha256}\"";
@@ -508,7 +476,7 @@ public sealed partial class FileObjectService : IDisposable
         var committed = await _catalog.CommitObjectAsync(input, isFreshBlob: true, CancellationToken.None);
         return committed switch
         {
-            CommitObjectResult res => FinishCommit(res),
+            CommitObjectResult res => await FinishCommitAsync(res, capture),
             FileCatalogConflict conflict => await CleanupAndReturnAsync(storageKey, blobId, conflict),
             FileCatalogPreconditionFailed => await CleanupAndReturnAsync(storageKey, blobId, new FileBlobPreconditionFailed(key)),
             FileCatalogNotFound nf => await CleanupAndReturnAsync(storageKey, blobId, new FileBlobNotFound(nf.Message)),
@@ -516,11 +484,14 @@ public sealed partial class FileObjectService : IDisposable
         };
     }
 
-    private FileUploadOutcome FinishCommit(CommitObjectResult committed)
+    private async ValueTask<FileUploadOutcome> FinishCommitAsync(
+        CommitObjectResult committed,
+        UploadCacheCaptureStream? capture)
     {
+        await WriteThroughCacheIfCapturedAsync(committed.Object, capture);
         if (committed.ReplacedStorageKey is not null)
         {
-            SignalJobs();
+            SignalDeleteJobs();
         }
 
         return committed.Object;
@@ -617,53 +588,6 @@ public sealed partial class FileObjectService : IDisposable
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
         {
             return new FileBlobIoFailure(ex.Message);
-        }
-    }
-
-    private async ValueTask<FileStreamReadOutcome?> TryOpenCachedAsync(
-        FileObjectRecord obj,
-        ByteRange? range,
-        CancellationToken cancellationToken)
-    {
-        var cachedOutcome = await _catalog.TryGetCachedBlobAsync(obj.BlobId, cancellationToken);
-        var cached = cachedOutcome switch
-        {
-            LocalCacheRecord rec => rec,
-            FileCatalogNotFound => null,
-            FileCatalogStorageError => null,
-        };
-        if (cached is null)
-        {
-            return null;
-        }
-
-        try
-        {
-            var info = new FileInfo(cached.LocalPath);
-            if (!info.Exists)
-            {
-                return null;
-            }
-
-            if (info.Length != obj.SizeBytes)
-            {
-                DeleteLocalCacheFile(cached.LocalPath);
-                _ = await _catalog.RemoveCachedBlobAsync(obj.BlobId, CancellationToken.None);
-                AdjustCachedBytesEstimate(-cached.SizeBytes);
-                return null;
-            }
-
-            if (range is { } requested && !requested.IsValid)
-            {
-                return new FileBlobInvalidKey("Byte range is invalid.");
-            }
-
-            _catalog.TouchCachedBlob(obj.BlobId);
-            return BuildLocalFileDownload(cached.LocalPath, info.Length, range);
-        }
-        catch (Exception ex) when (ex is FileNotFoundException or DirectoryNotFoundException or IOException or UnauthorizedAccessException)
-        {
-            return null;
         }
     }
 
@@ -780,15 +704,6 @@ public sealed partial class FileObjectService : IDisposable
             throw;
         }
     }
-
-    private static long ParseMaxCacheBytes() =>
-        long.TryParse(
-            Environment.GetEnvironmentVariable("TS_FILES_CACHE_MAX_BYTES"),
-            NumberStyles.Integer,
-            CultureInfo.InvariantCulture,
-            out var parsed)
-            ? Math.Max(0L, parsed)
-            : DefaultMaxCacheBytes;
 
     [LoggerMessage(EventId = 4161, Level = LogLevel.Warning, Message = "Deferred orphaned blob deletion for {StorageKey} to background queue: {Reason}")]
     private static partial void LogOrphanDeleteDeferred(ILogger logger, string storageKey, string reason);

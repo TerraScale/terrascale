@@ -5,7 +5,7 @@ namespace TerraScale.Server.Features.Files.Catalog;
 
 public sealed partial class FileCatalogStore
 {
-    private static async ValueTask<List<FileOpLogRecord>> ReadSnapshotPhaseAsync(
+    private async ValueTask<List<FileOpLogRecord>> ReadSnapshotPhaseAsync(
         SqliteConnection conn,
         SqliteTransaction tx,
         FileSnapshotCursor cursor,
@@ -53,7 +53,8 @@ public sealed partial class FileCatalogStore
                     $"""
                     SELECT o.bucket_id, o.object_key, b.project_id, o.id, o.version_id, o.blob_id, bl.storage_key, o.content_type,
                            o.size_bytes, o.sha256, o.etag, bl.crc32c, bl.state, o.custom_meta, o.created_at_ms, o.updated_at_ms,
-                           o.hlc, o.origin_node, b.name, o.gen_hlc, o.gen_origin
+                           o.hlc, o.origin_node, b.name, o.gen_hlc, o.gen_origin,
+                           EXISTS (SELECT 1 FROM storage_jobs j WHERE j.job_id = @fetchPrefix || o.blob_id)
                     FROM objects o
                     JOIN buckets b ON b.id = o.bucket_id
                     JOIN blobs bl ON bl.blob_id = o.blob_id
@@ -61,14 +62,20 @@ public sealed partial class FileCatalogStore
                     ORDER BY o.bucket_id, o.object_key
                     LIMIT @limit;
                     """;
+                cmd.Parameters.AddWithValue("@fetchPrefix", FetchJobPrefix);
                 return await ReadRowsAsync(cmd, ReadSnapshotObject, cancellationToken);
             default:
                 return [];
         }
     }
 
-    private static FileOpLogRecord ReadSnapshotObject(SqliteDataReader reader)
+    private FileOpLogRecord ReadSnapshotObject(SqliteDataReader reader)
     {
+        var storedRemotely = reader.GetInt32(12) == BlobStateRemote;
+        var awaitingFetch = reader.GetInt64(21) != 0;
+        var storageScope = storedRemotely && !awaitingFetch && LocalBlobState == BlobStateRemote && _storageScope.Length > 0
+            ? _storageScope
+            : null;
         var payload = SerializeObjectPutPayload(
             reader.GetString(3),
             reader.GetString(4),
@@ -77,13 +84,14 @@ public sealed partial class FileCatalogStore
             Convert.ToHexStringLower((byte[])reader.GetValue(9)),
             reader.GetString(10),
             reader.IsDBNull(11) ? null : (uint)reader.GetInt64(11),
-            reader.GetInt32(12) == BlobStateRemote,
+            storedRemotely,
             reader.IsDBNull(13) ? null : Encoding.UTF8.GetString((byte[])reader.GetValue(13)),
             reader.GetInt64(14),
             reader.GetInt64(15),
             reader.GetString(18),
             reader.GetInt64(19),
-            reader.GetString(20));
+            reader.GetString(20),
+            storageScope);
         return new FileOpLogRecord(
             0,
             reader.GetInt64(16),

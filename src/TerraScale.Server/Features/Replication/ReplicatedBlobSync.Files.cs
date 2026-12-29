@@ -274,15 +274,21 @@ public sealed partial class ReplicatedBlobSync
     {
         var fetchDue = false;
         var deleted = false;
+        var purge = false;
         for (var i = 0; i < ops.Count; i++)
         {
             fetchDue |= ops[i].Kind == FileOpKind.ObjectPut;
-            deleted |= ops[i].Kind is FileOpKind.ObjectDelete or FileOpKind.BucketDelete or FileOpKind.ProjectPurge;
+            deleted |= ops[i].Kind == FileOpKind.ObjectDelete;
+            purge |= ops[i].Kind is FileOpKind.BucketDelete or FileOpKind.ProjectPurge;
         }
 
-        if (deleted)
+        if (purge)
         {
             files.SignalJobs();
+        }
+        else if (deleted)
+        {
+            files.SignalDeleteJobs();
         }
 
         return fetchDue;

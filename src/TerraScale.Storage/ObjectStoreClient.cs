@@ -31,6 +31,18 @@ public sealed class ObjectStoreClient : IDisposable
 
     public StorageConfig Config => _config;
 
+    public bool TryGetRecentHealthy(TimeSpan maxAge, out DateTimeOffset checkedAt, out double latencyMs)
+    {
+        if (_backend is not null)
+        {
+            return _backend.TryGetRecentHealthy(maxAge, out checkedAt, out latencyMs);
+        }
+
+        checkedAt = default;
+        latencyMs = 0;
+        return false;
+    }
+
     public ObjectUploadUsage? Uploads => _uploads?.Usage;
 
     public StorageError? RefuseBackgroundUpload(long expectedBytes)

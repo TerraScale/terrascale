@@ -14,6 +14,12 @@ public sealed partial class FileCatalogStore
         + " OR EXISTS (SELECT 1 FROM buckets ob JOIN bucket_tombstones bt ON bt.project_id = ob.project_id AND bt.bucket_name = ob.name"
         + " WHERE ob.id = o.bucket_id AND bt.bucket_name <> '' AND " + ObjectGenerationCoveredSql + "))";
 
+    private const string CoveringBucketOriginSql =
+        "COALESCE("
+        + "(SELECT bt.origin_node FROM bucket_tombstones bt WHERE bt.bucket_id = o.bucket_id AND " + ObjectGenerationCoveredSql + " ORDER BY bt.hlc DESC, bt.origin_node DESC LIMIT 1),"
+        + "(SELECT bt.origin_node FROM buckets ob JOIN bucket_tombstones bt ON bt.project_id = ob.project_id AND bt.bucket_name = ob.name WHERE ob.id = o.bucket_id AND bt.bucket_name <> '' AND " + ObjectGenerationCoveredSql + " ORDER BY bt.hlc DESC, bt.origin_node DESC LIMIT 1),"
+        + "'')";
+
     private const string BucketCoveredSql =
         "EXISTS (SELECT 1 FROM bucket_tombstones bt WHERE (bt.bucket_id = b.id OR (bt.bucket_name <> '' AND bt.project_id = b.project_id AND bt.bucket_name = b.name))"
         + " AND (b.hlc < bt.hlc OR (b.hlc = bt.hlc AND b.origin_node <= bt.origin_node)))";
@@ -24,77 +30,96 @@ public sealed partial class FileCatalogStore
         var outcome = await _db.WriteAsync<PurgeBatchStepOutcome>(
             async (conn, tx, ct) =>
             {
-                var victims = new List<(string Key, string BlobId)>();
-                await using (var listCmd = conn.CreateCommand())
+                ClearPendingCacheFileDeletes();
+                try
                 {
-                    listCmd.Transaction = tx;
-                    listCmd.CommandText = $"SELECT o.object_key, o.blob_id FROM objects o WHERE o.bucket_id = @bucketId AND {ObjectCoveredSql} LIMIT @batch;";
-                    listCmd.Parameters.AddWithValue("@bucketId", bucketId);
-                    listCmd.Parameters.AddWithValue("@batch", PurgeBatchRows);
-                    await using var reader = await listCmd.ExecuteReaderAsync(ct);
-                    while (await reader.ReadAsync(ct))
+                    var victims = new List<(string Key, string BlobId, string OriginNode)>();
+                    await using (var listCmd = conn.CreateCommand())
                     {
-                        victims.Add((reader.GetString(0), reader.GetString(1)));
+                        listCmd.Transaction = tx;
+                        listCmd.CommandText = $"SELECT o.object_key, o.blob_id, {CoveringBucketOriginSql} FROM objects o WHERE o.bucket_id = @bucketId AND {ObjectCoveredSql} LIMIT @batch;";
+                        listCmd.Parameters.AddWithValue("@bucketId", bucketId);
+                        listCmd.Parameters.AddWithValue("@batch", PurgeBatchRows);
+                        await using var reader = await listCmd.ExecuteReaderAsync(ct);
+                        while (await reader.ReadAsync(ct))
+                        {
+                            victims.Add((reader.GetString(0), reader.GetString(1), reader.GetString(2)));
+                        }
                     }
-                }
 
-                var blobRefs = new Dictionary<string, int>(StringComparer.Ordinal);
-                await using (var deleteCmd = conn.CreateCommand())
-                {
-                    deleteCmd.Transaction = tx;
-                    deleteCmd.CommandText = "DELETE FROM objects WHERE bucket_id = @bucketId AND object_key = @key;";
-                    deleteCmd.Parameters.AddWithValue("@bucketId", bucketId);
-                    var keyParam = deleteCmd.Parameters.Add(new SqliteParameter("@key", string.Empty));
-                    for (var i = 0; i < victims.Count; i++)
+                    var blobRefs = new Dictionary<string, (int Count, bool EnqueueRemoteDelete)>(StringComparer.Ordinal);
+                    await using (var deleteCmd = conn.CreateCommand())
                     {
-                        keyParam.Value = victims[i].Key;
-                        await deleteCmd.ExecuteNonQueryAsync(ct);
-                        blobRefs[victims[i].BlobId] = blobRefs.GetValueOrDefault(victims[i].BlobId) + 1;
+                        deleteCmd.Transaction = tx;
+                        deleteCmd.CommandText = "DELETE FROM objects WHERE bucket_id = @bucketId AND object_key = @key;";
+                        deleteCmd.Parameters.AddWithValue("@bucketId", bucketId);
+                        var keyParam = deleteCmd.Parameters.Add(new SqliteParameter("@key", string.Empty));
+                        for (var i = 0; i < victims.Count; i++)
+                        {
+                            keyParam.Value = victims[i].Key;
+                            await deleteCmd.ExecuteNonQueryAsync(ct);
+                            var entry = blobRefs.GetValueOrDefault(victims[i].BlobId);
+                            blobRefs[victims[i].BlobId] = (
+                                entry.Count + 1,
+                                entry.EnqueueRemoteDelete || ShouldEnqueueRemoteDelete(victims[i].OriginNode));
+                        }
                     }
-                }
 
-                var queued = false;
-                foreach (var (blobId, count) in blobRefs)
+                    var queued = false;
+                    foreach (var (blobId, info) in blobRefs)
+                    {
+                        queued |= await DecrementBlobAndQueueDeleteAsync(
+                            conn,
+                            tx,
+                            blobId,
+                            info.Count,
+                            nowMs,
+                            ct,
+                            enqueueRemoteDelete: info.EnqueueRemoteDelete);
+                    }
+
+                    int tombstonesDeleted;
+                    await using (var tombstoneCmd = conn.CreateCommand())
+                    {
+                        tombstoneCmd.Transaction = tx;
+                        tombstoneCmd.CommandText =
+                            """
+                            DELETE FROM object_tombstones WHERE (bucket_id, object_key) IN (
+                                SELECT t.bucket_id, t.object_key FROM object_tombstones t
+                                JOIN bucket_tombstones bt ON bt.bucket_id = t.bucket_id
+                                WHERE t.bucket_id = @bucketId AND (t.hlc < bt.hlc OR (t.hlc = bt.hlc AND t.origin_node <= bt.origin_node))
+                                LIMIT @batch);
+                            """;
+                        tombstoneCmd.Parameters.AddWithValue("@bucketId", bucketId);
+                        tombstoneCmd.Parameters.AddWithValue("@batch", PurgeBatchRows);
+                        tombstonesDeleted = await tombstoneCmd.ExecuteNonQueryAsync(ct);
+                    }
+
+                    var more = victims.Count >= PurgeBatchRows || tombstonesDeleted >= PurgeBatchRows;
+                    if (!more)
+                    {
+                        await using var finishCmd = conn.CreateCommand();
+                        finishCmd.Transaction = tx;
+                        finishCmd.CommandText =
+                            $"""
+                            DELETE FROM buckets WHERE id = @bucketId AND EXISTS (
+                                SELECT 1 FROM buckets b WHERE b.id = @bucketId AND {BucketCoveredSql});
+                            DELETE FROM storage_jobs WHERE job_id = @jobId;
+                            """;
+                        finishCmd.Parameters.AddWithValue("@bucketId", bucketId);
+                        finishCmd.Parameters.AddWithValue("@jobId", PurgeJobPrefix + bucketId);
+                        await finishCmd.ExecuteNonQueryAsync(ct);
+                    }
+
+                    await tx.CommitAsync(ct);
+                    DeletePendingCacheFiles(TakePendingCacheFileDeletes());
+                    ClearCatalogCachesLocked();
+                    return new PurgeBatchStep(more, queued);
+                }
+                finally
                 {
-                    queued |= await DecrementBlobAndQueueDeleteAsync(conn, tx, blobId, count, nowMs, ct);
+                    ClearPendingCacheFileDeletes();
                 }
-
-                int tombstonesDeleted;
-                await using (var tombstoneCmd = conn.CreateCommand())
-                {
-                    tombstoneCmd.Transaction = tx;
-                    tombstoneCmd.CommandText =
-                        """
-                        DELETE FROM object_tombstones WHERE (bucket_id, object_key) IN (
-                            SELECT t.bucket_id, t.object_key FROM object_tombstones t
-                            JOIN bucket_tombstones bt ON bt.bucket_id = t.bucket_id
-                            WHERE t.bucket_id = @bucketId AND (t.hlc < bt.hlc OR (t.hlc = bt.hlc AND t.origin_node <= bt.origin_node))
-                            LIMIT @batch);
-                        """;
-                    tombstoneCmd.Parameters.AddWithValue("@bucketId", bucketId);
-                    tombstoneCmd.Parameters.AddWithValue("@batch", PurgeBatchRows);
-                    tombstonesDeleted = await tombstoneCmd.ExecuteNonQueryAsync(ct);
-                }
-
-                var more = victims.Count >= PurgeBatchRows || tombstonesDeleted >= PurgeBatchRows;
-                if (!more)
-                {
-                    await using var finishCmd = conn.CreateCommand();
-                    finishCmd.Transaction = tx;
-                    finishCmd.CommandText =
-                        $"""
-                        DELETE FROM buckets WHERE id = @bucketId AND EXISTS (
-                            SELECT 1 FROM buckets b WHERE b.id = @bucketId AND {BucketCoveredSql});
-                        DELETE FROM storage_jobs WHERE job_id = @jobId;
-                        """;
-                    finishCmd.Parameters.AddWithValue("@bucketId", bucketId);
-                    finishCmd.Parameters.AddWithValue("@jobId", PurgeJobPrefix + bucketId);
-                    await finishCmd.ExecuteNonQueryAsync(ct);
-                }
-
-                await tx.CommitAsync(ct);
-                ClearCatalogCachesLocked();
-                return new PurgeBatchStep(more, queued);
             },
             ex => new FileCatalogStorageError($"Failed to purge deleted objects of bucket '{bucketId}': {ex.Message}"),
             msg => new FileCatalogStorageError(msg),
@@ -379,13 +404,19 @@ public sealed partial class FileCatalogStore
         CancellationToken cancellationToken)
     {
         string? blobId = null;
+        var coveringOrigin = string.Empty;
         await using (var cmd = conn.CreateCommand())
         {
             cmd.Transaction = tx;
-            cmd.CommandText = $"SELECT o.blob_id FROM objects o WHERE o.bucket_id = @bucketId AND o.object_key = @key AND {ObjectCoveredSql} LIMIT 1;";
+            cmd.CommandText = $"SELECT o.blob_id, {CoveringBucketOriginSql} FROM objects o WHERE o.bucket_id = @bucketId AND o.object_key = @key AND {ObjectCoveredSql} LIMIT 1;";
             cmd.Parameters.AddWithValue("@bucketId", bucketId);
             cmd.Parameters.AddWithValue("@key", objectKey);
-            blobId = await cmd.ExecuteScalarAsync(cancellationToken) as string;
+            await using var reader = await cmd.ExecuteReaderAsync(cancellationToken);
+            if (await reader.ReadAsync(cancellationToken))
+            {
+                blobId = reader.GetString(0);
+                coveringOrigin = reader.GetString(1);
+            }
         }
 
         if (blobId is null)
@@ -394,6 +425,13 @@ public sealed partial class FileCatalogStore
         }
 
         await DeleteObjectRowLockedAsync(conn, tx, bucketId, objectKey, cancellationToken);
-        _ = await DecrementBlobAndQueueDeleteAsync(conn, tx, blobId, 1, nowMs, cancellationToken);
+        _ = await DecrementBlobAndQueueDeleteAsync(
+            conn,
+            tx,
+            blobId,
+            1,
+            nowMs,
+            cancellationToken,
+            enqueueRemoteDelete: ShouldEnqueueRemoteDelete(coveringOrigin));
     }
 }

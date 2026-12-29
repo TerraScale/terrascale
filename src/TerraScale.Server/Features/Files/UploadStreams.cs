@@ -254,3 +254,113 @@ internal sealed class QuotaReservingStream : ForwardReadStream
         _reservations.Clear();
     }
 }
+
+internal sealed class UploadCacheCaptureStream : ForwardReadStream
+{
+    private readonly Stream _inner;
+    private readonly int _maxBytes;
+    private MemoryStream? _buffer;
+    private bool _overflowed;
+    private bool _disposed;
+
+    public UploadCacheCaptureStream(Stream inner, int maxBytes)
+    {
+        ArgumentNullException.ThrowIfNull(inner);
+        ArgumentOutOfRangeException.ThrowIfNegativeOrZero(maxBytes);
+        _inner = inner;
+        _maxBytes = maxBytes;
+    }
+
+    public bool Overflowed => _overflowed;
+
+    public long CapturedLength => _overflowed || _buffer is null ? 0L : _buffer.Length;
+
+    public bool TryGetWrittenMemory(out ReadOnlyMemory<byte> memory)
+    {
+        if (!_overflowed && _buffer is { Length: > 0 } buffer && buffer.TryGetBuffer(out var segment))
+        {
+            memory = segment.AsMemory();
+            return true;
+        }
+
+        memory = default;
+        return false;
+    }
+
+    public override int Read(Span<byte> buffer)
+    {
+        var read = _inner.Read(buffer);
+        if (read > 0)
+        {
+            Capture(buffer[..read]);
+        }
+
+        return read;
+    }
+
+    public override async ValueTask<int> ReadAsync(Memory<byte> buffer, CancellationToken cancellationToken = default)
+    {
+        var read = await _inner.ReadAsync(buffer, cancellationToken).ConfigureAwait(false);
+        if (read > 0)
+        {
+            Capture(buffer.Span[..read]);
+        }
+
+        return read;
+    }
+
+    protected override void Dispose(bool disposing)
+    {
+        if (!_disposed)
+        {
+            _disposed = true;
+            if (disposing)
+            {
+                _buffer?.Dispose();
+                _buffer = null;
+            }
+        }
+
+        base.Dispose(disposing);
+    }
+
+    public override async ValueTask DisposeAsync()
+    {
+        try
+        {
+            if (!_disposed)
+            {
+                _disposed = true;
+                if (_buffer is not null)
+                {
+                    await _buffer.DisposeAsync().ConfigureAwait(false);
+                    _buffer = null;
+                }
+            }
+        }
+        finally
+        {
+            await base.DisposeAsync().ConfigureAwait(false);
+        }
+    }
+
+    private void Capture(ReadOnlySpan<byte> chunk)
+    {
+        if (_overflowed)
+        {
+            return;
+        }
+
+        var current = _buffer?.Length ?? 0L;
+        if (chunk.Length > _maxBytes - current)
+        {
+            _overflowed = true;
+            _buffer?.Dispose();
+            _buffer = null;
+            return;
+        }
+
+        _buffer ??= new MemoryStream(Math.Min(_maxBytes, Math.Max(4096, chunk.Length)));
+        _buffer.Write(chunk);
+    }
+}

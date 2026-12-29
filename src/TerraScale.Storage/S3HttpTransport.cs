@@ -26,6 +26,9 @@ internal sealed class S3HttpTransport : IDisposable
     private readonly SigV4Signer _signer;
     private readonly TimeProvider _timeProvider;
     private readonly bool _ownsHttpClient;
+    private readonly Lock _healthLock = new();
+    private DateTimeOffset _lastHealthyAt = DateTimeOffset.MinValue;
+    private double _lastHealthyLatencyMs;
 
     public S3HttpTransport(StorageConfig config, TimeProvider timeProvider, HttpClient? httpClient = null)
     {
@@ -69,7 +72,30 @@ internal sealed class S3HttpTransport : IDisposable
         PooledConnectionLifetime = TimeSpan.FromMinutes(5),
         PooledConnectionIdleTimeout = TimeSpan.FromMinutes(2),
         ConnectTimeout = TimeSpan.FromSeconds(10),
+        EnableMultipleHttp2Connections = true,
+        Expect100ContinueTimeout = TimeSpan.Zero,
     };
+
+    public bool TryGetRecentHealthy(TimeSpan maxAge, out DateTimeOffset checkedAt, out double latencyMs)
+    {
+        if (maxAge > TimeSpan.Zero)
+        {
+            var now = _timeProvider.GetUtcNow();
+            lock (_healthLock)
+            {
+                if (_lastHealthyAt != DateTimeOffset.MinValue && now - _lastHealthyAt < maxAge)
+                {
+                    checkedAt = _lastHealthyAt;
+                    latencyMs = _lastHealthyLatencyMs;
+                    return true;
+                }
+            }
+        }
+
+        checkedAt = default;
+        latencyMs = 0;
+        return false;
+    }
 
     public static bool IsRetryableStatus(int statusCode) =>
         statusCode is 408 or 429 or 500 or 502 or 503 or 504;
@@ -193,7 +219,9 @@ internal sealed class S3HttpTransport : IDisposable
                 var sent = _timeProvider.GetTimestamp();
                 response = await _http.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, cancellationToken)
                     .ConfigureAwait(false);
-                Latency.Record(_timeProvider.GetElapsedTime(sent).TotalMilliseconds);
+                var elapsedMs = _timeProvider.GetElapsedTime(sent).TotalMilliseconds;
+                Latency.Record(elapsedMs);
+                RecordPassiveHealth(response.StatusCode, elapsedMs);
             }
             catch (Exception ex) when (ex is HttpRequestException or IOException
                 && (retryAfterSend || NeverSent(ex))
@@ -239,6 +267,24 @@ internal sealed class S3HttpTransport : IDisposable
             previousDelay = delay;
             exchange.Dispose();
             await Task.Delay(delay, _timeProvider, cancellationToken).ConfigureAwait(false);
+        }
+    }
+
+    private void RecordPassiveHealth(HttpStatusCode statusCode, double elapsedMs)
+    {
+        if ((int)statusCode is not ((>= 200 and < 300) or 304 or 404 or 412 or 416))
+        {
+            return;
+        }
+
+        var now = _timeProvider.GetUtcNow();
+        lock (_healthLock)
+        {
+            if (now >= _lastHealthyAt)
+            {
+                _lastHealthyAt = now;
+                _lastHealthyLatencyMs = elapsedMs;
+            }
         }
     }
 

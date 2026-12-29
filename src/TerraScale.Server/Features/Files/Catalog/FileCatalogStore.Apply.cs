@@ -214,7 +214,13 @@ public sealed partial class FileCatalogStore
 
         var sha256Bytes = ParseSha256Bytes(payload.Sha256Hex);
         var sameBlob = existing.BlobId is not null && string.Equals(existing.BlobId, blobId, StringComparison.Ordinal);
-        (int State, bool Fetch) placement = _importBlobs is { } imported && imported.TryGetValue(blobId, out var placed) ? placed : (LocalBlobState, true);
+        var sharedRemoteBlob = payload.StoredRemotely
+            && LocalBlobState == BlobStateRemote
+            && _storageScope.Length > 0
+            && string.Equals(payload.StorageScope, _storageScope, StringComparison.Ordinal);
+        (int State, bool Fetch) placement = _importBlobs is { } imported && imported.TryGetValue(blobId, out var placed)
+            ? placed
+            : (LocalBlobState, !sharedRemoteBlob);
         var newBlob = await UpsertBlobLockedAsync(
             conn,
             tx,
@@ -255,7 +261,14 @@ public sealed partial class FileCatalogStore
 
         if (existing.BlobId is not null && !sameBlob)
         {
-            _ = await DecrementBlobAndQueueDeleteAsync(conn, tx, existing.BlobId, 1, nowMs, cancellationToken);
+            _ = await DecrementBlobAndQueueDeleteAsync(
+                conn,
+                tx,
+                existing.BlobId,
+                1,
+                nowMs,
+                cancellationToken,
+                enqueueRemoteDelete: ShouldEnqueueRemoteDelete(op.OriginNode));
         }
 
         return new RemoteApplied();
@@ -307,7 +320,14 @@ public sealed partial class FileCatalogStore
             }
 
             await DeleteObjectRowLockedAsync(conn, tx, op.BucketId, objectKey, cancellationToken);
-            _ = await DecrementBlobAndQueueDeleteAsync(conn, tx, existing.BlobId, 1, nowMs, cancellationToken);
+            _ = await DecrementBlobAndQueueDeleteAsync(
+                conn,
+                tx,
+                existing.BlobId,
+                1,
+                nowMs,
+                cancellationToken,
+                enqueueRemoteDelete: ShouldEnqueueRemoteDelete(op.OriginNode));
         }
         else if (op.Hlc <= _tombstoneHorizon)
         {
@@ -421,6 +441,8 @@ public sealed partial class FileCatalogStore
             sha256Hex,
             ReadJsonString(root, "etag"),
             crc is { } value ? (uint)value : null,
+            ReadJsonBool(root, "storedRemotely"),
+            ReadJsonString(root, "storageScope"),
             ReadJsonString(root, "customMetaJson"),
             ReadJsonLong(root, "createdAtMs") ?? fallbackNowMs,
             ReadJsonLong(root, "updatedAtMs") ?? fallbackNowMs,
@@ -440,6 +462,8 @@ public sealed partial class FileCatalogStore
         string Sha256Hex,
         string? ETag,
         uint? Crc32C,
+        bool StoredRemotely,
+        string? StorageScope,
         string? CustomMetaJson,
         long CreatedAtMs,
         long UpdatedAtMs,

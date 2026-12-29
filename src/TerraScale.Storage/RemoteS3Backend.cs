@@ -143,6 +143,9 @@ internal sealed class RemoteS3Backend : ObjectBackend, IDisposable
             static error => error,
             cancellationToken);
 
+    public override bool TryGetRecentHealthy(TimeSpan maxAge, out DateTimeOffset checkedAt, out double latencyMs) =>
+        _transport.TryGetRecentHealthy(maxAge, out checkedAt, out latencyMs);
+
     public void Dispose() => _transport.Dispose();
 
     private async ValueTask<ObjectPutOutcome> UploadAsync(

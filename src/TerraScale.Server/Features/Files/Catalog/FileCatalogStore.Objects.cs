@@ -51,243 +51,253 @@ public sealed partial class FileCatalogStore
         return _db.WriteAsync<CatalogObjectCommitOutcome>(
             async (conn, tx, ct) =>
             {
-                var hlc = _clock.Next();
-                string? resolvedProjectId = null;
-                string? resolvedBucketName = null;
-                long genHlc = 0;
-                var genOrigin = string.Empty;
-                CachedBucketState? cachedBucket = null;
-                if (!input.Conditions.HasConditions
-                    && _bucketKeyById.TryGetValue(input.BucketId, out var cachedBucketKey)
-                    && _bucketsByName.TryGetValue(cachedBucketKey, out var hitBucket))
+                ClearPendingCacheFileDeletes();
+                try
                 {
-                    cachedBucket = hitBucket;
-                    resolvedProjectId = cachedBucketKey.ProjectId;
-                    resolvedBucketName = cachedBucketKey.BucketName;
-                    genHlc = hitBucket.GenHlc;
-                    genOrigin = hitBucket.GenOrigin;
-                }
-                else
-                {
-                    await using var bucketCmd = conn.CreateCommand();
-                    bucketCmd.Transaction = tx;
-                    bucketCmd.CommandText = $"SELECT b.project_id, b.name, b.hlc, b.origin_node FROM buckets b WHERE b.id = @bucketId AND NOT {BucketCoveredSql} LIMIT 1;";
-                    bucketCmd.Parameters.AddWithValue("@bucketId", input.BucketId);
-                    await using var reader = await bucketCmd.ExecuteReaderAsync(ct);
-                    if (await reader.ReadAsync(ct))
+                    var hlc = _clock.Next();
+                    string? resolvedProjectId = null;
+                    string? resolvedBucketName = null;
+                    long genHlc = 0;
+                    var genOrigin = string.Empty;
+                    CachedBucketState? cachedBucket = null;
+                    if (!input.Conditions.HasConditions
+                        && _bucketKeyById.TryGetValue(input.BucketId, out var cachedBucketKey)
+                        && _bucketsByName.TryGetValue(cachedBucketKey, out var hitBucket))
                     {
-                        resolvedProjectId = reader.GetString(0);
-                        resolvedBucketName = reader.GetString(1);
-                        genHlc = reader.GetInt64(2);
-                        genOrigin = reader.GetString(3);
+                        cachedBucket = hitBucket;
+                        resolvedProjectId = cachedBucketKey.ProjectId;
+                        resolvedBucketName = cachedBucketKey.BucketName;
+                        genHlc = hitBucket.GenHlc;
+                        genOrigin = hitBucket.GenOrigin;
                     }
-                }
-
-                if (resolvedProjectId is null || resolvedBucketName is null)
-                {
-                    await tx.RollbackAsync(ct);
-                    return new FileCatalogNotFound($"Bucket '{input.BucketId}' not found.");
-                }
-
-                var needsTombstoneDelete = !_tombstonesTracked || _tombstones.Contains((input.BucketId, input.Key));
-                if (_hasBucketTombstones || needsTombstoneDelete || cachedBucket is not { ObjectsComplete: true })
-                {
-                    await PurgeCoveredObjectLockedAsync(conn, tx, input.BucketId, input.Key, nowMs, ct);
-                }
-                string? existingId = null;
-                string? existingBlobId = null;
-                string? existingStorageKey = null;
-                long existingCreatedAtMs = nowMs;
-                long existingSizeBytes = 0;
-                string? existingSha256 = null;
-                DateTimeOffset existingUpdatedAt = default;
-                if (input.MinimumReplacedBytes == 0 && cachedBucket is { ObjectsComplete: true })
-                {
-                    if (_objectsByBucketId.TryGetValue((input.BucketId, input.Key), out var cachedExisting))
+                    else
                     {
-                        existingId = cachedExisting.Id;
-                        existingBlobId = cachedExisting.BlobId;
-                        existingStorageKey = cachedExisting.StorageKey;
-                        existingCreatedAtMs = cachedExisting.CreatedAt.ToUnixTimeMilliseconds();
-                        existingSizeBytes = cachedExisting.SizeBytes;
-                    }
-                }
-                else
-                {
-                    await using var existingCmd = conn.CreateCommand();
-                    existingCmd.Transaction = tx;
-                    existingCmd.CommandText =
-                        """
-                        SELECT o.id, o.blob_id, bl.storage_key, o.created_at_ms, o.size_bytes, o.sha256, o.updated_at_ms
-                        FROM objects o
-                        JOIN blobs bl ON bl.blob_id = o.blob_id
-                        WHERE o.bucket_id = @bucketId AND o.object_key = @key
-                        LIMIT 1;
-                        """;
-                    existingCmd.Parameters.AddWithValue("@bucketId", input.BucketId);
-                    existingCmd.Parameters.AddWithValue("@key", input.Key);
-                    await using var reader = await existingCmd.ExecuteReaderAsync(ct);
-                    if (await reader.ReadAsync(ct))
-                    {
-                        existingId = reader.GetString(0);
-                        existingBlobId = reader.GetString(1);
-                        existingStorageKey = reader.GetString(2);
-                        existingCreatedAtMs = reader.GetInt64(3);
-                        existingSizeBytes = reader.GetInt64(4);
-                        if (input.Conditions.HasConditions)
+                        await using var bucketCmd = conn.CreateCommand();
+                        bucketCmd.Transaction = tx;
+                        bucketCmd.CommandText = $"SELECT b.project_id, b.name, b.hlc, b.origin_node FROM buckets b WHERE b.id = @bucketId AND NOT {BucketCoveredSql} LIMIT 1;";
+                        bucketCmd.Parameters.AddWithValue("@bucketId", input.BucketId);
+                        await using var reader = await bucketCmd.ExecuteReaderAsync(ct);
+                        if (await reader.ReadAsync(ct))
                         {
-                            existingSha256 = Convert.ToHexStringLower((byte[])reader.GetValue(5));
-                            existingUpdatedAt = DateTimeOffset.FromUnixTimeMilliseconds(reader.GetInt64(6));
+                            resolvedProjectId = reader.GetString(0);
+                            resolvedBucketName = reader.GetString(1);
+                            genHlc = reader.GetInt64(2);
+                            genOrigin = reader.GetString(3);
                         }
                     }
-                }
 
-                if (input.Conditions.HasConditions
-                    && ObjectHttp.FailsWritePrecondition(input.Conditions, existingSha256, existingUpdatedAt))
-                {
-                    await tx.RollbackAsync(ct);
-                    return new FileCatalogPreconditionFailed($"Precondition failed for object '{input.Key}'.");
-                }
+                    if (resolvedProjectId is null || resolvedBucketName is null)
+                    {
+                        await tx.RollbackAsync(ct);
+                        return new FileCatalogNotFound($"Bucket '{input.BucketId}' not found.");
+                    }
 
-                if (existingSizeBytes < input.MinimumReplacedBytes)
-                {
-                    await tx.RollbackAsync(ct);
-                    return new FileCatalogConflict("The object changed during upload. Retry the upload to recalculate available storage.");
-                }
+                    var needsTombstoneDelete = !_tombstonesTracked || _tombstones.Contains((input.BucketId, input.Key));
+                    if (_hasBucketTombstones || needsTombstoneDelete || cachedBucket is not { ObjectsComplete: true })
+                    {
+                        await PurgeCoveredObjectLockedAsync(conn, tx, input.BucketId, input.Key, nowMs, ct);
+                    }
+                    string? existingId = null;
+                    string? existingBlobId = null;
+                    string? existingStorageKey = null;
+                    long existingCreatedAtMs = nowMs;
+                    long existingSizeBytes = 0;
+                    string? existingSha256 = null;
+                    DateTimeOffset existingUpdatedAt = default;
+                    if (input.MinimumReplacedBytes == 0 && cachedBucket is { ObjectsComplete: true })
+                    {
+                        if (_objectsByBucketId.TryGetValue((input.BucketId, input.Key), out var cachedExisting))
+                        {
+                            existingId = cachedExisting.Id;
+                            existingBlobId = cachedExisting.BlobId;
+                            existingStorageKey = cachedExisting.StorageKey;
+                            existingCreatedAtMs = cachedExisting.CreatedAt.ToUnixTimeMilliseconds();
+                            existingSizeBytes = cachedExisting.SizeBytes;
+                        }
+                    }
+                    else
+                    {
+                        await using var existingCmd = conn.CreateCommand();
+                        existingCmd.Transaction = tx;
+                        existingCmd.CommandText =
+                            """
+                            SELECT o.id, o.blob_id, bl.storage_key, o.created_at_ms, o.size_bytes, o.sha256, o.updated_at_ms
+                            FROM objects o
+                            JOIN blobs bl ON bl.blob_id = o.blob_id
+                            WHERE o.bucket_id = @bucketId AND o.object_key = @key
+                            LIMIT 1;
+                            """;
+                        existingCmd.Parameters.AddWithValue("@bucketId", input.BucketId);
+                        existingCmd.Parameters.AddWithValue("@key", input.Key);
+                        await using var reader = await existingCmd.ExecuteReaderAsync(ct);
+                        if (await reader.ReadAsync(ct))
+                        {
+                            existingId = reader.GetString(0);
+                            existingBlobId = reader.GetString(1);
+                            existingStorageKey = reader.GetString(2);
+                            existingCreatedAtMs = reader.GetInt64(3);
+                            existingSizeBytes = reader.GetInt64(4);
+                            if (input.Conditions.HasConditions)
+                            {
+                                existingSha256 = Convert.ToHexStringLower((byte[])reader.GetValue(5));
+                                existingUpdatedAt = DateTimeOffset.FromUnixTimeMilliseconds(reader.GetInt64(6));
+                            }
+                        }
+                    }
 
-                var objectId = existingId ?? Ulid.NewUlid(now).ToString();
-                var createdAtMs = existingId is not null ? existingCreatedAtMs : nowMs;
-                var sameBlob = existingBlobId is not null && string.Equals(existingBlobId, input.BlobId, StringComparison.Ordinal);
-                var payloadJson = SerializeObjectPutPayload(
-                    objectId,
-                    versionId,
-                    input.ContentType,
-                    input.SizeBytes,
-                    sha256Hex,
-                    input.ETag,
-                    input.Crc32C,
-                    input.StoredRemotely,
-                    input.CustomMetaJson,
-                    createdAtMs,
-                    nowMs,
-                    resolvedBucketName,
-                    genHlc,
-                    genOrigin);
+                    if (input.Conditions.HasConditions
+                        && ObjectHttp.FailsWritePrecondition(input.Conditions, existingSha256, existingUpdatedAt))
+                    {
+                        await tx.RollbackAsync(ct);
+                        return new FileCatalogPreconditionFailed($"Precondition failed for object '{input.Key}'.");
+                    }
 
-                string? replacedBlobId = null;
-                string? replacedStorageKey = null;
-                long opSeq;
+                    if (existingSizeBytes < input.MinimumReplacedBytes)
+                    {
+                        await tx.RollbackAsync(ct);
+                        return new FileCatalogConflict("The object changed during upload. Retry the upload to recalculate available storage.");
+                    }
 
-                if (isFreshBlob && existingId is null && !needsTombstoneDelete)
-                {
-                    opSeq = _db.ExecuteFastObjectCommit(
-                        conn,
-                        input.BlobId,
-                        resolvedProjectId,
-                        input.StorageKey,
-                        sha256Bytes,
-                        input.Crc32C,
-                        input.SizeBytes,
-                        blobState,
-                        nowMs,
-                        input.BucketId,
-                        input.Key,
+                    var objectId = existingId ?? Ulid.NewUlid(now).ToString();
+                    var createdAtMs = existingId is not null ? existingCreatedAtMs : nowMs;
+                    var sameBlob = existingBlobId is not null && string.Equals(existingBlobId, input.BlobId, StringComparison.Ordinal);
+                    var payloadJson = SerializeObjectPutPayload(
                         objectId,
                         versionId,
                         input.ContentType,
+                        input.SizeBytes,
+                        sha256Hex,
                         input.ETag,
-                        customMetaBytes,
+                        input.Crc32C,
+                        input.StoredRemotely,
+                        input.CustomMetaJson,
                         createdAtMs,
-                        hlc,
-                        _nodeId,
+                        nowMs,
+                        resolvedBucketName,
                         genHlc,
                         genOrigin,
-                        (int)FileOpKind.ObjectPut,
-                        payloadJson,
-                        CurrentCatalogFormat);
-                    tx.Commit();
-                }
-                else
-                {
-                    _ = await UpsertBlobLockedAsync(
-                        conn,
-                        tx,
-                        new BlobRow(input.BlobId, resolvedProjectId, input.StorageKey, sha256Bytes, input.Crc32C, input.SizeBytes, blobState, nowMs),
-                        sameBlob ? 0 : 1,
-                        ct);
-                    await UpsertObjectLockedAsync(
-                        conn,
-                        tx,
-                        new ObjectRow(
+                        input.StoredRemotely && _storageScope.Length > 0 ? _storageScope : null);
+
+                    string? replacedBlobId = null;
+                    string? replacedStorageKey = null;
+                    long opSeq;
+
+                    if (isFreshBlob && existingId is null && !needsTombstoneDelete)
+                    {
+                        opSeq = _db.ExecuteFastObjectCommit(
+                            conn,
+                            input.BlobId,
+                            resolvedProjectId,
+                            input.StorageKey,
+                            sha256Bytes,
+                            input.Crc32C,
+                            input.SizeBytes,
+                            blobState,
+                            nowMs,
                             input.BucketId,
                             input.Key,
                             objectId,
                             versionId,
-                            input.BlobId,
                             input.ContentType,
-                            input.SizeBytes,
-                            sha256Bytes,
                             input.ETag,
-                            input.CustomMetaJson,
+                            customMetaBytes,
                             createdAtMs,
-                            nowMs,
                             hlc,
                             _nodeId,
                             genHlc,
-                            genOrigin),
-                        ct);
-                    if (needsTombstoneDelete)
+                            genOrigin,
+                            (int)FileOpKind.ObjectPut,
+                            payloadJson,
+                            CurrentCatalogFormat);
+                        tx.Commit();
+                    }
+                    else
                     {
-                        await DeleteObjectTombstoneLockedAsync(conn, tx, input.BucketId, input.Key, ct);
+                        _ = await UpsertBlobLockedAsync(
+                            conn,
+                            tx,
+                            new BlobRow(input.BlobId, resolvedProjectId, input.StorageKey, sha256Bytes, input.Crc32C, input.SizeBytes, blobState, nowMs),
+                            sameBlob ? 0 : 1,
+                            ct);
+                        await UpsertObjectLockedAsync(
+                            conn,
+                            tx,
+                            new ObjectRow(
+                                input.BucketId,
+                                input.Key,
+                                objectId,
+                                versionId,
+                                input.BlobId,
+                                input.ContentType,
+                                input.SizeBytes,
+                                sha256Bytes,
+                                input.ETag,
+                                input.CustomMetaJson,
+                                createdAtMs,
+                                nowMs,
+                                hlc,
+                                _nodeId,
+                                genHlc,
+                                genOrigin),
+                            ct);
+                        if (needsTombstoneDelete)
+                        {
+                            await DeleteObjectTombstoneLockedAsync(conn, tx, input.BucketId, input.Key, ct);
+                        }
+
+                        if (existingBlobId is not null && !sameBlob)
+                        {
+                            replacedBlobId = existingBlobId;
+                            replacedStorageKey = existingStorageKey;
+                            _ = await DecrementBlobAndQueueDeleteAsync(conn, tx, existingBlobId, 1, nowMs, ct);
+                        }
+
+                        opSeq = await AppendOpLogAsync(
+                            conn,
+                            tx,
+                            hlc,
+                            _nodeId,
+                            FileOpKind.ObjectPut,
+                            resolvedProjectId,
+                            input.BucketId,
+                            input.Key,
+                            input.BlobId,
+                            input.StorageKey,
+                            payloadJson,
+                            ct);
+                        await tx.CommitAsync(ct);
                     }
 
-                    if (existingBlobId is not null && !sameBlob)
-                    {
-                        replacedBlobId = existingBlobId;
-                        replacedStorageKey = existingStorageKey;
-                        _ = await DecrementBlobAndQueueDeleteAsync(conn, tx, existingBlobId, 1, nowMs, ct);
-                    }
-
-                    opSeq = await AppendOpLogAsync(
-                        conn,
-                        tx,
-                        hlc,
-                        _nodeId,
-                        FileOpKind.ObjectPut,
-                        resolvedProjectId,
+                    DeletePendingCacheFiles(TakePendingCacheFileDeletes());
+                    var record = new FileObjectRecord(
+                        objectId,
                         input.BucketId,
+                        resolvedProjectId,
+                        resolvedBucketName,
                         input.Key,
+                        versionId,
                         input.BlobId,
                         input.StorageKey,
-                        payloadJson,
-                        ct);
-                    await tx.CommitAsync(ct);
-                }
+                        input.ContentType,
+                        input.SizeBytes,
+                        sha256Hex,
+                        input.ETag,
+                        input.CustomMetaJson,
+                        DateTimeOffset.FromUnixTimeMilliseconds(createdAtMs),
+                        DateTimeOffset.FromUnixTimeMilliseconds(nowMs));
+                    OnObjectCommittedLocked(record, existingId is not null, existingSizeBytes);
+                    if (_tombstonesTracked && needsTombstoneDelete)
+                    {
+                        _tombstones.Remove((input.BucketId, input.Key));
+                    }
 
-                var record = new FileObjectRecord(
-                    objectId,
-                    input.BucketId,
-                    resolvedProjectId,
-                    resolvedBucketName,
-                    input.Key,
-                    versionId,
-                    input.BlobId,
-                    input.StorageKey,
-                    input.ContentType,
-                    input.SizeBytes,
-                    sha256Hex,
-                    input.ETag,
-                    input.CustomMetaJson,
-                    DateTimeOffset.FromUnixTimeMilliseconds(createdAtMs),
-                    DateTimeOffset.FromUnixTimeMilliseconds(nowMs));
-                OnObjectCommittedLocked(record, existingId is not null, existingSizeBytes);
-                if (_tombstonesTracked && needsTombstoneDelete)
+                    NotifyLocalCommit(opSeq, hlc);
+                    return new CommitObjectResult(record, replacedBlobId, replacedStorageKey);
+                }
+                finally
                 {
-                    _tombstones.Remove((input.BucketId, input.Key));
+                    ClearPendingCacheFileDeletes();
                 }
-
-                NotifyLocalCommit(opSeq, hlc);
-                return new CommitObjectResult(record, replacedBlobId, replacedStorageKey);
             },
             ex => FileCatalogDb.IsForeignKeyViolation(ex)
                 ? new FileCatalogNotFound($"Bucket '{input.BucketId}' not found.")
@@ -571,7 +581,8 @@ public sealed partial class FileCatalogStore
         long updatedAtMs,
         string bucketName,
         long genHlc,
-        string genOrigin)
+        string genOrigin,
+        string? storageScope = null)
     {
         var buffer = _payloadBuffer;
         if (buffer is null)
@@ -600,6 +611,11 @@ public sealed partial class FileCatalogStore
             }
 
             writer.WriteBoolean("storedRemotely", storedRemotely);
+            if (storedRemotely && storageScope is { Length: > 0 })
+            {
+                writer.WriteString("storageScope", storageScope);
+            }
+
             if (customMetaJson is not null)
             {
                 writer.WriteString("customMetaJson", customMetaJson);

@@ -131,4 +131,17 @@ public sealed partial class FileCatalogStore
         cmd.Parameters.AddWithValue("@nowMs", nowMs);
         await cmd.ExecuteNonQueryAsync(cancellationToken);
     }
+
+    private static async ValueTask DeleteFetchJobLockedAsync(
+        SqliteConnection conn,
+        SqliteTransaction tx,
+        string blobId,
+        CancellationToken cancellationToken)
+    {
+        await using var cmd = conn.CreateCommand();
+        cmd.Transaction = tx;
+        cmd.CommandText = "DELETE FROM storage_jobs WHERE job_id = @jobId;";
+        cmd.Parameters.AddWithValue("@jobId", FetchJobPrefix + blobId);
+        await cmd.ExecuteNonQueryAsync(cancellationToken);
+    }
 }

@@ -4,6 +4,7 @@ using System.Text;
 using Microsoft.Data.Sqlite;
 using TerraScale.Engine;
 using TerraScale.Engine.Replication;
+using TerraScale.Server.Features.Replication;
 using TerraScale.Server.Infrastructure;
 using TerraScale.Storage;
 
@@ -44,6 +45,8 @@ public sealed partial class FileCatalogStore : IServerInitializer, IDisposable, 
     private readonly DocumentEngine _engine;
     private readonly ObjectStoreClient _objectStore;
     private readonly StorageConfig _storageConfig;
+    private readonly string _storageScope;
+    private readonly PeerDiscovery? _discovery;
     private readonly PlatformEventBus _events;
     private readonly TimeProvider _timeProvider;
     private readonly ILogger<FileCatalogStore> _logger;
@@ -65,6 +68,8 @@ public sealed partial class FileCatalogStore : IServerInitializer, IDisposable, 
     private bool _hasBucketTombstones;
     private IDisposable? _eventSubscription;
     private Action? _jobSignal;
+    private Action<string, long>? _localCacheEvictHandler;
+    private List<(string BlobId, string LocalPath, long SizeBytes)>? _pendingCacheFileDeletes;
     private Action<CausalBookmark>? _localCommitListener;
     private Action? _remoteApplyListener;
     private int _disposed;
@@ -76,7 +81,8 @@ public sealed partial class FileCatalogStore : IServerInitializer, IDisposable, 
         StorageConfig storageConfig,
         PlatformEventBus events,
         TimeProvider timeProvider,
-        ILogger<FileCatalogStore> logger)
+        ILogger<FileCatalogStore> logger,
+        PeerDiscovery? discovery = null)
     {
         ArgumentNullException.ThrowIfNull(serverConfig);
         ArgumentNullException.ThrowIfNull(engine);
@@ -90,6 +96,8 @@ public sealed partial class FileCatalogStore : IServerInitializer, IDisposable, 
         _engine = engine;
         _objectStore = objectStore;
         _storageConfig = storageConfig;
+        _storageScope = storageConfig.StorageScope;
+        _discovery = discovery;
         _events = events;
         _timeProvider = timeProvider;
         _logger = logger;
@@ -106,6 +114,12 @@ public sealed partial class FileCatalogStore : IServerInitializer, IDisposable, 
     {
         ArgumentNullException.ThrowIfNull(signal);
         Volatile.Write(ref _jobSignal, signal);
+    }
+
+    public void SetLocalCacheEvictHandler(Action<string, long> handler)
+    {
+        ArgumentNullException.ThrowIfNull(handler);
+        Volatile.Write(ref _localCacheEvictHandler, handler);
     }
 
     public void SetBookmarkListeners(Action<CausalBookmark>? onLocalCommit, Action? onRemoteApplied)
@@ -426,13 +440,119 @@ public sealed partial class FileCatalogStore : IServerInitializer, IDisposable, 
         NotifyJobsEnqueued();
     }
 
+    private bool ShouldEnqueueRemoteDelete(string? originNode)
+    {
+        if (LocalBlobState != BlobStateRemote || _storageScope.Length == 0)
+        {
+            return true;
+        }
+
+        if (_discovery is null)
+        {
+            return true;
+        }
+
+        if (string.Equals(originNode, _nodeId, StringComparison.Ordinal))
+        {
+            return true;
+        }
+
+        if (originNode is { Length: > 0 }
+            && _discovery.Find(originNode) is { } originPeer
+            && _discovery.IsReachable(originPeer.Node))
+        {
+            return false;
+        }
+
+        return IsLexicographicallyLowestReachableNode();
+    }
+
+    private bool IsLexicographicallyLowestReachableNode()
+    {
+        if (_discovery is null)
+        {
+            return true;
+        }
+
+        var peers = _discovery.GetPeers();
+        for (var i = 0; i < peers.Count; i++)
+        {
+            var peer = peers[i];
+            if (_discovery.IsReachable(peer.Node)
+                && string.CompareOrdinal(peer.Node, _nodeId) < 0)
+            {
+                return false;
+            }
+        }
+
+        return true;
+    }
+
+    private async ValueTask TrackPendingCacheDeleteLockedAsync(
+        SqliteConnection conn,
+        SqliteTransaction tx,
+        string blobId,
+        CancellationToken cancellationToken)
+    {
+        await using var cmd = conn.CreateCommand();
+        cmd.Transaction = tx;
+        cmd.CommandText = "SELECT local_path, size_bytes FROM local_cache WHERE blob_id = @blobId LIMIT 1;";
+        cmd.Parameters.AddWithValue("@blobId", blobId);
+        await using var reader = await cmd.ExecuteReaderAsync(cancellationToken);
+        if (await reader.ReadAsync(cancellationToken))
+        {
+            _pendingCacheFileDeletes ??= [];
+            _pendingCacheFileDeletes.Add((blobId, reader.GetString(0), reader.GetInt64(1)));
+        }
+    }
+
+    private List<(string BlobId, string LocalPath, long SizeBytes)>? TakePendingCacheFileDeletes()
+    {
+        var pending = _pendingCacheFileDeletes;
+        _pendingCacheFileDeletes = null;
+        return pending;
+    }
+
+    private void ClearPendingCacheFileDeletes() => _pendingCacheFileDeletes = null;
+
+    private void DeletePendingCacheFiles(List<(string BlobId, string LocalPath, long SizeBytes)>? pending)
+    {
+        if (pending is null || pending.Count == 0)
+        {
+            return;
+        }
+
+        var handler = Volatile.Read(ref _localCacheEvictHandler);
+        lock (_touchLock)
+        {
+            for (var i = 0; i < pending.Count; i++)
+            {
+                _pendingTouches.Remove(pending[i].BlobId);
+            }
+        }
+
+        for (var i = 0; i < pending.Count; i++)
+        {
+            var (_, localPath, sizeBytes) = pending[i];
+            if (handler is not null)
+            {
+                handler(localPath, sizeBytes);
+            }
+            else
+            {
+                StorageStreams.DeleteQuietly(localPath);
+            }
+        }
+    }
+
     private async ValueTask<bool> DecrementBlobAndQueueDeleteAsync(
         SqliteConnection conn,
         SqliteTransaction tx,
         string blobId,
         int decrementBy,
         long nowMs,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken,
+        bool enqueueRemoteDelete = true)
     {
         long remaining;
         string storageKey;
@@ -460,8 +580,26 @@ public sealed partial class FileCatalogStore : IServerInitializer, IDisposable, 
             state = reader.GetInt32(2);
         }
 
-        if (remaining > 0 || state is BlobStatePendingDelete or BlobStateDeleting)
+        if (remaining > 0)
         {
+            return false;
+        }
+
+        await DeleteFetchJobLockedAsync(conn, tx, blobId, cancellationToken);
+
+        if (state is BlobStatePendingDelete or BlobStateDeleting)
+        {
+            return false;
+        }
+
+        if (!enqueueRemoteDelete)
+        {
+            await TrackPendingCacheDeleteLockedAsync(conn, tx, blobId, cancellationToken);
+            await using var delCmd = conn.CreateCommand();
+            delCmd.Transaction = tx;
+            delCmd.CommandText = "DELETE FROM blobs WHERE blob_id = @blobId AND ref_count <= 0 AND NOT EXISTS (SELECT 1 FROM objects WHERE blob_id = @blobId);";
+            delCmd.Parameters.AddWithValue("@blobId", blobId);
+            await delCmd.ExecuteNonQueryAsync(cancellationToken);
             return false;
         }
 

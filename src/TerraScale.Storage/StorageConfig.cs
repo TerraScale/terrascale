@@ -1,4 +1,6 @@
 using System.Globalization;
+using System.Security.Cryptography;
+using System.Text;
 
 namespace TerraScale.Storage;
 
@@ -57,6 +59,11 @@ public sealed record StorageConfig(
     public static readonly string[] SessionTokenNames = ["TS_S3_SESSION_TOKEN", "AWS_SESSION_TOKEN", "TS_FILES_S3_SESSION_TOKEN"];
 
     public bool IsEnabled => Mode != StorageBackendMode.Disabled;
+
+    public string StorageScope =>
+        Mode == StorageBackendMode.RemoteS3 && Endpoint is not null && Bucket is { Length: > 0 }
+            ? ComputeStorageScope(Endpoint, Bucket, Prefix)
+            : string.Empty;
 
     public string SessionToken { get; init; } = string.Empty;
 
@@ -278,6 +285,14 @@ public sealed record StorageConfig(
         }
 
         return content;
+    }
+
+    private static string ComputeStorageScope(Uri endpoint, string bucket, string? prefix)
+    {
+        var normalized = $"{endpoint.Authority.ToLowerInvariant()}|{bucket.Trim()}|{(prefix ?? string.Empty).Trim('/')}";
+        Span<byte> hash = stackalloc byte[32];
+        SHA256.HashData(Encoding.UTF8.GetBytes(normalized), hash);
+        return Convert.ToHexStringLower(hash[..8]);
     }
 
     private static string Read(string name) =>

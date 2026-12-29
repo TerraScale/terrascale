@@ -388,6 +388,7 @@ public sealed partial class FileCatalogStore
             {
                 _importBlobs = placements;
                 _appliedOps = 0;
+                ClearPendingCacheFileDeletes();
                 try
                 {
                     var relayed = await ApplyAndRelayLockedAsync(conn, tx, ops, _timeProvider.GetUtcNow().ToUnixTimeMilliseconds(), ct);
@@ -398,6 +399,7 @@ public sealed partial class FileCatalogStore
                     }
 
                     await tx.CommitAsync(ct);
+                    DeletePendingCacheFiles(TakePendingCacheFileDeletes());
                     if (_appliedOps > 0)
                     {
                         ClearCatalogCachesLocked();
@@ -408,6 +410,7 @@ public sealed partial class FileCatalogStore
                 finally
                 {
                     _importBlobs = null;
+                    ClearPendingCacheFileDeletes();
                 }
             },
             ex => new FileCatalogStorageError($"Legacy file catalog import failed: {ex.Message}"),
@@ -415,10 +418,14 @@ public sealed partial class FileCatalogStore
             cancellationToken);
     }
 
-    private static FileOpLogRecord LegacyObjectOp(PreparedLegacyObject item, (string ProjectId, string Name, long CreatedAtMs) bucket)
+    private FileOpLogRecord LegacyObjectOp(PreparedLegacyObject item, (string ProjectId, string Name, long CreatedAtMs) bucket)
     {
         var genHlc = LegacyHlc(bucket.CreatedAtMs);
         var genOrigin = LegacyOriginPrefix + item.LegacyBucketId;
+        var storedRemotely = item.BlobState == BlobStateRemote;
+        var storageScope = storedRemotely && !item.AwaitingPeers && _storageScope.Length > 0
+            ? _storageScope
+            : null;
         var payload = SerializeObjectPutPayload(
             item.DocId,
             item.DocId,
@@ -427,13 +434,14 @@ public sealed partial class FileCatalogStore
             item.Sha256Hex,
             $"\"{item.Sha256Hex}\"",
             item.Crc32C,
-            item.BlobState == BlobStateRemote,
+            storedRemotely,
             null,
             item.CreatedAtMs,
             item.UpdatedAtMs,
             bucket.Name,
             genHlc,
-            genOrigin);
+            genOrigin,
+            storageScope);
         return new FileOpLogRecord(
             0,
             LegacyHlc(item.UpdatedAtMs),

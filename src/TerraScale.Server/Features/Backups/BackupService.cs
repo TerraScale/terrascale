@@ -498,8 +498,11 @@ public sealed partial class BackupService : IDisposable, IServerInitializer
             return failed;
         }
 
-        var indexKey = BackupObjectStorage.IndexObjectKey(info.ProjectId, info.DatabaseName, info.Id);
-        _ = await _storage.Client.DeleteAsync(indexKey, cancellationToken);
+        if (_config.IncrementalEnabled || IsIncremental(info))
+        {
+            var indexKey = BackupObjectStorage.IndexObjectKey(info.ProjectId, info.DatabaseName, info.Id);
+            _ = await _storage.Client.DeleteAsync(indexKey, cancellationToken);
+        }
 
         var removed = await _store.DeleteAsync(info.Id, CancellationToken.None);
         return removed switch

@@ -478,6 +478,7 @@ public sealed partial class TieredStorageService
         using var lease = await _snapshotGates.AcquireAsync(databaseKey, cancellationToken);
         EvictDatabaseResponse? response = null;
         TierEvictOutcome? uploadFailure = null;
+        ReadManifestOutcome? priorManifest = null;
         var evicted = await _engine.EvictDatabaseAsync(
             databaseKey,
             async (rawPath, meta, ct) =>
@@ -501,7 +502,7 @@ public sealed partial class TieredStorageService
                 }
 
                 var uploaded = await UploadSnapshotForEvictionAsync(
-                    databaseKey, projectId, databaseName, rawPath, meta.LastSeq, meta.MaxHlc, meta.RestoreEpoch, ct);
+                    databaseKey, projectId, databaseName, rawPath, meta.LastSeq, meta.MaxHlc, meta.RestoreEpoch, priorManifest, ct);
                 var ok = uploaded switch
                 {
                     EvictDatabaseResponse done => done,
@@ -547,7 +548,7 @@ public sealed partial class TieredStorageService
                 return reused switch
                 {
                     EvictDatabaseResponse done => RecordReused(done),
-                    ColdReuseSkipped => new EvictReuseMiss(),
+                    ColdReuseSkipped skipped => RecordReuseMiss(skipped),
                     TierEvictConflict conflict => FailReuse(conflict, conflict.Message),
                     TierStorageFailure failure => FailReuse(failure, failure.Message),
                 };
@@ -556,6 +557,12 @@ public sealed partial class TieredStorageService
                 {
                     response = done;
                     return new EvictUploadVerified(done.S3Key, done.CompressedBytes);
+                }
+
+                EvictReuseOutcome RecordReuseMiss(ColdReuseSkipped skipped)
+                {
+                    priorManifest = skipped.Manifest;
+                    return new EvictReuseMiss();
                 }
 
                 EvictReuseOutcome FailReuse(TierEvictOutcome reason, string detail)

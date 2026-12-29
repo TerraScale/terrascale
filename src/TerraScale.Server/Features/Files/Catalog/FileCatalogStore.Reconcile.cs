@@ -163,11 +163,19 @@ public sealed partial class FileCatalogStore
                 continue;
             }
 
+            var enqueueRemoteDelete = ShouldEnqueueRemoteDelete(page.PeerNode);
             for (var i = 0; i < stale.Count; i++)
             {
                 await UpsertObjectTombstoneLockedAsync(conn, tx, localBucket, stale[i].ProjectId, stale[i].Key, stale[i].Hlc, stale[i].Origin, nowMs, cancellationToken);
                 await DeleteObjectRowLockedAsync(conn, tx, localBucket, stale[i].Key, cancellationToken);
-                _ = await DecrementBlobAndQueueDeleteAsync(conn, tx, stale[i].BlobId, 1, nowMs, cancellationToken);
+                _ = await DecrementBlobAndQueueDeleteAsync(
+                    conn,
+                    tx,
+                    stale[i].BlobId,
+                    1,
+                    nowMs,
+                    cancellationToken,
+                    enqueueRemoteDelete: enqueueRemoteDelete);
             }
 
             removed += stale.Count;

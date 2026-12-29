@@ -12,9 +12,9 @@ public readonly union StorageProbeResult(StorageProbeDisabled, StorageProbeHealt
 
 public sealed class ObjectStoreHealthProbe(ObjectStoreClient client, TimeProvider timeProvider) : IDisposable
 {
-    public static readonly TimeSpan HealthyTtl = TimeSpan.FromSeconds(30);
+    public static readonly TimeSpan HealthyTtl = TimeSpan.FromMinutes(5);
 
-    public static readonly TimeSpan UnhealthyTtl = TimeSpan.FromSeconds(5);
+    public static readonly TimeSpan UnhealthyTtl = TimeSpan.FromSeconds(15);
 
     public static readonly TimeSpan ProbeTimeout = TimeSpan.FromSeconds(3);
 
@@ -80,10 +80,28 @@ public sealed class ObjectStoreHealthProbe(ObjectStoreClient client, TimeProvide
 
     private StorageProbeResult? Fresh()
     {
+        var now = timeProvider.GetUtcNow();
         lock (_state)
         {
-            return _cached is { } cached && timeProvider.GetUtcNow() < _expiresAt ? cached : null;
+            if (_cached is { } cached && now < _expiresAt)
+            {
+                return cached;
+            }
         }
+
+        if (client.TryGetRecentHealthy(HealthyTtl, out var checkedAt, out var latencyMs))
+        {
+            var healthy = new StorageProbeHealthy(checkedAt, latencyMs);
+            lock (_state)
+            {
+                _cached = healthy;
+                _expiresAt = checkedAt + HealthyTtl;
+            }
+
+            return healthy;
+        }
+
+        return null;
     }
 
     private async ValueTask<StorageProbeResult> ProbeAsync(CancellationToken cancellationToken)

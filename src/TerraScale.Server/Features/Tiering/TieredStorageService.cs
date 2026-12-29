@@ -153,7 +153,7 @@ public sealed partial class TieredStorageService : IDisposable, IServerInitializ
         return initialized;
     }
 
-    private readonly record struct ColdReuseSkipped;
+    private readonly record struct ColdReuseSkipped(ReadManifestOutcome? Manifest = null);
 
     private readonly union ColdReuseCheckOutcome(EvictDatabaseResponse, ColdReuseSkipped, TierEvictConflict, TierStorageFailure);
 
@@ -210,6 +210,7 @@ public sealed partial class TieredStorageService : IDisposable, IServerInitializ
         }
 
         var manifestRead = await ReadManifestAsync(ManifestKey(databaseKey), databaseKey, cancellationToken);
+        ReadManifestOutcome? cachedManifest = manifestRead is ManifestReadFailed ? null : manifestRead;
         if (manifestRead is not TieredManifest manifest
             || (_config.DocumentIndexEnabled && manifest.Ranges is null)
             || !string.Equals(manifest.SnapshotKey, snapshotKey, StringComparison.Ordinal)
@@ -220,7 +221,7 @@ public sealed partial class TieredStorageService : IDisposable, IServerInitializ
             || manifest.LastSeq != lastSeq
             || manifest.Hlc != maxHlc)
         {
-            return new ColdReuseSkipped();
+            return new ColdReuseSkipped(cachedManifest);
         }
 
         var headOutcome = await _s3.HeadAsync(snapshotKey, cancellationToken);
@@ -232,7 +233,7 @@ public sealed partial class TieredStorageService : IDisposable, IServerInitializ
         };
         if (!objectPresent)
         {
-            return new ColdReuseSkipped();
+            return new ColdReuseSkipped(cachedManifest);
         }
 
         var evictedAt = _timeProvider.GetUtcNow();
@@ -279,6 +280,7 @@ public sealed partial class TieredStorageService : IDisposable, IServerInitializ
         long lastSeq,
         long maxHlc,
         long restoreEpoch,
+        ReadManifestOutcome? priorManifest,
         CancellationToken cancellationToken)
     {
         ArgumentException.ThrowIfNullOrEmpty(rawSnapshotPath);
@@ -346,6 +348,7 @@ public sealed partial class TieredStorageService : IDisposable, IServerInitializ
                 maxHlc,
                 restoreEpoch,
                 evictedAt,
+                priorManifest,
                 cancellationToken),
             SnapshotCodecError error => new TierStorageFailure($"Snapshot compression failed: {error.Reason}"),
             StorageError { Code: StorageError.UploadBudgetExhaustedCode } =>
@@ -435,9 +438,10 @@ public sealed partial class TieredStorageService : IDisposable, IServerInitializ
         long maxHlc,
         long restoreEpoch,
         DateTimeOffset evictedAt,
+        ReadManifestOutcome? priorManifest,
         CancellationToken cancellationToken)
     {
-        var previousRead = await ReadManifestAsync(ManifestKey(databaseKey), databaseKey, cancellationToken);
+        var previousRead = priorManifest ?? await ReadManifestAsync(ManifestKey(databaseKey), databaseKey, cancellationToken);
         if (previousRead is ManifestReadFailed readFailed)
         {
             await RemoveSnapshotOrEnqueueAsync(snapshotKey, cancellationToken);
