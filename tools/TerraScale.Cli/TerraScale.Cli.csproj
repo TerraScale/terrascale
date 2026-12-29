@@ -21,7 +21,7 @@
     <PublishRepositoryUrl>true</PublishRepositoryUrl>
     <PackageProjectUrl>https://terrascale.tech/docs/apps</PackageProjectUrl>
     <PackageReleaseNotes>New in 0.4.0:
-- Generated TypeScript types import from terrascale, the new name of the TypeScript SDK. If your project still has @terrascale/sdk, install the SDK under its new name before you generate types again.
+- Generated TypeScript types import from terrascale, the new name of the TypeScript SDK. It is not on npm yet. Install it from source: https://terrascale.tech/docs/sdk-typescript#install. If your project still has @terrascale/sdk, do this before you generate types again.
 - Schema files keep the description of a collection, and a comparison reports a changed description.
 
 All changes: https://github.com/TerraScale/terrascale/commits/main/tools/TerraScale.Cli</PackageReleaseNotes>

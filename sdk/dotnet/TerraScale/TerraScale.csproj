@@ -25,7 +25,7 @@
     <PackageProjectUrl>https://terrascale.tech/docs/sdk-dotnet</PackageProjectUrl>
     <PackageReleaseNotes>New in 0.4.0:
 - Delete a tenant that has no databases with DeleteTenantAsync. There is no way back. A tenant that still has databases answers with a Conflict that names them in Databases.
-- One bulk insert or transaction can hold up to 10,000 operations and 32 MiB. MaxBulkInsertDocuments is now 10,000, so code that splits by it sends larger requests after a rebuild. A self-hosted server from before 28 December 2026 still accepts at most 250.
+- One bulk insert or transaction can hold up to 10,000 operations and 32 MiB. MaxBulkInsertDocuments is now 10,000, so code that splits by it sends larger requests after a rebuild. A self-hosted server from before 29 December 2026 accepts at most 250.
 - A large write that takes too long answers transaction_timeout, which is never retried by itself.
 - Read and set the description of a collection.
 No code from 0.3.0 has to change.
