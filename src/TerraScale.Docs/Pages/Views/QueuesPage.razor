@@ -45,7 +45,7 @@
 
 <DocsHeadingAnchor Level="2" Id="sdk-examples" Text="Producer and consumer examples" />
 <p>Every SDK covers native queue operations and includes a <code>consume</code> loop that acknowledges in batches, extends leases for long handlers, retries failures with their error text, and never acknowledges a message whose handler failed.</p>
-<p>The Python, Kotlin, Dart, Swift, and Blood SDKs are available from source only. The TypeScript, .NET, Go, and Rust native queue clients are also in source until released beyond SDK 0.1.0; see <DocsLink Href="/docs/quickstart#integrations">source installs</DocsLink>.</p>
+<p>For .NET, install the <code>TerraScale</code> package from NuGet in version <span class="tabular-nums">0.5.0</span> or later. The queue clients of the other SDKs are available from source; see <DocsLink Href="/docs/quickstart#integrations">source installs</DocsLink>.</p>
 
 <DocsHeadingAnchor Level="3" Id="producer-examples" Text="Send a message" />
 <DocsCodeGroup Id="queues-cg-produce" AriaLabel="Send a queue message in each SDK" Tabs="@QueuesSnippets.Produce" />
