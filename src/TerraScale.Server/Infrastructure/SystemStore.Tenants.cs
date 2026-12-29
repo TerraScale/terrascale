@@ -64,7 +64,12 @@ public sealed partial class SystemStore
                     new FieldDefinition(TenancySettingsField, FieldType.Json, Required: true),
                 ]),
             cancellationToken);
-        return settings switch
+        var ready = settings switch
+        {
+            StartupReady => await EnsureUsedTenantIdsAsync(cancellationToken),
+            StartupFailed failed => failed,
+        };
+        return ready switch
         {
             StartupReady => await EnsureTenancyCollectionAsync(
                 new CreateCollectionRequest(

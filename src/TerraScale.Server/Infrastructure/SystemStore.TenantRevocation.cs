@@ -55,8 +55,10 @@ public sealed partial class SystemStore
     {
         var revoked = 0;
         var narrowed = 0;
-        for (var offset = 0; ; offset += RevokeScanPage)
+        var offset = 0;
+        while (true)
         {
+            var gone = 0;
             var page = await QueryProjectKeysAsync(projectId, offset, cancellationToken);
             if (page is SystemStorageError pageFailure)
             {
@@ -80,6 +82,7 @@ public sealed partial class SystemStore
                 if (revised is true)
                 {
                     revoked += only ? 1 : 0;
+                    gone += only ? 1 : 0;
                     narrowed += only ? 0 : 1;
                 }
             }
@@ -88,6 +91,8 @@ public sealed partial class SystemStore
             {
                 return new TenantKeysRevoked(revoked, narrowed, DateTimeOffset.FromUnixTimeSeconds(cutoff.NotBefore));
             }
+
+            offset += docs.Count - gone;
         }
     }
 

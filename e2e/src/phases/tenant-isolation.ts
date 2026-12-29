@@ -7,6 +7,7 @@ import { SseStream, type SseEvent } from "../sse.ts";
 import { assertDialogContract, dialogMarkup } from "../dialog-contract.ts";
 import { createTenant } from "../tenant.ts";
 import { tenantCount } from "./tenant-count.ts";
+import { tenantDelete } from "./tenant-delete.ts";
 import { tenantKeys } from "./tenant-keys.ts";
 import { tenantLifecycle } from "./tenant-lifecycle.ts";
 import { tenantRename } from "./tenant-rename.ts";
@@ -87,6 +88,8 @@ export async function tenantIsolationPhase(ctx: Context, step: Step): Promise<vo
   await step("tenants reserve pinned databases once beside ordinary ones, activate on first write and keep data through a blocked rollout", () => tenantLifecycle(ctx));
 
   await step("the Tenants tab counts every tenant on every view, with no, cold or deleted databases, and an open page follows", () => tenantCount(ctx));
+
+  await step("a tenant without databases is deleted for good with its keys and tokens, one with databases is refused by name, and the same name starts under a new ID", () => tenantDelete(ctx));
 
   await step("ensuring a tenant with another name renames it once, and without a name or with the same name changes nothing", () => tenantRename(ctx));
 

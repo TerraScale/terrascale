@@ -125,7 +125,7 @@ public sealed partial class RequestAuth
         {
             return admittedTask.Result switch
             {
-                TenantCallerAdmitted => ConfirmTenantAsync(project, database, binding, requestId, cancellationToken),
+                TenantCallerAdmitted => ConfirmTenantAsync(project, database, binding, reachesLeftovers: true, requestId, cancellationToken),
                 AccessDenied denied => ValueTask.FromResult<TenantAccessOutcome>(denied),
             };
         }
@@ -142,7 +142,7 @@ public sealed partial class RequestAuth
         CancellationToken cancellationToken) =>
         await pendingAdmit switch
         {
-            TenantCallerAdmitted => await ConfirmTenantAsync(project, database, binding, requestId, cancellationToken),
+            TenantCallerAdmitted => await ConfirmTenantAsync(project, database, binding, reachesLeftovers: true, requestId, cancellationToken),
             AccessDenied denied => denied,
         };
 
@@ -180,7 +180,7 @@ public sealed partial class RequestAuth
         string? requestId,
         CancellationToken cancellationToken)
     {
-        var confirmed = ConfirmTenantAsync(project, database, binding, requestId, cancellationToken);
+        var confirmed = ConfirmTenantAsync(project, database, binding, reachesLeftovers: key is { TenantAccess.IsAll: true, IsTenantToken: false }, requestId, cancellationToken);
         if (confirmed.IsCompletedSuccessfully)
         {
             return ValueTask.FromResult(FilterKeyTenant(key, confirmed.Result, requestId));
@@ -205,7 +205,11 @@ public sealed partial class RequestAuth
 
     private TenantAccessGranted Reached(AuthenticatedApiKey key, TenantAccessGranted granted)
     {
-        systemStore.RecordTenantReach(key, granted.Tenant);
+        if (granted.Tenant.Type.Length > 0)
+        {
+            systemStore.RecordTenantReach(key, granted.Tenant);
+        }
+
         return granted;
     }
 
@@ -272,6 +276,7 @@ public sealed partial class RequestAuth
         ProjectInfo project,
         DatabaseInfo database,
         TenantDatabaseBinding binding,
+        bool reachesLeftovers,
         string? requestId,
         CancellationToken cancellationToken)
     {
@@ -280,13 +285,14 @@ public sealed partial class RequestAuth
             return ValueTask.FromResult<TenantAccessOutcome>(new TenantAccessGranted(project, database, cached));
         }
 
-        return ConfirmTenantSlowAsync(project, database, binding, requestId, cancellationToken);
+        return ConfirmTenantSlowAsync(project, database, binding, reachesLeftovers, requestId, cancellationToken);
     }
 
     private async ValueTask<TenantAccessOutcome> ConfirmTenantSlowAsync(
         ProjectInfo project,
         DatabaseInfo database,
         TenantDatabaseBinding binding,
+        bool reachesLeftovers,
         string? requestId,
         CancellationToken cancellationToken)
     {
@@ -297,8 +303,12 @@ public sealed partial class RequestAuth
             TenantInfo found when string.Equals(found.ProjectId, project.Id, StringComparison.Ordinal) =>
                 new TenantAccessGranted(project, database, authCache.RememberTenant(found, epoch)),
             TenantInfo => TenantDatabaseHidden(database.Name, requestId),
+            SystemNotFound when reachesLeftovers => new TenantAccessGranted(project, database, DeletedTenant(project.Id, binding.TenantId)),
             SystemNotFound => TenantDatabaseHidden(database.Name, requestId),
             SystemStorageError s => new AccessDenied(StatusCodes.Status500InternalServerError, new ApiError("storage_error", SanitizeStorageDetail(s.Message), requestId)),
         };
     }
+
+    private static TenantInfo DeletedTenant(string projectId, string tenantId) =>
+        new(tenantId, projectId, string.Empty, string.Empty, string.Empty, new Dictionary<string, string>(), DateTimeOffset.UnixEpoch);
 }

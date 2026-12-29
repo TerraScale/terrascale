@@ -52,7 +52,7 @@ internal sealed class AppPersonalDatabases(
     private async ValueTask<AppLocationResult> LookupAsync(ProjectInfo project, AppKey key, string userId, bool write, CancellationToken ct) =>
         await provisioning.GetDatabaseAsync(project, new PersonalDatabaseQuery(key.Name, userId), ct) switch
         {
-            DatabaseInfo database when Owned(database, key, userId) => write
+            DatabaseInfo database when await OwnedAsync(database, key, userId, ct) => write
                 ? await ActivateAsync(database, ct)
                 : Locate(database),
             DatabaseInfo => Unavailable,
@@ -63,14 +63,14 @@ internal sealed class AppPersonalDatabases(
             SystemStorageError => HostingError.Storage(),
         };
 
-    private bool Owned(DatabaseInfo database, AppKey key, string userId) =>
+    private async ValueTask<bool> OwnedAsync(DatabaseInfo database, AppKey key, string userId, CancellationToken ct) =>
         database.ProjectId == key.ProjectId
         && !database.IsPlatform
         && !PlatformIdentity.IsProtectedDatabase(key.ProjectId, database.Name)
         && DatabaseRegions.AllowsRegion(database.Regions, config.Region)
         && TenantAccess.Verify(key.ProjectId, database) is VerifiedTenantBinding bound
-        && bound.Binding.TenantId == TenantIdentity.TenantId(key.ProjectId, TenancyRules.PersonType,
-            TenantIdentity.PersonalExternalId(key.Id, userId));
+        && await store.FindPersonalTenantAsync(key.ProjectId, TenantIdentity.PersonalExternalId(key.Id, userId), ct) is TenantInfo tenant
+        && bound.Binding.TenantId == tenant.Id;
 
     private static AppDatabaseLocation Locate(DatabaseInfo database) =>
         new(database.Id, SystemStore.ResolveEngineKey(database.ProjectId, database.Name));

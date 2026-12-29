@@ -5,7 +5,7 @@ using TerraScale.Server.Infrastructure;
 
 namespace TerraScale.Server.Features.Tenancy;
 
-public sealed class GetPersonalTenantEndpoint(RequestAuth auth, TenantCatalog catalog) : EndpointWithoutRequest<IResult>
+public sealed class GetPersonalTenantEndpoint(RequestAuth auth, SystemStore systemStore, TenantCatalog catalog) : EndpointWithoutRequest<IResult>
 {
     public override void Configure()
     {
@@ -35,12 +35,19 @@ public sealed class GetPersonalTenantEndpoint(RequestAuth auth, TenantCatalog ca
         var key = new AppKey(projectId, DatabaseAccess.RouteValue(HttpContext, "app"));
         var userId = DatabaseAccess.RouteValue(HttpContext, "userId");
         var externalId = TenantIdentity.PersonalExternalId(key.Id, userId);
-        var tenantId = TenantIdentity.TenantId(projectId, TenancyRules.PersonType, externalId);
-        return await catalog.GetTenantAsync(projectId, tenantId, cancellationToken) switch
+        return await systemStore.FindPersonalTenantAsync(projectId, externalId, cancellationToken) switch
+        {
+            TenantInfo found => await ReadAsync(projectId, found.Id, externalId, cancellationToken),
+            SystemNotFound => TenancyHttp.NotFound(new SystemNotFound("No personal tenant is available for this app user.")),
+            SystemStorageError error => TenancyHttp.Storage(error),
+        };
+    }
+
+    private async ValueTask<IResult> ReadAsync(string projectId, string tenantId, string externalId, CancellationToken cancellationToken) =>
+        await catalog.GetTenantAsync(projectId, tenantId, cancellationToken) switch
         {
             TenantInfo tenant when tenant.Type == TenancyRules.PersonType && tenant.ExternalId == externalId => TenancyHttp.Ok(tenant),
             TenantInfo or SystemNotFound => TenancyHttp.NotFound(new SystemNotFound("No personal tenant is available for this app user.")),
             SystemStorageError error => TenancyHttp.Storage(error),
         };
-    }
 }

@@ -33,13 +33,13 @@ public sealed partial class TenantAudit(DocumentEngine engine, RequestAuth auth,
         };
     }
 
-    public async ValueTask RecordAsync(
+    internal JsonElement Entry(
         string projectId,
         TenantAuditActor actor,
         string action,
         string targetType,
         string targetId,
-        IReadOnlyDictionary<string, string>? metadata = null)
+        IReadOnlyDictionary<string, string>? metadata)
     {
         ArgumentNullException.ThrowIfNull(actor);
         var values = new Dictionary<string, object?>
@@ -63,10 +63,21 @@ public sealed partial class TenantAudit(DocumentEngine engine, RequestAuth auth,
             values["ip_address"] = Bounded(ip, AuditStore.MaxLabelLength);
         }
 
+        return SystemDocuments.BuildJson(values);
+    }
+
+    public async ValueTask RecordAsync(
+        string projectId,
+        TenantAuditActor actor,
+        string action,
+        string targetType,
+        string targetId,
+        IReadOnlyDictionary<string, string>? metadata = null)
+    {
         var inserted = await engine.InsertDocumentAsync(
             SystemStore.SystemDb,
             AuditStore.Collection,
-            SystemDocuments.BuildJson(values),
+            Entry(projectId, actor, action, targetType, targetId, metadata),
             cancellationToken: CancellationToken.None);
         var failure = inserted switch
         {

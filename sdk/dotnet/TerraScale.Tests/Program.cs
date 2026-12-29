@@ -88,6 +88,17 @@ using (var refusing = new StandIn(_ => $"HTTP/1.1 401 Unauthorized\r\nContent-Ty
     Check(ended, "a watch with a refused key did not end");
 }
 
+const string remaining = """{"code":"tenant_has_databases","message":"This tenant still has 2 databases.","requestId":"r","databases":["tsdb_a","tsdb_b"]}""";
+using (var keeping = new StandIn(_ => $"HTTP/1.1 409 Conflict\r\nContent-Type: application/json\r\nContent-Length: {remaining.Length}\r\n\r\n{remaining}"))
+{
+    using var client = new TerraScaleClient(new Uri($"http://127.0.0.1:{keeping.Port}"), "secret");
+    var refused = await client.Tenancy("p").DeleteTenantAsync("t").ConfigureAwait(false);
+    Check(
+        refused is ApiFailure and Conflict { Code: ApiErrorCodes.TenantHasDatabases, Databases: ["tsdb_a", "tsdb_b"] },
+        "a refused tenant delete does not name the databases");
+    Check(keeping.Heads.TryDequeue(out var asked) && asked.StartsWith("DELETE /projects/p/tenants/t ", StringComparison.Ordinal), "a tenant delete used another address");
+}
+
 Console.WriteLine(failures == 0 ? "ok" : $"{failures} checks failed");
 return failures == 0 ? 0 : 1;
 

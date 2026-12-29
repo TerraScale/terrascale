@@ -38,7 +38,7 @@ public sealed partial class PersonalTenants(
 
     private sealed record ConsoleSettings(TenancySettings Settings);
 
-    private readonly union PresenceOutcome(bool, SystemStorageError);
+    private readonly union PresenceOutcome(PersonalTenantReady, SystemNotFound, SystemStorageError);
 
     private readonly union ConsoleSettingsOutcome(ConsoleSettings, PersonalTenantRetry);
 
@@ -248,12 +248,11 @@ public sealed partial class PersonalTenants(
             return new PersonalTenantSkipped("Personal databases are not enabled for this project.");
         }
 
-        var tenantId = TenantIdOf(signal);
-        var present = await PresentAsync(project.Id, tenantId, person.Databases ?? [], cancellationToken);
+        var present = await PresentAsync(project.Id, TenantIdentity.PersonalExternalId(signal.AppId, signal.UserId), person.Databases ?? [], cancellationToken);
         return present switch
         {
-            bool found when found => new PersonalTenantReady(tenantId),
-            bool => Map(await catalog.EnsurePersonalTenantAsync(
+            PersonalTenantReady ready => ready,
+            SystemNotFound => Map(await catalog.EnsurePersonalTenantAsync(
                 project,
                 signal.AppId,
                 signal.UserId,
@@ -266,38 +265,37 @@ public sealed partial class PersonalTenants(
 
     private async ValueTask<PresenceOutcome> PresentAsync(
         string projectId,
+        string externalId,
+        IReadOnlyList<TenantDatabaseSpec> specs,
+        CancellationToken cancellationToken) =>
+        await systemStore.FindTenantAsync(projectId, TenancyRules.PersonType, externalId, cancellationToken) switch
+        {
+            TenantInfo tenant => await DatabasesPresentAsync(projectId, tenant.Id, specs, cancellationToken),
+            SystemNotFound missing => missing,
+            SystemStorageError error => error,
+        };
+
+    private async ValueTask<PresenceOutcome> DatabasesPresentAsync(
+        string projectId,
         string tenantId,
         IReadOnlyList<TenantDatabaseSpec> specs,
         CancellationToken cancellationToken)
     {
-        var tenant = await systemStore.GetTenantAsync(projectId, tenantId, cancellationToken);
-        PresenceOutcome tenantPresent = tenant switch
-        {
-            TenantInfo => true,
-            SystemNotFound => false,
-            SystemStorageError error => error,
-        };
-        if (tenantPresent is not true)
-        {
-            return tenantPresent;
-        }
-
         foreach (var spec in specs)
         {
             var database = await systemStore.GetDatabaseByIdAsync(projectId, TenantIdentity.DatabaseId(projectId, tenantId, spec), cancellationToken);
-            PresenceOutcome databasePresent = database switch
+            switch (database)
             {
-                DatabaseInfo => true,
-                SystemNotFound => false,
-                SystemStorageError error => error,
-            };
-            if (databasePresent is not true)
-            {
-                return databasePresent;
+                case DatabaseInfo:
+                    break;
+                case SystemNotFound missing:
+                    return missing;
+                case SystemStorageError error:
+                    return error;
             }
         }
 
-        return true;
+        return new PersonalTenantReady(tenantId);
     }
 
     private async ValueTask<PersonalTenantEraseOutcome> EraseTenantAsync(string tenantId, CancellationToken cancellationToken)

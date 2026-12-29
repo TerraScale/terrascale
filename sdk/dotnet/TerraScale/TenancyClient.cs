@@ -83,6 +83,16 @@ public sealed partial class TenancyClient
             static body => body,
             cancellationToken);
 
+    public Task<DeleteTenantOutcome> DeleteTenantAsync(string tenantId, CancellationToken cancellationToken = default)
+    {
+        ArgumentException.ThrowIfNullOrEmpty(tenantId);
+        return _transport.DeleteAsync<DeletedResponse, DeleteTenantOutcome>(
+            TenantPath(tenantId),
+            SdkWireJsonContext.Default.DeletedResponse,
+            static body => body,
+            cancellationToken);
+    }
+
     public Task<EnsureTenantDatabaseOutcome> EnsureTenantDatabaseAsync(
         string tenantId,
         TenantDatabaseSpec spec,

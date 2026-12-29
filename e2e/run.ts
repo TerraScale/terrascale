@@ -31,6 +31,7 @@ import { retirementPhase } from "./src/phases/retirement.ts";
 import { ownershipTransferPhase } from "./src/phases/ownership-transfer.ts";
 import { rollingUpgradePhase } from "./src/phases/rolling-upgrade.ts";
 import { teamAuditPhase } from "./src/phases/team-audit.ts";
+import { tenantDeleteServersPhase } from "./src/phases/tenant-delete-servers.ts";
 import { tenantIsolationPhase } from "./src/phases/tenant-isolation.ts";
 import { tieringBackupsPhase } from "./src/phases/tiering-backups.ts";
 import { uploadBudgetPhase } from "./src/phases/upload-budget.ts";
@@ -70,6 +71,7 @@ const phases = {
   cache_purges: cachePurgesPhase,
   database_lifecycle: databaseLifecyclePhase,
   project_deletion: projectDeletionPhase,
+  tenant_delete: tenantDeleteServersPhase,
   retirement: retirementPhase,
   hot_rows: hotRowsPhase,
   upload_budget: uploadBudgetPhase,
@@ -89,7 +91,7 @@ const isPhase = (name: string): name is PhaseName => Object.hasOwn(phases, name)
 
 const isolatedLanes: readonly (readonly PhaseName[])[] = [
   ["replication", "bookmark_race", "sign_in_bookmarks", "database_lifecycle", "project_deletion", "usage_alerts", "rolling_upgrade", "cache_purges"],
-  ["retirement", "upload_budget", "slow_uploads", "app_payments", "hot_rows", "local_server", "large_transactions"],
+  ["retirement", "upload_budget", "slow_uploads", "app_payments", "hot_rows", "local_server", "large_transactions", "tenant_delete"],
 ];
 
 const phasesBesideTheLiveServer: readonly PhaseName[] = ["rolling_upgrade", "cache_purges"];

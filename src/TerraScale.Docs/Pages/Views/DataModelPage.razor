@@ -33,6 +33,27 @@
 <p>Retrying with the same project, type and external ID returns the same tenant. A different <code>displayName</code> renames it, and leaving <code>displayName</code> out keeps the name. Each reserved database counts once toward the project limit, including one waiting for its first write.</p>
 <p>Use the returned tenant ID in <code>GET /projects/{projectId}/database-directory?tenantId={tenantId}</code>. Filter by <code>environment</code> and <code>service</code>, then use the returned <code>database.name</code> as the database handle.</p>
 <p>The directory lists shared databases by default. Tenant filters require a project admin session or an API key with both <code>read</code> and <code>admin</code> scopes. Use <code>acrossTenants=true</code> instead of <code>tenantId</code> to browse tenant databases across the project. You can narrow results by logical name prefix, environment, service, template, version or setup state. Pass <code>nextCursor</code> as <code>cursor</code> with the same filters to continue.</p>
+<DocsHeadingAnchor Level="3" Id="delete-a-tenant" Text="Delete a tenant" />
+<div class="ts-callout ts-callout-danger">
+    <div class="ts-stack-xs">
+        <strong>There is no way back</strong>
+        <p>A deleted tenant cannot be restored, and neither can its deleted databases. Export what you still need first.</p>
+    </div>
+</div>
+<ol>
+    <li>Delete each of the tenant’s databases with <code>DELETE /projects/{projectId}/databases/{database}</code>.</li>
+    <li>Send <code>DELETE /projects/{projectId}/tenants/{tenantId}</code>. While the tenant still has databases, the answer is <code>409 tenant_has_databases</code> with their names in <code>databases</code> (at most 100), and nothing changes. This can also happen for a moment when the last database was deleted through another server: repeat the call.</li>
+</ol>
+<ul>
+    <li>API keys that reach only this tenant are revoked. Keys that list several tenants, or also reach project databases, stay and lose this one. Tenant tokens for it stop working. Other servers follow within moments.</li>
+    <li>Keys limited by tenant type or external ID prefix stay, because they also match tenants created later, including a new one with the same external ID.</li>
+    <li>App users keep their accounts and what they have in other tenants. An app user whose personal tenant was deleted gets a new, empty one at the next sign-in while <code>personalDatabases</code> is on.</li>
+    <li>The type and external ID are free at once. Creating the tenant again gives it a new ID, so an old key, token or stored ID never reaches the new tenant.</li>
+    <li>A repeated call answers <code>404 tenant_not_found</code>. After a lost answer, repeat the call and treat that code as deleted. Check the code, not only the status.</li>
+    <li>Do not rename a tenant while you delete it. <code>POST /projects/{projectId}/tenants</code> creates the tenant when it is missing, so a rename that arrives after the delete creates a new, empty tenant.</li>
+    <li>It needs a project admin session or an API key with <code>tenancy:manage</code> and <code>all</code> tenants. A key limited to chosen tenants gets <code>403 tenant_access_limited</code>.</li>
+</ul>
+<p>In rare cases, a server that was cut off can bring back a database of a tenant that is already deleted. It appears in the directory with <code>acrossTenants=true</code>, only project admins and keys for all tenants reach it, and deleting the old tenant ID answers <code>409</code> with its name until you delete it.</p>
 <DocsHeadingAnchor Level="3" Id="personal-database" Text="Open a hosted user’s personal database" />
 <p>Enable <code>personalDatabases</code> and configure the Person defaults. Sign-in can finish before setup does. Use the signed-in user’s ID and your app name on the backend to call <code>GET /projects/{projectId}/apps/{app}/users/{userId}/database</code>. The default is <code>main</code> in <code>production</code> for the <code>app</code> service. Pass <code>name</code>, <code>environment</code> and <code>service</code> to select another database.</p>
 <p>Use the returned database handle only for that user. For <code>personal_database_pending</code>, wait for the indicated retry interval. For <code>personal_databases_disabled</code> or <code>personal_database_blocked</code>, check the settings and available slots before retrying. A missing database should never fall back to shared data.</p>

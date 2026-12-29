@@ -8,6 +8,8 @@ namespace TerraScale.Server.Features.Tenancy;
 
 internal static class TenancyHttp
 {
+    private const int MaxNamesInMessage = 10;
+
     internal static string ProjectId(HttpContext context) => DatabaseAccess.RouteValue(context, "projectId");
 
     internal static string TenantId(HttpContext context) => DatabaseAccess.RouteValue(context, "tenantId");
@@ -19,6 +21,20 @@ internal static class TenancyHttp
 
     internal static IResult OutsideKeyTenants() =>
         RequestAuth.ErrorResult(StatusCodes.Status403Forbidden, "tenant_access_limited", "This API key cannot reach tenants of this type or external ID.");
+
+    internal static IResult DeleteNeedsAllTenants() =>
+        RequestAuth.ErrorResult(StatusCodes.Status403Forbidden, "tenant_access_limited", "Deleting a tenant needs an API key that reaches all tenants, or a project admin session.");
+
+    internal static IResult HasDatabases(TenantDatabaseNames remaining) =>
+        new ApiErrorResult(StatusCodes.Status409Conflict, "tenant_has_databases", HasDatabasesMessage(remaining), databases: remaining.Names);
+
+    private static string HasDatabasesMessage(TenantDatabaseNames remaining)
+    {
+        var count = remaining.Total.ToString(CultureInfo.InvariantCulture);
+        var named = Math.Min(remaining.Names.Count, MaxNamesInMessage);
+        var more = remaining.Total > named ? $" and {(remaining.Total - named).ToString(CultureInfo.InvariantCulture)} more" : string.Empty;
+        return $"This tenant still has {count} {(remaining.Total == 1 ? "database" : "databases")}: {string.Join(", ", remaining.Names.Take(named))}{more}. Nothing was deleted. Delete the databases first, then the tenant.";
+    }
 
     internal static IResult HiddenTenant(string tenantId) =>
         RequestAuth.ErrorResult(StatusCodes.Status404NotFound, "tenant_not_found", $"Tenant '{tenantId}' not found.");

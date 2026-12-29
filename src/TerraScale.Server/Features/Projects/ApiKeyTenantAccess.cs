@@ -76,6 +76,9 @@ public sealed record ApiKeyTenantAccess(
     public bool Matches(string tenantId, string type, string externalId) =>
         IsAll || (!IsNone && (Contains(TenantIds, tenantId) || Contains(Types, type) || HasPrefix(externalId)));
 
+    public bool MatchesName(string type, string externalId) =>
+        IsAll || (!IsNone && (Contains(Types, type) || HasPrefix(externalId)));
+
     public bool Within(ApiKeyTenantAccess outer)
     {
         ArgumentNullException.ThrowIfNull(outer);

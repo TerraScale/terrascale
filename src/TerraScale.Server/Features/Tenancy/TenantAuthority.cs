@@ -29,6 +29,7 @@ public sealed partial class TenantAuthority(
     public const string UnreachableCode = "tenancy_authority_unavailable";
     public const string MismatchCode = "tenancy_authority_mismatch";
     public const string SyncingCode = "tenancy_authority_syncing";
+    public const string UpdatingCode = "tenancy_authority_updating";
 
     public static readonly TimeSpan RetryAfter = TimeSpan.FromSeconds(5);
 
@@ -37,6 +38,9 @@ public sealed partial class TenantAuthority(
 
     private const string RetryMessage =
         "Tenant provisioning is briefly unavailable. Retry the same request in a few seconds; retries never reserve twice.";
+
+    private const string UpdatingMessage =
+        "Tenants cannot be deleted until the current TerraScale update has reached every server. Nothing was deleted. Retry in a few minutes.";
 
     public string LocalNode => replication.NodeId;
 
@@ -82,6 +86,9 @@ public sealed partial class TenantAuthority(
 
     public static TenancyAuthorityUnavailable Unreachable() =>
         new(UnreachableCode, RetryMessage, Retryable: true);
+
+    public static TenancyAuthorityUnavailable Updating() =>
+        new(UpdatingCode, UpdatingMessage, Retryable: true);
 
     public static TenancyAuthorityUnavailable Syncing() =>
         new(SyncingCode, RetryMessage, Retryable: true);

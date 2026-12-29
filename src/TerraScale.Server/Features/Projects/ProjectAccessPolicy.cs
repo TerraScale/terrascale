@@ -165,6 +165,7 @@ public static class ProjectAccessPolicy
         new(Get, "/tenants", Admin, ApiKeyScopes.TenancyManage),
         new(Post, "/tenants", Admin, ApiKeyScopes.TenancyManage),
         new(Get, "/tenants/{tenantId}", Admin, ApiKeyScopes.TenancyManage),
+        new(Delete, "/tenants/{tenantId}", Admin, ApiKeyScopes.TenancyManage),
         new(Post, "/tenants/{tenantId}/databases", Admin, ApiKeyScopes.TenancyManage),
         new(Get, "/database-directory", Viewer, ApiKeyScopes.DbRead),
         new(Get, "/schema-templates", Admin, ApiKeyScopes.TenancyManage),

@@ -12,6 +12,7 @@ public sealed class TenantAuthorityEndpoint(
     TenantAuthority authority,
     TenantCatalog catalog,
     TenantAuthorityDatabases databases,
+    TenantRemoval removal,
     TenantSchemaPublisher publisher,
     SystemStore systemStore,
     DocumentEngine engine,
@@ -58,7 +59,7 @@ public sealed class TenantAuthorityEndpoint(
         return project switch
         {
             ProjectInfo found => await AttachSystemOpsAsync(
-                await DispatchAsync(found, command, cancellationToken),
+                await DispatchAsync(found, command, fromNode, cancellationToken),
                 command,
                 fromNode,
                 cancellationToken),
@@ -117,7 +118,20 @@ public sealed class TenantAuthorityEndpoint(
         return lookup;
     }
 
-    private async ValueTask<TenantAuthorityReply> DispatchAsync(ProjectInfo project, TenantAuthorityCommand command, CancellationToken cancellationToken) =>
+    private async ValueTask<TenantRemovalOutcome> RemoveAsync(
+        ProjectInfo project,
+        string tenantId,
+        TenantAuditActor actor,
+        string fromNode,
+        CancellationToken cancellationToken)
+    {
+        var removed = await removal.ApplyAsync(project, tenantId, actor, cancellationToken);
+        return removed is TenantDatabaseNames && fromNode.Length > 0 && await coordinator.PullSystemFromPeerAsync(fromNode, cancellationToken)
+            ? await removal.ApplyAsync(project, tenantId, actor, cancellationToken)
+            : removed;
+    }
+
+    private async ValueTask<TenantAuthorityReply> DispatchAsync(ProjectInfo project, TenantAuthorityCommand command, string fromNode, CancellationToken cancellationToken) =>
         command switch
         {
             { Kind: TenantAuthorityKinds.Schema, Schema: { } schema } =>
@@ -125,11 +139,13 @@ public sealed class TenantAuthorityEndpoint(
             { Kind: TenantAuthorityKinds.Settings, Settings: { } settings } => TenantAuthorityReplies.From(
                 await catalog.ApplySettingsAsync(project, settings, command.Actor, cancellationToken)),
             { Kind: TenantAuthorityKinds.Tenant or TenantAuthorityKinds.Personal, Tenant: { } tenant } => TenantAuthorityReplies.From(
-                await catalog.ApplyEnsureAsync(project, command.Kind, tenant, command.Actor, command.PreferredRegion, cancellationToken)),
+                await catalog.ApplyEnsureAsync(project, command.Kind, tenant, command.TenantId, command.Actor, command.PreferredRegion, cancellationToken)),
             { Kind: TenantAuthorityKinds.TenantDatabase, TenantId: { Length: > 0 } tenantId, Database: { } spec } => TenantAuthorityReplies.From(
                 await catalog.ApplyTenantDatabaseAsync(project, tenantId, spec, command.Actor, command.PreferredRegion, cancellationToken)),
             { Kind: TenantAuthorityKinds.Database, DatabaseName: { Length: > 0 } name } => TenantAuthorityReplies.From(
                 await databases.ApplyAsync(project, name, command.Regions, command.Actor, command.PreferredRegion, cancellationToken)),
+            { Kind: TenantAuthorityKinds.TenantDelete, TenantId: { Length: > 0 } tenantId } => TenantAuthorityReplies.From(
+                await RemoveAsync(project, tenantId, command.Actor, fromNode, cancellationToken)),
             { } unknown => new TenantAuthorityReply(TenantAuthorityStatuses.Invalid, $"Unsupported tenancy command '{unknown.Kind}'."),
         };
 }

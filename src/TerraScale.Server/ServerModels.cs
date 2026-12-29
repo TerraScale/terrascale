@@ -9,7 +9,8 @@ public sealed record ApiError(
     string Code,
     string Message,
     string? RequestId = null,
-    [property: Description("In transactions: the operation that failed. Left out when no single operation is at fault.")] ApiErrorOperation? Operation = null);
+    [property: Description("In transactions: the operation that failed. Left out when no single operation is at fault.")] ApiErrorOperation? Operation = null,
+    [property: Description("When a tenant cannot be deleted: names of the databases it still has, at most 100. Otherwise left out.")] IReadOnlyList<string>? Databases = null);
 
 public sealed record ApiErrorOperation(
     [property: Description("Position in operations, from 0.")] int Index,

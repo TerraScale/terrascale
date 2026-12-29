@@ -299,6 +299,23 @@ export async function appsPhase(ctx: Context, step: Step, starter = prepareStart
         equal(other.body, "empty", "the second user cannot see the first user's note");
         equal((await mine(secondUser, "POST")).body, "saved", "the same document id is available to another user");
         equal((await mine(firstUser)).body, "found", "the first user still sees their note");
+        const removedPerson = str((await people()).find((id) => !person.includes(id)), "the second user's tenant");
+        for (const db of await directoryOf(http, a.id, removedPerson, token)) {
+          expectJson(await http.delete(`/projects/${a.id}/databases/${str(db["name"], "personal database")}`, { token }), 200, "delete the second user's database");
+        }
+        expectJson(await http.delete(`/projects/${a.id}/tenants/${removedPerson}`, { token }), 200, "delete the second user's tenant");
+        ok((await mine(secondUser)).status !== 200, "a deleted personal tenant answers nothing");
+        const returned = await signIn("login", member.replace("member-", "other-"));
+        const renewBy = Date.now() + 5000;
+        let renewed = await mine(returned);
+        while (renewed.status === 503 && Date.now() < renewBy) {
+          await new Promise((resolve) => setTimeout(resolve, 50));
+          renewed = await mine(returned);
+        }
+        equal(renewed.body, "empty", "the account stays and starts with an empty personal database");
+        equal((await mine(returned, "POST")).body, "saved", "the new personal database can be written");
+        ok(!(await people()).includes(removedPerson) && (await people()).length === 2, "the personal tenant has a new ID");
+        equal((await mine(firstUser)).body, "found", "the first user keeps their note");
         const rejected = expectJson(await deploy(component.subarray(0, 8)), 400, "deploy truncated starter");
         equal(rejected["code"], "invalid_app", "rejected release");
         equal(await results(), { coffee: 1, tea: 0, total: 1 }, "retained poll results");

@@ -12,6 +12,7 @@ public static class TenantAuthorityKinds
     public const string Personal = "personal";
     public const string TenantDatabase = "tenant_database";
     public const string Database = "database";
+    public const string TenantDelete = "tenant_delete";
 }
 
 public static class TenantAuthorityStatuses
@@ -25,6 +26,7 @@ public static class TenantAuthorityStatuses
     public const string LimitExceeded = "limit_exceeded";
     public const string Storage = "storage";
     public const string Unavailable = "unavailable";
+    public const string HasDatabases = "has_databases";
 }
 
 public sealed record TenantAuthorityCommand(
@@ -57,6 +59,8 @@ public sealed record TenantAuthorityReply(
     TenantAuthorityLimit? Limit = null,
     SchemaTemplateInfo? Schema = null)
 {
+    public TenantDatabaseNames? Remaining { get; init; }
+
     public IReadOnlyList<OpLogEntry>? SystemOps { get; init; }
 
     public bool? SystemHasMore { get; init; }
@@ -151,6 +155,28 @@ public static class TenantAuthorityReplies
             PlanLimitExceeded exceeded => Limit(exceeded),
             SystemStorageError error => Storage(error),
             TenancyAuthorityUnavailable unavailable => Unavailable(unavailable),
+        };
+
+    public static TenantAuthorityReply From(TenantRemovalOutcome outcome) =>
+        outcome switch
+        {
+            TenantRemoved => new TenantAuthorityReply(TenantAuthorityStatuses.Ok),
+            TenantDatabaseNames remaining => new TenantAuthorityReply(TenantAuthorityStatuses.HasDatabases) { Remaining = remaining },
+            SystemNotFound notFound => new TenantAuthorityReply(TenantAuthorityStatuses.NotFound, notFound.Message),
+            SystemStorageError error => Storage(error),
+            TenancyAuthorityUnavailable unavailable => Unavailable(unavailable),
+        };
+
+    public static TenantRemovalOutcome ToRemoval(TenantAuthorityReply reply, string tenantId) =>
+        reply.Status switch
+        {
+            TenantAuthorityStatuses.Ok => new TenantRemoved(tenantId),
+            TenantAuthorityStatuses.HasDatabases when reply.Remaining is { } remaining => remaining,
+            TenantAuthorityStatuses.NotFound => new SystemNotFound(Text(reply)),
+            TenantAuthorityStatuses.Storage => new SystemStorageError(Text(reply)),
+            TenantAuthorityStatuses.Unavailable => ToUnavailable(reply),
+            TenantAuthorityStatuses.Invalid => TenantAuthority.Updating(),
+            var unexpected => Malformed(unexpected),
         };
 
     public static TenantAuthorityReply Unavailable(TenancyAuthorityUnavailable unavailable) =>

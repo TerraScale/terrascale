@@ -26,7 +26,7 @@ public static class PlatformGuards
         if (!IsProtectedStore(db)
             || !(string.Equals(collection, AuthLedgerCollection, StringComparison.Ordinal)
                 || string.Equals(collection, PlatformStorage.LayoutCollection, StringComparison.Ordinal)
-                || collection is SystemStore.TenantsCol or SystemStore.TenancySettingsCol
+                || collection is SystemStore.TenantsCol or SystemStore.TenancySettingsCol or SystemStore.UsedTenantIdsCol
                     or Tenancy.PersonalTenantJobs.JobsCollection or Tenancy.PersonalTenantJobs.ProgressCollection
                     or SchemaVersions.SchemaTemplateStore.TemplatesCollection or SchemaVersions.SchemaTemplateStore.RolloutsCollection
                     or DashboardPreferences.DashboardPreferencesSchema.ViewsCollection or DashboardPreferences.DashboardPreferencesSchema.DefaultsCollection

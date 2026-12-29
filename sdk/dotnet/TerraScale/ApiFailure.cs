@@ -37,6 +37,8 @@ public readonly record struct NotFound(string Code, string Message, string? Requ
 
 public readonly record struct Conflict(string Code, string Message, string? RequestId = null, int StatusCode = 409)
 {
+    public IReadOnlyList<string>? Databases { get; init; }
+
     public int? RetryAfterSeconds { get; init; }
 
     public string? Region { get; init; }
@@ -127,6 +129,9 @@ public static class ApiErrorCodes
     public const string KeyNotFound = "key_not_found";
     public const string OAuthClientNotFound = "oauth_client_not_found";
     public const string DatabaseNotFound = "database_not_found";
+    public const string TenantNotFound = "tenant_not_found";
+    public const string TenantHasDatabases = "tenant_has_databases";
+    public const string TenantAccessLimited = "tenant_access_limited";
     public const string CollectionNotFound = "collection_not_found";
     public const string CollectionExists = "collection_exists";
     public const string DocumentNotFound = "document_not_found";
@@ -453,14 +458,15 @@ public static class ApiFailureExtensions
         int? retryAfterSeconds,
         bool idempotent,
         string? region,
-        IReadOnlyList<string>? failover) => status switch
+        IReadOnlyList<string>? failover,
+        IReadOnlyList<string>? databases = null) => status switch
     {
         400 or 422 => new ValidationFailed(code, message, requestId, status) { Region = region, Failover = failover },
         401 => new Unauthorized(code, message, requestId) { Region = region, Failover = failover },
         402 => new PlanLimitExceeded(code, message, requestId) { Region = region, Failover = failover },
         403 => new Forbidden(code, message, requestId) { Region = region, Failover = failover },
         404 => new NotFound(code, message, requestId) { Region = region, Failover = failover },
-        409 or 412 => new Conflict(code, message, requestId, status) { RetryAfterSeconds = retryAfterSeconds, Region = region, Failover = failover },
+        409 or 412 => new Conflict(code, message, requestId, status) { RetryAfterSeconds = retryAfterSeconds, Region = region, Failover = failover, Databases = databases },
         413 => new PayloadTooLarge(code, message, requestId) { Region = region, Failover = failover },
         429 => new RateLimited(code, message, retryAfterSeconds, requestId) { Region = region, Failover = failover },
         503 => new ServiceUnavailable(code, message, retryAfterSeconds, requestId, !idempotent && !NeverRetryable(code) && !NotStarted(code)) { Region = region, Failover = failover },

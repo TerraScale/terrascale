@@ -246,7 +246,7 @@
 </ApiParameterTable>
 <ul>
     <li><code>projectDatabases</code> (default <code>true</code>) controls databases that belong to no tenant. A key with <code>false</code> cannot list, create or reach them (<code>403 project_databases_denied</code>), and cannot read project-wide events or create project-wide webhooks.</li>
-    <li>Project-wide tenancy routes (settings, templates, rollouts, issues and resolving users) need <code>tenancy:manage</code> and <code>all</code> tenants. A key with chosen tenants can list, read, create and provision only the tenants it matches. Deleting a tenant database needs <code>tenancy:manage</code>.</li>
+    <li>Project-wide tenancy routes (settings, templates, rollouts, issues and resolving users) need <code>tenancy:manage</code> and <code>all</code> tenants. A key with chosen tenants can list, read, create and provision only the tenants it matches. Deleting a tenant database needs <code>tenancy:manage</code>. <DocsLink Href="/docs/data-model#delete-a-tenant">Deleting a tenant</DocsLink> needs <code>tenancy:manage</code> and <code>all</code> tenants.</li>
     <li>Keys created before tenant access existed show <code>"derived": true</code> and keep exactly their old reach: <code>all</code> with <code>tenancy:manage</code>, otherwise <code>none</code>. Narrow one with <code>PATCH</code>; the change applies to the next request.</li>
     <li>A key can never grant more than it has: tenant tokens carry at most the key's own scopes and tenants, and only owners and admins with a session can create or change keys.</li>
     <li>Webhooks bound to a tenant database are visible and editable only by keys that reach that tenant.</li>
@@ -378,7 +378,7 @@
     <tr><td>Collections and schema</td><td><code>collection.created</code>, <code>collection.deleted</code>, <code>field.added</code>, <code>field.dropped</code>, <code>relation.added</code>, <code>relation.dropped</code>, <code>index.created</code>, <code>index.dropped</code></td></tr>
     <tr><td>Feature gates and sign-in page</td><td><code>feature.set</code>, <code>feature.deleted</code>, <code>auth_page.updated</code>, <code>auth_page.reset</code></td></tr>
     <tr><td>Apps</td><td><code>app.deployed</code>, <code>app.invoked</code>, <code>app.rolled_back</code>, <code>app.deleted</code></td></tr>
-    <tr><td>Tenancy and tenants</td><td><code>tenancy.updated</code>, <code>tenant.created</code>, <code>tenant.renamed</code>, <code>tenant_database.reserved</code>, <code>schema.published</code>, <code>schema.rollout</code></td></tr>
+    <tr><td>Tenancy and tenants</td><td><code>tenancy.updated</code>, <code>tenant.created</code>, <code>tenant.renamed</code>, <code>tenant.deleted</code>, <code>tenant_database.reserved</code>, <code>schema.published</code>, <code>schema.rollout</code></td></tr>
 </ApiParameterTable>
 
 <DocsHeadingAnchor Level="2" Id="oauth-oidc" Text="OAuth / OIDC" />

@@ -27,6 +27,11 @@ public readonly union GetTenantOutcome(TenantInfo, ApiFailure) : ISdkOutcome<Get
     static GetTenantOutcome ISdkOutcome<GetTenantOutcome>.FromFailure(ApiFailure failure) => failure;
 }
 
+public readonly union DeleteTenantOutcome(DeletedResponse, ApiFailure) : ISdkOutcome<DeleteTenantOutcome>
+{
+    static DeleteTenantOutcome ISdkOutcome<DeleteTenantOutcome>.FromFailure(ApiFailure failure) => failure;
+}
+
 public readonly union EnsureTenantDatabaseOutcome(DatabaseInfo, ApiFailure) : ISdkOutcome<EnsureTenantDatabaseOutcome>
 {
     static EnsureTenantDatabaseOutcome ISdkOutcome<EnsureTenantDatabaseOutcome>.FromFailure(ApiFailure failure) => failure;

@@ -10,6 +10,8 @@ internal static class TenantIdentity
     internal static string TenantId(string projectId, string type, string externalId) =>
         Digest("tenant", projectId, type, externalId);
 
+    internal static string LaterTenantId() => RandomNumberGenerator.GetHexString(32, lowercase: true);
+
     internal static string DatabaseId(string projectId, string tenantId, TenantDatabaseSpec spec) =>
         Digest("database", projectId, tenantId, spec.Environment, spec.Service, spec.Name);
 

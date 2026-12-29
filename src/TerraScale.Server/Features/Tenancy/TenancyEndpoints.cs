@@ -144,24 +144,42 @@ public sealed class EnsureTenantEndpoint(RequestAuth auth, TenantCatalog catalog
         return access switch
         {
             AccessDenied denied => TenancyHttp.Denied(denied),
-            AuthorizedProjectAccess granted when await TenancyHttp.LimitedAccessAsync(auth, HttpContext, cancellationToken) is { } limited
-                && !limited.Matches(TenantIdentity.TenantId(granted.Project.Id, tenant.Type, tenant.ExternalId), tenant.Type, tenant.ExternalId) =>
-                TenancyHttp.OutsideKeyTenants(),
-            AuthorizedProjectAccess granted => TenancyHttp.PlatformProtected(granted.Project) ?? await catalog.EnsureTenantAsync(
-                    granted.Project,
-                    tenant,
-                    await audit.ActorAsync(HttpContext, cancellationToken),
-                    cancellationToken) switch
+            AuthorizedProjectAccess granted => await EnsureAsync(granted, tenant, cancellationToken),
+        };
+    }
+
+    private async ValueTask<IResult> EnsureAsync(AuthorizedProjectAccess granted, EnsureTenantRequest tenant, CancellationToken cancellationToken)
+    {
+        string? requiredTenantId = null;
+        if (await TenancyHttp.LimitedAccessAsync(auth, HttpContext, cancellationToken) is { } limited && !limited.MatchesName(tenant.Type, tenant.ExternalId))
+        {
+            switch (await catalog.TenantIdForAsync(granted.Project.Id, tenant, cancellationToken))
             {
-                TenantProvisioned provisioned => TenancyHttp.Ok(provisioned.Tenant),
-                TenancyNotEnabled notEnabled => TenancyHttp.NotEnabled(notEnabled),
-                SystemValidation invalid => TenancyHttp.Invalid(invalid),
-                SystemConflict conflict => TenancyHttp.Conflict(conflict),
-                TenancyFeatureDisabled => TenancyHttp.FeatureDisabled(),
-                PlanLimitExceeded exceeded => TenancyHttp.LimitExceeded(exceeded),
-                SystemStorageError error => TenancyHttp.Storage(error),
-                TenancyAuthorityUnavailable unavailable => TenancyHttp.AuthorityUnavailable(unavailable),
-            },
+                case string id when limited.Matches(id, tenant.Type, tenant.ExternalId):
+                    requiredTenantId = id;
+                    break;
+                case string:
+                    return TenancyHttp.OutsideKeyTenants();
+                case SystemStorageError error:
+                    return TenancyHttp.Storage(error);
+            }
+        }
+
+        return TenancyHttp.PlatformProtected(granted.Project) ?? await catalog.EnsureTenantAsync(
+                granted.Project,
+                tenant,
+                requiredTenantId,
+                await audit.ActorAsync(HttpContext, cancellationToken),
+                cancellationToken) switch
+        {
+            TenantProvisioned provisioned => TenancyHttp.Ok(provisioned.Tenant),
+            TenancyNotEnabled notEnabled => TenancyHttp.NotEnabled(notEnabled),
+            SystemValidation invalid => TenancyHttp.Invalid(invalid),
+            SystemConflict conflict => TenancyHttp.Conflict(conflict),
+            TenancyFeatureDisabled => TenancyHttp.FeatureDisabled(),
+            PlanLimitExceeded exceeded => TenancyHttp.LimitExceeded(exceeded),
+            SystemStorageError error => TenancyHttp.Storage(error),
+            TenancyAuthorityUnavailable unavailable => TenancyHttp.AuthorityUnavailable(unavailable),
         };
     }
 }

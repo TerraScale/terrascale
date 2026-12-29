@@ -217,6 +217,7 @@ public static partial class ServicesExtension
             services.AddSingleton<TenantAuthorityClient>();
             services.AddSingleton<TenantAuthorityDatabases>();
             services.AddSingleton<TenantAudit>();
+            services.AddSingleton<TenantRemoval>();
             services.AddSingleton<TenantSchemaPublisher>();
             services.AddServerInitializer<TenantCatalog>();
             services.AddServerInitializer<PersonalTenantJobs>();

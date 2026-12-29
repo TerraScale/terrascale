@@ -59,6 +59,7 @@ public sealed class TenantCatalog(
         Reserved,
         SystemValidation,
         SystemConflict,
+        SystemNotFound,
         TenancyFeatureDisabled,
         PlanLimitExceeded,
         SystemStorageError);
@@ -109,6 +110,14 @@ public sealed class TenantCatalog(
     public ValueTask<TenantLookupOutcome> GetTenantAsync(string projectId, string tenantId, CancellationToken cancellationToken) =>
         systemStore.GetTenantAsync(projectId, tenantId, includeDatabaseCount: true, cancellationToken);
 
+    internal async ValueTask<TenantIdOutcome> TenantIdForAsync(string projectId, EnsureTenantRequest request, CancellationToken cancellationToken) =>
+        await systemStore.FindTenantAsync(projectId, request.Type, request.ExternalId, cancellationToken) switch
+        {
+            TenantInfo tenant => tenant.Id,
+            SystemNotFound => await systemStore.NewTenantIdAsync(projectId, request.Type, request.ExternalId, cancellationToken),
+            SystemStorageError error => error,
+        };
+
     public ValueTask<TenantListOutcome> ListTenantsAsync(string projectId, TenantDirectoryQuery query, CancellationToken cancellationToken) =>
         ListTenantsAsync(projectId, query, platformOwnerUserId: null, cancellationToken);
 
@@ -127,11 +136,12 @@ public sealed class TenantCatalog(
     }
 
     public async ValueTask<TenantEnsureOutcome> EnsureTenantAsync(ProjectInfo project, EnsureTenantRequest request, CancellationToken cancellationToken) =>
-        TenantAuthorityReplies.ToPublic(await EnsureTenantAsync(project, request, TenantAuditActor.System, cancellationToken));
+        TenantAuthorityReplies.ToPublic(await EnsureTenantAsync(project, request, requiredTenantId: null, TenantAuditActor.System, cancellationToken));
 
     public async ValueTask<TenantEnsureRoutedOutcome> EnsureTenantAsync(
         ProjectInfo project,
         EnsureTenantRequest request,
+        string? requiredTenantId,
         TenantAuditActor actor,
         CancellationToken cancellationToken)
     {
@@ -139,7 +149,7 @@ public sealed class TenantCatalog(
         return settings switch
         {
             TenancySettings { Types.Count: 0 } => new TenancyNotEnabled("Tenancy is not enabled for this project."),
-            TenancySettings => await RouteEnsureAsync(project, TenantAuthorityKinds.Tenant, request, actor, cancellationToken),
+            TenancySettings => await RouteEnsureAsync(project, TenantAuthorityKinds.Tenant, request, requiredTenantId, actor, cancellationToken),
             SystemStorageError error => error,
         };
     }
@@ -158,7 +168,7 @@ public sealed class TenantCatalog(
         {
             TenancySettings { PersonalDatabases: false } => new TenancyNotEnabled("Personal databases are not enabled for this project."),
             TenancySettings => TenantAuthorityReplies.ToPublic(
-                await RouteEnsureAsync(project, TenantAuthorityKinds.Personal, request, TenantAuditActor.System, cancellationToken)),
+                await RouteEnsureAsync(project, TenantAuthorityKinds.Personal, request, requiredTenantId: null, TenantAuditActor.System, cancellationToken)),
             SystemStorageError error => error,
         };
     }
@@ -219,6 +229,7 @@ public sealed class TenantCatalog(
         ProjectInfo project,
         string kind,
         EnsureTenantRequest request,
+        string? requiredTenantId,
         TenantAuditActor actor,
         string preferredRegion,
         CancellationToken cancellationToken)
@@ -230,7 +241,7 @@ public sealed class TenantCatalog(
             TenancySettings { PersonalDatabases: false } when personal =>
                 new TenancyNotEnabled("Personal databases are not enabled for this project."),
             TenancySettings { Types.Count: 0 } => new TenancyNotEnabled("Tenancy is not enabled for this project."),
-            TenancySettings configured => await EnsureConfiguredAsync(project, configured, request, renames: !personal, actor, preferredRegion, cancellationToken),
+            TenancySettings configured => await EnsureConfiguredAsync(project, configured, request, requiredTenantId, renames: !personal, actor, preferredRegion, cancellationToken),
             SystemStorageError error => error,
         };
     }
@@ -260,14 +271,15 @@ public sealed class TenantCatalog(
         ProjectInfo project,
         string kind,
         EnsureTenantRequest request,
+        string? requiredTenantId,
         TenantAuditActor actor,
         CancellationToken cancellationToken) =>
         authority.Resolve() switch
         {
-            TenantAuthorityLocal => await ApplyEnsureAsync(project, kind, request, actor, config.Region, cancellationToken),
+            TenantAuthorityLocal => await ApplyEnsureAsync(project, kind, request, requiredTenantId, actor, config.Region, cancellationToken),
             TenantAuthorityRemote remote => await authorityClient.SendAsync(
                     remote.Peer,
-                    Command(kind, project, remote.Peer.Node, actor) with { Tenant = request },
+                    Command(kind, project, remote.Peer.Node, actor) with { Tenant = request, TenantId = requiredTenantId },
                     cancellationToken) switch
                 {
                     TenantAuthorityReply reply => TenantAuthorityReplies.ToEnsure(reply),
@@ -287,7 +299,7 @@ public sealed class TenantCatalog(
         string preferredRegion,
         CancellationToken cancellationToken)
     {
-        var reserved = await ReserveAsync(project, tenant.Id, tenant.Type, null, renames: false, [spec], actor, preferredRegion, cancellationToken);
+        var reserved = await ReserveAsync(project, tenant.Id, tenant.Type, null, requiredTenantId: null, renames: false, [spec], actor, preferredRegion, cancellationToken);
         return reserved switch
         {
             Reserved { Databases: [var database] } when MatchesPin(database, spec) => database,
@@ -296,6 +308,7 @@ public sealed class TenantCatalog(
             Reserved => new SystemStorageError("Tenant database reservation returned an unexpected result."),
             SystemValidation invalid => invalid,
             SystemConflict conflict => conflict,
+            SystemNotFound notFound => notFound,
             TenancyFeatureDisabled disabled => disabled,
             PlanLimitExceeded exceeded => exceeded,
             SystemStorageError error => error,
@@ -306,6 +319,7 @@ public sealed class TenantCatalog(
         ProjectInfo project,
         TenancySettings settings,
         EnsureTenantRequest request,
+        string? requiredTenantId,
         bool renames,
         TenantAuditActor actor,
         string preferredRegion,
@@ -315,13 +329,14 @@ public sealed class TenantCatalog(
         return normalized switch
         {
             SystemValidation invalid => invalid,
-            NormalizedTenant tenant => await ProvisionTenantAsync(project, tenant, renames, actor, preferredRegion, cancellationToken),
+            NormalizedTenant tenant => await ProvisionTenantAsync(project, tenant, requiredTenantId, renames, actor, preferredRegion, cancellationToken),
         };
     }
 
     private async ValueTask<TenantEnsureRoutedOutcome> ProvisionTenantAsync(
         ProjectInfo project,
         NormalizedTenant tenant,
+        string? requiredTenantId,
         bool renames,
         TenantAuditActor actor,
         string preferredRegion,
@@ -332,6 +347,7 @@ public sealed class TenantCatalog(
             tenant.Record.Id,
             tenant.Type.Key,
             tenant.Record,
+            requiredTenantId,
             renames,
             tenant.Type.Databases ?? [],
             actor,
@@ -343,6 +359,7 @@ public sealed class TenantCatalog(
             Reserved => new SystemStorageError("Tenant reservation returned no tenant."),
             SystemValidation invalid => invalid,
             SystemConflict conflict => conflict,
+            SystemNotFound notFound => new SystemStorageError(notFound.Message),
             TenancyFeatureDisabled disabled => disabled,
             PlanLimitExceeded exceeded => exceeded,
             SystemStorageError error => error,
@@ -354,6 +371,7 @@ public sealed class TenantCatalog(
         string tenantId,
         string tenantType,
         TenantRecord? candidate,
+        string? requiredTenantId,
         bool renames,
         IReadOnlyList<TenantDatabaseSpec> specs,
         TenantAuditActor actor,
@@ -366,14 +384,42 @@ public sealed class TenantCatalog(
         TenantInfo? existingTenant = null;
         if (candidate is { } wanted)
         {
-            var lookup = await systemStore.GetTenantAsync(project.Id, wanted.Id, cancellationToken);
+            var lookup = await systemStore.FindTenantAsync(project.Id, wanted.Type, wanted.ExternalId, cancellationToken);
             switch (lookup)
             {
                 case TenantInfo found:
                     existingTenant = found;
+                    tenantId = found.Id;
                     break;
                 case SystemNotFound:
+                    switch (await systemStore.NewTenantIdAsync(project.Id, wanted.Type, wanted.ExternalId, cancellationToken))
+                    {
+                        case string unused:
+                            tenantId = unused;
+                            candidate = wanted with { Id = unused };
+                            break;
+                        case SystemStorageError error:
+                            return error;
+                    }
+
                     break;
+                case SystemStorageError error:
+                    return error;
+            }
+
+            if (requiredTenantId is { } required && !string.Equals(required, tenantId, StringComparison.Ordinal))
+            {
+                return new SystemConflict("The tenant this API key reaches was deleted. The key cannot create a new one.");
+            }
+        }
+        else
+        {
+            switch (await systemStore.GetTenantAsync(project.Id, tenantId, cancellationToken))
+            {
+                case TenantInfo:
+                    break;
+                case SystemNotFound notFound:
+                    return notFound;
                 case SystemStorageError error:
                     return error;
             }

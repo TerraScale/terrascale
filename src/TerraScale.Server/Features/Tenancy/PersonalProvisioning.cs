@@ -126,7 +126,7 @@ public sealed class PersonalProvisioning(
         {
             TenancySettings current => Match(current, requested) switch
             {
-                TenantDatabaseSpec spec => await ResolveAsync(project.Id, TenantIdOf(project.Id, query), spec, cancellationToken),
+                TenantDatabaseSpec spec => await FindInTenantAsync(project.Id, PersonalExternalIdOf(project.Id, query), spec, cancellationToken),
                 PersonalDatabasesDisabled disabled => disabled,
                 SystemNotFound notFound => notFound,
             },
@@ -134,7 +134,18 @@ public sealed class PersonalProvisioning(
         };
     }
 
-    private async ValueTask<PersonalDatabaseLookup> ResolveAsync(string projectId, string tenantId, TenantDatabaseSpec spec, CancellationToken cancellationToken)
+    private async ValueTask<PersonalDatabaseLookup> FindInTenantAsync(string projectId, string externalId, TenantDatabaseSpec spec, CancellationToken cancellationToken)
+    {
+        var jobId = TenantIdentity.TenantId(projectId, TenancyRules.PersonType, externalId);
+        return await systemStore.FindPersonalTenantAsync(projectId, externalId, cancellationToken) switch
+        {
+            TenantInfo tenant => await ResolveAsync(projectId, tenant.Id, jobId, spec, cancellationToken),
+            SystemNotFound => await PendingAsync(projectId, jobId, cancellationToken),
+            SystemStorageError error => error,
+        };
+    }
+
+    private async ValueTask<PersonalDatabaseLookup> ResolveAsync(string projectId, string tenantId, string jobId, TenantDatabaseSpec spec, CancellationToken cancellationToken)
     {
         var database = await systemStore.GetDatabaseByIdAsync(projectId, TenantIdentity.DatabaseId(projectId, tenantId, spec), cancellationToken);
         return database switch
@@ -145,14 +156,14 @@ public sealed class PersonalProvisioning(
                 VerifiedTenantBinding or OrdinaryDatabaseBinding or TenantBindingMismatch =>
                     new SystemStorageError("The personal database binding does not match its tenant."),
             },
-            SystemNotFound => await PendingAsync(projectId, tenantId, cancellationToken),
+            SystemNotFound => await PendingAsync(projectId, jobId, cancellationToken),
             SystemStorageError error => error,
         };
     }
 
-    private async ValueTask<PersonalDatabaseLookup> PendingAsync(string projectId, string tenantId, CancellationToken cancellationToken)
+    private async ValueTask<PersonalDatabaseLookup> PendingAsync(string projectId, string jobId, CancellationToken cancellationToken)
     {
-        var job = await jobs.GetAsync(tenantId, cancellationToken);
+        var job = await jobs.GetAsync(jobId, cancellationToken);
         return job switch
         {
             PersonalTenantJob found when !string.Equals(found.Signal.ProjectId, projectId, StringComparison.Ordinal) =>
@@ -193,13 +204,13 @@ public sealed class PersonalProvisioning(
             : new SystemNotFound("No personal database with this name, environment and service is configured.");
     }
 
-    private static string TenantIdOf(string projectId, PersonalDatabaseQuery query)
+    private static string PersonalExternalIdOf(string projectId, PersonalDatabaseQuery query)
     {
         var appId = PlatformIdentity.IsPlatformProject(projectId)
             && string.Equals(query.App, DashboardPreferencesSchema.ConsoleAppId, StringComparison.Ordinal)
                 ? DashboardPreferencesSchema.ConsoleAppId
                 : new AppKey(projectId, query.App).Id;
-        return TenantIdentity.TenantId(projectId, TenancyRules.PersonType, TenantIdentity.PersonalExternalId(appId, query.UserId));
+        return TenantIdentity.PersonalExternalId(appId, query.UserId);
     }
 
     private static ProvisioningIssue ToIssue(PersonalTenantJob job) =>

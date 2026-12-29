@@ -16,7 +16,8 @@ internal sealed record SdkErrorBody(
     string? Detail,
     string? RequestId,
     [property: JsonPropertyName("error")] JsonElement? Error = null,
-    [property: JsonPropertyName("error_description")] string? ErrorDescription = null)
+    [property: JsonPropertyName("error_description")] string? ErrorDescription = null,
+    IReadOnlyList<string>? Databases = null)
 {
     public string? OAuthCode => Error is { ValueKind: JsonValueKind.String } code ? code.GetString() : null;
 
@@ -346,6 +347,7 @@ internal sealed partial class SdkTransport(
         string code;
         string message;
         string? requestId;
+        IReadOnlyList<string>? databases;
         try
         {
             var total = await ReadErrorBytesAsync(response, buffer, MaxErrorBodyBytes, deadline, cancellationToken).ConfigureAwait(false);
@@ -355,13 +357,14 @@ internal sealed partial class SdkTransport(
             message = FirstText(body?.Message, body?.NestedMessage, body?.ErrorDescription, body?.Detail, body?.Title, response.ReasonPhrase)
                 ?? (PlainText(span) is { } plain ? plain : string.Create(CultureInfo.InvariantCulture, $"HTTP {status}"));
             requestId = FirstText(body?.RequestId, RequestIdOf(response));
+            databases = body?.Databases;
         }
         finally
         {
             ArrayPool<byte>.Shared.Return(buffer);
         }
         var retryAfter = RetryAfter(response) is { } after ? (int?)Math.Ceiling(after.TotalSeconds) : null;
-        return ApiFailureExtensions.FromStatus(status, code, message, requestId, retryAfter, call.Idempotent, RegionOf(response), FailoverOf(response));
+        return ApiFailureExtensions.FromStatus(status, code, message, requestId, retryAfter, call.Idempotent, RegionOf(response), FailoverOf(response), databases);
     }
 
     private static string? RegionOf(HttpResponseMessage response) =>

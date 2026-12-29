@@ -161,6 +161,15 @@ internal static partial class SdkDotnetSnippets
         }
         """;
 
+    public const string TenancyDelete = """
+        Console.WriteLine(await tenancy.DeleteTenantAsync(tenantId) switch
+        {
+            DeletedResponse => "Deleted.",
+            ApiFailure failure when failure.Code == ApiErrorCodes.TenantNotFound => "Already deleted.",
+            ApiFailure failure => $"{failure.Code}: {failure.Message}",
+        });
+        """;
+
     public const string ProvisioningIssues = """
         var issues = await tenancy.ListProvisioningIssuesAsync(new PageOptions(Limit: 50)) switch
         {
