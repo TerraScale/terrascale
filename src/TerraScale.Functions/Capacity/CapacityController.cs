@@ -163,13 +163,26 @@ public sealed partial class CapacityController(
         }
     }
 
+    public void RefreshNow()
+    {
+        var health = pool.Health;
+        var working = settings.Current.Limits;
+        var next = health.Ready ? PolicyFor(working, guard.Level) : null;
+        lock (gate)
+        {
+            policy = next;
+        }
+
+        admission.Apply(next);
+    }
+
     private async ValueTask SendLimitsAsync(CapacityLimits effective, GuardLevel level, CancellationToken cancellationToken)
     {
         var total = level == GuardLevel.Normal ? effective.CpuMilli : Math.Max(1, effective.CpuMilli / 2);
         IReadOnlyList<uint> frozen = level == GuardLevel.Stopped
             ? [.. pool.Busy.Where(static runner => runner.Background).Select(static runner => runner.Runner).Order()]
             : [];
-        var desired = new FunctionCpuLimits(total, Math.Max(1, total / 4), frozen);
+        var desired = new FunctionCpuLimits(total, Math.Max(1, total / 4), frozen, Hosting.ContainerResources.LauncherMemoryBytes(effective.MemoryBytes));
         var generation = link.Generation;
         bool due;
         lock (gate)
@@ -178,6 +191,7 @@ public sealed partial class CapacityController(
                 || sentGeneration != generation
                 || sent.TotalCpuMilli != desired.TotalCpuMilli
                 || sent.PerRunnerCpuMilli != desired.PerRunnerCpuMilli
+                || sent.MemoryLimitBytes != desired.MemoryLimitBytes
                 || !sent.FrozenRunners.SequenceEqual(desired.FrozenRunners)
                 || time.GetElapsedTime(sentAt) >= options.LimitsResend;
         }

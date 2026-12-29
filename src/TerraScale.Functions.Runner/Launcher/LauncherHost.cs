@@ -21,6 +21,7 @@ public sealed partial class LauncherHost : IAsyncDisposable
     private long retiredCpu;
     private long workingMemoryLimit;
     private string? problem;
+    private int hadTraffic;
 
     private readonly LauncherOptions options;
     private readonly TimeProvider time;
@@ -58,8 +59,13 @@ public sealed partial class LauncherHost : IAsyncDisposable
 
             server = channel;
             var connected = Interlocked.Increment(ref generation);
+            Volatile.Write(ref hadTraffic, options.SparesPerLanguage > 0 ? 1 : 0);
             log("launcher: server connected");
-            Replenish(connected);
+            if (options.SparesPerLanguage > 0)
+            {
+                Replenish(connected);
+            }
+
             await ServerLoopAsync(channel, connected, token).ConfigureAwait(false);
             server = null;
             _ = Interlocked.Increment(ref generation);
@@ -263,6 +269,7 @@ public sealed partial class LauncherHost : IAsyncDisposable
         }
 
         var spare = runners.Values.FirstOrDefault(candidate => candidate.State == RunnerState.Spare && candidate.Language == language && !candidate.Canary);
+        Volatile.Write(ref hadTraffic, 1);
         var runner = spare is null ? null : Claim(spare);
         runner ??= await StartAsync(language, false, 0, connected, token).ConfigureAwait(false) is { } fresh ? Claim(fresh) : null;
         var micros = (long)time.GetElapsedTime(started).TotalMicroseconds;
@@ -290,7 +297,7 @@ public sealed partial class LauncherHost : IAsyncDisposable
 
     private void Replenish(long connected)
     {
-        if (server is null || Interlocked.Read(ref generation) != connected || Volatile.Read(ref signalsRefused) is not null)
+        if (server is null || options.SparesPerLanguage <= 0 || Volatile.Read(ref hadTraffic) == 0 || Interlocked.Read(ref generation) != connected || Volatile.Read(ref signalsRefused) is not null)
         {
             return;
         }
@@ -594,6 +601,12 @@ public sealed partial class LauncherHost : IAsyncDisposable
         else if (runner.Canary && runner.KilledFor is not KillReason.Stopped)
         {
             await SendAsync(Frame.Create(FrameKind.CanaryResult, 0, runner.CanaryRequest, new CanaryResultMessage([new CanaryProbe("canary runner", false, $"the canary runner exited with code {exitCode}")], false)), token).ConfigureAwait(false);
+        }
+
+        if (runner.KilledFor == KillReason.Idle && !runners.Values.Any(static other => other.State == RunnerState.Assigned && other.KilledFor is null))
+        {
+            Volatile.Write(ref hadTraffic, 0);
+            return;
         }
 
         Replenish(runner.Generation);

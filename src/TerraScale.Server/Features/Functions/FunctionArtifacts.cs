@@ -25,7 +25,7 @@ public sealed class FunctionArtifacts(
 {
     public const string BucketName = "_functions";
     public const long MaxPartBytes = 64L * 1024 * 1024;
-    public const long CacheBytes = 256L * 1024 * 1024;
+    public static readonly long CacheBytes = TerraScale.Functions.Hosting.ContainerResources.ArtifactCacheBytes(TerraScale.Functions.Hosting.ContainerResources.MemoryLimitBytes());
 
     private readonly ConcurrentDictionary<string, CachedArtifact> cache = new(StringComparer.Ordinal);
     private long cachedBytes;

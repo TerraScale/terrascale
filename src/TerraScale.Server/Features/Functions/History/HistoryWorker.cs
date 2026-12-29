@@ -90,8 +90,17 @@ public sealed partial class HistoryWorker(
     {
         try
         {
-            await store.ExpireAsync(cancellationToken);
+            if (File.Exists(store.DatabasePath))
+            {
+                await store.ExpireAsync(cancellationToken);
+            }
+
             await idempotency.SweepAsync(cancellationToken);
+            if (!File.Exists(store.DatabasePath))
+            {
+                return;
+            }
+
             foreach (var projectId in await store.ProjectsAsync(cancellationToken))
             {
                 switch (await system.GetProjectAsync(projectId, cancellationToken))

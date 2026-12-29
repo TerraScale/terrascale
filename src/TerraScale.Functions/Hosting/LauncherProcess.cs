@@ -13,10 +13,15 @@ public sealed partial class LauncherProcess(FunctionsSettings settings, TimeProv
     private static readonly TimeSpan StopGrace = TimeSpan.FromSeconds(5);
     private const int MaxLineLength = 512;
 
+    private readonly TaskCompletionSource wake = new(TaskCreationOptions.RunContinuationsAsynchronously);
     private string? problem;
     private string? lastLine;
 
     public string? Problem => Volatile.Read(ref problem);
+
+    public bool Started => wake.Task.IsCompleted;
+
+    public void EnsureStarted() => _ = wake.TrySetResult();
 
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
     {
@@ -27,6 +32,22 @@ public sealed partial class LauncherProcess(FunctionsSettings settings, TimeProv
                 LogNoFolder(logger, refused.Problem);
                 return;
             case SocketFolderReady ready:
+                if (settings.LazyStart)
+                {
+                    try
+                    {
+                        await wake.Task.WaitAsync(stoppingToken).ConfigureAwait(false);
+                    }
+                    catch (OperationCanceledException)
+                    {
+                        return;
+                    }
+                }
+                else
+                {
+                    _ = wake.TrySetResult();
+                }
+
                 await SuperviseAsync(ready.SocketPath, stoppingToken).ConfigureAwait(false);
                 return;
         }
@@ -118,6 +139,29 @@ public sealed partial class LauncherProcess(FunctionsSettings settings, TimeProv
         yield return "--socket";
         yield return socketPath;
         yield return "--until-stdin-closes";
+        var memoryMib = settings.LauncherMemoryBytes > 0
+            ? Math.Max(64, settings.LauncherMemoryBytes / ContainerResources.BytesPerMebibyte)
+            : 0;
+        if (memoryMib > 0)
+        {
+            yield return "--container-memory-mib";
+            yield return memoryMib.ToString(System.Globalization.CultureInfo.InvariantCulture);
+        }
+
+        if (settings.ContainerCpuMilli > 0)
+        {
+            yield return "--container-cpu-milli";
+            yield return settings.ContainerCpuMilli.ToString(System.Globalization.CultureInfo.InvariantCulture);
+        }
+
+        if (settings.MaxRunners > 0)
+        {
+            yield return "--max-runners";
+            yield return settings.MaxRunners.ToString(System.Globalization.CultureInfo.InvariantCulture);
+        }
+
+        yield return "--spares";
+        yield return settings.SparesPerLanguage.ToString(System.Globalization.CultureInfo.InvariantCulture);
         if (settings.TestEngine && !settings.Production)
         {
             yield return "--round-trip-engine";

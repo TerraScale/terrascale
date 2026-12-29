@@ -7,15 +7,60 @@ namespace TerraScale.Functions.Hosting;
 
 public sealed partial class FunctionsSupervisor(
     FunctionsSettings settings,
+    LauncherProcess launcher,
     LauncherLink link,
     LocalRunnerPool pool,
     TimeProvider time,
     ILogger<FunctionsSupervisor> logger) : BackgroundService
 {
     private static readonly TimeSpan CheckInterval = TimeSpan.FromSeconds(1);
+    private readonly TaskCompletionSource wake = new(TaskCreationOptions.RunContinuationsAsynchronously);
+    private readonly TaskCompletionSource readyOnce = new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+    public void EnsureStarted()
+    {
+        launcher.EnsureStarted();
+        _ = wake.TrySetResult();
+    }
+
+    public async ValueTask<bool> WaitReadyAsync(TimeSpan timeout, CancellationToken cancellationToken)
+    {
+        EnsureStarted();
+        if (pool.Health.Ready)
+        {
+            return true;
+        }
+
+        try
+        {
+            await readyOnce.Task.WaitAsync(timeout, time, cancellationToken).ConfigureAwait(false);
+            return pool.Health.Ready;
+        }
+        catch (TimeoutException)
+        {
+            return pool.Health.Ready;
+        }
+    }
 
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
     {
+        if (settings.LazyStart)
+        {
+            try
+            {
+                await wake.Task.WaitAsync(stoppingToken).ConfigureAwait(false);
+            }
+            catch (OperationCanceledException)
+            {
+                return;
+            }
+        }
+        else
+        {
+            launcher.EnsureStarted();
+            _ = wake.TrySetResult();
+        }
+
         link.Start();
         long checkedGeneration = 0;
         var nextCanary = DateTimeOffset.MinValue;
@@ -32,6 +77,11 @@ public sealed partial class FunctionsSupervisor(
 
                 var report = await RunCanaryAsync(generation, stoppingToken).ConfigureAwait(false);
                 pool.Canary = report;
+                if (report.Passed)
+                {
+                    _ = readyOnce.TrySetResult();
+                }
+
                 checkedGeneration = generation;
                 nextCanary = time.GetUtcNow() + (report.Passed ? settings.CanaryInterval : TimeSpan.FromMinutes(1));
             }

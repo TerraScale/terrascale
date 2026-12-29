@@ -17,11 +17,27 @@ public sealed record FunctionsSettings(
 
     public const string CanaryAddressesVariable = "TS_FUNCTIONS_CANARY_ADDRESSES";
 
+    public const string WarmStartVariable = "TS_FUNCTIONS_WARM_START";
+
     public static string DefaultRunnerPath => Path.Combine(AppContext.BaseDirectory, "fn", "ts-fn-runner");
 
     public TimeSpan CanaryTimeout { get; init; } = TimeSpan.FromSeconds(30);
 
     public TimeSpan CanaryInterval { get; init; } = TimeSpan.FromHours(6);
+
+    public bool LazyStart { get; init; } = true;
+
+    public long ContainerMemoryBytes { get; init; }
+
+    public long FunctionsMemoryBytes { get; init; }
+
+    public long LauncherMemoryBytes { get; init; }
+
+    public long ContainerCpuMilli { get; init; }
+
+    public int MaxRunners { get; init; } = 5;
+
+    public int SparesPerLanguage { get; init; } = 1;
 
     public static FunctionsSettings FromEnvironment(string dataDirectory, IReadOnlyList<int> serverPorts, IReadOnlyList<string?> serverSockets, bool production)
     {
@@ -31,7 +47,19 @@ public sealed record FunctionsSettings(
         }
 
         var runner = Environment.GetEnvironmentVariable(RunnerVariable)?.Trim() is { Length: > 0 } configured ? Path.GetFullPath(configured) : DefaultRunnerPath;
-        return new FunctionsSettings(true, SocketFolder.Prepare(dataDirectory), runner, production, !production && On(TestEngineVariable), CanaryFilesFor(dataDirectory), CanaryAddressesFor(serverPorts, serverSockets));
+        var containerMemory = ContainerResources.MemoryLimitBytes();
+        var functionsMemory = ContainerResources.FunctionsMemoryBytes(containerMemory);
+        var warmStart = On(WarmStartVariable);
+        return new FunctionsSettings(true, SocketFolder.Prepare(dataDirectory), runner, production, !production && On(TestEngineVariable), CanaryFilesFor(dataDirectory), CanaryAddressesFor(serverPorts, serverSockets))
+        {
+            LazyStart = !warmStart,
+            ContainerMemoryBytes = containerMemory,
+            FunctionsMemoryBytes = functionsMemory,
+            LauncherMemoryBytes = ContainerResources.LauncherMemoryBytes(functionsMemory),
+            ContainerCpuMilli = ContainerResources.CpuCeilingMilli(),
+            MaxRunners = ContainerResources.MaxRunnersFor(functionsMemory),
+            SparesPerLanguage = 1,
+        };
     }
 
     private static bool On(string variable) =>

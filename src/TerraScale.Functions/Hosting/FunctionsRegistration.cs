@@ -16,14 +16,26 @@ public static class FunctionsRegistration
             return services;
         }
 
-        _ = services.AddSingleton(new RunnerPoolOptions());
+        _ = services.AddSingleton(static provider => new RunnerPoolOptions
+        {
+            MaxRunnersPerProject = provider.GetRequiredService<FunctionsSettings>().MaxRunners,
+        });
         _ = services.AddSingleton<LauncherProcess>();
         _ = services.AddHostedService(static provider => provider.GetRequiredService<LauncherProcess>());
         _ = services.AddSingleton(static provider => Link(provider));
-        _ = services.AddSingleton<LocalRunnerPool>();
+        _ = services.AddSingleton<FunctionsSupervisor>();
+        _ = services.AddSingleton<LocalRunnerPool>(static provider =>
+        {
+            var pool = new LocalRunnerPool(
+                provider.GetRequiredService<LauncherLink>(),
+                provider.GetRequiredService<RunnerPoolOptions>(),
+                provider.GetRequiredService<TimeProvider>());
+            pool.WakeAsync = (timeout, ct) => provider.GetRequiredService<FunctionsSupervisor>().WaitReadyAsync(timeout, ct);
+            return pool;
+        });
         _ = services.AddSingleton<IRunnerPool>(static provider => provider.GetRequiredService<LocalRunnerPool>());
         _ = services.AddSingleton<FunctionArtifactChecks>();
-        _ = services.AddHostedService<FunctionsSupervisor>();
+        _ = services.AddHostedService(static provider => provider.GetRequiredService<FunctionsSupervisor>());
         return services;
     }
 

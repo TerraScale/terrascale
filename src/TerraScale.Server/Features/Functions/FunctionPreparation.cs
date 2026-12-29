@@ -14,10 +14,12 @@ public sealed partial class FunctionPreparation(
     ILogger<FunctionPreparation> logger) : BackgroundService
 {
     public static readonly TimeSpan CheckTimeout = TimeSpan.FromSeconds(15);
-    public const int MaxPrepared = 512;
+    public static readonly int MaxPrepared = TerraScale.Functions.Hosting.ContainerResources.PreparedMaxCount(TerraScale.Functions.Hosting.ContainerResources.MemoryLimitBytes());
+    public static readonly long MaxPreparedBytes = TerraScale.Functions.Hosting.ContainerResources.PreparedMaxBytes(TerraScale.Functions.Hosting.ContainerResources.MemoryLimitBytes());
 
     private readonly Channel<string> pending = Channel.CreateUnbounded<string>(new UnboundedChannelOptions { SingleReader = true });
     private readonly ConcurrentDictionary<string, PreparedEntry> prepared = new(StringComparer.Ordinal);
+    private long preparedBytes;
 
     public async ValueTask<FunctionResult<VersionRecord>> CheckAsync(VersionRecord version, FunctionArtifact artifact, CancellationToken cancellationToken)
     {
@@ -82,6 +84,7 @@ public sealed partial class FunctionPreparation(
     {
         if (prepared.TryRemove(versionId, out var entry))
         {
+            _ = Interlocked.Add(ref preparedBytes, -entry.SizeBytes);
             entry.Prepared.Dispose();
         }
     }
@@ -168,6 +171,12 @@ public sealed partial class FunctionPreparation(
         {
             _ = await SaveAsync(version with { RetryAt = time.GetUtcNow().AddSeconds(15) }, cancellationToken);
             return;
+        }
+
+        if (services.GetService<TerraScale.Functions.Hosting.FunctionsSupervisor>() is { } supervisor
+            && await supervisor.WaitReadyAsync(TimeSpan.FromSeconds(15), cancellationToken))
+        {
+            services.GetService<TerraScale.Functions.Capacity.CapacityController>()?.RefreshNow();
         }
 
         var outcome = await engine.PrepareAsync(artifact, version.ProjectId, FunctionBudgets.Prepare, cancellationToken);
@@ -275,16 +284,32 @@ public sealed partial class FunctionPreparation(
 
     private PreparedFunction Remember(string versionId, PreparedFunction ready)
     {
-        var entry = prepared.GetOrAdd(versionId, _ => new PreparedEntry(ready));
-        if (!ReferenceEquals(entry.Prepared, ready))
+        var size = Math.Max(0L, ready.ApproximateBytes);
+        var created = new PreparedEntry(ready, size);
+        var entry = prepared.GetOrAdd(versionId, created);
+        if (ReferenceEquals(entry, created))
+        {
+            _ = Interlocked.Add(ref preparedBytes, size);
+        }
+        else
         {
             ready.Dispose();
         }
 
-        if (prepared.Count > MaxPrepared)
+        if (prepared.Count > MaxPrepared || Interlocked.Read(ref preparedBytes) > MaxPreparedBytes)
         {
-            foreach (var old in prepared.OrderBy(static pair => pair.Value.LastUsed).Take(prepared.Count - MaxPrepared).ToList())
+            foreach (var old in prepared.OrderBy(static pair => pair.Value.LastUsed).ToList())
             {
+                if (prepared.Count <= MaxPrepared && Interlocked.Read(ref preparedBytes) <= MaxPreparedBytes)
+                {
+                    break;
+                }
+
+                if (old.Key == versionId && prepared.Count == 1)
+                {
+                    break;
+                }
+
                 Forget(old.Key);
             }
         }
@@ -325,11 +350,13 @@ public sealed partial class FunctionPreparation(
     [LoggerMessage(EventId = 9401, Level = LogLevel.Warning, Message = "Preparing a function version failed in the server with {Fault}")]
     private static partial void LogPrepareFault(ILogger logger, string fault);
 
-    private sealed class PreparedEntry(PreparedFunction prepared)
+    private sealed class PreparedEntry(PreparedFunction prepared, long sizeBytes)
     {
         private long lastUsed = Environment.TickCount64;
 
         public PreparedFunction Prepared { get; } = prepared;
+
+        public long SizeBytes { get; } = sizeBytes;
 
         public long LastUsed => Interlocked.Read(ref lastUsed);
 

@@ -1,4 +1,5 @@
 using System.Globalization;
+using TerraScale.Functions.Hosting;
 
 namespace TerraScale.Functions.Capacity;
 
@@ -24,9 +25,16 @@ public sealed record CapacityOptions
 
     public static CapacityOptions FromEnvironment(bool production)
     {
+        var containerMemory = ContainerResources.MemoryLimitBytes();
+        var functionsMemory = ContainerResources.FunctionsMemoryBytes(containerMemory);
+        var sized = CapacityLimits.Default with
+        {
+            Slots = ContainerResources.DefaultSlotsFor(containerMemory, functionsMemory),
+            MemoryBytes = functionsMemory,
+        };
         if (production || Environment.GetEnvironmentVariable(TestVariable)?.Trim() is not ("1" or "true" or "on"))
         {
-            return new CapacityOptions();
+            return new CapacityOptions { Limits = sized };
         }
 
         return new CapacityOptions
@@ -35,13 +43,12 @@ public sealed record CapacityOptions
             GuardWindow = Seconds("TS_FUNCTIONS_GUARD_WINDOW_SECONDS", 30),
             GuardRestore = Seconds("TS_FUNCTIONS_GUARD_RESTORE_SECONDS", 60),
             PressurePath = Environment.GetEnvironmentVariable("TS_FUNCTIONS_PRESSURE_PATH") is { Length: > 0 } path ? path : "/sys/fs/cgroup/memory.pressure",
-            Limits = TestLimits(),
+            Limits = TestLimits(sized),
         };
     }
 
-    private static CapacityLimits TestLimits()
+    private static CapacityLimits TestLimits(CapacityLimits limits)
     {
-        var limits = CapacityLimits.Default;
         var margin = limits.Margin;
         var asked = limits with
         {

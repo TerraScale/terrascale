@@ -50,6 +50,7 @@ public sealed partial class FunctionInvoker(
     ServerConfig server,
     TimeProvider time,
     IHostApplicationLifetime lifetime,
+    IServiceProvider services,
     ILogger<FunctionInvoker> logger)
 {
     public const int MaxOutputBytes = 64 * 1024;
@@ -130,6 +131,12 @@ public sealed partial class FunctionInvoker(
         if (engines.For(language) is not { } engine)
         {
             return Unavailable("functions are not running on this server");
+        }
+
+        if (services.GetService<TerraScale.Functions.Hosting.FunctionsSupervisor>() is { } supervisor
+            && await supervisor.WaitReadyAsync(TimeSpan.FromSeconds(15), cancellationToken))
+        {
+            services.GetService<CapacityController>()?.RefreshNow();
         }
 
         var budget = FunctionBudgets.Interactive(plan);

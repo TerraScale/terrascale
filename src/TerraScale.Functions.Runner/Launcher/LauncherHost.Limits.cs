@@ -109,6 +109,18 @@ public sealed partial class LauncherHost
             return;
         }
 
+        if (runner.State == RunnerState.Spare)
+        {
+            var idleSpare = time.GetElapsedTime(runner.LastActivity, now);
+            var anyAssigned = runners.Values.Any(static other => other.State == RunnerState.Assigned && other.KilledFor is null);
+            if (!anyAssigned && idleSpare > options.IdleTimeout)
+            {
+                Kill(runner, KillReason.Idle);
+            }
+
+            return;
+        }
+
         if (runner.State != RunnerState.Assigned)
         {
             return;

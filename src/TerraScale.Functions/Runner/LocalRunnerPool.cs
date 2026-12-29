@@ -24,6 +24,8 @@ public sealed class LocalRunnerPool(LauncherLink link, RunnerPoolOptions options
 
     public CanaryReport? Canary { get; set; }
 
+    public Func<TimeSpan, CancellationToken, ValueTask<bool>>? WakeAsync { get; set; }
+
     public RunnerPoolHealth Health => new(
         true,
         link.Connected,
@@ -70,6 +72,11 @@ public sealed class LocalRunnerPool(LauncherLink link, RunnerPoolOptions options
     public async ValueTask<RunnerLease> AcquireAsync(string projectId, FunctionLanguage language, CancellationToken cancellationToken)
     {
         ArgumentException.ThrowIfNullOrEmpty(projectId);
+        if ((!link.Connected || CurrentCanary is not { Passed: true }) && WakeAsync is { } wake)
+        {
+            _ = await wake(options.SpawnTimeout, cancellationToken).ConfigureAwait(false);
+        }
+
         if (!link.Connected)
         {
             return new RunnerUnavailable("functions_unavailable", link.Problem ?? "the functions launcher is not connected", TimeSpan.FromSeconds(2));

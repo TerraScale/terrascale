@@ -103,7 +103,7 @@ export async function functionsRuntimePhase(_ctx: Context, step: Step): Promise<
       name: "functions-1", region: "local", port, internalPort, dataDir,
       env: {
         TS_INTERNAL_PORT: String(internalPort), TS_INTERNAL_BIND: "127.0.0.1", TS_PEER_SECRET_FILE: secretFile,
-        TS_FUNCTIONS: "1", TS_FUNCTIONS_RUNNER: runnerPath, TS_FUNCTIONS_TEST_ENGINE: "1",
+        TS_FUNCTIONS: "1", TS_FUNCTIONS_RUNNER: runnerPath, TS_FUNCTIONS_TEST_ENGINE: "1", TS_FUNCTIONS_WARM_START: "1",
       },
     });
   let node = nodeWith(path.join(root, "missing", "ts-fn-runner"));
