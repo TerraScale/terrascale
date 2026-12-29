@@ -21,6 +21,7 @@ const ALL_HOST_FUNCTIONS = [
   "ts_realtime",
   "ts_log",
   "ts_app_call",
+  "ts_telemetry",
 ] as const;
 
 const ENV_TO_HOST: Readonly<Record<string, (typeof ALL_HOST_FUNCTIONS)[number]>> = {
@@ -35,6 +36,7 @@ const ENV_TO_HOST: Readonly<Record<string, (typeof ALL_HOST_FUNCTIONS)[number]>>
   realtime: "ts_realtime",
   log: "ts_log",
   apps: "ts_app_call",
+  telemetry: "ts_telemetry",
 };
 
 const FACTORY_TO_HOST: Readonly<Record<string, (typeof ALL_HOST_FUNCTIONS)[number]>> = {
@@ -49,6 +51,11 @@ const FACTORY_TO_HOST: Readonly<Record<string, (typeof ALL_HOST_FUNCTIONS)[numbe
   createRealtimeClient: "ts_realtime",
   createLogClient: "ts_log",
   createAppsClient: "ts_app_call",
+  createTelemetryClient: "ts_telemetry",
+  captureError: "ts_telemetry",
+  trackEvent: "ts_telemetry",
+  recordMetric: "ts_telemetry",
+  setTelemetryTags: "ts_telemetry",
 };
 
 export interface DtsAnalysis {

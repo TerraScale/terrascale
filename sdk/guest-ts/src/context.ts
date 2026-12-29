@@ -9,6 +9,7 @@ import { createLogClient, type LogClient } from "./clients/log.ts";
 import { createQueuesClient, type QueuesClient } from "./clients/queues.ts";
 import { createRealtimeClient, type RealtimeClient } from "./clients/realtime.ts";
 import { createSecretsClient, type SecretsClient } from "./clients/secrets.ts";
+import { createTelemetryClient, telemetryScript, type TelemetryClient, type TelemetryScriptOptions } from "./telemetry.ts";
 import { sharedAsset } from "./describe.ts";
 import {
   buildLiveDirective,
@@ -35,6 +36,7 @@ export interface GuestEnv {
   readonly realtime: RealtimeClient;
   readonly log: LogClient;
   readonly apps: AppsClient;
+  readonly telemetry: TelemetryClient;
 }
 
 export function createEnv(): GuestEnv {
@@ -49,6 +51,7 @@ export function createEnv(): GuestEnv {
   let realtime: RealtimeClient | undefined;
   let log: LogClient | undefined;
   let apps: AppsClient | undefined;
+  let telemetry: TelemetryClient | undefined;
   return {
     get db() {
       return (db ??= createDbClient());
@@ -82,6 +85,9 @@ export function createEnv(): GuestEnv {
     },
     get apps() {
       return (apps ??= createAppsClient());
+    },
+    get telemetry() {
+      return (telemetry ??= createTelemetryClient());
     },
   };
 }
@@ -207,5 +213,9 @@ export class Context<V extends JsonObject = JsonObject> {
 
   sharedAsset(bundle: string, file: string): string | undefined {
     return sharedAsset(this.req.sharedAssets, bundle, file);
+  }
+
+  telemetryScript(options?: TelemetryScriptOptions): SafeHtml {
+    return telemetryScript(options);
   }
 }

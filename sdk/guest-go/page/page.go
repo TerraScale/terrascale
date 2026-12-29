@@ -13,7 +13,8 @@ func Template(status int, tmpl *template.Template, data any) *ts.Response {
 	}
 	var buf bytes.Buffer
 	if err := tmpl.Execute(&buf, data); err != nil {
-		return ts.JSONError(500, ts.CodeInternal, "template render failed: "+err.Error())
+		ts.Log.Error("template render failed", map[string]any{"error": err.Error()})
+		return ts.JSONError(500, ts.CodeInternal, "internal error")
 	}
 	return ts.Bytes(status, "text/html; charset=utf-8", buf.Bytes())
 }
@@ -24,7 +25,8 @@ func ExecuteTemplate(status int, tmpl *template.Template, name string, data any)
 	}
 	var buf bytes.Buffer
 	if err := tmpl.ExecuteTemplate(&buf, name, data); err != nil {
-		return ts.JSONError(500, ts.CodeInternal, "template render failed: "+err.Error())
+		ts.Log.Error("template render failed", map[string]any{"template": name, "error": err.Error()})
+		return ts.JSONError(500, ts.CodeInternal, "internal error")
 	}
 	return ts.Bytes(status, "text/html; charset=utf-8", buf.Bytes())
 }

@@ -73,6 +73,9 @@ func hostLog(ptr uint64) uint64
 //go:wasmimport extism:host/user ts_app_call
 func hostAppCall(ptr uint64) uint64
 
+//go:wasmimport extism:host/user ts_telemetry
+func hostTelemetry(ptr uint64) uint64
+
 func readInput() []byte {
 	n := int(extismInputLength())
 	if n <= 0 {
@@ -142,7 +145,7 @@ func writeError(msg string) int32 {
 func invokeHostModule(module string, frame []byte) ([]byte, error) {
 	switch module {
 	case ModuleDB, ModuleFiles, ModuleQueues, ModuleJobs, ModuleAuth,
-		ModuleSecrets, ModuleHTTPFetch, ModuleCrypto, ModuleRealtime, ModuleLog, ModuleAppCall:
+		ModuleSecrets, ModuleHTTPFetch, ModuleCrypto, ModuleRealtime, ModuleLog, ModuleAppCall, ModuleTelemetry:
 	default:
 		return nil, &Error{Code: CodeInvalidRequest, Message: "unknown host module: " + module}
 	}
@@ -171,6 +174,8 @@ func invokeHostModule(module string, frame []byte) ([]byte, error) {
 		respOff = hostLog(reqOff)
 	case ModuleAppCall:
 		respOff = hostAppCall(reqOff)
+	case ModuleTelemetry:
+		respOff = hostTelemetry(reqOff)
 	}
 	extismFree(reqOff)
 	resp := readMemory(respOff)

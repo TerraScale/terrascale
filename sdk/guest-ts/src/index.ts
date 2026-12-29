@@ -159,6 +159,22 @@ export {
 } from "./clients/secrets.ts";
 
 export {
+  captureError,
+  createTelemetryClient,
+  recordMetric,
+  setTelemetryTags,
+  telemetryScript,
+  trackEvent,
+  type CaptureErrorOptions,
+  type MetricKind,
+  type TelemetryClient,
+  type TelemetryLevel,
+  type TelemetryScriptOptions,
+  type TelemetryTags,
+  type TelemetryTagValue,
+} from "./telemetry.ts";
+
+export {
   closeEvent,
   customEvent,
   ds,

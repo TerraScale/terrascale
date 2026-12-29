@@ -20,6 +20,7 @@ pub enum HostFn {
     Realtime,
     Log,
     AppCall,
+    Telemetry,
 }
 
 impl HostFn {
@@ -36,6 +37,7 @@ impl HostFn {
             Self::Realtime => "ts_realtime",
             Self::Log => "ts_log",
             Self::AppCall => "ts_app_call",
+            Self::Telemetry => "ts_telemetry",
         }
     }
 }
@@ -57,8 +59,14 @@ static PANIC_HOOK_ONCE: Once = Once::new();
 pub fn install_panic_hook() {
     PANIC_HOOK_ONCE.call_once(|| {
         std::panic::set_hook(Box::new(|info| {
+            let loc = info
+                .location()
+                .map(|l| format!("{}:{}:{}", l.file(), l.line(), l.column()));
+            crate::clients::telemetry::record_panic_location(loc);
             let message = format_panic_message(info);
             set_error(&message);
+            #[cfg(target_arch = "wasm32")]
+            crate::clients::telemetry::capture_panic_message(&message, "panic");
         }));
     });
 }
@@ -231,6 +239,7 @@ mod platform {
         fn ts_realtime(input: Vec<u8>) -> Vec<u8>;
         fn ts_log(input: Vec<u8>) -> Vec<u8>;
         fn ts_app_call(input: Vec<u8>) -> Vec<u8>;
+        fn ts_telemetry(input: Vec<u8>) -> Vec<u8>;
     }
 
     pub fn call_raw(host: HostFn, input: &[u8]) -> Result<Vec<u8>> {
@@ -248,6 +257,7 @@ mod platform {
                 HostFn::Realtime => ts_realtime(payload),
                 HostFn::Log => ts_log(payload),
                 HostFn::AppCall => ts_app_call(payload),
+                HostFn::Telemetry => ts_telemetry(payload),
             }
         };
         outcome.map_err(|err| Error::internal(err.to_string()))

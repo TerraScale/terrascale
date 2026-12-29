@@ -1,6 +1,9 @@
 package ts
 
-import "strings"
+import (
+	"runtime/debug"
+	"strings"
+)
 
 type route struct {
 	method   string
@@ -197,7 +200,8 @@ func RecoverMiddleware(next HandlerFunc) HandlerFunc {
 	return func(req *Request) (resp *Response) {
 		defer func() {
 			if rec := recover(); rec != nil {
-				resp = JSONError(500, CodeInternal, formatPanic(rec))
+				CapturePanic(rec, debug.Stack(), "http")
+				resp = JSONError(500, CodeInternal, "internal error")
 			}
 		}()
 		return next(req)
@@ -207,7 +211,8 @@ func RecoverMiddleware(next HandlerFunc) HandlerFunc {
 func safeInvoke(h HandlerFunc, req *Request) (resp *Response) {
 	defer func() {
 		if rec := recover(); rec != nil {
-			resp = JSONError(500, CodeInternal, formatPanic(rec))
+			CapturePanic(rec, debug.Stack(), "http")
+			resp = JSONError(500, CodeInternal, "internal error")
 		}
 	}()
 	return h(req)

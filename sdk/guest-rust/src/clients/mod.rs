@@ -4,6 +4,7 @@ pub mod files;
 pub mod jobs;
 pub mod queues;
 pub mod services;
+pub mod telemetry;
 
 pub use apps::{
     AppDescription, CallerInfo, DescribeBuilder, LocalizedLabel, MenuEntry, PermissionEntry,
@@ -25,6 +26,10 @@ pub use services::{
     Auth, CertificateInfo, Crypto, FeatureDecision, FetchRequest, FetchResponse, HashAlg, HmacAlg,
     HttpFetch, Log, LogLevel, LogResult, Realtime, Secrets, SessionInfo, SignAlg, SignedXml,
     XmlSignAlg,
+};
+pub use telemetry::{
+    script_tag, script_tag_with, set_tag, set_tags, CaptureOptions, MetricKind, Telemetry,
+    TelemetryLevel,
 };
 
 pub fn db(binding: impl Into<String>) -> Db {
@@ -69,4 +74,8 @@ pub fn realtime() -> Realtime {
 
 pub fn log() -> Log {
     Log
+}
+
+pub fn telemetry() -> Telemetry {
+    Telemetry
 }

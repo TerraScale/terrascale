@@ -36,6 +36,7 @@ const (
 	ModuleRealtime  = "ts_realtime"
 	ModuleLog       = "ts_log"
 	ModuleAppCall   = "ts_app_call"
+	ModuleTelemetry = "ts_telemetry"
 )
 
 type Frame struct {

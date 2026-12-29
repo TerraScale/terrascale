@@ -92,7 +92,7 @@ func TestRouterMatchingMiddlewareAndPanic(t *testing.T) {
 		return Text(200, "file:"+req.PathValue("path"))
 	})
 	api.Get("/boom", func(_ *Request) *Response {
-		panic("kaboom")
+		panic("PANIC_MARKER_7391")
 	})
 
 	resp := r.Dispatch(&Request{Method: "GET", Path: "/api/items/featured"})
@@ -115,9 +115,37 @@ func TestRouterMatchingMiddlewareAndPanic(t *testing.T) {
 	if resp.Status != 405 || resp.HeaderGet("allow") == "" {
 		t.Fatalf("expected 405 with allow header: %d %#v", resp.Status, resp.Headers)
 	}
+	var capturedPanic string
+	var loggedErr string
+	SetHostTransport(func(module string, raw []byte) ([]byte, error) {
+		f, _ := ReadFrame(raw)
+		meta, _ := FrameMetaJSON(f)
+		if module == ModuleTelemetry {
+			capturedPanic = string(meta)
+		}
+		if module == ModuleLog {
+			loggedErr = string(meta)
+		}
+		return EncodeFrame(f.Format, map[string]any{"ok": true, "result": map[string]any{"id": "err-1"}}, nil)
+	})
+	defer SetHostTransport(nil)
+
 	resp = r.Dispatch(&Request{Method: "GET", Path: "/api/boom"})
-	if resp.Status != 500 || !bytes.Contains(resp.Body, []byte("kaboom")) {
+	if resp.Status != 500 || !bytes.Contains(resp.Body, []byte("internal error")) {
 		t.Fatalf("panic recovery failed: %d %q", resp.Status, resp.Body)
+	}
+	if bytes.Contains(resp.Body, []byte("PANIC_MARKER_7391")) {
+		t.Fatalf("panic marker leaked in response body: %q", resp.Body)
+	}
+	if !bytes.Contains([]byte(capturedPanic), []byte("PANIC_MARKER_7391")) {
+		t.Fatalf("panic marker not captured by telemetry: %q", capturedPanic)
+	}
+	errResp := ErrorResponse(&Error{Code: CodeNotFound, Message: "DB_DETAIL_MARKER_442"})
+	if errResp.Status != 404 || bytes.Contains(errResp.Body, []byte("DB_DETAIL_MARKER_442")) || !bytes.Contains(errResp.Body, []byte("not found")) {
+		t.Fatalf("ErrorResponse leaked or wrong status: %d %q", errResp.Status, errResp.Body)
+	}
+	if !bytes.Contains([]byte(loggedErr), []byte("DB_DETAIL_MARKER_442")) {
+		t.Fatalf("ErrorResponse detail not logged: %q", loggedErr)
 	}
 	if len(trace) == 0 || trace[0] != "mw1" || trace[1] != "api" {
 		t.Fatalf("unexpected middleware order: %v", trace)

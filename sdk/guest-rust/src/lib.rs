@@ -9,8 +9,9 @@ pub mod types;
 
 pub use clients::apps::shared_asset;
 pub use clients::{
-    apps, auth, crypto, db, db_main, files, http, jobs, log, queues, realtime, secrets, Auth,
-    Collection, Crypto, Db, Files, HttpFetch, Jobs, Log, Queues, Realtime, Secrets,
+    apps, auth, crypto, db, db_main, files, http, jobs, log, queues, realtime, secrets, telemetry,
+    Auth, Collection, Crypto, Db, Files, HttpFetch, Jobs, Log, Queues, Realtime, Secrets,
+    Telemetry,
 };
 pub use directives::{
     Live, LiveEvent, LiveMode, LiveWatch, Proxy, ProxyEvent, ProxyOutput, RenderOutput, Socket,

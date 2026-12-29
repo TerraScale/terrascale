@@ -331,10 +331,41 @@ func JSONError(status int, code string, message string) *Response {
 }
 
 func ErrorResponse(err error) *Response {
-	if e, ok := AsError(err); ok {
-		return JSONError(HTTPStatusForError(e), e.Code, e.Message)
+	if err == nil {
+		return JSONError(500, CodeInternal, "internal error")
 	}
+	if e, ok := AsError(err); ok {
+		status := HTTPStatusForError(e)
+		Log.Error("request error", map[string]any{"code": e.Code, "status": status, "message": e.Message})
+		return JSONError(status, e.Code, neutralErrorMessage(status))
+	}
+	Log.Error("request error", map[string]any{"code": CodeInternal, "status": 500, "message": err.Error()})
 	return JSONError(500, CodeInternal, "internal error")
+}
+
+func neutralErrorMessage(status int) string {
+	switch status {
+	case 400:
+		return "invalid request"
+	case 403:
+		return "forbidden"
+	case 404:
+		return "not found"
+	case 409:
+		return "conflict"
+	case 412:
+		return "precondition failed"
+	case 429:
+		return "too many requests"
+	case 502:
+		return "bad gateway"
+	case 503:
+		return "service unavailable"
+	case 504:
+		return "gateway timeout"
+	default:
+		return "internal error"
+	}
 }
 
 func Redirect(status int, location string) *Response {

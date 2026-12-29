@@ -6,6 +6,7 @@ import { readInputFrame, writeOutputFrame } from "./host.ts";
 import { GuestRequest, GuestResponse, normalizeResponse } from "./http.ts";
 import { installPolyfills } from "./polyfills.ts";
 import { err, ok, type HostError, type Result } from "./result.ts";
+import { captureUnhandledError, resetTelemetryScope } from "./telemetry.ts";
 import {
   compileRoute,
   joinPaths,
@@ -362,6 +363,7 @@ export class App<V extends JsonObject = JsonObject> {
   }
 
   async dispatch(meta: RequestMeta, body: Uint8Array): Promise<GuestResponse> {
+    resetTelemetryScope();
     const req = new GuestRequest(meta, body);
     const env = this.envFactory();
     const ctx = new Context<V>(req, env);
@@ -421,6 +423,11 @@ export class App<V extends JsonObject = JsonObject> {
       }
       return finalResponse;
     } catch (error) {
+      captureUnhandledError(error, {
+        trigger: "http",
+        method: req.method,
+        path: req.path,
+      });
       return normalizeResponse(await this.errorHandler(error, ctx));
     }
   }
@@ -445,6 +452,7 @@ export class App<V extends JsonObject = JsonObject> {
 
   async paymentQuote(): Promise<number> {
     installPolyfills();
+    resetTelemetryScope();
     const frame = readInputFrame<PaymentQuoteInput & JsonObject>();
     if (!frame.ok) {
       throw new Error(frame.error.message);
@@ -452,27 +460,33 @@ export class App<V extends JsonObject = JsonObject> {
     if (!this.paymentHandlers) {
       throw new Error("No payment_quote handler registered.");
     }
-    const result = await this.paymentHandlers.quote(frame.data.meta, this.envFactory());
-    if (!result.ok) {
-      throw new Error(`${result.error.code}: ${result.error.message}`);
+    try {
+      const result = await this.paymentHandlers.quote(frame.data.meta, this.envFactory());
+      if (!result.ok) {
+        throw new Error(`${result.error.code}: ${result.error.message}`);
+      }
+      const validated = validatePaymentQuote(result.data, frame.data.meta.reference);
+      if (!validated.ok) {
+        throw new Error(`${validated.error.code}: ${validated.error.message}`);
+      }
+      const written = writeOutputFrame(
+        validated.data as unknown as JsonObject,
+        undefined,
+        frame.data.format,
+      );
+      if (!written.ok) {
+        throw new Error(written.error.message);
+      }
+      return 0;
+    } catch (error) {
+      captureUnhandledError(error, { trigger: "payment_quote" });
+      throw error;
     }
-    const validated = validatePaymentQuote(result.data, frame.data.meta.reference);
-    if (!validated.ok) {
-      throw new Error(`${validated.error.code}: ${validated.error.message}`);
-    }
-    const written = writeOutputFrame(
-      validated.data as unknown as JsonObject,
-      undefined,
-      frame.data.format,
-    );
-    if (!written.ok) {
-      throw new Error(written.error.message);
-    }
-    return 0;
   }
 
   async paymentConfirm(): Promise<number> {
     installPolyfills();
+    resetTelemetryScope();
     const frame = readInputFrame<PaymentConfirmInput & JsonObject>();
     if (!frame.ok) {
       throw new Error(frame.error.message);
@@ -486,28 +500,34 @@ export class App<V extends JsonObject = JsonObject> {
       if (!written.ok) throw new Error(written.error.message);
       return 0;
     }
-    const result = await this.paymentHandlers.confirm(input, this.envFactory());
-    if (!result.ok) {
-      throw new Error(`${result.error.code}: ${result.error.message}`);
+    try {
+      const result = await this.paymentHandlers.confirm(input, this.envFactory());
+      if (!result.ok) {
+        throw new Error(`${result.error.code}: ${result.error.message}`);
+      }
+      const meta: JsonObject = result.data.accepted
+        ? {
+            status: 200,
+            reference: input.reference,
+            receipt: input.receipt,
+            amount: input.amount,
+            currency: input.currency,
+          }
+        : { status: result.data.status ?? 409 };
+      const written = writeOutputFrame(meta, undefined, frame.data.format);
+      if (!written.ok) {
+        throw new Error(written.error.message);
+      }
+      return 0;
+    } catch (error) {
+      captureUnhandledError(error, { trigger: "payment_confirm" });
+      throw error;
     }
-    const meta: JsonObject = result.data.accepted
-      ? {
-          status: 200,
-          reference: input.reference,
-          receipt: input.receipt,
-          amount: input.amount,
-          currency: input.currency,
-        }
-      : { status: result.data.status ?? 409 };
-    const written = writeOutputFrame(meta, undefined, frame.data.format);
-    if (!written.ok) {
-      throw new Error(written.error.message);
-    }
-    return 0;
   }
 
   async onBeforeUpload(): Promise<number> {
     installPolyfills();
+    resetTelemetryScope();
     const frame = readInputFrame<RequestMeta & JsonObject>();
     if (!frame.ok) {
       throw new Error(frame.error.message);
@@ -517,12 +537,18 @@ export class App<V extends JsonObject = JsonObject> {
     if (!this.beforeUploadHandler) {
       return this.emitResponse(ctx.text("Forbidden", 403), frame.data.format);
     }
-    const response = normalizeResponse(await this.beforeUploadHandler(ctx, () => undefined));
-    return this.emitResponse(response, frame.data.format);
+    try {
+      const response = normalizeResponse(await this.beforeUploadHandler(ctx, () => undefined));
+      return this.emitResponse(response, frame.data.format);
+    } catch (error) {
+      captureUnhandledError(error, { trigger: "before_upload" });
+      throw error;
+    }
   }
 
   async onCron(): Promise<number> {
     installPolyfills();
+    resetTelemetryScope();
     const frame = readInputFrame<CronInput & JsonObject>();
     if (!frame.ok) {
       throw new Error(frame.error.message);
@@ -531,19 +557,25 @@ export class App<V extends JsonObject = JsonObject> {
     if (!handler) {
       throw new Error(`No cron handler registered for '${frame.data.meta.name}'.`);
     }
-    const result = await handler(frame.data.meta, this.envFactory());
-    if (!result.ok) {
-      throw new Error(`${result.error.code}: ${result.error.message}`);
+    try {
+      const result = await handler(frame.data.meta, this.envFactory());
+      if (!result.ok) {
+        throw new Error(`${result.error.code}: ${result.error.message}`);
+      }
+      const written = writeOutputFrame({ ok: true }, undefined, frame.data.format);
+      if (!written.ok) {
+        throw new Error(written.error.message);
+      }
+      return 0;
+    } catch (error) {
+      captureUnhandledError(error, { trigger: "cron", name: frame.data.meta.name });
+      throw error;
     }
-    const written = writeOutputFrame({ ok: true }, undefined, frame.data.format);
-    if (!written.ok) {
-      throw new Error(written.error.message);
-    }
-    return 0;
   }
 
   async onQueueMessage(): Promise<number> {
     installPolyfills();
+    resetTelemetryScope();
     const frame = readInputFrame<QueueMessageInput<unknown> & JsonObject>();
     if (!frame.ok) {
       throw new Error(frame.error.message);
@@ -552,19 +584,25 @@ export class App<V extends JsonObject = JsonObject> {
     if (!handler) {
       throw new Error(`No queue handler registered for '${frame.data.meta.queue}'.`);
     }
-    const result = await handler(frame.data.meta, this.envFactory());
-    if (!result.ok) {
-      throw new Error(`${result.error.code}: ${result.error.message}`);
+    try {
+      const result = await handler(frame.data.meta, this.envFactory());
+      if (!result.ok) {
+        throw new Error(`${result.error.code}: ${result.error.message}`);
+      }
+      const written = writeOutputFrame({ ok: true }, undefined, frame.data.format);
+      if (!written.ok) {
+        throw new Error(written.error.message);
+      }
+      return 0;
+    } catch (error) {
+      captureUnhandledError(error, { trigger: "queue", queue: frame.data.meta.queue });
+      throw error;
     }
-    const written = writeOutputFrame({ ok: true }, undefined, frame.data.format);
-    if (!written.ok) {
-      throw new Error(written.error.message);
-    }
-    return 0;
   }
 
   async runJob(exportName: string): Promise<number> {
     installPolyfills();
+    resetTelemetryScope();
     const frame = readInputFrame<JobInput<unknown> & JsonObject>();
     if (!frame.ok) {
       throw new Error(frame.error.message);
@@ -573,19 +611,25 @@ export class App<V extends JsonObject = JsonObject> {
     if (!handler) {
       throw new Error(`No job handler registered for '${exportName}'.`);
     }
-    const result = await handler(frame.data.meta, this.envFactory());
-    if (!result.ok) {
-      throw new Error(`${result.error.code}: ${result.error.message}`);
+    try {
+      const result = await handler(frame.data.meta, this.envFactory());
+      if (!result.ok) {
+        throw new Error(`${result.error.code}: ${result.error.message}`);
+      }
+      const written = writeOutputFrame({ ok: true }, undefined, frame.data.format);
+      if (!written.ok) {
+        throw new Error(written.error.message);
+      }
+      return 0;
+    } catch (error) {
+      captureUnhandledError(error, { trigger: "job", export: exportName });
+      throw error;
     }
-    const written = writeOutputFrame({ ok: true }, undefined, frame.data.format);
-    if (!written.ok) {
-      throw new Error(written.error.message);
-    }
-    return 0;
   }
 
   async runTool(exportName: string): Promise<number> {
     installPolyfills();
+    resetTelemetryScope();
     const frame = readInputFrame<AppCallInput & JsonObject>();
     if (!frame.ok) {
       throw new Error(frame.error.message);
@@ -594,19 +638,24 @@ export class App<V extends JsonObject = JsonObject> {
     if (!handler) {
       throw new Error(`No tool handler registered for '${exportName}'.`);
     }
-    const result = await handler(frame.data.meta, frame.data.body, this.envFactory());
-    if (!result.ok) {
-      throw new Error(`${result.error.code}: ${result.error.message}`);
+    try {
+      const result = await handler(frame.data.meta, frame.data.body, this.envFactory());
+      if (!result.ok) {
+        throw new Error(`${result.error.code}: ${result.error.message}`);
+      }
+      const written = writeOutputFrame(
+        { result: result.data.result },
+        result.data.body,
+        frame.data.format,
+      );
+      if (!written.ok) {
+        throw new Error(written.error.message);
+      }
+      return 0;
+    } catch (error) {
+      captureUnhandledError(error, { trigger: "tool", export: exportName });
+      throw error;
     }
-    const written = writeOutputFrame(
-      { result: result.data.result },
-      result.data.body,
-      frame.data.format,
-    );
-    if (!written.ok) {
-      throw new Error(written.error.message);
-    }
-    return 0;
   }
 
   describeManifest(): number {
@@ -635,6 +684,7 @@ export class App<V extends JsonObject = JsonObject> {
 
   async runLiveRender(exportName: string): Promise<number> {
     installPolyfills();
+    resetTelemetryScope();
     const frame = readInputFrame<LiveRenderInput<JsonObject> & JsonObject>();
     if (!frame.ok) {
       throw new Error(frame.error.message);
@@ -643,16 +693,22 @@ export class App<V extends JsonObject = JsonObject> {
     if (!handler) {
       throw new Error(`No live render handler registered for '${exportName}'.`);
     }
-    const output = await handler(frame.data.meta, this.envFactory());
-    const written = writeOutputFrame(output as unknown as JsonObject, undefined, frame.data.format);
-    if (!written.ok) {
-      throw new Error(written.error.message);
+    try {
+      const output = await handler(frame.data.meta, this.envFactory());
+      const written = writeOutputFrame(output as unknown as JsonObject, undefined, frame.data.format);
+      if (!written.ok) {
+        throw new Error(written.error.message);
+      }
+      return 0;
+    } catch (error) {
+      captureUnhandledError(error, { trigger: "live_render", export: exportName });
+      throw error;
     }
-    return 0;
   }
 
   async runProxyTransform(exportName: string): Promise<number> {
     installPolyfills();
+    resetTelemetryScope();
     const frame = readInputFrame<ProxyTransformInput<JsonObject> & JsonObject>();
     if (!frame.ok) {
       throw new Error(frame.error.message);
@@ -661,16 +717,22 @@ export class App<V extends JsonObject = JsonObject> {
     if (!handler) {
       throw new Error(`No proxy transform handler registered for '${exportName}'.`);
     }
-    const output = await handler(frame.data.meta, this.envFactory());
-    const written = writeOutputFrame(output as unknown as JsonObject, undefined, frame.data.format);
-    if (!written.ok) {
-      throw new Error(written.error.message);
+    try {
+      const output = await handler(frame.data.meta, this.envFactory());
+      const written = writeOutputFrame(output as unknown as JsonObject, undefined, frame.data.format);
+      if (!written.ok) {
+        throw new Error(written.error.message);
+      }
+      return 0;
+    } catch (error) {
+      captureUnhandledError(error, { trigger: "proxy_transform", export: exportName });
+      throw error;
     }
-    return 0;
   }
 
   async onWsConnect(): Promise<number> {
     installPolyfills();
+    resetTelemetryScope();
     const frame = readInputFrame<RequestMeta & JsonObject>();
     if (!frame.ok) {
       throw new Error(frame.error.message);
@@ -679,12 +741,18 @@ export class App<V extends JsonObject = JsonObject> {
     if (!this.socketHandlers) {
       return this.emitResponse(ctx.text("WebSockets disabled", 404), frame.data.format);
     }
-    const response = await this.socketHandlers.connect(ctx);
-    return this.emitResponse(response, frame.data.format);
+    try {
+      const response = await this.socketHandlers.connect(ctx);
+      return this.emitResponse(response, frame.data.format);
+    } catch (error) {
+      captureUnhandledError(error, { trigger: "ws_connect" });
+      throw error;
+    }
   }
 
   async onWsMessage(): Promise<number> {
     installPolyfills();
+    resetTelemetryScope();
     const frame = readInputFrame<SocketMessageInput<JsonObject> & JsonObject>();
     if (!frame.ok) {
       throw new Error(frame.error.message);
@@ -694,17 +762,23 @@ export class App<V extends JsonObject = JsonObject> {
       if (!written.ok) throw new Error(written.error.message);
       return 0;
     }
-    const out = await this.socketHandlers.message(frame.data.meta, frame.data.body, this.envFactory());
-    const meta: JsonObject = { actions: out.actions };
-    if (out.state !== undefined) meta.state = out.state;
-    if (out.parts !== undefined) meta.parts = out.parts;
-    const written = writeOutputFrame(meta, out.body, frame.data.format);
-    if (!written.ok) throw new Error(written.error.message);
-    return 0;
+    try {
+      const out = await this.socketHandlers.message(frame.data.meta, frame.data.body, this.envFactory());
+      const meta: JsonObject = { actions: out.actions };
+      if (out.state !== undefined) meta.state = out.state;
+      if (out.parts !== undefined) meta.parts = out.parts;
+      const written = writeOutputFrame(meta, out.body, frame.data.format);
+      if (!written.ok) throw new Error(written.error.message);
+      return 0;
+    } catch (error) {
+      captureUnhandledError(error, { trigger: "ws_message" });
+      throw error;
+    }
   }
 
   async onWsClose(): Promise<number> {
     installPolyfills();
+    resetTelemetryScope();
     const frame = readInputFrame<SocketCloseInput<JsonObject> & JsonObject>();
     if (!frame.ok) {
       throw new Error(frame.error.message);
@@ -714,12 +788,17 @@ export class App<V extends JsonObject = JsonObject> {
       if (!written.ok) throw new Error(written.error.message);
       return 0;
     }
-    const out = await this.socketHandlers.close(frame.data.meta, this.envFactory());
-    const meta: JsonObject = { actions: out.actions };
-    if (out.state !== undefined) meta.state = out.state;
-    const written = writeOutputFrame(meta, undefined, frame.data.format);
-    if (!written.ok) throw new Error(written.error.message);
-    return 0;
+    try {
+      const out = await this.socketHandlers.close(frame.data.meta, this.envFactory());
+      const meta: JsonObject = { actions: out.actions };
+      if (out.state !== undefined) meta.state = out.state;
+      const written = writeOutputFrame(meta, undefined, frame.data.format);
+      if (!written.ok) throw new Error(written.error.message);
+      return 0;
+    } catch (error) {
+      captureUnhandledError(error, { trigger: "ws_close" });
+      throw error;
+    }
   }
 }
 

@@ -6,6 +6,7 @@ use serde::Serialize;
 use crate::clients::apps::{
     clear_current_shared_assets, set_current_shared_assets, AppDescription, ToolInput, ToolOutput,
 };
+use crate::clients::telemetry;
 use crate::directives::{ProxyOutput, RenderOutput, SocketOutput};
 use crate::error::Result;
 use crate::frame::{truncate_utf8, Frame, MAX_ERROR_TEXT};
@@ -24,6 +25,7 @@ where
     F: FnOnce(Frame) -> Result<Frame>,
 {
     install_panic_hook();
+    telemetry::reset_scope();
     let result = catch_unwind(AssertUnwindSafe(|| -> Result<Vec<u8>> {
         let frame = Frame::decode(raw)?;
         set_current_format(frame.format);
@@ -32,11 +34,18 @@ where
     }));
     match result {
         Ok(Ok(bytes)) => Ok(bytes),
-        Ok(Err(err)) => Err(truncate_utf8(&err.to_string(), MAX_ERROR_TEXT)),
-        Err(payload) => Err(truncate_utf8(
-            &panic_payload_to_error(payload).to_string(),
-            MAX_ERROR_TEXT,
-        )),
+        Ok(Err(err)) => {
+            telemetry::capture_unhandled_error(&err, "export");
+            Err(truncate_utf8(&err.to_string(), MAX_ERROR_TEXT))
+        }
+        Err(payload) => {
+            let msg = truncate_utf8(
+                &panic_payload_to_error(payload).to_string(),
+                MAX_ERROR_TEXT,
+            );
+            telemetry::capture_panic_message(&msg, "export");
+            Err(msg)
+        }
     }
 }
 
@@ -83,7 +92,22 @@ where
         req.body = frame.body;
         set_current_shared_assets(&req.shared_assets);
         let _guard = SharedAssetsGuard;
-        let resp = handler(req)?;
+        let outcome = catch_unwind(AssertUnwindSafe(|| handler(req)));
+        let resp = match outcome {
+            Ok(Ok(resp)) => resp,
+            Ok(Err(err)) => {
+                telemetry::capture_unhandled_error(&err, "http");
+                Response::text(500, "internal error")
+            }
+            Err(payload) => {
+                let msg = truncate_utf8(
+                    &panic_payload_to_error(payload).to_string(),
+                    MAX_ERROR_TEXT,
+                );
+                telemetry::capture_panic_message(&msg, "http");
+                Response::text(500, "internal error")
+            }
+        };
         let (meta, body) = resp.into_meta();
         encode_reply(format, &meta, body)
     })

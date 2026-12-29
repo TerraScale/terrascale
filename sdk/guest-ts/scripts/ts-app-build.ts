@@ -35,6 +35,7 @@ const ALL_HOSTS = [
   "ts_realtime",
   "ts_log",
   "ts_app_call",
+  "ts_telemetry",
 ] as const;
 
 function parseArgs(argv: readonly string[]): BuildArgs {

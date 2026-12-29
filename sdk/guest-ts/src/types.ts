@@ -24,7 +24,8 @@ export type HostFunctionName =
   | "ts_crypto"
   | "ts_realtime"
   | "ts_log"
-  | "ts_app_call";
+  | "ts_app_call"
+  | "ts_telemetry";
 
 export interface CallerMeta {
   readonly id: string;

@@ -1,6 +1,9 @@
 package ts
 
-import "encoding/json"
+import (
+	"encoding/json"
+	"runtime/debug"
+)
 
 type CronEvent struct {
 	Name        string `json:"name"`
@@ -119,9 +122,11 @@ func HandleRequest(router *Router) int32 {
 }
 
 func DispatchHandle(fn HandlerFunc) (rc int32) {
+	ResetTelemetryScope()
 	defer func() {
 		if rec := recover(); rec != nil {
-			rc = writeError(formatPanic(rec))
+			CapturePanic(rec, debug.Stack(), "http")
+			rc = writeError("internal error")
 		}
 	}()
 	raw := readInput()
@@ -269,9 +274,11 @@ func DispatchRaw(fn func(meta json.RawMessage, body []byte, format byte) (any, [
 }
 
 func runTypedExport(fn func(Frame) (any, []byte, error)) (rc int32) {
+	ResetTelemetryScope()
 	defer func() {
 		if rec := recover(); rec != nil {
-			rc = writeError(formatPanic(rec))
+			CapturePanic(rec, debug.Stack(), "export")
+			rc = writeError("internal error")
 		}
 	}()
 	raw := readInput()
