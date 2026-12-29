@@ -13,7 +13,7 @@ import { createTenant } from "../tenant.ts";
 
 const delay = (ms: number): Promise<void> => new Promise((resolve) => setTimeout(resolve, ms));
 
-async function waitFor<T>(label: string, timeoutMs: number, probe: () => Promise<T>, intervalMs = 150): Promise<T> {
+export async function waitFor<T>(label: string, timeoutMs: number, probe: () => Promise<T>, intervalMs = 150): Promise<T> {
   const deadline = Date.now() + timeoutMs;
   let last = "no attempt";
   while (Date.now() < deadline) {
@@ -27,7 +27,7 @@ async function waitFor<T>(label: string, timeoutMs: number, probe: () => Promise
   throw new Error(`${label}: timed out after ${timeoutMs}ms (${last})`);
 }
 
-function findDatabaseFile(dataDir: string, suffix: string): string {
+export function findDatabaseFile(dataDir: string, suffix: string): string {
   const hits: string[] = [];
   const walk = (dir: string): void => {
     for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
@@ -41,11 +41,11 @@ function findDatabaseFile(dataDir: string, suffix: string): string {
   return hits[0]!;
 }
 
-function sqliteQuery(dbPath: string, sql: string): string {
+export function sqliteQuery(dbPath: string, sql: string): string {
   return execFileSync("sqlite3", [dbPath, sql], { encoding: "utf8" }).trim();
 }
 
-async function startNatsCluster(root: string, ports: readonly number[]): Promise<ChildProcess[]> {
+export async function startNatsCluster(root: string, ports: readonly number[]): Promise<ChildProcess[]> {
   const specs = [
     { name: "n1", client: ports[0]!, route: ports[1]!, http: ports[2]! },
     { name: "n2", client: ports[3]!, route: ports[4]!, http: ports[5]! },

@@ -46,6 +46,8 @@ public sealed partial class ReadinessProbe(
 
     public const string ObjectStorageComponent = "object_storage";
 
+    public const string ReplicationComponent = "replication";
+
     private static readonly TimeSpan WritableCacheWindow = TimeSpan.FromSeconds(1);
 
     private readonly Lock _writableGate = new();
@@ -124,6 +126,11 @@ public sealed partial class ReadinessProbe(
         }
 
         var degraded = ObjectStorageDegradation();
+        if (replication is { StalledCatchUps: > 0 })
+        {
+            degraded = [.. degraded, new ReadyDegradation(ReplicationComponent, "databases_not_catching_up", timeProvider.GetUtcNow())];
+        }
+
         if (lifetime.ApplicationStopping.IsCancellationRequested)
         {
             return new ReadyStopping();

@@ -27,6 +27,7 @@ import { memoryGuardPhase } from "./src/phases/memory-guard.ts";
 import { platformDogfoodPhase } from "./src/phases/platform-dogfood.ts";
 import { projectDeletionPhase } from "./src/phases/project-deletion.ts";
 import { queuesRealtimePhase } from "./src/phases/queues-realtime.ts";
+import { queueCatchUpPhase } from "./src/phases/queue-catch-up.ts";
 import { queueReplicationPhase } from "./src/phases/queue-replication.ts";
 import { queueOwnerPhase } from "./src/phases/queue-owner.ts";
 import { readCdnPhase } from "./src/phases/read-cdn.ts";
@@ -59,6 +60,7 @@ const phases = {
   live: livePhase,
   queues_realtime: queuesRealtimePhase,
   queue_replication: queueReplicationPhase,
+  queue_catch_up: queueCatchUpPhase,
   queue_owner: queueOwnerPhase,
   files_billing: filesBillingPhase,
   team_audit: teamAuditPhase,
@@ -104,7 +106,7 @@ const isPhase = (name: string): name is PhaseName => Object.hasOwn(phases, name)
 const isolatedLanes: readonly (readonly PhaseName[])[] = [
   ["replication", "bookmark_race", "sign_in_bookmarks", "database_lifecycle", "project_deletion", "usage_alerts", "rolling_upgrade", "cache_purges"],
   ["retirement", "upload_budget", "slow_uploads", "backup_coverage", "app_payments", "hot_rows", "local_server", "large_transactions", "tenant_delete", "schema_exchange", "memory_guard"],
-  ["queue_replication"],
+  ["queue_replication", "queue_catch_up"],
   ["queue_owner"],
 ];
 

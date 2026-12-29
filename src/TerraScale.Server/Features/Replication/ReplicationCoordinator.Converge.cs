@@ -21,6 +21,8 @@ public sealed record ConvergenceSummary(
 {
     public int UnfinishedCopies { get; init; }
 
+    public int StalledDatabases { get; init; }
+
     public IReadOnlyList<string> UnverifiedPeers { get; init; } = [];
 
     public IReadOnlyList<string> PendingPlatformStores { get; init; } = [];
@@ -199,6 +201,7 @@ public sealed partial class ReplicationCoordinator
             walks)
         {
             UnfinishedCopies = _unfinished.Count,
+            StalledDatabases = StalledCatchUps,
             UnverifiedPeers = unverified,
             PendingPlatformStores = PendingPlatformStores(),
         };

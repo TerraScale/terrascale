@@ -1,0 +1,239 @@
+import type { ChildProcess } from "node:child_process";
+import { randomBytes } from "node:crypto";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { arr, equal, obj, ok, str } from "../assert.ts";
+import { ClusterNode, type NodeSpec } from "../cluster.ts";
+import type { Context } from "../context.ts";
+import { expectJson, expectStatus, HttpClient } from "../http.ts";
+import type { Step } from "../runner.ts";
+import { containerAllowlistFile, containerLedgerFile, PLATFORM_OWNER_EMAIL, reservePorts, resolveDotnetRoot, resolveServerBinary, serverLimits, startLimitMs } from "../server.ts";
+import { createTenant } from "../tenant.ts";
+import { findDatabaseFile, sqliteQuery, startNatsCluster, waitFor } from "./queue-replication.ts";
+
+const delay = (ms: number): Promise<void> => new Promise((resolve) => setTimeout(resolve, ms));
+
+const places = [["gru-1", "gru"], ["fra-1", "fra"], ["sjc-1", "sjc"]] as const;
+const databases = ["qnear", "qaway"] as const;
+
+const queueRows = "SELECT name, version, attempts, visibility, enqueued, acknowledged, deleted, jobs, dead, leased FROM _ts_queues ORDER BY name;";
+const jobRows = "SELECT queue, id, body, created, due, COALESCE(lane,''), attempt, COALESCE(lease,''), dead, COALESCE(last_error,''), COALESCE(dead_reason,'') FROM _ts_jobs ORDER BY queue, seq;";
+const keyRows = "SELECT queue, token, id, expires FROM _ts_job_keys ORDER BY queue, token;";
+const documentRows = "SELECT id FROM col_o ORDER BY id;";
+
+export async function queueCatchUpPhase(_ctx: Context, step: Step): Promise<void> {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "terrascale-queue-catch-up-"));
+  const reservation = await reservePorts(15);
+  const nodes: ClusterNode[] = [];
+  let brokers: ChildProcess[] = [];
+  try {
+    brokers = await startNatsCluster(root, reservation.ports.slice(0, 9));
+    await runQueueCatchUp(root, reservation.ports, nodes, step);
+  } finally {
+    await Promise.all(nodes.map((node) => node.stop()));
+    for (const broker of brokers) broker.kill("SIGKILL");
+    await reservation.release();
+    fs.rmSync(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+  }
+}
+
+async function runQueueCatchUp(root: string, ports: readonly number[], nodes: ClusterNode[], step: Step): Promise<void> {
+  const port = (index: number): number => {
+    const found = ports[index];
+    ok(found !== undefined, `reserved port ${index}`);
+    return found;
+  };
+  const peersFile = path.join(root, "peers.json");
+  fs.writeFileSync(peersFile, JSON.stringify(places.map(([nodeId, region], i) => ({ nodeId, region, host: "127.0.0.1", internalHttpPort: port(10 + i * 2) }))));
+  const mailDir = path.join(root, "mail");
+  fs.mkdirSync(mailDir);
+  const shared = {
+    TS_MASTER_KEY: randomBytes(24).toString("hex"),
+    TS_PEER_SECRET: randomBytes(24).toString("hex"),
+    TS_INTERNAL_BIND: "127.0.0.1",
+    TS_PEERS_FILE: peersFile,
+    TS_OIDC_ISSUER: "http://queue-catch-up.test",
+    TS_PLATFORM_OWNER_EMAIL: PLATFORM_OWNER_EMAIL,
+    TS_SMTP_CAPTURE_DIR: mailDir,
+    TS_AUTH_RATE_LIMIT_PER_MINUTE: "6000",
+    TS_NATS_REPLICAS: "3",
+    TS_NATS_URL: JSON.stringify({ gru: `nats://127.0.0.1:${port(0)}`, fra: `nats://127.0.0.1:${port(3)}`, sjc: `nats://127.0.0.1:${port(6)}` }),
+    TS_PLATFORM_SPLIT: "true",
+    TS_TENANCY_AUTHORITY_NODE: "gru-1",
+    TS_CONTAINERS_AUTHORITY_NODE: "gru-1",
+    TS_STRIPE_WEBHOOK_SECRET: serverLimits.stripeWebhookSecret,
+    TS_STRIPE_PRICE_PRO: serverLimits.stripeProPriceId,
+    TS_OPLOG_RETENTION_SECONDS: "2",
+    TS_OPLOG_PEER_HOLD_BOUND_SECONDS: "4",
+    TS_OPLOG_COMPACTION_INTERVAL_SECONDS: "1",
+    TS_REPLICATION_STALLED_AFTER_SECONDS: "3",
+  };
+  const specOf = (index: number, extra: Readonly<Record<string, string>> = {}): NodeSpec => {
+    const place = places[index];
+    ok(place !== undefined, `place ${index}`);
+    const [name, region] = place;
+    const dataDir = path.join(root, name);
+    fs.mkdirSync(dataDir, { recursive: true });
+    return {
+      name,
+      region,
+      port: port(9 + index * 2),
+      internalPort: port(10 + index * 2),
+      dataDir,
+      env: { ...shared, TS_INTERNAL_PORT: String(port(10 + index * 2)), TS_CONTAINERS_ALLOWLIST: containerAllowlistFile(dataDir), TS_CONTAINERS_LEDGER: containerLedgerFile(dataDir), ...extra },
+    };
+  };
+  const make = (index: number, extra?: Readonly<Record<string, string>>): ClusterNode => {
+    const node = new ClusterNode(resolveServerBinary(), resolveDotnetRoot(), specOf(index, extra));
+    nodes[index] = node;
+    return node;
+  };
+  const start = async (...indexes: readonly number[]): Promise<void> => {
+    for (const index of indexes) node(index).start();
+    await Promise.all(indexes.map((index) => node(index).waitReady(startLimitMs)));
+  };
+  const node = (index: number): ClusterNode => {
+    const found = nodes[index];
+    ok(found !== undefined, `server ${index}`);
+    return found;
+  };
+  const rows = (index: number, database: string, sql: string): string => sqliteQuery(findDatabaseFile(node(index).spec.dataDir, `_${database}.db`), sql);
+  const http = places.map((_, i) => new HttpClient(`http://127.0.0.1:${port(9 + i * 2)}`));
+  const at = (index: number): HttpClient => {
+    const found = http[index];
+    ok(found !== undefined, `client ${index}`);
+    return found;
+  };
+
+  let token = "";
+  const post = async (index: number, database: string, route: string, body: unknown, status = 200): Promise<Record<string, unknown>> => {
+    let answer = await at(index).post(`/databases/${database}${route}`, body, { token });
+    for (const deadline = Date.now() + 20_000; answer.status === 503 && Date.now() < deadline; answer = await at(index).post(`/databases/${database}${route}`, body, { token })) {
+      await delay(150);
+    }
+    return expectJson(answer, status, `${route} of ${database} on ${node(index).spec.name}`);
+  };
+  const write = (index: number, database: string, id: string) => post(index, database, "/collections/o/documents", { id }, 201);
+  const receive = async (index: number, database: string, queue: string, limit: number) =>
+    arr((await post(index, database, `/queues/${queue}/receive`, { limit, visibilitySeconds: 600 }))["messages"], "messages").map((message, i) => obj(message, `message ${i}`));
+  const same = async (label: string): Promise<void> => {
+    await waitFor(label, 40_000, async () => {
+      for (const database of databases) {
+        for (const sql of [documentRows, queueRows, jobRows, keyRows]) {
+          const wanted = rows(0, database, sql);
+          for (const index of [1, 2]) {
+            const found = rows(index, database, sql);
+            if (found !== wanted) {
+              throw new Error(`${database} differs on ${node(index).spec.name}: ${found.slice(0, 400)} instead of ${wanted.slice(0, 400)}`);
+            }
+          }
+        }
+        for (const index of [0, 1, 2]) {
+          equal(rows(index, database, "SELECT (SELECT COUNT(*) FROM _ts_deferred_ops) + (SELECT COUNT(*) FROM _ts_dead_letters);"), "0", `changes of ${database} left aside on ${node(index).spec.name}`);
+        }
+      }
+    });
+  };
+  const forgotten = (database: string): Promise<void> =>
+    waitFor(`gru-1 no longer keeps the queue changes of ${database} for fra-1`, 40_000, async () => {
+      const floor = Number(rows(0, database, "SELECT COALESCE((SELECT value FROM _ts_meta WHERE key = 'queue_oplog_compacted_through'), 0);"));
+      const cursor = Number(rows(1, database, "SELECT COALESCE((SELECT last_seq FROM _ts_peer_cursors WHERE peer_node = 'gru-1'), 0);"));
+      ok(floor > cursor, `log kept from ${floor}, fra-1 read up to ${cursor}`);
+    });
+
+  await step("queue catch-up: two databases, one queue served by gru-1 and one by fra-1", async () => {
+    for (const index of [0, 1, 2]) make(index);
+    await start(0, 1, 2);
+    const tenant = await createTenant(at(0), "catchup", databases[0], true);
+    token = tenant.key;
+    expectJson(await at(0).post(`/projects/${tenant.projectId}/databases`, { name: databases[1], regions: ["gru", "fra", "sjc"] }, { token: tenant.userToken }), 201, "second database");
+    for (const [owner, database] of databases.entries()) {
+      await post(owner, database, "/collections", { name: "o", mode: "Schemaless" }, 201);
+      await write(owner, database, "before");
+      await post(owner, database, "/queues/q/send", { body: { n: "before-0" } });
+      await post(owner, database, "/queues/q/send", { body: { n: "before-1" }, group: "g", deduplicationId: "before" });
+      await post(owner, database, "/queues/gone/send", { body: { n: "gone" } });
+      const direct = await at(owner).get(`/databases/${database}/queues/q`, { token, headers: { "x-terrascale-queue-hop": "1" } });
+      expectStatus(direct, 200, `${node(owner).spec.name} serves the queue of ${database}`);
+    }
+    await same("all servers equal at the start");
+  });
+
+  await step("queue catch-up: a server that was away longer than the change log is kept gets documents and queues, and keeps what only it had", async () => {
+    await Promise.all([node(0).stop(), node(2).stop()]);
+    for (const database of databases) {
+      await write(1, database, "own");
+    }
+    await post(1, databases[1], "/queues/q/send", { body: { n: "own" } });
+    await node(1).stop();
+    await start(0, 2);
+    for (const database of databases) {
+      await write(0, database, "away-0");
+    }
+    const [near] = databases;
+    const [first] = await receive(0, near, "q", 1);
+    ok(first !== undefined, "a message to acknowledge");
+    await post(0, near, "/queues/q/ack", { id: str(first["id"], "id"), lease: str(first["lease"], "lease") });
+    await post(0, near, "/queues/q/send", { body: { n: "away-0" }, group: "g" });
+    await post(0, near, "/queues/q/send", { body: { n: "away-1" }, delayMs: 3_600_000 });
+    await post(0, near, "/queues/q/send", { body: { n: "away-2" }, deduplicationId: "away" });
+    await receive(0, near, "q", 1);
+    await post(0, near, "/queues/born/send", { body: { n: "born" } });
+    expectStatus(await at(0).delete(`/databases/${near}/queues/gone?force=true`, { token }), 200, "delete a queue");
+    for (let i = 0; i < 12; i++) {
+      for (const database of databases) {
+        await write(0, database, `later-${i}`);
+      }
+      await delay(500);
+    }
+    await forgotten(databases[0]);
+    await start(1);
+    await same("all servers equal after the absence");
+    for (const database of databases) {
+      const documents = rows(1, database, documentRows).split("\n");
+      for (const id of ["before", "own", "away-0", "later-0", "later-11"]) {
+        ok(documents.includes(id), `document ${id} of ${database} on fra-1`);
+      }
+      const answer = await at(1).get(`/databases/${database}/collections/o/documents`, { token });
+      equal(answer.headers.get("x-terrascale-replication-status"), null, `fra-1 is no longer behind on ${database}`);
+    }
+    const names = (messages: readonly Record<string, unknown>[]): string[] => messages.map((message) => str(obj(message["body"], "body")["n"], "n")).sort();
+    equal(names(await receive(2, databases[1], "q", 10)), ["before-0", "before-1", "own"], "every message of the queue of fra-1 once");
+    equal(names(await receive(1, databases[1], "q", 10)), [], "no message of the queue of fra-1 twice");
+    const rest = names(await receive(1, near, "q", 10));
+    equal(new Set(rest).size, rest.length, "no message of the queue of gru-1 twice");
+    ok(!rest.includes("away-1"), "a delayed message stays delayed");
+    equal(names(await receive(1, near, "born", 10)), ["born"], "a queue that began during the absence");
+    equal((await post(1, near, "/queues/q/send", { body: { n: "again" }, deduplicationId: "away" }))["duplicate"], true, "a message sent twice is still known");
+    await post(1, databases[1], "/queues/q/send", { body: { n: "next" } });
+    await write(1, near, "next");
+    await same("all servers equal after new writes");
+  });
+
+  await step("queue catch-up: a server that cannot catch up says so and does it as soon as it can", async () => {
+    await node(1).stop();
+    for (let i = 0; i < 4; i++) {
+      await post(0, databases[0], "/queues/q/send", { body: { n: `late-${i}` } });
+      await write(0, databases[0], `late-${i}`);
+    }
+    for (let i = 0; i < 12; i++) {
+      await write(0, databases[0], `last-${i}`);
+      await delay(500);
+    }
+    await forgotten(databases[0]);
+    const small = make(1, { TS_REPLICATION_MAX_SNAPSHOT_BYTES: "4096" });
+    await start(1);
+    await waitFor("fra-1 says that it is limited", 60_000, async () => {
+      equal(expectJson(await at(1).get("/ready"), 200, "ready")["limited"], true, "limited");
+    });
+    const said = small.logs.dump();
+    ok(/"LogLevel":"Error"[^\n]*its queues could not be copied/.test(said), "the log says why");
+    ok(/"LogLevel":"Error"[^\n]*has not caught up for more than/.test(said), "the log says that it lasts");
+    await small.stop();
+    make(1);
+    await start(1);
+    await same("all servers equal once the copy is possible");
+    equal(expectJson(await at(1).get("/ready"), 200, "ready")["limited"], false, "no longer limited");
+  });
+}
