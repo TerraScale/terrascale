@@ -149,7 +149,7 @@ public sealed partial class QueueAuthority
         var entryBucket = string.IsNullOrEmpty(parsed.BucketId) ? bucketId : parsed.BucketId;
         var normalized = parsed with { BucketId = entryBucket };
         ApplyOwner(dbKey, normalized, entry.Revision, entryBucket, fromNatsRead: true);
-        return _dbOwners.TryGetValue(dbKey, out var cached) ? cached : new CachedOwner(normalized, entry.Revision, entryBucket, Draining: false);
+        return _dbOwners.TryGetValue(dbKey, out var cached) ? cached : new CachedOwner(normalized, entry.Revision, entryBucket, Draining: false, new ActiveOpCounter());
     }
 
     private async Task<RefCountedGate> AcquireMoveGateAsync(string dbKey, CancellationToken ct)
@@ -184,7 +184,7 @@ public sealed partial class QueueAuthority
             if (swap.Success)
             {
                 ApplyOwner(dbKey, next, swap.Value, bucketId, fromNatsRead: true);
-                return new CachedOwner(next, swap.Value, bucketId, Draining: false);
+                return _dbOwners.TryGetValue(dbKey, out var updated) ? updated : new CachedOwner(next, swap.Value, bucketId, Draining: false, new ActiveOpCounter());
             }
         }
         catch (Exception ex) when (ex is NatsException or TimeoutException or IOException or OperationCanceledException)
@@ -229,7 +229,7 @@ public sealed partial class QueueAuthority
         {
             return (await CancelMovingAsync(dbKey, current).ConfigureAwait(false))?.Payload;
         }
-        if (_activeOps.TryGetValue(dbKey, out var counter) && counter.WaitDrained() is { } drained)
+        if (current.Ops.WaitDrained() is { } drained)
         {
             try
             {

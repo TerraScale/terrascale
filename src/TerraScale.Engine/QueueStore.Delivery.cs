@@ -90,13 +90,15 @@ internal readonly partial struct QueueStore
         var rounds = 0;
         var deadLettered = 0;
         var leasesExpired = 0;
+        bool? lastHasLanes = null;
 
         try
         {
             while (true)
             {
                 updates.Clear();
-                var candidates = ReadReceiveCandidates(queueUtf8, cmd.Limit);
+                var candidates = ReadReceiveCandidates(queueUtf8, cmd.Limit, out var roundHasLanes);
+                lastHasLanes = roundHasLanes;
                 long newlyLeased = 0, roundDead = 0;
                 for (var i = 0; i < candidates.Count; i++)
                 {
@@ -135,15 +137,15 @@ internal readonly partial struct QueueStore
                 if (rounds >= 32) { return new QueueReceived([], At(_now), deadLettered, leasesExpired, MoreReady: true); }
             }
 
-            return new QueueReceived([], ReadNextDue(queueUtf8), deadLettered, leasesExpired);
+            return new QueueReceived([], ReadNextDue(queueUtf8, hasLanes: lastHasLanes), deadLettered, leasesExpired);
         }
         finally { ReturnUpdateBuffer(updates); }
     }
 
-    private DateTimeOffset? ReadNextDue(ReadOnlySpan<byte> queueUtf8, bool futureOnly = false)
+    private DateTimeOffset? ReadNextDue(ReadOnlySpan<byte> queueUtf8, bool futureOnly = false, bool? hasLanes = null)
     {
         var ungrouped = ReadScalarLong(futureOnly ? NextFutureDueUngroupedSql : NextDueUngroupedSql, queueUtf8, bindNow: futureOnly);
-        long? grouped = HasAnyLaneJob(queueUtf8)
+        long? grouped = (hasLanes ?? HasAnyLaneJob(queueUtf8))
             ? ReadScalarLong(futureOnly ? NextFutureDueLaneHeadsSql : NextDueLaneHeadsSql, queueUtf8, bindNow: futureOnly)
             : null;
         long? best = ungrouped is { } u && grouped is { } g ? Math.Min(u, g) : ungrouped ?? grouped;

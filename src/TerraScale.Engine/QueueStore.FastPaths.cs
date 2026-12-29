@@ -52,6 +52,14 @@ internal readonly partial struct QueueStore
     private const string PurgeReadyGroupedSql = "SELECT seq,id,due,0,lease IS NOT NULL FROM _ts_jobs WHERE queue=?1 AND dead=0 AND lane IS NOT NULL AND due<=?2 AND seq<=?4 AND (lease IS NULL OR attempt<?3) ORDER BY due,seq LIMIT ?5";
     private const string PurgeDelayedUngroupedSql = "SELECT seq,id,due,0,0 FROM _ts_jobs WHERE queue=?1 AND dead=0 AND lane IS NULL AND due>?2 AND seq<=?4 AND lease IS NULL ORDER BY due,seq LIMIT ?5";
     private const string PurgeDelayedGroupedSql = "SELECT seq,id,due,0,0 FROM _ts_jobs WHERE queue=?1 AND dead=0 AND lane IS NOT NULL AND due>?2 AND seq<=?4 AND lease IS NULL ORDER BY due,seq LIMIT ?5";
+    private const string BrowseReadyUngroupedSql = "SELECT seq,id,body,lane,attempt,created,due,lease,dead,last_error,dead_reason FROM _ts_jobs WHERE queue=?1 AND dead=0 AND lane IS NULL AND due<=?2 AND (lease IS NULL OR attempt<?3) ORDER BY due,seq LIMIT ?4";
+    private const string BrowseReadyUngroupedPagedSql = "SELECT seq,id,body,lane,attempt,created,due,lease,dead,last_error,dead_reason FROM _ts_jobs WHERE queue=?1 AND dead=0 AND lane IS NULL AND due<=?2 AND (lease IS NULL OR attempt<?3) AND (due>?5 OR (due=?5 AND seq>?6)) ORDER BY due,seq LIMIT ?4";
+    private const string BrowseReadyGroupedSql = "SELECT seq,id,body,lane,attempt,created,due,lease,dead,last_error,dead_reason FROM _ts_jobs WHERE queue=?1 AND dead=0 AND lane IS NOT NULL AND due<=?2 AND (lease IS NULL OR attempt<?3) ORDER BY due,seq LIMIT ?4";
+    private const string BrowseReadyGroupedPagedSql = "SELECT seq,id,body,lane,attempt,created,due,lease,dead,last_error,dead_reason FROM _ts_jobs WHERE queue=?1 AND dead=0 AND lane IS NOT NULL AND due<=?2 AND (lease IS NULL OR attempt<?3) AND (due>?5 OR (due=?5 AND seq>?6)) ORDER BY due,seq LIMIT ?4";
+    private const string BrowseDelayedUngroupedSql = "SELECT seq,id,body,lane,attempt,created,due,lease,dead,last_error,dead_reason FROM _ts_jobs WHERE queue=?1 AND dead=0 AND lane IS NULL AND due>?2 AND lease IS NULL ORDER BY due,seq LIMIT ?4";
+    private const string BrowseDelayedUngroupedPagedSql = "SELECT seq,id,body,lane,attempt,created,due,lease,dead,last_error,dead_reason FROM _ts_jobs WHERE queue=?1 AND dead=0 AND lane IS NULL AND due>?2 AND lease IS NULL AND (due>?5 OR (due=?5 AND seq>?6)) ORDER BY due,seq LIMIT ?4";
+    private const string BrowseDelayedGroupedSql = "SELECT seq,id,body,lane,attempt,created,due,lease,dead,last_error,dead_reason FROM _ts_jobs WHERE queue=?1 AND dead=0 AND lane IS NOT NULL AND due>?2 AND lease IS NULL ORDER BY due,seq LIMIT ?4";
+    private const string BrowseDelayedGroupedPagedSql = "SELECT seq,id,body,lane,attempt,created,due,lease,dead,last_error,dead_reason FROM _ts_jobs WHERE queue=?1 AND dead=0 AND lane IS NOT NULL AND due>?2 AND lease IS NULL AND (due>?5 OR (due=?5 AND seq>?6)) ORDER BY due,seq LIMIT ?4";
 
     private readonly record struct ReceiveCandidate(long Seq, string Id, byte[] BodyUtf8, string? Lane, int Attempt, long Created, bool HadLease, long Due);
     private readonly record struct DeadRow(long Seq, string Id, long Due, bool ExplicitDead);
@@ -109,10 +117,11 @@ internal readonly partial struct QueueStore
         finally { lease.Return(healthy, alreadyReset: wasReset); }
     }
 
-    private List<ReceiveCandidate> ReadReceiveCandidates(ReadOnlySpan<byte> queueUtf8, int fetchLimit)
+    private List<ReceiveCandidate> ReadReceiveCandidates(ReadOnlySpan<byte> queueUtf8, int fetchLimit, out bool hasLanes)
     {
         var ungrouped = QueryReceiveRows(ReceiveUngroupedSql, queueUtf8, fetchLimit);
-        if (!HasAnyLaneJob(queueUtf8)) { return ungrouped; }
+        hasLanes = HasAnyLaneJob(queueUtf8);
+        if (!hasLanes) { return ungrouped; }
         var grouped = QueryReceiveRows(ReceiveLaneHeadsSql, queueUtf8, fetchLimit);
         if (grouped.Count == 0) { return ungrouped; }
         if (ungrouped.Count == 0) { return grouped; }
@@ -369,7 +378,7 @@ internal readonly partial struct QueueStore
 
         long readyUnleased = 0, delayed = 0;
         long? oldestReadyDue = minExpiredDue, minFutureDue = minInFlightDue;
-        var minDead0 = unleased > 0 || meta.Leased > 0 ? ReadScalarLong(NextDueUngroupedSql, queueUtf8, bindNow: false) : null;
+        var minDead0 = unleased > 0 ? ReadScalarLong(NextDueUngroupedSql, queueUtf8, bindNow: false) : null;
         var maxDead0 = minDead0 is not null ? ReadScalarLong(MaxDueUngroupedSql, queueUtf8, bindNow: false) : null;
         if (minDead0 is not null && maxDead0 is not null)
         {
@@ -481,6 +490,78 @@ internal readonly partial struct QueueStore
             StepDoneAndReset(stmt, pStmt, ref insHealthy, ref insReset);
         }
         finally { insLease.Return(insHealthy, alreadyReset: insReset); }
+    }
+
+    private QueueOutcome BrowseSplitByLane(string queue, string state, ReadOnlySpan<byte> queueUtf8, int maxAttempts, int limit, bool hasCursor, long cursorDue, long cursorSeq, string ungroupedSql, string groupedSql)
+    {
+        var ungrouped = QueryBrowseRows(ungroupedSql, queueUtf8, maxAttempts, limit + 1, hasCursor, cursorDue, cursorSeq);
+        List<(long Due, long Seq, QueueMessageInfo Info)> combined;
+        if (HasAnyLaneJob(queueUtf8))
+        {
+            var grouped = QueryBrowseRows(groupedSql, queueUtf8, maxAttempts, limit + 1, hasCursor, cursorDue, cursorSeq);
+            if (grouped.Count == 0) { combined = ungrouped; }
+            else if (ungrouped.Count == 0) { combined = grouped; }
+            else
+            {
+                combined = new List<(long Due, long Seq, QueueMessageInfo Info)>(Math.Min(limit + 1, ungrouped.Count + grouped.Count));
+                int i = 0, j = 0;
+                while (combined.Count < limit + 1 && (i < ungrouped.Count || j < grouped.Count))
+                {
+                    if (j >= grouped.Count || (i < ungrouped.Count && CompareDueSeq(ungrouped[i].Due, ungrouped[i].Seq, grouped[j].Due, grouped[j].Seq) <= 0))
+                    {
+                        combined.Add(ungrouped[i++]);
+                    }
+                    else
+                    {
+                        combined.Add(grouped[j++]);
+                    }
+                }
+            }
+        }
+        else
+        {
+            combined = ungrouped;
+        }
+        var hasMore = combined.Count > limit;
+        var count = hasMore ? limit : combined.Count;
+        var messages = new List<QueueMessageInfo>(count);
+        for (var i = 0; i < count; i++) { messages.Add(combined[i].Info); }
+        var nextCursor = hasMore ? EncodeMessageCursor(queue, state, combined[count - 1].Due, combined[count - 1].Seq) : null;
+        return new QueueMessagesPage(messages, nextCursor);
+    }
+
+    private List<(long Due, long Seq, QueueMessageInfo Info)> QueryBrowseRows(string sql, ReadOnlySpan<byte> queueUtf8, int maxAttempts, int fetchLimit, bool hasCursor, long cursorDue, long cursorSeq)
+    {
+        Borrow(sql, out var lease);
+        var healthy = false;
+        var wasReset = false;
+        try
+        {
+            var stmt = lease.Stmt!;
+            var pStmt = lease.StmtPtr;
+            BindUtf8Static(stmt, pStmt, 1, queueUtf8);
+            BindInt64(stmt, pStmt, 2, _now);
+            BindInt64(stmt, pStmt, 3, maxAttempts);
+            BindInt64(stmt, pStmt, 4, fetchLimit);
+            if (hasCursor)
+            {
+                BindInt64(stmt, pStmt, 5, cursorDue);
+                BindInt64(stmt, pStmt, 6, cursorSeq);
+            }
+            List<(long Due, long Seq, QueueMessageInfo Info)> rows = new(Math.Min(fetchLimit, 64));
+            while (true)
+            {
+                var rc = StepStmt(stmt, pStmt);
+                if (rc == raw.SQLITE_DONE) { break; }
+                if (rc != raw.SQLITE_ROW) { ThrowSqliteError(rc); }
+                rows.Add((ColInt64(stmt, pStmt, 6), ColInt64(stmt, pStmt, 0), ReadMessageInfo(stmt, pStmt, maxAttempts)));
+            }
+            var resetRc = Reset(stmt, pStmt);
+            if (resetRc != raw.SQLITE_OK) { ThrowSqliteError(resetRc); }
+            healthy = wasReset = true;
+            return rows;
+        }
+        finally { lease.Return(healthy, alreadyReset: wasReset); }
     }
 
     internal QueueStatsSampleOutcome GetStatsSample(string queue)

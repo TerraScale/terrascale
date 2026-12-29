@@ -10,6 +10,7 @@ namespace TerraScale.Server.Features.Queues;
 public sealed class SendQueueMessageEndpoint(DatabaseAccess dbAccess, QueueService queues) : Endpoint<QueueSendRequest, IResult>
 {
     private const int MaxBufferedSendBytes = 512 * 1024;
+    private PooledUtf8Body _pooledBody;
 
     public override void Configure()
     {
@@ -42,24 +43,32 @@ public sealed class SendQueueMessageEndpoint(DatabaseAccess dbAccess, QueueServi
             return new Validation("The JSON request body is invalid.");
         }
 
-        using (body)
+        var ownedBody = false;
+        try
         {
-            try
+            if (TryParseSimpleSend(body, out var simple))
             {
-                if (TryParseSimpleSend(body.Span, out var simple)) { return simple; }
-                var options = HttpContext.RequestServices.GetRequiredService<IOptions<Microsoft.AspNetCore.Http.Json.JsonOptions>>().Value.SerializerOptions;
-                var parsed = JsonSerializer.Deserialize(body.Span, options.GetTypeInfo<QueueSendRequest>());
-                return parsed is null ? new Validation("A JSON request body is required.") : parsed;
+                _pooledBody = body;
+                ownedBody = true;
+                return simple;
             }
-            catch (JsonException)
-            {
-                return new Validation("The JSON request body is invalid.");
-            }
+            var options = HttpContext.RequestServices.GetRequiredService<IOptions<Microsoft.AspNetCore.Http.Json.JsonOptions>>().Value.SerializerOptions;
+            var parsed = JsonSerializer.Deserialize(body.Span, options.GetTypeInfo<QueueSendRequest>());
+            return parsed is null ? new Validation("A JSON request body is required.") : parsed;
+        }
+        catch (JsonException)
+        {
+            return new Validation("The JSON request body is invalid.");
+        }
+        finally
+        {
+            if (!ownedBody) { body.Dispose(); }
         }
     }
 
-    private static bool TryParseSimpleSend(ReadOnlySpan<byte> utf8, out QueueSendRequest result)
+    private static bool TryParseSimpleSend(PooledUtf8Body body, out QueueSendRequest result)
     {
+        var utf8 = body.Span;
         result = default!;
         var reader = new Utf8JsonReader(utf8);
         if (!reader.Read() || reader.TokenType != JsonTokenType.StartObject) { return false; }
@@ -73,26 +82,34 @@ public sealed class SendQueueMessageEndpoint(DatabaseAccess dbAccess, QueueServi
         var end = (int)reader.BytesConsumed;
         if (end <= start) { return false; }
         if (!reader.Read() || reader.TokenType != JsonTokenType.EndObject || reader.Read()) { return false; }
-        result = new QueueSendRequest(default, RawBodyUtf8: utf8[start..end].ToArray());
+        result = new QueueSendRequest(default, RawBodyUtf8: body.Memory.Slice(start, end - start));
         return true;
     }
 
     public override async ValueTask<IResult> HandleAsync(QueueSendRequest request, CancellationToken cancellationToken)
     {
-        var access = await QueueEndpointSupport.AuthorizeAsync(dbAccess, HttpContext, cancellationToken);
-        if (access.Database is not { } db)
+        try
         {
-            return access.Error!;
-        }
+            var access = await QueueEndpointSupport.AuthorizeAsync(dbAccess, HttpContext, cancellationToken);
+            if (access.Database is not { } db)
+            {
+                return access.Error!;
+            }
 
-        if (!QueueEndpointSupport.TryToSend(request, out var send, out var error))
+            if (!QueueEndpointSupport.TryToSend(request, out var send, out var error))
+            {
+                return QueueEndpointSupport.Invalid(error);
+            }
+
+            var command = new SendQueueCommand(QueueEndpointSupport.Queue(HttpContext), [send]);
+            var outcome = await queues.ExecuteAsync(db.EngineKey, command, 0, cancellationToken);
+            return QueueEndpointSupport.Result(outcome, result => result is QueueSent { Messages: [var receipt] } ? Sent(receipt) : null);
+        }
+        finally
         {
-            return QueueEndpointSupport.Invalid(error);
+            _pooledBody.Dispose();
+            _pooledBody = default;
         }
-
-        var command = new SendQueueCommand(QueueEndpointSupport.Queue(HttpContext), [send]);
-        var outcome = await queues.ExecuteAsync(db.EngineKey, command, 0, cancellationToken);
-        return QueueEndpointSupport.Result(outcome, result => result is QueueSent { Messages: [var receipt] } ? Sent(receipt) : null);
     }
 
     private IResult Sent(QueueReceipt receipt)

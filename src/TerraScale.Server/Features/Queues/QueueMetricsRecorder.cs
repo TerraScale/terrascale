@@ -206,6 +206,9 @@ public sealed partial class QueueMetricsRecorder
         Volatile.Write(ref slot.LastActivityMs, nowMs);
         var count = Math.Min(items.Count, outcome.Results.Length);
         long acked = 0;
+        var removedLeases = 0;
+        var processMax = 0L;
+        Span<int> histCounts = stackalloc int[QueueHistogram.Buckets];
         var bucket = EnterBucket(slot, FloorMinute(nowMs));
         try
         {
@@ -219,10 +222,21 @@ public sealed partial class QueueMetricsRecorder
                 acked++;
                 if (_leases.TryRemove(items[i].Lease, out var timing))
                 {
-                    Interlocked.Decrement(ref _trackedLeaseCount);
+                    removedLeases++;
                     var processMs = Math.Max(0, nowTick - timing.ReceivedTick);
-                    RecordHistogram(ref bucket.ProcessHist, ref bucket.ProcessMaxMs, processMs);
+                    histCounts[QueueHistogram.IndexFor(processMs)]++;
+                    if (processMs > processMax) { processMax = processMs; }
                 }
+            }
+
+            if (removedLeases > 0)
+            {
+                Interlocked.Add(ref _trackedLeaseCount, -removedLeases);
+                for (var b = 0; b < QueueHistogram.Buckets; b++)
+                {
+                    if (histCounts[b] > 0) { Interlocked.Add(ref bucket.ProcessHist[b], histCounts[b]); }
+                }
+                if (processMax > 0) { UpdateMax(ref bucket.ProcessMaxMs, processMax); }
             }
 
             if (acked > 0)
@@ -494,13 +508,61 @@ public sealed partial class QueueMetricsRecorder
             if (count > 0)
             {
                 Interlocked.Add(ref bucket.Received, count);
-                for (var i = 0; i < count; i++)
+                if (count == 1)
                 {
-                    var delivery = received.Messages[i];
+                    var delivery = received.Messages[0];
                     var readyMs = delivery.ReadyAtMs > 0 ? delivery.ReadyAtMs : delivery.EnqueuedAt.ToUnixTimeMilliseconds();
                     var waitMs = Math.Max(0, nowMs - readyMs);
                     RecordHistogram(ref bucket.WaitHist, ref bucket.WaitMaxMs, waitMs);
                     TrackLease(delivery.Lease, nowTick);
+                }
+                else
+                {
+                    Span<int> histCounts = stackalloc int[QueueHistogram.Buckets];
+                    var waitMax = 0L;
+                    var tracked = 0;
+                    var canTrack = Volatile.Read(ref _trackedLeaseCount) < _maxTrackedLeases;
+                    var addedCount = 0;
+                    var droppedCount = 0;
+                    if (canTrack)
+                    {
+                        var reserved = Interlocked.Add(ref _trackedLeaseCount, count);
+                        if (reserved > _maxTrackedLeases)
+                        {
+                            var allow = Math.Max(0, count - (reserved - _maxTrackedLeases));
+                            if (count - allow > 0) { Interlocked.Add(ref _trackedLeaseCount, -(count - allow)); }
+                            tracked = allow;
+                            droppedCount = count - allow;
+                        }
+                        else
+                        {
+                            tracked = count;
+                        }
+                    }
+                    else
+                    {
+                        droppedCount = count;
+                    }
+                    for (var i = 0; i < count; i++)
+                    {
+                        var delivery = received.Messages[i];
+                        var readyMs = delivery.ReadyAtMs > 0 ? delivery.ReadyAtMs : delivery.EnqueuedAt.ToUnixTimeMilliseconds();
+                        var waitMs = Math.Max(0, nowMs - readyMs);
+                        histCounts[QueueHistogram.IndexFor(waitMs)]++;
+                        if (waitMs > waitMax) { waitMax = waitMs; }
+                        if (i < tracked && delivery.Lease.Length > 0 && _leases.TryAdd(delivery.Lease, new LeaseTiming(nowTick)))
+                        {
+                            addedCount++;
+                        }
+                    }
+                    var unused = tracked - addedCount;
+                    if (unused > 0) { Interlocked.Add(ref _trackedLeaseCount, -unused); }
+                    if (droppedCount > 0) { Interlocked.Add(ref _droppedLeaseTimings, droppedCount); }
+                    for (var b = 0; b < QueueHistogram.Buckets; b++)
+                    {
+                        if (histCounts[b] > 0) { Interlocked.Add(ref bucket.WaitHist[b], histCounts[b]); }
+                    }
+                    if (waitMax > 0) { UpdateMax(ref bucket.WaitMaxMs, waitMax); }
                 }
 
                 Volatile.Write(ref bucket.HasGauge, 1);

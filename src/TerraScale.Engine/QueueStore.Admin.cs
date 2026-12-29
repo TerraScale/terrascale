@@ -207,6 +207,18 @@ internal readonly partial struct QueueStore
         var meta = LoadMeta(queueUtf8);
         if (meta.Version == 0 || meta.Deleted) { return QueueNotFound(cmd.Queue); }
 
+        if (cmd.State is "ready" or "delayed")
+        {
+            var (ungroupedSql, groupedSql) = (cmd.State, hasCursor) switch
+            {
+                ("ready", false) => (BrowseReadyUngroupedSql, BrowseReadyGroupedSql),
+                ("ready", true) => (BrowseReadyUngroupedPagedSql, BrowseReadyGroupedPagedSql),
+                ("delayed", false) => (BrowseDelayedUngroupedSql, BrowseDelayedGroupedSql),
+                _ => (BrowseDelayedUngroupedPagedSql, BrowseDelayedGroupedPagedSql),
+            };
+            return BrowseSplitByLane(cmd.Queue, cmd.State, queueUtf8, meta.Attempts, cmd.Limit, hasCursor, cursorDue, cursorSeq, ungroupedSql, groupedSql);
+        }
+
         var sql = (cmd.State, hasCursor) switch
         {
             ("ready", false) => BrowseReadySql,
@@ -367,7 +379,7 @@ internal readonly partial struct QueueStore
             if (pending is not null)
             {
                 pending.Add(new PendingOp(OpLogKinds.Queue, "ts_queues", null, string.Empty, 0,
-                    SerializeRemoveBatchDeltaWriter(in deletedMeta, queueUtf8, _now, ids)));
+                    SerializeRemoveBatchDeltaFast(in deletedMeta, queueUtf8, _now, ids)));
             }
             return new QueueDeleted(cmd.Queue, ids.Count, Done: true);
         }
@@ -384,7 +396,7 @@ internal readonly partial struct QueueStore
         if (pending is not null)
         {
             pending.Add(new PendingOp(OpLogKinds.Queue, "ts_queues", null, string.Empty, 0,
-                SerializeRemoveBatchDeltaWriter(in meta, queueUtf8, _now, ids)));
+                SerializeRemoveBatchDeltaFast(in meta, queueUtf8, _now, ids)));
         }
         return new QueueDeleted(cmd.Queue, ids.Count, Done: false);
     }
@@ -571,7 +583,7 @@ internal readonly partial struct QueueStore
         if (pending is not null)
         {
             pending.Add(new PendingOp(OpLogKinds.Queue, "ts_queues", null, string.Empty, 0,
-                SerializeRemoveBatchDeltaWriter(in meta, queueUtf8, _now, removedIds)));
+                SerializeRemoveBatchDeltaFast(in meta, queueUtf8, _now, removedIds)));
         }
         return new QueuePurged(removedIds.Count, Done: selected.Count < limit, MaxSeq: maxSeq);
     }

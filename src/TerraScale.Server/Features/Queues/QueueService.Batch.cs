@@ -183,20 +183,28 @@ public sealed partial class QueueService
                         try
                         {
                             group.Bookmark = _replication.CurrentCommitScope?.Resolve(database);
-                            List<QueueDelivery>? allDeliveries = null;
+                            var deliveredCount = 0;
+                            var anyAttemptGt1 = false;
+                            var minExpiresMs = long.MaxValue;
                             var anyDead = okBatch.DeadLettered > 0;
                             for (var i = 0; i < okBatch.Results.Length; i++)
                             {
-                                var r = okBatch.Results[i];
-                                if (r.Messages.Count > 0)
+                                var msgs = okBatch.Results[i].Messages;
+                                if (msgs.Count == 0) { continue; }
+                                deliveredCount += msgs.Count;
+                                if (!anyAttemptGt1)
                                 {
-                                    allDeliveries ??= new List<QueueDelivery>(okBatch.Results.Length);
-                                    allDeliveries.AddRange(r.Messages);
+                                    for (var j = 0; j < msgs.Count; j++)
+                                    {
+                                        if (msgs[j].Attempt > 1) { anyAttemptGt1 = true; break; }
+                                        var expMs = msgs[j].ExpiresAt.ToUnixTimeMilliseconds();
+                                        if (expMs < minExpiresMs) { minExpiresMs = expMs; }
+                                    }
                                 }
                             }
-                            if (allDeliveries is not null || anyDead)
+                            if (deliveredCount > 0 || anyDead)
                             {
-                                EndStatsMutationReceived(batchStatsToken, allDeliveries ?? (IReadOnlyList<QueueDelivery>)[], okBatch.DeadLettered);
+                                EndStatsMutationReceivedSummary(batchStatsToken, deliveredCount, anyAttemptGt1, minExpiresMs, okBatch.DeadLettered);
                                 batchStatsDone = true;
                             }
                             if (anyDead)

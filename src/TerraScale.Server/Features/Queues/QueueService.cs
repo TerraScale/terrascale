@@ -112,9 +112,9 @@ public sealed partial class QueueService : IDisposable
             return await AckGroupedAsync(databaseKey, ack, cancellationToken).ConfigureAwait(false);
         }
 
-        if (command is SendQueueCommand send && CanCombine(send, out var bytes))
+        if (command is SendQueueCommand send && CanCombine(send, out var bytes, out var allSimple))
         {
-            return await PublishAsync(databaseKey, send, bytes, cancellationToken).ConfigureAwait(false);
+            return await PublishAsync(databaseKey, send, bytes, allSimple, cancellationToken).ConfigureAwait(false);
         }
 
         var statsQueue = MutationQueue(command);
@@ -341,17 +341,36 @@ public sealed partial class QueueService : IDisposable
     private static string? Wakes(QueueCommand command, QueueOutcome outcome) =>
         command switch
         {
-            SendQueueCommand send => outcome is QueueSent sent && sent.Messages.Any(static receipt => !receipt.Duplicate) ? send.Queue : null,
+            SendQueueCommand send => outcome is QueueSent sent && HasNonDuplicate(sent.Messages) ? send.Queue : null,
             SettleQueueCommand settle => outcome is QueueMutation ? settle.Queue : null,
             ConfigureQueueCommand configure => outcome is QueueStats ? configure.Queue : null,
             ReplayQueueCommand replay => outcome is QueueReplayed { Replayed: > 0 } ? replay.Queue : null,
             ListQueues or GetQueueCommand or DeleteQueueCommand or ReceiveQueueCommand or BrowseQueueMessagesCommand or GetQueueMessageCommand or PurgeQueueCommand => null,
         };
 
+    private static bool HasNonDuplicate(IReadOnlyList<QueueReceipt> receipts)
+    {
+        for (var i = 0; i < receipts.Count; i++)
+        {
+            if (!receipts[i].Duplicate) { return true; }
+        }
+        return false;
+    }
+
+    private static int CountNonDuplicate(IReadOnlyList<QueueReceipt> receipts)
+    {
+        var count = 0;
+        for (var i = 0; i < receipts.Count; i++)
+        {
+            if (!receipts[i].Duplicate) { count++; }
+        }
+        return count;
+    }
+
     private static int WakeCount(QueueCommand command, QueueOutcome outcome) =>
         command switch
         {
-            SendQueueCommand => outcome is QueueSent sent ? sent.Messages.Count(static r => !r.Duplicate) : 0,
+            SendQueueCommand => outcome is QueueSent sent ? CountNonDuplicate(sent.Messages) : 0,
             SettleQueueCommand => 1,
             ReplayQueueCommand => outcome is QueueReplayed replayed ? (replayed.Replayed > int.MaxValue ? int.MaxValue : (int)replayed.Replayed) : 0,
             ConfigureQueueCommand or DeleteQueueCommand or ListQueues or GetQueueCommand or ReceiveQueueCommand or BrowseQueueMessagesCommand or GetQueueMessageCommand or PurgeQueueCommand => int.MaxValue,

@@ -375,7 +375,7 @@ internal readonly partial struct QueueStore
         {
             var payloadUtf8 = simpleUniform && !hasAnyToken
                 ? SerializeSendDeltaFast(in meta, queueUtf8, _now, entries, totalBodyBytes)
-                : SerializeSendDeltaWriter(in meta, queueUtf8, _now, entries);
+                : SerializeSendDeltaFastGeneral(in meta, queueUtf8, _now, entries, totalBodyBytes);
             pending.Add(new PendingOp(OpLogKinds.Queue, "ts_queues", null, string.Empty, 0, payloadUtf8));
         }
     }
