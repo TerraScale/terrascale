@@ -509,11 +509,11 @@ export async function functionsApiPhase(ctx: Context, step: Step): Promise<void>
       const listedKeys = await ctx.http.get(`/projects/${off.projectId}/keys`, { token: off.userToken });
       expectJson(listedKeys, 200, "list keys");
       ok(!listedKeys.text.includes("functions:") && !listedKeys.text.includes("legacyFullAccess"), `the key list names no Functions scope: ${listedKeys.text}`);
-      for (const scope of ["functions:read", "apps:read"]) {
-        const refused = await ctx.http.post(`/projects/${off.projectId}/keys`, { name: "off-refused", scopes: [scope] }, { token: off.userToken });
-        equal(refused.status, 400, `${scope} is refused`);
-        ok(!refused.text.includes("functions:") && !refused.text.includes("apps:") && refused.text.includes("auth:clients:manage"), `the invalid-scope message lists the main scopes: ${refused.text}`);
-      }
+      const refused = await ctx.http.post(`/projects/${off.projectId}/keys`, { name: "off-refused", scopes: ["functions:read"] }, { token: off.userToken });
+      equal(refused.status, 400, "functions:read is refused");
+      ok(!refused.text.includes("functions:") && refused.text.includes("apps:read") && refused.text.includes("auth:clients:manage"), `the invalid-scope message lists the main scopes: ${refused.text}`);
+      const appKey = expectJson(await ctx.http.post(`/projects/${off.projectId}/keys`, { name: "off-apps", scopes: ["apps:read"] }, { token: off.userToken }), 201, "a key for apps without Functions");
+      ok(!JSON.stringify(field(appKey, "key.scopes", "key")).includes("functions:"), "a key for apps gets no Functions scope");
       const cookie = { cookie: `ts_session=${off.userToken}`, accept: "text/html" };
       const page = async (tab: string): Promise<Response> => fetch(`${ctx.http.baseUrl}/app/${tab}?projectId=${off.projectId}`, { headers: cookie, redirect: "manual" });
       const [hidden, unknown] = [await page("functions"), await page("fnparity")];
