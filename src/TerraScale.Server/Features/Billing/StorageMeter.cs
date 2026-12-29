@@ -21,9 +21,9 @@ public sealed record DatabaseStorage(long DatabaseCount, long HotBytes, long Col
     public long DatabaseBytes => HotBytes + ColdBytes;
 }
 
-public sealed record ProjectStorage(ProjectFileStats Files, DatabaseStorage Databases)
+public sealed record ProjectStorage(ProjectFileStats Files, DatabaseStorage Databases, long RegistryBytes = 0)
 {
-    public long TotalBytes => Files.TotalBytes + Databases.DatabaseBytes + Databases.BackupBytes;
+    public long TotalBytes => Files.TotalBytes + Databases.DatabaseBytes + Databases.BackupBytes + RegistryBytes;
 }
 
 public readonly union ObjectStorageOutcome(IReadOnlyDictionary<string, ProjectFileStats>, BillingStorageError);
@@ -43,15 +43,10 @@ public sealed partial class StorageMeter : IDisposable
 
     private static readonly SortSpec[] SortById = [new("id")];
     private static readonly FilterNode CompletedBackupFilter = Eq("status", BackupStatus.Completed);
-
     private sealed record CachedProjectCold(long TotalExistingColdBytes, string[] ColdNodeIds);
-
     private readonly union RowsOutcome(IReadOnlyDictionary<string, JsonElement>[], BillingStorageError);
-
     private readonly union CountMapOutcome(Dictionary<string, long>, BillingStorageError);
-
     private readonly union ColdSummaryOutcome(Dictionary<string, CachedProjectCold>, BillingStorageError);
-
     private readonly union LongOutcome(long, BillingStorageError);
 
     private readonly DocumentEngine _engine;
@@ -66,6 +61,10 @@ public sealed partial class StorageMeter : IDisposable
     private readonly IDisposable _remoteApplySub;
     private readonly IDisposable _restoredSub;
     private readonly IDisposable _deletedSub;
+    private Func<string, long>? _registryBytesProvider;
+
+    internal void SetRegistryBytesProvider(Func<string, long> provider) =>
+        Volatile.Write(ref _registryBytesProvider, provider);
 
     public StorageMeter(DocumentEngine engine, FileCatalogStore fileCatalog, ProjectDatabaseCounters databaseCounters)
     {
@@ -654,17 +653,20 @@ public sealed partial class StorageMeter : IDisposable
         return null;
     }
 
-    private static Dictionary<string, ProjectStorage> Combine(
+    private Dictionary<string, ProjectStorage> Combine(
         IReadOnlyList<string> projectIds,
         IReadOnlyDictionary<string, ProjectFileStats> files,
         IReadOnlyDictionary<string, DatabaseStorage> databases)
     {
+        var registryProvider = Volatile.Read(ref _registryBytesProvider);
         var result = new Dictionary<string, ProjectStorage>(StringComparer.Ordinal);
         foreach (var id in projectIds)
         {
+            var registryBytes = registryProvider is null ? 0L : Math.Max(0L, registryProvider(id));
             result[id] = new ProjectStorage(
                 files.GetValueOrDefault(id) ?? new ProjectFileStats(id, 0, 0, 0),
-                databases.GetValueOrDefault(id) ?? DatabaseStorage.Empty);
+                databases.GetValueOrDefault(id) ?? DatabaseStorage.Empty,
+                registryBytes);
         }
 
         return result;

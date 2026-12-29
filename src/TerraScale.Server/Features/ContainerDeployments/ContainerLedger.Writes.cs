@@ -41,6 +41,7 @@ internal sealed partial class ContainerLedger
             if (outcome is LedgerWritten { Replayed: false })
             {
                 await transaction.CommitAsync(cancellationToken);
+                await BackupAsync(cancellationToken);
             }
 
             return outcome;

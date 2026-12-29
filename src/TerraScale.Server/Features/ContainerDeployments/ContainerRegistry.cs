@@ -3,6 +3,7 @@ using System.Collections.Concurrent;
 using System.Globalization;
 using System.Security.Cryptography;
 using System.Text.RegularExpressions;
+using TerraScale.Server.Features.Billing;
 
 namespace TerraScale.Server.Features.ContainerDeployments;
 
@@ -12,19 +13,27 @@ public sealed record RegistrySummary(string Repository, long StoredBytes, long L
 
 internal sealed class ContainerRegistry : IDisposable
 {
+    internal const long DefaultMinFreeBytes = 5L * 1024 * 1024 * 1024;
+    internal const string MinFreeBytesVariable = "TS_CONTAINER_REGISTRY_MIN_FREE_BYTES";
+
     private readonly string directory;
     private readonly string host;
     private readonly long limit;
+    private readonly long minFreeBytes;
     private readonly FileStream writer;
+    private readonly SemaphoreSlim hashGate = new(1, 1);
     private readonly ConcurrentDictionary<string, ImageRepository> repositories = new(StringComparer.Ordinal);
+    private readonly ConcurrentDictionary<string, long> projectBytes = new(StringComparer.Ordinal);
 
-    private ContainerRegistry(string directory, string host, long limit)
+    private ContainerRegistry(string directory, string host, long limit, long minFreeBytes, StorageMeter? storageMeter)
     {
         this.directory = directory;
         this.host = host;
         this.limit = limit;
+        this.minFreeBytes = minFreeBytes;
         Directory.CreateDirectory(directory);
         writer = File.Open(Path.Combine(directory, "writer.lock"), FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None);
+        storageMeter?.SetRegistryBytesProvider(StoredBytesForProject);
     }
 
     internal static void Register(IServiceCollection services, bool containers)
@@ -32,20 +41,89 @@ internal sealed class ContainerRegistry : IDisposable
         var root = Environment.GetEnvironmentVariable("TS_CONTAINER_REGISTRY_DIR")?.Trim();
         var hostname = Environment.GetEnvironmentVariable("TS_CONTAINER_REGISTRY_HOST")?.Trim();
         var capacity = Environment.GetEnvironmentVariable("TS_CONTAINER_REGISTRY_MAX_BYTES")?.Trim();
+        var freeFloor = Environment.GetEnvironmentVariable(MinFreeBytesVariable)?.Trim();
         if (string.IsNullOrEmpty(root) && string.IsNullOrEmpty(hostname) && string.IsNullOrEmpty(capacity))
         {
             return;
         }
 
         long max = 4L << 30;
+        long minFree = DefaultMinFreeBytes;
         if (!containers || string.IsNullOrEmpty(root) || !Path.IsPathFullyQualified(root)
             || string.IsNullOrEmpty(hostname) || hostname.Contains('/') || !ContainerAllowlist.IsRepository(hostname + "/ts/registry")
-            || (!string.IsNullOrEmpty(capacity) && (!long.TryParse(capacity, NumberStyles.None, CultureInfo.InvariantCulture, out max) || max < 1)))
+            || (!string.IsNullOrEmpty(capacity) && (!long.TryParse(capacity, NumberStyles.None, CultureInfo.InvariantCulture, out max) || max < 1))
+            || (!string.IsNullOrEmpty(freeFloor) && (!long.TryParse(freeFloor, NumberStyles.None, CultureInfo.InvariantCulture, out minFree) || minFree < 0)))
         {
-            throw new InvalidOperationException("Enable container releases, set TS_CONTAINER_REGISTRY_DIR to a dedicated absolute directory and TS_CONTAINER_REGISTRY_HOST to a registry host. TS_CONTAINER_REGISTRY_MAX_BYTES must be positive.");
+            throw new InvalidOperationException("Enable container releases, set TS_CONTAINER_REGISTRY_DIR to a dedicated absolute directory and TS_CONTAINER_REGISTRY_HOST to a registry host. TS_CONTAINER_REGISTRY_MAX_BYTES must be positive and TS_CONTAINER_REGISTRY_MIN_FREE_BYTES must be non-negative.");
         }
 
-        services.AddSingleton(_ => new ContainerRegistry(Path.Combine(root, "v1"), hostname, max));
+        services.AddSingleton(provider => new ContainerRegistry(
+            Path.Combine(root, "v1"),
+            hostname,
+            max,
+            minFree,
+            provider.GetService<StorageMeter>()));
+    }
+
+    internal long MinFreeBytes => minFreeBytes;
+
+    internal bool HasDiskSpace(long additionalBytes)
+    {
+        try
+        {
+            var available = new DriveInfo(directory).AvailableFreeSpace;
+            return available >= minFreeBytes && available - minFreeBytes >= additionalBytes;
+        }
+        catch (Exception ex) when (ex is IOException or ArgumentException or UnauthorizedAccessException)
+        {
+            return false;
+        }
+    }
+
+    internal long StoredBytesForProject(string projectId)
+    {
+        if (projectBytes.TryGetValue(projectId, out var cached))
+        {
+            return cached;
+        }
+
+        var computed = ComputeProjectStoredBytes(projectId);
+        projectBytes[projectId] = computed;
+        return computed;
+    }
+
+    internal void InvalidateProjectBytes(string projectId) => projectBytes.TryRemove(projectId, out _);
+
+    private long ComputeProjectStoredBytes(string projectId)
+    {
+        var projectDir = Path.Combine(directory, projectId);
+        if (!Directory.Exists(projectDir))
+        {
+            return 0;
+        }
+
+        long total = 0;
+        try
+        {
+            foreach (var serviceDir in Directory.EnumerateDirectories(projectDir))
+            {
+                foreach (var file in new DirectoryInfo(serviceDir).EnumerateFiles())
+                {
+                    if (file.Name.StartsWith("b-", StringComparison.Ordinal)
+                        || file.Name.StartsWith("m-", StringComparison.Ordinal)
+                        || file.Name.StartsWith("u-", StringComparison.Ordinal))
+                    {
+                        total += file.Length;
+                    }
+                }
+            }
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            return total;
+        }
+
+        return total;
     }
 
     internal ImageRepository? Open(AllowedContainer entry)
@@ -56,19 +134,73 @@ internal sealed class ContainerRegistry : IDisposable
             return null;
         }
 
-        return repositories.GetOrAdd(name, _ => new ImageRepository(Path.Combine(directory, entry.ProjectId, entry.Service), entry.Repository, limit));
+        return repositories.GetOrAdd(
+            name,
+            _ => new ImageRepository(
+                Path.Combine(directory, entry.ProjectId, entry.Service),
+                entry.Repository,
+                entry.ProjectId,
+                limit,
+                this));
     }
 
     internal bool Hosts(AllowedContainer entry) =>
         string.Equals(entry.Repository, $"{host}/ts/{entry.ProjectId.ToLowerInvariant()}/{entry.Service}", StringComparison.Ordinal);
 
-    public void Dispose() => writer.Dispose();
+    internal async Task<string> ComputeDigestThrottledAsync(FileStream stream, CancellationToken ct)
+    {
+        await hashGate.WaitAsync(ct);
+        try
+        {
+            stream.Position = 0;
+            using var hasher = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
+            var buffer = ArrayPool<byte>.Shared.Rent(128 * 1024);
+            try
+            {
+                long processed = 0;
+                long nextYield = 16L * 1024 * 1024;
+                int read;
+                while ((read = await stream.ReadAsync(buffer, ct)) > 0)
+                {
+                    hasher.AppendData(buffer, 0, read);
+                    processed += read;
+                    if (processed >= nextYield)
+                    {
+                        nextYield += 16L * 1024 * 1024;
+                        await Task.Yield();
+                    }
+                }
+
+                return "sha256:" + Convert.ToHexStringLower(hasher.GetHashAndReset());
+            }
+            finally
+            {
+                ArrayPool<byte>.Shared.Return(buffer);
+            }
+        }
+        finally
+        {
+            hashGate.Release();
+        }
+    }
+
+    public void Dispose()
+    {
+        hashGate.Dispose();
+        writer.Dispose();
+    }
 }
 
-internal sealed partial class ImageRepository(string root, string repository, long limit)
+internal sealed partial class ImageRepository(
+    string root,
+    string repository,
+    string projectId,
+    long limit,
+    ContainerRegistry registry)
 {
     private const int MaximumObjects = 8192;
     private const int MaximumUploads = 16;
+    private static readonly TimeSpan SweepInterval = TimeSpan.FromMinutes(10);
     private readonly Lock gate = new();
     private readonly HashSet<string> busy = new(StringComparer.Ordinal);
     private readonly Dictionary<string, long> imageSizes = new(StringComparer.Ordinal);
@@ -90,34 +222,72 @@ internal sealed partial class ImageRepository(string root, string repository, lo
 
     internal RegistrySummary Summary(DateTimeOffset now)
     {
+        Sweep(now, force: false);
+        var tags = new List<RegistryTag>();
+        List<(string Name, string Digest)> entries = [];
+        long currentStored;
         lock (gate)
         {
-            Sweep(now);
-            var tags = new List<RegistryTag>();
-            foreach (var file in Directory.EnumerateFiles(root, "t-*"))
+            currentStored = stored;
+            if (Directory.Exists(root))
             {
-                var digest = File.ReadAllText(file);
-                if (!imageSizes.TryGetValue(digest, out var size))
+                foreach (var file in Directory.EnumerateFiles(root, "t-*"))
                 {
-                    if (Describe(digest) is not { } image)
+                    try
                     {
-                        continue;
+                        entries.Add((Path.GetFileName(file)[2..], File.ReadAllText(file).Trim()));
                     }
-                    imageSizes[digest] = size = image.Size;
+                    catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+                    {
+                    }
                 }
-                tags.Add(new RegistryTag(Path.GetFileName(file)[2..], digest, size));
+            }
+        }
+
+        foreach (var (tagName, digest) in entries)
+        {
+            long size;
+            lock (gate)
+            {
+                if (!imageSizes.TryGetValue(digest, out size))
+                {
+                    size = -1;
+                }
             }
 
-            tags.Sort(static (a, b) => string.CompareOrdinal(a.Tag, b.Tag));
-            return new RegistrySummary(repository, stored, limit, tags);
+            if (size < 0)
+            {
+                if (Describe(digest) is not { } image)
+                {
+                    continue;
+                }
+
+                size = image.Size;
+                lock (gate)
+                {
+                    imageSizes[digest] = size;
+                }
+            }
+
+            tags.Add(new RegistryTag(tagName, digest, size));
         }
+
+        tags.Sort(static (a, b) => string.CompareOrdinal(a.Tag, b.Tag));
+        return new RegistrySummary(repository, currentStored, limit, tags);
     }
 
-    private void Sweep(DateTimeOffset now)
+    internal void Sweep(DateTimeOffset now, bool force = false)
     {
-        if (swept is { } last && (now - last < TimeSpan.FromHours(1) || busy.Count != 0))
+        HashSet<string> activeUploads;
+        lock (gate)
         {
-            return;
+            if (!force && swept is { } last && now - last < SweepInterval)
+            {
+                return;
+            }
+
+            swept = now;
+            activeUploads = new HashSet<string>(busy, StringComparer.Ordinal);
         }
 
         Directory.CreateDirectory(root);
@@ -128,10 +298,16 @@ internal sealed partial class ImageRepository(string root, string repository, lo
         {
             if (file.Name.StartsWith("t-", StringComparison.Ordinal))
             {
-                var target = File.ReadAllText(file.FullName).Trim();
-                if (IsDigest(target))
+                try
                 {
-                    tagged.Add("m-" + target[7..]);
+                    var target = File.ReadAllText(file.FullName).Trim();
+                    if (IsDigest(target))
+                    {
+                        tagged.Add("m-" + target[7..]);
+                    }
+                }
+                catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+                {
                 }
             }
         }
@@ -153,54 +329,95 @@ internal sealed partial class ImageRepository(string root, string repository, lo
             used = new(StringComparer.Ordinal);
             foreach (var file in files.Where(f => f.Name.StartsWith("m-", StringComparison.Ordinal) && !pruneManifests.Contains(f.Name)))
             {
-                if (Parse(File.ReadAllBytes(file.FullName)) is not { } image)
+                try
                 {
-                    used = null;
-                    break;
+                    if (Parse(File.ReadAllBytes(file.FullName)) is not { } image)
+                    {
+                        continue;
+                    }
+
+                    foreach (var item in image.Parts)
+                    {
+                        used.Add("b-" + item.Digest[7..]);
+                    }
                 }
-                foreach (var item in image.Parts)
+                catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
                 {
-                    used.Add("b-" + item.Digest[7..]);
                 }
             }
         }
 
-        imageSizes.Clear();
-        occupied = stored = uploads = objects = 0;
+        var deletedAny = false;
+        long nextOccupied = 0;
+        long nextStored = 0;
+        int nextUploads = 0;
+        int nextObjects = 0;
         foreach (var file in files)
         {
-            var upload = file.Name.StartsWith("u-", StringComparison.Ordinal);
-            var blob = file.Name.StartsWith("b-", StringComparison.Ordinal);
-            var manifest = file.Name.StartsWith("m-", StringComparison.Ordinal);
-            if (file.Name.StartsWith("tmp-", StringComparison.Ordinal)
-                || (manifest && pruneManifests.Contains(file.Name))
-                || (file.LastWriteTimeUtc < expired && (upload || (blob && used is not null && !used.Contains(file.Name)))))
+            var isUpload = file.Name.StartsWith("u-", StringComparison.Ordinal);
+            var isBlob = file.Name.StartsWith("b-", StringComparison.Ordinal);
+            var isManifest = file.Name.StartsWith("m-", StringComparison.Ordinal);
+            var isTemp = file.Name.StartsWith("tmp-", StringComparison.Ordinal);
+            var uploadId = isUpload ? file.Name[2..] : null;
+            var isBusyUpload = uploadId is not null && activeUploads.Contains(uploadId);
+
+            if (!isBusyUpload && (isTemp
+                || (isManifest && pruneManifests.Contains(file.Name))
+                || (file.LastWriteTimeUtc < expired && (isUpload || (isBlob && used is not null && !used.Contains(file.Name))))))
             {
-                file.Delete();
-                continue;
+                try
+                {
+                    file.Delete();
+                    deletedAny = true;
+                    continue;
+                }
+                catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+                {
+                }
             }
 
-            objects++;
-            if (upload)
+            nextObjects++;
+            if (isUpload)
             {
-                uploads++;
-                occupied += file.Length;
+                nextUploads++;
+                nextOccupied += file.Length;
             }
-            else if (blob || manifest)
+            else if (isBlob || isManifest)
             {
-                stored += file.Length;
-                occupied += file.Length;
+                nextStored += file.Length;
+                nextOccupied += file.Length;
             }
         }
 
-        swept = now;
+        lock (gate)
+        {
+            if (busy.Count == 0 || activeUploads.SetEquals(busy))
+            {
+                occupied = nextOccupied;
+                stored = nextStored;
+                uploads = nextUploads;
+                objects = nextObjects;
+            }
+
+            imageSizes.Clear();
+        }
+
+        if (deletedAny)
+        {
+            registry.InvalidateProjectBytes(projectId);
+        }
     }
 
     internal string? Start(DateTimeOffset now)
     {
+        if (!registry.HasDiskSpace(0))
+        {
+            return null;
+        }
+
+        Sweep(now, force: false);
         lock (gate)
         {
-            Sweep(now);
             if (uploads >= MaximumUploads || objects >= MaximumObjects)
             {
                 return null;
@@ -216,42 +433,56 @@ internal sealed partial class ImageRepository(string root, string repository, lo
 
     internal long? Offset(string id, bool cancel, DateTimeOffset now)
     {
+        Sweep(now, force: false);
         lock (gate)
         {
-            Sweep(now);
             if (!Guid.TryParseExact(id, "N", out _) || busy.Contains(id) || new FileInfo(Upload(id)) is not { Exists: true } file)
             {
                 return null;
             }
+
             var size = file.Length;
             if (cancel)
             {
                 Discard(file.FullName, size);
             }
+
             return size;
         }
     }
 
     private void Discard(string path, long length)
     {
-        File.Delete(path);
-        occupied -= length;
-        uploads--;
-        objects--;
+        if (File.Exists(path))
+        {
+            File.Delete(path);
+        }
+
+        occupied = Math.Max(0, occupied - length);
+        uploads = Math.Max(0, uploads - 1);
+        objects = Math.Max(0, objects - 1);
+        registry.InvalidateProjectBytes(projectId);
     }
 
-    internal async ValueTask<UploadOutcome> AppendAsync(string id, HttpRequest request, string? digest, DateTimeOffset now, CancellationToken ct)
+    internal async ValueTask<UploadOutcome> AppendAsync(
+        string id,
+        HttpRequest request,
+        string? digest,
+        string ownerId,
+        BillingStore? billing,
+        DateTimeOffset now,
+        CancellationToken ct)
     {
         long start;
         long? expectedChunkLength;
         lock (gate)
         {
-            if (Offset(id, false, now) is not { } offset)
+            if (!Guid.TryParseExact(id, "N", out _) || busy.Contains(id) || new FileInfo(Upload(id)) is not { Exists: true } file)
             {
                 return RegistryFailure.UnknownUpload;
             }
 
-            start = offset;
+            start = file.Length;
             if (!TryParseRange(request, start, out expectedChunkLength))
             {
                 return new WrongOffset(start);
@@ -265,7 +496,8 @@ internal sealed partial class ImageRepository(string root, string repository, lo
         {
             var length = start;
             var reserved = 0L;
-            await using (var output = new FileStream(path, FileMode.Open, FileAccess.ReadWrite, FileShare.None, 1, FileOptions.Asynchronous))
+            List<StorageReservation> reservations = [];
+            await using (var output = new FileStream(path, FileMode.Open, FileAccess.ReadWrite, FileShare.None, 128 * 1024, FileOptions.Asynchronous | FileOptions.SequentialScan))
             {
                 output.Position = start;
                 var buffer = ArrayPool<byte>.Shared.Rent(128 * 1024);
@@ -280,6 +512,24 @@ internal sealed partial class ImageRepository(string root, string repository, lo
                             return new WrongOffset(start);
                         }
 
+                        if (!registry.HasDiskSpace(read))
+                        {
+                            return RegistryFailure.DiskFull;
+                        }
+
+                        if (billing is not null)
+                        {
+                            var quota = await billing.ReserveStorageAsync(ownerId, projectId, read, 0, ct);
+                            if (quota is StorageReservation reservation)
+                            {
+                                reservations.Add(reservation);
+                            }
+                            else
+                            {
+                                return RegistryFailure.QuotaExceeded;
+                            }
+                        }
+
                         lock (gate)
                         {
                             if (read > limit - occupied)
@@ -290,6 +540,7 @@ internal sealed partial class ImageRepository(string root, string repository, lo
                             occupied += read;
                             reserved += read;
                         }
+
                         await output.WriteAsync(buffer.AsMemory(0, read), ct);
                         length += read;
                     }
@@ -301,19 +552,20 @@ internal sealed partial class ImageRepository(string root, string repository, lo
 
                     if (digest is not null)
                     {
-                        output.Position = 0;
-                        var hash = await SHA256.HashDataAsync(output, ct);
-                        if (digest != "sha256:" + Convert.ToHexStringLower(hash))
+                        var actual = await registry.ComputeDigestThrottledAsync(output, ct);
+                        if (digest != actual)
                         {
                             await output.DisposeAsync();
                             lock (gate)
                             {
                                 Discard(path, length);
                             }
+
                             complete = true;
                             return RegistryFailure.Digest;
                         }
                     }
+
                     complete = true;
                 }
                 finally
@@ -329,15 +581,23 @@ internal sealed partial class ImageRepository(string root, string repository, lo
                         {
                             lock (gate)
                             {
-                                occupied -= reserved;
+                                occupied = Math.Max(0, occupied - reserved);
                             }
                         }
+                    }
+
+                    registry.InvalidateProjectBytes(projectId);
+                    billing?.InvalidateProjectStorageQuota(ownerId, projectId);
+                    foreach (var reservation in reservations)
+                    {
+                        reservation.Dispose();
                     }
                 }
             }
 
             if (digest is not null)
             {
+                var deduplicated = false;
                 lock (gate)
                 {
                     var blob = Blob(digest);
@@ -345,14 +605,26 @@ internal sealed partial class ImageRepository(string root, string repository, lo
                     {
                         Discard(path, length);
                         File.SetLastWriteTimeUtc(blob, now.UtcDateTime);
+                        deduplicated = true;
                     }
                     else
                     {
                         File.Move(path, blob);
-                        uploads--;
+                        File.SetLastWriteTimeUtc(blob, now.UtcDateTime);
+                        uploads = Math.Max(0, uploads - 1);
                         stored += length;
                     }
                 }
+
+                registry.InvalidateProjectBytes(projectId);
+                if (deduplicated)
+                {
+                    billing?.InvalidateProjectStorageQuota(ownerId, projectId);
+                }
+            }
+            else
+            {
+                registry.InvalidateProjectBytes(projectId);
             }
 
             return new Uploaded(length);
@@ -365,6 +637,10 @@ internal sealed partial class ImageRepository(string root, string repository, lo
             }
         }
     }
+
+    internal bool HasDiskSpace(long bytes) => registry.HasDiskSpace(bytes);
+
+    internal void InvalidateBytes() => registry.InvalidateProjectBytes(projectId);
 
     private static bool TryParseRange(HttpRequest request, long offset, out long? expectedLength)
     {

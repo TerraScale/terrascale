@@ -12,6 +12,8 @@ internal sealed record RegistryFailure(int Status, string Code, string Message)
     internal static readonly RegistryFailure InvalidManifest = new(400, "MANIFEST_INVALID", "Supply a single OCI or Docker schema 2 image manifest.");
     internal static readonly RegistryFailure Digest = new(400, "DIGEST_INVALID", "The SHA-256 digest is invalid or does not match the content.");
     internal static readonly RegistryFailure Full = new(429, "TOOMANYREQUESTS", "The repository reached its storage or object limit.");
+    internal static readonly RegistryFailure QuotaExceeded = new(429, "TOOMANYREQUESTS", "The project storage quota has been reached.");
+    internal static readonly RegistryFailure DiskFull = new(507, "INSUFFICIENT_STORAGE", "The registry node reached its free disk floor.");
 
     internal IResult Result() => Results.Json(new { errors = new[] { new { Code, Message } } }, ServerJson.Options, statusCode: Status);
 }
@@ -107,7 +109,14 @@ internal sealed partial class ImageRepository
         return Parse(bytes) is { } image ? Results.Bytes(bytes, image.MediaType) : RegistryFailure.InvalidManifest.Result();
     }
 
-    internal PublishOutcome Publish(string reference, byte[] bytes, string? type, DateTimeOffset now)
+    internal async ValueTask<PublishOutcome> PublishAsync(
+        string reference,
+        byte[] bytes,
+        string? type,
+        string ownerId,
+        TerraScale.Server.Features.Billing.BillingStore? billing,
+        DateTimeOffset now,
+        CancellationToken ct)
     {
         if (Parse(bytes) is not { } image || image.MediaType != type?.Split(';')[0].Trim())
         {
@@ -121,51 +130,88 @@ internal sealed partial class ImageRepository
             return RegistryFailure.Digest;
         }
 
-        lock (gate)
+        Sweep(now, force: false);
+        if (image.Parts.Any(part => new FileInfo(Blob(part.Digest)) is not { Exists: true } file || file.Length != part.Size))
         {
-            Sweep(now);
-            if (image.Parts.Any(part => new FileInfo(Blob(part.Digest)) is not { Exists: true } file || file.Length != part.Size))
+            return new RegistryFailure(400, "MANIFEST_BLOB_UNKNOWN", "Upload every referenced blob with its declared size first.");
+        }
+
+        var manifestPath = Manifest(digest);
+        var create = !File.Exists(manifestPath);
+        TerraScale.Server.Features.Billing.StorageReservation? reservation = null;
+        if (create)
+        {
+            if (!HasDiskSpace(bytes.Length))
             {
-                return new RegistryFailure(400, "MANIFEST_BLOB_UNKNOWN", "Upload every referenced blob with its declared size first.");
+                return RegistryFailure.DiskFull;
             }
 
-            var create = !HasManifest(digest);
-            var addTag = tag && !File.Exists(Tag(reference));
-            if ((create && bytes.Length > limit - occupied) || objects + (create ? 1 : 0) + (addTag ? 1 : 0) > MaximumObjects
-                || (addTag && Directory.EnumerateFiles(root, "t-*").Take(256).Count() >= 256))
+            if (billing is not null)
             {
-                return RegistryFailure.Full;
-            }
-
-            if (create)
-            {
-                AtomicWrite(Manifest(digest), bytes);
-                stored += bytes.Length;
-                occupied += bytes.Length;
-                objects++;
-            }
-
-            if (tag)
-            {
-                var tagPath = Tag(reference);
-                if (!addTag && File.Exists(tagPath))
+                var quota = await billing.ReserveStorageAsync(ownerId, projectId, bytes.Length, 0, ct);
+                if (quota is TerraScale.Server.Features.Billing.StorageReservation granted)
                 {
-                    var previous = File.ReadAllText(tagPath).Trim();
-                    if (!string.Equals(previous, digest, StringComparison.Ordinal) && IsDigest(previous) && File.Exists(Manifest(previous)))
-                    {
-                        File.SetLastWriteTimeUtc(Manifest(previous), now.UtcDateTime);
-                    }
+                    reservation = granted;
+                }
+                else
+                {
+                    return RegistryFailure.QuotaExceeded;
+                }
+            }
+        }
+
+        try
+        {
+            lock (gate)
+            {
+                create = !HasManifest(digest);
+                var addTag = tag && !File.Exists(Tag(reference));
+                if ((create && bytes.Length > limit - occupied) || objects + (create ? 1 : 0) + (addTag ? 1 : 0) > MaximumObjects
+                    || (addTag && Directory.EnumerateFiles(root, "t-*").Take(256).Count() >= 256))
+                {
+                    return RegistryFailure.Full;
                 }
 
-                AtomicWrite(tagPath, System.Text.Encoding.ASCII.GetBytes(digest));
-                if (addTag)
+                if (create)
                 {
+                    AtomicWrite(manifestPath, bytes);
+                    stored += bytes.Length;
+                    occupied += bytes.Length;
                     objects++;
                 }
+
+                if (tag)
+                {
+                    var tagPath = Tag(reference);
+                    if (!addTag && File.Exists(tagPath))
+                    {
+                        var previous = File.ReadAllText(tagPath).Trim();
+                        if (!string.Equals(previous, digest, StringComparison.Ordinal) && IsDigest(previous) && File.Exists(Manifest(previous)))
+                        {
+                            File.SetLastWriteTimeUtc(Manifest(previous), now.UtcDateTime);
+                        }
+                    }
+
+                    AtomicWrite(tagPath, System.Text.Encoding.ASCII.GetBytes(digest));
+                    if (addTag)
+                    {
+                        objects++;
+                    }
+                }
+            }
+        }
+        finally
+        {
+            if (create)
+            {
+                InvalidateBytes();
+                billing?.InvalidateProjectStorageQuota(ownerId, projectId);
             }
 
-            return new PublishedImage(digest);
+            reservation?.Dispose();
         }
+
+        return new PublishedImage(digest);
     }
 
     private void AtomicWrite(string path, byte[] bytes)

@@ -1,5 +1,9 @@
 using System.Globalization;
+using System.Security.Cryptography;
+using System.Text;
 using Microsoft.Data.Sqlite;
+using TerraScale.Server.Features.Backups;
+using TerraScale.Storage;
 
 namespace TerraScale.Server.Features.ContainerDeployments;
 
@@ -31,11 +35,17 @@ internal readonly union LedgerReadOutcome(LedgerSnapshot, ContainerError);
 
 internal readonly union LedgerWriteOutcome(LedgerWritten, ContainerError);
 
-internal sealed partial class ContainerLedger(string path)
+internal sealed partial class ContainerLedger(string path, BackupObjectStorage? backupStorage = null) : IDisposable
 {
     internal const long ContractVersion = 1;
     internal const int HistoryLimit = 20;
     internal const string TimeFormat = "yyyy-MM-dd'T'HH:mm:ss.fffffff'Z'";
+    internal const string BackupObjectKey = "system/container-ledger/latest.db";
+    internal const string BackupHashKey = "system/container-ledger/latest.sha256";
+    private const long MaxBackupRestoreBytes = 64L * 1024 * 1024;
+    private readonly SemaphoreSlim _backupGate = new(1, 1);
+
+    public void Dispose() => _backupGate.Dispose();
 
     private const string ConnectionPragmas = "PRAGMA busy_timeout = 5000; PRAGMA synchronous = FULL;";
 
@@ -99,6 +109,11 @@ internal sealed partial class ContainerLedger(string path)
             if (directory is { Length: > 0 })
             {
                 Directory.CreateDirectory(directory);
+            }
+
+            if (!File.Exists(path) && backupStorage is not null)
+            {
+                await TryRestoreAsync(cancellationToken);
             }
 
             await using var connection = await OpenAsync(cancellationToken);
@@ -212,6 +227,129 @@ internal sealed partial class ContainerLedger(string path)
         }
 
         return releases;
+    }
+
+    internal async ValueTask BackupAsync(CancellationToken cancellationToken)
+    {
+        if (!_ready || backupStorage is null)
+        {
+            return;
+        }
+
+        await _backupGate.WaitAsync(cancellationToken);
+        string? tempPath = null;
+        try
+        {
+            var directory = System.IO.Path.GetDirectoryName(path) ?? ".";
+            Directory.CreateDirectory(directory);
+            tempPath = System.IO.Path.Combine(directory, $".ledger-backup-{Guid.NewGuid():N}.db");
+            await using (var source = await OpenAsync(cancellationToken))
+            {
+                var destCs = new SqliteConnectionStringBuilder
+                {
+                    DataSource = tempPath,
+                    Mode = SqliteOpenMode.ReadWriteCreate,
+                    Pooling = false,
+                }.ToString();
+                await using var dest = new SqliteConnection(destCs);
+                await dest.OpenAsync(cancellationToken);
+                source.BackupDatabase(dest);
+            }
+
+            string hash;
+            await using (var stream = new FileStream(tempPath, FileMode.Open, FileAccess.Read, FileShare.Read, 65536, FileOptions.Asynchronous | FileOptions.SequentialScan))
+            {
+                hash = Convert.ToHexStringLower(await SHA256.HashDataAsync(stream, cancellationToken));
+            }
+
+            _ = await backupStorage.Client.PutFileAsync(BackupObjectKey, tempPath, cancellationToken: cancellationToken);
+            _ = await backupStorage.Client.PutBytesAsync(BackupHashKey, Encoding.ASCII.GetBytes(hash), cancellationToken: cancellationToken);
+        }
+        catch (Exception ex) when (ex is SqliteException or IOException or UnauthorizedAccessException)
+        {
+        }
+        finally
+        {
+            if (tempPath is not null)
+            {
+                try
+                {
+                    File.Delete(tempPath);
+                }
+                catch (IOException)
+                {
+                }
+            }
+
+            _backupGate.Release();
+        }
+    }
+
+    private async ValueTask TryRestoreAsync(CancellationToken cancellationToken)
+    {
+        if (backupStorage is null)
+        {
+            return;
+        }
+
+        var dbOutcome = await backupStorage.Client.GetBytesAsync(BackupObjectKey, MaxBackupRestoreBytes, true, cancellationToken);
+        if (dbOutcome is not ObjectBytes found || found.Content.Length == 0)
+        {
+            return;
+        }
+
+        var hashOutcome = await backupStorage.Client.GetBytesAsync(BackupHashKey, 256, true, cancellationToken);
+        if (hashOutcome is ObjectBytes hashFound)
+        {
+            var expected = Encoding.ASCII.GetString(hashFound.Content).Trim();
+            var actual = Convert.ToHexStringLower(SHA256.HashData(found.Content));
+            if (!string.Equals(expected, actual, StringComparison.Ordinal))
+            {
+                return;
+            }
+        }
+
+        var directory = System.IO.Path.GetDirectoryName(path) ?? ".";
+        var tempPath = System.IO.Path.Combine(directory, $".ledger-restore-{Guid.NewGuid():N}.db");
+        try
+        {
+            await File.WriteAllBytesAsync(tempPath, found.Content, cancellationToken);
+            var verifyCs = new SqliteConnectionStringBuilder
+            {
+                DataSource = tempPath,
+                Mode = SqliteOpenMode.ReadOnly,
+                Pooling = false,
+            }.ToString();
+            await using (var verify = new SqliteConnection(verifyCs))
+            {
+                await verify.OpenAsync(cancellationToken);
+                await using var check = verify.CreateCommand();
+                check.CommandText = "PRAGMA integrity_check;";
+                var result = check.ExecuteScalar()?.ToString();
+                if (!string.Equals(result, "ok", StringComparison.OrdinalIgnoreCase))
+                {
+                    return;
+                }
+            }
+
+            if (!File.Exists(path))
+            {
+                File.Move(tempPath, path, overwrite: false);
+            }
+        }
+        catch (Exception ex) when (ex is SqliteException or IOException or UnauthorizedAccessException)
+        {
+        }
+        finally
+        {
+            try
+            {
+                File.Delete(tempPath);
+            }
+            catch (IOException)
+            {
+            }
+        }
     }
 
     internal static string FormatTime(DateTimeOffset value) =>

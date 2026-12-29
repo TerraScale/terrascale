@@ -22,6 +22,20 @@ internal sealed partial class ContainerLedgerInitializer(ContainerLedger ledger,
     private partial void LedgerUnavailable(string reason);
 }
 
+internal sealed partial class ContainerLedgerBackupWorker(ContainerLedger ledger, TimeProvider timeProvider) : BackgroundService
+{
+    private static readonly TimeSpan Interval = TimeSpan.FromMinutes(5);
+
+    protected override async Task ExecuteAsync(CancellationToken stoppingToken)
+    {
+        using var timer = new PeriodicTimer(Interval, timeProvider);
+        while (await timer.WaitForNextTickAsync(stoppingToken))
+        {
+            await ledger.BackupAsync(stoppingToken);
+        }
+    }
+}
+
 internal static class ContainerRegistration
 {
     internal const string AllowlistVariable = "TS_CONTAINERS_ALLOWLIST";
@@ -30,6 +44,7 @@ internal static class ContainerRegistration
     internal static IServiceCollection AddContainerDeployments(this IServiceCollection services)
     {
         services.AddSingleton(ContainerAuthorityConfig.FromEnvironment());
+        services.AddSingleton<RegistryTokenStore>();
         var allowlist = Environment.GetEnvironmentVariable(AllowlistVariable)?.Trim();
         var ledger = Environment.GetEnvironmentVariable(LedgerVariable)?.Trim();
         ContainerRegistry.Register(services, !string.IsNullOrEmpty(allowlist));
@@ -46,8 +61,11 @@ internal static class ContainerRegistration
         }
 
         services.AddSingleton(new ContainerAllowlist(allowlist));
-        services.AddSingleton(new ContainerLedger(ledger));
+        services.AddSingleton(provider => new ContainerLedger(
+            ledger,
+            provider.GetService<TerraScale.Server.Features.Backups.BackupObjectStorage>()));
         services.AddSingleton<IServerInitializer, ContainerLedgerInitializer>();
+        services.AddHostedService<ContainerLedgerBackupWorker>();
         services.AddSingleton(static provider => new ContainerReleases(
             provider.GetRequiredService<ContainerAllowlist>(),
             provider.GetRequiredService<ContainerLedger>(),

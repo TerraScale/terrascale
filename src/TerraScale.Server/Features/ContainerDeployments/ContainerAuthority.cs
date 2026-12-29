@@ -142,12 +142,20 @@ public sealed partial class ContainerAuthorityMiddleware(
         }
     }
 
-    private async ValueTask<AccessDenied?> AuthorizeAsync(HttpContext context, string projectId) =>
-        await OwnerSessionAccess.AuthorizeAsync(auth, systemStore, context, projectId, context.RequestAborted) switch
+    private async ValueTask<AccessDenied?> AuthorizeAsync(HttpContext context, string projectId)
+    {
+        if (context.Features.Get<RegistryTokenGrant>() is { } grant
+            && string.Equals(grant.ProjectId, projectId, StringComparison.Ordinal))
+        {
+            return null;
+        }
+
+        return await OwnerSessionAccess.AuthorizeAsync(auth, systemStore, context, projectId, context.RequestAborted) switch
         {
             AccessDenied denied => denied,
             OwnerSessionGranted => null,
         };
+    }
 
     private static Task WriteUnavailableAsync(HttpContext context, string code, string message)
     {

@@ -20,7 +20,8 @@ internal sealed class PlatformProductMiddleware(RequestDelegate next, RequestAut
 
         if (route == "/containers" || route.StartsWith("/containers/", StringComparison.Ordinal))
         {
-            return AuthorizeAsync(context, route.EndsWith("/registry", StringComparison.Ordinal) ? PlatformFeatures.Registry : PlatformFeatures.Containers);
+            var isRegistry = route.EndsWith("/registry", StringComparison.Ordinal) || route.Contains("/registry/", StringComparison.Ordinal);
+            return AuthorizeAsync(context, isRegistry ? PlatformFeatures.Registry : PlatformFeatures.Containers);
         }
 
         return next(context);

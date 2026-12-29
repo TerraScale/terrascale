@@ -95,6 +95,7 @@ public sealed partial class AuthStore(
     private static string CollectionDatabase(string collection) =>
         string.Equals(collection, FeatureGateStore.Collection, StringComparison.Ordinal)
         || string.Equals(collection, AuthPageStore.Collection, StringComparison.Ordinal)
+        || string.Equals(collection, TerraScale.Server.Features.ContainerDeployments.RegistryTokenStore.Collection, StringComparison.Ordinal)
             ? SystemStore.SystemDb
             : AuthDb;
 
@@ -109,6 +110,7 @@ public sealed partial class AuthStore(
         [
             FeatureGateStore.Definition(),
             AuthPageStore.Definition(),
+            TerraScale.Server.Features.ContainerDeployments.RegistryTokenStore.Definition(),
             new(
                 SigningKeysCol,
                 CollectionMode.Schema,

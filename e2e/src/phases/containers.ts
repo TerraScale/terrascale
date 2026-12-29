@@ -243,5 +243,39 @@ async function containerSteps(ctx: Context, step: Step, ownerToken: string, user
     const page = await http.get(`/app/containers?projectId=${a.id}`, { headers: { cookie: `ts_session=${token}` } });
     expectStatus(page, 200, "open the Containers dashboard with registry tags");
     ok(page.text.includes(registryRepository) && page.text.includes("e2e-reg-1"), "the dashboard lists the registry repository and tag");
+
+    const oversizedManifest = Buffer.alloc(2 * 1024 * 1024 + 1, 0x20);
+    const oversizedResp = await http.send("PUT", `${v2}/manifests/e2e-too-big`, { token, body: oversizedManifest, contentType: manifestType });
+    equal(oversizedResp.status, 413, "manifest over 2 MiB is rejected with 413");
+
+    const tokensPath = `/projects/${a.id}/containers/api/registry/tokens`;
+    const pullIssued = expectJson(await http.post(tokensPath, { label: "ci-pull", scope: "pull", expiresInDays: 7 }, { token }), 201, "create pull token");
+    const pullSecret = str(pullIssued["secret"], "pull token secret");
+    const pullId = str(field(pullIssued, "token.id", "pull token"), "pull token id");
+    ok(pullSecret.startsWith("tsr_"), "registry token uses tsr_ prefix");
+    expectStatus(await http.send("GET", `${v2}/manifests/${manifestDigest}`, { token: pullSecret, headers: { accept: manifestType } }), 200, "pull token can pull manifest");
+    expectStatus(await http.send("POST", `${v2}/blobs/uploads/`, { token: pullSecret }), 403, "pull token cannot push");
+
+    const pushIssued = expectJson(await http.post(tokensPath, { label: "ci-push", scope: "push", expiresInDays: 7 }, { token }), 201, "create push token");
+    const pushSecret = str(pushIssued["secret"], "push token secret");
+    const pushId = str(field(pushIssued, "token.id", "push token"), "push token id");
+    expectStatus(await putManifest("e2e-token-push", pushSecret), 201, "push token can publish manifest");
+    expectStatus(await http.send("GET", `/v2/ts/${lowerProjectId}/other/manifests/${manifestDigest}`, { token: pushSecret }), 403, "token cannot access another service");
+
+    const listedTokens = expectJson(await http.get(tokensPath, { token }), 200, "list registry tokens");
+    ok(arr(listedTokens["tokens"], "tokens list").length >= 2, "both tokens are listed without secrets");
+    expectStatus(await http.delete(`${tokensPath}/${pullId}`, { token }), 200, "revoke pull token");
+    expectStatus(await http.send("GET", `${v2}/manifests/${manifestDigest}`, { token: pullSecret, headers: { accept: manifestType } }), 401, "revoked pull token is rejected immediately");
+    expectStatus(await http.delete(`${tokensPath}/${pushId}`, { token }), 200, "revoke push token");
+
+    const { readFile, stat } = await import("node:fs/promises");
+    const { globSync } = await import("node:fs");
+    const [backupRel] = globSync("**/system/container-ledger/latest.db", { cwd: ctx.s3Dir });
+    const [hashRel] = globSync("**/system/container-ledger/latest.sha256", { cwd: ctx.s3Dir });
+    ok(backupRel !== undefined && hashRel !== undefined, `container release ledger backup exists in s3Dir (${ctx.s3Dir})`);
+    const dbBytes = await readFile(`${ctx.s3Dir}/${backupRel}`);
+    const hashText = (await readFile(`${ctx.s3Dir}/${hashRel}`, "utf8")).trim();
+    equal(createHash("sha256").update(dbBytes).digest("hex"), hashText, "container release ledger backup sha256 matches latest.db");
+    ok((await stat(`${ctx.s3Dir}/${backupRel}`)).size > 0, "container release ledger backup is non-empty");
   });
 }

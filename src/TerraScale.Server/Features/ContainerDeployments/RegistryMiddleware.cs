@@ -3,6 +3,7 @@ using System.Globalization;
 using System.Text;
 using Microsoft.AspNetCore.Http.Features;
 using TerraScale.Server.Features.Auth;
+using TerraScale.Server.Features.Billing;
 using TerraScale.Server.Features.Projects;
 using TerraScale.Server.Infrastructure;
 
@@ -13,7 +14,11 @@ internal sealed class RegistryRouteFeature(string[] parts)
     internal string[] Parts { get; } = parts;
 }
 
-internal sealed class RegistryAuthentication(RequestDelegate next, RequestAuth auth, PlatformProductAccess products)
+internal sealed class RegistryAuthentication(
+    RequestDelegate next,
+    RequestAuth auth,
+    PlatformProductAccess products,
+    RegistryTokenStore tokens)
 {
     internal static readonly object Route = new();
 
@@ -55,6 +60,41 @@ internal sealed class RegistryAuthentication(RequestDelegate next, RequestAuth a
         if (request.Headers.Cookie.Count != 0 || request.Headers.Authorization.Count != 1 || !Normalize(context))
         {
             await Challenge(context);
+            return;
+        }
+
+        if (RequestAuth.TryExtractBearerTokenSpan(context, out var tokenSpan) && RegistryTokenStore.IsRegistryToken(tokenSpan))
+        {
+            var tokenText = new string(tokenSpan);
+            var checkedToken = await tokens.VerifyAsync(tokenText, context.RequestAborted);
+            if (checkedToken is ContainerError tokenError)
+            {
+                if (tokenError.Status == StatusCodes.Status401Unauthorized)
+                {
+                    response.Headers.WWWAuthenticate = "Basic realm=\"TerraScale Registry\"";
+                }
+
+                await new RegistryFailure(tokenError.Status, "UNAUTHORIZED", tokenError.Message).Result().ExecuteAsync(context);
+                return;
+            }
+
+            var grant = checkedToken switch { RegistryTokenGrant g => g, _ => throw new InvalidOperationException() };
+            var denial = await DenialAsync(products, grant.OwnerId, context.RequestAborted);
+            if (denial is not null)
+            {
+                await denial.ExecuteAsync(context);
+                return;
+            }
+
+            if (ping)
+            {
+                await Results.Json(new { }, ServerJson.Options).ExecuteAsync(context);
+                return;
+            }
+
+            context.Features.Set(grant);
+            context.Features.Set(new RegistryRouteFeature(parts));
+            await next(context);
             return;
         }
 
@@ -116,14 +156,19 @@ internal sealed class RegistryAuthentication(RequestDelegate next, RequestAuth a
     private static Task Challenge(HttpContext context)
     {
         context.Response.Headers.WWWAuthenticate = "Basic realm=\"TerraScale Registry\"";
-        return new RegistryFailure(401, "UNAUTHORIZED", "Sign in with a project owner session.").Result().ExecuteAsync(context);
+        return new RegistryFailure(401, "UNAUTHORIZED", "Sign in with a registry token or project owner session.").Result().ExecuteAsync(context);
     }
 }
 
-internal sealed class RegistryMiddleware(RequestDelegate next, RequestAuth auth, SystemStore store, TimeProvider time, PlatformProductAccess products)
+internal sealed class RegistryMiddleware(
+    RequestDelegate next,
+    RequestAuth auth,
+    SystemStore store,
+    TimeProvider time,
+    PlatformProductAccess products)
 {
-    private const int MaxManifestBytes = 4 * 1024 * 1024;
-    private static readonly RegistryFailure ManifestTooLarge = new(StatusCodes.Status413PayloadTooLarge, "SIZE_INVALID", "Manifest exceeds the 4 MiB size limit.");
+    internal const int MaxManifestBytes = 2 * 1024 * 1024;
+    private static readonly RegistryFailure ManifestTooLarge = new(StatusCodes.Status413PayloadTooLarge, "SIZE_INVALID", "Manifest exceeds the 2 MiB size limit.");
 
     public Task InvokeAsync(HttpContext context) =>
         RegistryAuthentication.TryGetRouteParts(context) is { } parts
@@ -133,16 +178,41 @@ internal sealed class RegistryMiddleware(RequestDelegate next, RequestAuth auth,
     private async Task InvokeRegistryAsync(HttpContext context, string[] parts)
     {
         var project = parts[3].ToUpperInvariant();
-        var result = await OwnerSessionAccess.AuthorizeAsync(auth, store, context, project, context.RequestAborted) switch
+        var serviceName = parts[4];
+        IResult result;
+        if (context.Features.Get<RegistryTokenGrant>() is { } grant)
         {
-            AccessDenied denied => new RegistryFailure(denied.StatusCode, "DENIED", denied.Error.Message).Result(),
-            OwnerSessionGranted granted => await RegistryAuthentication.DenialAsync(products, granted.User.UserId, context.RequestAborted)
-                ?? await ServeAsync(context, project, parts),
-        };
+            if (!string.Equals(grant.ProjectId, project, StringComparison.Ordinal)
+                || !string.Equals(grant.Service, serviceName, StringComparison.Ordinal))
+            {
+                result = new RegistryFailure(StatusCodes.Status403Forbidden, "DENIED", "This registry token does not cover this repository.").Result();
+            }
+            else if (IsWriteMethod(context.Request.Method) && grant.Scope != RegistryTokenScopes.Push)
+            {
+                result = new RegistryFailure(StatusCodes.Status403Forbidden, "DENIED", "This registry token is read-only (pull scope).").Result();
+            }
+            else
+            {
+                result = await RegistryAuthentication.DenialAsync(products, grant.OwnerId, context.RequestAborted)
+                    ?? await ServeAsync(context, project, grant.OwnerId, parts);
+            }
+        }
+        else
+        {
+            result = await OwnerSessionAccess.AuthorizeAsync(auth, store, context, project, context.RequestAborted) switch
+            {
+                AccessDenied denied => new RegistryFailure(denied.StatusCode, "DENIED", denied.Error.Message).Result(),
+                OwnerSessionGranted granted => await RegistryAuthentication.DenialAsync(products, granted.User.UserId, context.RequestAborted)
+                    ?? await ServeAsync(context, project, granted.Project.OwnerId, parts),
+            };
+        }
+
         await result.ExecuteAsync(context);
     }
 
-    private async ValueTask<IResult> ServeAsync(HttpContext context, string project, string[] parts)
+    private static bool IsWriteMethod(string method) => method is "POST" or "PUT" or "PATCH" or "DELETE";
+
+    private async ValueTask<IResult> ServeAsync(HttpContext context, string project, string ownerId, string[] parts)
     {
         var services = context.RequestServices.GetService<ContainerReleases>();
         if (services is null)
@@ -150,16 +220,23 @@ internal sealed class RegistryMiddleware(RequestDelegate next, RequestAuth auth,
             return ContainerEndpointSupport.Error(ContainerError.Disabled());
         }
 
+        var billing = context.RequestServices.GetService<BillingStore>();
         return services.Resolve(project, parts[4]) switch
         {
             AllowedContainer entry when services.Registry?.Open(entry) is { } repo =>
-                await DispatchAsync(context, parts, repo, time.GetUtcNow()),
+                await DispatchAsync(context, parts, repo, ownerId, billing, time.GetUtcNow()),
             AllowedContainer => new RegistryFailure(404, "NAME_UNKNOWN", "Registry repository not configured.").Result(),
             ContainerError error => ContainerEndpointSupport.Error(error),
         };
     }
 
-    private static async ValueTask<IResult> DispatchAsync(HttpContext context, string[] parts, ImageRepository repo, DateTimeOffset now)
+    private static async ValueTask<IResult> DispatchAsync(
+        HttpContext context,
+        string[] parts,
+        ImageRepository repo,
+        string ownerId,
+        BillingStore? billing,
+        DateTimeOffset now)
     {
         var request = context.Request;
         var method = request.Method;
@@ -185,7 +262,7 @@ internal sealed class RegistryMiddleware(RequestDelegate next, RequestAuth auth,
                 return ManifestTooLarge.Result();
             }
 
-            return repo.Publish(parts[6], body, request.ContentType, now) switch
+            return await repo.PublishAsync(parts[6], body, request.ContentType, ownerId, billing, now, ct) switch
             {
                 PublishedImage published => Created(response, prefix + "/manifests/", published.Digest),
                 RegistryFailure failure => failure.Result(),
@@ -200,6 +277,11 @@ internal sealed class RegistryMiddleware(RequestDelegate next, RequestAuth auth,
         var location = prefix + "/blobs/uploads/";
         if (parts.Length == 7 && method == "POST")
         {
+            if (!repo.HasDiskSpace(0))
+            {
+                return RegistryFailure.DiskFull.Result();
+            }
+
             return repo.Start(now) is { } upload ? Progress(response, location, upload, 0, 202) : RegistryFailure.Full.Result();
         }
 
@@ -227,7 +309,7 @@ internal sealed class RegistryMiddleware(RequestDelegate next, RequestAuth auth,
             return RegistryFailure.Digest.Result();
         }
 
-        return await repo.AppendAsync(id, request, digest, now, ct) switch
+        return await repo.AppendAsync(id, request, digest, ownerId, billing, now, ct) switch
         {
             Uploaded when digest is not null => Created(response, prefix + "/blobs/", digest),
             Uploaded chunk => Progress(response, location, id, chunk.Length, 202),
