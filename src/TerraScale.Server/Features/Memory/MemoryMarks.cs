@@ -2,7 +2,7 @@ using System.Globalization;
 
 namespace TerraScale.Server.Features.Memory;
 
-public sealed record MemoryMarks(long LimitBytes, long CloseBytes, long RefuseBytes)
+public sealed record MemoryMarks(long LimitBytes, long CloseBytes, long RefuseBytes, long HoldBytes)
 {
     public const string LimitVariable = "TS_MEMORY_LIMIT_MB";
 
@@ -11,6 +11,7 @@ public sealed record MemoryMarks(long LimitBytes, long CloseBytes, long RefuseBy
     private const string OwnGroupPrefix = "0::";
     private const int ClosePercent = 55;
     private const int RefusePercent = 75;
+    private const int HoldPercent = 85;
     private const long BytesPerMegabyte = 1024 * 1024;
 
     public static MemoryMarks FromEnvironment() =>
@@ -19,7 +20,7 @@ public sealed record MemoryMarks(long LimitBytes, long CloseBytes, long RefuseBy
             : ContainerLimit() ?? GC.GetGCMemoryInfo().TotalAvailableMemoryBytes);
 
     public static MemoryMarks Of(long limitBytes) =>
-        new(limitBytes, limitBytes / 100 * ClosePercent, limitBytes / 100 * RefusePercent);
+        new(limitBytes, limitBytes / 100 * ClosePercent, limitBytes / 100 * RefusePercent, limitBytes / 100 * HoldPercent);
 
     private static long? ContainerLimit()
     {

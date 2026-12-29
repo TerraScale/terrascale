@@ -42,7 +42,7 @@ public sealed partial class HotDatabaseCache
         slot.State = HotState.Unknown;
         RecordColdWriteEpoch(slot);
         ClearLastSlot(slot);
-        slot.ResetTransientState();
+        slot.ForgetTransientState();
         evicted.Add(slot);
         Interlocked.Increment(ref _evictions);
     }

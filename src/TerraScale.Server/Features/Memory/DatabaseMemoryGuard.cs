@@ -31,26 +31,33 @@ public sealed partial class DatabaseMemoryGuard(
     private const string RefusedMessage = "This server is short of memory and does not open another database right now; nothing was read or written. Retry after the Retry-After delay.";
     private const string PlatformKeyPrefix = "p_" + PlatformIdentity.ProjectId + "_";
 
-    private const int LeastClosed = 4;
+    private const int ClosedAtOnce = 4;
     private const int MostClosed = 32;
+    private const int MostWaiting = 8;
     private const long Megabyte = 1024 * 1024;
-    private const long AssumedServerBytes = 128 * Megabyte;
+    private const long OpeningBytes = 24 * Megabyte;
 
-    private static readonly TimeSpan CalmPause = TimeSpan.FromSeconds(1);
-    private static readonly TimeSpan BusyPause = TimeSpan.FromMilliseconds(250);
+    private static readonly TimeSpan CalmSampling = TimeSpan.FromMilliseconds(250);
+    private static readonly TimeSpan BusySampling = TimeSpan.FromMilliseconds(100);
     private static readonly TimeSpan UnusedFor = TimeSpan.FromSeconds(3);
     private static readonly TimeSpan FirstWait = TimeSpan.FromSeconds(1);
     private static readonly TimeSpan LongestWait = TimeSpan.FromSeconds(30);
-    private static readonly TimeSpan LongestWaitWhileRefusing = TimeSpan.FromSeconds(5);
+    private static readonly TimeSpan LongestWaitWhileRefusing = TimeSpan.FromSeconds(2);
     private static readonly TimeSpan BetweenCompactions = TimeSpan.FromSeconds(60);
-    private static readonly TimeSpan LongestOpeningDelay = TimeSpan.FromSeconds(2);
+    private static readonly TimeSpan OpeningCounts = TimeSpan.FromSeconds(2);
+    private static readonly TimeSpan LongestDelay = TimeSpan.FromSeconds(2);
+    private static readonly TimeSpan LongestHold = TimeSpan.FromSeconds(30);
     private static readonly TimeSpan OpeningPoll = TimeSpan.FromMilliseconds(100);
 
     private static readonly string[] SettlesQueueMessage = ["/ack", "/ack/batch", "/extend", "/retry"];
     private static readonly AsyncLocal<bool> Settling = new();
 
     private readonly SemaphoreSlim _oneOpening = new(1);
-    private bool _short;
+    private readonly SemaphoreSlim _oneSettling = new(1);
+    private readonly Lock _openings = new();
+    private readonly Queue<long> _recentOpenings = new();
+    private long _used;
+    private int _waiting;
     private bool _refusing;
     private long _closed;
     private long _rounds;
@@ -77,7 +84,8 @@ public sealed partial class DatabaseMemoryGuard(
     public bool Refuses(string databaseKey, HttpRequest request)
     {
         ArgumentNullException.ThrowIfNull(request);
-        if (!Volatile.Read(ref _refusing))
+        var full = Volatile.Read(ref _refusing) || Volatile.Read(ref _waiting) >= MostWaiting;
+        if (!full && Interlocked.Read(ref _used) < marks.CloseBytes)
         {
             return false;
         }
@@ -85,6 +93,7 @@ public sealed partial class DatabaseMemoryGuard(
         var settles = SettlesMessage(request);
         Settling.Value = settles;
         if (settles
+            || !full
             || IsPlatform(databaseKey)
             || engine.IsOpen(databaseKey)
             || (HttpMethods.IsGet(request.Method) && !engine.DatabaseExists(databaseKey)))
@@ -127,7 +136,7 @@ public sealed partial class DatabaseMemoryGuard(
         DocumentEngine.IsPlatformDatabaseKey(databaseKey) || databaseKey.StartsWith(PlatformKeyPrefix, StringComparison.Ordinal);
 
     public ValueTask<IDisposable?> EnterAsync(CancellationToken cancellationToken) =>
-        Volatile.Read(ref _short) && !Settling.Value ? DelayAsync(cancellationToken) : ValueTask.FromResult<IDisposable?>(null);
+        Expected() < marks.CloseBytes ? ValueTask.FromResult<IDisposable?>(CountOpening()) : TakeTurnAsync(cancellationToken);
 
     public override void Dispose()
     {
@@ -135,118 +144,170 @@ public sealed partial class DatabaseMemoryGuard(
         base.Dispose();
     }
 
-    protected override async Task ExecuteAsync(CancellationToken stoppingToken)
+    protected override Task ExecuteAsync(CancellationToken stoppingToken)
     {
         if (ProcessMemory.Read().AnonymousBytes is null)
         {
-            return;
+            return Task.CompletedTask;
         }
 
         engine.UseOpeningGate(this);
         LogStarted(logger, marks.LimitBytes / Megabyte, marks.CloseBytes / Megabyte, marks.RefuseBytes / Megabyte);
-        try
+        return Task.WhenAll(
+            Task.Factory.StartNew(() => Watch(stoppingToken), CancellationToken.None, TaskCreationOptions.LongRunning, TaskScheduler.Default),
+            Task.Factory.StartNew(() => Close(stoppingToken), CancellationToken.None, TaskCreationOptions.LongRunning, TaskScheduler.Default));
+    }
+
+    private void Watch(CancellationToken stoppingToken)
+    {
+        while (!stoppingToken.WaitHandle.WaitOne(Interlocked.Read(ref _used) > marks.CloseBytes / 10 * 8 ? BusySampling : CalmSampling))
         {
-            while (true)
-            {
-                var used = Used();
-                Check(used);
-                await Task.Delay(used > marks.CloseBytes / 10 * 8 ? BusyPause : CalmPause, timeProvider, stoppingToken);
-            }
+            Sample();
         }
-        catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested)
+
+        engine.UseOpeningGate(null);
+    }
+
+    private void Close(CancellationToken stoppingToken)
+    {
+        while (!stoppingToken.WaitHandle.WaitOne(CalmSampling))
         {
-            engine.UseOpeningGate(null);
+            var used = Interlocked.Read(ref _used);
+            if (used < marks.CloseBytes)
+            {
+                _wait = FirstWait;
+                _lastRound = 0;
+            }
+            else if (_lastRound == 0
+                || timeProvider.GetElapsedTime(_lastRound) >= _wait
+                || used >= _afterLastRound + marks.LimitBytes / 20)
+            {
+                Round(used, stoppingToken);
+            }
         }
     }
 
-    private static long Used() => ProcessMemory.Read().AnonymousBytes ?? 0;
-
-    private async ValueTask<IDisposable?> DelayAsync(CancellationToken cancellationToken)
+    private long Sample()
     {
+        var used = ProcessMemory.Read().AnonymousBytes ?? 0;
+        Interlocked.Exchange(ref _used, used);
+        var refuse = used >= marks.RefuseBytes;
+        if (Interlocked.Exchange(ref _refusing, refuse) != refuse)
+        {
+            LogTurn(refuse, used);
+        }
+
+        return used;
+    }
+
+    private void LogTurn(bool refuse, long used)
+    {
+        if (refuse)
+        {
+            LogRefusing(logger, used / Megabyte, engine.OpenDatabases);
+        }
+        else
+        {
+            LogAccepting(logger, used / Megabyte);
+        }
+    }
+
+    private long Expected()
+    {
+        lock (_openings)
+        {
+            while (_recentOpenings.TryPeek(out var opened) && timeProvider.GetElapsedTime(opened) > OpeningCounts)
+            {
+                _recentOpenings.Dequeue();
+            }
+
+            return Sample() + (_recentOpenings.Count * OpeningBytes);
+        }
+    }
+
+    private IDisposable? CountOpening()
+    {
+        lock (_openings)
+        {
+            _recentOpenings.Enqueue(timeProvider.GetTimestamp());
+        }
+
+        return null;
+    }
+
+    private async ValueTask<IDisposable?> TakeTurnAsync(CancellationToken cancellationToken)
+    {
+        var settles = Settling.Value;
+        var turn = settles ? _oneSettling : _oneOpening;
         Interlocked.Increment(ref _delayed);
-        await _oneOpening.WaitAsync(cancellationToken);
+        Interlocked.Increment(ref _waiting);
+        try
+        {
+            await turn.WaitAsync(cancellationToken);
+        }
+        finally
+        {
+            Interlocked.Decrement(ref _waiting);
+        }
+
         try
         {
             var started = timeProvider.GetTimestamp();
-            while (Volatile.Read(ref _short) && timeProvider.GetElapsedTime(started) < LongestOpeningDelay)
+            for (var expected = Expected(); expected >= (settles ? marks.HoldBytes : marks.RefuseBytes); expected = Expected())
             {
+                if (timeProvider.GetElapsedTime(started) >= (expected >= marks.HoldBytes && !settles ? LongestHold : LongestDelay))
+                {
+                    break;
+                }
+
                 await Task.Delay(OpeningPoll, timeProvider, cancellationToken);
             }
 
-            return new Opening(_oneOpening);
+            CountOpening();
+            return new Opening(turn);
         }
         catch
         {
-            _oneOpening.Release();
+            turn.Release();
             throw;
         }
     }
 
-    private void Check(long used)
+    private void Round(long used, CancellationToken stoppingToken)
     {
-        if (used < marks.RefuseBytes)
+        var started = timeProvider.GetTimestamp();
+        var watched = changes.WatchedDatabases();
+        var closed = 0;
+        var after = used;
+        while (closed < MostClosed && after >= marks.CloseBytes / 10 * 9 && !stoppingToken.IsCancellationRequested)
         {
-            Volatile.Write(ref _short, false);
-            if (Volatile.Read(ref _refusing))
+            var now = engine.CloseLeastUsed(ClosedAtOnce, UnusedFor, key => live.IsWatched(key) || watched.Contains(key));
+            DocumentEngine.ReturnFreeMemory();
+            after = Sample();
+            closed += now;
+            if (now == 0)
             {
-                Volatile.Write(ref _refusing, false);
-                LogAccepting(logger, used / Megabyte);
+                break;
             }
         }
 
-        if (used < marks.CloseBytes)
-        {
-            _wait = FirstWait;
-            _lastRound = 0;
-            return;
-        }
-
-        if (used >= marks.RefuseBytes)
-        {
-            Volatile.Write(ref _short, true);
-        }
-
-        if (_lastRound != 0
-            && timeProvider.GetElapsedTime(_lastRound) < _wait
-            && used < _afterLastRound + marks.LimitBytes / 20)
-        {
-            return;
-        }
-
-        Round(used);
-    }
-
-    private void Round(long used)
-    {
-        var open = Math.Max(1, engine.OpenDatabases);
-        var each = Math.Max(1, (used - AssumedServerBytes) / open);
-        var wanted = (int)Math.Clamp((used - (marks.CloseBytes / 10 * 9)) / each, LeastClosed, MostClosed);
-        var watched = changes.WatchedDatabases();
-        var closed = engine.CloseLeastUsed(wanted, UnusedFor, key => live.IsWatched(key) || watched.Contains(key));
-        DocumentEngine.ReturnFreeMemory();
         Interlocked.Add(ref _closed, closed);
         Interlocked.Increment(ref _rounds);
-        var after = Used();
         if (after >= marks.RefuseBytes && MayCompact())
         {
             _lastCompaction = timeProvider.GetTimestamp();
             Interlocked.Increment(ref _compactions);
             GC.Collect(GC.MaxGeneration, GCCollectionMode.Aggressive, blocking: true, compacting: true);
-            after = Used();
+            after = Sample();
         }
 
-        var refuse = after >= marks.RefuseBytes;
-        if (refuse && !Volatile.Read(ref _refusing))
-        {
-            LogRefusing(logger, after / Megabyte, engine.OpenDatabases);
-        }
-
-        Volatile.Write(ref _short, refuse);
-        Volatile.Write(ref _refusing, refuse);
-        _wait = after < marks.CloseBytes ? FirstWait : TimeSpan.FromTicks(Math.Min(_wait.Ticks * 2, (refuse ? LongestWaitWhileRefusing : LongestWait).Ticks));
+        _wait = after < marks.CloseBytes
+            ? FirstWait
+            : TimeSpan.FromTicks(Math.Min(_wait.Ticks * 2, (after >= marks.RefuseBytes ? LongestWaitWhileRefusing : LongestWait).Ticks));
         _afterLastRound = after;
         _lastRound = timeProvider.GetTimestamp();
-        LogRound(logger, closed, used / Megabyte, after / Megabyte, marks.CloseBytes / Megabyte, engine.OpenDatabases);
+        var elapsedMs = (long)timeProvider.GetElapsedTime(started).TotalMilliseconds;
+        LogRound(logger, closed, used / Megabyte, after / Megabyte, marks.CloseBytes / Megabyte, engine.OpenDatabases, elapsedMs);
     }
 
     private bool MayCompact() => _lastCompaction == 0 || timeProvider.GetElapsedTime(_lastCompaction) >= BetweenCompactions;
@@ -259,8 +320,8 @@ public sealed partial class DatabaseMemoryGuard(
     [LoggerMessage(EventId = 8190, Level = LogLevel.Information, Message = "Database memory guard: limit {LimitMb} MiB, closes databases above {CloseMb} MiB and refuses to open more above {RefuseMb} MiB of private memory")]
     private static partial void LogStarted(ILogger logger, long limitMb, long closeMb, long refuseMb);
 
-    [LoggerMessage(EventId = 8191, Level = LogLevel.Information, Message = "Closed {Closed} least recently used databases: private memory {BeforeMb} to {AfterMb} MiB, mark {MarkMb} MiB, {Open} still open")]
-    private static partial void LogRound(ILogger logger, int closed, long beforeMb, long afterMb, long markMb, int open);
+    [LoggerMessage(EventId = 8191, Level = LogLevel.Information, Message = "Closed {Closed} least recently used databases: private memory {BeforeMb} to {AfterMb} MiB, mark {MarkMb} MiB, {Open} still open, {ElapsedMs} ms")]
+    private static partial void LogRound(ILogger logger, int closed, long beforeMb, long afterMb, long markMb, int open, long elapsedMs);
 
     [LoggerMessage(EventId = 8192, Level = LogLevel.Warning, Message = "Memory is short at {UsedMb} MiB with {Open} databases open: requests for closed databases are refused until it falls")]
     private static partial void LogRefusing(ILogger logger, long usedMb, int open);
