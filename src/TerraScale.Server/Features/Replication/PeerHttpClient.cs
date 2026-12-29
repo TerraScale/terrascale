@@ -59,20 +59,7 @@ public sealed partial class PeerHttpClient : IDisposable
         _discovery = discovery;
         _metrics = metrics;
         _timeProvider = timeProvider;
-        var handler = new SocketsHttpHandler
-        {
-            AllowAutoRedirect = false,
-            AutomaticDecompression = DecompressionMethods.None,
-            EnableMultipleHttp2Connections = true,
-            PooledConnectionLifetime = TimeSpan.FromMinutes(5),
-            ConnectTimeout = TimeSpan.FromSeconds(3),
-        };
-        _http = new HttpClient(handler, disposeHandler: true)
-        {
-            DefaultRequestVersion = HttpVersion.Version20,
-            DefaultVersionPolicy = HttpVersionPolicy.RequestVersionOrLower,
-            Timeout = Timeout.InfiniteTimeSpan,
-        };
+        _http = InternalPeerHttpFactory.CreateClient();
     }
 
     public ValueTask<PushOpsOutcome> PushOpsAsync(PeerDescriptor peer, ReplicationPushRequest request, CancellationToken cancellationToken) =>

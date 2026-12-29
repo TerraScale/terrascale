@@ -18,6 +18,7 @@ public sealed class FunctionPlacement(
     DatabaseCatchUp catchUp,
     PeerDiscovery discovery,
     RegionProxyClient proxy,
+    ReplicationLatencyTracker latency,
     ServerConfig server)
 {
     public const string AsOfHeader = "X-TerraScale-Functions-As-Of";
@@ -64,7 +65,7 @@ public sealed class FunctionPlacement(
     {
         DatabaseRegionProxyMiddleware.ClearLocalBillingState(context);
         context.Request.Headers[AsOfHeader] = asOf.ToString(CultureInfo.InvariantCulture);
-        foreach (var peer in DatabaseRegionProxyMiddleware.SelectTargetPeers(discovery, regions))
+        foreach (var peer in DatabaseRegionProxyMiddleware.SelectTargetPeers(discovery, regions, latency))
         {
             context.Request.Body = new MemoryStream(body, writable: false);
             switch (await proxy.ForwardAsync(context, peer, regions, CancellationToken.None, cancellationToken))

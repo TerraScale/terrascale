@@ -16,7 +16,8 @@ public sealed class DatabaseRegionProxyMiddleware(
     ReplicationCoordinator coordinator,
     RegionProxyClient proxyClient,
     DatabaseRouteAccess routeAccess,
-    DatabaseCatchUp catchUp)
+    DatabaseCatchUp catchUp,
+    ReplicationLatencyTracker latency)
 {
     private const string EdgeTokenPrefix = EdgeReadToken.Version + ".";
 
@@ -163,7 +164,7 @@ public sealed class DatabaseRegionProxyMiddleware(
             return;
         }
 
-        var candidates = SelectTargetPeers(discovery, regions);
+        var candidates = SelectTargetPeers(discovery, regions, latency);
         if (candidates.Count == 0)
         {
             await WriteUnavailableAsync(
@@ -319,7 +320,10 @@ public sealed class DatabaseRegionProxyMiddleware(
         }
     }
 
-    internal static List<PeerDescriptor> SelectTargetPeers(PeerDiscovery discovery, IReadOnlyList<string> regions)
+    internal static List<PeerDescriptor> SelectTargetPeers(
+        PeerDiscovery discovery,
+        IReadOnlyList<string> regions,
+        ReplicationLatencyTracker? latency = null)
     {
         var peers = discovery.GetPeers();
         var reachable = new List<PeerDescriptor>();
@@ -342,12 +346,45 @@ public sealed class DatabaseRegionProxyMiddleware(
             }
         }
 
+        if (reachable.Count > 1)
+        {
+            SortByTransportRtt(reachable, latency);
+        }
+
         if (fallback is not null)
         {
             reachable.AddRange(fallback);
         }
 
         return reachable;
+    }
+
+    private static void SortByTransportRtt(List<PeerDescriptor> peers, ReplicationLatencyTracker? latency)
+    {
+        Dictionary<string, double>? rttByRegion = null;
+        if (latency is not null)
+        {
+            rttByRegion = new Dictionary<string, double>(StringComparer.OrdinalIgnoreCase);
+            for (var i = 0; i < peers.Count; i++)
+            {
+                var region = peers[i].Region;
+                if (!rttByRegion.ContainsKey(region))
+                {
+                    var p50 = latency.Lag(region)?.Transport?.RoundTripP50Ms;
+                    rttByRegion[region] = p50 is { } value && double.IsFinite(value)
+                        ? value
+                        : double.PositiveInfinity;
+                }
+            }
+        }
+
+        peers.Sort((a, b) =>
+        {
+            var rttA = rttByRegion is not null && rttByRegion.TryGetValue(a.Region, out var va) ? va : double.PositiveInfinity;
+            var rttB = rttByRegion is not null && rttByRegion.TryGetValue(b.Region, out var vb) ? vb : double.PositiveInfinity;
+            var cmp = rttA.CompareTo(rttB);
+            return cmp != 0 ? cmp : string.CompareOrdinal(a.Node, b.Node);
+        });
     }
 
     private static Task WriteUnavailableAsync(HttpContext context, IReadOnlyList<string> regions, string code, string message)

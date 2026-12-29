@@ -1,5 +1,7 @@
 using Microsoft.AspNetCore.Routing;
 using TerraScale.Endpoints;
+using TerraScale.Engine;
+using TerraScale.Engine.Replication;
 using TerraScale.Server.Features.Replication;
 using TerraScale.Server.Infrastructure;
 
@@ -12,8 +14,10 @@ public sealed class TenantAuthorityEndpoint(
     TenantAuthorityDatabases databases,
     TenantSchemaPublisher publisher,
     SystemStore systemStore,
+    DocumentEngine engine,
     ReplicationCoordinator coordinator) : Endpoint<TenantAuthorityCommand, IResult>
 {
+    private const int InlineSystemOpsLimit = 64;
     public override void Configure()
     {
         Post("/" + TenantAuthorityClient.CommandPath);
@@ -53,9 +57,52 @@ public sealed class TenantAuthorityEndpoint(
         var project = await LoadProjectAsync(command.ProjectId, fromNode, cancellationToken);
         return project switch
         {
-            ProjectInfo found => await DispatchAsync(found, command, cancellationToken),
+            ProjectInfo found => await AttachSystemOpsAsync(
+                await DispatchAsync(found, command, cancellationToken),
+                command,
+                fromNode,
+                cancellationToken),
             SystemNotFound => TenantAuthorityReplies.Unavailable(TenantAuthority.Syncing()),
             SystemStorageError error => TenantAuthorityReplies.Storage(error),
+        };
+    }
+
+    private async ValueTask<TenantAuthorityReply> AttachSystemOpsAsync(
+        TenantAuthorityReply reply,
+        TenantAuthorityCommand command,
+        string fromNode,
+        CancellationToken cancellationToken)
+    {
+        if (reply.Status != TenantAuthorityStatuses.Ok
+            || command.SystemSinceSeq is not { } since
+            || since < 0
+            || !PlatformReplication.AdmitsRequester(HttpContext, SystemStore.SystemDb))
+        {
+            return reply;
+        }
+
+        if (await RestoreEpochGuard.RefuseUnadoptedExportAsync(coordinator, SystemStore.SystemDb, cancellationToken) is not null)
+        {
+            return reply;
+        }
+
+        var pulled = await engine.PullOpLogBatchAsync(
+            SystemStore.SystemDb,
+            since,
+            InlineSystemOpsLimit,
+            ReplicationCompression.PullPagePayloadBytes(engine.MaxDocumentBytes),
+            cancellationToken);
+        if (pulled is not OpLogBatch batch)
+        {
+            return reply;
+        }
+
+        coordinator.NotePeerPulled(SystemStore.SystemDb, fromNode, since, batch.RestoreEpoch);
+        return reply with
+        {
+            SystemOps = batch.Entries,
+            SystemHasMore = batch.HasMore,
+            SystemRestoreEpoch = batch.RestoreEpoch,
         };
     }
 

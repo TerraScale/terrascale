@@ -1,4 +1,3 @@
-using System.Diagnostics.CodeAnalysis;
 using TerraScale.Engine.Replication;
 
 namespace TerraScale.Server.Features.Replication;
@@ -29,17 +28,26 @@ public sealed partial class ReplicationCoordinator
         }
     }
 
-    private sealed class PeerPushWorker
+    private sealed partial class PeerPushWorker
     {
         private static readonly TimeSpan PushBurstActivityWindow = TimeSpan.FromMilliseconds(200);
-        private static readonly TimeSpan PushCoalesceDelay = TimeSpan.FromMilliseconds(25);
+        private static readonly TimeSpan PushCoalesceDelay = TimeSpan.FromMilliseconds(2);
         private const int PushCoalesceTargetEntries = 128;
         private const int PushBurstStreakThreshold = 3;
+        private const int MaxInFlightPushes = 4;
 
         private readonly ReplicationCoordinator _owner;
         private readonly ReplicationQueue<QueuedPush> _pushes = new(PeerOutboundCapacity, MaxPeerQueueBytes);
+        private readonly Lock _inFlightLock = new();
+        private readonly HashSet<string> _inFlightDatabases = new(StringComparer.Ordinal);
+        private readonly LinkedList<QueuedPush> _deferred = new();
+        private TaskCompletionSource _inFlightChanged = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        private Task<bool>? _waitWorkTask;
+        private bool _queueClosed;
+        private int _inFlightCount;
+        private int _deferredCount;
+        private long _deferredBytes;
         private PeerDescriptor _peer;
-        private QueuedPush? _carryOver;
         private long _lastSendTimestamp;
         private int _recentPushStreak;
 
@@ -80,140 +88,279 @@ public sealed partial class ReplicationCoordinator
         private async Task RunAsync(CancellationToken cancellationToken)
         {
             var maxStoredBytes = ReplicationCompression.PushBatchStoredBytes(_owner._engine.MaxDocumentBytes);
-            while (_carryOver is not null || await _pushes.WaitForWorkAsync(cancellationToken))
+            using var inFlightSlots = new SemaphoreSlim(MaxInFlightPushes, MaxInFlightPushes);
+            try
             {
-                var peer = Volatile.Read(ref _peer);
-                if (Volatile.Read(ref _owner._draining) == 0 && !_owner._discovery.IsReachable(peer.Node))
+                while (true)
                 {
-                    DiscardAllQueued();
-                    continue;
-                }
+                    var peer = Volatile.Read(ref _peer);
+                    if (Volatile.Read(ref _owner._draining) == 0 && !_owner._discovery.IsReachable(peer.Node))
+                    {
+                        DiscardAllQueued();
+                    }
 
-                var coalesceBurst = BeginBatchAndCheckBurst();
-                var drained = await DrainBatchAsync(peer.Node, maxStoredBytes, coalesceBurst, cancellationToken);
-                if (drained.Count == 0)
-                {
-                    continue;
-                }
+                    if (!HasReadyDeferred() && !HasImmediateQueueWork())
+                    {
+                        if (_queueClosed && _deferred.Count == 0)
+                        {
+                            break;
+                        }
 
-                try
-                {
-                    await SendDrainedAsync(peer, drained, cancellationToken);
-                    _lastSendTimestamp = _owner._timeProvider.GetTimestamp();
+                        if (!await WaitForProgressAsync(cancellationToken))
+                        {
+                            if (_queueClosed && _deferred.Count == 0)
+                            {
+                                break;
+                            }
+
+                            continue;
+                        }
+                    }
+
+                    await inFlightSlots.WaitAsync(cancellationToken);
+
+                    peer = Volatile.Read(ref _peer);
+                    if (Volatile.Read(ref _owner._draining) == 0 && !_owner._discovery.IsReachable(peer.Node))
+                    {
+                        inFlightSlots.Release();
+                        DiscardAllQueued();
+                        continue;
+                    }
+
+                    var coalesceBurst = BeginBatchAndCheckBurst();
+                    List<QueuedPush> drained;
+                    try
+                    {
+                        drained = await DrainBatchAsync(peer.Node, maxStoredBytes, coalesceBurst, cancellationToken);
+                    }
+                    catch
+                    {
+                        inFlightSlots.Release();
+                        throw;
+                    }
+
+                    if (drained.Count == 0)
+                    {
+                        inFlightSlots.Release();
+                        if (_queueClosed && _deferred.Count == 0)
+                        {
+                            break;
+                        }
+
+                        if (_deferred.Count > 0)
+                        {
+                            await WaitForProgressAsync(cancellationToken);
+                        }
+
+                        continue;
+                    }
+
+                    StartInFlightSend(peer, drained, inFlightSlots, cancellationToken);
                 }
-                finally
-                {
-                    SignalDatabases(drained);
-                }
+            }
+            finally
+            {
+                await WaitAllInFlightAsync();
             }
         }
 
-        private sealed class PendingDrainBatch(QueuedPush first)
+        private void StartInFlightSend(PeerDescriptor peer, List<QueuedPush> drained, SemaphoreSlim inFlightSlots, CancellationToken cancellationToken)
         {
-            private readonly QueuedPush _first = first;
-            private List<OpLogEntry>? _entries;
-            private List<OpLogSkip>? _skips;
-            private HashSet<long>? _seenSkipSeqs;
-            private long _estimatedBytes = first.EstimatedBytes;
-            private long _lastSeq = first.Request.Entries.Count > 0 ? first.Request.Entries[^1].Seq : 0L;
-            private int _entryCount = first.Request.Entries.Count;
-            private int _skipCount = first.Request.Skipped?.Count ?? 0;
-
-            public bool CanAppend(QueuedPush next, int totalEntries, long totalBytes, long maxStoredBytes)
+            lock (_inFlightLock)
             {
-                var nextEntries = next.Request.Entries;
-                if (_entryCount == 0 || nextEntries.Count == 0)
+                for (var i = 0; i < drained.Count; i++)
+                {
+                    _inFlightDatabases.Add(drained[i].Request.DatabaseKey);
+                }
+
+                _inFlightCount++;
+            }
+
+            _ = RunInFlightSendAsync(peer, drained, inFlightSlots, cancellationToken);
+        }
+
+        private async Task RunInFlightSendAsync(PeerDescriptor peer, List<QueuedPush> drained, SemaphoreSlim inFlightSlots, CancellationToken cancellationToken)
+        {
+            try
+            {
+                await SendDrainedAsync(peer, drained, cancellationToken);
+                Interlocked.Exchange(ref _lastSendTimestamp, _owner._timeProvider.GetTimestamp());
+            }
+            catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+            {
+            }
+            catch (Exception ex)
+            {
+                LogPeerPushWorkerCrashed(_owner._logger, peer.Node, ex);
+            }
+            finally
+            {
+                SignalDatabases(drained);
+                inFlightSlots.Release();
+                TaskCompletionSource changed;
+                lock (_inFlightLock)
+                {
+                    for (var i = 0; i < drained.Count; i++)
+                    {
+                        _inFlightDatabases.Remove(drained[i].Request.DatabaseKey);
+                    }
+
+                    _inFlightCount--;
+                    changed = _inFlightChanged;
+                    _inFlightChanged = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+                }
+
+                changed.TrySetResult();
+            }
+        }
+
+        private async Task WaitAllInFlightAsync()
+        {
+            while (true)
+            {
+                Task wait;
+                lock (_inFlightLock)
+                {
+                    if (_inFlightCount == 0)
+                    {
+                        return;
+                    }
+
+                    wait = _inFlightChanged.Task;
+                }
+
+                await wait;
+            }
+        }
+
+        private bool IsDatabaseInFlight(string databaseKey)
+        {
+            lock (_inFlightLock)
+            {
+                return _inFlightDatabases.Contains(databaseKey);
+            }
+        }
+
+        private bool HasReadyDeferred()
+        {
+            if (_deferred.Count == 0)
+            {
+                return false;
+            }
+
+            lock (_inFlightLock)
+            {
+                for (var node = _deferred.First; node is not null; node = node.Next)
+                {
+                    if (!_inFlightDatabases.Contains(node.Value.Request.DatabaseKey))
+                    {
+                        return true;
+                    }
+                }
+            }
+
+            return false;
+        }
+
+        private bool HasImmediateQueueWork() =>
+            !_queueClosed && _waitWorkTask is { IsCompleted: true };
+
+        private async ValueTask<bool> WaitForProgressAsync(CancellationToken cancellationToken)
+        {
+            Task inFlightChanged;
+            int inFlightCount;
+            lock (_inFlightLock)
+            {
+                inFlightChanged = _inFlightChanged.Task;
+                inFlightCount = _inFlightCount;
+            }
+
+            if (HasReadyDeferred())
+            {
+                return true;
+            }
+
+            if (_queueClosed)
+            {
+                if (inFlightCount == 0)
                 {
                     return false;
                 }
 
-                if (nextEntries[0].Seq <= _lastSeq)
-                {
-                    return false;
-                }
-
-                if (_entryCount + nextEntries.Count > MaxCoalescedEntries
-                    || totalEntries + nextEntries.Count > MaxCoalescedEntries
-                    || totalBytes + next.EstimatedBytes > maxStoredBytes)
-                {
-                    return false;
-                }
-
-                var nextSkipCount = next.Request.Skipped?.Count ?? 0;
-                return _skipCount + nextSkipCount <= MaxPushSkips;
+                await inFlightChanged.WaitAsync(cancellationToken);
+                return true;
             }
 
-            public void Append(QueuedPush next)
+            _waitWorkTask ??= _pushes.WaitForWorkAsync(cancellationToken).AsTask();
+            if (_waitWorkTask.IsCompleted)
             {
-                if (_entries is null)
-                {
-                    _entries = new List<OpLogEntry>(_entryCount + next.Request.Entries.Count);
-                    _entries.AddRange(_first.Request.Entries);
-                    if (_first.Request.Skipped is { Count: > 0 } initialSkips)
-                    {
-                        _skips = new List<OpLogSkip>(initialSkips.Count + (next.Request.Skipped?.Count ?? 0));
-                        _seenSkipSeqs = new HashSet<long>(initialSkips.Count);
-                        for (var i = 0; i < initialSkips.Count; i++)
-                        {
-                            if (_seenSkipSeqs.Add(initialSkips[i].Seq))
-                            {
-                                _skips.Add(initialSkips[i]);
-                            }
-                        }
-                    }
-                }
-
-                _entries.AddRange(next.Request.Entries);
-                _entryCount += next.Request.Entries.Count;
-                _lastSeq = next.Request.Entries[^1].Seq;
-                _estimatedBytes += next.EstimatedBytes;
-
-                if (next.Request.Skipped is { Count: > 0 } nextSkips)
-                {
-                    if (_skips is null)
-                    {
-                        _skips = new List<OpLogSkip>(nextSkips.Count);
-                        _seenSkipSeqs = new HashSet<long>(nextSkips.Count);
-                    }
-
-                    for (var i = 0; i < nextSkips.Count; i++)
-                    {
-                        if (_seenSkipSeqs!.Add(nextSkips[i].Seq))
-                        {
-                            _skips.Add(nextSkips[i]);
-                        }
-                    }
-
-                    _skipCount = _skips.Count;
-                }
+                return await ConsumeWaitWorkAsync();
             }
 
-            public QueuedPush Build()
+            if (inFlightCount == 0 || _deferred.Count == 0)
             {
-                if (_entries is null)
-                {
-                    return _first;
-                }
-
-                var req = _first.Request;
-                var merged = new ReplicationPushRequest(req.SourceNode, req.DatabaseKey, _entries)
-                {
-                    RestoreEpoch = req.RestoreEpoch,
-                    Skipped = _skips,
-                };
-                return new QueuedPush(merged, _estimatedBytes);
+                return await ConsumeWaitWorkAsync();
             }
+
+            var completed = await Task.WhenAny(_waitWorkTask, inFlightChanged);
+            if (ReferenceEquals(completed, _waitWorkTask))
+            {
+                return await ConsumeWaitWorkAsync();
+            }
+
+            cancellationToken.ThrowIfCancellationRequested();
+            return true;
+        }
+
+        private async ValueTask<bool> WaitForMoreQueueWorkAsync(TimeSpan delay, CancellationToken cancellationToken)
+        {
+            if (_queueClosed)
+            {
+                return false;
+            }
+
+            _waitWorkTask ??= _pushes.WaitForWorkAsync(cancellationToken).AsTask();
+            if (_waitWorkTask.IsCompleted)
+            {
+                return await ConsumeWaitWorkAsync();
+            }
+
+            using var delayCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+            var delayTask = Task.Delay(delay, _owner._timeProvider, delayCts.Token);
+            var completed = await Task.WhenAny(_waitWorkTask, delayTask);
+            await delayCts.CancelAsync();
+            if (ReferenceEquals(completed, _waitWorkTask))
+            {
+                return await ConsumeWaitWorkAsync();
+            }
+
+            cancellationToken.ThrowIfCancellationRequested();
+            return false;
+        }
+
+        private async ValueTask<bool> ConsumeWaitWorkAsync()
+        {
+            var task = _waitWorkTask!;
+            _waitWorkTask = null;
+            var more = await task;
+            if (!more)
+            {
+                _queueClosed = true;
+            }
+
+            return more;
         }
 
         private bool BeginBatchAndCheckBurst()
         {
-            if (_lastSendTimestamp == 0)
+            var last = Interlocked.Read(ref _lastSendTimestamp);
+            if (last == 0)
             {
                 _recentPushStreak = 1;
                 return false;
             }
 
-            if (_owner._timeProvider.GetElapsedTime(_lastSendTimestamp) <= PushBurstActivityWindow)
+            if (_owner._timeProvider.GetElapsedTime(last) <= PushBurstActivityWindow)
             {
                 if (_recentPushStreak < PushBurstStreakThreshold)
                 {
@@ -234,30 +381,36 @@ public sealed partial class ReplicationCoordinator
             CancellationToken cancellationToken)
         {
             var pending = new List<PendingDrainBatch>();
-            var indexByKey = new Dictionary<(string DatabaseKey, long RestoreEpoch), int>();
+            var indexByDb = new Dictionary<string, int>(StringComparer.Ordinal);
+            var blockedDatabases = new HashSet<string>(StringComparer.Ordinal);
             var totalEntries = 0;
             long totalBytes = 0;
             var hasPlatform = false;
+            var batchFull = false;
 
-            DrainAvailable(maxStoredBytes, pending, indexByKey, ref totalEntries, ref totalBytes, ref hasPlatform);
+            DrainAvailable(maxStoredBytes, pending, indexByDb, blockedDatabases, ref totalEntries, ref totalBytes, ref hasPlatform, ref batchFull);
 
             if (coalesceBurst
                 && pending.Count > 0
+                && !batchFull
                 && ShouldContinueCoalescing(peerNode, pending.Count, totalEntries, totalBytes, maxStoredBytes, hasPlatform))
             {
-                using var window = new CancellationTokenSource(PushCoalesceDelay, _owner._timeProvider);
-                using var linked = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, window.Token);
-                var coalesceToken = linked.Token;
-                try
+                var started = _owner._timeProvider.GetTimestamp();
+                while (!batchFull
+                    && ShouldContinueCoalescing(peerNode, pending.Count, totalEntries, totalBytes, maxStoredBytes, hasPlatform))
                 {
-                    while (ShouldContinueCoalescing(peerNode, pending.Count, totalEntries, totalBytes, maxStoredBytes, hasPlatform)
-                        && await _pushes.WaitForWorkAsync(coalesceToken))
+                    var remaining = PushCoalesceDelay - _owner._timeProvider.GetElapsedTime(started);
+                    if (remaining <= TimeSpan.Zero)
                     {
-                        DrainAvailable(maxStoredBytes, pending, indexByKey, ref totalEntries, ref totalBytes, ref hasPlatform);
+                        break;
                     }
-                }
-                catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
-                {
+
+                    if (!await WaitForMoreQueueWorkAsync(remaining, cancellationToken))
+                    {
+                        break;
+                    }
+
+                    DrainAvailable(maxStoredBytes, pending, indexByDb, blockedDatabases, ref totalEntries, ref totalBytes, ref hasPlatform, ref batchFull);
                 }
             }
 
@@ -279,7 +432,6 @@ public sealed partial class ReplicationCoordinator
             long maxStoredBytes,
             bool hasPlatform) =>
             !hasPlatform
-            && _carryOver is null
             && Volatile.Read(ref _owner._draining) == 0
             && _owner._discovery.IsReachable(peerNode)
             && batchCount < ReplicationCompression.MaxPushBatchItems
@@ -289,311 +441,150 @@ public sealed partial class ReplicationCoordinator
         private void DrainAvailable(
             long maxStoredBytes,
             List<PendingDrainBatch> pending,
-            Dictionary<(string DatabaseKey, long RestoreEpoch), int> indexByKey,
+            Dictionary<string, int> indexByDb,
+            HashSet<string> blockedDatabases,
             ref int totalEntries,
             ref long totalBytes,
-            ref bool hasPlatform)
+            ref bool hasPlatform,
+            ref bool batchFull)
         {
-            while (TryTakeNext(out var next))
+            var node = _deferred.First;
+            while (node is not null && !batchFull)
             {
-                var nextEntries = next.Request.Entries.Count;
-                var key = (next.Request.DatabaseKey, next.Request.RestoreEpoch);
-                if (indexByKey.TryGetValue(key, out var existingIndex))
+                var nextNode = node.Next;
+                var item = node.Value;
+                var dbKey = item.Request.DatabaseKey;
+                if (blockedDatabases.Contains(dbKey) || IsDatabaseInFlight(dbKey))
                 {
-                    var existing = pending[existingIndex];
-                    if (existing.CanAppend(next, totalEntries, totalBytes, maxStoredBytes))
+                    blockedDatabases.Add(dbKey);
+                    node = nextNode;
+                    continue;
+                }
+
+                if (TryAddToBatch(item, maxStoredBytes, pending, indexByDb, ref totalEntries, ref totalBytes, ref hasPlatform, out var hitBatchLimit))
+                {
+                    _deferred.Remove(node);
+                    _deferredCount--;
+                    _deferredBytes = Math.Max(0L, _deferredBytes - item.EstimatedBytes);
+                }
+                else if (hitBatchLimit)
+                {
+                    batchFull = true;
+                }
+                else
+                {
+                    blockedDatabases.Add(dbKey);
+                }
+
+                node = nextNode;
+            }
+
+            if (batchFull)
+            {
+                return;
+            }
+
+            if (_waitWorkTask is { IsCompletedSuccessfully: true } done)
+            {
+                _waitWorkTask = null;
+                if (!done.Result)
+                {
+                    _queueClosed = true;
+                }
+            }
+
+            if (_queueClosed || _waitWorkTask is not null)
+            {
+                return;
+            }
+
+            while (!batchFull && _pushes.TryDequeue(out var next))
+            {
+                var dbKey = next.Request.DatabaseKey;
+                if (blockedDatabases.Contains(dbKey) || IsDatabaseInFlight(dbKey))
+                {
+                    blockedDatabases.Add(dbKey);
+                    EnqueueDeferred(next);
+                    if (_deferredCount >= PeerOutboundCapacity || _deferredBytes >= MaxPeerQueueBytes)
                     {
-                        existing.Append(next);
-                        totalEntries += nextEntries;
-                        totalBytes += next.EstimatedBytes;
-                        continue;
+                        break;
                     }
 
-                    _carryOver = next;
-                    break;
-                }
-
-                if (pending.Count > 0
-                    && (pending.Count >= ReplicationCompression.MaxPushBatchItems
-                        || totalEntries + nextEntries > MaxCoalescedEntries
-                        || totalBytes + next.EstimatedBytes > maxStoredBytes))
-                {
-                    _carryOver = next;
-                    break;
-                }
-
-                if (PlatformReplication.IsStore(next.Request.DatabaseKey))
-                {
-                    hasPlatform = true;
-                }
-
-                indexByKey[key] = pending.Count;
-                pending.Add(new PendingDrainBatch(next));
-                totalEntries += nextEntries;
-                totalBytes += next.EstimatedBytes;
-            }
-        }
-
-        private bool TryTakeNext([NotNullWhen(true)] out QueuedPush? item)
-        {
-            if (_carryOver is { } carried)
-            {
-                _carryOver = null;
-                item = carried;
-                return true;
-            }
-
-            return _pushes.TryDequeue(out item);
-        }
-
-        private static void PrioritizePlatformFirst(List<QueuedPush> items)
-        {
-            var insertAt = 0;
-            for (var i = 0; i < items.Count; i++)
-            {
-                if (!PlatformReplication.IsStore(items[i].Request.DatabaseKey))
-                {
                     continue;
                 }
 
-                if (i != insertAt)
+                if (!TryAddToBatch(next, maxStoredBytes, pending, indexByDb, ref totalEntries, ref totalBytes, ref hasPlatform, out var hitBatchLimit))
                 {
-                    var sys = items[i];
-                    items.RemoveAt(i);
-                    items.Insert(insertAt, sys);
-                }
-
-                insertAt++;
-            }
-        }
-
-        private async ValueTask SendDrainedAsync(PeerDescriptor peer, List<QueuedPush> items, CancellationToken cancellationToken)
-        {
-            if (items.Count == 1)
-            {
-                await SendSingleWithRetryAsync(peer, items[0], cancellationToken);
-                return;
-            }
-
-            if (!_owner._client.SupportsBatchPush(peer.Node))
-            {
-                await SendSequentialFallbackAsync(peer, items, cancellationToken);
-                return;
-            }
-
-            var remaining = items;
-            var delay = PushRetryInitialDelay;
-            for (var attempt = 0; attempt <= MaxPushRetries; attempt++)
-            {
-                if (remaining.Count == 1)
-                {
-                    await SendSingleWithRetryAsync(peer, remaining[0], cancellationToken);
-                    return;
-                }
-
-                var batchItems = new List<ReplicationPushBatchItem>(remaining.Count);
-                for (var i = 0; i < remaining.Count; i++)
-                {
-                    var req = remaining[i].Request;
-                    batchItems.Add(new ReplicationPushBatchItem(req.DatabaseKey, req.Entries)
+                    EnqueueDeferred(next);
+                    if (hitBatchLimit)
                     {
-                        RestoreEpoch = req.RestoreEpoch,
-                        Skipped = req.Skipped,
-                    });
-                }
-
-                var batchRequest = new ReplicationPushBatchRequest(_owner._config.NodeId, batchItems);
-                var outcome = await _owner._client.PushBatchAsync(peer, batchRequest, cancellationToken);
-                switch (outcome)
-                {
-                    case ReplicationPushBatchResponse response:
-                        remaining = CollectRetryableItems(peer, remaining, response);
-                        if (remaining.Count == 0)
+                        batchFull = true;
+                    }
+                    else
+                    {
+                        blockedDatabases.Add(dbKey);
+                        if (_deferredCount >= PeerOutboundCapacity || _deferredBytes >= MaxPeerQueueBytes)
                         {
-                            return;
+                            break;
                         }
-
-                        break;
-                    case PeerRouteMissing:
-                        await SendSequentialFallbackAsync(peer, remaining, cancellationToken);
-                        return;
-                    case PeerUnreachable unreachable:
-                        _owner.RecordUnreachable(unreachable);
-                        break;
-                    case PeerRejected { StatusCode: StatusCodes.Status409Conflict }:
-                        return;
-                    case PeerRejected rejected:
-                        _owner.RecordRejected(peer, rejected);
-                        if (!IsRetryablePushStatus(rejected.StatusCode))
-                        {
-                            return;
-                        }
-
-                        break;
-                }
-
-                if (!await WaitRetryDelayAsync(peer, attempt, delay, cancellationToken))
-                {
-                    return;
-                }
-
-                delay = NextRetryDelay(delay);
-            }
-        }
-
-        private List<QueuedPush> CollectRetryableItems(
-            PeerDescriptor peer,
-            List<QueuedPush> sent,
-            ReplicationPushBatchResponse response)
-        {
-            var retry = new List<QueuedPush>();
-            var started = _owner._timeProvider.GetTimestamp();
-            for (var i = 0; i < sent.Count; i++)
-            {
-                if (i >= response.Results.Count)
-                {
-                    retry.Add(sent[i]);
-                    continue;
-                }
-
-                var result = response.Results[i];
-                if (result.StatusCode is >= 200 and < 300 or StatusCodes.Status409Conflict)
-                {
-                    continue;
-                }
-
-                var rejected = new PeerRejected(peer.Node, result.StatusCode, result.ErrorMessage ?? result.ErrorCode ?? "Push item rejected.", started);
-                _owner.RecordRejected(peer, rejected);
-                if (IsRetryablePushStatus(result.StatusCode))
-                {
-                    retry.Add(sent[i]);
-                }
-            }
-
-            return retry;
-        }
-
-        private async ValueTask SendSequentialFallbackAsync(PeerDescriptor peer, List<QueuedPush> items, CancellationToken cancellationToken)
-        {
-            for (var i = 0; i < items.Count; i++)
-            {
-                var delivered = await SendSingleWithRetryAsync(peer, items[i], cancellationToken);
-                if (!delivered && !_owner._discovery.IsReachable(peer.Node))
-                {
-                    return;
+                    }
                 }
             }
         }
 
-        private async ValueTask<bool> SendSingleWithRetryAsync(PeerDescriptor peer, QueuedPush item, CancellationToken cancellationToken)
+        private static bool TryAddToBatch(
+            QueuedPush next,
+            long maxStoredBytes,
+            List<PendingDrainBatch> pending,
+            Dictionary<string, int> indexByDb,
+            ref int totalEntries,
+            ref long totalBytes,
+            ref bool hasPlatform,
+            out bool hitBatchLimit)
         {
-            var encoded = item.GetOrEncodeSingle();
-            var delay = PushRetryInitialDelay;
-            for (var attempt = 0; attempt <= MaxPushRetries; attempt++)
+            hitBatchLimit = false;
+            var dbKey = next.Request.DatabaseKey;
+            var nextEntries = next.Request.Entries.Count;
+            if (indexByDb.TryGetValue(dbKey, out var existingIndex))
             {
-                var outcome = await _owner._client.PushOpsEncodedAsync(peer, encoded, cancellationToken);
-                switch (outcome)
+                var existing = pending[existingIndex];
+                if (existing.CanAppend(next, totalEntries, totalBytes, maxStoredBytes))
                 {
-                    case ReplicationPushResponse:
-                        return true;
-                    case PeerUnreachable unreachable:
-                        _owner.RecordUnreachable(unreachable);
-                        break;
-                    case PeerRejected { StatusCode: StatusCodes.Status409Conflict }:
-                        return true;
-                    case PeerRejected rejected:
-                        _owner.RecordRejected(peer, rejected);
-                        if (!IsRetryablePushStatus(rejected.StatusCode))
-                        {
-                            return false;
-                        }
-
-                        break;
+                    existing.Append(next);
+                    totalEntries += nextEntries;
+                    totalBytes += next.EstimatedBytes;
+                    return true;
                 }
 
-                if (!await WaitRetryDelayAsync(peer, attempt, delay, cancellationToken))
-                {
-                    return false;
-                }
-
-                delay = NextRetryDelay(delay);
-            }
-
-            return false;
-        }
-
-        private async ValueTask<bool> WaitRetryDelayAsync(PeerDescriptor peer, int attempt, TimeSpan delay, CancellationToken cancellationToken)
-        {
-            if (attempt >= MaxPushRetries
-                || Volatile.Read(ref _owner._draining) != 0
-                || !_owner._discovery.IsReachable(peer.Node)
-                || cancellationToken.IsCancellationRequested)
-            {
                 return false;
             }
 
-            await Task.Delay(delay, _owner._timeProvider, cancellationToken);
-            return Volatile.Read(ref _owner._draining) == 0 && _owner._discovery.IsReachable(peer.Node);
+            if (pending.Count > 0
+                && (pending.Count >= ReplicationCompression.MaxPushBatchItems
+                    || totalEntries + nextEntries > MaxCoalescedEntries
+                    || totalBytes + next.EstimatedBytes > maxStoredBytes))
+            {
+                hitBatchLimit = true;
+                return false;
+            }
+
+            if (PlatformReplication.IsStore(dbKey))
+            {
+                hasPlatform = true;
+            }
+
+            indexByDb[dbKey] = pending.Count;
+            pending.Add(new PendingDrainBatch(next));
+            totalEntries += nextEntries;
+            totalBytes += next.EstimatedBytes;
+            return true;
         }
 
-        private static TimeSpan NextRetryDelay(TimeSpan current)
+        private void EnqueueDeferred(QueuedPush item)
         {
-            var doubled = TimeSpan.FromTicks(current.Ticks * 2);
-            return doubled < PushRetryMaxDelay ? doubled : PushRetryMaxDelay;
-        }
-
-        private void SignalDatabases(List<QueuedPush> items)
-        {
-            if (items.Count == 1)
-            {
-                _owner.SignalPushCompleted(items[0].Request.DatabaseKey);
-                return;
-            }
-
-            var signaled = new HashSet<string>(items.Count, StringComparer.Ordinal);
-            for (var i = 0; i < items.Count; i++)
-            {
-                if (signaled.Add(items[i].Request.DatabaseKey))
-                {
-                    _owner.SignalPushCompleted(items[i].Request.DatabaseKey);
-                }
-            }
-        }
-
-        private void DiscardAllQueued()
-        {
-            _recentPushStreak = 0;
-            _lastSendTimestamp = 0;
-            var droppedCount = 0;
-            HashSet<string>? keys = null;
-            if (_carryOver is { } carried)
-            {
-                _carryOver = null;
-                droppedCount++;
-                keys ??= new HashSet<string>(StringComparer.Ordinal);
-                keys.Add(carried.Request.DatabaseKey);
-            }
-
-            while (_pushes.TryDequeue(out var stale))
-            {
-                droppedCount++;
-                keys ??= new HashSet<string>(StringComparer.Ordinal);
-                keys.Add(stale.Request.DatabaseKey);
-            }
-
-            if (droppedCount > 0 && Volatile.Read(ref _owner._draining) == 0)
-            {
-                Interlocked.Add(ref _owner._droppedOutboundBatches, droppedCount);
-                _owner.OwePeer(Volatile.Read(ref _peer).Node);
-            }
-
-            if (keys is not null)
-            {
-                foreach (var key in keys)
-                {
-                    _owner.SignalPushCompleted(key);
-                }
-            }
+            _deferred.AddLast(item);
+            _deferredCount++;
+            _deferredBytes += item.EstimatedBytes;
         }
     }
 }

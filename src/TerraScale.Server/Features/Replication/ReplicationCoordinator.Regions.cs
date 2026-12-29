@@ -84,6 +84,79 @@ public sealed partial class ReplicationCoordinator
     public ValueTask<bool> PullSystemFromPeerAsync(string peerNode, CancellationToken cancellationToken) =>
         PullPlatformStoreFromPeerAsync(peerNode, SystemStore.SystemDb, RequestCatchUpLimit, cancellationToken);
 
+    public async ValueTask<long?> GetSystemPeerCursorAsync(string peerNode, CancellationToken cancellationToken)
+    {
+        if (string.IsNullOrWhiteSpace(peerNode))
+        {
+            return null;
+        }
+
+        var outcome = await _engine.GetPeerCursorAsync(SystemStore.SystemDb, peerNode, cancellationToken);
+        return outcome switch
+        {
+            long cursor when cursor >= 0 => cursor,
+            _ => null,
+        };
+    }
+
+    public async ValueTask<bool> TryApplyInlineSystemOpsAsync(
+        string peerNode,
+        long since,
+        IReadOnlyList<OpLogEntry> entries,
+        long restoreEpoch,
+        CancellationToken cancellationToken)
+    {
+        if (_discovery.Find(peerNode) is not { } peer || RefusesPlatformPull(peer, SystemStore.SystemDb))
+        {
+            return false;
+        }
+
+        using var limit = new CancellationTokenSource(RequestCatchUpLimit, _timeProvider);
+        using var linked = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, limit.Token);
+        try
+        {
+            await using var lease = await _pullGates.AcquireAsync($"{peer.Node}\n{SystemStore.SystemDb}", linked.Token);
+            var view = await ReadRestoreEpochViewAsync(SystemStore.SystemDb, linked.Token);
+            var epochs = view switch
+            {
+                RestoreEpochView found => found,
+                StorageFailure => (RestoreEpochView?)null,
+            };
+            if (epochs is not { } current
+                || restoreEpoch != current.LocalApplied
+                || restoreEpoch < current.Authoritative
+                || current.PendingTieBreak)
+            {
+                return false;
+            }
+
+            if (entries.Count == 0)
+            {
+                return true;
+            }
+
+            var applied = await ApplyIncomingBatchAsync(
+                SystemStore.SystemDb,
+                entries,
+                restoreEpoch,
+                peer.Node,
+                PeerCursorAdvance.ToLastProcessed,
+                null,
+                linked.Token);
+            if (applied is ApplyRemoteBatchResult { DeferredCount: 0 } result)
+            {
+                _index.NoteCursor(SystemStore.SystemDb, peer.Node, Math.Max(since, result.LastProcessedSourceSeq));
+                return true;
+            }
+
+            return false;
+        }
+        catch (OperationCanceledException) when (limit.IsCancellationRequested && !cancellationToken.IsCancellationRequested)
+        {
+            return false;
+        }
+    }
+
     public async ValueTask<bool> PullPlatformStoreFromPeerAsync(string peerNode, string databaseKey, TimeSpan timeout, CancellationToken cancellationToken)
     {
         if (_discovery.Find(peerNode) is not { } peer || RefusesPlatformPull(peer, databaseKey))

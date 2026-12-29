@@ -1,5 +1,4 @@
 using System.Buffers;
-using System.Net;
 using Microsoft.AspNetCore.Http.Features;
 using TerraScale.Server.Features.Replication;
 using TerraScale.Server.Infrastructure;
@@ -56,21 +55,7 @@ public sealed partial class RegionProxyClient : IDisposable
         _timeProvider = timeProvider;
         _logger = logger;
         ReadLimit = TimeSpan.FromMilliseconds(ReadLimitMilliseconds());
-        var handler = new SocketsHttpHandler
-        {
-            AllowAutoRedirect = false,
-            AutomaticDecompression = DecompressionMethods.None,
-            UseCookies = false,
-            EnableMultipleHttp2Connections = true,
-            PooledConnectionLifetime = TimeSpan.FromMinutes(5),
-            ConnectTimeout = TimeSpan.FromSeconds(5),
-        };
-        _http = new HttpClient(handler, disposeHandler: true)
-        {
-            DefaultRequestVersion = HttpVersion.Version20,
-            DefaultVersionPolicy = HttpVersionPolicy.RequestVersionOrLower,
-            Timeout = Timeout.InfiniteTimeSpan,
-        };
+        _http = InternalPeerHttpFactory.CreateClient(connectTimeout: TimeSpan.FromSeconds(5));
     }
 
     public TimeSpan ReadLimit { get; }

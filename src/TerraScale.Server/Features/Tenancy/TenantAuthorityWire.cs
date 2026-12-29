@@ -1,3 +1,4 @@
+using TerraScale.Engine.Replication;
 using TerraScale.Server.Features.Billing;
 using TerraScale.Server.Infrastructure;
 
@@ -38,7 +39,10 @@ public sealed record TenantAuthorityCommand(
     TenantDatabaseSpec? Database = null,
     string? DatabaseName = null,
     IReadOnlyList<string>? Regions = null,
-    SchemaTemplateRequest? Schema = null);
+    SchemaTemplateRequest? Schema = null)
+{
+    public long? SystemSinceSeq { get; init; }
+}
 
 public sealed record TenantAuthorityLimit(string Resource, string PlanSlug, long Limit, long Used);
 
@@ -51,7 +55,14 @@ public sealed record TenantAuthorityReply(
     TenantInfo? Tenant = null,
     IReadOnlyList<DatabaseInfo>? Databases = null,
     TenantAuthorityLimit? Limit = null,
-    SchemaTemplateInfo? Schema = null);
+    SchemaTemplateInfo? Schema = null)
+{
+    public IReadOnlyList<OpLogEntry>? SystemOps { get; init; }
+
+    public bool? SystemHasMore { get; init; }
+
+    public long? SystemRestoreEpoch { get; init; }
+}
 
 public readonly union TenancyUpdateRoutedOutcome(
     TenancySettings,

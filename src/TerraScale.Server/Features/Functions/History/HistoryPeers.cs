@@ -30,19 +30,7 @@ public sealed class HistoryPeerClient : IDisposable
         this.replication = replication;
         this.server = server;
         this.time = time;
-        http = new HttpClient(
-            new SocketsHttpHandler
-            {
-                AllowAutoRedirect = false,
-                AutomaticDecompression = DecompressionMethods.None,
-                PooledConnectionLifetime = TimeSpan.FromMinutes(5),
-                ConnectTimeout = Timeout,
-                MaxConnectionsPerServer = 32,
-            },
-            disposeHandler: true)
-        {
-            Timeout = System.Threading.Timeout.InfiniteTimeSpan,
-        };
+        http = InternalPeerHttpFactory.CreateClient(connectTimeout: Timeout, maxConnectionsPerServer: 32);
     }
 
     public async Task<HistoryPeerOutcome> AskAsync(PeerDescriptor peer, HistoryPeerRequest request, CancellationToken cancellationToken) =>

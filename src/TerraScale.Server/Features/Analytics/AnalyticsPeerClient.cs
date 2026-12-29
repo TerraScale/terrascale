@@ -50,19 +50,9 @@ public sealed partial class AnalyticsPeerClient : IDisposable
         _replication = replication;
         _timeProvider = timeProvider;
         _logger = logger;
-        _http = new HttpClient(
-            new SocketsHttpHandler
-            {
-                AllowAutoRedirect = false,
-                AutomaticDecompression = DecompressionMethods.None,
-                PooledConnectionLifetime = TimeSpan.FromMinutes(5),
-                ConnectTimeout = AnalyticsConfig.PeerTimeout,
-                MaxConnectionsPerServer = MaxCallsPerPeer,
-            },
-            disposeHandler: true)
-        {
-            Timeout = Timeout.InfiniteTimeSpan,
-        };
+        _http = InternalPeerHttpFactory.CreateClient(
+            connectTimeout: AnalyticsConfig.PeerTimeout,
+            maxConnectionsPerServer: MaxCallsPerPeer);
     }
 
     public async ValueTask<AnalyticsPartialOutcome> FetchAsync(

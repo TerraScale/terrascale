@@ -1,4 +1,3 @@
-using System.Net;
 using System.Net.Http.Json;
 using System.Text.Json;
 using TerraScale.Server.Features.Replication;
@@ -28,22 +27,7 @@ public sealed partial class TenantAuthorityClient : IDisposable
         _coordinator = coordinator;
         _timeProvider = timeProvider;
         _logger = logger;
-        _http = new HttpClient(
-            new SocketsHttpHandler
-            {
-                AllowAutoRedirect = false,
-                AutomaticDecompression = DecompressionMethods.None,
-                UseCookies = false,
-                EnableMultipleHttp2Connections = true,
-                PooledConnectionLifetime = TimeSpan.FromMinutes(5),
-                ConnectTimeout = TimeSpan.FromSeconds(3),
-            },
-            disposeHandler: true)
-        {
-            DefaultRequestVersion = HttpVersion.Version20,
-            DefaultVersionPolicy = HttpVersionPolicy.RequestVersionOrLower,
-            Timeout = Timeout.InfiniteTimeSpan,
-        };
+        _http = InternalPeerHttpFactory.CreateClient();
     }
 
     public async ValueTask<TenantAuthorityCallOutcome> SendAsync(
@@ -53,10 +37,25 @@ public sealed partial class TenantAuthorityClient : IDisposable
     {
         ArgumentNullException.ThrowIfNull(authority);
         ArgumentNullException.ThrowIfNull(command);
-        var sent = await PostAsync(authority, command, cancellationToken);
-        if (sent is TenantAuthorityReply { Status: TenantAuthorityStatuses.Ok })
+        var systemSince = await _coordinator.GetSystemPeerCursorAsync(authority.Node, cancellationToken);
+        var outbound = systemSince is { } since ? command with { SystemSinceSeq = since } : command;
+        var sent = await PostAsync(authority, outbound, cancellationToken);
+        if (sent is TenantAuthorityReply { Status: TenantAuthorityStatuses.Ok } reply)
         {
-            var caughtUp = await _coordinator.PullSystemFromPeerAsync(authority.Node, cancellationToken);
+            var caughtUp = systemSince is { } sentSince
+                && reply.SystemOps is { } ops
+                && reply.SystemHasMore != true
+                && await _coordinator.TryApplyInlineSystemOpsAsync(
+                    authority.Node,
+                    sentSince,
+                    ops,
+                    reply.SystemRestoreEpoch ?? 0L,
+                    cancellationToken);
+            if (!caughtUp)
+            {
+                caughtUp = await _coordinator.PullSystemFromPeerAsync(authority.Node, cancellationToken);
+            }
+
             if (!caughtUp)
             {
                 LogCatchUpPending(_logger, command.Kind, command.ProjectId, authority.Node);
@@ -80,6 +79,7 @@ public sealed partial class TenantAuthorityClient : IDisposable
             using var message = new HttpRequestMessage(HttpMethod.Post, new Uri($"{authority.Url}/{CommandPath}", UriKind.Absolute));
             message.Headers.TryAddWithoutValidation(PeerAuth.HeaderName, _replication.PeerSecretValue);
             message.Headers.TryAddWithoutValidation(PeerAuth.NodeHeaderName, _replication.NodeId);
+            message.Headers.TryAddWithoutValidation(PlatformReplication.LayoutHeader, PlatformReplication.LocalLayout);
             message.Content = JsonContent.Create(command, options: ServerJson.Options);
             using var response = await _http.SendAsync(message, HttpCompletionOption.ResponseHeadersRead, linked.Token);
             if (!response.IsSuccessStatusCode)
