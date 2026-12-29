@@ -22,8 +22,8 @@ fail() {
 abi=$(python3 -c 'import ctypes; print(ctypes.CDLL(None).syscall(444, None, 0, 1))')
 echo "$(uname -m), kernel $(uname -r), Landlock ABI $abi"
 if ((abi < minimum)); then
-  echo "::warning title=Functions were not proven::The kernel $(uname -r) of this machine offers Landlock ABI $abi and functions need $minimum, so this run says nothing about the image."
-  exit 0
+  echo "::error title=Kernel too old for functions::The kernel $(uname -r) of this machine offers Landlock ABI $abi and functions need $minimum."
+  exit 1
 fi
 
 mkdir -p "$work/data/mail"
@@ -84,8 +84,6 @@ called() {
 }
 
 within "ready server" 60 ready
-within "passed start check of functions" 60 checked
-echo "the start check of functions passed after ${SECONDS} s"
 json POST /auth/login/magic 202 "" "$(jq -cn --arg email "$owner" '{email: $email}')"
 within "sign-in mail" 15 mailed
 json POST /auth/login/magic/verify 200 "" "$(jq -cn --arg token "${link#*token=}" '{token: $token}')"
@@ -105,12 +103,14 @@ request POST "$functions/hello/versions" 201 "$token" \
   -F "build/index.js=<$work/index.js;type=text/javascript;headers=\"X-TerraScale-Role: module\""
 version=$(field .id)
 within "checked version" 60 prepared
+within "passed start check of functions" 60 checked
+echo "the start check of functions passed after ${SECONDS} s"
 json POST "$functions/hello/environments/production/activate" 200 "$token" "$(jq -cn --arg version "$version" '{version: $version}')"
 json POST "${functions%/functions}/keys" 201 "$token" '{"name":"caller","scopes":["functions:invoke"]}'
 key=$(field .secret)
 within "free place for the call" 30 called
 [[ $(jq -c . "$work/body") == "$answer" ]] || fail "the function answered $(head -c 300 "$work/body") instead of $answer"
-podman stop -t 30 "$name" > /dev/null
+podman stop -t 20 "$name" > /dev/null
 code=$(podman inspect -f '{{.State.ExitCode}}' "$name")
 [[ $code == 0 ]] || fail "the server exited with $code after SIGTERM"
 echo "PROVEN a function runs on $(uname -m) in $image: $answer after ${SECONDS} s" | tee -a "${GITHUB_STEP_SUMMARY:-/dev/null}"
