@@ -166,6 +166,61 @@ async function runDatabaseLifecycle(root: string, nodes: ClusterNode[], step: St
     }
   });
 
+  await step("a server whose disk is slow answers for a new database instead of refusing it", async () => {
+    const ledger = new DatabaseSync(path.join(node(1).spec.dataDir, "replication", "unfinished-copies.db"));
+    const patient = { token, timeoutMs: 60_000 };
+    const slowDown = async (): Promise<void> => {
+      await eventually("the list of unfinished copies of gru-2 is free", 60_000, () => {
+        try {
+          ledger.exec("BEGIN IMMEDIATE");
+          return undefined;
+        } catch (error) {
+          return String(error);
+        }
+      });
+    };
+    try {
+      ledger.exec("PRAGMA busy_timeout = 1000");
+      for (const [kind, entries] of [["blank", 0], ["small", 6]] as const) {
+        let answered = false;
+        for (let round = 0; round < 3 && !answered; round++) {
+          const name = `${kind}${round}`;
+          const url = `${base}/${name}`;
+          await slowDown();
+          expectJson(await at(0).post(base, { name, regions: ["gru", "fra"] }, patient), 201, `create ${name}`);
+          if (entries > 0) {
+            expectJson(await at(0).post(`${url}/collections`, { name: "c", mode: "Schemaless" }, patient), 201, `create c in ${name}`);
+          }
+          for (let i = 0; i < entries; i++) {
+            expectJson(await at(0).post(`${url}/collections/c/documents`, { id: `d${i}` }, patient), 201, `insert ${i} into ${name}`);
+          }
+          const release = setTimeout(() => ledger.exec("ROLLBACK"), 3_400);
+          const first = await at(1).get(`${url}/collections`, patient);
+          answered = first.status === 200;
+          if (answered) {
+            equal(arr(expectJson(first, 200, `collections of ${name}`)["items"], "items").length, entries > 0 ? 1 : 0, `collections of ${name}`);
+            for (let i = 0; i < entries; i++) {
+              expectJson(await at(1).get(`${url}/collections/c/documents/d${i}`, patient), 200, `document ${i} of ${name} on gru-2`);
+            }
+          } else {
+            equal(expectJson(first, 503, `collections of ${name}`)["code"], "replication_catching_up", `refusal of ${name}`);
+          }
+          clearTimeout(release);
+          if (ledger.isTransaction) {
+            ledger.exec("ROLLBACK");
+          }
+          expectStatus(await at(0).delete(url, patient), 200, `delete ${name}`);
+        }
+        ok(answered, `gru-2 refused every new ${kind} database while its disk was slow`);
+      }
+    } finally {
+      if (ledger.isTransaction) {
+        ledger.exec("ROLLBACK");
+      }
+      ledger.close();
+    }
+  });
+
   await step("a name created again at once starts empty", async () => {
     for (let round = 0; round < 3; round++) {
       const url = `${base}/again`;
