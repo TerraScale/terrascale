@@ -118,24 +118,21 @@ internal readonly partial struct QueueStore
                 if (hitByteCap || rounds >= 32 || roundDead == 0 || assigned >= totalLimit) { break; }
             }
 
-            var hasEmpty = assigned < items.Count;
-            var moreReady = rounds >= 32 && hasEmpty;
-            DateTimeOffset? nextDue = null;
-            if (hasEmpty)
+            var hasEmpty = false;
+            for (var i = 0; i < items.Count; i++)
             {
-                for (var i = 0; i < items.Count; i++)
+                if (deliveries[i] is not { Count: > 0 })
                 {
-                    if (deliveries[i] is not { Count: > 0 })
-                    {
-                        nextDue = moreReady ? At(_now) : ReadNextDue(queueUtf8);
-                        break;
-                    }
+                    hasEmpty = true;
+                    break;
                 }
             }
+            var moreReady = (hitByteCap || rounds >= 32) && hasEmpty;
+            DateTimeOffset? nextDue = hasEmpty ? (moreReady ? At(_now) : ReadNextDue(queueUtf8)) : null;
             for (var i = 0; i < items.Count; i++)
             {
                 results[i] = deliveries[i] is { Count: > 0 } list
-                    ? new QueueReceived(list, DeadLettered: i == 0 ? deadLettered : 0, LeasesExpired: i == 0 ? leasesExpired : 0, MoreReady: moreReady && list.Count == 0)
+                    ? new QueueReceived(list, DeadLettered: i == 0 ? deadLettered : 0, LeasesExpired: i == 0 ? leasesExpired : 0, MoreReady: false)
                     : new QueueReceived([], nextDue, DeadLettered: i == 0 ? deadLettered : 0, LeasesExpired: i == 0 ? leasesExpired : 0, MoreReady: moreReady);
             }
             return new ReceiveQueueBatchOutcome(results, nextDue, deadLettered, leasesExpired, moreReady);
