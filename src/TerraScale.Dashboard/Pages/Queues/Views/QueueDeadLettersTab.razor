@@ -72,7 +72,7 @@
                                id="queue-msg-filter"
                                name="message"
                                type="search"
-                               value="@Model.Query.Message"
+                               value=""
                                placeholder="Filter this page or exact ID…"
                                aria-label="Filter this page or open exact message ID"
                                autocomplete="off"
@@ -80,7 +80,7 @@
                                data-bind="_qMsgFilter"
                                data-ignore-morph />
                     </div>
-                    <button type="submit" class="ts-btn ts-btn-secondary ts-btn-sm btn btn-secondary btn-sm" id="queue-exact-id-btn" hidden="@(!QueueText.IsUlid(Model.Query.Message))">Open ID</button>
+                    <button type="submit" class="ts-btn ts-btn-secondary ts-btn-sm btn btn-secondary btn-sm" id="queue-exact-id-btn" hidden>Open ID</button>
                 </div>
             </form>
             @if (Model.CanAdminister && stats.Dead > 0)
@@ -115,6 +115,15 @@
                     </form>
                 </div>
             </div>
+        }
+
+        @if (Data.MessagesError is not null)
+        {
+            <ErrorBanner Error="@Data.MessagesError" Id="queue-dead-messages-error" RetryUrl="@Model.CurrentUrl" RetryLabel="Retry" />
+        }
+        @if (Data.Errors.Error is not null)
+        {
+            <ErrorBanner Error="@Data.Errors.Error" Id="queue-dead-errors-error" Tone="@DashboardTones.Warn" RetryUrl="@Model.CurrentUrl" RetryLabel="Retry" />
         }
 
         <DataTable TItem="QueueMessageInfo"

@@ -30,7 +30,7 @@ public static class QueueSnippets
         var sent = await queue.SendAsync(body, new QueueSendOptions(DeduplicationId: "welcome:ada"));
 
         var options = new QueueReceiveOptions(Limit: 10, Wait: TimeSpan.FromSeconds(20));
-        if (await queue.ReceiveAsync(options) is QueueReceived batch)
+        if (await queue.ReceiveAsync(options) is QueueReceiveResponse batch)
         {
             foreach (var message in batch.Messages)
             {
@@ -40,9 +40,9 @@ public static class QueueSnippets
         """;
 
     private static string TypeScript(string origin, string database, string queue) => $$"""
-        import { TerraScaleClient } from "terrascale";
+        import { createClient } from "terrascale";
 
-        const client = new TerraScaleClient({ baseUrl: "{{origin}}", apiKey: "YOUR_API_KEY" });
+        const client = createClient({ url: "{{origin}}", apiKey: "YOUR_API_KEY" });
         const queue = client.db("{{database}}").queue("{{queue}}");
 
         await queue.send({ to: "ada@example.com", template: "welcome" }, { deduplicationId: "welcome:ada" });
@@ -56,30 +56,39 @@ public static class QueueSnippets
         """;
 
     private static string Go(string origin, string database, string queue) => $$"""
-        client := terrascale.New("{{origin}}", terrascale.WithAPIKey("YOUR_API_KEY"))
-        q := client.Database("{{database}}").Queue("{{queue}}")
+        client, err := terrascale.NewClient(terrascale.ClientOptions{
+            URL:    "{{origin}}",
+            APIKey: "YOUR_API_KEY",
+        })
+        if err != nil {
+            return err
+        }
+        q := client.DB("{{database}}").Queue("{{queue}}")
 
-        _, err := q.Send(ctx, map[string]any{"to": "ada@example.com", "template": "welcome"}, &terrascale.QueueSendOptions{
+        _, err = q.Send(ctx, map[string]any{"to": "ada@example.com", "template": "welcome"}, &terrascale.SendOptions{
             DeduplicationID: "welcome:ada",
         })
 
-        msgs, err := q.Receive(ctx, &terrascale.QueueReceiveOptions{Limit: 10, WaitMs: 20000})
+        limit := 10
+        msgs, err := q.Receive(ctx, &terrascale.ReceiveOptions{Limit: &limit, Wait: 20 * time.Second})
         for _, m := range msgs {
-            _ = q.Ack(ctx, m.ID, m.Lease)
+            _, _ = q.Ack(ctx, m.ID, m.Lease)
         }
         """;
 
     private static string Rust(string origin, string database, string queue) => $$"""
-        use terrascale_sdk::{QueueReceiveOptions, QueueSendOptions, TerraScaleClient};
+        use std::time::Duration;
+        use terrascale_sdk::{ClientOptions, ReceiveOptions, SendOptions, TerraScaleClient};
 
-        let client = TerraScaleClient::new("{{origin}}")?.api_key("YOUR_API_KEY");
-        let queue = client.database("{{database}}").queue("{{queue}}");
+        let client = TerraScaleClient::new(ClientOptions::new("{{origin}}").api_key("YOUR_API_KEY"))?;
+        let queue = client.db("{{database}}").queue("{{queue}}");
 
         let body = serde_json::json!({ "to": "ada@example.com", "template": "welcome" });
-        queue.send(&body, Some(&QueueSendOptions::new().deduplication_id("welcome:ada"))).await?;
+        queue.send(&body, Some(&SendOptions { deduplication_id: Some("welcome:ada".into()), ..Default::default() }), None).await?;
 
-        for msg in queue.receive(Some(&QueueReceiveOptions::new().limit(10).wait_ms(20_000))).await? {
-            queue.ack(&msg.id, &msg.lease).await?;
+        let receive = ReceiveOptions { limit: Some(10), wait: Some(Duration::from_secs(20)), ..Default::default() };
+        for msg in queue.receive::<serde_json::Value>(&receive, None).await? {
+            queue.ack(&msg.id, &msg.lease, None).await?;
         }
         """;
 

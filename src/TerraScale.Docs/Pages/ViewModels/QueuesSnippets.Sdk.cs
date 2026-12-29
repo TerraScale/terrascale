@@ -372,7 +372,7 @@ internal static partial class QueuesSnippets
             """),
         new("Blood", "Blood", """
             let stop = std.sync.Mutex.new(false)
-            let summary = emails.consume_until(
+            let result = try emails.consume_until(
                 terrascale.ConsumeOptions {
                     concurrency: 4,
                     wait_ms: 20_000,
@@ -383,8 +383,9 @@ internal static partial class QueuesSnippets
                     send_email_once(delivery.id, delivery.body)
                     .Ok(.Ack)
                 },
-            )?
+            )
             let _ = std.sync.Mutex.into_inner(move stop)
+            let summary = result?
             """),
     ];
 }

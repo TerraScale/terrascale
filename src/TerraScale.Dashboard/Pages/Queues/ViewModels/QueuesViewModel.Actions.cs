@@ -1,4 +1,5 @@
 using System.Globalization;
+using System.Text;
 using System.Text.Json;
 using System.Text.RegularExpressions;
 using TerraScale.Dashboard.Pages.Queues.Models;
@@ -13,7 +14,9 @@ public readonly union QueueActionOutcome(QueueActionSuccess, QueueActionInvalid,
 
 public sealed partial class QueuesViewModel
 {
-    private const int MaxPayloadBytes = 64 * 1024;
+    private const int MaxPayloadBytes = 256 * 1024;
+    private const int MaxDelaySeconds = 7 * 86_400;
+    private const int MaxSignatureLength = 240;
     private static readonly JsonDocumentOptions ParseOptions = new() { MaxDepth = 64 };
 
     public static async ValueTask<QueueActionOutcome> ConfigureAsync(
@@ -23,7 +26,8 @@ public sealed partial class QueuesViewModel
         string queue,
         string maxAttemptsRaw,
         string visibilityRaw,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken,
+        bool resetNewForm = true)
     {
         if (database.Length == 0)
         {
@@ -52,7 +56,7 @@ public sealed partial class QueuesViewModel
                 $"{stats.Name} now uses {QueueText.Attempts(stats.MaxAttempts)} and a {QueueText.Visibility(stats.VisibilitySeconds)} lease.",
                 database,
                 stats.Name,
-                QueuesRoutes.NewFormId),
+                resetNewForm ? QueuesRoutes.NewFormId : null),
             ApiFailure failure => new QueueActionApiError(failure),
         };
     }
@@ -78,9 +82,9 @@ public sealed partial class QueuesViewModel
             return new QueueActionInvalid("Queue names use 1 to 96 letters, digits, underscores, colons, or hyphens.");
         }
 
-        if (bodyRaw.Length > MaxPayloadBytes)
+        if (Encoding.UTF8.GetByteCount(bodyRaw) > MaxPayloadBytes)
         {
-            return new QueueActionInvalid("Message body must be 64 KiB or smaller.");
+            return new QueueActionInvalid("Message body must be 256 KiB or smaller.");
         }
 
         JsonElement body;
@@ -97,9 +101,9 @@ public sealed partial class QueuesViewModel
         TimeSpan? delay = null;
         if (delayRaw.Trim() is { Length: > 0 } trimmedDelay)
         {
-            if (!int.TryParse(trimmedDelay, NumberStyles.Integer, CultureInfo.InvariantCulture, out var seconds) || seconds is < 0 or > 86400)
+            if (!int.TryParse(trimmedDelay, NumberStyles.Integer, CultureInfo.InvariantCulture, out var seconds) || seconds is < 0 or > MaxDelaySeconds)
             {
-                return new QueueActionInvalid("Delay must be between 0 and 86,400 seconds.");
+                return new QueueActionInvalid("Delay must be between 0 and 604,800 seconds (7 days).");
             }
 
             if (seconds > 0)
@@ -195,7 +199,7 @@ public sealed partial class QueuesViewModel
         var client = sdk.Database(projectId, database).Queue(queue);
         var ids = new List<string>();
         string? cursor = null;
-        for (var page = 0; page < 5; page++)
+        for (var page = 0; page < 10; page++)
         {
             switch (await client.ListMessagesAsync(new QueueBrowseOptions(QueueText.DeadState, 100, cursor), cancellationToken))
             {
@@ -337,41 +341,77 @@ public sealed partial class QueuesViewModel
 
     private static bool MatchesErrorSignature(string? lastError, string? deadReason, string signature)
     {
-        var raw = ErrorSignature(lastError, deadReason);
-        if (string.Equals(raw, signature, StringComparison.OrdinalIgnoreCase))
+        var raw = lastError ?? deadReason;
+        if (string.Equals(NormalizeSignature(raw), signature, StringComparison.Ordinal))
         {
             return true;
         }
 
-        var normalized = NormalizeSignature(raw);
-        return string.Equals(normalized, signature, StringComparison.OrdinalIgnoreCase);
+        if (string.Equals(NormalizeSignature(raw), signature, StringComparison.OrdinalIgnoreCase))
+        {
+            return true;
+        }
+
+        var legacyRaw = string.IsNullOrWhiteSpace(lastError) ? deadReason ?? "unknown" : lastError.Trim();
+        var line = legacyRaw.Split('\n', 2)[0].Trim();
+        if (line.Length > 180)
+        {
+            line = line[..180];
+        }
+
+        return string.Equals(line, signature, StringComparison.OrdinalIgnoreCase);
     }
 
-    private static string ErrorSignature(string? lastError, string? deadReason)
+    private static string NormalizeSignature(string? raw)
     {
-        var raw = string.IsNullOrWhiteSpace(lastError) ? deadReason ?? "unknown" : lastError.Trim();
-        var line = raw.Split('\n', 2)[0].Trim();
-        return line.Length > 180 ? line[..180] : line;
+        if (string.IsNullOrWhiteSpace(raw))
+        {
+            return "Unknown error";
+        }
+
+        var value = raw.Trim();
+        if (value.Length > 512)
+        {
+            value = value[..512];
+        }
+
+        value = IsoTimestampRegex().Replace(value, "<ts>");
+        value = EmailRegex().Replace(value, "<email>");
+        value = UuidRegex().Replace(value, "<id>");
+        value = IpRegex().Replace(value, "<ip>");
+        value = HexTokenRegex().Replace(value, "<id>");
+        value = PrefixedIdRegex().Replace(value, "<id>");
+        value = NumberRegex().Replace(value, "<num>");
+        value = WhitespaceRegex().Replace(value, " ").Trim();
+        if (value.Length > MaxSignatureLength)
+        {
+            return value[..MaxSignatureLength];
+        }
+
+        return value.Length == 0 ? "Unknown error" : value;
     }
 
-    private static string NormalizeSignature(string raw)
-    {
-        var text = IpRegex().Replace(raw, "<ip>");
-        text = UuidRegex().Replace(text, "<id>");
-        text = UlidRegex().Replace(text, "<id>");
-        text = NumberRegex().Replace(text, "<num>");
-        return text;
-    }
+    [GeneratedRegex(@"\b\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:?\d{2})?\b", RegexOptions.CultureInvariant)]
+    private static partial Regex IsoTimestampRegex();
 
-    [GeneratedRegex(@"\b\d{1,3}(?:\.\d{1,3}){3}\b")]
-    private static partial Regex IpRegex();
+    [GeneratedRegex(@"\b[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}\b", RegexOptions.CultureInvariant)]
+    private static partial Regex EmailRegex();
 
-    [GeneratedRegex(@"\b[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}\b")]
+    [GeneratedRegex(@"\b[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}\b", RegexOptions.CultureInvariant)]
     private static partial Regex UuidRegex();
 
-    [GeneratedRegex(@"\b[0-9A-HJKMNP-TV-Z]{26}\b", RegexOptions.IgnoreCase)]
-    private static partial Regex UlidRegex();
+    [GeneratedRegex(@"\b(?:\d{1,3}\.){3}\d{1,3}\b", RegexOptions.CultureInvariant)]
+    private static partial Regex IpRegex();
 
-    [GeneratedRegex(@"\d+")]
+    [GeneratedRegex(@"\b(?:0x)?[0-9a-fA-F]{12,}\b", RegexOptions.CultureInvariant)]
+    private static partial Regex HexTokenRegex();
+
+    [GeneratedRegex(@"\b[a-z]{2,12}_[A-Za-z0-9]{10,}\b", RegexOptions.CultureInvariant)]
+    private static partial Regex PrefixedIdRegex();
+
+    [GeneratedRegex(@"(?<![A-Za-z0-9])\d+(?:\.\d+)?", RegexOptions.CultureInvariant)]
     private static partial Regex NumberRegex();
+
+    [GeneratedRegex(@"\s+", RegexOptions.CultureInvariant)]
+    private static partial Regex WhitespaceRegex();
 }

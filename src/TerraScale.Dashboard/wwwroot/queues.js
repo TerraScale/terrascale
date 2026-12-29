@@ -41,6 +41,7 @@
   };
 
   const clearStaleBanner = () => {
+    if (authHalted) return;
     const slot = document.getElementById('queues-stale-slot');
     if (slot) slot.replaceChildren();
   };
@@ -101,16 +102,20 @@
     );
   };
 
+  const isLoginRedirect = (text) =>
+    /location\.(?:assign|replace)\(\s*["']\/login/i.test(text || '')
+    || /href=["']\/login/i.test(text || '');
+
   const showAuthLostBanner = () => {
     authHalted = true;
     stopStream();
     showBanner(
       'queues-auth-lost-banner',
       'danger',
-      'Access to this project changed',
+      'Session ended or access changed',
       'Your session or permissions no longer allow reading queues here.',
-      'Reload',
-      () => location.reload()
+      'Sign in',
+      () => location.assign(`/login?next=${encodeURIComponent(location.pathname + location.search)}`)
     );
   };
 
@@ -122,8 +127,13 @@
       headers: { 'Datastar-Request': 'true' },
       cache: 'no-store',
     })
-      .then((res) => {
-        if (res.status === 401 || res.status === 403) {
+      .then(async (res) => {
+        if (res.status === 401 || res.status === 403 || (res.redirected && res.url.includes('/login'))) {
+          showAuthLostBanner();
+          return;
+        }
+        const body = await res.text();
+        if (isLoginRedirect(body)) {
           showAuthLostBanner();
           return;
         }
@@ -170,8 +180,13 @@
     const target = document.querySelector(selector);
     if (!target) return;
 
+    const joined = chunks.join('\n');
+    if (isLoginRedirect(joined)) {
+      showAuthLostBanner();
+      return;
+    }
     const template = document.createElement('template');
-    template.innerHTML = chunks.join('\n');
+    template.innerHTML = joined;
     const incoming = template.content.firstElementChild;
     if (!incoming) return;
 
@@ -203,7 +218,8 @@
 
     const incomingHasError = Boolean(incomingQueues.querySelector('#queues-error, #queue-error'));
     const incomingHasData = Boolean(incomingQueues.querySelector('[data-has-data="1"]'));
-    if (preserveLiveState && incomingHasError && !incomingHasData && hasLiveData()) {
+    const incomingNotFound = Boolean(incomingQueues.querySelector('#queue-error[data-status="404"]'));
+    if (preserveLiveState && incomingHasError && !incomingHasData && !incomingNotFound && hasLiveData()) {
       showStaleBanner();
       return;
     }
@@ -211,8 +227,25 @@
     if (preserveLiveState) {
       const currentInspector = document.getElementById('queue-msg-inspector');
       const incomingInspector = incomingQueues.querySelector('#queue-msg-inspector');
+      let restoreInspectorScroll = null;
       if (currentInspector && incomingInspector) {
-        incomingInspector.replaceWith(currentInspector.cloneNode(true));
+        const curId = currentInspector.querySelector('.ts-q-inspector-id')?.textContent?.trim();
+        const incId = incomingInspector.querySelector('.ts-q-inspector-id')?.textContent?.trim();
+        if (curId && curId === incId && currentInspector.scrollTop > 0) {
+          restoreInspectorScroll = currentInspector.scrollTop;
+        }
+      }
+      const currentSettingsForm = document.getElementById('queues-settings-form');
+      const incomingSettingsForm = incomingQueues.querySelector('#queues-settings-form');
+      const settingsValues = [];
+      let settingsDirty = false;
+      if (currentSettingsForm && incomingSettingsForm) {
+        currentSettingsForm.querySelectorAll('input[id]').forEach((input) => {
+          const defaultVal = input.defaultValue ?? '';
+          const val = input.value ?? '';
+          if (val !== defaultVal) settingsDirty = true;
+          settingsValues.push({ id: input.id, value: val });
+        });
       }
       const currentFilter = document.getElementById('queue-msg-filter');
       const currentSearch = document.getElementById('queues-search-input');
@@ -229,8 +262,24 @@
       );
 
       currentQueues.replaceWith(incomingQueues);
-      clearStaleBanner();
-      lastHealthyAt = new Date();
+      if (restoreInspectorScroll !== null) {
+        const nextInspector = document.getElementById('queue-msg-inspector');
+        if (nextInspector) nextInspector.scrollTop = restoreInspectorScroll;
+      }
+      if (incomingNotFound) {
+        clearStaleBanner();
+        stopStream();
+      } else {
+        clearStaleBanner();
+        lastHealthyAt = new Date();
+      }
+
+      if (settingsDirty) {
+        settingsValues.forEach(({ id, value }) => {
+          const el = document.getElementById(id);
+          if (el) el.value = value;
+        });
+      }
 
       const restoredFilter = document.getElementById('queue-msg-filter');
       if (restoredFilter && filterVal) {
@@ -253,8 +302,8 @@
       syncSelectionUi();
       if (activeId) {
         const el = document.getElementById(activeId);
-        if (el && (el.tagName === 'INPUT' || el.tagName === 'SEARCH')) {
-          el.focus();
+        if (el && (el.tagName === 'INPUT' || el.tagName === 'SELECT' || el.tagName === 'TEXTAREA' || el.tagName === 'SEARCH')) {
+          el.focus({ preventScroll: true });
           if (typeof selStart === 'number') {
             try { el.setSelectionRange(selStart, selStart); } catch {}
           }
@@ -306,6 +355,10 @@
     source.addEventListener('datastar-patch-elements', (event) => {
       if (dialogOpen() || !pageActive()) return;
       applyPatchPayload(event.data || '', true);
+    });
+    source.addEventListener('open', () => {
+      if (!pageActive() || authHalted) return;
+      probeSessionSilently(url);
     });
     source.addEventListener('error', () => {
       if (!pageActive() || authHalted) return;
@@ -415,6 +468,35 @@
     const el = document.getElementById(id);
     if (el && value) el.value = value;
   };
+
+  const probeSessionSilently = (streamUrl) => {
+    const fragmentUrl = streamUrl.replace('/app/_/stream/queues', '/app/_/tabs/queues');
+    fetch(fragmentUrl, {
+      headers: { 'Datastar-Request': 'true' },
+      cache: 'no-store',
+    })
+      .then(async (res) => {
+        if (res.status === 401 || res.status === 403 || (res.redirected && res.url.includes('/login'))) {
+          showAuthLostBanner();
+          return;
+        }
+        if (isLoginRedirect(await res.text())) {
+          showAuthLostBanner();
+        }
+      })
+      .catch(() => {});
+  };
+
+  document.addEventListener('submit', (event) => {
+    const form = event.target;
+    if (!(form instanceof HTMLFormElement)) return;
+    const filterInput = form.querySelector('#queue-msg-filter');
+    if (!(filterInput instanceof HTMLInputElement)) return;
+    const val = filterInput.value.trim();
+    if (!val || !isUlid(val)) {
+      event.preventDefault();
+    }
+  });
 
   document.addEventListener('change', (event) => {
     const target = event.target;
@@ -537,6 +619,15 @@
   window.addEventListener('popstate', fetchRouteFromLocation);
 
   let syncQueued = false;
+  let lastSessionProbe = 0;
+  const sessionCheckTimer = setInterval(() => {
+    if (!pageActive() || authHalted || !activeUrl) return;
+    const now = Date.now();
+    if (now - lastSessionProbe < 5000) return;
+    lastSessionProbe = now;
+    probeSessionSilently(activeUrl);
+  }, 5000);
+  window.addEventListener('pagehide', () => clearInterval(sessionCheckTimer));
   new MutationObserver(() => {
     if (syncQueued) return;
     syncQueued = true;
@@ -546,6 +637,12 @@
         authHalted = false;
         lastHealthyAt = null;
         stopStream();
+        return;
+      }
+      if (authHalted) {
+        if (!document.getElementById('queues-auth-lost-banner')) {
+          showAuthLostBanner();
+        }
         return;
       }
       if (hasLiveData() && !lastHealthyAt) lastHealthyAt = new Date();

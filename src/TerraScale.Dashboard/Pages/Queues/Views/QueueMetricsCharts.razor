@@ -91,7 +91,7 @@ else
     {
         <details class="ts-disclosure ts-q-data-table" data-preserve-attr="open">
             <summary class="ts-disclosure-summary">
-                <span>View chart data as table (@Metrics.Series.Count buckets)</span>
+                <span>@($"View chart data as table ({Metrics.Series.Count} {(Metrics.Series.Count == 1 ? "bucket" : "buckets")})")</span>
             </summary>
             <div class="ts-disclosure-body">
                 <DataTable TItem="QueuePointView" Items="@Metrics.Series" Id="@($"{IdPrefix}-table")" Flush="true" Compact="true" Caption="Queue metrics buckets">
