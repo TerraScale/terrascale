@@ -264,7 +264,7 @@ public sealed class DatabaseRegionProxyMiddleware(
                 var waited = await coordinator.WaitForBookmarkAsync(SystemStore.SystemDb, bookmark, cancellationToken);
                 if (waited is BookmarkReached)
                 {
-                    RequestAuth.InvalidateCallerCache(context);
+                    auth.ForgetUnknownCaller(context);
                     var retried = await systemStore.GetDatabaseByNameAsync(projectId, databaseName, cancellationToken);
                     return retried switch
                     {

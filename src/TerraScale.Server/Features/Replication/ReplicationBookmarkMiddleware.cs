@@ -310,30 +310,37 @@ public sealed class ReplicationBookmarkMiddleware(
         {
             if (admission.Admitted)
             {
-                await WaitAndReportAsync(context, targetDatabase, bookmark, admission.InvalidateCallerCache, cancellationToken);
+                var reached = await WaitAndReportAsync(context, targetDatabase, bookmark, cancellationToken);
+                if (admission.UnknownCaller && !reached)
+                {
+                    RequestAuth.InvalidateCallerCache(context);
+                }
+                else if (admission.UnknownCaller)
+                {
+                    auth.ForgetUnknownCaller(context);
+                    if (await IsAuthorizedForAsync(context, context.Request.Path, cancellationToken))
+                    {
+                        admission.Slot?.Refund();
+                    }
+                }
             }
         }
     }
 
-    private async ValueTask WaitAndReportAsync(
+    private async ValueTask<bool> WaitAndReportAsync(
         HttpContext context,
         string targetDatabase,
         CausalBookmark bookmark,
-        bool invalidateCallerCache,
         CancellationToken cancellationToken)
     {
         var waited = await coordinator.WaitForBookmarkAsync(targetDatabase, bookmark, cancellationToken);
-        if (invalidateCallerCache)
-        {
-            RequestAuth.InvalidateCallerCache(context);
-        }
-
         context.Response.Headers[BookmarkStatusHeader] = waited switch
         {
             BookmarkReached => "reached",
             BookmarkTimedOut => "timeout",
             StorageFailure => "error",
         };
+        return waited is BookmarkReached;
     }
 
     private ValueTask<string?> ResolveShortTargetAsync(HttpContext context, string database, CancellationToken cancellationToken)
@@ -399,15 +406,17 @@ public sealed class ReplicationBookmarkMiddleware(
             return null;
         }
 
-        RequestAuth.InvalidateCallerCache(context);
+        auth.ForgetUnknownCaller(context);
         if (await ResolveShortTargetAsync(context, database, cancellationToken) is not { } target)
         {
             return null;
         }
 
+        slot.Refund();
+
         if (coordinator.ShouldWaitForBookmark(target, bookmark))
         {
-            await WaitAndReportAsync(context, target, bookmark, invalidateCallerCache: false, cancellationToken);
+            await WaitAndReportAsync(context, target, bookmark, cancellationToken);
         }
 
         return target;
@@ -421,7 +430,7 @@ public sealed class ReplicationBookmarkMiddleware(
             ? SystemStore.ResolveEngineKey(projectId, database)
             : null;
 
-    private readonly record struct WaitAdmission(bool Admitted, IDisposable? Slot, bool InvalidateCallerCache = false)
+    private readonly record struct WaitAdmission(bool Admitted, UnreplicatedWait? Slot, bool UnknownCaller = false)
     {
         public static WaitAdmission Denied => new(false, null, false);
     }
@@ -442,7 +451,7 @@ public sealed class ReplicationBookmarkMiddleware(
 
             var expectedProject = ResolveTargetProject(context.Request.Path);
             return edgeReadToken.VerifyToken(token, expectedProject, EdgeReadToken.ReadScope) is EdgeReadTokenClaims
-                ? new WaitAdmission(true, null, InvalidateCallerCache: false)
+                ? new WaitAdmission(true, null)
                 : WaitAdmission.Denied;
         }
 
@@ -453,7 +462,7 @@ public sealed class ReplicationBookmarkMiddleware(
 
         if (await IsAuthorizedForAsync(context, context.Request.Path, cancellationToken))
         {
-            return new WaitAdmission(true, null, InvalidateCallerCache: false);
+            return new WaitAdmission(true, null);
         }
 
         if (!coordinator.AdmitsUnreplicatedCaller(bookmark))
@@ -470,7 +479,7 @@ public sealed class ReplicationBookmarkMiddleware(
 
         if (PlatformReplication.IsStore(targetDatabase))
         {
-            return new WaitAdmission(true, slot, InvalidateCallerCache: true);
+            return new WaitAdmission(true, slot, UnknownCaller: true);
         }
 
         try
@@ -481,10 +490,18 @@ public sealed class ReplicationBookmarkMiddleware(
                 BookmarkTimedOut => false,
                 StorageFailure => false,
             };
-            RequestAuth.InvalidateCallerCache(context);
-            if (systemCaughtUp && await IsAuthorizedForAsync(context, context.Request.Path, cancellationToken))
+            if (systemCaughtUp)
             {
-                return new WaitAdmission(true, slot, InvalidateCallerCache: false);
+                auth.ForgetUnknownCaller(context);
+                if (await IsAuthorizedForAsync(context, context.Request.Path, cancellationToken))
+                {
+                    slot.Refund();
+                    return new WaitAdmission(true, slot);
+                }
+            }
+            else
+            {
+                RequestAuth.InvalidateCallerCache(context);
             }
         }
         catch

@@ -358,6 +358,17 @@ public sealed partial class AuthCache : IDisposable
         return unknown;
     }
 
+    public void ForgetUnknownCredential(string tokenHash)
+    {
+        lock (_gate)
+        {
+            _unknownKeys.Remove(tokenHash);
+            _unknownKeyGeneration++;
+            _unknownSessions.Remove(tokenHash);
+            _unknownSessionGeneration++;
+        }
+    }
+
     public ProjectInfo? FindProject(string projectId)
     {
         var now = _timeProvider.GetTimestamp();

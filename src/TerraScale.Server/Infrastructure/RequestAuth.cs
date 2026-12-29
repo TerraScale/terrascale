@@ -104,6 +104,15 @@ public sealed partial class RequestAuth(SystemStore systemStore, ProjectTeamStor
         }
     }
 
+    public void ForgetUnknownCaller(HttpContext context)
+    {
+        InvalidateCallerCache(context);
+        if (ExtractToken(context) is { } token)
+        {
+            systemStore.ForgetUnknownCredential(token);
+        }
+    }
+
     public ValueTask<ProjectAccessOutcome> AuthorizeProjectAsync(
         HttpContext context,
         string projectId,

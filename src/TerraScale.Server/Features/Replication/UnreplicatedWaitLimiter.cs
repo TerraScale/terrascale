@@ -16,16 +16,29 @@ public sealed class UnreplicatedWaitLimiter(TimeProvider timeProvider) : IDispos
     private readonly Lock _gate = new();
     private readonly Dictionary<string, ClientWindow> _clients = new(StringComparer.Ordinal);
 
-    public IDisposable? TryEnter(IPAddress? client)
+    public UnreplicatedWait? TryEnter(IPAddress? client)
     {
-        return AdmitClient(client) && _slots.Wait(0) ? new Slot(_slots) : null;
+        var key = client?.ToString() ?? "unknown";
+        return AdmitClient(key) is { } window && _slots.Wait(0) ? new UnreplicatedWait(this, key, window) : null;
     }
 
     public void Dispose() => _slots.Dispose();
 
-    private bool AdmitClient(IPAddress? client)
+    internal void Release() => _slots.Release();
+
+    internal void Refund(string client, DateTimeOffset windowStart)
     {
-        var key = client?.ToString() ?? "unknown";
+        lock (_gate)
+        {
+            if (_clients.TryGetValue(client, out var window) && window.Start == windowStart && window.Count > 0)
+            {
+                _clients[client] = window with { Count = window.Count - 1 };
+            }
+        }
+    }
+
+    private DateTimeOffset? AdmitClient(string key)
+    {
         var now = timeProvider.GetUtcNow();
         lock (_gate)
         {
@@ -38,7 +51,7 @@ public sealed class UnreplicatedWaitLimiter(TimeProvider timeProvider) : IDispos
             {
                 if (_clients.Count >= MaxTrackedClients)
                 {
-                    return false;
+                    return null;
                 }
 
                 window = new ClientWindow(now, 0);
@@ -46,11 +59,11 @@ public sealed class UnreplicatedWaitLimiter(TimeProvider timeProvider) : IDispos
 
             if (window.Count >= MaxWaitsPerClientPerMinute)
             {
-                return false;
+                return null;
             }
 
             _clients[key] = window with { Count = window.Count + 1 };
-            return true;
+            return window.Start;
         }
     }
 
@@ -72,17 +85,26 @@ public sealed class UnreplicatedWaitLimiter(TimeProvider timeProvider) : IDispos
     }
 
     private readonly record struct ClientWindow(DateTimeOffset Start, int Count);
+}
 
-    private sealed class Slot(SemaphoreSlim slots) : IDisposable
+public sealed class UnreplicatedWait(UnreplicatedWaitLimiter limiter, string client, DateTimeOffset windowStart) : IDisposable
+{
+    private int _refunded;
+    private int _released;
+
+    public void Refund()
     {
-        private int _released;
-
-        public void Dispose()
+        if (Interlocked.Exchange(ref _refunded, 1) == 0)
         {
-            if (Interlocked.Exchange(ref _released, 1) == 0)
-            {
-                slots.Release();
-            }
+            limiter.Refund(client, windowStart);
+        }
+    }
+
+    public void Dispose()
+    {
+        if (Interlocked.Exchange(ref _released, 1) == 0)
+        {
+            limiter.Release();
         }
     }
 }

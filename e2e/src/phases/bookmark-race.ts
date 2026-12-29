@@ -15,6 +15,11 @@ const statusHeader = "x-terrascale-bookmark-status";
 const writers = 8;
 const rounds = 15;
 const ownBatches = 4;
+const signUps = 48;
+const signUpsAtOnce = 2;
+const readsPerSignUp = 6;
+const waitsPerMinute = 30;
+const refusalLimitMs = 1_500;
 
 type Marked = { readonly label: string; readonly id: string; readonly bookmark: string };
 
@@ -91,6 +96,57 @@ async function runBookmarkRace(root: string, nodes: ClusterNode[], step: Step): 
     n1.start();
     n2.start();
     await Promise.all([n1.waitReady(90_000), n2.waitReady(90_000)]);
+  });
+
+  await step("a new session is accepted at once on the other node with its bookmark, also for many people behind one address", async () => {
+    const refused: string[] = [];
+    for (let batch = 0; batch < signUps / signUpsAtOnce; batch++) {
+      await Promise.all(Array.from({ length: signUpsAtOnce }, async (_, slot) => {
+        const [writer, reader] = (batch + slot) % 2 === 0 ? [h1, h2] : [h2, h1];
+        const made = await writer.post("/auth/register", { email: `new-${randomBytes(6).toString("hex")}@example.com`, password: "correct-horse-battery-staple", name: "New" });
+        const session = str(expectJson(made, 201, "sign up")["token"], "token");
+        const headers = { [bookmarkHeader]: str(made.headers.get(bookmarkHeader), "sign-up bookmark") };
+        const reads = await Promise.all(Array.from({ length: readsPerSignUp }, async () => await reader.get("/projects", { token: session, headers })));
+        refused.push(...reads.filter((read) => read.status !== 200).map((read) => `${batch}/${slot}: ${read.status} ${read.headers.get(statusHeader) ?? "none"}`));
+      }));
+    }
+    ok(refused.length === 0, `no new session is refused (${refused.length} of ${signUps * readsPerSignUp}: ${refused.slice(0, 5).join("; ")})`);
+  });
+
+  await step("an ended or made-up session gets 401 quickly, and made-up ones may wait only a limited number of times", async () => {
+    const made = await h1.post("/auth/register", { email: `gone-${randomBytes(6).toString("hex")}@example.com`, password: "correct-horse-battery-staple", name: "Gone" });
+    const session = str(expectJson(made, 201, "sign up")["token"], "token");
+    const bookmark = str(made.headers.get(bookmarkHeader), "sign-up bookmark");
+    equal((await h2.get("/projects", { token: session, headers: { [bookmarkHeader]: bookmark } })).status, 200, "the session works before it ends");
+    const ended = await h1.post("/auth/logout", {}, { token: session });
+    ok(ended.status >= 200 && ended.status < 300, `sign out (${ended.status})`);
+    const deadline = Date.now() + 10_000;
+    while ((await h2.get("/projects", { token: session })).status !== 401) {
+      ok(Date.now() < deadline, "the end of the session reaches the other node");
+      await new Promise((resolve) => setTimeout(resolve, 50));
+    }
+    const endMark = str(ended.headers.get(bookmarkHeader), "sign-out bookmark");
+    const [origin, seq, hlc] = bookmark.split(":");
+    const ahead = `${origin}:${Number(seq) + 1_000_000}:${BigInt(hlc ?? "0") + (5_000n << 16n)}`;
+    const refuse = async (label: string, token: string, mark: string | undefined): Promise<string> => {
+      const started = performance.now();
+      const read = await h2.get("/projects", { token, headers: mark === undefined ? {} : { [bookmarkHeader]: mark } });
+      equal(read.status, 401, label);
+      const took = performance.now() - started;
+      ok(took < refusalLimitMs, `${label} is refused within ${refusalLimitMs} ms (took ${took.toFixed(0)})`);
+      return read.headers.get(statusHeader) ?? "none";
+    };
+    const madeUp = (): string => `ts_sess_${randomBytes(32).toString("hex")}`;
+    await refuse("an ended session with the bookmark of its end", session, endMark);
+    await refuse("an ended session with its first bookmark", session, bookmark);
+    await refuse("a made-up session without a bookmark", madeUp(), undefined);
+    await refuse("a made-up session with a real bookmark", madeUp(), bookmark);
+    await refuse("a made-up session with a made-up bookmark", madeUp(), ahead);
+    const statuses: string[] = [];
+    for (let attempt = 0; attempt < waitsPerMinute * 2 + 1; attempt++) {
+      statuses.push(await refuse(`made-up session ${attempt}`, madeUp(), bookmark));
+    }
+    ok(statuses.includes("throttled"), "made-up sessions run out of waits");
   });
 
   let token = "";

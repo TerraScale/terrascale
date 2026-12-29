@@ -378,8 +378,10 @@ async function runTransfer(root: string, nodes: ClusterNode[], step: Step): Prom
     expectStatus(await h1.post("/auth/login/code", { email }), 202, "platform owner code");
     const codeMail = await waitForMail(mailDir, email, "sign-in code", seen, 10_000);
     const code = str(/Sign-in code:\s*([0-9]{6})/.exec(codeMail.text)?.[1], "sign-in code");
-    const admin = str(expectJson(await h1.post("/auth/login/code/verify", { email, code }), 200, "platform owner login")["token"], "admin token");
-    expectStatus(await h2.post("/admin/ownership-transfers", { ...request, reason: "too short" }, { token: admin }), 400, "a reason is required");
+    const signedIn = await h1.post("/auth/login/code/verify", { email, code });
+    const admin = str(expectJson(signedIn, 200, "platform owner login")["token"], "admin token");
+    const seenSignIn = { "x-terrascale-bookmark": str(signedIn.headers.get("x-terrascale-bookmark"), "platform owner bookmark") };
+    expectStatus(await h2.post("/admin/ownership-transfers", { ...request, reason: "too short" }, { token: admin, headers: seenSignIn }), 400, "a reason is required");
     const started = expectJson(await h2.post("/admin/ownership-transfers", request, { token: admin }), 201, "support transfer through gru-1");
     equal(started["kind"], "admin", "support kind");
     equal(started["holdHours"], 72, "support hold");

@@ -348,6 +348,8 @@ public sealed partial class SystemStore(
         };
     }
 
+    public void ForgetUnknownCredential(string token) => authCache.ForgetUnknownCredential(crypto.HashToken(token));
+
     public ValueTask<CallerIdentity> AuthenticateBearerAsync(string token, CancellationToken cancellationToken)
     {
         if (TenantTokens.IsTenantToken(token))
