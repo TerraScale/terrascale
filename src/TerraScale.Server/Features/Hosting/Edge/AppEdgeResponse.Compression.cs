@@ -431,6 +431,15 @@ internal sealed class AppEdgeCompressionFeature(
 
     private sealed class EdgePipeWriter(AppEdgeCompressionFeature owner) : PipeWriter
     {
+        public override bool CanGetUnflushedBytes => true;
+
+        public override long UnflushedBytes => owner._state switch
+        {
+            State.Passthrough => owner.Original.Writer.CanGetUnflushedBytes ? owner.Original.Writer.UnflushedBytes : 0,
+            State.Compressing => owner._compressorWriter is { CanGetUnflushedBytes: true } writer ? writer.UnflushedBytes : 0,
+            _ => owner._bufferedLength
+        };
+
         public override void Advance(int bytes)
         {
             switch (owner._state)
