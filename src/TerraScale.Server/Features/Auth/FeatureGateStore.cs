@@ -239,7 +239,7 @@ public sealed class FeatureGateStore(DocumentEngine engine, SystemStore systemSt
 
         if (PlatformIdentity.IsPlatformProject(projectId))
         {
-            if (!PlatformFeatures.Restricted(key) && key is not (PlatformFeatures.Signups or PlatformFeatures.Checkout or PlatformFeatures.Projects or PlatformFeatures.Databases or PlatformFeatures.Webhooks))
+            if (!PlatformFeatures.Restricted(key) && key is not (PlatformFeatures.Functions or PlatformFeatures.Signups or PlatformFeatures.Checkout or PlatformFeatures.Projects or PlatformFeatures.Databases or PlatformFeatures.Webhooks))
             {
                 return new SystemValidation("Choose a built-in platform feature.");
             }

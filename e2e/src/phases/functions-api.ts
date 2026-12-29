@@ -126,8 +126,10 @@ export async function functionsApiPhase(ctx: Context, step: Step): Promise<void>
     let v1 = { id: "", number: 0 };
     let v2 = { id: "", number: 0 };
 
-    await step("functions api: an account without the platform feature gets 404, the platform owner keeps access", async () => {
-      equal((await http.get(`${p}/functions`, { token: team.userToken })).status, 404, "functions are hidden before the owner enables them");
+    await step("functions api: functions default to on when nothing is stored, and switching the gate off hides them while the platform owner keeps access", async () => {
+      equal(arr(expectJson(await http.get(`${p}/functions`, { token: team.userToken }), 200, "list with default gate on")["items"], "items"), [], "functions are on by default when nothing is stored");
+      expectStatus(await http.send("PUT", `/projects/${platformProjectId}/auth/features/functions`, { token: owner.token, json: { enabled: false } }), 204, "turn functions off globally");
+      equal((await http.get(`${p}/functions`, { token: team.userToken })).status, 404, "functions are hidden once the owner disables them");
       equal((await http.get(`${p}/functions`, { token: team.key })).status, 404, "an API key sees the same 404");
       expectJson(await http.get(`/projects/${platformProjectId}/functions`, { token: owner.token }), 200, "the platform owner reaches functions without the feature");
       await allowFunctions(http, owner.token, team);
@@ -365,7 +367,9 @@ export async function functionsApiPhase(ctx: Context, step: Step): Promise<void>
 
     await step("functions api: a function cannot fetch metadata, private, CGNAT, loopback or rebinding addresses, in IPv4 or IPv6 form", async () => {
       const targets = ["https://169.254.169.254/latest/meta-data/", "https://10.0.0.1/", "https://100.64.0.1/", "https://rebind.test/", "https://127.0.0.1/",
-        "https://[::ffff:169.254.169.254]/", "https://[fd00::1]/", "https://[::1]/", "https://[fe80::1]/", "https://[::ffff:10.0.0.1]/"];
+        "https://[::ffff:169.254.169.254]/", "https://[::169.254.169.254]/", "https://[::127.0.0.1]/", "https://[::ffff:0:169.254.169.254]/",
+        "https://[fd00::1]/", "https://[::1]/", "https://[fe80::1]/", "https://[::ffff:10.0.0.1]/",
+        "https://metadata.oraclecloud.com/", "https://metadata.google.internal/"];
       const answer = await call(http, team.key, team.projectId, fn, "host", { calls: targets.map((url) => ({ op: "fetch", request: { url, method: "GET" } })) });
       equal(answer.status, 200, `host fetches: ${answer.text}`);
       const answers = arr(obj(answer.body, "host")["answers"], "answers").map((a) => obj(a, "answer"));

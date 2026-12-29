@@ -202,6 +202,7 @@ export async function functionsRuntimePhase(_ctx: Context, step: Step): Promise<
       const each = num(health["perRunnerCpuMilli"], "perRunnerCpuMilli");
       ok(total <= num(health["cpuCeilingMilli"], "cpuCeilingMilli"), `all runners together get ${total} millicores`);
       ok(each > 0 && each <= total, `each runner gets ${each} of ${total} millicores`);
+      ok(num(health["memoryCeilingBytes"], "memoryCeilingBytes") > 0, `launcher received memory ceiling (${String(health["memoryCeilingBytes"])})`);
       equal(arr(health["shares"], "shares").filter((share) => obj(share, "share")["frozen"] === true), [], "no runner is frozen");
     });
 

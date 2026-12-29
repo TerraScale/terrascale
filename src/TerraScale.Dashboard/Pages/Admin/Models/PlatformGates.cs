@@ -42,7 +42,7 @@ public static class PlatformGates
     public static IReadOnlyList<PlatformGateDefinition> WithFunctions { get; } =
     [
         .. All,
-        new(Functions, "Functions", "Hosting", "Zap", "Writing, deploying and calling functions. The Functions section stays hidden while this is off.", EnabledWhenMissing: false, OwnerRetains: true),
+        new(Functions, "Functions", "Hosting", "Zap", "Writing, deploying and calling functions. The Functions section stays hidden while this is off.", EnabledWhenMissing: true, OwnerRetains: true),
     ];
 
     public static PlatformGateDefinition? Find(string? key) =>
