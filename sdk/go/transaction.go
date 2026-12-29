@@ -21,6 +21,10 @@ type TxUpdateOptions struct {
 	Unset       []string
 }
 
+type TxUpsertOptions struct {
+	IfUpdatedAt string
+}
+
 type TxDeleteOptions struct {
 	IfUpdatedAt string
 	IfExists    bool
@@ -89,14 +93,22 @@ func (b *TransactionBuilder) Update(collection, id string, data Patch, opts *TxU
 	return b.push(TxUpdate, collection, id, json.RawMessage(body), false, ifUpdatedAt)
 }
 
-func (b *TransactionBuilder) Upsert(collection, id string, data any) *TransactionBuilder {
+func (b *TransactionBuilder) Upsert(collection, id string, data any, opts ...TxUpsertOptions) *TransactionBuilder {
 	if collection == "" {
 		return b.reject(validationError("Transaction operation collection must not be empty."))
 	}
 	if id == "" {
 		return b.reject(validationError("Transaction operation id must not be empty."))
 	}
-	return b.pushDocument(TxUpsert, collection, id, data)
+	body, err := encodeDocument(data, "Transaction document")
+	if err != nil {
+		return b.reject(err)
+	}
+	ifUpdatedAt := ""
+	if len(opts) > 0 {
+		ifUpdatedAt = opts[0].IfUpdatedAt
+	}
+	return b.push(TxUpsert, collection, id, json.RawMessage(body), false, ifUpdatedAt)
 }
 
 func (b *TransactionBuilder) Delete(collection, id string, opts ...TxDeleteOptions) *TransactionBuilder {

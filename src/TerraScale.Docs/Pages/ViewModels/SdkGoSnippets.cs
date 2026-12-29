@@ -765,5 +765,18 @@ internal static partial class SdkGoSnippets
         } else if err != nil {
             return err
         }
+
+        guarded := db.BeginTransaction().
+            Update("posts", "welcome", terrascale.Patch{"views": 11}, &terrascale.TxUpdateOptions{IfUpdatedAt: post.UpdatedAt}).
+            Delete("posts", "old-post", terrascale.TxDeleteOptions{IfExists: true}).
+            ReturnDocuments(false)
+        saved, err := guarded.Commit(ctx)
+        if terrascale.ErrorCode(err) == terrascale.CodePreconditionFailed {
+            fmt.Println("welcome changed after it was read: nothing was saved")
+        } else if err != nil {
+            return err
+        } else {
+            fmt.Println("new version", saved.Results[0].UpdatedAt)
+        }
         """;
 }
