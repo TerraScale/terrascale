@@ -6,7 +6,7 @@ import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 
-const val MAX_GET_QUERY_LENGTH: Int = 2048
+const val MAX_GET_QUERY_LENGTH: Int = 4095
 
 data class IncludeSpec(
     val relation: String,

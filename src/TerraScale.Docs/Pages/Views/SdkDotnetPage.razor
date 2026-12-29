@@ -360,6 +360,7 @@
 <p><code>SdkJson.CreateReflectionResolver()</code> and <code>SdkJson.CreateReflectionOptions()</code> carry <code>[RequiresUnreferencedCode]</code> and <code>[RequiresDynamicCode]</code> so trimmed or AOT builds report <code>IL2026</code> and <code>IL3050</code> at the call site; unused reflection code is trimmed away completely.</p>
 
 <DocsHeadingAnchor Level="2" Id="queries" Text="Queries" />
+<p><code>GetManyAsync(ids, options)</code> fetches up to 500 IDs in one query. Results follow the input order, including duplicates, with <code>null</code> for missing documents. Check <code>DocumentBatch.Undecodable</code> for typed documents that failed to decode.</p>
 <DocsHeadingAnchor Level="3" Id="list-count-and-get" Text="List, count and get" />
 <p><code>ListAsync(ListDocumentsOptions)</code> calls <code>GET .../documents</code> for canonical queries and falls back to <code>POST .../query</code> otherwise, <code>CountAsync(FilterNode?)</code> returns <code>CountDocumentsOutcome(long, ApiFailure)</code>, <code>GetAsync(id, GetDocumentOptions)</code> projects fields and includes, typed <code>FirstAsync()</code> returns <code>FirstTypedDocumentOutcome&lt;T&gt;</code> (untyped: <code>FirstDocumentOutcome</code>), and <code>Search(query)</code> returns a fluent <code>DocumentSearch&lt;T&gt;</code> builder (untyped: <code>DocumentSearch</code>):</p>
 <CodeSnippet Language="C#" Title="List, count, get, first and search" Code="@SdkDotnetSnippets.ListCountGet" Id="sdk-dotnet-code-list-count-get" />

@@ -2,8 +2,9 @@ import { AFFINITY_HEADER } from './affinity.js';
 import { activeMark, bookmarkScope, newerMark, type BookmarkMark } from './bookmark.js';
 import { describe, inferContentType, invalidHeadersError } from './http-errors.js';
 import { appendQuery } from './http-path.js';
-import { isReadOnlyPostPath } from './read-cache-storage.js';
+import { isCacheablePostPath, isReadOnlyPostPath } from './read-cache-storage.js';
 import { eligibleReadProjectKey, isInferredProjectPath } from './read-token.js';
+import { sha256Hex } from './sha256.js';
 import { databaseRouteKey } from './region-hint.js';
 import type { CallSpec, PreparedRequest } from './request-types.js';
 import { createSdkError, fail, ok, type SdkError, type SdkResult } from './result.js';
@@ -185,7 +186,12 @@ export function prepareRequest(ctx: PrepareContext, spec: CallSpec, accept: stri
     const dbKey = spec.files === true ? null : databaseRouteKey(path);
     const url = `${defaultRoot}${pathWithQuery}`;
     const eligibleProject = eligibleReadProjectKey(spec.method, path);
-    const isDocumentRead = eligibleProject !== null;
+    const postRead = spec.method === 'POST' && spec.idempotent === true && spec.json !== undefined
+      && isCacheablePostPath(path);
+    const isDocumentRead = eligibleProject !== null || postRead;
+    const readRouteKey = postRead && typeof init.body === 'string'
+      ? `POST ${pathWithQuery}#${sha256Hex(init.body)}`
+      : pathWithQuery;
     const readProjectKey = !hasBookmark && !authOverride && !ctx.exclusiveAuth ? eligibleProject : null;
     const inferredProject = isInferredProjectPath(path);
     const cacheMode = spec.options?.cache ?? 'default';
@@ -205,6 +211,7 @@ export function prepareRequest(ctx: PrepareContext, spec: CallSpec, accept: stri
       readProjectKey,
       credential: null,
       isDocumentRead,
+      readRouteKey,
       hasBookmark,
       hasIfNoneMatch,
       cacheMode,

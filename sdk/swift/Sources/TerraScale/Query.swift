@@ -1,6 +1,6 @@
 import Foundation
 
-public let terraScaleMaxGetQueryLength = 2048
+public let terraScaleMaxGetQueryLength = 4095
 private let defaultQueryLimit = 50
 
 public struct IncludeSpec: Sendable, Equatable, Codable {

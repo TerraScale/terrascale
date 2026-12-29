@@ -10,11 +10,15 @@ public readonly record struct SnapshotSegment(long Offset, byte[] Data, int Comp
 
 public sealed record ColdDocumentLookup(string Id, IReadOnlyList<IncludeSpec>? Include);
 
-public readonly union ColdReadOperation(ColdDocumentLookup, QueryRequest);
+public sealed record ColdTextSearch(SearchRequest Request, string Expression);
 
-public sealed record ColdReadRequest(string Collection, ColdReadOperation Operation);
+public sealed record ColdVectorSearch(string DatabaseKey, VectorSearchRequest Request);
 
-public readonly union ColdReadOutcome(GetDocumentOutcome, QueryDocumentsOutcome);
+public readonly union ColdReadOperation(ColdDocumentLookup, QueryRequest, AggregateRequest, ColdTextSearch, ColdVectorSearch);
+
+public sealed record ColdReadRequest(string Collection, ColdReadOperation Operation, bool SmallSnapshotOnly = false);
+
+public readonly union ColdReadOutcome(GetDocumentOutcome, QueryDocumentsOutcome, AggregateDocumentsOutcome, VectorSearchOutcome);
 
 public sealed partial class DocumentEngine
 {
@@ -47,12 +51,15 @@ public sealed partial class DocumentEngine
             null => request is { IncludeTotal: false, Offset: 0, Limit: > 0 and <= 16, Sort: null or [] or [{ Field: "id" }] },
             FilterNode => false,
         };
-        if (!bounded)
+        var batch = request.Where is { Op: FilterOperator.In, Field: "id", Value: { ValueKind: JsonValueKind.Array } values }
+            && values.GetArrayLength() <= QueryLimits.MaxInValues;
+        var page = request is { Where: null, IncludeTotal: false, Offset: 0, Limit: > 0 and <= 50, Sort: null or [] or [{ Field: "id" }] };
+        if (!bounded && !batch && !page)
         {
             return null;
         }
 
-        var result = await TryReadColdAsync(databaseKey, new ColdReadRequest(collection, request), token).ConfigureAwait(false);
+        var result = await TryReadColdAsync(databaseKey, new ColdReadRequest(collection, request, SmallSnapshotOnly: !bounded), token).ConfigureAwait(false);
         if (result is not { } read || read is not QueryDocumentsOutcome outcome)
         {
             return null;
@@ -143,20 +150,37 @@ public sealed partial class DocumentEngine
         }
     }
 
-    private static async ValueTask<ColdReadOutcome?> ExecuteColdReadAsync(
+    private async ValueTask<ColdReadOutcome?> ExecuteColdReadAsync(
         ReadScope scope, ColdReadRequest request, CompiledSchemaCatalog catalog)
     {
         ColdReadOutcome result = request.Operation switch
         {
             ColdDocumentLookup lookup => await ExecuteGetDocumentCatalogAsync(scope, request.Collection,
                 lookup.Id, lookup.Include, null, catalog, scope.Token).ConfigureAwait(false),
+            AggregateRequest aggregate => ExecuteAggregateCatalogSync(scope, request.Collection, aggregate, catalog, scope.Token),
+            ColdTextSearch search => await ExecuteSearchCatalogAsync(scope, request.Collection, search.Request, search.Expression, catalog, scope.Token).ConfigureAwait(false),
+            ColdVectorSearch vector => ExecuteColdVector(scope, request.Collection, vector, catalog),
             QueryRequest query => await ExecuteQueryCatalogAsync(scope, request.Collection, query, catalog, scope.Token).ConfigureAwait(false),
         };
         return result switch
         {
             GetDocumentOutcome doc when doc is StorageFailure => null,
             QueryDocumentsOutcome query when query is StorageFailure => null,
-            GetDocumentOutcome or QueryDocumentsOutcome => result,
+            AggregateDocumentsOutcome aggregate when aggregate is StorageFailure => null,
+            VectorSearchOutcome vector when vector is StorageFailure => null,
+            GetDocumentOutcome or QueryDocumentsOutcome or AggregateDocumentsOutcome or VectorSearchOutcome => result,
         };
+    }
+
+    private VectorSearchOutcome ExecuteColdVector(ReadScope scope, string collection, ColdVectorSearch vector, CompiledSchemaCatalog catalog)
+    {
+        if (PrepareVectorQuery(vector.Request) is not PreparedVectorQuery prepared)
+        {
+            return new EngineValidationFailure("Vector search request is invalid.");
+        }
+
+        var db = SqliteRaw.GetHandle(scope.Conn);
+        return ExecuteVectorSearchRaw(vector.DatabaseKey, null, db, SqliteAdapter.GetPooledHandleState(db),
+            catalog, collection, vector.Request, prepared, scope.Token);
     }
 }

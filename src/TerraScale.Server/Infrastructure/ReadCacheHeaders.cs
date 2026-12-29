@@ -106,6 +106,18 @@ public static class ReadCacheHeaders
 
     private static CachedCdnControl? s_cachedCdnControl;
 
+    internal static void AllowPrivateCache(HttpContext context)
+    {
+        var headers = context.Request.Headers;
+        if (headers["X-TerraScale-Read-Cache"] == "private"
+            && !headers.ContainsKey(BookmarkHeader)
+            && !headers.ContainsKey("Cookie")
+            && headers.Authorization.Count == 1)
+        {
+            context.Response.Headers.CacheControl = "private, max-age=30, must-revalidate";
+        }
+    }
+
     public static void ApplyNoStore(HttpResponse response)
     {
         ArgumentNullException.ThrowIfNull(response);

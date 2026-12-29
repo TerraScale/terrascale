@@ -42,6 +42,7 @@ pub struct Call {
     priv idempotent: bool = false
     priv timeout_ms: Option<u64> = .None
     priv auto_batch: bool = false
+    priv edge_read: bool = false
 }
 
 pub struct Reply {
@@ -59,6 +60,7 @@ struct Mark {
 
 struct Session {
     priv marks: Map<str, Mark>
+    priv read: Option<ReadToken> = .None
     priv affinity: str
     priv affinity_expires_s: i64
     priv batcher: QueueBatcher
@@ -266,7 +268,8 @@ fn build_request(
     auth: str,
     store: std.sync.Shared<std.sync.Mutex<Session>>,
     call: Call,
-) -> http.ClientRequest needs { std.sys.Clock } fails { Error } {
+    use_edge: bool = false,
+) -> (http.ClientRequest, str) needs { std.sys.Clock } fails { Error } {
     let url = build_url(root, call.path, call.query)?
     let (bookmark, affinity, affinity_expires_s) = session_headers(store, call.scope, config.forward_bookmarks, std.sys.Clock.now())
     let send_affinity = false
@@ -274,17 +277,35 @@ fn build_request(
         let wall_s = std.sys.Clock.wall().ns / 1_000_000_000
         send_affinity = affinity_expires_s > wall_s
     }
+    let wall_s = std.sys.Clock.wall().ns / 1_000_000_000
+    let used_token = ""
+    if use_edge && call.edge_read && bookmark.len() == 0 {
+        let edge = std.sync.Shared.with_mutex(store, |mut s: Session| -> Option<(str, str)> {
+            if s.read is .Some(t) && t.scope == call.scope && t.expires > wall_s + 30 {
+                .Some((t.project.clone(), t.value.clone()))
+            } else { .None }
+        })
+        if edge is .Some((project, token)) {
+            if call.path.starts_with("/databases/") {
+                let prefix = "$root/projects"
+                push_segment(mut prefix, project)?
+                url = build_url(prefix, call.path, call.query)?
+            }
+            used_token = token.clone()
+        }
+    }
     let req = http.ClientRequest.new(call.method, url).with_max_response_bytes(config.max_response_bytes)
     if call.body is .Some(body) { req = req.with_json_body(body) }
     try {
-        req = req.with_header("Authorization", auth)?
+        if used_token.len() == 0 { req = req.with_header("Authorization", auth)? }
+        else { req = req.with_bearer(used_token)? }
         req = req.with_header("accept", "application/json")?
         if config.forward_bookmarks && bookmark.len() > 0 { req = req.with_header(BOOKMARK_HEADER, bookmark)? }
         if send_affinity { req = req.with_header(AFFINITY_HEADER, affinity)? }
     } catch {
         _ => fail invalid("invalid_request", "The credential is not a valid HTTP header value; the request was not sent.")
     }
-    move req
+    (move req, move used_token)
 }
 
 fn send_once(
@@ -295,13 +316,26 @@ fn send_once(
     call: Call,
 ) -> Reply needs { http.Client, std.sys.Clock } fails { Error } {
     let eff_timeout = call.timeout_ms ?? config.timeout_ms
-    let req = build_request(config, root, auth, store, call)?.with_timeout(http.ClientTimeout {
+    let timeout = http.ClientTimeout {
         connect_ms: std.num.min(eff_timeout, 10_000)
         headers_ms: eff_timeout
         total_ms: eff_timeout
         idle_ms: eff_timeout
-    })
+    }
+    let (request, used_token) = build_request(config, root, auth, store, call, true)?
+    let req = request.with_timeout(timeout)
     let resp = try { http.Client.execute(req)? } catch { e => fail client_error(e, call.idempotent) }
+    if used_token.len() > 0 && resp.status == 401 {
+        std.sync.Shared.with_mutex(store, |mut s: Session| -> () {
+            if s.read is .Some(t) && t.scope == call.scope && t.value == used_token { s.read = .None }
+        })
+        let (raw, _) = build_request(config, root, auth, store, call)?
+        resp = try { http.Client.execute(raw.with_timeout(timeout))? } catch { e => fail client_error(e, true) }
+    }
+    if call.edge_read && resp.is_ok() && resp.header("x-terrascale-read-token") is .Some(value) {
+        let token = read_token(call.scope, value)
+        std.sync.Shared.with_mutex(store, |mut s: Session| -> () { s.read = move token })
+    }
     observe(store, config, call, resp.header(BOOKMARK_HEADER), resp.header(AFFINITY_HEADER), std.sys.Clock.now())
     if !resp.is_ok() { fail response_error(resp, call.idempotent, std.sys.Clock.wall()) }
     let request_id = resp.header("x-request-id")
@@ -346,7 +380,8 @@ fn open_call(
     store: std.sync.Shared<std.sync.Mutex<Session>>,
     call: Call,
 ) -> http.OpenedResponse needs { http.Client, std.sys.Clock } fails { Error } {
-    let req = build_request(config, root, auth, store, call)?.with_timeout(http.ClientTimeout.streaming())
+    let (request, _) = build_request(config, root, auth, store, call)?
+    let req = request.with_timeout(http.ClientTimeout.streaming())
     req = req.with_header("accept", "text/event-stream") ?? { fail invalid("invalid_request", "Invalid accept header.") }
     let opened = try { http.Client.open(req)? } catch { e => fail client_error(e, true) }
     observe(store, config, call, opened.header(BOOKMARK_HEADER), opened.header(AFFINITY_HEADER), std.sys.Clock.now())

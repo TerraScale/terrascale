@@ -62,8 +62,8 @@ public sealed record ServerConfig(
     public const int DefaultInternalPort = 8081;
     public const int MinimumMasterKeyLength = 32;
     public const string DefaultCloudflarePurgeApiBaseUrl = "https://api.cloudflare.com/client/v4";
-    public const int DefaultReadCdnTtlSeconds = 60;
-    public const int DefaultReadCdnSwrSeconds = 300;
+    public const int DefaultReadCdnTtlSeconds = 300;
+    public const int DefaultReadCdnSwrSeconds = 60;
     public const int DefaultEdgeReadTokenTtlSeconds = 300;
     public const int MinReadCdnTtlSeconds = 1;
     public const int MinReadCdnSwrSeconds = 0;

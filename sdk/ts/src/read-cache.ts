@@ -233,7 +233,7 @@ export class ReadCache {
     now = Date.now(),
     sessionRevision?: number,
   ): Promise<ReadCacheEntryMeta | null> {
-    const directives = parseCacheDirectives(headers);
+    const directives = parseCacheDirectives(headers, routeKey.startsWith('POST '));
     if (directives.noStore) {
       return null;
     }

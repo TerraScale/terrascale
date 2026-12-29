@@ -164,7 +164,7 @@ internal static class DirectJsonReadRequest
 
             PooledUtf8Body rawCopy = default;
             var hasRawCopy = false;
-            if (canCache && span.Length <= ReadResponseCache.MaxQueryKeyLength)
+            if (canCache && span.Length <= ReadResponseCache.MaxRawRequestBytes)
             {
                 var rented = ArrayPool<byte>.Shared.Rent(span.Length);
                 span.CopyTo(rented);
@@ -245,7 +245,7 @@ internal static class DirectJsonReadRequest
                 return DirectJsonReadRequestOutcome<TRequest>.Fail(error!);
             }
 
-            if (canCache && span.Length <= ReadResponseCache.MaxQueryKeyLength)
+            if (canCache && span.Length <= ReadResponseCache.MaxRawRequestBytes)
             {
                 handedOff = true;
                 return DirectJsonReadRequestOutcome<TRequest>.Parsed(parsed, body, hasRawBody: true);

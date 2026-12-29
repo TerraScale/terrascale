@@ -244,6 +244,7 @@
 <CodeSnippet Language="Go" Title="Schemaless document operations" Code="@SdkGoSnippets.Schemaless" Id="sdk-go-code-schemaless" />
 
 <DocsHeadingAnchor Level="2" Id="queries" Text="Queries" />
+<p><code>GetMany(ctx, ids, opts)</code> fetches up to 500 IDs in one query. Results follow the input order, including duplicates, with <code>nil</code> for missing documents.</p>
 <DocsHeadingAnchor Level="3" Id="list-count-and-get" Text="List, count and get" />
 <CodeSnippet Language="Go" Title="List, count and get with options" Code="@SdkGoSnippets.ListCountGet" Id="sdk-go-code-list-count-get" />
 <p>Optional numbers and booleans are pointers (<code>nil</code> uses server defaults); helpers <code>terrascale.Int</code>, <code>terrascale.Bool</code> and <code>terrascale.Ptr</code> build them inline. <code>ParseSort("-views")</code> sorts descending.</p>

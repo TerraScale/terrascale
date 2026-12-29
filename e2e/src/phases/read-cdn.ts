@@ -197,6 +197,12 @@ export async function readCdnPhase(ctx: Context, step: Step): Promise<void> {
     equal(mainRecorder.calls.length - before, 2, "getMany sends exactly one additional request");
     equal(mainRecorder.last().url.searchParams.get("includeTotal"), "false", "getMany skips totals");
 
+    const medium = await articles.getMany(["a1", ...Array.from({ length: 90 }, (_, i) => "missing_" + String(i).padStart(16, "0"))]);
+    ok(medium.ok && medium.data[0]?.id === "a1", "extended query returns the matching document");
+    equal(mainRecorder.last().method, "GET", "medium ID batch remains eligible for the CDN");
+    ok(mainRecorder.last().url.search.length > 2048, "exercise expanded GET window");
+    assertCacheableHeaders(mainRecorder.last().headers, [dbTag, colTag], "extended GET");
+
     const cachedQuery = await articles.query().whereEq("category", "cdn").run();
     ok(cachedQuery.ok && cachedQuery.data.items.length === 1, "2nd SDK canonical GET query must succeed");
     const cachedQueryCall = mainRecorder.last();
@@ -220,6 +226,46 @@ export async function readCdnPhase(ctx: Context, step: Step): Promise<void> {
     ok(cachedSearchCall.url.pathname.endsWith(`/collections/${col}/search`) && cachedSearchCall.url.searchParams.get("q") === "Cloudflare", "SDK search must route over canonical GET /search?q=...");
     equal(cachedSearchCall.authorization, `Bearer ${readToken}`, "2nd SDK search uses cached read token");
     assertCacheableHeaders(cachedSearchCall.headers, [dbTag, colTag], "2nd SDK search");
+
+    const recorder = createRecorder();
+    const privateClient = createClient({ url: http.baseUrl, apiKey: token, readCache: true, fetch: recorder.fetch });
+    const local = privateClient.db(db).collection(col);
+    const ids = ["a2", "a1", ...Array.from({ length: 498 }, (_, i) => "absent_" + i)];
+    const batch = await Promise.all(ids.map(id => local.get(id)));
+    equal(recorder.calls.length, 1, "500 compatible lookups use one request");
+    equal(recorder.last().method, "POST", "large lookup avoids splitting the query across GET requests");
+    equal(recorder.last().headers.get("cache-control"), "private, max-age=30, must-revalidate", "private cache policy");
+    equal(recorder.last().headers.get("cloudflare-cdn-cache-control"), null, "POST never populates a shared cache");
+    equal(batch.map(result => result.ok ? result.data.id : result.error.status), ["a2", "a1", ...ids.slice(2).map(() => 404)], "batch preserves order and missing IDs");
+    const again = await local.getMany(ids);
+    ok(again.ok && again.data[0]?.id === "a2", "same sorted IDs reuse the POST result");
+    equal(recorder.calls.length, 1, "repeating the batch stays local");
+    const projection = (limit: number) => local.runQuery({ limit, computed: [{ as: "label", expr: { field: "title" } }] });
+    const [left, right] = await Promise.all([projection(1), projection(1)]);
+    ok(left.ok && right.ok && left.data !== right.data, "concurrent POST reads return independent results");
+    equal(recorder.calls.length, 2, "concurrent identical POST reads share one request");
+    const both = await projection(2);
+    ok(both.ok && both.data.items.length === 2, "different POST body cannot reuse the previous result");
+    equal(recorder.calls.length, 3, "different projection limit needs another read");
+    privateClient.setBookmark(writeBookmark);
+    ok((await projection(2)).ok, "bookmarked POST succeeds");
+    equal(recorder.calls.length, 4, "bookmark bypasses private cache");
+    assertNoStoreHeaders(recorder.last().headers, "bookmarked POST");
+    privateClient.setBookmark(null);
+    const clock = await local.runQuery({ computed: [{ as: "current", expr: { op: "Now", args: [] } }] });
+    ok(clock.ok, "clock expression succeeds");
+    assertNoStoreHeaders(recorder.last().headers, "clock expression");
+    ok((await projection(2)).ok, "cache projection before a write");
+    ok((await local.update("a2", { title: "Updated Storage Engine" })).ok, "write through the caching client");
+    privateClient.setBookmark(null);
+    const afterWrite = recorder.calls.length;
+    const updated = await projection(2);
+    ok(updated.ok && updated.data.items.some(row => row.data["label"] === "Updated Storage Engine"), "write invalidates cached projection");
+    equal(recorder.calls.length, afterWrite + 1, "write forces a fresh projection");
+    const bypass = await local.runQuery({ limit: 2, computed: [{ as: "label", expr: { field: "title" } }] }, { cache: "no-store" });
+    ok(bypass.ok, "no-store query succeeds");
+    equal(recorder.calls.length, afterWrite + 2, "no-store bypasses the private cache");
+    assertNoStoreHeaders(recorder.last().headers, "no-store projection");
 
     expectJson(
       await http.post(

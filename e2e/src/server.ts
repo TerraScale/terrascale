@@ -48,8 +48,8 @@ export const serverFeatures = {
   edgeReadSigningKey: "ts_e2e_edge_read_signing_key_0123456789abcdef",
   cloudflareZoneId: "zone_terrascale_e2e",
   cloudflarePurgeToken: "cf_purge_token_terrascale_e2e",
-  readCdnTtlSeconds: 60,
-  readCdnSwrSeconds: 300,
+  readCdnTtlSeconds: 300,
+  readCdnSwrSeconds: 60,
 } as const;
 
 export class LogBuffer {
@@ -308,8 +308,6 @@ export class ServerProcess {
       TS_CF_ZONE_ID: serverFeatures.cloudflareZoneId,
       TS_CF_PURGE_TOKEN: serverFeatures.cloudflarePurgeToken,
       TS_CF_PURGE_API_BASE_URL: this.purgeCapture.baseUrl,
-      TS_READ_CDN_TTL_SECONDS: String(serverFeatures.readCdnTtlSeconds),
-      TS_READ_CDN_SWR_SECONDS: String(serverFeatures.readCdnSwrSeconds),
       DOTNET_NOLOGO: "1",
     });
     if (extraEnv !== undefined) {

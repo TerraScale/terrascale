@@ -24,17 +24,32 @@ export async function tieringBackupsPhase(ctx: Context, step: Step): Promise<voi
     expectJson(await http.post(`/projects/${a.id}/databases`, { name: "tierdb" }, { token }), 201, "POST tierdb");
     expectJson(await http.post(`${base}/collections`, { name: "ledger", mode: "Schemaless" }, { token }), 201, "POST ledger");
     const entries = Array.from({ length: 15 }, (_, n) => ({
-      id: `led_${String(n).padStart(2, "0")}`, memo: `repeating tiering payload ${n} `.repeat(520), n,
+      id: `led_${String(n).padStart(2, "0")}`, memo: `repeating tiering payload ${n} `.repeat(520), n, embedding: [n, 1],
     }));
     expectJson(await http.post(`${base}/collections/ledger/bulk/insert`, { documents: entries }, { token }), 201, "insert ledger");
     expectJson(await http.post(`${base}/collections`, {
-      name: "receipts", mode: "Schema", fields: [{ name: "ledger_id", type: "Ref", refCollection: "ledger", onDelete: "Restrict" }],
+      name: "receipts", mode: "Schema", fields: [{ name: "title", type: "Text", searchable: true }, { name: "ledger_id", type: "Ref", refCollection: "ledger", onDelete: "Restrict" }],
     }, { token }), 201, "create receipts");
-    expectJson(await http.post(`${base}/collections/receipts/documents`, { id: "r1", ledger_id: "led_05" }, { token }), 201, "insert receipt");
+    expectJson(await http.post(`${base}/collections/receipts/documents`, { id: "r1", title: "invoice", ledger_id: "led_05" }, { token }), 201, "insert receipt");
     const receipt = `${base}/collections/receipts/documents/r1?include=ledger`;
     const expanded = expectJson(await http.get(receipt, { token }), 200, "read related ledger entry");
     const byIds = { where: { op: "In", field: "id", value: ["led_05", "led_14"] }, select: ["n"], limit: 1 };
     const page = expectJson(await http.post(`${base}/collections/ledger/query`, byIds, { token }), 200, "query IDs");
+    const readSmall = async () => {
+      const ledger = `${base}/collections/ledger`;
+      const vector = await http.post(`${ledger}/vector-search`, { field: "embedding", vector: [1, 1] }, { token, headers: { "x-terrascale-read-cache": "private" } });
+      equal(vector.headers.get("cache-control"), "private, max-age=30, must-revalidate", "vector cache is private");
+      const ids = { where: { op: "In", field: "id", value: entries.map(e => e.id) }, select: ["n"], includeTotal: false };
+      return [
+        expectJson(await http.post(`${ledger}/query`, ids, { token }), 200, "batch IDs"),
+        expectJson(await http.get(`${ledger}/count`, { token }), 200, "count"),
+        expectJson(await http.post(`${ledger}/aggregate`, { metrics: [{ function: "Sum", field: "n", as: "total" }] }, { token }), 200, "aggregate"),
+        expectJson(await http.get(`${base}/collections/receipts/search?q=invoice`, { token }), 200, "text search"),
+        expectJson(vector, 200, "vector search"),
+        expectJson(await http.get(`${ledger}/documents?limit=50&includeTotal=false&select=n`, { token }), 200, "cold page"),
+      ];
+    };
+    const expectedSmall = await readSmall();
     const hot = await snapshot();
     equal(expectJson(await http.get(`${base}/storage`, { token }), 200, "storage hot")["tier"], "hot", "initial hot");
     const evicted = expectJson(await http.post(`${base}/evict`, {}, { token }), 200, "POST /evict");
@@ -69,6 +84,7 @@ export async function tieringBackupsPhase(ctx: Context, step: Step): Promise<voi
     const cursor = str(firstPage["nextCursor"], "cold cursor");
     const nextPage = expectJson(await http.get(`${documents}?limit=2&includeTotal=false&sort=-id&cursor=${encodeURIComponent(cursor)}`, { token }), 200, "continue cold page via GET");
     equal(nextPage["items"], hot.slice(-4, -2).reverse(), "descending cold cursor returns the next two entries");
+    equal(await readSmall(), expectedSmall, "cold batches, counts, aggregates and searches match hot reads");
     const cold = expectJson(await http.get(`${base}/storage`, { token }), 200, "storage after point reads");
     equal(cold["tier"], "cold", "point reads keep the database cold");
     equal(cold["localBytes"], 0, "point reads leave no local database");

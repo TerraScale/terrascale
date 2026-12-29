@@ -7,7 +7,7 @@ import { prepareRequest, setRequestHeader, type PrepareContext } from './http-pr
 import { applyReadToken, executeAttempt, MODE_JSON, MODE_JSON_HEADERS, MODE_TEXT, parseDefaultHeaders, resolveAttemptAuthSync, resolveRequestLimits, runFastPostJson, validateProvidedToken, type Consume, type DirectMode, type ResolvedAttemptAuth } from './http-send.js';
 import { InFlightReads } from './in-flight-reads.js';
 import { createReadBatcher, type ReadBatcher, type ReadBatchingOptions } from './read-batch.js';
-import { finalizeReadCacheSuccess, resolveTransportCacheScope, type CacheWriteContext, type ResolvedCacheScope } from './read-cache-transport.js';
+import { isCoalesceSafeOptions, finalizeReadCacheSuccess, resolveTransportCacheScope, type CacheWriteContext, type ResolvedCacheScope } from './read-cache-transport.js';
 import { createReadCache, isReadOnlyPostPath, type ReadCache, type ReadCacheEntryMeta, type ReadCacheMode, type ReadCacheOptions } from './read-cache.js';
 import { READ_TOKEN_HEADER, ReadTokenCache, resolveFilesBaseUrl } from './read-token.js';
 import { isPinFallbackError, RegionHintCache, REGIONS_HEADER, databaseRouteKey } from './region-hint.js';
@@ -82,20 +82,6 @@ const PERF = globalThis.performance;
 const defaultFetch: FetchLike = (input, init) => globalThis.fetch(input, init);
 const isAborted = (signal: AbortSignal | undefined): boolean => signal?.aborted === true;
 
-function isCoalesceSafeOptions(options: RequestOptions | undefined): boolean {
-  if (options === undefined) {
-    return true;
-  }
-  return (
-    options.signal === undefined &&
-    options.timeoutMs === undefined &&
-    options.progressTimeoutMs === undefined &&
-    options.maxAttempts === undefined &&
-    options.headers === undefined &&
-    (options.cache === undefined || options.cache === 'default')
-  );
-}
-
 export function tokenSource(provider: TokenProvider | undefined): TokenSource | undefined {
   return provider === undefined ? undefined : new TokenSource(provider);
 }
@@ -132,6 +118,7 @@ export class Transport {
   #lastAuthHeader: string | null = null;
   #authEpoch = 0;
   #writeGeneration = 0;
+  #pendingWrites = 0;
   #lastAuthScopeHash: string | null = null;
   readonly #fastAuth = (bearer: string | null): string | null => this.#formatAuth(bearer);
   readonly #prepareCtx: { -readonly [K in keyof PrepareContext]: PrepareContext[K] };
@@ -253,15 +240,16 @@ export class Transport {
     path: string,
     cacheMode: ReadCacheMode,
   ): Promise<{ readonly data: T; readonly stale: boolean } | null> {
-    if (this.#readCache === null || cacheMode !== 'default' || this.activeBookmarkFor(path) !== null || this.#defaultIfNoneMatch) {
+    if (this.#pendingWrites > 0 || this.#readCache === null || cacheMode !== 'default' || this.activeBookmarkFor(path) !== null || this.#defaultIfNoneMatch) {
       return null;
     }
+    const generation = this.#writeGeneration;
     const scope = await this.#resolveCacheScope(undefined);
-    if (scope === null) {
+    if (scope === null || generation !== this.#writeGeneration) {
       return null;
     }
     const lookup = await this.#readCache.lookup<T>(scope.scopeHash, routeKey, cacheMode);
-    if (lookup.state !== 'hit') {
+    if (lookup.state !== 'hit' || generation !== this.#writeGeneration) {
       return null;
     }
     this.#diagnostics.recordCacheHit(routeKey, lookup.stale, lookup.sizeBytes);
@@ -460,18 +448,23 @@ export class Transport {
       this.#batcher?.flushAll();
       this.#writeGeneration++;
       this.#reads.clear();
-      if (this.#readCache !== null && typeof spec.path === 'string') {
-        const scope = await this.#resolveCacheScope(external);
-        if (isAborted(external)) {
-          return fail(abortedError(external?.reason));
+      this.#pendingWrites++;
+      try {
+        if (this.#readCache !== null && typeof spec.path === 'string') {
+          const scope = await this.#resolveCacheScope(external);
+          if (isAborted(external)) {
+            return fail(abortedError(external?.reason));
+          }
+          if (scope !== null) {
+            await this.#readCache.invalidateMutation(scope.scopeHash, spec.method, spec.path, spec.json);
+          }
         }
-        if (scope !== null) {
-          await this.#readCache.invalidateMutation(scope.scopeHash, spec.method, spec.path, spec.json);
-        }
+        return await this.#sendPrepared(spec, request, directMode, consume, null, null);
+      } finally {
+        this.#pendingWrites--;
+        this.#writeGeneration++;
+        this.#reads.clear();
       }
-      const result = await this.#sendPrepared(spec, request, directMode, consume, null, null);
-      this.#writeGeneration++;
-      return result;
     }
 
     const isEligibleJsonRead = directMode === MODE_JSON && request.isDocumentRead && spec.accept === undefined;
@@ -479,12 +472,18 @@ export class Transport {
       this.#diagnostics.recordLogicalRead(1);
     }
 
+    const privatePost = spec.method === 'POST' && spec.options?.headers === undefined &&
+      !this.#auth.source && !!(this.#auth.apiKey || this.#auth.token) && !request.hasBookmark &&
+      !request.hasIfNoneMatch && !request.authOverride && typeof request.init.body === 'string' &&
+      !/"op":"now"/i.test(request.init.body);
     let cacheContext: CacheWriteContext | null = null;
     let revalidation: RevalidationContext | null = null;
 
     if (
       isEligibleJsonRead &&
       this.#readCache !== null &&
+      this.#pendingWrites === 0 &&
+      (spec.method === 'GET' || privatePost) &&
       !request.hasBookmark &&
       !request.authOverride &&
       !request.hasIfNoneMatch &&
@@ -495,17 +494,18 @@ export class Transport {
       if (isAborted(external)) {
         return fail(abortedError(external?.reason));
       }
-      if (scope !== null) {
+      if (scope !== null && this.#pendingWrites === 0) {
+        if (privatePost) setRequestHeader(request, 'x-terrascale-read-cache', 'private');
         cacheContext = { scopeHash: scope.scopeHash, writeGeneration: this.#writeGeneration, maxExpiresAtMs: scope.maxExpiresAtMs };
         if (request.cacheMode !== 'reload') {
-          const lookup = await this.#readCache.lookup<T>(scope.scopeHash, request.pathWithQuery, request.cacheMode);
-          if (isAborted(external)) {
+          const lookup = await this.#readCache.lookup<T>(scope.scopeHash, request.readRouteKey, request.cacheMode);
+          if (isAborted(external) || request.revision !== this.sessionRevision) {
             return fail(abortedError(external?.reason));
           }
           if (lookup.state === 'hit') {
-            this.#diagnostics.recordCacheHit(request.pathWithQuery, lookup.stale, lookup.sizeBytes);
+            this.#diagnostics.recordCacheHit(request.readRouteKey, lookup.stale, lookup.sizeBytes);
             if (lookup.stale) {
-              this.#scheduleBackgroundRevalidation(request.pathWithQuery, scope, lookup.etag, lookup.data, lookup.sizeBytes);
+              this.#scheduleBackgroundRevalidation(request.readRouteKey, scope, lookup.etag, lookup.data, lookup.sizeBytes);
             }
             return ok(lookup.data);
           }
@@ -513,7 +513,7 @@ export class Transport {
             setRequestHeader(request, 'if-none-match', lookup.etag);
             revalidation = {
               scopeHash: scope.scopeHash,
-              routeKey: request.pathWithQuery,
+              routeKey: request.readRouteKey,
               data: lookup.data,
               etag: lookup.etag,
               sizeBytes: lookup.sizeBytes,
@@ -521,7 +521,7 @@ export class Transport {
               maxExpiresAtMs: scope.maxExpiresAtMs,
             };
           } else {
-            this.#diagnostics.recordCacheMiss(request.pathWithQuery);
+            this.#diagnostics.recordCacheMiss(request.readRouteKey);
           }
         }
       }
@@ -531,7 +531,7 @@ export class Transport {
       isEligibleJsonRead &&
       revalidation === null &&
       spec.backgroundRevalidation !== true &&
-      request.readProjectKey !== null &&
+      (request.readProjectKey !== null || privatePost) &&
       this.#auth.apiKey &&
       this.#auth.token === null &&
       !this.#auth.source &&
@@ -540,9 +540,9 @@ export class Transport {
     ) {
       return this.#reads.join(
         request.revision,
-        request.url,
+        request.readRouteKey,
         () => this.#sendPrepared(spec, request, directMode, consume, cacheContext, revalidation),
-        () => this.#diagnostics.recordCoalesced('in_flight', request.pathWithQuery, 1),
+        () => this.#diagnostics.recordCoalesced('in_flight', request.readRouteKey, 1),
       );
     }
 
@@ -668,7 +668,7 @@ export class Transport {
         } else if (error.status === 404 && request.isDocumentRead) {
           const activeScope = cacheContext?.scopeHash ?? revalidation?.scopeHash ?? null;
           if (activeScope !== null) {
-            await this.#readCache.deleteRoute(activeScope, request.pathWithQuery);
+            await this.#readCache.deleteRoute(activeScope, request.readRouteKey);
           }
         }
       }

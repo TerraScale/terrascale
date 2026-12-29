@@ -89,7 +89,7 @@ pub fn Collection.insert<T: std.Json>(c: Collection<T>, data: T) -> Document<T> 
 }
 
 pub fn Collection.get<T: std.Json>(c: Collection<T>, id: str) -> Document<T> needs { Api } fails { Error } {
-    fetch<Document<T>>(Call { method: .Get, path: c.document_path(id)?, scope: c.database.scope(), idempotent: true })?
+    fetch<Document<T>>(Call { method: .Get, path: c.document_path(id)?, scope: c.database.scope(), idempotent: true, edge_read: true })?
 }
 
 pub fn Collection.find<T: std.Json>(c: Collection<T>, id: str) -> Option<Document<T>> needs { Api } fails { Error } {
@@ -312,6 +312,7 @@ pub fn Collection.count<T>(c: Collection<T>, filter: Option<Filter> = .None) -> 
             query: params
             scope: c.database.scope()
             idempotent: true
+            edge_read: true
         })?
         return resp.count
     }

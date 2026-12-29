@@ -52,6 +52,7 @@ const TEXT_DECODER = new TextDecoder();
 const TEXT_ENCODER = new TextEncoder();
 
 const READ_DOC_PATH = /^(?:\/projects\/([^/?]+))?\/databases\/([^/?]+)\/collections\/([^/?]+)\/documents\/([^/?]+)$/;
+const READ_POST_PATH = /^(?:\/projects\/([^/?]+))?\/databases\/([^/?]+)\/collections\/([^/?]+)\/(?:query|search|aggregate|vector-search)$/;
 const READ_COL_PATH = /^(?:\/projects\/([^/?]+))?\/databases\/([^/?]+)\/collections\/([^/?]+)\/(?:documents|count|search)$/;
 const MUT_DOC_PATH = /^(?:\/projects\/([^/?]+))?\/databases\/([^/?]+)\/collections\/([^/?]+)\/documents\/([^/?]+)$/;
 const MUT_DOCS_ROOT = /^(?:\/projects\/([^/?]+))?\/databases\/([^/?]+)\/collections\/([^/?]+)\/documents$/;
@@ -209,11 +210,7 @@ export function resolveReadCacheStorage(
   option: ReadCacheStorage | ReadCacheStorageKind | undefined,
   maxEntries: number,
 ): ReadCacheStorage {
-  if (option === undefined) {
-    const local = tryBrowserStorage('localStorage');
-    return local !== null ? createWebReadCacheStorage(local) : createMemoryReadCacheStorage(maxEntries);
-  }
-  if (option === 'memory') {
+  if (option === undefined || option === 'memory') {
     return createMemoryReadCacheStorage(maxEntries);
   }
   if (option === 'localStorage' || option === 'sessionStorage') {
@@ -292,13 +289,17 @@ export function inspectTokenExpiry(
   return { expired: expiresAtMs <= nowMs, expiresAtMs };
 }
 
+export function isCacheablePostPath(path: string): boolean {
+  return READ_POST_PATH.test(path);
+}
+
 export function isReadOnlyPostPath(path: string): boolean {
   const queryIndex = path.indexOf('?');
   const route = queryIndex >= 0 ? path.slice(0, queryIndex) : path;
   return READ_ONLY_POST_PATH.test(route);
 }
 
-export function parseCacheDirectives(headers: Headers): {
+export function parseCacheDirectives(headers: Headers, privatePost = false): {
   readonly noStore: boolean;
   readonly maxAgeMs: number | null;
   readonly swrMs: number | null;
@@ -314,6 +315,10 @@ export function parseCacheDirectives(headers: Headers): {
         break;
       }
     }
+  }
+  if (privatePost) {
+    const age = cc?.match(/^private,\s*max-age=(\d+),\s*must-revalidate$/i);
+    return { noStore: !age, maxAgeMs: age ? Math.min(Number(age[1]), 30) * 1000 : 0, swrMs: 0, etag: null, tags: [] };
   }
   let maxAgeMs: number | null = null;
   let swrMs: number | null = null;
@@ -366,14 +371,15 @@ export function parseReadRoute(pathWithQuery: string): ParsedReadRoute | null {
       hasRelations,
     };
   }
-  const colMatch = READ_COL_PATH.exec(route);
+  const post = route.startsWith('POST ');
+  const colMatch = post ? READ_POST_PATH.exec(route.slice(5, route.indexOf('#'))) : READ_COL_PATH.exec(route);
   if (colMatch !== null) {
     return {
       project: colMatch[1] === undefined ? '' : decodeSegment(colMatch[1]),
       database: decodeSegment(colMatch[2] ?? ''),
       collection: decodeSegment(colMatch[3] ?? ''),
       docId: null,
-      hasRelations,
+      hasRelations: post || hasRelations,
     };
   }
   return null;

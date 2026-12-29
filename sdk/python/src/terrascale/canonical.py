@@ -15,7 +15,7 @@ from .filter import (
 )
 from .paths import append_query
 
-MAX_GET_QUERY_LENGTH = 2048
+MAX_GET_QUERY_LENGTH = 4095
 DEFAULT_QUERY_LIMIT = 50
 DEFAULT_SEARCH_LIMIT = 20
 

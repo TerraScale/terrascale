@@ -47,7 +47,8 @@ public sealed partial class TieredStorageService
             return null;
         }
 
-        if (state.DatabaseKey != databaseKey || state.RawBytes <= 0 || state.RawBytes > _config.MaxSnapshotBytes
+        if ((request.SmallSnapshotOnly && state.RawBytes > 2 * 1024 * 1024)
+            || state.DatabaseKey != databaseKey || state.RawBytes <= 0 || state.RawBytes > _config.MaxSnapshotBytes
             || state.CompressedBytes <= 0 || state.CompressedBytes > _config.MaxSnapshotBytes
             || state.RawSha256 is not { Length: 64 } || state.LastEvictedNode != NodeId)
         {

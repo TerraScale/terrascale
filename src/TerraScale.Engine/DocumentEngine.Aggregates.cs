@@ -247,6 +247,13 @@ public sealed partial class DocumentEngine
     private async ValueTask<AggregateDocumentsOutcome> AggregateSlowAsync(
         string databaseKey, string collectionName, AggregateRequest request, CancellationToken cancellationToken)
     {
+        if (!IsPlatformDatabaseKey(databaseKey) && !_hot.IsHot(databaseKey)
+            && await TryReadColdAsync(databaseKey, new ColdReadRequest(collectionName, request, SmallSnapshotOnly: true), cancellationToken).ConfigureAwait(false)
+                is { } cold && cold is AggregateDocumentsOutcome result)
+        {
+            return result;
+        }
+
         var openOutcome = await OpenHotExistingAsync(databaseKey, cancellationToken).ConfigureAwait(false);
         return openOutcome switch
         {

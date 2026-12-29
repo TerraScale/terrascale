@@ -6,7 +6,7 @@ namespace TerraScale;
 
 internal static class CanonicalQuery
 {
-    public const int MaxGetQueryLength = 2048;
+    public const int MaxGetQueryLength = 4095;
 
     private const int DefaultQueryLimit = 50;
 

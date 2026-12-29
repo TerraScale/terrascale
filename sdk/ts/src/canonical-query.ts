@@ -1,7 +1,7 @@
 import { type QueryParams } from './http-path.js';
 import type { FilterNode, IncludeSpec, QueryRequest, SearchRequest, SortSpec } from './types.js';
 
-export const MAX_GET_QUERY_LENGTH = 2048;
+export const MAX_GET_QUERY_LENGTH = 4095;
 
 const DEFAULT_QUERY_LIMIT = 50;
 

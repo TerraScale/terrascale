@@ -1,8 +1,22 @@
 import type { ReadDiagnostics } from './diagnostics.js';
-import type { SessionState } from './http.js';
+import type { RequestOptions, SessionState } from './http.js';
 import { inspectTokenExpiry, type ReadCache, type ReadCacheEntryMeta } from './read-cache.js';
 import { parseEdgeReadToken, READ_TOKEN_HEADER } from './read-token.js';
 import type { CallSpec, PreparedRequest, RevalidationContext } from './request-types.js';
+
+export function isCoalesceSafeOptions(options: RequestOptions | undefined): boolean {
+  if (options === undefined) {
+    return true;
+  }
+  return (
+    options.signal === undefined &&
+    options.timeoutMs === undefined &&
+    options.progressTimeoutMs === undefined &&
+    options.maxAttempts === undefined &&
+    options.headers === undefined &&
+    (options.cache === undefined || options.cache === 'default')
+  );
+}
 
 export interface ResolvedCacheScope {
   readonly scopeHash: string;
@@ -135,7 +149,7 @@ export async function finalizeReadCacheSuccess(
 
   const meta: ReadCacheEntryMeta | null = await cache.storeResponse(
     cacheContext.scopeHash,
-    request.pathWithQuery,
+    request.readRouteKey,
     data,
     responseHeaders,
     minExpiry(cacheContext.maxExpiresAtMs, tokenBoundMs),

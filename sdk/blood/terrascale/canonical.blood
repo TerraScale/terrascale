@@ -1,6 +1,6 @@
 namespace terrascale
 
-const MAX_GET_QUERY_BYTES: u64 = 2048
+const MAX_GET_QUERY_BYTES: u64 = 4095
 
 const DEFAULT_QUERY_LIMIT: u64 = 50
 

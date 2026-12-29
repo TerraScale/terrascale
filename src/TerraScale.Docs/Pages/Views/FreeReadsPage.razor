@@ -13,7 +13,8 @@
     <li><strong>Repeat the query.</strong> The CDN can answer the same request without running it again. A <code>CF-Cache-Status: HIT</code> response costs $0 even after you reach your database operations allowance.</li>
 </ol>
 <p>A database region can serve several CDN locations. Use the same host, project, database, collection, path and query string. Changing a filter, sort, projection, page or cursor can require a separate fill, even in the same region.</p>
-<p>Document lookups, lists, counts and searches can use the CDN. A complex query sent as <code>POST</code> goes to the origin. Live streams do not use this cache.</p>
+<p>Document lookups, lists, counts and text searches can use the CDN. The SDKs use GET for supported queries with up to 4,095 encoded query bytes and fall back to POST for larger or more complex queries. The CDN can share fills across locations through its upper tier. Complex <code>POST</code> reads go to the origin unless the SDK can serve them locally. Live streams do not use this cache.</p>
+<p>In TypeScript, enable <code>readCache: true</code> to reuse eligible queries, text and vector searches, and aggregates privately for up to 30 seconds. The SDK keys each <code>POST</code> result by credentials, route and request body. A local hit sends no request and uses no database operation. Use <code>cache: 'no-store'</code> to skip local storage. Bookmarks and time-dependent expressions keep their freshness checks.</p>
 <p>For the HTTP API, use the project URL. Send the value of <code>X-TerraScale-Read-Token</code> as a bearer token on eligible reads. Keep API keys and tokens private.</p>
 
 <DocsHeadingAnchor Level="2" Id="verify" Text="Verify a hit" />
@@ -45,8 +46,8 @@
 <DocsHeadingAnchor Level="2" Id="policy" Text="Check the policy for your deployment" />
 <p>Check <code>freeReadCdn</code> in the response to <code>GET /billing/plans</code> for each hosted plan. The CDN can evict an entry before its freshness window ends.</p>
 <ApiParameterTable Caption="Hosted Free Read CDN policy defaults" Headers="@PolicyHeaders">
-    <tr><td><code>maxAgeSeconds</code></td><td>60 seconds</td><td>Freshness window served directly from the edge cache without revalidating at origin</td></tr>
-    <tr><td><code>staleWhileRevalidateSeconds</code></td><td>300 seconds</td><td>Additional window where the edge can serve a cached entry while refreshing in the background</td></tr>
+    <tr><td><code>maxAgeSeconds</code></td><td>300 seconds</td><td>Freshness window served directly from the edge cache without revalidating at origin</td></tr>
+    <tr><td><code>staleWhileRevalidateSeconds</code></td><td>60 seconds</td><td>Additional window where the edge can serve a cached entry while refreshing in the background</td></tr>
     <tr><td><code>readTokenTtlSeconds</code></td><td>300 seconds</td><td>Lifetime of each signed <code>X-TerraScale-Read-Token</code> before the SDK refreshes it</td></tr>
 </ApiParameterTable>
 <p>Self-hosted servers need a configured signing key and a compatible authenticated CDN. If the server has no signing key, the policy is absent. The policy describes the origin configuration. Check the response header to confirm an individual hit.</p>

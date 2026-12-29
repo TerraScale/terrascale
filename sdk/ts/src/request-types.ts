@@ -49,6 +49,7 @@ export type PreparedRequest = {
   readonly readProjectKey: string | null;
   credential: string | null;
   readonly isDocumentRead: boolean;
+  readonly readRouteKey: string;
   readonly hasBookmark: boolean;
   readonly hasIfNoneMatch: boolean;
   readonly cacheMode: ReadCacheMode;

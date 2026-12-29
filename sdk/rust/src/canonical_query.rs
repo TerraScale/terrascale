@@ -4,7 +4,7 @@ use crate::error::{SdkError, SdkResult};
 use crate::filter::{format_u64_buf, write_filter_canonical, FilterNode};
 use crate::models::{IncludeSpec, QueryRequest, SortSpec};
 
-const MAX_GET_QUERY_BYTES: usize = 2048;
+const MAX_GET_QUERY_BYTES: usize = 4095;
 
 pub(crate) type QueryPairs = Vec<(&'static str, Option<String>)>;
 

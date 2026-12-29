@@ -375,6 +375,13 @@ public sealed partial class DocumentEngine
     private async ValueTask<QueryDocumentsOutcome> SearchSlowAsync(
         string databaseKey, string collectionName, SearchRequest request, string ftsQuery, bool singleStatement, IReadOnlyList<VectorSearchHit>? vectorHits, CancellationToken cancellationToken)
     {
+        if (!IsPlatformDatabaseKey(databaseKey) && !_hot.IsHot(databaseKey)
+            && await TryReadColdAsync(databaseKey, new ColdReadRequest(collectionName, new ColdTextSearch(request, ftsQuery), SmallSnapshotOnly: true), cancellationToken).ConfigureAwait(false)
+                is { } cold && cold is QueryDocumentsOutcome result)
+        {
+            return result;
+        }
+
         var openOutcome = await OpenHotExistingAsync(databaseKey, cancellationToken).ConfigureAwait(false);
         return openOutcome switch
         {

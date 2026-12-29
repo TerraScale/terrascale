@@ -210,6 +210,13 @@ public sealed partial class DocumentEngine
     private async ValueTask<VectorSearchOutcome> VectorSearchSlowAsync(
         string databaseKey, string collectionName, VectorSearchRequest request, PreparedVectorQuery prepared, CancellationToken cancellationToken)
     {
+        if (!IsPlatformDatabaseKey(databaseKey) && !_hot.IsHot(databaseKey)
+            && await TryReadColdAsync(databaseKey, new ColdReadRequest(collectionName, new ColdVectorSearch(databaseKey, request), SmallSnapshotOnly: true), cancellationToken).ConfigureAwait(false)
+                is { } cold && cold is VectorSearchOutcome result)
+        {
+            return result;
+        }
+
         var openOutcome = await OpenHotExistingAsync(databaseKey, cancellationToken).ConfigureAwait(false);
         return openOutcome switch
         {

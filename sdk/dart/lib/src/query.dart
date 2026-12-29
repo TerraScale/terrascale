@@ -7,7 +7,7 @@ import 'live.dart';
 import 'models.dart';
 import 'path.dart';
 
-const int maxGetQueryLength = 2048;
+const int maxGetQueryLength = 4095;
 const int _defaultQueryLimit = 50;
 
 final class IncludeSpec {

@@ -58,11 +58,12 @@ export interface ReadBatchingOptions {
   readonly enabled?: boolean | undefined;
   readonly windowMs?: number | undefined;
   readonly maxBatchSize?: number | undefined;
+  readonly preferGet?: boolean | undefined;
 }
 
 export const DEFAULT_READ_BATCH_WINDOW_MS = 0;
-export const DEFAULT_READ_BATCH_MAX_SIZE = 100;
 export const MAX_READ_BATCH_SIZE = 500;
+export const DEFAULT_READ_BATCH_MAX_SIZE = MAX_READ_BATCH_SIZE;
 
 export interface BatchCachedHit {
   readonly data: StoredDocument<unknown>;
@@ -279,11 +280,13 @@ function bindSharedAbort(callers: readonly QueuedCaller[]): {
 
 export class ReadBatcher {
   readonly #windowMs: number;
+  readonly #preferGet: boolean;
   readonly #maxBatchSize: number;
   readonly #diagnostics: ReadDiagnostics;
   readonly #buckets = new Map<string, BatchBucket>();
 
   constructor(options: ReadBatchingOptions, diagnostics: ReadDiagnostics) {
+    this.#preferGet = options.preferGet === true;
     this.#windowMs = resolveWindowMs(options.windowMs);
     this.#maxBatchSize = resolveMaxBatchSize(options.maxBatchSize);
     this.#diagnostics = diagnostics;
@@ -502,7 +505,9 @@ export class ReadBatcher {
       return;
     }
     const sortedIds = [...byId.keys()].sort();
-    const chunks = chunkIdsForGetMany(sortedIds, bucket.include, bucket.select, this.#maxBatchSize);
+    const chunks = this.#preferGet || bucket.include !== undefined
+      ? chunkIdsForGetMany(sortedIds, bucket.include, bucket.select, this.#maxBatchSize)
+      : [sortedIds];
     let totalCallers = 0;
     for (const group of byId.values()) {
       totalCallers += group.length;

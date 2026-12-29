@@ -637,13 +637,13 @@ export class CollectionHandle<TShape extends CollectionShape = CollectionShape> 
     return this.#ctx.transport.json<QueryResponse<TShape['data']>>({
       method: 'POST',
       path: this.#queryPath,
+      onCacheMeta,
       idempotent: true,
       json: toQueryBody(request),
       options,
       ...(batchInternal ? { batchInternal: true } : {}),
     });
   }
-
   async #runBatchedGetMany(
     ids: readonly string[],
     options: GetDocumentOptions<TShape['relation'], TShape['field']> | undefined,

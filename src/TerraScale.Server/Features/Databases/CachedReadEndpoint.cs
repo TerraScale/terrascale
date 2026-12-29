@@ -129,6 +129,7 @@ public abstract class CachedReadEndpoint<TRequest>(
     {
         if (bodyOutcome.CacheHit is { } hit)
         {
+            ReadCacheHeaders.AllowPrivateCache(HttpContext);
             ParsedDatabaseRouteFeature.RecordDocumentWork(HttpContext, rowsRead: hit.ItemCount);
             return ValueTask.FromResult<IResult>(hit);
         }
@@ -152,7 +153,7 @@ public abstract class CachedReadEndpoint<TRequest>(
     {
         using (bodyOutcome)
         {
-            canCache = canCache && !UsesClock(bodyOutcome.Request!);
+            var deterministic = !UsesClock(bodyOutcome.Request!);
             var buf = DirectJson.RentAsyncBuffer();
             var handedOff = false;
             try
@@ -160,7 +161,7 @@ public abstract class CachedReadEndpoint<TRequest>(
                 var res = await WriteAsync(dbKey, collection, bodyOutcome.Request!, buf, cancellationToken);
                 return res switch
                 {
-                    DirectJsonWritten written => HandOffSuccess(dbKey, collection, canCache, bodyOutcome, writeEpoch, written.ItemCount, buf, ref handedOff),
+                    DirectJsonWritten written => HandOffSuccess(dbKey, collection, canCache, deterministic, bodyOutcome, writeEpoch, written.ItemCount, buf, ref handedOff),
                     CollectionNotFound nf => RequestAuth.MapEngineError(nf),
                     DocumentNotFound dnf => RequestAuth.MapEngineError(dnf),
                     EngineValidationFailure v => RequestAuth.MapEngineError(v),
@@ -204,18 +205,20 @@ public abstract class CachedReadEndpoint<TRequest>(
         string dbKey,
         string collection,
         bool canCache,
+        bool deterministic,
         in DirectJsonReadRequestOutcome<TRequest> bodyOutcome,
         long writeEpoch,
         int count,
         PooledUtf8Buffer buf,
         ref bool handedOff)
     {
-        if (canCache
-            && bodyOutcome.HasCacheableRawUtf8
-            && engine.IsLocalHot(dbKey)
-            && engine.GetDatabaseWriteEpoch(dbKey) == writeEpoch)
+        if (deterministic)
         {
-            readCache.SetRaw(CacheKind, dbKey, collection, bodyOutcome.RawUtf8Span, buf.WrittenSpan, count, writeEpoch);
+            ReadCacheHeaders.AllowPrivateCache(HttpContext);
+            if (canCache && bodyOutcome.HasCacheableRawUtf8 && engine.IsLocalHot(dbKey) && engine.GetDatabaseWriteEpoch(dbKey) == writeEpoch)
+            {
+                readCache.SetRaw(CacheKind, dbKey, collection, bodyOutcome.RawUtf8Span, buf.WrittenSpan, count, writeEpoch);
+            }
         }
 
         ParsedDatabaseRouteFeature.RecordDocumentWork(HttpContext, rowsRead: count);

@@ -8,7 +8,7 @@ use std::sync::Arc;
 use crate::canonical_query::{canonical_count_params, canonical_query_params, canonical_search_params};
 use crate::database::Database;
 use crate::error::{SdkError, SdkResult};
-use crate::filter::{write_filter_node, FilterNode};
+use crate::filter::{write_filter_node, Filter, FilterNode};
 use crate::models::{
     AggregateAnswer, AggregateBody, AggregateOptions, AggregateRequest, AggregateResponse, BulkInsertResponse,
     BulkWriteResponse, CollectionDefinition, DeletedResponse, IncludeSpec, IndexInfo, ItemsEnvelope, QueryRequest,
@@ -452,6 +452,32 @@ where
             .query("select", options.and_then(|o| joined(&o.select)))
             .edge_read(self.ctx.project_id.as_deref());
         self.ctx.transport.json(call).await
+    }
+
+    pub async fn get_many(&self, ids: &[impl AsRef<str>], options: Option<&GetOptions>) -> SdkResult<Vec<Option<StoredDocument<T>>>>
+    where
+        T: Clone,
+    {
+        if ids.len() > 500 || ids.iter().any(|id| id.as_ref().is_empty()) {
+            return Err(SdkError::validation_error("get_many accepts up to 500 non-empty document IDs."));
+        }
+        if ids.is_empty() {
+            return Ok(Vec::new());
+        }
+        let mut keys: Vec<&str> = ids.iter().map(AsRef::as_ref).collect();
+        keys.sort_unstable();
+        keys.dedup();
+        let request = QueryRequest {
+            limit: Some(keys.len() as u32),
+            include_total: Some(false),
+            filter: Some(Filter::in_list("id", keys)),
+            include: options.map(|o| o.include.iter().map(IncludeSpec::new).collect()).unwrap_or_default(),
+            select: options.filter(|o| !o.select.is_empty()).map(|o| o.select.clone()),
+            ..QueryRequest::default()
+        };
+        let page = self.run_query(&request, options.map(|o| &o.request)).await?;
+        let by_id: std::collections::HashMap<_, _> = page.items.iter().map(|row| (row.id.as_str(), row)).collect();
+        Ok(ids.iter().map(|id| by_id.get(id.as_ref()).copied().cloned()).collect())
     }
 
     pub async fn list(&self, options: Option<&ListOptions>) -> SdkResult<QueryResponse<T>> {

@@ -11,7 +11,7 @@ import (
 )
 
 const (
-	maxGetQueryBytes   = 2048
+	maxGetQueryBytes   = 4095
 	defaultQueryLimit  = 50
 	defaultSearchLimit = 20
 )

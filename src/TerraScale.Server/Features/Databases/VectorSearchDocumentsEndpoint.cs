@@ -35,18 +35,18 @@ public sealed class VectorSearchDocumentsEndpoint(DatabaseAccess dbAccess, Docum
             AuthorizedDatabase db => await reads.ResolveAsync(db.Database, db.EngineKey, cancellationToken) switch
             {
                 ApiServiceUnavailable unavailable => unavailable,
-                LiveDatabaseRead => Map(await engine.VectorSearchAsync(db.EngineKey, collection, request, cancellationToken)),
+                LiveDatabaseRead => Map(await engine.VectorSearchAsync(db.EngineKey, collection, request, cancellationToken), request),
                 TemplateDatabaseRead template => Map(template.VectorSearch(collection, request)),
             },
         };
     }
 
-    private IResult Map(VectorSearchOutcome outcome)
+    private IResult Map(VectorSearchOutcome outcome, VectorSearchRequest? liveRequest = null)
     {
         ReadCacheHeaders.ApplyNoStore(HttpContext.Response);
         return outcome switch
         {
-            VectorSearchResult result => Found(result),
+            VectorSearchResult result => Found(result, liveRequest),
             CollectionNotFound nf => RequestAuth.MapEngineError(nf),
             EngineValidationFailure v => RequestAuth.MapEngineError(v),
             VectorSearchBudgetExceeded exceeded => RequestAuth.ErrorResult(StatusCodes.Status422UnprocessableEntity, "vector_search_budget_exceeded", exceeded.Message),
@@ -54,8 +54,13 @@ public sealed class VectorSearchDocumentsEndpoint(DatabaseAccess dbAccess, Docum
         };
     }
 
-    private IResult Found(VectorSearchResult result)
+    private IResult Found(VectorSearchResult result, VectorSearchRequest? liveRequest)
     {
+        if (liveRequest is not null && !ExpressionClasses.UsesClock(liveRequest.Where))
+        {
+            ReadCacheHeaders.AllowPrivateCache(HttpContext);
+        }
+
         ParsedDatabaseRouteFeature.RecordDocumentWork(HttpContext, rowsRead: result.RowsRead);
         return Results.Json(result.Response, ServerJson.Options);
     }

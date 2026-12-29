@@ -226,6 +226,7 @@ pub fn Query.run<T: std.Json>(q: Query<T>) -> Page<T> needs { Api } fails { Erro
             query: params
             scope: q.collection.database.scope()
             idempotent: true
+            edge_read: true
         })?.into_page()
     }
     let body = encode_query_body(

@@ -149,6 +149,7 @@ fn search_call<T>(
             query: params
             scope: c.database.scope()
             idempotent: true
+            edge_read: true
         }
     }
     c.post_call("/search", encode_search_body(text, where_json, limit, offset, options, ids_only), true)?

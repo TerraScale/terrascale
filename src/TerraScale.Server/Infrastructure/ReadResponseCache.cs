@@ -189,6 +189,7 @@ public sealed class ReadResponseCache
     public const long DefaultMaxBytes = 64L * 1024 * 1024;
     public const int MaxEntryBytes = 256 * 1024;
     public const int MaxQueryKeyLength = 4096;
+    public const int MaxRawRequestBytes = 32 * 1024;
     public const string DefaultContentType = "application/json; charset=utf-8";
 
     private const int EntryOverheadBytes = 192;
@@ -343,7 +344,7 @@ public sealed class ReadResponseCache
         long currentWriteEpoch,
         [NotNullWhen(true)] out ReadCacheEntry? entry)
     {
-        if (!IsEnabled || rawRequestUtf8.Length > MaxQueryKeyLength)
+        if (!IsEnabled || rawRequestUtf8.Length > MaxRawRequestBytes)
         {
             entry = null;
             return false;
@@ -392,7 +393,7 @@ public sealed class ReadResponseCache
         long writeEpoch,
         string contentType = DefaultContentType)
     {
-        if (!IsEnabled || payload.IsEmpty || payload.Length > MaxEntryBytes || rawRequestUtf8.Length > MaxQueryKeyLength)
+        if (!IsEnabled || payload.IsEmpty || payload.Length > MaxEntryBytes || rawRequestUtf8.Length > MaxRawRequestBytes)
         {
             return null;
         }

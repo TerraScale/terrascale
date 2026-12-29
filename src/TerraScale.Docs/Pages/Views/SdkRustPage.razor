@@ -239,6 +239,7 @@
 <CodeSnippet Language="Rust" Title="Schemaless document operations" Code="@SdkRustSnippets.Schemaless" Id="sdk-rust-code-schemaless" />
 
 <DocsHeadingAnchor Level="2" Id="queries" Text="Queries" />
+<p><code>get_many(&amp;ids, None)</code> fetches up to 500 IDs in one query. Results follow the input order, including duplicates, with <code>None</code> for missing documents. The document type must implement <code>Clone</code>.</p>
 <DocsHeadingAnchor Level="3" Id="list-count-and-get" Text="List, count and get" />
 <CodeSnippet Language="Rust" Title="List, count and get with Default options" Code="@SdkRustSnippets.ListCountGet" Id="sdk-rust-code-list-count-get" />
 <p>Option structs implement <code>Default</code>, so finish with <code>..ListOptions::default()</code>. <code>SortSpec::parse("-views")</code> sorts descending; <code>SortSpec::asc</code> and <code>SortSpec::desc</code> construct sort specs directly; <code>count</code> returns <code>u64</code>.</p>
@@ -275,7 +276,7 @@
 
 <DocsHeadingAnchor Level="2" Id="aggregations-and-search" Text="Aggregations and search" />
 <CodeSnippet Language="Rust" Title="Aggregations and BM25 full-text search" Code="@SdkRustSnippets.Aggregates" Id="sdk-rust-code-aggregates" />
-<p><code>AggregateMetric::new(alias, function, field)</code> supports <code>Count</code>, <code>Sum</code>, <code>Avg</code>, <code>Min</code> and <code>Max</code>. <code>search</code> executes BM25-ranked full-text search via <code>POST .../search</code> with limit <span class="tabular-nums">1</span>–<span class="tabular-nums">200</span> (default <span class="tabular-nums">20</span>).</p>
+<p><code>AggregateMetric::new(alias, function, field)</code> supports <code>Count</code>, <code>Sum</code>, <code>Avg</code>, <code>Min</code> and <code>Max</code>. <code>search</code> executes BM25-ranked full-text search via <code>GET .../search</code> or <code>POST .../search</code> with limit <span class="tabular-nums">1</span>–<span class="tabular-nums">200</span> (default <span class="tabular-nums">20</span>).</p>
 
 <DocsHeadingAnchor Level="3" Id="vector-search" Text="Vector search" />
 <p><code>vector_search(field, vector, options)</code> calls <code>POST .../vector-search</code> and ranks documents by the cosine similarity between <code>vector</code> and the number array stored in <code>field</code>. <code>VectorSearchOptions</code> takes a <code>filter</code> built like query filters and a <code>limit</code> of <span class="tabular-nums">1</span>–<span class="tabular-nums">100</span> (default <span class="tabular-nums">10</span>). Each <code>VectorSearchHit</code> carries only <code>id</code> and <code>score</code>, highest score first, so load the documents by ID when you need their data. See <DocsLink Href="/docs/querying#vector-search">Vector search</DocsLink> for scan limits. It needs the source checkout until the next SDK release.</p>
