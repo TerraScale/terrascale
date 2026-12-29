@@ -1,6 +1,5 @@
 using System.Text.Json;
 using TerraScale.Engine.Query;
-using TerraScale.Hosting;
 using TerraScale.Server.Infrastructure;
 
 namespace TerraScale.Server.Features.Databases;
@@ -34,22 +33,7 @@ public static class PlatformGuards
                 || string.Equals(collection, SystemStore.ProjectFilePurgesCol, StringComparison.Ordinal)
                 || string.Equals(collection, Auth.FeatureGateStore.Collection, StringComparison.Ordinal)
                 || string.Equals(collection, Auth.AuthPageStore.Collection, StringComparison.Ordinal)
-                || string.Equals(collection, HostingSchema.Apps, StringComparison.Ordinal)
-                || string.Equals(collection, HostingSchema.Releases, StringComparison.Ordinal)
-                || string.Equals(collection, HostingSchema.State, StringComparison.Ordinal)
-                || string.Equals(collection, HostingSchema.Users, StringComparison.Ordinal)
-                || string.Equals(collection, HostingSchema.Payments, StringComparison.Ordinal)
-                || collection is HostingSchema.AuthClients or HostingSchema.AuthGrants or HostingSchema.AuthKeys or HostingSchema.AuthLogouts
-                    or HostingSchema.AppSecrets or HostingSchema.AppJobs or HostingSchema.AppTicks
-                    or TerraScale.Ui.Runtime.HostingCollections.AppDescriptions
-                    or TerraScale.Ui.Runtime.HostingCollections.AppAlertRules
-                    or TerraScale.Ui.Runtime.HostingCollections.AppAlertStates
-                    or TerraScale.Ui.Runtime.HostingCollections.AppSymbols
-                    or TerraScale.Ui.Runtime.HostingCollections.AppErrorIssues
-                    or TerraScale.Ui.Runtime.HostingCollections.AppErrorAlertRules
-                    or TerraScale.Ui.Runtime.HostingCollections.AppErrorAlertStates
-                    or TerraScale.Ui.Runtime.HostingCollections.AssetBundles
-                || collection is Hosting.AppDomainStore.Routes or Hosting.AppDomainStore.Claims
+                || TerraScale.Ui.Runtime.HostingCollections.All.Contains(collection, StringComparer.Ordinal)
                 || string.Equals(collection, AuthFailuresCollection, StringComparison.Ordinal)))
         {
             return null;

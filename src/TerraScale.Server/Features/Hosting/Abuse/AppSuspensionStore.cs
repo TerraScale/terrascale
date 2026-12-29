@@ -13,7 +13,7 @@ namespace TerraScale.Server.Features.Hosting.Abuse;
 
 public sealed class AppSuspensionStore : IDisposable
 {
-    public const string Collection = "hosted_app_suspensions";
+    public const string Collection = TerraScale.Ui.Runtime.HostingCollections.AppSuspensions;
     public const int MaxReasonLength = 500;
     private const int ScanPageSize = 500;
 

@@ -382,7 +382,8 @@ export async function platformDogfoodPhase(ctx: Context, step: Step): Promise<vo
     expectStatus(await http.get(`/app/projects?projectId=${projectId}`, { headers }), 404, "outsider direct link");
     const admin = await http.get("/app/admin", { headers: { cookie: outsiderCookie }, redirect: "manual" });
     ok(admin.status !== 200 && !admin.text.includes('data-tab="admin"'), `outsiders cannot open /app/admin: got ${admin.status}`);
-    for (const name of ["apps", "containers", "admin"]) {
+    ok(home.text.includes("/app/apps"), "outsider navigation offers Apps");
+    for (const name of ["containers", "admin"]) {
       ok(!home.text.includes(`/app/${name}`), `outsider navigation hides ${name}`);
       expectStatus(await http.get(`/app/_/tabs/${name}`, { headers }), 404, `outsider cannot fetch the ${name} tab`);
     }

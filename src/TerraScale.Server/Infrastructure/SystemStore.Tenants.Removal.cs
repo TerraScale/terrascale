@@ -22,7 +22,7 @@ public sealed partial class SystemStore
     internal const string UsedTenantIdsCol = "used_tenant_ids";
     internal const int MaxListedTenantDatabases = 100;
 
-    internal const string AppRemovalsCol = "hosted_app_removals";
+    internal const string AppRemovalsCol = TerraScale.Ui.Runtime.HostingCollections.AppRemovals;
 
     private async ValueTask<StartupOutcome> EnsureUsedTenantIdsAsync(CancellationToken cancellationToken)
     {

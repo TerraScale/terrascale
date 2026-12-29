@@ -24,6 +24,8 @@ public static class HostingCollections
     public const string AssetBundles = "hosted_asset_bundles";
     public const string Domains = "hosted_domains";
     public const string DomainClaims = "hosted_domain_claims";
+    public const string AppSuspensions = "hosted_app_suspensions";
+    public const string AppRemovals = "hosted_app_removals";
 
     public static readonly string[] All =
     [
@@ -49,5 +51,7 @@ public static class HostingCollections
         AssetBundles,
         Domains,
         DomainClaims,
+        AppSuspensions,
+        AppRemovals,
     ];
 }
