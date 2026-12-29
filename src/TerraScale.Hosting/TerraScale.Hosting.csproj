@@ -1,12 +1,16 @@
 <Project Sdk="Microsoft.NET.Sdk">
   <PropertyGroup>
     <IsPackable>false</IsPackable>
+    <IsRidAgnostic>false</IsRidAgnostic>
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
   </PropertyGroup>
   <ItemGroup>
     <FrameworkReference Include="Microsoft.AspNetCore.App" />
     <ProjectReference Include="../TerraScale.Engine/TerraScale.Engine.csproj" />
     <ProjectReference Include="../TerraScale.Ui/TerraScale.Ui.csproj" />
+    <PackageReference Include="Extism.Sdk" />
     <PackageReference Include="Geralt" />
     <PackageReference Include="Wasmtime" />
   </ItemGroup>
+  <Import Project="Extism.targets" Condition="Exists('Extism.targets')" />
 </Project>
