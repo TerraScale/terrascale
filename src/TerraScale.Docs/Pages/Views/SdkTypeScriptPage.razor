@@ -194,7 +194,7 @@
 <p><code>getSchemaTemplate(template, version)</code> returns <code>SdkResult&lt;SchemaTemplateInfo&gt;</code> and <code>listSchemaTemplates({ limit, cursor })</code> pages through every published version.</p>
 
 <DocsHeadingAnchor Level="3" Id="tenant-types" Text="Tenant types" />
-<p>Tenancy is opt-in. Until <code>updateSettings</code> enables a type, <code>settings()</code> returns no types and tenants of that type fail with <code>validation_error</code>. Use the built-in keys <code>person</code> and <code>organization</code> or your own, with typed fields and default databases that are reserved whenever a tenant is ensured. Pinned templates must already exist. <code>personalDatabases: true</code> requires a <code>person</code> type and gives each person a <code>main</code> database unless you list others.</p>
+<p>Tenancy is opt-in. If <code>settings()</code> returns no types, creating a tenant fails with <code>tenancy_disabled</code>. Enable a type with <code>updateSettings</code> first. Use the built-in keys <code>person</code> and <code>organization</code> or your own, with typed fields and default databases that are reserved whenever a tenant is ensured. Pinned templates must already exist. <code>personalDatabases: true</code> requires a <code>person</code> type and gives each person a <code>main</code> database unless you list others.</p>
 <CodeSnippet Language="TypeScript" Title="Enable an organization tenant type" Code="@SdkTypeScriptSnippets.TenancyTypes" Id="sdk-typescript-code-tenancy-types" />
 
 <DocsHeadingAnchor Level="3" Id="provision-tenant-databases" Text="Provision tenant databases" />
@@ -524,7 +524,7 @@
 
 <DocsHeadingAnchor Level="2" Id="realtime" Text="Realtime" />
 <p>The SDK source includes <DocsLink Href="/docs/queues">queues</DocsLink>. For release 0.1.0 use the HTTP examples in that guide.</p>
-<p><code>db.queue(name)</code> sends work to the same native queue as the HTTP API and hosted workers. <code>createJobQueue</code> from <code>@@terrascale/sdk/jobs</code> stores jobs separately for a <DocsLink Href="/docs/apps#scheduled-jobs">backend worker</DocsLink>.</p>
+<p><code>db.queue(name)</code> sends work to the same native queue as the HTTP API and hosted workers. <code>createJobQueue</code> from <code>@@terrascale/sdk/jobs</code> stores jobs separately for a <DocsLink Href="/docs/apps-services#jobs">backend worker</DocsLink>.</p>
 <CodeSnippet Language="TypeScript" Title="Queue a job" Code="@MessagingSnippets.TypeScript" Id="sdk-typescript-messaging" />
 <p>For raw insert, update and delete feeds, <code>subscribe()</code> opens a <DocsLink Href="/docs/realtime#raw-change-streams">raw change stream</DocsLink> at three scopes with automatic <code>Last-Event-ID</code> resume:</p>
 <ApiParameterTable Caption="Change stream scopes" Headers="@StreamScopeHeaders">

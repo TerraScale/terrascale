@@ -32,7 +32,7 @@
 <ul>
     <li><strong>At least once delivery.</strong> A received message stays leased until it is acknowledged, retried, or its lease expires. If a worker crashes or takes too long, the message becomes ready again.</li>
     <li><strong>Order within a group.</strong> Messages that share a <code>group</code> are delivered one at a time in the order they were sent. Messages without a group have no ordering guarantee.</li>
-    <li><strong>Deduplication for 24 hours.</strong> A repeated send with the same <code>deduplicationId</code> within 24 hours returns the original message <code>id</code> with <code>"duplicate": true</code> and enqueues nothing new.</li>
+    <li><strong>Deduplication for 24 hours.</strong> A repeated send in the same queue and tenant with the same <code>deduplicationId</code> within 24 hours returns the original message <code>id</code> with <code>"duplicate": true</code> and enqueues nothing new.</li>
     <li><strong>Delays up to 7 days.</strong> Hold a message with <code>delayMs</code> or an ISO 8601 UTC <code>deliverAt</code> timestamp. Set only one of them.</li>
     <li><strong>Bodies up to 256 KiB.</strong> The <code>body</code> field accepts any JSON value, including <code>null</code>.</li>
     <li><strong>Attempts and leases.</strong> Sending to a new queue name creates it with <code>maxAttempts: 5</code> and <code>visibilitySeconds: 30</code>. Configure <code>maxAttempts</code> from 1 to 100 and <code>visibilitySeconds</code> from 1 to 3,600.</li>
@@ -67,6 +67,7 @@
 <ApiParameterTable Caption="Send properties" Headers="@PropertyHeaders">
     <tr><td><code>body</code></td><td>Required. Any JSON value up to 256 KiB, including <code>null</code></td></tr>
     <tr><td><code>delayMs</code> or <code>deliverAt</code></td><td>Delay in milliseconds or ISO 8601 UTC timestamp, up to 7 days ahead. Provide at most one</td></tr>
+    <tr><td><code>tenant</code></td><td>Optional tenant ID for a single send or each batch entry. Include it when the consuming app requires a tenant. Otherwise the worker sends the message to dead letters.</td></tr>
     <tr><td><code>deduplicationId</code></td><td>1 to 128 characters. Repeats within 24 hours return the original <code>id</code> with <code>"duplicate": true</code></td></tr>
     <tr><td><code>group</code></td><td>1 to 128 characters. Messages in the same group are delivered one at a time in order</td></tr>
 </ApiParameterTable>

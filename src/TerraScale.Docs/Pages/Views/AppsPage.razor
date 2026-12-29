@@ -1,6 +1,8 @@
 <h1>Apps</h1>
 <p>Run HTTP handlers, background jobs and realtime rooms in WebAssembly. SDK host calls are function calls inside the server process. Your app needs no TerraScale API key.</p>
 <p>The server can contact peers for missing databases, collections, files or app modules. Replication and room broadcasts can also reach other servers. Outbound fetch, AI proxies and remote storage use the network.</p>
+<p>After a write, the browser keeps a private cookie for about 30 seconds. When it sends the cookie back to the same host, app and tenant, the next request skips the shared page cache. The server waits up to one second for replication. If the source is offline or the wait fails, the server drops the cookie and may return older data.</p>
+<p>The cookie tracks up to eight databases within 2,048 characters. Concurrent writes can replace each other’s cookies. Clients without the cookie and other visitors using cached pages may still see older data.</p>
 <nav class="docs-task-links" aria-label="Guide tasks">
     <a href="#what-it-is">What it is</a>
     <a href="#first-app">First app</a>
@@ -96,7 +98,7 @@
     <tr><td><code>exposes</code></td><td>Optional list of export names callable by other apps in the same project via <code>ts_app_call</code>.</td></tr>
     <tr><td><code>sharedAssets</code></td><td>Optional list of <code>{ bundle, path }</code> project-level asset bundles deployed independently of Wasm.</td></tr>
     <tr><td><code>crons</code></td><td>Up to 32 cron schedules with IANA <code>timezone</code> (default <code>UTC</code>) and export name.</td></tr>
-    <tr><td><code>queues</code></td><td>Up to 32 queue consumers bound to a shared non-tenant <code>write</code> database.</td></tr>
+    <tr><td><code>queues</code></td><td>Up to 32 queue consumers bound to a writable database with a fixed <code>name</code>.</td></tr>
 </ApiParameterTable>
 
 <DocsHeadingAnchor Level="2" Id="limits" Text="Platform limits" />

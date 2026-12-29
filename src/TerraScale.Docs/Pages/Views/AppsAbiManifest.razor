@@ -21,7 +21,7 @@
     <tr><td><code>sockets.origins</code></td><td><code>[]</code></td><td>Up to 64 origins. Requires <code>https://</code> except <code>http://localhost</code> (optional port). Rejects paths, queries, fragments, userinfo, IP addresses and <code>"*"</code>.</td></tr>
     <tr><td><code>exposes</code></td><td><code>[]</code></td><td>Export names callable by other apps in the same project via <code>ts_app_call</code> (or referenced by <code>describe_manifest</code> tools). <code>handle</code>, <code>render</code>, <code>on_*</code> and <code>payment_*</code> can never be listed.</td></tr>
     <tr><td><code>crons</code></td><td><code>[]</code></td><td>Up to 32 entries. Fields: <code>name</code>, <code>schedule</code> (5-field cron), <code>timezone</code> (IANA, default <code>"UTC"</code>), <code>export</code>.</td></tr>
-    <tr><td><code>queues</code></td><td><code>[]</code></td><td>Up to 32 entries. Fields: <code>name</code> (1..128 chars), <code>database</code> (non-tenant <code>write</code> binding), <code>export</code>, <code>maxAttempts</code> (1..20, default 5), <code>concurrency</code> (1..min(64, <code>limits.concurrency</code>), default 1).</td></tr>
+    <tr><td><code>queues</code></td><td><code>[]</code></td><td>Up to 32 entries. Fields: <code>name</code> (1–96 ASCII letters, digits, underscores, hyphens or colons), <code>database</code> (<code>write</code> binding with a fixed <code>name</code>), <code>export</code>, <code>maxAttempts</code> (1..20, default 5), <code>concurrency</code> (1..min(64, <code>limits.concurrency</code>), default 1).</td></tr>
 </ApiParameterTable>
 <p>Cron daylight-saving behavior: a skipped local time runs at the end of the gap; a repeated time runs once at its first occurrence.</p>
 
