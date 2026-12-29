@@ -1,5 +1,4 @@
 using System.Collections.Frozen;
-using TerraScale.Hosting;
 
 namespace TerraScale.Server.Infrastructure;
 
@@ -29,7 +28,7 @@ public static class PlatformIdentity
             SystemStore.KeyTenantReachCol,
             SystemStore.TenantTokenCutoffsCol,
             SystemStore.UsedTenantIdsCol,
-                "auth_ledger",
+            "auth_ledger",
             "auth_failures",
             Features.Auth.FeatureGateStore.Collection,
             Features.Auth.AuthPageStore.Collection,
