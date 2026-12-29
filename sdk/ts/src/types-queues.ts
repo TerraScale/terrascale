@@ -121,6 +121,160 @@ export interface QueueDeletedResponse {
   readonly deletedMessages: number;
 }
 
+export type QueueMetricsRange = '1h' | '24h' | '7d' | '30d';
+
+export type ProjectQueueSort = 'problems' | 'depth' | 'throughput' | 'failures' | 'name';
+
+export interface QueuePercentiles {
+  readonly p50Ms?: number | null;
+  readonly p95Ms?: number | null;
+  readonly p99Ms?: number | null;
+  readonly samples: number;
+}
+
+export interface QueueMetricTotals {
+  readonly sent: number;
+  readonly received: number;
+  readonly acknowledged: number;
+  readonly retried: number;
+  readonly leasesExpired: number;
+  readonly deadLettered: number;
+  readonly replayed: number;
+  readonly purged: number;
+  readonly bytesSent: number;
+  readonly waitMs: QueuePercentiles;
+  readonly processMs: QueuePercentiles;
+}
+
+export interface QueueMetricsSeriesPoint {
+  readonly bucketStart: string;
+  readonly sent: number;
+  readonly received: number;
+  readonly acknowledged: number;
+  readonly retried: number;
+  readonly leasesExpired: number;
+  readonly deadLettered: number;
+  readonly replayed: number;
+  readonly purged: number;
+  readonly bytesSent: number;
+  readonly ready: number;
+  readonly delayed: number;
+  readonly inFlight: number;
+  readonly dead: number;
+  readonly oldestReadyAgeMs?: number | null;
+  readonly lastReceivedAt?: string | null;
+  readonly waitMs: QueuePercentiles;
+  readonly processMs: QueuePercentiles;
+}
+
+export interface QueueRankingItem {
+  readonly database: string;
+  readonly name: string;
+  readonly sent: number;
+  readonly acknowledged: number;
+  readonly retried: number;
+  readonly leasesExpired: number;
+  readonly deadLettered: number;
+  readonly bytesSent: number;
+  readonly waitP95Ms?: number | null;
+  readonly processP95Ms?: number | null;
+  readonly ready: number;
+  readonly dead: number;
+}
+
+export interface ProjectQueueEntry {
+  readonly database: string;
+  readonly name: string;
+  readonly ready: number;
+  readonly delayed: number;
+  readonly inFlight: number;
+  readonly dead: number;
+  readonly oldestReadyAgeMs?: number | null;
+  readonly lastReceivedAt?: string | null;
+  readonly sent24h: number;
+  readonly received24h: number;
+  readonly acknowledged24h: number;
+  readonly retried24h: number;
+  readonly leasesExpired24h: number;
+  readonly deadLettered24h: number;
+  readonly replayed24h: number;
+  readonly purged24h: number;
+  readonly bytesSent24h: number;
+  readonly waitP95Ms?: number | null;
+  readonly processP95Ms?: number | null;
+  readonly observedAt: string;
+  readonly sentHourly24h?: readonly number[] | null;
+}
+
+export interface ProjectQueueOther {
+  readonly sent24h: number;
+  readonly acknowledged24h: number;
+  readonly deadLettered24h: number;
+  readonly ready: number;
+  readonly delayed: number;
+  readonly inFlight: number;
+  readonly dead: number;
+}
+
+export interface QueueMetricsCoverage {
+  readonly since?: string | null;
+  readonly bucketsObserved?: number;
+  readonly bucketsExpected?: number;
+}
+
+export interface ProjectQueuesResponse {
+  readonly projectId: string;
+  readonly queues: readonly ProjectQueueEntry[];
+  readonly nextCursor?: string | null;
+  readonly observedAt?: string | null;
+  readonly coverage?: QueueMetricsCoverage | null;
+  readonly other?: ProjectQueueOther | null;
+}
+
+export interface ProjectQueueMetricsResponse {
+  readonly projectId: string;
+  readonly range: string;
+  readonly database?: string | null;
+  readonly observedAt?: string | null;
+  readonly totals: QueueMetricTotals;
+  readonly previousTotals: QueueMetricTotals;
+  readonly series: readonly QueueMetricsSeriesPoint[];
+  readonly topByVolume: readonly QueueRankingItem[];
+  readonly topByFailures: readonly QueueRankingItem[];
+  readonly topByWaitingTime: readonly QueueRankingItem[];
+  readonly coverage?: QueueMetricsCoverage | null;
+}
+
+export interface QueueMetricsResponse {
+  readonly projectId: string;
+  readonly database: string;
+  readonly queue: string;
+  readonly range: string;
+  readonly observedAt?: string | null;
+  readonly totals: QueueMetricTotals;
+  readonly previousTotals: QueueMetricTotals;
+  readonly series: readonly QueueMetricsSeriesPoint[];
+  readonly coverage?: QueueMetricsCoverage | null;
+}
+
+export interface QueueErrorGroup {
+  readonly signature: string;
+  readonly count: number;
+  readonly firstSeenAt: string;
+  readonly lastSeenAt: string;
+  readonly exampleMessageId: string;
+  readonly exampleError?: string | null;
+}
+
+export interface QueueErrorsResponse {
+  readonly projectId: string;
+  readonly database: string;
+  readonly queue: string;
+  readonly scanned: number;
+  readonly truncated: boolean;
+  readonly groups: readonly QueueErrorGroup[];
+}
+
 export interface ChannelStats {
   readonly name: string;
   readonly subscribers: number;

@@ -73,8 +73,8 @@ class DatabaseClient:
     def collection(self, name: str) -> CollectionHandle:
         return CollectionHandle(self._transport, self.project_id or None, self.name, name)
 
-    def queue(self, name: str) -> QueueHandle:
-        return QueueHandle(self._transport, self._queues_path, name)
+    def queue(self, name: str, *, auto_batch: bool | None = None) -> QueueHandle:
+        return QueueHandle(self._transport, self._queues_path, name, auto_batch=auto_batch)
 
     def list_queues(
         self,
@@ -158,8 +158,8 @@ class AsyncDatabaseClient:
     def collection(self, name: str) -> AsyncCollectionHandle:
         return AsyncCollectionHandle(self._transport, self.project_id or None, self.name, name)
 
-    def queue(self, name: str) -> AsyncQueueHandle:
-        return AsyncQueueHandle(self._transport, self._queues_path, name)
+    def queue(self, name: str, *, auto_batch: bool | None = None) -> AsyncQueueHandle:
+        return AsyncQueueHandle(self._transport, self._queues_path, name, auto_batch=auto_batch)
 
     async def list_queues(
         self,

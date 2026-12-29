@@ -29,6 +29,8 @@ RECEIVE_TIMEOUT_MARGIN_SECONDS = 10.0
 
 QUEUE_MESSAGE_STATES: frozenset[str] = frozenset({"ready", "delayed", "in_flight", "dead"})
 QUEUE_PURGE_STATES: frozenset[str] = frozenset({"ready", "delayed", "dead"})
+QUEUE_METRICS_RANGES: frozenset[str] = frozenset({"1h", "24h", "7d", "30d"})
+PROJECT_QUEUE_SORTS: frozenset[str] = frozenset({"problems", "depth", "throughput", "failures", "name"})
 
 _RESOURCE_NAME_RE = re.compile(r"^[A-Za-z0-9_:-]{1,96}$")
 
@@ -160,6 +162,11 @@ def build_send_payload(
     return payload
 
 
+def _first_present(mapping: Mapping[str, Any], primary: str, fallback: str) -> Any:
+    value = mapping.get(primary)
+    return value if value is not None else mapping.get(fallback)
+
+
 def extract_send_item(item: QueueSendItem | Mapping[str, Any]) -> bytes:
     if isinstance(item, QueueSendItem):
         return encode_send_payload_bytes(
@@ -174,12 +181,26 @@ def extract_send_item(item: QueueSendItem | Mapping[str, Any]) -> bytes:
             raise _invalid("Each queue batch message must include a 'body' field.")
         return encode_send_payload_bytes(
             item["body"],
-            delay_ms=item.get("delay_ms", item.get("delayMs")),
-            deliver_at=item.get("deliver_at", item.get("deliverAt")),
-            deduplication_id=item.get("deduplication_id", item.get("deduplicationId")),
+            delay_ms=_first_present(item, "delay_ms", "delayMs"),
+            deliver_at=_first_present(item, "deliver_at", "deliverAt"),
+            deduplication_id=_first_present(item, "deduplication_id", "deduplicationId"),
             group=item.get("group"),
         )
     raise _invalid("Each queue batch message must be a QueueSendItem or mapping with a 'body' key.")
+
+
+_SAFE_ASCII_RE = re.compile(r'^[A-Za-z0-9_.:-]+$')
+
+
+def encode_ack_single_bytes(msg_id: str, msg_lease: str) -> bytes:
+    if _SAFE_ASCII_RE.match(msg_id) and _SAFE_ASCII_RE.match(msg_lease):
+        return f'{{"id":"{msg_id}","lease":"{msg_lease}"}}'.encode("ascii")
+    return json.dumps({"id": msg_id, "lease": msg_lease}, separators=(",", ":"), ensure_ascii=False).encode("utf-8")
+
+
+def encode_ack_pairs_bytes(pairs: Sequence[tuple[str, str]]) -> bytes:
+    parts = [encode_ack_single_bytes(msg_id, msg_lease) for msg_id, msg_lease in pairs]
+    return b'{"messages":[' + b",".join(parts) + b"]}"
 
 
 def build_config_payload(max_attempts: int | None, visibility_seconds: int | None) -> dict[str, Any]:

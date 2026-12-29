@@ -60,8 +60,13 @@ export function utf8Length(text: string): number {
     } else if (code < 0x800) {
       bytes += 2;
     } else if (code >= 0xd800 && code <= 0xdbff && index + 1 < length) {
-      bytes += 4;
-      index++;
+      const next = text.charCodeAt(index + 1);
+      if (next >= 0xdc00 && next <= 0xdfff) {
+        bytes += 4;
+        index++;
+      } else {
+        bytes += 3;
+      }
     } else {
       bytes += 3;
     }
@@ -84,7 +89,7 @@ const MAX_UTF8_FAST_CHARS = Math.floor(MAX_QUEUE_BODY_BYTES / 3);
 export function jsonStringLiteral(value: string): string {
   for (let i = 0; i < value.length; i++) {
     const code = value.charCodeAt(i);
-    if (code < 0x20 || code === 34 || code === 92) {
+    if (code < 0x20 || code === 34 || code === 92 || (code >= 0xd800 && code <= 0xdfff)) {
       return JSON.stringify(value);
     }
   }

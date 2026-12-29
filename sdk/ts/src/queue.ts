@@ -14,6 +14,12 @@ import {
   serializeSendPayload,
   withSuffix,
 } from './queue-payload.js';
+import {
+  canAutoBatchOptions,
+  closedQueueResult,
+  getDefaultQueueAutoBatch,
+  getQueueBatcher,
+} from './queue-batcher.js';
 import { consumeQueue, type QueueConsumeOptions, type QueueConsumeSummary, type QueueHandler } from './queue-consume.js';
 import { fail, ok, type SdkResult } from './result.js';
 import type {
@@ -22,10 +28,13 @@ import type {
   QueueConfiguration,
   QueueDeletedResponse,
   QueueDelivery,
+  QueueErrorsResponse,
   QueueLeaseRef,
   QueueMessageInfo,
   QueueMessagesResponse,
   QueueMessageState,
+  QueueMetricsRange,
+  QueueMetricsResponse,
   QueueMutation,
   QueuePurgeResponse,
   QueuePurgeState,
@@ -35,6 +44,14 @@ import type {
   QueueSent,
   QueueStats,
 } from './types-queues.js';
+
+export interface NativeQueueOptions {
+  readonly autoBatch?: boolean;
+}
+
+export interface QueueMetricsOptions extends RequestOptions {
+  readonly range?: QueueMetricsRange;
+}
 
 export interface QueueSendRequestOptions extends QueueSendOptions, RequestOptions {}
 
@@ -77,6 +94,7 @@ export interface QueueMessage<T = unknown> extends QueueDelivery<T> {
 const RECEIVE_TIMEOUT_MARGIN_MS = 10_000;
 const MESSAGE_STATES = new Set<string>(['ready', 'delayed', 'in_flight', 'dead']);
 const PURGE_STATES = new Set<string>(['ready', 'delayed', 'dead']);
+const METRIC_RANGES = new Set<string>(['1h', '24h', '7d', '30d']);
 const EMPTY_RECEIVE_BODY = '{}';
 
 class BoundQueueMessage<T> implements QueueMessage<T> {
@@ -126,10 +144,12 @@ export class NativeQueueHandle<T = unknown> {
   readonly #ackBatchPath: RequestPath;
   readonly #retryPath: RequestPath;
   readonly #extendPath: RequestPath;
+  readonly #autoBatch: boolean;
 
-  constructor(transport: Transport, queuesPath: RequestPath, name: string) {
+  constructor(transport: Transport, queuesPath: RequestPath, name: string, options?: NativeQueueOptions) {
     this.#transport = transport;
     this.name = name;
+    this.#autoBatch = options?.autoBatch ?? getDefaultQueueAutoBatch(transport);
     const base = resourcePath(queuesPath, 'queue', name);
     this.#path = base;
     this.#sendPath = withSuffix(base, '/send');
@@ -153,6 +173,13 @@ export class NativeQueueHandle<T = unknown> {
     const serialized = serializeSendPayload(body, options);
     if (!serialized.ok) {
       return Promise.resolve(serialized);
+    }
+    if (this.#autoBatch && typeof this.#path === 'string' && canAutoBatchOptions(options)) {
+      const batcher = getQueueBatcher(this.#transport, this.#path, this.#sendPath, this.#batchPath, this.#ackPath, this.#ackBatchPath);
+      if (batcher === null) {
+        return closedQueueResult<QueueSent>();
+      }
+      return batcher.enqueueSend(serialized.data.json, serialized.data.idempotent, options?.signal);
     }
     return this.#transport.fastPostJson<QueueSent>(this.#sendPath, serialized.data.json, serialized.data.idempotent, options);
   }
@@ -275,6 +302,13 @@ export class NativeQueueHandle<T = unknown> {
       return Promise.resolve(fail(invalid('A queue message id and lease are required.')));
     }
     const json = `{"id":${jsonStringLiteral(message.id)},"lease":${jsonStringLiteral(message.lease)}}`;
+    if (this.#autoBatch && typeof this.#path === 'string' && canAutoBatchOptions(options)) {
+      const batcher = getQueueBatcher(this.#transport, this.#path, this.#sendPath, this.#batchPath, this.#ackPath, this.#ackBatchPath);
+      if (batcher === null) {
+        return closedQueueResult<QueueMutation>();
+      }
+      return batcher.enqueueAck(message.id, message.lease, json, options?.signal);
+    }
     return this.#transport.fastPostJson<QueueMutation>(this.#ackPath, json, false, options);
   }
 
@@ -376,7 +410,7 @@ export class NativeQueueHandle<T = unknown> {
       query: {
         state,
         ...(options?.limit === undefined ? {} : { limit: String(options.limit) }),
-        ...(options?.cursor === undefined ? {} : { cursor: options.cursor }),
+        ...(options?.cursor === undefined || options.cursor === '' ? {} : { cursor: options.cursor }),
       },
       options,
     });
@@ -395,21 +429,38 @@ export class NativeQueueHandle<T = unknown> {
 
   replay(request: string | QueueReplayRequest, options?: RequestOptions): Promise<SdkResult<QueueReplayResponse>> {
     const body: QueueReplayRequest = typeof request === 'string' ? { id: request } : request;
-    if ('id' in body) {
-      if (body.id === '') {
+    const hasId = 'id' in body && body.id !== undefined;
+    const hasIds = 'ids' in body && body.ids !== undefined;
+    const hasAll = 'all' in body && body.all === true;
+    const modes = (hasId ? 1 : 0) + (hasIds ? 1 : 0) + (hasAll ? 1 : 0);
+    if (modes !== 1) {
+      return Promise.resolve(fail(invalid('Supply exactly one of id, ids or all: true.')));
+    }
+    let payload: QueueReplayRequest;
+    if (hasId) {
+      const id = (body as { readonly id: string }).id;
+      if (typeof id !== 'string' || id === '') {
         return Promise.resolve(fail(invalid('Message id must not be empty.')));
       }
-    } else if ('ids' in body) {
-      if (body.ids.length === 0 || body.ids.length > MAX_QUEUE_REPLAY_IDS) {
+      payload = { id };
+    } else if (hasIds) {
+      const ids = (body as { readonly ids: readonly string[] }).ids;
+      if (!Array.isArray(ids) || ids.length === 0 || ids.length > MAX_QUEUE_REPLAY_IDS) {
         return Promise.resolve(fail(invalid(`ids must contain 1 to ${MAX_QUEUE_REPLAY_IDS} message IDs.`)));
       }
-    } else if (body.all !== true) {
-      return Promise.resolve(fail(invalid('Supply exactly one of id, ids or all: true.')));
+      for (let i = 0; i < ids.length; i++) {
+        if (typeof ids[i] !== 'string' || ids[i] === '') {
+          return Promise.resolve(fail(invalid('Each message id in ids must be a non-empty string.')));
+        }
+      }
+      payload = { ids };
+    } else {
+      payload = { all: true };
     }
     return this.#transport.json<QueueReplayResponse>({
       method: 'POST',
       path: withSuffix(this.#path, '/replay'),
-      json: body,
+      json: payload,
       options,
     });
   }
@@ -422,6 +473,27 @@ export class NativeQueueHandle<T = unknown> {
       method: 'POST',
       path: withSuffix(this.#path, '/purge'),
       json: { state },
+      options,
+    });
+  }
+
+  metrics(options?: QueueMetricsOptions): Promise<SdkResult<QueueMetricsResponse>> {
+    const range = options?.range;
+    if (range !== undefined && !METRIC_RANGES.has(range)) {
+      return Promise.resolve(fail(invalid('range must be one of 1h, 24h, 7d or 30d.')));
+    }
+    return this.#transport.json<QueueMetricsResponse>({
+      method: 'GET',
+      path: withSuffix(this.#path, '/metrics'),
+      query: range === undefined ? undefined : { range },
+      options,
+    });
+  }
+
+  errors(options?: RequestOptions): Promise<SdkResult<QueueErrorsResponse>> {
+    return this.#transport.json<QueueErrorsResponse>({
+      method: 'GET',
+      path: withSuffix(this.#path, '/errors'),
       options,
     });
   }

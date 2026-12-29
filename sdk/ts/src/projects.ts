@@ -24,11 +24,13 @@ import {
   type RemoveMemberOptions,
 } from './projects-team.js';
 import { ProjectTransfersClient } from './project-transfers.js';
+import { intInRange, invalid } from './queue-payload.js';
 import { subscribeTo, type CollectionSubscription, type SubscribeOptions } from './realtime.js';
 import { TenancyClient } from './tenancy.js';
 import { WebhooksClient } from './webhooks.js';
-import type { SdkResult } from './result.js';
+import { fail, type SdkResult } from './result.js';
 import type { ApiKeyInfo, CreatedApiKeyResponse, DatabaseInfo, DeletedResponse, ProjectInfo } from './types.js';
+import type { ProjectQueueMetricsResponse, ProjectQueueSort, ProjectQueuesResponse, QueueMetricsRange } from './types-queues.js';
 import type {
   ApiKeyTenants,
   CurrentKeyInfo,
@@ -52,6 +54,22 @@ export interface CreateDatabaseOptions extends RequestOptions {
 }
 
 export type ProjectSubscribeOptions = Omit<SubscribeOptions, 'afterSeq' | 'lastEventId'>;
+
+export interface ProjectQueuesOptions extends RequestOptions {
+  readonly limit?: number;
+  readonly cursor?: string;
+  readonly database?: string;
+  readonly search?: string;
+  readonly sort?: ProjectQueueSort;
+}
+
+export interface ProjectQueueMetricsOptions extends RequestOptions {
+  readonly range?: QueueMetricsRange;
+  readonly database?: string;
+}
+
+const PROJECT_QUEUE_SORTS = new Set<string>(['problems', 'depth', 'throughput', 'failures', 'name']);
+const QUEUE_METRIC_RANGES = new Set<string>(['1h', '24h', '7d', '30d']);
 
 export class ProjectsClient {
   readonly #transport: Transport;
@@ -248,6 +266,43 @@ export class ProjectsClient {
 
   listAuditLogs(projectId: string, options?: ListAuditLogsOptions): Promise<SdkResult<Page<AuditLogEntry>>> {
     return listAuditLogs(this.#transport, projectId, options);
+  }
+
+  listQueues(projectId: string, options?: ProjectQueuesOptions): Promise<SdkResult<ProjectQueuesResponse>> {
+    const problem = intInRange('limit', options?.limit, 1, 100);
+    if (problem !== null) {
+      return Promise.resolve(fail(problem));
+    }
+    if (options?.sort !== undefined && !PROJECT_QUEUE_SORTS.has(options.sort)) {
+      return Promise.resolve(fail(invalid('sort must be one of problems, depth, throughput, failures or name.')));
+    }
+    return this.#transport.json<ProjectQueuesResponse>({
+      method: 'GET',
+      path: pathOf('projects', projectId, 'queues'),
+      query: {
+        ...(options?.limit === undefined ? {} : { limit: String(options.limit) }),
+        ...(options?.cursor === undefined || options.cursor === '' ? {} : { cursor: options.cursor }),
+        ...(options?.database === undefined || options.database === '' ? {} : { database: options.database }),
+        ...(options?.search === undefined || options.search === '' ? {} : { search: options.search }),
+        ...(options?.sort === undefined ? {} : { sort: options.sort }),
+      },
+      options,
+    });
+  }
+
+  queueMetrics(projectId: string, options?: ProjectQueueMetricsOptions): Promise<SdkResult<ProjectQueueMetricsResponse>> {
+    if (options?.range !== undefined && !QUEUE_METRIC_RANGES.has(options.range)) {
+      return Promise.resolve(fail(invalid('range must be one of 1h, 24h, 7d or 30d.')));
+    }
+    return this.#transport.json<ProjectQueueMetricsResponse>({
+      method: 'GET',
+      path: pathOf('projects', projectId, 'queue-metrics'),
+      query: {
+        ...(options?.range === undefined ? {} : { range: options.range }),
+        ...(options?.database === undefined || options.database === '' ? {} : { database: options.database }),
+      },
+      options,
+    });
   }
 
   db(projectId: string, database: string): DatabaseClient {

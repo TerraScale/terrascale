@@ -26,7 +26,8 @@ import {
 import { TransactionBuilder, type TransactionOptions } from './transaction.js';
 import { ChannelHandle } from './channel.js';
 import { RealtimeChannels, type RealtimeOptions } from './channel-socket.js';
-import { NativeQueueHandle, type QueueListOptions } from './queue.js';
+import { NativeQueueHandle, type NativeQueueOptions, type QueueListOptions } from './queue.js';
+import { intInRange } from './queue-payload.js';
 import type { ChannelStats, QueueList } from './types-queues.js';
 import type {
   BackupDeletedResponse,
@@ -390,17 +391,21 @@ export class DatabaseClient {
     }
   }
 
-  queue<T = unknown>(name: string): NativeQueueHandle<T> {
-    return new NativeQueueHandle<T>(this.#transport, this.#queuesPath, name);
+  queue<T = unknown>(name: string, options?: NativeQueueOptions): NativeQueueHandle<T> {
+    return new NativeQueueHandle<T>(this.#transport, this.#queuesPath, name, options);
   }
 
   listQueues(options?: QueueListOptions): Promise<SdkResult<QueueList>> {
+    const problem = intInRange('limit', options?.limit, 1, 100);
+    if (problem !== null) {
+      return Promise.resolve(fail(problem));
+    }
     return this.#transport.json<QueueList>({
       method: 'GET',
       path: this.#queuesPath,
       query: {
         ...(options?.limit === undefined ? {} : { limit: String(options.limit) }),
-        ...(options?.cursor === undefined ? {} : { cursor: options.cursor }),
+        ...(options?.cursor === undefined || options.cursor === '' ? {} : { cursor: options.cursor }),
       },
       options,
     });
