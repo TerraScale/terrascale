@@ -9,7 +9,7 @@
     <EnableTrimAnalyzer>true</EnableTrimAnalyzer>
     <EnableAotAnalyzer>true</EnableAotAnalyzer>
     <PackageId>TerraScale</PackageId>
-    <Version>0.3.0</Version>
+    <Version>0.4.0</Version>
     <Authors>TerraScale</Authors>
     <Company>TerraScale</Company>
     <Product>TerraScale</Product>
@@ -23,7 +23,15 @@
     <PublishRepositoryUrl>true</PublishRepositoryUrl>
     <EmbedUntrackedSources>true</EmbedUntrackedSources>
     <PackageProjectUrl>https://terrascale.tech/docs/sdk-dotnet</PackageProjectUrl>
-    <PackageReleaseNotes>Changes for every release: https://github.com/TerraScale/terrascale/commits/main/sdk/dotnet</PackageReleaseNotes>
+    <PackageReleaseNotes>New in 0.4.0:
+- Delete a tenant that has no databases with DeleteTenantAsync. There is no way back. A tenant that still has databases answers with a Conflict that names them in Databases.
+- One bulk insert or transaction can hold up to 10,000 operations and 32 MiB. MaxBulkInsertDocuments is now 10,000, so code that splits by it sends larger requests after a rebuild. A self-hosted server from before 28 December 2026 still accepts at most 250.
+- A large write that takes too long answers transaction_timeout, which is never retried by itself.
+- Read and set the description of a collection.
+No code from 0.3.0 has to change.
+Functions: client.Functions does not work on terrascale.tech yet. Its calls answer 404 not_found until functions are switched on there.
+
+All changes: https://github.com/TerraScale/terrascale/commits/main/sdk/dotnet</PackageReleaseNotes>
     <PackageRequireLicenseAcceptance>false</PackageRequireLicenseAcceptance>
     <PackageTags>terrascale;database;baas;sdk;aot;wasm</PackageTags>
     <IncludeSymbols>true</IncludeSymbols>

@@ -8,7 +8,7 @@
     <IsPackable>true</IsPackable>
     <ToolCommandName>ts</ToolCommandName>
     <PackageId>TerraScale.Cli</PackageId>
-    <Version>0.3.0</Version>
+    <Version>0.4.0</Version>
     <Authors>TerraScale</Authors>
     <Company>TerraScale</Company>
     <Product>TerraScale</Product>
@@ -20,7 +20,11 @@
     <RepositoryType>git</RepositoryType>
     <PublishRepositoryUrl>true</PublishRepositoryUrl>
     <PackageProjectUrl>https://terrascale.tech/docs/apps</PackageProjectUrl>
-    <PackageReleaseNotes>Changes for every release: https://github.com/TerraScale/terrascale/commits/main/tools/TerraScale.Cli</PackageReleaseNotes>
+    <PackageReleaseNotes>New in 0.4.0:
+- Generated TypeScript types import from terrascale, the new name of the TypeScript SDK. If your project still has @terrascale/sdk, install the SDK under its new name before you generate types again.
+- Schema files keep the description of a collection, and a comparison reports a changed description.
+
+All changes: https://github.com/TerraScale/terrascale/commits/main/tools/TerraScale.Cli</PackageReleaseNotes>
     <PackageRequireLicenseAcceptance>false</PackageRequireLicenseAcceptance>
     <PackageTags>terrascale;cli;dotnet-tool;webassembly;wasm;apps;database</PackageTags>
     <RollForward>Major</RollForward>

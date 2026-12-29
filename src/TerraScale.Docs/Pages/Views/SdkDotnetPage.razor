@@ -2,7 +2,7 @@
 <h1>.NET SDK</h1>
 <SdkHeaderCard Language=".NET"
                PackageName="TerraScale"
-               Version="0.3.0"
+               Version="0.4.0"
                RuntimeRequirement=".NET 10 / 11 · C# 15 · Native AOT"
                IconSrc="@StaticAssets["assets/language-icons/dotnet.svg"]"
                Description="Use the .NET 11 SDK to build apps targeting .NET 10 or 11."
@@ -24,9 +24,9 @@
 <p>With the .NET 11 SDK, projects targeting <code>net11.0</code> use C# 15 by default. For <code>net10.0</code>, add <code>&lt;LangVersion&gt;15.0&lt;/LangVersion&gt;</code> inside a <code>PropertyGroup</code> in your project file to enable union types.</p>
 <DocsCodeGroup Id="sdk-dotnet-cg-install" AriaLabel="Install .NET SDK" Tabs="@InstallTabs" />
 <p>Install the package from <a href="https://www.nuget.org/packages/TerraScale">NuGet</a>. The package bundles <code>TerraScale.Generators</code> under <code>analyzers/dotnet/cs</code> with symbols packed as a <code>.snupkg</code>.</p>
-<p>For watched queries and database-confirmed writes, choose <strong>Source package</strong>. Use a clean checkout at <code>../terrascale</code> next to your app. The package version includes the Git revision so NuGet can distinguish builds. If you change the source locally, use a new version for each build.</p>
+<p>To use changes that are not released yet, choose <strong>Source package</strong>. Use a clean checkout at <code>../terrascale</code> next to your app. The package version includes the Git revision so NuGet can distinguish builds. If you change the source locally, use a new version for each build.</p>
 <ApiParameterTable Caption=".NET SDK package summary" Headers="@PropertyHeaders">
-    <tr><td>Package</td><td><code>TerraScale</code> (MIT, version <span class="tabular-nums">0.3.0</span>)</td></tr>
+    <tr><td>Package</td><td><code>TerraScale</code> (MIT, version <span class="tabular-nums">0.4.0</span>)</td></tr>
     <tr><td>Runtime</td><td>.NET 10 / .NET 11 · C# 15</td></tr>
     <tr><td>Code generation</td><td><code>TerraScale.Generators</code> generates <code>Utf8JsonReader</code> and <code>Utf8JsonWriter</code> codecs for your documents at compile time</td></tr>
     <tr><td>Native AOT</td><td><code>PublishAot=true</code> and <code>PublishTrimmed=true</code> with zero reflection by default</td></tr>
@@ -435,7 +435,6 @@
 <p>A query exceeding <code>MaxEventBytes</code> receives a per-query <code>event_too_large</code> error while keeping its last rows and leaving the session and all other queries live; it recovers with a full reset once its result fits again. Other live shapes on the same session: <code>live.Document&lt;T&gt;</code>, <code>live.Search&lt;T&gt;</code> and <code>live.Aggregate</code>. Dispose both <code>LiveQuery&lt;T&gt;</code> (<code>using</code>) and <code>LiveClient</code> (<code>await using</code>).</p>
 
 <DocsHeadingAnchor Level="3" Id="watch-queries" Text="Watch a query" />
-<p>Follow the <a href="#install">Source package instructions</a> to use <code>WatchAsync</code>. The 0.1.0 release predates this API.</p>
 <p>End any <code>Query()</code> chain with <code>WatchAsync()</code> to receive its results as an <code>IAsyncEnumerable</code> of ordered snapshots. Typed queries yield <code>LiveResult&lt;T&gt;</code> and untyped queries yield <code>LiveResult</code>. Each snapshot carries <code>Items</code> in query order, <code>ById</code>, <code>Total</code>, <code>Status</code>, <code>Watermark</code> and <code>Error</code>. Updates are pushed over <DocsLink Href="/docs/realtime#terrascale-live">TerraScale Live</DocsLink>, never polled. To share one stream between several queries, pass each query to <code>live.Watch(query)</code> on a <code>LiveClient</code> and read <code>SnapshotsAsync()</code>:</p>
 <CodeSnippet Language="C#" Title="Watch queries as snapshot streams" Code="@SdkDotnetSnippets.WatchQueries" Id="sdk-dotnet-code-watch-queries" />
 <ul>
