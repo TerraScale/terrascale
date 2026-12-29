@@ -4,6 +4,7 @@
     <a href="#sdk-examples">SDK examples</a>
     <a href="#send-messages">Send messages</a>
     <a href="#safe-consumers">Safe consumers</a>
+    <a href="#handle-exactly-once">Exactly once</a>
     <a href="#enqueue-in-a-transaction">Enqueue in a transaction</a>
     <a href="#route-table">Route table</a>
     <a href="#limits-and-errors">Limits and errors</a>
@@ -38,7 +39,7 @@
     <li><strong>Attempts and leases.</strong> Sending to a new queue name creates it with <code>maxAttempts: 5</code> and <code>visibilitySeconds: 30</code>. Configure <code>maxAttempts</code> from 1 to 100 and <code>visibilitySeconds</code> from 1 to 3,600.</li>
     <li><strong>Dead letters.</strong> When a message uses up all attempts without an acknowledgement, it moves to the <code>dead</code> state with <code>deadReason: "max_attempts"</code> and its <code>lastError</code> text (up to 2,000 characters).</li>
     <li><strong>Single owner per database.</strong> One server owns a database's queues and delivers from its own database file. Other servers forward queue calls to that owner. If no owner is reachable, queue requests return <code>503 queue_owner_unavailable</code> so two regions cannot deliver the same message at once. If that server stays down, the queue waits for it. In a database with <DocsLink Href="/docs/consistency#strong">strong consistency</DocsLink>, another server takes over.</li>
-    <li><strong>Backups include queues.</strong> Database backups and restores keep queue state at the snapshot time. Restoring an older backup can cause previously completed messages to be delivered again. Database exports include collections only.</li>
+    <li><strong>Backups include queues.</strong> Database backups and restores keep queue state at the snapshot time. Restoring an older backup can cause previously completed messages to be delivered again. Database exports include collections only unless you pass <code>includeQueues=true</code>.</li>
 </ul>
 
 <p>For live query results on screen, use <DocsLink Href="/docs/realtime#terrascale-live">TerraScale Live</DocsLink>. For an ordered log of document writes, use <DocsLink Href="/docs/realtime#raw-change-streams">raw change streams</DocsLink>.</p>
@@ -94,6 +95,10 @@
     <li><strong>Never acknowledge failures.</strong> Catch handler errors and call <code>retry</code> with short diagnostic text (truncated to 2,000 characters) so it appears in <code>lastError</code> if the message reaches <code>maxAttempts</code>.</li>
 </ol>
 <CodeSnippet Title="Idempotent handler keyed on message.id" Language="TypeScript" Code="@QueuesSnippets.IdempotentHandler" Id="queues-code-idempotent" />
+
+<DocsHeadingAnchor Level="2" Id="handle-exactly-once" Text="Handle a message exactly once" />
+<p>Delivery is at least once, so a crash between a database write and a separate <code>ack</code> repeats the write. Add an <code>Ack</code> operation to the same transaction as your document writes and follow-up <code>Enqueue</code> calls. All of them commit together or roll back together. If the lease has expired or another worker already took or acknowledged the message, the whole transaction fails with <code>409 lease_lost</code> and writes nothing.</p>
+<DocsCodeGroup Id="queues-cg-tx-ack" AriaLabel="Handle a message exactly once in each SDK" Tabs="@QueuesSnippets.AckInTransaction" />
 
 <DocsHeadingAnchor Level="3" Id="batch-acknowledge" Text="Batch acknowledge" />
 <p>When processing many messages, settle completed leases together with <code>POST .../queues/{queue}/ack/batch</code>. The request takes <code>{ "messages": [{ "id", "lease" }] }</code> with up to 250 entries and returns <code>{ "acknowledged", "lost" }</code>. Treat every ID in <code>lost</code> like a <code>409 lease_lost</code> error.</p>

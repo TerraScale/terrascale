@@ -95,6 +95,17 @@ class _BaseTransactionBuilder:
         )
         return self._push("enqueue", name, None, payload)
 
+    def ack(
+        self,
+        queue: str | QueueHandle | AsyncQueueHandle,
+        message_id: str,
+        lease: str,
+    ) -> Any:
+        name = _queue_name(queue)
+        if not message_id or not lease:
+            raise ValueError("Ack requires message_id and lease.")
+        return self._push("ack", name, message_id, {"lease": lease})
+
     def to_request(self) -> dict[str, Any]:
         return {"operations": list(self._operations)}
 

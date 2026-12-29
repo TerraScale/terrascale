@@ -19,7 +19,7 @@ public sealed class TransactionEndpoint(DatabaseAccess dbAccess, DocumentEngine 
         AuthenticateInHandler();
         Tags("Transactions");
         Summary("Run transaction");
-        Description($"Atomically applies up to {DocumentEngine.MaxTransactionOperations} Create, Update, Upsert, Delete and Enqueue operations across collections, with a body of up to 32 MiB; all succeed or none do. Enqueue takes a queue name in collection and a send request in data. A Delete with ifExists accepts a document that is not there. With returnDocuments: false the response holds the updatedAt of each written document instead of the document. With ifUpdatedAt on an Update, Upsert or Delete, the transaction is refused with 412 when that document has another version. An error names the operation that failed. Above 250 operations or a body of 2 MiB, more than 5 s of writer time rolls everything back with 422 transaction_timeout, which must not be retried unchanged. Transactions of more than 1,000 operations take a turn per processor core first; when none comes within 10 s the answer is 429 large_write_busy with Retry-After and nothing is written. Each committed transaction item counts as one database operation. A rollback counts as zero. Requires the write scope for API keys.");
+        Description($"Atomically applies up to {DocumentEngine.MaxTransactionOperations} Create, Update, Upsert, Delete, Enqueue and Ack operations across collections, with a body of up to 32 MiB; all succeed or none do. Enqueue takes a queue name in collection and a send request in data. Ack takes a queue name in collection, a message id in id and {{ lease }} in data; a lease that is no longer valid fails the whole transaction with 409 lease_lost and writes nothing. A Delete with ifExists accepts a document that is not there. With returnDocuments: false the response holds the updatedAt of each written document instead of the document. With ifUpdatedAt on an Update, Upsert or Delete, the transaction is refused with 412 when that document has another version. An error names the operation that failed. Above 250 operations or a body of 2 MiB, more than 5 s of writer time rolls everything back with 422 transaction_timeout, which must not be retried unchanged. Transactions of more than 1,000 operations take a turn per processor core first; when none comes within 10 s the answer is 429 large_write_busy with Retry-After and nothing is written. Each committed transaction item counts as one database operation. A rollback counts as zero. Requires the write scope for API keys.");
         Produces<ApiError>(StatusCodes.Status403Forbidden);
         Produces<ApiError>(StatusCodes.Status503ServiceUnavailable);
         Produces<ApiError>(StatusCodes.Status402PaymentRequired);
@@ -91,27 +91,27 @@ public sealed class TransactionEndpoint(DatabaseAccess dbAccess, DocumentEngine 
             }
         }
 
-        var hasEnqueue = request.Operations?.Any(static op => op?.Op == TransactionOpKind.Enqueue) == true;
-        if (hasEnqueue
+        var hasQueueOp = request.Operations?.Any(static op => op?.Op is TransactionOpKind.Enqueue or TransactionOpKind.Ack) == true;
+        if (hasQueueOp
             && await authority.ForwardAsync(HttpContext, db.Database, request, cancellationToken) is { } forwarded)
         {
             return forwarded;
         }
 
-        using var scope = hasEnqueue ? authority.EnterScope(db.Database.ProjectId, db.Database.Id) : default;
+        using var scope = hasQueueOp ? authority.EnterScope(db.Database.ProjectId, db.Database.Id) : default;
         using var batch = new BatchReservation(HttpContext);
         if (request.Operations is { Count: > 0 and <= DocumentEngine.MaxTransactionOperations } items && !batch.TryReserve(items.Count))
         {
             return BatchReservation.Exceeded();
         }
 
-        return await LargeWrites.InTurnAsync(await turns.EnterAsync(db.Project.Id, request.Operations?.Count ?? 0, cancellationToken), () => InTurnAsync(db, request, versions, batch, hasEnqueue, cancellationToken));
+        return await LargeWrites.InTurnAsync(await turns.EnterAsync(db.Project.Id, request.Operations?.Count ?? 0, cancellationToken), () => InTurnAsync(db, request, versions, batch, hasQueueOp, cancellationToken));
     }
 
-    private async ValueTask<IResult> InTurnAsync(AuthorizedDatabase db, TransactionRequest request, TransactionVersions? versions, BatchReservation batch, bool hasEnqueue, CancellationToken cancellationToken)
+    private async ValueTask<IResult> InTurnAsync(AuthorizedDatabase db, TransactionRequest request, TransactionVersions? versions, BatchReservation batch, bool hasQueueOp, CancellationToken cancellationToken)
     {
-        using var queueOp = hasEnqueue ? authority.EnterOperation() : new QueueOpHandle(null, string.Empty, Allowed: true);
-        if (hasEnqueue && !queueOp.Allowed)
+        using var queueOp = hasQueueOp ? authority.EnterOperation() : new QueueOpHandle(null, string.Empty, Allowed: true);
+        if (hasQueueOp && !queueOp.Allowed)
         {
             return db.Database.IsStrong ? StrongAuthority.Unavailable(HttpContext) : QueueAuthority.UnavailableWithRetry(HttpContext);
         }
@@ -130,6 +130,11 @@ public sealed class TransactionEndpoint(DatabaseAccess dbAccess, DocumentEngine 
         if (trace.Unmet is { } unmet)
         {
             return At(Preconditions.Failed(unmet), request, trace);
+        }
+
+        if (trace.QueueError is { } queueError)
+        {
+            return At(QueueEndpointSupport.Failure(queueError), request, trace);
         }
 
         return res switch
@@ -179,9 +184,13 @@ public sealed class TransactionEndpoint(DatabaseAccess dbAccess, DocumentEngine 
         {
             queues.RecordTransactionEnqueues(db.EngineKey, enqueues);
         }
+        if (trace.Acks is { Count: > 0 } acks)
+        {
+            queues.RecordTransactionAcks(db.EngineKey, acks);
+        }
         foreach (var item in resp.Results)
         {
-            if (item.Op == TransactionOpKind.Enqueue)
+            if (item.Op is TransactionOpKind.Enqueue or TransactionOpKind.Ack)
             {
                 queues.Notify(db.EngineKey, item.Collection);
             }

@@ -173,6 +173,14 @@ pub fn Transaction.enqueue<V: std.Json>(
     t.operations.push(Operation { op: .Enqueue, collection: name, data: payload })
 }
 
+pub fn Transaction.ack(mut t: Transaction, queue: str, id: str, lease: str) fails { Error } {
+    let name = checked_queue_name(queue)?
+    let msg_id = checked_id(id)?
+    if lease.len() == 0 { fail invalid("validation_error", "Ack requires a lease.") }
+    let payload = "{\"lease\":${std.json.encode(lease)}}"
+    t.operations.push(Operation { op: .Ack, collection: name, id: msg_id, data: payload })
+}
+
 pub fn Transaction.commit(move t: Transaction) -> Vec<TransactionResult> needs { Api } fails { Error } {
     if t.operations.len() == 0 { fail invalid("validation_error", "A transaction needs at least one operation.") }
     let body = encode_transaction_body(t.operations, t.return_documents)

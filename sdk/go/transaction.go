@@ -241,3 +241,19 @@ func invalidReceiptError() *SdkError {
 	err.OutcomeUnknown = true
 	return err
 }
+
+func (b *TransactionBuilder) Ack(queue, id, lease string) *TransactionBuilder {
+	if err := checkResourceName("Queue", queue); err != nil {
+		return b.reject(err)
+	}
+	if id == "" || lease == "" {
+		return b.reject(invalidRequestError("Ack requires id and lease.", nil))
+	}
+	data, err := marshalJSON(struct {
+		Lease string `json:"lease"`
+	}{Lease: lease})
+	if err != nil {
+		return b.reject(err)
+	}
+	return b.push(TxAck, queue, id, json.RawMessage(data))
+}

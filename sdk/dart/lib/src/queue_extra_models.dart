@@ -594,7 +594,8 @@ enum TransactionOpKind {
   update('Update'),
   upsert('Upsert'),
   delete('Delete'),
-  enqueue('Enqueue');
+  enqueue('Enqueue'),
+  ack('Ack');
 
   const TransactionOpKind(this.wireValue);
 
@@ -630,6 +631,19 @@ final class TransactionOperation {
       op: TransactionOpKind.enqueue,
       collection: queue,
       data: payload,
+    );
+  }
+
+  factory TransactionOperation.ack({
+    required String queue,
+    required String id,
+    required String lease,
+  }) {
+    return TransactionOperation(
+      op: TransactionOpKind.ack,
+      collection: queue,
+      id: id,
+      data: <String, Object?>{'lease': lease},
     );
   }
 

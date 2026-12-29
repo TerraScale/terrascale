@@ -97,6 +97,16 @@ impl TransactionBuilder {
         }
     }
 
+    pub fn ack(self, queue: &str, id: &str, lease: &str) -> Self {
+        if let Err(error) = check_resource_name("Queue", queue) {
+            return self.reject(error);
+        }
+        if id.is_empty() || lease.is_empty() {
+            return self.reject(SdkError::validation_error("Ack requires id and lease."));
+        }
+        self.push(TransactionOpKind::Ack, queue, Some(id), Some(serde_json::json!({ "lease": lease })))
+    }
+
     pub fn to_request(&self) -> TransactionRequest {
         TransactionRequest { operations: self.operations.clone() }
     }

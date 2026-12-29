@@ -24,15 +24,18 @@ snippet() {
 }
 
 queue_file() {
-  local produce consume
+  local produce consume acktx
   produce="$(snippet "$queues" "new(\"$name\", \"$name\", \"\"\"" 1)"
   consume="$(snippet "$queues" "new(\"$name\", \"$name\", \"\"\"" 2)"
+  acktx="$(snippet "$queues" "new(\"$name\", \"$name\", \"\"\"" 3)"
   [[ $name != Kotlin ]] || printf 'package docs\n\n'
-  grep -hE '^import ' <<< "$produce"$'\n'"$consume" | sort -u
+  grep -hE '^import ' <<< "$produce"$'\n'"$consume"$'\n'"$acktx" | sort -u
   sed -E -e '/^import /d' -e '/^(val|final|let) client = /,$d' <<< "$produce"
   printf '%s\n' "$queue_helpers"
   sed -nE '/^(val|final|let) client = /,$p' <<< "$produce"
   sed '/^import /d' <<< "$consume"
+  printf '}\n\n%s\n' "$acktx_header"
+  sed '/^import /d' <<< "$acktx"
   printf '}\n'
 }
 
@@ -53,6 +56,7 @@ private func fetchSessionTokenFromYourBackend() async throws -> String { "" }
 private func sendEmailOnce(id: String, body: JSONValue) async throws {}
 
 func queueExamples(projectId: String) async throws {'
+    acktx_header='func ackInTransactionExample(client: TerraScaleClient) async throws {'
     ;;
   kotlin)
     name=Kotlin
@@ -76,6 +80,7 @@ private suspend fun fetchSessionTokenFromYourBackend(): String = ""
 private suspend fun sendEmailOnce(id: String, job: EmailJob) = check(id.isNotEmpty() && job.to.isNotEmpty())
 
 suspend fun queueExamples(projectId: String) {'
+    acktx_header='suspend fun ackInTransactionExample(client: TerraScaleClient) {'
     ;;
   dart)
     name=Dart
@@ -95,6 +100,7 @@ Future<String> fetchSessionTokenFromYourBackend() async => '';
 Future<void> sendEmailOnce(String id, Object? body) async {}
 
 Future<void> queueExamples(String projectId) async {"
+    acktx_header='Future<void> ackInTransactionExample(TerraScaleClient client) async {'
     ;;
   *)
     echo "usage: .github/scripts/mobile-snippets.sh swift|kotlin|dart" >&2

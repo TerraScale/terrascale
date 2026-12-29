@@ -69,6 +69,7 @@ const (
 	TxUpsert  TransactionOpKind = "Upsert"
 	TxDelete  TransactionOpKind = "Delete"
 	TxEnqueue TransactionOpKind = "Enqueue"
+	TxAck     TransactionOpKind = "Ack"
 )
 
 type StoredDocument[T any] struct {

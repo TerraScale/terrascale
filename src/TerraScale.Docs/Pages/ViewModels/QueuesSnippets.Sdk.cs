@@ -388,4 +388,178 @@ internal static partial class QueuesSnippets
             let summary = result?
             """),
     ];
+
+    public static readonly IReadOnlyList<DocsCodeTab> AckInTransaction =
+    [
+        new("TypeScript", "TypeScript", """
+            const db = client.db("main");
+            const received = await db.queue("jobs").receive({ limit: 1 });
+            if (!received.ok) throw received.error;
+
+            const message = received.data[0];
+            if (message) {
+              const committed = await db
+                .beginTransaction()
+                .upsert("processed", message.id, { done: true })
+                .ack("jobs", message.id, message.lease)
+                .commit();
+              if (!committed.ok && committed.error.code !== "lease_lost") {
+                throw committed.error;
+              }
+            }
+            """),
+        new(".NET", "C#", """
+            var db = client.Database("main");
+            var received = await db.Queue("jobs").ReceiveAsync(new QueueReceiveOptions(Limit: 1));
+            if (received is QueueReceiveResponse { Messages: [var message] })
+            {
+                var committed = await db
+                    .Transaction()
+                    .Upsert("processed", message.Id, new System.Text.Json.Nodes.JsonObject { ["done"] = true })
+                    .Ack("jobs", message.Id, message.Lease)
+                    .CommitAsync();
+                if (committed is ApiFailure { Code: not "lease_lost" } error)
+                {
+                    Console.Error.WriteLine($"{error.StatusCode} {error.Code}: {error.Message}");
+                }
+            }
+            """),
+        new("Go", "Go", """
+            db := client.DB("main")
+            limit := 1
+            messages, err := db.Queue("jobs").Receive(ctx, &terrascale.ReceiveOptions{Limit: &limit})
+            if err != nil {
+                return err
+            }
+            if len(messages) > 0 {
+                msg := messages[0]
+                _, err = db.Transaction(ctx, func(tx *terrascale.TransactionBuilder) error {
+                    tx.Upsert("processed", msg.ID, map[string]any{"done": true}).
+                        Ack("jobs", msg.ID, msg.Lease)
+                    return nil
+                })
+                if err != nil {
+                    var sdkErr *terrascale.SdkError
+                    if !errors.As(err, &sdkErr) || sdkErr.Code != "lease_lost" {
+                        return err
+                    }
+                }
+            }
+            """),
+        new("Rust", "Rust", """
+            let db = client.db("main");
+            let messages = db.queue("jobs").receive::<serde_json::Value>(&terrascale_sdk::ReceiveOptions::default(), None).await?;
+            if let Some(msg) = messages.first() {
+                let result = db
+                    .begin_transaction()
+                    .upsert("processed", &msg.id, &serde_json::json!({ "done": true }))
+                    .ack("jobs", &msg.id, &msg.lease)
+                    .commit(None)
+                    .await;
+                if let Err(err) = result {
+                    if err.code != "lease_lost" {
+                        return Err(err);
+                    }
+                }
+            }
+            """),
+        new("Python", "Python", """
+            db = client.db("main")
+            messages = db.queue("jobs").receive(limit=1)
+            if messages:
+                msg = messages[0]
+                try:
+                    (
+                        db.begin_transaction()
+                        .upsert("processed", msg.id, {"done": True})
+                        .ack("jobs", msg.id, msg.lease)
+                        .commit()
+                    )
+                except Exception as err:
+                    if getattr(err, "code", None) != "lease_lost":
+                        raise
+            """),
+        new("Kotlin", "Kotlin", """
+            import kotlinx.serialization.json.buildJsonObject
+            import kotlinx.serialization.json.put
+            import tech.terrascale.sdk.QUEUE_CODE_LEASE_LOST
+            import tech.terrascale.sdk.TerraScaleError
+            import tech.terrascale.sdk.TransactionOperation
+
+            val db = client.db("main")
+            val messages = db.queue("jobs").receive()
+            val message = messages.firstOrNull()
+            if (message != null) {
+                try {
+                    db.transaction(
+                        listOf(
+                            TransactionOperation(
+                                op = tech.terrascale.sdk.TransactionOpKind.UPSERT,
+                                collection = "processed",
+                                id = message.id,
+                                data = buildJsonObject { put("done", true) },
+                            ),
+                            TransactionOperation.ack("jobs", message.id, message.lease),
+                        ),
+                    )
+                } catch (err: TerraScaleError) {
+                    if (err.code != QUEUE_CODE_LEASE_LOST) throw err
+                }
+            }
+            """),
+        new("Dart", "Dart", """
+            final db = client.db('main');
+            final messages = await db.queue('jobs').receive();
+            if (messages.isNotEmpty) {
+              final message = messages.first;
+              try {
+                await db.transaction([
+                  TransactionOperation(
+                    op: TransactionOpKind.upsert,
+                    collection: 'processed',
+                    id: message.id,
+                    data: <String, Object?>{'done': true},
+                  ),
+                  TransactionOperation.ack(
+                    queue: 'jobs',
+                    id: message.id,
+                    lease: message.lease,
+                  ),
+                ]);
+              } on TerraScaleError catch (err) {
+                if (err.code != queueCodeLeaseLost) rethrow;
+              }
+            }
+            """),
+        new("Swift", "Swift", """
+            let db = client.db("main")
+            let messages = try await db.queue("jobs").receive()
+            if let message = messages.first {
+                do {
+                    _ = try await db.transaction([
+                        TransactionOperation(
+                            op: .upsert,
+                            collection: "processed",
+                            id: message.id,
+                            data: .object(["done": .bool(true)])
+                        ),
+                        .ack(queue: "jobs", id: message.id, lease: message.lease),
+                    ])
+                } catch let error as TerraScaleError where error.code == terraScaleQueueCodeLeaseLost {
+                }
+            }
+            """),
+        new("Blood", "Blood", """
+            let db = client.db("main")
+            let jobs: terrascale.Queue<std.json.Value> = db.queue("jobs")
+            let messages = jobs.receive(terrascale.QueueReceiveOptions { limit: .Some(1) })?
+            if messages.len() > 0 {
+                let msg = messages[0]
+                let tx = db.transaction()
+                tx.upsert("processed", msg.id, DoneDoc { done: true })?
+                tx.ack("jobs", msg.id, msg.lease)?
+                let _ = tx.commit()?
+            }
+            """),
+    ];
 }

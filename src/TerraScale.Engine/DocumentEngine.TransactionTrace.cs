@@ -28,7 +28,13 @@ public sealed class TransactionTrace
 
     public List<(string Queue, long Bytes)>? Enqueues { get; private set; }
 
+    public List<(string Queue, string Lease)>? Acks { get; private set; }
+
+    public QueueFailure? QueueError { get; internal set; }
+
     internal void RecordEnqueue(string queue, long bytes) => (Enqueues ??= []).Add((queue, bytes));
+
+    internal void RecordAck(string queue, string lease) => (Acks ??= []).Add((queue, lease));
 
     internal void StartClock() => _clockStart = Stopwatch.GetTimestamp();
 

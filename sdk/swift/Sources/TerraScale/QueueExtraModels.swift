@@ -253,6 +253,7 @@ public enum TransactionOpKind: String, Codable, Sendable, Equatable {
     case upsert = "Upsert"
     case delete = "Delete"
     case enqueue = "Enqueue"
+    case ack = "Ack"
 }
 
 public struct TransactionOperation: Codable, Sendable, Equatable {
@@ -301,6 +302,14 @@ public struct TransactionOperation: Codable, Sendable, Equatable {
             payload["group"] = .string(group)
         }
         return TransactionOperation(op: .enqueue, collection: queue, data: .object(payload))
+    }
+
+    public static func ack(
+        queue: String,
+        id: String,
+        lease: String
+    ) -> TransactionOperation {
+        TransactionOperation(op: .ack, collection: queue, id: id, data: .object(["lease": .string(lease)]))
     }
 }
 

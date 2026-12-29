@@ -420,6 +420,7 @@ namespace TerraScale;
 [JsonSerializable(typeof(QueueBatchWire))]
 [JsonSerializable(typeof(QueueReceiveWire))]
 [JsonSerializable(typeof(QueueSettleWire))]
+[JsonSerializable(typeof(QueueAckDataWire))]
 [JsonSerializable(typeof(QueueReplayWire))]
 [JsonSerializable(typeof(QueuePurgeWire))]
 [JsonSerializable(typeof(ChannelBroadcastWire))]

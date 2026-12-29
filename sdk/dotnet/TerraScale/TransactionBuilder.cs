@@ -89,6 +89,32 @@ public sealed class TransactionBuilder
         return Enqueue(queue.Name, body, options);
     }
 
+    public TransactionBuilder Ack(string queue, string id, string lease)
+    {
+        ArgumentException.ThrowIfNullOrEmpty(queue);
+        ArgumentException.ThrowIfNullOrEmpty(id);
+        ArgumentException.ThrowIfNullOrEmpty(lease);
+        if (MessagingNames.Validate("queue", queue) is { } invalidName)
+        {
+            throw new ArgumentException(invalidName.Message, nameof(queue));
+        }
+        return Add(TransactionOpKind.Ack, queue, id, JsonSerializer.SerializeToElement(new QueueAckDataWire(lease), SdkWireJsonContext.Default.QueueAckDataWire));
+    }
+
+    public TransactionBuilder Ack(string queue, QueueLeaseRef lease) => Ack(queue, lease.Id, lease.Lease);
+
+    public TransactionBuilder Ack(NativeQueueClient queue, string id, string lease)
+    {
+        ArgumentNullException.ThrowIfNull(queue);
+        return Ack(queue.Name, id, lease);
+    }
+
+    public TransactionBuilder Ack(NativeQueueClient queue, QueueLeaseRef lease)
+    {
+        ArgumentNullException.ThrowIfNull(queue);
+        return Ack(queue.Name, lease.Id, lease.Lease);
+    }
+
     public TransactionRequest ToRequest() => new([.. _operations]);
 
     public Task<CommitTransactionOutcome> CommitAsync(CancellationToken cancellationToken = default) =>

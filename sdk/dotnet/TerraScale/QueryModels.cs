@@ -54,6 +54,7 @@ public enum TransactionOpKind
     Upsert,
     Delete,
     Enqueue,
+    Ack,
 }
 
 public sealed record FilterNode(

@@ -299,6 +299,19 @@ public sealed partial class QueueService
         }
     }
 
+    internal void RecordTransactionAcks(string databaseKey, IReadOnlyList<(string Queue, string Lease)> acks)
+    {
+        if (_metrics is not { } metrics)
+        {
+            return;
+        }
+
+        for (var i = 0; i < acks.Count; i++)
+        {
+            metrics.RecordTransactionAck(databaseKey, acks[i].Queue, acks[i].Lease);
+        }
+    }
+
     internal bool TryGetCachedStats(string databaseKey, string queue, out QueueStats stats, out bool fresh)
     {
         stats = null!;

@@ -1,7 +1,7 @@
 import { transactionOpToWire, type TransactionOpKind } from './enums.js';
 import { CollectionHandle, documentPayloadError, mergeUnsetPatch } from './collection.js';
 import type { RequestOptions } from './http.js';
-import { fail, type SdkError, type SdkResult } from './result.js';
+import { createSdkError, fail, type SdkError, type SdkResult } from './result.js';
 import type {
   AnyCollectionDef,
   CollectionFieldKey,
@@ -116,6 +116,13 @@ export class TransactionBuilder {
       return this.#reject(payload.error);
     }
     return this.#push('enqueue', typeof queue === 'string' ? queue : queue.name, undefined, payload.data);
+  }
+
+  ack(queue: string | NativeQueueHandle<unknown>, id: string, lease: string): this {
+    if (!id || !lease) {
+      return this.#reject(createSdkError('invalid', 'validation_error', 'Ack requires id and lease.'));
+    }
+    return this.#push('ack', typeof queue === 'string' ? queue : queue.name, id, { lease });
   }
 
   returnDocuments(enabled: boolean): this {

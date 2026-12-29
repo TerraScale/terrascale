@@ -393,6 +393,7 @@ enum class TransactionOpKind(val wireValue: String) {
     UPSERT("Upsert"),
     DELETE("Delete"),
     ENQUEUE("Enqueue"),
+    ACK("Ack"),
 }
 
 data class TransactionOperation(
@@ -420,6 +421,17 @@ data class TransactionOperation(
                 if (group != null) put("group", kotlinx.serialization.json.JsonPrimitive(group))
             }
             return TransactionOperation(op = TransactionOpKind.ENQUEUE, collection = queue, data = payload)
+        }
+
+        fun ack(
+            queue: String,
+            id: String,
+            lease: String,
+        ): TransactionOperation {
+            val payload = kotlinx.serialization.json.buildJsonObject {
+                put("lease", kotlinx.serialization.json.JsonPrimitive(lease))
+            }
+            return TransactionOperation(op = TransactionOpKind.ACK, collection = queue, id = id, data = payload)
         }
     }
 }

@@ -122,6 +122,8 @@ internal sealed record QueueReceiveWire(int? Limit = null, int? WaitMs = null, i
 
 internal sealed record QueueSettleWire(string Id, string Lease, long? DelayMs = null, int? VisibilitySeconds = null, string? Error = null);
 
+internal sealed record QueueAckDataWire(string Lease);
+
 internal sealed record QueueReplayWire(string? Id = null, IReadOnlyList<string>? Ids = null, bool? All = null);
 
 internal sealed record QueuePurgeWire(string State);

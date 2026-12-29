@@ -37,7 +37,7 @@ export type SortDirection = 'asc' | 'desc';
 
 export type AggregateFunction = 'count' | 'sum' | 'avg' | 'min' | 'max';
 
-export type TransactionOpKind = 'create' | 'update' | 'upsert' | 'delete' | 'enqueue';
+export type TransactionOpKind = 'create' | 'update' | 'upsert' | 'delete' | 'enqueue' | 'ack';
 
 export const collectionModeToWire = {
   schemaless: 'Schemaless',
@@ -102,4 +102,5 @@ export const transactionOpToWire = {
   upsert: 'Upsert',
   delete: 'Delete',
   enqueue: 'Enqueue',
+  ack: 'Ack',
 } as const satisfies Record<TransactionOpKind, WireTransactionOpKind>;

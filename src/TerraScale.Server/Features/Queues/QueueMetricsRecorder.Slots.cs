@@ -598,6 +598,35 @@ public sealed partial class QueueMetricsRecorder
         public long AliveAtMs;
         public long DeletedAtMs;
     }
+
+    public void RecordTransactionAck(string databaseKey, string queue, string lease)
+    {
+        if (!_enabled || !TryResolveSlot(databaseKey, queue, out var slot))
+        {
+            return;
+        }
+
+        var nowMs = NowMs();
+        var nowTick = Environment.TickCount64;
+        Volatile.Write(ref slot.LastActivityMs, nowMs);
+        var bucket = EnterBucket(slot, FloorMinute(nowMs));
+        try
+        {
+            MarkAlive(slot, bucket, nowMs);
+            Interlocked.Increment(ref bucket.Acknowledged);
+            if (_leases.TryRemove(lease, out var timing))
+            {
+                Interlocked.Decrement(ref _trackedLeaseCount);
+                var processMs = Math.Max(0, nowTick - timing.ReceivedTick);
+                Interlocked.Increment(ref bucket.ProcessHist[QueueHistogram.IndexFor(processMs)]);
+                UpdateMax(ref bucket.ProcessMaxMs, processMs);
+            }
+        }
+        finally
+        {
+            Interlocked.Decrement(ref bucket.InFlightWriters);
+        }
+    }
 }
 
 public readonly record struct QueueSlotTarget(string DatabaseKey, string Queue, long LastGaugeRefreshMs);

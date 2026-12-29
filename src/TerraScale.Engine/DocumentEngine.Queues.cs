@@ -379,6 +379,12 @@ public sealed partial class DocumentEngine
         }
     }
 
+    private TransactionOutcome? QueueOpInTransaction(SqliteConnection conn, SqliteTransaction tx, string databaseKey,
+        TransactionOperation op, List<TransactionResultItem> results, List<PendingOp> pending, TransactionTrace? trace = null) =>
+        op.Op == TransactionOpKind.Enqueue
+            ? EnqueueInTransaction(conn, tx, databaseKey, op, results, pending, trace)
+            : AckInTransaction(conn, tx, databaseKey, op, results, pending, trace);
+
     private TransactionOutcome? EnqueueInTransaction(SqliteConnection conn, SqliteTransaction tx, string databaseKey,
         TransactionOperation op, List<TransactionResultItem> results, List<PendingOp> pending, TransactionTrace? trace = null)
     {
@@ -400,6 +406,29 @@ public sealed partial class DocumentEngine
             trace?.RecordEnqueue(op.Collection, message.HasBody ? message.BodyUtf8Span().Length : 0);
         }
         results.Add(new TransactionResultItem(op.Op, op.Collection, sent.Messages[0].Id, null));
+        return null;
+    }
+
+    private TransactionOutcome? AckInTransaction(SqliteConnection conn, SqliteTransaction tx, string databaseKey,
+        TransactionOperation op, List<TransactionResultItem> results, List<PendingOp> pending, TransactionTrace? trace = null)
+    {
+        if (IsPlatformDatabaseKey(databaseKey) || string.IsNullOrEmpty(op.Id) || op.Data is not { ValueKind: JsonValueKind.Object } data
+            || !data.TryGetProperty("lease", out var leaseProp) || leaseProp.ValueKind != JsonValueKind.String
+            || leaseProp.GetString() is not { Length: > 0 } lease)
+        {
+            return new EngineValidationFailure("Ack requires an application database, a queue name in collection, a message id in id and a lease in data.");
+        }
+        var recordOps = IsDatabaseOpLogPersistenceEnabled(databaseKey) || HasLocalCommitListeners;
+        var outcome = ExecuteQueue(conn, tx, new SettleQueueCommand(op.Collection, op.Id, lease, "ack"), recordOps ? pending : null, out _);
+        if (outcome is QueueFailure failure)
+        {
+            if (trace is not null) { trace.QueueError = failure; }
+            return new EngineValidationFailure(failure.Message);
+        }
+        if (outcome is StorageFailure storage) { return storage; }
+        if (outcome is not QueueMutation) { return new StorageFailure("Missing queue acknowledgement."); }
+        trace?.RecordAck(op.Collection, lease);
+        results.Add(new TransactionResultItem(op.Op, op.Collection, op.Id, null));
         return null;
     }
 }
