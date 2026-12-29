@@ -41,6 +41,7 @@ public sealed partial class QueueAuthority : IHostedService, IDisposable
     private readonly HttpClient _internalHttp;
     private readonly ConcurrentDictionary<string, CachedOwner> _dbOwners = new(StringComparer.Ordinal);
     private readonly BoundedLruCache<string> _dbKeyCache = new(4096);
+    private readonly ConcurrentDictionary<string, ActiveOpCounter> _activeOps = new(StringComparer.Ordinal);
     private readonly ConcurrentDictionary<string, RefCountedGate> _moveGates = new(StringComparer.Ordinal);
     private readonly ConcurrentQueue<string> _rewriteQueue = new();
     private readonly ConcurrentDictionary<string, byte> _rewriteQueued = new(StringComparer.Ordinal);
@@ -129,21 +130,19 @@ public sealed partial class QueueAuthority : IHostedService, IDisposable
         if (_nats is null) { return new QueueOpHandle(null, string.Empty, Allowed: true); }
         var dbKey = _currentDbKey.Value;
         if (string.IsNullOrEmpty(dbKey)) { return new QueueOpHandle(null, string.Empty, Allowed: false); }
+        ActiveOpCounter counter;
+        while (true)
+        {
+            counter = _activeOps.GetOrAdd(dbKey, static _ => new ActiveOpCounter());
+            if (counter.TryEnter()) { break; }
+            _activeOps.TryRemove(new KeyValuePair<string, ActiveOpCounter>(dbKey, counter));
+        }
         if (!_dbOwners.TryGetValue(dbKey, out var cached)
             || cached.Draining
             || !QueueOwnerEncoding.IsServing(cached.Payload)
             || !string.Equals(cached.Payload.Owner, _config.Node, StringComparison.Ordinal))
         {
-            return new QueueOpHandle(null, string.Empty, Allowed: false);
-        }
-        cached.Ops.Enter();
-        if (!_dbOwners.TryGetValue(dbKey, out var recheck)
-            || recheck.Draining
-            || !ReferenceEquals(recheck.Ops, cached.Ops)
-            || !QueueOwnerEncoding.IsServing(recheck.Payload)
-            || !string.Equals(recheck.Payload.Owner, _config.Node, StringComparison.Ordinal))
-        {
-            cached.Ops.Exit();
+            ExitOperation(dbKey);
             return new QueueOpHandle(null, string.Empty, Allowed: false);
         }
         return new QueueOpHandle(this, dbKey, Allowed: true);
@@ -151,9 +150,9 @@ public sealed partial class QueueAuthority : IHostedService, IDisposable
 
     internal void ExitOperation(string dbKey)
     {
-        if (dbKey.Length > 0 && _dbOwners.TryGetValue(dbKey, out var cached))
+        if (dbKey.Length > 0 && _activeOps.TryGetValue(dbKey, out var counter) && counter.Exit())
         {
-            cached.Ops.Exit();
+            _activeOps.TryRemove(new KeyValuePair<string, ActiveOpCounter>(dbKey, counter));
         }
     }
 
@@ -410,14 +409,14 @@ public sealed partial class QueueAuthority : IHostedService, IDisposable
         if (activeBucket.Length > 0 && bucketId.Length > 0 && !string.Equals(bucketId, activeBucket, StringComparison.Ordinal)) { return; }
         _dbOwners.AddOrUpdate(
             dbKey,
-            static (_, s) => new CachedOwner(s.Payload, s.Revision, s.BucketId, Draining: false, new ActiveOpCounter()),
+            static (_, s) => new CachedOwner(s.Payload, s.Revision, s.BucketId, Draining: false),
             static (_, existing, s) =>
             {
                 if (!string.Equals(existing.BucketId, s.BucketId, StringComparison.Ordinal))
                 {
                     if (s.Payload.Term < existing.Payload.Term) { return existing; }
                     if (s.Payload.Term == existing.Payload.Term && QueueOwnerEncoding.StateRank(s.Payload.State) < QueueOwnerEncoding.StateRank(existing.Payload.State)) { return existing; }
-                    return new CachedOwner(s.Payload, s.Revision, s.BucketId, Draining: s.FromNatsRead ? false : existing.Draining, existing.Ops);
+                    return new CachedOwner(s.Payload, s.Revision, s.BucketId, Draining: s.FromNatsRead ? false : existing.Draining);
                 }
                 if (s.Payload.Term < existing.Payload.Term) { return existing; }
                 if (s.Payload.Term == existing.Payload.Term && existing.Revision != 0)
@@ -425,10 +424,10 @@ public sealed partial class QueueAuthority : IHostedService, IDisposable
                     if (s.Revision < existing.Revision) { return existing; }
                     if (s.Revision == existing.Revision)
                     {
-                        return s.FromNatsRead && existing.Draining ? new CachedOwner(s.Payload, s.Revision, s.BucketId, Draining: false, existing.Ops) : existing;
+                        return s.FromNatsRead && existing.Draining ? new CachedOwner(s.Payload, s.Revision, s.BucketId, Draining: false) : existing;
                     }
                 }
-                return new CachedOwner(s.Payload, s.Revision, s.BucketId, Draining: false, existing.Ops);
+                return new CachedOwner(s.Payload, s.Revision, s.BucketId, Draining: false);
             },
             (Payload: payload, Revision: revision, BucketId: bucketId, FromNatsRead: fromNatsRead));
     }
@@ -567,34 +566,25 @@ public sealed partial class QueueAuthority : IHostedService, IDisposable
         }
     }
 
-    private sealed record CachedOwner(QueueOwnerPayload Payload, ulong Revision, string BucketId, bool Draining, ActiveOpCounter Ops);
+    private sealed record CachedOwner(QueueOwnerPayload Payload, ulong Revision, string BucketId, bool Draining);
 
     private sealed class ActiveOpCounter
     {
+        private readonly Lock _gate = new();
         private int _count;
+        private bool _retired;
         private TaskCompletionSource? _drained;
 
-        public void Enter() => Interlocked.Increment(ref _count);
-
-        public void Exit()
+        public bool TryEnter() { lock (_gate) { if (_retired) { return false; } _count++; return true; } }
+        public bool Exit()
         {
-            if (Interlocked.Decrement(ref _count) == 0)
-            {
-                Volatile.Read(ref _drained)?.TrySetResult();
-            }
+            TaskCompletionSource? fire = null;
+            var empty = false;
+            lock (_gate) { _count--; if (_count == 0) { _retired = true; empty = true; fire = _drained; _drained = null; } }
+            fire?.TrySetResult();
+            return empty;
         }
-
-        public Task? WaitDrained()
-        {
-            if (Volatile.Read(ref _count) == 0) { return null; }
-            var tcs = Volatile.Read(ref _drained);
-            if (tcs is null || tcs.Task.IsCompleted)
-            {
-                var created = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-                tcs = Interlocked.CompareExchange(ref _drained, created, tcs) == tcs ? created : Volatile.Read(ref _drained)!;
-            }
-            return Volatile.Read(ref _count) == 0 ? null : tcs.Task;
-        }
+        public Task? WaitDrained() { lock (_gate) { return _count == 0 ? null : (_drained ??= new(TaskCreationOptions.RunContinuationsAsynchronously)).Task; } }
     }
 
     private sealed class RefCountedGate : IDisposable

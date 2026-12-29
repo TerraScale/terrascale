@@ -46,15 +46,14 @@ public sealed partial class QueueService
         for (var i = 0; i < send.Messages.Count; i++)
         {
             var message = send.Messages[i];
-            if (message is null || !message.HasBody) { return false; }
+            if (message is null || !message.HasBody || message.DeliverAt.HasValue) { return false; }
             if (message.DelayMs is < 0 or > 7 * 86_400_000
-                || (message.DeliverAt.HasValue && message.DelayMs.HasValue)
                 || message.Group is { Length: 0 or > 128 }
                 || message.DeduplicationId is { Length: 0 or > 128 })
             {
                 return false;
             }
-            if (message.Group is not null || message.DeduplicationId is not null || message.DelayMs is > 0 || message.DeliverAt.HasValue)
+            if (message.Group is not null || message.DeduplicationId is not null || message.DelayMs is > 0)
             {
                 allSimple = false;
             }
