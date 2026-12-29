@@ -427,3 +427,11 @@ export async function consumeStream(opened: OpenedResponse, allowStatus: readonl
   const text = await readAll(opened);
   return text.ok ? fail(httpError(response, text.data)) : text;
 }
+
+export function originHost(url: string): string | undefined {
+  try {
+    return new URL(url).hostname || undefined;
+  } catch {
+    return undefined;
+  }
+}

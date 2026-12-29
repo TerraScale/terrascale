@@ -1,7 +1,7 @@
 import { AffinityState } from './affinity.js';
 import { activeMark, bookmarkScope, newerMark, resolveBookmarkTtlMs, toMark, type BookmarkMark } from './bookmark.js';
 import { CF_CACHE_STATUS_HEADER, ReadDiagnostics, type ReadDiagnosticsOptions, type ReadDiagnosticsSnapshot } from './diagnostics.js';
-import { abortedError, consumeJson, consumeJsonWithHeaders, consumeStream, consumeText, timeoutError, type JsonWithHeaders, type OpenResponse } from './http-errors.js';
+import { abortedError, originHost, consumeJson, consumeJsonWithHeaders, consumeStream, consumeText, timeoutError, type JsonWithHeaders, type OpenResponse } from './http-errors.js';
 import { trimTrailingSlashes, type RequestPath } from './http-path.js';
 import { prepareRequest, setRequestHeader } from './http-prepare.js';
 import { applyReadToken, executeAttempt, MODE_JSON, MODE_JSON_HEADERS, MODE_TEXT, parseDefaultHeaders, resolveAttemptAuthSync, resolveRequestLimits, validateProvidedToken, type Consume, type DirectMode, type ResolvedAttemptAuth } from './http-send.js';
@@ -614,6 +614,7 @@ export class Transport {
             ...result.error,
             elapsedMs: Math.max(0, Math.round((globalThis.performance?.now() ?? Date.now()) - started)),
             responseHeadersReceived: outcome.responseHeaders !== null,
+            originHost: originHost(request.url),
           }
         : result.error;
       if (pinnedOrigin !== null && request.dbKey !== null && isPinFallbackError(error)) {

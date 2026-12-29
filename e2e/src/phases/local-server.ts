@@ -135,6 +135,7 @@ export async function localServerPhase(_ctx: Context, step: Step): Promise<void>
       const reset = await recovering.upsert("mixed", { rev: 3 }, { expectedUpdatedAt: before.data.updatedAt });
       ok(!reset.ok && reset.error.outcomeUnknown && !reset.error.retryable, "regional reset requires reconciliation");
       ok(reset.error.responseHeadersReceived === false && (reset.error.elapsedMs ?? -1) >= 0, "reset before headers has attempt timing");
+      equal(reset.error.originHost, "127.0.0.1", "transport diagnostics omit credentials, port, path and query");
       const checked = await recovering.get("mixed", { cache: "no-store" });
       ok(checked.ok && checked.data.updatedAt === before.data.updatedAt, "verify the prior version before writing");
       const recovered = await recovering.upsert("mixed", { rev: 3 }, { expectedUpdatedAt: checked.data.updatedAt });

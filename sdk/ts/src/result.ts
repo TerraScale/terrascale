@@ -181,6 +181,7 @@ export type SdkErrorCode = KnownErrorCode | (string & {});
 
 export interface SdkError {
   readonly elapsedMs?: number;
+  readonly originHost?: string | undefined;
   readonly responseHeadersReceived?: boolean;
   readonly kind: SdkErrorKind;
   readonly category: SdkErrorCategory;
