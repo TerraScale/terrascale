@@ -9,9 +9,10 @@ public sealed class SearchDocumentsGetEndpoint(
     DatabaseAccess dbAccess,
     DocumentEngine engine,
     ServerConfig config,
+    EdgeHandouts handouts,
     ReadCacheDependencies cache,
     TenantReadView reads,
-    ReadResponseCache readCache) : EdgeCachedReadEndpoint<SearchDocumentsGetRequest, SearchRequest>(dbAccess, engine, config, reads, readCache)
+    ReadResponseCache readCache) : EdgeCachedReadEndpoint<SearchDocumentsGetRequest, SearchRequest>(dbAccess, engine, config, handouts, reads, readCache)
 {
     public override void Configure()
     {

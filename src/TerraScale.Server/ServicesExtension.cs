@@ -237,7 +237,7 @@ public static partial class ServicesExtension
             services.AddHostedService<FileStorageWorker>();
             services.AddSingleton<EdgeReadToken>();
             services.AddHttpClient(CloudflarePurgeQueue.HttpClientName);
-            services.AddSingleton<CloudflarePurgeQueue>();
+            services.AddSingleton<EdgeHandouts>().AddSingleton<CloudflarePurgeQueue>();
             services.AddHostedService(static sp => sp.GetRequiredService<CloudflarePurgeQueue>());
             services.AddServerInitializer<ReadCacheDependencies>();
             services.AddSingleton<ReadResponseCache>();

@@ -11,12 +11,16 @@ public readonly record struct EdgeCachedRead<TRequest, TQuery>(
     TRequest Request,
     TQuery Query,
     string Collection,
-    string Id);
+    string Id)
+{
+    public long ChangesBefore { get; init; }
+}
 
 public abstract class EdgeCachedReadEndpoint<TRequest, TQuery>(
     DatabaseAccess dbAccess,
     DocumentEngine engine,
     ServerConfig config,
+    EdgeHandouts handouts,
     TenantReadView reads,
     ReadResponseCache readCache) : Endpoint<TRequest, IResult>
     where TRequest : notnull
@@ -92,7 +96,7 @@ public abstract class EdgeCachedReadEndpoint<TRequest, TQuery>(
         resolved switch
         {
             ApiServiceUnavailable unavailable => ValueTask.FromResult<IResult>(unavailable),
-            LiveDatabaseRead => ReadLiveAsync(in read, cancellationToken),
+            LiveDatabaseRead => ReadLiveAsync(read with { ChangesBefore = handouts.Changes(read.Db.EngineKey) }, cancellationToken),
             TemplateDatabaseRead template => ValueTask.FromResult(ReadTemplate(template, in read)),
         };
 
@@ -132,7 +136,7 @@ public abstract class EdgeCachedReadEndpoint<TRequest, TQuery>(
         if (hit.CacheTags is { } cachedTags)
         {
             ParsedDatabaseRouteFeature.RecordDocumentWork(HttpContext, rowsRead: hit.ItemCount);
-            return ValueTask.FromResult(ReadResponseCache.CacheableResult(hit, config, cachedTags));
+            return ValueTask.FromResult(HandOut(in read, cachedTags) ? ReadResponseCache.CacheableResult(hit, config, cachedTags) : ReadResponseCache.RawResult(hit));
         }
 
         return ServeCachedEdgeAsync(read, hit, cancellationToken);
@@ -145,7 +149,7 @@ public abstract class EdgeCachedReadEndpoint<TRequest, TQuery>(
     {
         var tags = await TagsAsync(in read, cancellationToken);
         ParsedDatabaseRouteFeature.RecordDocumentWork(HttpContext, rowsRead: hit.ItemCount);
-        if (tags is null)
+        if (tags is null || !HandOut(in read, tags))
         {
             ReadCacheHeaders.ApplyNoStore(HttpContext.Response);
             return ReadResponseCache.RawResult(hit);
@@ -239,7 +243,7 @@ public abstract class EdgeCachedReadEndpoint<TRequest, TQuery>(
         }
 
         ParsedDatabaseRouteFeature.RecordDocumentWork(HttpContext, rowsRead: count);
-        if (tags is null)
+        if (tags is null || !HandOut(in read, tags))
         {
             if (canCache && StillCurrent(read.Db.EngineKey, writeEpoch))
             {
@@ -258,6 +262,17 @@ public abstract class EdgeCachedReadEndpoint<TRequest, TQuery>(
         }
 
         return DirectJson.CacheableRawUtf8(buf, config, tags);
+    }
+
+    private bool HandOut(in EdgeCachedRead<TRequest, TQuery> read, string[] tags)
+    {
+        if (handouts.TryHandOut(read.Db.EngineKey, read.ChangesBefore, tags))
+        {
+            return true;
+        }
+
+        ReadCacheHeaders.ApplyNoStore(HttpContext.Response);
+        return false;
     }
 
     private bool StillCurrent(string dbKey, long writeEpoch) =>

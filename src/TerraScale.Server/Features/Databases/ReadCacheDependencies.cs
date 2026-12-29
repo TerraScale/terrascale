@@ -8,7 +8,7 @@ using TerraScale.Server.Infrastructure;
 
 namespace TerraScale.Server.Features.Databases;
 
-public sealed class ReadCacheDependencies(DocumentEngine engine, ServerConfig config, CloudflarePurgeQueue purgeQueue, TieredStorageService tiering) : IServerInitializer, IDisposable
+public sealed class ReadCacheDependencies(DocumentEngine engine, ServerConfig config, CloudflarePurgeQueue purgeQueue, EdgeHandouts handouts, TieredStorageService tiering) : IServerInitializer, IDisposable
 {
     private const int MaxTagBytes = 8192;
     private readonly EventInvalidatedCache<string, Catalog> _catalogs = new(DocumentEngine.ReadMaxHotDatabases(), StringComparer.Ordinal);
@@ -20,8 +20,8 @@ public sealed class ReadCacheDependencies(DocumentEngine engine, ServerConfig co
         {
             _subscriptions =
             [
-                engine.AddLocalCommitListener(OnLocalCommitted),
-                engine.AddRemoteApplyListener(OnRemoteApplied),
+                engine.AddLocalCommitListener(batch => OnCommitted(batch, remote: false)),
+                engine.AddRemoteApplyListener(batch => OnCommitted(batch, remote: true)),
                 engine.AddDatabaseOpenedListener(opened => _catalogs.Invalidate(opened.DatabaseKey)),
                 engine.AddDatabaseDeletedListener(OnDeleted),
                 engine.AddDatabaseRestoredListener(OnRestored),
@@ -88,6 +88,7 @@ public sealed class ReadCacheDependencies(DocumentEngine engine, ServerConfig co
 
     private void OnDeleted(TerraScale.Engine.DatabaseDeletedEvent deleted)
     {
+        handouts.NoteChange(deleted.DatabaseKey);
         _catalogs.Invalidate(deleted.DatabaseKey);
         if (TieredStorageService.TryParseDatabaseKey(deleted.DatabaseKey, out var projectId, out var database))
         {
@@ -97,6 +98,7 @@ public sealed class ReadCacheDependencies(DocumentEngine engine, ServerConfig co
 
     private void OnRestored(DatabaseRestoredEvent restored)
     {
+        handouts.NoteChange(restored.DatabaseKey);
         _catalogs.Invalidate(restored.DatabaseKey);
         if (TieredStorageService.TryParseDatabaseKey(restored.DatabaseKey, out var projectId, out var database))
         {
@@ -104,37 +106,14 @@ public sealed class ReadCacheDependencies(DocumentEngine engine, ServerConfig co
         }
     }
 
-    private void OnRemoteApplied(CommittedOpBatch batch)
+    private void OnCommitted(CommittedOpBatch batch, bool remote)
     {
         if (PlatformStorage.IsPlatformEngineKey(batch.DatabaseKey))
         {
             return;
         }
 
-        for (var i = 0; i < batch.Entries.Count; i++)
-        {
-            var kind = batch.Entries[i].Kind;
-            if (kind is OpLogKinds.DocumentInsert
-                or OpLogKinds.DocumentUpdate
-                or OpLogKinds.DocumentUpsert
-                or OpLogKinds.DocumentDelete
-                or CommittedOpBatch.CollectionInvalidated)
-            {
-                continue;
-            }
-
-            _catalogs.Invalidate(batch.DatabaseKey);
-            return;
-        }
-    }
-
-    private void OnLocalCommitted(CommittedOpBatch batch)
-    {
-        if (PlatformStorage.IsPlatformEngineKey(batch.DatabaseKey))
-        {
-            return;
-        }
-
+        handouts.NoteChange(batch.DatabaseKey);
         var projectId = string.Empty;
         var database = string.Empty;
         var canPurge = false;
@@ -146,58 +125,40 @@ public sealed class ReadCacheDependencies(DocumentEngine engine, ServerConfig co
             canPurge = true;
         }
 
-        string? lastDeletePurged = null;
-        string? lastInvalidatedPurged = null;
         for (var i = 0; i < batch.Entries.Count; i++)
         {
             var entry = batch.Entries[i];
-            if (entry.Kind is OpLogKinds.DocumentInsert or OpLogKinds.DocumentUpdate or OpLogKinds.DocumentUpsert)
+            var isDocument = entry.Kind is OpLogKinds.DocumentInsert or OpLogKinds.DocumentUpdate or OpLogKinds.DocumentUpsert or OpLogKinds.DocumentDelete;
+            if (!isDocument && entry.Kind != CommittedOpBatch.CollectionInvalidated)
             {
-                if (canPurge && entry.Collection is { Length: > 0 })
-                {
-                    purgeQueue.EnqueueDocument(projectId, database, entry.Collection, entry.DocId);
-                }
+                _catalogs.Invalidate(batch.DatabaseKey);
+            }
 
+            if (!canPurge || entry.Collection is not { Length: > 0 } collection)
+            {
                 continue;
             }
 
-            if (entry.Kind == CommittedOpBatch.CollectionInvalidated)
+            var removes = entry.Kind is OpLogKinds.DocumentDelete or CommittedOpBatch.CollectionInvalidated
+                or OpLogKinds.CollectionDrop or OpLogKinds.CollectionDropField or OpLogKinds.CollectionAddField;
+            if (!isDocument && !removes)
             {
-                if (canPurge && entry.Collection is { Length: > 0 } && entry.Collection != lastInvalidatedPurged)
-                {
-                    purgeQueue.EnqueueCollection(projectId, database, entry.Collection);
-                    purgeQueue.EnqueueTag(DeleteTag(projectId, database, entry.Collection));
-                    lastInvalidatedPurged = entry.Collection;
-                }
-
                 continue;
             }
 
-            if (entry.Kind == OpLogKinds.DocumentDelete)
+            var documentId = isDocument ? entry.DocId : null;
+            var deleteTag = removes ? DeleteTag(projectId, database, collection) : null;
+            if (remote
+                && !handouts.HandedOutWithin(handouts.CacheLifetimeMs, projectId, database, collection, documentId)
+                && (deleteTag is null || !handouts.HandedOutWithin(handouts.CacheLifetimeMs, deleteTag)))
             {
-                if (canPurge && entry.Collection is { Length: > 0 })
-                {
-                    purgeQueue.EnqueueDocument(projectId, database, entry.Collection, entry.DocId);
-                    if (entry.Collection != lastDeletePurged)
-                    {
-                        purgeQueue.EnqueueTag(DeleteTag(projectId, database, entry.Collection));
-                        lastDeletePurged = entry.Collection;
-                    }
-                }
-
                 continue;
             }
 
-            _catalogs.Invalidate(batch.DatabaseKey);
-
-            if (canPurge
-                && entry.Collection is { Length: > 0 }
-                && entry.Kind is OpLogKinds.CollectionDrop or OpLogKinds.CollectionDropField or OpLogKinds.CollectionAddField
-                && entry.Collection != lastDeletePurged)
+            purgeQueue.EnqueueDocument(projectId, database, collection, documentId);
+            if (deleteTag is not null)
             {
-                purgeQueue.EnqueueCollection(projectId, database, entry.Collection);
-                purgeQueue.EnqueueTag(DeleteTag(projectId, database, entry.Collection));
-                lastDeletePurged = entry.Collection;
+                purgeQueue.EnqueueTag(deleteTag);
             }
         }
     }

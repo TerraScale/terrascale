@@ -10,9 +10,10 @@ public sealed class CountDocumentsEndpoint(
     DatabaseAccess dbAccess,
     DocumentEngine engine,
     ServerConfig config,
+    EdgeHandouts handouts,
     ReadCacheDependencies cache,
     TenantReadView reads,
-    ReadResponseCache readCache) : EdgeCachedReadEndpoint<CountDocumentsRequest, QueryRequest>(dbAccess, engine, config, reads, readCache)
+    ReadResponseCache readCache) : EdgeCachedReadEndpoint<CountDocumentsRequest, QueryRequest>(dbAccess, engine, config, handouts, reads, readCache)
 {
     public override void Configure()
     {
