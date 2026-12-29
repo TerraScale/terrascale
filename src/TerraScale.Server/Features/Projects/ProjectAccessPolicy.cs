@@ -114,6 +114,7 @@ public static class ProjectAccessPolicy
         new(Get, Function + "/versions", Viewer, ApiKeyScopes.FunctionsRead),
         new(Post, Function + "/versions", Admin, ApiKeyScopes.FunctionsDeploy),
         new(Get, Function + "/versions/{version}", Viewer, ApiKeyScopes.FunctionsRead),
+        new(Delete, Function + "/versions/{version}", Admin, ApiKeyScopes.FunctionsManage),
         new(Get, Function + "/versions/{version}/source", Viewer, ApiKeyScopes.FunctionsRead),
         new(Get, FunctionEnvironment, Viewer, ApiKeyScopes.FunctionsRead),
         new(Post, FunctionEnvironment + "/activate", Admin, ApiKeyScopes.FunctionsDeploy),

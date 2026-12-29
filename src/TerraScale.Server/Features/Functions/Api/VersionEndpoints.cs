@@ -155,7 +155,7 @@ public sealed class DeleteVersionEndpoint(FunctionsAccess access, FunctionServic
     {
         Delete("/projects/{projectId}/functions/{function}/versions/{version}");
         Alias("/functions/{function}/versions/{version}");
-        Document("Delete a version", "Deletes an inactive version and its stored code, freeing project storage. Refuses with 409 conflict while the version is active or a rollout candidate in any environment. Requires Admin, or functions:deploy for API keys.");
+        Document("Delete a version", "Deletes an inactive version and its stored code, freeing project storage. Refuses with 409 conflict while the version is active or a rollout candidate in any environment. Requires Admin, or functions:manage for API keys.");
         Produces(StatusCodes.Status200OK);
         Produces<ApiError>(StatusCodes.Status409Conflict);
     }
