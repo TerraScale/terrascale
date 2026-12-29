@@ -4,7 +4,20 @@ namespace TerraScale.Hosting;
 
 public delegate void AppFaultLog(AppInvocation invocation, string exportName, GuestFault fault, string message);
 
-public sealed class AppExecutor : IAsyncDisposable, IDisposable
+public readonly record struct AppExecutionMetrics(
+    AppInvocation Invocation,
+    string ExportName,
+    TimeSpan Duration,
+    TimeSpan Processor,
+    int RequestBytes,
+    int ResponseBytes,
+    bool Succeeded,
+    GuestFault? Fault,
+    string? ErrorCode);
+
+public delegate void AppCallMetric(AppExecutionMetrics metrics);
+
+public sealed partial class AppExecutor : IAsyncDisposable, IDisposable
 {
     public const int DefaultMaxQueued = 2048;
     public const int DefaultMaxQueuedPerApp = 512;
@@ -14,6 +27,8 @@ public sealed class AppExecutor : IAsyncDisposable, IDisposable
     private readonly AppWasmThreads _threads;
     private readonly TimeProvider _time;
     private readonly AppFaultLog? _faultLog;
+    private readonly AppCallMetric? _callMetric;
+    private readonly AppMemoryBudget _memoryBudget;
     private readonly TimeSpan _maxWait;
     private readonly AppInvocationGate _globalGate;
     private readonly PerAppConcurrencyGate _perAppGate;
@@ -26,7 +41,10 @@ public sealed class AppExecutor : IAsyncDisposable, IDisposable
         AppFaultLog? faultLog = null,
         int maxQueued = DefaultMaxQueued,
         int maxQueuedPerApp = DefaultMaxQueuedPerApp,
-        TimeSpan? maxWait = null)
+        TimeSpan? maxWait = null,
+        AppCallMetric? callMetric = null,
+        int maxActivePerApp = 0,
+        AppMemoryBudget? memoryBudget = null)
     {
         ArgumentNullException.ThrowIfNull(cache);
         ArgumentNullException.ThrowIfNull(threads);
@@ -38,21 +56,45 @@ public sealed class AppExecutor : IAsyncDisposable, IDisposable
         _threads = threads;
         _time = time;
         _faultLog = faultLog;
+        _callMetric = callMetric;
+        _memoryBudget = memoryBudget ?? AppMemoryBudget.Default;
         _maxWait = maxWait ?? DefaultMaxWait;
         if (_maxWait <= TimeSpan.Zero)
         {
             throw new ArgumentOutOfRangeException(nameof(maxWait));
         }
 
-        _globalGate = new AppInvocationGate(threads.ThreadCount, maxQueued, maxQueuedPerApp, _maxWait, time);
-        _perAppGate = new PerAppConcurrencyGate(maxQueuedPerApp, time);
+        _globalGate = new AppInvocationGate(threads.ThreadCount, maxQueued, maxQueuedPerApp, _maxWait, time, maxActivePerApp);
+        _perAppGate = new PerAppConcurrencyGate(maxQueued, maxQueuedPerApp, time);
     }
 
-    public async ValueTask<AppCallResult> InvokeAsync(
+    public int MaxActiveThreadsPerApp => _globalGate.MaxActivePerApp;
+
+    public int ActiveThreads => _globalGate.ActiveCount;
+
+    public int QueuedCount => _globalGate.QueuedCount + _perAppGate.QueuedCount;
+
+    public ValueTask<AppCallResult> InvokeAsync(
         AppInvocation invocation,
         AppModuleSource source,
         AppCall call,
-        CancellationToken cancellationToken = default)
+        CancellationToken cancellationToken = default) =>
+        InvokeCoreAsync(invocation, source, call, null, cancellationToken);
+
+    public ValueTask<AppCallResult> InvokeAsync(
+        AppInvocation invocation,
+        AppModuleSource source,
+        AppCall call,
+        Action<TimeSpan>? onProcessor,
+        CancellationToken cancellationToken = default) =>
+        InvokeCoreAsync(invocation, source, call, onProcessor, cancellationToken);
+
+    private async ValueTask<AppCallResult> InvokeCoreAsync(
+        AppInvocation invocation,
+        AppModuleSource source,
+        AppCall call,
+        Action<TimeSpan>? onProcessor,
+        CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(invocation);
         ArgumentNullException.ThrowIfNull(source);
@@ -75,32 +117,29 @@ public sealed class AppExecutor : IAsyncDisposable, IDisposable
             return HostingError.Invalid("The application request body is too large.");
         }
 
-        var remaining = invocation.Deadline - _time.GetUtcNow();
+        var now = _time.GetUtcNow();
+        var remaining = invocation.Deadline - now;
         if (remaining <= TimeSpan.Zero)
         {
             return TimeoutError();
         }
 
-        byte[] requestFrame;
-        try
-        {
-            requestFrame = AbiFrame.Write(invocation.Manifest.Wire, call.Meta, call.Body);
-        }
-        catch (ArgumentException)
-        {
-            return HostingError.Invalid("The application request is invalid.");
-        }
-
+        var trace = invocation.Trace;
+        var queueStart = AppTraceTiming.Start(trace);
+        var waitDeadline = now + (remaining < _maxWait ? remaining : _maxWait);
         var concurrencyLimit = Math.Max(1, source.Manifest.Limits.Concurrency);
-        var perAppWait = remaining < _maxWait ? remaining : _maxWait;
+        var perAppWait = waitDeadline - now;
         if (!await _perAppGate.EnterAsync(source.Key, concurrencyLimit, perAppWait, cancellationToken).ConfigureAwait(false))
         {
-            return invocation.Deadline <= _time.GetUtcNow() ? TimeoutError() : HostingError.Busy();
+            var err = invocation.Deadline <= _time.GetUtcNow() ? TimeoutError() : HostingError.Busy();
+            AppTraceTiming.Record(trace, "runtime", "queue_wait", queueStart, err.Code);
+            return err;
         }
 
         var ownsPerApp = true;
         var ownsGlobal = false;
         AppCachedModule? cached = null;
+        AppMemoryBudget.MemoryLease? memoryLease = null;
 
         try
         {
@@ -117,50 +156,56 @@ public sealed class AppExecutor : IAsyncDisposable, IDisposable
 
             cached = initial.Ready;
 
-            if (!await _globalGate.EnterAsync(source.Key, cancellationToken).ConfigureAwait(false))
+            var globalWait = RemainingWait(waitDeadline, invocation.Deadline);
+            if (!await _globalGate.EnterAsync(source.Key, globalWait, cancellationToken).ConfigureAwait(false))
             {
-                return HostingError.Busy();
+                var err = invocation.Deadline <= _time.GetUtcNow() ? TimeoutError() : HostingError.Busy();
+                AppTraceTiming.Record(trace, "runtime", "queue_wait", queueStart, err.Code);
+                return err;
             }
 
             ownsGlobal = true;
-
-            if (cached.IsInterrupted)
-            {
-                cached.Release();
-                cached = null;
-                var reloaded = await _cache.AcquireAsync(source, cancellationToken).ConfigureAwait(false);
-                var fresh = reloaded switch
-                {
-                    AppCachedModule ready => (Ready: (AppCachedModule?)ready, Error: (HostingError?)null),
-                    HostingError error => (null, error),
-                };
-                if (fresh.Ready is null)
-                {
-                    return fresh.Error!;
-                }
-
-                cached = fresh.Ready;
-            }
 
             if (invocation.Deadline <= _time.GetUtcNow())
             {
                 return TimeoutError();
             }
 
+            var memWait = RemainingWait(waitDeadline, invocation.Deadline);
+            var memCharge = AppMemoryBudget.EstimateExecutionBytes(source.Manifest.Limits.MemoryMb);
+            memoryLease = await _memoryBudget.AcquireExecutionAsync(memCharge, memWait, cancellationToken).ConfigureAwait(false);
+            if (memoryLease is null)
+            {
+                var err = invocation.Deadline <= _time.GetUtcNow() ? TimeoutError() : HostingError.Busy();
+                AppTraceTiming.Record(trace, "runtime", "queue_wait", queueStart, err.Code);
+                return err;
+            }
+
+            AppTraceTiming.Record(trace, "runtime", "queue_wait", queueStart, "ok");
+            byte[] requestFrame;
+            try
+            {
+                requestFrame = AbiFrame.Write(invocation.Manifest.Wire, call.Meta, call.Body);
+            }
+            catch (ArgumentException)
+            {
+                return HostingError.Invalid("The application request is invalid.");
+            }
+
             var capturedModule = cached;
             var capturedKey = source.Key;
+            var capturedLease = memoryLease;
 
             var enqueued = _threads.TryEnqueue(
-                capturedModule.Pool,
+                capturedModule,
                 call.Export,
                 requestFrame,
                 invocation,
-                () => _cache.Retire(capturedModule),
-                failure => LogFault(invocation, call.Export, failure),
                 () =>
                 {
                     capturedModule.Release();
-                    _globalGate.Exit();
+                    capturedLease.Dispose();
+                    _globalGate.Exit(capturedKey);
                     _perAppGate.Exit(capturedKey);
                 },
                 cancellationToken,
@@ -172,24 +217,20 @@ public sealed class AppExecutor : IAsyncDisposable, IDisposable
             }
 
             cached = null;
+            memoryLease = null;
             ownsGlobal = false;
             ownsPerApp = false;
 
-            var outcome = await workTask.WaitAsync(cancellationToken).ConfigureAwait(false);
-            return outcome switch
-            {
-                AppCallOutput output => output,
-                GuestFailure failure => LogAndMapFailure(invocation, call.Export, failure),
-                AppWasmCancelled => throw new OperationCanceledException(cancellationToken),
-                HostingError error => error,
-            };
+            var exec = await workTask.WaitAsync(cancellationToken).ConfigureAwait(false);
+            return CompleteExecution(invocation, call.Export, requestFrame.Length, exec, onProcessor, cancellationToken);
         }
         finally
         {
             cached?.Release();
+            memoryLease?.Dispose();
             if (ownsGlobal)
             {
-                _globalGate.Exit();
+                _globalGate.Exit(source.Key);
             }
 
             if (ownsPerApp)
@@ -197,6 +238,128 @@ public sealed class AppExecutor : IAsyncDisposable, IDisposable
                 _perAppGate.Exit(source.Key);
             }
         }
+    }
+
+    private TimeSpan RemainingWait(DateTimeOffset waitDeadline, DateTimeOffset invocationDeadline)
+    {
+        var now = _time.GetUtcNow();
+        var cap = waitDeadline < invocationDeadline ? waitDeadline : invocationDeadline;
+        var delta = cap - now;
+        return delta > TimeSpan.Zero ? delta : TimeSpan.Zero;
+    }
+
+    internal AppCallResult CompleteExecution(
+        AppInvocation invocation,
+        string exportName,
+        int requestBytes,
+        AppWasmExecutionResult exec,
+        Action<TimeSpan>? onProcessor,
+        CancellationToken cancellationToken)
+    {
+        if (onProcessor is not null)
+        {
+            try
+            {
+                onProcessor(exec.Processor);
+            }
+            catch (Exception)
+            {
+            }
+        }
+
+        return exec.Outcome switch
+        {
+            AppCallOutput output => CompleteOutput(invocation, exportName, requestBytes, exec, output),
+            GuestFailure failure => CompleteGuestFailure(invocation, exportName, requestBytes, exec, failure),
+            AppWasmCancelled => CompleteCancelled(invocation, exportName, requestBytes, exec, cancellationToken),
+            HostingError error => CompleteHostingError(invocation, exportName, requestBytes, exec, error),
+        };
+    }
+
+    private AppCallResult CompleteOutput(
+        AppInvocation invocation,
+        string exportName,
+        int requestBytes,
+        AppWasmExecutionResult exec,
+        AppCallOutput output)
+    {
+        ReportMetrics(new AppExecutionMetrics(
+            invocation,
+            exportName,
+            exec.Duration,
+            exec.Processor,
+            requestBytes,
+            output.Body.Length,
+            true,
+            null,
+            null));
+        return output;
+    }
+
+    private AppCallResult CompleteGuestFailure(
+        AppInvocation invocation,
+        string exportName,
+        int requestBytes,
+        AppWasmExecutionResult exec,
+        GuestFailure failure)
+    {
+        if (invocation.Trigger == AppTrigger.Describe && failure.Fault == GuestFault.MissingExport)
+        {
+            return MapGuestFailure(failure.Fault);
+        }
+
+        var mapped = LogAndMapFailure(invocation, exportName, failure);
+        ReportMetrics(new AppExecutionMetrics(
+            invocation,
+            exportName,
+            exec.Duration,
+            exec.Processor,
+            requestBytes,
+            0,
+            false,
+            failure.Fault,
+            mapped.Code));
+        return mapped;
+    }
+
+    private AppCallResult CompleteCancelled(
+        AppInvocation invocation,
+        string exportName,
+        int requestBytes,
+        AppWasmExecutionResult exec,
+        CancellationToken cancellationToken)
+    {
+        ReportMetrics(new AppExecutionMetrics(
+            invocation,
+            exportName,
+            exec.Duration,
+            exec.Processor,
+            requestBytes,
+            0,
+            false,
+            GuestFault.Cancelled,
+            "app_cancelled"));
+        throw new OperationCanceledException(cancellationToken);
+    }
+
+    private AppCallResult CompleteHostingError(
+        AppInvocation invocation,
+        string exportName,
+        int requestBytes,
+        AppWasmExecutionResult exec,
+        HostingError error)
+    {
+        ReportMetrics(new AppExecutionMetrics(
+            invocation,
+            exportName,
+            exec.Duration,
+            exec.Processor,
+            requestBytes,
+            0,
+            false,
+            null,
+            error.Code));
+        return error;
     }
 
     public async ValueTask DisposeAsync()
@@ -214,6 +377,22 @@ public sealed class AppExecutor : IAsyncDisposable, IDisposable
     public void Dispose()
     {
         DisposeAsync().AsTask().GetAwaiter().GetResult();
+    }
+
+    private void ReportMetrics(AppExecutionMetrics metrics)
+    {
+        if (_callMetric is null)
+        {
+            return;
+        }
+
+        try
+        {
+            _callMetric(metrics);
+        }
+        catch (Exception)
+        {
+        }
     }
 
     private HostingError LogAndMapFailure(AppInvocation invocation, string exportName, GuestFailure failure)
@@ -283,13 +462,25 @@ public sealed class AppExecutor : IAsyncDisposable, IDisposable
         return text[..length];
     }
 
-    private sealed class PerAppConcurrencyGate(int maxQueuedPerApp, TimeProvider time)
+    private sealed class PerAppConcurrencyGate(int maxQueued, int maxQueuedPerApp, TimeProvider time)
     {
         private readonly Lock _gate = new();
         private readonly Dictionary<AppKey, Lane> _lanes = [];
         private int _totalActive;
+        private int _totalQueued;
         private bool _closed;
         private TaskCompletionSource? _drained;
+
+        public int QueuedCount
+        {
+            get
+            {
+                lock (_gate)
+                {
+                    return _totalQueued;
+                }
+            }
+        }
 
         public async ValueTask<bool> EnterAsync(AppKey key, int limit, TimeSpan maxWait, CancellationToken ct)
         {
@@ -315,13 +506,14 @@ public sealed class AppExecutor : IAsyncDisposable, IDisposable
                     return true;
                 }
 
-                if (lane.Waiters.Count >= maxQueuedPerApp)
+                if (maxWait <= TimeSpan.Zero || _totalQueued >= maxQueued || lane.Waiters.Count >= maxQueuedPerApp)
                 {
                     return false;
                 }
 
                 waiter = new Waiter(this, lane, limit);
                 waiter.Node = lane.Waiters.AddLast(waiter);
+                _totalQueued++;
             }
 
             using var timer = time.CreateTimer(static state => ((Waiter)state!).Expire(), waiter, maxWait, Timeout.InfiniteTimeSpan);
@@ -347,6 +539,7 @@ public sealed class AppExecutor : IAsyncDisposable, IDisposable
                     var waiter = node.Value;
                     lane.Waiters.RemoveFirst();
                     waiter.Node = null;
+                    _totalQueued--;
                     lane.Active++;
                     _totalActive++;
                     granted ??= [];
@@ -387,6 +580,7 @@ public sealed class AppExecutor : IAsyncDisposable, IDisposable
                         var waiter = node.Value;
                         lane.Waiters.RemoveFirst();
                         waiter.Node = null;
+                        _totalQueued--;
                         rejected.Add(waiter);
                     }
                 }
@@ -433,6 +627,7 @@ public sealed class AppExecutor : IAsyncDisposable, IDisposable
                 var lane = waiter.Lane;
                 lane.Waiters.Remove(waiter.Node);
                 waiter.Node = null;
+                _totalQueued--;
                 if (lane.Active == 0 && lane.Waiters.Count == 0)
                 {
                     _lanes.Remove(lane.Key);

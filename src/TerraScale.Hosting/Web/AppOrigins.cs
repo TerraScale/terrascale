@@ -78,6 +78,8 @@ public sealed class AppOrigins(string domain, int localPort)
         value is { Length: >= 1 and <= 32 } && char.IsAsciiLetterLower(value[0]) && value[^1] != '-'
         && !value.AsSpan().ContainsAnyExcept(LabelChars);
 
+    public static bool IsReservedName(string? value) => value is "metrics" or "registry" or "suspensions";
+
     public static bool IsValidVersion(string? value) =>
         value is { Length: 64 } && !value.AsSpan().ContainsAnyExcept(VersionChars);
 

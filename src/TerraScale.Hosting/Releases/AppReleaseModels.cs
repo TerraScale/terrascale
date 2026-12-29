@@ -71,7 +71,11 @@ public sealed record HostedReleaseAppInfo(
     string Version,
     DateTimeOffset UpdatedAt,
     bool NeedsRedeploy,
-    IReadOnlyList<HostedReleaseInfo> Releases);
+    IReadOnlyList<HostedReleaseInfo> Releases)
+{
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? Message => NeedsRedeploy ? "Redeploy this app in the current format to serve requests." : null;
+}
 
 public sealed record HostedReleaseAppList(IReadOnlyList<HostedReleaseAppInfo> Items);
 

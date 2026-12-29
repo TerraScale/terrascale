@@ -27,9 +27,9 @@ public sealed partial class AppWeb
             return false;
         }
 
-        var enabled = await apps.GetAsync(key, ct) switch
+        var enabled = await releases.GetCurrentAsync(key, ct) switch
         {
-            HostedAppInfo => await auth.EnabledAsync(key, ct),
+            AppReleaseLookupEntry => await auth.EnabledAsync(key, ct),
             HostingError { Status: 404 } => false,
             HostingError => null,
         };

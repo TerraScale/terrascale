@@ -1,6 +1,5 @@
 using System.Text.Json;
 using System.Text.Json.Serialization.Metadata;
-using TerraScale.Ui.Components.Apps;
 
 namespace TerraScale.Hosting;
 
@@ -52,44 +51,3 @@ public sealed record InvokeAppResponse(int Status, string Body, string Format, s
 public sealed record RollbackAppRequest(string? Version = null, string? ExpectedVersion = null);
 public readonly union HostedAppResult(HostedAppInfo, HostingError);
 public readonly union HostedListResult(HostedAppList, HostingError);
-
-public sealed record AppRequest(
-    string Method,
-    string Path,
-    string Action,
-    IReadOnlyDictionary<string, string> Fields,
-    IReadOnlyDictionary<string, string> State,
-    string Body,
-    string UserId = "",
-    long UnixTime = 0,
-    bool IsAdmin = false,
-    string InvocationId = "",
-    string Partition = "",
-    IReadOnlyDictionary<string, string>? Shared = null,
-    bool HasDatabase = false,
-    AppDocuments? Documents = null,
-    string PaymentMode = "",
-    AppPayment? Payment = null,
-    AppFileList? Uploads = null,
-    IReadOnlyList<AppDocuments>? Results = null,
-    string Host = "",
-    string PathBase = "",
-    long UnixTimeMs = 0);
-
-public sealed record AppReply(
-    AppPage? Page = null,
-    Dictionary<string, string>? State = null,
-    string? Body = null,
-    string? Format = null,
-    int Status = 200,
-    string? Partition = null,
-    AppQuery? Query = null,
-    AppWrite? Write = null,
-    string? Filename = null,
-    string? ListUploads = null,
-    AppAttachment? Attachment = null,
-    AppTextFile? SaveFile = null,
-    IReadOnlyList<AppQuery>? Queries = null,
-    IReadOnlyList<AppWrite>? Writes = null);
-
-public readonly union AppReplyResult(AppReply, HostingError);

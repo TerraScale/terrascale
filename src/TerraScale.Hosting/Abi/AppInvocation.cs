@@ -14,11 +14,16 @@ public enum AppTrigger
     Job,
     Payment,
     Preflight,
+    AppCall,
+    Describe,
 }
 
 public sealed record AppCaller(string Id, string? Email);
 public sealed record AppTenant(string Id, string ExternalId, string? Slug);
-public sealed record AppPlanLimits(int MaxApps, int MemoryMb, TimeSpan Timeout, int Concurrency, long MaxUploadBytes);
+public sealed record AppPlanLimits(int MaxApps, int MemoryMb, TimeSpan Timeout, int Concurrency, long MaxUploadBytes)
+{
+    public const long DefaultUploadBytes = 98_900_000;
+}
 
 public delegate ValueTask<AppPlanLimits> ResolveAppLimits(string projectId, CancellationToken cancellationToken);
 
@@ -38,10 +43,27 @@ public sealed class AppInvocation(
     public string Id { get; } = Guid.NewGuid().ToString("N");
     public string? SelectedTenant { get; set; }
     public int LogLines { get; set; }
+    public AppInvocation? Caller { get; init; }
+    public AppTrace? Trace { get; init; }
+    public int Depth => Caller is null ? 0 : Caller.Depth + 1;
 
-    public bool TryCharge(int size) =>
-        Interlocked.Increment(ref calls) <= AppPlatformLimits.MaxHostCalls
-        && Interlocked.Add(ref bytes, size) <= AppPlatformLimits.MaxHostBytes;
+    public bool TryCharge(int size)
+    {
+        var allowed = true;
+        for (var current = this; current is not null; current = current.Caller)
+        {
+            allowed &= current.ChargeOwn(size);
+        }
+
+        return allowed;
+    }
+
+    private bool ChargeOwn(int size)
+    {
+        var withinCalls = Interlocked.Increment(ref calls) <= AppPlatformLimits.MaxHostCalls;
+        var withinBytes = Interlocked.Add(ref bytes, size) <= AppPlatformLimits.MaxHostBytes;
+        return withinCalls && withinBytes;
+    }
 }
 
 public sealed record AppCall(string Export, JsonElement Meta, ReadOnlyMemory<byte> Body = default);
@@ -66,7 +88,7 @@ public static class AppPlatformLimits
     public const int MaxStateBytes = 16 * 1024;
     public const int MaxSocketMessageBytes = 64 * 1024;
     public const int MaxLogLines = 200;
+    public const int MaxCallDepth = 4;
     public const int MaxErrorText = 4096;
     public const int MaxCallsPerInstance = 1000;
-    public static readonly TimeSpan CancelGrace = TimeSpan.FromSeconds(2);
 }

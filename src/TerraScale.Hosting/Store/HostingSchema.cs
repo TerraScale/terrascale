@@ -1,19 +1,28 @@
 using TerraScale.Engine;
 using TerraScale.Engine.Schema;
+using TerraScale.Ui.Runtime;
 
 namespace TerraScale.Hosting;
 
-public sealed class HostingSchema(DocumentEngine engine, HostingDatabase database)
+public delegate CreateCollectionRequest HostingSchemaDefinition(FieldDefinition project);
+
+public sealed class HostingSchema(
+    DocumentEngine engine,
+    HostingDatabase database,
+    IEnumerable<HostingSchemaDefinition>? extraDefinitions = null)
 {
-    public const string Apps = "hosted_apps";
-    public const string Releases = "hosted_releases";
-    public const string State = "hosted_state";
-    public const string Payments = "hosted_payments";
-    public const string Users = "hosted_users";
-    public const string AuthClients = "hosted_auth_clients";
-    public const string AuthGrants = "hosted_auth_grants";
-    public const string AuthKeys = "hosted_auth_keys";
-    public const string AuthLogouts = "hosted_auth_logouts";
+    public const string Apps = HostingCollections.Apps;
+    public const string Releases = HostingCollections.Releases;
+    public const string State = HostingCollections.State;
+    public const string Payments = HostingCollections.Payments;
+    public const string Users = HostingCollections.Users;
+    public const string AuthClients = HostingCollections.AuthClients;
+    public const string AuthGrants = HostingCollections.AuthGrants;
+    public const string AuthKeys = HostingCollections.AuthKeys;
+    public const string AuthLogouts = HostingCollections.AuthLogouts;
+    public const string AppSecrets = HostingCollections.AppSecrets;
+    public const string AppJobs = HostingCollections.AppJobs;
+    public const string AppTicks = HostingCollections.AppTicks;
 
     public async ValueTask<HostingResult> InitializeAsync(CancellationToken cancellationToken)
     {
@@ -73,7 +82,7 @@ public sealed class HostingSchema(DocumentEngine engine, HostingDatabase databas
             ? new FieldDefinition("project_id", FieldType.Ref, Required: true, RefCollection: "projects", OnDelete: OnDeleteAction.Cascade)
             : new FieldDefinition("project_id", FieldType.Text, Required: true);
 
-        return
+        CreateCollectionRequest[] core =
         [
             new CreateCollectionRequest(
                 Apps,
@@ -192,5 +201,20 @@ public sealed class HostingSchema(DocumentEngine engine, HostingDatabase databas
                     new IndexDefinition("hosted_auth_logouts_due", ["due_at"]),
                 ]),
         ];
+        if (extraDefinitions is null)
+        {
+            return core;
+        }
+
+        List<CreateCollectionRequest> all = [.. core];
+        foreach (var factory in extraDefinitions)
+        {
+            if (factory is not null)
+            {
+                all.Add(factory(project));
+            }
+        }
+
+        return [.. all];
     }
 }

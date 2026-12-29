@@ -223,27 +223,187 @@ public static partial class AppManifestReader
             return HostingError.Invalid($"fetch.allow cannot contain more than {MaxFetchAllow} entries.");
         }
 
-        var seen = new HashSet<string>(StringComparer.Ordinal);
+        var seen = new HashSet<(string Host, int Port)>();
         var index = 0;
         foreach (var entry in allowEl.EnumerateArray())
         {
             if (entry.ValueKind != JsonValueKind.String)
             {
-                return HostingError.Invalid($"fetch.allow[{index}] must be a string hostname or *.domain pattern.");
+                return HostingError.Invalid($"fetch.allow[{index}] must be a string hostname, host:port or *.domain pattern.");
             }
 
-            var host = NormalizeHostPattern(entry.GetString(), out _, out var hostError);
-            if (host is null)
+            var allowed = NormalizeFetchAllowEntry(entry.GetString(), out var hostKey, out var portKey, out var hostError);
+            if (allowed is null)
             {
                 return HostingError.Invalid($"fetch.allow[{index}] {hostError}");
             }
 
-            if (!seen.Add(host))
+            if (!seen.Add((hostKey, portKey)))
             {
-                return HostingError.Invalid($"fetch.allow[{index}] duplicates \"{host}\". Remove the duplicate entry.");
+                return HostingError.Invalid($"fetch.allow[{index}] duplicates \"{allowed}\". Remove the duplicate entry.");
             }
 
-            list.Add(host);
+            list.Add(allowed);
+            index++;
+        }
+
+        return null;
+    }
+
+    private static HostingError? ReadSharedAssets(
+        Dictionary<string, JsonElement> root,
+        AppAssetsBinding? assets,
+        IReadOnlyList<AppUploadBinding> uploads,
+        IReadOnlyList<AppRouteBinding> routes,
+        out IReadOnlyList<AppSharedAssetsBinding> sharedAssets)
+    {
+        var list = new List<AppSharedAssetsBinding>();
+        sharedAssets = list;
+        if (!root.TryGetValue("sharedAssets", out var sharedEl))
+        {
+            return null;
+        }
+
+        if (sharedEl.ValueKind != JsonValueKind.Array)
+        {
+            return HostingError.Invalid("sharedAssets must be an array.");
+        }
+
+        if (sharedEl.GetArrayLength() > MaxSharedAssets)
+        {
+            return HostingError.Invalid($"sharedAssets cannot contain more than {MaxSharedAssets} entries.");
+        }
+
+        var seenBundles = new HashSet<string>(StringComparer.Ordinal);
+        var seenPaths = new List<string>();
+        var index = 0;
+        foreach (var item in sharedEl.EnumerateArray())
+        {
+            var itemPath = $"sharedAssets[{index}]";
+            var err = ReadObjectProperties(item, itemPath, SharedAssetsKeys, out var props);
+            if (err is not null)
+            {
+                return err;
+            }
+
+            var bundleRes = ReadRequiredString(props, "bundle", itemPath);
+            if (bundleRes.Error is not null)
+            {
+                return bundleRes.Error;
+            }
+
+            var bundle = bundleRes.Value!;
+            if (!IsValidBundleName(bundle))
+            {
+                return HostingError.Invalid($"{itemPath}.bundle must be 1 to {MaxBundleNameLength} lowercase ASCII letters, digits, hyphens or underscores, starting with a letter and not ending with '-'.");
+            }
+
+            if (!seenBundles.Add(bundle))
+            {
+                return HostingError.Invalid($"{itemPath}.bundle duplicates \"{bundle}\". List each shared asset bundle only once.");
+            }
+
+            var pathRes = ReadRequiredString(props, "path", itemPath);
+            if (pathRes.Error is not null)
+            {
+                return pathRes.Error;
+            }
+
+            var mountPath = pathRes.Value!;
+            if (mountPath == "/")
+            {
+                return HostingError.Invalid($"{itemPath}.path cannot be \"/\". Use a prefix such as \"/assets\".");
+            }
+
+            if (!IsValidMountPath(mountPath))
+            {
+                return HostingError.Invalid($"{itemPath}.path must start with \"/\", have no trailing \"/\", use only ASCII letters, digits, '-' or '_', and no segment starting with '_'.");
+            }
+
+            if (assets is not null && PathsOverlap(mountPath, assets.Path))
+            {
+                return HostingError.Invalid($"{itemPath}.path (\"{mountPath}\") conflicts with assets.path (\"{assets.Path}\"). Choose a non-overlapping path.");
+            }
+
+            for (var i = 0; i < uploads.Count; i++)
+            {
+                if (PathsOverlap(mountPath, uploads[i].Path))
+                {
+                    return HostingError.Invalid($"{itemPath}.path (\"{mountPath}\") conflicts with uploads[{i}].path (\"{uploads[i].Path}\"). Choose a non-overlapping path.");
+                }
+            }
+
+            for (var i = 0; i < routes.Count; i++)
+            {
+                if (routes[i].Path != "/" && PathsOverlap(mountPath, routes[i].Path))
+                {
+                    return HostingError.Invalid($"{itemPath}.path (\"{mountPath}\") conflicts with routes[{i}].path (\"{routes[i].Path}\"). Choose a non-overlapping path.");
+                }
+            }
+
+            for (var i = 0; i < seenPaths.Count; i++)
+            {
+                if (PathsOverlap(mountPath, seenPaths[i]))
+                {
+                    return HostingError.Invalid($"{itemPath}.path (\"{mountPath}\") conflicts with sharedAssets[{i}].path (\"{seenPaths[i]}\"). Choose non-overlapping paths.");
+                }
+            }
+
+            seenPaths.Add(mountPath);
+            list.Add(new AppSharedAssetsBinding(bundle, mountPath));
+            index++;
+        }
+
+        return null;
+    }
+
+    private static HostingError? ReadExposes(
+        Dictionary<string, JsonElement> root,
+        out IReadOnlyList<string> exposes)
+    {
+        var list = new List<string>();
+        exposes = list;
+        if (!root.TryGetValue("exposes", out var exposesEl))
+        {
+            return null;
+        }
+
+        if (exposesEl.ValueKind != JsonValueKind.Array)
+        {
+            return HostingError.Invalid("exposes must be an array of export names.");
+        }
+
+        if (exposesEl.GetArrayLength() > MaxExposes)
+        {
+            return HostingError.Invalid($"exposes cannot contain more than {MaxExposes} entries.");
+        }
+
+        var seen = new HashSet<string>(StringComparer.Ordinal);
+        var index = 0;
+        foreach (var entry in exposesEl.EnumerateArray())
+        {
+            if (entry.ValueKind != JsonValueKind.String)
+            {
+                return HostingError.Invalid($"exposes[{index}] must be a string export name.");
+            }
+
+            var exportName = entry.GetString()!;
+            if (!IsExportName(exportName))
+            {
+                return HostingError.Invalid($"exposes[{index}] must match ^[a-z][a-z0-9_]{{0,63}}$.");
+            }
+
+            if (IsReservedExposeExport(exportName))
+            {
+                return HostingError.Invalid($"exposes[{index}] cannot expose reserved export \"{exportName}\".");
+            }
+
+            if (!seen.Add(exportName))
+            {
+                return HostingError.Invalid($"exposes[{index}] duplicates \"{exportName}\". Remove the duplicate entry.");
+            }
+
+            list.Add(exportName);
             index++;
         }
 

@@ -34,7 +34,8 @@ public sealed record AppRequestLogEntry(
     int DurationMs,
     AppTrigger Trigger,
     string Version,
-    string? ErrorCode);
+    string? ErrorCode,
+    string? TenantId = null);
 
 public sealed record AppGuestLogEntry(
     long Sequence,
@@ -43,7 +44,8 @@ public sealed record AppGuestLogEntry(
     string Message,
     IReadOnlyDictionary<string, string>? Fields,
     string InvocationId,
-    string Version);
+    string Version,
+    string? TenantId = null);
 
 public readonly union AppLogItem(AppRequestLogEntry, AppGuestLogEntry);
 
@@ -74,6 +76,7 @@ public sealed class AppLogSubscription : IDisposable
     private readonly Action<AppLogSubscription> unsubscribe;
     private readonly AppLogLevel? levelFilter;
     private readonly AppLogKind? kindFilter;
+    private readonly string? tenantId;
     private long dropped;
     private int disposed;
 
@@ -82,11 +85,13 @@ public sealed class AppLogSubscription : IDisposable
         int capacity,
         AppLogLevel? levelFilter,
         AppLogKind? kindFilter,
+        string? tenantId,
         Action<AppLogSubscription> unsubscribe)
     {
         AppId = appId;
         this.levelFilter = levelFilter;
         this.kindFilter = kindFilter;
+        this.tenantId = tenantId;
         this.unsubscribe = unsubscribe;
         channel = Channel.CreateBounded<AppLogItem>(
             new BoundedChannelOptions(capacity)
@@ -114,12 +119,7 @@ public sealed class AppLogSubscription : IDisposable
         }
     }
 
-    private bool Matches(AppLogItem item) => item switch
-    {
-        AppRequestLogEntry => kindFilter is null or AppLogKind.Request && levelFilter is null,
-        AppGuestLogEntry guest => kindFilter is null or AppLogKind.Guest
-            && (levelFilter is null || guest.Level >= levelFilter.Value),
-    };
+    private bool Matches(AppLogItem item) => AppLogStream.Matches(item, levelFilter, kindFilter, tenantId);
 
     public void Dispose()
     {

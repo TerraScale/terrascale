@@ -44,7 +44,7 @@ public static partial class AppManifestReader
             }
 
             var cronName = nameRes.Value!;
-            if (!AppValidation.IsField(cronName))
+            if (!AppUrlRules.IsField(cronName))
             {
                 return HostingError.Invalid($"{itemPath}.name must be 1 to 63 lowercase ASCII letters, digits, hyphens or underscores, starting with a letter.");
             }

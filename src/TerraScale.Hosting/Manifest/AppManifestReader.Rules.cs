@@ -1,5 +1,6 @@
 using System.Buffers;
 using System.Collections.Frozen;
+using System.Globalization;
 using System.Net;
 
 namespace TerraScale.Hosting;
@@ -17,6 +18,15 @@ public static partial class AppManifestReader
 
     private static readonly SearchValues<char> ReservedLabelChars =
         SearchValues.Create("abcdefghijklmnopqrstuvwxyz0123456789-");
+
+    private static readonly SearchValues<char> FeatureKeyChars =
+        SearchValues.Create("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789._-");
+
+    private static readonly SearchValues<char> BundleNameChars =
+        SearchValues.Create("abcdefghijklmnopqrstuvwxyz0123456789_-");
+
+    private static readonly FrozenSet<string> ReservedTenantFields = FrozenSet.Create(
+        StringComparer.Ordinal, "id", "created_at", "updated_at");
 
     private static readonly FrozenSet<string> BlockedHostSuffixes = FrozenSet.Create(
         StringComparer.Ordinal,
@@ -97,6 +107,73 @@ public static partial class AppManifestReader
         }
 
         return wildcard ? "*." + zone : zone;
+    }
+
+    private static string? NormalizeFetchAllowEntry(string? raw, out string normalizedHost, out int port, out string error)
+    {
+        normalizedHost = string.Empty;
+        port = 443;
+        error = "must be an exact hostname, host:port, or *.domain pattern such as \"api.example.com\", \"api.example.com:8443\" or \"*.example.com\".";
+        if (string.IsNullOrEmpty(raw))
+        {
+            return null;
+        }
+
+        var colon = raw.IndexOf(':');
+        if (colon < 0)
+        {
+            var host = NormalizeHostPattern(raw, out _, out error);
+            if (host is null)
+            {
+                return null;
+            }
+
+            normalizedHost = host;
+            return host;
+        }
+
+        if (raw.IndexOf(':', colon + 1) >= 0)
+        {
+            error = "must be a hostname with at most one :port suffix (1 to 65535).";
+            return null;
+        }
+
+        var hostPart = raw[..colon];
+        var portPart = raw[(colon + 1)..];
+        if (hostPart.Length == 0 || !TryParsePort(portPart, out port))
+        {
+            error = "must specify a valid port between 1 and 65535 after ':'.";
+            return null;
+        }
+
+        var normalized = NormalizeHostPattern(hostPart, out _, out error);
+        if (normalized is null)
+        {
+            return null;
+        }
+
+        normalizedHost = normalized;
+        return $"{normalized}:{port}";
+    }
+
+    private static bool TryParsePort(string text, out int port)
+    {
+        port = 0;
+        if (text.Length is < 1 or > 5 || text[0] == '0')
+        {
+            return false;
+        }
+
+        for (var i = 0; i < text.Length; i++)
+        {
+            if (!char.IsAsciiDigit(text[i]))
+            {
+                return false;
+            }
+        }
+
+        return int.TryParse(text, NumberStyles.None, CultureInfo.InvariantCulture, out port)
+            && port is >= 1 and <= 65535;
     }
 
     private static string? NormalizeOrigin(string? raw, out string error)
@@ -193,6 +270,30 @@ public static partial class AppManifestReader
         value is { Length: >= 1 and <= MaxExportNameLength }
         && char.IsAsciiLetterLower(value[0])
         && (value.Length == 1 || value.AsSpan(1).IndexOfAnyExcept(ExportTailChars) < 0);
+
+    private static bool IsReservedExposeExport(string name) =>
+        name is "handle" or "render" or "before_upload" or "describe_manifest"
+        || name.StartsWith("on_", StringComparison.Ordinal)
+        || name.StartsWith("payment_", StringComparison.Ordinal);
+
+    private static bool IsValidFeatureKey(string? value) =>
+        value is { Length: >= 1 and <= MaxFeatureKeyLength }
+        && char.IsAsciiLetterOrDigit(value[0])
+        && value.AsSpan().IndexOfAnyExcept(FeatureKeyChars) < 0;
+
+    private static bool IsValidBundleName(string? value) =>
+        value is { Length: >= 1 and <= MaxBundleNameLength }
+        && char.IsAsciiLetterLower(value[0])
+        && value[^1] != '-'
+        && value.AsSpan().IndexOfAnyExcept(BundleNameChars) < 0;
+
+    private static bool IsReservedTenantField(string name) =>
+        ReservedTenantFields.Contains(name);
+
+    private static bool PathsOverlap(string left, string right) =>
+        string.Equals(left, right, StringComparison.Ordinal)
+        || (left != "/" && right.StartsWith(left + "/", StringComparison.Ordinal))
+        || (right != "/" && left.StartsWith(right + "/", StringComparison.Ordinal));
 
     private static bool IsQueueName(string? value) =>
         value is { Length: >= 1 and <= MaxQueueNameLength }

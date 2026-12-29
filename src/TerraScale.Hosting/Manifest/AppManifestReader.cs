@@ -14,6 +14,10 @@ public static partial class AppManifestReader
     public const int MaxSocketOrigins = 64;
     public const int MaxCrons = 32;
     public const int MaxQueues = 32;
+    public const int MaxExposes = 64;
+    public const int MaxSharedAssets = 32;
+    public const int MaxFeatureKeyLength = 64;
+    public const int MaxBundleNameLength = 63;
     public const int MaxQueueAttempts = 20;
     public const int MaxQueueConcurrency = 64;
     public const int MaxPathLength = 1024;
@@ -25,16 +29,29 @@ public static partial class AppManifestReader
         StringComparer.Ordinal,
         "abi", "name", "component", "wire", "instances", "limits",
         "databases", "buckets", "routes", "assets", "uploads",
-        "fetch", "sockets", "crons", "queues");
+        "fetch", "sockets", "crons", "queues",
+        "tenancy", "observability", "exposes", "sharedAssets");
+
+    private static readonly FrozenSet<string> TenancyKeys = FrozenSet.Create(
+        StringComparer.Ordinal, "required", "feature");
+
+    private static readonly FrozenSet<string> ObservabilityKeys = FrozenSet.Create(
+        StringComparer.Ordinal, "errors", "browser", "analytics");
 
     private static readonly FrozenSet<string> LimitKeys = FrozenSet.Create(
         StringComparer.Ordinal, "memoryMb", "timeoutMs", "concurrency");
 
+    private static readonly FrozenSet<string> InstancesKeys = FrozenSet.Create(
+        StringComparer.Ordinal, "mode", "key", "max", "warm", "idleSeconds", "maxAgeSeconds");
+
     private static readonly FrozenSet<string> DatabaseKeys = FrozenSet.Create(
-        StringComparer.Ordinal, "name", "tenant", "access");
+        StringComparer.Ordinal, "name", "tenant", "access", "scope", "tenantField");
 
     private static readonly FrozenSet<string> BucketKeys = FrozenSet.Create(
-        StringComparer.Ordinal, "name", "access");
+        StringComparer.Ordinal, "name", "access", "scope");
+
+    private static readonly FrozenSet<string> SharedAssetsKeys = FrozenSet.Create(
+        StringComparer.Ordinal, "bundle", "path");
 
     private static readonly FrozenSet<string> RouteKeys = FrozenSet.Create(
         StringComparer.Ordinal, "host", "path", "tenant", "reserved");
@@ -81,6 +98,11 @@ public static partial class AppManifestReader
             return nameResult.Error;
         }
 
+        if (AppOrigins.IsReservedName(nameResult.Value))
+        {
+            return HostingError.Invalid($"The app name '{nameResult.Value}' is reserved. Choose another name.");
+        }
+
         if (!AppOrigins.IsValidName(nameResult.Value))
         {
             return HostingError.Invalid("name must be 1 to 32 lowercase ASCII letters, digits or hyphens, starting with a letter and not ending with a hyphen.");
@@ -115,40 +137,37 @@ public static partial class AppManifestReader
             }
         }
 
-        var instances = AppInstances.Fresh;
-        if (props.TryGetValue("instances", out var instancesEl))
-        {
-            if (instancesEl.ValueKind != JsonValueKind.String)
-            {
-                return HostingError.Invalid("instances must be \"fresh\" or \"reuse\".");
-            }
-
-            switch (instancesEl.GetString())
-            {
-                case "fresh":
-                    instances = AppInstances.Fresh;
-                    break;
-                case "reuse":
-                    instances = AppInstances.Reuse;
-                    break;
-                default:
-                    return HostingError.Invalid("instances must be \"fresh\" or \"reuse\".");
-            }
-        }
-
         var limitsError = ReadLimits(props, limits, out var manifestLimits);
         if (limitsError is not null)
         {
             return limitsError;
         }
 
-        var dbError = ReadDatabases(props, out var databases);
+        var instancesError = ReadInstances(props, manifestLimits, out var instances, out var instanceConfig);
+        if (instancesError is not null)
+        {
+            return instancesError;
+        }
+
+        var tenancyError = ReadTenancy(props, out var tenancy);
+        if (tenancyError is not null)
+        {
+            return tenancyError;
+        }
+
+        var observabilityError = ReadObservability(props, out var observability);
+        if (observabilityError is not null)
+        {
+            return observabilityError;
+        }
+
+        var dbError = ReadDatabases(props, tenancy, out var databases);
         if (dbError is not null)
         {
             return dbError;
         }
 
-        var bucketError = ReadBuckets(props, out var buckets);
+        var bucketError = ReadBuckets(props, tenancy, out var buckets);
         if (bucketError is not null)
         {
             return bucketError;
@@ -170,6 +189,18 @@ public static partial class AppManifestReader
         if (uploadError is not null)
         {
             return uploadError;
+        }
+
+        var sharedAssetsError = ReadSharedAssets(props, assets, uploads, routes, out var sharedAssets);
+        if (sharedAssetsError is not null)
+        {
+            return sharedAssetsError;
+        }
+
+        var exposesError = ReadExposes(props, out var exposes);
+        if (exposesError is not null)
+        {
+            return exposesError;
         }
 
         var fetchError = ReadFetch(props, out var fetchAllow);
@@ -210,7 +241,154 @@ public static partial class AppManifestReader
             fetchAllow,
             socketOrigins,
             crons,
-            queues);
+            queues)
+        {
+            Tenancy = tenancy,
+            Observability = observability,
+            Exposes = exposes,
+            SharedAssets = sharedAssets,
+            InstanceConfig = instanceConfig,
+        };
+    }
+
+    private static HostingError? ReadInstances(
+        Dictionary<string, JsonElement> root,
+        AppManifestLimits manifestLimits,
+        out AppInstances mode,
+        out AppInstanceConfig config)
+    {
+        mode = AppInstances.Fresh;
+        config = AppInstanceConfig.Fresh;
+        if (!root.TryGetValue("instances", out var instancesEl))
+        {
+            return null;
+        }
+
+        if (instancesEl.ValueKind == JsonValueKind.String)
+        {
+            switch (instancesEl.GetString())
+            {
+                case "fresh":
+                    mode = AppInstances.Fresh;
+                    config = AppInstanceConfig.Fresh;
+                    return null;
+                case "long-lived":
+                    mode = AppInstances.LongLived;
+                    config = AppInstanceConfig.DefaultLongLived(manifestLimits.Concurrency);
+                    return null;
+                default:
+                    return HostingError.Invalid("instances must be \"fresh\", \"long-lived\", or an object with \"mode\": \"long-lived\".");
+            }
+        }
+
+        if (instancesEl.ValueKind != JsonValueKind.Object)
+        {
+            return HostingError.Invalid("instances must be \"fresh\", \"long-lived\", or an object with \"mode\": \"long-lived\".");
+        }
+
+        var objError = ReadObjectProperties(instancesEl, "instances", InstancesKeys, out var props);
+        if (objError is not null)
+        {
+            return objError;
+        }
+
+        var modeResult = ReadRequiredString(props, "mode", "instances");
+        if (modeResult.Error is not null)
+        {
+            return HostingError.Invalid("instances.mode is required and must be \"long-lived\".");
+        }
+
+        switch (modeResult.Value)
+        {
+            case "long-lived":
+                break;
+            case "fresh":
+                return HostingError.Invalid("instances.mode must be \"long-lived\". Use \"instances\": \"fresh\" for fresh mode.");
+            default:
+                return HostingError.Invalid("instances.mode must be \"long-lived\".");
+        }
+
+        var keyMode = AppInstanceKeyMode.None;
+        if (props.TryGetValue("key", out var keyEl))
+        {
+            if (keyEl.ValueKind != JsonValueKind.String)
+            {
+                return HostingError.Invalid("instances.key must be \"none\", \"tenant\", \"user\" or \"room\".");
+            }
+
+            switch (keyEl.GetString())
+            {
+                case "none":
+                    keyMode = AppInstanceKeyMode.None;
+                    break;
+                case "tenant":
+                    keyMode = AppInstanceKeyMode.Tenant;
+                    break;
+                case "user":
+                    keyMode = AppInstanceKeyMode.User;
+                    break;
+                case "room":
+                    keyMode = AppInstanceKeyMode.Room;
+                    break;
+                default:
+                    return HostingError.Invalid("instances.key must be \"none\", \"tenant\", \"user\" or \"room\".");
+            }
+        }
+
+        var maxInstances = Math.Clamp(manifestLimits.Concurrency, 1, AppInstanceConfig.DefaultMax);
+        if (props.TryGetValue("max", out var maxEl))
+        {
+            if (maxEl.ValueKind != JsonValueKind.Number || !maxEl.TryGetInt32(out maxInstances) || maxInstances < 1)
+            {
+                return HostingError.Invalid("instances.max must be a positive integer.");
+            }
+
+            if (maxInstances > manifestLimits.Concurrency)
+            {
+                return HostingError.Invalid($"instances.max ({maxInstances}) cannot exceed limits.concurrency ({manifestLimits.Concurrency}). Set instances.max to {manifestLimits.Concurrency} or less.");
+            }
+        }
+
+        var warmError = ReadOptionalInt(props, "warm", "instances", AppInstanceConfig.DefaultWarm, 0, AppInstanceConfig.MaxWarm, out var warm);
+        if (warmError is not null)
+        {
+            return warmError;
+        }
+
+        if (warm > maxInstances)
+        {
+            return HostingError.Invalid($"instances.warm ({warm}) cannot exceed instances.max ({maxInstances}). Set instances.warm to {maxInstances} or less.");
+        }
+
+        var idleError = ReadOptionalInt(
+            props,
+            "idleSeconds",
+            "instances",
+            AppInstanceConfig.DefaultIdleSeconds,
+            AppInstanceConfig.MinIdleSeconds,
+            AppInstanceConfig.MaxIdleSeconds,
+            out var idleSeconds);
+        if (idleError is not null)
+        {
+            return idleError;
+        }
+
+        var maxAgeError = ReadOptionalInt(
+            props,
+            "maxAgeSeconds",
+            "instances",
+            AppInstanceConfig.DefaultMaxAgeSeconds,
+            AppInstanceConfig.MinMaxAgeSeconds,
+            AppInstanceConfig.MaxMaxAgeSeconds,
+            out var maxAgeSeconds);
+        if (maxAgeError is not null)
+        {
+            return maxAgeError;
+        }
+
+        mode = AppInstances.LongLived;
+        config = new AppInstanceConfig(AppInstances.LongLived, keyMode, maxInstances, warm, idleSeconds, maxAgeSeconds);
+        return null;
     }
 
     public static byte[] Canonical(AppManifest manifest)

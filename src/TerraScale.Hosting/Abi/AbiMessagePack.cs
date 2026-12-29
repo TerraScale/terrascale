@@ -1,5 +1,7 @@
 using System.Buffers;
 using System.Buffers.Binary;
+using System.Runtime.CompilerServices;
+using System.Runtime.InteropServices;
 using System.Text;
 using System.Text.Json;
 using System.Text.Unicode;
@@ -60,6 +62,18 @@ public static class AbiMessagePack
         return Decode(source, writer, maxDepth);
     }
 
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static bool IsValidUtf8Fast(ReadOnlySpan<byte> bytes) =>
+        Ascii.IsValid(bytes) || Utf8.IsValid(bytes);
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static int HashUtf8Bytes(ReadOnlySpan<byte> bytes)
+    {
+        var hasher = new HashCode();
+        hasher.AddBytes(bytes);
+        return hasher.ToHashCode();
+    }
+
     private ref struct Decoder(ReadOnlySpan<byte> source, Utf8JsonWriter writer, int maxDepth)
     {
         private readonly ReadOnlySpan<byte> source = source;
@@ -109,9 +123,16 @@ public static class AbiMessagePack
             };
         }
 
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
         private string? OkNull() { writer.WriteNullValue(); return null; }
+
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
         private string? OkBool(bool v) { writer.WriteBooleanValue(v); return null; }
+
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
         private string? OkUInt(ulong v) { writer.WriteNumberValue(v); return null; }
+
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
         private string? OkInt(long v) { writer.WriteNumberValue(v); return null; }
 
         private string? ReadFloat32()
@@ -132,15 +153,17 @@ public static class AbiMessagePack
             return null;
         }
 
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
         private string? ReadStringBody(uint length, bool isKey)
         {
             if (!TryTakeString(length, out int start, out int len)) { return "Truncated MessagePack string."; }
             var bytes = source.Slice(start, len);
-            if (!Utf8.IsValid(bytes)) { return "Invalid UTF-8 in MessagePack string."; }
+            if (!IsValidUtf8Fast(bytes)) { return "Invalid UTF-8 in MessagePack string."; }
             if (isKey) { writer.WritePropertyName(bytes); } else { writer.WriteStringValue(bytes); }
             return null;
         }
 
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
         private string? ReadKeySpan(out int start, out int length)
         {
             start = 0;
@@ -174,7 +197,7 @@ public static class AbiMessagePack
             }
 
             if (!TryTakeString(len, out start, out length)) { return "Truncated MessagePack map key."; }
-            if (!Utf8.IsValid(source.Slice(start, length))) { return "Invalid UTF-8 in MessagePack map key."; }
+            if (!IsValidUtf8Fast(source.Slice(start, length))) { return "Invalid UTF-8 in MessagePack map key."; }
             return null;
         }
 
@@ -215,7 +238,7 @@ public static class AbiMessagePack
                     var keyBytes = source.Slice(start, length);
                     for (int j = 0; j < i; j++)
                     {
-                        if (source.Slice(starts[j], lengths[j]).SequenceEqual(keyBytes))
+                        if (lengths[j] == length && source.Slice(starts[j], length).SequenceEqual(keyBytes))
                         {
                             return "Duplicate key in MessagePack map.";
                         }
@@ -231,15 +254,22 @@ public static class AbiMessagePack
             else
             {
                 var seen = new KeySpanSet(source);
-                for (uint i = 0; i < count; i++)
+                try
                 {
-                    var keyError = ReadKeySpan(out int start, out int length);
-                    if (keyError is not null) { return keyError; }
-                    if (!seen.TryAdd(start, length)) { return "Duplicate key in MessagePack map."; }
+                    for (uint i = 0; i < count; i++)
+                    {
+                        var keyError = ReadKeySpan(out int start, out int length);
+                        if (keyError is not null) { return keyError; }
+                        if (!seen.TryAdd(start, length)) { return "Duplicate key in MessagePack map."; }
 
-                    writer.WritePropertyName(source.Slice(start, length));
-                    var valueError = ReadValue(nextDepth);
-                    if (valueError is not null) { return valueError; }
+                        writer.WritePropertyName(source.Slice(start, length));
+                        var valueError = ReadValue(nextDepth);
+                        if (valueError is not null) { return valueError; }
+                    }
+                }
+                finally
+                {
+                    seen.Dispose();
                 }
             }
 
@@ -247,6 +277,7 @@ public static class AbiMessagePack
             return null;
         }
 
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
         private bool TryTake(int count, out ReadOnlySpan<byte> slice)
         {
             if (count > source.Length - pos) { slice = default; return false; }
@@ -255,6 +286,7 @@ public static class AbiMessagePack
             return true;
         }
 
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
         private bool TryTakeString(uint count, out int start, out int length)
         {
             if (count > (uint)(source.Length - pos)) { start = 0; length = 0; return false; }
@@ -268,27 +300,33 @@ public static class AbiMessagePack
     private ref struct KeySpanSet(ReadOnlySpan<byte> source)
     {
         private readonly ReadOnlySpan<byte> source = source;
-        private int[] buckets = new int[64];
-        private int[] starts = new int[32];
-        private int[] lengths = new int[32];
-        private int[] hashes = new int[32];
+        private int[] buckets = ArrayPool<int>.Shared.Rent(64);
+        private int[] starts = ArrayPool<int>.Shared.Rent(32);
+        private int[] lengths = ArrayPool<int>.Shared.Rent(32);
+        private int[] hashes = ArrayPool<int>.Shared.Rent(32);
+        private int bucketCapacity = 64;
+        private bool initialized;
         private int count;
 
         public bool TryAdd(int start, int length)
         {
+            if (!initialized)
+            {
+                Array.Clear(buckets, 0, bucketCapacity);
+                initialized = true;
+            }
+
             var key = source.Slice(start, length);
-            var hasher = new HashCode();
-            hasher.AddBytes(key);
-            int hash = hasher.ToHashCode();
+            int hash = HashUtf8Bytes(key);
 
-            if ((count + 1) * 4 > buckets.Length * 3) { Grow(); }
+            if ((count + 1) * 4 > bucketCapacity * 3) { Grow(); }
 
-            int mask = buckets.Length - 1;
+            int mask = bucketCapacity - 1;
             int slot = hash & mask;
             while (buckets[slot] != 0)
             {
                 int idx = buckets[slot] - 1;
-                if (hashes[idx] == hash && source.Slice(starts[idx], lengths[idx]).SequenceEqual(key))
+                if (hashes[idx] == hash && lengths[idx] == length && source.Slice(starts[idx], length).SequenceEqual(key))
                 {
                     return false;
                 }
@@ -299,9 +337,9 @@ public static class AbiMessagePack
             if (count == starts.Length)
             {
                 int next = starts.Length * 2;
-                Array.Resize(ref starts, next);
-                Array.Resize(ref lengths, next);
-                Array.Resize(ref hashes, next);
+                GrowArray(ref starts, count, next);
+                GrowArray(ref lengths, count, next);
+                GrowArray(ref hashes, count, next);
             }
 
             starts[count] = start;
@@ -312,10 +350,19 @@ public static class AbiMessagePack
             return true;
         }
 
+        public void Dispose()
+        {
+            ArrayPool<int>.Shared.Return(buckets);
+            ArrayPool<int>.Shared.Return(starts);
+            ArrayPool<int>.Shared.Return(lengths);
+            ArrayPool<int>.Shared.Return(hashes);
+        }
+
         private void Grow()
         {
-            int newSize = buckets.Length * 2;
-            var newBuckets = new int[newSize];
+            int newSize = bucketCapacity * 2;
+            var newBuckets = ArrayPool<int>.Shared.Rent(newSize);
+            Array.Clear(newBuckets, 0, newSize);
             int mask = newSize - 1;
             for (int i = 0; i < count; i++)
             {
@@ -324,7 +371,17 @@ public static class AbiMessagePack
                 newBuckets[slot] = i + 1;
             }
 
+            ArrayPool<int>.Shared.Return(buckets);
             buckets = newBuckets;
+            bucketCapacity = newSize;
+        }
+
+        private static void GrowArray(ref int[] array, int used, int nextSize)
+        {
+            var next = ArrayPool<int>.Shared.Rent(nextSize);
+            array.AsSpan(0, used).CopyTo(next);
+            ArrayPool<int>.Shared.Return(array);
+            array = next;
         }
     }
 
@@ -339,12 +396,13 @@ public static class AbiMessagePack
             JsonValueKind.False => WriteByte(0xc2),
             JsonValueKind.True => WriteByte(0xc3),
             JsonValueKind.Number => WriteNumber(element),
-            JsonValueKind.String => WriteString(element.GetString()!),
+            JsonValueKind.String => WriteJsonString(element),
             JsonValueKind.Array => WriteArray(element, depth),
             JsonValueKind.Object => WriteObject(element, depth),
             _ => "Unsupported JSON value kind.",
         };
 
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
         private string? WriteByte(byte value)
         {
             var span = writer.GetSpan(1);
@@ -376,6 +434,7 @@ public static class AbiMessagePack
             return "Unsupported JSON number.";
         }
 
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
         private void WriteUInt64(ulong value)
         {
             if (value <= 0x7f) { WriteByte((byte)value); }
@@ -385,6 +444,7 @@ public static class AbiMessagePack
             else { var s = writer.GetSpan(9); s[0] = 0xcf; BinaryPrimitives.WriteUInt64BigEndian(s.Slice(1, 8), value); writer.Advance(9); }
         }
 
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
         private void WriteNegativeInt64(long value)
         {
             if (value >= -32) { WriteByte((byte)(sbyte)value); }
@@ -392,6 +452,40 @@ public static class AbiMessagePack
             else if (value >= short.MinValue) { var s = writer.GetSpan(3); s[0] = 0xd1; BinaryPrimitives.WriteInt16BigEndian(s.Slice(1, 2), (short)value); writer.Advance(3); }
             else if (value >= int.MinValue) { var s = writer.GetSpan(5); s[0] = 0xd2; BinaryPrimitives.WriteInt32BigEndian(s.Slice(1, 4), (int)value); writer.Advance(5); }
             else { var s = writer.GetSpan(9); s[0] = 0xd3; BinaryPrimitives.WriteInt64BigEndian(s.Slice(1, 8), value); writer.Advance(9); }
+        }
+
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        private string? WriteJsonString(JsonElement element)
+        {
+            var raw = JsonMarshal.GetRawUtf8Value(element);
+            if (raw.Length >= 2)
+            {
+                var inner = raw.Slice(1, raw.Length - 2);
+                if (inner.IndexOf((byte)'\\') < 0)
+                {
+                    WriteUtf8Span(inner);
+                    return null;
+                }
+            }
+
+            return WriteString(element.GetString()!);
+        }
+
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        private void WriteUtf8Span(ReadOnlySpan<byte> utf8)
+        {
+            int byteCount = utf8.Length;
+            if (byteCount == 0) { WriteByte(0xa0); return; }
+
+            int headerSize = byteCount <= 31 ? 1 : byteCount <= byte.MaxValue ? 2 : byteCount <= ushort.MaxValue ? 3 : 5;
+            var span = writer.GetSpan(headerSize + byteCount);
+            if (byteCount <= 31) { span[0] = (byte)(0xa0 | byteCount); }
+            else if (byteCount <= byte.MaxValue) { span[0] = 0xd9; span[1] = (byte)byteCount; }
+            else if (byteCount <= ushort.MaxValue) { span[0] = 0xda; BinaryPrimitives.WriteUInt16BigEndian(span.Slice(1, 2), (ushort)byteCount); }
+            else { span[0] = 0xdb; BinaryPrimitives.WriteUInt32BigEndian(span.Slice(1, 4), (uint)byteCount); }
+
+            utf8.CopyTo(span.Slice(headerSize));
+            writer.Advance(headerSize + byteCount);
         }
 
         private string? WriteString(string value)
@@ -439,51 +533,112 @@ public static class AbiMessagePack
         {
             if (depth >= maxDepth) { return "JSON nesting exceeds maximum depth."; }
 
-            var properties = new List<(string Name, JsonElement Value)>();
-            HashSet<string>? seen = null;
-
-            foreach (var prop in obj.EnumerateObject())
-            {
-                string name = prop.Name;
-                if (properties.Count < InlineKeyLimit)
-                {
-                    for (int i = 0; i < properties.Count; i++)
-                    {
-                        if (string.Equals(properties[i].Name, name, StringComparison.Ordinal))
-                        {
-                            return "Duplicate key in JSON object.";
-                        }
-                    }
-                }
-                else
-                {
-                    if (seen is null)
-                    {
-                        seen = new HashSet<string>(properties.Count * 2, StringComparer.Ordinal);
-                        for (int i = 0; i < properties.Count; i++) { seen.Add(properties[i].Name); }
-                    }
-
-                    if (!seen.Add(name)) { return "Duplicate key in JSON object."; }
-                }
-
-                properties.Add((name, prop.Value));
-            }
-
-            int count = properties.Count;
+            int count = obj.GetPropertyCount();
             if (count <= 15) { WriteByte((byte)(0x80 | count)); }
             else if (count <= ushort.MaxValue) { var s = writer.GetSpan(3); s[0] = 0xde; BinaryPrimitives.WriteUInt16BigEndian(s.Slice(1, 2), (ushort)count); writer.Advance(3); }
             else { var s = writer.GetSpan(5); s[0] = 0xdf; BinaryPrimitives.WriteUInt32BigEndian(s.Slice(1, 4), (uint)count); writer.Advance(5); }
 
+            if (count == 0) { return null; }
+
             int nextDepth = depth + 1;
-            for (int i = 0; i < count; i++)
+
+            if (count <= InlineKeyLimit)
             {
-                var keyError = WriteString(properties[i].Name);
-                if (keyError is not null) { return keyError; }
-                var valueError = WriteValue(properties[i].Value, nextDepth);
+                Span<int> lengths = stackalloc int[count];
+                Span<int> hashes = stackalloc int[count];
+                bool anyEscaped = false;
+                int index = 0;
+
+                foreach (var prop in obj.EnumerateObject())
+                {
+                    var rawName = JsonMarshal.GetRawUtf8PropertyName(prop);
+                    bool escaped = rawName.IndexOf((byte)'\\') >= 0;
+                    if (!escaped && !anyEscaped)
+                    {
+                        int len = rawName.Length;
+                        int hash = HashUtf8Bytes(rawName);
+                        for (int j = 0; j < index; j++)
+                        {
+                            if (lengths[j] == len && hashes[j] == hash && HasDuplicateBefore(obj, index, rawName))
+                            {
+                                return "Duplicate key in JSON object.";
+                            }
+                        }
+
+                        lengths[index] = len;
+                        hashes[index] = hash;
+                        index++;
+                        WriteUtf8Span(rawName);
+                    }
+                    else
+                    {
+                        anyEscaped = true;
+                        string name = prop.Name;
+                        if (HasDuplicateStringBefore(obj, index, name))
+                        {
+                            return "Duplicate key in JSON object.";
+                        }
+
+                        index++;
+                        var keyError = WriteString(name);
+                        if (keyError is not null) { return keyError; }
+                    }
+
+                    var valueError = WriteValue(prop.Value, nextDepth);
+                    if (valueError is not null) { return valueError; }
+                }
+
+                return null;
+            }
+
+            var seen = new HashSet<string>(count, StringComparer.Ordinal);
+            foreach (var prop in obj.EnumerateObject())
+            {
+                string name = prop.Name;
+                if (!seen.Add(name)) { return "Duplicate key in JSON object."; }
+
+                var rawName = JsonMarshal.GetRawUtf8PropertyName(prop);
+                if (rawName.IndexOf((byte)'\\') < 0)
+                {
+                    WriteUtf8Span(rawName);
+                }
+                else
+                {
+                    var keyError = WriteString(name);
+                    if (keyError is not null) { return keyError; }
+                }
+
+                var valueError = WriteValue(prop.Value, nextDepth);
                 if (valueError is not null) { return valueError; }
             }
 
             return null;
+        }
+
+        private static bool HasDuplicateBefore(JsonElement obj, int limit, ReadOnlySpan<byte> target)
+        {
+            int i = 0;
+            foreach (var prop in obj.EnumerateObject())
+            {
+                if (i >= limit) { break; }
+                if (JsonMarshal.GetRawUtf8PropertyName(prop).SequenceEqual(target)) { return true; }
+                i++;
+            }
+
+            return false;
+        }
+
+        private static bool HasDuplicateStringBefore(JsonElement obj, int limit, string target)
+        {
+            int i = 0;
+            foreach (var prop in obj.EnumerateObject())
+            {
+                if (i >= limit) { break; }
+                if (string.Equals(prop.Name, target, StringComparison.Ordinal)) { return true; }
+                i++;
+            }
+
+            return false;
         }
     }
 }

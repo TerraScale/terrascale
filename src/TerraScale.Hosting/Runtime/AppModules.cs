@@ -34,6 +34,8 @@ public interface IAppModule : IDisposable
 public readonly union AppModuleResult(IAppModule, HostingError);
 
 public sealed record AppBlob(string Sha256, long Bytes);
+public sealed record AppBlobEntry(string Sha256, long Bytes, DateTimeOffset UpdatedAt);
+public sealed record AppBlobPage(IReadOnlyList<AppBlobEntry> Items, string? NextCursor);
 public sealed record AppBlobContent(Stream Content, long Bytes) : IAsyncDisposable
 {
     public ValueTask DisposeAsync() => Content.DisposeAsync();
@@ -42,6 +44,7 @@ public sealed record AppBlobContent(Stream Content, long Bytes) : IAsyncDisposab
 public readonly union AppBlobResult(AppBlob, HostingError);
 public readonly union AppBlobReadResult(AppBlobContent, HostingError);
 public readonly union AppBlobMissingResult(IReadOnlyList<string>, HostingError);
+public readonly union AppBlobListResult(AppBlobPage, HostingError);
 
 public interface IAppBlobs
 {
@@ -49,4 +52,5 @@ public interface IAppBlobs
     ValueTask<AppBlobResult> PutAsync(AppKey key, string sha256, Stream content, long maxBytes, CancellationToken cancellationToken);
     ValueTask<AppBlobReadResult> OpenAsync(AppKey key, string sha256, long offset, long? length, CancellationToken cancellationToken);
     ValueTask<HostingResult> DeleteAsync(AppKey key, string sha256, CancellationToken cancellationToken);
+    ValueTask<AppBlobListResult> ListAsync(AppKey key, int limit, string? cursor, CancellationToken cancellationToken);
 }

@@ -5,7 +5,7 @@ using System.Text;
 namespace TerraScale.Hosting;
 
 [SuppressMessage("Naming", "CA1711:Identifiers should not have incorrect suffix", Justification = "Domain name for the bounded in-memory app log stream.")]
-public sealed class AppLogStream(TimeProvider time, AppLogLimits? limits = null)
+public sealed class AppLogStream(TimeProvider time, AppLogLimits? limits = null, Func<string, bool>? allowLog = null)
 {
     public const int DefaultSubscriptionCapacity = 256;
     public const int MaxSubscriptionCapacity = 4096;
@@ -41,6 +41,8 @@ public sealed class AppLogStream(TimeProvider time, AppLogLimits? limits = null)
         public long Bytes { get; set; }
         public long NextSequence { get; set; } = 1;
         public long HeadGlobalSequence { get; set; }
+        public long DroppedGuestLines { get; set; }
+        public long FirstDrop { get; set; }
         public int Count => Entries.Count;
     }
 
@@ -144,7 +146,8 @@ public sealed class AppLogStream(TimeProvider time, AppLogLimits? limits = null)
         int durationMs,
         AppTrigger trigger,
         string version,
-        string? errorCode = null)
+        string? errorCode = null,
+        string? tenantId = null)
     {
         ArgumentNullException.ThrowIfNull(key);
         var cleanMethod = SanitizeMethod(method);
@@ -159,8 +162,8 @@ public sealed class AppLogStream(TimeProvider time, AppLogLimits? limits = null)
 
         return Append(
             key.Id,
-            size,
-            seq => new AppRequestLogEntry(seq, at, cleanMethod, cleanPath, cleanStatus, cleanDuration, trigger, cleanVersion, cleanError));
+            size + (tenantId?.Length ?? 0) * 2,
+            seq => new AppRequestLogEntry(seq, at, cleanMethod, cleanPath, cleanStatus, cleanDuration, trigger, cleanVersion, cleanError, tenantId));
     }
 
     public bool RecordFault(
@@ -171,7 +174,8 @@ public sealed class AppLogStream(TimeProvider time, AppLogLimits? limits = null)
         int status = 502,
         int durationMs = 0,
         string method = "",
-        string path = "")
+        string path = "",
+        string? tenantId = null)
     {
         ArgumentNullException.ThrowIfNull(key);
         var cleanMethod = string.IsNullOrEmpty(method) ? string.Empty : SanitizeMethod(method);
@@ -186,8 +190,8 @@ public sealed class AppLogStream(TimeProvider time, AppLogLimits? limits = null)
 
         return Append(
             key.Id,
-            size,
-            seq => new AppRequestLogEntry(seq, at, cleanMethod, cleanPath, cleanStatus, cleanDuration, trigger, cleanVersion, cleanError));
+            size + (tenantId?.Length ?? 0) * 2,
+            seq => new AppRequestLogEntry(seq, at, cleanMethod, cleanPath, cleanStatus, cleanDuration, trigger, cleanVersion, cleanError, tenantId));
     }
 
     public bool RecordGuestLine(
@@ -196,12 +200,13 @@ public sealed class AppLogStream(TimeProvider time, AppLogLimits? limits = null)
         string message,
         IReadOnlyDictionary<string, string>? fields,
         string invocationId,
-        string version)
+        string version,
+        string? tenantId = null)
     {
         ArgumentNullException.ThrowIfNull(key);
         var cleanMessage = AppLogScrubber.SanitizeMessage(message ?? string.Empty);
         var cleanFields = AppLogScrubber.SanitizeFields(fields, out _);
-        return RecordSanitizedGuestLine(key, level, cleanMessage, cleanFields, invocationId, version);
+        return RecordSanitizedGuestLine(key, level, cleanMessage, cleanFields, invocationId, version, tenantId);
     }
 
     internal bool RecordSanitizedGuestLine(
@@ -210,8 +215,42 @@ public sealed class AppLogStream(TimeProvider time, AppLogLimits? limits = null)
         string cleanMessage,
         IReadOnlyDictionary<string, string>? cleanFields,
         string invocationId,
-        string version)
+        string version,
+        string? tenantId = null)
     {
+        var dropped = allowLog is not null && !allowLog(key.ProjectId);
+        long report = 0;
+        lock (gate)
+        {
+            if (apps.TryGetValue(key.Id, out var bucket))
+            {
+                var now = time.GetTimestamp();
+                if (bucket.DroppedGuestLines > 0 && time.GetElapsedTime(bucket.FirstDrop, now) >= TimeSpan.FromMinutes(1))
+                {
+                    report = bucket.DroppedGuestLines;
+                    bucket.DroppedGuestLines = 0;
+                }
+
+                if (dropped && bucket.DroppedGuestLines++ == 0)
+                {
+                    bucket.FirstDrop = now;
+                }
+            }
+        }
+
+        if (report > 0)
+        {
+            var summary = string.Create(CultureInfo.InvariantCulture, $"{report} guest log lines dropped on this server because the rate limit was reached.");
+            Append(key.Id, EstimateGuestBytes(summary, null, string.Empty, string.Empty),
+                seq => new AppGuestLogEntry(seq, time.GetUtcNow(), AppLogLevel.Warn, summary, null, string.Empty, string.Empty));
+        }
+
+        if (dropped)
+        {
+            NoteDroppedGuestLine();
+            return false;
+        }
+
         var cleanInvocation = SanitizeInvocationId(invocationId);
         var cleanVersion = AppOrigins.IsValidVersion(version) ? version : string.Empty;
         var at = time.GetUtcNow();
@@ -220,8 +259,8 @@ public sealed class AppLogStream(TimeProvider time, AppLogLimits? limits = null)
 
         return Append(
             key.Id,
-            size,
-            seq => new AppGuestLogEntry(seq, at, level, cleanMessage, cleanFields, cleanInvocation, cleanVersion));
+            size + (tenantId?.Length ?? 0) * 2,
+            seq => new AppGuestLogEntry(seq, at, level, cleanMessage, cleanFields, cleanInvocation, cleanVersion, tenantId));
     }
 
     internal void NoteDroppedGuestLine() => Interlocked.Increment(ref droppedLines);
@@ -231,7 +270,8 @@ public sealed class AppLogStream(TimeProvider time, AppLogLimits? limits = null)
         int limit,
         string? after = null,
         AppLogLevel? level = null,
-        AppLogKind? kind = null)
+        AppLogKind? kind = null,
+        string? tenantId = null)
     {
         ArgumentNullException.ThrowIfNull(key);
         if (limit < 1 || limit > bounds.MaxEntriesPerApp)
@@ -301,7 +341,7 @@ public sealed class AppLogStream(TimeProvider time, AppLogLimits? limits = null)
                 }
 
                 lastScannedSeq = entry.Sequence;
-                if (Matches(entry.Item, level, kind))
+                if (Matches(entry.Item, level, kind, tenantId))
                 {
                     items.Add(entry.Item);
                 }
@@ -333,12 +373,13 @@ public sealed class AppLogStream(TimeProvider time, AppLogLimits? limits = null)
         AppKey key,
         int capacity = DefaultSubscriptionCapacity,
         AppLogLevel? level = null,
-        AppLogKind? kind = null)
+        AppLogKind? kind = null,
+        string? tenantId = null)
     {
         ArgumentNullException.ThrowIfNull(key);
         ArgumentOutOfRangeException.ThrowIfLessThan(capacity, 1);
         var boundedCapacity = Math.Min(capacity, MaxSubscriptionCapacity);
-        var subscription = new AppLogSubscription(key.Id, boundedCapacity, level, kind, Unsubscribe);
+        var subscription = new AppLogSubscription(key.Id, boundedCapacity, level, kind, tenantId, Unsubscribe);
 
         lock (gate)
         {
@@ -470,11 +511,13 @@ public sealed class AppLogStream(TimeProvider time, AppLogLimits? limits = null)
         byBytes.Remove(bucket);
     }
 
-    private static bool Matches(AppLogItem item, AppLogLevel? level, AppLogKind? kind) => item switch
+    internal static bool Matches(AppLogItem item, AppLogLevel? level, AppLogKind? kind, string? tenantId) => item switch
     {
-        AppRequestLogEntry => kind is null or AppLogKind.Request && level is null,
+        AppRequestLogEntry request => kind is null or AppLogKind.Request && level is null
+            && (tenantId is null || request.TenantId == tenantId),
         AppGuestLogEntry guest => kind is null or AppLogKind.Guest
-            && (level is null || guest.Level >= level.Value),
+            && (level is null || guest.Level >= level.Value)
+            && (tenantId is null || guest.TenantId == tenantId),
     };
 
     private static string FormatCursor(long generation, long sequence) =>

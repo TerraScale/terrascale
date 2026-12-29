@@ -15,12 +15,7 @@ public static partial class AppManifestReader
             AbiFormat.MessagePack => "msgpack",
             _ => throw new ArgumentOutOfRangeException(nameof(manifest), manifest.Wire, "Unknown wire format."),
         });
-        writer.WriteString("instances", manifest.Instances switch
-        {
-            AppInstances.Fresh => "fresh",
-            AppInstances.Reuse => "reuse",
-            _ => throw new ArgumentOutOfRangeException(nameof(manifest), manifest.Instances, "Unknown instance mode."),
-        });
+        WriteInstances(writer, manifest.EffectiveInstances);
 
         writer.WritePropertyName("limits");
         writer.WriteStartObject();
@@ -43,6 +38,16 @@ public static partial class AppManifestReader
 
             writer.WriteBoolean("tenant", db.Tenant);
             writer.WriteString("access", FormatAccess(db.Access));
+            if (db.Scope != AppDataScope.Unscoped)
+            {
+                writer.WriteString("scope", FormatScope(db.Scope));
+            }
+
+            if (!string.Equals(db.TenantField, "tenant_id", StringComparison.Ordinal))
+            {
+                writer.WriteString("tenantField", db.TenantField);
+            }
+
             writer.WriteEndObject();
         }
 
@@ -57,6 +62,11 @@ public static partial class AppManifestReader
             writer.WriteStartObject();
             writer.WriteString("name", bucket.Name);
             writer.WriteString("access", FormatAccess(bucket.Access));
+            if (bucket.Scope != AppDataScope.Unscoped)
+            {
+                writer.WriteString("scope", FormatScope(bucket.Scope));
+            }
+
             writer.WriteEndObject();
         }
 
@@ -174,6 +184,90 @@ public static partial class AppManifestReader
         }
 
         writer.WriteEndArray();
+
+        if (manifest.Tenancy is { } tenancy)
+        {
+            writer.WritePropertyName("tenancy");
+            writer.WriteStartObject();
+            writer.WriteBoolean("required", tenancy.Required);
+            if (tenancy.Feature is not null)
+            {
+                writer.WriteString("feature", tenancy.Feature);
+            }
+
+            writer.WriteEndObject();
+        }
+
+        if (manifest.Observability is { } obs)
+        {
+            writer.WritePropertyName("observability");
+            writer.WriteStartObject();
+            writer.WriteBoolean("errors", obs.Errors);
+            writer.WriteBoolean("browser", obs.Browser);
+            writer.WriteBoolean("analytics", obs.Analytics);
+            writer.WriteEndObject();
+        }
+
+        if (manifest.Exposes.Count > 0)
+        {
+            writer.WritePropertyName("exposes");
+            writer.WriteStartArray();
+            foreach (var exportName in manifest.Exposes.Order(StringComparer.Ordinal))
+            {
+                writer.WriteStringValue(exportName);
+            }
+
+            writer.WriteEndArray();
+        }
+
+        if (manifest.SharedAssets.Count > 0)
+        {
+            writer.WritePropertyName("sharedAssets");
+            writer.WriteStartArray();
+            foreach (var shared in manifest.SharedAssets
+                .OrderBy(static item => item.Bundle, StringComparer.Ordinal)
+                .ThenBy(static item => item.Path, StringComparer.Ordinal))
+            {
+                writer.WriteStartObject();
+                writer.WriteString("bundle", shared.Bundle);
+                writer.WriteString("path", shared.Path);
+                writer.WriteEndObject();
+            }
+
+            writer.WriteEndArray();
+        }
+
+        writer.WriteEndObject();
+    }
+
+    private static void WriteInstances(Utf8JsonWriter writer, AppInstanceConfig config)
+    {
+        if (config.Mode == AppInstances.Fresh)
+        {
+            writer.WriteString("instances", "fresh");
+            return;
+        }
+
+        if (config.Mode != AppInstances.LongLived)
+        {
+            throw new ArgumentOutOfRangeException(nameof(config), config.Mode, "Unknown instance mode.");
+        }
+
+        writer.WritePropertyName("instances");
+        writer.WriteStartObject();
+        writer.WriteString("mode", "long-lived");
+        writer.WriteString("key", config.Key switch
+        {
+            AppInstanceKeyMode.None => "none",
+            AppInstanceKeyMode.Tenant => "tenant",
+            AppInstanceKeyMode.User => "user",
+            AppInstanceKeyMode.Room => "room",
+            _ => throw new ArgumentOutOfRangeException(nameof(config), config.Key, "Unknown instance key mode."),
+        });
+        writer.WriteNumber("max", config.Max);
+        writer.WriteNumber("warm", config.Warm);
+        writer.WriteNumber("idleSeconds", config.IdleSeconds);
+        writer.WriteNumber("maxAgeSeconds", config.MaxAgeSeconds);
         writer.WriteEndObject();
     }
 
@@ -182,5 +276,12 @@ public static partial class AppManifestReader
         AppAccess.Read => "read",
         AppAccess.Write => "write",
         _ => throw new ArgumentOutOfRangeException(nameof(access), access, "Unknown access mode."),
+    };
+
+    private static string FormatScope(AppDataScope scope) => scope switch
+    {
+        AppDataScope.Tenant => "tenant",
+        AppDataScope.Shared => "shared",
+        _ => throw new ArgumentOutOfRangeException(nameof(scope), scope, "Unknown data scope."),
     };
 }

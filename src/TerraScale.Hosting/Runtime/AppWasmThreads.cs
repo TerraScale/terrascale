@@ -1,17 +1,27 @@
+using System.Diagnostics;
+
 namespace TerraScale.Hosting;
 
 internal readonly record struct AppWasmCancelled;
 
 internal readonly union AppWasmOutcome(AppCallOutput, GuestFailure, AppWasmCancelled, HostingError);
 
+internal readonly record struct AppWasmExecutionResult(
+    AppWasmOutcome Outcome,
+    TimeSpan Duration,
+    TimeSpan Processor);
+
 public sealed class AppWasmThreads : IAsyncDisposable, IDisposable
 {
-    public const int MinThreads = 8;
+    public const string WasmThreadsEnv = "TS_APPS_WASM_THREADS";
+    public const int MinThreads = 2;
     public const int MaxThreads = 128;
+    private const int DefaultMinThreads = 2;
+    private const int DefaultMaxThreads = 32;
+    private const int WorkerNiceness = 10;
     private static readonly TimeSpan MaxTimerDelay = TimeSpan.FromDays(30);
 
     private readonly TimeProvider _time;
-    private readonly TimeSpan _cancelGrace;
     private readonly Thread[] _threads;
     private readonly Lock _gate = new();
     private readonly Queue<WorkItem> _queue = new();
@@ -20,18 +30,14 @@ public sealed class AppWasmThreads : IAsyncDisposable, IDisposable
     private int _aliveThreads;
     private bool _closing;
 
-    public AppWasmThreads(TimeProvider time, int threadCount = 0, TimeSpan? cancelGrace = null)
+    public AppWasmThreads(TimeProvider time, int threadCount = 0)
     {
         ArgumentNullException.ThrowIfNull(time);
 
         _time = time;
-        _cancelGrace = cancelGrace ?? AppPlatformLimits.CancelGrace;
-        if (_cancelGrace < TimeSpan.Zero)
-        {
-            throw new ArgumentOutOfRangeException(nameof(cancelGrace));
-        }
-
-        var count = threadCount > 0 ? threadCount : Math.Clamp(Environment.ProcessorCount * 2, MinThreads, MaxThreads);
+        var count = threadCount > 0
+            ? Math.Clamp(threadCount, 1, MaxThreads)
+            : ComputeDefaultThreadCount();
         _aliveThreads = count;
         _threads = new Thread[count];
 
@@ -40,6 +46,7 @@ public sealed class AppWasmThreads : IAsyncDisposable, IDisposable
             var thread = new Thread(WorkerLoop)
             {
                 IsBackground = true,
+                Priority = ThreadPriority.BelowNormal,
                 Name = $"terrascale-wasm-{i}",
             };
             _threads[i] = thread;
@@ -47,28 +54,39 @@ public sealed class AppWasmThreads : IAsyncDisposable, IDisposable
         }
     }
 
+    public static int ComputeDefaultThreadCount()
+    {
+        var limits = RuntimeLimits.Current;
+        var pidsCap = limits.PidsLimit is { } pids && pids > 0
+            ? Math.Max(DefaultMinThreads, Math.Min(MaxThreads, pids / 64))
+            : MaxThreads;
+
+        var configured = RuntimeLimits.ReadOptionalEnvInt(WasmThreadsEnv, 1, Math.Min(MaxThreads, pidsCap));
+        if (configured is { } explicitCount)
+        {
+            return explicitCount;
+        }
+
+        return Math.Clamp(limits.EffectiveCores * 2, DefaultMinThreads, Math.Min(DefaultMaxThreads, pidsCap));
+    }
+
     public int ThreadCount => _threads.Length;
 
     internal bool TryEnqueue(
-        AppInstancePool pool,
+        AppCachedModule cached,
         string exportName,
         byte[] requestFrame,
         AppInvocation invocation,
-        Action retirePool,
-        Action<GuestFailure>? onDetachedFault,
         Action onCleanup,
         CancellationToken callerToken,
-        out Task<AppWasmOutcome> task)
+        out Task<AppWasmExecutionResult> task)
     {
         var item = new WorkItem(
             _time,
-            _cancelGrace,
-            pool,
+            cached,
             exportName,
             requestFrame,
             invocation,
-            retirePool,
-            onDetachedFault,
             onCleanup,
             callerToken);
 
@@ -76,7 +94,7 @@ public sealed class AppWasmThreads : IAsyncDisposable, IDisposable
         {
             if (_closing)
             {
-                task = Task.FromResult<AppWasmOutcome>(HostingError.Busy());
+                task = Task.FromResult(new AppWasmExecutionResult(HostingError.Busy(), TimeSpan.Zero, TimeSpan.Zero));
                 return false;
             }
 
@@ -86,6 +104,144 @@ public sealed class AppWasmThreads : IAsyncDisposable, IDisposable
         _signal.Release();
         task = item.Task;
         return true;
+    }
+
+    internal static AppWasmExecutionResult ExecuteInline(
+        TimeProvider time,
+        AppCachedModule cached,
+        string exportName,
+        byte[] requestFrame,
+        AppInvocation invocation,
+        CancellationToken callerToken)
+    {
+        var wallStart = Stopwatch.GetTimestamp();
+        var trace = invocation.Trace;
+        AppWasmOutcome outcome = HostingError.Failed();
+        AppManagedInstanceLease? lease = null;
+        var healthy = false;
+        var countCall = false;
+        var processor = TimeSpan.Zero;
+
+        try
+        {
+            if (callerToken.IsCancellationRequested)
+            {
+                outcome = new AppWasmCancelled();
+                return new AppWasmExecutionResult(outcome, Stopwatch.GetElapsedTime(wallStart), processor);
+            }
+
+            var remaining = invocation.Deadline - time.GetUtcNow();
+            if (remaining <= TimeSpan.Zero)
+            {
+                outcome = new GuestFailure(GuestFault.Cancelled, "Invocation deadline expired before execution.");
+                return new AppWasmExecutionResult(outcome, Stopwatch.GetElapsedTime(wallStart), processor);
+            }
+
+            var startStamp = AppTraceTiming.Start(trace);
+            var acquisition = cached.Manager.AcquireAsync(
+                cached.Source, cached.Module, invocation,
+                room: AppInstanceFrames.ResolveRoom(invocation, requestFrame),
+                estimatedInstanceBytes: cached.IdleChargeBytes,
+                tryAcquireModuleOwner: cached.TryAcquireForRefill,
+                releaseModuleOwner: cached.Release,
+                cancellationToken: callerToken);
+            var acquired = acquisition.IsCompletedSuccessfully
+                ? acquisition.Result
+                : acquisition.AsTask().GetAwaiter().GetResult();
+            switch (acquired)
+            {
+                case HostingError error:
+                    AppTraceTiming.Record(trace, "runtime", "instance", startStamp, "error");
+                    return new AppWasmExecutionResult(error, Stopwatch.GetElapsedTime(wallStart), processor);
+                case AppManagedInstanceLease ready:
+                    lease = ready;
+                    break;
+            }
+
+            AppTraceTiming.Record(trace, "runtime", "instance", startStamp, lease!.WasHit ? "hit" : "start");
+            remaining = invocation.Deadline - time.GetUtcNow();
+            if (remaining <= TimeSpan.Zero || callerToken.IsCancellationRequested)
+            {
+                return new AppWasmExecutionResult(new GuestFailure(GuestFault.Cancelled, "Invocation deadline expired."), Stopwatch.GetElapsedTime(wallStart), processor);
+            }
+
+            if (!lease.Instance.HasExport(exportName))
+            {
+                healthy = true;
+                countCall = false;
+                outcome = new GuestFailure(GuestFault.MissingExport, $"Export '{exportName}' was not found.");
+                return new AppWasmExecutionResult(outcome, Stopwatch.GetElapsedTime(wallStart), processor);
+            }
+
+            countCall = true;
+            GuestResult guestResult;
+            var input = AppInstanceFrames.InjectInstance(requestFrame, lease.Metadata);
+            using var deadline = new CancellationTokenSource(remaining > MaxTimerDelay ? MaxTimerDelay : remaining, time);
+            using var hostCalls = CancellationTokenSource.CreateLinkedTokenSource(callerToken, deadline.Token);
+
+            var runStamp = AppTraceTiming.Start(trace);
+            var cpuStart = NativeMemoryTuning.GetCurrentThreadCpuTime();
+            try
+            {
+                guestResult = lease.Instance.Invoke(exportName, input, invocation, hostCalls.Token);
+            }
+            catch (Exception error)
+            {
+                guestResult = new GuestFailure(GuestFault.Trap, error.Message);
+            }
+            finally
+            {
+                var cpuEnd = NativeMemoryTuning.GetCurrentThreadCpuTime();
+                var cpuDelta = cpuEnd - cpuStart;
+                processor = cpuDelta > TimeSpan.Zero ? cpuDelta : TimeSpan.Zero;
+            }
+
+            if (trace is not null)
+            {
+                var runOutcome = guestResult switch
+                {
+                    GuestOutput => "ok",
+                    GuestFailure failure => failure.Fault.ToString().ToLowerInvariant(),
+                };
+                AppTraceTiming.Record(trace, "runtime", "guest_run", runStamp, runOutcome);
+            }
+
+            if (deadline.IsCancellationRequested)
+            {
+                return new AppWasmExecutionResult(new GuestFailure(GuestFault.Cancelled, "Invocation deadline expired."), Stopwatch.GetElapsedTime(wallStart), processor);
+            }
+
+            if (callerToken.IsCancellationRequested)
+            {
+                outcome = new AppWasmCancelled();
+                return new AppWasmExecutionResult(outcome, Stopwatch.GetElapsedTime(wallStart), processor);
+            }
+
+            (healthy, outcome) = guestResult switch
+            {
+                GuestOutput output => DecodeOutput(output),
+                GuestFailure failure => (false, failure),
+            };
+        }
+        catch (Exception error)
+        {
+            outcome = new GuestFailure(GuestFault.Trap, error.Message);
+        }
+        finally
+        {
+            if (lease is not null)
+            {
+                try
+                {
+                    lease.Return(healthy, countCall);
+                }
+                catch (Exception)
+                {
+                }
+            }
+        }
+
+        return new AppWasmExecutionResult(outcome, Stopwatch.GetElapsedTime(wallStart), processor);
     }
 
     public async ValueTask DisposeAsync()
@@ -126,6 +282,7 @@ public sealed class AppWasmThreads : IAsyncDisposable, IDisposable
 
     private void WorkerLoop()
     {
+        NativeMemoryTuning.TryLowerCurrentThreadPriority(WorkerNiceness);
         try
         {
             while (true)
@@ -161,139 +318,43 @@ public sealed class AppWasmThreads : IAsyncDisposable, IDisposable
         }
     }
 
+    private static (bool Healthy, AppWasmOutcome Outcome) DecodeOutput(GuestOutput output) =>
+        AbiFrame.Read(output.Frame) switch
+        {
+            AbiMessage message => message.Body.Length > AppPlatformLimits.MaxResponseBytes
+                ? (false, new GuestFailure(GuestFault.Malformed, "Response body exceeded the maximum allowed size."))
+                : (true, new AppCallOutput(message.Meta, message.Body)),
+            AbiMalformed malformed => (false, new GuestFailure(GuestFault.Malformed, malformed.Reason)),
+        };
+
     private sealed class WorkItem(
         TimeProvider time,
-        TimeSpan cancelGrace,
-        AppInstancePool pool,
+        AppCachedModule cached,
         string exportName,
         byte[] requestFrame,
         AppInvocation invocation,
-        Action retirePool,
-        Action<GuestFailure>? onDetachedFault,
         Action onCleanup,
         CancellationToken callerToken)
     {
-        private readonly TaskCompletionSource<AppWasmOutcome> _completion = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        private readonly TaskCompletionSource<AppWasmExecutionResult> _completion = new(TaskCreationOptions.RunContinuationsAsynchronously);
 
-        public Task<AppWasmOutcome> Task => _completion.Task;
+        public Task<AppWasmExecutionResult> Task => _completion.Task;
 
         public void Execute()
         {
-            AppWasmOutcome outcome = HostingError.Failed();
-            AppInstanceLease? lease = null;
-            var healthy = false;
-            var countCall = false;
-            var interrupted = false;
-
+            AppWasmExecutionResult result = new(HostingError.Failed(), TimeSpan.Zero, TimeSpan.Zero);
             try
             {
-                if (callerToken.IsCancellationRequested)
-                {
-                    outcome = new AppWasmCancelled();
-                    return;
-                }
-
-                var remaining = invocation.Deadline - time.GetUtcNow();
-                if (remaining <= TimeSpan.Zero)
-                {
-                    outcome = new GuestFailure(GuestFault.Cancelled, "Invocation deadline expired before execution.");
-                    return;
-                }
-
-                try
-                {
-                    lease = pool.Rent();
-                }
-                catch (Exception error)
-                {
-                    outcome = new GuestFailure(GuestFault.Trap, error.Message);
-                    return;
-                }
-
-                if (!lease.Instance.HasExport(exportName))
-                {
-                    healthy = true;
-                    countCall = false;
-                    outcome = new GuestFailure(GuestFault.MissingExport, $"Export '{exportName}' was not found.");
-                    return;
-                }
-
-                countCall = true;
-                GuestResult guestResult;
-                using var hostCalls = new CancellationTokenSource();
-                var guard = new ExecutionGuard(lease.Instance, hostCalls, retirePool);
-                var deadlineDelay = remaining > MaxTimerDelay ? MaxTimerDelay : remaining;
-                var interruptDelay = deadlineDelay > MaxTimerDelay - cancelGrace ? MaxTimerDelay : deadlineDelay + cancelGrace;
-                using var deadlineTimer = time.CreateTimer(
-                    static state => ((ExecutionGuard)state!).CancelHostCalls(),
-                    guard,
-                    deadlineDelay,
-                    Timeout.InfiniteTimeSpan);
-                using var interruptTimer = time.CreateTimer(
-                    static state => ((ExecutionGuard)state!).TryInterrupt(),
-                    guard,
-                    interruptDelay,
-                    Timeout.InfiniteTimeSpan);
-                using var callerRegistration = callerToken.UnsafeRegister(
-                    static state => ((ExecutionGuard)state!).CancelHostCalls(),
-                    guard);
-
-                try
-                {
-                    guestResult = lease.Instance.Invoke(exportName, requestFrame, invocation, hostCalls.Token);
-                }
-                catch (Exception error)
-                {
-                    guestResult = new GuestFailure(GuestFault.Trap, error.Message);
-                }
-                finally
-                {
-                    guard.MarkFinished();
-                    interrupted = guard.WasInterrupted;
-                }
-
-                if (interrupted)
-                {
-                    var failure = new GuestFailure(GuestFault.Cancelled, "Invocation exceeded deadline and cancel grace period.");
-                    outcome = failure;
-                    if (callerToken.IsCancellationRequested && onDetachedFault is not null)
-                    {
-                        var log = onDetachedFault;
-                        ThreadPool.UnsafeQueueUserWorkItem(static state => state.log(state.failure), (log, failure), preferLocal: false);
-                    }
-
-                    return;
-                }
-
-                if (callerToken.IsCancellationRequested)
-                {
-                    outcome = new AppWasmCancelled();
-                    return;
-                }
-
-                (healthy, outcome) = guestResult switch
-                {
-                    GuestOutput output => DecodeOutput(output),
-                    GuestFailure failure => (false, failure),
-                };
-            }
-            catch (Exception error)
-            {
-                outcome = new GuestFailure(GuestFault.Trap, error.Message);
+                result = ExecuteInline(
+                    time,
+                    cached,
+                    exportName,
+                    requestFrame,
+                    invocation,
+                    callerToken);
             }
             finally
             {
-                if (lease is not null)
-                {
-                    try
-                    {
-                        pool.Return(lease, healthy && !interrupted, countCall);
-                    }
-                    catch (Exception)
-                    {
-                    }
-                }
-
                 try
                 {
                     onCleanup();
@@ -302,74 +363,7 @@ public sealed class AppWasmThreads : IAsyncDisposable, IDisposable
                 {
                 }
 
-                _completion.TrySetResult(outcome);
-            }
-        }
-
-        private static (bool Healthy, AppWasmOutcome Outcome) DecodeOutput(GuestOutput output) =>
-            AbiFrame.Read(output.Frame) switch
-            {
-                AbiMessage message => message.Body.Length > AppPlatformLimits.MaxResponseBytes
-                    ? (false, new GuestFailure(GuestFault.Malformed, "Response body exceeded the maximum allowed size."))
-                    : (true, new AppCallOutput(message.Meta, message.Body)),
-                AbiMalformed malformed => (false, new GuestFailure(GuestFault.Malformed, malformed.Reason)),
-            };
-    }
-
-    private sealed class ExecutionGuard(IAppInstance instance, CancellationTokenSource hostCalls, Action retirePool)
-    {
-        private readonly Lock _gate = new();
-        private bool _finished;
-        private bool _interrupted;
-
-        public bool WasInterrupted => Volatile.Read(ref _interrupted);
-
-        public void CancelHostCalls()
-        {
-            lock (_gate)
-            {
-                if (_finished)
-                {
-                    return;
-                }
-
-                hostCalls.Cancel();
-            }
-        }
-
-        public void TryInterrupt()
-        {
-            lock (_gate)
-            {
-                if (_finished || _interrupted)
-                {
-                    return;
-                }
-
-                _interrupted = true;
-                try
-                {
-                    instance.Interrupt();
-                }
-                catch (Exception)
-                {
-                }
-            }
-
-            try
-            {
-                retirePool();
-            }
-            catch (Exception)
-            {
-            }
-        }
-
-        public void MarkFinished()
-        {
-            lock (_gate)
-            {
-                _finished = true;
+                _completion.TrySetResult(result);
             }
         }
     }

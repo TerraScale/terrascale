@@ -70,8 +70,148 @@ public static partial class AppManifestReader
         return null;
     }
 
+    private static HostingError? ReadTenancy(
+        Dictionary<string, JsonElement> root,
+        out AppTenancyBinding? tenancy)
+    {
+        tenancy = null;
+        if (!root.TryGetValue("tenancy", out var tenancyEl))
+        {
+            return null;
+        }
+
+        var err = ReadObjectProperties(tenancyEl, "tenancy", TenancyKeys, out var props);
+        if (err is not null)
+        {
+            return err;
+        }
+
+        if (!props.TryGetValue("required", out var requiredEl)
+            || requiredEl.ValueKind is not (JsonValueKind.True or JsonValueKind.False))
+        {
+            return HostingError.Invalid("tenancy.required is required and must be a boolean.");
+        }
+
+        var required = requiredEl.GetBoolean();
+        string? feature = null;
+        if (props.TryGetValue("feature", out var featureEl) && featureEl.ValueKind != JsonValueKind.Null)
+        {
+            if (featureEl.ValueKind != JsonValueKind.String || !IsValidFeatureKey(featureEl.GetString()))
+            {
+                return HostingError.Invalid($"tenancy.feature must be 1 to {MaxFeatureKeyLength} ASCII letters, digits, dots, underscores or hyphens, starting with a letter or digit.");
+            }
+
+            feature = featureEl.GetString();
+        }
+
+        tenancy = new AppTenancyBinding(required, feature);
+        return null;
+    }
+
+    private static HostingError? ReadObservability(
+        Dictionary<string, JsonElement> root,
+        out AppObservabilityBinding? observability)
+    {
+        observability = null;
+        if (!root.TryGetValue("observability", out var obsEl))
+        {
+            return null;
+        }
+
+        var err = ReadObjectProperties(obsEl, "observability", ObservabilityKeys, out var props);
+        if (err is not null)
+        {
+            return err;
+        }
+
+        var errorsErr = ReadOptionalBool(props, "errors", "observability", true, out var errors);
+        if (errorsErr is not null)
+        {
+            return errorsErr;
+        }
+
+        var browserErr = ReadOptionalBool(props, "browser", "observability", false, out var browser);
+        if (browserErr is not null)
+        {
+            return browserErr;
+        }
+
+        var analyticsErr = ReadOptionalBool(props, "analytics", "observability", false, out var analytics);
+        if (analyticsErr is not null)
+        {
+            return analyticsErr;
+        }
+
+        observability = new AppObservabilityBinding(errors, browser, analytics);
+        return null;
+    }
+
+    private static HostingError? ReadOptionalBool(
+        Dictionary<string, JsonElement> props,
+        string key,
+        string parentPath,
+        bool defaultValue,
+        out bool value)
+    {
+        value = defaultValue;
+        if (!props.TryGetValue(key, out var el))
+        {
+            return null;
+        }
+
+        if (el.ValueKind is not (JsonValueKind.True or JsonValueKind.False))
+        {
+            return HostingError.Invalid($"{parentPath}.{key} must be a boolean.");
+        }
+
+        value = el.GetBoolean();
+        return null;
+    }
+
+    private static HostingError? ReadScope(
+        Dictionary<string, JsonElement> props,
+        string parentPath,
+        AppTenancyBinding? tenancy,
+        AppAccess access,
+        out AppDataScope scope)
+    {
+        scope = AppDataScope.Unscoped;
+        if (props.TryGetValue("scope", out var scopeEl))
+        {
+            if (scopeEl.ValueKind != JsonValueKind.String)
+            {
+                return HostingError.Invalid($"{parentPath}.scope must be \"tenant\" or \"shared\".");
+            }
+
+            switch (scopeEl.GetString())
+            {
+                case "tenant":
+                    scope = AppDataScope.Tenant;
+                    break;
+                case "shared":
+                    scope = AppDataScope.Shared;
+                    break;
+                default:
+                    return HostingError.Invalid($"{parentPath}.scope must be \"tenant\" or \"shared\".");
+            }
+        }
+
+        if (tenancy?.Required == true && scope == AppDataScope.Unscoped)
+        {
+            return HostingError.Invalid($"{parentPath}.scope is required when tenancy.required is true. Set it to \"tenant\" or \"shared\".");
+        }
+
+        if (scope == AppDataScope.Shared && access != AppAccess.Read)
+        {
+            return HostingError.Invalid($"{parentPath}.access must be \"read\" when scope is \"shared\".");
+        }
+
+        return null;
+    }
+
     private static HostingError? ReadDatabases(
         Dictionary<string, JsonElement> root,
+        AppTenancyBinding? tenancy,
         out IReadOnlyDictionary<string, AppDatabaseBinding> databases)
     {
         var map = new Dictionary<string, AppDatabaseBinding>(StringComparer.Ordinal);
@@ -146,7 +286,59 @@ public static partial class AppManifestReader
                 return HostingError.Invalid($"{path}.name is required for non-tenant bindings and must be 1 to 63 lowercase ASCII letters, digits or underscores, starting with a letter.");
             }
 
-            map.Add(binding, new AppDatabaseBinding(dbName, tenant, access));
+            var scopeErr = ReadScope(props, path, tenancy, access, out var scope);
+            if (scopeErr is not null)
+            {
+                return scopeErr;
+            }
+
+            if (tenant && scope == AppDataScope.Shared)
+            {
+                return HostingError.Invalid($"{path}.scope cannot be \"shared\" when tenant is true. Set {path}.scope to \"tenant\".");
+            }
+
+            var tenantField = "tenant_id";
+            if (props.TryGetValue("tenantField", out var tenantFieldEl))
+            {
+                if (tenant)
+                {
+                    return HostingError.Invalid($"{path}.tenantField must be omitted when tenant is true. Remove {path}.tenantField.");
+                }
+
+                if (scope == AppDataScope.Shared)
+                {
+                    return HostingError.Invalid($"{path}.tenantField cannot be set when scope is \"shared\". Remove {path}.tenantField.");
+                }
+
+                if (scope == AppDataScope.Unscoped)
+                {
+                    return HostingError.Invalid($"{path}.tenantField requires scope \"tenant\". Set {path}.scope to \"tenant\" or remove {path}.tenantField.");
+                }
+
+                if (tenantFieldEl.ValueKind != JsonValueKind.String)
+                {
+                    return HostingError.Invalid($"{path}.tenantField must be a string field name.");
+                }
+
+                var fieldValue = tenantFieldEl.GetString();
+                if (!Identifiers.IsValidName(fieldValue))
+                {
+                    return HostingError.Invalid($"{path}.tenantField must be 1 to 63 lowercase ASCII letters, digits or underscores, starting with a letter.");
+                }
+
+                if (IsReservedTenantField(fieldValue!))
+                {
+                    return HostingError.Invalid($"{path}.tenantField cannot be reserved field \"{fieldValue}\".");
+                }
+
+                tenantField = fieldValue!;
+            }
+
+            map.Add(binding, new AppDatabaseBinding(dbName, tenant, access)
+            {
+                Scope = scope,
+                TenantField = tenantField,
+            });
         }
 
         return null;
@@ -154,6 +346,7 @@ public static partial class AppManifestReader
 
     private static HostingError? ReadBuckets(
         Dictionary<string, JsonElement> root,
+        AppTenancyBinding? tenancy,
         out IReadOnlyDictionary<string, AppBucketBinding> buckets)
     {
         var map = new Dictionary<string, AppBucketBinding>(StringComparer.Ordinal);
@@ -205,7 +398,16 @@ public static partial class AppManifestReader
                 return accessErr;
             }
 
-            map.Add(binding, new AppBucketBinding(nameRes.Value!, access));
+            var scopeErr = ReadScope(props, path, tenancy, access, out var scope);
+            if (scopeErr is not null)
+            {
+                return scopeErr;
+            }
+
+            map.Add(binding, new AppBucketBinding(nameRes.Value!, access)
+            {
+                Scope = scope,
+            });
         }
 
         return null;

@@ -10,46 +10,54 @@ internal readonly record struct AppModuleCacheKey(
     AppKey App,
     string ModuleSha256,
     AppManifestLimits Limits,
-    AppInstances Instances);
+    string Version,
+    AppInstanceConfig Instances,
+    bool TenancyRequired);
 
 internal sealed class AppCachedModule
 {
+    private readonly AppMemoryBudget _memoryBudget;
+    private readonly long _cacheChargeBytes;
     private int _references = 1;
     private int _evicted;
-    private int _interrupted;
 
     public AppCachedModule(
         AppModuleCacheKey cacheKey,
         IAppModule module,
         int moduleBytes,
-        AppInstances instances,
-        int concurrency)
+        long cacheChargeBytes,
+        AppModuleSource source,
+        AppInstanceManager manager,
+        AppMemoryBudget memoryBudget)
     {
         CacheKey = cacheKey;
         Module = module;
         ModuleBytes = moduleBytes;
-        Pool = new AppInstancePool(module, instances, concurrency, TryAcquireForRefill, Release);
+        _cacheChargeBytes = Math.Max(0, cacheChargeBytes);
+        _memoryBudget = memoryBudget;
+        Source = source;
+        Manager = manager;
+        IdleChargeBytes = AppMemoryBudget.EstimateIdleInstanceBytes(moduleBytes, cacheKey.Limits.MemoryMb);
     }
+
+    public AppModuleSource Source { get; }
+
+    public AppInstanceManager Manager { get; }
+
+    public long IdleChargeBytes { get; }
 
     public AppModuleCacheKey CacheKey { get; }
 
     public IAppModule Module { get; }
 
-    public AppInstancePool Pool { get; }
-
     public int ModuleBytes { get; }
 
-    public bool IsInterrupted => Volatile.Read(ref _interrupted) != 0;
+    public long CacheChargeBytes => _cacheChargeBytes;
 
     public bool TryAcquireForCall()
     {
         while (true)
         {
-            if (Volatile.Read(ref _interrupted) != 0)
-            {
-                return false;
-            }
-
             var current = Volatile.Read(ref _references);
             if (current == 0)
             {
@@ -67,7 +75,7 @@ internal sealed class AppCachedModule
     {
         while (true)
         {
-            if (Volatile.Read(ref _interrupted) != 0 || Volatile.Read(ref _evicted) != 0)
+            if (Volatile.Read(ref _evicted) != 0)
             {
                 return false;
             }
@@ -88,14 +96,7 @@ internal sealed class AppCachedModule
     public void MarkEvicted()
     {
         Interlocked.Exchange(ref _evicted, 1);
-        Pool.DrainIdle();
-    }
-
-    public void MarkInterrupted()
-    {
-        Interlocked.Exchange(ref _interrupted, 1);
-        Interlocked.Exchange(ref _evicted, 1);
-        Pool.DrainIdle();
+        Manager.OnModuleEvicted(Module);
     }
 
     public void Release()
@@ -107,22 +108,30 @@ internal sealed class AppCachedModule
 
         try
         {
-            Pool.Dispose();
+            Module.Dispose();
         }
         finally
         {
-            Module.Dispose();
+            if (_cacheChargeBytes > 0)
+            {
+                _memoryBudget.Release(CacheKey.App, _cacheChargeBytes);
+            }
+
+            NativeMemoryTuning.TryTrim();
         }
     }
 }
 
-public sealed class AppModuleCache : IAsyncDisposable, IDisposable
+public sealed partial class AppModuleCache : IAsyncDisposable, IDisposable
 {
     public const int DefaultMaxEntries = 64;
     public const long DefaultMaxTotalBytes = 512L * 1024 * 1024;
+    private static readonly TimeSpan DefaultCompileMemoryWait = TimeSpan.FromSeconds(15);
 
     private readonly IAppBlobs _blobs;
     private readonly AppModuleCompile _compile;
+    private readonly AppMemoryBudget _memoryBudget;
+    private readonly IDisposable _reclaimer;
     private readonly int _maxEntries;
     private readonly long _maxTotalBytes;
     private readonly SemaphoreSlim _compileGate;
@@ -134,12 +143,18 @@ public sealed class AppModuleCache : IAsyncDisposable, IDisposable
     private long _totalBytes;
     private bool _disposed;
 
+    private readonly bool _ownsManager;
+
+    public AppInstanceManager Instances { get; }
+
     public AppModuleCache(
         IAppBlobs blobs,
         AppModuleCompile compile,
         int maxEntries = DefaultMaxEntries,
         long maxTotalBytes = DefaultMaxTotalBytes,
-        int maxParallelCompiles = 0)
+        int maxParallelCompiles = 0,
+        AppMemoryBudget? memoryBudget = null,
+        AppInstanceManager? instances = null)
     {
         ArgumentNullException.ThrowIfNull(blobs);
         ArgumentNullException.ThrowIfNull(compile);
@@ -148,12 +163,29 @@ public sealed class AppModuleCache : IAsyncDisposable, IDisposable
 
         _blobs = blobs;
         _compile = compile;
+        _memoryBudget = memoryBudget ?? AppMemoryBudget.Default;
+        _ownsManager = instances is null;
+        Instances = instances ?? new AppInstanceManager(_memoryBudget);
         _maxEntries = maxEntries;
-        _maxTotalBytes = maxTotalBytes;
+        _maxTotalBytes = maxTotalBytes == DefaultMaxTotalBytes
+            ? Math.Min(maxTotalBytes, _memoryBudget.CacheBudgetBytes)
+            : maxTotalBytes;
         var parallelCompiles = maxParallelCompiles > 0
             ? maxParallelCompiles
-            : Math.Clamp(Environment.ProcessorCount / 2, 2, 8);
+            : ComputeDefaultMaxParallelCompiles();
         _compileGate = new SemaphoreSlim(parallelCompiles, parallelCompiles);
+        _reclaimer = _memoryBudget.RegisterReclaimer(ReclaimMemory);
+    }
+
+    public static int ComputeDefaultMaxParallelCompiles()
+    {
+        var limits = RuntimeLimits.Current;
+        if (limits.EffectiveCores <= 2 || limits.TotalMemoryBytes <= 3L * 1024 * 1024 * 1024)
+        {
+            return 1;
+        }
+
+        return Math.Clamp(limits.EffectiveCores / 2, 1, 4);
     }
 
     public int Count
@@ -193,7 +225,7 @@ public sealed class AppModuleCache : IAsyncDisposable, IDisposable
     {
         try
         {
-            await Task.Run(entry.Pool.Warm, cancellationToken).ConfigureAwait(false);
+            await entry.Manager.WarmAsync(entry.Source, entry.Module, entry.IdleChargeBytes, entry.TryAcquireForRefill, entry.Release, cancellationToken).ConfigureAwait(false);
             return new HostingSuccess();
         }
         catch (Exception error) when (error is not OperationCanceledException)
@@ -216,7 +248,13 @@ public sealed class AppModuleCache : IAsyncDisposable, IDisposable
             return HostingError.Invalid("The application module digest is invalid.");
         }
 
-        var cacheKey = new AppModuleCacheKey(source.Key, sha256, source.Manifest.Limits, source.Manifest.Instances);
+        var cacheKey = new AppModuleCacheKey(
+            source.Key,
+            sha256,
+            source.Manifest.Limits,
+            source.Version,
+            source.Manifest.EffectiveInstances,
+            source.Manifest.Tenancy?.Required == true);
 
         while (true)
         {
@@ -251,6 +289,11 @@ public sealed class AppModuleCache : IAsyncDisposable, IDisposable
 
                 if (!_loading.TryGetValue(cacheKey, out flight))
                 {
+                    if (_loading.Count >= _maxEntries)
+                    {
+                        return HostingError.Busy();
+                    }
+
                     flight = new LoadFlight();
                     _loading.Add(cacheKey, flight);
                     shutdownToken = _shutdown.Token;
@@ -277,29 +320,6 @@ public sealed class AppModuleCache : IAsyncDisposable, IDisposable
             {
                 return result;
             }
-        }
-    }
-
-    internal void Retire(AppCachedModule entry)
-    {
-        ArgumentNullException.ThrowIfNull(entry);
-        entry.MarkInterrupted();
-
-        var removed = false;
-        lock (_gate)
-        {
-            if (_cache.TryGetValue(entry.CacheKey, out var node) && ReferenceEquals(node.Value, entry))
-            {
-                _cache.Remove(entry.CacheKey);
-                _lru.Remove(node);
-                _totalBytes -= entry.ModuleBytes;
-                removed = true;
-            }
-        }
-
-        if (removed)
-        {
-            entry.Release();
         }
     }
 
@@ -334,7 +354,12 @@ public sealed class AppModuleCache : IAsyncDisposable, IDisposable
             }
         }
 
+        _reclaimer.Dispose();
         _shutdown.Cancel();
+        if (_ownsManager)
+        {
+            Instances.Dispose();
+        }
 
         if (entries is not null)
         {
@@ -343,9 +368,50 @@ public sealed class AppModuleCache : IAsyncDisposable, IDisposable
                 entry.MarkEvicted();
                 entry.Release();
             }
+
+            NativeMemoryTuning.TryTrim(force: true);
         }
 
         _shutdown.Dispose();
+    }
+
+    private long ReclaimMemory(long neededBytes, bool aggressive)
+    {
+        long freed = 0;
+        List<AppCachedModule>? toEvict = null;
+        lock (_gate)
+        {
+            if (_disposed)
+            {
+                return freed;
+            }
+
+            var targetCount = aggressive ? 0 : Math.Max(1, _lru.Count / 2);
+            while (_lru.Last is { } oldest && (_lru.Count > targetCount || (neededBytes > 0 && freed < neededBytes)))
+            {
+                _lru.RemoveLast();
+                _cache.Remove(oldest.Value.CacheKey);
+                _totalBytes -= oldest.Value.ModuleBytes;
+                toEvict ??= [];
+                toEvict.Add(oldest.Value);
+                freed += oldest.Value.CacheChargeBytes;
+                if (!aggressive && neededBytes > 0 && freed >= neededBytes)
+                {
+                    break;
+                }
+            }
+        }
+
+        if (toEvict is not null)
+        {
+            for (var i = 0; i < toEvict.Count; i++)
+            {
+                toEvict[i].MarkEvicted();
+                toEvict[i].Release();
+            }
+        }
+
+        return freed;
     }
 
     private async Task RunFlightAsync(
@@ -359,12 +425,20 @@ public sealed class AppModuleCache : IAsyncDisposable, IDisposable
 
         try
         {
-            var bytesResult = await ReadAndVerifyAsync(source.Key, sha256, token).ConfigureAwait(false);
-            outcome = bytesResult switch
+            await _compileGate.WaitAsync(token).ConfigureAwait(false);
+            try
             {
-                byte[] verified => await CompileAndPublishAsync(cacheKey, verified, source, flight, token).ConfigureAwait(false),
-                HostingError error => error,
-            };
+                var bytesResult = await ReadAndVerifyAsync(source.Key, sha256, token).ConfigureAwait(false);
+                outcome = bytesResult switch
+                {
+                    byte[] verified => await CompileAndPublishAsync(cacheKey, verified, source, flight, token).ConfigureAwait(false),
+                    HostingError error => error,
+                };
+            }
+            finally
+            {
+                _compileGate.Release();
+            }
         }
         catch (OperationCanceledException) when (token.IsCancellationRequested)
         {
@@ -402,32 +476,109 @@ public sealed class AppModuleCache : IAsyncDisposable, IDisposable
         LoadFlight flight,
         CancellationToken token)
     {
-        await _compileGate.WaitAsync(token).ConfigureAwait(false);
-        AppModuleResult compiled;
-        try
+        var scratchBytes = _memoryBudget.EstimateCompileScratchBytes(moduleBytes.Length);
+        using var compileLease = await _memoryBudget.AcquireCompileAsync(scratchBytes, DefaultCompileMemoryWait, token).ConfigureAwait(false);
+        if (compileLease is null)
         {
-            compiled = _compile(moduleBytes, source);
-        }
-        finally
-        {
-            _compileGate.Release();
+            return HostingError.Busy();
         }
 
+        var compiled = _compile(moduleBytes, source);
         return compiled switch
         {
-            IAppModule module => PublishAndFinishFlight(cacheKey, module, moduleBytes.Length, source.Manifest, flight),
+            IAppModule module => PublishAndFinishFlight(cacheKey, module, moduleBytes.Length, source, flight),
             HostingError error => error,
         };
+    }
+
+    private bool ReserveModule(AppKey key, long bytes)
+    {
+        if (bytes > _memoryBudget.MaxAppCacheBytes)
+        {
+            return false;
+        }
+
+        while (!_memoryBudget.TryReserve(key, bytes))
+        {
+            var appFull = _memoryBudget.GetAppUsageBytes(key) + bytes > _memoryBudget.MaxAppCacheBytes;
+            if (!appFull && _memoryBudget.GetProjectUsageBytes(key.ProjectId) + bytes <= _memoryBudget.MaxProjectCacheBytes)
+            {
+                return false;
+            }
+
+            AppCachedModule victim;
+            lock (_gate)
+            {
+                var node = _lru.Last;
+                while (node is not null)
+                {
+                    var app = node.Value.CacheKey.App;
+                    if (appFull ? app == key : app.ProjectId == key.ProjectId)
+                    {
+                        break;
+                    }
+
+                    node = node.Previous;
+                }
+
+                if (node is null)
+                {
+                    return false;
+                }
+
+                victim = node.Value;
+                _lru.Remove(node);
+                _cache.Remove(victim.CacheKey);
+                _totalBytes -= victim.ModuleBytes;
+            }
+
+            victim.MarkEvicted();
+            victim.Release();
+        }
+
+        return true;
     }
 
     private AppCachedModuleResult PublishAndFinishFlight(
         AppModuleCacheKey cacheKey,
         IAppModule module,
         int moduleBytes,
-        AppManifest manifest,
+        AppModuleSource source,
         LoadFlight flight)
     {
-        var entry = new AppCachedModule(cacheKey, module, moduleBytes, manifest.Instances, manifest.Limits.Concurrency);
+        var cacheChargeBytes = AppMemoryBudget.EstimateCompiledModuleBytes(moduleBytes);
+        var reservedCharge = ReserveModule(cacheKey.App, cacheChargeBytes);
+        if (!reservedCharge)
+        {
+            lock (_gate)
+            {
+                if (_loading.TryGetValue(cacheKey, out var current) && ReferenceEquals(current, flight))
+                {
+                    _loading.Remove(cacheKey);
+                }
+            }
+
+            try
+            {
+                module.Dispose();
+            }
+            catch (Exception)
+            {
+            }
+
+            AppCachedModuleResult busy = HostingError.Busy();
+            flight.Complete(busy);
+            return busy;
+        }
+
+        var entry = new AppCachedModule(
+            cacheKey,
+            module,
+            moduleBytes,
+            cacheChargeBytes,
+            source,
+            Instances,
+            _memoryBudget);
         List<AppCachedModule>? evicted = null;
         var disposedImmediately = false;
         AppCachedModuleResult result;
@@ -444,7 +595,7 @@ public sealed class AppModuleCache : IAsyncDisposable, IDisposable
                 disposedImmediately = true;
                 result = HostingError.Busy();
             }
-            else if (_cache.TryGetValue(cacheKey, out var existing) && !existing.Value.IsInterrupted)
+            else if (_cache.TryGetValue(cacheKey, out var existing))
             {
                 disposedImmediately = true;
                 _lru.Remove(existing);
@@ -453,15 +604,6 @@ public sealed class AppModuleCache : IAsyncDisposable, IDisposable
             }
             else
             {
-                if (_cache.TryGetValue(cacheKey, out var stale))
-                {
-                    _cache.Remove(cacheKey);
-                    _lru.Remove(stale);
-                    _totalBytes -= stale.Value.ModuleBytes;
-                    evicted ??= [];
-                    evicted.Add(stale.Value);
-                }
-
                 var node = _lru.AddFirst(entry);
                 _cache.Add(cacheKey, node);
                 _totalBytes += moduleBytes;
@@ -485,10 +627,6 @@ public sealed class AppModuleCache : IAsyncDisposable, IDisposable
         {
             entry.MarkEvicted();
             entry.Release();
-        }
-        else if (manifest.Instances == AppInstances.Fresh)
-        {
-            entry.Pool.TriggerRefill();
         }
 
         if (evicted is not null)
@@ -526,34 +664,13 @@ public sealed class AppModuleCache : IAsyncDisposable, IDisposable
                 return HostingError.Invalid("The application module size is invalid.");
             }
 
-            var initialCapacity = (int)Math.Min(content.Bytes, 1024 * 1024);
-            using var buffer = new MemoryStream(initialCapacity);
-            var chunk = new byte[Math.Min(65536, initialCapacity)];
-            long total = 0;
-
-            while (true)
-            {
-                var read = await content.Content.ReadAsync(chunk, cancellationToken).ConfigureAwait(false);
-                if (read == 0)
-                {
-                    break;
-                }
-
-                total += read;
-                if (total > AppPlatformLimits.MaxModuleBytes)
-                {
-                    return HostingError.Invalid("The application module size is invalid.");
-                }
-
-                buffer.Write(chunk, 0, read);
-            }
-
-            if (total == 0)
+            var bytes = new byte[(int)content.Bytes];
+            var read = await content.Content.ReadAtLeastAsync(bytes, bytes.Length, throwOnEndOfStream: false, cancellationToken).ConfigureAwait(false);
+            if (read != bytes.Length || await content.Content.ReadAsync(new byte[1], cancellationToken).ConfigureAwait(false) != 0)
             {
                 return HostingError.Invalid("The application module size is invalid.");
             }
 
-            var bytes = buffer.ToArray();
             var actual = Convert.ToHexStringLower(SHA256.HashData(bytes));
             if (!string.Equals(actual, sha256, StringComparison.Ordinal))
             {

@@ -64,7 +64,7 @@ public sealed class LogModule(AppLogStream stream) : IAppHostModule
                     $"Log limit reached ({AppPlatformLimits.MaxLogLines} lines per invocation); remaining lines omitted.",
                     null,
                     invocation.Id,
-                    invocation.Version);
+                    invocation.Version, invocation.Tenant?.Id);
             }
 
             stream.NoteDroppedGuestLine();
@@ -78,15 +78,17 @@ public sealed class LogModule(AppLogStream stream) : IAppHostModule
             : null;
         var cleanMessage = AppLogScrubber.SanitizeMessage(rawMessage, AppLogScrubber.MaxMessageBytes, out var messageTruncated);
 
-        stream.RecordSanitizedGuestLine(
+        var accepted = stream.RecordSanitizedGuestLine(
             invocation.Key,
             level,
             cleanMessage,
             fields,
             invocation.Id,
-            invocation.Version);
+            invocation.Version, invocation.Tenant?.Id);
 
-        var result = messageTruncated || fieldsTruncated ? TruncatedResult : AcceptedResult;
+        var result = !accepted
+            ? DroppedResult
+            : messageTruncated || fieldsTruncated ? TruncatedResult : AcceptedResult;
         return ValueTask.FromResult<HostCallResult>(new HostAnswer(result));
     }
 
