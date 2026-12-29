@@ -1,5 +1,5 @@
 <h1>App services</h1>
-<p>Call bound databases, object storage, queues, scheduled jobs, encrypted secrets, outbound HTTPS with mutual TLS and cryptographic signing directly from your Go, TypeScript or Rust app through ABI v2 host imports.</p>
+<p>Call databases, files, queues, jobs, secrets, outbound HTTPS and signing through the SDK. Host calls run inside the server process. Your app needs no TerraScale API key. Choose your language in <DocsLink Href="/docs/apps#first-app">Build your first app</DocsLink>.</p>
 <nav class="docs-task-links" aria-label="Guide tasks">
     <a href="#database">Database</a>
     <a href="#files">Files &amp; uploads</a>
@@ -12,6 +12,11 @@
 </nav>
 
 <DocsHeadingAnchor Level="2" Id="database" Text="Database (ts_db)" />
+<DocsHeadingAnchor Level="3" Id="large-integers" Text="Keep large whole numbers exact" />
+<p>For signed 64-bit integers outside the range −9,007,199,254,740,991 to 9,007,199,254,740,991, TypeScript returns <code>bigint</code> and Dart returns <code>BigInt</code>. Keep those types when you read documents or queue messages.</p>
+<p>In Go, decode into <code>int64</code> or <code>json.Number</code>. Decoding into <code>map[string]any</code> can round the value. The other guest SDKs preserve these integers exactly.</p>
+
+<DocsHeadingAnchor Level="3" Id="database-bindings" Text="Bind a database" />
 <p>Declare database bindings in <code>terrascale.app.json</code> with <code>access: "read"</code> or <code>"write"</code>. The default binding name is <code>"main"</code>. To query a tenant's isolated database, declare a binding with <code>"tenant": true</code> (omitting <code>name</code>), call the <code>tenant</code> op to resolve it, and pass <code>database: "tenant"</code> on subsequent calls. Platform projects, protected databases and tenant databases referenced directly by name are refused.</p>
 <div class="ts-callout ts-callout-warn">
     <div class="ts-stack-xs">
@@ -49,6 +54,7 @@
 <DocsCodeGroup Id="apps-services-jobs" AriaLabel="Cron and job handlers by language" Tabs="@JobsTabs" />
 
 <DocsHeadingAnchor Level="2" Id="secrets" Text="Secrets (ts_secrets)" />
+<p><strong>Secrets belong to the app.</strong> All tenants of the same app share its secret bindings. A tenant database does not isolate secrets. Check tenant access before you use a credential on a tenant’s behalf.</p>
 <p>Each app stores up to 200 encrypted secrets (up to 64 KiB each), bound with authenticated encryption to the project, app, name, kind and version. Secret names match <code>^[A-Z_][A-Z0-9_]{0,63}$</code>. Manage secrets with a separate <code>apps:secrets</code> API key scope (or Admin session); a deploy key holding only <code>apps:deploy</code> cannot read metadata, write or delete secrets.</p>
 <ApiParameterTable Caption="App secret kinds" Headers="@SecretHeaders">
     <tr><td><code>text</code></td><td>API keys, tokens and HMAC keys. Readable via <code>ts_secrets.get</code> or substituted into outbound headers via <code>secretHeaders</code> templates (<code>{{NAME}}</code>) so keys stay out of guest memory.</td></tr>

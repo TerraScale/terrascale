@@ -18,7 +18,7 @@
     <tr><td>Background release warmup</td><td>Up to 60 s serving the previous release while the new release compiles</td></tr>
     <tr><td><code>ts_log</code></td><td>200 lines per invocation, 4 KiB message, 20 fields (64 B name, 1 KiB value)</td></tr>
     <tr><td>Guest error text</td><td>Truncated to 4 KiB before logging</td></tr>
-    <tr><td>Instance reuse</td><td>1,000 calls per instance, discarded on any fault</td></tr>
+    <tr><td>Instance lifetime</td><td>No call-count limit for long-lived instances. Faults discard the instance.</td></tr>
     <tr><td>Interrupt grace</td><td>Deadline + 2 s backstop before retiring the compiled pool</td></tr>
 </ApiParameterTable>
 

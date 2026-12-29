@@ -236,52 +236,19 @@ internal static class AppsAbiSnippets
 
     public const string WatGuest = """
         (module
-          (import "extism:host/env" "input_length" (func $input_length (result i64)))
-          (import "extism:host/env" "alloc" (func $alloc (param i64) (result i64)))
-          (import "extism:host/env" "store_u8" (func $store_u8 (param i64 i32)))
-          (import "extism:host/env" "length" (func $length (param i64) (result i64)))
-          (import "extism:host/env" "output_set" (func $output_set (param i64 i64)))
-          (import "extism:host/env" "error_set" (func $error_set (param i64)))
-          (import "extism:host/user" "ts_log" (func $ts_log (param i64) (result i64)))
-
-          (memory 1)
-          (data (i32.const 0) "\01\00\00\00\38\00\00\00{\"op\":\"write\",\"level\":\"info\",\"message\":\"hello from wat\"}")
-          (data (i32.const 64) "\01\00\00\00\38\00\00\00{\"status\":200,\"headers\":[[\"content-type\",\"text/plain\"]]}hello from wat")
-          (data (i32.const 144) "input frame too short")
-
-          (func $copy_to_extism (param $src i32) (param $len i32) (result i64)
-            (local $ptr i64)
-            (local $i i32)
-            (local.set $ptr (call $alloc (i64.extend_i32_u (local.get $len))))
-            (local.set $i (i32.const 0))
-            (block $done
-              (loop $loop
-                (br_if $done (i32.ge_u (local.get $i) (local.get $len)))
-                (call $store_u8
-                  (i64.add (local.get $ptr) (i64.extend_i32_u (local.get $i)))
-                  (i32.load8_u (i32.add (local.get $src) (local.get $i))))
-                (local.set $i (i32.add (local.get $i) (i32.const 1)))
-                (br $loop)))
-            (local.get $ptr))
-
+          (import "terrascale" "ts_db" (func $ts_db (param i32 i32) (result i32)))
+          (import "terrascale" "response_read" (func $response_read (param i32)))
+          (import "terrascale" "output_write" (func $output_write (param i32 i32)))
+          (memory (export "memory") 1)
+          (data (i32.const 0) "\01\00\00\00\2d\00\00\00{\"op\":\"get\",\"collection\":\"items\",\"id\":\"home\"}")
+          (data (i32.const 64) "\01\00\00\00\37\00\00\00{\"status\":200,\"headers\":[[\"content-type\",\"text/html\"]]}<h1>ok</h1>")
           (func (export "handle") (result i32)
-            (local $req i64)
-            (local $ans i64)
-            (local $out i64)
-            (if (i64.lt_u (call $input_length) (i64.const 8))
-              (then
-                (call $error_set (call $copy_to_extism (i32.const 144) (i32.const 21)))
-                (return (i32.const 1))))
-            (local.set $req (call $copy_to_extism (i32.const 0) (i32.const 64)))
-            (local.set $ans (call $ts_log (local.get $req)))
-            (if (i64.lt_u (call $length (local.get $ans)) (i64.const 8))
-              (then
-                (call $error_set (call $copy_to_extism (i32.const 144) (i32.const 21)))
-                (return (i32.const 1))))
-            (local.set $out (call $copy_to_extism (i32.const 64) (i32.const 78)))
-            (call $output_set (local.get $out) (i64.const 78))
-            (i32.const 0))
-        )
+            (local $len i32)
+            (local.set $len (call $ts_db (i32.const 0) (i32.const 53)))
+            (if (i32.lt_u (i32.sub (local.get $len) (i32.const 1)) (i32.const 65280))
+              (then (call $response_read (i32.const 256))))
+            (call $output_write (i32.const 64) (i32.const 74))
+            (i32.const 0)))
         """;
 
     public const string WatBuild = """
@@ -291,9 +258,7 @@ internal static class AppsAbiSnippets
 
     public const string WatOutput = """
         00000000: 0061 736d 0100 0000                      .asm....
-        OK format=Json meta={"status":200,"headers":[["content-type","text/plain"]]} body=hello from wat
-        LOGS count=1
-          [Info] hello from wat
-        SHORT_INPUT_FAIL fault=Reported message=input frame too short. Exit Code: 1
+        ts_db {"op":"get","collection":"items","id":"home"}
+        {"status":200,"headers":[["content-type","text/html"]]}<h1>ok</h1>
         """;
 }

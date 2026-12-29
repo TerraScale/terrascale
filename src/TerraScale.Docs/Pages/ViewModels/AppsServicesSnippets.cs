@@ -74,7 +74,7 @@ internal static class AppsServicesSnippets
         let bucket = files("files");
         let obj = bucket.put("in/receipt.pdf", data, &PutOptions::new().content_type("application/pdf"))?;
         let (meta, bytes) = bucket.get(&obj.key, None)?;
-        Response::bytes(200, &meta.content_type, bytes)
+        Ok(Response::bytes(200, &meta.content_type, bytes))
         """;
 
     public const string QueuesGo = """
@@ -94,12 +94,15 @@ internal static class AppsServicesSnippets
         """;
 
     public const string QueuesTypeScript = """
+        import { ok } from "@terrascale/guest";
+
         const sent = c.env.queues
           .queue<{ orderId: string }>("orders")
           .send({ orderId }, { dedupeKey: `order:${orderId}` });
 
         app.queue<{ orderId: string }>("orders", (msg, env) => {
-          return processOrderIdempotently(msg.id, msg.payload.orderId, env);
+          processOrderIdempotently(msg.id, msg.payload.orderId, env);
+          return ok(undefined);
         });
         """;
 
@@ -131,13 +134,16 @@ internal static class AppsServicesSnippets
         """;
 
     public const string JobsTypeScript = """
+        import { ok } from "@terrascale/guest";
+
         c.env.jobs.schedule("send_reminder", { orderId }, {
           delaySeconds: 900,
           dedupeKey: `remind:${orderId}`,
         });
 
         app.cron("nightly", (ev, env) => {
-          return runOnceForSlot(ev.name, ev.scheduledAt, env);
+          runOnceForSlot(ev.name, ev.scheduledAt, env);
+          return ok(undefined);
         });
         """;
 
@@ -200,7 +206,8 @@ internal static class AppsServicesSnippets
         """;
 
     public const string NfeTypeScript = """
-        const signed = c.env.crypto.signXml("SEFAZ_A1", `NFe${id}`, "rsa-sha256", unsignedXml);
+        const xmlBytes = new TextEncoder().encode(unsignedXml);
+        const signed = c.env.crypto.signXml("SEFAZ_A1", `NFe${id}`, "rsa-sha256", xmlBytes);
         if (!signed.ok) return c.json({ error: signed.error.code }, 400);
 
         const resp = c.env.http.fetch("https://nfe.sefaz.gov.br/ws/NFeAutorizacao4", {

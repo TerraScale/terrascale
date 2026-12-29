@@ -8,7 +8,7 @@ internal static class AppsVerticalsSnippets
           "name": "retail",
           "component": "dist/app.wasm",
           "wire": "json",
-          "instances": "reuse",
+          "instances": "long-lived",
           "tenancy": { "required": true, "feature": "retail" },
           "databases": {
             "main": { "name": "erp_shared", "access": "write", "scope": "tenant", "tenantField": "tenant_id" },
@@ -64,7 +64,7 @@ internal static class AppsVerticalsSnippets
     public const string FeatureCheckRust = """
         let flag = auth().feature("retail")?;
         if !flag.enabled {
-            return Response::text(404, "Not enabled for this tenant");
+            return Ok(Response::text(404, "Not enabled for this tenant"));
         }
         """;
 

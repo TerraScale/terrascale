@@ -37,10 +37,20 @@ internal static class AppsDeploySnippets
         ts app rollback my-app --version "$PREVIOUS_VERSION" --expected-version "$CURRENT_VERSION"
         """;
 
+    public const string PreviewPinCli = """
+        ts app preview ./my-app --db main=staging_db
+        ts app preview list my-app
+        ts app promote "$PREVIEW_VERSION" my-app --expected-version "$CURRENT_VERSION"
+        ts app pin "$TENANT_ID" "$VERSION" my-app
+        ts app pins my-app
+        ts app unpin "$TENANT_ID" my-app
+        """;
+
     public const string LogsCli = """
         ts app logs my-app --limit 50
         ts app logs my-app --level warn --kind guest
         ts app logs my-app --follow
+        ts app issues list my-app --state open
         """;
 
     public const string CiWorkflow = """

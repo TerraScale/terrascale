@@ -1,13 +1,6 @@
 <DocsHeadingAnchor Level="2" Id="exports" Text="Exports and directives" />
 <p>Edge request stages run in fixed order before invoking guest code: assets (10), uploads (20) and websockets (30). If no stage handles the request, the host calls export <code>handle</code>.</p>
 
-<div class="ts-callout ts-callout-warn">
-    <div class="ts-stack-xs">
-        <strong>Contract status</strong>
-        <p>The ten original host call modules, frame codec, manifest reader and Extism runtime above match the code in this repository. The HTTP edge stages, live streams, proxy transform, socket handler, cron/queue runners and the additive tenancy/app-call/shared-assets features (<code>ts_app_call</code>, <code>describe_manifest</code>, <code>tenancy</code>, <code>exposes</code>, <code>sharedAssets</code>) reflect the frozen ABI v2 contract and addendum while wiring is being completed.</p>
-    </div>
-</div>
-
 <DocsHeadingAnchor Level="3" Id="export-handle" Text="handle" />
 <p>Required export for HTTP requests. <code>path</code> excludes the mount prefix. <code>query</code> is the raw query string without <code>?</code>. The app session cookie is removed from both <code>headers</code> and <code>cookies</code>. <code>sharedAssets</code> maps each declared bundle name to its current immutable prefix (for example <code>/assets/v/ab12cd34ef567890</code>). Request body max is 8 MiB; response body max is 32 MiB.</p>
 <CodeSnippet Title="handle request meta" Language="JSON" Code="@AppsAbiSnippets.HandleRequest" Id="abi-handle-req" />

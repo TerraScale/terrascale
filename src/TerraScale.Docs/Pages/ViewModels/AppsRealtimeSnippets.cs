@@ -59,14 +59,14 @@ internal static class AppsRealtimeSnippets
                 .into_response()
         }
 
-        fn render_orders(_input: RenderInput) -> Result<RenderOutput> {
+        fn handle_render_orders(_input: RenderInput) -> Result<RenderOutput> {
             let page = db_main().collection::<Order>("orders").query(&QueryRequest::new().limit(20))?;
             RenderOutput::new()
                 .elements(format!("<div id=\"orders\">{} orders</div>", page.items.len()), Some("#orders"), Some(LiveMode::Outer))
                 .signals(&json!({ "count": page.items.len() }))
         }
 
-        export_render!(render_orders, render_orders);
+        export_render!(render_orders, handle_render_orders);
         """;
 
     public const string ProxyGo = """
@@ -127,14 +127,15 @@ internal static class AppsRealtimeSnippets
                 .into_response()
         }
 
-        fn transform_token(input: ProxyInput) -> Result<ProxyOutput> {
-            if input.data == "[DONE]" {
+        fn handle_transform_token(input: ProxyInput) -> Result<ProxyOutput> {
+            let data = input.data.unwrap_or_default();
+            if data == "[DONE]" {
                 return Ok(ProxyOutput::new().done(true));
             }
-            Ok(ProxyOutput::new().event(ProxyEvent::named("token", input.data)))
+            Ok(ProxyOutput::new().event(ProxyEvent::named("token", data)))
         }
 
-        export_proxy_transform!(transform_token, transform_token);
+        export_proxy_transform!(transform_token, handle_transform_token);
         """;
 
     public const string SocketGo = """

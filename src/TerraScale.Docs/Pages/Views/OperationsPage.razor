@@ -126,16 +126,16 @@
 <CodeSnippet Title="Response: ProjectAnalytics" Language="JSON" Code="@OperationsSnippets.S06" Id="operations-code-06" />
 
 <DocsHeadingAnchor Level="2" Id="app-execution-logs" Text="App execution logs" />
-<p>Check the most recent runs of a hosted app to see whether requests succeed, how long they take and which release handled them. Each record covers one page view, form action, invocation or payment confirmation, including failed runs. It contains the start time, duration in milliseconds, HTTP method, trigger (<code>web</code>, <code>invoke</code> or <code>payment</code>), status, release version and, for a failed run, a fixed error code such as <code>app_failed</code> or <code>app_conflict</code>.</p>
-<p>Records never contain request paths, query strings, request or response bodies, headers, error messages or the identity of app users.</p>
+<p>Check the most recent runs and guest log lines of a hosted app to see whether requests succeed, how long they take and which release handled them. Guest code can write up to 200 structured log lines per invocation through <code>ts_log</code>; fields whose names look secret are automatically redacted before storage. For error tracking, traces, custom metrics and cookieless analytics, see <DocsLink Href="/docs/apps-observability">App observability</DocsLink> and <DocsLink Href="/docs/apps-deploy#logs">Deploy &amp; operate apps</DocsLink>.</p>
+<p>Request records never contain query strings, request or response bodies, headers, cookies or the identity of app users.</p>
 <ApiParameterTable Caption="App execution log route" Headers="@AppLogRouteHeaders">
-    <tr><td><Badge Tone="@DashboardTones.Info" Mono="true" Text="GET" /></td><td><code>/projects/{projectId}/apps/{app}/logs</code></td><td><code>admin</code></td><td>Optional <code>limit</code> from 1 to 100, default 50</td><td><code>{ "items": AppLogEntry[], "retained": n }</code>, newest first</td></tr>
+    <tr><td><Badge Tone="@DashboardTones.Info" Mono="true" Text="GET" /></td><td><code>/projects/{projectId}/apps/{app}/logs</code></td><td><code>apps:read</code> or <code>metrics:read</code></td><td>Optional <code>limit</code> (1 to 1,000, default 50), <code>level</code>, <code>kind</code> (<code>request</code> or <code>guest</code>) and <code>cursor</code></td><td><code>{ "items": AppLogEntry[], "nextCursor" }</code>, newest first</td></tr>
 </ApiParameterTable>
-<p>The route requires a project admin session or an API key with the <code>admin</code> scope; a <code>read</code> key returns <code>403 insufficient_scope</code>. An unknown app returns <code>404 app_not_found</code> and a <code>limit</code> outside the range returns <code>400 invalid_app</code>.</p>
+<p>The route requires a project viewer session or an API key with <code>apps:read</code> or <code>metrics:read</code>. An unknown app returns <code>404 app_not_found</code> and an invalid <code>limit</code> returns <code>400 invalid_request</code>.</p>
 <div class="ts-callout ts-callout-warn">
     <div class="ts-stack-xs">
         <strong>Logs are short-lived and kept per server</strong>
-        <p>Each server keeps up to 100 records per app in memory, with a shared cap across all apps, and drops the oldest first. The route returns only the runs handled by the server that answers it, so runs served in another region or by another node do not appear. Records are lost when the server restarts and removed when the app is deleted. Use them for quick troubleshooting, not as an audit trail or for billing.</p>
+        <p>Each server keeps an in-memory ring holding up to 1,000 entries (1 MiB) per app and 20,000 entries (32 MiB) across all apps, dropping the oldest first. Logs are lost when the server restarts and are not replicated across servers. Use them for quick troubleshooting, not as an audit trail or for billing.</p>
     </div>
 </div>
 <CodeSnippet Title="Request: recent app runs" Language="Shell" Code="@OperationsSnippets.S07" Id="operations-code-07" />

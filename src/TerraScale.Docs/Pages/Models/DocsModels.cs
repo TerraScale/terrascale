@@ -13,7 +13,8 @@ public sealed record DocsPageEntry(
     string Section,
     string Description,
     [DynamicallyAccessedMembers(DynamicallyAccessedMemberTypes.All)] Type ComponentType,
-    string? Label = null)
+    string? Label = null,
+    ReleaseStage? Stage = null)
 {
     public string Summary => Description;
 

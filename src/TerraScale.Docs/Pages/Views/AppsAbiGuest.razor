@@ -1,12 +1,12 @@
 <DocsHeadingAnchor Level="2" Id="wat-example" Text="Minimal WAT guest" />
-<p>This WebAssembly Text guest imports the minimum Extism environment functions and <code>ts_log</code>. It checks that the input frame is at least 8 bytes, logs a line, verifies the answer block is at least 8 bytes and returns a JSON HTTP response frame with body <code>hello from wat</code>.</p>
+<p>This guest asks <code>ts_db</code> for the document <code>home</code> in <code>items</code>. It copies the answer only if it fits after byte 255 in its single memory page. The handler ignores the result and always returns the same HTML.</p>
 
 <CodeSnippet Title="guest.wat" Language="Text" Code="@AppsAbiSnippets.WatGuest" Id="abi-wat-guest" ShowLanguage="false" />
 
 <p>Compile it to a core WebAssembly module and inspect the 8-byte header:</p>
 <CodeSnippet Title="Build with wat2wasm" Language="Shell" Code="@AppsAbiSnippets.WatBuild" Id="abi-wat-build" />
 
-<p>Verified output from running the 587-byte <code>guest.wasm</code> inside the real <code>ExtismModules</code> host runtime with <code>LogModule</code> (both normal request and a 3-byte invalid frame):</p>
+<p>The Wasmtime test host recorded this request and response with a stub database. The response shows the metadata and body after the eight-byte frame header.</p>
 <CodeSnippet Title="Observed host output" Language="Text" Code="@AppsAbiSnippets.WatOutput" Id="abi-wat-output" ShowLanguage="false" />
 
 <DocsHeadingAnchor Level="2" Id="checklist" Text="New language test checklist" />
@@ -14,12 +14,12 @@
 <ol>
     <li><strong>Header check.</strong> Compiled output starts with <code>00 61 73 6d 01 00 00 00</code> and stays under 64 MiB.</li>
     <li><strong>Minimal handle.</strong> Export <code>handle () -&gt; i32</code> reads a frame, writes a valid status 200 frame and returns <code>0</code>.</li>
-    <li><strong>Error reporting.</strong> On failure, the SDK calls <code>error_set</code> with a UTF-8 message and returns non-zero.</li>
+    <li><strong>Error reporting.</strong> On failure, the SDK calls <code>error_write</code> with a UTF-8 message and returns non-zero.</li>
     <li><strong>Frame edge cases.</strong> Empty body, raw binary body (no base64), multi-byte UTF-8 meta, unknown answer keys ignored, depth &lt;= 40 and meta length encoded as unsigned 32-bit little-endian.</li>
     <li><strong>Host call round-trip.</strong> Call <code>ts_log</code> and check that the answer frame decodes <code>{ok: true, result: {accepted, truncated}}</code>.</li>
     <li><strong>Failure path.</strong> Send an invalid <code>op</code> and verify the SDK surfaces <code>{code: "invalid_request", message, retryable: false}</code> without trapping.</li>
     <li><strong>Storage and fetch.</strong> Round-trip <code>ts_db</code> (<code>insert</code>, <code>get</code>, <code>query</code>, <code>delete</code>), <code>ts_files</code> (<code>put</code>, <code>get</code>, <code>head</code>, <code>list</code>, <code>delete</code>) and <code>ts_http_fetch</code> against a local test double.</li>
-    <li><strong>Reuse safety.</strong> Run 100+ calls under <code>instances: "reuse"</code> with no leaked per-request state or growing memory, then trigger one fault and confirm the next call runs in a fresh instance.</li>
+    <li><strong>Isolation between calls.</strong> Run 100+ calls under <code>instances: "long-lived"</code> with no leaked per-request state or growing memory, then trigger one fault and confirm the next call runs in a fresh instance.</li>
     <li><strong>Limits and timeout.</strong> Verify oversized frames and calls after the deadline return <code>limit_exceeded</code> or <code>timeout</code> cleanly.</li>
     <li><strong>MessagePack (if supported).</strong> Reject binary values in meta, extension types, duplicate keys and non-finite floats. Verify round-trip parity with JSON.</li>
     <li><strong>Tenancy and app calls (when used).</strong> Verify <code>exposes</code> blocks unlisted exports, <code>describe_manifest</code> validates under 256 KiB, and tenant-scoped calls reject cross-tenant writes.</li>

@@ -1,21 +1,26 @@
 <h1>Apps</h1>
-<p>Run HTTP apps, realtime streams and background jobs as isolated core WebAssembly modules in Go, TypeScript or Rust. Each app gets built-in accounts, scoped database and file bindings, queues, scheduled jobs, encrypted secrets, outbound HTTPS, XML signing and live rooms without managing servers or containers.</p>
+<p>Run HTTP handlers, background jobs and realtime rooms in WebAssembly. SDK host calls are function calls inside the server process. Your app needs no TerraScale API key.</p>
+<p>The server can contact peers for missing databases, collections, files or app modules. Replication and room broadcasts can also reach other servers. Outbound fetch, AI proxies and remote storage use the network.</p>
 <nav class="docs-task-links" aria-label="Guide tasks">
     <a href="#what-it-is">What it is</a>
     <a href="#first-app">First app</a>
+    <a href="#instances">Long-lived instances</a>
     <a href="#manifest">Manifest</a>
     <a href="#limits">Limits</a>
     <DocsLink Href="/docs/apps-services">Services &amp; NF-e</DocsLink>
     <DocsLink Href="/docs/apps-realtime">Realtime</DocsLink>
     <DocsLink Href="/docs/apps-deploy">Deploy &amp; operate</DocsLink>
     <DocsLink Href="/docs/apps-verticals">Multi-app verticals</DocsLink>
+    <DocsLink Href="/docs/apps-observability">Observability</DocsLink>
     <DocsLink Href="/docs/apps-abi">ABI v2 reference</DocsLink>
 </nav>
 
+<AppsQuickstart />
+
 <DocsHeadingAnchor Level="2" Id="what-it-is" Text="What it is" />
-<p>TerraScale runs hosted apps on ABI v2 using core WebAssembly modules (magic bytes <code>00 61 73 6d 01 00 00 00</code>). WebAssembly components are rejected before loading. Every invocation runs with WASI preview 1 sandboxed off: no filesystem, no environment variables, discarded stdout and no direct network access.</p>
+<p>TerraScale runs core WebAssembly modules directly in Wasmtime. Each handler takes no arguments and returns an i32 status. The SDK reads and writes ABI v2 frames through <code>terrascale</code>. The only other import module is <code>wasi_snapshot_preview1</code>. TerraScale’s WASI implementation sends printed lines to the app log and provides no filesystem, environment or direct network access.</p>
 <p>Your module exports <code>handle</code> (required) plus optional exports named in <code>terrascale.app.json</code> or response directives (such as <code>render</code>, <code>on_cron</code>, <code>on_queue_message</code>, <code>before_upload</code>, <code>on_ws_connect</code>, <code>on_ws_message</code> and <code>on_ws_close</code>). Export names match <code>^[a-z][a-z0-9_]{0,63}$</code>.</p>
-<p>To talk to the platform, guest SDKs call ten host imports in module <code>extism:host/user</code> using a binary frame header followed by JSON (default) or MessagePack metadata and raw bytes: <code>ts_db</code>, <code>ts_files</code>, <code>ts_queues</code>, <code>ts_jobs</code>, <code>ts_auth</code>, <code>ts_secrets</code>, <code>ts_http_fetch</code>, <code>ts_crypto</code>, <code>ts_realtime</code> and <code>ts_log</code>. Guests never pass project IDs, engine keys, bucket IDs or storage keys.</p>
+<p>To talk to the platform, guest SDKs call services in <code>terrascale</code> using a binary frame header followed by JSON (default) or MessagePack metadata and raw bytes: <code>ts_db</code>, <code>ts_files</code>, <code>ts_queues</code>, <code>ts_jobs</code>, <code>ts_auth</code>, <code>ts_secrets</code>, <code>ts_http_fetch</code>, <code>ts_crypto</code>, <code>ts_realtime</code>, <code>ts_log</code>, <code>ts_telemetry</code> and <code>ts_app_call</code>. Guests never pass project IDs, engine keys, bucket IDs or storage keys.</p>
 <div class="docs-diagram" tabindex="0" role="region" aria-label="Scrollable diagram">
     <svg viewBox="0 0 720 124" width="100%" role="img" aria-label="Request flow from HTTPS edge through middleware and core WebAssembly module to host services">
         <rect x="8" y="18" width="160" height="88" rx="8" fill="var(--ts-surface-raised)" stroke="var(--ts-line-strong)" stroke-width="1.25" />
@@ -37,14 +42,14 @@
         <rect x="404" y="18" width="152" height="88" rx="8" fill="var(--ts-surface-raised)" stroke="var(--ts-fill-accent)" stroke-width="1.25" />
         <text x="418" y="42" fill="var(--ts-ok)" font-size="13" font-family="var(--ts-font-mono)">Guest · Wasm</text>
         <text x="418" y="64" fill="var(--ts-ink)" font-size="13.5" font-weight="500" font-family="var(--ts-font-sans)">handle()</text>
-        <text x="418" y="86" fill="var(--ts-muted)" font-size="13" font-family="var(--ts-font-sans)">Go, TS or Rust</text>
+        <text x="418" y="86" fill="var(--ts-muted)" font-size="13" font-family="var(--ts-font-sans)">Guest SDK</text>
 
         <line x1="556" y1="62" x2="584" y2="62" stroke="var(--ts-fill-ok)" stroke-width="1.5" />
         <polygon points="584,57 592,62 584,67" fill="var(--ts-fill-ok)" />
 
         <rect x="592" y="18" width="120" height="88" rx="8" fill="var(--ts-surface-raised)" stroke="var(--ts-fill-ok)" stroke-width="1.25" />
         <text x="606" y="42" fill="var(--ts-ok)" font-size="13" font-family="var(--ts-font-mono)">Host</text>
-        <text x="606" y="64" fill="var(--ts-ink)" font-size="13.5" font-weight="500" font-family="var(--ts-font-sans)">10 imports</text>
+        <text x="606" y="64" fill="var(--ts-ink)" font-size="13.5" font-weight="500" font-family="var(--ts-font-sans)">Host calls</text>
         <text x="606" y="86" fill="var(--ts-muted)" font-size="13" font-family="var(--ts-font-sans)">Bound access</text>
     </svg>
 </div>
@@ -55,18 +60,19 @@
     </div>
 </div>
 
-<DocsHeadingAnchor Level="2" Id="first-app" Text="Build your first app" />
-<p>Every hosted app starts with a <code>terrascale.app.json</code> manifest and a module exporting <code>handle</code>. Choose your language below; the tab selector follows your preferred SDK across the documentation.</p>
-<CodeSnippet Title="terrascale.app.json" Language="JSON" Code="@AppsSnippets.Manifest" Id="apps-manifest-minimal" />
-<DocsCodeGroup Id="apps-first-app" AriaLabel="First hosted app by language" Tabs="@FirstAppTabs" />
-<p>Use <code>wire: "json"</code> (the default) or <code>wire: "msgpack"</code> in the manifest. The host always sends export inputs in the manifest's wire format and answers every host call in the same format as its request. JSON and MessagePack carry identical camelCase keys, raw byte bodies and ISO-8601 date strings with no extension types.</p>
-<p>Choose an instance lifecycle mode with <code>instances</code>:</p>
+<DocsHeadingAnchor Level="2" Id="instances" Text="Long-lived instances" />
+<p>Memory is only a cache on one server. Store important data in the database. Each server has its own copy, and any instance can disappear between calls.</p>
+<p>By default, <code>"instances": "fresh"</code> creates a clean instance for every call. Set <code>"instances": "long-lived"</code> in <code>terrascale.app.json</code> to keep module globals between calls. Each instance handles one call at a time. Clear request data and credentials before returning.</p>
+<p>For a cache per tenant, set <code>instances</code> to <code>{"mode":"long-lived","key":"tenant"}</code>. Choose the key according to what the cache holds.</p>
 <ul>
-    <li><strong><code>fresh</code></strong> (default): creates a clean instance for each invocation, with no memory carried over.</li>
-    <li><strong><code>reuse</code></strong>: reuses an instance for up to 1,000 calls of the same app and release, and discards it after any failure. Do not store per-user state or secrets in module globals when using <code>reuse</code>.</li>
+    <li><code>none</code> (default) lets any available instance serve a call. Use it for shared data such as parsed templates.</li>
+    <li><code>tenant</code> groups calls by tenant. When tenancy is required, the tenant is always part of the key, even for other key choices.</li>
+    <li><code>user</code> groups calls by signed-in user. Anonymous calls get a fresh instance.</li>
+    <li><code>room</code> groups calls by room. Calls without a room get a fresh instance.</li>
 </ul>
-<p>Build and run the app locally with the TerraScale CLI, then inspect it on <code>http://127.0.0.1:5080</code>:</p>
-<CodeSnippet Title="Create, develop and deploy your app" Language="Shell" Code="@AppsSnippets.QuickCli" Id="apps-quick-cli" />
+<p>The optional <code>on_start</code> handler receives the instance ID, optional key, tenant and version after initialization. Use it to populate a cache. A failed start drops the instance and fails the waiting call.</p>
+<p>On orderly removal, <code>on_stop</code> has up to two seconds and receives a reason of <code>idle</code>, <code>age</code>, <code>memory</code>, <code>deploy</code>, <code>shutdown</code> or <code>evicted</code>. Deploys and rollbacks let existing calls finish. Traps, timeouts and memory faults skip this hook. Save changes during the request.</p>
+<p>Set <code>max</code> to cap instances per server at or below <code>limits.concurrency</code>. The default is the smaller of 8 and that limit. Set <code>warm</code> from 0 (default) to 2, up to <code>max</code>, to keep instances ready. Set <code>idleSeconds</code> from 10 to 3,600 (default 300) and <code>maxAgeSeconds</code> from 60 to 86,400 (default 86,400). Memory pressure can evict instances sooner.</p>
 
 <DocsHeadingAnchor Level="2" Id="manifest" Text="Manifest reference" />
 <p><code>terrascale.app.json</code> declares every binding, route, upload endpoint, allowlist and background trigger. Unknown keys are rejected at deploy time, and limits above your plan are refused rather than lowered.</p>
@@ -76,7 +82,7 @@
     <tr><td><code>name</code></td><td>Required app name: 1–32 lowercase ASCII letters, digits or hyphens, starting with a letter and not ending with a hyphen.</td></tr>
     <tr><td><code>component</code></td><td>Safe relative path to the compiled core WebAssembly module (for example <code>dist/app.wasm</code>). Used by the CLI; not stored on the server.</td></tr>
     <tr><td><code>wire</code></td><td><code>"json"</code> (default) or <code>"msgpack"</code>.</td></tr>
-    <tr><td><code>instances</code></td><td><code>"fresh"</code> (default) or <code>"reuse"</code> (up to 1,000 calls per instance).</td></tr>
+    <tr><td><code>instances</code></td><td><code>"fresh"</code> (default) or <code>"long-lived"</code> or a <DocsLink Href="/docs/apps#instances">lifecycle configuration</DocsLink>.</td></tr>
     <tr><td><code>limits</code></td><td>Optional <code>memoryMb</code> (default 128), <code>timeoutMs</code> (default 30,000) and <code>concurrency</code> (default 16). Refused if above plan limits.</td></tr>
     <tr><td><code>databases</code></td><td>Up to 16 named bindings (<code>name</code> + <code>access: "read" | "write"</code>, or <code>tenant: true</code> without <code>name</code>).</td></tr>
     <tr><td><code>buckets</code></td><td>Up to 16 named file bucket bindings (<code>name</code> + <code>access: "read" | "write"</code>).</td></tr>
@@ -85,6 +91,10 @@
     <tr><td><code>uploads</code></td><td>Up to 32 streaming multipart upload paths linked to a <code>write</code> bucket binding.</td></tr>
     <tr><td><code>fetch.allow</code></td><td>Up to 128 DNS host patterns (exact or single-level <code>*.domain</code>; no IP addresses).</td></tr>
     <tr><td><code>sockets.origins</code></td><td>Up to 64 allowed WebSocket origins. Must be <code>https://</code> except <code>http://localhost</code>.</td></tr>
+    <tr><td><code>tenancy</code></td><td>Optional <code>{ required, feature? }</code>. When <code>required</code> is <code>true</code>, every database and bucket binding declares <code>scope</code> (<code>"tenant"</code> or <code>"shared"</code>).</td></tr>
+    <tr><td><code>observability</code></td><td>Optional <code>{ errors, browser, analytics }</code>. <code>errors</code> defaults to <code>true</code>; <code>browser</code> and <code>analytics</code> default to <code>false</code>.</td></tr>
+    <tr><td><code>exposes</code></td><td>Optional list of export names callable by other apps in the same project via <code>ts_app_call</code>.</td></tr>
+    <tr><td><code>sharedAssets</code></td><td>Optional list of <code>{ bundle, path }</code> project-level asset bundles deployed independently of Wasm.</td></tr>
     <tr><td><code>crons</code></td><td>Up to 32 cron schedules with IANA <code>timezone</code> (default <code>UTC</code>) and export name.</td></tr>
     <tr><td><code>queues</code></td><td>Up to 32 queue consumers bound to a shared non-tenant <code>write</code> database.</td></tr>
 </ApiParameterTable>
@@ -106,18 +116,11 @@
     <tr><td>Background queues &amp; jobs</td><td>Queues: 100 receive batch, 20 max attempts, 43,200 s max lease. Jobs: 1,000 pending/app, 512 KiB payload, 30-day max delay</td></tr>
     <tr><td>Logs</td><td>200 guest lines per invocation; in-memory ring holds 1,000 entries / 1 MiB per app and 20,000 entries / 32 MiB per server</td></tr>
     <tr><td>Guest error text</td><td>Truncated to 4 KiB before logging</td></tr>
-    <tr><td>Instance reuse</td><td>Up to 1,000 calls per instance; discarded on any error</td></tr>
+    <tr><td>Instance lifetime</td><td>Fresh per call by default, or long-lived until eviction or a fault</td></tr>
 </ApiParameterTable>
 <p>Next: connect databases, files, queues, jobs, secrets, outbound HTTP and XML signing in <DocsLink Href="/docs/apps-services">App services</DocsLink>.</p>
 
 @code {
     private static readonly string[] ManifestHeaders = ["Key", "Contract"];
     private static readonly string[] LimitHeaders = ["Resource", "Limit"];
-
-    private static readonly IReadOnlyList<DocsCodeTab> FirstAppTabs =
-    [
-        new("Go", "Go", AppsSnippets.FirstGo),
-        new("TypeScript", "TypeScript", AppsSnippets.FirstTypeScript),
-        new("Rust", "Rust", AppsSnippets.FirstRust),
-    ];
 }

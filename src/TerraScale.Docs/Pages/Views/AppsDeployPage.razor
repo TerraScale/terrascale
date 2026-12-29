@@ -36,7 +36,7 @@
 <DocsHeadingAnchor Level="2" Id="routes" Text="Routes and custom domains" />
 <p>Declare routes in <code>terrascale.app.json</code> and bind custom hosts to your project with an owner session (<code>TS_OWNER_TOKEN</code>). API keys are not accepted for domain ownership routes.</p>
 <CodeSnippet Title="Add and verify a custom domain" Language="Shell" Code="@AppsDeploySnippets.DomainCli" Id="apps-domain-cli" />
-<p>Publish the returned <code>_terrascale-challenge</code> TXT record and run verification once DNS propagates. On self-hosted clusters, operators can also provide an atomic JSON file via <code>TS_APP_ROUTES_FILE</code> (reloaded every second when modified; invalid replacements keep the previous routes active).</p>
+<p>Publish the returned <code>_terrascale-challenge</code> TXT record and run verification once DNS propagates. To route a custom domain directly to one tenant, link its <code>tenantId</code> with <code>PATCH /projects/{projectId}/app-domains/{id}</code> using an owner session (<code>TS_OWNER_TOKEN</code>). On self-hosted clusters, operators can also provide an atomic JSON file via <code>TS_APP_ROUTES_FILE</code> (reloaded every second when modified; invalid replacements keep the previous routes active).</p>
 <CodeSnippet Title="Example operator route file" Language="JSON" Code="@AppsDeploySnippets.RoutesJson" Id="apps-routes-json" />
 <ul>
     <li>Exact hostnames win over wildcards. <code>*.club.example</code> matches one label down (for example <code>east.club.example</code>); register the apex separately.</li>
@@ -59,8 +59,10 @@
     </div>
 </div>
 
-<DocsHeadingAnchor Level="2" Id="previews" Text="Previews and staged verification" />
-<p>Use <code>ts app dev</code> to run the app locally on <code>http://127.0.0.1:5080</code> with hot rebuilds configured by <code>terrascale.dev.json</code> (<code>build</code>, <code>watch</code> and <code>port</code>). Before activating a release, the server validates the manifest, checks the core WebAssembly header, verifies every blob digest and runs preflight checks.</p>
+<DocsHeadingAnchor Level="2" Id="previews" Text="Previews, tenant pins and staged verification" />
+<p>Use <code>ts app dev</code> to run the app locally with hot rebuilds configured by <code>terrascale.dev.json</code> (<code>build</code>, <code>watch</code> and <code>port</code>). For remote verification without touching production traffic, deploy an isolated preview release (using a narrow <code>apps:preview</code> API key that cannot promote releases, run rollouts or read secrets), optionally override database or bucket bindings, then promote with automatic rollback enabled or pin one tenant to a specific version:</p>
+<CodeSnippet Title="Create previews, promote and pin tenants" Language="Shell" Code="@AppsDeploySnippets.PreviewPinCli" Id="apps-preview-pin-cli" />
+<p>Release selection checks preview host, tenant pin, gradual rollout, then active release. Pinned releases are preserved from cleanup.</p>
 
 <DocsHeadingAnchor Level="2" Id="rollback" Text="Roll back a release" />
 <p>Each app retains up to 20 releases. Rolling back switches the active code while keeping current accounts, files, secrets and database data intact. Pass <code>--expected-version</code> with the full 64-character SHA-256 digest to guard against concurrent deploys.</p>
@@ -84,7 +86,7 @@
 <CodeSnippet Title="Inspect recent app logs" Language="Shell" Code="@AppsDeploySnippets.LogsCli" Id="apps-logs-cli" />
 
 <DocsHeadingAnchor Level="2" Id="ci" Text="Continuous deployment (CI)" />
-<p>Mint a dedicated API key scoped to <code>apps:deploy</code> only, store it in your CI secret store as <code>TS_API_KEY</code>, and pass <code>--expected-version</code> or rely on content-addressed blob deduplication on every push.</p>
+<p>Mint a dedicated API key scoped to <code>apps:deploy</code> only, store it in your CI secret store as <code>TS_APPS_DEPLOY_KEY</code>, and pass <code>--expected-version</code> or rely on content-addressed blob deduplication on every push. Run <code>ts app ci github</code> to generate a workflow with a separate <code>apps:preview</code> key for pull-request previews.</p>
 <CodeSnippet Title="GitHub Actions deploy step" Language="YAML" Code="@AppsDeploySnippets.CiWorkflow" Id="apps-ci-workflow" />
 
 <DocsHeadingAnchor Level="2" Id="container-releases" Text="Container releases and usage" />

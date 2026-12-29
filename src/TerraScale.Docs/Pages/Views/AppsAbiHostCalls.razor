@@ -1,5 +1,5 @@
 <DocsHeadingAnchor Level="2" Id="host-calls" Text="Host calls" />
-<p>All host calls are imported from module <code>extism:host/user</code> with signature <code>(i64 offset) -&gt; i64 offset</code>. Pass the Extism memory offset of a request frame. The return value is the offset of an answer frame.</p>
+<p>Import each service from <code>terrascale</code> with signature <code>(i32 ptr, i32 len) → i32</code>. Allocate space for the returned byte count and call <code>response_read(ptr)</code> before the next service call. Check the answer’s <code>ok</code> field for service errors. The host never calls a guest allocator.</p>
 <p>Guests never send a project ID, engine key, bucket ID or storage key. The host binds project and app identity from the active invocation.</p>
 
 <CodeSnippet Title="Host call request frame meta" Language="JSON" Code="@AppsAbiSnippets.HostCallRequest" Id="abi-host-req" />
@@ -104,12 +104,16 @@
 <DocsHeadingAnchor Level="3" Id="ts-realtime-log" Text="ts_realtime and ts_log" />
 <ApiParameterTable Caption="ts_realtime and ts_log operations" Headers="@AuthOpHeaders">
     <tr><td><code>ts_realtime</code></td><td><code>publish</code></td><td><code>{room, event, data?}</code> + optional body (max 64 KiB total)</td><td><code>{delivered: "accepted"}</code>. Delivery is best-effort across servers. Room names match <code>[A-Za-z0-9_.:-]{1,128}</code>.</td></tr>
+    <tr><td><code>ts_realtime</code></td><td><code>purgeCache</code></td><td><code>{tags?: [..], paths?: [..]}</code> (exact or <code>/*</code>)</td><td><code>{delivered: "accepted", purged}</code>. Scoped to the app and, when tenancy is required, the invoking tenant.</td></tr>
     <tr><td><code>ts_log</code></td><td><code>write</code></td><td><code>{level, message, fields?}</code> (level: <code>debug</code>, <code>info</code>, <code>warn</code>, <code>error</code>, case-insensitive)</td><td><code>{accepted, truncated}</code>. Secret-like field names are replaced with <code>[redacted]</code>. Max 200 lines per call.</td></tr>
 </ApiParameterTable>
 <p>Note: in-memory app logs are per server and lost on restart.</p>
 
+<DocsHeadingAnchor Level="3" Id="ts-telemetry" Text="ts_telemetry" />
+<p>Use <code>captureError</code> to report a handled error or <code>event</code> to record an analytics event. See <DocsLink Href="/docs/apps-observability">app observability</DocsLink> for SDK examples and data limits.</p>
+
 <DocsHeadingAnchor Level="3" Id="ts-app-call" Text="ts_app_call" />
-<p>Calls another app in the same project or lists apps enabled for the active tenant. Added by the ABI v2 addendum; runtime wiring is in progress.</p>
+<p>Calls another app in the same project or lists apps enabled for the active tenant.</p>
 <ApiParameterTable Caption="ts_app_call operations" Headers="@OpHeaders">
     <tr><td><code>call</code></td><td><code>app</code>, <code>export</code>, <code>payload?</code>, optional raw body</td><td><code>{result}</code> + optional raw body.</td></tr>
     <tr><td><code>registry</code></td><td><code>{}</code></td><td><code>{apps: [{app, mount, version, menu, permissions, tools}]}</code> (only apps enabled for the active tenant).</td></tr>

@@ -45,6 +45,10 @@
                     <div class="docs-card-copy">
                         <h3 class="docs-card-title">
                             <span>@card.Title</span>
+                            @if (card.Stage is { } stage)
+                            {
+                                <NewBadge Stage="@stage" />
+                            }
                             <span class="docs-card-arrow" aria-hidden="true">@UiIcons.Svg("ArrowRight", 15)</span>
                         </h3>
                         <p>@card.Details</p>
@@ -119,7 +123,7 @@
 </div>
 
 @code {
-    private sealed record FeatureCard(string Icon, string Tone, string Title, string Details, string Href);
+    private sealed record FeatureCard(string Icon, string Tone, string Title, string Details, string Href, ReleaseStage? Stage = null);
 
     private sealed record SdkCard(string Name, string Runtime, string Summary, string IconPath, string Href);
 
@@ -130,7 +134,7 @@
         new("Database", "blue", "Model your data", "Choose a collection mode, define fields and link related documents.", "/docs/data-model"),
         new("Filter", "sky", "Query documents", "Filter, sort and search records or update several collections together.", "/docs/querying"),
         new("Zap", "emerald", "Show live results", "Keep a screen up to date or follow every write to a collection.", "/docs/realtime"),
-        new("Code", "teal", "Deploy a hosted app", "Build a WebAssembly app in Go, TypeScript or Rust with built-in auth, data and realtime.", "/docs/apps"),
+        new("Code", "teal", "Deploy a hosted app", "Build a WebAssembly app in Go, TypeScript or Rust with built-in auth, data and realtime.", "/docs/apps", ReleaseStage.New),
         new("FolderOpen", "sky", "Store files", "Create a bucket, upload a file and verify its contents.", "/docs/files"),
         new("KeyRound", "blue", "Manage access and billing", "Issue API keys, invite teammates and compare plan limits.", "/docs/auth-and-billing"),
     ];

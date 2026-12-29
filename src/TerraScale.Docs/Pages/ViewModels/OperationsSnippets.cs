@@ -51,10 +51,10 @@ internal static class OperationsSnippets
     public const string S08 = """
         {
           "items": [
-            { "at": "2026-12-03T09:14:02.511+00:00", "durationMs": 38, "method": "POST", "trigger": "invoke", "status": 502, "version": "9f2c...e41a", "error": "app_failed" },
-            { "at": "2026-12-03T09:13:57.090+00:00", "durationMs": 12, "method": "GET", "trigger": "web", "status": 200, "version": "9f2c...e41a", "error": null }
+            { "kind": "request", "node": "local-1", "sequence": 2, "at": "2026-12-29T17:18:13.405+00:00", "version": "8e11285293f5", "method": "GET", "path": "/", "status": 200, "durationMs": 12, "trigger": "http", "errorCode": null },
+            { "kind": "guest", "node": "local-1", "sequence": 1, "at": "2026-12-29T17:18:13.339+00:00", "version": "8e11285293f5", "level": "warn", "message": "bookmark_query_failed", "fields": { "code": "not_found" }, "invocationId": "b88dfebb8ac343a8b8e95d1ee3e7cfba" }
           ],
-          "retained": 37
+          "nextCursor": null
         }
         """;
 }

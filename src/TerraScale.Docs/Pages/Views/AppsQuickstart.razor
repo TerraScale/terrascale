@@ -1,0 +1,67 @@
+<DocsHeadingAnchor Level="2" Id="first-app" Text="Build your first app" />
+<div class="ts-stack-sm" data-signals="{guest: 'go-web'}">
+    <label for="apps-language">Language</label>
+    <select class="ts-select select" id="apps-language" data-bind="guest">
+        @foreach (var example in Examples)
+        {
+            <option value="@example.Template">@example.Language@(example.Preview ? " (Preview)" : "")</option>
+        }
+    </select>
+    @foreach (var example in Examples)
+    {
+        <div class="ts-stack-sm" data-show="@($"$guest === '{example.Template}'")" style="@(example.Template == "go-web" ? null : "display: none")">
+            <CodeSnippet Title="Create and run locally" Language="Shell" Code="@($"ts app new hello-app --template {example.Template}\ncd hello-app\nts app dev")" />
+            <p>Open the URL printed by the CLI. Press Ctrl+C to stop the server.</p>
+            <p>Replace <code>@example.File</code> with the code below. Add the bindings in <a href="#example-settings">Example settings</a> and restart <code>ts app dev</code>.</p>
+            @if (example.Language == "Swift")
+            {
+                <p>In <code>terrascale.dev.json</code>, prefix both <code>build</code> and <code>devBuild</code> commands with <code>TS_EXPORTS="on_queue_message on_job on_cron on_ws_connect"</code> followed by a space.</p>
+            }
+            @if (example.Language is "Kotlin" or "Dart")
+            {
+                <p>In <code>terrascale.dev.json</code>, append <code>on_queue_message on_job on_cron on_ws_connect</code> after the output file in <code>build</code> and any <code>devBuild</code> command.</p>
+            }
+            <CodeSnippet Title="@example.File" Language="@example.Language" Code="@example.Source" />
+        </div>
+    }
+</div>
+<DocsHeadingAnchor Level="3" Id="example-settings" Text="Example settings" />
+<p>Keep the starter’s writable <code>main</code> database. Create a <code>notes</code> collection for the event records. Merge these fields into <code>terrascale.app.json</code>. Use your own bucket, API host and browser origin.</p>
+<CodeSnippet Title="terrascale.app.json fields" Language="JSON" Code="@Bindings" />
+<p>Upload a public text file named <code>hello.txt</code> to the bound bucket for <code>GET /file</code>. Set the text secret <code>TOKEN</code> and replace the example URL in the code. <code>GET /status</code> returns the upstream status. The host adds the secret to the outgoing header.</p>
+<p>Try <code>GET /me</code> while signed out to see a 401 error. Sign in and send <code>POST /start</code>. The queue consumer and the delayed job each write a note. The cron writes one daily. Delivery can repeat, so use a stable event ID for writes that must happen once.</p>
+<p>Connect a WebSocket from an allowed origin to join the <code>notes</code> room. See <DocsLink Href="/docs/apps-realtime">Realtime</DocsLink> for publishing and receiving messages.</p>
+<p>When you’re ready, stop the local server. Check the target project and its bindings, then deploy from the app directory.</p>
+<CodeSnippet Title="Deploy and check the release" Language="Shell" Code="@("ts app deploy\nts app status hello-app")" />
+
+@code {
+    private sealed record Example(string Language, string Template, string File, string Source, bool Preview = false);
+
+    private static readonly Example[] Examples =
+    [
+        new("Go", "go-web", "main.go", AppsGuestExamples.Go),
+        new("TypeScript", "ts-web", "src/index.ts", AppsGuestExamples.TypeScript),
+        new("Rust", "rust-api", "src/lib.rs", AppsGuestExamples.Rust),
+        new("Python", "python-web", "app.py", AppsGuestExamples.Python, true),
+        new("Swift", "swift-web", "App.swift", AppsGuestExamples.Swift, true),
+        new("C", "c-web", "app.c", AppsGuestExamples.C, true),
+        new("C++", "cpp-web", "app.cpp", AppsGuestExamples.Cpp, true),
+        new("Zig", "zig-web", "app.zig", AppsGuestExamples.Zig, true),
+        new("Kotlin", "kotlin-web", "Main.kt", AppsGuestExamples.Kotlin, true),
+        new("Dart", "dart-web", "main.dart", AppsGuestExamples.Dart, true),
+    ];
+
+    private const string Bindings = """
+        {
+          "buckets": { "files": { "name": "uploads", "access": "read" } },
+          "queues": [
+            { "name": "inbox", "database": "main", "export": "on_queue_message" }
+          ],
+          "crons": [
+            { "name": "daily", "schedule": "0 9 * * *", "export": "on_cron" }
+          ],
+          "fetch": { "allow": ["api.example.com"] },
+          "sockets": { "origins": ["https://app.example.com"] }
+        }
+        """;
+}

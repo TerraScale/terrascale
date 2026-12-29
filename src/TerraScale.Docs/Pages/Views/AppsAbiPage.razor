@@ -15,16 +15,22 @@
 </nav>
 
 <DocsHeadingAnchor Level="2" Id="module" Text="Module rules" />
-<p>The host runs plugins on <code>libextism</code> v1.42.0. It validates the binary header before passing bytes to Extism.</p>
+<p>TerraScale runs core WebAssembly directly in Wasmtime. Export one 32-bit linear memory named <code>memory</code>. Components and command modules with <code>_start</code> are rejected.</p>
 <ul>
-    <li><strong>Core WebAssembly 1.0 only.</strong> Bytes 0 through 7 must be <code>00 61 73 6d 01 00 00 00</code>. Component Model binaries are rejected.</li>
-    <li><strong>WASI preview 1 is linked.</strong> It has no files, no environment variables and discarded stdout and stderr.</li>
-    <li><strong>Extism built-ins are off.</strong> <code>MaxVarBytes</code> and <code>MaxHttpResponseBytes</code> are set to <code>0</code>. Use <code>ts_http_fetch</code> and <code>ts_db</code> instead.</li>
-    <li><strong>Memory and CPU limits.</strong> Linear memory is capped at <code>min(memoryMb * 16, 65536)</code> pages (64 KiB per page). Fuel is set per call to <code>clamp(timeoutMs * 100000, 100000, 60000000000)</code>.</li>
-    <li><strong>Export signature.</strong> Every export takes no parameters and returns <code>i32</code>. Read input via Extism env imports, write output with <code>output_set</code> and return <code>0</code>. On failure, call <code>error_set</code> with a UTF-8 message and return non-zero.</li>
+    <li><strong>Initialization.</strong> The host calls <code>_initialize</code> or <code>__wasm_call_ctors</code> once when creating an instance. Each handler takes no parameters and returns an <code>i32</code> status.</li>
+    <li><strong>Imports.</strong> Only <code>terrascale</code> and <code>wasi_snapshot_preview1</code> are available. TerraScale implements WASI Preview 1 with clocks, random bytes and timed waits. Guests have no filesystem, arguments, environment or network sockets. Printed lines go to the app log at info for stdout and error for stderr.</li>
+    <li><strong>Limits.</strong> Wasmtime enforces the memory limit and interrupts calls at their deadline. An out-of-bounds pointer or length traps.</li>
     <li><strong>Required and optional exports.</strong> <code>handle</code> is required. Optional export names are declared in the manifest or in a directive and must match <code>^[a-z][a-z0-9_]{0,63}$</code>.</li>
-    <li><strong>Instance modes.</strong> <code>fresh</code> gives each call a new instance with no carried memory. <code>reuse</code> keeps an instance for up to 1,000 calls of the same app and release, then replaces it. When <code>tenancy.required</code> is <code>true</code>, a reused instance serves only one tenant until discarded so memory never crosses tenants. Any fault discards the instance immediately.</li>
 </ul>
+<ApiParameterTable Caption="Frame imports from terrascale (all parameters and results are i32)" Headers="@RuleHeaders">
+    <tr><td><code>input_len() → i32</code></td><td>Get the byte length of this call’s input frame.</td></tr>
+    <tr><td><code>input_read(ptr)</code></td><td>Copy the entire input to guest memory at ptr. You can read it again.</td></tr>
+    <tr><td><code>output_write(ptr, len)</code></td><td>The host copies the answer immediately. The last write wins. Return 0 for success.</td></tr>
+    <tr><td><code>error_write(ptr, len)</code></td><td>Write a UTF-8 message and return a nonzero status. The host keeps up to 4 KiB.</td></tr>
+    <tr><td><code>ts_*(ptr, len) → i32</code></td><td>Send a request frame to a service and get the response length in bytes.</td></tr>
+    <tr><td><code>response_read(ptr)</code></td><td>Copy the response once into a buffer of that length. Reading it or starting another service call releases the response.</td></tr>
+</ApiParameterTable>
+<p>Handlers receive <code>instance</code> metadata with <code>id</code>, <code>calls</code>, <code>startedAt</code> and an optional <code>key</code>. See <DocsLink Href="/docs/apps#instances">long-lived instances</DocsLink> for lifecycle hooks.</p>
 
 <DocsHeadingAnchor Level="2" Id="frame" Text="Frame layout" />
 <p>Every export input, export output, host call request and host call answer uses the same binary frame. Raw bodies are never base64-encoded inside a frame.</p>

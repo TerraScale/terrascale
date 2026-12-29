@@ -8,7 +8,7 @@
     <tr><td><code>name</code></td><td>Required</td><td>1..32 lowercase ASCII letters, digits or hyphens. Must start with a letter and not end with a hyphen.</td></tr>
     <tr><td><code>component</code></td><td>Optional</td><td>Safe relative path to the <code>.wasm</code> file. Validated on read; not stored in the compiled manifest.</td></tr>
     <tr><td><code>wire</code></td><td><code>"json"</code></td><td><code>"json"</code> or <code>"msgpack"</code>. Format used for export inputs.</td></tr>
-    <tr><td><code>instances</code></td><td><code>"fresh"</code></td><td><code>"fresh"</code> or <code>"reuse"</code> (up to 1,000 calls per instance).</td></tr>
+    <tr><td><code>instances</code></td><td><code>"fresh"</code></td><td><code>"fresh"</code> or <code>"long-lived"</code> or a <DocsLink Href="/docs/apps#instances">lifecycle configuration</DocsLink>.</td></tr>
     <tr><td><code>limits</code></td><td>Defaults</td><td><code>memoryMb</code> (128), <code>timeoutMs</code> (30000), <code>concurrency</code> (16). Positive integers capped by the plan.</td></tr>
     <tr><td><code>databases</code></td><td><code>{}</code></td><td>Up to 16 bindings. Key is 1..63 <code>[a-z0-9_]</code> starting with a letter. Fields: <code>access</code> (<code>"read"</code> or <code>"write"</code>), <code>scope</code> (<code>"tenant"</code> or <code>"shared"</code>, required when <code>tenancy.required</code> is <code>true</code>), <code>tenantField</code> (default <code>"tenant_id"</code>, used for row-scoped shared databases), plus either <code>name</code> or <code>tenant: true</code> (never both).</td></tr>
     <tr><td><code>buckets</code></td><td><code>{}</code></td><td>Up to 16 bindings. Fields: <code>name</code>, <code>access</code> (<code>"read"</code> or <code>"write"</code>) and <code>scope</code> (<code>"tenant"</code> or <code>"shared"</code>, required when <code>tenancy.required</code> is <code>true</code>).</td></tr>
@@ -35,7 +35,7 @@
     <tr><td>Database / bucket scope <code>shared</code></td><td>Forces <code>shared</code> bindings to be read-only.</td><td>Never store tenant-private data in a shared binding. Avoid leaking internal fields across tenants.</td></tr>
     <tr><td>Bucket scope <code>tenant</code></td><td>Prefixes every object key, upload path and list with <code>tenants/{tenantId}/</code> and strips that prefix from responses.</td><td>Verify which user within the tenant may upload, download or delete each object key.</td></tr>
     <tr><td>Background work</td><td>Runs crons once per active tenant that has the feature. Copies the sender's tenant onto queued messages and scheduled jobs.</td><td>Keep handlers safe to repeat. Validate payload fields even on internal messages.</td></tr>
-    <tr><td>Instance memory</td><td>Under <code>instances: "reuse"</code>, binds each instance to one tenant until discarded.</td><td>Still avoid storing sensitive user-specific data in globals because a tenant has multiple users.</td></tr>
+    <tr><td>Instance memory</td><td>Under <code>instances: "long-lived"</code>, binds each instance to one tenant until discarded.</td><td>Still avoid storing sensitive user-specific data in globals because a tenant has multiple users.</td></tr>
     <tr><td>Without <code>tenancy.required</code></td><td>Only binds the tenant resolved from the route. Allows <code>ts_db</code> op <code>tenant</code>.</td><td>If app code selects a tenant itself, it must verify the user belongs to that tenant before reading or writing data.</td></tr>
 </ApiParameterTable>
 

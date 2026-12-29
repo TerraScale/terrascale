@@ -97,10 +97,11 @@ public static class DocsCatalog
         new(
             "apps",
             "Apps",
-            "Hosted Apps (Go, TypeScript & Rust) — TerraScale Docs",
+            "Hosted Apps — TerraScale Docs",
             "Platform",
-            "Build and deploy core WebAssembly apps in Go, TypeScript or Rust with built-in auth, databases, files, queues, jobs, secrets, signing and realtime.",
-            typeof(AppsPage)),
+            "Build and deploy WebAssembly apps with built-in auth, databases, files, queues, jobs, secrets, signing and realtime.",
+            typeof(AppsPage),
+            Stage: ReleaseStage.New),
         new(
             "apps-services",
             "App services",
@@ -120,7 +121,7 @@ public static class DocsCatalog
             "Deploy & operate apps",
             "Deploy, Route & Operate Hosted Apps — TerraScale Docs",
             "Platform",
-            "Deploy releases, configure routes, domains, tenants, rollbacks, logs, CI, container releases, app sign-in and one-time payments.",
+            "Deploy releases, previews, tenant pins and rollouts, configure routes, custom domains, logs, CI, app sign-in and one-time payments.",
             typeof(AppsDeployPage)),
         new(
             "apps-verticals",
@@ -136,6 +137,13 @@ public static class DocsCatalog
             "Platform",
             "Binary frame layout, ten host imports, exports, directives, manifest validation and limits for building TerraScale WebAssembly guest SDKs.",
             typeof(AppsAbiPage)),
+        new(
+            "apps-observability",
+            "App observability",
+            "App Observability: Errors, Analytics, Traces and Alerts — TerraScale Docs",
+            "Platform",
+            "Automatic error tracking, analytics without cookies, request traces, custom metrics, readable stacks, alerts, retention and privacy facts for hosted apps.",
+            typeof(AppsObservabilityPage)),
         new(
             "files",
             "Files",
