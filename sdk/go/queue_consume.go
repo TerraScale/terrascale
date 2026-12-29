@@ -358,6 +358,7 @@ type consumer struct {
 	pending      atomic.Int64
 	handlerNanos atomic.Int64
 	backlog      atomic.Bool
+	backlogGen   atomic.Uint64
 	wakeRecv     chan struct{}
 	wakeExtra    chan struct{}
 	jobs         chan queuedDelivery
@@ -519,13 +520,17 @@ func (c *consumer) runReceiver(ctx context.Context, extra bool) error {
 			}
 			continue
 		}
+		gen := c.backlogGen.Load()
 		deliveries, err := c.q.Receive(ctx, &ReceiveOptions{Limit: &reqLimit, Wait: wait, Visibility: c.vis})
 		if err != nil {
+			if c.backlogGen.Load() == gen {
+				c.backlog.Store(false)
+			}
 			c.releaseSlots(reqLimit)
 			if ctx.Err() != nil {
 				return nil
 			}
-			if !IsRetryable(err) {
+			if !isConsumeReceiveRetryable(err) {
 				return err
 			}
 			c.report(err)
@@ -536,9 +541,12 @@ func (c *consumer) runReceiver(ctx context.Context, extra bool) error {
 			continue
 		}
 		failures = 0
-		c.backlog.Store(len(deliveries) == reqLimit)
-		if c.backlog.Load() {
+		if len(deliveries) == reqLimit {
+			c.backlogGen.Add(1)
+			c.backlog.Store(true)
 			c.wake()
+		} else if c.backlogGen.Load() == gen {
+			c.backlog.Store(false)
 		}
 		if unused := reqLimit - len(deliveries); unused > 0 {
 			c.releaseSlots(unused)
@@ -547,6 +555,12 @@ func (c *consumer) runReceiver(ctx context.Context, extra bool) error {
 			continue
 		}
 		for i := range deliveries {
+			if ctx.Err() != nil {
+				if rem := len(deliveries) - i; rem > 0 {
+					c.releaseSlots(rem)
+				}
+				return nil
+			}
 			d := deliveries[i]
 			var entry *trackedLease
 			if c.tracker != nil {
@@ -589,14 +603,19 @@ func (c *consumer) doneOne() {
 }
 
 func (c *consumer) observe(spent time.Duration) {
-	last := c.handlerNanos.Load()
-	next := max(int64(spent), 1)
-	if last > 0 && next < last {
-		next = max(last-(last-next)/8, 1)
-	} else if last > 0 {
-		next = last + (next-last+1)/2
+	sample := max(int64(spent), 1)
+	for {
+		last := c.handlerNanos.Load()
+		next := sample
+		if last > 0 && sample < last {
+			next = max(last-(last-sample)/8, 1)
+		} else if last > 0 {
+			next = last + (sample-last+1)/2
+		}
+		if c.handlerNanos.CompareAndSwap(last, next) {
+			return
+		}
 	}
-	c.handlerNanos.Store(next)
 }
 
 func (c *consumer) process(ctx context.Context, item *queuedDelivery) {
@@ -747,6 +766,17 @@ func truncateNativeQueueError(s string) string {
 		end--
 	}
 	return strings.Clone(s[:end])
+}
+
+func isConsumeReceiveRetryable(err error) bool {
+	if IsRetryable(err) {
+		return true
+	}
+	sdkErr, ok := AsSdkError(err)
+	if !ok || neverRetryable(sdkErr.Code) {
+		return false
+	}
+	return sdkErr.Kind == KindNetwork || sdkErr.Kind == KindTimeout || (sdkErr.Kind == KindHTTP && retryableStatus(sdkErr.Status))
 }
 
 func consumeBackoff(failures int, err error) time.Duration {
