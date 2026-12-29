@@ -185,7 +185,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        part: [main, functions, apps, replication, alerts]
+        part: [main, functions, apps, replication, alerts, queues]
     runs-on: ubuntu-24.04
     env:
       TS_SINGLE_FILE_ANALYSIS: 'false'
@@ -292,6 +292,19 @@ jobs:
           git worktree add --quiet --detach "$RUNNER_TEMP/main" FETCH_HEAD
           cd "$RUNNER_TEMP/main"
           env -u TS_COMPILE_CACHE dotnet build src/TerraScale.Server/TerraScale.Server.csproj -c Release -m:1 -p:RunAnalyzers=false -o "$RUNNER_TEMP/live-server"
+      - name: Install the NATS version of production
+        if: matrix.part == 'queues'
+        env:
+          NATS_VERSION: v2.11.17
+          NATS_SHA256: ad608dd0ea8bbfa58c40e3b8f58ed67478eec26166ec49c502db8d17589b51b5
+        run: |
+          set -euo pipefail
+          name="nats-server-$NATS_VERSION-linux-amd64"
+          curl -fsSL --retry 3 --max-time 60 -o "$RUNNER_TEMP/$name.tar.gz" "https://github.com/nats-io/nats-server/releases/download/$NATS_VERSION/$name.tar.gz"
+          echo "$NATS_SHA256  $RUNNER_TEMP/$name.tar.gz" | sha256sum --check --strict
+          tar -xzf "$RUNNER_TEMP/$name.tar.gz" -C "$RUNNER_TEMP" "$name/nats-server"
+          sudo install -m 0755 "$RUNNER_TEMP/$name/nats-server" /usr/sbin/nats-server
+          nats-server --version
       - name: Run critical E2E
         working-directory: e2e
         env:
@@ -300,6 +313,7 @@ jobs:
           APPS: apps,app_payments
           REPLICATION: replication,retirement,tiering_backups
           ALERTS: usage_alerts,response_sizes,slow_uploads
+          QUEUES: queue_replication,queue_owner,queues_realtime
           FUNCTIONS: functions_runtime,functions_runtime_calls,functions_api,functions_javascript,functions_regions,functions_capacity
           UPGRADE: beside_live
           LIVE_SERVER: ${{ matrix.part == 'upgrade' && format('{0}/live-server/TerraScale.Server', runner.temp) || '' }}
@@ -310,11 +324,12 @@ jobs:
           fi
           [[ -z $LIVE_SERVER ]] || export TS_PREVIOUS_SERVER_BIN=$LIVE_SERVER
           case "$PART" in
-            main) bun run e2e --except "$APPS,$REPLICATION,$ALERTS,$FUNCTIONS,$UPGRADE" ;;
+            main) bun run e2e --except "$APPS,$REPLICATION,$ALERTS,$QUEUES,$FUNCTIONS,$UPGRADE" ;;
             functions) bun run e2e --filter "$FUNCTIONS" ;;
             apps) bun run e2e --filter "$APPS" ;;
             replication) bun run e2e --filter "$REPLICATION" ;;
             alerts) bun run e2e --filter "$ALERTS" ;;
+            queues) bun run e2e --filter "$QUEUES" ;;
             upgrade) bun run e2e --filter "$UPGRADE" ;;
             *) exit 2 ;;
           esac
