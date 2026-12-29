@@ -1,5 +1,6 @@
 import { spawn, type ChildProcess } from "node:child_process";
 import fs from "node:fs";
+import net from "node:net";
 import os from "node:os";
 import path from "node:path";
 import { createClient, defineCollection, field as schemaField } from "../../../sdk/ts/dist/index.js";
@@ -13,6 +14,20 @@ import { SseStream } from "../sse.ts";
 
 const token = "ts_key_e2e_local_server";
 const database = "/databases/localdb";
+
+async function refusedThenReady(port: number, bytes: number): Promise<string[]> {
+  const socket = net.connect(port, "127.0.0.1");
+  let received = "";
+  const closed = new Promise<void>((resolve) => socket.once("close", () => resolve()));
+  socket.on("error", () => undefined);
+  socket.on("data", (chunk: Buffer) => { received += chunk.toString("latin1"); });
+  socket.setTimeout(15_000, () => socket.destroy());
+  socket.write(`PUT ${database}/collections/notes/documents/large HTTP/1.1\r\nHost: local\r\nAuthorization: Bearer ${token}\r\nContent-Type: application/json\r\nContent-Length: ${bytes}\r\n\r\n`);
+  socket.write(Buffer.alloc(bytes, 97));
+  socket.write("GET /ready HTTP/1.1\r\nHost: local\r\nConnection: close\r\n\r\n");
+  await closed;
+  return [...received.matchAll(/HTTP\/1\.1 (\d{3})/g)].map((match) => match[1] ?? "");
+}
 
 export async function localServerPhase(_ctx: Context, step: Step): Promise<void> {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), "terrascale-local-e2e-"));
@@ -54,6 +69,7 @@ export async function localServerPhase(_ctx: Context, step: Step): Promise<void>
         expectStatus(await http.post("/databases", { name }, { token }), 201, `create ${name}`);
       }
       expectStatus(await http.post(`${database}/collections`, { name: "notes", mode: "Schemaless" }, { token }), 201, "create collection");
+      equal(await Promise.all(Array.from({ length: 8 }, () => refusedThenReady(reservation.ports[0] ?? 0, 2_621_440))), Array.from({ length: 8 }, () => ["413", "200"]), "a body over the limit is refused with 413 and its connection still answers");
       const stream = await SseStream.open(url, `${database}/live`, { token, json: { queries: { notes: { collection: "notes" } } } });
       await nextFrame(stream, "first frame");
       const written = await http.post(`${database}/transactions`, { operations: [{ op: "Create", collection: "notes", id: "one", data: { text: "a" } }, { op: "Create", collection: "notes", id: "two", data: { text: "b" } }] }, { token });

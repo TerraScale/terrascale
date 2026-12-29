@@ -136,7 +136,7 @@ public static class RequestBodyLimits
     private static bool StartsWith(string path, string prefix) => path.StartsWith(prefix, StringComparison.OrdinalIgnoreCase);
 }
 
-public sealed class HttpHardeningMiddleware(RequestDelegate next, ServerConfig config, SecurityConfig security)
+public sealed class HttpHardeningMiddleware(RequestDelegate next, ServerConfig config, SecurityConfig security, TimeProvider time)
 {
     public const string CorsPolicyName = "terrascale";
 
@@ -184,7 +184,7 @@ public sealed class HttpHardeningMiddleware(RequestDelegate next, ServerConfig c
             : RequestBodyLimits.NonUploadLimit(request.Method, path);
         if (request.ContentLength is { } declared && declared > limit && !isUpload)
         {
-            return RejectAsync(context, StatusCodes.Status413PayloadTooLarge, "payload_too_large", string.Create(CultureInfo.InvariantCulture, $"The request body is {declared} bytes; this endpoint accepts at most {limit} bytes."));
+            return RejectBodyAsync(context, declared, limit);
         }
 
         if (context.Features.Get<IHttpMaxRequestBodySizeFeature>() is { IsReadOnly: false } bodySize
@@ -529,6 +529,12 @@ public sealed class HttpHardeningMiddleware(RequestDelegate next, ServerConfig c
         || string.Equals(path, "/privacy", StringComparison.OrdinalIgnoreCase)
         || string.Equals(path, "/security", StringComparison.OrdinalIgnoreCase)
         || IsAuthRoute(path);
+
+    private async Task RejectBodyAsync(HttpContext context, long declared, long limit)
+    {
+        await RefusedBody.DiscardAsync(context, declared, time);
+        await RejectAsync(context, StatusCodes.Status413PayloadTooLarge, "payload_too_large", string.Create(CultureInfo.InvariantCulture, $"The request body is {declared} bytes; this endpoint accepts at most {limit} bytes."));
+    }
 
     private async Task RejectAsync(HttpContext context, int statusCode, string code, string message)
     {
