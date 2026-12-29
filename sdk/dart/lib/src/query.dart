@@ -1,4 +1,4 @@
-import 'dart:convert';
+import 'dart:collection';
 
 import 'errors.dart';
 import 'expression.dart';
@@ -67,6 +67,19 @@ final class QueryRequest {
         computed = computed == null ? null : List<ComputedField>.unmodifiable(computed),
         sortEntries = sortEntries == null ? null : List<SortEntry>.unmodifiable(sortEntries);
 
+  const QueryRequest._raw({
+    this.where,
+    this.sort,
+    this.include,
+    this.select,
+    this.limit,
+    this.offset,
+    this.cursor,
+    this.includeTotal,
+    this.computed,
+    this.sortEntries,
+  });
+
   final FilterNode? where;
   final List<SortSpec>? sort;
   final List<IncludeSpec>? include;
@@ -85,22 +98,28 @@ final class QueryRequest {
     if (where != null) {
       map['where'] = where!.toJson();
     }
-    final sorts = <Object?>[
-      ...?sort?.map((s) => s.toJson()),
-      ...?sortEntries?.map((s) => s.toJson()),
-    ];
-    if (sorts.isNotEmpty) {
-      map['sort'] = sorts;
+    final sortList = sort;
+    final sortEntryList = sortEntries;
+    if ((sortList != null && sortList.isNotEmpty) || (sortEntryList != null && sortEntryList.isNotEmpty)) {
+      map['sort'] = <Object?>[
+        if (sortList != null)
+          for (final s in sortList) s.toJson(),
+        if (sortEntryList != null)
+          for (final s in sortEntryList) s.toJson(),
+      ];
     }
-    if (include != null && include!.isNotEmpty) {
-      map['include'] = include!.map((i) => i.toJson()).toList(growable: false);
+    final includeList = include;
+    if (includeList != null && includeList.isNotEmpty) {
+      map['include'] = includeList.map((i) => i.toJson()).toList(growable: false);
     }
-    final selects = <Object?>[
-      ...?select,
-      ...?computed?.map((c) => c.toJson()),
-    ];
-    if (selects.isNotEmpty) {
-      map['select'] = selects;
+    final selectList = select;
+    final computedList = computed;
+    if ((selectList != null && selectList.isNotEmpty) || (computedList != null && computedList.isNotEmpty)) {
+      map['select'] = <Object?>[
+        if (selectList != null) ...selectList,
+        if (computedList != null)
+          for (final c in computedList) c.toJson(),
+      ];
     }
     if (limit != null) {
       map['limit'] = limit;
@@ -146,6 +165,47 @@ typedef QueryExecutor<T> = Future<QueryResponse<T>> Function(QueryRequest reques
 
 typedef QueryWatcher<T> = Stream<LiveSnapshot<T>> Function(QueryRequest request, WatchOptions? options);
 
+final class _Link<E> {
+  const _Link(this.prev, this.item, this.length);
+
+  final _Link<E>? prev;
+  final E item;
+  final int length;
+
+  List<E> toUnmodifiableList() {
+    final result = List<E>.filled(length, item, growable: false);
+    _Link<E>? cur = this;
+    for (var i = length - 1; cur != null; i--) {
+      result[i] = cur.item;
+      cur = cur.prev;
+    }
+    return UnmodifiableListView<E>(result);
+  }
+}
+
+_Link<E>? _linkFromList<E>(List<E> items) {
+  _Link<E>? head;
+  for (var i = 0; i < items.length; i++) {
+    head = _Link<E>(head, items[i], i + 1);
+  }
+  return head;
+}
+
+_Link<SortEntry>? _linkSortInit(List<SortSpec> sort, List<SortEntry> sortEntries) {
+  if (sort.isEmpty && sortEntries.isEmpty) {
+    return null;
+  }
+  _Link<SortEntry>? head;
+  var len = 0;
+  for (var i = 0; i < sort.length; i++) {
+    head = _Link<SortEntry>(head, SortEntry.fromSpec(sort[i]), ++len);
+  }
+  for (var i = 0; i < sortEntries.length; i++) {
+    head = _Link<SortEntry>(head, sortEntries[i], ++len);
+  }
+  return head;
+}
+
 final class QueryBuilder<T> {
   QueryBuilder(
     this._execute, {
@@ -162,34 +222,48 @@ final class QueryBuilder<T> {
     List<ComputedField> computed = const <ComputedField>[],
   })  : _watcher = watcher,
         _where = where,
-        _sort = List<SortEntry>.unmodifiable(<SortEntry>[...sort.map(SortEntry.fromSpec), ...sortEntries]),
-        _include = List<IncludeSpec>.unmodifiable(include),
+        _sort = _linkSortInit(sort, sortEntries),
+        _include = include.isEmpty ? null : _linkFromList<IncludeSpec>(include),
         _select = select == null ? null : List<String>.unmodifiable(select),
-        _computed = List<ComputedField>.unmodifiable(computed),
+        _computed = computed.isEmpty ? null : _linkFromList<ComputedField>(computed),
         _limit = limit,
         _offset = offset,
         _cursor = cursor,
         _includeTotal = includeTotal;
 
+  const QueryBuilder._raw(
+    this._execute,
+    this._watcher,
+    this._where,
+    this._sort,
+    this._include,
+    this._select,
+    this._computed,
+    this._limit,
+    this._offset,
+    this._cursor,
+    this._includeTotal,
+  );
+
   final QueryExecutor<T> _execute;
   final QueryWatcher<T>? _watcher;
   final FilterNode? _where;
-  final List<SortEntry> _sort;
-  final List<IncludeSpec> _include;
+  final _Link<SortEntry>? _sort;
+  final _Link<IncludeSpec>? _include;
   final List<String>? _select;
-  final List<ComputedField> _computed;
+  final _Link<ComputedField>? _computed;
   final int? _limit;
   final int? _offset;
   final String? _cursor;
   final bool? _includeTotal;
 
-  QueryBuilder<T> where(FilterNode filter) => _copyWith(where: combineFilters(FilterOperator.and, _where, filter));
+  QueryBuilder<T> where(FilterNode filter) => _withWhere(combineFilters(FilterOperator.and, _where, filter));
 
-  QueryBuilder<T> and(FilterNode filter) => _copyWith(where: combineFilters(FilterOperator.and, _where, filter));
+  QueryBuilder<T> and(FilterNode filter) => _withWhere(combineFilters(FilterOperator.and, _where, filter));
 
-  QueryBuilder<T> or(FilterNode filter) => _copyWith(where: combineFilters(FilterOperator.or, _where, filter));
+  QueryBuilder<T> or(FilterNode filter) => _withWhere(combineFilters(FilterOperator.or, _where, filter));
 
-  QueryBuilder<T> not(FilterNode filter) => _copyWith(where: combineFilters(FilterOperator.and, _where, Filter.not(filter)));
+  QueryBuilder<T> not(FilterNode filter) => _withWhere(combineFilters(FilterOperator.and, _where, Filter.not(filter)));
 
   QueryBuilder<T> whereEq(String field, Object? value) => where(Filter.eq(field, value));
 
@@ -229,13 +303,56 @@ final class QueryBuilder<T> {
 
   QueryBuilder<T> whereIsEmpty(String field) => where(Filter.isEmpty(field));
 
-  QueryBuilder<T> sort(String field, {SortDirection direction = SortDirection.asc}) =>
-      _copyWith(sort: <SortEntry>[..._sort, SortEntry.field(field, direction: direction)]);
+  QueryBuilder<T> sort(String field, {SortDirection direction = SortDirection.asc}) {
+    final prev = _sort;
+    return QueryBuilder<T>._raw(
+      _execute,
+      _watcher,
+      _where,
+      _Link<SortEntry>(prev, SortEntry.field(field, direction: direction), prev == null ? 1 : prev.length + 1),
+      _include,
+      _select,
+      _computed,
+      _limit,
+      _offset,
+      _cursor,
+      _includeTotal,
+    );
+  }
 
-  QueryBuilder<T> sortBy(Expr expr, {SortDirection direction = SortDirection.asc}) =>
-      _copyWith(sort: <SortEntry>[..._sort, SortEntry.expr(expr, direction: direction)]);
+  QueryBuilder<T> sortBy(Expr expr, {SortDirection direction = SortDirection.asc}) {
+    final prev = _sort;
+    return QueryBuilder<T>._raw(
+      _execute,
+      _watcher,
+      _where,
+      _Link<SortEntry>(prev, SortEntry.expr(expr, direction: direction), prev == null ? 1 : prev.length + 1),
+      _include,
+      _select,
+      _computed,
+      _limit,
+      _offset,
+      _cursor,
+      _includeTotal,
+    );
+  }
 
-  QueryBuilder<T> compute(String as, Expr expr) => _copyWith(computed: <ComputedField>[..._computed, ComputedField(as, expr)]);
+  QueryBuilder<T> compute(String as, Expr expr) {
+    final prev = _computed;
+    return QueryBuilder<T>._raw(
+      _execute,
+      _watcher,
+      _where,
+      _sort,
+      _include,
+      _select,
+      _Link<ComputedField>(prev, ComputedField(as, expr), prev == null ? 1 : prev.length + 1),
+      _limit,
+      _offset,
+      _cursor,
+      _includeTotal,
+    );
+  }
 
   QueryBuilder<T> include(
     String relation, {
@@ -256,40 +373,168 @@ final class QueryBuilder<T> {
         ),
       );
 
-  QueryBuilder<T> includeSpec(IncludeSpec spec) => _copyWith(include: <IncludeSpec>[..._include, spec]);
+  QueryBuilder<T> includeSpec(IncludeSpec spec) {
+    final prev = _include;
+    return QueryBuilder<T>._raw(
+      _execute,
+      _watcher,
+      _where,
+      _sort,
+      _Link<IncludeSpec>(prev, spec, prev == null ? 1 : prev.length + 1),
+      _select,
+      _computed,
+      _limit,
+      _offset,
+      _cursor,
+      _includeTotal,
+    );
+  }
 
-  QueryBuilder<T> select(List<String> fields) => _copyWith(select: fields);
+  QueryBuilder<T> select(List<String> fields) => QueryBuilder<T>._raw(
+        _execute,
+        _watcher,
+        _where,
+        _sort,
+        _include,
+        List<String>.unmodifiable(fields),
+        _computed,
+        _limit,
+        _offset,
+        _cursor,
+        _includeTotal,
+      );
 
-  QueryBuilder<T> limit(int value) => _copyWith(limit: value);
+  QueryBuilder<T> limit(int value) => QueryBuilder<T>._raw(
+        _execute,
+        _watcher,
+        _where,
+        _sort,
+        _include,
+        _select,
+        _computed,
+        value,
+        _offset,
+        _cursor,
+        _includeTotal,
+      );
 
-  QueryBuilder<T> offset(int value) => _copyWith(offset: value);
+  QueryBuilder<T> offset(int value) => QueryBuilder<T>._raw(
+        _execute,
+        _watcher,
+        _where,
+        _sort,
+        _include,
+        _select,
+        _computed,
+        _limit,
+        value,
+        _cursor,
+        _includeTotal,
+      );
 
-  QueryBuilder<T> cursor(String? value) => _copyWith(cursor: value == null || value.isEmpty ? null : value, setCursor: true);
+  QueryBuilder<T> cursor(String? value) => QueryBuilder<T>._raw(
+        _execute,
+        _watcher,
+        _where,
+        _sort,
+        _include,
+        _select,
+        _computed,
+        _limit,
+        _offset,
+        value == null || value.isEmpty ? null : value,
+        _includeTotal,
+      );
 
-  QueryBuilder<T> includeTotal([bool value = true]) => _copyWith(includeTotal: value);
+  QueryBuilder<T> includeTotal([bool value = true]) => QueryBuilder<T>._raw(
+        _execute,
+        _watcher,
+        _where,
+        _sort,
+        _include,
+        _select,
+        _computed,
+        _limit,
+        _offset,
+        _cursor,
+        value,
+      );
+
+  QueryBuilder<T> _withWhere(FilterNode filter) => QueryBuilder<T>._raw(
+        _execute,
+        _watcher,
+        filter,
+        _sort,
+        _include,
+        _select,
+        _computed,
+        _limit,
+        _offset,
+        _cursor,
+        _includeTotal,
+      );
 
   QueryRequest toRequest() {
-    final fieldsOnly = _sort.every((entry) => entry.expr == null);
-    return QueryRequest(
+    List<SortSpec>? sort;
+    List<SortEntry>? sortEntries;
+    final sortLink = _sort;
+    if (sortLink != null) {
+      var fieldsOnly = true;
+      _Link<SortEntry>? cur = sortLink;
+      while (cur != null) {
+        if (cur.item.expr != null) {
+          fieldsOnly = false;
+          break;
+        }
+        cur = cur.prev;
+      }
+      if (fieldsOnly) {
+        final len = sortLink.length;
+        final specs = List<SortSpec>.filled(
+          len,
+          SortSpec(field: sortLink.item.field!, direction: sortLink.item.direction),
+          growable: false,
+        );
+        cur = sortLink.prev;
+        for (var i = len - 2; cur != null; i--) {
+          specs[i] = SortSpec(field: cur.item.field!, direction: cur.item.direction);
+          cur = cur.prev;
+        }
+        sort = UnmodifiableListView<SortSpec>(specs);
+      } else {
+        sortEntries = sortLink.toUnmodifiableList();
+      }
+    }
+    return QueryRequest._raw(
       where: _where,
-      sort: _sort.isEmpty || !fieldsOnly
-          ? null
-          : _sort.map((entry) => SortSpec(field: entry.field!, direction: entry.direction)).toList(growable: false),
-      include: _include.isEmpty ? null : _include,
+      sort: sort,
+      include: _include?.toUnmodifiableList(),
       select: _select,
       limit: _limit,
       offset: _offset,
       cursor: _cursor,
       includeTotal: _includeTotal,
-      computed: _computed.isEmpty ? null : _computed,
-      sortEntries: _sort.isEmpty || fieldsOnly ? null : _sort,
+      computed: _computed?.toUnmodifiableList(),
+      sortEntries: sortEntries,
     );
   }
 
   Future<QueryResponse<T>> run({RequestOptions? options}) => _execute(toRequest(), options);
 
   Future<StoredDocument<T>?> first({RequestOptions? options}) async {
-    final response = await _copyWith(limit: 1, includeTotal: false).run(options: options);
+    final response = await QueryBuilder<T>._raw(
+      _execute,
+      _watcher,
+      _where,
+      _sort,
+      _include,
+      _select,
+      _computed,
+      1,
+      _offset,
+      _cursor,
+      false,
+    ).run(options: options);
     return response.items.isEmpty ? null : response.items.first;
   }
 
@@ -306,33 +551,6 @@ final class QueryBuilder<T> {
     }
     return watcher(toRequest(), options);
   }
-
-  QueryBuilder<T> _copyWith({
-    FilterNode? where,
-    List<SortEntry>? sort,
-    List<ComputedField>? computed,
-    List<IncludeSpec>? include,
-    List<String>? select,
-    int? limit,
-    int? offset,
-    String? cursor,
-    bool setCursor = false,
-    bool? includeTotal,
-  }) {
-    return QueryBuilder<T>(
-      _execute,
-      watcher: _watcher,
-      where: where ?? _where,
-      sortEntries: sort ?? _sort,
-      computed: computed ?? _computed,
-      include: include ?? _include,
-      select: select ?? _select,
-      limit: limit ?? _limit,
-      offset: offset ?? _offset,
-      cursor: setCursor ? cursor : _cursor,
-      includeTotal: includeTotal ?? _includeTotal,
-    );
-  }
 }
 
 Map<String, String?>? tryBuildQueryGetParams(QueryRequest request) {
@@ -340,56 +558,110 @@ Map<String, String?>? tryBuildQueryGetParams(QueryRequest request) {
     return null;
   }
   final include = _encodeSimpleIncludes(request.include);
-  if (include == _unrepresentable) {
+  if (identical(include, _unrepresentable)) {
     return null;
   }
   final sort = _encodeSimpleSorts(request.sort);
-  if (sort == _unrepresentable) {
+  if (identical(sort, _unrepresentable)) {
     return null;
   }
   final select = _encodeSimpleSelect(request.select);
-  if (select == _unrepresentable) {
+  if (identical(select, _unrepresentable)) {
     return null;
   }
   String? whereJson;
-  if (request.where != null) {
-    final serialized = canonicalJsonEncode(request.where!.toJson());
-    if (serialized == null) {
+  final where = request.where;
+  if (where != null) {
+    final buffer = StringBuffer();
+    if (!writeCanonicalFilterJson(buffer, where)) {
       return null;
     }
-    whereJson = serialized;
+    whereJson = buffer.toString();
   }
-  final cursor = request.cursor != null && request.cursor!.isNotEmpty ? request.cursor : null;
+  final rawCursor = request.cursor;
+  final cursor = rawCursor != null && rawCursor.isNotEmpty ? rawCursor : null;
   final includeTotal = request.includeTotal == false ? 'false' : null;
-  final limit = request.limit != null && request.limit != _defaultQueryLimit ? request.limit.toString() : null;
-  final offset = request.offset != null && request.offset != 0 ? request.offset.toString() : null;
-  final params = <String, String?>{
-    'cursor': cursor,
-    'include': include,
-    'includeTotal': includeTotal,
-    'limit': limit,
-    'offset': offset,
-    'select': select,
-    'sort': sort,
-    'where': whereJson,
-  };
-  final encoded = encodeQueryString(params);
-  if (encoded.isNotEmpty && encoded.length - 1 > maxGetQueryLength) {
+  final rawLimit = request.limit;
+  final limit = rawLimit != null && rawLimit != _defaultQueryLimit ? rawLimit.toString() : null;
+  final rawOffset = request.offset;
+  final offset = rawOffset != null && rawOffset != 0 ? rawOffset.toString() : null;
+
+  var encodedLen = 0;
+  var count = 0;
+  void addLen(int keyLen, String? value) {
+    if (value != null) {
+      if (count > 0) {
+        encodedLen++;
+      }
+      encodedLen += keyLen + 1 + encodedQueryComponentLength(value);
+      count++;
+    }
+  }
+
+  addLen(6, cursor);
+  addLen(7, include);
+  addLen(12, includeTotal);
+  addLen(5, limit);
+  addLen(6, offset);
+  addLen(6, select);
+  addLen(4, sort);
+  addLen(5, whereJson);
+
+  if (encodedLen > maxGetQueryLength) {
     return null;
+  }
+  if (count == 0) {
+    return const <String, String?>{};
+  }
+  final params = <String, String?>{};
+  if (cursor != null) {
+    params['cursor'] = cursor;
+  }
+  if (include != null) {
+    params['include'] = include;
+  }
+  if (includeTotal != null) {
+    params['includeTotal'] = includeTotal;
+  }
+  if (limit != null) {
+    params['limit'] = limit;
+  }
+  if (offset != null) {
+    params['offset'] = offset;
+  }
+  if (select != null) {
+    params['select'] = select;
+  }
+  if (sort != null) {
+    params['sort'] = sort;
+  }
+  if (whereJson != null) {
+    params['where'] = whereJson;
   }
   return params;
 }
 
 const String _unrepresentable = '\x00';
 
-bool _isSimpleToken(String value) => value.isNotEmpty && value.trim() == value && !value.contains(',');
+bool _isSimpleToken(String value) {
+  final len = value.length;
+  if (len == 0) {
+    return false;
+  }
+  if (value.codeUnitAt(0) <= 0x20 || value.codeUnitAt(len - 1) <= 0x20) {
+    if (value.trim() != value) {
+      return false;
+    }
+  }
+  return value.indexOf(',') < 0;
+}
 
 String? _encodeSimpleIncludes(List<IncludeSpec>? includes) {
   if (includes == null || includes.isEmpty) {
     return null;
   }
-  final names = <String>[];
-  for (final spec in includes) {
+  if (includes.length == 1) {
+    final spec = includes[0];
     if (spec.as != null ||
         spec.where != null ||
         (spec.sort != null && spec.sort!.isNotEmpty) ||
@@ -398,103 +670,88 @@ String? _encodeSimpleIncludes(List<IncludeSpec>? includes) {
         !_isSimpleToken(spec.relation)) {
       return _unrepresentable;
     }
-    names.add(spec.relation);
+    return spec.relation;
   }
-  return names.join(',');
+  final buffer = StringBuffer();
+  for (var i = 0; i < includes.length; i++) {
+    final spec = includes[i];
+    if (spec.as != null ||
+        spec.where != null ||
+        (spec.sort != null && spec.sort!.isNotEmpty) ||
+        spec.limit != null ||
+        (spec.include != null && spec.include!.isNotEmpty) ||
+        !_isSimpleToken(spec.relation)) {
+      return _unrepresentable;
+    }
+    if (i > 0) {
+      buffer.write(',');
+    }
+    buffer.write(spec.relation);
+  }
+  return buffer.toString();
 }
 
 String? _encodeSimpleSorts(List<SortSpec>? sorts) {
   if (sorts == null || sorts.isEmpty) {
     return null;
   }
-  final entries = <String>[];
-  for (final spec in sorts) {
-    if (!_isSimpleToken(spec.field) || spec.field.startsWith('-') || spec.field.startsWith('+')) {
+  if (sorts.length == 1) {
+    final spec = sorts[0];
+    final field = spec.field;
+    if (!_isSimpleToken(field)) {
       return _unrepresentable;
     }
-    entries.add(spec.direction == SortDirection.desc ? '-${spec.field}' : spec.field);
+    final first = field.codeUnitAt(0);
+    if (first == 0x2D || first == 0x2B) {
+      return _unrepresentable;
+    }
+    return spec.direction == SortDirection.desc ? '-$field' : field;
   }
-  return entries.join(',');
+  final buffer = StringBuffer();
+  for (var i = 0; i < sorts.length; i++) {
+    final spec = sorts[i];
+    final field = spec.field;
+    if (!_isSimpleToken(field)) {
+      return _unrepresentable;
+    }
+    final first = field.codeUnitAt(0);
+    if (first == 0x2D || first == 0x2B) {
+      return _unrepresentable;
+    }
+    if (i > 0) {
+      buffer.write(',');
+    }
+    if (spec.direction == SortDirection.desc) {
+      buffer.write('-');
+    }
+    buffer.write(field);
+  }
+  return buffer.toString();
 }
 
 String? _encodeSimpleSelect(List<String>? select) {
   if (select == null || select.isEmpty) {
     return null;
   }
-  for (final field in select) {
+  if (select.length == 1) {
+    final field = select[0];
+    return _isSimpleToken(field) ? field : _unrepresentable;
+  }
+  final buffer = StringBuffer();
+  for (var i = 0; i < select.length; i++) {
+    final field = select[i];
     if (!_isSimpleToken(field)) {
       return _unrepresentable;
     }
+    if (i > 0) {
+      buffer.write(',');
+    }
+    buffer.write(field);
   }
-  return select.join(',');
+  return buffer.toString();
 }
 
 String? canonicalJsonEncode(Object? value) {
-  return _canonicalSerialize(value);
-}
-
-String? _canonicalSerialize(Object? value) {
-  if (value == null) {
-    return 'null';
-  }
-  if (value is String) {
-    return jsonEncode(value);
-  }
-  if (value is bool) {
-    return value ? 'true' : 'false';
-  }
-  if (value is int) {
-    return value.toString();
-  }
-  if (value is double) {
-    return value.isFinite ? value.toString() : 'null';
-  }
-  if (value is DateTime) {
-    return jsonEncode(value.toUtc().toIso8601String());
-  }
-  if (value is List<Object?>) {
-    final buffer = StringBuffer('[');
-    for (var i = 0; i < value.length; i++) {
-      if (i > 0) {
-        buffer.write(',');
-      }
-      final encoded = _canonicalSerialize(value[i]);
-      if (encoded == null) {
-        return null;
-      }
-      buffer.write(encoded);
-    }
-    buffer.write(']');
-    return buffer.toString();
-  }
-  if (value is Map<Object?, Object?>) {
-    final keys = <String>[];
-    final map = <String, Object?>{};
-    for (final entry in value.entries) {
-      final rawKey = entry.key;
-      if (rawKey is! String) {
-        return null;
-      }
-      keys.add(rawKey);
-      map[rawKey] = entry.value;
-    }
-    keys.sort();
-    final buffer = StringBuffer('{');
-    for (var i = 0; i < keys.length; i++) {
-      if (i > 0) {
-        buffer.write(',');
-      }
-      final key = keys[i];
-      final encoded = _canonicalSerialize(map[key]);
-      if (encoded == null) {
-        return null;
-      }
-      buffer.write(jsonEncode(key));
-      buffer.write(':');
-      buffer.write(encoded);
-    }
-    buffer.write('}');
-    return buffer.toString();
-  }
-  return null;
+  final buffer = StringBuffer();
+  return writeCanonicalJsonValue(buffer, value) ? buffer.toString() : null;
 }

@@ -21,7 +21,7 @@ public enum ExprTimeUnit: String, Sendable, Equatable, Codable {
 public struct Expr: Sendable, Equatable, Codable {
     private let node: JSONValue
 
-    private init(node: JSONValue) {
+    init(node: JSONValue) {
         self.node = node
     }
 
@@ -35,6 +35,10 @@ public struct Expr: Sendable, Equatable, Codable {
 
     public func toJSONValue() -> JSONValue {
         node
+    }
+
+    func appendCanonicalJSON(to out: inout [UInt8]) -> Bool {
+        node.appendCanonicalJSON(to: &out)
     }
 
     public static func field(_ path: String) -> Expr {

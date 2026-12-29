@@ -6,7 +6,7 @@ from typing import Any, Generic, TypeVar
 T = TypeVar("T")
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class ReadCacheInfo:
     etag: str | None = None
     cache_control: str | None = None
@@ -30,13 +30,13 @@ class ReadCacheInfo:
         }
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class CachedReadResult(Generic[T]):
     value: T
     cache: ReadCacheInfo
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class HealthResponse:
     status: str
     region: str = ""
@@ -54,7 +54,7 @@ class HealthResponse:
         return {"status": self.status, "region": self.region, "node": self.node}
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class StoredDocument:
     id: str
     created_at: str
@@ -64,11 +64,14 @@ class StoredDocument:
     @classmethod
     def from_dict(cls, raw: dict[str, Any]) -> StoredDocument:
         payload = raw.get("data")
+        doc_id = raw.get("id", "")
+        created_at = raw.get("createdAt", "")
+        updated_at = raw.get("updatedAt", "")
         return cls(
-            id=str(raw.get("id", "")),
-            created_at=str(raw.get("createdAt", "")),
-            updated_at=str(raw.get("updatedAt", "")),
-            data=dict(payload) if isinstance(payload, dict) else {},
+            doc_id if type(doc_id) is str else str(doc_id),
+            created_at if type(created_at) is str else str(created_at),
+            updated_at if type(updated_at) is str else str(updated_at),
+            payload.copy() if type(payload) is dict else (dict(payload) if isinstance(payload, dict) else {}),
         )
 
     def to_dict(self) -> dict[str, Any]:
@@ -80,7 +83,7 @@ class StoredDocument:
         }
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class QueryResponse:
     items: list[StoredDocument]
     total: int
@@ -91,14 +94,34 @@ class QueryResponse:
     @classmethod
     def from_dict(cls, raw: dict[str, Any]) -> QueryResponse:
         raw_items = raw.get("items")
-        items = [StoredDocument.from_dict(item) for item in raw_items if isinstance(item, dict)] if isinstance(raw_items, list) else []
+        items: list[StoredDocument] = []
+        if type(raw_items) is list or isinstance(raw_items, list):
+            append = items.append
+            doc_cls = StoredDocument
+            for item in raw_items:
+                if type(item) is dict or isinstance(item, dict):
+                    payload = item.get("data")
+                    doc_id = item.get("id", "")
+                    created_at = item.get("createdAt", "")
+                    updated_at = item.get("updatedAt", "")
+                    append(
+                        doc_cls(
+                            doc_id if type(doc_id) is str else str(doc_id),
+                            created_at if type(created_at) is str else str(created_at),
+                            updated_at if type(updated_at) is str else str(updated_at),
+                            payload.copy() if type(payload) is dict else (dict(payload) if isinstance(payload, dict) else {}),
+                        )
+                    )
         cursor = raw.get("nextCursor")
+        total = raw.get("total", 0)
+        limit = raw.get("limit", 0)
+        offset = raw.get("offset", 0)
         return cls(
-            items=items,
-            total=int(raw.get("total", 0)),
-            limit=int(raw.get("limit", 0)),
-            offset=int(raw.get("offset", 0)),
-            next_cursor=cursor if isinstance(cursor, str) and cursor else None,
+            items,
+            total if type(total) is int else int(total),
+            limit if type(limit) is int else int(limit),
+            offset if type(offset) is int else int(offset),
+            cursor if type(cursor) is str and cursor else (cursor if isinstance(cursor, str) and cursor else None),
         )
 
     def to_dict(self) -> dict[str, Any]:
@@ -113,7 +136,7 @@ class QueryResponse:
         return result
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class BulkInsertResponse:
     items: list[StoredDocument]
     count: int
@@ -128,7 +151,7 @@ class BulkInsertResponse:
         return {"items": [item.to_dict() for item in self.items], "count": self.count}
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class BulkWriteResponse:
     matched: int
     affected: int
@@ -148,7 +171,7 @@ class BulkWriteResponse:
         return {"matched": self.matched, "affected": self.affected, "ids": list(self.ids)}
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class DeletedResponse:
     id: str
     deleted: bool
@@ -161,7 +184,7 @@ class DeletedResponse:
         return {"id": self.id, "deleted": self.deleted}
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class AggregateResponse:
     rows: list[dict[str, Any]]
     plan: dict[str, Any] | None = None
@@ -188,7 +211,7 @@ class AggregateResponse:
         return out
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class TransactionResultItem:
     op: str
     collection: str
@@ -212,7 +235,7 @@ class TransactionResultItem:
         return out
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class TransactionResponse:
     results: list[TransactionResultItem]
 
@@ -226,7 +249,7 @@ class TransactionResponse:
         return {"results": [item.to_dict() for item in self.results]}
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class FieldDefinition:
     name: str
     type: str
@@ -263,26 +286,32 @@ class FieldDefinition:
 
     def to_dict(self) -> dict[str, Any]:
         out: dict[str, Any] = {"name": self.name, "type": self.type}
-        optional: list[tuple[str, Any]] = [
-            ("required", self.required),
-            ("unique", self.unique),
-            ("refCollection", self.ref_collection),
-            ("onDelete", self.on_delete),
-            ("defaultValue", self.default_value),
-            ("searchable", self.searchable),
-            ("min", self.min),
-            ("max", self.max),
-            ("minLength", self.min_length),
-            ("maxLength", self.max_length),
-            ("allowedValues", self.allowed_values),
-        ]
-        for key, value in optional:
-            if value is not None:
-                out[key] = value
+        if self.required is not None:
+            out["required"] = self.required
+        if self.unique is not None:
+            out["unique"] = self.unique
+        if self.ref_collection is not None:
+            out["refCollection"] = self.ref_collection
+        if self.on_delete is not None:
+            out["onDelete"] = self.on_delete
+        if self.default_value is not None:
+            out["defaultValue"] = self.default_value
+        if self.searchable is not None:
+            out["searchable"] = self.searchable
+        if self.min is not None:
+            out["min"] = self.min
+        if self.max is not None:
+            out["max"] = self.max
+        if self.min_length is not None:
+            out["minLength"] = self.min_length
+        if self.max_length is not None:
+            out["maxLength"] = self.max_length
+        if self.allowed_values is not None:
+            out["allowedValues"] = self.allowed_values
         return out
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class RelationDefinition:
     name: str
     target_collection: str
@@ -313,7 +342,7 @@ class RelationDefinition:
         return out
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class IndexDefinition:
     name: str
     fields: list[str]
@@ -332,7 +361,7 @@ class IndexDefinition:
         return {"name": self.name, "fields": list(self.fields), "unique": self.unique}
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class IndexInfo:
     name: str
     fields: list[str]
@@ -358,7 +387,7 @@ class IndexInfo:
         }
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class CollectionDefinition:
     name: str
     mode: str
@@ -389,7 +418,7 @@ class CollectionDefinition:
         }
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class DatabaseInfo:
     id: str
     project_id: str
@@ -420,7 +449,7 @@ class DatabaseInfo:
         return out
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class DatabasePage:
     items: list[DatabaseInfo]
     next_cursor: str | None = None
@@ -442,7 +471,7 @@ class DatabasePage:
         return result
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class DatabaseDetails:
     id: str
     project_id: str

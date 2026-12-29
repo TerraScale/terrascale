@@ -178,7 +178,6 @@ private val errorJson = Json { ignoreUnknownKeys = true }
 private val htmlTitleRegex = Regex("<title[^>]*>([^<]*)</title>", RegexOption.IGNORE_CASE)
 private val whitespaceRegex = Regex("\\s+")
 private val controlCharsRegex = Regex("[\\u0000-\\u0008\\u000B\\u000C\\u000E-\\u001F\\u007F]")
-private val digitsOnlyRegex = Regex("^[0-9]+$")
 private val imfFixDateRegex = Regex(
     "^[A-Za-z]{3},\\s+(\\d{2})\\s+([A-Za-z]{3})\\s+(\\d{4})\\s+(\\d{2}):(\\d{2}):(\\d{2})\\s+GMT$",
 )
@@ -203,9 +202,9 @@ internal fun parseHttpError(
     headers: Map<String, String>,
     bodyText: String,
 ): TerraScaleError {
-    val normalized = HashMap<String, String>(headers.size)
+    val normalized = HashMap<String, String>(headers.size * 2)
     for ((key, value) in headers) {
-        normalized[key.lowercase(Locale.ROOT)] = value
+        normalized[lowercaseAscii(key)] = value
     }
     val parsed = tryParseJsonElement(bodyText)
     val outer = parsed as? JsonObject
@@ -290,8 +289,19 @@ private fun parseRetryAfterSeconds(raw: String?): Int? {
     if (trimmed.isEmpty()) {
         return null
     }
-    if (digitsOnlyRegex.matches(trimmed)) {
-        val parsed = trimmed.toLongOrNull() ?: return Int.MAX_VALUE
+    var allDigits = true
+    for (i in 0 until trimmed.length) {
+        val d = trimmed[i].code - 48
+        if (d < 0 || d > 9) {
+            allDigits = false
+            break
+        }
+    }
+    if (allDigits) {
+        val parsed = parseNonNegativeAsciiLong(trimmed, 0, trimmed.length)
+        if (parsed < 0L) {
+            return Int.MAX_VALUE
+        }
         return parsed.coerceIn(0L, Int.MAX_VALUE.toLong()).toInt()
     }
     val targetMs = parseHttpDateEpochMs(trimmed) ?: return null

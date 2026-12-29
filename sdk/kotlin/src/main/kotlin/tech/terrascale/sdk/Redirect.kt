@@ -2,9 +2,7 @@ package tech.terrascale.sdk
 
 import java.net.URI
 
-private val REDIRECT_STATUSES = setOf(301, 302, 303, 307, 308)
-
-private val READ_POST_SUFFIXES = listOf(
+private val READ_POST_SUFFIXES = arrayOf(
     "/query",
     "/search",
     "/vector-search",
@@ -14,9 +12,33 @@ private val READ_POST_SUFFIXES = listOf(
     "/projects/invites/preview",
 )
 
+private fun isRedirectStatus(status: Int): Boolean = when (status) {
+    301, 302, 303, 307, 308 -> true
+    else -> false
+}
+
+private fun endsWithAt(text: String, end: Int, suffix: String): Boolean {
+    val sLen = suffix.length
+    if (end < sLen) {
+        return false
+    }
+    return text.regionMatches(end - sLen, suffix, 0, sLen)
+}
+
 internal fun isWrite(method: String, url: String): Boolean = when (method) {
     "GET", "HEAD" -> false
-    "POST" -> READ_POST_SUFFIXES.none { url.substringBefore('?').endsWith(it) }
+    "POST" -> {
+        val q = url.indexOf('?')
+        val end = if (q < 0) url.length else q
+        var matched = false
+        for (i in 0 until READ_POST_SUFFIXES.size) {
+            if (endsWithAt(url, end, READ_POST_SUFFIXES[i])) {
+                matched = true
+                break
+            }
+        }
+        !matched
+    }
     else -> true
 }
 
@@ -31,7 +53,7 @@ internal fun redirectError(
     statusCode: Int,
     location: String?,
 ): TerraScaleError? {
-    if (statusCode !in REDIRECT_STATUSES || !isWrite(method, url)) {
+    if (!isRedirectStatus(statusCode) || !isWrite(method, url)) {
         return null
     }
     val target = location?.let { runCatching { URI(url).resolve(it) }.getOrNull() }

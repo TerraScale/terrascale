@@ -64,18 +64,29 @@ public final class FilterNode: Sendable, Equatable, Codable {
     }
 
     public func toJSONValue() -> JSONValue {
-        var map: [String: JSONValue] = ["op": .string(op.rawValue)]
+        var map = Dictionary<String, JSONValue>(minimumCapacity: 4)
+        map["op"] = .string(op.rawValue)
         if let field {
             map["field"] = .string(field)
         }
         if let fields {
-            map["fields"] = .array(fields.map { .string($0) })
+            var items: [JSONValue] = []
+            items.reserveCapacity(fields.count)
+            for item in fields {
+                items.append(.string(item))
+            }
+            map["fields"] = .array(items)
         }
         if let value {
             map["value"] = value
         }
         if let children {
-            map["children"] = .array(children.map { $0.toJSONValue() })
+            var items: [JSONValue] = []
+            items.reserveCapacity(children.count)
+            for child in children {
+                items.append(child.toJSONValue())
+            }
+            map["children"] = .array(items)
         }
         if let relationName {
             map["relationName"] = .string(relationName)
@@ -84,9 +95,100 @@ public final class FilterNode: Sendable, Equatable, Codable {
             map["relationFilter"] = relationFilter.toJSONValue()
         }
         if let args {
-            map["args"] = .array(args.map { $0.toJSONValue() })
+            var items: [JSONValue] = []
+            items.reserveCapacity(args.count)
+            for arg in args {
+                items.append(arg.toJSONValue())
+            }
+            map["args"] = .array(items)
         }
         return .object(map)
+    }
+
+    func canonicalJSONString() -> String? {
+        var out: [UInt8] = []
+        out.reserveCapacity(64)
+        guard appendCanonicalJSON(to: &out) else {
+            return nil
+        }
+        return String(decoding: out, as: UTF8.self)
+    }
+
+    func appendCanonicalJSON(to out: inout [UInt8]) -> Bool {
+        out.append(0x7B)
+        var wrote = false
+        if let args {
+            out.append(contentsOf: filterArgsKeyBytes)
+            out.append(0x5B)
+            for index in 0..<args.count {
+                if index > 0 {
+                    out.append(0x2C)
+                }
+                if !args[index].appendCanonicalJSON(to: &out) {
+                    return false
+                }
+            }
+            out.append(0x5D)
+            wrote = true
+        }
+        if let children {
+            if wrote { out.append(0x2C) }
+            out.append(contentsOf: filterChildrenKeyBytes)
+            out.append(0x5B)
+            for index in 0..<children.count {
+                if index > 0 {
+                    out.append(0x2C)
+                }
+                if !children[index].appendCanonicalJSON(to: &out) {
+                    return false
+                }
+            }
+            out.append(0x5D)
+            wrote = true
+        }
+        if let field {
+            if wrote { out.append(0x2C) }
+            out.append(contentsOf: filterFieldKeyBytes)
+            appendJSONString(field, to: &out)
+            wrote = true
+        }
+        if let fields {
+            if wrote { out.append(0x2C) }
+            out.append(contentsOf: filterFieldsKeyBytes)
+            out.append(0x5B)
+            for index in 0..<fields.count {
+                if index > 0 {
+                    out.append(0x2C)
+                }
+                appendJSONString(fields[index], to: &out)
+            }
+            out.append(0x5D)
+            wrote = true
+        }
+        if wrote { out.append(0x2C) }
+        out.append(contentsOf: filterOpKeyBytes)
+        appendJSONString(op.rawValue, to: &out)
+        if let relationFilter {
+            out.append(0x2C)
+            out.append(contentsOf: filterRelationFilterKeyBytes)
+            if !relationFilter.appendCanonicalJSON(to: &out) {
+                return false
+            }
+        }
+        if let relationName {
+            out.append(0x2C)
+            out.append(contentsOf: filterRelationNameKeyBytes)
+            appendJSONString(relationName, to: &out)
+        }
+        if let value {
+            out.append(0x2C)
+            out.append(contentsOf: filterValueKeyBytes)
+            if !value.appendCanonicalJSON(to: &out) {
+                return false
+            }
+        }
+        out.append(0x7D)
+        return true
     }
 
     private enum CodingKeys: String, CodingKey {
@@ -265,12 +367,41 @@ public enum Filter {
     }
 }
 
+private let filterArgsKeyBytes: [UInt8] = Array("\"args\":".utf8)
+private let filterChildrenKeyBytes: [UInt8] = Array("\"children\":".utf8)
+private let filterFieldKeyBytes: [UInt8] = Array("\"field\":".utf8)
+private let filterFieldsKeyBytes: [UInt8] = Array("\"fields\":".utf8)
+private let filterOpKeyBytes: [UInt8] = Array("\"op\":".utf8)
+private let filterRelationFilterKeyBytes: [UInt8] = Array("\"relationFilter\":".utf8)
+private let filterRelationNameKeyBytes: [UInt8] = Array("\"relationName\":".utf8)
+private let filterValueKeyBytes: [UInt8] = Array("\"value\":".utf8)
+
 func combineFilters(_ op: FilterOperator, left: FilterNode?, right: FilterNode) -> FilterNode {
     guard let left else {
         return right
     }
-    if left.op == op, let existing = left.children {
-        return FilterNode(op: op, children: existing + [right])
+    let leftPure = left.op == op && left.args == nil && left.field == nil && left.fields == nil && left.value == nil && left.relationName == nil && left.relationFilter == nil
+    let rightPure = right.op == op && right.args == nil && right.field == nil && right.fields == nil && right.value == nil && right.relationName == nil && right.relationFilter == nil
+    if leftPure, let existing = left.children {
+        if rightPure, let extra = right.children {
+            var merged: [FilterNode] = []
+            merged.reserveCapacity(existing.count + extra.count)
+            merged.append(contentsOf: existing)
+            merged.append(contentsOf: extra)
+            return FilterNode(op: op, children: merged)
+        }
+        var merged: [FilterNode] = []
+        merged.reserveCapacity(existing.count + 1)
+        merged.append(contentsOf: existing)
+        merged.append(right)
+        return FilterNode(op: op, children: merged)
+    }
+    if rightPure, let extra = right.children {
+        var merged: [FilterNode] = []
+        merged.reserveCapacity(1 + extra.count)
+        merged.append(left)
+        merged.append(contentsOf: extra)
+        return FilterNode(op: op, children: merged)
     }
     return FilterNode(op: op, children: [left, right])
 }

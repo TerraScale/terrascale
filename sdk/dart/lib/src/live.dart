@@ -1,6 +1,8 @@
 import 'dart:async';
+import 'dart:collection';
 import 'dart:convert';
 import 'dart:math' as math;
+import 'dart:typed_data';
 
 import 'package:http/http.dart' as http;
 
@@ -8,7 +10,10 @@ import 'errors.dart';
 import 'models.dart';
 import 'path.dart';
 import 'query.dart';
+import 'sse.dart';
 import 'transport.dart';
+
+export 'sse.dart' show SseByteParser;
 
 const Duration defaultLiveIdleTimeout = Duration(seconds: 60);
 const Duration defaultLiveReconnectDelay = Duration(seconds: 1);
@@ -17,12 +22,32 @@ const Duration _defaultShutdownRetry = Duration(seconds: 5);
 const int maxLiveEventBytes = 32 * 1024 * 1024;
 const String _queryName = 'watch';
 
+final Converter<List<int>, Object?> _utf8JsonDecoder = utf8.decoder.fuse(json.decoder);
+
 final class LiveSnapshot<T> {
   LiveSnapshot({required List<StoredDocument<T>> items, this.total})
-      : items = List<StoredDocument<T>>.unmodifiable(items);
+      : _items = List<StoredDocument<T>>.unmodifiable(items),
+        _materialize = null;
 
-  final List<StoredDocument<T>> items;
+  LiveSnapshot._lazy({required this.total, required List<StoredDocument<T>> Function() materialize})
+      : _items = null,
+        _materialize = materialize;
+
+  List<StoredDocument<T>>? _items;
+  List<StoredDocument<T>> Function()? _materialize;
   final int? total;
+
+  List<StoredDocument<T>> get items {
+    final cached = _items;
+    if (cached != null) {
+      return cached;
+    }
+    final fn = _materialize!;
+    _materialize = null;
+    final built = fn();
+    _items = built;
+    return built;
+  }
 }
 
 final class WatchOptions {
@@ -51,6 +76,7 @@ Stream<LiveSnapshot<T>> watchLiveQuery<T>({
   required QueryRequest request,
   required DocumentDecoder<T> decode,
   WatchOptions? options,
+  String? livePath,
 }) {
   final body = <String, Object?>{
     'snapshots': true,
@@ -61,12 +87,14 @@ Stream<LiveSnapshot<T>> watchLiveQuery<T>({
       },
     },
   };
+  final canReuse = request.include == null || request.include!.isEmpty;
   return _LiveWatch<T>(
     transport: transport,
-    path: buildScopedPath(projectId, <String>['databases', database, 'live']),
+    path: livePath ?? buildScopedPath(projectId, <String>['databases', database, 'live']),
     body: body,
     decode: decode,
     options: options,
+    canReuseRows: canReuse,
   ).stream;
 }
 
@@ -86,12 +114,14 @@ final class _LiveWatch<T> {
     required JsonMap body,
     required DocumentDecoder<T> decode,
     required WatchOptions? options,
+    required bool canReuseRows,
   })  : _transport = transport,
         _revision = transport.sessionRevision,
         _path = path,
         _body = body,
         _decode = decode,
-        _settings = options ?? const WatchOptions() {
+        _settings = options ?? const WatchOptions(),
+        _canReuseRows = canReuseRows {
     _controller = StreamController<LiveSnapshot<T>>(onListen: _start, onCancel: _stop);
   }
 
@@ -101,10 +131,12 @@ final class _LiveWatch<T> {
   final JsonMap _body;
   final DocumentDecoder<T> _decode;
   final WatchOptions _settings;
+  final bool _canReuseRows;
   final math.Random _random = math.Random();
   final Completer<void> _stopped = Completer<void>();
   late final StreamController<LiveSnapshot<T>> _controller;
-  StreamIterator<String>? _lines;
+  Map<String, StoredDocument<T>>? _prevById;
+  StreamIterator<List<int>>? _chunks;
   StreamSubscription<void>? _session;
   Timer? _timer;
   Completer<void>? _sleeper;
@@ -137,10 +169,10 @@ final class _LiveWatch<T> {
     if (!_stopped.isCompleted) {
       _stopped.complete();
     }
-    final lines = _lines;
-    _lines = null;
-    if (lines != null) {
-      unawaited(lines.cancel().catchError((Object _) {}));
+    final chunks = _chunks;
+    _chunks = null;
+    if (chunks != null) {
+      unawaited(chunks.cancel().catchError((Object _) {}));
     }
     unawaited(_session?.cancel());
     _session = null;
@@ -295,31 +327,44 @@ final class _LiveWatch<T> {
     final byteStream = _settings.idleTimeout > Duration.zero
         ? response.stream.timeout(_settings.idleTimeout)
         : response.stream;
-    final lines = StreamIterator<String>(
-      byteStream.transform(utf8.decoder).transform(const LineSplitter()),
-    );
-    _lines = lines;
+    final chunks = StreamIterator<List<int>>(byteStream);
+    _chunks = chunks;
     try {
-      return await _consume(lines);
+      return await _consume(chunks);
     } finally {
-      if (identical(_lines, lines)) {
-        _lines = null;
+      if (identical(_chunks, chunks)) {
+        _chunks = null;
       }
-      unawaited(lines.cancel().catchError((Object _) {}));
+      unawaited(chunks.cancel().catchError((Object _) {}));
     }
   }
 
-  Future<_Outcome?> _consume(StreamIterator<String> lines) async {
-    var event = '';
-    final data = StringBuffer();
-    var hasData = false;
-    var size = 0;
-    Duration? retry;
+  Future<_Outcome?> _consume(StreamIterator<List<int>> chunks) async {
+    final parser = SseByteParser(maxEventBytes: _settings.maxEventBytes);
     var receivedSnapshot = false;
+    _Outcome? exitOutcome;
+    void onEvent(String event, Uint8List data, int? retryMs) {
+      if (exitOutcome != null || !_active) {
+        return;
+      }
+      final retry = retryMs == null ? null : _cap(Duration(milliseconds: retryMs));
+      final action = _dispatch(event, data, retry);
+      if (identical(action, _snapshotDelivered)) {
+        receivedSnapshot = true;
+      } else if (action != null) {
+        exitOutcome = _Outcome(
+          terminal: action.terminal,
+          retry: action.retry,
+          reconnectError: action.reconnectError,
+          receivedSnapshot: receivedSnapshot,
+        );
+      }
+    }
+
     for (;;) {
       final bool more;
       try {
-        more = await lines.moveNext();
+        more = await chunks.moveNext();
       } catch (_) {
         if (!_active) {
           return null;
@@ -332,68 +377,19 @@ final class _LiveWatch<T> {
       if (!more) {
         return _Outcome(receivedSnapshot: receivedSnapshot);
       }
-      final line = lines.current;
-      if (line.isEmpty) {
-        if (hasData) {
-          final action = _dispatch(event, data.toString(), retry);
-          if (identical(action, _snapshotDelivered)) {
-            receivedSnapshot = true;
-          } else if (action != null) {
-            return _Outcome(
-              terminal: action.terminal,
-              retry: action.retry,
-              reconnectError: action.reconnectError,
-              receivedSnapshot: receivedSnapshot,
-            );
-          }
-        }
-        event = '';
-        data.clear();
-        hasData = false;
-        size = 0;
-        continue;
+      final err = parser.addChunk(chunks.current, onEvent);
+      if (err != null) {
+        return _Outcome(terminal: err, receivedSnapshot: receivedSnapshot);
       }
-      if (line.startsWith(':')) {
-        continue;
-      }
-      final colon = line.indexOf(':');
-      final field = colon < 0 ? line : line.substring(0, colon);
-      var value = colon < 0 ? '' : line.substring(colon + 1);
-      if (value.startsWith(' ')) {
-        value = value.substring(1);
-      }
-      switch (field) {
-        case 'event':
-          event = value;
-        case 'data':
-          final maxBytes = _settings.maxEventBytes < 1 ? 1 : _settings.maxEventBytes;
-          size += utf8.encode(value).length + 1;
-          if (size > maxBytes) {
-            return _Outcome(
-              terminal: TerraScaleError(
-                kind: TerraScaleErrorKind.parse,
-                code: 'live_event_too_large',
-                message: 'A live query event exceeded $maxBytes bytes.',
-              ),
-            );
-          }
-          if (hasData) {
-            data.write('\n');
-          }
-          data.write(value);
-          hasData = true;
-        case 'retry':
-          final parsed = int.tryParse(value);
-          if (parsed != null && parsed >= 0) {
-            retry = _cap(Duration(milliseconds: parsed));
-          }
+      if (exitOutcome != null) {
+        return exitOutcome;
       }
     }
   }
 
   static const _Outcome _snapshotDelivered = _Outcome();
 
-  _Outcome? _dispatch(String event, String data, Duration? retry) {
+  _Outcome? _dispatch(String event, Uint8List data, Duration? retry) {
     switch (event) {
       case 'live':
         final snapshot = _parseFrame(data);
@@ -405,7 +401,7 @@ final class _LiveWatch<T> {
         }
         return _snapshotDelivered;
       case 'error':
-        final body = _decodeObject(data);
+        final body = _decodeObjectBytes(data);
         final code = body?['code'];
         final message = body?['message'];
         final wireError = TerraScaleError(
@@ -420,7 +416,7 @@ final class _LiveWatch<T> {
         }
         return _Outcome(terminal: wireError);
       case 'revoked':
-        final reason = _reason(data, 'revoked');
+        final reason = _reasonBytes(data, 'revoked');
         return _Outcome(
           terminal: TerraScaleError(
             kind: TerraScaleErrorKind.http,
@@ -431,7 +427,7 @@ final class _LiveWatch<T> {
           ),
         );
       case 'closed':
-        final reason = _reason(data, 'closed');
+        final reason = _reasonBytes(data, 'closed');
         return _Outcome(
           terminal: TerraScaleError(
             kind: TerraScaleErrorKind.http,
@@ -442,7 +438,7 @@ final class _LiveWatch<T> {
           ),
         );
       case 'shutdown':
-        final reason = _reason(data, 'shutdown');
+        final reason = _reasonBytes(data, 'shutdown');
         return _Outcome(
           retry: retry ?? _defaultShutdownRetry,
           reconnectError: TerraScaleError(
@@ -457,8 +453,8 @@ final class _LiveWatch<T> {
     }
   }
 
-  LiveSnapshot<T>? _parseFrame(String data) {
-    final frame = _decodeObject(data);
+  LiveSnapshot<T>? _parseFrame(Uint8List data) {
+    final frame = _decodeObjectBytes(data);
     if (frame == null) {
       throw _protocolError('Expected a JSON object in the live query frame.', data);
     }
@@ -480,23 +476,66 @@ final class _LiveWatch<T> {
       throw _protocolError('The live query sent an incremental change instead of a full snapshot.', frame);
     }
     final rawPut = entry['put'];
-    final items = <StoredDocument<T>>[];
-    if (rawPut != null) {
-      if (rawPut is! List<Object?>) {
-        throw _protocolError('Expected "put" in the live query result to be an array.', frame);
-      }
-      for (final raw in rawPut) {
-        if (raw is! Map<Object?, Object?>) {
-          throw _protocolError('Expected each live query document to be an object.', raw);
-        }
-        items.add(StoredDocument<T>.fromJson(coerceJsonMap(raw, 'live put[]'), _decode));
-      }
+    final List<Object?>? putList;
+    if (rawPut == null) {
+      putList = null;
+    } else if (rawPut is List<Object?>) {
+      putList = rawPut;
+    } else {
+      throw _protocolError('Expected "put" in the live query result to be an array.', frame);
     }
     final rawTotal = entry['total'];
     if (rawTotal != null && rawTotal is! num) {
       throw _protocolError('Expected "total" in the live query result to be a number.', frame);
     }
-    return LiveSnapshot<T>(items: items, total: rawTotal is num ? rawTotal.toInt() : null);
+    final total = rawTotal is num ? rawTotal.toInt() : null;
+    if (putList == null || putList.isEmpty) {
+      _prevById = null;
+      return LiveSnapshot<T>._lazy(total: total, materialize: () => const <Never>[]);
+    }
+    final nonNullPut = putList;
+    final prev = _canReuseRows ? _prevById : null;
+    final decode = _decode;
+    final canReuse = _canReuseRows;
+    return LiveSnapshot<T>._lazy(
+      total: total,
+      materialize: () {
+        final count = nonNullPut.length;
+        final nextById = canReuse ? <String, StoredDocument<T>>{} : null;
+        final items = List<StoredDocument<T>>.generate(
+          count,
+          (i) {
+            final raw = nonNullPut[i];
+            if (raw is! Map<Object?, Object?>) {
+              throw _protocolError('Expected each live query document to be an object.', raw);
+            }
+            if (prev != null) {
+              final id = raw['id'];
+              final updatedAt = raw['updatedAt'];
+              final createdAt = raw['createdAt'];
+              if (id is String && updatedAt is String && createdAt is String) {
+                final existing = prev[id];
+                if (existing != null && existing.updatedAt == updatedAt && existing.createdAt == createdAt) {
+                  nextById![id] = existing;
+                  return existing;
+                }
+              }
+            }
+            final map = raw is JsonMap ? raw : coerceJsonMap(raw, 'live put[]');
+            final doc = StoredDocument<T>.fromJson(map, decode);
+            if (nextById != null) {
+              nextById[doc.id] = doc;
+            }
+            return doc;
+          },
+          growable: false,
+        );
+        if (canReuse) {
+          _prevById = nextById;
+        }
+        return UnmodifiableListView<StoredDocument<T>>(items);
+      },
+    );
   }
 
   TerraScaleError _protocolError(String message, Object? cause) {
@@ -510,16 +549,16 @@ final class _LiveWatch<T> {
   }
 }
 
-Map<String, Object?>? _decodeObject(String data) {
+Map<String, Object?>? _decodeObjectBytes(Uint8List data) {
   try {
-    final decoded = jsonDecode(data);
+    final decoded = _utf8JsonDecoder.convert(data);
     return decoded is Map<String, Object?> ? decoded : null;
   } on FormatException {
     return null;
   }
 }
 
-String _reason(String data, String fallback) {
-  final reason = _decodeObject(data)?['reason'];
+String _reasonBytes(Uint8List data, String fallback) {
+  final reason = _decodeObjectBytes(data)?['reason'];
   return reason is String && reason.isNotEmpty ? reason : fallback;
 }

@@ -104,41 +104,99 @@ public enum JSONValue: Sendable, Equatable, Codable {
     }
 
     public func canonicalJSONString() -> String? {
+        var out: [UInt8] = []
+        out.reserveCapacity(32)
+        guard appendCanonicalJSON(to: &out) else {
+            return nil
+        }
+        return String(decoding: out, as: UTF8.self)
+    }
+
+    func appendCanonicalJSON(to out: inout [UInt8]) -> Bool {
         switch self {
         case .null:
-            return "null"
+            out.append(contentsOf: jsonNullBytes)
+            return true
         case .bool(let value):
-            return value ? "true" : "false"
+            out.append(contentsOf: value ? jsonTrueBytes : jsonFalseBytes)
+            return true
         case .int(let value):
-            return String(value)
+            appendInt64ASCII(value, to: &out)
+            return true
         case .double(let value):
-            return value.isFinite ? String(value) : "null"
+            if value.isFinite {
+                out.append(contentsOf: String(value).utf8)
+            } else {
+                out.append(contentsOf: jsonNullBytes)
+            }
+            return true
         case .string(let value):
-            return encodeJSONString(value)
+            appendJSONString(value, to: &out)
+            return true
         case .array(let values):
-            var parts: [String] = []
-            parts.reserveCapacity(values.count)
-            for item in values {
-                guard let encoded = item.canonicalJSONString() else {
-                    return nil
+            out.append(0x5B)
+            for index in 0..<values.count {
+                if index > 0 {
+                    out.append(0x2C)
                 }
-                parts.append(encoded)
+                if !values[index].appendCanonicalJSON(to: &out) {
+                    return false
+                }
             }
-            return "[\(parts.joined(separator: ","))]"
+            out.append(0x5D)
+            return true
         case .object(let map):
-            let sortedKeys = map.keys.sorted()
-            var parts: [String] = []
-            parts.reserveCapacity(sortedKeys.count)
-            for key in sortedKeys {
-                guard let value = map[key], let encoded = value.canonicalJSONString() else {
-                    return nil
+            out.append(0x7B)
+            let count = map.count
+            if count == 1, let pair = map.first {
+                appendJSONString(pair.key, to: &out)
+                out.append(0x3A)
+                if !pair.value.appendCanonicalJSON(to: &out) {
+                    return false
                 }
-                parts.append("\(encodeJSONString(key)):\(encoded)")
+            } else if count == 2 {
+                var iterator = map.makeIterator()
+                if let first = iterator.next(), let second = iterator.next() {
+                    let ordered = first.key <= second.key ? (first, second) : (second, first)
+                    appendJSONString(ordered.0.key, to: &out)
+                    out.append(0x3A)
+                    if !ordered.0.value.appendCanonicalJSON(to: &out) {
+                        return false
+                    }
+                    out.append(0x2C)
+                    appendJSONString(ordered.1.key, to: &out)
+                    out.append(0x3A)
+                    if !ordered.1.value.appendCanonicalJSON(to: &out) {
+                        return false
+                    }
+                }
+            } else if count > 2 {
+                let sortedKeys = map.keys.sorted()
+                for index in 0..<sortedKeys.count {
+                    let key = sortedKeys[index]
+                    guard let value = map[key] else {
+                        return false
+                    }
+                    if index > 0 {
+                        out.append(0x2C)
+                    }
+                    appendJSONString(key, to: &out)
+                    out.append(0x3A)
+                    if !value.appendCanonicalJSON(to: &out) {
+                        return false
+                    }
+                }
             }
-            return "{\(parts.joined(separator: ","))}"
+            out.append(0x7D)
+            return true
         }
     }
 }
+
+private let jsonNullBytes: [UInt8] = Array("null".utf8)
+private let jsonTrueBytes: [UInt8] = Array("true".utf8)
+private let jsonFalseBytes: [UInt8] = Array("false".utf8)
+private let lowerHexTable: [UInt8] = Array("0123456789abcdef".utf8)
 
 extension JSONValue: ExpressibleByNilLiteral {
     public init(nilLiteral: ()) {
@@ -187,37 +245,86 @@ extension JSONValue: ExpressibleByDictionaryLiteral {
     }
 }
 
+private final class ISO8601FormatterBox: @unchecked Sendable {
+    private let lock = NSLock()
+    private let formatter: ISO8601DateFormatter
+
+    init() {
+        let formatter = ISO8601DateFormatter()
+        formatter.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+        formatter.timeZone = TimeZone(secondsFromGMT: 0)
+        self.formatter = formatter
+    }
+
+    func string(from date: Date) -> String {
+        lock.lock()
+        defer { lock.unlock() }
+        return formatter.string(from: date)
+    }
+}
+
+private let sharedISO8601Formatter = ISO8601FormatterBox()
+
 func formatISO8601Date(_ date: Date) -> String {
-    let formatter = ISO8601DateFormatter()
-    formatter.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
-    formatter.timeZone = TimeZone(secondsFromGMT: 0)
-    return formatter.string(from: date)
+    sharedISO8601Formatter.string(from: date)
+}
+
+func appendJSONString(_ text: String, to out: inout [UInt8]) {
+    let utf8 = text.utf8
+    out.append(0x22)
+    var cleanStart = utf8.startIndex
+    var idx = cleanStart
+    while idx < utf8.endIndex {
+        let byte = utf8[idx]
+        if byte == 0x22 || byte == 0x5C || byte < 0x20 {
+            if cleanStart < idx {
+                out.append(contentsOf: utf8[cleanStart..<idx])
+            }
+            switch byte {
+            case 0x22:
+                out.append(0x5C)
+                out.append(0x22)
+            case 0x5C:
+                out.append(0x5C)
+                out.append(0x5C)
+            case 0x08:
+                out.append(0x5C)
+                out.append(0x62)
+            case 0x0C:
+                out.append(0x5C)
+                out.append(0x66)
+            case 0x0A:
+                out.append(0x5C)
+                out.append(0x6E)
+            case 0x0D:
+                out.append(0x5C)
+                out.append(0x72)
+            case 0x09:
+                out.append(0x5C)
+                out.append(0x74)
+            default:
+                out.append(0x5C)
+                out.append(0x75)
+                out.append(0x30)
+                out.append(0x30)
+                out.append(lowerHexTable[Int((byte >> 4) & 0x0F)])
+                out.append(lowerHexTable[Int(byte & 0x0F)])
+            }
+            idx = utf8.index(after: idx)
+            cleanStart = idx
+        } else {
+            idx = utf8.index(after: idx)
+        }
+    }
+    if cleanStart < utf8.endIndex {
+        out.append(contentsOf: utf8[cleanStart..<utf8.endIndex])
+    }
+    out.append(0x22)
 }
 
 func encodeJSONString(_ text: String) -> String {
-    var result = "\""
-    for scalar in text.unicodeScalars {
-        switch scalar.value {
-        case 0x22:
-            result.append("\\\"")
-        case 0x5C:
-            result.append("\\\\")
-        case 0x08:
-            result.append("\\b")
-        case 0x0C:
-            result.append("\\f")
-        case 0x0A:
-            result.append("\\n")
-        case 0x0D:
-            result.append("\\r")
-        case 0x09:
-            result.append("\\t")
-        case 0x00...0x1F:
-            result.append(String(format: "\\u%04x", scalar.value))
-        default:
-            result.unicodeScalars.append(scalar)
-        }
-    }
-    result.append("\"")
-    return result
+    var out: [UInt8] = []
+    out.reserveCapacity(text.utf8.count + 2)
+    appendJSONString(text, to: &out)
+    return String(decoding: out, as: UTF8.self)
 }

@@ -653,28 +653,6 @@ private fun buildLeaseBody(id: String, lease: String, delayMs: Long?, visibility
     return sb.toString()
 }
 
-internal fun appendJsonString(sb: StringBuilder, value: String) {
-    sb.append('"')
-    for (i in 0 until value.length) {
-        val c = value[i]
-        when {
-            c == '"' -> sb.append("\\\"")
-            c == '\\' -> sb.append("\\\\")
-            c == '\b' -> sb.append("\\b")
-            c == '\u000C' -> sb.append("\\f")
-            c == '\n' -> sb.append("\\n")
-            c == '\r' -> sb.append("\\r")
-            c == '\t' -> sb.append("\\t")
-            c < ' ' -> {
-                val hex = c.code.toString(16).padStart(4, '0')
-                sb.append("\\u").append(hex)
-            }
-            else -> sb.append(c)
-        }
-    }
-    sb.append('"')
-}
-
 private fun requireLease(id: String, lease: String) {
     if (id.isEmpty() || lease.isEmpty()) {
         throw queueInvalid("A queue message id and lease are required.")

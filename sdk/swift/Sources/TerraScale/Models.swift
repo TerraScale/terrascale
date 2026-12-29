@@ -46,12 +46,14 @@ public struct SortSpec: Sendable, Equatable, Codable {
     }
 
     public static func parse(_ shorthand: String) -> SortSpec {
-        let trimmed = shorthand.trimmingCharacters(in: .whitespacesAndNewlines)
-        if trimmed.hasPrefix("-") {
-            return SortSpec(field: String(trimmed.dropFirst()), direction: .desc)
-        }
-        if trimmed.hasPrefix("+") {
-            return SortSpec(field: String(trimmed.dropFirst()), direction: .asc)
+        let trimmed = trimWhitespace(shorthand)
+        if let first = trimmed.utf8.first {
+            if first == 0x2D {
+                return SortSpec(field: String(trimmed.dropFirst()), direction: .desc)
+            }
+            if first == 0x2B {
+                return SortSpec(field: String(trimmed.dropFirst()), direction: .asc)
+            }
         }
         return SortSpec(field: trimmed, direction: .asc)
     }

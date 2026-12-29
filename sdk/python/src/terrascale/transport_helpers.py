@@ -20,8 +20,8 @@ _BASE_DELAY_SECONDS = 0.1
 _MAX_DELAY_SECONDS = 2.0
 STREAM_READ_TIMEOUT_SECONDS = 60.0
 
-_HEADER_NAME_RE = re.compile(r"^[!#$%&'*+.^_`|~0-9A-Za-z-]+$")
-_BAD_HEADER_VALUE_RE = re.compile(r"[^\t\x20-\x7e\x80-\xff]")
+_HEADER_NAME_MATCH = re.compile(r"^[!#$%&'*+.^_`|~0-9A-Za-z-]+$").match
+_BAD_HEADER_VALUE_SEARCH = re.compile(r"[^\t\x20-\x7e\x80-\xff]").search
 _UNSAFE_METHODS: frozenset[str] = frozenset({"POST", "PUT", "PATCH", "DELETE"})
 _READ_ONLY_POST_SUFFIXES: tuple[str, ...] = (
     "/query",
@@ -61,7 +61,7 @@ def redirect_error(path: str, response: httpx.Response) -> TerraScaleError | Non
     return TerraScaleError("http", "redirected", message, status=response.status_code)
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class RequestOptions:
     timeout: float | None = None
     max_attempts: int | None = None
@@ -69,7 +69,7 @@ class RequestOptions:
     bypass_cache: bool = False
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class TransportConfig:
     base_url: str
     api_key: str | None = None
@@ -83,7 +83,7 @@ class TransportConfig:
     region_urls: Mapping[str, str] | None = None
 
 
-@dataclass
+@dataclass(slots=True)
 class PreparedCall:
     method: str
     path: str
@@ -113,7 +113,20 @@ def validate_base_url(base_url: str) -> str:
 
 
 def validate_header_value(value: str) -> bool:
-    return not bool(_BAD_HEADER_VALUE_RE.search(value))
+    return _BAD_HEADER_VALUE_SEARCH(value) is None
+
+
+def bearer_header(token: str | None, api_key: str | None) -> tuple[str | None, TerraScaleError | None]:
+    if token == "":
+        return None, TerraScaleError("invalid", "empty_token", "The supplied token is empty; the request was not sent.")
+    bearer = token or api_key
+    if not bearer:
+        return None, None
+    if not validate_header_value(bearer):
+        return None, TerraScaleError(
+            "invalid", "invalid_request", "The token or API key is not a valid HTTP header value; the request was not sent."
+        )
+    return f"Bearer {bearer}", None
 
 
 def normalize_headers(headers: Mapping[str, str] | None) -> dict[str, str]:
@@ -121,9 +134,9 @@ def normalize_headers(headers: Mapping[str, str] | None) -> dict[str, str]:
     if not headers:
         return out
     for raw_name, raw_value in headers.items():
-        name = str(raw_name).lower()
-        value = str(raw_value)
-        if not _HEADER_NAME_RE.match(name) or not validate_header_value(value):
+        name = raw_name.lower() if type(raw_name) is str else str(raw_name).lower()
+        value = raw_value if type(raw_value) is str else str(raw_value)
+        if _HEADER_NAME_MATCH(name) is None or _BAD_HEADER_VALUE_SEARCH(value) is not None:
             raise TerraScaleError(
                 "invalid",
                 "invalid_request",
@@ -144,16 +157,6 @@ def retry_delay_seconds(error: TerraScaleError, attempt: int) -> float | None:
 
 def is_pin_fallback_error(error: TerraScaleError) -> bool:
     return error.kind in ("network", "timeout") or (error.kind == "http" and error.status is not None and error.status >= 500)
-
-
-def is_cacheable_response(response: httpx.Response) -> bool:
-    if response.status_code != 200:
-        return False
-    etag = response.headers.get("etag")
-    if not etag:
-        return False
-    cache_control = response.headers.get("cache-control", "").lower()
-    return "no-store" not in cache_control
 
 
 def parse_json_bytes(raw: bytes, status: int) -> Any:

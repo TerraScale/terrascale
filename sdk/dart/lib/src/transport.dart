@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:convert';
 import 'dart:math' as math;
+import 'dart:typed_data';
 
 import 'package:http/http.dart' as http;
 
@@ -22,6 +23,8 @@ const int _baseRetryDelayMs = 100;
 const int _maxRetryDelayMs = 2000;
 const String bookmarkHeader = 'x-terrascale-bookmark';
 final Converter<List<int>, Object?> _utf8JsonDecoder = utf8.decoder.fuse(json.decoder);
+
+final Converter<Object?, List<int>> _jsonUtf8Encoder = JsonUtf8Encoder();
 
 final class TerraScaleTransport {
   TerraScaleTransport({
@@ -70,9 +73,14 @@ final class TerraScaleTransport {
     required this.autoBatch,
     required this.queueBatchers,
   })  : _token = token,
+        _bearerHeader = (token != null && token.isNotEmpty) ? 'Bearer $token' : null,
         _tokenSource = tokenSource,
         _exclusiveToken = exclusiveToken,
         _defaultHeaders = defaultHeaders,
+        _defaultHasAuth = defaultHeaders.isNotEmpty && hasHttpHeader(defaultHeaders, 'authorization'),
+        _defaultHasAccept = defaultHeaders.isNotEmpty && hasHttpHeader(defaultHeaders, 'accept'),
+        _defaultHasBookmark = defaultHeaders.isNotEmpty && hasHttpHeader(defaultHeaders, bookmarkHeader),
+        _defaultHasContentType = defaultHeaders.isNotEmpty && hasHttpHeader(defaultHeaders, 'content-type'),
         _timeout = timeout,
         _maxAttempts = maxAttempts,
         _bookmarks = bookmarks,
@@ -80,17 +88,19 @@ final class TerraScaleTransport {
         _forwardBookmarks = forwardBookmarks,
         _httpClient = httpClient,
         _ownsHttpClient = ownsHttpClient,
-        _random = math.Random(),
-        _hasDefaultAuth = hasHttpHeader(defaultHeaders, 'authorization'),
-        _hasDefaultAccept = hasHttpHeader(defaultHeaders, 'accept'),
-        _hasDefaultContentType = hasHttpHeader(defaultHeaders, 'content-type'),
-        _hasDefaultBookmark = hasHttpHeader(defaultHeaders, bookmarkHeader);
+        _random = math.Random();
 
   final String baseUrl;
   String? _token;
+  String? _bearerHeader;
+  bool _tokenValidated = false;
   final TokenSource? _tokenSource;
   final bool _exclusiveToken;
   final Map<String, String> _defaultHeaders;
+  final bool _defaultHasAuth;
+  final bool _defaultHasAccept;
+  final bool _defaultHasBookmark;
+  final bool _defaultHasContentType;
   final Duration? _timeout;
   final int _maxAttempts;
   final BookmarkState _bookmarks;
@@ -99,10 +109,6 @@ final class TerraScaleTransport {
   final http.Client _httpClient;
   final bool _ownsHttpClient;
   final math.Random _random;
-  final bool _hasDefaultAuth;
-  final bool _hasDefaultAccept;
-  final bool _hasDefaultContentType;
-  final bool _hasDefaultBookmark;
   final bool autoBatch;
   final QueueAutoBatcherRegistry queueBatchers;
   int _sessionRevision = 1;
@@ -128,6 +134,8 @@ final class TerraScaleTransport {
       _bookmarks.clear();
     }
     _token = value;
+    _bearerHeader = (value != null && value.isNotEmpty) ? 'Bearer $value' : null;
+    _tokenValidated = false;
     if (changed && !_sessionChanges.isClosed) {
       _sessionChanges.add(null);
     }
@@ -156,7 +164,8 @@ final class TerraScaleTransport {
     final validated = validateAndCopyHeaders(headers);
     final merged = <String, String>{..._defaultHeaders};
     for (final entry in validated.entries) {
-      merged.removeWhere((key, _) => key.toLowerCase() == entry.key.toLowerCase());
+      final lower = entry.key.toLowerCase();
+      merged.removeWhere((key, _) => key.toLowerCase() == lower);
       merged[entry.key] = entry.value;
     }
     return TerraScaleTransport._internal(
@@ -202,10 +211,14 @@ final class TerraScaleTransport {
     required Object jsonBody,
     RequestOptions? options,
   }) async {
-    final requestHeaders = mergeHttpHeaders(_defaultHeaders, options?.headers);
-    final hasAuthOverride = hasHttpHeader(requestHeaders, 'authorization');
-    final hasBookmarkHeader = hasHttpHeader(requestHeaders, bookmarkHeader);
-    final encodedBody = _encodeJsonBody(jsonBody);
+    final extraHeaders = options?.headers;
+    final hasExtra = extraHeaders != null && extraHeaders.isNotEmpty;
+    final requestHeaders = hasExtra ? mergeHttpHeaders(_defaultHeaders, extraHeaders) : _defaultHeaders;
+    final hasAuthOverride = hasExtra ? hasHttpHeader(requestHeaders, 'authorization') : _defaultHasAuth;
+    final hasAccept = hasExtra ? hasHttpHeader(requestHeaders, 'accept') : _defaultHasAccept;
+    final hasBookmarkHeader = hasExtra ? hasHttpHeader(requestHeaders, bookmarkHeader) : _defaultHasBookmark;
+    final hasContentType = hasExtra ? hasHttpHeader(requestHeaders, 'content-type') : _defaultHasContentType;
+    final bodyBytes = _encodeJsonBodyBytes(jsonBody);
     final scope = bookmarkScope(path);
     final uri = Uri.parse(buildRequestUrl(baseUrl, path, null));
     final timeout = options?.timeout ?? _timeout;
@@ -222,7 +235,7 @@ final class TerraScaleTransport {
         );
       }
       final resolvedAuth = await _resolveToken(renewedToken: renewedToken);
-      if (resolvedAuth.token != null && !isValidHeaderValue(resolvedAuth.token!)) {
+      if (resolvedAuth.token != null && !resolvedAuth.prevalidated && !isValidHeaderValue(resolvedAuth.token!)) {
         throw TerraScaleError(
           kind: resolvedAuth.fromProvider ? TerraScaleErrorKind.network : TerraScaleErrorKind.invalid,
           code: resolvedAuth.fromProvider ? 'token_unavailable' : 'invalid_request',
@@ -231,22 +244,26 @@ final class TerraScaleTransport {
               : 'The supplied token is not a valid HTTP header value; the request was not sent.',
         );
       }
-      final headers = <String, String>{...requestHeaders};
-      headers.removeWhere((key, _) => key.toLowerCase() == 'accept');
-      headers['accept'] = 'text/event-stream';
-      if (!hasHttpHeader(headers, 'content-type')) {
-        headers['content-type'] = 'application/json';
+      final request = http.Request('POST', uri);
+      final reqHeaders = request.headers;
+      if (requestHeaders.isNotEmpty) {
+        reqHeaders.addAll(requestHeaders);
+      }
+      if (hasAccept) {
+        reqHeaders.removeWhere((key, _) => key.toLowerCase() == 'accept');
+      }
+      reqHeaders['accept'] = 'text/event-stream';
+      if (!hasContentType) {
+        reqHeaders['content-type'] = 'application/json';
       }
       if (!hasAuthOverride && resolvedAuth.token != null) {
-        headers['authorization'] = 'Bearer ${resolvedAuth.token}';
+        reqHeaders['authorization'] = resolvedAuth.bearer ?? 'Bearer ${resolvedAuth.token}';
       }
       final currentBookmark = _bookmarks.forScope(scope);
       if (_forwardBookmarks && !hasBookmarkHeader && currentBookmark != null) {
-        headers[bookmarkHeader] = currentBookmark;
+        reqHeaders[bookmarkHeader] = currentBookmark;
       }
-      final request = http.Request('POST', uri);
-      request.headers.addAll(headers);
-      request.bodyBytes = utf8.encode(encodedBody);
+      request.bodyBytes = bodyBytes;
 
       final http.StreamedResponse response;
       try {
@@ -405,16 +422,16 @@ final class TerraScaleTransport {
     int? expectedRevision,
   }) async {
     final extraHeaders = options?.headers;
-    final hasExtraHeaders = extraHeaders != null && extraHeaders.isNotEmpty;
-    final requestHeaders = hasExtraHeaders ? mergeHttpHeaders(_defaultHeaders, extraHeaders) : _defaultHeaders;
-    final hasAuthOverride = hasExtraHeaders ? hasHttpHeader(requestHeaders, 'authorization') : _hasDefaultAuth;
-    final hasAccept = hasExtraHeaders ? hasHttpHeader(requestHeaders, 'accept') : _hasDefaultAccept;
-    final hasContentType = hasExtraHeaders ? hasHttpHeader(requestHeaders, 'content-type') : _hasDefaultContentType;
-    final hasBookmarkHeader = hasExtraHeaders ? hasHttpHeader(requestHeaders, bookmarkHeader) : _hasDefaultBookmark;
+    final hasExtra = extraHeaders != null && extraHeaders.isNotEmpty;
+    final requestHeaders = hasExtra ? mergeHttpHeaders(_defaultHeaders, extraHeaders) : _defaultHeaders;
+    final hasAuthOverride = hasExtra ? hasHttpHeader(requestHeaders, 'authorization') : _defaultHasAuth;
+    final hasAccept = hasExtra ? hasHttpHeader(requestHeaders, 'accept') : _defaultHasAccept;
+    final hasBookmarkHeader = hasExtra ? hasHttpHeader(requestHeaders, bookmarkHeader) : _defaultHasBookmark;
+    final hasContentType = hasExtra ? hasHttpHeader(requestHeaders, 'content-type') : _defaultHasContentType;
     final bodyBytes = rawBodyBytes ??
-        ((encodedJsonBody ?? (jsonBody == null ? null : _encodeJsonBody(jsonBody))) == null
-            ? null
-            : utf8.encode(encodedJsonBody ?? _encodeJsonBody(jsonBody!)));
+        (encodedJsonBody != null
+            ? utf8.encode(encodedJsonBody)
+            : jsonBody == null ? null : _encodeJsonBodyBytes(jsonBody));
     final isIdempotent = idempotent ?? (method == 'GET' || method == 'HEAD');
     final scope = bookmarkScope(path);
     final inferredProject = isInferredProjectPath(path);
@@ -423,6 +440,9 @@ final class TerraScaleTransport {
     final timeout = options?.timeout ?? _timeout;
     final stopwatch = timeout == null || timeout <= Duration.zero ? null : (Stopwatch()..start());
     final startRevision = expectedRevision ?? _sessionRevision;
+    final followRedirects = !isWrite(method, path);
+    final querySuffix = (query == null || query.isEmpty) ? '' : encodeQueryString(query);
+    Uri? cachedBaseUri = query == null || query.isEmpty ? prebuiltUri : null;
 
     var edgeTokenFailed = false;
     var refreshed = false;
@@ -437,7 +457,7 @@ final class TerraScaleTransport {
         );
       }
       final resolvedAuth = await _resolveToken(renewedToken: renewedToken);
-      if (resolvedAuth.token != null && !isValidHeaderValue(resolvedAuth.token!)) {
+      if (resolvedAuth.token != null && !resolvedAuth.prevalidated && !isValidHeaderValue(resolvedAuth.token!)) {
         throw TerraScaleError(
           kind: resolvedAuth.fromProvider ? TerraScaleErrorKind.network : TerraScaleErrorKind.invalid,
           code: resolvedAuth.fromProvider ? 'token_unavailable' : 'invalid_request',
@@ -460,32 +480,41 @@ final class TerraScaleTransport {
           }
         }
       }
-      final uri = (prebuiltUri != null && attemptPath == path && (query == null || query.isEmpty))
-          ? prebuiltUri
-          : Uri.parse(buildRequestUrl(baseUrl, attemptPath, query));
+      final Uri uri;
+      if (identical(attemptPath, path)) {
+        uri = cachedBaseUri ??= Uri.parse('$baseUrl$path$querySuffix');
+      } else {
+        uri = Uri.parse('$baseUrl$attemptPath$querySuffix');
+      }
       final remaining = _remainingTimeout(stopwatch, timeout);
-      final headers = <String, String>{...requestHeaders};
+      final request = http.Request(method, uri)..followRedirects = followRedirects;
+      final reqHeaders = request.headers;
+      if (requestHeaders.isNotEmpty) {
+        reqHeaders.addAll(requestHeaders);
+      }
       if (!hasAccept) {
-        headers['accept'] = 'application/json';
+        reqHeaders['accept'] = 'application/json';
       }
       if (bodyBytes != null && !hasContentType) {
-        headers['content-type'] = 'application/json';
+        reqHeaders['content-type'] = 'application/json';
       }
-      final bearer = usedEdgeToken ?? resolvedAuth.token;
-      if (!hasAuthOverride && bearer != null) {
-        headers['authorization'] = 'Bearer $bearer';
+      if (!hasAuthOverride) {
+        if (usedEdgeToken != null) {
+          reqHeaders['authorization'] = 'Bearer $usedEdgeToken';
+        } else if (resolvedAuth.token != null) {
+          reqHeaders['authorization'] = resolvedAuth.bearer ?? 'Bearer ${resolvedAuth.token}';
+        }
       }
       if (currentBookmark != null) {
-        headers[bookmarkHeader] = currentBookmark;
+        reqHeaders[bookmarkHeader] = currentBookmark;
+      }
+      if (bodyBytes != null) {
+        request.bodyBytes = bodyBytes;
       }
 
       try {
         final response = await _sendOnce(
-          method: method,
-          uri: uri,
-          followRedirects: !isWrite(method, path),
-          headers: headers,
-          bodyBytes: bodyBytes,
+          request: request,
           remaining: remaining,
           configuredTimeout: timeout,
         );
@@ -577,28 +606,34 @@ final class TerraScaleTransport {
 
   Future<_ResolvedToken> _resolveToken({required String? renewedToken}) async {
     if (renewedToken != null) {
-      return _ResolvedToken(token: renewedToken, fromProvider: true);
+      return _ResolvedToken(token: renewedToken, bearer: null, fromProvider: true, prevalidated: false);
     }
     final staticToken = _token;
-    if (_exclusiveToken) {
-      if (staticToken == null || staticToken.isEmpty) {
+    if (staticToken == null || staticToken.isEmpty) {
+      if (_exclusiveToken) {
         throw TerraScaleError(
           kind: TerraScaleErrorKind.invalid,
           code: 'empty_token',
           message: 'The supplied token is empty; the request was not sent.',
         );
       }
-      return _ResolvedToken(token: staticToken, fromProvider: false);
+      final source = _tokenSource;
+      if (source != null) {
+        return _ResolvedToken(token: await source.get(), bearer: null, fromProvider: true, prevalidated: false);
+      }
+      return const _ResolvedToken(token: null, bearer: null, fromProvider: false, prevalidated: true);
     }
-    if (staticToken != null && staticToken.isNotEmpty) {
-      return _ResolvedToken(token: staticToken, fromProvider: false);
+    if (!_tokenValidated) {
+      if (!isValidHeaderValue(staticToken)) {
+        throw TerraScaleError(
+          kind: TerraScaleErrorKind.invalid,
+          code: 'invalid_request',
+          message: 'The supplied token is not a valid HTTP header value; the request was not sent.',
+        );
+      }
+      _tokenValidated = true;
     }
-    final source = _tokenSource;
-    if (source != null) {
-      final provided = await source.get();
-      return _ResolvedToken(token: provided, fromProvider: true);
-    }
-    return const _ResolvedToken(token: null, fromProvider: false);
+    return _ResolvedToken(token: staticToken, bearer: _bearerHeader, fromProvider: false, prevalidated: true);
   }
 
   Duration? _remainingTimeout(Stopwatch? stopwatch, Duration? configuredTimeout) {
@@ -619,59 +654,39 @@ final class TerraScaleTransport {
   }
 
   Future<http.Response> _sendOnce({
-    required String method,
-    required Uri uri,
-    required bool followRedirects,
-    required Map<String, String> headers,
-    required List<int>? bodyBytes,
+    required http.Request request,
     required Duration? remaining,
     required Duration? configuredTimeout,
   }) async {
-    final request = http.Request(method, uri)..followRedirects = followRedirects;
-    request.headers.addAll(headers);
-    if (bodyBytes != null) {
-      request.bodyBytes = bodyBytes;
-    }
     Future<http.Response> execute() async {
       final streamed = await _httpClient.send(request);
       return http.Response.fromStream(streamed);
     }
 
     try {
-      if (remaining == null) {
-        return await execute();
-      }
-      return await execute().timeout(remaining);
+      return remaining == null ? await execute() : await execute().timeout(remaining);
     } on TimeoutException catch (cause) {
       final ms = configuredTimeout?.inMilliseconds ?? remaining?.inMilliseconds ?? 0;
-      throw TerraScaleError(
-        kind: TerraScaleErrorKind.timeout,
-        code: 'timeout',
-        message: 'Request timed out after ${ms}ms.',
-        cause: cause,
-      );
+      throw TerraScaleError(kind: TerraScaleErrorKind.timeout, code: 'timeout', message: 'Request timed out after ${ms}ms.', cause: cause);
     } on http.ClientException catch (cause) {
-      throw TerraScaleError(
-        kind: TerraScaleErrorKind.network,
-        code: 'network_error',
-        message: 'Network request failed: ${cause.message}',
-        cause: cause,
-      );
+      throw TerraScaleError(kind: TerraScaleErrorKind.network, code: 'network_error', message: 'Network request failed: ${cause.message}', cause: cause);
+    } on TerraScaleError {
+      rethrow;
     } catch (cause) {
-      if (cause is TerraScaleError) {
-        rethrow;
-      }
-      throw TerraScaleError(
-        kind: TerraScaleErrorKind.network,
-        code: 'network_error',
-        message: 'Network request failed: $cause',
-        cause: cause,
-      );
+      throw TerraScaleError(kind: TerraScaleErrorKind.network, code: 'network_error', message: 'Network request failed: $cause', cause: cause);
     }
   }
 
-  Object? _parseJsonBytes(List<int> bytes, int status) {
-    if (bytes.isEmpty) {
+  Object? _parseJsonBytes(Uint8List bytes, int status) {
+    var hasNonWhitespace = false;
+    for (var i = 0; i < bytes.length; i++) {
+      final b = bytes[i];
+      if (b != 0x20 && b != 0x09 && b != 0x0A && b != 0x0D) {
+        hasNonWhitespace = true;
+        break;
+      }
+    }
+    if (!hasNonWhitespace) {
       throw TerraScaleError(
         kind: TerraScaleErrorKind.parse,
         code: 'empty_response',
@@ -701,9 +716,10 @@ final class TerraScaleTransport {
     }
   }
 
-  String _encodeJsonBody(Object body) {
+  Uint8List _encodeJsonBodyBytes(Object body) {
     try {
-      return jsonEncode(body);
+      final encoded = _jsonUtf8Encoder.convert(body);
+      return encoded is Uint8List ? encoded : Uint8List.fromList(encoded);
     } catch (cause) {
       throw TerraScaleError(
         kind: TerraScaleErrorKind.invalid,
@@ -753,10 +769,17 @@ final class TerraScaleTransport {
 }
 
 final class _ResolvedToken {
-  const _ResolvedToken({required this.token, required this.fromProvider});
+  const _ResolvedToken({
+    required this.token,
+    required this.bearer,
+    required this.fromProvider,
+    required this.prevalidated,
+  });
 
   final String? token;
+  final String? bearer;
   final bool fromProvider;
+  final bool prevalidated;
 }
 
 final class _RetryVerdict {

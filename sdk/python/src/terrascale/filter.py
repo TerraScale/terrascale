@@ -104,9 +104,35 @@ _SHORTHAND_OPERATORS: dict[str, str] = {
 }
 
 
+_SIMPLE_COMPARISON_WIRE: dict[str, str] = {
+    "eq": "Eq",
+    "neq": "Neq",
+    "gt": "Gt",
+    "gte": "Gte",
+    "lt": "Lt",
+    "lte": "Lte",
+    "contains": "Contains",
+    "icontains": "IContains",
+    "iContains": "IContains",
+    "startswith": "StartsWith",
+    "startsWith": "StartsWith",
+    "endswith": "EndsWith",
+    "endsWith": "EndsWith",
+    "arraycontains": "ArrayContains",
+    "arrayContains": "ArrayContains",
+}
+
+
 def to_filter_value(value: Any) -> Any:
     if value is None:
         return None
+    t = type(value)
+    if t is str or t is int or t is float or t is bool:
+        return value
+    if t is list or t is tuple:
+        return [to_filter_value(item) for item in value]
+    if t is dict:
+        return {k: to_filter_value(v) for k, v in value.items()}
     if isinstance(value, datetime):
         if value.tzinfo is None:
             return value.replace(tzinfo=timezone.utc).isoformat().replace("+00:00", "Z")
@@ -161,13 +187,24 @@ def _groups(op: str, fields: Sequence[str], groups: Sequence[Sequence[Any]]) -> 
 
 
 def comparison(field: str, op: str, value: Any = None) -> dict[str, Any]:
+    simple = _SIMPLE_COMPARISON_WIRE.get(op)
+    if simple is not None:
+        if value is None:
+            return {"op": simple, "field": field, "value": None}
+        t = type(value)
+        if t is str or t is int or t is float or t is bool:
+            return {"op": simple, "field": field, "value": value}
+        return {"op": simple, "field": field, "value": to_filter_value(value)}
     norm = op.lower()
     wire = FILTER_OPERATOR_TO_WIRE.get(norm, op)
-    if norm in ("in", "notin"):
-        if isinstance(value, (list, tuple)):
+    if norm == "in" or norm == "notin":
+        t = type(value)
+        if t is list or t is tuple:
             items = [to_filter_value(item) for item in value]
         elif value is None:
             items = []
+        elif isinstance(value, (list, tuple)):
+            items = [to_filter_value(item) for item in value]
         else:
             items = [to_filter_value(value)]
         return {"op": wire, "field": field, "value": items}
@@ -185,8 +222,11 @@ def comparison(field: str, op: str, value: Any = None) -> dict[str, Any]:
 def combine(op: str, left: dict[str, Any] | None, right: dict[str, Any]) -> dict[str, Any]:
     if left is None:
         return right
-    if left.get("op") == op and isinstance(left.get("children"), list):
-        return {"op": op, "children": [*left["children"], right]}
+    children = left.get("children")
+    if left.get("op") == op and type(children) is list:
+        merged = list(children)
+        merged.append(right)
+        return {"op": op, "children": merged}
     return {"op": op, "children": [left, right]}
 
 
@@ -318,18 +358,40 @@ class Filter:
 
 
 def is_canonical_filter(value: Any) -> bool:
-    if not isinstance(value, Mapping):
+    if type(value) is not dict and not isinstance(value, Mapping):
         return False
+    op_val = value.get("op")
+    if op_val is None and "Op" not in value:
+        has_op = False
+        for key in value:
+            if type(key) is not str:
+                return False
+            lower = key.lower()
+            if lower not in _CANONICAL_KEYS:
+                return False
+            if lower == "op":
+                op = value[key]
+                if type(op) is not str or op.lower() not in _WIRE_OPERATORS_LOWER:
+                    return False
+                has_op = True
+        return has_op
+    if type(op_val) is str and op_val.lower() in _WIRE_OPERATORS_LOWER:
+        for key in value:
+            if type(key) is not str:
+                return False
+            if key not in _CANONICAL_KEYS and key.lower() not in _CANONICAL_KEYS:
+                return False
+        return True
     has_op = False
     for key in value:
-        if not isinstance(key, str):
+        if type(key) is not str:
             return False
         lower = key.lower()
         if lower not in _CANONICAL_KEYS:
             return False
         if lower == "op":
             op = value[key]
-            if not isinstance(op, str) or op.lower() not in _WIRE_OPERATORS_LOWER:
+            if type(op) is not str or op.lower() not in _WIRE_OPERATORS_LOWER:
                 return False
             has_op = True
     return has_op
@@ -390,28 +452,33 @@ def _compile_logical(key: str, value: Any) -> dict[str, Any]:
 
 
 def _compile_entry(key: str, value: Any) -> dict[str, Any]:
-    if key.startswith("$"):
+    if key and key[0] == "$":
         return _compile_logical(key, value)
-    if key.strip() == "" or isinstance(value, list):
+    vt = type(value)
+    if vt is str or vt is int or vt is float or vt is bool or value is None:
+        if key.strip() == "":
+            return {key: value}
+        return {"op": "Eq", "field": key, "value": value}
+    if key.strip() == "" or vt is list or isinstance(value, list):
         return {key: _normalize(value)}
-    if isinstance(value, Mapping):
-        entries = list(value.items())
-        if not entries:
+    if vt is dict or isinstance(value, Mapping):
+        n = len(value)
+        if n == 0:
             return {key: {}}
-        if len(entries) == 1:
-            op_key, operand = entries[0]
-            return _compile_operator(key, str(op_key), operand)
-        return {"op": "And", "children": [_compile_operator(key, str(op_key), operand) for op_key, operand in entries]}
+        if n == 1:
+            op_key, operand = next(iter(value.items()))
+            return _compile_operator(key, op_key if type(op_key) is str else str(op_key), operand)
+        return {"op": "And", "children": [_compile_operator(key, k if type(k) is str else str(k), v) for k, v in value.items()]}
     return {"op": "Eq", "field": key, "value": to_filter_value(value)}
 
 
 def resolve_filter(where: Mapping[str, Any]) -> dict[str, Any]:
-    if not isinstance(where, Mapping):
+    if type(where) is not dict and not isinstance(where, Mapping):
         return where
     if is_canonical_filter(where):
-        return {str(k): to_filter_value(v) for k, v in where.items()}
-    entries = list(where.items())
-    if len(entries) == 1:
-        key, value = entries[0]
-        return _compile_entry(str(key), value)
-    return {"op": "And", "children": [_compile_entry(str(k), v) for k, v in entries]}
+        return {k if type(k) is str else str(k): to_filter_value(v) for k, v in where.items()}
+    n = len(where)
+    if n == 1:
+        key, value = next(iter(where.items()))
+        return _compile_entry(key if type(key) is str else str(key), value)
+    return {"op": "And", "children": [_compile_entry(k if type(k) is str else str(k), v) for k, v in where.items()]}

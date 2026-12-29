@@ -15,8 +15,8 @@ import kotlinx.coroutines.withContext
 import kotlinx.serialization.KSerializer
 import kotlinx.serialization.SerializationException
 import kotlinx.serialization.builtins.ListSerializer
+import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
-import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
@@ -55,7 +55,18 @@ private class LiveOpened(val stream: StreamingHttpResponse) : LiveAttempt
 
 private class LiveReconnect(val error: TerraScaleError, val delayMs: Long?) : LiveAttempt
 
-private class SseEvent(val name: String, val data: String)
+private fun buildLiveRequestBody(collection: String, request: QueryRequest): String {
+    val sb = StringBuilder(160)
+    sb.append("{\"snapshots\":true,\"queries\":{\"watch\":{\"collection\":")
+    appendJsonString(sb, collection)
+    val reqJson = request.toJsonString()
+    if (reqJson.length > 2) {
+        sb.append(',')
+        sb.append(reqJson, 1, reqJson.length - 1)
+    }
+    sb.append("}}}")
+    return sb.toString()
+}
 
 internal fun <T> liveQueryFlow(
     transport: TerraScaleTransport,
@@ -66,15 +77,7 @@ internal fun <T> liveQueryFlow(
     itemSerializer: KSerializer<StoredDocument<T>>,
 ): Flow<LiveSnapshot<T>> {
     val settings = options ?: WatchOptions()
-    val entries = LinkedHashMap<String, JsonElement>()
-    entries["collection"] = JsonPrimitive(collection)
-    entries.putAll(request.toJsonObject())
-    val body = JsonObject(
-        mapOf(
-            "snapshots" to JsonPrimitive(true),
-            "queries" to JsonObject(mapOf(LIVE_QUERY_NAME to JsonObject(entries))),
-        ),
-    ).toString()
+    val body = buildLiveRequestBody(collection, request)
     val listSerializer = ListSerializer(itemSerializer)
     return flow {
         val startRevision = transport.sessionRevision
@@ -108,7 +111,14 @@ internal fun <T> liveQueryFlow(
             }
             val end = when (attempt) {
                 is LiveReconnect -> attempt
-                is LiveOpened -> pumpStream(attempt.stream, transport, startRevision, settings, listSerializer) { failures = 0 }
+                is LiveOpened -> pumpStream(
+                    stream = attempt.stream,
+                    transport = transport,
+                    startRevision = startRevision,
+                    settings = settings,
+                    listSerializer = listSerializer,
+                    onSnapshot = { failures = 0 },
+                )
             }
             if (transport.sessionRevision != startRevision) {
                 throw sessionChangedLiveError()
@@ -162,7 +172,8 @@ private suspend fun <T> FlowCollector<LiveSnapshot<T>>.readEvents(
     listSerializer: KSerializer<List<StoredDocument<T>>>,
     onSnapshot: () -> Unit,
 ): LiveReconnect {
-    val contentType = stream.headers["content-type"]?.substringBefore(';')?.trim()?.lowercase(Locale.ROOT)
+    val rawContentType = stream.headers["content-type"]
+    val contentType = rawContentType?.substringBefore(';')?.trim()?.lowercase(Locale.ROOT)
     if (contentType != "text/event-stream") {
         throw TerraScaleError(
             kind = TerraScaleErrorKind.PARSE,
@@ -171,52 +182,113 @@ private suspend fun <T> FlowCollector<LiveSnapshot<T>>.readEvents(
             status = stream.statusCode,
         )
     }
-    val reader = SseReader(stream, settings.maxEventBytes)
+    val okioSource = (stream as? OkHttpStreamingResponse)?.okioSource()
+    val byteReader = if (okioSource != null) SseByteReader(okioSource, settings.maxEventBytes) else null
+    val lineReader = if (byteReader == null) SseLineReader(stream, settings.maxEventBytes) else null
+    var prevSnapshot: LiveSnapshot<T>? = null
+    var prevRawBytes: ByteArray? = null
+    var prevRawLen = 0
+    var prevRawText: String? = null
+    val json = transport.json
+
     while (true) {
-        val event = try {
-            withContext(Dispatchers.IO) { reader.next() }
+        val eventKind: Int
+        var dataText: String? = null
+        var retryMs: Long? = null
+        var isByteDuplicate = false
+        try {
+            if (byteReader != null) {
+                while (true) {
+                    val result = byteReader.tryNextEvent()
+                    if (result == SSE_NEED_MORE) {
+                        val filled = withContext(Dispatchers.IO) { byteReader.fill() }
+                        if (!filled) {
+                            byteReader.finishAtEof()
+                        }
+                        continue
+                    }
+                    eventKind = result
+                    break
+                }
+                if (eventKind == SSE_EOF) {
+                    checkRevision(transport, startRevision)
+                    return streamEndedReconnect()
+                }
+                retryMs = byteReader.retryMs
+                if (eventKind == EVENT_LIVE) {
+                    val len = byteReader.dataLen
+                    val buf = byteReader.dataBuf
+                    val prev = prevRawBytes
+                    if (prevSnapshot != null && prev != null && len == prevRawLen && equalsBytes(buf, prev, len)) {
+                        isByteDuplicate = true
+                    } else {
+                        if (prev == null || prev.size < len) {
+                            prevRawBytes = buf.copyOf(len)
+                        } else {
+                            System.arraycopy(buf, 0, prev, 0, len)
+                        }
+                        prevRawLen = len
+                        dataText = String(buf, 0, len, StandardCharsets.UTF_8)
+                    }
+                } else if (eventKind != EVENT_OTHER) {
+                    dataText = String(byteReader.dataBuf, 0, byteReader.dataLen, StandardCharsets.UTF_8)
+                }
+            } else {
+                val lr = lineReader!!
+                val kind = withContext(Dispatchers.IO) { lr.next() }
+                if (kind == SSE_EOF) {
+                    checkRevision(transport, startRevision)
+                    return streamEndedReconnect()
+                }
+                eventKind = kind
+                retryMs = lr.retryMs
+                dataText = lr.lastData
+            }
         } catch (ce: CancellationException) {
             throw ce
         } catch (error: TerraScaleError) {
             throw error
         } catch (cause: Throwable) {
             currentCoroutineContext().ensureActive()
-            if (transport.sessionRevision != startRevision) {
-                throw sessionChangedLiveError()
-            }
+            checkRevision(transport, startRevision)
             return LiveReconnect(streamFailure(cause, settings.idleTimeoutMs), null)
         }
-        if (transport.sessionRevision != startRevision) {
-            throw sessionChangedLiveError()
-        }
-        if (event == null) {
-            return LiveReconnect(
-                TerraScaleError(
-                    kind = TerraScaleErrorKind.NETWORK,
-                    code = "stream_ended",
-                    message = "The live stream ended.",
-                    retryable = true,
-                ),
-                null,
-            )
-        }
-        when (event.name) {
-            "live" -> {
-                val snapshot = decodeLiveFrame(event.data, transport, listSerializer)
-                if (snapshot != null) {
+
+        checkRevision(transport, startRevision)
+
+        when (eventKind) {
+            EVENT_LIVE -> {
+                if (isByteDuplicate && prevSnapshot != null) {
                     onSnapshot()
-                    emit(snapshot)
+                    emit(prevSnapshot)
+                } else {
+                    val text = dataText!!
+                    if (byteReader == null && prevSnapshot != null && text == prevRawText) {
+                        onSnapshot()
+                        emit(prevSnapshot)
+                    } else {
+                        val decoded = decodeLiveFrameFast(text, json, listSerializer)
+                        if (decoded != null) {
+                            val snapshot = reuseUnchangedRows(prevSnapshot, decoded)
+                            prevSnapshot = snapshot
+                            if (byteReader == null) {
+                                prevRawText = text
+                            }
+                            onSnapshot()
+                            emit(snapshot)
+                        }
+                    }
                 }
             }
-            "error" -> {
-                val wireError = liveWireError(event.data)
+            EVENT_ERROR -> {
+                val wireError = liveWireError(dataText!!)
                 if (wireError.isRetryable) {
-                    return LiveReconnect(wireError, clampReconnectDelayMs(reader.retryMs, settings))
+                    return LiveReconnect(wireError, clampReconnectDelayMs(retryMs, settings))
                 }
                 throw wireError
             }
-            "revoked" -> {
-                val reason = wireReason(event.data, "revoked")
+            EVENT_REVOKED -> {
+                val reason = wireReason(dataText!!, "revoked")
                 throw TerraScaleError(
                     kind = TerraScaleErrorKind.HTTP,
                     code = reason,
@@ -224,8 +296,8 @@ private suspend fun <T> FlowCollector<LiveSnapshot<T>>.readEvents(
                     status = 401,
                 )
             }
-            "closed" -> {
-                val reason = wireReason(event.data, "closed")
+            EVENT_CLOSED -> {
+                val reason = wireReason(dataText!!, "closed")
                 throw TerraScaleError(
                     kind = TerraScaleErrorKind.HTTP,
                     code = reason,
@@ -233,8 +305,8 @@ private suspend fun <T> FlowCollector<LiveSnapshot<T>>.readEvents(
                     status = 404,
                 )
             }
-            "shutdown" -> {
-                val reason = wireReason(event.data, "shutdown")
+            EVENT_SHUTDOWN -> {
+                val reason = wireReason(dataText!!, "shutdown")
                 return LiveReconnect(
                     TerraScaleError(
                         kind = TerraScaleErrorKind.NETWORK,
@@ -242,7 +314,7 @@ private suspend fun <T> FlowCollector<LiveSnapshot<T>>.readEvents(
                         message = "The server is shutting down ($reason).",
                         retryable = true,
                     ),
-                    clampReconnectDelayMs(reader.retryMs ?: LIVE_SHUTDOWN_RETRY_MS, settings),
+                    clampReconnectDelayMs(retryMs ?: LIVE_SHUTDOWN_RETRY_MS, settings),
                 )
             }
             else -> Unit
@@ -250,66 +322,247 @@ private suspend fun <T> FlowCollector<LiveSnapshot<T>>.readEvents(
     }
 }
 
-private class SseReader(private val stream: StreamingHttpResponse, maxEventBytes: Int) {
-    private val maxEventBytes: Int = maxEventBytes.coerceAtLeast(1)
-    var retryMs: Long? = null
-        private set
-
-    fun next(): SseEvent? {
-        var name: String? = null
-        val data = StringBuilder()
-        var hasData = false
-        var dataBytes = 0
-        while (true) {
-            val remaining = (maxEventBytes - dataBytes).coerceAtLeast(1)
-            val lineLimit = if (remaining > Int.MAX_VALUE - 64) Int.MAX_VALUE else remaining + 64
-            val line = stream.readLine(lineLimit) ?: return null
-            if (line.isEmpty()) {
-                if (hasData) {
-                    return SseEvent(name ?: "message", data.toString())
-                }
-                name = null
-                dataBytes = 0
-                continue
-            }
-            if (line.startsWith(":")) {
-                continue
-            }
-            val colon = line.indexOf(':')
-            val field = if (colon < 0) line else line.substring(0, colon)
-            var value = if (colon < 0) "" else line.substring(colon + 1)
-            if (value.startsWith(" ")) {
-                value = value.substring(1)
-            }
-            when (field) {
-                "event" -> name = value
-                "data" -> {
-                    val lineBytes = value.toByteArray(StandardCharsets.UTF_8).size
-                    val nextBytes = dataBytes + lineBytes + (if (hasData) 1 else 0)
-                    if (nextBytes > maxEventBytes) {
-                        throw TerraScaleError(
-                            kind = TerraScaleErrorKind.PARSE,
-                            code = "event_too_large",
-                            message = "A live event exceeded WatchOptions.maxEventBytes ($maxEventBytes).",
-                        )
-                    }
-                    if (hasData) {
-                        data.append('\n')
-                    }
-                    data.append(value)
-                    dataBytes = nextBytes
-                    hasData = true
-                }
-                "retry" -> value.toLongOrNull()?.takeIf { it >= 0L }?.let { retryMs = it }
-                else -> Unit
-            }
-        }
+private fun checkRevision(transport: TerraScaleTransport, startRevision: Long) {
+    if (transport.sessionRevision != startRevision) {
+        throw sessionChangedLiveError()
     }
 }
 
-private fun <T> decodeLiveFrame(
+private fun streamEndedReconnect(): LiveReconnect = LiveReconnect(
+    TerraScaleError(
+        kind = TerraScaleErrorKind.NETWORK,
+        code = "stream_ended",
+        message = "The live stream ended.",
+        retryable = true,
+    ),
+    null,
+)
+
+private fun <T> reuseUnchangedRows(prev: LiveSnapshot<T>?, next: LiveSnapshot<T>): LiveSnapshot<T> {
+    if (prev == null || prev.items.isEmpty() || next.items.isEmpty()) {
+        return next
+    }
+    val prevItems = prev.items
+    val nextItems = next.items
+    val prevSize = prevItems.size
+    val nextSize = nextItems.size
+    var reused: ArrayList<StoredDocument<T>>? = null
+    var allSame = prevSize == nextSize && prev.total == next.total
+    var i = 0
+    while (i < nextSize) {
+        val item = nextItems[i]
+        if (i < prevSize) {
+            val old = prevItems[i]
+            if (old.id == item.id && old.updatedAt == item.updatedAt && old.createdAt == item.createdAt && old.data == item.data) {
+                if (reused == null) {
+                    reused = ArrayList(nextSize)
+                    var j = 0
+                    while (j < i) {
+                        reused.add(nextItems[j])
+                        j++
+                    }
+                }
+                reused.add(old)
+                i++
+                continue
+            }
+        }
+        allSame = false
+        reused?.add(item)
+        i++
+    }
+    if (allSame) {
+        return prev
+    }
+    return if (reused != null) LiveSnapshot(items = reused, total = next.total) else next
+}
+
+private fun <T> decodeLiveFrameFast(
     data: String,
-    transport: TerraScaleTransport,
+    json: Json,
+    listSerializer: KSerializer<List<StoredDocument<T>>>,
+): LiveSnapshot<T>? {
+    return try {
+        val len = data.length
+        var i = skipWs(data, 0, len)
+        if (i >= len || data[i] != '{') {
+            return decodeLiveFrameFallback(data, json, listSerializer)
+        }
+        i = skipWs(data, i + 1, len)
+        if (i + 3 >= len || data[i] != '"' || data[i + 1] != 'q' || data[i + 2] != '"') {
+            return decodeLiveFrameFallback(data, json, listSerializer)
+        }
+        i = skipWs(data, i + 3, len)
+        if (i >= len || data[i] != ':') {
+            return decodeLiveFrameFallback(data, json, listSerializer)
+        }
+        i = skipWs(data, i + 1, len)
+        if (i >= len || data[i] != '{') {
+            return decodeLiveFrameFallback(data, json, listSerializer)
+        }
+        val qEnd = findMatchingBracket(data, i, '{', '}')
+        if (qEnd < 0) {
+            return decodeLiveFrameFallback(data, json, listSerializer)
+        }
+        i = skipWs(data, i + 1, qEnd)
+        if (i + 7 >= qEnd || !data.startsWith("\"watch\"", i)) {
+            return decodeLiveFrameFallback(data, json, listSerializer)
+        }
+        decodeLiveFrameStreaming(data, i + 7, qEnd, json, listSerializer)
+            ?: decodeLiveFrameFallback(data, json, listSerializer)
+    } catch (_: SerializationException) {
+        decodeLiveFrameFallback(data, json, listSerializer)
+    } catch (_: IllegalArgumentException) {
+        decodeLiveFrameFallback(data, json, listSerializer)
+    }
+}
+
+private fun skipWs(s: String, start: Int, len: Int): Int {
+    var i = start
+    while (i < len) {
+        val c = s[i]
+        if (c != ' ' && c != '\n' && c != '\r' && c != '\t') {
+            return i
+        }
+        i++
+    }
+    return len
+}
+
+private fun findMatchingBracket(s: String, openIdx: Int, open: Char, close: Char): Int {
+    val len = s.length
+    var depth = 0
+    var inStr = false
+    var i = openIdx
+    while (i < len) {
+        val c = s[i]
+        if (inStr) {
+            if (c == '\\') {
+                i += 2
+                continue
+            }
+            if (c == '"') {
+                inStr = false
+            }
+        } else {
+            when (c) {
+                '"' -> inStr = true
+                open -> depth++
+                close -> {
+                    depth--
+                    if (depth == 0) {
+                        return i
+                    }
+                }
+            }
+        }
+        i++
+    }
+    return -1
+}
+
+private fun <T> decodeLiveFrameStreaming(
+    data: String,
+    afterWatch: Int,
+    qEnd: Int,
+    json: Json,
+    listSerializer: KSerializer<List<StoredDocument<T>>>,
+): LiveSnapshot<T>? {
+    var i = skipWs(data, afterWatch, qEnd)
+    if (i >= qEnd || data[i] != ':') {
+        return null
+    }
+    i = skipWs(data, i + 1, qEnd)
+    if (i >= qEnd || data[i] != '{') {
+        return null
+    }
+    val objEnd = findMatchingBracket(data, i, '{', '}')
+    if (objEnd < 0 || objEnd >= qEnd) {
+        return null
+    }
+    var reset = false
+    var hasReset = false
+    var items: List<StoredDocument<T>> = emptyList()
+    var total: Int? = null
+    i = skipWs(data, i + 1, objEnd)
+    while (i < objEnd) {
+        if (data[i] != '"') {
+            return null
+        }
+        val keyEnd = data.indexOf('"', i + 1)
+        if (keyEnd < 0 || keyEnd >= objEnd) {
+            return null
+        }
+        val keyLen = keyEnd - (i + 1)
+        var v = skipWs(data, keyEnd + 1, objEnd)
+        if (v >= objEnd || data[v] != ':') {
+            return null
+        }
+        v = skipWs(data, v + 1, objEnd)
+        when {
+            keyLen == 5 && data.startsWith("reset", i + 1) -> {
+                if (v + 4 <= objEnd && data.startsWith("true", v)) {
+                    reset = true
+                    hasReset = true
+                    v += 4
+                } else {
+                    return null
+                }
+            }
+            keyLen == 3 && data.startsWith("put", i + 1) -> {
+                if (v + 4 <= objEnd && data.startsWith("null", v)) {
+                    items = emptyList()
+                    v += 4
+                } else if (v < objEnd && data[v] == '[') {
+                    val arrEnd = findMatchingBracket(data, v, '[', ']')
+                    if (arrEnd < 0 || arrEnd > objEnd) {
+                        return null
+                    }
+                    items = json.decodeFromString(listSerializer, data.substring(v, arrEnd + 1))
+                    v = arrEnd + 1
+                } else {
+                    return null
+                }
+            }
+            keyLen == 5 && data.startsWith("total", i + 1) -> {
+                if (v + 4 <= objEnd && data.startsWith("null", v)) {
+                    total = null
+                    v += 4
+                } else {
+                    var numEnd = v
+                    if (numEnd < objEnd && data[numEnd] == '-') {
+                        numEnd++
+                    }
+                    val digitsStart = numEnd
+                    while (numEnd < objEnd && data[numEnd] in '0'..'9') {
+                        numEnd++
+                    }
+                    if (numEnd == digitsStart) {
+                        return null
+                    }
+                    total = data.substring(v, numEnd).toIntOrNull() ?: return null
+                    v = numEnd
+                }
+            }
+            else -> return null
+        }
+        i = skipWs(data, v, objEnd)
+        if (i < objEnd) {
+            if (data[i] != ',') {
+                return null
+            }
+            i = skipWs(data, i + 1, objEnd)
+        }
+    }
+    if (!hasReset || !reset) {
+        return null
+    }
+    return LiveSnapshot(items = items, total = total)
+}
+
+private fun <T> decodeLiveFrameFallback(
+    data: String,
+    json: Json,
     listSerializer: KSerializer<List<StoredDocument<T>>>,
 ): LiveSnapshot<T>? {
     val frame = parseLiveObject(data)
@@ -329,7 +582,7 @@ private fun <T> decodeLiveFrame(
     val items = when (put) {
         null, is JsonNull -> emptyList()
         is JsonArray -> try {
-            transport.json.decodeFromJsonElement(listSerializer, put)
+            json.decodeFromJsonElement(listSerializer, put)
         } catch (cause: SerializationException) {
             throw invalidLiveFrame("Failed to decode live documents: ${cause.message ?: cause}", cause)
         } catch (cause: IllegalArgumentException) {

@@ -27,7 +27,6 @@ from .cache import (
     bookmark_scope,
     database_route_key,
     eligible_read_project_key,
-    is_inferred_project_path,
 )
 from .errors import (
     REQUEST_ID_HEADER,
@@ -44,7 +43,8 @@ from .transport_helpers import (
     PreparedCall,
     RequestOptions,
     TransportConfig,
-    is_cacheable_response as _is_cacheable_response,
+    _UNSAFE_METHODS,
+    bearer_header,
     is_mutating_call as _is_mutating_call,
     is_pin_fallback_error as _is_pin_fallback_error,
     normalize_headers as _normalize_headers,
@@ -58,6 +58,7 @@ from .transport_helpers import (
     fast_post_exception as _fast_post_exception,
 )
 
+_JSON_DUMPS = json.JSONEncoder(separators=(",", ":"), ensure_ascii=False, allow_nan=False).encode
 _EMPTY_CACHE_INFO = ReadCacheInfo()
 
 
@@ -79,13 +80,16 @@ class TransportState:
         self.session_revision = 1
         self.auth_epoch = 0
         self.last_read_cache_info: ReadCacheInfo | None = None
-        self._cached_bearer_source: str | None = None
-        self._cached_bearer_header: str | None = None
-        self._has_default_auth = "authorization" in self.default_headers
-        self._has_default_bookmark = BOOKMARK_HEADER in self.default_headers
-        self._has_default_affinity = AFFINITY_HEADER in self.default_headers
-        self._base_post_headers = dict(self.default_headers)
-        self._base_post_headers.setdefault("accept", "application/json")
+        self._base_headers = dict(self.default_headers)
+        self._base_headers.setdefault("accept", "application/json")
+        self._has_default_auth = "authorization" in self._base_headers
+        self._has_default_bookmark = BOOKMARK_HEADER in self._base_headers
+        self._has_default_affinity = AFFINITY_HEADER in self._base_headers
+        self._auth_header: str | None = None
+        self._auth_error: TerraScaleError | None = None
+        self._base_headers_with_auth: dict[str, str] = self._base_headers
+        self._rebuild_auth()
+        self._base_post_headers = dict(self._base_headers)
         self._base_post_headers["content-type"] = "application/json"
         self._cached_fast_headers: httpx.Headers | None = None
         self._cached_fast_headers_bearer: str | None = None
@@ -119,23 +123,16 @@ class TransportState:
                 self._url_cache[url] = cached
         return cached
 
+    def _rebuild_auth(self) -> None:
+        self._auth_header, self._auth_error = bearer_header(self.token, self.api_key)
+        self._base_headers_with_auth = self._base_headers
+        if self._auth_header is not None and not self._has_default_auth:
+            self._base_headers_with_auth = {**self._base_headers, "authorization": self._auth_header}
+
     def _bearer_header(self) -> str | None:
-        if self.token is not None:
-            if self.token == "":
-                raise TerraScaleError("invalid", "empty_token", "The supplied token is empty; the request was not sent.")
-            bearer = self.token
-        elif self.api_key:
-            bearer = self.api_key
-        else:
-            return None
-        if bearer == self._cached_bearer_source and self._cached_bearer_header is not None:
-            return self._cached_bearer_header
-        if not _validate_header_value(bearer):
-            raise TerraScaleError("invalid", "invalid_request", "The token or API key is not a valid HTTP header value; the request was not sent.")
-        header = f"Bearer {bearer}"
-        self._cached_bearer_source = bearer
-        self._cached_bearer_header = header
-        return header
+        if self._auth_error is not None:
+            raise self._auth_error
+        return self._auth_header
 
     def prepare_fast_post(
         self,
@@ -199,8 +196,7 @@ class TransportState:
             self.read_tokens.clear()
         self.auth_epoch += 1
         self.token = token
-        self._cached_bearer_source = None
-        self._cached_bearer_header = None
+        self._rebuild_auth()
 
     def clear_read_cache(self) -> None:
         self.etag_cache.clear()
@@ -217,61 +213,57 @@ class TransportState:
         idempotent: bool | None = None,
         options: RequestOptions | None = None,
     ) -> PreparedCall:
-        headers = dict(self.default_headers)
-        headers.setdefault("accept", "application/json")
         scope = bookmark_scope(path)
         bookmark: str | None = None
-        if self.forward_bookmarks and BOOKMARK_HEADER not in headers:
+        if self.forward_bookmarks and not self._has_default_bookmark:
             bookmark = self.bookmarks.for_scope(scope)
+        affinity = None if self._has_default_affinity else self.affinity.value
+        auth_override = self._has_default_auth
+        has_bookmark = bool(self._base_headers.get(BOOKMARK_HEADER))
+        custom_headers = options.headers if options is not None else None
+        if bookmark is None and affinity is None and not custom_headers and json_body is None and body_bytes is None:
+            headers = self._base_headers
+        else:
+            headers = dict(self._base_headers)
             if bookmark is not None:
                 headers[BOOKMARK_HEADER] = bookmark
-        affinity = self.affinity.value
-        if affinity is not None and AFFINITY_HEADER not in headers:
-            headers[AFFINITY_HEADER] = affinity
-        auth_override = "authorization" in headers
-        has_bookmark = BOOKMARK_HEADER in headers and bool(headers[BOOKMARK_HEADER])
-        if options is not None and options.headers:
-            custom = _normalize_headers(options.headers)
-            for key, value in custom.items():
-                headers[key] = value
-                if key == "authorization":
-                    auth_override = True
-                if key == BOOKMARK_HEADER:
-                    has_bookmark = bool(value)
-        payload_bytes: bytes | None = body_bytes
-        if payload_bytes is not None:
+                has_bookmark = True
+            if affinity is not None:
+                headers[AFFINITY_HEADER] = affinity
+            if custom_headers:
+                custom = _normalize_headers(custom_headers)
+                for key, value in custom.items():
+                    headers[key] = value
+                    if key == "authorization":
+                        auth_override = True
+                    if key == BOOKMARK_HEADER:
+                        has_bookmark = bool(value)
+        if body_bytes is not None:
             headers["content-type"] = "application/json"
         elif json_body is not None:
             try:
-                payload_bytes = json.dumps(json_body, separators=(",", ":"), ensure_ascii=False, allow_nan=False).encode("utf-8")
+                body_bytes = _JSON_DUMPS(json_body).encode("utf-8")
             except (TypeError, ValueError) as exc:
                 raise TerraScaleError("invalid", "invalid_request", f"Failed to serialize JSON request body: {exc}") from exc
             headers["content-type"] = "application/json"
-        path_with_query = append_query(path, query)
+        path_with_query = path if not query else append_query(path, query)
         db_key = database_route_key(path)
-        read_project_key = None if (has_bookmark or auth_override) else eligible_read_project_key(method, path)
-        inferred_project = is_inferred_project_path(path)
-        eff_idempotent = (method in ("GET", "HEAD")) if idempotent is None else idempotent
-        eff_timeout = self.timeout if (options is None or options.timeout is None) else options.timeout
-        eff_attempts = self.max_attempts if (options is None or options.max_attempts is None) else max(1, int(options.max_attempts))
-        bypass_cache = bool(options.bypass_cache) if options is not None else False
+        read_project_key = None if (has_bookmark or auth_override or method != "GET") else eligible_read_project_key(method, path)
+        inferred_project = path.startswith("/databases/")
+        eff_idempotent = (method == "GET" or method == "HEAD") if idempotent is None else idempotent
+        if options is None:
+            eff_timeout = self.timeout
+            eff_attempts = self.max_attempts
+            bypass_cache = False
+        else:
+            eff_timeout = self.timeout if options.timeout is None else options.timeout
+            eff_attempts = self.max_attempts if options.max_attempts is None else max(1, int(options.max_attempts))
+            bypass_cache = bool(options.bypass_cache)
         return PreparedCall(
-            method=method,
-            path=path,
-            path_with_query=path_with_query,
-            scope=scope,
-            db_key=db_key,
-            read_project_key=read_project_key,
-            inferred_project=inferred_project,
-            idempotent=eff_idempotent,
-            auth_override=auth_override,
-            has_bookmark=has_bookmark,
-            bypass_cache=bypass_cache,
-            headers=headers,
-            body_bytes=payload_bytes,
-            timeout=eff_timeout,
-            max_attempts=eff_attempts,
-            revision=self.session_revision,
+            method, path, path_with_query, scope, db_key, read_project_key,
+            inferred_project, eff_idempotent, auth_override, has_bookmark,
+            bypass_cache, headers, body_bytes, eff_timeout, eff_attempts,
+            self.session_revision,
         )
 
     def resolve_attempt_target(
@@ -285,33 +277,36 @@ class TransportState:
         origin = pinned_origin or self.root
         url = f"{origin}{call.path_with_query}"
         used_edge_token: str | None = None
-        bearer_header: str | None = None
+        auth_header: str | None = None
         if not edge_token_failed and call.read_project_key is not None:
             cached_token = self.read_tokens.get(call.read_project_key)
             if cached_token is not None:
                 used_edge_token = cached_token.token
                 if not _validate_header_value(used_edge_token):
                     raise TerraScaleError("invalid", "invalid_request", "The token or API key is not a valid HTTP header value; the request was not sent.")
-                bearer_header = f"Bearer {used_edge_token}"
+                auth_header = f"Bearer {used_edge_token}"
                 if call.inferred_project:
                     url = f"{origin}/projects/{quote(cached_token.project_id, safe='')}{call.path_with_query}"
-        if used_edge_token is None:
-            bearer_header = self._bearer_header()
-        req_headers = call.headers if (call.auth_override and call.method == "POST" and call.bypass_cache) else dict(call.headers)
-        if not call.auth_override and bearer_header is not None:
-            req_headers["authorization"] = bearer_header
+        if used_edge_token is None and not call.auth_override:
+            auth_header = self._bearer_header()
         cached_entry: CachedETagEntry | None = None
         if (
             call.method == "GET"
             and not call.bypass_cache
             and not call.has_bookmark
             and not call.auth_override
-            and "if-none-match" not in req_headers
+            and "if-none-match" not in call.headers
             and self.etag_cache.enabled
         ):
             cached_entry = self.etag_cache.get(call.revision, url)
-            if cached_entry is not None:
-                req_headers["if-none-match"] = cached_entry.etag
+        if cached_entry is None and used_edge_token is None and call.headers is self._base_headers:
+            req_headers = self._base_headers if call.auth_override else self._base_headers_with_auth
+            return url, req_headers, None, None
+        req_headers = call.headers if call.auth_override and call.method == "POST" and call.bypass_cache else dict(call.headers)
+        if not call.auth_override and auth_header is not None:
+            req_headers["authorization"] = auth_header
+        if cached_entry is not None:
+            req_headers["if-none-match"] = cached_entry.etag
         return url, req_headers, used_edge_token, cached_entry
 
     def observe_response(
@@ -323,42 +318,54 @@ class TransportState:
         used_edge_token: str | None,
         cached_entry: CachedETagEntry | None,
     ) -> tuple[Any, ReadCacheInfo]:
-        if _is_mutating_call(call.method, call.path):
+        mutating = _is_mutating_call(call.method, call.path)
+        if mutating:
             redirected = _redirect_error(call.path, response)
             if redirected is not None:
                 raise redirected
+        resp_headers = response.headers
+        status = response.status_code
         if call.revision == self.session_revision:
-            if _is_mutating_call(call.method, call.path):
+            if mutating:
                 self.etag_cache.clear()
                 self.in_flight.clear()
-            self.bookmarks.observe(response.headers.get(BOOKMARK_HEADER), call.scope)
-            self.affinity.observe(call.method, response.headers.get(AFFINITY_HEADER))
-            if call.db_key is not None and response.status_code < 500:
-                self.region_hints.observe(call.db_key, response.headers.get(REGIONS_HEADER))
+            bm = resp_headers.get(BOOKMARK_HEADER)
+            if bm:
+                self.bookmarks.observe(bm, call.scope)
+            if call.method in _UNSAFE_METHODS:
+                aff = resp_headers.get(AFFINITY_HEADER)
+                if aff:
+                    self.affinity.observe(call.method, aff)
+            if call.db_key is not None and status < 500:
+                reg = resp_headers.get(REGIONS_HEADER)
+                if reg:
+                    self.region_hints.observe(call.db_key, reg)
             if (
-                (200 <= response.status_code < 300 or response.status_code == 304)
+                (200 <= status < 300 or status == 304)
                 and not call.auth_override
                 and self.auth_epoch == auth_epoch
             ):
-                self.read_tokens.observe(response.headers.get(READ_TOKEN_HEADER), call.inferred_project)
-            if response.status_code == 404:
+                rt = resp_headers.get(READ_TOKEN_HEADER)
+                if rt:
+                    self.read_tokens.observe(rt, call.inferred_project)
+            if status == 404:
                 self.etag_cache.delete(call.revision, url)
-            elif response.status_code in (401, 403):
+            elif status == 401 or status == 403:
                 self.etag_cache.clear()
                 self.in_flight.clear()
                 if not call.auth_override:
-                    if response.status_code == 401 and used_edge_token is not None and call.read_project_key is not None:
+                    if status == 401 and used_edge_token is not None and call.read_project_key is not None:
                         self.read_tokens.evict(call.read_project_key, used_edge_token)
                     else:
                         self.read_tokens.clear()
 
-        req_id = response.headers.get(REQUEST_ID_HEADER)
-        if response.status_code == 304 and cached_entry is not None:
+        req_id = resp_headers.get(REQUEST_ID_HEADER)
+        if status == 304 and cached_entry is not None:
             info = ReadCacheInfo(
-                etag=response.headers.get("etag") or cached_entry.etag,
-                cache_control=response.headers.get("cache-control") or cached_entry.cache_control,
-                cdn_cache_control=response.headers.get("cloudflare-cdn-cache-control") or cached_entry.cdn_cache_control,
-                cache_tag=response.headers.get("cache-tag") or cached_entry.cache_tag,
+                etag=resp_headers.get("etag") or cached_entry.etag,
+                cache_control=resp_headers.get("cache-control") or cached_entry.cache_control,
+                cdn_cache_control=resp_headers.get("cloudflare-cdn-cache-control") or cached_entry.cdn_cache_control,
+                cache_tag=resp_headers.get("cache-tag") or cached_entry.cache_tag,
                 not_modified=True,
                 used_read_token=used_edge_token is not None,
                 from_cache=True,
@@ -367,49 +374,35 @@ class TransportState:
             self.last_read_cache_info = info
             return _parse_json_bytes(cached_entry.payload_bytes, 200), info
 
-        if not (200 <= response.status_code < 300):
+        if not (200 <= status < 300):
             raise http_error_from_response(response)
 
         raw_bytes = response.content
-        parsed = _parse_json_bytes(raw_bytes, response.status_code)
-        if call.method != "GET":
-            return parsed, _EMPTY_CACHE_INFO
-        etag = response.headers.get("etag")
-        cache_control = response.headers.get("cache-control")
-        cdn_cache_control = response.headers.get("cloudflare-cdn-cache-control")
-        cache_tag = response.headers.get("cache-tag")
-        if call.revision == self.session_revision:
-            if _is_cacheable_response(response) and etag:
+        parsed = _parse_json_bytes(raw_bytes, status)
+        etag = resp_headers.get("etag")
+        cache_control = resp_headers.get("cache-control")
+        cdn_cache_control = resp_headers.get("cloudflare-cdn-cache-control")
+        cache_tag = resp_headers.get("cache-tag")
+        if call.method == "GET" and call.revision == self.session_revision:
+            no_store = bool(cache_control and "no-store" in cache_control.lower())
+            if status == 200 and etag and not no_store:
                 self.etag_cache.put(
-                    call.revision,
-                    url,
-                    CachedETagEntry(
-                        etag=etag,
-                        cache_control=cache_control,
-                        cdn_cache_control=cdn_cache_control,
-                        cache_tag=cache_tag,
-                        payload_bytes=raw_bytes,
-                    ),
+                    call.revision, url,
+                    CachedETagEntry(etag, cache_control, cdn_cache_control, cache_tag, raw_bytes),
                 )
-            elif cache_control and "no-store" in cache_control.lower():
+            elif no_store:
                 self.etag_cache.delete(call.revision, url)
 
-        info = ReadCacheInfo(
-            etag=etag,
-            cache_control=cache_control,
-            cdn_cache_control=cdn_cache_control,
-            cache_tag=cache_tag,
-            not_modified=False,
-            used_read_token=used_edge_token is not None,
-            from_cache=False,
-            request_id=req_id,
-        )
-        self.last_read_cache_info = info
+        info = ReadCacheInfo(etag, cache_control, cdn_cache_control, cache_tag, False, used_edge_token is not None, False, req_id)
+        if call.method == "GET":
+            self.last_read_cache_info = info
         return parsed, info
 
     def prepare_stream(self, path: str, json_body: Any, options: RequestOptions | None) -> PreparedCall:
         stream_options = replace(options or RequestOptions(), bypass_cache=True)
         call = self.prepare("POST", path, json_body=json_body, idempotent=True, options=stream_options)
+        if call.headers is self._base_headers:
+            call.headers = dict(self._base_headers)
         call.headers["accept"] = "text/event-stream"
         call.headers["cache-control"] = "no-cache"
         return call

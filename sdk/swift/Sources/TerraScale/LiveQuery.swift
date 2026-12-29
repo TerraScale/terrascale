@@ -51,6 +51,7 @@ func watchQueryStream<T: Codable & Sendable>(
     collection: String,
     request: QueryRequest,
     options: WatchOptions?,
+    precomputedPath: String? = nil,
     as type: T.Type = T.self
 ) -> AsyncThrowingStream<QuerySnapshot<T>, Error> {
     AsyncThrowingStream(QuerySnapshot<T>.self, bufferingPolicy: .bufferingNewest(1)) { continuation in
@@ -63,6 +64,7 @@ func watchQueryStream<T: Codable & Sendable>(
                     collection: collection,
                     request: request,
                     options: options ?? WatchOptions(),
+                    precomputedPath: precomputedPath,
                     emit: { continuation.yield($0) },
                     as: T.self
                 )
@@ -89,10 +91,16 @@ private func runWatch<T: Codable & Sendable>(
     collection: String,
     request: QueryRequest,
     options: WatchOptions,
+    precomputedPath: String?,
     emit: @escaping @Sendable (QuerySnapshot<T>) -> Void,
     as type: T.Type
 ) async throws {
-    let path = try buildScopedPath(projectId: projectId, segments: ["databases", database, "live"])
+    let path: String
+    if let precomputedPath {
+        path = precomputedPath
+    } else {
+        path = try buildScopedPath(projectId: projectId, segments: ["databases", database, "live"])
+    }
     let body = try encodeWatchBody(collection: collection, request: request)
     let startRevision = transport.sessionBox.revision
     var failures = 0
@@ -179,6 +187,8 @@ private func pumpWatch<T: Codable & Sendable>(
     as type: T.Type
 ) async throws -> WatchEnd {
     var parser = SSEParser(maxEventBytes: maxEventBytes)
+    var lastLiveData: Data?
+    var lastSnapshot: QuerySnapshot<T>?
     while true {
         let chunk: Data?
         do {
@@ -210,7 +220,11 @@ private func pumpWatch<T: Codable & Sendable>(
         for event in try parser.feed(chunk) {
             switch event.name {
             case "live":
-                if let snapshot = try decodeWatchSnapshot(event.data, as: T.self) {
+                if let cached = lastSnapshot, let prev = lastLiveData, prev == event.data {
+                    onSnapshot(cached)
+                } else if let snapshot = try decodeWatchSnapshot(event.data, as: T.self) {
+                    lastLiveData = event.data
+                    lastSnapshot = snapshot
                     onSnapshot(snapshot)
                 }
             case "error":
@@ -276,16 +290,63 @@ private func reconnectDelay(failures: Int, retryAfter: TimeInterval?, options: W
     return capped * Double.random(in: 0.5...1.0)
 }
 
+private struct WatchRequestEnvelope: Encodable {
+    let snapshots = true
+    let queries: [String: WatchQueryBody]
+}
+
+private struct WatchQueryBody: Encodable {
+    let collection: String
+    let request: QueryRequest
+
+    private enum CodingKeys: String, CodingKey {
+        case collection
+        case `where`
+        case sort
+        case include
+        case select
+        case limit
+        case offset
+        case cursor
+        case includeTotal
+    }
+
+    func encode(to encoder: Encoder) throws {
+        var container = encoder.container(keyedBy: CodingKeys.self)
+        try container.encode(collection, forKey: .collection)
+        try container.encodeIfPresent(request.where, forKey: .where)
+        try container.encodeIfPresent(request.sort, forKey: .sort)
+        try container.encodeIfPresent(request.include, forKey: .include)
+        if request.select != nil || request.computed != nil {
+            let selectCount = request.select?.count ?? 0
+            let computedCount = request.computed?.count ?? 0
+            var entries: [JSONValue] = []
+            entries.reserveCapacity(selectCount + computedCount)
+            if let select = request.select {
+                for field in select {
+                    entries.append(.string(field))
+                }
+            }
+            if let computed = request.computed {
+                for item in computed {
+                    entries.append(item.toJSONValue())
+                }
+            }
+            try container.encode(entries, forKey: .select)
+        }
+        try container.encodeIfPresent(request.limit, forKey: .limit)
+        try container.encodeIfPresent(request.offset, forKey: .offset)
+        try container.encodeIfPresent(request.cursor, forKey: .cursor)
+        try container.encodeIfPresent(request.includeTotal, forKey: .includeTotal)
+    }
+}
+
 private func encodeWatchBody(collection: String, request: QueryRequest) throws -> Data {
     do {
-        let encodedRequest = try JSONEncoder().encode(request)
-        var query = try JSONDecoder().decode([String: JSONValue].self, from: encodedRequest)
-        query["collection"] = .string(collection)
-        let body: JSONValue = .object([
-            "snapshots": .bool(true),
-            "queries": .object([watchQueryName: .object(query)]),
-        ])
-        return try JSONEncoder().encode(body)
+        let envelope = WatchRequestEnvelope(
+            queries: [watchQueryName: WatchQueryBody(collection: collection, request: request)]
+        )
+        return try JSONEncoder().encode(envelope)
     } catch {
         throw TerraScaleError(
             kind: .invalid,
@@ -300,6 +361,12 @@ private struct LiveDeltaRejected: Error {}
 private struct WatchKey: CodingKey {
     let stringValue: String
     let intValue: Int? = nil
+
+    static let q = WatchKey("q")
+    static let watch = WatchKey(watchQueryName)
+    static let reset = WatchKey("reset")
+    static let put = WatchKey("put")
+    static let total = WatchKey("total")
 
     init(_ value: String) {
         self.stringValue = value
@@ -319,30 +386,28 @@ private struct WatchFrame<T: Codable & Sendable>: Decodable {
 
     init(from decoder: Decoder) throws {
         let root = try decoder.container(keyedBy: WatchKey.self)
-        let qKey = WatchKey("q")
-        guard root.contains(qKey), try !root.decodeNil(forKey: qKey) else {
+        guard root.contains(.q), try !root.decodeNil(forKey: .q) else {
             snapshot = nil
             return
         }
-        let queries = try root.nestedContainer(keyedBy: WatchKey.self, forKey: qKey)
-        let watchKey = WatchKey(watchQueryName)
-        guard queries.contains(watchKey), try !queries.decodeNil(forKey: watchKey) else {
+        let queries = try root.nestedContainer(keyedBy: WatchKey.self, forKey: .q)
+        guard queries.contains(.watch), try !queries.decodeNil(forKey: .watch) else {
             snapshot = nil
             return
         }
-        let entry = try queries.nestedContainer(keyedBy: WatchKey.self, forKey: watchKey)
-        guard try entry.decodeIfPresent(Bool.self, forKey: WatchKey("reset")) == true else {
+        let entry = try queries.nestedContainer(keyedBy: WatchKey.self, forKey: .watch)
+        guard try entry.decodeIfPresent(Bool.self, forKey: .reset) == true else {
             throw LiveDeltaRejected()
         }
-        let items = try entry.decodeIfPresent([StoredDocument<T>].self, forKey: WatchKey("put")) ?? []
-        let total = try entry.decodeIfPresent(Int.self, forKey: WatchKey("total"))
+        let items = try entry.decodeIfPresent([StoredDocument<T>].self, forKey: .put) ?? []
+        let total = try entry.decodeIfPresent(Int.self, forKey: .total)
         snapshot = QuerySnapshot(items: items, total: total)
     }
 }
 
-private func decodeWatchSnapshot<T: Codable & Sendable>(_ data: String, as type: T.Type) throws -> QuerySnapshot<T>? {
+private func decodeWatchSnapshot<T: Codable & Sendable>(_ data: Data, as type: T.Type) throws -> QuerySnapshot<T>? {
     do {
-        return try JSONDecoder().decode(WatchFrame<T>.self, from: Data(data.utf8)).snapshot
+        return try JSONDecoder().decode(WatchFrame<T>.self, from: data).snapshot
     } catch is LiveDeltaRejected {
         throw TerraScaleError(
             kind: .parse,
@@ -358,21 +423,29 @@ private func decodeWatchSnapshot<T: Codable & Sendable>(_ data: String, as type:
     }
 }
 
-private func liveEventObject(_ data: String) -> [String: JSONValue]? {
-    (try? JSONDecoder().decode(JSONValue.self, from: Data(data.utf8)))?.objectValue
+private struct LiveReasonPayload: Decodable {
+    let reason: String?
 }
 
-private func liveEventReason(_ data: String, fallback: String) -> String {
-    guard let reason = liveEventObject(data)?["reason"]?.stringValue, !reason.isEmpty else {
+private struct LiveErrorPayload: Decodable {
+    let code: String?
+    let message: String?
+    let retryable: Bool?
+}
+
+private func liveEventReason(_ data: Data, fallback: String) -> String {
+    guard let payload = try? JSONDecoder().decode(LiveReasonPayload.self, from: data),
+          let reason = payload.reason,
+          !reason.isEmpty else {
         return fallback
     }
     return reason
 }
 
-private func liveEventError(_ data: String) -> TerraScaleError {
-    let object = liveEventObject(data)
-    let code = object?["code"]?.stringValue.flatMap { $0.isEmpty ? nil : $0 } ?? "live_error"
-    let message = object?["message"]?.stringValue.flatMap { $0.isEmpty ? nil : $0 } ?? "The live query failed."
-    let retryable = object?["retryable"]?.boolValue ?? false
+private func liveEventError(_ data: Data) -> TerraScaleError {
+    let payload = try? JSONDecoder().decode(LiveErrorPayload.self, from: data)
+    let code = payload?.code.flatMap { $0.isEmpty ? nil : $0 } ?? "live_error"
+    let message = payload?.message.flatMap { $0.isEmpty ? nil : $0 } ?? "The live query failed."
+    let retryable = payload?.retryable ?? false
     return TerraScaleError(kind: .http, code: code, message: message, retryable: retryable)
 }

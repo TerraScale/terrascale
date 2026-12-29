@@ -4,6 +4,7 @@ import kotlinx.coroutines.suspendCancellableCoroutine
 import okhttp3.Call
 import okhttp3.Callback
 import okhttp3.ConnectionPool
+import okhttp3.Dispatcher
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
@@ -11,10 +12,10 @@ import okhttp3.RequestBody
 import okhttp3.RequestBody.Companion.toRequestBody
 import okhttp3.Response
 import okio.BufferedSink
+import okio.BufferedSource
 import java.io.Closeable
 import java.io.EOFException
 import java.io.IOException
-import java.util.Locale
 import java.util.concurrent.TimeUnit
 import kotlin.coroutines.resume
 import kotlin.coroutines.resumeWithException
@@ -29,13 +30,13 @@ private val EMPTY_SENT_ONCE = object : RequestBody() {
 }
 
 internal fun defaultOkHttpClient(): OkHttpClient {
-    val dispatcher = okhttp3.Dispatcher().apply {
+    val dispatcher = Dispatcher().apply {
         maxRequests = 512
         maxRequestsPerHost = 64
     }
     return OkHttpClient.Builder()
         .dispatcher(dispatcher)
-        .connectionPool(ConnectionPool(64, 100, TimeUnit.SECONDS))
+        .connectionPool(ConnectionPool(64, 5, TimeUnit.MINUTES))
         .build()
 }
 
@@ -59,6 +60,12 @@ internal class FastHttpResponse(
     val locationHeader: String?,
     val headers: Map<String, String>?,
     val bodyBytes: ByteArray,
+)
+
+private class CachedTimeoutClients(
+    val timeoutMs: Long,
+    val readClient: OkHttpClient,
+    val writeClient: OkHttpClient,
 )
 
 class HttpResponseData(
@@ -105,13 +112,15 @@ interface TerraScaleStreamingHttpClient : TerraScaleHttpClient {
     ): StreamingHttpResponse
 }
 
-private class OkHttpStreamingResponse(
+internal class OkHttpStreamingResponse(
     private val call: Call,
     private val response: Response,
 ) : StreamingHttpResponse {
     override val statusCode: Int = response.code
     override val reasonPhrase: String? = response.message
     override val headers: Map<String, String> = lowercaseHeaders(response)
+
+    internal fun okioSource(): BufferedSource? = response.body?.source()
 
     override fun readLine(): String? = readLine(DEFAULT_LIVE_MAX_EVENT_BYTES)
 
@@ -147,9 +156,16 @@ private class OkHttpStreamingResponse(
 }
 
 private fun lowercaseHeaders(response: Response): Map<String, String> {
-    val result = LinkedHashMap<String, String>()
-    for (i in 0 until response.headers.size) {
-        result[response.headers.name(i).lowercase(Locale.ROOT)] = response.headers.value(i)
+    val h = response.headers
+    val size = h.size
+    if (size == 0) {
+        return emptyMap()
+    }
+    val result = HashMap<String, String>(size * 2)
+    var i = 0
+    while (i < size) {
+        result[lowercaseAscii(h.name(i))] = h.value(i)
+        i++
     }
     return result
 }
@@ -158,16 +174,32 @@ class OkHttpTerraScaleClient(
     private val client: OkHttpClient = defaultOkHttpClient(),
     private val ownsClient: Boolean = false,
 ) : TerraScaleStreamingHttpClient {
-    private val readClient: OkHttpClient = client.newBuilder()
-        .callTimeout(0L, TimeUnit.MILLISECONDS)
-        .connectTimeout(0L, TimeUnit.MILLISECONDS)
-        .readTimeout(0L, TimeUnit.MILLISECONDS)
-        .writeTimeout(0L, TimeUnit.MILLISECONDS)
-        .build()
+    @Volatile
+    private var cachedClients: CachedTimeoutClients? = null
 
-    private val writeClient: OkHttpClient = readClient.newBuilder()
-        .followRedirects(false)
-        .build()
+    private fun clientsFor(timeoutMs: Long): CachedTimeoutClients {
+        val existing = cachedClients
+        if (existing != null && existing.timeoutMs == timeoutMs) {
+            return existing
+        }
+        val readClient = client.newBuilder()
+            .callTimeout(timeoutMs, TimeUnit.MILLISECONDS)
+            .connectTimeout(timeoutMs, TimeUnit.MILLISECONDS)
+            .readTimeout(timeoutMs, TimeUnit.MILLISECONDS)
+            .writeTimeout(timeoutMs, TimeUnit.MILLISECONDS)
+            .build()
+        val writeClient = if (!readClient.followRedirects) {
+            readClient
+        } else {
+            readClient.newBuilder().followRedirects(false).build()
+        }
+        val created = CachedTimeoutClients(timeoutMs, readClient, writeClient)
+        cachedClients = created
+        return created
+    }
+
+    private val fastClients = clientsFor(0L)
+
     override suspend fun openStream(
         method: String,
         url: String,
@@ -186,15 +218,14 @@ class OkHttpTerraScaleClient(
             else -> null
         }
         requestBuilder.method(method, body)
+        val connectMs = if (connectTimeoutMs != null && connectTimeoutMs > 0L) connectTimeoutMs else 0L
+        val readMs = idleTimeoutMs?.coerceAtLeast(0L) ?: 0L
+        val writeMs = connectTimeoutMs?.coerceAtLeast(0L) ?: 0L
         val builder = client.newBuilder()
             .callTimeout(0L, TimeUnit.MILLISECONDS)
-            .readTimeout(idleTimeoutMs?.coerceAtLeast(0L) ?: 0L, TimeUnit.MILLISECONDS)
-            .writeTimeout(connectTimeoutMs?.coerceAtLeast(0L) ?: 0L, TimeUnit.MILLISECONDS)
-        if (connectTimeoutMs != null && connectTimeoutMs > 0L) {
-            builder.connectTimeout(connectTimeoutMs, TimeUnit.MILLISECONDS)
-        } else {
-            builder.connectTimeout(0L, TimeUnit.MILLISECONDS)
-        }
+            .readTimeout(readMs, TimeUnit.MILLISECONDS)
+            .writeTimeout(writeMs, TimeUnit.MILLISECONDS)
+            .connectTimeout(connectMs, TimeUnit.MILLISECONDS)
         val call = builder.build().newCall(requestBuilder.build())
         return suspendCancellableCoroutine { continuation ->
             continuation.invokeOnCancellation {
@@ -237,7 +268,7 @@ class OkHttpTerraScaleClient(
             else -> EMPTY_SENT_ONCE
         }
         requestBuilder.method(method, body)
-        val sender = if (isWrite(method, url)) writeClient else readClient
+        val sender = if (isWrite(method, url)) fastClients.writeClient else fastClients.readClient
         val call = sender.newCall(requestBuilder.build())
         if (timeoutMs != null && timeoutMs > 0L) {
             call.timeout().timeout(timeoutMs, TimeUnit.MILLISECONDS)
@@ -303,13 +334,10 @@ class OkHttpTerraScaleClient(
             else -> EMPTY_SENT_ONCE
         }
         requestBuilder.method(method, body)
-        val sender = if (isWrite(method, url)) writeClient else readClient
+        val normalizedTimeout = if (timeoutMs != null && timeoutMs > 0L) timeoutMs else 0L
+        val pair = clientsFor(normalizedTimeout)
+        val sender = if (isWrite(method, url)) pair.writeClient else pair.readClient
         val call = sender.newCall(requestBuilder.build())
-        if (timeoutMs != null && timeoutMs > 0L) {
-            call.timeout().timeout(timeoutMs, TimeUnit.MILLISECONDS)
-        } else {
-            call.timeout().clearTimeout()
-        }
         return suspendCancellableCoroutine { continuation ->
             continuation.invokeOnCancellation {
                 call.cancel()

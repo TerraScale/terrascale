@@ -39,7 +39,7 @@ data class FilterNode(
     val args: List<ExpressionNode>? = null,
 ) {
     fun toJsonObject(): JsonObject {
-        val entries = LinkedHashMap<String, JsonElement>()
+        val entries = LinkedHashMap<String, JsonElement>(8)
         entries["op"] = JsonPrimitive(op.wireValue)
         if (field != null) {
             entries["field"] = JsonPrimitive(field)
@@ -51,7 +51,11 @@ data class FilterNode(
             entries["value"] = value
         }
         if (children != null) {
-            entries["children"] = JsonArray(children.map { it.toJsonObject() })
+            val arr = ArrayList<JsonElement>(children.size)
+            for (i in 0 until children.size) {
+                arr.add(children[i].toJsonObject())
+            }
+            entries["children"] = JsonArray(arr)
         }
         if (relationName != null) {
             entries["relationName"] = JsonPrimitive(relationName)
@@ -60,9 +64,93 @@ data class FilterNode(
             entries["relationFilter"] = relationFilter.toJsonObject()
         }
         if (args != null) {
-            entries["args"] = JsonArray(args.map { it.toJsonObject() })
+            val arr = ArrayList<JsonElement>(args.size)
+            for (i in 0 until args.size) {
+                arr.add(args[i].toJsonObject())
+            }
+            entries["args"] = JsonArray(arr)
         }
         return JsonObject(entries)
+    }
+
+    internal fun writeCanonicalJson(sb: StringBuilder) {
+        sb.append('{')
+        var first = true
+        if (args != null) {
+            first = false
+            sb.append("\"args\":[")
+            var i = 0
+            val size = args.size
+            while (i < size) {
+                if (i > 0) {
+                    sb.append(',')
+                }
+                appendCanonicalJson(sb, args[i].toJsonObject())
+                i++
+            }
+            sb.append(']')
+        }
+        if (children != null) {
+            if (!first) {
+                sb.append(',')
+            }
+            first = false
+            sb.append("\"children\":[")
+            var i = 0
+            val size = children.size
+            while (i < size) {
+                if (i > 0) {
+                    sb.append(',')
+                }
+                children[i].writeCanonicalJson(sb)
+                i++
+            }
+            sb.append(']')
+        }
+        if (field != null) {
+            if (!first) {
+                sb.append(',')
+            }
+            first = false
+            sb.append("\"field\":")
+            appendJsonString(sb, field)
+        }
+        if (fields != null) {
+            if (!first) {
+                sb.append(',')
+            }
+            first = false
+            sb.append("\"fields\":[")
+            var i = 0
+            val size = fields.size
+            while (i < size) {
+                if (i > 0) {
+                    sb.append(',')
+                }
+                appendJsonString(sb, fields[i])
+                i++
+            }
+            sb.append(']')
+        }
+        if (!first) {
+            sb.append(',')
+        }
+        sb.append("\"op\":\"")
+        sb.append(op.wireValue)
+        sb.append('"')
+        if (relationFilter != null) {
+            sb.append(",\"relationFilter\":")
+            relationFilter.writeCanonicalJson(sb)
+        }
+        if (relationName != null) {
+            sb.append(",\"relationName\":")
+            appendJsonString(sb, relationName)
+        }
+        if (value != null) {
+            sb.append(",\"value\":")
+            appendCanonicalJson(sb, value)
+        }
+        sb.append('}')
     }
 }
 
@@ -232,7 +320,10 @@ internal fun combineFilters(op: FilterOperator, left: FilterNode?, right: Filter
         return right
     }
     if (left.op == op && left.children != null) {
-        return FilterNode(op = op, children = left.children + right)
+        val merged = ArrayList<FilterNode>(left.children.size + 1)
+        merged.addAll(left.children)
+        merged.add(right)
+        return FilterNode(op = op, children = merged)
     }
     return FilterNode(op = op, children = listOf(left, right))
 }

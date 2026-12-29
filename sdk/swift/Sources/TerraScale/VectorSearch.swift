@@ -39,7 +39,7 @@ struct VectorSearchRequest: Encodable, Sendable {
     let limit: Int?
 
     init(field: String, vector: [Double], options: VectorSearchOptions?) throws {
-        if field.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+        if isBlankString(field) {
             throw vectorSearchInvalid("vectorSearch requires a non-empty field name.")
         }
         if vector.isEmpty || vector.contains(where: { !$0.isFinite }) {

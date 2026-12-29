@@ -3,6 +3,12 @@ import Foundation
 public let terraScaleReadTokenHeader = "x-terrascale-read-token"
 
 private let edgeReadTokenRefreshMarginSeconds: TimeInterval = 30
+private let projectsTokenBytes: [UInt8] = Array("projects".utf8)
+private let databasesTokenBytes: [UInt8] = Array("databases".utf8)
+private let collectionsTokenBytes: [UInt8] = Array("collections".utf8)
+private let documentsTokenBytes: [UInt8] = Array("documents".utf8)
+private let countTokenBytes: [UInt8] = Array("count".utf8)
+private let searchTokenBytes: [UInt8] = Array("search".utf8)
 
 struct CachedReadToken: Sendable {
     let projectId: String
@@ -17,21 +23,66 @@ private struct EdgeReadTokenPayload: Decodable {
 }
 
 func parseEdgeReadToken(_ raw: String?) -> CachedReadToken? {
-    guard let raw, !raw.isEmpty, !raw.contains("\r"), !raw.contains("\n"), isValidHeaderValue(raw) else {
+    guard let raw, !raw.isEmpty, isValidHeaderValue(raw) else {
         return nil
     }
-    let parts = raw.split(separator: ".", omittingEmptySubsequences: false)
-    guard parts.count == 3, parts[0] == "v0", !parts[1].isEmpty, !parts[2].isEmpty else {
+    let bytes = raw.utf8
+    var firstDot: String.UTF8View.Index?
+    var secondDot: String.UTF8View.Index?
+    var dotCount = 0
+    var idx = bytes.startIndex
+    while idx < bytes.endIndex {
+        let byte = bytes[idx]
+        if byte == 0x2E {
+            dotCount += 1
+            if dotCount == 1 {
+                firstDot = idx
+            } else if dotCount == 2 {
+                secondDot = idx
+            } else {
+                return nil
+            }
+        }
+        idx = bytes.index(after: idx)
+    }
+    guard dotCount == 2, let dot1 = firstDot, let dot2 = secondDot else {
         return nil
     }
-    var base64 = String(parts[1])
-        .replacingOccurrences(of: "-", with: "+")
-        .replacingOccurrences(of: "_", with: "/")
-    let remainder = base64.count % 4
-    if remainder != 0 {
-        base64.append(String(repeating: "=", count: 4 - remainder))
+    let payloadStart = bytes.index(after: dot1)
+    let sigStart = bytes.index(after: dot2)
+    guard payloadStart < dot2, sigStart < bytes.endIndex else {
+        return nil
     }
-    guard let decoded = Data(base64Encoded: base64),
+    guard bytes.startIndex < dot1 else {
+        return nil
+    }
+    let i1 = bytes.index(after: bytes.startIndex)
+    guard i1 < dot1, bytes[bytes.startIndex] == 0x76, bytes[i1] == 0x30, bytes.index(after: i1) == dot1 else {
+        return nil
+    }
+    let payloadCount = bytes.distance(from: payloadStart, to: dot2)
+    let remainder = payloadCount % 4
+    let padCount = remainder == 0 ? 0 : (4 - remainder)
+    var b64Bytes: [UInt8] = []
+    b64Bytes.reserveCapacity(payloadCount + padCount)
+    var cursor = payloadStart
+    while cursor < dot2 {
+        let byte = bytes[cursor]
+        if byte == 0x2D {
+            b64Bytes.append(0x2B)
+        } else if byte == 0x5F {
+            b64Bytes.append(0x2F)
+        } else {
+            b64Bytes.append(byte)
+        }
+        cursor = bytes.index(after: cursor)
+    }
+    if padCount > 0 {
+        for _ in 0..<padCount {
+            b64Bytes.append(0x3D)
+        }
+    }
+    guard let decoded = Data(base64Encoded: Data(b64Bytes)),
           let payload = try? JSONDecoder().decode(EdgeReadTokenPayload.self, from: decoded),
           !payload.p.isEmpty,
           payload.s == "read",
@@ -49,7 +100,7 @@ final class ReadTokenCache: @unchecked Sendable {
     func get(projectKey: String, bearer: String?, now: TimeInterval = Date().timeIntervalSince1970) -> CachedReadToken? {
         lock.lock()
         defer { lock.unlock() }
-        guard owner == bearer, let entry = entries[projectKey] else {
+        guard owner == bearer, !entries.isEmpty, let entry = entries[projectKey] else {
             return nil
         }
         if Double(entry.expiresAt) > now + edgeReadTokenRefreshMarginSeconds {
@@ -97,7 +148,9 @@ final class ReadTokenCache: @unchecked Sendable {
     func clear() {
         lock.lock()
         defer { lock.unlock() }
-        entries.removeAll()
+        if !entries.isEmpty {
+            entries.removeAll()
+        }
     }
 
     private func putLocked(key: String, entry: CachedReadToken) {
@@ -108,41 +161,95 @@ final class ReadTokenCache: @unchecked Sendable {
     }
 }
 
+private func segMatches(
+    _ utf8: String.UTF8View,
+    start: String.UTF8View.Index,
+    end: String.UTF8View.Index,
+    expected: [UInt8]
+) -> Bool {
+    var idx = start
+    var pos = 0
+    while idx < end && pos < expected.count {
+        if utf8[idx] != expected[pos] {
+            return false
+        }
+        idx = utf8.index(after: idx)
+        pos += 1
+    }
+    return idx == end && pos == expected.count
+}
+
 func eligibleReadProjectKey(method: String, path: String) -> String? {
     guard method == "GET" else {
         return nil
     }
-    let route = path.split(separator: "?", maxSplits: 1, omittingEmptySubsequences: false).first.map(String.init) ?? path
-    guard route.hasPrefix("/"), !route.hasSuffix("/"), !route.contains("//") else {
+    let utf8 = path.utf8
+    guard let first = utf8.first, first == 0x2F else {
         return nil
     }
-    let parts = route.split(separator: "/", omittingEmptySubsequences: true)
-    if parts.first == "projects" {
-        guard parts.count == 7 || parts.count == 8,
-              parts[2] == "databases",
-              parts[4] == "collections" else {
+    var routeEnd = utf8.startIndex
+    while routeEnd < utf8.endIndex && utf8[routeEnd] != 0x3F {
+        routeEnd = utf8.index(after: routeEnd)
+    }
+    if routeEnd > utf8.startIndex && utf8[utf8.index(before: routeEnd)] == 0x2F {
+        return nil
+    }
+    var starts: [String.UTF8View.Index] = []
+    var ends: [String.UTF8View.Index] = []
+    starts.reserveCapacity(8)
+    ends.reserveCapacity(8)
+    var idx = utf8.index(after: utf8.startIndex)
+    while idx < routeEnd {
+        let start = idx
+        while idx < routeEnd && utf8[idx] != 0x2F {
+            idx = utf8.index(after: idx)
+        }
+        if start == idx {
             return nil
         }
-        if parts.count == 7 {
-            guard parts[6] == "documents" || parts[6] == "count" || parts[6] == "search" else {
+        if starts.count >= 8 {
+            return nil
+        }
+        starts.append(start)
+        ends.append(idx)
+        if idx < routeEnd {
+            idx = utf8.index(after: idx)
+        }
+    }
+    let count = starts.count
+    guard count >= 5 else {
+        return nil
+    }
+    if segMatches(utf8, start: starts[0], end: ends[0], expected: projectsTokenBytes) {
+        guard count == 7 || count == 8,
+              segMatches(utf8, start: starts[2], end: ends[2], expected: databasesTokenBytes),
+              segMatches(utf8, start: starts[4], end: ends[4], expected: collectionsTokenBytes) else {
+            return nil
+        }
+        if count == 7 {
+            guard segMatches(utf8, start: starts[6], end: ends[6], expected: documentsTokenBytes)
+                || segMatches(utf8, start: starts[6], end: ends[6], expected: countTokenBytes)
+                || segMatches(utf8, start: starts[6], end: ends[6], expected: searchTokenBytes) else {
                 return nil
             }
-        } else if parts[6] != "documents" {
+        } else if !segMatches(utf8, start: starts[6], end: ends[6], expected: documentsTokenBytes) {
             return nil
         }
-        let segment = String(parts[1])
+        let segment = String(decoding: utf8[starts[1]..<ends[1]], as: UTF8.self)
         return segment.removingPercentEncoding ?? segment
     }
-    if parts.first == "databases" {
-        guard parts.count == 5 || parts.count == 6,
-              parts[2] == "collections" else {
+    if segMatches(utf8, start: starts[0], end: ends[0], expected: databasesTokenBytes) {
+        guard count == 5 || count == 6,
+              segMatches(utf8, start: starts[2], end: ends[2], expected: collectionsTokenBytes) else {
             return nil
         }
-        if parts.count == 5 {
-            guard parts[4] == "documents" || parts[4] == "count" || parts[4] == "search" else {
+        if count == 5 {
+            guard segMatches(utf8, start: starts[4], end: ends[4], expected: documentsTokenBytes)
+                || segMatches(utf8, start: starts[4], end: ends[4], expected: countTokenBytes)
+                || segMatches(utf8, start: starts[4], end: ends[4], expected: searchTokenBytes) else {
                 return nil
             }
-        } else if parts[4] != "documents" {
+        } else if !segMatches(utf8, start: starts[4], end: ends[4], expected: documentsTokenBytes) {
             return nil
         }
         return ""

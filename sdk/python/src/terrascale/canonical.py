@@ -19,16 +19,56 @@ MAX_GET_QUERY_LENGTH = 2048
 DEFAULT_QUERY_LIMIT = 50
 DEFAULT_SEARCH_LIMIT = 20
 
+_CANONICAL_DUMPS = json.JSONEncoder(sort_keys=True, separators=(",", ":"), ensure_ascii=False, allow_nan=False).encode
+
+
+def _all_str_keys_plain(value: Any) -> bool:
+    t = type(value)
+    if t is dict:
+        for k, v in value.items():
+            if type(k) is not str:
+                return False
+            vt = type(v)
+            if vt is str or vt is int or vt is bool or v is None:
+                continue
+            if vt is float:
+                if not math.isfinite(v):
+                    return False
+                continue
+            if not _all_str_keys_plain(v):
+                return False
+        return True
+    if t is list or t is tuple:
+        for item in value:
+            it = type(item)
+            if it is str or it is int or it is bool or item is None:
+                continue
+            if it is float:
+                if not math.isfinite(item):
+                    return False
+                continue
+            if not _all_str_keys_plain(item):
+                return False
+        return True
+    if t is str or t is int or t is bool or value is None:
+        return True
+    if t is float:
+        return math.isfinite(value)
+    return False
+
 
 def _sanitize_json(value: Any, seen: set[int]) -> Any:
-    if value is None or isinstance(value, (bool, str)):
+    if value is None:
+        return None
+    t = type(value)
+    if t is str or t is int or t is bool:
         return value
-    if isinstance(value, int):
+    if t is float:
+        return value if math.isfinite(value) else None
+    if isinstance(value, (bool, str, int)):
         return value
     if isinstance(value, float):
-        if not math.isfinite(value):
-            return None
-        return value
+        return value if math.isfinite(value) else None
     obj_id = id(value)
     if obj_id in seen:
         raise ValueError("circular reference")
@@ -51,9 +91,10 @@ def _sanitize_json(value: Any, seen: set[int]) -> Any:
 
 def canonical_json(value: Any) -> str | None:
     try:
-        normalized = _sanitize_json(value, set())
-        return json.dumps(normalized, sort_keys=True, separators=(",", ":"), ensure_ascii=False, allow_nan=False)
-    except (TypeError, ValueError):
+        if _all_str_keys_plain(value):
+            return _CANONICAL_DUMPS(value)
+        return _CANONICAL_DUMPS(_sanitize_json(value, set()))
+    except (TypeError, ValueError, RecursionError):
         return None
 
 
@@ -109,12 +150,24 @@ def _encode_select(select: Sequence[str] | None) -> tuple[bool, str | None]:
 
 
 def _fits_get_limit(params: Mapping[str, str | None]) -> bool:
+    raw_len = 0
+    all_ascii = True
+    for k, v in params.items():
+        if v is None:
+            continue
+        raw_len += len(k) + len(v) + 2
+        if all_ascii and (not k.isascii() or not v.isascii()):
+            all_ascii = False
+    if raw_len == 0:
+        return True
+    if all_ascii and raw_len * 3 <= MAX_GET_QUERY_LENGTH:
+        return True
     encoded = append_query("", params)
     return len(encoded) == 0 or (len(encoded) - 1) <= MAX_GET_QUERY_LENGTH
 
 
 def _is_strict_int(value: Any) -> bool:
-    return isinstance(value, int) and not isinstance(value, bool)
+    return type(value) is int or (isinstance(value, int) and not isinstance(value, bool))
 
 
 def try_query_get_params(request: Mapping[str, Any]) -> dict[str, str | None] | None:
@@ -133,27 +186,31 @@ def try_query_get_params(request: Mapping[str, Any]) -> dict[str, str | None] | 
     raw_offset = request.get("offset")
     if raw_offset is not None and not _is_strict_int(raw_offset):
         return None
+    where_val = request.get("where")
     where_param: str | None = None
-    if request.get("where") is not None:
-        serialized = canonical_json(request["where"])
+    if where_val is not None:
+        serialized = canonical_json(where_val)
         if serialized is None:
             return None
         where_param = serialized
+    params: dict[str, str | None] = {}
     raw_cursor = request.get("cursor")
-    cursor = raw_cursor if isinstance(raw_cursor, str) and raw_cursor != "" else None
-    include_total = "false" if request.get("includeTotal") is False else None
-    limit = str(raw_limit) if raw_limit is not None and raw_limit != DEFAULT_QUERY_LIMIT else None
-    offset = str(raw_offset) if raw_offset is not None and raw_offset != 0 else None
-    params: dict[str, str | None] = {
-        "cursor": cursor,
-        "include": include,
-        "includeTotal": include_total,
-        "limit": limit,
-        "offset": offset,
-        "select": select,
-        "sort": sort,
-        "where": where_param,
-    }
+    if isinstance(raw_cursor, str) and raw_cursor != "":
+        params["cursor"] = raw_cursor
+    if include is not None:
+        params["include"] = include
+    if request.get("includeTotal") is False:
+        params["includeTotal"] = "false"
+    if raw_limit is not None and raw_limit != DEFAULT_QUERY_LIMIT:
+        params["limit"] = str(raw_limit)
+    if raw_offset is not None and raw_offset != 0:
+        params["offset"] = str(raw_offset)
+    if select is not None:
+        params["select"] = select
+    if sort is not None:
+        params["sort"] = sort
+    if where_param is not None:
+        params["where"] = where_param
     return params if _fits_get_limit(params) else None
 
 
@@ -170,24 +227,27 @@ def try_search_get_params(request: Mapping[str, Any]) -> dict[str, str | None] |
     raw_offset = request.get("offset")
     if raw_offset is not None and not _is_strict_int(raw_offset):
         return None
+    where_val = request.get("where")
     where_param: str | None = None
-    if request.get("where") is not None:
-        serialized = canonical_json(request["where"])
+    if where_val is not None:
+        serialized = canonical_json(where_val)
         if serialized is None:
             return None
         where_param = serialized
-    include_total = "false" if request.get("includeTotal") is False else None
-    limit = str(raw_limit) if raw_limit is not None and raw_limit != DEFAULT_SEARCH_LIMIT else None
-    offset = str(raw_offset) if raw_offset is not None and raw_offset != 0 else None
-    params: dict[str, str | None] = {
-        "include": include,
-        "includeTotal": include_total,
-        "limit": limit,
-        "offset": offset,
-        "q": str(request.get("query", "")),
-        "select": select,
-        "where": where_param,
-    }
+    params: dict[str, str | None] = {}
+    if include is not None:
+        params["include"] = include
+    if request.get("includeTotal") is False:
+        params["includeTotal"] = "false"
+    if raw_limit is not None and raw_limit != DEFAULT_SEARCH_LIMIT:
+        params["limit"] = str(raw_limit)
+    if raw_offset is not None and raw_offset != 0:
+        params["offset"] = str(raw_offset)
+    params["q"] = str(request.get("query", ""))
+    if select is not None:
+        params["select"] = select
+    if where_param is not None:
+        params["where"] = where_param
     return params if _fits_get_limit(params) else None
 
 

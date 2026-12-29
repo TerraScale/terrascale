@@ -19,42 +19,70 @@ class CollectionHandle<T> internal constructor(
 ) {
     private val storedDocumentSerializer = StoredDocument.serializer(serializer)
     private val queryResponseSerializer = QueryResponse.serializer(serializer)
-
-    private fun documentsPath(): String =
+    private val docsPath: String =
         buildScopedPath(projectId, "databases", database, "collections", name, "documents")
-
-    private fun queryPath(): String =
+    private val docsPrefix: String = "$docsPath/"
+    private val queryPath: String =
         buildScopedPath(projectId, "databases", database, "collections", name, "query")
+    private val aggPath: String =
+        buildScopedPath(projectId, "databases", database, "collections", name, "aggregate")
+    private val searchPath: String =
+        buildScopedPath(projectId, "databases", database, "collections", name, "vector-search")
+    private val livePath: String =
+        buildScopedPath(projectId, "databases", database, "live")
+    private val scope: String = bookmarkScope(docsPath)
+    private val inferredProject: Boolean = isInferredProjectPath(docsPath)
+
+    private fun docPath(id: String): String {
+        val encoded = encodePathSegment(id)
+        val sb = StringBuilder(docsPrefix.length + encoded.length)
+        sb.append(docsPrefix)
+        sb.append(encoded)
+        return sb.toString()
+    }
 
     suspend fun insert(data: T, options: RequestOptions? = null): StoredDocument<T> {
         val bodyText = encodeDocumentObject(data, "Document")
         return transport.sendJson(
             method = "POST",
-            path = documentsPath(),
+            path = docsPath,
             bodyText = bodyText,
             idempotent = false,
             options = options,
             deserializer = storedDocumentSerializer,
+            precomputedScope = scope,
+            precomputedInferred = inferredProject,
         )
     }
 
     suspend fun get(id: String, options: GetDocumentOptions? = null): StoredDocument<T> {
-        val query = ArrayList<Pair<String, String>>(2)
         val include = options?.include
-        if (!include.isNullOrEmpty()) {
-            query.add("include" to include.joinToString(","))
-        }
         val select = options?.select
-        if (!select.isNullOrEmpty()) {
-            query.add("select" to select.joinToString(","))
+        val hasInclude = !include.isNullOrEmpty()
+        val hasSelect = !select.isNullOrEmpty()
+        val encodedQuery = if (hasInclude || hasSelect) {
+            val sb = StringBuilder(48)
+            if (hasInclude) {
+                sb.append("?include=")
+                appendJoinedPercentEncoded(sb, include!!)
+            }
+            if (hasSelect) {
+                sb.append(if (sb.isEmpty()) "?select=" else "&select=")
+                appendJoinedPercentEncoded(sb, select!!)
+            }
+            sb.toString()
+        } else {
+            null
         }
-        return transport.sendJson(
+        return transport.sendJsonEncoded(
             method = "GET",
-            path = appendPathSegment(documentsPath(), id),
-            query = query,
+            path = docPath(id),
+            encodedQuery = encodedQuery,
             idempotent = true,
             options = options?.request,
             deserializer = storedDocumentSerializer,
+            precomputedScope = scope,
+            precomputedInferred = inferredProject,
         )
     }
 
@@ -80,11 +108,16 @@ class CollectionHandle<T> internal constructor(
             includeTotal = false,
         )
         val response = runQuery(request, options?.request)
-        val byId = HashMap<String, StoredDocument<T>>(response.items.size)
-        for (item in response.items) {
+        val byId = HashMap<String, StoredDocument<T>>(response.items.size * 2)
+        for (i in 0 until response.items.size) {
+            val item = response.items[i]
             byId[item.id] = item
         }
-        return requested.map { byId[it] }
+        val out = ArrayList<StoredDocument<T>?>(requested.size)
+        for (i in 0 until requested.size) {
+            out.add(byId[requested[i]])
+        }
+        return out
     }
 
     suspend fun update(
@@ -93,15 +126,22 @@ class CollectionHandle<T> internal constructor(
         options: UpdateDocumentOptions? = null,
     ): StoredDocument<T> {
         val merged = mergeUnsetPatch(patch, options?.unset)
-        val query = options?.expectedUpdatedAt?.let { listOf("expectedUpdatedAt" to it) } ?: emptyList()
-        return transport.sendJson(
+        val encodedQuery = options?.expectedUpdatedAt?.let {
+            val sb = StringBuilder(20 + it.length)
+            sb.append("?expectedUpdatedAt=")
+            appendPercentEncoded(sb, it)
+            sb.toString()
+        }
+        return transport.sendJsonEncoded(
             method = "PATCH",
-            path = appendPathSegment(documentsPath(), id),
-            query = query,
+            path = docPath(id),
+            encodedQuery = encodedQuery,
             bodyText = merged.toString(),
             idempotent = false,
             options = options?.request,
             deserializer = storedDocumentSerializer,
+            precomputedScope = scope,
+            precomputedInferred = inferredProject,
         )
     }
 
@@ -112,28 +152,42 @@ class CollectionHandle<T> internal constructor(
     ): StoredDocument<T> {
         val bodyText = encodeDocumentObject(data, "Document")
         val expected = options?.expectedUpdatedAt
-        val query = expected?.let { listOf("expectedUpdatedAt" to it) } ?: emptyList()
-        return transport.sendJson(
+        val encodedQuery = expected?.let {
+            val sb = StringBuilder(20 + it.length)
+            sb.append("?expectedUpdatedAt=")
+            appendPercentEncoded(sb, it)
+            sb.toString()
+        }
+        return transport.sendJsonEncoded(
             method = "PUT",
-            path = appendPathSegment(documentsPath(), id),
-            query = query,
+            path = docPath(id),
+            encodedQuery = encodedQuery,
             bodyText = bodyText,
             idempotent = expected == null,
             options = options?.request,
             deserializer = storedDocumentSerializer,
+            precomputedScope = scope,
+            precomputedInferred = inferredProject,
         )
     }
 
     suspend fun delete(id: String, options: WriteConditionOptions? = null): DeletedResponse {
         val expected = options?.expectedUpdatedAt
-        val query = expected?.let { listOf("expectedUpdatedAt" to it) } ?: emptyList()
-        return transport.sendJson(
+        val encodedQuery = expected?.let {
+            val sb = StringBuilder(20 + it.length)
+            sb.append("?expectedUpdatedAt=")
+            appendPercentEncoded(sb, it)
+            sb.toString()
+        }
+        return transport.sendJsonEncoded(
             method = "DELETE",
-            path = appendPathSegment(documentsPath(), id),
-            query = query,
+            path = docPath(id),
+            encodedQuery = encodedQuery,
             idempotent = false,
             options = options?.request,
             deserializer = DeletedResponse.serializer(),
+            precomputedScope = scope,
+            precomputedInferred = inferredProject,
         )
     }
 
@@ -155,6 +209,7 @@ class CollectionHandle<T> internal constructor(
     fun query(): QueryBuilder<T> = QueryBuilder(
         execute = { request, options -> runQuery(request, options) },
         live = { request, options -> watchQuery(request, options) },
+        collection = this,
     )
 
     fun watch(options: WatchOptions? = null): Flow<LiveSnapshot<T>> = query().watch(options)
@@ -162,44 +217,62 @@ class CollectionHandle<T> internal constructor(
     fun watchQuery(request: QueryRequest, options: WatchOptions? = null): Flow<LiveSnapshot<T>> =
         liveQueryFlow(
             transport = transport,
-            path = buildScopedPath(projectId, "databases", database, "live"),
+            path = livePath,
             collection = name,
             request = request,
             options = options,
             itemSerializer = storedDocumentSerializer,
         )
 
-    suspend fun runQuery(request: QueryRequest, options: RequestOptions? = null): QueryResponse<T> {
-        val getParams = tryBuildQueryGetParams(request)
-        if (getParams != null) {
-            return transport.sendJson(
-                method = "GET",
-                path = documentsPath(),
-                query = getParams,
-                idempotent = true,
-                options = options,
-                deserializer = queryResponseSerializer,
-            )
-        }
-        return transport.sendJson(
-            method = "POST",
-            path = queryPath(),
-            bodyText = request.toJsonObject().toString(),
+    internal suspend fun runGetQuery(encodedQuery: String, options: RequestOptions?): QueryResponse<T> =
+        transport.sendJsonEncoded(
+            method = "GET",
+            path = docsPath,
+            encodedQuery = encodedQuery,
             idempotent = true,
             options = options,
             deserializer = queryResponseSerializer,
+            precomputedScope = scope,
+            precomputedInferred = inferredProject,
+        )
+
+    suspend fun runQuery(request: QueryRequest, options: RequestOptions? = null): QueryResponse<T> {
+        val encodedQuery = tryBuildQueryGetString(request)
+        if (encodedQuery != null) {
+            return transport.sendJsonEncoded(
+                method = "GET",
+                path = docsPath,
+                encodedQuery = encodedQuery,
+                idempotent = true,
+                options = options,
+                deserializer = queryResponseSerializer,
+                precomputedScope = scope,
+                precomputedInferred = inferredProject,
+            )
+        }
+        return transport.sendJsonEncoded(
+            method = "POST",
+            path = queryPath,
+            bodyText = request.toJsonString(),
+            idempotent = true,
+            options = options,
+            deserializer = queryResponseSerializer,
+            precomputedScope = scope,
+            precomputedInferred = inferredProject,
         )
     }
 
     suspend fun aggregate(options: AggregateOptions? = null): AggregateResponse {
-        val body = buildAggregateBody(options)
-        val answer = transport.sendJson(
+        val bodyText = buildAggregateBodyText(options)
+        val answer = transport.sendJsonEncoded(
             method = "POST",
-            path = buildScopedPath(projectId, "databases", database, "collections", name, "aggregate"),
-            bodyText = body.toString(),
+            path = aggPath,
+            bodyText = bodyText,
             idempotent = true,
             options = options?.request,
             deserializer = AggregateResponse.serializer(),
+            precomputedScope = scope,
+            precomputedInferred = inferredProject,
         )
         return checkAggregateAnswer(options, answer)
     }
@@ -209,14 +282,16 @@ class CollectionHandle<T> internal constructor(
         vector: List<Double>,
         options: VectorSearchOptions? = null,
     ): VectorSearchResponse {
-        val body = buildVectorSearchBody(field, vector, options?.where, options?.limit)
-        return transport.sendJson(
+        val bodyText = buildVectorSearchBodyText(field, vector, options?.where, options?.limit)
+        return transport.sendJsonEncoded(
             method = "POST",
-            path = buildScopedPath(projectId, "databases", database, "collections", name, "vector-search"),
-            bodyText = body.toString(),
+            path = searchPath,
+            bodyText = bodyText,
             idempotent = true,
             options = options?.request,
             deserializer = VectorSearchResponse.serializer(),
+            precomputedScope = scope,
+            precomputedInferred = inferredProject,
         )
     }
 
@@ -239,6 +314,18 @@ class CollectionHandle<T> internal constructor(
             )
         }
         return element.toString()
+    }
+}
+
+private fun appendJoinedPercentEncoded(sb: StringBuilder, values: List<String>) {
+    var i = 0
+    val size = values.size
+    while (i < size) {
+        if (i > 0) {
+            sb.append("%2C")
+        }
+        appendPercentEncoded(sb, values[i])
+        i++
     }
 }
 
