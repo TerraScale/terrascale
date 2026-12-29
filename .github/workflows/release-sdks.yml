@@ -210,6 +210,9 @@ jobs:
           cd "$RUNNER_TEMP/main"
           dotnet build src/TerraScale.Server/TerraScale.Server.csproj -c Release -m:1 -p:RunAnalyzers=false -o "$RUNNER_TEMP/live-server"
 
+      - name: Remove the build id of the live server copy, because the functions launcher of this checkout has none and refuses a server that has one
+        run: rm -f "$RUNNER_TEMP/live-server/build-id"
+
       - name: Verify (zero comments, policy checks, Release build -warnaserror, SDK builds and pack checks, critical E2E against a running server)
         env:
           TS_PREVIOUS_SERVER_BIN: ${{ runner.temp }}/live-server/TerraScale.Server
