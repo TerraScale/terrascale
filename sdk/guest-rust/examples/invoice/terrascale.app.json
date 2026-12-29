@@ -1,0 +1,48 @@
+{
+  "abi": 2,
+  "name": "invoice",
+  "component": "target/wasm32-wasip1/release/invoice_app.wasm",
+  "wire": "json",
+  "instances": "reuse",
+  "limits": {
+    "memoryMb": 128,
+    "timeoutMs": 30000,
+    "concurrency": 16
+  },
+  "databases": {
+    "main": {
+      "name": "invoice",
+      "access": "write"
+    }
+  },
+  "routes": [
+    {
+      "host": "invoice.example.app",
+      "path": "/",
+      "tenant": "none"
+    }
+  ],
+  "fetch": {
+    "allow": [
+      "nfe.sefaz.gov.br",
+      "*.sefaz.gov.br"
+    ]
+  },
+  "queues": [
+    {
+      "name": "invoices",
+      "database": "main",
+      "export": "on_queue_message",
+      "maxAttempts": 5,
+      "concurrency": 2
+    }
+  ],
+  "crons": [
+    {
+      "name": "reconcile",
+      "schedule": "0 * * * *",
+      "timezone": "America/Sao_Paulo",
+      "export": "on_cron"
+    }
+  ]
+}
