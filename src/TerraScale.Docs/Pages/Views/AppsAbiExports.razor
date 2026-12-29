@@ -1,0 +1,51 @@
+<DocsHeadingAnchor Level="2" Id="exports" Text="Exports and directives" />
+<p>Edge request stages run in fixed order before invoking guest code: assets (10), uploads (20) and websockets (30). If no stage handles the request, the host calls export <code>handle</code>.</p>
+
+<div class="ts-callout ts-callout-warn">
+    <div class="ts-stack-xs">
+        <strong>Contract status</strong>
+        <p>The ten original host call modules, frame codec, manifest reader and Extism runtime above match the code in this repository. The HTTP edge stages, live streams, proxy transform, socket handler, cron/queue runners and the additive tenancy/app-call/shared-assets features (<code>ts_app_call</code>, <code>describe_manifest</code>, <code>tenancy</code>, <code>exposes</code>, <code>sharedAssets</code>) reflect the frozen ABI v2 contract and addendum while wiring is being completed.</p>
+    </div>
+</div>
+
+<DocsHeadingAnchor Level="3" Id="export-handle" Text="handle" />
+<p>Required export for HTTP requests. <code>path</code> excludes the mount prefix. <code>query</code> is the raw query string without <code>?</code>. The app session cookie is removed from both <code>headers</code> and <code>cookies</code>. <code>sharedAssets</code> maps each declared bundle name to its current immutable prefix (for example <code>/assets/v/ab12cd34ef567890</code>). Request body max is 8 MiB; response body max is 32 MiB.</p>
+<CodeSnippet Title="handle request meta" Language="JSON" Code="@AppsAbiSnippets.HandleRequest" Id="abi-handle-req" />
+<CodeSnippet Title="handle response meta" Language="JSON" Code="@AppsAbiSnippets.HandleResponse" Id="abi-handle-res" />
+<p>The host drops hop-by-hop headers, <code>content-length</code>, <code>set-cookie</code> and <code>x-ts-*</code> headers from guest replies. Cookies default to <code>HttpOnly</code>, <code>Secure</code> and <code>SameSite=Lax</code>, and cannot use the session cookie name or a parent domain.</p>
+
+<DocsHeadingAnchor Level="3" Id="directives" Text="Directives" />
+<p>A response with status <code>200</code> may return one <code>directive</code> object in meta. The host releases the guest instance right away and takes over the long-lived stream or socket.</p>
+
+<DocsHeadingAnchor Level="4" Id="directive-live" Text="live" />
+<p>Opens a Server-Sent Events stream, sends initial <code>signals</code> and <code>html</code>, then calls the named <code>render</code> export on later changes or room messages. Wakes can repeat or merge, so render from current data. Without <code>share</code>, each connection renders with its own user. With <code>share</code>, matching connections share one render with <code>user: null</code>. State is capped at 16 KiB. Open streams follow the newest active release.</p>
+<CodeSnippet Title="live directive returned from handle" Language="JSON" Code="@AppsAbiSnippets.DirectiveLive" Id="abi-dir-live" />
+<CodeSnippet Title="render export output meta" Language="JSON" Code="@AppsAbiSnippets.DirectiveLiveRender" Id="abi-dir-live-out" />
+<p>Render input meta: <code>{event: "change"|"message", changes?: [{database, collection, id, op}], message?: {event, data}, state, user, tenant, path, query, version}</code>. Event types: <code>elements</code>, <code>signals</code>, <code>event</code>, <code>redirect</code> and <code>close</code>.</p>
+
+<DocsHeadingAnchor Level="4" Id="directive-proxy" Text="proxy" />
+<p>Streams an upstream HTTPS response using the same allowlist and private-IP rules as <code>ts_http_fetch</code>. The frame body carries the upstream request body. Without <code>transform</code>, bytes pass straight through. With <code>transform</code>, the host calls that export with <code>{event, data, index, state}</code> per upstream event and expects <code>{events: [{event?, data}], state?, done?}</code>.</p>
+<CodeSnippet Title="proxy directive returned from handle" Language="JSON" Code="@AppsAbiSnippets.DirectiveProxy" Id="abi-dir-proxy" />
+
+<DocsHeadingAnchor Level="4" Id="directive-socket" Text="socket" />
+<p>Only valid as the answer to <code>on_ws_connect</code> (whose input matches <code>handle</code>). Any other response refuses the upgrade with that HTTP status. <code>Origin</code> must match the request host unless manifest <code>sockets.origins</code> lists it. Message body cap is 64 KiB.</p>
+<CodeSnippet Title="socket directive returned from on_ws_connect" Language="JSON" Code="@AppsAbiSnippets.DirectiveSocket" Id="abi-dir-socket" />
+<CodeSnippet Title="on_ws_message / on_ws_close output meta" Language="JSON" Code="@AppsAbiSnippets.DirectiveSocketOutput" Id="abi-dir-socket-out" />
+<p><code>on_ws_message</code> input: <code>{connection, rooms, state, user, tenant, binary}</code> with message bytes in body. <code>on_ws_close</code> input: <code>{connection, rooms, state, code}</code>. Actions: <code>send</code>, <code>broadcast</code>, <code>join</code>, <code>leave</code> and <code>close</code>. Binary frames reference slices in <code>parts: [lengths]</code> via <code>dataIndex</code>.</p>
+
+<DocsHeadingAnchor Level="3" Id="other-exports" Text="Background and upload exports" />
+<ApiParameterTable Caption="Optional lifecycle exports" Headers="@ExportHeaders">
+    <tr><td><code>on_cron</code></td><td>Cron tick. Runs with no user and <code>tenant: null</code>. Safe to repeat.</td><td><code>{name, scheduledAt, attempt}</code></td></tr>
+    <tr><td><code>on_queue_message</code></td><td>Queue delivery (at least once). Success acks; failure retries with backoff then dead-letters after <code>maxAttempts</code>.</td><td><code>{queue, id, attempt, payload}</code></td></tr>
+    <tr><td><code>before_upload</code></td><td>Upload gate when manifest upload <code>access</code> is <code>"authorize"</code>. Return status 200 to allow or a refusal status.</td><td>Same meta as <code>handle</code>, empty body</td></tr>
+    <tr><td><code>describe_manifest</code></td><td>Called once per release at deploy. Runs with no tenant, no user and no data access. Output is validated, capped at 256 KiB and stored with the release.</td><td>Empty meta object <code>{}</code></td></tr>
+</ApiParameterTable>
+<CodeSnippet Title="describe_manifest output meta" Language="JSON" Code="@AppsAbiSnippets.DescribeManifest" Id="abi-describe-manifest" />
+<p><code>describe_manifest</code> declares <code>menu</code>, <code>permissions</code> and <code>tools</code>. Any export referenced by a tool must be listed in manifest <code>exposes</code>. Validation failures fail the deploy with an explicit error. All text fields are untrusted data for AI callers.</p>
+<CodeSnippet Title="Example cron and queue inputs" Language="JSON" Code="@AppsAbiSnippets.BackgroundInput" Id="abi-bg-input" />
+<p>For multipart paths declared in manifest <code>uploads</code>, the host streams files into the bound bucket before calling <code>handle</code> with populated <code>uploads</code> and <code>fields</code>. If <code>handle</code> fails or answers with status <code>400</code> or higher, the host deletes the stored files.</p>
+<p>The host rechecks route, serving gate, session and tenant rules for open streams and sockets at least every 60 seconds.</p>
+
+@code {
+    private static readonly string[] ExportHeaders = ["Export", "Purpose", "Input meta"];
+}

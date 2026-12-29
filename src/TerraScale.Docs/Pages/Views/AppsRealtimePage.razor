@@ -1,0 +1,70 @@
+<h1>App realtime</h1>
+<p>WebAssembly invocations finish quickly and never hold open sockets directly. Instead, <code>handle</code> returns a status <code>200</code> response carrying one directive — <code>live</code>, <code>proxy</code> or <code>socket</code> — and the host releases the instance immediately while keeping the client connection open.</p>
+<nav class="docs-task-links" aria-label="Guide tasks">
+    <a href="#live-pages">Live pages</a>
+    <a href="#ai-streaming">AI streaming</a>
+    <a href="#sockets">WebSockets</a>
+    <a href="#rooms">Rooms</a>
+</nav>
+
+<DocsHeadingAnchor Level="2" Id="live-pages" Text="Live pages (live directive)" />
+<p>Return a <code>live</code> directive to open a Server-Sent Events stream for Datastar or custom clients. The host sends optional initial <code>signals</code> and <code>html</code> (targeting <code>selector</code>), then watches database collections (<code>watch</code>) and/or a realtime room (<code>room</code>). Whenever a change or room message arrives, the host calls your <code>render</code> export.</p>
+<ul>
+    <li><strong>Wakes can repeat or merge.</strong> Always render from current database data instead of counting individual change notifications.</li>
+    <li><strong>Per-user vs shared rendering.</strong> Omit <code>share</code> to render once per connection with that connection's <code>user</code>. Set <code>share: "key"</code> so all connections sharing the same app, <code>render</code> export and key share one rendering with <code>user: null</code>.</li>
+    <li><strong>Render events.</strong> Return <code>elements</code> (<code>html</code>, optional <code>selector</code> and <code>mode</code>), <code>signals</code>, <code>event</code>, <code>redirect</code> or <code>close</code>, plus optional updated <code>state</code> (max 16 KiB).</li>
+    <li><strong>Deploys and rechecks.</strong> Open streams automatically run the newest active release on the next event. Long-lived connections recheck route, serving gate, session and tenant at least every 60 seconds.</li>
+</ul>
+<DocsCodeGroup Id="apps-realtime-live" AriaLabel="Live directive examples by language" Tabs="@LiveTabs" />
+
+<DocsHeadingAnchor Level="2" Id="ai-streaming" Text="AI streaming (proxy directive)" />
+<p>Use the <code>proxy</code> directive to stream responses from upstream HTTPS endpoints (such as LLM token streams) without holding a WebAssembly instance or exposing API keys. The host enforces the same <code>fetch.allow</code> allowlist, DNS pinning and private-address blocking as <code>ts_http_fetch</code>, and injects secrets via <code>secretHeaders</code> (<code>{{NAME}}</code>).</p>
+<p>Without <code>transform</code>, upstream bytes are piped directly to the client. With <code>transform</code> naming an export, the host calls that export for each upstream SSE event with <code>{event, data, index, state}</code> and streams back the returned <code>events</code> (stopping when <code>done: true</code>).</p>
+<DocsCodeGroup Id="apps-realtime-proxy" AriaLabel="AI proxy streaming examples by language" Tabs="@ProxyTabs" />
+
+<DocsHeadingAnchor Level="2" Id="sockets" Text="WebSockets (socket directive)" />
+<p>WebSocket upgrades invoke <code>on_ws_connect</code> with the same metadata shape as <code>handle</code>. Return status <code>200</code> with a <code>socket</code> directive (initial <code>room</code> list, <code>state</code> up to 16 KiB and optional <code>subprotocol</code>) to accept; any other response refuses the upgrade with that status.</p>
+<p>Subsequent frames invoke <code>on_ws_message</code> (binary or text body capped at 64 KiB) and disconnects invoke <code>on_ws_close</code>. Both return <code>actions</code>: <code>send</code>, <code>broadcast</code> (with optional <code>exceptSelf</code>), <code>join</code>, <code>leave</code> or <code>close</code>, plus optional updated <code>state</code>. For binary frames, append lengths to <code>parts</code> and reference them by <code>dataIndex</code> over the response body.</p>
+<p>By default, the <code>Origin</code> header must match the request host. List extra origins in manifest <code>sockets.origins</code> (HTTPS required, except <code>http://localhost</code>).</p>
+<DocsCodeGroup Id="apps-realtime-socket" AriaLabel="WebSocket handlers by language" Tabs="@SocketTabs" />
+
+<DocsHeadingAnchor Level="2" Id="rooms" Text="Rooms (ts_realtime)" />
+<p>Call <code>ts_realtime.publish</code> from any request, cron, queue or socket handler to fan out an event to every live stream and WebSocket listening to that room across all servers. The host answers immediately with <code>{"delivered":"accepted"}</code>.</p>
+<div class="ts-callout ts-callout-warn">
+    <div class="ts-stack-xs">
+        <strong>Rooms are best effort</strong>
+        <p>Messages are not persisted and delivery is best effort. The first listener joining a room on another server can miss messages for roughly 50–500 ms while interest propagates, so always load current state from the database right after joining. Slow receivers drop the oldest queued messages first. Total message size (metadata plus body) is capped at 64 KiB, with defaults of 1,000 rooms per app, 10,000 listeners per room and 1,000 messages per second per app.</p>
+    </div>
+</div>
+<DocsCodeGroup Id="apps-realtime-publish" AriaLabel="Publishing to a room by language" Tabs="@PublishTabs" />
+<p>Next: deploy releases, bind custom domains, manage tenants, inspect logs and automate CI in <DocsLink Href="/docs/apps-deploy">Deploy &amp; operate apps</DocsLink>.</p>
+
+@code {
+    private static readonly IReadOnlyList<DocsCodeTab> LiveTabs =
+    [
+        new("Go", "Go", AppsRealtimeSnippets.LiveGo),
+        new("TypeScript", "TypeScript", AppsRealtimeSnippets.LiveTypeScript),
+        new("Rust", "Rust", AppsRealtimeSnippets.LiveRust),
+    ];
+
+    private static readonly IReadOnlyList<DocsCodeTab> ProxyTabs =
+    [
+        new("Go", "Go", AppsRealtimeSnippets.ProxyGo),
+        new("TypeScript", "TypeScript", AppsRealtimeSnippets.ProxyTypeScript),
+        new("Rust", "Rust", AppsRealtimeSnippets.ProxyRust),
+    ];
+
+    private static readonly IReadOnlyList<DocsCodeTab> SocketTabs =
+    [
+        new("Go", "Go", AppsRealtimeSnippets.SocketGo),
+        new("TypeScript", "TypeScript", AppsRealtimeSnippets.SocketTypeScript),
+        new("Rust", "Rust", AppsRealtimeSnippets.SocketRust),
+    ];
+
+    private static readonly IReadOnlyList<DocsCodeTab> PublishTabs =
+    [
+        new("Go", "Go", AppsRealtimeSnippets.PublishGo),
+        new("TypeScript", "TypeScript", AppsRealtimeSnippets.PublishTypeScript),
+        new("Rust", "Rust", AppsRealtimeSnippets.PublishRust),
+    ];
+}

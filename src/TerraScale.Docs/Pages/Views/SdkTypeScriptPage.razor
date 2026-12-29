@@ -34,7 +34,7 @@
     <tr><td><code>terrascale/signals</code></td><td>Dependency-free reactive signals library turning Live handles into signals</td></tr>
     <tr><td><code>terrascale/react</code></td><td><code>TerraScaleProvider</code> and <a href="#react-and-nextjs">React hooks</a> (<code>useWatch</code>, <code>usePaginatedQuery</code>, <code>useLiveQuery</code>, <code>useLiveDoc</code>, <code>useLiveAggregate</code>, <code>useLiveSearch</code>, <code>useMutation</code>, <code>useQuery</code>, <code>useLive</code>, <code>useSignal</code>); requires React <span class="tabular-nums">18</span>+ only when imported</td></tr>
     <tr><td><code>terrascale/queues</code></td><td>Document-backed transactional queues (<code>createQueueClient</code>, <code>QueueHandle</code>)</td></tr>
-    <tr><td><code>terrascale/jobs</code></td><td>Scheduled jobs for a <DocsLink Href="/docs/apps#scheduled-jobs">worker on your backend</DocsLink> (source build)</td></tr>
+    <tr><td><code>terrascale/jobs</code></td><td>Scheduled jobs for a <DocsLink Href="/docs/apps-services#jobs">worker on your backend</DocsLink> (source build)</td></tr>
 </ApiParameterTable>
 <div class="ts-callout ts-callout-info" role="note">
     <div><strong>Next.js Server and Client boundaries:</strong> <code>terrascale</code> and <code>terrascale/signals</code> carry no <code>'use client'</code> directive and run in Server Components, Route Handlers, Server Actions, middleware and Edge runtimes. Only <code>terrascale/react</code> starts with <code>'use client'</code> — import it from client components only.</div>
@@ -518,7 +518,7 @@
 <CodeSnippet Language="TSX" Title="Cursor-paginated one-shot query" Code="@SdkTypeScriptSnippets.ReactUseQuery" Id="sdk-typescript-code-react-use-query" />
 
 <DocsHeadingAnchor Level="2" Id="queues" Text="Consume hosted app queues" />
-<p>Use the repository version of the SDK for this example. A worker can consume the same <code>queue_messages</code> records as a <DocsLink Href="/docs/apps#queues">hosted C# app</DocsLink>. Run <code>await queues.ensure()</code> during setup and check the result before starting workers. It prepares the collection and scan index.</p>
+<p>Use the repository version of the SDK for this example. A worker can consume the same <code>queue_messages</code> records as a <DocsLink Href="/docs/apps-services#queues">hosted app</DocsLink>. Run <code>await queues.ensure()</code> during setup and check the result before starting workers. It prepares the collection and scan index.</p>
 <p>Use the same tenant and queue name as the producer. Delivery is at least once, even within one region: two workers that reach different servers can lease the same message. Make <code>save</code> idempotent by message ID. See <DocsLink Href="/docs/consistency">Concurrent writes</DocsLink>. If saving fails, the message can be leased again after the timeout. The separate <code>jobs</code> API uses its own storage format. If the acknowledgement returns <code>lease_lost</code>, stop using that lease.</p>
 <CodeSnippet Language="TypeScript" Title="Process one order" Code="@SdkTypeScriptSnippets.ConsumeQueue" Id="sdk-typescript-consume-queue" />
 

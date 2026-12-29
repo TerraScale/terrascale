@@ -1,0 +1,45 @@
+<DocsHeadingAnchor Level="2" Id="manifest" Text="Manifest reference" />
+<p>Every release carries a JSON manifest (<code>terrascale.app.json</code>). Unlike request meta, the manifest parser rejects unknown keys and duplicate keys. Values above the project plan are refused at deploy time, not lowered.</p>
+
+<CodeSnippet Title="Full terrascale.app.json example" Language="JSON" Code="@AppsAbiSnippets.Manifest" Id="abi-manifest-json" />
+
+<ApiParameterTable Caption="Manifest top-level keys" Headers="@ManifestHeaders">
+    <tr><td><code>abi</code></td><td>Required</td><td>Must be the integer <code>2</code>.</td></tr>
+    <tr><td><code>name</code></td><td>Required</td><td>1..32 lowercase ASCII letters, digits or hyphens. Must start with a letter and not end with a hyphen.</td></tr>
+    <tr><td><code>component</code></td><td>Optional</td><td>Safe relative path to the <code>.wasm</code> file. Validated on read; not stored in the compiled manifest.</td></tr>
+    <tr><td><code>wire</code></td><td><code>"json"</code></td><td><code>"json"</code> or <code>"msgpack"</code>. Format used for export inputs.</td></tr>
+    <tr><td><code>instances</code></td><td><code>"fresh"</code></td><td><code>"fresh"</code> or <code>"reuse"</code> (up to 1,000 calls per instance).</td></tr>
+    <tr><td><code>limits</code></td><td>Defaults</td><td><code>memoryMb</code> (128), <code>timeoutMs</code> (30000), <code>concurrency</code> (16). Positive integers capped by the plan.</td></tr>
+    <tr><td><code>databases</code></td><td><code>{}</code></td><td>Up to 16 bindings. Key is 1..63 <code>[a-z0-9_]</code> starting with a letter. Fields: <code>access</code> (<code>"read"</code> or <code>"write"</code>), <code>scope</code> (<code>"tenant"</code> or <code>"shared"</code>, required when <code>tenancy.required</code> is <code>true</code>), <code>tenantField</code> (default <code>"tenant_id"</code>, used for row-scoped shared databases), plus either <code>name</code> or <code>tenant: true</code> (never both).</td></tr>
+    <tr><td><code>buckets</code></td><td><code>{}</code></td><td>Up to 16 bindings. Fields: <code>name</code>, <code>access</code> (<code>"read"</code> or <code>"write"</code>) and <code>scope</code> (<code>"tenant"</code> or <code>"shared"</code>, required when <code>tenancy.required</code> is <code>true</code>).</td></tr>
+    <tr><td><code>tenancy</code></td><td>Omitted</td><td>Optional <code>{required, feature?}</code>. When <code>required</code> is <code>true</code>, every database and bucket binding must declare a <code>scope</code>, and <code>shared</code> bindings must be read-only.</td></tr>
+    <tr><td><code>routes</code></td><td><code>[]</code></td><td>Up to 64 entries. Fields: <code>host</code>, <code>path</code> (default <code>"/"</code>, no trailing slash, no segment starting with <code>_</code>), <code>tenant</code> (<code>"none"</code> or <code>"subdomain"</code>), <code>reserved</code> (up to 128 DNS labels). <code>"subdomain"</code> requires a one-level wildcard host such as <code>*.example.app</code>.</td></tr>
+    <tr><td><code>assets</code></td><td>Omitted</td><td><code>directory?</code> (safe relative path) and <code>path</code> (required, cannot be <code>"/"</code>).</td></tr>
+    <tr><td><code>sharedAssets</code></td><td><code>[]</code></td><td>Project-level asset bundles deployed without Wasm: <code>{bundle, path}</code>. Versioned URLs are served at <code>{path}/v/{first 16 hex of digest}/{file}</code> (immutable for 1 year); <code>{path}/{file}</code> serves the current version with revalidation. The last 10 versions stay reachable.</td></tr>
+    <tr><td><code>uploads</code></td><td><code>[]</code></td><td>Up to 32 entries. Fields: <code>path</code> (unique, cannot match <code>assets.path</code>), <code>bucket</code> (must exist with <code>access: "write"</code>), <code>prefix?</code> (max 256 chars), <code>maxBytes</code> (capped by plan), <code>access</code> (<code>"user"</code>, <code>"public"</code> or <code>"authorize"</code>).</td></tr>
+    <tr><td><code>fetch.allow</code></td><td><code>[]</code></td><td>Up to 128 exact hostnames or <code>*.domain</code> patterns. Rejects IP addresses, bare <code>"*"</code>, <code>localhost</code>, <code>.local</code>, <code>.internal</code>, <code>.localdomain</code>, <code>.arpa</code> and <code>.home.arpa</code>.</td></tr>
+    <tr><td><code>sockets.origins</code></td><td><code>[]</code></td><td>Up to 64 origins. Requires <code>https://</code> except <code>http://localhost</code> (optional port). Rejects paths, queries, fragments, userinfo, IP addresses and <code>"*"</code>.</td></tr>
+    <tr><td><code>exposes</code></td><td><code>[]</code></td><td>Export names callable by other apps in the same project via <code>ts_app_call</code> (or referenced by <code>describe_manifest</code> tools). <code>handle</code>, <code>render</code>, <code>on_*</code> and <code>payment_*</code> can never be listed.</td></tr>
+    <tr><td><code>crons</code></td><td><code>[]</code></td><td>Up to 32 entries. Fields: <code>name</code>, <code>schedule</code> (5-field cron), <code>timezone</code> (IANA, default <code>"UTC"</code>), <code>export</code>.</td></tr>
+    <tr><td><code>queues</code></td><td><code>[]</code></td><td>Up to 32 entries. Fields: <code>name</code> (1..128 chars), <code>database</code> (non-tenant <code>write</code> binding), <code>export</code>, <code>maxAttempts</code> (1..20, default 5), <code>concurrency</code> (1..min(64, <code>limits.concurrency</code>), default 1).</td></tr>
+</ApiParameterTable>
+<p>Cron daylight-saving behavior: a skipped local time runs at the end of the gap; a repeated time runs once at its first occurrence.</p>
+
+<DocsHeadingAnchor Level="2" Id="tenancy" Text="Tenancy: host vs app checks" />
+<p>One compiled module can serve many tenants when <code>tenancy.required</code> is <code>true</code>. Tenants come from a wildcard subdomain or from a custom domain linked via <code>tenant_id</code> (set only by a project admin). Release selection checks preview, tenant pin, gradual rollout, then active; pinned releases are never swept.</p>
+
+<ApiParameterTable Caption="What the host enforces vs what the app must still check" Headers="@TenancyHeaders">
+    <tr><td>Feature gate</td><td>Answers <code>404</code> before Wasm runs if no tenant is resolved or the tenant lacks <code>tenancy.feature</code>. Applies to HTTP, sockets, live streams, uploads, queues, jobs and <code>ts_app_call</code>.</td><td>Check per-user roles and permissions inside the tenant (for example admin vs member).</td></tr>
+    <tr><td>Database scope <code>tenant</code> (dedicated)</td><td>With <code>"tenant": true</code>, routes all calls to that tenant's isolated database. Forbids <code>ts_db</code> op <code>tenant</code>.</td><td>Check that the signed-in user belongs to that tenant and can read or change the requested record.</td></tr>
+    <tr><td>Database scope <code>tenant</code> (shared rows)</td><td>With a database <code>name</code>, injects the <code>tenantField</code> filter (default <code>tenant_id</code>) into reads, bulk updates/deletes, aggregates, searches, vector searches and live watches. Sets <code>tenantField</code> on writes, rejects a different value, hides other tenants' rows as missing and rejects <code>include</code>.</td><td>Do not rely on user-supplied IDs alone for authorization within a tenant. Validate references manually because <code>include</code> is refused.</td></tr>
+    <tr><td>Database / bucket scope <code>shared</code></td><td>Forces <code>shared</code> bindings to be read-only.</td><td>Never store tenant-private data in a shared binding. Avoid leaking internal fields across tenants.</td></tr>
+    <tr><td>Bucket scope <code>tenant</code></td><td>Prefixes every object key, upload path and list with <code>tenants/{tenantId}/</code> and strips that prefix from responses.</td><td>Verify which user within the tenant may upload, download or delete each object key.</td></tr>
+    <tr><td>Background work</td><td>Runs crons once per active tenant that has the feature. Copies the sender's tenant onto queued messages and scheduled jobs.</td><td>Keep handlers safe to repeat. Validate payload fields even on internal messages.</td></tr>
+    <tr><td>Instance memory</td><td>Under <code>instances: "reuse"</code>, binds each instance to one tenant until discarded.</td><td>Still avoid storing sensitive user-specific data in globals because a tenant has multiple users.</td></tr>
+    <tr><td>Without <code>tenancy.required</code></td><td>Only binds the tenant resolved from the route. Allows <code>ts_db</code> op <code>tenant</code>.</td><td>If app code selects a tenant itself, it must verify the user belongs to that tenant before reading or writing data.</td></tr>
+</ApiParameterTable>
+
+@code {
+    private static readonly string[] ManifestHeaders = ["Key", "Default", "Rules"];
+    private static readonly string[] TenancyHeaders = ["Area", "Host enforces", "App must still check"];
+}

@@ -501,10 +501,10 @@
     <tr><td><code>DeadLetterAsync</code>, <code>ListDeadLettersAsync</code>, <code>RequeueAsync</code>, <code>DeleteDeadLetterAsync</code></td><td>Park, page through, replay or remove failed messages. A payload that no longer decodes is dead-lettered automatically.</td></tr>
     <tr><td><code>CountAsync(state)</code>, <code>PurgeCompletedAsync(olderThan)</code></td><td>Count <code>Ready</code>, <code>Leased</code>, <code>Done</code> or <code>Dead</code> messages and bulk-delete old completed ones, which needs the <code>write</code> scope on API keys.</td></tr>
 </ApiParameterTable>
-<p>Use <code>queues.ForTenant(name)</code> or <code>db.Queues(tenant)</code> to keep each tenant's messages apart. A <DocsLink Href="/docs/apps#queues">hosted app</DocsLink> can enqueue into the same collection for these workers to process.</p>
+<p>Use <code>queues.ForTenant(name)</code> or <code>db.Queues(tenant)</code> to keep each tenant's messages apart. A <DocsLink Href="/docs/apps-services#queues">hosted app</DocsLink> can enqueue into the same collection for these workers to process.</p>
 
 <DocsHeadingAnchor Level="2" Id="apps" Text="Deploy apps and invoke functions" />
-<p>Build the <DocsLink Href="/docs/apps#page-and-api">practice club</DocsLink> component locally with a project admin credential on a trusted machine. The SDK compresses the component for upload. Check <code>result.Status</code> before treating a guest invocation as successful:</p>
+<p>Build a <DocsLink Href="/docs/apps#first-app">hosted app</DocsLink> locally with a project admin credential on a trusted machine. The SDK compresses the module for upload. Check <code>result.Status</code> before treating a guest invocation as successful:</p>
 <CodeSnippet Language="C#" Title="Deploy and invoke a Wasm app" Code="@SdkDotnetSnippets.Apps" Id="sdk-dotnet-apps" />
 <p><code>ListAsync</code> and <code>GetAsync</code> require read access; deploy, invoke, rollback and delete require admin access. Pass <code>new RollbackAppRequest(previousVersion, activeVersion)</code> to guard against concurrent deployments. <code>DeleteAsync</code> removes the app and its local data without deleting bound project databases.</p>
 

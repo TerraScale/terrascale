@@ -1,0 +1,131 @@
+<h1>App services</h1>
+<p>Call bound databases, object storage, queues, scheduled jobs, encrypted secrets, outbound HTTPS with mutual TLS and cryptographic signing directly from your Go, TypeScript or Rust app through ABI v2 host imports.</p>
+<nav class="docs-task-links" aria-label="Guide tasks">
+    <a href="#database">Database</a>
+    <a href="#files">Files &amp; uploads</a>
+    <a href="#queues">Queues</a>
+    <a href="#jobs">Jobs &amp; cron</a>
+    <a href="#secrets">Secrets</a>
+    <a href="#outbound-http">Outbound HTTP</a>
+    <a href="#signing">Signing</a>
+    <a href="#nfe-example">NF-e example</a>
+</nav>
+
+<DocsHeadingAnchor Level="2" Id="database" Text="Database (ts_db)" />
+<p>Declare database bindings in <code>terrascale.app.json</code> with <code>access: "read"</code> or <code>"write"</code>. The default binding name is <code>"main"</code>. To query a tenant's isolated database, declare a binding with <code>"tenant": true</code> (omitting <code>name</code>), call the <code>tenant</code> op to resolve it, and pass <code>database: "tenant"</code> on subsequent calls. Platform projects, protected databases and tenant databases referenced directly by name are refused.</p>
+<div class="ts-callout ts-callout-warn">
+    <div class="ts-stack-xs">
+        <strong>Serving region and tenant checks</strong>
+        <p>Every bound database must exist in the region serving the request; otherwise calls return <code>wrong_region</code>. When a request arrives on a tenant subdomain route, the host locks tenant selection to that tenant. When the host does not name a tenant, your app chooses which tenant to select — verify that the signed-in user belongs to it before reading or writing data.</p>
+    </div>
+</div>
+<p>Operations match the public HTTP API shapes: <code>get</code>, <code>getMany</code> (up to 500 IDs), <code>query</code>, <code>insert</code>, <code>update</code>, <code>upsert</code>, <code>delete</code>, <code>bulkInsert</code>, <code>bulkUpdate</code>, <code>bulkDelete</code>, <code>transaction</code>, <code>aggregate</code>, <code>search</code>, <code>vectorSearch</code> and <code>tenant</code>. Every call runs through the full server data path (region check, schema rollout, read gate, catch-up, quota, metering and edge CDN purge). For conflict handling across servers, see <DocsLink Href="/docs/consistency">Concurrent writes</DocsLink>.</p>
+<DocsCodeGroup Id="apps-services-db" AriaLabel="Database operations by language" Tabs="@DatabaseTabs" />
+
+<DocsHeadingAnchor Level="2" Id="files" Text="Files and streaming uploads (ts_files)" />
+<p>Bind project buckets in <code>buckets</code> with <code>read</code> or <code>write</code> access. Call <code>put</code>, <code>get</code> (supports <code>offset</code> and <code>length</code> byte ranges), <code>head</code>, <code>list</code> (cursor-paginated) and <code>delete</code>. Each file call allows up to 32 MiB of meta + body. The internal <code>hosted_apps</code> bucket stores app modules and assets and is blocked from both guest bindings and the public Files API.</p>
+<p>For large browser uploads up to your plan's limit, add entries to manifest <code>uploads</code>. The host reads <code>multipart/form-data</code>, streams each file straight into the bound <code>write</code> bucket under <code>prefix</code>, and then calls <code>handle</code> with <code>uploads</code> metadata and form <code>fields</code>. If <code>handle</code> fails or responds with status <code>&gt;= 400</code>, the host deletes the stored files automatically.</p>
+<ul>
+    <li><strong><code>user</code></strong> (default): requires a signed-in app user session.</li>
+    <li><strong><code>public</code></strong>: allows anonymous uploads.</li>
+    <li><strong><code>authorize</code></strong>: calls your <code>before_upload</code> export with the request metadata (no body) first; status <code>200</code> allows the upload, and any other status refuses it.</li>
+</ul>
+<DocsCodeGroup Id="apps-services-files" AriaLabel="File operations by language" Tabs="@FilesTabs" />
+
+<DocsHeadingAnchor Level="2" Id="queues" Text="Queues (ts_queues)" />
+<p>Queues use the same <code>queue_messages</code> collection and <code>queue_scan</code> index as the <DocsLink Href="/docs/sdk-dotnet#queues">.NET</DocsLink>, <DocsLink Href="/docs/sdk-typescript#queues">TypeScript</DocsLink> and <DocsLink Href="/docs/sdk-go#queues">Go</DocsLink> SDK workers, so apps and external workers interoperate seamlessly. Call <code>send</code>, <code>receive</code> (up to 100 messages), <code>ack</code>, <code>retry</code>, <code>deadLetter</code> and <code>extend</code>.</p>
+<p>To consume messages inside the app, declare a queue in manifest <code>queues</code> pointing at a shared, non-tenant <code>write</code> database binding and an export such as <code>on_queue_message</code>. Returning success acknowledges the message; returning an error retries with backoff and dead-letters after <code>maxAttempts</code> (default 5, max 20). Message delivery runs without a user session; <code>tenant</code> is null unless the message was sent with one.</p>
+<DocsCodeGroup Id="apps-services-queues" AriaLabel="Queue operations by language" Tabs="@QueuesTabs" />
+
+<DocsHeadingAnchor Level="2" Id="jobs" Text="Scheduled jobs and crons (ts_jobs)" />
+<p>Use <code>ts_jobs</code> for one-off delayed executions: <code>schedule</code> (with <code>runAt</code> or <code>delaySeconds</code>, up to 30 days ahead, optional <code>dedupeKey</code>, payload up to 512 KiB, max 1,000 pending jobs per app), <code>get</code> and <code>cancel</code>. Use manifest <code>crons</code> for recurring schedules using standard 5-field cron expressions and an IANA <code>timezone</code> (default <code>UTC</code>).</p>
+<p>Daylight-saving transitions follow fixed rules: a skipped wall-clock time runs once at the end of the gap, and a repeated wall-clock time runs once at its first occurrence. For jobs run by your own Node.js, Bun or Deno worker outside hosted apps, see <code>terrascale/jobs</code> in the <DocsLink Href="/docs/sdk-typescript">TypeScript SDK</DocsLink>.</p>
+<div class="ts-callout ts-callout-warn">
+    <div class="ts-stack-xs">
+        <strong>Background work can run twice</strong>
+        <p>Crons, queue messages and scheduled jobs are delivered <strong>at least once</strong>. A handler can run more than once because of: (1) a slow handler whose lease expires, (2) a crash before completion is recorded, (3) two regions claiming work before replication catches up, (4) clock skew between servers, or (5) late cleanup after a handoff. Always make handlers idempotent using the tick slot (<code>scheduledAt</code>), job ID or message ID as a deduplication key.</p>
+    </div>
+</div>
+<DocsCodeGroup Id="apps-services-jobs" AriaLabel="Cron and job handlers by language" Tabs="@JobsTabs" />
+
+<DocsHeadingAnchor Level="2" Id="secrets" Text="Secrets (ts_secrets)" />
+<p>Each app stores up to 200 encrypted secrets (up to 64 KiB each), bound with authenticated encryption to the project, app, name, kind and version. Secret names match <code>^[A-Z_][A-Z0-9_]{0,63}$</code>. Manage secrets with a separate <code>apps:secrets</code> API key scope (or Admin session); a deploy key holding only <code>apps:deploy</code> cannot read metadata, write or delete secrets.</p>
+<ApiParameterTable Caption="App secret kinds" Headers="@SecretHeaders">
+    <tr><td><code>text</code></td><td>API keys, tokens and HMAC keys. Readable via <code>ts_secrets.get</code> or substituted into outbound headers via <code>secretHeaders</code> templates (<code>{{NAME}}</code>) so keys stay out of guest memory.</td></tr>
+    <tr><td><code>pkcs12</code></td><td>Base64-encoded PKCS#12 archive (such as ICP-Brasil A1 <code>.pfx</code>) with optional password, validated on upload. Never leaves the host: <code>ts_secrets.get</code> returns <code>forbidden</code>. Used by <code>ts_crypto.signXml</code>, <code>sign</code>, <code>certificate</code> and <code>ts_http_fetch</code> mTLS (<code>clientCertificate</code>).</td></tr>
+    <tr><td><code>pem</code></td><td>Validated certificate or unencrypted private key (PKCS#8, RSA, EC, Ed25519). Never leaves the host: <code>ts_secrets.get</code> returns <code>forbidden</code>. Used by <code>ts_crypto.sign</code>, <code>verify</code> and <code>certificate</code>.</td></tr>
+</ApiParameterTable>
+<CodeSnippet Title="Upload app secrets with the CLI" Language="Shell" Code="@AppsServicesSnippets.SecretsCli" Id="apps-secrets-cli" />
+
+<DocsHeadingAnchor Level="2" Id="outbound-http" Text="Outbound HTTP (ts_http_fetch)" />
+<p>Apps call external APIs only through <code>ts_http_fetch</code>. Every request must use HTTPS and target a hostname matching <code>fetch.allow</code> in <code>terrascale.app.json</code> (exact hostnames or single-level wildcards such as <code>*.sefaz.gov.br</code>). IP addresses and private, loopback or link-local addresses are refused after DNS resolution and pinned to prevent DNS rebinding.</p>
+<ul>
+    <li>Redirects are returned to the guest, not followed automatically.</li>
+    <li>Use <code>secretHeaders</code> with <code>{{NAME}}</code> templates so bearer tokens and API keys are injected by the host and never enter guest memory.</li>
+    <li>Pass <code>clientCertificate</code> naming a <code>pkcs12</code> secret for mutual TLS.</li>
+    <li>Request bodies cap at 8 MiB and response bodies at 16 MiB.</li>
+</ul>
+
+<DocsHeadingAnchor Level="2" Id="signing" Text="Cryptography and XML signing (ts_crypto)" />
+<p><code>ts_crypto</code> runs signing, verification, hashing and certificate inspection on the host so private keys never enter WebAssembly memory:</p>
+<ApiParameterTable Caption="ts_crypto operations" Headers="@CryptoHeaders">
+    <tr><td><code>signXml</code></td><td>Signs XML with an enveloped XMLDSig signature using a <code>pkcs12</code> secret, target <code>referenceId</code> and <code>algorithm: "rsa-sha1" | "rsa-sha256"</code>. Returns <code>certificateNotAfter</code> and signed XML bytes.</td></tr>
+    <tr><td><code>sign</code> / <code>verify</code></td><td>Signs or verifies raw bytes. ECDSA signatures are DER-encoded; Ed25519 requires a <code>pem</code> key.</td></tr>
+    <tr><td><code>certificate</code></td><td>Returns <code>subject</code>, <code>issuer</code>, <code>serialNumber</code>, <code>notBefore</code> and <code>notAfter</code> for a <code>pkcs12</code> or <code>pem</code> secret.</td></tr>
+    <tr><td><code>hash</code></td><td>Computes <code>sha256</code>, <code>sha384</code>, <code>sha512</code>, <code>sha1</code> or <code>md5</code> over request bytes.</td></tr>
+    <tr><td><code>hmac</code></td><td>Computes HMAC (<code>sha1</code>, <code>sha256</code> or <code>sha512</code>) using a <code>text</code> secret.</td></tr>
+    <tr><td><code>random</code></td><td>Returns 1 to 65,536 cryptographically random bytes.</td></tr>
+</ApiParameterTable>
+<div class="ts-callout ts-callout-info">
+    <div class="ts-stack-xs">
+        <strong>Certificate validity and key formats</strong>
+        <p>The host checks <code>notBefore</code> and <code>notAfter</code> before signing. <code>signXml</code> accepts <code>pkcs12</code> secrets only; Ed25519 signing requires <code>pem</code>; and ECDSA outputs DER-encoded signatures.</p>
+    </div>
+</div>
+
+<DocsHeadingAnchor Level="2" Id="nfe-example" Text="Brazilian NF-e signing and transmission" />
+<p>This example combines a <code>pkcs12</code> A1 certificate secret, host-side XML signing and mutual TLS to send an NF-e batch to SEFAZ without the certificate bytes or password ever entering WebAssembly memory. Validate the exact schema and certificate chain against your target SEFAZ homologação endpoint before switching to production.</p>
+<CodeSnippet Title="terrascale.app.json for NF-e" Language="JSON" Code="@AppsServicesSnippets.NfeManifest" Id="apps-nfe-manifest" />
+<CodeSnippet Title="Upload the A1 certificate secret" Language="Shell" Code="@AppsServicesSnippets.NfeSecretCli" Id="apps-nfe-secret-cli" />
+<DocsCodeGroup Id="apps-nfe-code" AriaLabel="NF-e signing and SEFAZ request by language" Tabs="@NfeTabs" />
+<p>Next: stream live HTML updates, proxy AI SSE responses and run WebSocket rooms in <DocsLink Href="/docs/apps-realtime">App realtime</DocsLink>.</p>
+
+@code {
+    private static readonly string[] SecretHeaders = ["Kind", "Rules"];
+    private static readonly string[] CryptoHeaders = ["Operation", "Behavior"];
+
+    private static readonly IReadOnlyList<DocsCodeTab> DatabaseTabs =
+    [
+        new("Go", "Go", AppsServicesSnippets.DbGo),
+        new("TypeScript", "TypeScript", AppsServicesSnippets.DbTypeScript),
+        new("Rust", "Rust", AppsServicesSnippets.DbRust),
+    ];
+
+    private static readonly IReadOnlyList<DocsCodeTab> FilesTabs =
+    [
+        new("Go", "Go", AppsServicesSnippets.FilesGo),
+        new("TypeScript", "TypeScript", AppsServicesSnippets.FilesTypeScript),
+        new("Rust", "Rust", AppsServicesSnippets.FilesRust),
+    ];
+
+    private static readonly IReadOnlyList<DocsCodeTab> QueuesTabs =
+    [
+        new("Go", "Go", AppsServicesSnippets.QueuesGo),
+        new("TypeScript", "TypeScript", AppsServicesSnippets.QueuesTypeScript),
+        new("Rust", "Rust", AppsServicesSnippets.QueuesRust),
+    ];
+
+    private static readonly IReadOnlyList<DocsCodeTab> JobsTabs =
+    [
+        new("Go", "Go", AppsServicesSnippets.JobsGo),
+        new("TypeScript", "TypeScript", AppsServicesSnippets.JobsTypeScript),
+        new("Rust", "Rust", AppsServicesSnippets.JobsRust),
+    ];
+
+    private static readonly IReadOnlyList<DocsCodeTab> NfeTabs =
+    [
+        new("Go", "Go", AppsServicesSnippets.NfeGo),
+        new("TypeScript", "TypeScript", AppsServicesSnippets.NfeTypeScript),
+        new("Rust", "Rust", AppsServicesSnippets.NfeRust),
+    ];
+}
