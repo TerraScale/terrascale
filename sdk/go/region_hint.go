@@ -14,6 +14,7 @@ import (
 const (
 	HeaderRegions        = "X-TerraScale-Regions"
 	regionHintTTL        = 5 * time.Minute
+	regionHintCooldown   = 60 * time.Second
 	regionHintMaxEntries = 1024
 )
 
@@ -26,12 +27,18 @@ type regionHintEntry struct {
 	elem      *list.Element
 }
 
+type regionCooldownKey struct {
+	dbKey  string
+	origin string
+}
+
 type regionHintCache struct {
 	baseRoot   string
 	regionURLs map[string]string
 	nonEmpty   atomic.Bool
 	mu         sync.Mutex
 	entries    map[string]*regionHintEntry
+	cooldowns  map[regionCooldownKey]time.Time
 	order      *list.List
 }
 
@@ -74,6 +81,14 @@ func (c *regionHintCache) get(dbKey string, now time.Time) string {
 		return ""
 	}
 	if entry.expiresAt.After(now) {
+		if c.inCooldownLocked(dbKey, entry.origin, now) {
+			delete(c.entries, dbKey)
+			c.order.Remove(entry.elem)
+			if len(c.entries) == 0 {
+				c.nonEmpty.Store(false)
+			}
+			return ""
+		}
 		return entry.origin
 	}
 	delete(c.entries, dbKey)
@@ -82,6 +97,22 @@ func (c *regionHintCache) get(dbKey string, now time.Time) string {
 		c.nonEmpty.Store(false)
 	}
 	return ""
+}
+
+func (c *regionHintCache) inCooldownLocked(dbKey, origin string, now time.Time) bool {
+	if c.cooldowns == nil {
+		return false
+	}
+	k := regionCooldownKey{dbKey: dbKey, origin: origin}
+	until, ok := c.cooldowns[k]
+	if !ok {
+		return false
+	}
+	if until.After(now) {
+		return true
+	}
+	delete(c.cooldowns, k)
+	return false
 }
 
 func (c *regionHintCache) observe(dbKey, rawHeader string, now time.Time) {
@@ -98,6 +129,9 @@ func (c *regionHintCache) observe(dbKey, rawHeader string, now time.Time) {
 	}
 	c.mu.Lock()
 	defer c.mu.Unlock()
+	if c.inCooldownLocked(dbKey, origin, now) {
+		return
+	}
 	if c.entries == nil {
 		c.entries = make(map[string]*regionHintEntry, 8)
 	}
@@ -133,6 +167,10 @@ func (c *regionHintCache) evict(dbKey, origin string) {
 	}
 	c.mu.Lock()
 	defer c.mu.Unlock()
+	c.evictLocked(dbKey, origin)
+}
+
+func (c *regionHintCache) evictLocked(dbKey, origin string) {
 	if c.entries == nil {
 		return
 	}
@@ -143,6 +181,28 @@ func (c *regionHintCache) evict(dbKey, origin string) {
 			c.nonEmpty.Store(false)
 		}
 	}
+}
+
+func (c *regionHintCache) markFailed(dbKey, origin string, now time.Time) {
+	if c == nil || dbKey == "" || origin == "" {
+		return
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.evictLocked(dbKey, origin)
+	if c.cooldowns == nil {
+		c.cooldowns = make(map[regionCooldownKey]time.Time, 8)
+	} else if len(c.cooldowns) >= regionHintMaxEntries {
+		for k, until := range c.cooldowns {
+			if !until.After(now) {
+				delete(c.cooldowns, k)
+			}
+		}
+		if len(c.cooldowns) >= regionHintMaxEntries {
+			clear(c.cooldowns)
+		}
+	}
+	c.cooldowns[regionCooldownKey{dbKey: dbKey, origin: origin}] = now.Add(regionHintCooldown)
 }
 
 func (c *regionHintCache) pruneLocked(now time.Time) {

@@ -1,4 +1,3 @@
-import { isRecord as isPlainRecord } from '../http-errors.js';
 import { reportCallbackError } from '../report.js';
 import type { SdkError } from '../result.js';
 import type { AggregateRow, StoredDocument } from '../types.js';
@@ -75,16 +74,11 @@ export type DeltaOutcome = 'applied' | 'resync';
 const EMPTY_ITEMS: readonly LiveRow<never>[] = Object.freeze([]);
 
 function sameItems<T>(left: readonly T[], right: readonly T[]): boolean {
-  if (left === right) {
-    return true;
-  }
-  if (left.length !== right.length) {
-    return false;
-  }
-  for (let index = 0; index < left.length; index++) {
-    if (left[index] !== right[index]) {
-      return false;
-    }
+  if (left === right) return true;
+  const len = left.length;
+  if (len !== right.length) return false;
+  for (let index = 0; index < len; index++) {
+    if (left[index] !== right[index]) return false;
   }
   return true;
 }
@@ -93,53 +87,44 @@ function toRow<T>(row: LiveWireRow): LiveRow<T> {
   return { id: row.id, createdAt: row.createdAt, updatedAt: row.updatedAt, data: row.data as T };
 }
 
-function sameValue(left: unknown, right: unknown): boolean {
-  if (left === right) {
-    return left !== 0 || Object.is(left, right);
-  }
-  if (typeof left !== 'object' || typeof right !== 'object' || left === null || right === null) {
-    return left !== left && right !== right;
-  }
-  return sameRecord(left, right);
+function isPlain(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value);
 }
 
 export function sameRecord(left: unknown, right: unknown): boolean {
-  if (Object.is(left, right)) {
-    return true;
-  }
+  if (left === right) return left !== 0 || Object.is(left, right);
   if (typeof left !== 'object' || typeof right !== 'object' || left === null || right === null) {
-    return false;
+    return left !== left && right !== right;
   }
   if (Array.isArray(left)) {
-    if (!Array.isArray(right) || left.length !== right.length) {
-      return false;
-    }
+    if (!Array.isArray(right) || left.length !== right.length) return false;
     for (let index = 0; index < left.length; index++) {
-      if (!sameValue(left[index], right[index])) {
-        return false;
-      }
+      const a = left[index];
+      const b = right[index];
+      if (a !== b && !sameRecord(a, b)) return false;
     }
     return true;
   }
-  if (Array.isArray(right)) {
-    return false;
-  }
+  if (Array.isArray(right)) return false;
   const a = left as Readonly<Record<string, unknown>>;
   const b = right as Readonly<Record<string, unknown>>;
   let count = 0;
   for (const key in a) {
-    if (!Object.hasOwn(a, key)) {
-      continue;
-    }
-    if (!Object.hasOwn(b, key) || !sameValue(a[key], b[key])) {
+    if (!Object.hasOwn(a, key)) continue;
+    if (!Object.hasOwn(b, key)) return false;
+    const av = a[key];
+    const bv = b[key];
+    if (av === bv) {
+      if (av === 0 && !Object.is(av, bv)) return false;
+    } else if (typeof av === 'object' && av !== null && typeof bv === 'object' && bv !== null) {
+      if (!sameRecord(av, bv)) return false;
+    } else if (!(av !== av && bv !== bv)) {
       return false;
     }
     count++;
   }
   for (const key in b) {
-    if (Object.hasOwn(b, key) && --count < 0) {
-      return false;
-    }
+    if (Object.hasOwn(b, key) && --count < 0) return false;
   }
   return count === 0;
 }
@@ -151,33 +136,31 @@ function shareAggregates<K extends string>(
   let rows: AggregateRow<K>[] | null = null;
   const prevLen = previous === null ? -1 : previous.length;
   let out = 0;
-  for (let index = 0; index < next.length; index++) {
+  const nextLen = next.length;
+  for (let index = 0; index < nextLen; index++) {
     const value = next[index];
-    if (!isPlainRecord(value)) {
-      continue;
-    }
+    if (!isPlain(value)) continue;
     const row = value as AggregateRow<K>;
     const before = previous !== null && out < prevLen ? previous[out] : undefined;
+    const matched = before !== undefined && sameRecord(before, row);
     if (rows === null) {
-      if (before !== undefined && sameRecord(before, row)) {
+      if (matched) {
         out++;
         continue;
       }
       rows = previous === null ? [] : previous.slice(0, out);
     }
-    rows.push(before !== undefined && sameRecord(before, row) ? before : row);
+    rows.push(matched ? before : row);
     out++;
   }
   if (rows === null) {
-    if (previous !== null && out === prevLen) {
-      return previous;
-    }
+    if (previous !== null && out === prevLen) return previous;
     return previous === null ? [] : previous.slice(0, out);
   }
   return rows;
 }
 
-const MAX_INDEX_DEPTH = 16;
+const MAX_INDEX_DEPTH = 64;
 
 class LazyIndex<T> implements ReadonlyMap<string, LiveRow<T>> {
   readonly items: readonly LiveRow<T>[];
@@ -296,12 +279,18 @@ export class LiveStore<T = Record<string, unknown>, K extends string = string> i
   readonly #listeners = new Set<LiveListener>();
   #items: LiveRow<T>[] = [];
   #shared = false;
+  #itemsMutated = false;
+  #itemsReset = false;
+  #freshRows: Set<string> | null = null;
   #rows = new Map<string, LiveRow<T>>();
-  #positions = new Map<string, number>();
+  #positions: Map<string, number> | null = null;
   #hashes = new Map<string, string>();
   #digest: string | undefined;
   #total: number | null = null;
   #aggregates: readonly AggregateRow<K>[] | null = null;
+  #aggRaw: string | null = null;
+  #pendingAggRaw: string | null = null;
+  #aggDirty = false;
   #status: LiveStatus = 'connecting';
   #error: SdkError | null = null;
   #at: LiveWatermark | null = null;
@@ -309,6 +298,13 @@ export class LiveStore<T = Record<string, unknown>, K extends string = string> i
   #resetEpoch = 0;
   #serverItems: readonly LiveRow<T>[] = EMPTY_ITEMS;
   #serverDirty = false;
+  #snapshotDirty = false;
+  #notifiedItems: readonly LiveRow<T>[] = EMPTY_ITEMS;
+  #notifiedTotal: number | null = null;
+  #notifiedAgg: readonly AggregateRow<K>[] | null = null;
+  #notifiedStatus: LiveStatus = 'connecting';
+  #notifiedError: SdkError | null = null;
+  #notifiedAt: LiveWatermark | null = null;
   #torn = false;
   #closed = false;
   #editReset = false;
@@ -342,39 +338,50 @@ export class LiveStore<T = Record<string, unknown>, K extends string = string> i
     };
   };
 
-  readonly get = (): LiveSnapshot<T, K> => this.#snapshot;
+  readonly get = (): LiveSnapshot<T, K> => {
+    if (!this.#snapshotDirty && !this.#aggDirty) return this.#snapshot;
+    this.#materializeAggregates();
+    const previous = this.#snapshot;
+    const items = this.#serverItems;
+    const total = this.#torn ? previous.total : this.#total;
+    if (
+      items === previous.items &&
+      total === previous.total &&
+      this.#aggregates === previous.aggregateRows &&
+      this.#status === previous.status &&
+      this.#error === previous.error &&
+      this.#at === previous.at
+    ) {
+      this.#snapshotDirty = false;
+      return previous;
+    }
+    if (items !== this.#index.items) {
+      this.#index = this.#editReset
+        ? new LazyIndex<T>(items)
+        : this.#index.extend(items, this.#editSingleId, this.#editSingleRow, this.#editMulti);
+      this.#clearEdits(false);
+    } else if (this.#editReset || this.#editSingleId !== undefined || this.#editMulti !== undefined) {
+      this.#clearEdits(false);
+    }
+    this.#shared = true;
+    this.#freshRows = null;
+    this.#snapshotDirty = false;
+    this.#snapshot = createSnapshot<T, K>(this.#index, total, this.#aggregates, this.#status, this.#error, this.#at);
+    return this.#snapshot;
+  };
 
-  get closed(): boolean {
-    return this.#closed;
-  }
-
-  get version(): number {
-    return this.#version;
-  }
-
-  get resetEpoch(): number {
-    return this.#resetEpoch;
-  }
-
-  get status(): LiveStatus {
-    return this.#status;
-  }
-
-  get hasSnapshot(): boolean {
-    return this.#digest !== undefined;
-  }
+  get closed(): boolean { return this.#closed; }
+  get version(): number { return this.#version; }
+  get resetEpoch(): number { return this.#resetEpoch; }
+  get status(): LiveStatus { return this.#status; }
+  get hasSnapshot(): boolean { return this.#digest !== undefined; }
 
   close(): void {
-    if (this.#closed) {
-      return;
-    }
-    this.#onClose(this);
+    if (!this.#closed) this.#onClose(this);
   }
 
   markClosed(error: SdkError | null): void {
-    if (this.#closed) {
-      return;
-    }
+    if (this.#closed) return;
     this.setStatus('closed', error);
     this.refresh();
     this.#closed = true;
@@ -390,22 +397,20 @@ export class LiveStore<T = Record<string, unknown>, K extends string = string> i
   }
 
   resumeEntry(): LiveResumeEntry | undefined {
-    if (this.#digest === undefined) {
-      return undefined;
-    }
+    if (this.#digest === undefined) return undefined;
     const rows = nullRecord<string>();
     const items = this.#items;
     for (let index = 0; index < items.length; index++) {
       const id = (items[index] as LiveRow<T>).id;
       const hash = this.#hashes.get(id);
-      if (hash !== undefined) {
-        rows[id] = hash;
-      }
+      if (hash !== undefined) rows[id] = hash;
     }
     return { d: this.#digest, rows };
   }
 
   digestState(): DigestState {
+    this.#shared = true;
+    this.#freshRows = null;
     const items = this.#items;
     const order = new Array<string>(items.length);
     for (let index = 0; index < items.length; index++) {
@@ -414,32 +419,42 @@ export class LiveStore<T = Record<string, unknown>, K extends string = string> i
     return { total: this.#total, order, hashes: new Map(this.#hashes) };
   }
 
-  invalidate(): void {
-    this.#digest = undefined;
-  }
+  invalidate(): void { this.#digest = undefined; }
 
   serverRow(id: string): LiveRow<T> | undefined {
+    this.#shared = true;
+    this.#freshRows = null;
     return this.#rows.get(id);
   }
 
-  applyDelta(delta: unknown, at: LiveWatermark): DeltaOutcome {
-    if (this.#closed) {
-      return 'applied';
-    }
-    if (!isPlainRecord(delta)) {
+  applyRawAggregate(rawAgg: string, reset: boolean, at: LiveWatermark): DeltaOutcome {
+    if (this.#closed) return 'applied';
+    if (reset) {
+      this.#resetState();
+      this.#resetEpoch++;
+    } else if (this.#torn) {
       return this.#resync();
     }
+    this.#torn = false;
+    this.#version++;
+    if (rawAgg !== this.#aggRaw || this.#aggDirty) {
+      this.#pendingAggRaw = rawAgg;
+      this.#aggDirty = rawAgg !== this.#aggRaw;
+    }
+    if (this.#digest === undefined) this.#digest = '';
+    this.#at = at;
+    this.#serverDirty = true;
+    return 'applied';
+  }
+
+  applyDelta(delta: unknown, at: LiveWatermark): DeltaOutcome {
+    if (this.#closed) return 'applied';
+    if (!isPlain(delta)) return this.#resync();
     const previousRows = this.#rows;
     const previousHashes = this.#hashes;
     const isReset = delta['reset'] === true;
     if (isReset) {
-      this.#rows = new Map();
-      this.#hashes = new Map();
-      this.#positions = new Map();
-      this.#items = [];
-      this.#shared = false;
-      this.#total = null;
-      this.#clearEdits(true);
+      this.#resetState();
     } else if (this.#torn) {
       return this.#resync();
     }
@@ -448,19 +463,18 @@ export class LiveStore<T = Record<string, unknown>, K extends string = string> i
     if (!this.#remove(delta['rm']) || !this.#change(delta['chg']) || !this.#put(delta['put'], previousRows, previousHashes)) {
       return this.#resync();
     }
-    if (!this.#move(delta['mv'])) {
-      return this.#resync();
-    }
+    if (!this.#move(delta['mv'])) return this.#resync();
     this.#torn = false;
-    if (isReset) {
-      this.#resetEpoch++;
-    }
-    if (Object.hasOwn(delta, 'total')) {
-      const total = delta['total'];
+    if (isReset) this.#resetEpoch++;
+    const total = delta['total'];
+    if (total !== undefined) {
       this.#total = typeof total === 'number' && Number.isFinite(total) ? total : null;
     }
     const aggregates = delta['agg'];
     if (Array.isArray(aggregates)) {
+      this.#aggRaw = null;
+      this.#pendingAggRaw = null;
+      this.#aggDirty = false;
       this.#aggregates = shareAggregates(this.#aggregates, aggregates);
     }
     const digest = delta['d'];
@@ -474,56 +488,78 @@ export class LiveStore<T = Record<string, unknown>, K extends string = string> i
   }
 
   refresh(): void {
-    if (this.#closed) {
-      return;
-    }
+    if (this.#closed) return;
     if (!this.#torn && this.#serverDirty) {
       this.#serverDirty = false;
       const items = this.#items;
-      if (items !== this.#serverItems && !sameItems(items, this.#serverItems)) {
+      if (this.#itemsMutated && items !== this.#serverItems && (!this.#itemsReset || !sameItems(items, this.#serverItems))) {
         this.#serverItems = items;
       }
-      this.#shared = true;
+      this.#itemsMutated = false;
+      this.#itemsReset = false;
     }
-    const previous = this.#snapshot;
     const items = this.#serverItems;
-    const total = this.#torn ? previous.total : this.#total;
-    const unchanged =
-      items === previous.items &&
-      total === previous.total &&
-      this.#aggregates === previous.aggregateRows &&
-      this.#status === previous.status &&
-      this.#error === previous.error &&
-      this.#at === previous.at;
-    if (unchanged) {
+    const total = this.#torn ? this.#notifiedTotal : this.#total;
+    if (
+      !this.#aggDirty &&
+      items === this.#notifiedItems &&
+      total === this.#notifiedTotal &&
+      this.#aggregates === this.#notifiedAgg &&
+      this.#status === this.#notifiedStatus &&
+      this.#error === this.#notifiedError &&
+      this.#at === this.#notifiedAt
+    ) {
       return;
     }
-    if (items !== this.#index.items) {
-      this.#index = this.#editReset
-        ? new LazyIndex<T>(items)
-        : this.#index.extend(items, this.#editSingleId, this.#editSingleRow, this.#editMulti);
-      this.#clearEdits(false);
-    } else if (this.#editReset || this.#editSingleId !== undefined || this.#editMulti !== undefined) {
-      this.#clearEdits(false);
-    }
-    this.#snapshot = createSnapshot<T, K>(
-      this.#index,
-      total,
-      this.#aggregates,
-      this.#status,
-      this.#error,
-      this.#at,
-    );
-    if (this.#listeners.size === 0) {
-      return;
-    }
-    if (this.#listeners.size === 1) {
+    this.#notifiedItems = items;
+    this.#notifiedTotal = total;
+    this.#notifiedAgg = this.#aggregates;
+    this.#notifiedStatus = this.#status;
+    this.#notifiedError = this.#error;
+    this.#notifiedAt = this.#at;
+    this.#snapshotDirty = true;
+    const count = this.#listeners.size;
+    if (count === 0) return;
+    if (count === 1) {
       notify(this.#listeners.values().next().value as LiveListener);
       return;
     }
-    for (const listener of Array.from(this.#listeners)) {
-      notify(listener);
+    for (const listener of Array.from(this.#listeners)) notify(listener);
+  }
+
+  #resetState(): void {
+    this.#rows = new Map();
+    this.#hashes = new Map();
+    this.#positions = null;
+    this.#items = [];
+    this.#shared = false;
+    this.#itemsMutated = true;
+    this.#itemsReset = true;
+    this.#freshRows = null;
+    this.#total = null;
+    this.#clearEdits(true);
+  }
+
+  #materializeAggregates(): void {
+    if (!this.#aggDirty) return;
+    this.#aggDirty = false;
+    const raw = this.#pendingAggRaw;
+    this.#pendingAggRaw = null;
+    if (raw === null || raw === this.#aggRaw) return;
+    let parsed: unknown;
+    try {
+      parsed = JSON.parse(raw);
+    } catch {
+      this.#resync();
+      return;
     }
+    if (!Array.isArray(parsed)) {
+      this.#resync();
+      return;
+    }
+    this.#aggRaw = raw;
+    this.#aggregates = shareAggregates(this.#aggregates, parsed);
+    this.#notifiedAgg = this.#aggregates;
   }
 
   #clearEdits(reset: boolean): void {
@@ -555,6 +591,10 @@ export class LiveStore<T = Record<string, unknown>, K extends string = string> i
   #resync(): DeltaOutcome {
     this.#digest = undefined;
     this.#serverDirty = false;
+    this.#itemsMutated = false;
+    this.#itemsReset = false;
+    this.#pendingAggRaw = null;
+    this.#aggDirty = false;
     this.#torn = true;
     this.#clearEdits(true);
     return 'resync';
@@ -565,114 +605,107 @@ export class LiveStore<T = Record<string, unknown>, K extends string = string> i
       this.#items = this.#items.slice();
       this.#shared = false;
     }
+    this.#itemsMutated = true;
     return this.#items;
   }
 
   #position(id: string, row: LiveRow<T>): number {
     const items = this.#items;
-    const hint = this.#positions.get(id);
-    if (hint !== undefined && items[hint] === row) {
-      return hint;
+    if (items.length <= 4096) {
+      if (this.#positions !== null) this.#positions = null;
+      return items.indexOf(row);
     }
+    const positions = (this.#positions ??= this.#buildPositions(items));
+    const hint = positions.get(id);
+    if (hint !== undefined && items[hint] === row) return hint;
     const found = items.indexOf(row);
-    if (found >= 0) {
-      this.#positions.set(id, found);
-    }
+    if (found >= 0) positions.set(id, found);
     return found;
   }
 
+  #buildPositions(items: readonly LiveRow<T>[]): Map<string, number> {
+    const map = new Map<string, number>();
+    for (let index = 0; index < items.length; index++) {
+      map.set((items[index] as LiveRow<T>).id, index);
+    }
+    return map;
+  }
+
   #remove(value: unknown): boolean {
-    if (value === undefined) {
-      return true;
-    }
-    if (!Array.isArray(value)) {
-      return false;
-    }
+    if (value === undefined) return true;
+    if (!Array.isArray(value)) return false;
     const count = value.length;
-    if (count === 0) {
-      return true;
-    }
+    if (count === 0) return true;
     if (count === 1) {
       const id: unknown = value[0];
-      if (typeof id !== 'string') {
-        return false;
-      }
+      if (typeof id !== 'string') return false;
       const row = this.#rows.get(id);
       this.#hashes.delete(id);
-      if (row === undefined) {
-        return true;
-      }
+      if (row === undefined) return true;
       const position = this.#position(id, row);
       if (position >= 0) {
         const items = this.#writable();
         items.splice(position, 1);
-        for (let index = position; index < items.length; index++) {
-          this.#positions.set((items[index] as LiveRow<T>).id, index);
+        const positions = this.#positions;
+        if (positions !== null) {
+          for (let index = position; index < items.length; index++) {
+            positions.set((items[index] as LiveRow<T>).id, index);
+          }
+          positions.delete(id);
         }
       }
       this.#rows.delete(id);
-      this.#positions.delete(id);
+      this.#freshRows?.delete(id);
       this.#recordEdit(id, null);
       return true;
     }
     let removed: Set<string> | undefined;
     for (let index = 0; index < count; index++) {
       const id: unknown = value[index];
-      if (typeof id !== 'string') {
-        return false;
-      }
+      if (typeof id !== 'string') return false;
       this.#hashes.delete(id);
       if (this.#rows.delete(id)) {
-        this.#positions.delete(id);
+        this.#positions?.delete(id);
+        this.#freshRows?.delete(id);
         this.#recordEdit(id, null);
         (removed ??= new Set<string>()).add(id);
       }
     }
-    if (removed === undefined) {
-      return true;
-    }
+    if (removed === undefined) return true;
     const source = this.#items;
     const next: LiveRow<T>[] = [];
+    const positions = this.#positions;
     for (let index = 0; index < source.length; index++) {
       const row = source[index] as LiveRow<T>;
       if (!removed.has(row.id)) {
-        this.#positions.set(row.id, next.length);
+        if (positions !== null) positions.set(row.id, next.length);
         next.push(row);
       }
     }
     this.#items = next;
     this.#shared = false;
+    this.#itemsMutated = true;
     return true;
   }
 
   #change(value: unknown): boolean {
-    if (value === undefined) {
-      return true;
-    }
-    if (!Array.isArray(value)) {
-      return false;
-    }
+    if (value === undefined) return true;
+    if (!Array.isArray(value)) return false;
     for (let index = 0; index < value.length; index++) {
       const change: unknown = value[index];
-      if (!isWireChange(change)) {
-        return false;
-      }
+      if (!isWireChange(change)) return false;
       const id = change[0];
       const row = this.#rows.get(id);
-      if (row === undefined) {
-        return false;
-      }
-      const next = applyFieldOps(row, change[2]);
-      if (next === null) {
-        return false;
-      }
+      if (row === undefined) return false;
+      const inPlace = !this.#shared && this.#freshRows !== null && this.#freshRows.has(id);
+      const next = applyFieldOps(row, change[2], inPlace);
+      if (next === null) return false;
       if (next !== row) {
         const position = this.#position(id, row);
-        if (position < 0) {
-          return false;
-        }
+        if (position < 0) return false;
         this.#writable()[position] = next;
         this.#rows.set(id, next);
+        if (!this.#shared) (this.#freshRows ??= new Set<string>()).add(id);
         this.#recordEdit(id, next);
       }
       this.#hashes.set(id, change[1]);
@@ -681,17 +714,11 @@ export class LiveStore<T = Record<string, unknown>, K extends string = string> i
   }
 
   #put(value: unknown, previousRows: ReadonlyMap<string, LiveRow<T>>, previousHashes: ReadonlyMap<string, string>): boolean {
-    if (value === undefined) {
-      return true;
-    }
-    if (!Array.isArray(value)) {
-      return false;
-    }
+    if (value === undefined) return true;
+    if (!Array.isArray(value)) return false;
     for (let index = 0; index < value.length; index++) {
       const row: unknown = value[index];
-      if (!isWireRow(row)) {
-        return false;
-      }
+      if (!isWireRow(row)) return false;
       const id = row.id;
       const existing = this.#rows.get(id);
       const known = existing ?? previousRows.get(id);
@@ -700,7 +727,7 @@ export class LiveStore<T = Record<string, unknown>, K extends string = string> i
       const position = existing === undefined ? -1 : this.#position(id, existing);
       if (position < 0) {
         const items = this.#writable();
-        this.#positions.set(id, items.length);
+        if (this.#positions !== null) this.#positions.set(id, items.length);
         items.push(next);
         this.#recordEdit(id, next);
       } else if (existing !== next) {
@@ -709,6 +736,7 @@ export class LiveStore<T = Record<string, unknown>, K extends string = string> i
       }
       if (existing !== next) {
         this.#rows.set(id, next);
+        this.#freshRows?.delete(id);
       }
       this.#hashes.set(id, row.h);
     }
@@ -716,57 +744,44 @@ export class LiveStore<T = Record<string, unknown>, K extends string = string> i
   }
 
   #move(value: unknown): boolean {
-    if (value === undefined) {
-      return true;
-    }
-    if (!Array.isArray(value)) {
-      return false;
-    }
+    if (value === undefined) return true;
+    if (!Array.isArray(value)) return false;
     for (let index = 0; index < value.length; index++) {
       const move: unknown = value[index];
-      if (!isWireMove(move)) {
-        return false;
-      }
+      if (!isWireMove(move)) return false;
       const id = move[0];
       const afterId = move[1];
       const row = this.#rows.get(id);
       const from = row === undefined ? -1 : this.#position(id, row);
-      if (row === undefined || from < 0) {
-        return false;
-      }
+      if (row === undefined || from < 0) return false;
       let to: number;
       if (afterId === null) {
         to = 0;
       } else {
-        if (afterId === id) {
-          return false;
-        }
+        if (afterId === id) return false;
         const anchorRow = this.#rows.get(afterId);
         const anchor = anchorRow === undefined ? -1 : this.#position(afterId, anchorRow);
-        if (anchorRow === undefined || anchor < 0) {
-          return false;
-        }
+        if (anchorRow === undefined || anchor < 0) return false;
         to = from < anchor ? anchor : anchor + 1;
       }
-      if (from === to) {
-        continue;
-      }
+      if (from === to) continue;
       const items = this.#writable();
+      const positions = this.#positions;
       if (from < to) {
         for (let slot = from; slot < to; slot++) {
           const shifted = items[slot + 1] as LiveRow<T>;
           items[slot] = shifted;
-          this.#positions.set(shifted.id, slot);
+          if (positions !== null) positions.set(shifted.id, slot);
         }
       } else {
         for (let slot = from; slot > to; slot--) {
           const shifted = items[slot - 1] as LiveRow<T>;
           items[slot] = shifted;
-          this.#positions.set(shifted.id, slot);
+          if (positions !== null) positions.set(shifted.id, slot);
         }
       }
       items[to] = row;
-      this.#positions.set(id, to);
+      if (positions !== null) positions.set(id, to);
     }
     return true;
   }

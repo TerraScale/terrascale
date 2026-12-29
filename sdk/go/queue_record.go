@@ -69,6 +69,22 @@ func validQueueChars(s string) bool {
 	return true
 }
 
+func isValidQueueCollection(name string) bool {
+	if len(name) < 1 || len(name) > 63 {
+		return false
+	}
+	if name[0] < 'a' || name[0] > 'z' {
+		return false
+	}
+	for i := 1; i < len(name); i++ {
+		c := name[i]
+		if !((c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '_') {
+			return false
+		}
+	}
+	return true
+}
+
 func IsValidQueueName(name string) bool {
 	return len(name) >= 1 && len(name) <= MaxQueueNameLength && validQueueChars(name)
 }

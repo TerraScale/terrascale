@@ -2,8 +2,17 @@ package terrascale
 
 import (
 	"context"
+	"fmt"
+	"log/slog"
 	"net/http"
 )
+
+type MfaRecoveryCodes struct {
+	RecoveryCodes []string `json:"recoveryCodes"`
+}
+
+func (r MfaRecoveryCodes) Format(f fmt.State, _ rune) { formatRedacted(f, r, "RecoveryCodes") }
+func (r MfaRecoveryCodes) LogValue() slog.Value       { return logRedacted(r, "RecoveryCodes") }
 
 type mfaDisableBody struct {
 	Password *string `json:"password"`
@@ -42,6 +51,11 @@ func (a *AuthClient) ConfirmMfa(ctx context.Context, code string) (*MfaConfirmat
 func (a *AuthClient) DisableMfa(ctx context.Context, in MfaDisableInput) (*MfaDisabled, error) {
 	body := &mfaDisableBody{Password: in.Password, Code: in.Code}
 	return fetchJSON[MfaDisabled](ctx, a.t, &call{method: http.MethodPost, path: "/auth/mfa/disable", json: body})
+}
+
+func (a *AuthClient) RegenerateMfaRecoveryCodes(ctx context.Context, in MfaDisableInput) (*MfaRecoveryCodes, error) {
+	body := &mfaDisableBody{Password: in.Password, Code: in.Code}
+	return fetchJSON[MfaRecoveryCodes](ctx, a.t, &call{method: http.MethodPost, path: "/auth/mfa/recovery-codes", json: body})
 }
 
 func (a *AuthClient) GetStepUpRequirements(ctx context.Context) (*AccountStepUpRequirements, error) {

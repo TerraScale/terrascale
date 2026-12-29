@@ -3,6 +3,7 @@ package terrascale
 import (
 	"context"
 	"net/http"
+	"strings"
 )
 
 type FeatureOverride struct {
@@ -58,7 +59,14 @@ func featureQuery(tenantID *string) *queryParams {
 	return &queryParams{pairs: []string{"tenantId", *tenantID}}
 }
 
+func invalidTenantError() *SdkError {
+	return validationError("Tenant ID cannot be empty.")
+}
+
 func (f *FeatureGatesClient) Evaluate(ctx context.Context, key string, tenantID *string) (*FeatureEvaluation, error) {
+	if tenantID != nil && strings.TrimSpace(*tenantID) == "" {
+		return nil, invalidTenantError()
+	}
 	path, err := pathOf("projects", f.projectID, "auth", "features", key)
 	if err != nil {
 		return nil, err
@@ -67,8 +75,14 @@ func (f *FeatureGatesClient) Evaluate(ctx context.Context, key string, tenantID 
 }
 
 type setFeatureBody struct {
-	Enabled  bool    `json:"enabled"`
-	TenantID *string `json:"tenantId,omitempty"`
+	Enabled    bool    `json:"enabled"`
+	TenantID   *string `json:"tenantId,omitempty"`
+	CreateOnly *bool   `json:"createOnly,omitempty"`
+}
+
+func (f *FeatureGatesClient) CreateDefault(ctx context.Context, key string, enabled bool) error {
+	createOnly := true
+	return f.set(ctx, key, setFeatureBody{Enabled: enabled, CreateOnly: &createOnly})
 }
 
 func (f *FeatureGatesClient) SetDefault(ctx context.Context, key string, enabled bool) error {
@@ -76,6 +90,9 @@ func (f *FeatureGatesClient) SetDefault(ctx context.Context, key string, enabled
 }
 
 func (f *FeatureGatesClient) SetOverride(ctx context.Context, key, tenantID string, enabled bool) error {
+	if strings.TrimSpace(tenantID) == "" {
+		return invalidTenantError()
+	}
 	return f.set(ctx, key, setFeatureBody{Enabled: enabled, TenantID: &tenantID})
 }
 
@@ -88,6 +105,9 @@ func (f *FeatureGatesClient) set(ctx context.Context, key string, body setFeatur
 }
 
 func (f *FeatureGatesClient) RemoveOverride(ctx context.Context, key, tenantID string) error {
+	if strings.TrimSpace(tenantID) == "" {
+		return invalidTenantError()
+	}
 	return f.remove(ctx, key, &tenantID)
 }
 

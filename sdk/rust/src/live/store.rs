@@ -2,7 +2,7 @@ use serde_json::Value;
 use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, OnceLock};
 
-use super::wire::{apply_field_ops, digest_rows, digest_text, LiveWatermark, RowFields, WireChange, WireDelta, WireMove, WireRow};
+use super::wire::{apply_wire_ops, digest_rows, digest_text, LiveWatermark, OneOrMany, RowFields, WireChange, WireDelta, WireMove, WireRow};
 use crate::text::Text;
 use super::{LiveQueryKind, LiveStatus};
 use crate::error::SdkError;
@@ -18,7 +18,6 @@ pub struct LiveRow<T> {
 }
 
 pub(crate) type RawRow = LiveRow<Value>;
-pub(crate) type RawItems = Arc<Vec<Arc<RawRow>>>;
 
 #[derive(Debug)]
 pub(crate) struct ItemsCell<T> {
@@ -119,38 +118,6 @@ pub(crate) fn same_items(left: &[Arc<RawRow>], right: &[Arc<RawRow>]) -> bool {
     left.len() == right.len() && left.iter().zip(right).all(|(a, b)| Arc::ptr_eq(a, b))
 }
 
-fn row_key<T>(row: &Arc<T>) -> usize {
-    Arc::as_ptr(row) as usize
-}
-
-fn position(items: &[Arc<RawRow>], row: &Arc<RawRow>) -> Option<usize> {
-    items.iter().position(|candidate| Arc::ptr_eq(candidate, row))
-}
-
-fn find_pos(items: &[Arc<RawRow>], row: &Arc<RawRow>, hint: usize) -> Option<usize> {
-    if items.get(hint).is_some_and(|candidate| Arc::ptr_eq(candidate, row)) {
-        return Some(hint);
-    }
-    if let Some(prev) = hint.checked_sub(1) {
-        if items.get(prev).is_some_and(|candidate| Arc::ptr_eq(candidate, row)) {
-            return Some(prev);
-        }
-    }
-    if let Some(next) = hint.checked_add(1) {
-        if items.get(next).is_some_and(|candidate| Arc::ptr_eq(candidate, row)) {
-            return Some(next);
-        }
-    }
-    position(items, row)
-}
-
-fn replace_in(items: &mut Arc<Vec<Arc<RawRow>>>, old: &Arc<RawRow>, next: Arc<RawRow>, hint: usize) -> Option<usize> {
-    let index = find_pos(items, old, hint)?;
-    let slot = Arc::make_mut(items).get_mut(index)?;
-    *slot = next;
-    Some(index)
-}
-
 struct Slot {
     row: Arc<RawRow>,
     hash: String,
@@ -162,15 +129,19 @@ pub(crate) struct StoreCore {
     pub collection: String,
     pub kind: LiveQueryKind,
     pub needs_publish: bool,
-    items: RawItems,
-    slots: HashMap<String, Slot>,
+    pub at_dirty: bool,
+    slots: Vec<Slot>,
+    free: Vec<usize>,
+    order: Vec<usize>,
+    by_id: HashMap<String, usize>,
+    items_dirty: bool,
     digest: Option<String>,
     torn: bool,
     total: Option<i64>,
     aggregates: Option<Arc<Vec<Value>>>,
     agg_pending: bool,
-    agg_text: String,
-    agg_seen: String,
+    agg_raw: Vec<u8>,
+    agg_seen: Vec<u8>,
     status: LiveStatus,
     error: Option<SdkError>,
     at: Option<Arc<LiveWatermark>>,
@@ -188,15 +159,19 @@ impl StoreCore {
             collection,
             kind,
             needs_publish: false,
-            items: Arc::new(Vec::new()),
-            slots: HashMap::new(),
+            at_dirty: false,
+            slots: Vec::new(),
+            free: Vec::new(),
+            order: Vec::new(),
+            by_id: HashMap::new(),
+            items_dirty: false,
             digest: None,
             torn: false,
             total: None,
             aggregates: None,
             agg_pending: false,
-            agg_text: String::new(),
-            agg_seen: String::new(),
+            agg_raw: Vec::new(),
+            agg_seen: Vec::new(),
             status: LiveStatus::Connecting,
             error: None,
             at: None,
@@ -227,13 +202,22 @@ impl StoreCore {
     }
 
     pub fn is_healthy(&self) -> bool {
-        self.status != LiveStatus::Error && !self.closed && self.digest.is_some() && self.position.is_some()
+        self.status != LiveStatus::Error && !self.closed && self.digest.is_some() && (self.position.is_some() || self.at_dirty)
     }
 
     pub fn set_position(&mut self, position: &Arc<LiveWatermark>) -> bool {
+        self.at_dirty = false;
         let changed = !self.position.as_ref().is_some_and(|current| Arc::ptr_eq(current, position) || **current == **position);
         self.position = Some(position.clone());
         changed
+    }
+
+    pub fn set_at_and_position(&mut self, watermark: &Arc<LiveWatermark>) {
+        if self.at_dirty {
+            self.at = Some(watermark.clone());
+            self.position = Some(watermark.clone());
+            self.at_dirty = false;
+        }
     }
 
     pub fn set_status(&mut self, status: LiveStatus, error: Option<SdkError>) {
@@ -251,30 +235,30 @@ impl StoreCore {
         self.torn = true;
         self.invalidate();
         self.slots.clear();
-        self.items = self.server_cell.as_ref().map(|cell| cell.items.clone()).unwrap_or_default();
+        self.free.clear();
+        self.order.clear();
+        self.by_id.clear();
+        self.items_dirty = false;
+        self.at_dirty = false;
         self.total = self.snapshot.total;
         self.at.clone_from(&self.snapshot.at);
         self.agg_pending = false;
     }
 
-    fn hash_of(&self, id: &str) -> &str {
-        self.slots.get(id).map_or("", |slot| slot.hash.as_str())
-    }
-
     pub fn resume_entry(&self) -> Option<(String, HashMap<String, String>)> {
         let digest = self.digest.clone()?;
-        let mut rows = HashMap::with_capacity(self.items.len());
-        for row in self.items.iter() {
-            if let Some(slot) = self.slots.get(&row.id) {
-                rows.insert(row.id.clone(), slot.hash.clone());
+        let mut rows = HashMap::with_capacity(self.order.len());
+        for &slot_idx in &self.order {
+            if let Some(slot) = self.slots.get(slot_idx) {
+                rows.insert(slot.row.id.clone(), slot.hash.clone());
             }
         }
         Some((digest, rows))
     }
 
     pub fn compute_digest(&self) -> String {
-        let rows = self.items.iter().map(|row| (row.id.as_str(), self.hash_of(&row.id)));
-        digest_text(&digest_rows(self.total, self.items.len(), rows))
+        let rows = self.order.iter().filter_map(|&slot_idx| self.slots.get(slot_idx).map(|slot| (slot.row.id.as_str(), slot.hash.as_str())));
+        digest_text(&digest_rows(self.total, self.order.len(), rows))
     }
 
     fn resync(&mut self) -> DeltaOutcome {
@@ -282,23 +266,62 @@ impl StoreCore {
         DeltaOutcome::Resync
     }
 
+    pub fn apply_agg_fast(&mut self, reset: bool, agg_raw: &str, at: Option<&Arc<LiveWatermark>>) -> DeltaOutcome {
+        if self.closed {
+            return DeltaOutcome::Applied;
+        }
+        if reset {
+            self.slots.clear();
+            self.free.clear();
+            self.order.clear();
+            self.by_id.clear();
+            self.total = None;
+            self.items_dirty = true;
+        }
+        self.torn = false;
+        self.agg_raw.clear();
+        self.agg_raw.extend_from_slice(agg_raw.as_bytes());
+        self.agg_pending = true;
+        if self.digest.is_none() {
+            self.digest = Some(String::new());
+        }
+        match at {
+            Some(wm) => {
+                self.at = Some(wm.clone());
+                self.at_dirty = false;
+            }
+            None => self.at_dirty = true,
+        }
+        DeltaOutcome::Applied
+    }
+
+    #[cfg(test)]
     pub fn apply_delta(&mut self, delta: Option<WireDelta<'_>>, at: &Arc<LiveWatermark>) -> DeltaOutcome {
+        self.apply_delta_opt(delta, Some(at))
+    }
+
+    pub fn apply_delta_opt(&mut self, delta: Option<WireDelta<'_>>, at: Option<&Arc<LiveWatermark>>) -> DeltaOutcome {
         if self.closed {
             return DeltaOutcome::Applied;
         }
         let Some(delta) = delta else {
             return self.resync();
         };
-        let mut previous = HashMap::new();
-        if delta.is_reset() {
-            previous = std::mem::take(&mut self.slots);
-            self.items = Arc::new(Vec::with_capacity(previous.len()));
+        let mut prev_slots: Vec<Slot> = Vec::new();
+        let mut prev_by_id: HashMap<String, usize> = HashMap::new();
+        let is_reset = delta.is_reset();
+        if is_reset {
+            prev_slots = std::mem::take(&mut self.slots);
+            prev_by_id = std::mem::take(&mut self.by_id);
+            self.free.clear();
+            self.order.clear();
             self.total = None;
+            self.items_dirty = true;
         }
         let digest = delta.digest().map(std::borrow::Cow::into_owned);
         let total = delta.total();
         let WireDelta { rm, put, chg, mv, agg, .. } = delta;
-        if !self.remove(rm) || !self.change(chg) || !self.put(put, &previous) || !self.move_rows(mv) {
+        if !self.remove(rm) || !self.change(chg) || !self.put(put, &prev_slots, &prev_by_id) || !self.move_rows(mv) {
             self.torn = true;
             return self.resync();
         }
@@ -307,8 +330,8 @@ impl StoreCore {
             self.total = total;
         }
         if let Some(raw) = agg {
-            self.agg_text.clear();
-            self.agg_text.push_str(raw);
+            self.agg_raw.clear();
+            self.agg_raw.extend_from_slice(raw.as_bytes());
             self.agg_pending = true;
         }
         match digest {
@@ -319,221 +342,254 @@ impl StoreCore {
                 }
             }
         }
-        self.at = Some(at.clone());
+        match at {
+            Some(wm) => {
+                self.at = Some(wm.clone());
+                self.at_dirty = false;
+            }
+            None => self.at_dirty = true,
+        }
         DeltaOutcome::Applied
     }
 
     fn reindex_range(&mut self, start: usize, end: usize) {
-        let slice = self.items.get(start..end.min(self.items.len())).unwrap_or_default();
-        for (offset, row) in slice.iter().enumerate() {
-            if let Some(slot) = self.slots.get_mut(&row.id) {
+        let slice = self.order.get(start..end.min(self.order.len())).unwrap_or_default();
+        for (offset, &slot_idx) in slice.iter().enumerate() {
+            if let Some(slot) = self.slots.get_mut(slot_idx) {
                 slot.pos = start + offset;
             }
         }
     }
 
-    fn remove(&mut self, ids: Option<Vec<Text<'_>>>) -> bool {
+    fn remove_one(&mut self, id: &str) {
+        let Some(slot_idx) = self.by_id.remove(id) else {
+            return;
+        };
+        let Some(pos) = self.slots.get(slot_idx).map(|s| s.pos) else {
+            return;
+        };
+        if pos < self.order.len() {
+            self.order.remove(pos);
+            self.reindex_range(pos, self.order.len());
+        }
+        if let Some(slot) = self.slots.get_mut(slot_idx) {
+            slot.pos = usize::MAX;
+            slot.hash.clear();
+        }
+        self.free.push(slot_idx);
+        self.items_dirty = true;
+    }
+
+    fn remove(&mut self, ids: Option<OneOrMany<Text<'_>>>) -> bool {
         let Some(ids) = ids else {
             return true;
         };
-        if let [only] = ids.as_slice() {
-            if let Some(slot) = self.slots.remove(only.as_str()) {
-                if let Some(index) = find_pos(&self.items, &slot.row, slot.pos) {
-                    Arc::make_mut(&mut self.items).remove(index);
-                    if self.items.len().saturating_sub(index) <= 16 {
-                        self.reindex_range(index, self.items.len());
+        match ids {
+            OneOrMany::One(id) => self.remove_one(id.as_str()),
+            OneOrMany::Many(items) => {
+                if let [only] = items.as_slice() {
+                    self.remove_one(only.as_str());
+                    return true;
+                }
+                let mut gone: HashSet<usize> = HashSet::with_capacity(items.len());
+                let mut min_pos = usize::MAX;
+                for id in &items {
+                    if let Some(slot_idx) = self.by_id.remove(id.as_str()) {
+                        if let Some(slot) = self.slots.get_mut(slot_idx) {
+                            min_pos = min_pos.min(slot.pos);
+                            slot.pos = usize::MAX;
+                            slot.hash.clear();
+                        }
+                        self.free.push(slot_idx);
+                        gone.insert(slot_idx);
                     }
                 }
-            }
-            return true;
-        }
-        let mut gone: Vec<(usize, usize)> = Vec::with_capacity(ids.len());
-        let mut min_pos = usize::MAX;
-        for id in &ids {
-            if let Some(slot) = self.slots.remove(id.as_str()) {
-                min_pos = min_pos.min(slot.pos);
-                gone.push((row_key(&slot.row), slot.pos));
-            }
-        }
-        match gone.as_slice() {
-            [] => {}
-            &[(only, hint)] => {
-                let index = if self.items.get(hint).is_some_and(|row| row_key(row) == only) {
-                    Some(hint)
-                } else {
-                    self.items.iter().position(|row| row_key(row) == only)
-                };
-                if let Some(index) = index {
-                    Arc::make_mut(&mut self.items).remove(index);
-                    if self.items.len().saturating_sub(index) <= 16 {
-                        self.reindex_range(index, self.items.len());
-                    }
-                }
-            }
-            _ => {
-                let set: HashSet<usize> = gone.into_iter().map(|(key, _)| key).collect();
-                Arc::make_mut(&mut self.items).retain(|row| !set.contains(&row_key(row)));
-                let start = min_pos.min(self.items.len());
-                if self.items.len().saturating_sub(start) <= 16 {
-                    self.reindex_range(start, self.items.len());
+                if !gone.is_empty() {
+                    self.order.retain(|slot_idx| !gone.contains(slot_idx));
+                    let start = min_pos.min(self.order.len());
+                    self.reindex_range(start, self.order.len());
+                    self.items_dirty = true;
                 }
             }
         }
         true
     }
 
-    fn change(&mut self, changes: Option<Vec<WireChange<'_>>>) -> bool {
+    fn change_one(&mut self, chg: WireChange<'_>) -> bool {
+        let WireChange(id, hash, ops) = chg;
+        let Some(&slot_idx) = self.by_id.get(id.as_str()) else {
+            return false;
+        };
+        let Some(slot) = self.slots.get_mut(slot_idx) else {
+            return false;
+        };
+        let row = Arc::make_mut(&mut slot.row);
+        let fields = RowFields { created_at: &mut row.created_at, updated_at: &mut row.updated_at, data: &mut row.data };
+        if !apply_wire_ops(fields, ops) {
+            return false;
+        }
+        slot.hash.clear();
+        slot.hash.push_str(hash.as_str());
+        self.items_dirty = true;
+        true
+    }
+
+    fn change(&mut self, changes: Option<OneOrMany<WireChange<'_>>>) -> bool {
         let Some(changes) = changes else {
             return true;
         };
-        for WireChange(id, hash, ops) in changes {
-            let Some(slot) = self.slots.get_mut(id.as_str()) else {
-                return false;
-            };
-            let mut next = RawRow::clone(&slot.row);
-            let fields = RowFields { created_at: &mut next.created_at, updated_at: &mut next.updated_at, data: &mut next.data };
-            if !apply_field_ops(fields, ops) {
-                return false;
+        match changes {
+            OneOrMany::One(chg) => self.change_one(chg),
+            OneOrMany::Many(items) => items.into_iter().all(|chg| self.change_one(chg)),
+        }
+    }
+
+    fn put_one(&mut self, row: WireRow<'_>, prev_slots: &[Slot], prev_by_id: &HashMap<String, usize>) -> bool {
+        let id = row.id.as_str();
+        if id.is_empty() {
+            return false;
+        }
+        let existing_idx = self.by_id.get(id).copied();
+        let known = existing_idx
+            .and_then(|idx| self.slots.get(idx))
+            .or_else(|| prev_by_id.get(id).and_then(|&idx| prev_slots.get(idx)));
+        let next = match known.filter(|slot| slot.hash == row.h.as_str()) {
+            Some(slot) => slot.row.clone(),
+            None => {
+                let Some(data) = row.data() else {
+                    return false;
+                };
+                Arc::new(LiveRow {
+                    id: id.to_owned(),
+                    created_at: row.created_at,
+                    updated_at: row.updated_at,
+                    data,
+                    pending: false,
+                })
             }
-            let next = Arc::new(next);
-            let old = std::mem::replace(&mut slot.row, next.clone());
-            slot.hash.clear();
-            slot.hash.push_str(hash.as_str());
-            let Some(index) = replace_in(&mut self.items, &old, next, slot.pos) else {
-                return false;
-            };
-            slot.pos = index;
+        };
+        match existing_idx.and_then(|idx| self.slots.get_mut(idx)) {
+            Some(slot) => {
+                if !Arc::ptr_eq(&slot.row, &next) {
+                    slot.row = next;
+                    self.items_dirty = true;
+                }
+                slot.hash.clear();
+                slot.hash.push_str(row.h.as_str());
+            }
+            None => {
+                let pos = self.order.len();
+                let new_slot = Slot { row: next, hash: row.h.0.into_owned(), pos };
+                let slot_idx = match self.free.pop() {
+                    Some(idx) => {
+                        if let Some(slot) = self.slots.get_mut(idx) {
+                            *slot = new_slot;
+                        }
+                        idx
+                    }
+                    None => {
+                        let idx = self.slots.len();
+                        self.slots.push(new_slot);
+                        idx
+                    }
+                };
+                self.order.push(slot_idx);
+                self.by_id.insert(id.to_owned(), slot_idx);
+                self.items_dirty = true;
+            }
         }
         true
     }
 
-    fn put(&mut self, rows: Option<Vec<WireRow<'_>>>, previous: &HashMap<String, Slot>) -> bool {
+    fn put(&mut self, rows: Option<OneOrMany<WireRow<'_>>>, prev_slots: &[Slot], prev_by_id: &HashMap<String, usize>) -> bool {
         let Some(rows) = rows else {
             return true;
         };
-        for row in rows {
-            let id = row.id.as_str();
-            if id.is_empty() {
-                return false;
+        match rows {
+            OneOrMany::One(row) => self.put_one(row, prev_slots, prev_by_id),
+            OneOrMany::Many(items) => items.into_iter().all(|row| self.put_one(row, prev_slots, prev_by_id)),
+        }
+    }
+
+    fn move_one(&mut self, mv: WireMove<'_>) -> bool {
+        let WireMove(id, after) = mv;
+        let Some(&row_idx) = self.by_id.get(id.as_str()) else {
+            return false;
+        };
+        let Some(from) = self.slots.get(row_idx).map(|s| s.pos) else {
+            return false;
+        };
+        let target = match &after {
+            None => 0,
+            Some(after) => {
+                let Some(&anchor_idx) = self.by_id.get(after.as_str()) else {
+                    return false;
+                };
+                if anchor_idx == row_idx {
+                    return false;
+                }
+                let Some(anchor_pos) = self.slots.get(anchor_idx).map(|s| s.pos) else {
+                    return false;
+                };
+                if from < anchor_pos { anchor_pos } else { anchor_pos + 1 }
             }
-            let known = self.slots.get(id).or_else(|| previous.get(id));
-            let next = match known.filter(|slot| slot.hash == row.h.as_str()) {
-                Some(slot) => slot.row.clone(),
-                None => {
-                    let Some(data) = row.data() else {
-                        return false;
-                    };
-                    Arc::new(LiveRow {
-                        id: id.to_owned(),
-                        created_at: row.created_at.clone(),
-                        updated_at: row.updated_at.clone(),
-                        data,
-                        pending: false,
-                    })
+        };
+        if from != target {
+            if from < target {
+                if let Some(slice) = self.order.get_mut(from..=target) {
+                    slice.rotate_left(1);
                 }
-            };
-            match self.slots.get_mut(id) {
-                Some(slot) => {
-                    let old = std::mem::replace(&mut slot.row, next.clone());
-                    slot.hash.clear();
-                    slot.hash.push_str(row.h.as_str());
-                    if !Arc::ptr_eq(&old, &next) {
-                        let Some(index) = replace_in(&mut self.items, &old, next, slot.pos) else {
-                            return false;
-                        };
-                        slot.pos = index;
-                    }
+                self.reindex_range(from, target + 1);
+            } else {
+                if let Some(slice) = self.order.get_mut(target..=from) {
+                    slice.rotate_right(1);
                 }
-                None => {
-                    let items = Arc::make_mut(&mut self.items);
-                    let pos = items.len();
-                    items.push(next.clone());
-                    self.slots.insert(id.to_owned(), Slot { row: next, hash: row.h.0.into_owned(), pos });
-                }
+                self.reindex_range(target, from + 1);
             }
+            self.items_dirty = true;
         }
         true
     }
 
-    fn move_rows(&mut self, moves: Option<Vec<WireMove<'_>>>) -> bool {
+    fn move_rows(&mut self, moves: Option<OneOrMany<WireMove<'_>>>) -> bool {
         let Some(moves) = moves else {
             return true;
         };
-        for WireMove(id, after) in moves {
-            let Some((row, row_hint)) = self.slots.get(id.as_str()).map(|slot| (slot.row.clone(), slot.pos)) else {
-                return false;
-            };
-            let anchor = match &after {
-                None => None,
-                Some(after) => match self.slots.get(after.as_str()) {
-                    Some(slot) => Some((slot.row.clone(), slot.pos)),
-                    None => return false,
-                },
-            };
-            let Some(from) = find_pos(&self.items, &row, row_hint) else {
-                return false;
-            };
-            let target = match &anchor {
-                None => 0,
-                Some((anchor_row, anchor_hint)) => {
-                    if Arc::ptr_eq(&row, anchor_row) {
-                        return false;
-                    }
-                    let Some(anchor_pos) = find_pos(&self.items, anchor_row, *anchor_hint) else {
-                        return false;
-                    };
-                    if from < anchor_pos { anchor_pos } else { anchor_pos + 1 }
-                }
-            };
-            if from != target {
-                let items = Arc::make_mut(&mut self.items);
-                if from < target {
-                    if let Some(slice) = items.get_mut(from..=target) {
-                        slice.rotate_left(1);
-                    }
-                } else if let Some(slice) = items.get_mut(target..=from) {
-                    slice.rotate_right(1);
-                }
-                let (lo, hi) = if from < target { (from, target) } else { (target, from) };
-                if hi - lo <= 16 {
-                    self.reindex_range(lo, hi + 1);
-                } else if let Some(slot) = self.slots.get_mut(id.as_str()) {
-                    slot.pos = target;
-                }
-            } else if let Some(slot) = self.slots.get_mut(id.as_str()) {
-                slot.pos = from;
-            }
+        match moves {
+            OneOrMany::One(mv) => self.move_one(mv),
+            OneOrMany::Many(items) => items.into_iter().all(|mv| self.move_one(mv)),
         }
-        true
     }
 
     fn materialize_aggregates(&mut self) {
         if !std::mem::take(&mut self.agg_pending) {
             return;
         }
-        if self.aggregates.is_some() && self.agg_text == self.agg_seen {
+        if self.aggregates.is_some() && self.agg_raw == self.agg_seen {
             return;
         }
-        let rows: Vec<Value> = serde_json::from_str::<Vec<Value>>(&self.agg_text).unwrap_or_default().into_iter().filter(Value::is_object).collect();
+        let rows: Vec<Value> = serde_json::from_slice::<Vec<Value>>(&self.agg_raw).unwrap_or_default().into_iter().filter(Value::is_object).collect();
         if !matches!(&self.aggregates, Some(previous) if previous.as_slice() == rows.as_slice()) {
             self.aggregates = Some(Arc::new(rows));
         }
-        std::mem::swap(&mut self.agg_text, &mut self.agg_seen);
+        std::mem::swap(&mut self.agg_raw, &mut self.agg_seen);
     }
 
-    fn server_cell(&self, previous: &Arc<ItemsCell<Value>>) -> Arc<ItemsCell<Value>> {
-        if Arc::ptr_eq(&self.items, &previous.items) {
-            return previous.clone();
+    fn server_cell(&mut self, previous: &Arc<ItemsCell<Value>>) -> Arc<ItemsCell<Value>> {
+        if !self.items_dirty {
+            return self.server_cell.clone().unwrap_or_else(|| previous.clone());
         }
-        if let Some(cell) = &self.server_cell {
-            if Arc::ptr_eq(&self.items, &cell.items) {
-                return cell.clone();
+        self.items_dirty = false;
+        let mut items = Vec::with_capacity(self.order.len());
+        for &slot_idx in &self.order {
+            if let Some(slot) = self.slots.get(slot_idx) {
+                items.push(slot.row.clone());
             }
         }
-        if same_items(&self.items, &previous.items) {
+        if same_items(&items, &previous.items) {
             return previous.clone();
         }
-        Arc::new(ItemsCell::shared(self.items.clone()))
+        Arc::new(ItemsCell::new(items))
     }
 
     pub fn publish(&mut self) {

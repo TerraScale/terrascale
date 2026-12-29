@@ -3,8 +3,12 @@ package terrascale
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
+	"hash"
 	"io"
+	"mime"
 	"net/http"
 	"strconv"
 	"strings"
@@ -16,6 +20,7 @@ const (
 	DispositionInline     = "inline"
 	DispositionAttachment = "attachment"
 	IfNoneMatchAny        = "*"
+	CodeChecksumMismatch  = "checksum_mismatch"
 )
 
 const (
@@ -55,6 +60,7 @@ type PutObjectOptions struct {
 	ContentType string
 	IfNoneMatch string
 	Size        int64
+	OnProgress  func(transferred, total int64)
 }
 
 type ByteRange struct {
@@ -88,10 +94,24 @@ func (r *ByteRange) header() (string, error) {
 		return "bytes=" + r.Spec, nil
 	}
 	if r.Suffix != nil {
+		if *r.Suffix < 0 {
+			return "", validationError("ByteRange.Suffix must not be negative.")
+		}
 		return "bytes=-" + strconv.FormatInt(*r.Suffix, 10), nil
 	}
 	if r.Start == nil {
 		return "", validationError("ByteRange must set Spec, Start or Suffix.")
+	}
+	if *r.Start < 0 {
+		return "", validationError("ByteRange.Start must not be negative.")
+	}
+	if r.End != nil {
+		if *r.End < 0 {
+			return "", validationError("ByteRange.End must not be negative.")
+		}
+		if *r.End < *r.Start {
+			return "", validationError("ByteRange.End must not be less than Start.")
+		}
 	}
 	b := make([]byte, 0, 32)
 	b = append(b, "bytes="...)
@@ -104,9 +124,11 @@ func (r *ByteRange) header() (string, error) {
 }
 
 type GetObjectOptions struct {
-	IfNoneMatch string
-	Range       *ByteRange
-	Disposition string
+	IfNoneMatch  string
+	Range        *ByteRange
+	Disposition  string
+	VerifySHA256 bool
+	OnProgress   func(transferred, total int64)
 }
 
 type HeadObjectOptions struct {
@@ -124,6 +146,10 @@ func (c *Client) Files(projectID string) *FilesClient {
 
 func (f *FilesClient) ProjectID() string {
 	return f.projectID
+}
+
+func (f *FilesClient) ProjectInferred() bool {
+	return f.projectID == ""
 }
 
 func (f *FilesClient) Bucket(name string) *BucketHandle {
@@ -208,25 +234,46 @@ func (f *FilesClient) ListObjectsPage(ctx context.Context, bucket string, opts *
 }
 
 func (f *FilesClient) PutObject(ctx context.Context, bucket, key string, body io.Reader, opts *PutObjectOptions) (*ObjectInfo, error) {
-	return f.putObject(ctx, bucket, key, body, "", opts)
+	return f.putObject(ctx, bucket, key, body, "", -1, opts)
 }
 
 func (f *FilesClient) PutObjectBytes(ctx context.Context, bucket, key string, data []byte, opts *PutObjectOptions) (*ObjectInfo, error) {
-	return f.putObject(ctx, bucket, key, bytes.NewReader(data), "", opts)
+	return f.putObject(ctx, bucket, key, bytes.NewReader(data), "", int64(len(data)), opts)
 }
 
 func (f *FilesClient) PutObjectString(ctx context.Context, bucket, key, text string, opts *PutObjectOptions) (*ObjectInfo, error) {
-	return f.putObject(ctx, bucket, key, strings.NewReader(text), textContentType, opts)
+	return f.putObject(ctx, bucket, key, strings.NewReader(text), textContentType, int64(len(text)), opts)
 }
 
-func (f *FilesClient) putObject(ctx context.Context, bucket, key string, body io.Reader, inferred string, opts *PutObjectOptions) (*ObjectInfo, error) {
+type progressReader struct {
+	r           io.Reader
+	total       int64
+	transferred int64
+	onProgress  func(transferred, total int64)
+}
+
+func (p *progressReader) Read(buf []byte) (int, error) {
+	n, err := p.r.Read(buf)
+	if n > 0 {
+		p.transferred += int64(n)
+		p.onProgress(p.transferred, p.total)
+	}
+	return n, err
+}
+
+func (f *FilesClient) putObject(ctx context.Context, bucket, key string, body io.Reader, inferred string, knownSize int64, opts *PutObjectOptions) (*ObjectInfo, error) {
 	path, err := f.objectPath(bucket, key)
 	if err != nil {
 		return nil, err
 	}
 	c := &call{method: http.MethodPut, path: path, contentType: inferred, idem: true, long: true, files: true}
+	var onProgress func(transferred, total int64)
+	total := knownSize
 	if opts != nil {
 		if opts.ContentType != "" {
+			if _, _, parseErr := mime.ParseMediaType(opts.ContentType); parseErr != nil {
+				return nil, validationError("Invalid PutObjectOptions.ContentType: " + parseErr.Error())
+			}
 			c.contentType = opts.ContentType
 		}
 		if opts.IfNoneMatch != "" {
@@ -238,10 +285,15 @@ func (f *FilesClient) putObject(ctx context.Context, bucket, key string, body io
 		}
 		if opts.Size > 0 {
 			c.contentLength = opts.Size
+			total = opts.Size
 		}
+		onProgress = opts.OnProgress
 	}
 	if body == nil {
 		body = http.NoBody
+	}
+	if onProgress != nil {
+		body = &progressReader{r: body, total: total, onProgress: onProgress}
 	}
 	c.body = body
 	return fetchJSON[ObjectInfo](ctx, f.t, c)
@@ -276,7 +328,7 @@ func (f *FilesClient) GetObject(ctx context.Context, bucket, key string, opts *G
 	if err != nil {
 		return nil, err
 	}
-	return newDownloadedObject(key, resp), nil
+	return newDownloadedObject(key, resp, opts)
 }
 
 var notModifiedOnly = []int{http.StatusNotModified}
@@ -297,15 +349,16 @@ func (f *FilesClient) HeadObject(ctx context.Context, bucket, key string, opts *
 	resp.Body.Close()
 	h := resp.Header
 	return &ObjectMetadata{
-		Key:           key,
-		Status:        resp.StatusCode,
-		NotModified:   resp.StatusCode == http.StatusNotModified,
-		ContentType:   headerValue(h, canonContentType),
-		ContentLength: parseLength(headerValue(h, canonContentLength)),
-		ETag:          headerValue(h, canonETag),
-		LastModified:  headerValue(h, canonLastModified),
-		SHA256:        headerValue(h, canonSHA256),
-		Header:        h,
+		Key:                key,
+		Status:             resp.StatusCode,
+		NotModified:        resp.StatusCode == http.StatusNotModified,
+		ContentType:        headerValue(h, canonContentType),
+		ContentLength:      parseLength(headerValue(h, canonContentLength)),
+		ContentDisposition: headerValue(h, canonContentDisposition),
+		ETag:               headerValue(h, canonETag),
+		LastModified:       headerValue(h, canonLastModified),
+		SHA256:             headerValue(h, canonSHA256),
+		Header:             h,
 	}, nil
 }
 
@@ -374,6 +427,7 @@ type DownloadedObject struct {
 	ContentType   string
 	ContentLength int64
 	ContentRange  string
+	FileName      string
 	ETag          string
 	LastModified  string
 	SHA256        string
@@ -381,7 +435,18 @@ type DownloadedObject struct {
 	Body          io.ReadCloser
 }
 
-func newDownloadedObject(key string, resp *http.Response) *DownloadedObject {
+func parseContentDispositionFileName(header string) string {
+	if header == "" {
+		return ""
+	}
+	_, params, err := mime.ParseMediaType(header)
+	if err != nil {
+		return ""
+	}
+	return params["filename"]
+}
+
+func newDownloadedObject(key string, resp *http.Response, opts *GetObjectOptions) (*DownloadedObject, error) {
 	h := resp.Header
 	contentType := headerValue(h, canonContentType)
 	if contentType == "" {
@@ -397,20 +462,42 @@ func newDownloadedObject(key string, resp *http.Response) *DownloadedObject {
 		ContentType:   contentType,
 		ContentLength: parseLength(headerValue(h, canonContentLength)),
 		ContentRange:  headerValue(h, canonContentRange),
+		FileName:      parseContentDispositionFileName(headerValue(h, canonContentDisposition)),
 		ETag:          headerValue(h, canonETag),
 		LastModified:  headerValue(h, canonLastModified),
 		SHA256:        headerValue(h, canonSHA256),
 		Header:        h,
 	}
+	verify := opts != nil && opts.VerifySHA256 && !obj.NotModified && !obj.Partial && strings.TrimSpace(obj.SHA256) != ""
+	var onProgress func(transferred, total int64)
+	if opts != nil {
+		onProgress = opts.OnProgress
+	}
 	if obj.NotModified || isEmptyBody(resp.Body) {
 		if resp.Body != nil {
 			resp.Body.Close()
 		}
+		if verify {
+			emptySum := sha256.Sum256(nil)
+			if !strings.EqualFold(hex.EncodeToString(emptySum[:]), strings.TrimSpace(obj.SHA256)) {
+				return nil, NewSdkError(KindParse, CodeChecksumMismatch, "Downloaded object SHA-256 digest did not match X-TerraScale-Sha256.", obj.Status, nil)
+			}
+		}
 		obj.Body = http.NoBody
-		return obj
+		return obj, nil
 	}
-	obj.Body = &objectBody{src: resp.Body}
-	return obj
+	ob := &objectBody{
+		src:        resp.Body,
+		status:     obj.Status,
+		onProgress: onProgress,
+		total:      obj.ContentLength,
+	}
+	if verify {
+		ob.hasher = sha256.New()
+		ob.expectedSHA = strings.TrimSpace(obj.SHA256)
+	}
+	obj.Body = ob
+	return obj, nil
 }
 
 func isEmptyBody(body io.ReadCloser) bool {
@@ -462,10 +549,16 @@ func (o *DownloadedObject) Close() error {
 }
 
 type objectBody struct {
-	src  io.ReadCloser
-	mu   sync.Mutex
-	done error
-	used atomic.Bool
+	src         io.ReadCloser
+	mu          sync.Mutex
+	done        error
+	used        atomic.Bool
+	hasher      hash.Hash
+	expectedSHA string
+	status      int
+	onProgress  func(transferred, total int64)
+	transferred int64
+	total       int64
 }
 
 func (b *objectBody) finished() error {
@@ -490,6 +583,33 @@ func (b *objectBody) Read(p []byte) (int, error) {
 		return 0, done
 	}
 	n, err := b.src.Read(p)
+	var progressFn func(transferred, total int64)
+	var transferred, total int64
+	if n > 0 || (err == io.EOF && b.hasher != nil) {
+		b.mu.Lock()
+		if n > 0 {
+			if b.hasher != nil {
+				b.hasher.Write(p[:n])
+			}
+			b.transferred += int64(n)
+			if b.onProgress != nil {
+				progressFn = b.onProgress
+				transferred = b.transferred
+				total = b.total
+			}
+		}
+		if err == io.EOF && b.hasher != nil {
+			got := hex.EncodeToString(b.hasher.Sum(nil))
+			if !strings.EqualFold(got, b.expectedSHA) {
+				err = NewSdkError(KindParse, CodeChecksumMismatch, "Downloaded object SHA-256 digest did not match X-TerraScale-Sha256.", b.status, nil)
+			}
+			b.hasher = nil
+		}
+		b.mu.Unlock()
+	}
+	if progressFn != nil {
+		progressFn(transferred, total)
+	}
 	if err != nil {
 		if err != io.EOF {
 			if _, ok := AsSdkError(err); !ok {

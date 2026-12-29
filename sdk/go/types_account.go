@@ -14,17 +14,72 @@ type AssignableProjectRole = ProjectRole
 type ApiKeyScope string
 
 const (
-	ApiKeyScopeRead  ApiKeyScope = "read"
-	ApiKeyScopeWrite ApiKeyScope = "write"
-	ApiKeyScopeAdmin ApiKeyScope = "admin"
+	ApiKeyScopeRead              ApiKeyScope = "read"
+	ApiKeyScopeWrite             ApiKeyScope = "write"
+	ApiKeyScopeAdmin             ApiKeyScope = "admin"
+	ApiKeyScopeDbRead            ApiKeyScope = "db:read"
+	ApiKeyScopeDbWrite           ApiKeyScope = "db:write"
+	ApiKeyScopeDbAdmin           ApiKeyScope = "db:admin"
+	ApiKeyScopeBackupsManage     ApiKeyScope = "backups:manage"
+	ApiKeyScopeFnRead            ApiKeyScope = "fn:read"
+	ApiKeyScopeFnInvoke          ApiKeyScope = "fn:invoke"
+	ApiKeyScopeFnDeploy          ApiKeyScope = "fn:deploy"
+	ApiKeyScopeFnLogs            ApiKeyScope = "fn:logs"
+	ApiKeyScopeFunctionsRead     ApiKeyScope = "functions:read"
+	ApiKeyScopeFunctionsInvoke   ApiKeyScope = "functions:invoke"
+	ApiKeyScopeFunctionsDeploy   ApiKeyScope = "functions:deploy"
+	ApiKeyScopeFunctionsLogs     ApiKeyScope = "functions:logs"
+	ApiKeyScopeFunctionsSecrets  ApiKeyScope = "functions:secrets"
+	ApiKeyScopeFunctionsManage   ApiKeyScope = "functions:manage"
+	ApiKeyScopeFilesRead         ApiKeyScope = "files:read"
+	ApiKeyScopeFilesWrite        ApiKeyScope = "files:write"
+	ApiKeyScopeFilesAdmin        ApiKeyScope = "files:admin"
+	ApiKeyScopeLiveSubscribe     ApiKeyScope = "live:subscribe"
+	ApiKeyScopeWebhooksManage    ApiKeyScope = "webhooks:manage"
+	ApiKeyScopeTenancyManage     ApiKeyScope = "tenancy:manage"
+	ApiKeyScopeMetricsRead       ApiKeyScope = "metrics:read"
+	ApiKeyScopeAuditRead         ApiKeyScope = "audit:read"
+	ApiKeyScopeAuthUsersRead     ApiKeyScope = "auth:users:read"
+	ApiKeyScopeAuthUsersWrite    ApiKeyScope = "auth:users:write"
+	ApiKeyScopeAuthClientsManage ApiKeyScope = "auth:clients:manage"
 )
 
+const (
+	InheritedAccessKindApiKey       = "api_key"
+	InheritedAccessKindOAuthClient  = "oauth_client"
+	InheritedAccessKindWebhook      = "webhook"
+	InheritedAccessKindMember       = "member"
+	InheritedAccessKindInvite       = "invite"
+	InheritedAccessKindSignInClient = "app_auth_client"
+	InheritedAccessKindCustomDomain = "custom_domain"
+)
+
+const (
+	ProjectTransferStatePending   = "pending"
+	ProjectTransferStateAccepting = "accepting"
+	ProjectTransferStateScheduled = "scheduled"
+	ProjectTransferStateCompleted = "completed"
+	ProjectTransferStateCancelled = "cancelled"
+	ProjectTransferStateDeclined  = "declined"
+	ProjectTransferStateExpired   = "expired"
+)
+
+func (a AccountSummary) IsPastDue() bool {
+	return a.SubscriptionStatus == "past_due" || a.SubscriptionStatus == "unpaid"
+}
+
+func (a AccountSummary) IsPaymentIncomplete() bool {
+	return a.SubscriptionStatus == "incomplete"
+}
+
 type ProjectInfo struct {
-	ID        string      `json:"id"`
-	Name      string      `json:"name"`
-	OwnerID   string      `json:"ownerId"`
-	CreatedAt string      `json:"createdAt"`
-	Role      ProjectRole `json:"role,omitempty"`
+	ID         string      `json:"id"`
+	Name       string      `json:"name"`
+	OwnerID    string      `json:"ownerId"`
+	CreatedAt  string      `json:"createdAt"`
+	Role       ProjectRole `json:"role,omitempty"`
+	IsPersonal bool        `json:"isPersonal,omitempty"`
+	IsPlatform bool        `json:"isPlatform,omitempty"`
 }
 
 type UpdateProjectRequest struct {
@@ -40,6 +95,7 @@ type ApiKeyInfo struct {
 	Scopes           []ApiKeyScope  `json:"scopes,omitempty"`
 	ExpiresAt        string         `json:"expiresAt,omitempty"`
 	LastUsedAt       string         `json:"lastUsedAt,omitempty"`
+	LegacyFullAccess bool           `json:"legacyFullAccess,omitempty"`
 	Tenants          *ApiKeyTenants `json:"tenants,omitempty"`
 	ProjectDatabases *bool          `json:"projectDatabases,omitempty"`
 	TenantTokens     bool           `json:"tenantTokens,omitempty"`
@@ -105,9 +161,10 @@ type ProjectMembersResponse struct {
 }
 
 type CreatedProjectInviteResponse struct {
-	Invite    ProjectInviteInfo `json:"invite"`
-	Token     string            `json:"token"`
-	AcceptURL string            `json:"acceptUrl"`
+	Invite      ProjectInviteInfo `json:"invite"`
+	Token       string            `json:"token"`
+	AcceptURL   string            `json:"acceptUrl"`
+	EmailQueued bool              `json:"emailQueued,omitempty"`
 }
 
 type AcceptedProjectInviteResponse struct {
@@ -190,41 +247,50 @@ const (
 )
 
 type LatencySummary struct {
-	P50 float64 `json:"p50"`
-	P95 float64 `json:"p95"`
-	P99 float64 `json:"p99"`
-	Avg float64 `json:"avg"`
+	P50     float64  `json:"p50"`
+	P95     float64  `json:"p95"`
+	P99     float64  `json:"p99"`
+	Avg     float64  `json:"avg"`
+	MaxMs   *float64 `json:"maxMs,omitempty"`
+	Samples *int64   `json:"samples,omitempty"`
 }
 
 type AnalyticsTotals struct {
-	Requests  int64          `json:"requests"`
-	Status2xx int64          `json:"status2xx"`
-	Status4xx int64          `json:"status4xx"`
-	Status5xx int64          `json:"status5xx"`
-	ErrorRate float64        `json:"errorRate"`
-	BytesIn   int64          `json:"bytesIn"`
-	BytesOut  int64          `json:"bytesOut"`
-	LatencyMs LatencySummary `json:"latencyMs"`
+	Requests     int64          `json:"requests"`
+	Status2xx    int64          `json:"status2xx"`
+	Status4xx    int64          `json:"status4xx"`
+	Status5xx    int64          `json:"status5xx"`
+	ErrorRate    float64        `json:"errorRate"`
+	BytesIn      int64          `json:"bytesIn"`
+	BytesOut     int64          `json:"bytesOut"`
+	LatencyMs    LatencySummary `json:"latencyMs"`
+	ClientClosed *int64         `json:"clientClosed,omitempty"`
 }
 
 type AnalyticsBucket struct {
-	BucketStart string  `json:"bucketStart"`
-	Requests    int64   `json:"requests"`
-	Errors      int64   `json:"errors"`
-	BytesIn     int64   `json:"bytesIn"`
-	BytesOut    int64   `json:"bytesOut"`
-	P50Ms       float64 `json:"p50Ms"`
-	P95Ms       float64 `json:"p95Ms"`
-	P99Ms       float64 `json:"p99Ms"`
+	BucketStart    string  `json:"bucketStart"`
+	Requests       int64   `json:"requests"`
+	Errors         int64   `json:"errors"`
+	BytesIn        int64   `json:"bytesIn"`
+	BytesOut       int64   `json:"bytesOut"`
+	P50Ms          float64 `json:"p50Ms"`
+	P95Ms          float64 `json:"p95Ms"`
+	P99Ms          float64 `json:"p99Ms"`
+	Status2xx      *int64  `json:"status2xx,omitempty"`
+	Status4xx      *int64  `json:"status4xx,omitempty"`
+	Status5xx      *int64  `json:"status5xx,omitempty"`
+	ClientClosed   *int64  `json:"clientClosed,omitempty"`
+	LatencySamples *int64  `json:"latencySamples,omitempty"`
 }
 
 type AnalyticsEndpointStat struct {
-	EndpointGroup string  `json:"endpointGroup"`
-	Requests      int64   `json:"requests"`
-	Errors        int64   `json:"errors"`
-	P95Ms         float64 `json:"p95Ms"`
-	BytesOut      int64   `json:"bytesOut"`
-	AvgMs         float64 `json:"avgMs,omitempty"`
+	EndpointGroup  string  `json:"endpointGroup"`
+	Requests       int64   `json:"requests"`
+	Errors         int64   `json:"errors"`
+	P95Ms          float64 `json:"p95Ms"`
+	BytesOut       int64   `json:"bytesOut"`
+	LatencySamples *int64  `json:"latencySamples,omitempty"`
+	AvgMs          float64 `json:"avgMs,omitempty"`
 }
 
 const (
@@ -259,6 +325,24 @@ type AnalyticsStorage struct {
 	TotalBytes  int64 `json:"totalBytes"`
 }
 
+type AnalyticsNodeCoverage struct {
+	Node   string `json:"node"`
+	Region string `json:"region"`
+}
+
+type AnalyticsMissingNode struct {
+	Node   string `json:"node"`
+	Region string `json:"region"`
+	Since  string `json:"since"`
+	Reason string `json:"reason"`
+}
+
+type AnalyticsCoverage struct {
+	Complete bool                    `json:"complete"`
+	Nodes    []AnalyticsNodeCoverage `json:"nodes"`
+	Missing  []AnalyticsMissingNode  `json:"missing"`
+}
+
 type ProjectAnalytics struct {
 	ProjectID string                  `json:"projectId"`
 	Range     AnalyticsRange          `json:"range"`
@@ -268,28 +352,33 @@ type ProjectAnalytics struct {
 	Endpoints []AnalyticsEndpointStat `json:"endpoints"`
 	Routes    []AnalyticsRouteStat    `json:"routes,omitempty"`
 	Storage   AnalyticsStorage        `json:"storage"`
+	Coverage  *AnalyticsCoverage      `json:"coverage,omitempty"`
 }
 
 type MetricsSummary struct {
-	ProjectID   string         `json:"projectId"`
-	Range       AnalyticsRange `json:"range"`
-	Requests    int64          `json:"requests"`
-	Errors      int64          `json:"errors"`
-	ErrorRate   float64        `json:"errorRate"`
-	P50Ms       float64        `json:"p50Ms"`
-	P95Ms       float64        `json:"p95Ms"`
-	P99Ms       float64        `json:"p99Ms"`
-	BytesIn     int64          `json:"bytesIn"`
-	BytesOut    int64          `json:"bytesOut"`
-	HotDBBytes  int64          `json:"hotDbBytes"`
-	ColdDBBytes int64          `json:"coldDbBytes"`
-	BlobBytes   int64          `json:"blobBytes"`
+	ProjectID      string             `json:"projectId"`
+	Range          AnalyticsRange     `json:"range"`
+	Requests       int64              `json:"requests"`
+	Errors         int64              `json:"errors"`
+	ErrorRate      float64            `json:"errorRate"`
+	P50Ms          float64            `json:"p50Ms"`
+	P95Ms          float64            `json:"p95Ms"`
+	P99Ms          float64            `json:"p99Ms"`
+	BytesIn        int64              `json:"bytesIn"`
+	BytesOut       int64              `json:"bytesOut"`
+	HotDBBytes     int64              `json:"hotDbBytes"`
+	ColdDBBytes    int64              `json:"coldDbBytes"`
+	BlobBytes      int64              `json:"blobBytes"`
+	Coverage       *AnalyticsCoverage `json:"coverage,omitempty"`
+	ClientClosed   *int64             `json:"clientClosed,omitempty"`
+	LatencySamples *int64             `json:"latencySamples,omitempty"`
 }
 
 type HealthResponse struct {
-	Status string `json:"status"`
-	Region string `json:"region"`
-	Node   string `json:"node"`
+	Status  string `json:"status"`
+	Region  string `json:"region"`
+	Node    string `json:"node"`
+	Limited bool   `json:"limited,omitempty"`
 }
 
 type RegionStatus string
@@ -300,11 +389,30 @@ const (
 	RegionPending     RegionStatus = "pending"
 )
 
+type ReplicationTransport struct {
+	RoundTripP50Ms float64  `json:"roundTripP50Ms"`
+	RoundTripP95Ms float64  `json:"roundTripP95Ms"`
+	Samples        int64    `json:"samples"`
+	WindowSeconds  int64    `json:"windowSeconds"`
+	ClockOffsetMs  *float64 `json:"clockOffsetMs,omitempty"`
+}
+
+type ReplicationLag struct {
+	P50Ms         float64               `json:"p50Ms"`
+	P95Ms         float64               `json:"p95Ms"`
+	LastMs        float64               `json:"lastMs"`
+	Samples       int64                 `json:"samples"`
+	WindowSeconds int64                 `json:"windowSeconds"`
+	BehindMs      *float64              `json:"behindMs,omitempty"`
+	Transport     *ReplicationTransport `json:"transport,omitempty"`
+}
+
 type RegionPeer struct {
-	Region string       `json:"region"`
-	Name   string       `json:"name"`
-	URL    string       `json:"url"`
-	Status RegionStatus `json:"status"`
+	Region      string          `json:"region"`
+	Name        string          `json:"name"`
+	URL         string          `json:"url"`
+	Status      RegionStatus    `json:"status"`
+	Replication *ReplicationLag `json:"replication,omitempty"`
 }
 
 type DiscoveryEndpoints struct {
@@ -388,8 +496,13 @@ type AnalyticsCapability struct {
 }
 
 type BillingCapability struct {
-	Enabled  bool   `json:"enabled"`
-	Provider string `json:"provider"`
+	Enabled   bool     `json:"enabled"`
+	Provider  string   `json:"provider"`
+	Providers []string `json:"providers,omitempty"`
+}
+
+type KeyAccessCapability struct {
+	TenantLimits bool `json:"tenantLimits"`
 }
 
 type OAuthCapability struct {
@@ -414,16 +527,17 @@ type LiveCapability struct {
 }
 
 type DiscoveryCapabilities struct {
-	Tiering   TieringCapability   `json:"tiering"`
-	Backups   BackupsCapability   `json:"backups"`
-	Realtime  RealtimeCapability  `json:"realtime"`
-	Webhooks  WebhooksCapability  `json:"webhooks"`
-	Analytics AnalyticsCapability `json:"analytics"`
-	Billing   BillingCapability   `json:"billing"`
-	OAuth     OAuthCapability     `json:"oAuth"`
-	Limits    DiscoveryLimits     `json:"limits"`
-	Live      *LiveCapability     `json:"live,omitempty"`
-	Email     *bool               `json:"email,omitempty"`
+	Tiering   TieringCapability    `json:"tiering"`
+	Backups   BackupsCapability    `json:"backups"`
+	Realtime  RealtimeCapability   `json:"realtime"`
+	Webhooks  WebhooksCapability   `json:"webhooks"`
+	Analytics AnalyticsCapability  `json:"analytics"`
+	Billing   BillingCapability    `json:"billing"`
+	OAuth     OAuthCapability      `json:"oAuth"`
+	Limits    DiscoveryLimits      `json:"limits"`
+	Live      *LiveCapability      `json:"live,omitempty"`
+	Email     *bool                `json:"email,omitempty"`
+	Keys      *KeyAccessCapability `json:"keys,omitempty"`
 }
 
 type DiscoveryResponse struct {

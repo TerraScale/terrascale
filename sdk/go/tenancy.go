@@ -103,6 +103,14 @@ func (tc *TenancyClient) GetTenant(ctx context.Context, tenantID string) (*Tenan
 	return fetchJSON[TenantInfo](ctx, tc.t, &call{method: http.MethodGet, path: path})
 }
 
+func (tc *TenancyClient) DeleteTenant(ctx context.Context, tenantID string) (*DeletedResponse, error) {
+	path, err := tc.path("tenants", tenantID)
+	if err != nil {
+		return nil, err
+	}
+	return fetchJSON[DeletedResponse](ctx, tc.t, &call{method: http.MethodDelete, path: path, idem: true})
+}
+
 func (tc *TenancyClient) EnsureTenantDatabase(ctx context.Context, tenantID string, spec TenantDatabaseSpec) (*DatabaseInfo, error) {
 	path, err := tc.path("tenants", tenantID, "databases")
 	if err != nil {

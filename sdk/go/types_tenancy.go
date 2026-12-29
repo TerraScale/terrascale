@@ -112,6 +112,13 @@ func (o *DatabaseDirectoryOptions) apply(q *queryParams) {
 	q.add("state", o.State)
 }
 
+const (
+	DatabaseStorageStateMeasured    = "measured"
+	DatabaseStorageStateRemote      = "remote"
+	DatabaseStorageStateUnavailable = "unavailable"
+	DatabaseStorageStateEmpty       = "empty"
+)
+
 type DatabaseDirectoryEntry struct {
 	Database          DatabaseInfo `json:"database"`
 	Requests          *int64       `json:"requests,omitempty"`

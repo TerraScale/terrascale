@@ -1,11 +1,15 @@
 package terrascale
 
 import (
+	"context"
 	"crypto/hmac"
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/json"
+	"fmt"
+	"log/slog"
 	"strings"
+	"sync"
 	"time"
 )
 
@@ -33,19 +37,60 @@ type tenantTokenPayload struct {
 	Exp int64  `json:"exp"`
 }
 
+func isTenantTokenScope(scope string) bool {
+	switch scope {
+	case "db:read", "db:write", "db:admin", "live:subscribe":
+		return true
+	}
+	return false
+}
+
 func NewTenantTokenMinter(apiKeySecret, keyID, projectID string, defaultScopes []string, now func() time.Time) (*TenantTokenMinter, error) {
 	if !strings.HasPrefix(apiKeySecret, "ts_key_") || keyID == "" || projectID == "" {
 		return nil, validationError("a tenant token minter needs the ts_key_ secret, its key id and its project id")
 	}
+	var resolved []string
 	if len(defaultScopes) == 0 {
-		defaultScopes = []string{"db:read", "db:write"}
+		resolved = []string{"db:read", "db:write"}
+	} else {
+		seen := make(map[string]struct{}, len(defaultScopes))
+		resolved = make([]string, 0, len(defaultScopes))
+		for _, scope := range defaultScopes {
+			if !isTenantTokenScope(scope) {
+				continue
+			}
+			if _, dup := seen[scope]; !dup {
+				seen[scope] = struct{}{}
+				resolved = append(resolved, scope)
+			}
+		}
+		if len(resolved) == 0 {
+			return nil, validationError("defaultScopes must include at least one of db:read, db:write, db:admin or live:subscribe")
+		}
 	}
 	if now == nil {
 		now = time.Now
 	}
 	mac := hmac.New(sha256.New, []byte(apiKeySecret))
 	mac.Write([]byte("terrascale:tenant-token:v1"))
-	return &TenantTokenMinter{keyID: keyID, projectID: projectID, defaultScopes: defaultScopes, signingKey: mac.Sum(nil), now: now}, nil
+	return &TenantTokenMinter{keyID: keyID, projectID: projectID, defaultScopes: resolved, signingKey: mac.Sum(nil), now: now}, nil
+}
+
+func NewTenantTokenMinterFromKey(ctx context.Context, c *Client, apiKeySecret string) (*TenantTokenMinter, error) {
+	if c == nil {
+		return nil, validationError("client must not be nil")
+	}
+	if !strings.HasPrefix(apiKeySecret, "ts_key_") {
+		return nil, validationError("a tenant token minter needs the ts_key_ secret")
+	}
+	key, err := c.Projects().CurrentKey(ctx)
+	if err != nil {
+		return nil, err
+	}
+	if !key.TenantTokens {
+		return nil, validationError("This key was created before tenant tokens existed. Rotate it or create a new key.")
+	}
+	return NewTenantTokenMinter(apiKeySecret, key.KeyID, key.ProjectID, key.Scopes, nil)
 }
 
 func (m *TenantTokenMinter) Mint(tenantID string, scopes []string, lifetime time.Duration) (string, error) {
@@ -58,9 +103,7 @@ func (m *TenantTokenMinter) Mint(tenantID string, scopes []string, lifetime time
 	seen := make(map[string]struct{}, len(scopes))
 	chosen := make([]string, 0, len(scopes))
 	for _, scope := range scopes {
-		switch scope {
-		case "db:read", "db:write", "db:admin", "live:subscribe":
-		default:
+		if !isTenantTokenScope(scope) {
 			return "", validationError("tenant tokens carry only db:read, db:write, db:admin and live:subscribe")
 		}
 		if _, dup := seen[scope]; !dup {
@@ -85,6 +128,53 @@ func (m *TenantTokenMinter) Mint(tenantID string, scopes []string, lifetime time
 	mac.Write([]byte(signed))
 	return signed + "." + base64.RawURLEncoding.EncodeToString(mac.Sum(nil)), nil
 }
+
+func (c *Client) ForTenant(minter *TenantTokenMinter, tenantID string, scopes []string, lifetime time.Duration) (*Client, error) {
+	if c == nil {
+		return nil, validationError("client must not be nil")
+	}
+	if minter == nil {
+		return nil, validationError("minter must not be nil")
+	}
+	var copiedScopes []string
+	if len(scopes) > 0 {
+		copiedScopes = make([]string, len(scopes))
+		copy(copiedScopes, scopes)
+	}
+	effectiveLifetime := lifetime
+	if effectiveLifetime == 0 {
+		effectiveLifetime = TenantTokenDefaultSeconds * time.Second
+	}
+	initial, err := minter.Mint(tenantID, copiedScopes, lifetime)
+	if err != nil {
+		return nil, err
+	}
+	skew := min(30*time.Second, effectiveLifetime/4)
+	seconds := int64((effectiveLifetime + time.Second - 1) / time.Second)
+	validFor := time.Duration(seconds) * time.Second
+	var mu sync.Mutex
+	cached := initial
+	refreshAt := minter.now().Add(validFor - skew)
+	provider := func(_ context.Context, req TokenRequest) (string, error) {
+		mu.Lock()
+		defer mu.Unlock()
+		now := minter.now()
+		if !req.Refresh && cached != "" && now.Before(refreshAt) {
+			return cached, nil
+		}
+		tok, mintErr := minter.Mint(tenantID, copiedScopes, lifetime)
+		if mintErr != nil {
+			return "", mintErr
+		}
+		cached = tok
+		refreshAt = now.Add(validFor - skew)
+		return tok, nil
+	}
+	return &Client{t: c.t.derive(newTransport(c.t.cfg, "", nil, newTokenSource(provider), c.t.bookmark.Get()))}, nil
+}
+
+func (r TenantTokenResponse) Format(f fmt.State, _ rune) { formatRedacted(f, r, "Token") }
+func (r TenantTokenResponse) LogValue() slog.Value       { return logRedacted(r, "Token") }
 
 func isTenantID(value string) bool {
 	if len(value) != 32 {

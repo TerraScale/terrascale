@@ -49,6 +49,8 @@ pub(crate) struct SessionInner {
     pub status: LiveStatus,
     pub error: Option<SdkError>,
     pub watermark: Option<Arc<LiveWatermark>>,
+    pub pending_w_raw: String,
+    pub watermark_dirty: bool,
     pub owner: Option<u64>,
     pub writes: Writes,
     pub sid: Option<String>,
@@ -83,6 +85,7 @@ impl SessionInner {
         if self.writes.pending.is_empty() {
             return;
         }
+        self.materialize_watermark();
         let coverage = self.coverage();
         self.writes.observe(&coverage);
     }
@@ -262,6 +265,8 @@ impl LiveSession {
             status: LiveStatus::Connecting,
             error: None,
             watermark: None,
+            pending_w_raw: String::new(),
+            watermark_dirty: false,
             owner: None,
             writes: Writes::default(),
             sid: None,

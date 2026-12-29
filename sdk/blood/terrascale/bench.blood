@@ -1,0 +1,107 @@
+namespace terrascale
+
+@derive(std.Json, Copy)
+struct BenchItem {
+    score: i64
+}
+
+pub fn bench_parse_mark(mut b: std.perf.Bencher) -> u64 {
+    let raw = "gru:zone-a:42:1700000000000000123"
+    let acc: u64 = 0
+    while b.step() {
+        if parse_mark(raw, 1000) is .Some(m) {
+            acc = acc.wrapping_add(m.hlc)
+        }
+    }
+    acc
+}
+
+pub fn bench_filter_build(mut b: std.perf.Bencher) -> u64 {
+    let acc: u64 = 0
+    let i: u64 = 0
+    while b.step() {
+        let f = Filter.all([
+            Filter.eq("category", "cat-3"),
+            Filter.gte("score", (i % 50).to_i64()),
+            Filter.lt("views", 900i64),
+            Filter.is_not_null("title"),
+        ])
+        acc = acc.wrapping_add(f.json.len())
+        i = i.wrapping_add(1)
+    }
+    acc
+}
+
+pub fn bench_query_build(mut b: std.perf.Bencher) -> u64 {
+    let col: Collection<BenchItem> = project("proj_bench").db("benchdb").collection("items")
+    let categories: Vec<str> = ["cat-0", "cat-1", "cat-2", "cat-3", "cat-4", "cat-5", "cat-6", "cat-7"]
+    let acc: u64 = 0
+    let i: u64 = 0
+    while b.step() {
+        let category = categories[i % categories.len()]
+        let q = col.query()
+            .where_eq("category", category)
+            .where_gte("score", (i % 50).to_i64())
+            .where_lt("views", 900i64)
+            .filter(Filter.is_not_null("title"))
+            .sort("score", .Desc)
+            .sort("views", .Asc)
+            .limit(20)
+            .offset(i % 3)
+        let where_json = q.effective_filter()
+        let encoded = encode_query_body(
+            "",
+            where_json,
+            q.body.sort,
+            q.body.include,
+            q.body.select,
+            q.body.limit,
+            q.body.offset,
+            q.body.cursor,
+            q.body.include_total,
+        )
+        acc = acc.wrapping_add(encoded.len())
+        i = i.wrapping_add(1)
+    }
+    acc
+}
+
+pub fn bench_canonical_query(mut b: std.perf.Bencher) -> u64 {
+    let where_json = "{\"children\":[{\"field\":\"category\",\"op\":\"Eq\",\"value\":\"cat-3\"},{\"field\":\"score\",\"op\":\"Gte\",\"value\":12}],\"op\":\"And\"}"
+    let sorts: Vec<Sort> = [Sort { field: "score", direction: .Desc }, Sort { field: "views", direction: .Asc }]
+    let includes: Vec<Include> = [Include.new("author")]
+    let select: Vec<str> = ["id", "title", "score"]
+    let acc: u64 = 0
+    while b.step() {
+        if canonical_query_params(where_json, sorts, includes, select, .Some(20), .Some(2), .None, .Some(false)) is .Some(qs) {
+            acc = acc.wrapping_add(qs.len())
+        }
+    }
+    acc
+}
+
+pub fn bench_push_segment(mut b: std.perf.Bencher) -> u64 {
+    let path = ""
+    let acc: u64 = 0
+    let i: u64 = 0
+    while b.step() {
+        path.clear()
+        let seg = if (i & 1) == 0 { "documents_v2-alpha" } else { "user profile/a?b" }
+        if (try push_segment(mut path, seg)).is_ok() {
+            acc = acc.wrapping_add(path.len())
+        }
+        i = i.wrapping_add(1)
+    }
+    acc
+}
+
+pub fn bench_error_cursor(mut b: std.perf.Bencher) -> u64 {
+    let body: [u8] = "{\"code\":\"outer\",\"requestId\":\"req-1\",\"error\":{\"code\":\"conflict\",\"message\":\"Version mismatch\",\"requestId\":\"req-2\",\"operation\":{\"index\":1,\"collection\":\"posts\",\"id\":\"doc-42\"}}}"
+    let acc: u64 = 0
+    while b.step() {
+        if error_body(body) is .Some(p) {
+            acc = acc.wrapping_add(if p.code is .Some(c) { c.len() } else { 0 })
+        }
+    }
+    acc
+}

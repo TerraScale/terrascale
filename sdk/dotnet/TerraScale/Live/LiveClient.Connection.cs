@@ -33,6 +33,10 @@ public sealed partial class LiveClient
 
     private LiveWire.AggregateReuser? _reuseAggregate;
 
+    private LiveQueryCore[]? _cachedCores;
+
+    private int _cachedCoresGeneration = -1;
+
     public void Reconnect()
     {
         lock (_gate)
@@ -206,31 +210,73 @@ public sealed partial class LiveClient
         await using (stream.ConfigureAwait(false))
         {
             MarkOpened(plan);
-            using var idle = CancellationTokenSource.CreateLinkedTokenSource(connection.Token);
-            using var watchdog = new IdleWatchdog(TimeProvider, Options.IdleTimeout, idle);
-            using var reader = new ServerSentEventReader(stream.Stream, watchdog.Touch, Options.MaxEventBytes);
-            while (true)
+            var idleEnabled = IdleWatchdog.IsEnabled(Options.IdleTimeout);
+            var idle = idleEnabled ? CancellationTokenSource.CreateLinkedTokenSource(connection.Token) : null;
+            var watchdog = idle is not null ? new IdleWatchdog(TimeProvider, Options.IdleTimeout, idle) : null;
+            var readToken = idle?.Token ?? connection.Token;
+            Action? onActivity = watchdog is not null ? watchdog.Touch : null;
+            try
             {
-                if (connection.IsCancellationRequested)
+                using var reader = new ServerSentEventReader(stream.Stream, onActivity, Options.MaxEventBytes);
+                while (true)
                 {
-                    return Interrupted();
+                    if (connection.IsCancellationRequested)
+                    {
+                        return Interrupted();
+                    }
+                    ServerSentEvent received;
+                    if (!reader.TryReadNext(out received, out var syncOutcome))
+                    {
+                        if (syncOutcome is { } syncVal)
+                        {
+                            var syncStop = syncVal switch
+                            {
+                                ServerSentEvent ev => Dispatch(ev),
+                                SseStreamEnded ended => Ended(connection, watchdog, ended.Reason),
+                                SseEventTooLarge tooLarge => TooLarge(connection, tooLarge.LimitBytes),
+                                TransportFailure failure => Ended(connection, watchdog, failure.Message),
+                            };
+                            if (syncStop is { } syncResult)
+                            {
+                                return syncResult;
+                            }
+                            continue;
+                        }
+                        var outcome = await reader.ContinueReadAsync(readToken).ConfigureAwait(false);
+                        if (connection.IsCancellationRequested)
+                        {
+                            return Interrupted();
+                        }
+                        if (outcome is ServerSentEvent asyncEvent)
+                        {
+                            received = asyncEvent;
+                        }
+                        else
+                        {
+                            var stop = outcome switch
+                            {
+                                ServerSentEvent ev => Dispatch(ev),
+                                SseStreamEnded ended => Ended(connection, watchdog, ended.Reason),
+                                SseEventTooLarge tooLarge => TooLarge(connection, tooLarge.LimitBytes),
+                                TransportFailure failure => Ended(connection, watchdog, failure.Message),
+                            };
+                            if (stop is { } result)
+                            {
+                                return result;
+                            }
+                            continue;
+                        }
+                    }
+                    if (Dispatch(received) is { } dispatched)
+                    {
+                        return dispatched;
+                    }
                 }
-                var outcome = await reader.NextAsync(idle.Token).ConfigureAwait(false);
-                if (connection.IsCancellationRequested)
-                {
-                    return Interrupted();
-                }
-                var stop = outcome switch
-                {
-                    ServerSentEvent received => Dispatch(received),
-                    SseStreamEnded ended => Ended(connection, watchdog, ended.Reason),
-                    SseEventTooLarge tooLarge => TooLarge(connection, tooLarge.LimitBytes),
-                    TransportFailure failure => Ended(connection, watchdog, failure.Message),
-                };
-                if (stop is { } result)
-                {
-                    return result;
-                }
+            }
+            finally
+            {
+                watchdog?.Dispose();
+                idle?.Dispose();
             }
         }
     }
@@ -238,11 +284,21 @@ public sealed partial class LiveClient
     private LiveStop? Dispatch(ServerSentEvent received)
     {
         var type = received.EventType;
-        if (string.Equals(type, LiveWire.LiveEvent, StringComparison.Ordinal))
+        if (ReferenceEquals(type, LiveWire.LiveEvent) || string.Equals(type, LiveWire.LiveEvent, StringComparison.Ordinal))
         {
-            return LiveWire.ParseFrame(received.DataUtf8, _reuseAggregate ??= TryReuseAggregate) switch
+            var cores = SnapshotCores();
+            var materializePatches = false;
+            for (var i = 0; i < cores.Length; i++)
             {
-                LiveFrame frame => ApplyFrame(frame),
+                if (cores[i].HasFeedSubscribers)
+                {
+                    materializePatches = true;
+                    break;
+                }
+            }
+            return LiveWire.ParseFrame(received.DataUtf8, _reuseAggregate ??= TryReuseAggregate, materializePatches) switch
+            {
+                LiveFrame frame => ApplyFrame(frame, cores),
                 LiveWireInvalid invalid => ProtocolFailure(invalid.Message),
             };
         }
@@ -269,9 +325,23 @@ public sealed partial class LiveClient
         return null;
     }
 
-    private LiveStop? ApplyFrame(LiveFrame frame)
+    private LiveQueryCore[] SnapshotCores()
     {
-        List<LiveQueryCore> cores;
+        lock (_gate)
+        {
+            if (_cachedCores is { } cached && _cachedCoresGeneration == _generation && cached.Length == _queries.Count)
+            {
+                return cached;
+            }
+            var snapshot = _queries.ToArray();
+            _cachedCores = snapshot;
+            _cachedCoresGeneration = _generation;
+            return snapshot;
+        }
+    }
+
+    private LiveStop? ApplyFrame(LiveFrame frame, LiveQueryCore[] cores)
+    {
         var recovered = _oversized;
         _applied = true;
         _oversized = false;
@@ -285,7 +355,6 @@ public sealed partial class LiveClient
             {
                 _streamId = streamId;
             }
-            cores = [.. _queries];
             if (recovered)
             {
                 _status = LiveStatus.Live;
@@ -293,24 +362,37 @@ public sealed partial class LiveClient
         }
         if (recovered)
         {
-            foreach (var core in cores)
+            for (var i = 0; i < cores.Length; i++)
             {
-                core.OnOpened();
+                cores[i].OnOpened();
             }
         }
         string? integrity = null;
-        foreach (var core in cores)
+        if (cores.Length == 1 && frame.Queries.Count == 1 && string.Equals(cores[0].Name, frame.Queries[0].Key, StringComparison.Ordinal))
         {
-            var outcome = core.Advance(QueryFrameOf(frame, core.Name), frame.PositionOf(core.Name));
-            integrity ??= outcome switch
+            var single = cores[0];
+            var outcome = single.Advance(frame.Queries[0].Value, frame.PositionOf(single.Name));
+            if (outcome is LiveIntegrityFailed singleFailed)
             {
-                LiveApplied => null,
-                LiveIntegrityFailed failed => failed.Message,
-            };
+                integrity = singleFailed.Message;
+            }
+            single.Flush();
         }
-        foreach (var core in cores)
+        else
         {
-            core.Flush();
+            for (var i = 0; i < cores.Length; i++)
+            {
+                var core = cores[i];
+                var outcome = core.Advance(QueryFrameOf(frame, core.Name), frame.PositionOf(core.Name));
+                if (integrity is null && outcome is LiveIntegrityFailed failed)
+                {
+                    integrity = failed.Message;
+                }
+            }
+            for (var i = 0; i < cores.Length; i++)
+            {
+                cores[i].Flush();
+            }
         }
         EvaluateSettled();
         if (integrity is { } message)
@@ -372,13 +454,13 @@ public sealed partial class LiveClient
 
     internal static string Describe(Exception exception) => $"{exception.GetType().Name}: {exception.Message}";
 
-    private LiveStop Ended(CancellationTokenSource connection, IdleWatchdog watchdog, string reason)
+    private LiveStop Ended(CancellationTokenSource connection, IdleWatchdog? watchdog, string reason)
     {
         if (connection.IsCancellationRequested)
         {
             return Interrupted();
         }
-        var message = watchdog.Fired
+        var message = watchdog is { Fired: true }
             ? string.Create(CultureInfo.InvariantCulture, $"No live data or heartbeat arrived for {Options.IdleTimeout.TotalSeconds:0.#}s.")
             : $"The live stream ended: {reason}";
         return new LiveReconnect(new LiveError(StreamInterrupted, message, Retryable: true), null);
@@ -450,17 +532,15 @@ public sealed partial class LiveClient
 
     private IReadOnlyList<IReadOnlyDictionary<string, JsonElement>>? TryReuseAggregate(string queryName, ReadOnlySpan<byte> rawAggregate)
     {
+        var cores = SnapshotCores();
         LiveQueryCore? target = null;
-        lock (_gate)
+        for (var i = 0; i < cores.Length; i++)
         {
-            for (var i = 0; i < _queries.Count; i++)
+            var candidate = cores[i];
+            if (string.Equals(candidate.Name, queryName, StringComparison.Ordinal))
             {
-                var candidate = _queries[i];
-                if (string.Equals(candidate.Name, queryName, StringComparison.Ordinal))
-                {
-                    target = candidate;
-                    break;
-                }
+                target = candidate;
+                break;
             }
         }
         return target?.TryReuseAggregate(rawAggregate);

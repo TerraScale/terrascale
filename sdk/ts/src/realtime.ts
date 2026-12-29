@@ -38,24 +38,18 @@ export { DEFAULT_MAX_EVENT_BYTES, MAX_SSE_LINE_LENGTH, MIN_EVENT_BYTES, parseEve
 
 export type SubscriptionOpener = (lastEventId: string | undefined, signal: AbortSignal) => Promise<SdkResult<OpenResponse>>;
 
-function stringField(body: Readonly<Record<string, unknown>>, key: string): string {
-  const value = body[key];
-  return typeof value === 'string' ? value : '';
-}
-
-function blankData(data: string): boolean {
-  const first = data.charCodeAt(0);
-  if (first === 123 || first === 91) {
-    return false;
-  }
-  return data.trim() === '';
-}
-
 type MutableChange<T> = { -readonly [K in keyof CollectionChangeEvent<T>]: CollectionChangeEvent<T>[K] };
 
 export function toChangeEvent<T>(sse: ServerSentEvent, fallbackId: string | undefined): CollectionChangeEvent<T> | null {
   const data = sse.data;
-  if (blankData(data)) {
+  if (data.length === 0) {
+    return null;
+  }
+  const first = data.charCodeAt(0);
+  if (first === 91) {
+    return null;
+  }
+  if (first !== 123 && data.trim() === '') {
     return null;
   }
   let raw: unknown;
@@ -67,24 +61,47 @@ export function toChangeEvent<T>(sse: ServerSentEvent, fallbackId: string | unde
   if (typeof raw !== 'object' || raw === null || Array.isArray(raw)) {
     return null;
   }
-  const body = raw as Record<string, unknown>;
+  const body = raw as {
+    eventType?: unknown;
+    lastEventId?: unknown;
+    seq?: unknown;
+    hlc?: unknown;
+    document?: unknown;
+    opId?: unknown;
+    originNode?: unknown;
+    database?: unknown;
+    collection?: unknown;
+    documentId?: unknown;
+    timestamp?: unknown;
+    documentOmitted?: unknown;
+    reason?: unknown;
+  };
   const declared = sse.event;
-  const eventType = declared !== '' && declared !== 'message' ? declared : stringField(body, 'eventType');
+  const rawType = body.eventType;
+  const eventType = declared !== '' && declared !== 'message' ? declared : (typeof rawType === 'string' ? rawType : '');
   const overflow = eventType === 'overflow';
-  const payloadId = overflow ? stringField(body, 'lastEventId') : '';
+  const rawLastId = overflow ? body.lastEventId : undefined;
+  const payloadId = typeof rawLastId === 'string' ? rawLastId : '';
   const eventId = payloadId !== '' ? payloadId : (sse.id ?? fallbackId ?? '');
-  const rawSeq = body['seq'];
+  const rawSeq = body.seq;
   const seq = typeof rawSeq === 'number' ? rawSeq : Number(parseEventId(eventId)?.seq ?? 0);
-  const hlc = eventIdHlc(eventId) ?? exactHlc(data, body['hlc']);
-  const document = body['document'];
-  const opId = stringField(body, 'opId');
-  const originNode = stringField(body, 'originNode');
+  const hlc = eventIdHlc(eventId) ?? exactHlc(data, body.hlc);
+  const document = body.document;
+  const rawOpId = body.opId;
+  const opId = typeof rawOpId === 'string' ? rawOpId : '';
+  const rawOrigin = body.originNode;
+  const originNode = typeof rawOrigin === 'string' ? rawOrigin : '';
   const type = eventType === '' ? 'message' : eventType;
-  const database = stringField(body, 'database');
-  const collection = stringField(body, 'collection');
-  const documentId = stringField(body, 'documentId');
-  const timestamp = stringField(body, 'timestamp');
-  const omitted = stringField(body, 'documentOmitted');
+  const rawDb = body.database;
+  const database = typeof rawDb === 'string' ? rawDb : '';
+  const rawCol = body.collection;
+  const collection = typeof rawCol === 'string' ? rawCol : '';
+  const rawDocId = body.documentId;
+  const documentId = typeof rawDocId === 'string' ? rawDocId : '';
+  const rawTs = body.timestamp;
+  const timestamp = typeof rawTs === 'string' ? rawTs : '';
+  const rawOmitted = body.documentOmitted;
+  const omitted = typeof rawOmitted === 'string' ? rawOmitted : '';
   const change: MutableChange<T> =
     document === undefined || omitted !== ''
       ? { eventId, seq, hlc, opId, originNode, eventType: type, database, collection, documentId, timestamp }
@@ -93,12 +110,11 @@ export function toChangeEvent<T>(sse: ServerSentEvent, fallbackId: string | unde
     change.documentOmitted = omitted;
   }
   if (overflow) {
-    change.overflowReason = stringField(body, 'reason');
+    const rawReason = body.reason;
+    change.overflowReason = typeof rawReason === 'string' ? rawReason : '';
   }
   return change;
 }
-
-const TERMINATION_EVENTS: ReadonlySet<string> = new Set(['shutdown', 'revoked', 'closed']);
 
 function exactHlc(data: string, parsed: unknown): string {
   const exact = topLevelHlc(data);
@@ -118,7 +134,8 @@ interface Termination {
 }
 
 function toTermination(sse: ServerSentEvent): Termination | null {
-  if (!TERMINATION_EVENTS.has(sse.event)) {
+  const event = sse.event;
+  if (event !== 'shutdown' && event !== 'revoked' && event !== 'closed') {
     return null;
   }
   let body: unknown;
@@ -128,9 +145,9 @@ function toTermination(sse: ServerSentEvent): Termination | null {
     body = null;
   }
   const record = typeof body === 'object' && body !== null && !Array.isArray(body) ? (body as Record<string, unknown>) : {};
-  const reason = typeof record['reason'] === 'string' && record['reason'] !== '' ? record['reason'] : sse.event;
+  const reason = typeof record['reason'] === 'string' && record['reason'] !== '' ? record['reason'] : event;
   const lastEventId = typeof record['lastEventId'] === 'string' && record['lastEventId'] !== '' ? record['lastEventId'] : undefined;
-  return { event: sse.event, reason, lastEventId };
+  return { event, reason, lastEventId };
 }
 
 function terminationError(termination: Termination): SdkError {
@@ -261,10 +278,6 @@ export class CollectionSubscription<T = Record<string, unknown>> implements Asyn
       throw new Error('A collection subscription can only be iterated once.');
     }
     this.#started = true;
-    return this.#run();
-  }
-
-  async *#run(): AsyncGenerator<CollectionChangeEvent<T>, void, undefined> {
     const signal = this.#controller.signal;
     const reconnect = this.#options.reconnect ?? true;
     const maxAttempts = this.#options.maxReconnectAttempts ?? Number.POSITIVE_INFINITY;
@@ -276,158 +289,296 @@ export class CollectionSubscription<T = Record<string, unknown>> implements Asyn
     let strike = false;
     let resynced: CollectionChangeEvent<T> | null = null;
     const limit = resolveEventLimit(this.#options.maxEventBytes, 'SubscribeOptions');
-    try {
+    let stream: ReturnType<typeof openEventChunks> | null = null;
+    let chunk: readonly ServerSentEvent[] | null = null;
+    let chunkIndex = 0;
+    let failure: SdkError | null = null;
+    let fatal = false;
+    let done = false;
+    let closing = false;
+    let pendingResyncClose = false;
+    const finish = async (): Promise<IteratorResult<CollectionChangeEvent<T>>> => {
+      if (!done) {
+        done = true;
+        if (stream !== null && !('kind' in stream)) {
+          const active = stream;
+          stream = null;
+          await active.close();
+        }
+        this.#closed = true;
+        this.#signalReady(false);
+        this.#release();
+      }
+      return { value: undefined, done: true };
+    };
+    const nextEvent = async (): Promise<IteratorResult<CollectionChangeEvent<T>>> => {
+      if (done) {
+        return { value: undefined, done: true };
+      }
       if (typeof limit !== 'number') {
         this.#error = limit;
-        return;
+        return finish();
       }
-      while (!signal.aborted) {
-        const opened = await this.#open(this.#lastEventId, signal);
-        if (signal.aborted) {
-          if (opened.ok) {
-            await discard(opened.data);
-          }
-          break;
-        }
-        if (!opened.ok) {
-          this.#error = opened.error;
-          if (!reconnect || attempts >= maxAttempts || !reconnects(opened.error)) {
-            break;
-          }
-          await pause(reconnectDelay(attempts++, delayMs, MAX_RECONNECT_DELAY_MS, opened.error), signal);
-          continue;
-        }
-        if (!strike) {
-          attempts = 0;
-          this.#error = null;
-        }
-        this.#signalReady(true);
-        try {
-          this.#options.onOpen?.();
-        } catch {}
-        if (resynced !== null) {
-          const change = resynced;
-          resynced = null;
-          let resumed = false;
-          try {
-            yield change;
-            resumed = !signal.aborted;
-          } finally {
-            if (!resumed) {
-              await discard(opened.data);
+      try {
+        for (;;) {
+          if (pendingResyncClose) {
+            pendingResyncClose = false;
+            if (signal.aborted) {
+              return finish();
+            }
+            if (strike) {
+              strike = false;
+              attempts = 0;
+              this.#error = null;
             }
           }
-          if (!resumed) {
-            break;
+          if (chunk !== null) {
+            while (chunkIndex < chunk.length) {
+              if (signal.aborted) {
+                return finish();
+              }
+              const sse = chunk[chunkIndex++] as ServerSentEvent;
+              if (sse.retry !== undefined) {
+                delayMs = validDelay(sse.retry);
+              }
+              if (sse.id !== undefined && sse.id !== '') {
+                this.#lastEventId = sse.id;
+              }
+              const termination = toTermination(sse);
+              if (termination !== null) {
+                if (termination.lastEventId !== undefined) {
+                  this.#lastEventId = termination.lastEventId;
+                }
+                failure = terminationError(termination);
+                fatal = termination.event !== 'shutdown';
+                chunk = null;
+                break;
+              }
+              const change = toChangeEvent<T>(sse, this.#lastEventId);
+              if (change === null) {
+                continue;
+              }
+              if (change.eventType === 'overflow') {
+                chunk = null;
+                if (resync) {
+                  resynced = change;
+                  this.#lastEventId = '';
+                  break;
+                }
+                if (change.eventId !== '') {
+                  this.#lastEventId = change.eventId;
+                }
+                fatal = true;
+                closing = true;
+                return { value: change, done: false };
+              }
+              refreshed = false;
+              if (strike) {
+                strike = false;
+                attempts = 0;
+                this.#error = null;
+              }
+              return { value: change, done: false };
+            }
+            if (chunk !== null) {
+              chunk = null;
+            } else {
+              if (stream !== null && !('kind' in stream)) {
+                const active = stream;
+                stream = null;
+                await active.close();
+              }
+              if (closing) {
+                return finish();
+              }
+              if (signal.aborted) {
+                return finish();
+              }
+              this.#error = failure;
+              if (fatal) {
+                if (failure?.status !== 401 || refreshed || this.#reauth === undefined || !(await this.#reauth()) || signal.aborted) {
+                  return finish();
+                }
+                refreshed = true;
+                await pause(reconnectDelay(0, delayMs, MAX_RECONNECT_DELAY_MS, null), signal);
+              } else {
+                this.#error = failure ?? createSdkError('network', 'stream_ended', 'The event stream ended.');
+                if (!reconnect || attempts >= maxAttempts) {
+                  return finish();
+                }
+                await pause(reconnectDelay(attempts++, delayMs, MAX_RECONNECT_DELAY_MS, null), signal);
+              }
+              continue;
+            }
           }
-          if (strike) {
-            strike = false;
+          if (stream !== null && !('kind' in stream)) {
+            const step = await stream.nextChunk();
+            if (Array.isArray(step)) {
+              chunk = step;
+              chunkIndex = 0;
+              continue;
+            }
+            const end = step as StreamEnd;
+            const active = stream;
+            stream = null;
+            await active.close();
+            if (end.kind !== 'aborted') {
+              failure = end.error;
+              fatal = end.kind === 'fatal';
+            }
+            if (end.kind === 'oversized') {
+              strike = true;
+            }
+            if (signal.aborted) {
+              return finish();
+            }
+            this.#error = failure;
+            if (fatal) {
+              if (failure?.status !== 401 || refreshed || this.#reauth === undefined || !(await this.#reauth()) || signal.aborted) {
+                return finish();
+              }
+              refreshed = true;
+              await pause(reconnectDelay(0, delayMs, MAX_RECONNECT_DELAY_MS, null), signal);
+            } else {
+              this.#error = failure ?? createSdkError('network', 'stream_ended', 'The event stream ended.');
+              if (!reconnect || attempts >= maxAttempts) {
+                return finish();
+              }
+              await pause(reconnectDelay(attempts++, delayMs, MAX_RECONNECT_DELAY_MS, null), signal);
+            }
+            continue;
+          }
+          if (signal.aborted) {
+            return finish();
+          }
+          failure = null;
+          fatal = false;
+          const opened = await this.#open(this.#lastEventId, signal);
+          if (signal.aborted) {
+            if (opened.ok) {
+              await discard(opened.data);
+            }
+            return finish();
+          }
+          if (!opened.ok) {
+            this.#error = opened.error;
+            if (!reconnect || attempts >= maxAttempts || !reconnects(opened.error)) {
+              return finish();
+            }
+            await pause(reconnectDelay(attempts++, delayMs, MAX_RECONNECT_DELAY_MS, opened.error), signal);
+            continue;
+          }
+          if (!strike) {
             attempts = 0;
             this.#error = null;
           }
-        }
-        let failure: SdkError | null = null;
-        let fatal = false;
-        const stream = openEventChunks(opened.data, signal, idleMs, 'event stream', limit);
-        if ('kind' in stream) {
-          if (stream.kind !== 'aborted') {
-            failure = stream.error;
-            fatal = stream.kind === 'fatal';
-          }
-          if (stream.kind === 'oversized') {
-            strike = true;
-          }
-        } else {
+          this.#signalReady(true);
           try {
-            let stopStream = false;
-            while (!stopStream) {
-              const step = await stream.nextChunk();
-              if (!Array.isArray(step)) {
-                const end = step as StreamEnd;
-                if (end.kind !== 'aborted') {
-                  failure = end.error;
-                  fatal = end.kind === 'fatal';
-                }
-                if (end.kind === 'oversized') {
-                  strike = true;
-                }
-                break;
+            this.#options.onOpen?.();
+          } catch {}
+          if (resynced !== null) {
+            const change = resynced;
+            resynced = null;
+            stream = openEventChunks(opened.data, signal, idleMs, 'event stream', limit);
+            if ('kind' in stream) {
+              if (stream.kind !== 'aborted') {
+                failure = stream.error;
+                fatal = stream.kind === 'fatal';
               }
-              for (let index = 0; index < step.length; index++) {
-                const sse = step[index] as ServerSentEvent;
-                delayMs = sse.retry === undefined ? delayMs : validDelay(sse.retry);
-                if (sse.id !== undefined && sse.id !== '') {
-                  this.#lastEventId = sse.id;
-                }
-                const termination = toTermination(sse);
-                if (termination !== null) {
-                  if (termination.lastEventId !== undefined) {
-                    this.#lastEventId = termination.lastEventId;
-                  }
-                  failure = terminationError(termination);
-                  fatal = termination.event !== 'shutdown';
-                  stopStream = true;
-                  break;
-                }
-                const change = toChangeEvent<T>(sse, this.#lastEventId);
-                if (change === null) {
-                  continue;
-                }
-                if (change.eventType === 'overflow') {
-                  if (resync) {
-                    resynced = change;
-                    this.#lastEventId = '';
-                    stopStream = true;
-                    break;
-                  }
-                  if (change.eventId !== '') {
-                    this.#lastEventId = change.eventId;
-                  }
-                  fatal = true;
-                  yield change;
-                  stopStream = true;
-                  break;
-                }
-                refreshed = false;
-                if (strike) {
-                  strike = false;
-                  attempts = 0;
-                  this.#error = null;
-                }
-                yield change;
-                if (signal.aborted) {
-                  stopStream = true;
-                  break;
-                }
+              if (stream.kind === 'oversized') {
+                strike = true;
               }
+              stream = null;
             }
-          } finally {
-            await stream.close();
+            pendingResyncClose = true;
+            return { value: change, done: false };
           }
-        }
-        if (signal.aborted) {
-          break;
-        }
-        this.#error = failure;
-        if (fatal) {
-          if (failure?.status !== 401 || refreshed || this.#reauth === undefined || !(await this.#reauth()) || signal.aborted) {
-            break;
+          const openedStream = openEventChunks(opened.data, signal, idleMs, 'event stream', limit);
+          if ('kind' in openedStream) {
+            if (openedStream.kind !== 'aborted') {
+              failure = openedStream.error;
+              fatal = openedStream.kind === 'fatal';
+            }
+            if (openedStream.kind === 'oversized') {
+              strike = true;
+            }
+            if (signal.aborted) {
+              return finish();
+            }
+            this.#error = failure;
+            if (fatal) {
+              if (failure?.status !== 401 || refreshed || this.#reauth === undefined || !(await this.#reauth()) || signal.aborted) {
+                return finish();
+              }
+              refreshed = true;
+              await pause(reconnectDelay(0, delayMs, MAX_RECONNECT_DELAY_MS, null), signal);
+            } else {
+              this.#error = failure ?? createSdkError('network', 'stream_ended', 'The event stream ended.');
+              if (!reconnect || attempts >= maxAttempts) {
+                return finish();
+              }
+              await pause(reconnectDelay(attempts++, delayMs, MAX_RECONNECT_DELAY_MS, null), signal);
+            }
+            continue;
           }
-          refreshed = true;
-          await pause(reconnectDelay(0, delayMs, MAX_RECONNECT_DELAY_MS, null), signal);
-          continue;
+          stream = openedStream;
         }
-        this.#error = failure ?? createSdkError('network', 'stream_ended', 'The event stream ended.');
-        if (!reconnect || attempts >= maxAttempts) {
-          break;
-        }
-        await pause(reconnectDelay(attempts++, delayMs, MAX_RECONNECT_DELAY_MS, null), signal);
+      } catch (err) {
+        await finish();
+        throw err;
       }
-    } finally {
-      this.#closed = true;
-      this.#signalReady(false);
-      this.#release();
-    }
+    };
+    const self = this;
+    return {
+      next(): Promise<IteratorResult<CollectionChangeEvent<T>>> {
+        if (!done && !pendingResyncClose && chunk !== null && !signal.aborted) {
+          while (chunkIndex < chunk.length) {
+            const sse = chunk[chunkIndex++] as ServerSentEvent;
+            if (sse.retry !== undefined) {
+              delayMs = validDelay(sse.retry);
+            }
+            if (sse.id !== undefined && sse.id !== '') {
+              self.#lastEventId = sse.id;
+            }
+            const ev = sse.event;
+            if (ev === 'shutdown' || ev === 'revoked' || ev === 'closed') {
+              chunkIndex--;
+              return nextEvent();
+            }
+            const change = toChangeEvent<T>(sse, self.#lastEventId);
+            if (change === null) {
+              continue;
+            }
+            if (change.eventType === 'overflow') {
+              chunk = null;
+              if (resync) {
+                resynced = change;
+                self.#lastEventId = '';
+                return nextEvent();
+              }
+              if (change.eventId !== '') {
+                self.#lastEventId = change.eventId;
+              }
+              fatal = true;
+              closing = true;
+              return Promise.resolve({ value: change, done: false });
+            }
+            refreshed = false;
+            if (strike) {
+              strike = false;
+              attempts = 0;
+              self.#error = null;
+            }
+            return Promise.resolve({ value: change, done: false });
+          }
+          chunk = null;
+        }
+        return nextEvent();
+      },
+      return(): Promise<IteratorResult<CollectionChangeEvent<T>>> {
+        return finish();
+      },
+    };
   }
 }
 

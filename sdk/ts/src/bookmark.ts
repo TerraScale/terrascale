@@ -4,108 +4,34 @@ export interface ParsedBookmark {
   readonly hlc: bigint;
 }
 
-const TEN_POW_15 = 1_000_000_000_000_000n;
-
-function parsePart(text: string, from: number, to: number): { readonly hi: number; readonly lo: number; readonly big: bigint | undefined } | null {
-  let nz = from;
-  while (nz < to && text.charCodeAt(nz) === 48) {
-    nz++;
-  }
-  const len = to - nz;
-  if (len === 0) {
-    return { hi: 0, lo: 0, big: undefined };
-  }
-  if (len <= 15) {
-    let lo = 0;
-    for (let index = nz; index < to; index++) {
-      const digit = text.charCodeAt(index) - 48;
-      if (digit < 0 || digit > 9) {
-        return null;
-      }
-      lo = lo * 10 + digit;
-    }
-    return { hi: 0, lo, big: undefined };
-  }
-  if (len <= 30) {
-    const split = to - 15;
-    let hi = 0;
-    for (let index = nz; index < split; index++) {
-      const digit = text.charCodeAt(index) - 48;
-      if (digit < 0 || digit > 9) {
-        return null;
-      }
-      hi = hi * 10 + digit;
-    }
-    let lo = 0;
-    for (let index = split; index < to; index++) {
-      const digit = text.charCodeAt(index) - 48;
-      if (digit < 0 || digit > 9) {
-        return null;
-      }
-      lo = lo * 10 + digit;
-    }
-    return { hi, lo, big: undefined };
-  }
-  for (let index = nz; index < to; index++) {
-    const digit = text.charCodeAt(index) - 48;
-    if (digit < 0 || digit > 9) {
-      return null;
-    }
-  }
-  return { hi: -1, lo: 0, big: BigInt(text.slice(nz, to)) };
-}
+const TEN_POW_9 = 1_000_000_000n;
+const TEN_POW_9_NUM = 1_000_000_000;
 
 class Bookmark implements ParsedBookmark {
-  readonly #raw: string;
-  readonly #originEnd: number;
-  readonly #seqHi: number;
-  readonly #seqLo: number;
-  readonly #hlcHi: number;
-  readonly #hlcLo: number;
-  #origin: string | undefined;
-  #seqBig: bigint | undefined;
-  #hlcBig: bigint | undefined;
+  readonly _r: string;
+  readonly _e: number;
+  readonly _s: number;
+  readonly _hh: number;
+  readonly _hl: number;
 
-  constructor(
-    raw: string,
-    originEnd: number,
-    seqHi: number,
-    seqLo: number,
-    seqBig: bigint | undefined,
-    hlcHi: number,
-    hlcLo: number,
-    hlcBig: bigint | undefined,
-  ) {
-    this.#raw = raw;
-    this.#originEnd = originEnd;
-    this.#seqHi = seqHi;
-    this.#seqLo = seqLo;
-    this.#seqBig = seqBig;
-    this.#hlcHi = hlcHi;
-    this.#hlcLo = hlcLo;
-    this.#hlcBig = hlcBig;
+  constructor(raw: string, originEnd: number, seq: number, hlcHi: number, hlcLo: number) {
+    this._r = raw;
+    this._e = originEnd;
+    this._s = seq;
+    this._hh = hlcHi;
+    this._hl = hlcLo;
   }
 
   get originNode(): string {
-    return (this.#origin ??= this.#raw.slice(0, this.#originEnd));
+    return this._r.slice(0, this._e);
   }
 
   get seq(): bigint {
-    let value = this.#seqBig;
-    if (value === undefined) {
-      value = this.#seqHi === 0 ? BigInt(this.#seqLo) : BigInt(this.#seqHi) * TEN_POW_15 + BigInt(this.#seqLo);
-      this.#seqBig = value;
-    }
-    return value;
+    return BigInt(this._s);
   }
 
   get hlc(): bigint {
-    let value = this.#hlcBig;
-    if (value === undefined) {
-      value = this.#hlcHi === 0 ? BigInt(this.#hlcLo) : BigInt(this.#hlcHi) * TEN_POW_15 + BigInt(this.#hlcLo);
-      this.#hlcBig = value;
-    }
-    return value;
+    return this._hh === 0 ? BigInt(this._hl) : BigInt(this._hh) * TEN_POW_9 + BigInt(this._hl);
   }
 
   get [Symbol.toStringTag](): string {
@@ -113,111 +39,240 @@ class Bookmark implements ParsedBookmark {
   }
 
   toJSON(): { originNode: string; seq: string; hlc: string } {
-    return { originNode: this.originNode, seq: this.seq.toString(), hlc: this.hlc.toString() };
+    return { originNode: this.originNode, seq: String(this._s), hlc: this.hlc.toString() };
+  }
+}
+
+class BigBookmark implements ParsedBookmark {
+  readonly _r: string;
+  readonly _e: number;
+  readonly _sb: bigint;
+  readonly _hb: bigint;
+
+  constructor(raw: string, originEnd: number, seq: bigint, hlc: bigint) {
+    this._r = raw;
+    this._e = originEnd;
+    this._sb = seq;
+    this._hb = hlc;
   }
 
-  isNewerThan(other: Bookmark): boolean {
-    if (this.#hlcHi >= 0 && other.#hlcHi >= 0) {
-      if (this.#hlcHi !== other.#hlcHi) {
-        return this.#hlcHi > other.#hlcHi;
-      }
-      if (this.#hlcLo !== other.#hlcLo) {
-        return this.#hlcLo > other.#hlcLo;
-      }
-      if (this.#seqHi >= 0 && other.#seqHi >= 0) {
-        if (this.#seqHi !== other.#seqHi) {
-          return this.#seqHi > other.#seqHi;
-        }
-        return this.#seqLo > other.#seqLo;
-      }
-      return this.seq > other.seq;
+  get originNode(): string {
+    return this._r.slice(0, this._e);
+  }
+
+  get seq(): bigint {
+    return this._sb;
+  }
+
+  get hlc(): bigint {
+    return this._hb;
+  }
+
+  get [Symbol.toStringTag](): string {
+    return 'ParsedBookmark';
+  }
+
+  toJSON(): { originNode: string; seq: string; hlc: string } {
+    return { originNode: this.originNode, seq: this._sb.toString(), hlc: this._hb.toString() };
+  }
+}
+
+function parseBig(text: string, from: number, to: number): bigint | null {
+  let nz = from;
+  while (nz < to && text.charCodeAt(nz) === 48) {
+    nz++;
+  }
+  for (let index = nz; index < to; index++) {
+    const digit = (text.charCodeAt(index) - 48) | 0;
+    if ((digit >>> 0) > 9) {
+      return null;
     }
-    const leftHlc = this.hlc;
-    const rightHlc = other.hlc;
-    return leftHlc > rightHlc || (leftHlc === rightHlc && this.seq > other.seq);
   }
+  return nz === to ? 0n : BigInt(text.slice(nz, to));
 }
 
-function trimFast(raw: string): string {
-  const length = raw.length;
-  const first = raw.charCodeAt(0);
-  const last = raw.charCodeAt(length - 1);
-  return first <= 32 || last <= 32 || first >= 0xa0 || last >= 0xa0 ? raw.trim() : raw;
+function parseBookmarkSlow(text: string, seqColon: number, hlcColon: number): ParsedBookmark | null {
+  const length = text.length;
+  const hlcStart = hlcColon + 1;
+  const hlcLen = length - hlcStart;
+  let hlcHi = 0;
+  let hlcLo = 0;
+  let hlcBig: bigint | null = null;
+  if (hlcLen <= 9) {
+    for (let index = hlcStart; index < length; index++) {
+      const digit = (text.charCodeAt(index) - 48) | 0;
+      if ((digit >>> 0) > 9) {
+        return null;
+      }
+      hlcLo = (Math.imul(hlcLo, 10) + digit) | 0;
+    }
+  } else if (hlcLen <= 24) {
+    const split = length - 9;
+    for (let index = hlcStart; index < split; index++) {
+      const digit = (text.charCodeAt(index) - 48) | 0;
+      if ((digit >>> 0) > 9) {
+        return null;
+      }
+      hlcHi = hlcHi * 10 + digit;
+    }
+    for (let index = split; index < length; index++) {
+      const digit = (text.charCodeAt(index) - 48) | 0;
+      if ((digit >>> 0) > 9) {
+        return null;
+      }
+      hlcLo = (Math.imul(hlcLo, 10) + digit) | 0;
+    }
+  } else {
+    hlcBig = parseBig(text, hlcStart, length);
+    if (hlcBig === null) {
+      return null;
+    }
+  }
+  const seqStart = seqColon + 1;
+  const seqLen = hlcColon - seqStart;
+  if (seqLen <= 9 && hlcBig === null) {
+    let seq = 0;
+    for (let index = seqStart; index < hlcColon; index++) {
+      const digit = (text.charCodeAt(index) - 48) | 0;
+      if ((digit >>> 0) > 9) {
+        return null;
+      }
+      seq = (Math.imul(seq, 10) + digit) | 0;
+    }
+    return new Bookmark(text, seqColon, seq, hlcHi, hlcLo);
+  }
+  if (seqLen <= 15 && hlcBig === null) {
+    let seq = 0;
+    for (let index = seqStart; index < hlcColon; index++) {
+      const digit = (text.charCodeAt(index) - 48) | 0;
+      if ((digit >>> 0) > 9) {
+        return null;
+      }
+      seq = seq * 10 + digit;
+    }
+    return new Bookmark(text, seqColon, seq, hlcHi, hlcLo);
+  }
+  const seqBig = parseBig(text, seqStart, hlcColon);
+  if (seqBig === null) {
+    return null;
+  }
+  const finalHlc = hlcBig !== null ? hlcBig : hlcHi === 0 ? BigInt(hlcLo) : BigInt(hlcHi) * TEN_POW_9 + BigInt(hlcLo);
+  if (seqBig <= Number.MAX_SAFE_INTEGER && finalHlc <= BigInt(Number.MAX_SAFE_INTEGER) * TEN_POW_9) {
+    const hi = Number(finalHlc / TEN_POW_9);
+    const lo = Number(finalHlc % TEN_POW_9);
+    if (hi * TEN_POW_9_NUM + lo === Number(finalHlc) || hi > 0) {
+      return new Bookmark(text, seqColon, Number(seqBig), hi, lo);
+    }
+  }
+  return new BigBookmark(text, seqColon, seqBig, finalHlc);
 }
 
-function parseBookmarkText(text: string): Bookmark | null {
+function parseBookmarkText(text: string): ParsedBookmark | null {
   const length = text.length;
   if (length < 5) {
     return null;
   }
-  const hlcColon = text.lastIndexOf(':');
+  const hint = length - 20;
+  if (hint > 0 && text.charCodeAt(hint) === 58) {
+    let seqColon = hint - 1;
+    while (seqColon > 0 && text.charCodeAt(seqColon) !== 58) {
+      seqColon--;
+    }
+    if (seqColon > 0 && seqColon < hint - 1) {
+      const p = hint + 1;
+      const c0 = text.charCodeAt(p) - 48;
+      const c1 = text.charCodeAt(p + 1) - 48;
+      const c2 = text.charCodeAt(p + 2) - 48;
+      const c3 = text.charCodeAt(p + 3) - 48;
+      const c4 = text.charCodeAt(p + 4) - 48;
+      const c5 = text.charCodeAt(p + 5) - 48;
+      const c6 = text.charCodeAt(p + 6) - 48;
+      const c7 = text.charCodeAt(p + 7) - 48;
+      const c8 = text.charCodeAt(p + 8) - 48;
+      const c9 = text.charCodeAt(p + 9) - 48;
+      const c10 = text.charCodeAt(p + 10) - 48;
+      const c11 = text.charCodeAt(p + 11) - 48;
+      const c12 = text.charCodeAt(p + 12) - 48;
+      const c13 = text.charCodeAt(p + 13) - 48;
+      const c14 = text.charCodeAt(p + 14) - 48;
+      const c15 = text.charCodeAt(p + 15) - 48;
+      const c16 = text.charCodeAt(p + 16) - 48;
+      const c17 = text.charCodeAt(p + 17) - 48;
+      const c18 = text.charCodeAt(p + 18) - 48;
+      if (
+        (c0 | (9 - c0) | c1 | (9 - c1) | c2 | (9 - c2) | c3 | (9 - c3) | c4 | (9 - c4) |
+          c5 | (9 - c5) | c6 | (9 - c6) | c7 | (9 - c7) | c8 | (9 - c8) | c9 | (9 - c9) |
+          c10 | (9 - c10) | c11 | (9 - c11) | c12 | (9 - c12) | c13 | (9 - c13) | c14 | (9 - c14) |
+          c15 | (9 - c15) | c16 | (9 - c16) | c17 | (9 - c17) | c18 | (9 - c18)) < 0
+      ) {
+        return null;
+      }
+      if (hint - seqColon <= 10) {
+        let seq = 0;
+        for (let i = seqColon + 1; i < hint; i++) {
+          const d = (text.charCodeAt(i) - 48) | 0;
+          if ((d >>> 0) > 9) {
+            return null;
+          }
+          seq = (Math.imul(seq, 10) + d) | 0;
+        }
+        const hh =
+          c0 * 1_000_000_000 + c1 * 100_000_000 + c2 * 10_000_000 + c3 * 1_000_000 + c4 * 100_000 +
+          c5 * 10_000 + c6 * 1_000 + c7 * 100 + c8 * 10 + c9;
+        const hl =
+          c10 * 100_000_000 + c11 * 10_000_000 + c12 * 1_000_000 + c13 * 100_000 + c14 * 10_000 +
+          c15 * 1_000 + c16 * 100 + c17 * 10 + c18;
+        return new Bookmark(text, seqColon, seq, hh, hl);
+      }
+    }
+  }
+  let hlcColon = length - 1;
+  while (hlcColon > 0 && text.charCodeAt(hlcColon) !== 58) {
+    hlcColon--;
+  }
   if (hlcColon <= 0 || hlcColon === length - 1) {
     return null;
   }
-  const seqColon = text.lastIndexOf(':', hlcColon - 1);
+  let seqColon = hlcColon - 1;
+  while (seqColon > 0 && text.charCodeAt(seqColon) !== 58) {
+    seqColon--;
+  }
   if (seqColon <= 0 || seqColon === hlcColon - 1) {
     return null;
   }
-  let hlcHi = 0;
-  let hlcLo = 0;
-  let hlcBig: bigint | undefined;
-  const hlcStart = hlcColon + 1;
-  const hlcLen = length - hlcStart;
-  if (hlcLen <= 15) {
-    for (let index = hlcStart; index < length; index++) {
-      const digit = text.charCodeAt(index) - 48;
-      if (digit < 0 || digit > 9) {
-        return null;
-      }
-      hlcLo = hlcLo * 10 + digit;
-    }
-  } else {
-    const parsedHlc = parsePart(text, hlcStart, length);
-    if (parsedHlc === null) {
-      return null;
-    }
-    hlcHi = parsedHlc.hi;
-    hlcLo = parsedHlc.lo;
-    hlcBig = parsedHlc.big;
-  }
-  let seqHi = 0;
-  let seqLo = 0;
-  let seqBig: bigint | undefined;
-  const seqStart = seqColon + 1;
-  const seqLen = hlcColon - seqStart;
-  if (seqLen <= 15) {
-    for (let index = seqStart; index < hlcColon; index++) {
-      const digit = text.charCodeAt(index) - 48;
-      if (digit < 0 || digit > 9) {
-        return null;
-      }
-      seqLo = seqLo * 10 + digit;
-    }
-  } else {
-    const parsedSeq = parsePart(text, seqStart, hlcColon);
-    if (parsedSeq === null) {
-      return null;
-    }
-    seqHi = parsedSeq.hi;
-    seqLo = parsedSeq.lo;
-    seqBig = parsedSeq.big;
-  }
-  return new Bookmark(text, seqColon, seqHi, seqLo, seqBig, hlcHi, hlcLo, hlcBig);
+  return parseBookmarkSlow(text, seqColon, hlcColon);
 }
 
 export function parseBookmark(raw: string | null | undefined): ParsedBookmark | null {
-  if (raw === null || raw === undefined || raw === '') {
+  if (raw === null || raw === undefined) {
     return null;
   }
-  return parseBookmarkText(trimFast(raw));
+  const length = raw.length;
+  if (length < 5) {
+    return null;
+  }
+  const first = raw.charCodeAt(0);
+  const last = raw.charCodeAt(length - 1);
+  if (first <= 32 || last <= 32 || first >= 160 || last >= 160) {
+    return parseBookmarkText(raw.trim());
+  }
+  return parseBookmarkText(raw);
 }
 
 export function isNewerBookmark(candidate: ParsedBookmark, current: ParsedBookmark | null): boolean {
   if (current === null) {
     return true;
   }
-  if (candidate instanceof Bookmark && current instanceof Bookmark) {
-    return candidate.isNewerThan(current);
+  if (candidate.constructor === Bookmark && current.constructor === Bookmark) {
+    const left = candidate as Bookmark;
+    const right = current as Bookmark;
+    if (left._hh !== right._hh) {
+      return left._hh > right._hh;
+    }
+    if (left._hl !== right._hl) {
+      return left._hl > right._hl;
+    }
+    return left._s > right._s;
   }
   return candidate.hlc > current.hlc || (candidate.hlc === current.hlc && candidate.seq > current.seq);
 }
@@ -245,10 +300,16 @@ export function resolveBookmarkTtlMs(ttlMs: number | undefined): number {
 }
 
 export function toMark(raw: string | null | undefined, expiresAt?: number): BookmarkMark | null {
-  if (raw === null || raw === undefined || raw === '') {
+  if (raw === null || raw === undefined) {
     return null;
   }
-  const text = trimFast(raw);
+  const length = raw.length;
+  if (length < 5) {
+    return null;
+  }
+  const first = raw.charCodeAt(0);
+  const last = raw.charCodeAt(length - 1);
+  const text = first <= 32 || last <= 32 || first >= 160 || last >= 160 ? raw.trim() : raw;
   const parsed = parseBookmarkText(text);
   if (parsed === null) {
     return null;

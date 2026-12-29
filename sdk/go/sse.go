@@ -7,7 +7,6 @@ import (
 	"io"
 	"math"
 	"sync"
-	"sync/atomic"
 	"time"
 	"unicode/utf8"
 )
@@ -361,38 +360,75 @@ func sseRetry(b []byte) (time.Duration, bool) {
 }
 
 type sseIdleGuard struct {
-	timer *time.Timer
-	d     time.Duration
-	fired atomic.Bool
+	mu     sync.Mutex
+	timer  *time.Timer
+	d      time.Duration
+	gen    uint64
+	armed  bool
+	fired  bool
+	onIdle func()
 }
 
 func newSSEIdleGuard(d time.Duration, onIdle func()) *sseIdleGuard {
 	if d <= 0 {
 		return nil
 	}
-	g := &sseIdleGuard{d: d}
-	g.timer = time.AfterFunc(time.Duration(math.MaxInt64), func() {
-		g.fired.Store(true)
-		onIdle()
-	})
-	g.timer.Stop()
-	return g
+	return &sseIdleGuard{d: d, onIdle: onIdle}
 }
 
 func (g *sseIdleGuard) arm() {
-	if g != nil {
-		g.timer.Reset(g.d)
+	if g == nil {
+		return
 	}
-}
-
-func (g *sseIdleGuard) disarm() {
-	if g != nil {
+	g.mu.Lock()
+	g.gen++
+	gen := g.gen
+	g.armed = true
+	g.fired = false
+	if g.timer != nil {
 		g.timer.Stop()
 	}
+	g.timer = time.AfterFunc(g.d, func() {
+		g.mu.Lock()
+		if !g.armed || g.gen != gen {
+			g.mu.Unlock()
+			return
+		}
+		g.armed = false
+		g.fired = true
+		cb := g.onIdle
+		g.mu.Unlock()
+		if cb != nil {
+			cb()
+		}
+	})
+	g.mu.Unlock()
+}
+
+func (g *sseIdleGuard) disarm() bool {
+	if g == nil {
+		return false
+	}
+	g.mu.Lock()
+	g.armed = false
+	g.gen++
+	if g.timer != nil {
+		g.timer.Stop()
+		g.timer = nil
+	}
+	fired := g.fired
+	g.mu.Unlock()
+	return fired
 }
 
 func (g *sseIdleGuard) idled() bool {
-	return g != nil && g.fired.Load()
+	if g == nil {
+		return false
+	}
+	g.mu.Lock()
+	fired := g.fired
+	g.mu.Unlock()
+	return fired
 }
 
 func pumpSSE(ctx context.Context, r io.Reader, p *sseParser, guard *sseIdleGuard, emit func(sseEvent) bool) error {
@@ -414,10 +450,7 @@ func pumpSSE(ctx context.Context, r io.Reader, p *sseParser, guard *sseIdleGuard
 		}
 		guard.arm()
 		n, err := r.Read(buf)
-		guard.disarm()
-		if guard.idled() {
-			return errSSEIdle
-		}
+		idled := guard.disarm()
 		if n > 0 {
 			p.Feed(buf[:n], sink)
 			if p.overflowed {
@@ -436,6 +469,9 @@ func pumpSSE(ctx context.Context, r io.Reader, p *sseParser, guard *sseIdleGuard
 				return nil
 			}
 			return io.EOF
+		}
+		if idled {
+			return errSSEIdle
 		}
 		if err != nil {
 			if cerr := ctx.Err(); cerr != nil {

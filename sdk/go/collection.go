@@ -1,10 +1,12 @@
 package terrascale
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"math"
 	"net/http"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -48,25 +50,63 @@ func ExpectedAt(t time.Time) string {
 	return FormatTime(t)
 }
 
+type collectionPaths struct {
+	docs, docsPrefix, query, count, agg, search string
+	bulkInsert, bulkUpdate, bulkDelete, events  string
+	dbKey                                       string
+}
+
+func newCollectionPaths(ref collRef) collectionPaths {
+	if ref.err != nil {
+		return collectionPaths{}
+	}
+	b := ref.base
+	docs := b + "/documents"
+	return collectionPaths{
+		docs: docs, docsPrefix: docs + "/", query: b + "/query", count: b + "/count",
+		agg: b + "/aggregate", search: b + "/search", bulkInsert: b + "/bulk/insert",
+		bulkUpdate: b + "/bulk/update", bulkDelete: b + "/bulk/delete", events: b + "/events",
+		dbKey: fastDatabaseRouteKey(b),
+	}
+}
+
 type Collection[T any] struct {
-	ref      collRef
-	db       *Database
-	name     string
-	def      CollectionDef
-	hasDef   bool
-	createAt string
-	dbErr    error
+	ref        collRef
+	db         *Database
+	name       string
+	def        CollectionDef
+	hasDef     bool
+	createAt   string
+	dbErr      error
+	paths      collectionPaths
+	queryRun   func(context.Context, QueryRequest) (*QueryResponse[T], error)
+	queryWatch func(context.Context, *QueryBuilder[T], *LiveSessionOptions) (*LiveQuery, error)
 }
 
 func newCollection[T any](db *Database, name string, def *CollectionDef) *Collection[T] {
-	c := &Collection[T]{db: db, name: name}
-	c.ref = db.coll(name)
+	c := &Collection[T]{db: db, name: name, ref: db.coll(name)}
 	c.createAt, c.dbErr = db.path("collections")
+	c.paths = newCollectionPaths(c.ref)
+	c.queryRun = c.runQueryOrLenient
+	c.queryWatch = c.LiveFromQuery
 	if def != nil {
-		c.def = copyCollectionDef(*def)
-		c.hasDef = true
+		c.def, c.hasDef = copyCollectionDef(*def), true
 	}
 	return c
+}
+
+func (c *Collection[T]) docPath(id string) (string, error) {
+	if c.ref.err != nil {
+		return "", c.ref.err
+	}
+	if len(id) > 0 && id != "." && id != ".." && isUnreservedSegment(id) {
+		return c.paths.docsPrefix + id, nil
+	}
+	return c.ref.sub("documents", id)
+}
+
+func (c *Collection[T]) newCall(method, path string) *call {
+	return &call{method: method, path: path, dbKey: c.paths.dbKey, dbKeySet: true, notGlobal: true, inferredProject: c.db.projectID == ""}
 }
 
 func copySchemaValue[T any](value *T) *T {
@@ -77,7 +117,7 @@ func copySchemaValue[T any](value *T) *T {
 }
 
 func copyCollectionDef(def CollectionDef) CollectionDef {
-	out := CollectionDef{Name: def.Name, Mode: def.Mode}
+	out := CollectionDef{Name: def.Name, Mode: def.Mode, Description: def.Description}
 	if def.Fields != nil {
 		out.Fields = append([]NamedField(nil), def.Fields...)
 		for i := range out.Fields {
@@ -142,6 +182,16 @@ func (c *Collection[T]) Definition() (CollectionDef, bool) {
 	return copyCollectionDef(c.def), true
 }
 
+func (c *Collection[T]) Untyped() *Collection[Document] {
+	out := &Collection[Document]{ref: c.ref, db: c.db, name: c.name, hasDef: c.hasDef, createAt: c.createAt, dbErr: c.dbErr, paths: c.paths}
+	out.queryRun = out.runQueryOrLenient
+	out.queryWatch = out.LiveFromQuery
+	if c.hasDef {
+		out.def = copyCollectionDef(c.def)
+	}
+	return out
+}
+
 func (c *Collection[T]) ToCreateRequest() CreateCollectionRequest {
 	if !c.hasDef {
 		return CreateCollectionRequest{Name: c.name, Mode: ModeSchemaless}
@@ -187,24 +237,32 @@ func sortParam(sorts []SortSpec) string {
 }
 
 func (c *Collection[T]) Insert(ctx context.Context, doc T) (*StoredDocument[T], error) {
+	if c.ref.err != nil {
+		return nil, c.ref.err
+	}
 	body, err := encodeDocument(doc, "Document")
 	if err != nil {
 		return nil, err
 	}
-	path, err := c.ref.sub("documents")
-	if err != nil {
-		return nil, err
-	}
-	return fetchJSON[StoredDocument[T]](ctx, c.ref.t, &call{method: http.MethodPost, path: path, json: json.RawMessage(body)})
+	cl := c.newCall(http.MethodPost, c.paths.docs)
+	cl.json = json.RawMessage(body)
+	return fetchJSON[StoredDocument[T]](ctx, c.ref.t, cl)
 }
 
 func (c *Collection[T]) Get(ctx context.Context, id string, opts *GetOptions) (*StoredDocument[T], error) {
-	path, err := c.ref.sub("documents", id)
+	path, err := c.docPath(id)
 	if err != nil {
 		return nil, err
 	}
-	cl := &call{method: http.MethodGet, path: path, readToken: true, readProject: c.db.projectID}
-	if opts != nil {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if shouldBatchGet(c, ctx, id) {
+		return getBatched(c, ctx, id, opts)
+	}
+	cl := c.newCall(http.MethodGet, path)
+	cl.readToken, cl.readProject = true, c.db.projectID
+	if opts != nil && (len(opts.Include) > 0 || len(opts.Select) > 0) {
 		var q queryParams
 		q.add("include", joinComma(opts.Include))
 		q.add("select", joinComma(opts.Select))
@@ -213,7 +271,66 @@ func (c *Collection[T]) Get(ctx context.Context, id string, opts *GetOptions) (*
 	return fetchJSON[StoredDocument[T]](ctx, c.ref.t, cl)
 }
 
-func (c *Collection[T]) List(ctx context.Context, opts *ListOptions) (*QueryResponse[T], error) {
+const MaxGetManyIDs = 500
+
+func (c *Collection[T]) GetMany(ctx context.Context, ids []string, opts *GetOptions) ([]*StoredDocument[T], error) {
+	if len(ids) > MaxGetManyIDs {
+		return nil, validationError("GetMany accepts up to " + strconv.Itoa(MaxGetManyIDs) + " non-empty document IDs.")
+	}
+	for _, id := range ids {
+		if id == "" {
+			return nil, validationError("GetMany accepts up to " + strconv.Itoa(MaxGetManyIDs) + " non-empty document IDs.")
+		}
+	}
+	if len(ids) == 0 {
+		return []*StoredDocument[T]{}, nil
+	}
+	seen := make(map[string]struct{}, len(ids))
+	keys := make([]string, 0, len(ids))
+	for _, id := range ids {
+		if _, dup := seen[id]; !dup {
+			seen[id] = struct{}{}
+			keys = append(keys, id)
+		}
+	}
+	slices.Sort(keys)
+	values := make([]any, len(keys))
+	for i, k := range keys {
+		values[i] = k
+	}
+	where := In("id", values)
+	req := QueryRequest{
+		Where:        &where,
+		Limit:        Int(len(keys)),
+		IncludeTotal: Bool(false),
+	}
+	if opts != nil {
+		if len(opts.Select) > 0 {
+			req.Select = opts.Select
+		}
+		if len(opts.Include) > 0 {
+			req.Include = make([]IncludeSpec, len(opts.Include))
+			for i, rel := range opts.Include {
+				req.Include[i] = IncludeSpec{Relation: rel}
+			}
+		}
+	}
+	resp, err := c.RunQuery(ctx, req)
+	if err != nil {
+		return nil, err
+	}
+	byID := make(map[string]*StoredDocument[T], len(resp.Items))
+	for i := range resp.Items {
+		byID[resp.Items[i].ID] = &resp.Items[i]
+	}
+	out := make([]*StoredDocument[T], len(ids))
+	for i, id := range ids {
+		out[i] = byID[id]
+	}
+	return out, nil
+}
+
+func listOptionsToQueryRequest(opts *ListOptions) QueryRequest {
 	var req QueryRequest
 	if opts != nil {
 		req.Limit = opts.Limit
@@ -230,7 +347,11 @@ func (c *Collection[T]) List(ctx context.Context, opts *ListOptions) (*QueryResp
 			}
 		}
 	}
-	return c.RunQuery(ctx, req)
+	return req
+}
+
+func (c *Collection[T]) List(ctx context.Context, opts *ListOptions) (*QueryResponse[T], error) {
+	return c.RunQuery(ctx, listOptionsToQueryRequest(opts))
 }
 
 func (c *Collection[T]) Count(ctx context.Context, where *FilterNode) (int64, error) {
@@ -238,32 +359,33 @@ func (c *Collection[T]) Count(ctx context.Context, where *FilterNode) (int64, er
 	if err != nil {
 		return 0, err
 	}
+	if c.ref.err != nil {
+		return 0, c.ref.err
+	}
 	if ok {
-		path, err := c.ref.sub("count")
-		if err != nil {
-			return 0, err
-		}
 		var raw json.RawMessage
-		cl := &call{method: http.MethodGet, path: path, query: q, readToken: true, readProject: c.db.projectID}
+		cl := c.newCall(http.MethodGet, c.paths.count)
+		cl.query, cl.readToken, cl.readProject = q, true, c.db.projectID
 		if err := c.ref.t.do(ctx, cl, &raw); err != nil {
 			return 0, err
 		}
 		return parseCountField(raw, "count")
 	}
-	path, err := c.ref.sub("query")
-	if err != nil {
+	body := struct {
+		Where *FilterNode `json:"where,omitempty"`
+	}{Where: where}
+	var agg struct {
+		Rows []json.RawMessage `json:"rows"`
+	}
+	cl := c.newCall(http.MethodPost, c.paths.agg)
+	cl.json, cl.idem = &body, true
+	if err := c.ref.t.do(ctx, cl, &agg); err != nil {
 		return 0, err
 	}
-	req := QueryRequest{Where: where, Limit: Int(1), IncludeTotal: Bool(true)}
-	body, err := req.AppendJSON(make([]byte, 0, 256))
-	if err != nil {
-		return 0, invalidRequestError("Failed to encode request body: "+err.Error(), err)
+	if len(agg.Rows) == 0 {
+		return 0, nil
 	}
-	var raw json.RawMessage
-	if err := c.ref.t.do(ctx, &call{method: http.MethodPost, path: path, json: json.RawMessage(body), idem: true}, &raw); err != nil {
-		return 0, err
-	}
-	return parseCountField(raw, "total")
+	return parseCountField(agg.Rows[0], "count")
 }
 
 func parseCountField(raw json.RawMessage, field string) (int64, error) {
@@ -275,7 +397,7 @@ func parseCountField(raw json.RawMessage, field string) (int64, error) {
 			}
 		}
 	}
-	err := parseError("Expected a numeric \"count\" in the count response.", 0, nil)
+	err := parseError("Expected a numeric \""+field+"\" in the count response.", 0, nil)
 	err.Body = append([]byte(nil), raw...)
 	return 0, err
 }
@@ -303,25 +425,81 @@ func countNumber(raw json.RawMessage) (int64, bool) {
 }
 
 func (c *Collection[T]) Update(ctx context.Context, id string, patch Patch, opts *UpdateOptions) (*StoredDocument[T], error) {
+	expected, merged := "", patch
 	var unset []string
-	expected := ""
 	if opts != nil {
-		unset = opts.Unset
-		expected = opts.ExpectedUpdatedAt
+		expected, unset = opts.ExpectedUpdatedAt, opts.Unset
 	}
-	merged, err := MergeUnsetPatch(patch, unset)
-	if err != nil {
-		return nil, err
+	if len(unset) == 0 {
+		if patch == nil {
+			return nil, invalidDocumentError("Update patch must be a JSON object.")
+		}
+		if _, has := patch["$unset"]; has {
+			var err error
+			if merged, err = MergeUnsetPatch(patch, nil); err != nil {
+				return nil, err
+			}
+		}
+	} else {
+		var err error
+		if merged, err = MergeUnsetPatch(patch, unset); err != nil {
+			return nil, err
+		}
 	}
 	body, err := encodeDocument(merged, "Update patch")
 	if err != nil {
 		return nil, err
 	}
-	path, err := c.ref.sub("documents", id)
+	path, err := c.docPath(id)
 	if err != nil {
 		return nil, err
 	}
-	return fetchJSON[StoredDocument[T]](ctx, c.ref.t, &call{method: http.MethodPatch, path: path, query: expectedQuery(expected), json: json.RawMessage(body)})
+	cl := c.newCall(http.MethodPatch, path)
+	cl.query, cl.json = expectedQuery(expected), json.RawMessage(body)
+	return fetchJSON[StoredDocument[T]](ctx, c.ref.t, cl)
+}
+
+func (c *Collection[T]) UnsetFields(ctx context.Context, id string, fields []string, opts *UpdateOptions) (*StoredDocument[T], error) {
+	mergedOpts := UpdateOptions{}
+	if opts != nil {
+		mergedOpts.ExpectedUpdatedAt = opts.ExpectedUpdatedAt
+		if len(opts.Unset) > 0 {
+			mergedOpts.Unset = make([]string, 0, len(opts.Unset)+len(fields))
+			mergedOpts.Unset = append(mergedOpts.Unset, opts.Unset...)
+			mergedOpts.Unset = append(mergedOpts.Unset, fields...)
+		} else {
+			mergedOpts.Unset = fields
+		}
+	} else {
+		mergedOpts.Unset = fields
+	}
+	return c.Update(ctx, id, Patch{}, &mergedOpts)
+}
+
+func (c *Collection[T]) UpdateStruct(ctx context.Context, id string, value T, opts *UpdateOptions) (*StoredDocument[T], error) {
+	body, err := encodeDocument(value, "Update patch")
+	if err != nil {
+		return nil, err
+	}
+	if opts != nil && len(opts.Unset) > 0 {
+		var patch Patch
+		if err := unmarshalExact(body, &patch); err != nil {
+			return nil, invalidDocumentError("Update patch could not be encoded as JSON: " + err.Error())
+		}
+		return c.Update(ctx, id, patch, opts)
+	}
+	expected := ""
+	if opts != nil {
+		expected = opts.ExpectedUpdatedAt
+	}
+	path, err := c.docPath(id)
+	if err != nil {
+		return nil, err
+	}
+	cl := c.newCall(http.MethodPatch, path)
+	cl.query = expectedQuery(expected)
+	cl.json = json.RawMessage(body)
+	return fetchJSON[StoredDocument[T]](ctx, c.ref.t, cl)
 }
 
 func (c *Collection[T]) Upsert(ctx context.Context, id string, doc T, opts *WriteOptions) (*StoredDocument[T], error) {
@@ -329,11 +507,12 @@ func (c *Collection[T]) Upsert(ctx context.Context, id string, doc T, opts *Writ
 	if err != nil {
 		return nil, err
 	}
-	path, err := c.ref.sub("documents", id)
+	path, err := c.docPath(id)
 	if err != nil {
 		return nil, err
 	}
-	cl := &call{method: http.MethodPut, path: path, json: json.RawMessage(body), idem: true}
+	cl := c.newCall(http.MethodPut, path)
+	cl.json, cl.idem = json.RawMessage(body), true
 	if opts != nil {
 		cl.query = expectedQuery(opts.ExpectedUpdatedAt)
 		cl.idem = cl.query == nil
@@ -342,11 +521,12 @@ func (c *Collection[T]) Upsert(ctx context.Context, id string, doc T, opts *Writ
 }
 
 func (c *Collection[T]) Delete(ctx context.Context, id string, opts *WriteOptions) (*DeletedResponse, error) {
-	path, err := c.ref.sub("documents", id)
+	path, err := c.docPath(id)
 	if err != nil {
 		return nil, err
 	}
-	cl := &call{method: http.MethodDelete, path: path, idem: true}
+	cl := c.newCall(http.MethodDelete, path)
+	cl.idem = true
 	if opts != nil {
 		cl.query = expectedQuery(opts.ExpectedUpdatedAt)
 		cl.idem = cl.query == nil
@@ -354,7 +534,10 @@ func (c *Collection[T]) Delete(ctx context.Context, id string, opts *WriteOption
 	return fetchJSON[DeletedResponse](ctx, c.ref.t, cl)
 }
 
-const MaxBulkDocuments = 10000
+const (
+	MaxBulkDocuments   = 10000
+	MaxBulkInsertBytes = 32 << 20
+)
 
 func (c *Collection[T]) BulkInsert(ctx context.Context, docs []T) (*BulkInsertResponse[T], error) {
 	if len(docs) == 0 {
@@ -363,15 +546,17 @@ func (c *Collection[T]) BulkInsert(ctx context.Context, docs []T) (*BulkInsertRe
 	if len(docs) > MaxBulkDocuments {
 		return nil, validationError("BulkInsert accepts at most " + strconv.Itoa(MaxBulkDocuments) + " documents per call; got " + strconv.Itoa(len(docs)) + ". Nothing was sent. Insert in chunks of at most " + strconv.Itoa(MaxBulkDocuments) + " and handle each chunk's result.")
 	}
-	path, err := c.ref.sub("bulk", "insert")
+	if c.ref.err != nil {
+		return nil, c.ref.err
+	}
+	buf, err := encodeBulkDocuments(docs)
 	if err != nil {
 		return nil, err
 	}
-	body, err := encodeBulkDocuments(docs)
-	if err != nil {
-		return nil, err
-	}
-	return fetchJSON[BulkInsertResponse[T]](ctx, c.ref.t, &call{method: http.MethodPost, path: path, json: body})
+	defer putBuffer(buf)
+	cl := c.newCall(http.MethodPost, c.paths.bulkInsert)
+	cl.json = json.RawMessage(buf.Bytes())
+	return fetchJSON[BulkInsertResponse[T]](ctx, c.ref.t, cl)
 }
 
 func (c *Collection[T]) BulkUpdate(ctx context.Context, where FilterNode, set Patch) (*BulkWriteResponse, error) {
@@ -379,9 +564,8 @@ func (c *Collection[T]) BulkUpdate(ctx context.Context, where FilterNode, set Pa
 	if err != nil {
 		return nil, err
 	}
-	path, err := c.ref.sub("bulk", "update")
-	if err != nil {
-		return nil, err
+	if c.ref.err != nil {
+		return nil, c.ref.err
 	}
 	b := make([]byte, 0, len(setBody)+128)
 	b = append(b, `{"where":`...)
@@ -391,25 +575,36 @@ func (c *Collection[T]) BulkUpdate(ctx context.Context, where FilterNode, set Pa
 	b = append(b, `,"set":`...)
 	b = append(b, setBody...)
 	b = append(b, '}')
-	return fetchJSON[BulkWriteResponse](ctx, c.ref.t, &call{method: http.MethodPost, path: path, json: json.RawMessage(b)})
+	cl := c.newCall(http.MethodPost, c.paths.bulkUpdate)
+	cl.json = json.RawMessage(b)
+	return fetchJSON[BulkWriteResponse](ctx, c.ref.t, cl)
 }
 
 func (c *Collection[T]) BulkDelete(ctx context.Context, where FilterNode) (*BulkWriteResponse, error) {
-	path, err := c.ref.sub("bulk", "delete")
-	if err != nil {
-		return nil, err
+	if c.ref.err != nil {
+		return nil, c.ref.err
 	}
+	var err error
 	b := make([]byte, 0, 128)
 	b = append(b, `{"where":`...)
 	if b, err = where.AppendJSON(b); err != nil {
 		return nil, invalidRequestError("Failed to encode request body: "+err.Error(), err)
 	}
 	b = append(b, '}')
-	return fetchJSON[BulkWriteResponse](ctx, c.ref.t, &call{method: http.MethodPost, path: path, json: json.RawMessage(b)})
+	cl := c.newCall(http.MethodPost, c.paths.bulkDelete)
+	cl.json = json.RawMessage(b)
+	return fetchJSON[BulkWriteResponse](ctx, c.ref.t, cl)
+}
+
+func normalizeQueryResponse[T any](resp *QueryResponse[T]) *QueryResponse[T] {
+	if resp != nil && resp.Items == nil {
+		resp.Items = []StoredDocument[T]{}
+	}
+	return resp
 }
 
 func (c *Collection[T]) Query() *QueryBuilder[T] {
-	return NewBoundQueryBuilder[T](c.RunQuery, c.LiveFromQuery)
+	return NewBoundQueryBuilder[T](c.queryRun, c.queryWatch)
 }
 
 func (c *Collection[T]) RunQuery(ctx context.Context, req QueryRequest) (*QueryResponse[T], error) {
@@ -417,22 +612,23 @@ func (c *Collection[T]) RunQuery(ctx context.Context, req QueryRequest) (*QueryR
 	if err != nil {
 		return nil, err
 	}
-	if ok {
-		path, err := c.ref.sub("documents")
-		if err != nil {
-			return nil, err
-		}
-		return fetchJSON[QueryResponse[T]](ctx, c.ref.t, &call{method: http.MethodGet, path: path, query: q, readToken: true, readProject: c.db.projectID})
+	if c.ref.err != nil {
+		return nil, c.ref.err
 	}
-	path, err := c.ref.sub("query")
-	if err != nil {
-		return nil, err
+	if ok {
+		cl := c.newCall(http.MethodGet, c.paths.docs)
+		cl.query, cl.readToken, cl.readProject = q, true, c.db.projectID
+		resp, err := fetchJSON[QueryResponse[T]](ctx, c.ref.t, cl)
+		return normalizeQueryResponse(resp), err
 	}
 	body, err := req.AppendJSON(make([]byte, 0, 256))
 	if err != nil {
 		return nil, invalidRequestError("Failed to encode request body: "+err.Error(), err)
 	}
-	return fetchJSON[QueryResponse[T]](ctx, c.ref.t, &call{method: http.MethodPost, path: path, json: json.RawMessage(body), idem: true})
+	cl := c.newCall(http.MethodPost, c.paths.query)
+	cl.json, cl.idem = json.RawMessage(body), true
+	resp, err := fetchJSON[QueryResponse[T]](ctx, c.ref.t, cl)
+	return normalizeQueryResponse(resp), err
 }
 
 func normalizeAggregate(req AggregateRequest) AggregateRequest {
@@ -452,23 +648,30 @@ func normalizeAggregate(req AggregateRequest) AggregateRequest {
 	return req
 }
 
+const (
+	maxAggregateLimit       = 10000
+	aggregateNumbersIgnored = "The server ignored numbers: Text, so whole results could be rounded. Every server must run a version that supports it."
+	aggregateExplainIgnored = "The server ignored explain: true. Every server must run a version that supports it."
+	aggregateLimitIgnored   = "The server returned more aggregate rows than requested limit. Every server must run a version that supports it."
+)
+
 func (c *Collection[T]) Aggregate(ctx context.Context, req AggregateRequest) (*AggregateResponse, error) {
-	path, err := c.ref.sub("aggregate")
-	if err != nil {
-		return nil, err
+	if req.Limit != nil && (*req.Limit < 1 || *req.Limit > maxAggregateLimit) {
+		return nil, validationError("limit must be between 1 and " + strconv.Itoa(maxAggregateLimit) + ".")
+	}
+	if c.ref.err != nil {
+		return nil, c.ref.err
 	}
 	normalized := normalizeAggregate(req)
-	answer, err := fetchJSON[AggregateResponse](ctx, c.ref.t, &call{method: http.MethodPost, path: path, json: &normalized, idem: true})
+	cl := c.newCall(http.MethodPost, c.paths.agg)
+	cl.json = &normalized
+	cl.idem = true
+	answer, err := fetchJSON[AggregateResponse](ctx, c.ref.t, cl)
 	if err != nil {
 		return nil, err
 	}
 	return checkAggregateAnswer(req, answer)
 }
-
-const (
-	aggregateNumbersIgnored = "The server ignored numbers: Text, so whole results could be rounded. Every server must run a version that supports it."
-	aggregateExplainIgnored = "The server ignored explain: true. Every server must run a version that supports it."
-)
 
 func checkAggregateAnswer(req AggregateRequest, answer *AggregateResponse) (*AggregateResponse, error) {
 	if req.Numbers == AggregateNumbersText && answer.Numbers != AggregateNumbersText {
@@ -477,21 +680,28 @@ func checkAggregateAnswer(req AggregateRequest, answer *AggregateResponse) (*Agg
 	if req.Explain && answer.Plan == nil {
 		return nil, NewSdkError(KindParse, CodeAggregateOptionIgnored, aggregateExplainIgnored, 0, nil)
 	}
+	if req.Limit != nil && len(answer.Rows) > *req.Limit {
+		return nil, NewSdkError(KindParse, CodeAggregateOptionIgnored, aggregateLimitIgnored, 0, nil)
+	}
 	return answer, nil
 }
 
-func (c *Collection[T]) Search(ctx context.Context, query string, opts *SearchOptions) (*QueryResponse[T], error) {
-	path, err := c.ref.sub("search")
-	if err != nil {
-		return nil, err
+func validateSearch(query string, opts *SearchOptions) error {
+	if trimJSSpace(query) == "" {
+		return validationError("query must not be blank.")
 	}
-	q, ok, err := buildCanonicalSearchParams(query, opts)
-	if err != nil {
-		return nil, err
+	if opts != nil {
+		if opts.Limit != nil && *opts.Limit < 1 {
+			return validationError("limit must be at least 1.")
+		}
+		if opts.Offset != nil && *opts.Offset < 0 {
+			return validationError("offset must be at least 0.")
+		}
 	}
-	if ok {
-		return fetchJSON[QueryResponse[T]](ctx, c.ref.t, &call{method: http.MethodGet, path: path, query: q, readToken: true, readProject: c.db.projectID})
-	}
+	return nil
+}
+
+func buildSearchRequest(query string, opts *SearchOptions) *SearchRequest {
 	req := &SearchRequest{Query: query}
 	if opts != nil {
 		req.Limit = opts.Limit
@@ -508,15 +718,38 @@ func (c *Collection[T]) Search(ctx context.Context, query string, opts *SearchOp
 			req.Select = opts.Select
 		}
 	}
-	return fetchJSON[QueryResponse[T]](ctx, c.ref.t, &call{method: http.MethodPost, path: path, json: req, idem: true})
+	return req
 }
 
-func (c *Collection[T]) Subscribe(ctx context.Context, opts *SubscribeOptions) (*CollectionSubscription[T], error) {
-	path, err := c.ref.sub("events")
+func (c *Collection[T]) Search(ctx context.Context, query string, opts *SearchOptions) (*QueryResponse[T], error) {
+	if err := validateSearch(query, opts); err != nil {
+		return nil, err
+	}
+	if c.ref.err != nil {
+		return nil, c.ref.err
+	}
+	q, ok, err := buildCanonicalSearchParams(query, opts)
 	if err != nil {
 		return nil, err
 	}
-	return subscribeTo[T](ctx, c.ref.t, path, opts, true)
+	if ok {
+		cl := c.newCall(http.MethodGet, c.paths.search)
+		cl.query, cl.readToken, cl.readProject = q, true, c.db.projectID
+		resp, err := fetchJSON[QueryResponse[T]](ctx, c.ref.t, cl)
+		return normalizeQueryResponse(resp), err
+	}
+	req := buildSearchRequest(query, opts)
+	cl := c.newCall(http.MethodPost, c.paths.search)
+	cl.json, cl.idem = req, true
+	resp, err := fetchJSON[QueryResponse[T]](ctx, c.ref.t, cl)
+	return normalizeQueryResponse(resp), err
+}
+
+func (c *Collection[T]) Subscribe(ctx context.Context, opts *SubscribeOptions) (*CollectionSubscription[T], error) {
+	if c.ref.err != nil {
+		return nil, c.ref.err
+	}
+	return subscribeTo[T](ctx, c.ref.t, c.paths.events, opts, true)
 }
 
 func (c *Collection[T]) Create(ctx context.Context) (*CollectionDefinition, error) {
@@ -527,29 +760,33 @@ func (c *Collection[T]) Create(ctx context.Context) (*CollectionDefinition, erro
 	return fetchJSON[CollectionDefinition](ctx, c.ref.t, &call{method: http.MethodPost, path: c.createAt, json: &req})
 }
 
-func encodeBulkDocuments[T any](docs []T) (json.RawMessage, error) {
+func encodeBulkDocuments[T any](docs []T) (*bytes.Buffer, error) {
 	buf := getBuffer()
-	defer putBuffer(buf)
+	hint := len(docs)*128 + 16
+	if hint > 256<<10 {
+		hint = 256 << 10
+	}
+	buf.Grow(hint)
 	buf.WriteString(`{"documents":[`)
-	enc := json.NewEncoder(buf)
-	enc.SetEscapeHTML(false)
 	for i := range docs {
 		if i > 0 {
 			buf.WriteByte(',')
 		}
-		start := buf.Len()
-		if err := enc.Encode(docs[i]); err != nil {
+		encoded, err := marshalJSON(docs[i])
+		if err != nil {
+			putBuffer(buf)
 			return nil, invalidDocumentError("Each bulk insert document could not be encoded as JSON: " + err.Error())
 		}
-		if firstJSONByte(buf.Bytes()[start:]) != '{' {
+		if firstJSONByte(encoded) != '{' {
+			putBuffer(buf)
 			return nil, invalidDocumentError("Each bulk insert document must be a JSON object.")
 		}
-		if n := buf.Len(); n > start && buf.Bytes()[n-1] == '\n' {
-			buf.Truncate(n - 1)
+		buf.Write(encoded)
+		if buf.Len()+2 > MaxBulkInsertBytes {
+			putBuffer(buf)
+			return nil, validationError("BulkInsert payload exceeds the " + strconv.Itoa(MaxBulkInsertBytes) + "-byte limit.")
 		}
 	}
 	buf.WriteString(`]}`)
-	out := make([]byte, buf.Len())
-	copy(out, buf.Bytes())
-	return out, nil
+	return buf, nil
 }

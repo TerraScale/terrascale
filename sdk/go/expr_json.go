@@ -1,9 +1,13 @@
 package terrascale
 
 import (
+	"bytes"
 	"encoding/json"
+	"errors"
 	"strings"
 )
+
+var errEmptyExpr = errors.New("terrascale: expression must have a field, value, op, or condition")
 
 func (e Expr) MarshalJSON() ([]byte, error) {
 	return e.AppendJSON(make([]byte, 0, 48))
@@ -13,8 +17,14 @@ func (e *Expr) AppendJSON(b []byte) ([]byte, error) {
 	var err error
 	switch {
 	case e.Cond != nil:
+		if err = validateFilterExprs(e.Cond); err != nil {
+			return nil, err
+		}
 		return e.Cond.AppendJSON(b)
 	case e.Op != "":
+		if err = e.Validate(); err != nil {
+			return nil, err
+		}
 		b = append(b, `{"op":`...)
 		b = appendJSONString(b, string(e.Op))
 		b = append(b, `,"args":`...)
@@ -32,10 +42,12 @@ func (e *Expr) AppendJSON(b []byte) ([]byte, error) {
 			b = appendJSONString(b, string(e.Type))
 		}
 		return append(b, '}'), nil
+	case e.Field != "":
+		b = append(b, `{"field":`...)
+		b = appendJSONString(b, e.Field)
+		return append(b, '}'), nil
 	}
-	b = append(b, `{"field":`...)
-	b = appendJSONString(b, e.Field)
-	return append(b, '}'), nil
+	return nil, errEmptyExpr
 }
 
 func appendExprs(b []byte, args []Expr) ([]byte, error) {
@@ -76,13 +88,13 @@ func isFilterOpName(op string) bool {
 
 func (e *Expr) UnmarshalJSON(data []byte) error {
 	var w exprWire
-	if err := json.Unmarshal(data, &w); err != nil {
+	if err := unmarshalExact(data, &w); err != nil {
 		return err
 	}
 	if w.Op != "" {
 		if isFilterOpName(w.Op) {
 			var n FilterNode
-			if err := json.Unmarshal(data, &n); err != nil {
+			if err := unmarshalExact(data, &n); err != nil {
 				return err
 			}
 			*e = Expr{Cond: &n}
@@ -97,7 +109,7 @@ func (e *Expr) UnmarshalJSON(data []byte) error {
 	*e = Expr{Field: w.Field, Type: w.Type}
 	if len(w.Value) > 0 {
 		e.HasValue = true
-		if err := json.Unmarshal(w.Value, &e.Value); err != nil {
+		if err := unmarshalExact(w.Value, &e.Value); err != nil {
 			return err
 		}
 	}
@@ -258,6 +270,46 @@ type aggregateRequestWire struct {
 	GroupBy []any `json:"groupBy,omitempty"`
 }
 
+type aggregateRequestDecode struct {
+	Where   *FilterNode       `json:"where,omitempty"`
+	GroupBy []json.RawMessage `json:"groupBy,omitempty"`
+	Metrics []AggregateMetric `json:"metrics,omitempty"`
+	Explain bool              `json:"explain,omitempty"`
+	Numbers AggregateNumbers  `json:"numbers,omitempty"`
+	Having  *FilterNode       `json:"having,omitempty"`
+	Sort    []SortSpec        `json:"sort,omitempty"`
+	Limit   *int              `json:"limit,omitempty"`
+	Cursor  string            `json:"cursor,omitempty"`
+}
+
+type computedGroupWire struct {
+	As   string `json:"as"`
+	Expr *Expr  `json:"expr"`
+}
+
+func (g *AggregateGroup) UnmarshalJSON(data []byte) error {
+	switch firstJSONByte(data) {
+	case '"':
+		var field string
+		if err := json.Unmarshal(data, &field); err != nil {
+			return err
+		}
+		*g = AggregateGroup{Field: field}
+		return nil
+	case '{':
+		var w computedGroupWire
+		if err := unmarshalExact(data, &w); err != nil {
+			return err
+		}
+		if w.As == "" || w.Expr == nil {
+			return errors.New("terrascale: computed aggregate group requires 'as' and 'expr'")
+		}
+		*g = AggregateGroup{As: w.As, Expr: w.Expr}
+		return nil
+	}
+	return errors.New("terrascale: aggregate group must be a string or an object with 'as' and 'expr'")
+}
+
 func (r AggregateRequest) MarshalJSON() ([]byte, error) {
 	if len(r.Groups) == 0 {
 		return marshalJSON(aggregateRequestPlain(r))
@@ -270,4 +322,52 @@ func (r AggregateRequest) MarshalJSON() ([]byte, error) {
 		groups = append(groups, g)
 	}
 	return marshalJSON(aggregateRequestWire{aggregateRequestPlain: aggregateRequestPlain(r), GroupBy: groups})
+}
+
+func (r *AggregateRequest) UnmarshalJSON(data []byte) error {
+	if bytes.Equal(bytes.TrimSpace(data), []byte("null")) {
+		return nil
+	}
+	var d aggregateRequestDecode
+	if err := unmarshalExact(data, &d); err != nil {
+		return err
+	}
+	out := AggregateRequest{
+		Where:   d.Where,
+		Metrics: d.Metrics,
+		Explain: d.Explain,
+		Numbers: d.Numbers,
+		Having:  d.Having,
+		Sort:    d.Sort,
+		Limit:   d.Limit,
+		Cursor:  d.Cursor,
+	}
+	if len(d.GroupBy) > 0 {
+		parsed := make([]AggregateGroup, len(d.GroupBy))
+		firstComputed := -1
+		for i, raw := range d.GroupBy {
+			if err := parsed[i].UnmarshalJSON(raw); err != nil {
+				return err
+			}
+			if firstComputed < 0 && parsed[i].Expr != nil {
+				firstComputed = i
+			}
+		}
+		if firstComputed < 0 {
+			out.GroupBy = make([]string, len(parsed))
+			for i := range parsed {
+				out.GroupBy[i] = parsed[i].Field
+			}
+		} else {
+			if firstComputed > 0 {
+				out.GroupBy = make([]string, firstComputed)
+				for i := range firstComputed {
+					out.GroupBy[i] = parsed[i].Field
+				}
+			}
+			out.Groups = parsed[firstComputed:]
+		}
+	}
+	*r = out
+	return nil
 }

@@ -27,9 +27,10 @@ func (c *CachedLiveSubscription) Handle() *LiveQuery { return c.handle }
 func (c *CachedLiveSubscription) Retain() func()     { return c.retain() }
 
 type liveCachePool struct {
-	session  *LiveSession
-	inflight int
-	reserved int
+	session   *LiveSession
+	authEpoch uint64
+	inflight  int
+	reserved  int
 }
 
 type liveCacheEntry struct {
@@ -44,21 +45,26 @@ type liveCacheEntry struct {
 	disposed   bool
 }
 
+type liveCacheFlight struct {
+	done chan struct{}
+}
+
 type liveCacheListener struct {
 	fn func()
 }
 
 type LiveQueryCache struct {
-	db       LiveCacheDatabase
-	sessOpts LiveSessionOptions
-	grace    time.Duration
-	capacity int
-	mu       sync.Mutex
-	entries  map[string]*liveCacheEntry
-	pools    []*liveCachePool
-	watchers map[string][]*liveCacheListener
-	closed   bool
-	stopCtx  func() bool
+	db          LiveCacheDatabase
+	sessOpts    LiveSessionOptions
+	grace       time.Duration
+	capacity    int
+	mu          sync.Mutex
+	entries     map[string]*liveCacheEntry
+	inflightAcq map[string]*liveCacheFlight
+	pools       []*liveCachePool
+	watchers    map[string][]*liveCacheListener
+	closed      bool
+	stopCtx     func() bool
 }
 
 func liveNoopRelease() {}
@@ -67,11 +73,12 @@ func liveNoopRetain() func() { return liveNoopRelease }
 
 func NewLiveQueryCache(db LiveCacheDatabase, opts *LiveCacheOptions) *LiveQueryCache {
 	c := &LiveQueryCache{
-		db:       db,
-		grace:    DefaultLiveCacheGrace,
-		capacity: DefaultMaxQueriesPerSession,
-		entries:  make(map[string]*liveCacheEntry),
-		watchers: make(map[string][]*liveCacheListener),
+		db:          db,
+		grace:       DefaultLiveCacheGrace,
+		capacity:    DefaultMaxQueriesPerSession,
+		entries:     make(map[string]*liveCacheEntry),
+		inflightAcq: make(map[string]*liveCacheFlight),
+		watchers:    make(map[string][]*liveCacheListener),
 	}
 	if opts != nil {
 		c.sessOpts = opts.LiveSessionOptions
@@ -94,6 +101,7 @@ func NewLiveQueryCache(db LiveCacheDatabase, opts *LiveCacheOptions) *LiveQueryC
 }
 
 func (c *LiveQueryCache) Mutate() LiveMutations {
+	c.renew()
 	return &liveCacheMutator{c: c}
 }
 
@@ -107,6 +115,22 @@ func (c *LiveQueryCache) Size() int {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	return len(c.entries)
+}
+
+func (c *LiveQueryCache) QueryHandles(collection string) []*LiveQuery {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	var out []*LiveQuery
+	for _, e := range c.entries {
+		if e.disposed || e.handle == nil || e.handle.Closed() {
+			continue
+		}
+		if collection != "" && e.collection != collection {
+			continue
+		}
+		out = append(out, e.handle)
+	}
+	return out
 }
 
 func (c *LiveQueryCache) AcquireQuery(collection string, opts *LiveQueryOptions, keyOverride string) *CachedLiveSubscription {
@@ -311,55 +335,91 @@ func (c *LiveQueryCache) alive(e *liveCacheEntry) bool {
 }
 
 func (c *LiveQueryCache) acquire(key, collection string, open func(*LiveSession) *LiveQuery) *CachedLiveSubscription {
-	c.mu.Lock()
-	var deferred []func()
-	if e := c.entries[key]; e != nil {
-		if c.alive(e) {
-			if e.refs == 0 {
-				c.armLocked(e)
+	for {
+		c.mu.Lock()
+		deferred := c.renewLocked(nil)
+		if e := c.entries[key]; e != nil {
+			if c.alive(e) {
+				if e.refs == 0 && c.grace > 0 {
+					c.armLocked(e)
+				}
+				c.mu.Unlock()
+				runDeferred(deferred)
+				return e.sub
 			}
-			c.mu.Unlock()
-			return e.sub
+			deferred = c.disposeLocked(e, deferred)
 		}
-		deferred = c.disposeLocked(e, deferred)
-	}
-	if c.closed {
+		if c.closed {
+			c.mu.Unlock()
+			runDeferred(deferred)
+			return c.closedSubscription(key, open)
+		}
+		if flight := c.inflightAcq[key]; flight != nil {
+			c.mu.Unlock()
+			runDeferred(deferred)
+			<-flight.done
+			continue
+		}
+		flight := &liveCacheFlight{done: make(chan struct{})}
+		c.inflightAcq[key] = flight
+		pool := c.poolLocked()
+		pool.reserved++
 		c.mu.Unlock()
 		runDeferred(deferred)
-		return c.closedSubscription(key, open)
-	}
-	pool := c.poolLocked()
-	pool.reserved++
-	c.mu.Unlock()
-	runDeferred(deferred)
-	deferred = nil
-	handle := open(pool.session)
-	c.mu.Lock()
-	pool.reserved--
-	if c.closed {
-		c.mu.Unlock()
-		handle.Close()
-		return &CachedLiveSubscription{key: key, handle: handle, retain: liveNoopRetain}
-	}
-	if e := c.entries[key]; e != nil {
-		if c.alive(e) {
-			if e.refs == 0 {
-				c.armLocked(e)
-			}
+		handle, panicked := openLiveHandleSafe(pool.session, open)
+		c.mu.Lock()
+		pool.reserved--
+		delete(c.inflightAcq, key)
+		close(flight.done)
+		if panicked {
+			c.mu.Unlock()
+			c.collect(pool)
+			return c.closedSubscription(key, open)
+		}
+		if c.closed {
 			c.mu.Unlock()
 			handle.Close()
-			c.collect(pool)
-			return e.sub
+			return &CachedLiveSubscription{key: key, handle: handle, retain: liveNoopRetain}
 		}
-		deferred = c.disposeLocked(e, deferred)
+		if poolStale(pool) {
+			deferred = c.renewLocked(nil)
+			c.mu.Unlock()
+			handle.Close()
+			runDeferred(deferred)
+			continue
+		}
+		deferred = nil
+		if e := c.entries[key]; e != nil {
+			if c.alive(e) {
+				if e.refs == 0 && c.grace > 0 {
+					c.armLocked(e)
+				}
+				c.mu.Unlock()
+				handle.Close()
+				c.collect(pool)
+				return e.sub
+			}
+			deferred = c.disposeLocked(e, deferred)
+		}
+		entry := &liveCacheEntry{key: key, collection: collection, handle: handle, pool: pool}
+		entry.sub = &CachedLiveSubscription{key: key, handle: handle, retain: func() func() { return c.retainEntry(entry) }}
+		c.entries[key] = entry
+		if c.grace > 0 {
+			c.armLocked(entry)
+		}
+		c.mu.Unlock()
+		runDeferred(deferred)
+		return entry.sub
 	}
-	entry := &liveCacheEntry{key: key, collection: collection, handle: handle, pool: pool}
-	entry.sub = &CachedLiveSubscription{key: key, handle: handle, retain: func() func() { return c.retainEntry(entry) }}
-	c.entries[key] = entry
-	c.armLocked(entry)
-	c.mu.Unlock()
-	runDeferred(deferred)
-	return entry.sub
+}
+
+func openLiveHandleSafe(session *LiveSession, open func(*LiveSession) *LiveQuery) (handle *LiveQuery, panicked bool) {
+	defer func() {
+		if recover() != nil {
+			panicked = true
+		}
+	}()
+	return open(session), false
 }
 
 func (c *LiveQueryCache) retainEntry(entry *liveCacheEntry) func() {
@@ -440,6 +500,44 @@ func (c *LiveQueryCache) disposeLocked(entry *liveCacheEntry, deferred []func())
 	})
 }
 
+func poolStale(p *liveCachePool) bool {
+	return p != nil && p.session != nil && p.session.t != nil && p.session.t.authEpoch.Load() != p.authEpoch
+}
+
+func (c *LiveQueryCache) renew() {
+	c.mu.Lock()
+	deferred := c.renewLocked(nil)
+	c.mu.Unlock()
+	runDeferred(deferred)
+}
+
+func (c *LiveQueryCache) renewLocked(deferred []func()) []func() {
+	var stale map[*liveCachePool]struct{}
+	for i := len(c.pools) - 1; i >= 0; i-- {
+		p := c.pools[i]
+		if poolStale(p) {
+			if stale == nil {
+				stale = make(map[*liveCachePool]struct{})
+			}
+			stale[p] = struct{}{}
+			c.pools = append(c.pools[:i], c.pools[i+1:]...)
+		}
+	}
+	if len(stale) == 0 {
+		return deferred
+	}
+	for _, e := range c.entries {
+		if _, ok := stale[e.pool]; ok {
+			deferred = c.disposeLocked(e, deferred)
+		}
+	}
+	for p := range stale {
+		session := p.session
+		deferred = append(deferred, session.Close)
+	}
+	return deferred
+}
+
 func (c *LiveQueryCache) poolLocked() *liveCachePool {
 	var best *liveCachePool
 	bestSize := -1
@@ -447,6 +545,9 @@ func (c *LiveQueryCache) poolLocked() *liveCachePool {
 		p := c.pools[i]
 		if p.session.Closed() {
 			c.pools = append(c.pools[:i], c.pools[i+1:]...)
+			continue
+		}
+		if poolStale(p) {
 			continue
 		}
 		size := p.session.Size() + p.reserved
@@ -458,7 +559,12 @@ func (c *LiveQueryCache) poolLocked() *liveCachePool {
 		return best
 	}
 	opts := c.sessOpts
-	created := &liveCachePool{session: c.db.Live(&opts)}
+	session := c.db.Live(&opts)
+	var epoch uint64
+	if session.t != nil {
+		epoch = session.t.authEpoch.Load()
+	}
+	created := &liveCachePool{session: session, authEpoch: epoch}
 	c.pools = append(c.pools, created)
 	return created
 }

@@ -171,7 +171,8 @@ public readonly struct FilterValue : IEquatable<FilterValue>
         }
     }
 
-    internal bool TryWriteRaw(RawJsonBuilder builder)
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    internal bool TryWriteRaw(ref RawJsonBuilder builder)
     {
         switch (_kind)
         {
@@ -276,16 +277,22 @@ public sealed class FilterValueJsonConverter : JsonConverter<FilterValue>
 
 public static class Filter
 {
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public static FilterNode Eq(string field, FilterValue value) => Compare(FilterOperator.Eq, field, value);
 
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public static FilterNode Neq(string field, FilterValue value) => Compare(FilterOperator.Neq, field, value);
 
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public static FilterNode Gt(string field, FilterValue value) => Compare(FilterOperator.Gt, field, value);
 
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public static FilterNode Gte(string field, FilterValue value) => Compare(FilterOperator.Gte, field, value);
 
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public static FilterNode Lt(string field, FilterValue value) => Compare(FilterOperator.Lt, field, value);
 
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public static FilterNode Lte(string field, FilterValue value) => Compare(FilterOperator.Lte, field, value);
 
     public static FilterNode Contains(string field, string text) => Compare(FilterOperator.Contains, field, text);
@@ -318,12 +325,14 @@ public static class Filter
 
     public static FilterNode Exists(string field, bool exists = true) => Compare(FilterOperator.Exists, field, exists);
 
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public static FilterNode IsNull(string field)
     {
         ArgumentException.ThrowIfNullOrEmpty(field);
         return new FilterNode(FilterOperator.IsNull, field);
     }
 
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public static FilterNode IsNotNull(string field)
     {
         ArgumentException.ThrowIfNullOrEmpty(field);
@@ -431,6 +440,7 @@ public static class Filter
             : new FilterNode(op, Children: [current, next]);
     }
 
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private static FilterNode Compare(FilterOperator op, string field, FilterValue value)
     {
         ArgumentException.ThrowIfNullOrEmpty(field);

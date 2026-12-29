@@ -1,16 +1,56 @@
 namespace terrascale
 
-fn push_segment(mut path: str, segment: str) fails { Error } {
-    if segment.len() == 0 { fail invalid("validation_error", "Path segments must not be empty.") }
-    if segment == "." || segment == ".." { fail invalid("validation_error", "Path segments must not be '.' or '..'.") }
-    for i in 0..segment.len() {
-        let b = segment.byte(i)
+@inline
+fn is_unreserved(b: u8) -> bool {
+    (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') || (b >= '0' && b <= '9') || b == '-' || b == '_' || b == '.' || b == '~'
+}
+
+fn check_segment(segment: str) -> bool fails { Error } {
+    let bytes: [u8] = segment
+    let n = bytes.len
+    if n == 0 { fail invalid("validation_error", "Path segments must not be empty.") }
+    if (n == 1 && bytes[0] == '.') || (n == 2 && bytes[0] == '.' && bytes[1] == '.') {
+        fail invalid("validation_error", "Path segments must not be '.' or '..'.")
+    }
+    let clean = true
+    for i in 0..n {
+        let b = bytes[i]
         if b < ' ' || b == 127 || b == '\\' {
             fail invalid("validation_error", "Path segments must not contain control characters or backslashes.")
         }
+        if !is_unreserved(b) { clean = false }
     }
+    clean
+}
+
+fn push_percent_to_bytes(mut out: std.bytes.Bytes, bytes: [u8]) {
+    let n = bytes.len
+    let start: u64 = 0
+    for i in 0..n {
+        let b = bytes[i]
+        if !is_unreserved(b) {
+            if i > start { out.push_bytes(bytes[start..i]) }
+            let v = b.to_u64()
+            out.push_byte('%')
+            out.push_byte(std.enc.hex_digit_upper(v / 16))
+            out.push_byte(std.enc.hex_digit_upper(v))
+            start = i + 1
+        }
+    }
+    if start < n { out.push_bytes(bytes[start..n]) }
+}
+
+fn push_segment(mut path: str, segment: str) fails { Error } {
+    let clean = check_segment(segment)?
     path.push("/")
-    std.enc.push_percent(mut path, segment, .Component)
+    if clean { path.push(segment) } else { std.enc.push_percent(mut path, segment, .Component) }
+}
+
+fn push_segment_bytes(mut out: std.bytes.Bytes, segment: str) fails { Error } {
+    let clean = check_segment(segment)?
+    out.push_byte('/')
+    let bytes: [u8] = segment
+    if clean { out.push_bytes(bytes) } else { push_percent_to_bytes(mut out, bytes) }
 }
 
 fn push_param(mut query: str, name: str, value: str) {
@@ -20,11 +60,20 @@ fn push_param(mut query: str, name: str, value: str) {
     std.enc.push_percent(mut query, value, .Component)
 }
 
+fn push_param_bytes(mut out: std.bytes.Bytes, first: bool, key: str, value: str) {
+    if !first { out.push_byte('&') }
+    let key_bytes: [u8] = key
+    out.push_bytes(key_bytes)
+    out.push_byte('=')
+    let val_bytes: [u8] = value
+    push_percent_to_bytes(mut out, val_bytes)
+}
+
 fn scoped(project: Option<str>) -> str fails { Error } {
-    let path = ""
+    let out = std.bytes.Bytes.with_capacity(32)
     if project is .Some(id) {
-        path.push("/projects")
-        push_segment(mut path, id)?
+        out.push_str("/projects")
+        push_segment_bytes(mut out, id)?
     }
-    path
+    out.into_str() ?? { fail invalid("validation_error", "Path must be valid UTF-8.") }
 }

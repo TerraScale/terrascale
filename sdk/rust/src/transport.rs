@@ -5,6 +5,7 @@ use reqwest::Method;
 use serde::de::DeserializeOwned;
 use std::collections::HashMap;
 use std::pin::pin;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, OnceLock, PoisonError, RwLock};
 use std::time::Duration;
 use tokio::time::Instant;
@@ -21,6 +22,7 @@ use crate::redirect::{is_write, redirect_error, KEEP_ADDRESS};
 use crate::region_hint::{database_route_key, is_pin_fallback_error, RegionHintCache, REGIONS_HEADER};
 use crate::token::{TokenProvider, TokenSource};
 
+use crate::transport_call::{bearer, content_header, retry_delay, unsafe_method, with_deadline};
 pub(crate) use crate::transport_call::{header_pair, Body, Call, JsonWithHeaders};
 pub use crate::transport_call::{RequestOptions, TimeoutSetting};
 
@@ -29,8 +31,6 @@ pub const DEFAULT_MAX_ATTEMPTS: u32 = 3;
 pub const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
 pub const NO_PROGRESS_TIMEOUT: Duration = Duration::from_secs(60);
 pub const MAX_RETRY_AFTER: Duration = Duration::from_secs(5);
-const BACKOFF_BASE_MS: u64 = 100;
-const BACKOFF_CAP_MS: u64 = 2_000;
 pub const JSON_MEDIA_TYPE: &str = "application/json";
 pub const EVENT_STREAM_MEDIA_TYPE: &str = "text/event-stream";
 const ANY_MEDIA_TYPE: &str = "*/*";
@@ -40,7 +40,12 @@ struct Shared {
     base_url: String,
     files_url: String,
     region_hints: RegionHintCache,
+    has_region_hints: AtomicBool,
     default_headers: HeaderMap,
+    base_headers: HeaderMap,
+    base_json_headers: HeaderMap,
+    base_api_headers: HeaderMap,
+    base_api_json_headers: HeaderMap,
     default_accept: bool,
     default_bookmark: bool,
     default_affinity: bool,
@@ -90,6 +95,7 @@ struct TokenState {
 pub struct Transport {
     shared: Arc<Shared>,
     token: Arc<RwLock<TokenState>>,
+    has_token: Arc<AtomicBool>,
     source: Option<Arc<TokenSource>>,
     bookmarks: BookmarkTracker,
     read_tokens: ReadTokenCache,
@@ -111,13 +117,6 @@ pub(crate) struct TransportConfig {
     pub bookmark: Option<String>,
 }
 
-fn bearer(value: &str) -> SdkResult<HeaderValue> {
-    let mut header = HeaderValue::from_str(&format!("Bearer {value}"))
-        .map_err(|e| SdkError::invalid_request(format!("Failed to prepare request: invalid credential: {e}")))?;
-    header.set_sensitive(true);
-    Ok(header)
-}
-
 fn token_slot(token: Option<&str>) -> SdkResult<Option<TokenSlot>> {
     match token.filter(|t| !t.is_empty()) {
         None => Ok(None),
@@ -135,25 +134,6 @@ pub fn default_http_client() -> SdkResult<reqwest::Client> {
         .redirect(crate::redirect::policy())
         .build()
         .map_err(|e| SdkError::invalid_request(format!("Failed to build HTTP client: {e}")))
-}
-
-fn content_header(content_type: &str) -> SdkResult<HeaderValue> {
-    HeaderValue::from_str(content_type)
-        .map_err(|e| SdkError::invalid_request(format!("Failed to prepare request: invalid content type: {e}")))
-}
-
-async fn with_deadline<T>(
-    deadline: Option<Instant>,
-    limit: Option<Duration>,
-    work: impl std::future::Future<Output = T>,
-) -> SdkResult<T> {
-    match deadline {
-        None => Ok(work.await),
-        Some(deadline) => match tokio::time::timeout_at(deadline, work).await {
-            Ok(value) => Ok(value),
-            Err(_) => Err(SdkError::timeout(limit.map_or(0, millis))),
-        },
-    }
 }
 
 impl Transport {
@@ -174,7 +154,16 @@ impl Transport {
         let files_url = resolve_files_url(&config.base_url, config.files_url.as_deref())?;
         let base_url = trim_trailing_slashes(&config.base_url).to_owned();
         let region_hints = RegionHintCache::new(&base_url, &config.region_urls);
+        let mut base_headers = config.headers.clone();
+        if !default_accept { base_headers.insert(ACCEPT, HeaderValue::from_static(JSON_MEDIA_TYPE)); }
+        let mut base_json_headers = base_headers.clone();
+        base_json_headers.insert(CONTENT_TYPE, HeaderValue::from_static(JSON_MEDIA_TYPE));
+        let mut base_api_headers = base_headers.clone();
+        if let Some(ref auth) = api_key { base_api_headers.insert(AUTHORIZATION, auth.clone()); }
+        let mut base_api_json_headers = base_api_headers.clone();
+        base_api_json_headers.insert(CONTENT_TYPE, HeaderValue::from_static(JSON_MEDIA_TYPE));
         let initial_token = token_slot(config.token.as_deref())?;
+        let has_token = Arc::new(AtomicBool::new(initial_token.is_some()));
         let initial_hash = token_auth_hash(initial_token.as_ref(), api_key.as_ref(), default_auth.as_ref(), &config.headers);
         Ok(Self {
             shared: Arc::new(Shared {
@@ -182,7 +171,12 @@ impl Transport {
                 base_url,
                 files_url,
                 region_hints,
+                has_region_hints: AtomicBool::new(false),
                 default_headers: config.headers,
+                base_headers,
+                base_json_headers,
+                base_api_headers,
+                base_api_json_headers,
                 default_accept,
                 default_bookmark,
                 default_affinity,
@@ -195,6 +189,7 @@ impl Transport {
                 queue_batchers: Arc::new(crate::queue_batch::QueueBatcherPool::new()),
             }),
             token: Arc::new(RwLock::new(TokenState { slot: initial_token, auth_hash: initial_hash })),
+            has_token,
             source: config.token_provider.map(|provider| Arc::new(TokenSource::new(provider))),
             bookmarks: BookmarkTracker::new(config.bookmark.as_deref()),
             read_tokens: ReadTokenCache::new(),
@@ -242,23 +237,28 @@ impl Transport {
     }
 
     pub fn token(&self) -> Option<Arc<str>> {
+        if !self.has_token.load(Ordering::Acquire) { return None; }
         self.token.read().unwrap_or_else(PoisonError::into_inner).slot.as_ref().map(|slot| slot.raw.clone())
     }
 
     pub fn set_token(&self, token: Option<&str>) -> SdkResult<()> {
         let slot = token_slot(token)?;
+        let present = slot.is_some();
         let auth_hash = token_auth_hash(slot.as_ref(), self.shared.api_key.as_ref(), self.shared.default_auth.as_ref(), &self.shared.default_headers);
         *self.token.write().unwrap_or_else(PoisonError::into_inner) = TokenState { slot, auth_hash };
+        self.has_token.store(present, Ordering::Release);
         self.read_tokens.clear();
         Ok(())
     }
 
     pub fn with_token(&self, token: Option<&str>) -> SdkResult<Self> {
         let slot = token_slot(token)?;
+        let has_token = Arc::new(AtomicBool::new(slot.is_some()));
         let auth_hash = token_auth_hash(slot.as_ref(), self.shared.api_key.as_ref(), self.shared.default_auth.as_ref(), &self.shared.default_headers);
         Ok(Self {
             shared: self.shared.clone(),
             token: Arc::new(RwLock::new(TokenState { slot, auth_hash })),
+            has_token,
             source: None,
             bookmarks: self.bookmarks.detached(),
             read_tokens: ReadTokenCache::new(),
@@ -296,63 +296,67 @@ impl Transport {
         }
     }
 
-    fn headers_for(&self, call: &Call<'_>, accept: &'static str, db_key: Option<&str>) -> (HeaderMap, Option<Arc<TokenSource>>, bool) {
+    fn headers_for(&self, call: &Call<'_>, accept: &'static str, db_key: Option<&str>, is_json_body: bool) -> (HeaderMap, Option<Arc<TokenSource>>, bool, bool) {
         let shared = &*self.shared;
-        let mut headers = if shared.default_headers.is_empty() { HeaderMap::with_capacity(4) } else { shared.default_headers.clone() };
-        if !shared.default_accept {
-            headers.insert(ACCEPT, HeaderValue::from_static(accept));
-        }
-        let token = self.token.read().unwrap_or_else(PoisonError::into_inner).slot.as_ref().map(|s| s.header.clone());
+        let has_token = self.has_token.load(Ordering::Acquire);
+        let use_api_base = !has_token && self.source.is_none();
+        let has_extra_headers = call.options.is_some_and(|o| !o.headers.is_empty()) || !call.headers.is_empty();
+        let use_json_base = is_json_body && !has_extra_headers;
+        let mut headers = match (use_api_base, use_json_base) {
+            (true, true) => shared.base_api_json_headers.clone(),
+            (true, false) => shared.base_api_headers.clone(),
+            (false, true) => shared.base_json_headers.clone(),
+            (false, false) => shared.base_headers.clone(),
+        };
+        if !shared.default_accept && accept != JSON_MEDIA_TYPE { headers.insert(ACCEPT, HeaderValue::from_static(accept)); }
         let mut source = None;
-        match (token, &self.source) {
-            (Some(auth), _) => { headers.insert(AUTHORIZATION, auth); }
-            (None, Some(provided)) => source = Some(provided.clone()),
-            (None, None) => if let Some(auth) = shared.api_key.clone() { headers.insert(AUTHORIZATION, auth); },
+        if has_token {
+            if let Some(auth) = self.token.read().unwrap_or_else(PoisonError::into_inner).slot.as_ref().map(|s| s.header.clone()) {
+                headers.insert(AUTHORIZATION, auth);
+            } else if let Some(provided) = &self.source {
+                source = Some(provided.clone());
+            } else if let Some(auth) = shared.api_key.clone() {
+                headers.insert(AUTHORIZATION, auth);
+            }
+        } else if let Some(provided) = &self.source {
+            source = Some(provided.clone());
         }
-        let overridden = call.options.is_some_and(|o| o.headers.contains_key(AUTHORIZATION))
-            || call.headers.iter().any(|(name, _)| name == AUTHORIZATION);
-        if overridden {
-            source = None;
-        }
-        if shared.forward_bookmarks && !shared.default_bookmark {
-            if let Some(raw) = self.bookmarks.active_for(db_key) {
-                if let Ok(value) = HeaderValue::from_str(&raw) {
-                    headers.insert(BOOKMARK_HEADER, value);
-                }
+        let overridden = has_extra_headers
+            && (call.options.is_some_and(|o| o.headers.contains_key(AUTHORIZATION)) || call.headers.iter().any(|(n, _)| n == AUTHORIZATION));
+        if overridden { source = None; }
+        if shared.forward_bookmarks && !shared.default_bookmark && self.bookmarks.has_bookmarks() {
+            if let Some(value) = self.bookmarks.active_for(db_key).and_then(|raw| HeaderValue::from_str(&raw).ok()) {
+                headers.insert(BOOKMARK_HEADER, value);
             }
         }
-        if !shared.default_affinity {
+        if !shared.default_affinity && self.bookmarks.has_affinity() {
             if let Some(value) = self.bookmarks.affinity().and_then(|raw| HeaderValue::from_str(&raw).ok()) {
                 headers.insert(AFFINITY_HEADER, value);
             }
         }
         if let Some(options) = call.options {
-            for (name, value) in &options.headers {
-                headers.insert(name.clone(), value.clone());
-            }
+            for (name, value) in &options.headers { headers.insert(name.clone(), value.clone()); }
         }
-        for (name, value) in &call.headers {
-            headers.insert(name.clone(), value.clone());
-        }
-        if let Some(explicit) = call.accept {
-            headers.insert(ACCEPT, HeaderValue::from_static(explicit));
-        }
-        (headers, source, overridden)
+        for (name, value) in &call.headers { headers.insert(name.clone(), value.clone()); }
+        if let Some(explicit) = call.accept { headers.insert(ACCEPT, HeaderValue::from_static(explicit)); }
+        (headers, source, overridden, use_json_base)
     }
 
-    fn prepare(&self, call: Call<'_>, accept: &'static str) -> SdkResult<Prepared> {
-        let db_key = if call.use_files_url { None } else { database_route_key(&call.path) };
-        let (mut headers, source, auth_overridden) = self.headers_for(&call, accept, db_key.as_deref());
+    fn prepare<'a>(&self, call: Call<'a>, accept: &'static str) -> SdkResult<Prepared<'a>> {
+        let is_json_body = matches!(call.body, Body::Json(_));
+        let need_db_key = !call.use_files_url && (self.bookmarks.has_bookmarks() || self.shared.has_region_hints.load(Ordering::Acquire));
+        let db_key = if need_db_key { database_route_key(&call.path) } else { None };
+        let (mut headers, source, auth_overridden, content_type_set) = self.headers_for(&call, accept, db_key.as_deref(), is_json_body);
         let inferred_project = is_inferred_project_path(&call.path);
         let mut path_with_query = call.path;
-        append_query(&mut path_with_query, &call.query);
+        if !call.query.is_empty() { append_query(&mut path_with_query, &call.query); }
         let use_read_token = call.use_read_token && !auth_overridden && !headers.contains_key(BOOKMARK_HEADER);
         let primary_auth = if use_read_token { headers.get(AUTHORIZATION).cloned() } else { None };
         let read_token_epoch = self.read_tokens.epoch();
         let payload = match call.body {
             Body::None => Payload::Empty,
             Body::Json(bytes) => {
-                headers.insert(CONTENT_TYPE, HeaderValue::from_static(JSON_MEDIA_TYPE));
+                if !content_type_set { headers.insert(CONTENT_TYPE, HeaderValue::from_static(JSON_MEDIA_TYPE)); }
                 Payload::Bytes(Bytes::from(bytes))
             }
             Body::Raw { data, content_type } => {
@@ -364,27 +368,13 @@ impl Transport {
             }
         };
         Ok(Prepared {
-            upgrade: call.upgrade,
-            method: call.method,
-            url: String::new(),
-            use_files_url: call.use_files_url,
-            path_with_query,
-            db_key,
-            headers,
-            payload,
-            allow: call.allow_status,
-            source,
-            primary_auth,
-            auth_overridden,
-            use_read_token,
-            project_id: call.project_id,
-            inferred_project,
-            read_token_epoch,
-            credential: None,
+            upgrade: call.upgrade, method: call.method, url: String::new(), use_files_url: call.use_files_url, path_with_query,
+            db_key, headers, payload, allow: call.allow_status, source, primary_auth, auth_overridden,
+            use_read_token, project_id: call.project_id, inferred_project, read_token_epoch, credential: None,
         })
     }
 
-    async fn dispatch(&self, prepared: &mut Prepared, progress: Option<&Arc<Progress>>, take_headers: bool) -> SdkResult<Reply> {
+    async fn dispatch(&self, prepared: &mut Prepared<'_>, progress: Option<&Arc<Progress>>, take_headers: bool) -> SdkResult<Reply> {
         let headers = if take_headers {
             std::mem::take(&mut prepared.headers)
         } else {
@@ -434,16 +424,20 @@ impl Transport {
             }
         }
         if let Some(raw) = response.headers().get(BOOKMARK_HEADER).and_then(|v| v.to_str().ok()) {
-            self.bookmarks.observe_for(prepared.db_key.as_deref(), raw);
+            let key = prepared.ensure_db_key();
+            self.bookmarks.observe_for(key, raw);
         }
         if unsafe_method(&prepared.method) {
             if let Some(raw) = response.headers().get(AFFINITY_HEADER).and_then(|v| v.to_str().ok()) {
                 self.bookmarks.observe_affinity(raw);
             }
         }
-        if let Some(ref db_key) = prepared.db_key {
+        if !prepared.use_files_url {
             if let Some(raw) = response.headers().get(REGIONS_HEADER).and_then(|v| v.to_str().ok()) {
-                self.shared.region_hints.observe(db_key, raw);
+                if let Some(db_key) = prepared.ensure_db_key() {
+                    self.shared.region_hints.observe(db_key, raw);
+                    self.shared.has_region_hints.store(true, Ordering::Release);
+                }
             }
         }
         let code = response.status().as_u16();
@@ -471,7 +465,7 @@ impl Transport {
 
     async fn attempt(
         &self,
-        prepared: &mut Prepared,
+        prepared: &mut Prepared<'_>,
         mode: Mode,
         progress: Option<&Arc<Progress>>,
         take_headers: bool,
@@ -497,7 +491,7 @@ impl Transport {
         Ok(Finished::Body { status: status.as_u16(), headers, bytes })
     }
 
-    async fn bounded(&self, prepared: &mut Prepared, mode: Mode, plan: &Plan, take_headers: bool) -> SdkResult<Finished> {
+    async fn bounded(&self, prepared: &mut Prepared<'_>, mode: Mode, plan: &Plan, take_headers: bool) -> SdkResult<Finished> {
         let progress = plan.idle.map(|_| Progress::new());
         let work = async {
             let attempt = self.attempt(prepared, mode, progress.as_ref(), take_headers);
@@ -550,7 +544,7 @@ impl Transport {
             }
             prepared.credential = provided.clone().flatten();
             let used_read_token: Option<CachedReadToken> = if prepared.use_read_token && !read_token_exhausted && token_error.is_none() {
-                self.read_tokens.get(prepared.project_id.as_deref(), prepared.credential.as_ref())
+                self.read_tokens.get(prepared.project_id, prepared.credential.as_ref())
             } else {
                 None
             };
@@ -697,7 +691,7 @@ enum Payload {
     Stream(Option<reqwest::Body>),
 }
 
-struct Prepared {
+struct Prepared<'a> {
     upgrade: bool,
     method: Method,
     url: String,
@@ -711,13 +705,19 @@ struct Prepared {
     primary_auth: Option<HeaderValue>,
     auth_overridden: bool,
     use_read_token: bool,
-    project_id: Option<String>,
+    project_id: Option<&'a str>,
     inferred_project: bool,
     read_token_epoch: u64,
     credential: Option<Arc<str>>,
 }
 
-impl Prepared {
+impl Prepared<'_> {
+    fn ensure_db_key(&mut self) -> Option<&str> {
+        if self.db_key.is_none() && !self.use_files_url {
+            self.db_key = database_route_key(&self.path_with_query);
+        }
+        self.db_key.as_deref()
+    }
     fn set_origin(&mut self, default_base: &str, origin: Option<&str>, token: Option<&CachedReadToken>) {
         let base = origin.unwrap_or(default_base);
         self.url.clear();
@@ -769,20 +769,4 @@ struct Plan {
 fn token_auth_hash(slot: Option<&TokenSlot>, api_key: Option<&HeaderValue>, default_auth: Option<&HeaderValue>, headers: &HeaderMap) -> [u8; 32] {
     let key = if slot.is_none() { api_key.or(default_auth).map(HeaderValue::as_bytes) } else { None };
     crate::queue_batch::auth_hash_for(slot.map(|s| s.raw.as_ref()), key, headers)
-}
-
-fn unsafe_method(method: &Method) -> bool {
-    *method == Method::POST || *method == Method::PUT || *method == Method::PATCH || *method == Method::DELETE
-}
-
-fn retry_delay(attempt: u32, error: &SdkError) -> Option<Duration> {
-    match error.retry_after_seconds {
-        Some(seconds) if seconds > MAX_RETRY_AFTER.as_secs() => None,
-        Some(seconds) if seconds > 0 => Some(Duration::from_secs(seconds)),
-        _ => {
-            let exponent = attempt.saturating_sub(1).min(16);
-            let cap = BACKOFF_BASE_MS.saturating_mul(1u64 << exponent).min(BACKOFF_CAP_MS);
-            Some(Duration::from_millis(crate::ulid::random_u64() % cap.saturating_add(1)))
-        }
-    }
 }

@@ -8,12 +8,96 @@ use crate::collection::Collection;
 use crate::enums::{FilterOp, SortDirection};
 use crate::error::{SdkError, SdkResult};
 use crate::expr::Expr;
-use crate::filter::{combine, FieldName, Filter, FilterNode};
+use crate::filter::{combine, write_filter_node, write_json_str, write_u32, FieldName, Filter, FilterNode};
 use crate::live::{LiveQuery, LiveSessionOptions};
 use crate::models::{IncludeSpec, QueryRequest, QueryResponse, SortSpec, StoredDocument};
 use crate::pagination::stream_cursor_pages;
 use crate::query_expr::{QueryExpressions, SelectEntry, SortEntry};
 use crate::transport::RequestOptions;
+
+#[inline]
+fn write_sort_direction(out: &mut Vec<u8>, direction: SortDirection) {
+    match direction {
+        SortDirection::Asc => out.extend_from_slice(b"\"Asc\""),
+        SortDirection::Desc => out.extend_from_slice(b"\"Desc\""),
+    }
+}
+
+pub(crate) fn write_query_request(out: &mut Vec<u8>, request: &QueryRequest) -> SdkResult<()> {
+    out.push(b'{');
+    let mut first = true;
+    if let Some(filter) = request.filter.as_ref() {
+        out.extend_from_slice(b"\"where\":");
+        write_filter_node(out, filter)?;
+        first = false;
+    }
+    if !request.sort.is_empty() {
+        if !first {
+            out.push(b',');
+        }
+        first = false;
+        out.extend_from_slice(b"\"sort\":[");
+        for (i, spec) in request.sort.iter().enumerate() {
+            if i > 0 {
+                out.push(b',');
+            }
+            out.extend_from_slice(b"{\"field\":");
+            write_json_str(out, spec.field.as_ref());
+            if let Some(dir) = spec.direction {
+                out.extend_from_slice(b",\"direction\":");
+                write_sort_direction(out, dir);
+            }
+            out.push(b'}');
+        }
+        out.push(b']');
+    }
+    if !request.include.is_empty() {
+        if !first {
+            out.push(b',');
+        }
+        first = false;
+        out.extend_from_slice(b"\"include\":");
+        serde_json::to_writer(&mut *out, &request.include)
+            .map_err(|e| SdkError::invalid_request(format!("Failed to serialize request body: {e}")))?;
+    }
+    if let Some(select) = request.select.as_deref() {
+        if !first {
+            out.push(b',');
+        }
+        first = false;
+        out.extend_from_slice(b"\"select\":[");
+        for (i, field) in select.iter().enumerate() {
+            if i > 0 {
+                out.push(b',');
+            }
+            write_json_str(out, field);
+        }
+        out.push(b']');
+    }
+    if let Some(limit) = request.limit {
+        out.extend_from_slice(if first { b"\"limit\":" } else { b",\"limit\":" });
+        first = false;
+        write_u32(out, limit);
+    }
+    if let Some(offset) = request.offset {
+        out.extend_from_slice(if first { b"\"offset\":" } else { b",\"offset\":" });
+        first = false;
+        write_u32(out, offset);
+    }
+    if let Some(cursor) = request.cursor.as_deref() {
+        out.extend_from_slice(if first { b"\"cursor\":" } else { b",\"cursor\":" });
+        first = false;
+        write_json_str(out, cursor);
+    }
+    if let Some(include_total) = request.include_total {
+        if !first {
+            out.push(b',');
+        }
+        out.extend_from_slice(if include_total { b"\"includeTotal\":true" } else { b"\"includeTotal\":false" });
+    }
+    out.push(b'}');
+    Ok(())
+}
 
 #[derive(Debug)]
 pub struct QueryBuilder<T> {
@@ -59,7 +143,12 @@ impl<T> QueryBuilder<T> {
     }
 
     pub fn encode_body(&self) -> SdkResult<Vec<u8>> {
-        self.expressions.encode(&self.request)
+        if self.has_expressions() {
+            return self.expressions.encode(&self.request);
+        }
+        let mut out = Vec::with_capacity(256);
+        write_query_request(&mut out, &self.request)?;
+        Ok(out)
     }
 
     pub fn filter(mut self, node: FilterNode) -> Self {

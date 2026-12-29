@@ -94,12 +94,6 @@ const (
 
 const MaxResolveDatabases = 32
 
-const (
-	CodePersonalDatabasesDisabled = "personal_databases_disabled"
-	CodePersonalDatabaseBlocked   = "personal_database_blocked"
-	CodePersonalDatabasePending   = "personal_database_pending"
-)
-
 type DatabaseHandlesRequest struct {
 	Names []string `json:"names"`
 }

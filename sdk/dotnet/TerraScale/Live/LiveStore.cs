@@ -16,13 +16,40 @@ internal readonly record struct LiveIntegrityFailed(string Message);
 
 internal readonly union LiveApplyOutcome(LiveApplied, LiveIntegrityFailed);
 
-internal sealed class LiveSlot(string id, string hash, StoredDocument document)
+internal sealed class LiveSlot
 {
-    public string Id { get; } = id;
+    private StoredDocument? _document;
+    private LiveRawDocument? _raw;
 
-    public string Hash { get; set; } = hash;
+    public LiveSlot(string id, string hash, StoredDocument document)
+    {
+        Id = id;
+        Hash = hash;
+        _document = document;
+    }
 
-    public StoredDocument Document { get; set; } = document;
+    public LiveSlot(string id, string hash, LiveRawDocument raw)
+    {
+        Id = id;
+        Hash = hash;
+        _raw = raw;
+    }
+
+    public string Id { get; }
+
+    public string Hash { get; set; }
+
+    public LiveRawDocument? Raw => _raw;
+
+    public StoredDocument Document
+    {
+        get => _document ?? (_document = _raw!.ToStoredDocument());
+        set
+        {
+            _document = value;
+            _raw = null;
+        }
+    }
 
     public object? Projected { get; set; }
 
@@ -33,67 +60,14 @@ internal sealed class LiveSlot(string id, string hash, StoredDocument document)
     public long Epoch { get; set; }
 
     public int Index { get; set; } = -1;
-}
 
-internal sealed class LiveTouch(bool existed, string? hashBefore)
-{
-    public bool Existed { get; } = existed;
-
-    public string? HashBefore { get; } = hashBefore;
-
-    public bool Repositioned { get; set; }
-}
-
-internal sealed class LiveJournal(LiveStore store)
-{
-    private const int MaxTouched = 64;
-
-    private readonly Dictionary<string, LiveTouch> _touched = new(StringComparer.Ordinal);
-
-    public long Epoch { get; private set; } = 1;
-
-    public bool Full { get; private set; } = true;
-
-    public IReadOnlyList<LiveSlot> Order => store.Order;
-
-    public IReadOnlyDictionary<string, LiveTouch> Touched => _touched;
-
-    public bool Contains(string id) => store.Contains(id);
-
-    public List<LiveRow<StoredDocument>> Rows() => store.Rows();
-
-    public void Restart()
+    public void SetRaw(LiveRawDocument raw)
     {
-        _touched.Clear();
-        Full = false;
-        Epoch++;
+        _raw = raw;
+        _document = null;
     }
 
-    public void Overflow()
-    {
-        Full = true;
-        _touched.Clear();
-    }
-
-    public LiveTouch? Touch(string id, LiveSlot? before)
-    {
-        if (Full)
-        {
-            return null;
-        }
-        if (_touched.TryGetValue(id, out var touch))
-        {
-            return touch;
-        }
-        if (_touched.Count >= MaxTouched)
-        {
-            Overflow();
-            return null;
-        }
-        touch = new LiveTouch(before is not null, before?.Hash);
-        _touched[id] = touch;
-        return touch;
-    }
+    public void ClearCachedDocument() => _document = null;
 }
 
 internal sealed class LiveStore
@@ -102,6 +76,7 @@ internal sealed class LiveStore
     {
         Removed,
         Mutated,
+        MutatedRaw,
         Added,
         Moved,
     }
@@ -111,6 +86,7 @@ internal sealed class LiveStore
         LiveSlot Slot,
         int Index,
         StoredDocument? PreviousDocument,
+        LiveRawDocument? PreviousRaw,
         string? PreviousHash);
 
     private readonly List<UndoEntry> _undo = [];
@@ -132,12 +108,14 @@ internal sealed class LiveStore
 
     public bool Contains(string id) => _rows.ContainsKey(id);
 
+    [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.AggressiveOptimization)]
     public LiveApplyOutcome Apply(LiveQueryFrame frame, bool verifyDigest, string queryName, out bool digestMatched)
     {
         digestMatched = true;
         List<LiveSlot>? previousOrder = null;
         Dictionary<string, LiveSlot>? previousRows = null;
         var reset = frame.Reset;
+        var canUndo = !reset && ((verifyDigest && frame.Digest is not null) || frame.Changed.Count > 1 || frame.Moved.Count > 0);
         if (reset)
         {
             previousOrder = _order;
@@ -146,7 +124,7 @@ internal sealed class LiveStore
             _rows = new Dictionary<string, LiveSlot>(frame.Put.Count, StringComparer.Ordinal);
             _resumable = true;
         }
-        else
+        else if (_undo.Count > 0)
         {
             _undo.Clear();
         }
@@ -160,60 +138,125 @@ internal sealed class LiveStore
                 if (!reset)
                 {
                     Journal.Touch(id, slot);
-                    _undo.Add(new UndoEntry(UndoKind.Removed, slot, index, null, null));
+                    if (canUndo)
+                    {
+                        _undo.Add(new UndoEntry(UndoKind.Removed, slot, index, null, null, null));
+                    }
                 }
                 RemoveAt(index);
             }
         }
         Dictionary<string, IReadOnlyList<LiveFieldPatch>>? patches = null;
         var changed = frame.Changed;
-        for (var i = 0; i < changed.Count; i++)
+        if (changed.Count > 0)
         {
-            var change = changed[i];
-            if (!_rows.TryGetValue(change.Id, out var existing))
+            var frameSpan = frame.FrameData.Span;
+            for (var i = 0; i < changed.Count; i++)
             {
-                return Rollback(reset, previousOrder, previousRows, $"A change arrived for unknown row '{change.Id}'.");
+                var change = changed[i];
+                if (!_rows.TryGetValue(change.Id, out var existing))
+                {
+                    return Rollback(reset, previousOrder, previousRows, $"A change arrived for unknown row '{change.Id}'.");
+                }
+                if (change.RawPatches is { Length: > 0 } rawPatches && existing.Raw is { } existingRaw)
+                {
+                    var backup = canUndo ? existingRaw.Clone() : null;
+                    if (existingRaw.TryApply(frameSpan, rawPatches, out var needsFallback))
+                    {
+                        if (!reset)
+                        {
+                            Touch(existing);
+                            if (canUndo)
+                            {
+                                _undo.Add(new UndoEntry(UndoKind.MutatedRaw, existing, -1, null, backup, existing.Hash));
+                            }
+                        }
+                        existing.ClearCachedDocument();
+                        existing.Hash = change.Hash;
+                        if (change.Patches.Count > 0)
+                        {
+                            patches ??= new Dictionary<string, IReadOnlyList<LiveFieldPatch>>(StringComparer.Ordinal);
+                            patches[change.Id] = change.Patches;
+                        }
+                        continue;
+                    }
+                    if (!needsFallback)
+                    {
+                        if (backup is not null)
+                        {
+                            existing.SetRaw(backup);
+                        }
+                        return Rollback(reset, previousOrder, previousRows, $"The field patches for row '{change.Id}' could not be applied.");
+                    }
+                    if (backup is not null)
+                    {
+                        existing.SetRaw(backup);
+                    }
+                }
+                if (LivePatcher.Apply(existing.Document, change.Patches) is not { } patched)
+                {
+                    return Rollback(reset, previousOrder, previousRows, $"The field patches for row '{change.Id}' could not be applied.");
+                }
+                if (!reset)
+                {
+                    Touch(existing);
+                    if (canUndo)
+                    {
+                        _undo.Add(new UndoEntry(UndoKind.Mutated, existing, -1, existing.Document, null, existing.Hash));
+                    }
+                }
+                existing.Document = patched;
+                existing.Hash = change.Hash;
+                if (change.Patches.Count > 0)
+                {
+                    patches ??= new Dictionary<string, IReadOnlyList<LiveFieldPatch>>(StringComparer.Ordinal);
+                    patches[change.Id] = change.Patches;
+                }
             }
-            if (LivePatcher.Apply(existing.Document, change.Patches) is not { } patched)
-            {
-                return Rollback(reset, previousOrder, previousRows, $"The field patches for row '{change.Id}' could not be applied.");
-            }
-            if (!reset)
-            {
-                Touch(existing);
-                _undo.Add(new UndoEntry(UndoKind.Mutated, existing, -1, existing.Document, existing.Hash));
-            }
-            existing.Document = patched;
-            existing.Hash = change.Hash;
-            patches ??= new Dictionary<string, IReadOnlyList<LiveFieldPatch>>(StringComparer.Ordinal);
-            patches[change.Id] = change.Patches;
         }
         var put = frame.Put;
         for (var i = 0; i < put.Count; i++)
         {
             var row = put[i];
-            var id = row.Document.Id;
+            var id = row.Raw.Id;
             if (_rows.TryGetValue(id, out var existing))
             {
                 if (!reset)
                 {
                     Touch(existing);
-                    _undo.Add(new UndoEntry(UndoKind.Mutated, existing, -1, existing.Document, existing.Hash));
+                    if (canUndo)
+                    {
+                        if (existing.Raw is { } prevRaw)
+                        {
+                            _undo.Add(new UndoEntry(UndoKind.MutatedRaw, existing, -1, null, prevRaw, existing.Hash));
+                        }
+                        else
+                        {
+                            _undo.Add(new UndoEntry(UndoKind.Mutated, existing, -1, existing.Document, null, existing.Hash));
+                        }
+                    }
                 }
-                existing.Document = row.Document;
+                existing.SetRaw(row.Raw);
                 existing.Hash = row.Hash;
             }
             else
             {
-                var slot = new LiveSlot(id, row.Hash, row.Document) { Index = _order.Count };
+                var slot = new LiveSlot(id, row.Hash, row.Raw) { Index = _order.Count };
                 if (!reset)
                 {
-                    if (Journal.Touch(id, null) is { Existed: true } touch)
+                    if (Journal.Touch(id, null) is { } touch)
                     {
-                        touch.Repositioned = true;
+                        touch.Slot = slot;
+                        if (touch.Existed)
+                        {
+                            touch.Repositioned = true;
+                        }
                     }
                     slot.Epoch = Journal.Epoch;
-                    _undo.Add(new UndoEntry(UndoKind.Added, slot, slot.Index, null, null));
+                    if (canUndo)
+                    {
+                        _undo.Add(new UndoEntry(UndoKind.Added, slot, slot.Index, null, null, null));
+                    }
                 }
                 _order.Add(slot);
                 _rows[id] = slot;
@@ -250,9 +293,9 @@ internal sealed class LiveStore
             if (fromIndex != toIndex)
             {
                 MoveSlot(fromIndex, toIndex);
-                if (!reset)
+                if (!reset && canUndo)
                 {
-                    _undo.Add(new UndoEntry(UndoKind.Moved, slot, fromIndex, null, null));
+                    _undo.Add(new UndoEntry(UndoKind.Moved, slot, fromIndex, null, null, null));
                 }
             }
         }
@@ -405,6 +448,10 @@ internal sealed class LiveStore
                         break;
                     case UndoKind.Mutated:
                         entry.Slot.Document = entry.PreviousDocument!;
+                        entry.Slot.Hash = entry.PreviousHash!;
+                        break;
+                    case UndoKind.MutatedRaw:
+                        entry.Slot.SetRaw(entry.PreviousRaw!);
                         entry.Slot.Hash = entry.PreviousHash!;
                         break;
                     case UndoKind.Added:

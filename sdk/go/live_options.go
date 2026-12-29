@@ -55,11 +55,12 @@ type LiveDocOptions struct {
 }
 
 type LiveSearchOptions struct {
-	Name    string
-	Where   *FilterNode
-	Limit   *int
-	Include []IncludeSpec
-	Select  []string
+	Name         string
+	Where        *FilterNode
+	Limit        *int
+	Include      []IncludeSpec
+	Select       []string
+	IncludeTotal *bool
 }
 
 type LiveAggregateOptions struct {
@@ -67,6 +68,13 @@ type LiveAggregateOptions struct {
 	Where   *FilterNode
 	GroupBy []string
 	Metrics []AggregateMetric
+	Having  *FilterNode
+	Sort    []SortSpec
+	Limit   *int
+	Cursor  string
+	Numbers AggregateNumbers
+	Explain bool
+	Groups  []AggregateGroup
 }
 
 type liveConfig struct {
@@ -256,6 +264,11 @@ func liveRequestInput(collection string, req *QueryRequest) (LiveQueryInput, *Sd
 	if len(req.SelectExprs) > 0 {
 		return LiveQueryInput{}, liveInvalidInput("Live queries do not support computed select values.")
 	}
+	for i := range req.Sort {
+		if req.Sort[i].Expr != nil {
+			return LiveQueryInput{}, liveInvalidInput("Live queries do not support computed sort expressions.")
+		}
+	}
 	in := LiveQueryInput{Collection: collection, Where: cloneFilterPtr(req.Where), Total: Bool(req.IncludeTotal != nil && *req.IncludeTotal)}
 	if req.Sort != nil {
 		in.Sort = make([]SortSpec, len(req.Sort))
@@ -292,6 +305,9 @@ func liveSearchInput(collection, query string, opts *LiveSearchOptions) LiveQuer
 		if opts.Limit != nil {
 			search.Limit = Int(*opts.Limit)
 		}
+		if opts.IncludeTotal != nil {
+			search.IncludeTotal = Bool(*opts.IncludeTotal)
+		}
 		search.Where = cloneFilterPtr(opts.Where)
 		search.Include = liveIncludes(opts.Include)
 		search.Select = liveSelect(opts.Select)
@@ -299,8 +315,17 @@ func liveSearchInput(collection, query string, opts *LiveSearchOptions) LiveQuer
 	return LiveQueryInput{Collection: collection, Search: search}
 }
 
-func liveAggregateRequest(opts *LiveAggregateOptions) *AggregateRequest {
-	req := &AggregateRequest{Where: cloneFilterPtr(opts.Where)}
+func liveAggregateRequest(opts *LiveAggregateOptions) (*AggregateRequest, *SdkError) {
+	if len(opts.Groups) > 0 {
+		return nil, liveInvalidInput("Live aggregate queries do not support Groups.")
+	}
+	req := &AggregateRequest{
+		Where:   cloneFilterPtr(opts.Where),
+		Having:  cloneFilterPtr(opts.Having),
+		Cursor:  opts.Cursor,
+		Numbers: opts.Numbers,
+		Explain: opts.Explain,
+	}
 	if opts.GroupBy != nil {
 		req.GroupBy = make([]string, len(opts.GroupBy))
 		copy(req.GroupBy, opts.GroupBy)
@@ -312,5 +337,11 @@ func liveAggregateRequest(opts *LiveAggregateOptions) *AggregateRequest {
 			req.Metrics[i].Expr = cloneExprPtr(m.Expr)
 		}
 	}
-	return req
+	if len(opts.Sort) > 0 {
+		req.Sort = normalizeSorts(opts.Sort)
+	}
+	if opts.Limit != nil {
+		req.Limit = Int(*opts.Limit)
+	}
+	return req, nil
 }

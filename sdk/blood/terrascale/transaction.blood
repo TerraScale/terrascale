@@ -1,27 +1,36 @@
 namespace terrascale
 
-@derive(std.Json, Eq, Show)
+@derive(Eq, Show)
 struct Operation {
     priv op: WriteOp
     priv collection: str
-    @std.Json(omit_empty: true) priv id: str = ""
-    @std.Json(omit_empty: true, raw: true) priv data: str = ""
+    priv id: str = ""
+    priv data: str = ""
+    priv if_exists: bool = false
+    priv if_updated_at: str = ""
 }
 
 pub struct Transaction {
     priv database: Database
     priv operations: Vec<Operation>
+    priv return_documents: Option<bool> = .None
 }
 
 @derive(std.Json)
 struct Results {
+    priv committed: Option<bool> = .None
     priv results: Vec<TransactionResult>
 }
 
 pub fn Database.transaction(d: Database) -> Transaction { Transaction { database: d.clone(), operations: [] } }
 
+pub fn Transaction.return_documents(mut t: Transaction, enabled: bool) {
+    t.return_documents = .Some(enabled)
+}
+
 pub fn Transaction.create<V: std.Json>(mut t: Transaction, collection: str, data: V, id: str = "") fails { Error } {
-    t.operations.push(Operation { op: .Create, collection: collection.clone(), id: id.clone(), data: object_json(data, "The document")? })
+    let col = checked_collection(collection)?
+    t.operations.push(Operation { op: .Create, collection: col, id: id.clone(), data: object_json(data, "The document")? })
 }
 
 pub fn Transaction.update<V: std.Json>(
@@ -31,16 +40,126 @@ pub fn Transaction.update<V: std.Json>(
     patch: V,
     unset: Vec<str> = [],
 ) fails { Error } {
+    let col = checked_collection(collection)?
     let data = merge_unset(object_json(patch, "The patch")?, unset)?
-    t.operations.push(Operation { op: .Update, collection: collection.clone(), id: checked_id(id)?, data })
+    t.operations.push(Operation { op: .Update, collection: col, id: checked_id(id)?, data })
+}
+
+pub fn Transaction.update_if_updated_at<V: std.Json>(
+    mut t: Transaction,
+    collection: str,
+    id: str,
+    patch: V,
+    expected_updated_at: str,
+    unset: Vec<str> = [],
+) fails { Error } {
+    let col = checked_collection(collection)?
+    let expected = checked_updated_at(expected_updated_at)?
+    let data = merge_unset(object_json(patch, "The patch")?, unset)?
+    t.operations.push(Operation { op: .Update, collection: col, id: checked_id(id)?, data, if_updated_at: expected })
 }
 
 pub fn Transaction.upsert<V: std.Json>(mut t: Transaction, collection: str, id: str, data: V) fails { Error } {
-    t.operations.push(Operation { op: .Upsert, collection: collection.clone(), id: checked_id(id)?, data: object_json(data, "The document")? })
+    let col = checked_collection(collection)?
+    t.operations.push(Operation { op: .Upsert, collection: col, id: checked_id(id)?, data: object_json(data, "The document")? })
 }
 
 pub fn Transaction.delete(mut t: Transaction, collection: str, id: str) fails { Error } {
-    t.operations.push(Operation { op: .Delete, collection: collection.clone(), id: checked_id(id)? })
+    let col = checked_collection(collection)?
+    t.operations.push(Operation { op: .Delete, collection: col, id: checked_id(id)? })
+}
+
+pub fn Transaction.delete_if_exists(mut t: Transaction, collection: str, id: str) fails { Error } {
+    let col = checked_collection(collection)?
+    t.operations.push(Operation { op: .Delete, collection: col, id: checked_id(id)?, if_exists: true })
+}
+
+pub fn Transaction.delete_if_updated_at(
+    mut t: Transaction,
+    collection: str,
+    id: str,
+    expected_updated_at: str,
+) fails { Error } {
+    let col = checked_collection(collection)?
+    let expected = checked_updated_at(expected_updated_at)?
+    t.operations.push(Operation { op: .Delete, collection: col, id: checked_id(id)?, if_updated_at: expected })
+}
+
+fn op_wire_name(op: WriteOp) -> str {
+    match op {
+        .Create => "Create"
+        .Update => "Update"
+        .Upsert => "Upsert"
+        .Delete => "Delete"
+        .Enqueue => "Enqueue"
+    }
+}
+
+fn push_operation(mut b: std.bytes.Bytes, op: Operation) {
+    b.push_str("{\"collection\":")
+    std.json.push_str(mut b, op.collection)
+    if op.data.len() > 0 {
+        b.push_str(",\"data\":")
+        b.push_str(op.data)
+    }
+    if op.id.len() > 0 {
+        b.push_str(",\"id\":")
+        std.json.push_str(mut b, op.id)
+    }
+    if op.if_exists {
+        b.push_str(",\"ifExists\":true")
+    }
+    if op.if_updated_at.len() > 0 {
+        b.push_str(",\"ifUpdatedAt\":")
+        std.json.push_str(mut b, op.if_updated_at)
+    }
+    b.push_str(",\"op\":\"")
+    b.push_str(op_wire_name(op.op))
+    b.push_str("\"}")
+}
+
+fn encode_transaction_body(operations: [Operation], return_documents: Option<bool>) -> str {
+    let est: u64 = 32
+    for i in 0..operations.len() {
+        est += operations[i].collection.len() + operations[i].id.len() + operations[i].data.len() + 48
+    }
+    let b = std.bytes.Bytes.with_capacity(est)
+    b.push_str("{\"operations\":[")
+    for i in 0..operations.len() {
+        if i > 0 { b.push_byte(',') }
+        push_operation(mut b, operations[i])
+    }
+    b.push_byte(']')
+    if return_documents is .Some(flag) {
+        b.push_str(if flag { ",\"returnDocuments\":true" } else { ",\"returnDocuments\":false" })
+    }
+    b.push_byte('}')
+    b.into_str_lossy()
+}
+
+fn invalid_receipt() -> Error {
+    Error {
+        kind: .Parse
+        code: "invalid_response"
+        message: "Transaction receipt does not match the operations."
+        outcome_unknown: true
+    }
+}
+
+fn confirm_receipt(operations: [Operation], answer: Results) fails { Error } {
+    if answer.committed == .Some(false) || answer.results.len() != operations.len() {
+        fail invalid_receipt()
+    }
+    for i in 0..operations.len() {
+        let op = operations[i]
+        let item = answer.results[i]
+        if item.op != op.op || item.collection != op.collection || item.id.len() == 0 {
+            fail invalid_receipt()
+        }
+        if op.id.len() > 0 && op.id != item.id {
+            fail invalid_receipt()
+        }
+    }
 }
 
 pub fn Transaction.enqueue<V: std.Json>(
@@ -56,16 +175,28 @@ pub fn Transaction.enqueue<V: std.Json>(
 
 pub fn Transaction.commit(move t: Transaction) -> Vec<TransactionResult> needs { Api } fails { Error } {
     if t.operations.len() == 0 { fail invalid("validation_error", "A transaction needs at least one operation.") }
+    let body = encode_transaction_body(t.operations, t.return_documents)
     let answer = fetch<Results>(Call {
         method: .Post
         path: "${t.database.path()?}/transactions"
         scope: t.database.scope()
-        body: .Some("{\"operations\":${std.json.encode(t.operations)}}")
+        body: .Some(move body)
     })?
+    confirm_receipt(t.operations, answer)?
     move answer.results
+}
+
+fn checked_collection(collection: str) -> str fails { Error } {
+    if collection.trim().len() == 0 { fail invalid("validation_error", "This operation needs a collection name.") }
+    collection.clone()
 }
 
 fn checked_id(id: str) -> str fails { Error } {
     if id.len() == 0 { fail invalid("validation_error", "This operation needs a document id.") }
     id.clone()
+}
+
+fn checked_updated_at(value: str) -> str fails { Error } {
+    if value.trim().len() == 0 { fail invalid("validation_error", "This operation needs an expected updatedAt value.") }
+    value.clone()
 }

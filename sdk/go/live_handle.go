@@ -1,6 +1,7 @@
 package terrascale
 
 import (
+	"context"
 	"sync"
 	"sync/atomic"
 )
@@ -57,7 +58,7 @@ func LiveItems[T any](q *LiveQuery) ([]StoredDocument[T], error) {
 type liveSub struct {
 	fn     func()
 	active atomic.Bool
-	queued bool
+	queued atomic.Bool
 }
 
 type liveTask struct {
@@ -70,15 +71,16 @@ type liveDispatcher struct {
 	queue   []liveTask
 	spare   []liveTask
 	running bool
+	idle    chan struct{}
 	onPanic func(any)
 }
 
 func (d *liveDispatcher) mark(sub *liveSub) {
-	d.mu.Lock()
-	if !sub.queued {
-		sub.queued = true
-		d.queue = append(d.queue, liveTask{sub: sub})
+	if sub.queued.Swap(true) {
+		return
 	}
+	d.mu.Lock()
+	d.queue = append(d.queue, liveTask{sub: sub})
 	start := d.startLocked()
 	d.mu.Unlock()
 	if start {
@@ -106,7 +108,25 @@ func (d *liveDispatcher) startLocked() bool {
 		return false
 	}
 	d.running = true
+	d.idle = make(chan struct{})
 	return true
+}
+
+func (d *liveDispatcher) wait(ctx context.Context) error {
+	for {
+		d.mu.Lock()
+		idle := d.idle
+		running := d.running
+		d.mu.Unlock()
+		if !running || idle == nil {
+			return nil
+		}
+		select {
+		case <-idle:
+		case <-ctx.Done():
+			return contextError(ctx, ctx.Err())
+		}
+	}
 }
 
 func (d *liveDispatcher) run() {
@@ -118,7 +138,7 @@ func (d *liveDispatcher) run() {
 		d.spare = nil
 		for _, task := range batch {
 			if task.sub != nil {
-				task.sub.queued = false
+				task.sub.queued.Store(false)
 			}
 		}
 		d.mu.Unlock()
@@ -145,6 +165,75 @@ func (d *liveDispatcher) run() {
 			d.spare = batch[:0]
 		}
 	}
+	idle := d.idle
+	d.idle = nil
 	d.running = false
 	d.mu.Unlock()
+	if idle != nil {
+		close(idle)
+	}
+}
+
+func (s *liveStore) materializeSnapshot() *LiveSnapshot {
+	s.mu.Lock()
+	if snap := s.snapshot.Load(); snap != nil {
+		s.mu.Unlock()
+		return snap
+	}
+	gen := s.snapGen
+	items := s.server
+	if items == nil {
+		items = emptyLiveItems
+	}
+	if s.itemsDirty {
+		if sameLiveItems(items, s.pubItems) {
+			items = s.pubItems
+			if !s.rebase {
+				s.touched = s.touched[:0]
+			}
+		} else {
+			s.cell = s.nextCellLocked(items, true)
+			s.pubItems = items
+		}
+		s.itemsDirty = false
+	}
+	if sameSlice(items, s.server) {
+		s.shared = true
+	}
+	if (s.lastTotal == nil && s.hasTotal) || (s.lastTotal != nil && (!s.hasTotal || *s.lastTotal != s.total)) {
+		s.lastTotal = s.totalPtrLocked()
+	}
+	total, cell, status, err, at := s.lastTotal, s.cell, s.status, s.err, s.at
+	if !s.aggPending {
+		snap := &LiveSnapshot{
+			Items: items[:len(items):len(items)], Total: total, AggregateRows: s.aggregates,
+			Status: status, Err: err, At: at, index: cell,
+		}
+		s.snapshot.Store(snap)
+		s.mu.Unlock()
+		return snap
+	}
+	var stack [4096]byte
+	var raw []byte
+	if len(s.aggRawBuf) <= len(stack) {
+		raw = stack[:len(s.aggRawBuf)]
+	} else {
+		raw = make([]byte, len(s.aggRawBuf))
+	}
+	copy(raw, s.aggRawBuf)
+	prevAgg := s.aggregates
+	s.mu.Unlock()
+	rows := fastParseAggRows(raw, prevAgg)
+	s.mu.Lock()
+	snap := &LiveSnapshot{
+		Items: items[:len(items):len(items)], Total: total, AggregateRows: rows,
+		Status: status, Err: err, At: at, index: cell,
+	}
+	if s.snapGen == gen {
+		s.aggregates = rows
+		s.aggPending = false
+		s.snapshot.Store(snap)
+	}
+	s.mu.Unlock()
+	return snap
 }

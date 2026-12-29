@@ -150,22 +150,24 @@ export function mergeUnsetPatch<T extends object>(patch: T, unset: readonly stri
   }
   const current: readonly unknown[] = existing ?? [];
   const extra: readonly unknown[] = unset ?? [];
-  if (current.length === 0 && extra.length === 0) {
-    return ok(patch);
+  if (current.length === 0 && extra.length === 0) return ok(patch);
+  if (current.length === 0 && extra.length === 1) {
+    const entry = extra[0];
+    if (typeof entry !== 'string' || entry.trim().length === 0) return unsetError('"$unset" entries must be non-empty field name strings.');
+    return ok({ ...patch, $unset: [entry] });
   }
   const merged = new Set<string>();
-  for (const list of [current, extra]) {
-    for (const entry of list) {
-      if (typeof entry !== 'string' || entry.trim().length === 0) {
-        return unsetError('"$unset" entries must be non-empty field name strings.');
-      }
-      merged.add(entry);
-    }
+  for (let i = 0; i < current.length; i++) {
+    const e = current[i];
+    if (typeof e !== 'string' || e.trim().length === 0) return unsetError('"$unset" entries must be non-empty field name strings.');
+    merged.add(e);
   }
-  if (extra.length === 0 && merged.size === current.length) {
-    return ok(patch);
+  for (let i = 0; i < extra.length; i++) {
+    const e = extra[i];
+    if (typeof e !== 'string' || e.trim().length === 0) return unsetError('"$unset" entries must be non-empty field name strings.');
+    merged.add(e);
   }
-  return ok({ ...patch, $unset: [...merged] });
+  return extra.length === 0 && merged.size === current.length ? ok(patch) : ok({ ...patch, $unset: [...merged] });
 }
 
 function joined(values: readonly string[] | undefined): string | undefined {
@@ -230,17 +232,9 @@ export class CollectionHandle<TShape extends CollectionShape = CollectionShape> 
     this.#indexesPath = appendStatic(basePath, '/indexes');
   }
 
-  get [sessionRevision](): number {
-    return this.#ctx.transport.sessionRevision;
-  }
-
-  get projectId(): string {
-    return this.#ctx.projectId;
-  }
-
-  get database(): string {
-    return this.#ctx.database;
-  }
+  get [sessionRevision](): number { return this.#ctx.transport.sessionRevision; }
+  get projectId(): string { return this.#ctx.projectId; }
+  get database(): string { return this.#ctx.database; }
 
   toCreateRequest(): CreateCollectionRequest {
     return this.definition === undefined

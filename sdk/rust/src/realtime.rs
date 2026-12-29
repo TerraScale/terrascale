@@ -151,13 +151,61 @@ pub fn parse_event_id(event_id: &str) -> Option<ParsedEventId> {
     })
 }
 
+#[derive(Default)]
+struct OptSeq(Option<u64>);
+
+impl<'de> Deserialize<'de> for OptSeq {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        struct V;
+        impl<'de> serde::de::Visitor<'de> for V {
+            type Value = OptSeq;
+            fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                f.write_str("an optional integer sequence")
+            }
+            fn visit_u64<E: serde::de::Error>(self, v: u64) -> Result<Self::Value, E> {
+                Ok(OptSeq(Some(v)))
+            }
+            fn visit_i64<E: serde::de::Error>(self, v: i64) -> Result<Self::Value, E> {
+                Ok(OptSeq(u64::try_from(v).ok()))
+            }
+            fn visit_f64<E: serde::de::Error>(self, _: f64) -> Result<Self::Value, E> {
+                Ok(OptSeq(None))
+            }
+            fn visit_bool<E: serde::de::Error>(self, _: bool) -> Result<Self::Value, E> {
+                Ok(OptSeq(None))
+            }
+            fn visit_str<E: serde::de::Error>(self, _: &str) -> Result<Self::Value, E> {
+                Ok(OptSeq(None))
+            }
+            fn visit_unit<E: serde::de::Error>(self) -> Result<Self::Value, E> {
+                Ok(OptSeq(None))
+            }
+            fn visit_none<E: serde::de::Error>(self) -> Result<Self::Value, E> {
+                Ok(OptSeq(None))
+            }
+            fn visit_some<D: serde::Deserializer<'de>>(self, d: D) -> Result<Self::Value, D::Error> {
+                d.deserialize_any(self)
+            }
+            fn visit_seq<A: serde::de::SeqAccess<'de>>(self, mut seq: A) -> Result<Self::Value, A::Error> {
+                while seq.next_element::<serde::de::IgnoredAny>()?.is_some() {}
+                Ok(OptSeq(None))
+            }
+            fn visit_map<A: serde::de::MapAccess<'de>>(self, mut map: A) -> Result<Self::Value, A::Error> {
+                while map.next_entry::<serde::de::IgnoredAny, serde::de::IgnoredAny>()?.is_some() {}
+                Ok(OptSeq(None))
+            }
+        }
+        deserializer.deserialize_any(V)
+    }
+}
+
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct RawChange<'a, D> {
     #[serde(borrow, default)]
     event_type: Loose<'a>,
-    #[serde(borrow, default)]
-    seq: Option<&'a RawValue>,
+    #[serde(default)]
+    seq: OptSeq,
     #[serde(borrow, default)]
     hlc: Option<&'a RawValue>,
     #[serde(borrow, default)]
@@ -238,6 +286,20 @@ fn decode_change<T: DeserializeOwned, F: FnOnce() -> (String, Option<String>)>(d
     Some(change_event(names(), fallback_id, raw, document, document_error))
 }
 
+fn parse_u64_ascii(s: &str) -> Option<u64> {
+    if s.is_empty() {
+        return None;
+    }
+    let mut acc = 0u64;
+    for b in s.bytes() {
+        if !b.is_ascii_digit() {
+            return None;
+        }
+        acc = acc.checked_mul(10)?.checked_add(u64::from(b - b'0'))?;
+    }
+    Some(acc)
+}
+
 fn change_event<T, D>(names: (String, Option<String>), fallback_id: Option<&str>, raw: RawChange<'_, D>, document: Option<T>, document_error: Option<String>) -> ChangeEvent<T> {
     let (event, id) = names;
     let event_type = if !event.is_empty() && event != "message" { event } else { raw.event_type.into_string() };
@@ -248,8 +310,8 @@ fn change_event<T, D>(names: (String, Option<String>), fallback_id: Option<&str>
     let parts = event_id_parts(&event_id);
     let seq = raw
         .seq
-        .and_then(|value| value.get().parse::<u64>().ok())
-        .or_else(|| parts.as_ref().and_then(|p| p.seq.parse().ok()))
+        .0
+        .or_else(|| parts.as_ref().and_then(|p| parse_u64_ascii(p.seq)))
         .unwrap_or(0);
     let hlc = match parts.as_ref().and_then(|p| p.hlc) {
         Some(hlc) => hlc.to_owned(),
@@ -298,16 +360,22 @@ pub(crate) fn termination_ref(event: &str, data: &str) -> Option<Termination> {
     Some(Termination { event: event.to_owned(), reason, last_event_id })
 }
 
+#[cfg(test)]
 pub(crate) fn termination(sse: &ServerSentEvent) -> Option<Termination> {
     termination_ref(&sse.event, &sse.data)
 }
 
-pub(crate) fn overflow_reason(sse: &ServerSentEvent) -> Option<String> {
-    if sse.event != "overflow" {
+pub(crate) fn overflow_reason_ref(event: &str, data: &str) -> Option<String> {
+    if event != "overflow" {
         return None;
     }
-    let raw: RawTermination<'_> = serde_json::from_str(&sse.data).unwrap_or_default();
-    Some(Some(raw_text(raw.reason)).filter(|r| !r.is_empty()).unwrap_or_else(|| sse.event.clone()))
+    let raw: RawTermination<'_> = serde_json::from_str(data).unwrap_or_default();
+    Some(Some(raw_text(raw.reason)).filter(|r| !r.is_empty()).unwrap_or_else(|| event.to_owned()))
+}
+
+#[cfg(test)]
+pub(crate) fn overflow_reason(sse: &ServerSentEvent) -> Option<String> {
+    overflow_reason_ref(&sse.event, &sse.data)
 }
 
 pub(crate) fn termination_error(term: &Termination, what: &str) -> SdkError {
@@ -375,11 +443,12 @@ fn remember(slot: &mut Option<String>, id: &str) {
     }
 }
 
-fn recycle_data(pool: &mut Vec<String>, mut data: String) {
-    if pool.len() < 64 && data.capacity() <= 65_536 {
-        data.clear();
-        pool.push(data);
-    }
+#[allow(clippy::large_enum_variant)]
+enum QueuedEvent<T> {
+    Change(ChangeEvent<T>, Option<u64>),
+    RememberId(String, Option<u64>),
+    Termination(Termination, Option<u64>),
+    Overflow(String, Option<u64>),
 }
 
 pub struct ChangeSubscription<T> {
@@ -392,8 +461,7 @@ pub struct ChangeSubscription<T> {
     closed: bool,
     body: Option<ResponseBody>,
     parser: SseParser,
-    queue: VecDeque<ServerSentEvent>,
-    free_data: Vec<String>,
+    queue: VecDeque<QueuedEvent<T>>,
     pending_end: Option<SdkError>,
     attempts: u32,
     delay: Duration,
@@ -429,7 +497,6 @@ impl<T: DeserializeOwned> ChangeSubscription<T> {
             body: None,
             parser,
             queue: VecDeque::new(),
-            free_data: Vec::new(),
             pending_end: None,
             attempts: 0,
             delay,
@@ -459,7 +526,6 @@ impl<T: DeserializeOwned> ChangeSubscription<T> {
         self.closed = true;
         self.body = None;
         self.queue.clear();
-        self.free_data.clear();
         self.pending_end = None;
         self.resync = None;
     }
@@ -569,33 +635,44 @@ impl<T: DeserializeOwned> ChangeSubscription<T> {
 
     pub async fn next(&mut self) -> Option<SubscriptionEvent<T>> {
         loop {
-            while let Some(sse) = self.queue.pop_front() {
-                if let Some(retry) = sse.retry {
-                    self.delay = Duration::from_millis(retry);
-                }
-                let step = if let Some(term) = termination(&sse) {
-                    recycle_data(&mut self.free_data, sse.data);
-                    self.terminated(term).await
-                } else if let Some(reason) = overflow_reason(&sse) {
-                    recycle_data(&mut self.free_data, sse.data);
-                    self.overflow(reason).await
-                } else {
-                    let ServerSentEvent { id, event, data, .. } = sse;
-                    if let Some(id) = id.as_deref().filter(|id| !id.is_empty()) {
-                        remember(&mut self.last_event_id, id);
+            while let Some(item) = self.queue.pop_front() {
+                let step = match item {
+                    QueuedEvent::Termination(term, retry) => {
+                        if let Some(retry) = retry {
+                            self.delay = Duration::from_millis(retry);
+                        }
+                        self.terminated(term).await
                     }
-                    let change = decode_change::<T, _>(&data, move || (event, id), self.last_event_id.as_deref());
-                    recycle_data(&mut self.free_data, data);
-                    let Some(change) = change else {
+                    QueuedEvent::Overflow(reason, retry) => {
+                        if let Some(retry) = retry {
+                            self.delay = Duration::from_millis(retry);
+                        }
+                        self.overflow(reason).await
+                    }
+                    QueuedEvent::RememberId(id, retry) => {
+                        if let Some(retry) = retry {
+                            self.delay = Duration::from_millis(retry);
+                        }
+                        if !id.is_empty() {
+                            remember(&mut self.last_event_id, &id);
+                        }
                         continue;
-                    };
-                    self.reauthed = false;
-                    self.overflowed = false;
-                    self.applied = true;
-                    if self.oversized {
-                        self.error = None;
                     }
-                    Step::Deliver(SubscriptionEvent::Change(change))
+                    QueuedEvent::Change(change, retry) => {
+                        if let Some(retry) = retry {
+                            self.delay = Duration::from_millis(retry);
+                        }
+                        if !change.event_id.is_empty() {
+                            remember(&mut self.last_event_id, &change.event_id);
+                        }
+                        self.reauthed = false;
+                        self.overflowed = false;
+                        self.applied = true;
+                        if self.oversized {
+                            self.error = None;
+                        }
+                        Step::Deliver(SubscriptionEvent::Change(change))
+                    }
                 };
                 match step {
                     Step::Deliver(event) => return Some(event),
@@ -656,17 +733,19 @@ impl<T: DeserializeOwned> ChangeSubscription<T> {
             },
         };
         let queue = &mut self.queue;
-        let free_data = &mut self.free_data;
+        let fallback_id = self.last_event_id.as_deref();
         let push_event = |sse: crate::sse::EventRef<'_>| {
-            let mut data = free_data.pop().unwrap_or_default();
-            data.clear();
-            data.push_str(sse.data);
-            queue.push_back(ServerSentEvent {
-                id: sse.id.map(str::to_owned),
-                event: sse.event.to_owned(),
-                data,
-                retry: sse.retry,
-            });
+            if let Some(term) = termination_ref(sse.event, sse.data) {
+                queue.push_back(QueuedEvent::Termination(term, sse.retry));
+            } else if let Some(reason) = overflow_reason_ref(sse.event, sse.data) {
+                queue.push_back(QueuedEvent::Overflow(reason, sse.retry));
+            } else if let Some(change) = decode_change::<T, _>(sse.data, || (sse.event.to_owned(), sse.id.map(str::to_owned)), fallback_id) {
+                queue.push_back(QueuedEvent::Change(change, sse.retry));
+            } else if let Some(id) = sse.id.filter(|id| !id.is_empty()) {
+                queue.push_back(QueuedEvent::RememberId(id.to_owned(), sse.retry));
+            } else if sse.retry.is_some() {
+                queue.push_back(QueuedEvent::RememberId(String::new(), sse.retry));
+            }
         };
         match next {
             Some(Ok(chunk)) => {

@@ -6,9 +6,10 @@ import (
 )
 
 type ListAuditLogsOptions struct {
-	Limit  *int
-	Cursor string
-	Action string
+	Limit        *int
+	Cursor       string
+	Action       string
+	ActionPrefix string
 }
 
 func (p *ProjectsClient) ListMembers(ctx context.Context, projectID string) (*ProjectMembersResponse, error) {
@@ -20,6 +21,9 @@ func (p *ProjectsClient) ListMembers(ctx context.Context, projectID string) (*Pr
 }
 
 func (p *ProjectsClient) InviteMember(ctx context.Context, projectID, email string, role AssignableProjectRole) (*CreatedProjectInviteResponse, error) {
+	if role == ProjectRoleOwner {
+		return nil, validationError("owner role cannot be assigned via invite.")
+	}
 	path, err := pathOf("projects", projectID, "members", "invite")
 	if err != nil {
 		return nil, err
@@ -47,6 +51,9 @@ func (p *ProjectsClient) PreviewRemoveMember(ctx context.Context, projectID, use
 }
 
 func (p *ProjectsClient) UpdateMemberRole(ctx context.Context, projectID, userID string, role AssignableProjectRole) (*ProjectMemberRoleResponse, error) {
+	if role == ProjectRoleOwner {
+		return nil, validationError("owner role cannot be assigned via role update.")
+	}
 	path, err := pathOf("projects", projectID, "members", userID)
 	if err != nil {
 		return nil, err
@@ -86,6 +93,7 @@ func (p *ProjectsClient) ListAuditLogs(ctx context.Context, projectID string, op
 		q.addInt("limit", opts.Limit)
 		q.add("cursor", opts.Cursor)
 		q.add("action", opts.Action)
+		q.add("actionPrefix", opts.ActionPrefix)
 		c.query = &q
 	}
 	return fetchPage[AuditLogEntry](ctx, p.t, c, "items")

@@ -6,7 +6,6 @@ import (
 	"errors"
 	"io"
 	"iter"
-	"math"
 	"net/http"
 	"strconv"
 	"strings"
@@ -35,6 +34,7 @@ type SubscribeOptions struct {
 	Headers              http.Header
 	Resync               *bool
 	MaxEventBytes        int
+	OnOpen               func()
 }
 
 type CollectionSubscription[T any] struct {
@@ -54,6 +54,9 @@ type CollectionSubscription[T any] struct {
 	reauthed    bool
 	tooLarge    bool
 	maxEvent    int
+	onOpen      func()
+	ready       chan struct{}
+	readyOnce   sync.Once
 	resynced    *CollectionChangeEvent[T]
 	started     atomic.Bool
 	mu          sync.Mutex
@@ -61,6 +64,7 @@ type CollectionSubscription[T any] struct {
 	closed      bool
 	lastEventID string
 	err         *SdkError
+	decodeErr   error
 }
 
 type rtAction int
@@ -91,11 +95,13 @@ func subscribeTo[T any](ctx context.Context, t *transport, path string, opts *Su
 		idle:        DefaultIdleTimeout,
 		delay:       rtDefaultReconnectDelay,
 		maxEvent:    DefaultMaxEventBytes,
+		ready:       make(chan struct{}),
 	}
 	if opts == nil {
 		return s, nil
 	}
 	s.lastEventID = opts.LastEventID
+	s.onOpen = opts.OnOpen
 	if opts.MaxEventBytes != 0 {
 		s.maxEvent = opts.MaxEventBytes
 	}
@@ -149,6 +155,28 @@ func rtJoinEvents(events []ChangeEventType) string {
 		b.WriteString(string(e))
 	}
 	return b.String()
+}
+
+func (s *CollectionSubscription[T]) Ready() <-chan struct{} {
+	return s.ready
+}
+
+func (s *CollectionSubscription[T]) DeserializationError() error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.decodeErr
+}
+
+func (s *CollectionSubscription[T]) markReady() {
+	s.readyOnce.Do(func() {
+		close(s.ready)
+	})
+}
+
+func (s *CollectionSubscription[T]) setDecodeErr(err error) {
+	s.mu.Lock()
+	s.decodeErr = err
+	s.mu.Unlock()
 }
 
 func (s *CollectionSubscription[T]) LastEventID() string {
@@ -245,10 +273,29 @@ func (s *CollectionSubscription[T]) run(ctx context.Context, yield func(Collecti
 	return true
 }
 
+func withSingleAttempt(ctx context.Context) context.Context {
+	var opts RequestOptions
+	if existing := requestOptionsFrom(ctx); existing != nil {
+		opts = *existing
+	}
+	opts.MaxAttempts = 1
+	return WithRequestOptions(ctx, opts)
+}
+
+func isValidHeaderValue(v string) bool {
+	for i := 0; i < len(v); i++ {
+		c := v[i]
+		if c == '\r' || c == '\n' || c == 0 {
+			return false
+		}
+	}
+	return true
+}
+
 func (s *CollectionSubscription[T]) open(ctx context.Context) (*http.Response, error) {
-	c := call{method: http.MethodGet, path: s.path, accept: rtAcceptEventStream, headers: s.headers}
+	c := call{method: http.MethodGet, path: s.path, accept: rtAcceptEventStream, headers: s.headers, maxAttempts: 1}
 	last := s.LastEventID()
-	resume := s.resumable && last != ""
+	resume := s.resumable && last != "" && isValidHeaderValue(last)
 	if resume {
 		h := make(http.Header, len(s.headers)+1)
 		for name, values := range s.headers {
@@ -265,7 +312,7 @@ func (s *CollectionSubscription[T]) open(ctx context.Context) (*http.Response, e
 	q.add("documentId", s.documentID)
 	q.add("maxEventBytes", strconv.Itoa(s.maxEvent))
 	c.query = &q
-	return s.t.stream(ctx, &c)
+	return s.t.stream(withSingleAttempt(ctx), &c)
 }
 
 func (s *CollectionSubscription[T]) attempt(ctx context.Context, parser *sseParser, delay *time.Duration, attempts *int, yield func(CollectionChangeEvent[T], error) bool) (rtAction, time.Duration) {
@@ -294,8 +341,20 @@ func (s *CollectionSubscription[T]) attempt(ctx context.Context, parser *ssePars
 		s.setErr(nil)
 		*attempts = 0
 	}
+	s.markReady()
+	if s.onOpen != nil {
+		s.onOpen()
+	}
 	if change := s.resynced; change != nil {
+		if ctx.Err() != nil {
+			return rtBreak, 0
+		}
 		s.resynced = nil
+		if s.tooLarge {
+			s.tooLarge = false
+			s.setErr(nil)
+			*attempts = 0
+		}
 		if !yield(*change, nil) {
 			return rtStopped, 0
 		}
@@ -335,6 +394,9 @@ func (s *CollectionSubscription[T]) attempt(ctx context.Context, parser *ssePars
 		change, ok, docErr := toChangeEventData[T](ev, parser.eventData(&ev), lastID, &strings)
 		if !ok {
 			return true
+		}
+		if docErr != nil {
+			s.setDecodeErr(docErr)
 		}
 		if change.EventType == EventOverflow {
 			if !s.resync || !s.reconnect || s.maxAttempts == 0 {
@@ -385,7 +447,7 @@ func (s *CollectionSubscription[T]) attempt(ctx context.Context, parser *ssePars
 		s.setErr(drop)
 		if drop != nil && drop.Status == http.StatusUnauthorized && !s.reauthed && s.t.refreshToken(ctx) {
 			s.reauthed = true
-			return rtRetry, 0
+			return rtRetry, streamBackoff(0, *delay, rtMaxBackoff)
 		}
 		return rtBreak, 0
 	}
@@ -514,81 +576,6 @@ func rtDecodeObject(data []byte, v any) (bool, error) {
 	return true, err
 }
 
-type parsedEventID struct {
-	NodeID       string
-	RestoreEpoch int64
-	Seq          string
-	HLC          string
-}
-
-func parseEventID(eventID string) (parsedEventID, bool) {
-	text := eventID
-	if n := len(text); n == 0 || text[0] <= ' ' || text[0] >= 0x7f || text[n-1] <= ' ' || text[n-1] >= 0x7f {
-		text = strings.TrimFunc(eventID, rtIsJSSpace)
-	}
-	c3 := strings.LastIndexByte(text, ':')
-	if c3 < 0 {
-		if !rtDigits(text) {
-			return parsedEventID{}, false
-		}
-		return parsedEventID{Seq: text}, true
-	}
-	c2 := strings.LastIndexByte(text[:c3], ':')
-	if c2 < 0 {
-		seq, hlc := text[:c3], text[c3+1:]
-		if !rtDigits(seq) || !rtDigits(hlc) {
-			return parsedEventID{}, false
-		}
-		return parsedEventID{Seq: seq, HLC: hlc}, true
-	}
-	c1 := strings.LastIndexByte(text[:c2], ':')
-	if c1 < 0 {
-		return parsedEventID{}, false
-	}
-	nodeID, epoch, seq, hlc := text[:c1], text[c1+1:c2], text[c2+1:c3], text[c3+1:]
-	if nodeID == "" || !rtDigits(epoch) || !rtDigits(seq) || !rtDigits(hlc) {
-		return parsedEventID{}, false
-	}
-	return parsedEventID{NodeID: nodeID, RestoreEpoch: rtParseInt(epoch), Seq: seq, HLC: hlc}, true
-}
-
-func rtIsJSSpace(r rune) bool {
-	switch r {
-	case ' ', '\t', '\n', '\v', '\f', '\r':
-		return true
-	}
-	return r > 0x7f && isUnicodeSpace(r)
-}
-
-func rtDigits(s string) bool {
-	if s == "" {
-		return false
-	}
-	for i := 0; i < len(s); i++ {
-		if s[i] < '0' || s[i] > '9' {
-			return false
-		}
-	}
-	return true
-}
-
-func rtParseInt(s string) int64 {
-	if n, err := strconv.ParseInt(s, 10, 64); err == nil {
-		return n
-	}
-	f, err := strconv.ParseFloat(s, 64)
-	if err != nil || math.IsNaN(f) {
-		return 0
-	}
-	if f >= math.MaxInt64 {
-		return math.MaxInt64
-	}
-	if f <= math.MinInt64 {
-		return math.MinInt64
-	}
-	return int64(f)
-}
-
 type rtWireEvent[T any] struct {
 	EventType   string          `json:"eventType"`
 	LastEventID string          `json:"lastEventId"`
@@ -672,93 +659,4 @@ func toChangeEventData[T any](ev sseEvent, data []byte, fallbackID string, cache
 		change.OverflowReason = w.Reason
 	}
 	return change, true, docErr
-}
-
-func rtExactHLC(data []byte, raw json.RawMessage) string {
-	if hlc, ok := rtTopLevelHLC(data); ok {
-		return hlc
-	}
-	if len(raw) == 0 {
-		return "0"
-	}
-	switch raw[0] {
-	case 'n':
-		return "0"
-	case '"':
-		return rawString(raw)
-	case '{', '[':
-		return ""
-	}
-	return string(raw)
-}
-
-func rtTopLevelHLC(data []byte) (string, bool) {
-	depth := 0
-	for i := 0; i < len(data); {
-		switch data[i] {
-		case '"':
-			end := rtSkipString(data, i)
-			if end < 0 {
-				return "", false
-			}
-			if depth == 1 && end-i == 5 && data[i+1] == 'h' && data[i+2] == 'l' && data[i+3] == 'c' {
-				colon := rtSkipSpace(data, end)
-				if colon < len(data) && data[colon] == ':' {
-					return rtHLCValue(data, rtSkipSpace(data, colon+1))
-				}
-			}
-			i = end
-			continue
-		case '{', '[':
-			depth++
-		case '}', ']':
-			depth--
-		}
-		i++
-	}
-	return "", false
-}
-
-func rtSkipString(data []byte, from int) int {
-	for i := from + 1; i < len(data); i++ {
-		switch data[i] {
-		case '\\':
-			i++
-		case '"':
-			return i + 1
-		}
-	}
-	return -1
-}
-
-func rtHLCValue(data []byte, at int) (string, bool) {
-	quoted := at < len(data) && data[at] == '"'
-	start := at
-	if quoted {
-		start++
-	}
-	end := rtDigitsEnd(data, start)
-	if end == start || (quoted && (end >= len(data) || data[end] != '"')) {
-		return "", false
-	}
-	return string(data[start:end]), true
-}
-
-func rtSkipSpace(data []byte, i int) int {
-	for i < len(data) {
-		switch data[i] {
-		case ' ', '\t', '\n', '\r':
-			i++
-			continue
-		}
-		break
-	}
-	return i
-}
-
-func rtDigitsEnd(data []byte, i int) int {
-	for i < len(data) && data[i] >= '0' && data[i] <= '9' {
-		i++
-	}
-	return i
 }

@@ -2,6 +2,7 @@ package terrascale
 
 import (
 	"context"
+	"errors"
 	"net/http"
 	"sync"
 )
@@ -98,6 +99,9 @@ func (s *tokenSource) ask(ctx context.Context, refresh bool) (token string, err 
 	if cause != nil {
 		return "", tokenUnavailable(cause)
 	}
+	if token != "" && !validHeaderCredential(token) {
+		return "", tokenUnavailable(errors.New("token contains invalid header characters"))
+	}
 	return token, nil
 }
 
@@ -136,9 +140,15 @@ func (t *transport) bearer(ctx context.Context) (bearer, *SdkError) {
 		if cred == nil {
 			return bearer{}, emptyTokenError()
 		}
+		if cred.err != nil {
+			return bearer{}, cred.err
+		}
 		return bearer{header: cred.header, raw: cred.raw}, nil
 	}
 	if cred != nil {
+		if cred.err != nil {
+			return bearer{}, cred.err
+		}
 		return bearer{header: cred.header, raw: cred.raw}, nil
 	}
 	if t.source != nil {
@@ -152,6 +162,9 @@ func (t *transport) bearer(ctx context.Context) (bearer, *SdkError) {
 		return bearer{header: []string{"Bearer " + token}, raw: token, provided: true}, nil
 	}
 	if t.apiKey != nil {
+		if t.apiKey.err != nil {
+			return bearer{}, t.apiKey.err
+		}
 		return bearer{header: t.apiKey.header, raw: t.apiKey.raw}, nil
 	}
 	return bearer{}, nil

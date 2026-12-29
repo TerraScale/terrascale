@@ -34,7 +34,8 @@ function digitsOnly(text: string, start: number, end: number): boolean {
 export class SseParser {
   readonly #decoder = new TextDecoder('utf-8', { ignoreBOM: true });
   readonly #maxLength: number;
-  #pending: string[] = [];
+  #pendingStr = '';
+  #pendingParts: string[] | null = null;
   #pendingLength = 0;
   #started = false;
   #pendingCr = false;
@@ -44,7 +45,6 @@ export class SseParser {
   readonly #names: string[] = [];
   #hasData = false;
   #dataFirst = '';
-  #dataLines: string[] | null = null;
   #dataLength = 0;
   #retry: number | undefined;
 
@@ -68,10 +68,21 @@ export class SseParser {
     return events;
   }
 
+  pushInto(chunk: Uint8Array | string, events: ServerSentEvent[]): void {
+    if (!this.#overflowed) {
+      this.#feed(typeof chunk === 'string' ? chunk : this.#decoder.decode(chunk, STREAM), events);
+    }
+  }
+
   flush(): ServerSentEvent[] {
     const events: ServerSentEvent[] = [];
+    this.flushInto(events);
+    return events;
+  }
+
+  flushInto(events: ServerSentEvent[]): void {
     if (this.#overflowed) {
-      return events;
+      return;
     }
     this.#feed(this.#decoder.decode(), events);
     if (this.#pendingLength > 0) {
@@ -79,24 +90,32 @@ export class SseParser {
       this.#line(rest, 0, rest.length, events);
     }
     this.#pendingCr = false;
-    return events;
   }
 
   #takePending(tail: string): string {
-    const pending = this.#pending;
-    const line = pending.length === 1 ? pending[0] + tail : pending.join('') + tail;
-    this.#pending = [];
+    const parts = this.#pendingParts;
+    let line: string;
+    if (parts === null) {
+      line = tail.length === 0 ? this.#pendingStr : this.#pendingStr + tail;
+    } else {
+      if (tail.length > 0) {
+        parts.push(tail);
+      }
+      line = parts.join('');
+      this.#pendingParts = null;
+    }
+    this.#pendingStr = '';
     this.#pendingLength = 0;
     return line;
   }
 
   #overflow(): void {
     this.#overflowed = true;
-    this.#pending = [];
+    this.#pendingStr = '';
+    this.#pendingParts = null;
     this.#pendingLength = 0;
     this.#hasData = false;
     this.#dataFirst = '';
-    this.#dataLines = null;
     this.#dataLength = 0;
   }
 
@@ -110,107 +129,191 @@ export class SseParser {
       this.#started = true;
       if (input.charCodeAt(0) === 0xfeff) {
         lineStart = 1;
+        if (lineStart === length) {
+          return;
+        }
       }
     }
     if (this.#pendingCr) {
       this.#pendingCr = false;
       if (input.charCodeAt(lineStart) === LF) {
         lineStart++;
-      }
-    }
-    let lf = input.indexOf('\n', lineStart);
-    let cr = input.indexOf('\r', lineStart);
-    while (lf !== -1 || cr !== -1) {
-      let end: number;
-      let next: number;
-      if (cr === -1 || (lf !== -1 && lf < cr)) {
-        end = lf;
-        next = lf + 1;
-      } else {
-        end = cr;
-        next = cr + 1;
-        if (next === length) {
-          this.#pendingCr = true;
-        } else if (input.charCodeAt(next) === LF) {
-          next++;
-        }
-      }
-      if (this.#pendingLength > 0) {
-        if (this.#pendingLength + (end - lineStart) > this.#maxLength) {
-          this.#overflow();
+        if (lineStart === length) {
           return;
         }
-        const line = this.#takePending(input.slice(lineStart, end));
-        this.#line(line, 0, line.length, events);
-      } else if (end - lineStart > this.#maxLength) {
-        this.#overflow();
-        return;
-      } else {
-        this.#line(input, lineStart, end, events);
       }
-      if (this.#overflowed) {
-        return;
+    }
+    const maxLength = this.#maxLength;
+    let cr = input.indexOf('\r', lineStart);
+    if (cr === -1) {
+      let lf = input.indexOf('\n', lineStart);
+      while (lf !== -1) {
+        if (this.#pendingLength > 0) {
+          if (this.#pendingLength + (lf - lineStart) > maxLength) {
+            this.#overflow();
+            return;
+          }
+          const line = this.#takePending(input.slice(lineStart, lf));
+          this.#line(line, 0, line.length, events);
+        } else if (lf === lineStart) {
+          if (this.#hasData) {
+            this.#dispatch(events);
+          } else {
+            this.#dataLength = 0;
+            this.#event = undefined;
+          }
+        } else if (lf - lineStart > maxLength) {
+          this.#overflow();
+          return;
+        } else {
+          this.#line(input, lineStart, lf, events);
+        }
+        if (this.#overflowed) {
+          return;
+        }
+        lineStart = lf + 1;
+        lf = input.indexOf('\n', lineStart);
       }
-      lineStart = next;
-      if (lf !== -1 && lf < next) {
-        lf = input.indexOf('\n', next);
-      }
-      if (cr !== -1 && cr < next) {
-        cr = input.indexOf('\r', next);
+    } else {
+      let lf = input.indexOf('\n', lineStart);
+      while (lf !== -1 || cr !== -1) {
+        let end: number;
+        let next: number;
+        if (cr === -1 || (lf !== -1 && lf < cr)) {
+          end = lf;
+          next = lf + 1;
+        } else {
+          end = cr;
+          next = cr + 1;
+          if (next === length) {
+            this.#pendingCr = true;
+          } else if (input.charCodeAt(next) === LF) {
+            next++;
+          }
+        }
+        if (this.#pendingLength > 0) {
+          if (this.#pendingLength + (end - lineStart) > maxLength) {
+            this.#overflow();
+            return;
+          }
+          const line = this.#takePending(input.slice(lineStart, end));
+          this.#line(line, 0, line.length, events);
+        } else if (end === lineStart) {
+          if (this.#hasData) {
+            this.#dispatch(events);
+          } else {
+            this.#dataLength = 0;
+            this.#event = undefined;
+          }
+        } else if (end - lineStart > maxLength) {
+          this.#overflow();
+          return;
+        } else {
+          this.#line(input, lineStart, end, events);
+        }
+        if (this.#overflowed) {
+          return;
+        }
+        lineStart = next;
+        if (lf !== -1 && lf < next) {
+          lf = input.indexOf('\n', next);
+        }
+        if (cr !== -1 && cr < next) {
+          cr = input.indexOf('\r', next);
+        }
       }
     }
     if (lineStart < length) {
       const piece = lineStart === 0 ? input : input.slice(lineStart);
-      this.#pendingLength += piece.length;
-      if (this.#pendingLength > this.#maxLength) {
+      const nextLength = this.#pendingLength + piece.length;
+      if (nextLength > maxLength) {
         this.#overflow();
         return;
       }
-      this.#pending.push(piece);
+      if (this.#pendingLength === 0) {
+        this.#pendingStr = piece;
+      } else if (this.#pendingParts === null) {
+        this.#pendingParts = [this.#pendingStr, piece];
+        this.#pendingStr = '';
+      } else {
+        this.#pendingParts.push(piece);
+      }
+      this.#pendingLength = nextLength;
     }
   }
 
   #line(buffer: string, start: number, end: number, events: ServerSentEvent[]): void {
-    if (start === end) {
-      this.#dispatch(events);
-      return;
-    }
-    const first = buffer.charCodeAt(start);
-    if (first === COLON) {
-      return;
-    }
-    if (first === 100) {
-      if (
-        end - start >= 4 &&
-        buffer.charCodeAt(start + 1) === 97 &&
-        buffer.charCodeAt(start + 2) === 116 &&
-        buffer.charCodeAt(start + 3) === 97 &&
-        (end === start + 4 || buffer.charCodeAt(start + 4) === COLON)
-      ) {
-        this.#appendData(buffer.slice(valueStart(buffer, start + 4, end), end));
+    const len = end - start;
+    if (len === 0) {
+      if (this.#hasData) {
+        this.#dispatch(events);
+      } else {
+        this.#dataLength = 0;
+        this.#event = undefined;
       }
       return;
     }
-    if (first === 105) {
-      if (end - start >= 2 && buffer.charCodeAt(start + 1) === 100 && (end === start + 2 || buffer.charCodeAt(start + 2) === COLON)) {
-        const value = buffer.slice(valueStart(buffer, start + 2, end), end);
-        if (value.indexOf('\0') === -1) {
-          this.#id = value;
+    const first = buffer.charCodeAt(start);
+    if (first === 100) {
+      if (
+        len >= 4 &&
+        buffer.charCodeAt(start + 1) === 97 &&
+        buffer.charCodeAt(start + 2) === 116 &&
+        buffer.charCodeAt(start + 3) === 97
+      ) {
+        if (len === 4) {
+          this.#appendData('');
+        } else if (buffer.charCodeAt(start + 4) === COLON) {
+          const after = start + 5;
+          const from = after < end && buffer.charCodeAt(after) === SPACE ? after + 1 : after;
+          this.#appendData(buffer.slice(from, end));
         }
       }
       return;
     }
-    if (end - start < 5 || (end !== start + 5 && buffer.charCodeAt(start + 5) !== COLON)) {
-      return;
-    }
-    if (first === 101) {
-      if (buffer.startsWith('event', start)) {
-        this.#event = this.#eventName(buffer, valueStart(buffer, start + 5, end), end);
+    if (first === 105) {
+      if (len >= 2 && buffer.charCodeAt(start + 1) === 100) {
+        if (len === 2) {
+          this.#id = '';
+        } else if (buffer.charCodeAt(start + 2) === COLON) {
+          const after = start + 3;
+          const from = after < end && buffer.charCodeAt(after) === SPACE ? after + 1 : after;
+          const value = buffer.slice(from, end);
+          if (value.indexOf('\0') === -1) {
+            this.#id = value;
+          }
+        }
       }
       return;
     }
-    if (first === 114 && buffer.startsWith('retry', start)) {
-      const from = valueStart(buffer, start + 5, end);
+    if (first === COLON) {
+      return;
+    }
+    if (len < 5 || (len !== 5 && buffer.charCodeAt(start + 5) !== COLON)) {
+      return;
+    }
+    if (first === 101) {
+      if (
+        buffer.charCodeAt(start + 1) === 118 &&
+        buffer.charCodeAt(start + 2) === 101 &&
+        buffer.charCodeAt(start + 3) === 110 &&
+        buffer.charCodeAt(start + 4) === 116
+      ) {
+        const after = start + 6;
+        const from = len === 5 ? end : after < end && buffer.charCodeAt(after) === SPACE ? after + 1 : after;
+        this.#event = this.#eventName(buffer, from, end);
+      }
+      return;
+    }
+    if (
+      first === 114 &&
+      buffer.charCodeAt(start + 1) === 101 &&
+      buffer.charCodeAt(start + 2) === 116 &&
+      buffer.charCodeAt(start + 3) === 114 &&
+      buffer.charCodeAt(start + 4) === 121
+    ) {
+      const after = start + 6;
+      const from = len === 5 ? end : after < end && buffer.charCodeAt(after) === SPACE ? after + 1 : after;
       if (digitsOnly(buffer, from, end)) {
         this.#retry = Number(buffer.slice(from, end));
       }
@@ -234,45 +337,33 @@ export class SseParser {
   }
 
   #appendData(value: string): void {
-    this.#dataLength += value.length + 1;
-    if (this.#dataLength > this.#maxLength) {
+    const nextLength = this.#dataLength + value.length + 1;
+    if (nextLength > this.#maxLength) {
       this.#overflow();
       return;
     }
+    this.#dataLength = nextLength;
     if (!this.#hasData) {
       this.#hasData = true;
       this.#dataFirst = value;
-    } else if (this.#dataLines === null) {
-      this.#dataLines = [this.#dataFirst, value];
     } else {
-      this.#dataLines.push(value);
+      this.#dataFirst += '\n' + value;
     }
   }
 
   #dispatch(events: ServerSentEvent[]): void {
-    if (this.#hasData) {
-      const event = this.#event;
-      events.push({
-        id: this.#id,
-        event: event === undefined || event === '' ? 'message' : event,
-        data: this.#dataLines === null ? this.#dataFirst : this.#dataLines.join('\n'),
-        retry: this.#retry,
-      });
-      this.#hasData = false;
-      this.#dataFirst = '';
-      this.#dataLines = null;
-    }
+    const event = this.#event;
+    events.push({
+      id: this.#id,
+      event: event === undefined || event === '' ? 'message' : event,
+      data: this.#dataFirst,
+      retry: this.#retry,
+    });
+    this.#hasData = false;
+    this.#dataFirst = '';
     this.#dataLength = 0;
     this.#event = undefined;
   }
-}
-
-function valueStart(buffer: string, colon: number, end: number): number {
-  if (colon >= end) {
-    return end;
-  }
-  const from = colon + 1;
-  return from < end && buffer.charCodeAt(from) === SPACE ? from + 1 : from;
 }
 
 export interface ParsedEventId {
@@ -321,22 +412,53 @@ export function parseEventId(eventId: string): ParsedEventId | null {
 }
 
 export function eventIdHlc(eventId: string): string | undefined {
-  const text = trimmed(eventId);
-  const last = text.lastIndexOf(':');
-  if (last <= 0) {
+  const length = eventId.length;
+  if (length === 0) {
     return undefined;
   }
-  const middle = text.lastIndexOf(':', last - 1);
-  if (middle === -1) {
-    return digitsOnly(text, 0, last) && digitsOnly(text, last + 1, text.length) ? text.slice(last + 1) : undefined;
+  const firstCode = eventId.charCodeAt(0);
+  const lastCode = eventId.charCodeAt(length - 1);
+  const text = firstCode <= SPACE || lastCode <= SPACE || firstCode >= 0xa0 || lastCode >= 0xa0 ? eventId.trim() : eventId;
+  const end = text.length;
+  let index = end - 1;
+  while (index >= 0) {
+    const code = text.charCodeAt(index);
+    if (code < 48 || code > 57) {
+      break;
+    }
+    index--;
   }
-  const first = middle > 0 ? text.lastIndexOf(':', middle - 1) : -1;
-  if (first <= 0) {
+  const last = index;
+  if (last <= 0 || last === end - 1 || text.charCodeAt(last) !== COLON) {
     return undefined;
   }
-  return digitsOnly(text, first + 1, middle) && digitsOnly(text, middle + 1, last) && digitsOnly(text, last + 1, text.length)
-    ? text.slice(last + 1)
-    : undefined;
+  index = last - 1;
+  while (index >= 0) {
+    const code = text.charCodeAt(index);
+    if (code < 48 || code > 57) {
+      break;
+    }
+    index--;
+  }
+  if (index === -1) {
+    return text.slice(last + 1, end);
+  }
+  const middle = index;
+  if (middle <= 0 || middle === last - 1 || text.charCodeAt(middle) !== COLON) {
+    return undefined;
+  }
+  index = middle - 1;
+  while (index >= 0) {
+    const code = text.charCodeAt(index);
+    if (code < 48 || code > 57) {
+      break;
+    }
+    index--;
+  }
+  if (index <= 0 || index === middle - 1 || text.charCodeAt(index) !== COLON) {
+    return undefined;
+  }
+  return text.slice(last + 1, end);
 }
 
 function skipString(text: string, from: number): number {

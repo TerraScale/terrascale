@@ -1,5 +1,3 @@
-use bytes::{Buf, BytesMut};
-
 const BOM: &[u8; 3] = b"\xEF\xBB\xBF";
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -33,7 +31,7 @@ impl EventRef<'_> {
 #[derive(Debug)]
 pub struct SseParser {
     limit: usize,
-    buffer: BytesMut,
+    buffer: Vec<u8>,
     started: bool,
     pending_cr: bool,
     id: Option<String>,
@@ -54,8 +52,16 @@ fn append_utf8(out: &mut String, bytes: &[u8]) {
 fn assign(slot: &mut Option<String>, value: &[u8]) {
     match slot.as_mut() {
         Some(current) => {
-            current.clear();
-            append_utf8(current, value);
+            if let Ok(text) = std::str::from_utf8(value) {
+                if current == text {
+                    return;
+                }
+                current.clear();
+                current.push_str(text);
+            } else {
+                current.clear();
+                current.push_str(&String::from_utf8_lossy(value));
+            }
         }
         None => {
             let mut created = String::with_capacity(value.len());
@@ -68,37 +74,110 @@ fn assign(slot: &mut Option<String>, value: &[u8]) {
 const LOW: u64 = 0x0101_0101_0101_0101;
 const HIGH: u64 = 0x8080_8080_8080_8080;
 
-fn has_byte(word: u64, byte: u8) -> u64 {
+pub(crate) fn has_byte(word: u64, byte: u8) -> u64 {
     let mixed = word ^ (LOW * u64::from(byte));
     mixed.wrapping_sub(LOW) & !mixed & HIGH
 }
 
 pub(crate) fn find_eol(bytes: &[u8]) -> Option<usize> {
+    find_any2(bytes, b'\n', b'\r')
+}
+
+pub(crate) fn find_any2(bytes: &[u8], a: u8, b: u8) -> Option<usize> {
     let (chunks, remainder) = bytes.as_chunks::<8>();
     let mut offset = 0usize;
     for chunk in chunks {
         let word = u64::from_le_bytes(*chunk);
-        let found = has_byte(word, b'\n') | has_byte(word, b'\r');
+        let found = has_byte(word, a) | has_byte(word, b);
         if found != 0 {
             return Some(offset + (found.trailing_zeros() / 8) as usize);
         }
         offset += 8;
     }
-    remainder.iter().position(|&b| b == b'\n' || b == b'\r').map(|index| offset + index)
+    remainder.iter().position(|&x| x == a || x == b).map(|index| offset + index)
+}
+
+pub(crate) fn find_any3(bytes: &[u8], a: u8, b: u8, c: u8) -> Option<usize> {
+    let (chunks, remainder) = bytes.as_chunks::<8>();
+    let mut offset = 0usize;
+    for chunk in chunks {
+        let word = u64::from_le_bytes(*chunk);
+        let found = has_byte(word, a) | has_byte(word, b) | has_byte(word, c);
+        if found != 0 {
+            return Some(offset + (found.trailing_zeros() / 8) as usize);
+        }
+        offset += 8;
+    }
+    remainder.iter().position(|&x| x == a || x == b || x == c).map(|index| offset + index)
+}
+
+pub(crate) fn scan_delimited_end(bytes: &[u8], start: usize, open: u8, close: u8) -> Option<usize> {
+    if bytes.get(start) != Some(&open) {
+        return None;
+    }
+    let mut i = start + 1;
+    let mut depth = 1usize;
+    let mut in_str = false;
+    while let Some(slice) = bytes.get(i..) {
+        if in_str {
+            let idx = i + find_any2(slice, b'"', b'\\')?;
+            if bytes.get(idx) == Some(&b'\\') {
+                i = idx + 2;
+            } else {
+                in_str = false;
+                i = idx + 1;
+            }
+            continue;
+        }
+        let idx = i + find_any3(slice, b'"', open, close)?;
+        let byte = *bytes.get(idx)?;
+        if byte == b'"' {
+            in_str = true;
+            i = idx + 1;
+        } else if byte == open {
+            depth += 1;
+            i = idx + 1;
+        } else {
+            depth -= 1;
+            if depth == 0 {
+                return Some(idx + 1);
+            }
+            i = idx + 1;
+        }
+    }
+    None
 }
 
 fn parse_retry(value: &[u8]) -> Option<u64> {
-    if value.is_empty() || !value.iter().all(u8::is_ascii_digit) {
+    if value.is_empty() {
         return None;
     }
-    std::str::from_utf8(value).ok()?.parse().ok()
+    let mut acc = 0u64;
+    for &b in value {
+        if !b.is_ascii_digit() {
+            return None;
+        }
+        acc = acc.checked_mul(10)?.checked_add(u64::from(b - b'0'))?;
+    }
+    Some(acc)
+}
+
+struct Borrowed<'a> {
+    event: Option<&'a str>,
+    data: Option<&'a str>,
+}
+
+impl<'a> Borrowed<'a> {
+    fn new() -> Self {
+        Self { event: None, data: None }
+    }
 }
 
 impl SseParser {
     pub fn with_limit(limit: usize) -> Self {
         Self {
             limit,
-            buffer: BytesMut::new(),
+            buffer: Vec::new(),
             started: false,
             pending_cr: false,
             id: None,
@@ -157,7 +236,7 @@ impl SseParser {
                 }
                 self.started = true;
                 if self.buffer.starts_with(BOM) {
-                    self.buffer.advance(BOM.len());
+                    self.buffer.drain(..BOM.len());
                 } else {
                     self.scan_buffer(&mut on_event);
                     if self.overflowed {
@@ -199,7 +278,7 @@ impl SseParser {
                     let head = input.get(..offset).unwrap_or_default();
                     let mut line_buf = std::mem::take(&mut self.buffer);
                     line_buf.extend_from_slice(head);
-                    self.line(&line_buf, &mut on_event);
+                    self.line_owned(&line_buf, &mut on_event);
                     line_buf.clear();
                     if self.overflowed {
                         return;
@@ -209,6 +288,7 @@ impl SseParser {
                 }
             }
         }
+        let mut borrowed = Borrowed::new();
         let length = input.len();
         let mut start = 0;
         while let Some(offset) = input.get(start..).and_then(find_eol) {
@@ -221,12 +301,14 @@ impl SseParser {
                     next += 1;
                 }
             }
-            self.line(input.get(start..end).unwrap_or_default(), &mut on_event);
+            let slice = input.get(start..end).unwrap_or_default();
+            self.line_borrowed(slice, &mut borrowed, &mut on_event);
             if self.overflowed {
                 return;
             }
             start = next;
         }
+        self.spill_borrowed(borrowed);
         if start < length {
             let rem = input.get(start..).unwrap_or_default();
             if rem.len().saturating_add(self.data.len()) > self.limit {
@@ -234,6 +316,17 @@ impl SseParser {
                 return;
             }
             self.buffer.extend_from_slice(rem);
+        }
+    }
+
+    fn spill_borrowed(&mut self, borrowed: Borrowed<'_>) {
+        if let Some(event) = borrowed.event {
+            self.event.clear();
+            self.event.push_str(event);
+        }
+        if let Some(data) = borrowed.data {
+            self.data.clear();
+            self.data.push_str(data);
         }
     }
 
@@ -257,7 +350,7 @@ impl SseParser {
         if !self.started {
             self.started = true;
             if self.buffer.starts_with(BOM) {
-                self.buffer.advance(BOM.len());
+                self.buffer.drain(..BOM.len());
             }
             self.scan_buffer(&mut on_event);
             if self.overflowed {
@@ -265,41 +358,44 @@ impl SseParser {
             }
         }
         if !self.buffer.is_empty() {
-            let rest = self.buffer.split();
-            self.line(&rest, &mut on_event);
+            let mut rest = std::mem::take(&mut self.buffer);
+            self.line_owned(&rest, &mut on_event);
+            rest.clear();
+            self.buffer = rest;
         }
         self.pending_cr = false;
     }
 
     fn scan_buffer<F: FnMut(EventRef<'_>)>(&mut self, on_event: &mut F) {
         let mut buffer = std::mem::take(&mut self.buffer);
-        let bytes = &buffer[..];
-        let length = bytes.len();
+        let length = buffer.len();
         let mut start = 0;
-        while let Some(offset) = bytes.get(start..).and_then(find_eol) {
+        while let Some(offset) = buffer.get(start..).and_then(find_eol) {
             let end = start + offset;
             let mut next = end + 1;
-            if bytes.get(end) == Some(&b'\r') {
+            if buffer.get(end) == Some(&b'\r') {
                 if next == length {
                     self.pending_cr = true;
-                } else if bytes.get(next) == Some(&b'\n') {
+                } else if buffer.get(next) == Some(&b'\n') {
                     next += 1;
                 }
             }
-            self.line(bytes.get(start..end).unwrap_or_default(), on_event);
+            self.line_owned(buffer.get(start..end).unwrap_or_default(), on_event);
             if self.overflowed {
                 return;
             }
             start = next;
         }
-        let consumed = start.min(length);
-        buffer.advance(consumed);
+        if start > 0 {
+            let consumed = start.min(length);
+            buffer.drain(..consumed);
+        }
         self.buffer = buffer;
     }
 
-    fn line<F: FnMut(EventRef<'_>)>(&mut self, line: &[u8], on_event: &mut F) {
+    fn line_owned<F: FnMut(EventRef<'_>)>(&mut self, line: &[u8], on_event: &mut F) {
         let Some(&first) = line.first() else {
-            self.dispatch(on_event);
+            self.dispatch(None, None, on_event);
             return;
         };
         if first == b':' {
@@ -307,6 +403,26 @@ impl SseParser {
         }
         if let Some(value) = line.strip_prefix(b"data:") {
             self.append_data(value.strip_prefix(b" ").unwrap_or(value));
+            return;
+        }
+        if let Some(value) = line.strip_prefix(b"id:") {
+            let value = value.strip_prefix(b" ").unwrap_or(value);
+            if !value.contains(&0) {
+                assign(&mut self.id, value);
+            }
+            return;
+        }
+        if let Some(value) = line.strip_prefix(b"event:") {
+            let value = value.strip_prefix(b" ").unwrap_or(value);
+            self.event.clear();
+            append_utf8(&mut self.event, value);
+            return;
+        }
+        if let Some(value) = line.strip_prefix(b"retry:") {
+            let value = value.strip_prefix(b" ").unwrap_or(value);
+            if let Some(retry) = parse_retry(value) {
+                self.retry = Some(retry);
+            }
             return;
         }
         let colon = line.iter().position(|&b| b == b':');
@@ -323,6 +439,111 @@ impl SseParser {
                 }
             }
             b"event" => {
+                self.event.clear();
+                append_utf8(&mut self.event, value);
+            }
+            b"retry" => {
+                if let Some(retry) = parse_retry(value) {
+                    self.retry = Some(retry);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    fn line_borrowed<'a, F: FnMut(EventRef<'_>)>(&mut self, line: &'a [u8], borrowed: &mut Borrowed<'a>, on_event: &mut F) {
+        let Some(&first) = line.first() else {
+            self.dispatch(borrowed.event.take(), borrowed.data.take(), on_event);
+            return;
+        };
+        if first == b':' {
+            return;
+        }
+        if let Some(value) = line.strip_prefix(b"data:") {
+            let value = value.strip_prefix(b" ").unwrap_or(value);
+            if !self.has_data && borrowed.data.is_none() {
+                if value.len() > self.limit {
+                    self.fail_overflow();
+                    return;
+                }
+                if let Ok(text) = std::str::from_utf8(value) {
+                    self.has_data = true;
+                    borrowed.data = Some(text);
+                    return;
+                }
+            }
+            if let Some(prev) = borrowed.data.take() {
+                let extra = value.len().saturating_add(1);
+                if prev.len().saturating_add(extra) > self.limit {
+                    self.fail_overflow();
+                    return;
+                }
+                self.data.clear();
+                self.data.reserve(prev.len().saturating_add(extra));
+                self.data.push_str(prev);
+                self.data.push('\n');
+                append_utf8(&mut self.data, value);
+                return;
+            }
+            self.append_data(value);
+            return;
+        }
+        if let Some(value) = line.strip_prefix(b"event:") {
+            let value = value.strip_prefix(b" ").unwrap_or(value);
+            if let Ok(text) = std::str::from_utf8(value) {
+                borrowed.event = Some(text);
+                self.event.clear();
+                return;
+            }
+            borrowed.event = None;
+            self.event.clear();
+            append_utf8(&mut self.event, value);
+            return;
+        }
+        if let Some(value) = line.strip_prefix(b"id:") {
+            let value = value.strip_prefix(b" ").unwrap_or(value);
+            if !value.contains(&0) {
+                assign(&mut self.id, value);
+            }
+            return;
+        }
+        if let Some(value) = line.strip_prefix(b"retry:") {
+            let value = value.strip_prefix(b" ").unwrap_or(value);
+            if let Some(retry) = parse_retry(value) {
+                self.retry = Some(retry);
+            }
+            return;
+        }
+        let colon = line.iter().position(|&b| b == b':');
+        let (name, value) = match colon {
+            Some(index) => (line.get(..index).unwrap_or_default(), line.get(index + 1..).unwrap_or_default()),
+            None => (line, &[][..]),
+        };
+        let value = value.strip_prefix(b" ").unwrap_or(value);
+        match name {
+            b"data" => {
+                if let Some(prev) = borrowed.data.take() {
+                    let extra = value.len().saturating_add(1);
+                    if prev.len().saturating_add(extra) > self.limit {
+                        self.fail_overflow();
+                        return;
+                    }
+                    self.data.clear();
+                    self.data.reserve(prev.len().saturating_add(extra));
+                    self.data.push_str(prev);
+                    self.data.push('\n');
+                    append_utf8(&mut self.data, value);
+                } else {
+                    self.append_data(value);
+                }
+            }
+            b"id" => {
+                if !value.contains(&0) {
+                    assign(&mut self.id, value);
+                }
+            }
+            b"event" => {
+                borrowed.event = None;
                 self.event.clear();
                 append_utf8(&mut self.event, value);
             }
@@ -352,18 +573,24 @@ impl SseParser {
         append_utf8(&mut self.data, value);
     }
 
-    fn dispatch<F: FnMut(EventRef<'_>)>(&mut self, on_event: &mut F) {
+    fn dispatch<F: FnMut(EventRef<'_>)>(&mut self, borrowed_event: Option<&str>, borrowed_data: Option<&str>, on_event: &mut F) {
         if self.has_data {
-            let event = if self.event.is_empty() { "message" } else { self.event.as_str() };
+            let raw_event = borrowed_event.unwrap_or(self.event.as_str());
+            let event = if raw_event.is_empty() { "message" } else { raw_event };
+            let data = borrowed_data.unwrap_or(self.data.as_str());
             on_event(EventRef {
                 id: self.id.as_deref(),
                 event,
-                data: self.data.as_str(),
+                data,
                 retry: self.retry,
             });
-            self.data.clear();
+            if borrowed_data.is_none() {
+                self.data.clear();
+            }
             self.has_data = false;
         }
-        self.event.clear();
+        if borrowed_event.is_none() {
+            self.event.clear();
+        }
     }
 }

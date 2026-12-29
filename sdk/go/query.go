@@ -5,13 +5,21 @@ import (
 	"iter"
 	"slices"
 	"strings"
+	"time"
 )
 
 func normalizeSortDirection(d SortDirection) SortDirection {
+	if d == Asc || d == Desc {
+		return d
+	}
+	return normalizeSortDirectionSlow(d)
+}
+
+func normalizeSortDirectionSlow(d SortDirection) SortDirection {
 	switch {
-	case d == "" || d == Asc || strings.EqualFold(string(d), "asc"):
+	case d == "" || strings.EqualFold(string(d), "asc"):
 		return Asc
-	case d == Desc || strings.EqualFold(string(d), "desc"):
+	case strings.EqualFold(string(d), "desc"):
 		return Desc
 	}
 	return d
@@ -20,9 +28,17 @@ func normalizeSortDirection(d SortDirection) SortDirection {
 func ParseSort(input string) SortSpec {
 	text := trimJSSpace(input)
 	if strings.HasPrefix(text, "-") {
-		return SortSpec{Field: text[1:], Direction: Desc}
+		field := text[1:]
+		if trimJSSpace(field) == "" {
+			return SortSpec{}
+		}
+		return SortSpec{Field: field, Direction: Desc}
 	}
-	return SortSpec{Field: strings.TrimPrefix(text, "+"), Direction: Asc}
+	field := strings.TrimPrefix(text, "+")
+	if trimJSSpace(field) == "" {
+		return SortSpec{}
+	}
+	return SortSpec{Field: field, Direction: Asc}
 }
 
 func normalizeSorts(sorts []SortSpec) []SortSpec {
@@ -86,7 +102,9 @@ func cloneInclude(in *IncludeSpec, normalize bool) IncludeSpec {
 		out.Sort = normalizeSorts(in.Sort)
 	} else if in.Sort != nil {
 		out.Sort = make([]SortSpec, len(in.Sort))
-		copy(out.Sort, in.Sort)
+		for i, s := range in.Sort {
+			out.Sort[i] = SortSpec{Field: s.Field, Direction: s.Direction, Expr: cloneExprPtr(s.Expr)}
+		}
 	}
 	if in.Limit != nil {
 		out.Limit = Int(*in.Limit)
@@ -142,6 +160,10 @@ func (l *filterLink) materialize() *FilterNode {
 	return &cur
 }
 
+func isImmutableFilterNode(n *FilterNode) bool {
+	return n.Fields == nil && n.Children == nil && n.RelationFilter == nil && n.Args == nil && isScalarFilterValue(n.Value)
+}
+
 func materializeFlat(links []*filterLink) *FilterNode {
 	n := len(links)
 	if n < 2 || links[n-1].node.Children != nil {
@@ -155,7 +177,12 @@ func materializeFlat(links []*filterLink) *FilterNode {
 	}
 	buf := make([]FilterNode, n+1)
 	for i := range n {
-		buf[i] = cloneFilter(&links[n-1-i].node)
+		src := &links[n-1-i].node
+		if isImmutableFilterNode(src) {
+			buf[i] = *src
+		} else {
+			buf[i] = cloneFilter(src)
+		}
 	}
 	buf[n] = FilterNode{Op: op, Children: buf[:n:n]}
 	return &buf[n]
@@ -171,34 +198,47 @@ func (l *sortLink) slice() []SortSpec {
 	if l == nil {
 		return nil
 	}
-	out := make([]SortSpec, l.n)
+	n := 0
 	for x := l; x != nil; x = x.prev {
-		out[x.n-1] = x.spec
+		n++
+	}
+	out := make([]SortSpec, n)
+	for x := l; x != nil; x = x.prev {
+		n--
+		s := x.spec
+		if s.Direction != Asc && s.Direction != Desc {
+			s.Direction = normalizeSortDirectionSlow(s.Direction)
+		}
+		s.Expr = cloneExprPtr(s.Expr)
+		out[n] = s
 	}
 	return out
 }
 
-type queryExt struct {
-	include []IncludeSpec
-	sel     []string
-	selExpr []SelectExpr
+func pushFilterLink(prev *filterLink, op FilterOp, node FilterNode) filterLink {
+	l := filterLink{prev: prev, op: op, node: cloneFilter(&node), n: 1}
+	if prev != nil {
+		l.n = prev.n + 1
+	}
+	return l
 }
 
-const (
-	queryHasLimit uint8 = 1 << iota
-	queryHasOffset
-	queryHasTotal
-	queryTotal
-)
+func cloneFilterLinkRoot(prev *filterLink, op FilterOp) *filterLink {
+	if prev != nil && prev.prev == nil && prev.node.Op == op && prev.node.Children != nil {
+		first := *prev
+		first.node.Children = slices.Clone(first.node.Children)
+		return &first
+	}
+	return prev
+}
 
-type queryState struct {
-	where  *filterLink
-	sort   *sortLink
-	ext    *queryExt
-	cursor string
-	limit  int
-	offset int
-	flags  uint8
+func pushSortLink(prev *sortLink, spec SortSpec) sortLink {
+	spec.Expr = cloneExprPtr(spec.Expr)
+	l := sortLink{prev: prev, spec: spec, n: 1}
+	if prev != nil {
+		l.n = prev.n + 1
+	}
+	return l
 }
 
 type QueryWatcher[T any] func(ctx context.Context, query *QueryBuilder[T], opts *LiveSessionOptions) (*LiveQuery, error)
@@ -206,19 +246,36 @@ type QueryWatcher[T any] func(ctx context.Context, query *QueryBuilder[T], opts 
 type QueryBuilder[T any] struct {
 	exec  QueryExecutor[T]
 	watch QueryWatcher[T]
+	tape  *queryTape[T]
 	st    queryState
 }
 
 func NewQueryBuilder[T any](exec QueryExecutor[T]) *QueryBuilder[T] {
-	return &QueryBuilder[T]{exec: exec}
+	return NewBoundQueryBuilder(exec, nil)
 }
 
 func NewBoundQueryBuilder[T any](exec QueryExecutor[T], watch QueryWatcher[T]) *QueryBuilder[T] {
-	return &QueryBuilder[T]{exec: exec, watch: watch}
+	t := new(queryTape[T])
+	b := &t.builders[0]
+	b.exec = exec
+	b.watch = watch
+	b.tape = t
+	return b
 }
 
 func (b *QueryBuilder[T]) clone() *QueryBuilder[T] {
 	nb := *b
+	nb.tape = nil
+	nw := b.st.nWhere()
+	ns := b.st.nSort()
+	if nw > 0 && b.tape != nil {
+		nb.st.where = flushTapeWhere(b.tape.where[:nw], b.tape.whereOps[:nw], b.st.where)
+		nb.st.pack &^= uint64(qNWhereMask) << qNWhereShift
+	}
+	if ns > 0 && b.tape != nil {
+		nb.st.sort = flushTapeSort(b.tape.sort[:ns], b.tape.sortDirs[:ns], b.st.sort)
+		nb.st.pack &^= uint64(qNSortMask) << qNSortShift
+	}
 	return &nb
 }
 
@@ -234,17 +291,35 @@ type builderSort[T any] struct {
 
 func (b *QueryBuilder[T]) withWhere(op FilterOp, node FilterNode) *QueryBuilder[T] {
 	prev := b.st.where
-	if prev != nil && prev.prev == nil && prev.node.Op == op && prev.node.Children != nil {
-		first := *prev
-		first.node.Children = slices.Clone(first.node.Children)
-		prev = &first
+	if nw := b.st.nWhere(); nw > 0 && b.tape != nil {
+		prev = flushTapeWhere(b.tape.where[:nw], b.tape.whereOps[:nw], prev)
 	}
-	x := &builderWhere[T]{b: *b, l: filterLink{prev: prev, op: op, node: node, n: 1}}
-	if prev != nil {
-		x.l.n = prev.n + 1
+	if prev == nil && node.Children != nil {
+		node.Children = slices.Clone(node.Children)
 	}
+	x := &builderWhere[T]{b: *b, l: filterLink{prev: prev, op: op, node: node}}
 	x.b.st.where = &x.l
+	x.b.st.pack &^= uint64(qNWhereMask) << qNWhereShift
 	return &x.b
+}
+
+func (b *QueryBuilder[T]) pushLeaf(op uint8, field string, value any) *QueryBuilder[T] {
+	if t := b.tape; t != nil && b.st.where == nil && b.st.sort == nil && b.st.ext == nil {
+		pack := b.st.pack
+		seq := uint32(pack & qSeqMask)
+		nw := uint8((pack >> qNWhereShift) & qNWhereMask)
+		if seq+1 < tapeMaxBuilder && nw < tapeMaxWhere && t.seq.CompareAndSwap(seq, seq+1) {
+			t.where[nw] = qKV{field: field, value: value}
+			t.whereOps[nw] = op
+			nb := &t.builders[seq+1]
+			nb.exec = b.exec
+			nb.watch = b.watch
+			nb.tape = t
+			nb.st.pack = (pack &^ (qSeqMask | (uint64(qNWhereMask) << qNWhereShift))) | uint64(seq+1) | (uint64(nw+1) << qNWhereShift)
+			return nb
+		}
+	}
+	return b.withWhere(OpAnd, qKV{field: field, value: value}.toFilterNode(op))
 }
 
 func (b *QueryBuilder[T]) Where(node FilterNode) *QueryBuilder[T] {
@@ -268,27 +343,51 @@ func (b *QueryBuilder[T]) WhereRelation(name string, where *FilterNode) *QueryBu
 }
 
 func (b *QueryBuilder[T]) WhereEq(field string, value any) *QueryBuilder[T] {
-	return b.withWhere(OpAnd, Eq(field, value))
+	switch value.(type) {
+	case time.Time, *time.Time, []any, []time.Time, []*time.Time, map[string]any, map[string]time.Time:
+		value = toFilterValueSlow(value)
+	}
+	return b.pushLeaf(qOpEq, field, value)
 }
 
 func (b *QueryBuilder[T]) WhereNeq(field string, value any) *QueryBuilder[T] {
-	return b.withWhere(OpAnd, Neq(field, value))
+	switch value.(type) {
+	case time.Time, *time.Time, []any, []time.Time, []*time.Time, map[string]any, map[string]time.Time:
+		value = toFilterValueSlow(value)
+	}
+	return b.pushLeaf(qOpNeq, field, value)
 }
 
 func (b *QueryBuilder[T]) WhereGt(field string, value any) *QueryBuilder[T] {
-	return b.withWhere(OpAnd, Gt(field, value))
+	switch value.(type) {
+	case time.Time, *time.Time, []any, []time.Time, []*time.Time, map[string]any, map[string]time.Time:
+		value = toFilterValueSlow(value)
+	}
+	return b.pushLeaf(qOpGt, field, value)
 }
 
 func (b *QueryBuilder[T]) WhereGte(field string, value any) *QueryBuilder[T] {
-	return b.withWhere(OpAnd, Gte(field, value))
+	switch value.(type) {
+	case time.Time, *time.Time, []any, []time.Time, []*time.Time, map[string]any, map[string]time.Time:
+		value = toFilterValueSlow(value)
+	}
+	return b.pushLeaf(qOpGte, field, value)
 }
 
 func (b *QueryBuilder[T]) WhereLt(field string, value any) *QueryBuilder[T] {
-	return b.withWhere(OpAnd, Lt(field, value))
+	switch value.(type) {
+	case time.Time, *time.Time, []any, []time.Time, []*time.Time, map[string]any, map[string]time.Time:
+		value = toFilterValueSlow(value)
+	}
+	return b.pushLeaf(qOpLt, field, value)
 }
 
 func (b *QueryBuilder[T]) WhereLte(field string, value any) *QueryBuilder[T] {
-	return b.withWhere(OpAnd, Lte(field, value))
+	switch value.(type) {
+	case time.Time, *time.Time, []any, []time.Time, []*time.Time, map[string]any, map[string]time.Time:
+		value = toFilterValueSlow(value)
+	}
+	return b.pushLeaf(qOpLte, field, value)
 }
 
 func (b *QueryBuilder[T]) WhereIn(field string, values ...any) *QueryBuilder[T] {
@@ -299,45 +398,92 @@ func (b *QueryBuilder[T]) WhereNotIn(field string, values ...any) *QueryBuilder[
 	return b.withWhere(OpAnd, NotIn(field, values))
 }
 
+func (b *QueryBuilder[T]) WhereInGroups(fields []string, groups [][]any) *QueryBuilder[T] {
+	return b.withWhere(OpAnd, InGroups(fields, groups))
+}
+
+func (b *QueryBuilder[T]) WhereNotInGroups(fields []string, groups [][]any) *QueryBuilder[T] {
+	return b.withWhere(OpAnd, NotInGroups(fields, groups))
+}
+
+func QueryWhereIn[D, T any](q *QueryBuilder[D], field string, values []T) *QueryBuilder[D] {
+	return q.withWhere(OpAnd, InOf(field, values))
+}
+
+func QueryWhereNotIn[D, T any](q *QueryBuilder[D], field string, values []T) *QueryBuilder[D] {
+	return q.withWhere(OpAnd, NotInOf(field, values))
+}
+
 func (b *QueryBuilder[T]) WhereContains(field, value string) *QueryBuilder[T] {
-	return b.withWhere(OpAnd, Contains(field, value))
+	return b.pushLeaf(qOpContains, field, value)
 }
 
 func (b *QueryBuilder[T]) WhereIContains(field, value string) *QueryBuilder[T] {
-	return b.withWhere(OpAnd, IContains(field, value))
+	return b.pushLeaf(qOpIContains, field, value)
 }
 
 func (b *QueryBuilder[T]) WhereStartsWith(field, value string) *QueryBuilder[T] {
-	return b.withWhere(OpAnd, StartsWith(field, value))
+	return b.pushLeaf(qOpStartsWith, field, value)
 }
 
 func (b *QueryBuilder[T]) WhereEndsWith(field, value string) *QueryBuilder[T] {
-	return b.withWhere(OpAnd, EndsWith(field, value))
+	return b.pushLeaf(qOpEndsWith, field, value)
 }
 
 func (b *QueryBuilder[T]) WhereArrayContains(field string, value any) *QueryBuilder[T] {
-	return b.withWhere(OpAnd, ArrayContains(field, value))
+	switch value.(type) {
+	case time.Time, *time.Time, []any, []time.Time, []*time.Time, map[string]any, map[string]time.Time:
+		value = toFilterValueSlow(value)
+	}
+	return b.pushLeaf(qOpArrayContains, field, value)
 }
 
 func (b *QueryBuilder[T]) WhereExists(field string, present bool) *QueryBuilder[T] {
-	return b.withWhere(OpAnd, Exists(field, present))
+	return b.pushLeaf(qOpExists, field, present)
 }
 
 func (b *QueryBuilder[T]) WhereIsNull(field string) *QueryBuilder[T] {
-	return b.withWhere(OpAnd, IsNull(field))
+	return b.pushLeaf(qOpIsNull, field, nil)
 }
 
 func (b *QueryBuilder[T]) WhereIsNotNull(field string) *QueryBuilder[T] {
-	return b.withWhere(OpAnd, IsNotNull(field))
+	return b.pushLeaf(qOpIsNotNull, field, nil)
 }
 
 func (b *QueryBuilder[T]) Sort(field string, dir SortDirection) *QueryBuilder[T] {
-	x := &builderSort[T]{b: *b, l: sortLink{prev: b.st.sort, spec: SortSpec{Field: field, Direction: normalizeSortDirection(dir)}, n: 1}}
-	if b.st.sort != nil {
-		x.l.n = b.st.sort.n + 1
+	if t := b.tape; t != nil && b.st.sort == nil && b.st.where == nil && b.st.ext == nil && (dir == Asc || dir == Desc) {
+		pack := b.st.pack
+		seq := uint32(pack & qSeqMask)
+		ns := uint8((pack >> qNSortShift) & qNSortMask)
+		if seq+1 < tapeMaxBuilder && ns < tapeMaxSort && t.seq.CompareAndSwap(seq, seq+1) {
+			t.sort[ns] = field
+			if dir == Desc {
+				t.sortDirs[ns] = 1
+			}
+			nb := &t.builders[seq+1]
+			nb.exec = b.exec
+			nb.watch = b.watch
+			nb.tape = t
+			nb.st.pack = (pack &^ (qSeqMask | (uint64(qNSortMask) << qNSortShift))) | uint64(seq+1) | (uint64(ns+1) << qNSortShift)
+			return nb
+		}
 	}
+	prev := b.st.sort
+	if ns := b.st.nSort(); ns > 0 && b.tape != nil {
+		prev = flushTapeSort(b.tape.sort[:ns], b.tape.sortDirs[:ns], prev)
+	}
+	x := &builderSort[T]{b: *b, l: sortLink{prev: prev, spec: SortSpec{Field: field, Direction: dir}}}
 	x.b.st.sort = &x.l
+	x.b.st.pack &^= uint64(qNSortMask) << qNSortShift
 	return &x.b
+}
+
+func (b *QueryBuilder[T]) SortAsc(field string) *QueryBuilder[T] {
+	return b.Sort(field, Asc)
+}
+
+func (b *QueryBuilder[T]) SortDesc(field string) *QueryBuilder[T] {
+	return b.Sort(field, Desc)
 }
 
 func (b *QueryBuilder[T]) extCopy() *queryExt {
@@ -356,6 +502,30 @@ func (b *QueryBuilder[T]) Include(relation string, opts *IncludeOptions) *QueryB
 	return nb
 }
 
+func (b *QueryBuilder[T]) WithInclude(rel string, fn func(*IncludeBuilder) *IncludeBuilder) *QueryBuilder[T] {
+	nb := b.clone()
+	ext := b.extCopy()
+	ext.include = appendOne(ext.include, buildIncludeSpec(rel, fn))
+	nb.st.ext = ext
+	return nb
+}
+
+func (b *QueryBuilder[T]) IncludeRelation(relations ...string) *QueryBuilder[T] {
+	if len(relations) == 0 {
+		return b.clone()
+	}
+	nb := b.clone()
+	ext := b.extCopy()
+	out := make([]IncludeSpec, len(ext.include)+len(relations))
+	copy(out, ext.include)
+	for i, rel := range relations {
+		out[len(ext.include)+i] = IncludeSpec{Relation: rel}
+	}
+	ext.include = out
+	nb.st.ext = ext
+	return nb
+}
+
 func (b *QueryBuilder[T]) Select(fields ...string) *QueryBuilder[T] {
 	nb := b.clone()
 	ext := b.extCopy()
@@ -366,22 +536,46 @@ func (b *QueryBuilder[T]) Select(fields ...string) *QueryBuilder[T] {
 }
 
 func (b *QueryBuilder[T]) Limit(n int) *QueryBuilder[T] {
-	nb := *b
-	nb.st.limit = n
-	nb.st.flags |= queryHasLimit
-	return &nb
+	if t := b.tape; t != nil && b.st.where == nil && b.st.sort == nil && b.st.ext == nil && uint(n) <= qLimitMask {
+		pack := b.st.pack
+		seq := uint32(pack & qSeqMask)
+		if seq+1 < tapeMaxBuilder && t.seq.CompareAndSwap(seq, seq+1) {
+			nb := &t.builders[seq+1]
+			nb.exec = b.exec
+			nb.watch = b.watch
+			nb.tape = t
+			nb.st.pack = (pack &^ (qSeqMask | (uint64(qLimitMask) << qLimitShift))) | uint64(seq+1) | (uint64(queryHasLimit) << qFlagsShift) | (uint64(n) << qLimitShift)
+			return nb
+		}
+	}
+	nb := b.clone()
+	nb.st.setLimit(n)
+	return nb
 }
 
 func (b *QueryBuilder[T]) Offset(n int) *QueryBuilder[T] {
-	nb := *b
-	nb.st.offset = n
-	nb.st.flags |= queryHasOffset
-	return &nb
+	if t := b.tape; t != nil && b.st.where == nil && b.st.sort == nil && b.st.ext == nil && uint(n) <= qOffsetMask {
+		pack := b.st.pack
+		seq := uint32(pack & qSeqMask)
+		if seq+1 < tapeMaxBuilder && t.seq.CompareAndSwap(seq, seq+1) {
+			nb := &t.builders[seq+1]
+			nb.exec = b.exec
+			nb.watch = b.watch
+			nb.tape = t
+			nb.st.pack = (pack &^ (qSeqMask | (uint64(qOffsetMask) << qOffsetShift))) | uint64(seq+1) | (uint64(queryHasOffset) << qFlagsShift) | (uint64(n) << qOffsetShift)
+			return nb
+		}
+	}
+	nb := b.clone()
+	nb.st.setOffset(n)
+	return nb
 }
 
 func (b *QueryBuilder[T]) Cursor(c string) *QueryBuilder[T] {
 	nb := b.clone()
-	nb.st.cursor = c
+	ext := b.extCopy()
+	ext.cursor = c
+	nb.st.ext = ext
 	return nb
 }
 
@@ -391,41 +585,34 @@ func (b *QueryBuilder[T]) IncludeTotal(v bool) *QueryBuilder[T] {
 	return nb
 }
 
-func (st *queryState) setTotal(v bool) {
-	st.flags = st.flags&^queryTotal | queryHasTotal
-	if v {
-		st.flags |= queryTotal
-	}
-}
-
 func (b *QueryBuilder[T]) ToRequest() QueryRequest {
 	st := &b.st
-	req := QueryRequest{Where: st.where.materialize(), Sort: st.sort.slice(), Cursor: st.cursor}
-	if ext := st.ext; ext != nil {
-		if len(ext.include) > 0 {
-			req.Include = make([]IncludeSpec, len(ext.include))
-			for i := range ext.include {
-				req.Include[i] = cloneInclude(&ext.include[i], false)
-			}
-		}
-		if ext.sel != nil {
-			req.Select = make([]string, len(ext.sel))
-			copy(req.Select, ext.sel)
-		}
-		req.SelectExprs = cloneSelectExprs(ext.selExpr)
+	nw := st.nWhere()
+	ns := st.nSort()
+	if t := b.tape; t != nil && st.where == nil && st.sort == nil && st.ext == nil && nw > 0 && nw <= tapeMaxWhere && ns <= tapeMaxSort {
+		return buildTapeRequest(t, st)
 	}
-	switch st.flags & (queryHasLimit | queryHasOffset) {
-	case queryHasLimit | queryHasOffset:
-		pair := new([2]int)
-		pair[0], pair[1] = st.limit, st.offset
-		req.Limit, req.Offset = &pair[0], &pair[1]
-	case queryHasLimit:
-		req.Limit = Int(st.limit)
-	case queryHasOffset:
-		req.Offset = Int(st.offset)
+	var req QueryRequest
+	if t := b.tape; t != nil && (nw > 0 || ns > 0) {
+		where := st.where
+		if nw > 0 {
+			where = flushTapeWhere(t.where[:nw], t.whereOps[:nw], where)
+		}
+		sort := st.sort
+		if ns > 0 {
+			sort = flushTapeSort(t.sort[:ns], t.sortDirs[:ns], sort)
+		}
+		req.Where = where.materialize()
+		req.Sort = sort.slice()
+	} else {
+		req.Where = st.where.materialize()
+		req.Sort = st.sort.slice()
 	}
-	if st.flags&queryHasTotal != 0 {
-		req.IncludeTotal = Bool(st.flags&queryTotal != 0)
+	if st.ext != nil {
+		st.applyExt(&req)
+	}
+	if st.flags() != 0 {
+		st.applyFlags(&req)
 	}
 	return req
 }
@@ -458,8 +645,7 @@ func (b *QueryBuilder[T]) Watch(ctx context.Context, opts *LiveSessionOptions) (
 
 func (b *QueryBuilder[T]) First(ctx context.Context) (*StoredDocument[T], error) {
 	nb := b.clone()
-	nb.st.limit = 1
-	nb.st.flags |= queryHasLimit
+	nb.st.setLimit(1)
 	nb.st.setTotal(false)
 	resp, err := nb.Run(ctx)
 	if err != nil {
@@ -491,12 +677,14 @@ func (b *QueryBuilder[T]) StreamPages(ctx context.Context) iter.Seq2[*QueryRespo
 				return b.runPage(ctx)
 			}
 			nb := b.clone()
-			nb.st.cursor = cursor
-			nb.st.offset = 0
-			nb.st.flags &^= queryHasOffset
+			ext := nb.extCopy()
+			ext.cursor = cursor
+			nb.st.ext = ext
+			nb.st.clearOffset()
+			nb.st.setTotal(false)
 			return nb.runPage(ctx)
 		}
-		for page, err := range StreamCursorPages(ctx, b.st.cursor, fetch) {
+		for page, err := range StreamCursorPages(ctx, b.st.cursor(), fetch) {
 			if !yield(page, err) {
 				return
 			}
@@ -509,7 +697,7 @@ func (b *QueryBuilder[T]) StreamItems(ctx context.Context) iter.Seq2[*StoredDocu
 		ctx = context.Background()
 	}
 	return func(yield func(*StoredDocument[T], error) bool) {
-		for page, err := range b.StreamPages(ctx) {
+		for page, err := range b.IncludeTotal(false).StreamPages(ctx) {
 			if err != nil {
 				yield(nil, err)
 				return

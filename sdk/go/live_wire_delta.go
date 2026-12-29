@@ -1,6 +1,7 @@
 package terrascale
 
 import (
+	"bytes"
 	"encoding/json"
 	"errors"
 	"math"
@@ -22,11 +23,33 @@ func fieldOpFromAny(v any) (liveWireFieldOp, bool) {
 	}
 	path := make([]string, len(segments))
 	for i, segment := range segments {
-		s, ok := segment.(string)
-		if !ok {
+		switch s := segment.(type) {
+		case string:
+			path[i] = s
+		case float64:
+			if math.IsNaN(s) || math.IsInf(s, 0) || s < 0 || s != math.Trunc(s) || s > math.MaxInt32 {
+				return liveWireFieldOp{}, false
+			}
+			path[i] = strconv.Itoa(int(s))
+		case json.Number:
+			idx, ok := parseNonNegIntBytes([]byte(s))
+			if !ok {
+				return liveWireFieldOp{}, false
+			}
+			path[i] = strconv.Itoa(idx)
+		case int:
+			if s < 0 || s > math.MaxInt32 {
+				return liveWireFieldOp{}, false
+			}
+			path[i] = strconv.Itoa(s)
+		case int64:
+			if s < 0 || s > math.MaxInt32 {
+				return liveWireFieldOp{}, false
+			}
+			path[i] = strconv.Itoa(int(s))
+		default:
 			return liveWireFieldOp{}, false
 		}
-		path[i] = s
 	}
 	op := liveWireFieldOp{Op: liveFieldOpKind(kind), Path: path}
 	if op.Op == liveFieldSet {
@@ -377,12 +400,9 @@ func (d *deltaMoves) UnmarshalJSON(b []byte) error {
 
 type deltaAggregates struct {
 	ok       bool
-	fast     bool
-	changed  bool
-	allExact bool
+	raw      bool
 	v        []LiveAggregateRow
-	src      []byte
-	spans    [][2]int
+	rawBytes []byte
 }
 
 func (d *deltaAggregates) UnmarshalJSON(b []byte) error {
@@ -557,4 +577,81 @@ func (d liveWireQueryDelta) MarshalJSON() ([]byte, error) {
 		b = append(b, data...)
 	}
 	return append(b, '}'), nil
+}
+
+func fastAggregates(p *fastJSON, agg *deltaAggregates, store *liveStore) bool {
+	start := p.i
+	if store != nil {
+		end, ok := fastSkipAggArray(p.b, start)
+		if !ok {
+			return false
+		}
+		p.i = end
+		if end-start <= sseMaxRetained {
+			*agg = deltaAggregates{ok: true, raw: true, rawBytes: p.b[start:end]}
+			return true
+		}
+		p.i = start
+	}
+	rows, ok := fastParseAggAt(p, nil)
+	if !ok {
+		return false
+	}
+	*agg = deltaAggregates{ok: true, v: rows}
+	return true
+}
+
+func fastParseAggRows(raw []byte, prev []LiveAggregateRow) []LiveAggregateRow {
+	p := fastJSON{b: raw}
+	rows, ok := fastParseAggAt(&p, prev)
+	if !ok {
+		return prev
+	}
+	return rows
+}
+
+func fastParseAggAt(p *fastJSON, prev []LiveAggregateRow) ([]LiveAggregateRow, bool) {
+	rows := make([]LiveAggregateRow, 0, max(len(prev), 4))
+	ok := p.list(func() bool {
+		if p.i >= len(p.b) {
+			return false
+		}
+		if p.b[p.i] != '{' {
+			_, ok := p.value(1)
+			return ok
+		}
+		var before map[string]any
+		if i := len(rows); i < len(prev) {
+			before = prev[i]
+		}
+		row, same, ok := p.objectSame(1, before)
+		if !ok {
+			return false
+		}
+		if same {
+			row = before
+		}
+		rows = append(rows, row)
+		return true
+	})
+	return rows, ok
+}
+
+func (s *liveStore) applyAggregatesLocked(agg *deltaAggregates) {
+	if !agg.raw {
+		s.aggHasRaw = false
+		s.aggPending = false
+		if next, changed := shareAggregates(s.aggregates, agg.v); changed {
+			s.aggregates = next
+			s.aggGen++
+		}
+		return
+	}
+	if s.aggHasRaw && bytes.Equal(s.aggRawBuf, agg.rawBytes) {
+		return
+	}
+	s.aggRawBuf = append(s.aggRawBuf[:0], agg.rawBytes...)
+	s.aggHasRaw = true
+	s.aggPending = true
+	s.aggGen++
 }

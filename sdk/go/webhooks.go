@@ -8,6 +8,48 @@ import (
 
 const defaultDeliveriesLimit = 50
 
+const (
+	WebhookEventDocumentCreated   = "document.created"
+	WebhookEventDocumentUpdated   = "document.updated"
+	WebhookEventDocumentDeleted   = "document.deleted"
+	WebhookEventFileUploaded      = "file.uploaded"
+	WebhookEventFileDeleted       = "file.deleted"
+	WebhookEventBackupCompleted   = "backup.completed"
+	WebhookEventBackupFailed      = "backup.failed"
+	WebhookEventBackupRestored    = "backup.restored"
+	WebhookEventBackupDeleted     = "backup.deleted"
+	WebhookEventDatabaseCreated   = "database.created"
+	WebhookEventDatabaseDeleted   = "database.deleted"
+	WebhookEventCollectionCreated = "collection.created"
+	WebhookEventCollectionDeleted = "collection.deleted"
+	WebhookEventProjectDeleted    = "project.deleted"
+	WebhookEventBillingUpdated    = "billing.updated"
+	WebhookEventUsageThreshold    = "usage.threshold"
+	WebhookEventPing              = "webhook.ping"
+)
+
+func DatabaseScopedWebhookEvents() []string {
+	return []string{
+		WebhookEventDocumentCreated,
+		WebhookEventDocumentUpdated,
+		WebhookEventDocumentDeleted,
+		WebhookEventCollectionCreated,
+		WebhookEventCollectionDeleted,
+		WebhookEventBackupCompleted,
+		WebhookEventBackupFailed,
+		WebhookEventBackupRestored,
+		WebhookEventBackupDeleted,
+		WebhookEventDatabaseDeleted,
+	}
+}
+
+const (
+	WebhookDeliveryStatusPending   = "pending"
+	WebhookDeliveryStatusRetrying  = "retrying"
+	WebhookDeliveryStatusDelivered = "delivered"
+	WebhookDeliveryStatusFailed    = "failed"
+)
+
 type ListDeliveriesOptions struct {
 	Limit  *int
 	Before string
@@ -129,6 +171,9 @@ func (w *WebhooksClient) Test(ctx context.Context, webhookID string) (*WebhookDe
 }
 
 func (w *WebhooksClient) ListDeliveries(ctx context.Context, webhookID string, opts *ListDeliveriesOptions) ([]WebhookDeliveryInfo, error) {
+	if opts != nil && opts.Limit != nil && *opts.Limit <= 0 {
+		return nil, validationError("ListDeliveriesOptions.Limit must be greater than zero.")
+	}
 	path, err := w.path(webhookID, "deliveries")
 	if err != nil {
 		return nil, err
@@ -138,6 +183,9 @@ func (w *WebhooksClient) ListDeliveries(ctx context.Context, webhookID string, o
 }
 
 func (w *WebhooksClient) ListDeliveriesPage(ctx context.Context, webhookID string, opts *ListDeliveriesOptions) (*Page[WebhookDeliveryInfo], error) {
+	if opts != nil && opts.Limit != nil && *opts.Limit <= 0 {
+		return nil, validationError("ListDeliveriesOptions.Limit must be greater than zero.")
+	}
 	path, err := w.path(webhookID, "deliveries")
 	if err != nil {
 		return nil, err

@@ -11,8 +11,10 @@ import (
 const fastJSONMaxDepth = 512
 
 type fastJSON struct {
-	b []byte
-	i int
+	b          []byte
+	i          int
+	strTab     *[32]string
+	strScratch []string
 }
 
 func decodeJSONAny(b []byte) (any, bool) {
@@ -187,20 +189,33 @@ func (p *fastJSON) array(depth int) (any, bool) {
 func (p *fastJSON) str() (string, bool) {
 	start := p.i + 1
 	ascii := true
-	for j := start; j < len(p.b); j++ {
-		c := p.b[j]
+	b := p.b
+	for j := start; j < len(b); j++ {
+		c := b[j]
 		switch {
 		case c == '"':
 			p.i = j + 1
-			if ascii {
-				return string(p.b[start:j]), true
-			}
-			if !utf8.Valid(p.b[start:j]) {
+			raw := b[start:j]
+			if !ascii && !utf8.Valid(raw) {
 				return "", false
 			}
-			return string(p.b[start:j]), true
+			if p.strTab != nil && len(raw) <= 32 {
+				n := len(raw)
+				if n == 0 {
+					return "", true
+				}
+				h := uint32(raw[0]) + uint32(raw[n-1])*31 + uint32(n)*17 + uint32(raw[n>>1])*131
+				slot := &p.strTab[h&31]
+				if *slot == string(raw) {
+					return *slot, true
+				}
+				s := string(raw)
+				*slot = s
+				return s, true
+			}
+			return string(raw), true
 		case c == '\\':
-			return p.escaped(start)
+			return p.escaped(start, j)
 		case c < 0x20:
 			return "", false
 		case c >= 0x80:
@@ -210,9 +225,10 @@ func (p *fastJSON) str() (string, bool) {
 	return "", false
 }
 
-func (p *fastJSON) escaped(start int) (string, bool) {
-	out := make([]byte, 0, 32)
-	j := start
+func (p *fastJSON) escaped(start, first int) (string, bool) {
+	out := make([]byte, 0, first-start+32)
+	out = append(out, p.b[start:first]...)
+	j := first
 	for j < len(p.b) {
 		c := p.b[j]
 		switch {

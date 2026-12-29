@@ -7,6 +7,7 @@ import (
 	"reflect"
 	"slices"
 	"strconv"
+	"strings"
 	"time"
 )
 
@@ -276,16 +277,16 @@ func appendCanonFallback(b []byte, v any, stack *[]uintptr) []byte {
 
 func appendCanonFilter(b []byte, n *FilterNode, stack *[]uintptr) []byte {
 	kvs := make([]canonKV, 0, 8)
-	if n.Args != nil {
+	if len(n.Args) > 0 {
 		kvs = append(kvs, canonKV{"args", n.Args})
 	}
-	if n.Children != nil {
+	if len(n.Children) > 0 {
 		kvs = append(kvs, canonKV{"children", n.Children})
 	}
 	if n.Field != "" {
 		kvs = append(kvs, canonKV{"field", n.Field})
 	}
-	if n.Fields != nil {
+	if len(n.Fields) > 0 {
 		kvs = append(kvs, canonKV{"fields", n.Fields})
 	}
 	kvs = append(kvs, canonKV{"op", string(n.Op)})
@@ -301,14 +302,19 @@ func appendCanonFilter(b []byte, n *FilterNode, stack *[]uintptr) []byte {
 	return appendCanonObject(b, kvs, stack)
 }
 
+func canonSortDir(d SortDirection) string {
+	if d == "" {
+		return "asc"
+	}
+	return strings.ToLower(string(d))
+}
+
 func canonSortKVs(s SortSpec) []canonKV {
+	dir := canonSortDir(s.Direction)
 	if s.Expr != nil {
-		return []canonKV{{"direction", string(s.Direction)}, {"expr", s.Expr}}
+		return []canonKV{{"direction", dir}, {"expr", s.Expr}}
 	}
-	if s.Direction == "" {
-		return []canonKV{{"field", s.Field}}
-	}
-	return []canonKV{{"direction", string(s.Direction)}, {"field", s.Field}}
+	return []canonKV{{"direction", dir}, {"field", s.Field}}
 }
 
 func canonIncludeKVs(in *IncludeSpec) []canonKV {
@@ -316,14 +322,14 @@ func canonIncludeKVs(in *IncludeSpec) []canonKV {
 	if in.As != "" {
 		kvs = append(kvs, canonKV{"as", in.As})
 	}
-	if in.Include != nil {
+	if len(in.Include) > 0 {
 		kvs = append(kvs, canonKV{"include", in.Include})
 	}
 	if in.Limit != nil {
 		kvs = append(kvs, canonKV{"limit", in.Limit})
 	}
 	kvs = append(kvs, canonKV{"relation", in.Relation})
-	if in.Sort != nil {
+	if len(in.Sort) > 0 {
 		kvs = append(kvs, canonKV{"sort", in.Sort})
 	}
 	if in.Where != nil {
@@ -333,27 +339,28 @@ func canonIncludeKVs(in *IncludeSpec) []canonKV {
 }
 
 func canonMetricKVs(m AggregateMetric) []canonKV {
+	fn := strings.ToLower(string(m.Function))
 	if m.Expr != nil {
-		return []canonKV{{"as", m.As}, {"expr", m.Expr}, {"function", string(m.Function)}}
+		return []canonKV{{"as", m.As}, {"expr", m.Expr}, {"function", fn}}
 	}
 	if m.Field == "" {
-		return []canonKV{{"as", m.As}, {"function", string(m.Function)}}
+		return []canonKV{{"as", m.As}, {"function", fn}}
 	}
-	return []canonKV{{"as", m.As}, {"field", m.Field}, {"function", string(m.Function)}}
+	return []canonKV{{"as", m.As}, {"field", m.Field}, {"function", fn}}
 }
 
 func canonQueryKVs(o *LiveQueryOptions) []canonKV {
 	kvs := make([]canonKV, 0, 6)
-	if o.Include != nil {
+	if len(o.Include) > 0 {
 		kvs = append(kvs, canonKV{"include", o.Include})
 	}
 	if o.Limit != nil {
 		kvs = append(kvs, canonKV{"limit", o.Limit})
 	}
-	if o.Select != nil {
+	if len(o.Select) > 0 {
 		kvs = append(kvs, canonKV{"select", o.Select})
 	}
-	if o.Sort != nil {
+	if len(o.Sort) > 0 {
 		kvs = append(kvs, canonKV{"sort", o.Sort})
 	}
 	if o.Total {
@@ -366,12 +373,30 @@ func canonQueryKVs(o *LiveQueryOptions) []canonKV {
 }
 
 func canonAggregateKVs(o *LiveAggregateOptions) []canonKV {
-	kvs := make([]canonKV, 0, 3)
-	if o.GroupBy != nil {
+	kvs := make([]canonKV, 0, 9)
+	if o.Cursor != "" {
+		kvs = append(kvs, canonKV{"cursor", o.Cursor})
+	}
+	if o.Explain {
+		kvs = append(kvs, canonKV{"explain", true})
+	}
+	if len(o.GroupBy) > 0 {
 		kvs = append(kvs, canonKV{"groupBy", o.GroupBy})
 	}
-	if o.Metrics != nil {
+	if o.Having != nil {
+		kvs = append(kvs, canonKV{"having", o.Having})
+	}
+	if o.Limit != nil {
+		kvs = append(kvs, canonKV{"limit", o.Limit})
+	}
+	if len(o.Metrics) > 0 {
 		kvs = append(kvs, canonKV{"metrics", o.Metrics})
+	}
+	if o.Numbers != "" {
+		kvs = append(kvs, canonKV{"numbers", strings.ToLower(string(o.Numbers))})
+	}
+	if len(o.Sort) > 0 {
+		kvs = append(kvs, canonKV{"sort", o.Sort})
 	}
 	if o.Where != nil {
 		kvs = append(kvs, canonKV{"where", o.Where})
@@ -383,10 +408,10 @@ func canonDocKVs(k liveDocKey) []canonKV {
 	kvs := make([]canonKV, 0, 3)
 	kvs = append(kvs, canonKV{"id", k.id})
 	if k.opts != nil {
-		if k.opts.Include != nil {
+		if len(k.opts.Include) > 0 {
 			kvs = append(kvs, canonKV{"include", k.opts.Include})
 		}
-		if k.opts.Select != nil {
+		if len(k.opts.Select) > 0 {
 			kvs = append(kvs, canonKV{"select", k.opts.Select})
 		}
 	}
@@ -394,19 +419,22 @@ func canonDocKVs(k liveDocKey) []canonKV {
 }
 
 func canonSearchKVs(k liveSearchKey) []canonKV {
-	kvs := make([]canonKV, 0, 5)
+	kvs := make([]canonKV, 0, 6)
 	var o LiveSearchOptions
 	if k.opts != nil {
 		o = *k.opts
 	}
-	if o.Include != nil {
+	if len(o.Include) > 0 {
 		kvs = append(kvs, canonKV{"include", o.Include})
+	}
+	if o.IncludeTotal != nil {
+		kvs = append(kvs, canonKV{"includeTotal", o.IncludeTotal})
 	}
 	if o.Limit != nil {
 		kvs = append(kvs, canonKV{"limit", o.Limit})
 	}
 	kvs = append(kvs, canonKV{"query", k.query})
-	if o.Select != nil {
+	if len(o.Select) > 0 {
 		kvs = append(kvs, canonKV{"select", o.Select})
 	}
 	if o.Where != nil {

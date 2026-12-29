@@ -3,6 +3,7 @@ package terrascale
 import (
 	"context"
 	"net/http"
+	"unicode"
 )
 
 type AuthClient struct {
@@ -52,14 +53,18 @@ func (a *AuthClient) Register(ctx context.Context, in RegisterRequest, opts *Ses
 	return out, nil
 }
 
+func (a *AuthClient) adoptLogin(out *LoginResponse, opts *SessionOptions) {
+	if !out.IsMfaChallenge() && out.Auth != nil && opts.adopt() {
+		a.t.setToken(out.Auth.Token)
+	}
+}
+
 func (a *AuthClient) Login(ctx context.Context, in LoginRequest, opts *SessionOptions) (*LoginResponse, error) {
 	out, err := fetchJSON[LoginResponse](ctx, a.t, &call{method: http.MethodPost, path: "/auth/login", json: &in})
 	if err != nil {
 		return nil, err
 	}
-	if !out.IsMfaChallenge() && out.Auth != nil && opts.adopt() {
-		a.t.setToken(out.Auth.Token)
-	}
+	a.adoptLogin(out, opts)
 	return out, nil
 }
 
@@ -102,7 +107,7 @@ func (a *AuthClient) UnlinkSocialIdentity(ctx context.Context, provider SocialPr
 	if err != nil {
 		return nil, err
 	}
-	return fetchJSON[SocialIdentityUnlinked](ctx, a.t, &call{method: http.MethodDelete, path: path})
+	return fetchJSON[SocialIdentityUnlinked](ctx, a.t, &call{method: http.MethodDelete, path: path, idem: true})
 }
 
 func (a *AuthClient) UpdateMe(ctx context.Context, in UpdateProfileRequest) (*UserInfo, error) {
@@ -161,13 +166,31 @@ func (a *AuthClient) RevokeSession(ctx context.Context, sessionID string) (*Dele
 	if err != nil {
 		return nil, err
 	}
-	return fetchJSON[DeletedResponse](ctx, a.t, &call{method: http.MethodDelete, path: path})
+	return fetchJSON[DeletedResponse](ctx, a.t, &call{method: http.MethodDelete, path: path, idem: true})
+}
+
+func isSafeReturnURL(value string) bool {
+	if len(value) == 0 || len(value) > 2048 || value[0] != '/' {
+		return false
+	}
+	if len(value) > 1 && value[1] == '/' {
+		return false
+	}
+	for _, r := range value {
+		if r == '\\' || r <= 0x1f || r == 0x7f || unicode.IsControl(r) {
+			return false
+		}
+	}
+	return true
 }
 
 func (a *AuthClient) SocialStartURL(provider SocialProvider, next string) (string, error) {
 	path, err := pathOf("auth", "social", string(provider), "start")
 	if err != nil {
 		return "", err
+	}
+	if next != "" && !isSafeReturnURL(next) {
+		return "", NewSdkError(KindInvalid, CodeInvalidReturnURL, "next must be a relative path starting with a single '/'.", 0, nil)
 	}
 	var q queryParams
 	q.add("next", next)

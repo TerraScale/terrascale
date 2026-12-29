@@ -1,3 +1,4 @@
+using System.Buffers;
 using System.Runtime.CompilerServices;
 using System.Text.Json;
 using System.Text.Json.Nodes;
@@ -95,11 +96,14 @@ public sealed class LiveQuery<T> : ILiveRowsView, IDisposable
 
     public void Dispose() => _core.Session.Remove(_core);
 
+    bool ILiveView.HasFeedSubscribers => _feed.HasSubscribers;
+
     void ILiveRowsView.Publish(LiveRowsSnapshot snapshot)
     {
         lock (_gate)
         {
-            var projected = _projection.Project(snapshot);
+            var hasFeed = _feed.HasSubscribers;
+            var projected = _projection.Project(snapshot, hasFeed);
             var previous = _current;
             _current = new LiveResult<T>(
                 projected.Items,
@@ -111,13 +115,16 @@ public sealed class LiveQuery<T> : ILiveRowsView, IDisposable
             if (snapshot.HasData && !_hasData)
             {
                 _hasData = true;
-                _feed.Write(new LiveReset<T>(_current));
+                if (hasFeed)
+                {
+                    _feed.Write(new LiveReset<T>(_current));
+                }
             }
-            else if (_hasData && (projected.Ops.Count > 0 || previous.Total != _current.Total))
+            else if (_hasData && hasFeed && (projected.Ops.Count > 0 || previous.Total != _current.Total))
             {
                 _feed.Write(new LiveDelta<T>(projected.Ops, _current.Total, _current.Watermark));
             }
-            if (_current.Error is { } error && !Equals(error, previous.Error))
+            if (hasFeed && _current.Error is { } error && !Equals(error, previous.Error))
             {
                 _feed.Write(new LiveFailed(error));
             }
@@ -149,8 +156,34 @@ public sealed class LiveQuery<T> : ILiveRowsView, IDisposable
     private LiveChange<T> Resync() =>
         _hasData || _current.Error is not { } error ? new LiveReset<T>(_current) : new LiveFailed(error);
 
-    private LiveConverted<TypedDocument<T>> Convert(StoredDocument document) =>
-        new(_collection.TryConvert(document, out var error), error);
+    private LiveConverted<TypedDocument<T>> Convert(LiveSlot slot)
+    {
+        if (slot.Raw is { } raw)
+        {
+            var buffer = SdkBuffers.Rent();
+            try
+            {
+                raw.WriteDataUtf8(buffer);
+                var span = buffer.WrittenSpan;
+                var value = TypedDocumentReader.ReadValue(span, _collection.TypeInfo, _collection.Codec);
+                if (value is null)
+                {
+                    return new(null, $"Document '{raw.Id}' deserialized to null.");
+                }
+                var dataCopy = span.ToArray();
+                return new(new TypedDocument<T>(raw.Id, raw.CreatedAt, raw.UpdatedAt, value, new LazyJsonObjectDictionary(dataCopy)), null);
+            }
+            catch (Exception ex) when (ex is JsonException or NotSupportedException or FormatException or InvalidOperationException)
+            {
+                return new(null, $"Document '{raw.Id}' does not match {typeof(T).Name}: {ex.Message}");
+            }
+            finally
+            {
+                SdkBuffers.Return(buffer);
+            }
+        }
+        return new(_collection.TryConvert(slot.Document, out var error), error);
+    }
 
     private async IAsyncEnumerable<LiveChange<T>> StreamAsync([EnumeratorCancellation] CancellationToken cancellationToken)
     {
@@ -177,7 +210,7 @@ public sealed class LiveQuery : ILiveRowsView, IDisposable
     private readonly Lock _gate = new();
     private readonly LiveRowsCore _core;
     private readonly LiveFeed<LiveChange> _feed;
-    private readonly LiveRowsProjection<StoredDocument, LiveOp> _projection = new(Factory, static document => new(document, null));
+    private readonly LiveRowsProjection<StoredDocument, LiveOp> _projection = new(Factory, static slot => new(slot.Document, null));
     private readonly LiveSnapshotSignal _snapshots = new();
     private LiveResult _current = new([], new Dictionary<string, StoredDocument>(), null, LiveStatus.Connecting, null, null);
     private bool _hasData;
@@ -244,23 +277,29 @@ public sealed class LiveQuery : ILiveRowsView, IDisposable
 
     public void Dispose() => _core.Session.Remove(_core);
 
+    bool ILiveView.HasFeedSubscribers => _feed.HasSubscribers;
+
     void ILiveRowsView.Publish(LiveRowsSnapshot snapshot)
     {
         lock (_gate)
         {
-            var projected = _projection.Project(snapshot);
+            var hasFeed = _feed.HasSubscribers;
+            var projected = _projection.Project(snapshot, hasFeed);
             var previous = _current;
             _current = new LiveResult(projected.Items, projected.ById, snapshot.Total, snapshot.Status, snapshot.Watermark, snapshot.Error);
             if (snapshot.HasData && !_hasData)
             {
                 _hasData = true;
-                _feed.Write(new LiveReset(_current));
+                if (hasFeed)
+                {
+                    _feed.Write(new LiveReset(_current));
+                }
             }
-            else if (_hasData && (projected.Ops.Count > 0 || previous.Total != _current.Total))
+            else if (_hasData && hasFeed && (projected.Ops.Count > 0 || previous.Total != _current.Total))
             {
                 _feed.Write(new LiveDelta(projected.Ops, _current.Total, _current.Watermark));
             }
-            if (_current.Error is { } error && !Equals(error, previous.Error))
+            if (hasFeed && _current.Error is { } error && !Equals(error, previous.Error))
             {
                 _feed.Write(new LiveFailed(error));
             }
@@ -343,6 +382,8 @@ public sealed class LiveAggregateQuery : ILiveAggregateView, IDisposable
 
     public void Dispose() => _core.Session.Remove(_core);
 
+    bool ILiveView.HasFeedSubscribers => _feed.HasSubscribers;
+
     void ILiveAggregateView.Publish(LiveAggregateSnapshot snapshot)
     {
         lock (_gate)
@@ -350,7 +391,7 @@ public sealed class LiveAggregateQuery : ILiveAggregateView, IDisposable
             var previous = _current;
             _current = new LiveAggregateResult(snapshot.Rows, snapshot.Status, snapshot.Watermark, snapshot.Error);
             _hasData |= snapshot.HasData;
-            if (_hasData && (!ReferenceEquals(previous.Rows, _current.Rows) || previous.Status != _current.Status || !Equals(previous.Error, _current.Error)))
+            if (_hasData && _feed.HasSubscribers && (!ReferenceEquals(previous.Rows, _current.Rows) || previous.Status != _current.Status || !Equals(previous.Error, _current.Error)))
             {
                 _feed.Write(_current);
             }
@@ -397,4 +438,49 @@ internal static class LiveChanges
 
     public static LiveError? ConversionError(string? message) =>
         message is null ? null : new LiveError(LiveErrorCodes.InvalidDocument, message, Retryable: false);
+}
+
+internal static class LiveJson
+{
+    private const int InitialBytes = 512;
+
+    private const int MaxRetainedBytes = 64 * 1024;
+
+    [ThreadStatic]
+    private static ArrayBufferWriter<byte>? _cachedBuffer;
+
+    [ThreadStatic]
+    private static Utf8JsonWriter? _cachedWriter;
+
+    public static JsonElement Write<TState>(TState state, Action<Utf8JsonWriter, TState> write)
+    {
+        var buffer = _cachedBuffer ?? new ArrayBufferWriter<byte>(InitialBytes);
+        var writer = _cachedWriter;
+        _cachedBuffer = null;
+        _cachedWriter = null;
+        if (writer is null)
+        {
+            writer = new Utf8JsonWriter(buffer);
+        }
+        else
+        {
+            writer.Reset(buffer);
+        }
+        try
+        {
+            write(writer, state);
+            writer.Flush();
+            return JsonElement.Parse(buffer.WrittenSpan);
+        }
+        finally
+        {
+            if (buffer.Capacity <= MaxRetainedBytes)
+            {
+                buffer.ResetWrittenCount();
+                writer.Reset(buffer);
+                _cachedBuffer = buffer;
+                _cachedWriter = writer;
+            }
+        }
+    }
 }

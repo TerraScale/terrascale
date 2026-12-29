@@ -8,12 +8,15 @@ import (
 	"time"
 )
 
+const liveReleaseGrace = 30 * time.Second
+
 type liveEntry struct {
 	store    *liveStore
 	handle   *LiveQuery
 	query    json.RawMessage
 	invalid  *SdkError
 	failed   *SdkError
+	excluded bool
 	pos      *LiveWatermark
 	resume   bool
 	live     bool
@@ -22,29 +25,32 @@ type liveEntry struct {
 }
 
 type LiveSession struct {
-	t          *transport
-	path       func(rest ...string) (string, error)
-	cfg        liveConfig
-	disp       *liveDispatcher
-	layer      *liveLayer
-	mu         sync.Mutex
-	entries    map[string]*liveEntry
-	counter    int
-	closed     bool
-	scheduled  bool
-	schedTimer *time.Timer
-	schedGen   uint64
-	connCancel context.CancelFunc
-	status     LiveStatus
-	err        *SdkError
-	watermark  *LiveWatermark
-	sid        string
-	owner      *liveStore
-	stopCtx    func() bool
-	active     int
-	done       chan struct{}
-	doneClosed bool
-	fired      []func()
+	t              *transport
+	path           func(rest ...string) (string, error)
+	dbBase         string
+	cfg            liveConfig
+	disp           *liveDispatcher
+	layer          *liveLayer
+	mu             sync.Mutex
+	entries        map[string]*liveEntry
+	counter        int
+	closed         bool
+	connectedOnce  bool
+	scheduled      bool
+	schedIsRelease bool
+	schedTimer     *time.Timer
+	schedGen       uint64
+	connCancel     context.CancelFunc
+	status         LiveStatus
+	err            *SdkError
+	watermark      *LiveWatermark
+	sid            string
+	owner          *liveStore
+	stopCtx        func() bool
+	active         int
+	done           chan struct{}
+	doneClosed     bool
+	fired          []func()
 }
 
 func newLiveSession(t *transport, dbPath func(rest ...string) (string, error), opts *LiveSessionOptions) *LiveSession {
@@ -147,8 +153,9 @@ func (s *LiveSession) Search(collection, query string, opts *LiveSearchOptions) 
 }
 
 func (s *LiveSession) Aggregate(collection string, opts LiveAggregateOptions) (*LiveQuery, error) {
-	input := LiveQueryInput{Collection: collection, Aggregate: liveAggregateRequest(&opts)}
-	return s.add(opts.Name, LiveKindAggregate, collection, input, nil)
+	agg, invalid := liveAggregateRequest(&opts)
+	input := LiveQueryInput{Collection: collection, Aggregate: agg}
+	return s.add(opts.Name, LiveKindAggregate, collection, input, invalid)
 }
 
 func (s *LiveSession) Own(handle *LiveQuery) *LiveQuery {
@@ -183,6 +190,19 @@ func (s *LiveSession) Close() {
 	s.mu.Lock()
 	s.closeLocked()
 	s.unlockAndDispatch()
+}
+
+func (s *LiveSession) CloseAndWait(ctx context.Context) error {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	s.Close()
+	select {
+	case <-s.done:
+	case <-ctx.Done():
+		return contextError(ctx, ctx.Err())
+	}
+	return s.disp.wait(ctx)
 }
 
 func (s *LiveSession) closeLocked() {
@@ -307,26 +327,51 @@ func (s *LiveSession) releaseLocked(store *liveStore) {
 	}
 	if e := s.entries[store.Name()]; e != nil && e.store == store {
 		delete(s.entries, store.Name())
-		s.scheduleLocked()
+		if s.hasRequestLocked() {
+			s.scheduleDelayLocked(liveReleaseGrace, true)
+		} else {
+			s.cancelScheduleLocked()
+			if s.connCancel != nil {
+				s.connCancel()
+				s.connCancel = nil
+			}
+		}
 		s.layer.releaseLocked(store.Collection())
 	}
 	store.MarkClosed(nil)
 }
 
 func (s *LiveSession) scheduleLocked() {
+	if s.closed {
+		return
+	}
+	if !s.connectedOnce && s.hasRequestLocked() {
+		s.connectLocked()
+		return
+	}
+	if s.scheduled && !s.schedIsRelease {
+		return
+	}
+	s.cancelScheduleLocked()
+	s.scheduleDelayLocked(s.cfg.debounce, false)
+}
+
+func (s *LiveSession) scheduleDelayLocked(delay time.Duration, isRelease bool) {
 	if s.closed || s.scheduled {
 		return
 	}
 	s.scheduled = true
+	s.schedIsRelease = isRelease
 	s.schedGen++
 	gen := s.schedGen
-	s.schedTimer = time.AfterFunc(s.cfg.debounce, func() {
+	s.schedTimer = time.AfterFunc(delay, func() {
 		s.mu.Lock()
 		if s.closed || !s.scheduled || s.schedGen != gen {
 			s.mu.Unlock()
 			return
 		}
 		s.scheduled = false
+		s.schedIsRelease = false
 		s.schedTimer = nil
 		s.connectLocked()
 		s.unlockAndDispatch()
@@ -335,6 +380,7 @@ func (s *LiveSession) scheduleLocked() {
 
 func (s *LiveSession) cancelScheduleLocked() {
 	s.scheduled = false
+	s.schedIsRelease = false
 	s.schedGen++
 	if s.schedTimer != nil {
 		s.schedTimer.Stop()
@@ -344,7 +390,7 @@ func (s *LiveSession) cancelScheduleLocked() {
 
 func (s *LiveSession) hasRequestLocked() bool {
 	for _, e := range s.entries {
-		if e.invalid == nil {
+		if e.invalid == nil && !e.excluded {
 			return true
 		}
 	}
@@ -360,6 +406,7 @@ func (s *LiveSession) connectLocked() {
 	if s.closed || !s.hasRequestLocked() {
 		return
 	}
+	s.connectedOnce = true
 	ctx, cancel := context.WithCancel(context.Background())
 	s.connCancel = cancel
 	s.active++
@@ -381,7 +428,7 @@ func (s *LiveSession) broadcast(ctx context.Context, status LiveStatus, err *Sdk
 		s.status = status
 		s.err = err
 		for _, e := range s.entries {
-			if e.invalid == nil {
+			if e.invalid == nil && !e.excluded {
 				e.store.SetStatus(status, err)
 				e.store.Refresh()
 			}
@@ -394,7 +441,7 @@ func (s *LiveSession) openedLocked(resumed map[string]struct{}, failing *SdkErro
 	s.err = failing
 	s.sid = ""
 	for name, e := range s.entries {
-		if e.invalid != nil {
+		if e.invalid != nil || e.excluded {
 			continue
 		}
 		_, ok := resumed[name]
@@ -413,7 +460,7 @@ func (s *LiveSession) openedLocked(resumed map[string]struct{}, failing *SdkErro
 		}
 		e.store.Refresh()
 	}
-	if len(resumed) > 0 {
+	if len(resumed) > 0 && failing == nil {
 		s.status = LiveStatusLive
 	}
 }

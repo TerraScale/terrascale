@@ -24,8 +24,6 @@ type QueueLease[T any] struct {
 	LastError   string
 }
 
-const maxQueueLeaseMessages = 100
-
 var queueLeaseFields = []string{queueFieldLeaseOwner, queueFieldLeaseID}
 
 func (q *Queue[T]) Lease(ctx context.Context, visibilityTimeout time.Duration) (*QueueLease[T], error) {
@@ -40,8 +38,8 @@ func (q *Queue[T]) Lease(ctx context.Context, visibilityTimeout time.Duration) (
 }
 
 func (q *Queue[T]) LeaseMany(ctx context.Context, maxMessages int, visibilityTimeout time.Duration) ([]QueueLease[T], error) {
-	if maxMessages < 1 || maxMessages > maxQueueLeaseMessages {
-		return nil, validationError("maxMessages must be between 1 and 100.")
+	if maxMessages < 1 || maxMessages > MaxQueueLeaseMessages {
+		return nil, queueInvalidOptions("maxMessages must be between 1 and 100.")
 	}
 	timeout, err := q.timeout(visibilityTimeout)
 	if err != nil {
@@ -51,7 +49,7 @@ func (q *Queue[T]) LeaseMany(ctx context.Context, maxMessages int, visibilityTim
 	limit := max(q.client.opts.ScanLimit, maxMessages)
 	for round := 0; round < maxQueueScanRounds && len(leased) < maxMessages; round++ {
 		now := q.nowMs()
-		page, err := q.client.store.RunQuery(ctx, q.scanRequest(now, limit))
+		page, err := q.client.store.RunQuery(withNoStoreCache(ctx), q.scanRequest(now, limit))
 		if err != nil {
 			return partialLeases(leased, err)
 		}
@@ -65,7 +63,7 @@ func (q *Queue[T]) LeaseMany(ctx context.Context, maxMessages int, visibilityTim
 		}
 		for i := 0; i < len(items) && len(leased) < maxMessages; i++ {
 			r, ok := readQueueRecord(items[(start+i)%len(items)])
-			if !ok || !q.inScope(r) {
+			if !ok || !q.inScope(r) || (r.state != string(QueueReady) && r.state != string(QueueLeased)) || r.visibleAtMs > now {
 				continue
 			}
 			lease, err := q.claim(ctx, r, now, timeout)
@@ -113,8 +111,8 @@ func (q *Queue[T]) timeout(visibilityTimeout time.Duration) (time.Duration, erro
 	if visibilityTimeout == 0 {
 		return q.client.opts.VisibilityTimeout, nil
 	}
-	if visibilityTimeout < time.Second {
-		return 0, validationError("visibilityTimeout must be at least one second.")
+	if visibilityTimeout < MinVisibilityTimeout {
+		return 0, queueInvalidOptions("visibilityTimeout must be at least one second.")
 	}
 	return visibilityTimeout, nil
 }
@@ -155,8 +153,14 @@ func (q *Queue[T]) claim(ctx context.Context, r queueRecord, now int64, timeout 
 	if len(raw) == 0 {
 		raw = json.RawMessage("null")
 	}
-	if err := json.Unmarshal(raw, &payload); err != nil {
-		_, derr := q.deadLetterRecord(ctx, r.id, doc.UpdatedAt, QueueReasonInvalidPayload, err.Error(), true)
+	var decodeErr error
+	if q.decode != nil {
+		payload, decodeErr = q.decode(raw)
+	} else {
+		decodeErr = json.Unmarshal(raw, &payload)
+	}
+	if decodeErr != nil {
+		_, derr := q.deadLetterRecord(ctx, r.id, doc.UpdatedAt, QueueReasonInvalidPayload, decodeErr.Error(), true)
 		return nil, skipStale(derr)
 	}
 	return &QueueLease[T]{

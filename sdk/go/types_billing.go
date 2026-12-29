@@ -31,6 +31,18 @@ type BillingPlan struct {
 	Limits                    PlanLimits         `json:"limits"`
 }
 
+type PaymentProviderInfo struct {
+	ID                string           `json:"id"`
+	Name              string           `json:"name"`
+	Kind              string           `json:"kind"`
+	Currency          string           `json:"currency"`
+	SupportsRecurring bool             `json:"supportsRecurring"`
+	SupportsPortal    bool             `json:"supportsPortal"`
+	SupportsPix       bool             `json:"supportsPix"`
+	PlanSlugs         []string         `json:"planSlugs"`
+	PlanPricesCents   map[string]int64 `json:"planPricesCents,omitempty"`
+}
+
 type BillingSubscription struct {
 	ID                    string     `json:"id"`
 	UserID                string     `json:"userId"`
@@ -43,6 +55,9 @@ type BillingSubscription struct {
 	CancelAtPeriodEnd     bool       `json:"cancelAtPeriodEnd"`
 	CheckoutBlocked       *bool      `json:"checkoutBlocked,omitempty"`
 	CheckoutBlockedReason string     `json:"checkoutBlockedReason,omitempty"`
+	Provider              string     `json:"provider,omitempty"`
+	SupportsPortal        *bool      `json:"supportsPortal,omitempty"`
+	SupportsMeteredUsage  *bool      `json:"supportsMeteredUsage,omitempty"`
 	Limits                PlanLimits `json:"limits"`
 }
 
@@ -50,11 +65,13 @@ type CheckoutRequest struct {
 	PlanSlug   string `json:"planSlug"`
 	SuccessURL string `json:"successUrl"`
 	CancelURL  string `json:"cancelUrl"`
+	Provider   string `json:"provider,omitempty"`
 }
 
 type CheckoutSession struct {
 	SessionID string `json:"sessionId"`
 	URL       string `json:"url"`
+	Provider  string `json:"provider,omitempty"`
 }
 
 type BillingPortalRequest struct {
@@ -66,27 +83,30 @@ type BillingPortalSession struct {
 }
 
 type ProjectUsage struct {
-	ProjectID          string     `json:"projectId"`
-	Period             string     `json:"period"`
-	PlanSlug           string     `json:"planSlug"`
-	DatabasesCount     int64      `json:"databasesCount"`
-	BucketsCount       int64      `json:"bucketsCount"`
-	ObjectsCount       int64      `json:"objectsCount"`
-	StorageBytes       int64      `json:"storageBytes"`
-	APIKeysCount       int64      `json:"apiKeysCount"`
-	MonthlyRequests    int64      `json:"monthlyRequests"`
-	MonthlyRowsRead    int64      `json:"monthlyRowsRead"`
-	MonthlyRowsWritten int64      `json:"monthlyRowsWritten"`
-	MonthlyFrames      int64      `json:"monthlyFrames"`
-	MonthlyBytesIn     int64      `json:"monthlyBytesIn"`
-	MonthlyBytesOut    int64      `json:"monthlyBytesOut"`
-	Limits             PlanLimits `json:"limits"`
-	SubscriptionStatus string     `json:"subscriptionStatus"`
-	EffectivePlanSlug  string     `json:"effectivePlanSlug"`
-	ObjectBytes        int64      `json:"objectBytes"`
-	FunctionCodeBytes  int64      `json:"functionCodeBytes,omitempty"`
-	DatabaseBytes      int64      `json:"databaseBytes"`
-	BackupBytes        int64      `json:"backupBytes"`
+	ProjectID           string     `json:"projectId"`
+	Period              string     `json:"period"`
+	PlanSlug            string     `json:"planSlug"`
+	DatabasesCount      int64      `json:"databasesCount"`
+	BucketsCount        int64      `json:"bucketsCount"`
+	ObjectsCount        int64      `json:"objectsCount"`
+	StorageBytes        int64      `json:"storageBytes"`
+	APIKeysCount        int64      `json:"apiKeysCount"`
+	MonthlyRequests     int64      `json:"monthlyRequests"`
+	MonthlyRowsRead     int64      `json:"monthlyRowsRead"`
+	MonthlyRowsWritten  int64      `json:"monthlyRowsWritten"`
+	MonthlyFrames       int64      `json:"monthlyFrames"`
+	MonthlyBytesIn      int64      `json:"monthlyBytesIn"`
+	MonthlyBytesOut     int64      `json:"monthlyBytesOut"`
+	Limits              PlanLimits `json:"limits"`
+	SubscriptionStatus  string     `json:"subscriptionStatus"`
+	EffectivePlanSlug   string     `json:"effectivePlanSlug"`
+	ObjectBytes         int64      `json:"objectBytes"`
+	FunctionCodeBytes   int64      `json:"functionCodeBytes,omitempty"`
+	DatabaseBytes       int64      `json:"databaseBytes"`
+	BackupBytes         int64      `json:"backupBytes"`
+	PlanOverride        bool       `json:"planOverride,omitempty"`
+	RequestAlertPercent *int       `json:"requestAlertPercent,omitempty"`
+	StorageAlertPercent *int       `json:"storageAlertPercent,omitempty"`
 }
 
 type RequestBudget struct {
@@ -154,4 +174,21 @@ type AccountUsage struct {
 	MonthlyBytesOut           int64          `json:"monthlyBytesOut"`
 	Limits                    PlanLimits     `json:"limits"`
 	Items                     []ProjectUsage `json:"items"`
+}
+
+type SetProjectPlanRequest struct {
+	PlanSlug string `json:"planSlug"`
+	Note     string `json:"note,omitempty"`
+}
+
+type ProjectPlanOverrideInfo struct {
+	ProjectID   string     `json:"projectId"`
+	ProjectName string     `json:"projectName,omitempty"`
+	OwnerID     string     `json:"ownerId,omitempty"`
+	PlanSlug    string     `json:"planSlug"`
+	PlanName    string     `json:"planName"`
+	Limits      PlanLimits `json:"limits"`
+	GrantedBy   string     `json:"grantedBy"`
+	UpdatedAt   string     `json:"updatedAt"`
+	Note        string     `json:"note,omitempty"`
 }

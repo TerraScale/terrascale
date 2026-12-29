@@ -114,10 +114,10 @@ func (q *Queue[T]) ListDeadLetters(ctx context.Context, limit int, cursor string
 	if limit == 0 {
 		limit = 50
 	}
-	if limit < 1 || limit > maxQueueScanLimit {
-		return nil, validationError("limit must be between 1 and 100.")
+	if limit < 1 || limit > MaxQueueScanLimit {
+		return nil, queueInvalidOptions("limit must be between 1 and 100.")
 	}
-	page, err := q.client.store.RunQuery(ctx, QueryRequest{
+	page, err := q.client.store.RunQuery(withNoStoreCache(ctx), QueryRequest{
 		Where:        Ptr(And(q.scopeFilter(), Eq(queueFieldState, string(QueueDead)))),
 		Limit:        Int(limit),
 		Cursor:       cursor,

@@ -253,7 +253,10 @@ export function isCanonicalFilter(value: unknown): value is FilterNode {
     return false;
   }
   let hasOp = false;
-  for (const key of Object.keys(value)) {
+  for (const key in value) {
+    if (!Object.prototype.hasOwnProperty.call(value, key)) {
+      continue;
+    }
     const lower = key.toLowerCase();
     if (!CANONICAL_KEYS.has(lower)) {
       return false;

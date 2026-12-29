@@ -1,6 +1,3 @@
-using System.Runtime.CompilerServices;
-using System.Runtime.InteropServices;
-using System.Text.Json;
 using System.Text.Json.Serialization.Metadata;
 
 namespace TerraScale;
@@ -69,52 +66,20 @@ public sealed class CollectionSubscription<T> : IAsyncDisposable
         }
     }
 
-    public async IAsyncEnumerable<ChangeStreamEvent<T>> ReadAllAsync([EnumeratorCancellation] CancellationToken cancellationToken = default)
+    public IAsyncEnumerable<ChangeStreamEvent<T>> ReadAllAsync(CancellationToken cancellationToken = default) =>
+        Untyped.Stream.ReadAllTypedAsync(_typeInfo, _codec, RecordDeserializationError, cancellationToken);
+
+    private void RecordDeserializationError(string? error)
     {
-        await foreach (var item in Untyped.ReadAllAsync(cancellationToken).ConfigureAwait(false))
+        if (error is null)
         {
-            yield return Typed(item);
+            return;
+        }
+        lock (_gate)
+        {
+            _deserializationError = error;
         }
     }
 
     public ValueTask DisposeAsync() => Untyped.DisposeAsync();
-
-    private ChangeStreamEvent<T> Typed(ChangeStreamEvent item) => item switch
-    {
-        CollectionChangeEvent change => Typed(change),
-        ChangeResync resync => resync,
-    };
-
-    private CollectionChangeEvent<T> Typed(CollectionChangeEvent change)
-    {
-        var (document, error) = Convert(change);
-        if (error is not null)
-        {
-            lock (_gate)
-            {
-                _deserializationError = error;
-            }
-        }
-        return new CollectionChangeEvent<T>(change, document) { DeserializationError = error };
-    }
-
-    private (T? Document, string? Error) Convert(CollectionChangeEvent change)
-    {
-        if (change.Document is not { ValueKind: not (JsonValueKind.Undefined or JsonValueKind.Null) } element)
-        {
-            return (default, null);
-        }
-        try
-        {
-            return (TypedDocumentReader.ReadValue(JsonMarshal.GetRawUtf8Value(element), _typeInfo, _codec), null);
-        }
-        catch (JsonException ex)
-        {
-            return (default, $"Document '{change.DocumentId}' in event '{change.EventId}' does not match {typeof(T).Name}: {ex.Message}");
-        }
-        catch (Exception ex) when (ex is not OutOfMemoryException)
-        {
-            return (default, $"Document '{change.DocumentId}' in event '{change.EventId}' could not be converted to {typeof(T).Name}: {ex.GetType().Name}: {ex.Message}");
-        }
-    }
 }

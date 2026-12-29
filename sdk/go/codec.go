@@ -31,6 +31,9 @@ func marshalJSON(v any) ([]byte, error) {
 	if raw, ok := v.(json.RawMessage); ok {
 		return raw, nil
 	}
+	if out, ok := fastMarshal(v); ok {
+		return out, nil
+	}
 	buf := getBuffer()
 	enc := json.NewEncoder(buf)
 	enc.SetEscapeHTML(false)
@@ -127,6 +130,9 @@ func decodeBody(data []byte, status int, out any) error {
 			return NewSdkError(KindParse, CodeInvalidJSON, "Failed to parse JSON response: invalid JSON.", status, nil)
 		}
 		*raw = append((*raw)[:0], data...)
+		return nil
+	}
+	if fastUnmarshalInto(data, out) {
 		return nil
 	}
 	if err := unmarshalExact(data, out); err != nil {

@@ -9,6 +9,9 @@ pub struct Project {
 pub struct Database {
     priv project: Option<str>
     priv name: str
+    priv base: str
+    priv scope_str: str
+    priv path_err: Option<Error>
 }
 
 @derive(Eq, Show)
@@ -22,15 +25,47 @@ struct DatabaseName {
     priv name: str
 }
 
+fn build_db_path(project: Option<str>, name: str) -> str fails { Error } {
+    let out = std.bytes.Bytes.with_capacity(64)
+    if project is .Some(id) {
+        out.push_str("/projects")
+        push_segment_bytes(mut out, id)?
+    }
+    out.push_str("/databases")
+    push_segment_bytes(mut out, name)?
+    out.into_str() ?? { fail invalid("validation_error", "Path must be valid UTF-8.") }
+}
+
+fn make_database(project: Option<str>, name: str) -> Database {
+    let scope_str = "${project ?? ""}/$name"
+    let built = try build_db_path(project, name)
+    match move built {
+        .Ok(base) => Database {
+            project: project.clone()
+            name: name.clone()
+            base
+            scope_str
+            path_err: .None
+        }
+        .Err(err) => Database {
+            project: project.clone()
+            name: name.clone()
+            base: ""
+            scope_str
+            path_err: .Some(err)
+        }
+    }
+}
+
 pub fn health() -> Health needs { Api } fails { Error } {
     fetch<Health>(Call { method: .Get, path: "/health", idempotent: true })?
 }
 
 pub fn project(id: str) -> Project { Project { id: id.clone() } }
 
-pub fn db(name: str) -> Database { Database { project: .None, name: name.clone() } }
+pub fn db(name: str) -> Database { make_database(.None, name) }
 
-pub fn Project.db(p: Project, name: str) -> Database { Database { project: .Some(p.id.clone()), name: name.clone() } }
+pub fn Project.db(p: Project, name: str) -> Database { make_database(.Some(p.id.clone()), name) }
 
 pub fn list_databases(limit: u64 = 50, cursor: str = "") -> DatabasePage needs { Api } fails { Error } {
     databases_page(.None, limit, cursor)?
@@ -41,18 +76,24 @@ pub fn Project.list_databases(p: Project, limit: u64 = 50, cursor: str = "") -> 
 }
 
 fn databases_page(project: Option<str>, limit: u64, cursor: str) -> DatabasePage needs { Api } fails { Error } {
-    let query = "limit=$limit"
-    if cursor.len() > 0 { push_param(mut query, "cursor", cursor) }
+    let qbuf = std.bytes.Bytes.with_capacity(if cursor.len() > 0 { 24 + cursor.len() } else { 16 })
+    qbuf.push_str("limit=")
+    qbuf.push_u64(limit)
+    if cursor.len() > 0 { push_param_bytes(mut qbuf, false, "cursor", cursor) }
+    let query = qbuf.into_str() ?? { fail invalid("validation_error", "Query must be valid UTF-8.") }
     fetch<DatabasePage>(Call { method: .Get, path: "${scoped(project)?}/databases", query, idempotent: true })?
 }
 
-fn Database.path(d: Database) -> str fails { Error } {
-    let path = "${scoped(d.project)?}/databases"
-    push_segment(mut path, d.name)?
-    path
+pub fn db_base_path(d: Database) -> str fails { Error } {
+    if d.path_err is .Some(err) { fail err.clone() }
+    d.base.clone()
 }
 
-fn Database.scope(d: Database) -> str { "${d.project ?? ""}/${d.name}" }
+pub fn db_scope(d: Database) -> str { d.scope_str.clone() }
+
+fn Database.path(d: Database) -> str fails { Error } { db_base_path(d)? }
+
+fn Database.scope(d: Database) -> str { db_scope(d) }
 
 pub fn Database.create(d: Database) -> DatabaseInfo needs { Api } fails { Error } {
     let path = "${scoped(d.project)?}/databases"

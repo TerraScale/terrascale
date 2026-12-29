@@ -67,7 +67,14 @@ func ParseWebhookSignature(header string) (ParsedWebhookSignature, bool) {
 	return ParsedWebhookSignature{Timestamp: timestamp, Signatures: signatures}, true
 }
 
+func SignWebhookSignature(secret string, timestamp int64, payload []byte) string {
+	return "t=" + strconv.FormatInt(timestamp, 10) + ",v1=" + hex.EncodeToString(computeWebhookMAC(secret, timestamp, payload))
+}
+
 func VerifyWebhookSignature(secret, signatureHeader string, payload []byte, opts *VerifyWebhookOptions) (*VerifiedWebhookSignature, error) {
+	if opts != nil && !opts.DisableTolerance && opts.ToleranceSeconds != nil && *opts.ToleranceSeconds < 0 {
+		return nil, validationError("VerifyWebhookOptions.ToleranceSeconds must not be negative.")
+	}
 	if secret == "" {
 		return nil, NewSdkError(KindInvalid, CodeMissingSecret, "A non-empty webhook signing secret is required.", 0, nil)
 	}

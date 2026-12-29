@@ -25,6 +25,15 @@ func (r collRef) sub(rest ...string) (string, error) {
 	return r.base + tail, nil
 }
 
+type SetDescriptionOptions struct {
+	ExpectedDescription *string
+}
+
+type setDescriptionBody struct {
+	Description         string  `json:"description"`
+	ExpectedDescription *string `json:"expectedDescription,omitempty"`
+}
+
 type addFieldBody struct {
 	Field FieldDefinition `json:"field"`
 }
@@ -93,6 +102,20 @@ func (r collRef) createIndex(ctx context.Context, name string, fields []string, 
 	return r.definitionCall(ctx, http.MethodPost, &createIndexBody{Name: name, Fields: copied, Unique: unique}, "indexes")
 }
 
+func (r collRef) setDescription(ctx context.Context, description string, opts *SetDescriptionOptions) (*CollectionDefinition, error) {
+	path, err := r.sub("description")
+	if err != nil {
+		return nil, err
+	}
+	body := setDescriptionBody{Description: description}
+	idem := true
+	if opts != nil && opts.ExpectedDescription != nil {
+		body.ExpectedDescription = opts.ExpectedDescription
+		idem = false
+	}
+	return fetchJSON[CollectionDefinition](ctx, r.t, &call{method: http.MethodPut, path: path, json: &body, idem: idem})
+}
+
 func (r collRef) dropIndex(ctx context.Context, name string) (*DeletedResponse, error) {
 	return r.deletedCall(ctx, "indexes", name)
 }
@@ -129,6 +152,10 @@ func (c *Collection[T]) CreateIndex(ctx context.Context, name string, fields []s
 	return c.ref.createIndex(ctx, name, fields, unique)
 }
 
+func (c *Collection[T]) SetDescription(ctx context.Context, description string, opts *SetDescriptionOptions) (*CollectionDefinition, error) {
+	return c.ref.setDescription(ctx, description, opts)
+}
+
 func (c *Collection[T]) DropIndex(ctx context.Context, name string) (*DeletedResponse, error) {
 	return c.ref.dropIndex(ctx, name)
 }
@@ -163,6 +190,10 @@ func (db *Database) ListIndexes(ctx context.Context, collection string) ([]Index
 
 func (db *Database) CreateIndex(ctx context.Context, collection, name string, fields []string, unique bool) (*CollectionDefinition, error) {
 	return db.coll(collection).createIndex(ctx, name, fields, unique)
+}
+
+func (db *Database) SetCollectionDescription(ctx context.Context, collection, description string, opts *SetDescriptionOptions) (*CollectionDefinition, error) {
+	return db.coll(collection).setDescription(ctx, description, opts)
 }
 
 func (db *Database) DropIndex(ctx context.Context, collection, index string) (*DeletedResponse, error) {

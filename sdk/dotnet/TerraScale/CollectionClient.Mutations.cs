@@ -123,8 +123,6 @@ public sealed partial class CollectionClient
         return Database.BulkDeleteAsync(Name, new BulkDeleteRequest(where), cancellationToken);
     }
 
-    internal string BulkInsertPath => $"{Path}/bulk/insert";
-
     private Task<BulkInsertOutcome> SendBulkInsertAsync(HttpContent content, CancellationToken cancellationToken) =>
         Transport.SendJsonAsync<BulkInsertResponse, BulkInsertOutcome>(
             HttpMethod.Post,

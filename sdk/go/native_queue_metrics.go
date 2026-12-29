@@ -6,24 +6,6 @@ import (
 	"strconv"
 )
 
-type AnalyticsNodeCoverage struct {
-	Node   string `json:"node"`
-	Region string `json:"region"`
-}
-
-type AnalyticsMissingNode struct {
-	Node   string `json:"node"`
-	Region string `json:"region"`
-	Since  string `json:"since"`
-	Reason string `json:"reason"`
-}
-
-type AnalyticsCoverage struct {
-	Complete bool                    `json:"complete"`
-	Nodes    []AnalyticsNodeCoverage `json:"nodes"`
-	Missing  []AnalyticsMissingNode  `json:"missing"`
-}
-
 type ProjectQueuesOptions struct {
 	Limit    *int
 	Cursor   string

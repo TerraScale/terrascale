@@ -1,6 +1,7 @@
 package terrascale
 
 import (
+	"net/http"
 	"strings"
 	"sync/atomic"
 	"time"
@@ -15,7 +16,20 @@ type regionAffinity struct {
 	current atomic.Pointer[affinityEntry]
 }
 
+func isUnsafeMethod(method string) bool {
+	switch method {
+	case http.MethodPost, http.MethodPut, http.MethodPatch, http.MethodDelete:
+		return true
+	}
+	return false
+}
+
 func parseAffinity(raw string) (int64, bool) {
+	for i := 0; i < len(raw); i++ {
+		if raw[i] == '\r' || raw[i] == '\n' || raw[i] == 0 {
+			return 0, false
+		}
+	}
 	dot := strings.LastIndexByte(raw, '.')
 	if dot <= 0 {
 		return 0, false

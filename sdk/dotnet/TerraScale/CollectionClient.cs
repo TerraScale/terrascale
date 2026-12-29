@@ -9,12 +9,33 @@ public sealed partial class CollectionClient
 
     internal const string EventStreamMediaType = "text/event-stream";
 
+    private readonly string _documentsPath;
+    private readonly string _documentsPrefix;
+    private readonly string _countPath;
+    private readonly string _searchPath;
+    private readonly string _queryPath;
+    private readonly string _aggregatePath;
+    private readonly string _vectorSearchPath;
+    private readonly string _bulkInsertPath;
+    private readonly string _descriptionPath;
+    private readonly string _eventsPath;
+
     internal CollectionClient(DatabaseClient database, string name)
     {
         ArgumentException.ThrowIfNullOrEmpty(name);
         Database = database;
         Name = name;
         Path = database.CollectionPath(name);
+        _documentsPath = $"{Path}/documents";
+        _documentsPrefix = $"{_documentsPath}/";
+        _countPath = $"{Path}/count";
+        _searchPath = $"{Path}/search";
+        _queryPath = $"{Path}/query";
+        _aggregatePath = $"{Path}/aggregate";
+        _vectorSearchPath = $"{Path}/vector-search";
+        _bulkInsertPath = $"{Path}/bulk/insert";
+        _descriptionPath = $"{Path}/description";
+        _eventsPath = $"{Path}/events";
     }
 
     public DatabaseClient Database { get; }
@@ -25,13 +46,19 @@ public sealed partial class CollectionClient
 
     internal string Path { get; }
 
-    internal string DocumentsPath => $"{Path}/documents";
+    internal string DocumentsPath => _documentsPath;
 
-    internal string CountPath => $"{Path}/count";
+    internal string CountPath => _countPath;
 
-    internal string SearchPath => $"{Path}/search";
+    internal string SearchPath => _searchPath;
 
-    internal string QueryPath => $"{Path}/query";
+    internal string QueryPath => _queryPath;
+
+    internal string AggregatePath => _aggregatePath;
+
+    internal string VectorSearchPath => _vectorSearchPath;
+
+    internal string BulkInsertPath => _bulkInsertPath;
 
     public Task<CreateCollectionOutcome> CreateCollectionAsync(CancellationToken cancellationToken = default) =>
         Database.CreateCollectionAsync(new CreateCollectionRequest(Name), cancellationToken);
@@ -53,7 +80,7 @@ public sealed partial class CollectionClient
         CancellationToken cancellationToken = default) =>
         Transport.SendBodyAsync<SetCollectionDescriptionRequest, CollectionDefinition, SetCollectionDescriptionOutcome>(
             HttpMethod.Put,
-            $"{Path}/description",
+            _descriptionPath,
             new SetCollectionDescriptionRequest(description, expectedDescription),
             SdkWireJsonContext.Default.SetCollectionDescriptionRequest,
             SdkWireJsonContext.Default.CollectionDefinition,
@@ -123,7 +150,11 @@ public sealed partial class CollectionClient
             cancellationToken);
 
     public Task<GetDocumentOutcome> GetAsync(string id, CancellationToken cancellationToken = default) =>
-        GetAsync(id, [], cancellationToken);
+        Transport.GetAsync<StoredDocument, GetDocumentOutcome>(
+            DocumentPath(id),
+            SdkWireJsonContext.Default.StoredDocument,
+            static body => body,
+            cancellationToken);
 
     public Task<GetDocumentOutcome> GetAsync(string id, IEnumerable<string> include, CancellationToken cancellationToken = default) =>
         Transport.GetAsync<StoredDocument, GetDocumentOutcome>(
@@ -223,7 +254,7 @@ public sealed partial class CollectionClient
         ArgumentNullException.ThrowIfNull(request);
         return Transport.SendBodyAsync<AggregateRequest, AggregateResponse, AggregateDocumentsOutcome>(
             HttpMethod.Post,
-            $"{Path}/aggregate",
+            _aggregatePath,
             request,
             SdkWireJsonContext.Default.AggregateRequest,
             SdkWireJsonContext.Default.AggregateResponse,
@@ -259,7 +290,7 @@ public sealed partial class CollectionClient
         CancellationToken cancellationToken = default)
     {
         var effective = options ?? new SubscribeOptions();
-        var scope = new ChangeStreamScope($"{Path}/events", Database.ProjectId, Database.Name, Name, Resumable: true);
+        var scope = new ChangeStreamScope(_eventsPath, Database.ProjectId, Database.Name, Name, Resumable: true);
         var opened = await ChangeSubscription.ConnectAsync(Transport, scope, effective, cancellationToken).ConfigureAwait(false);
         return opened switch
         {
@@ -268,11 +299,15 @@ public sealed partial class CollectionClient
         };
     }
 
-    internal string DocumentPath(string id) => $"{DocumentsPath}/{SdkPath.Segment(id)}";
+    internal string DocumentPath(string id) => string.Concat(_documentsPrefix, SdkPath.Segment(id));
 
     internal string DocumentPath(string id, IEnumerable<string> include)
     {
         ArgumentNullException.ThrowIfNull(include);
+        if (include is ICollection<string> { Count: 0 })
+        {
+            return DocumentPath(id);
+        }
         var relations = include.ToArray();
         foreach (var relation in relations)
         {

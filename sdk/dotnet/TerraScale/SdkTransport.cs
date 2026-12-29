@@ -331,10 +331,19 @@ internal sealed partial class SdkTransport(
     public Uri ResolveUri(string path) => new(baseAddress, path);
 
     internal static string? BookmarkOf(HttpResponseMessage response) =>
-        response.Headers.TryGetValues(CausalBookmark.HeaderName, out var values) ? values.FirstOrDefault() : null;
+        response.Headers.NonValidated.TryGetValues(CausalBookmark.HeaderName, out var values) ? FirstHeaderValue(values) : null;
 
     internal static string? RequestIdOf(HttpResponseMessage response) =>
-        response.Headers.TryGetValues(RequestIdHeader, out var values) ? values.FirstOrDefault() : null;
+        response.Headers.NonValidated.TryGetValues(RequestIdHeader, out var values) ? FirstHeaderValue(values) : null;
+
+    private static string? FirstHeaderValue(HeaderStringValues values)
+    {
+        foreach (var value in values)
+        {
+            return value;
+        }
+        return null;
+    }
 
     private static JsonWriterOptions WriterOptions(JsonSerializerOptions options) => new()
     {
@@ -373,15 +382,25 @@ internal sealed partial class SdkTransport(
         return ApiFailureExtensions.FromStatus(status, code, message, requestId, retryAfter, call.Idempotent, RegionOf(response), FailoverOf(response), databases);
     }
 
-    private static string? RegionOf(HttpResponseMessage response) =>
-        response.Headers.TryGetValues(EdgeHeaders.Region, out var values)
-        && values.FirstOrDefault(static value => !string.IsNullOrWhiteSpace(value)) is { } region
-            ? region.Trim()
-            : null;
+    private static string? RegionOf(HttpResponseMessage response)
+    {
+        if (!response.Headers.NonValidated.TryGetValues(EdgeHeaders.Region, out var values))
+        {
+            return null;
+        }
+        foreach (var value in values)
+        {
+            if (!string.IsNullOrWhiteSpace(value))
+            {
+                return value.Trim();
+            }
+        }
+        return null;
+    }
 
     private static List<string>? FailoverOf(HttpResponseMessage response)
     {
-        if (!response.Headers.TryGetValues(EdgeHeaders.Failover, out var values))
+        if (!response.Headers.NonValidated.TryGetValues(EdgeHeaders.Failover, out var values))
         {
             return null;
         }
