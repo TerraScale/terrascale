@@ -132,7 +132,7 @@ internal sealed class TelemetryModule : IAppHostModule
                 return HostFailure.Invalid("captureError stack must be a string.");
             }
 
-            stack = AppLogScrubber.SanitizeMessage(stackEl.GetString() ?? string.Empty, MaxStackBytes);
+            stack = AppLogScrubber.SanitizeMessage(AppSecretRedaction.Clean(invocation, stackEl.GetString() ?? string.Empty), MaxStackBytes);
         }
 
         List<string>? fingerprint = null;
@@ -156,7 +156,7 @@ internal sealed class TelemetryModule : IAppHostModule
                     break;
                 }
 
-                var clean = AppLogScrubber.SanitizeMessage(item.GetString() ?? string.Empty, MaxFingerprintItemBytes);
+                var clean = AppLogScrubber.SanitizeMessage(AppSecretRedaction.Clean(invocation, item.GetString() ?? string.Empty), MaxFingerprintItemBytes);
                 if (clean.Length > 0)
                 {
                     fingerprint.Add(clean);
@@ -172,7 +172,7 @@ internal sealed class TelemetryModule : IAppHostModule
                 return HostFailure.Invalid("captureError tags must be an object.");
             }
 
-            tags = ExtractScrubbedMap(tagsEl, AppLogScrubber.MaxFieldCount);
+            tags = ExtractScrubbedMap(invocation, tagsEl, AppLogScrubber.MaxFieldCount);
         }
 
         IReadOnlyDictionary<string, string>? extra = null;
@@ -183,7 +183,7 @@ internal sealed class TelemetryModule : IAppHostModule
                 return HostFailure.Invalid("captureError extra must be an object.");
             }
 
-            extra = ExtractScrubbedMap(extraEl, AppLogScrubber.MaxFieldCount);
+            extra = ExtractScrubbedMap(invocation, extraEl, AppLogScrubber.MaxFieldCount);
         }
 
         if (invocation.Manifest.Observability is { Errors: false })
@@ -199,8 +199,8 @@ internal sealed class TelemetryModule : IAppHostModule
             return new HostAnswer(EmptyErrorAnswer);
         }
 
-        var cleanType = AppLogScrubber.SanitizeMessage(rawType, MaxTypeBytes);
-        var cleanMessage = AppLogScrubber.SanitizeMessage(rawMessage, AppLogScrubber.MaxMessageBytes);
+        var cleanType = AppLogScrubber.SanitizeMessage(AppSecretRedaction.Clean(invocation, rawType), MaxTypeBytes);
+        var cleanMessage = AppLogScrubber.SanitizeMessage(AppSecretRedaction.Clean(invocation, rawMessage), AppLogScrubber.MaxMessageBytes);
         AppTraceRecorder.MarkCapturedError(invocation.Trace);
 
         var captured = new AppCapturedError(
@@ -250,7 +250,7 @@ internal sealed class TelemetryModule : IAppHostModule
         }
 
         var cleanName = AppLogScrubber.EscapeAndTruncateUtf8(
-            AppLogScrubber.ScrubText(rawName.Trim()),
+            AppLogScrubber.ScrubText(AppSecretRedaction.Clean(invocation, rawName.Trim())),
             MaxEventNameLength);
         if (cleanName.Length == 0)
         {
@@ -265,7 +265,7 @@ internal sealed class TelemetryModule : IAppHostModule
                 return HostFailure.Invalid("event properties must be an object.");
             }
 
-            props = ExtractScrubbedMap(propsEl, AppLogScrubber.MaxFieldCount);
+            props = ExtractScrubbedMap(invocation, propsEl, AppLogScrubber.MaxFieldCount);
         }
 
         var budget = Budgets.GetOrCreateValue(invocation);
@@ -324,7 +324,7 @@ internal sealed class TelemetryModule : IAppHostModule
             return HostFailure.Invalid("span requires name, startAgoUs and durationUs.");
         }
 
-        if (!IsSpanLabel(name) || age is < 0 or > 1_800_000_000 || duration < 0 || duration > age)
+        if (!IsSpanLabel(name) || AppSecretRedaction.Clean(invocation, name) != name || age is < 0 or > 1_800_000_000 || duration < 0 || duration > age)
         {
             return new HostAnswer(SpanDropped);
         }
@@ -332,7 +332,7 @@ internal sealed class TelemetryModule : IAppHostModule
         string? parent = null;
         if (meta.TryGetProperty("parent", out var parentValue) && parentValue.ValueKind != JsonValueKind.Null)
         {
-            if (!TryReadRequiredString(meta, "parent", out parent) || !IsSpanLabel(parent))
+            if (!TryReadRequiredString(meta, "parent", out parent) || !IsSpanLabel(parent) || AppSecretRedaction.Clean(invocation, parent) != parent)
             {
                 return new HostAnswer(SpanDropped);
             }
@@ -349,10 +349,10 @@ internal sealed class TelemetryModule : IAppHostModule
             attributes = new(StringComparer.Ordinal);
             foreach (var field in fields.EnumerateObject())
             {
-                if (attributes.Count >= 8 || field.Name.Length > 32 || !IsSpanLabel(field.Name)
+                if (attributes.Count >= 8 || field.Name.Length > 32 || !IsSpanLabel(field.Name) || AppSecretRedaction.Clean(invocation, field.Name) != field.Name
                     || field.Value.ValueKind != JsonValueKind.String || field.Value.GetString() is not { } value
                     || Encoding.UTF8.GetByteCount(value) > 64
-                    || !attributes.TryAdd(field.Name, AppLogScrubber.SanitizeFieldValue(field.Name, value)))
+                    || !attributes.TryAdd(field.Name, AppLogScrubber.SanitizeFieldValue(field.Name, AppSecretRedaction.Clean(invocation, value))))
                 {
                     return new HostAnswer(SpanDropped);
                 }
@@ -378,6 +378,7 @@ internal sealed class TelemetryModule : IAppHostModule
     private HostCallResult HandleMetric(AppInvocation invocation, JsonElement meta)
     {
         if (!TryReadRequiredString(meta, "name", out var rawName)
+            || AppSecretRedaction.Clean(invocation, rawName) != rawName
             || !CustomMetricValidation.TryNormalizeName(rawName, out var metricName))
         {
             return HostFailure.Invalid("metric name must start with a letter and use at most 64 letters, digits, _, ., : or -.");
@@ -392,9 +393,9 @@ internal sealed class TelemetryModule : IAppHostModule
         if (!meta.TryGetProperty("value", out var valueEl)
             || valueEl.ValueKind != JsonValueKind.Number
             || !valueEl.TryGetDouble(out var value)
-            || !double.IsFinite(value))
+            || !CustomMetricValidation.IsSafeSample(value))
         {
-            return HostFailure.Invalid("metric value must be a finite number.");
+            return HostFailure.Invalid("metric value must be finite with magnitude at most 1e288.");
         }
 
         if (kind == CustomMetricKind.Count && value < 0)
@@ -424,7 +425,7 @@ internal sealed class TelemetryModule : IAppHostModule
                     JsonValueKind.Null or JsonValueKind.Undefined => string.Empty,
                     _ => prop.Value.GetRawText(),
                 };
-                tags[prop.Name] = rawVal;
+                tags[AppSecretRedaction.Clean(invocation, prop.Name)] = AppSecretRedaction.Clean(invocation, rawVal);
             }
         }
 
@@ -462,7 +463,7 @@ internal sealed class TelemetryModule : IAppHostModule
         return false;
     }
 
-    private static Dictionary<string, string>? ExtractScrubbedMap(JsonElement obj, int maxCount)
+    private static Dictionary<string, string>? ExtractScrubbedMap(AppInvocation invocation, JsonElement obj, int maxCount)
     {
         Dictionary<string, string>? result = null;
         var count = 0;
@@ -473,7 +474,7 @@ internal sealed class TelemetryModule : IAppHostModule
                 break;
             }
 
-            var key = AppLogScrubber.SanitizeFieldName(prop.Name);
+            var key = AppLogScrubber.SanitizeFieldName(AppSecretRedaction.Clean(invocation, prop.Name));
             if (key.Length == 0)
             {
                 continue;
@@ -493,7 +494,7 @@ internal sealed class TelemetryModule : IAppHostModule
                     _ => prop.Value.GetRawText(),
                 };
                 value = AppLogScrubber.EscapeAndTruncateUtf8(
-                    AppLogScrubber.ScrubText(rawVal),
+                    AppLogScrubber.ScrubText(AppSecretRedaction.Clean(invocation, rawVal)),
                     AppLogScrubber.MaxFieldValueBytes);
             }
 

@@ -74,9 +74,9 @@ public sealed class LogModule(AppLogStream stream) : IAppHostModule
         invocation.LogLines++;
         var fieldsTruncated = false;
         IReadOnlyDictionary<string, string>? fields = hasFields
-            ? ExtractFields(fieldsElement, out fieldsTruncated)
+            ? ExtractFields(invocation, fieldsElement, out fieldsTruncated)
             : null;
-        var cleanMessage = AppLogScrubber.SanitizeMessage(rawMessage, AppLogScrubber.MaxMessageBytes, out var messageTruncated);
+        var cleanMessage = AppLogScrubber.SanitizeMessage(AppSecretRedaction.Clean(invocation, rawMessage), AppLogScrubber.MaxMessageBytes, out var messageTruncated);
 
         var accepted = stream.RecordSanitizedGuestLine(
             invocation.Key,
@@ -128,7 +128,7 @@ public sealed class LogModule(AppLogStream stream) : IAppHostModule
         return false;
     }
 
-    private static Dictionary<string, string>? ExtractFields(JsonElement fieldsObject, out bool truncated)
+    private static Dictionary<string, string>? ExtractFields(AppInvocation invocation, JsonElement fieldsObject, out bool truncated)
     {
         truncated = false;
         Dictionary<string, string>? result = null;
@@ -142,7 +142,7 @@ public sealed class LogModule(AppLogStream stream) : IAppHostModule
                 break;
             }
 
-            var key = AppLogScrubber.SanitizeFieldName(property.Name);
+            var key = AppLogScrubber.SanitizeFieldName(AppSecretRedaction.Clean(invocation, property.Name));
             if (key.Length == 0)
             {
                 continue;
@@ -163,7 +163,7 @@ public sealed class LogModule(AppLogStream stream) : IAppHostModule
                     _ => property.Value.GetRawText(),
                 };
                 value = AppLogScrubber.EscapeAndTruncateUtf8(
-                    AppLogScrubber.ScrubText(rawValue),
+                    AppLogScrubber.ScrubText(AppSecretRedaction.Clean(invocation, rawValue)),
                     AppLogScrubber.MaxFieldValueBytes,
                     out var valueTruncated);
                 if (valueTruncated)

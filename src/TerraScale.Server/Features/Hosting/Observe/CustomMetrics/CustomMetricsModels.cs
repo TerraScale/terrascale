@@ -113,6 +113,10 @@ internal static class CustomMetricKindCodec
 
 internal static class CustomMetricValidation
 {
+    public static bool IsSafeSample(double value) => Math.Abs(value) <= 1e288;
+
+    public static double Saturate(double value) => double.IsNaN(value) ? 0 : Math.Clamp(value, -double.MaxValue, double.MaxValue);
+
     public const int MaxNameLength = 64;
     public const int MaxTagKeyLength = 32;
     public const int MaxTagValueLength = 64;
@@ -354,7 +358,7 @@ internal sealed class CustomMetricTotals
     public void RecordSample(CustomMetricKind kind, double value, long tsMs)
     {
         Samples++;
-        Sum += value;
+        Sum = CustomMetricValidation.Saturate(Sum + value);
         if (value < Min)
         {
             Min = value;
@@ -412,7 +416,7 @@ internal sealed class CustomMetricTotals
         }
 
         Samples += other.Samples;
-        Sum += other.Sum;
+        Sum = CustomMetricValidation.Saturate(Sum + other.Sum);
 
         if (kind == CustomMetricKind.Distribution && other.Histogram is { } src)
         {

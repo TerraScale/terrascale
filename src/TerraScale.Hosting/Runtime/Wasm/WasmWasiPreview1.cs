@@ -396,6 +396,12 @@ internal static unsafe class WasmWasiPreview1
                 return WasmtimeNative.CreateTrap("fd_write iovs pointer or length is outside guest memory."u8);
             }
 
+            if (iovsLen > 1024)
+            {
+                argsAndResults[0].I32 = ErrnoInval;
+                return 0;
+            }
+
             ulong totalWritten = 0;
             for (uint i = 0; i < iovsLen; i++)
             {
@@ -413,7 +419,18 @@ internal static unsafe class WasmWasiPreview1
                 if (bufLen > 0)
                 {
                     var slice = new ReadOnlySpan<byte>(memData + bufPtr, checked((int)bufLen));
-                    state.WriteStdStream(fd, slice);
+                    while (!slice.IsEmpty && state.Invocation is { } current && current.LogLines <= AppPlatformLimits.MaxLogLines)
+                    {
+                        if (state.IsInterrupted || state.HostCalls.IsCancellationRequested || Stopwatch.GetTimestamp() >= state.DeadlineTimestamp)
+                        {
+                            state.RecordHostTrap(GuestFault.Cancelled, "The application call was cancelled.");
+                            return WasmtimeNative.CreateTrap("The application call was cancelled."u8);
+                        }
+
+                        var count = Math.Min(slice.Length, 4096);
+                        state.WriteStdStream(fd, slice[..count]);
+                        slice = slice[count..];
+                    }
                     totalWritten += bufLen;
                 }
             }
@@ -488,6 +505,12 @@ internal static unsafe class WasmWasiPreview1
 
             for (uint i = 0; i < nsubscriptions; i++)
             {
+                if ((i & 63) == 0 && (state.IsInterrupted || state.HostCalls.IsCancellationRequested || Stopwatch.GetTimestamp() >= state.DeadlineTimestamp))
+                {
+                    state.RecordHostTrap(GuestFault.Cancelled, "The application call was cancelled.");
+                    return WasmtimeNative.CreateTrap("The application call was cancelled."u8);
+                }
+
                 var sub = new ReadOnlySpan<byte>(memData + inPtr + (ulong)i * SubscriptionSize, SubscriptionSize);
                 var userdata = BinaryPrimitives.ReadUInt64LittleEndian(sub);
                 var tag = sub[8];
@@ -584,6 +607,12 @@ internal static unsafe class WasmWasiPreview1
             uint writtenEvents = 0;
             for (uint i = 0; i < nsubscriptions; i++)
             {
+                if ((i & 63) == 0 && (state.IsInterrupted || state.HostCalls.IsCancellationRequested || Stopwatch.GetTimestamp() >= state.DeadlineTimestamp))
+                {
+                    state.RecordHostTrap(GuestFault.Cancelled, "The application call was cancelled.");
+                    return WasmtimeNative.CreateTrap("The application call was cancelled."u8);
+                }
+
                 if (delays[i] > minDelayNs)
                 {
                     continue;

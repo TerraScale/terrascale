@@ -43,7 +43,7 @@ public sealed partial class DbReads(AppDataAccess access)
                 new AppDataReadOptions(bindingName, EndpointGroups.Documents, bytesIn, collection),
                 async (ctx, ct) => await ctx.Scoped.GetAsync(collection, id, readOptions, ct).ConfigureAwait(false) switch
                 {
-                    StoredDocument doc => AppDataReadResult.Ok(AppDataAccess.ToJsonElement(doc, out var bytesOut), 1, bytesOut),
+                    StoredDocument doc => AppDataReadResult.Ok(AppDataAccess.ToJsonElement<StoredDocument>(doc, out var bytesOut), 1, bytesOut),
                     DocumentNotFound => AppDataReadResult.Ok(AppDataAccess.NullJsonElement(), 0, 4),
                     CollectionNotFound missing => AppDataReadResult.CollectionMissing(missing.Name),
                     HostFailure failure => AppDataReadResult.Failed(failure),

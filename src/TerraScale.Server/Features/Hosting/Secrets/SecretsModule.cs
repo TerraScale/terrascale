@@ -48,6 +48,7 @@ public sealed class SecretsModule(IAppSecrets secrets) : IAppHostModule
                     }
 
                     var value = StrictUtf8.GetString(secret.Value);
+                    AppSecretRedaction.Remember(invocation, value);
                     return new HostAnswer(JsonSerializer.SerializeToElement(new SecretGetAnswer(value), HostingJson.Options));
                 }
                 catch (DecoderFallbackException)

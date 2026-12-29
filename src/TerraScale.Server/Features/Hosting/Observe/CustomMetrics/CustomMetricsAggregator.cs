@@ -10,6 +10,7 @@ internal sealed class CustomMetricsAggregator
     private readonly AppLogStream? _logs;
     private readonly ConcurrentDictionary<string, AppCardinalityState> _cardinality = new(StringComparer.Ordinal);
     private readonly ConcurrentDictionary<CustomMetricBucketKey, LiveBucket> _buckets = new();
+    private readonly ConcurrentDictionary<string, byte> _removedProjects = new(StringComparer.Ordinal);
     private long _bucketCount;
     private long _recordedSamples;
     private long _cardinalityDropped;
@@ -39,7 +40,7 @@ internal sealed class CustomMetricsAggregator
         string version = "")
     {
         ArgumentNullException.ThrowIfNull(key);
-        if (!double.IsFinite(value))
+        if (_removedProjects.ContainsKey(key.ProjectId) || !CustomMetricValidation.IsSafeSample(value))
         {
             return false;
         }
@@ -82,6 +83,11 @@ internal sealed class CustomMetricsAggregator
             return false;
         }
 
+        if (_removedProjects.ContainsKey(key.ProjectId))
+        {
+            ClearProject(key.ProjectId);
+            return false;
+        }
         bucket.Record(kind, value, tsMs);
         Interlocked.Increment(ref _recordedSamples);
         return true;
@@ -168,6 +174,7 @@ internal sealed class CustomMetricsAggregator
         for (var i = 0; i < deltas.Count; i++)
         {
             var delta = deltas[i];
+            if (_removedProjects.ContainsKey(delta.Key.ProjectId)) { continue; }
             var bucket = GetOrCreateBucket(delta.Key);
             if (bucket is not null)
             {
@@ -196,6 +203,7 @@ internal sealed class CustomMetricsAggregator
     public void ClearProject(string projectId)
     {
         ArgumentException.ThrowIfNullOrEmpty(projectId);
+        _removedProjects.TryAdd(projectId, 0);
         var prefix = projectId + "_";
         foreach (var id in _cardinality.Keys)
         {
@@ -224,18 +232,19 @@ internal sealed class CustomMetricsAggregator
             return existing;
         }
 
-        if (Interlocked.Read(ref _bucketCount) >= _config.MaxInflightBuckets)
+        if (Interlocked.Increment(ref _bucketCount) > _config.MaxInflightBuckets)
         {
-            return null;
+            Interlocked.Decrement(ref _bucketCount);
+            return _buckets.TryGetValue(key, out var concurrent) ? concurrent : null;
         }
 
         var created = new LiveBucket();
         if (_buckets.TryAdd(key, created))
         {
-            Interlocked.Increment(ref _bucketCount);
             return created;
         }
 
+        Interlocked.Decrement(ref _bucketCount);
         return _buckets.TryGetValue(key, out var raced) ? raced : null;
     }
 

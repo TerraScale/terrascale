@@ -7,6 +7,11 @@ using TerraScale.Hosting.Runtime.Wasm.Native;
 
 namespace TerraScale.Hosting;
 
+public sealed class HostResponseTooLargeException : Exception
+{
+    public static HostFailure Failure => HostFailure.Limit("Ask for fewer documents or use select to reduce the response size.");
+}
+
 internal sealed unsafe class WasmHostBridge : IDisposable
 {
     public const string ModuleName = "terrascale";
@@ -300,7 +305,7 @@ internal sealed unsafe class WasmHostBridge : IDisposable
 
             var copyLen = (int)Math.Min(len, (uint)(AppPlatformLimits.MaxErrorText + 4));
             var text = Encoding.UTF8.GetString(new ReadOnlySpan<byte>(memData + ptr, copyLen));
-            state.ErrorText = WasmtimeFaults.Truncate(text);
+            state.ErrorText = WasmtimeFaults.Truncate(AppSecretRedaction.Clean(state.Invocation, text));
             return 0;
         }
         catch
@@ -481,6 +486,10 @@ internal sealed unsafe class WasmHostBridge : IDisposable
                     ? vt.Result
                     : vt.AsTask().GetAwaiter().GetResult();
             }
+            catch (HostResponseTooLargeException)
+            {
+                callResult = HostResponseTooLargeException.Failure;
+            }
             catch (OperationCanceledException) when (state.HostCalls.IsCancellationRequested)
             {
                 callResult = HostFailure.Timeout();
@@ -586,7 +595,15 @@ internal sealed unsafe class WasmHostBridge : IDisposable
             return EncodeFailure(format, HostFailure.Limit("The host call response exceeds the maximum size."));
         }
 
-        var frame = EncodeAnswer(format, answer);
+        byte[] frame;
+        try
+        {
+            frame = EncodeAnswer(format, answer);
+        }
+        catch (ArgumentException ex) when (ex.ParamName == "meta")
+        {
+            return EncodeFailure(format, HostResponseTooLargeException.Failure);
+        }
         if (frame.Length - AbiFrame.HeaderSize > maxCallBytes)
         {
             return EncodeFailure(format, HostFailure.Limit("The host call response exceeds the maximum size."));

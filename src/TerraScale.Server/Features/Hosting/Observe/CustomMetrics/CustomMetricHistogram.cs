@@ -195,7 +195,7 @@ internal static class CustomMetricHistogram
     }
 
     public static double Round(double value) =>
-        double.IsFinite(value) ? Math.Round(value, 6, MidpointRounding.AwayFromZero) : 0;
+        Math.Round(CustomMetricValidation.Saturate(value), 6, MidpointRounding.AwayFromZero);
 
     private ref struct Cursor(ReadOnlySpan<long> counts, long total, double min, double max)
     {

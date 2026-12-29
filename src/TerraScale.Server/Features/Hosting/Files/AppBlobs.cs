@@ -585,6 +585,9 @@ public sealed class AppBlobs(
             var uploaded = await files.BlobClient.PutStreamAsync(storageKey, quotaStream, putOptions, cancellationToken).ConfigureAwait(false);
             return uploaded switch
             {
+                ObjectPutResult when content is TerraScale.Hosting.BoundedReadStream { Exceeded: true }
+                    or BoundedGzipStream { AnyExceeded: true } or BoundedGzipStream { InvalidData: true } =>
+                    await CleanupAndFailAsync(storageKey, blobId, HostingError.Invalid("Invalid application blob stream.")).ConfigureAwait(false),
                 ObjectPutResult put when !string.Equals(put.Sha256, expectedSha256, StringComparison.OrdinalIgnoreCase) =>
                     await CleanupAndFailAsync(storageKey, blobId, HostingError.Invalid("Blob SHA-256 digest does not match.")).ConfigureAwait(false),
                 ObjectPutResult put => await CommitBlobAsync(key, bucket, objectKey, expectedSha256, blobId, storageKey, put, cancellationToken).ConfigureAwait(false),

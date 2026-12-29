@@ -29,6 +29,7 @@ internal sealed unsafe class WasmStoreState : IDisposable
     private int inputLen;
     private byte[]? outputFrame;
     private string? errorText;
+    private readonly AppSecretRedaction redaction = new();
     private byte[]? pendingResponse;
     private byte[]? cachedSizeLimitJson;
     private byte[]? cachedSizeLimitMsgPack;
@@ -161,6 +162,7 @@ internal sealed unsafe class WasmStoreState : IDisposable
         CancellationToken callToken)
     {
         invocation = currentInvocation;
+        redaction.Attach(currentInvocation);
         hostCalls = callToken;
         inputPtr = framePtr;
         inputLen = frameLen;
@@ -186,6 +188,10 @@ internal sealed unsafe class WasmStoreState : IDisposable
     public void EndCall()
     {
         FlushLogBuffers();
+        if (invocation is { } current)
+        {
+            AppSecretRedaction.Detach(current);
+        }
         invocation = null;
         hostCalls = CancellationToken.None;
         inputPtr = 0;

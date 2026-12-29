@@ -1,4 +1,3 @@
-using System.Collections.Concurrent;
 using System.Net;
 using System.Net.Security;
 using System.Security.Cryptography;
@@ -12,7 +11,7 @@ public delegate ValueTask<ClientCertificateResult> LeaseAppClientCertificate(
     string secretName,
     CancellationToken cancellationToken);
 
-public sealed class AppOutbound : IAppOutbound, IDisposable
+public sealed partial class AppOutbound : IAppOutbound, IDisposable
 {
     private static readonly UTF8Encoding StrictUtf8 = new(encoderShouldEmitUTF8Identifier: false, throwOnInvalidBytes: true);
 
@@ -40,7 +39,7 @@ public sealed class AppOutbound : IAppOutbound, IDisposable
     private readonly TimeProvider timeProvider;
     private readonly int maxConcurrentPerApp;
     private readonly Lock poolLock = new();
-    private readonly ConcurrentDictionary<AppKey, SemaphoreSlim> appGates = [];
+    private readonly Dictionary<AppKey, int> appGates = [];
     private readonly Dictionary<AppKey, HandlerEntry> defaultPools = [];
     private readonly Dictionary<CertPoolKey, HandlerEntry> certPools = [];
     private bool disposed;
@@ -61,6 +60,8 @@ public sealed class AppOutbound : IAppOutbound, IDisposable
         var limit = maxConcurrentPerApp > 0 ? maxConcurrentPerApp : guard.Policy.MaxConcurrentPerApp;
         ArgumentOutOfRangeException.ThrowIfNegativeOrZero(limit);
         this.maxConcurrentPerApp = limit;
+        var interval = TimeSpan.FromMinutes(1);
+        sweep = this.timeProvider.CreateTimer(static state => ((AppOutbound)state!).TrimIdle(), this, interval, interval);
     }
 
     public async ValueTask<AppOutboundResult> SendAsync(AppOutboundRequest request, CancellationToken cancellationToken)
@@ -85,8 +86,7 @@ public sealed class AppOutbound : IAppOutbound, IDisposable
         }
 
         var headerTimeout = request.HeaderTimeout > TimeSpan.Zero ? request.HeaderTimeout : TimeSpan.FromSeconds(30);
-        var gate = appGates.GetOrAdd(request.Key, _ => new SemaphoreSlim(maxConcurrentPerApp, maxConcurrentPerApp));
-        if (!gate.Wait(0, CancellationToken.None))
+        if (!TryEnter(request.Key))
         {
             return new HostFailure("limit_exceeded", "Concurrent outbound request limit reached. Retry in 1 second.", Retryable: true);
         }
@@ -101,7 +101,7 @@ public sealed class AppOutbound : IAppOutbound, IDisposable
             {
                 quotaLease?.Dispose();
                 poolEntry?.Release();
-                gate.Release();
+                Leave(request.Key);
             }
         }
 
@@ -158,7 +158,7 @@ public sealed class AppOutbound : IAppOutbound, IDisposable
             if (poolEntry is null)
             {
                 Release();
-                return HostFailure.Unavailable("The outbound client is closed.");
+                return HostFailure.Unavailable("No outbound client is available.");
             }
 
             var message = BuildMessage(new HttpMethod(request.Method.ToUpperInvariant()), uri, headers!, request.Body);
@@ -230,6 +230,7 @@ public sealed class AppOutbound : IAppOutbound, IDisposable
             }
 
             disposed = true;
+            sweep.Dispose();
             foreach (var entry in defaultPools.Values)
             {
                 if (entry.MarkRetired())
@@ -268,6 +269,10 @@ public sealed class AppOutbound : IAppOutbound, IDisposable
 
             if (!defaultPools.TryGetValue(key, out var entry) || entry.Retired)
             {
+                if (!MakeRoom())
+                {
+                    return null;
+                }
                 entry = new HandlerEntry(this, CreateClient(certificate: null), lease: null);
                 defaultPools[key] = entry;
             }
@@ -316,6 +321,11 @@ public sealed class AppOutbound : IAppOutbound, IDisposable
                     }
                 }
 
+                if (!MakeRoom())
+                {
+                    lease.Dispose();
+                    return null;
+                }
                 var created = new HandlerEntry(this, CreateClient(lease.Certificate), lease);
                 created.Acquire();
                 keepLease = true;
@@ -731,6 +741,8 @@ public sealed class AppOutbound : IAppOutbound, IDisposable
 
         public HttpClient Client { get; } = client;
         public bool Retired => retired;
+        public bool Idle => inFlight == 0;
+        public long LastUse { get; private set; }
 
         public void Acquire() => inFlight++;
 
@@ -751,6 +763,7 @@ public sealed class AppOutbound : IAppOutbound, IDisposable
             if (inFlight > 0)
             {
                 inFlight--;
+                LastUse = owner.timeProvider.GetTimestamp();
             }
 
             if (retired && inFlight == 0 && !underlyingDisposed)

@@ -204,10 +204,10 @@ internal sealed class CustomMetricsStore(
     public async ValueTask<CustomMetricsFlushOutcome> DeleteProjectAsync(string projectId, CancellationToken cancellationToken)
     {
         ArgumentException.ThrowIfNullOrEmpty(projectId);
-        aggregator.ClearProject(projectId);
         await _gate.WaitAsync(cancellationToken).ConfigureAwait(false);
         try
         {
+            aggregator.ClearProject(projectId);
             return await ExecuteAsync<CustomMetricsFlushOutcome>(
                 async (conn, ct) =>
                 {
@@ -431,7 +431,7 @@ internal sealed class CustomMetricsStore(
             var oldLastTs = raw.sqlite3_column_int64(selectStmt, 5);
 
             samples += oldSamples;
-            sum += oldSum;
+            sum = CustomMetricValidation.Saturate(sum + oldSum);
             if (oldSamples > 0)
             {
                 if (oldMin < min)

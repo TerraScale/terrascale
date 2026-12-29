@@ -123,21 +123,11 @@ internal sealed class SharedAssetService(
 
         if (exceeded)
         {
-            if (stored is AppBlob)
-            {
-                await blobs.DeleteAsync(key, sha256, CancellationToken.None).ConfigureAwait(false);
-            }
-
             return new HostingError(StatusCodes.Status413PayloadTooLarge, "blob_too_large", $"The blob exceeds the maximum allowed size of {maxBytes} bytes.");
         }
 
         if (invalidGzip)
         {
-            if (stored is AppBlob)
-            {
-                await blobs.DeleteAsync(key, sha256, CancellationToken.None).ConfigureAwait(false);
-            }
-
             return SharedAssetErrors.Invalid("The gzip upload stream is malformed.");
         }
 

@@ -1,3 +1,4 @@
+using System.Buffers;
 using System.Collections.Concurrent;
 using System.Text;
 using System.Text.Json;
@@ -341,10 +342,94 @@ public sealed partial class AppDataAccess : IDisposable
 
     public static JsonElement ToJsonElement<T>(T value, out long bytesOut)
     {
-        var utf8 = JsonSerializer.SerializeToUtf8Bytes(value, ServerJson.Options);
-        bytesOut = utf8.Length;
-        using var doc = JsonDocument.Parse(utf8);
+        var buffer = SerializeBounded(value);
+        bytesOut = buffer.Length;
+        using var doc = JsonDocument.Parse(buffer);
         return doc.RootElement.Clone();
+    }
+
+    public static JsonElement ToJsonElement(StoredDocument document, out long bytesOut)
+    {
+        try
+        {
+            var result = ToJsonElement<StoredDocument>(document, out bytesOut);
+            if (bytesOut <= AppPlatformLimits.MaxMetaBytes - 128)
+            {
+                return result;
+            }
+        }
+        catch (HostResponseTooLargeException)
+        {
+        }
+
+        return ToJsonElement(new { document.Id, document.CreatedAt, document.UpdatedAt }, out bytesOut);
+    }
+
+    public static JsonElement ToJsonElement(TransactionResponse response, out long bytesOut)
+    {
+        try
+        {
+            var result = ToJsonElement<TransactionResponse>(response, out bytesOut);
+            if (bytesOut <= AppPlatformLimits.MaxMetaBytes - 128)
+            {
+                return result;
+            }
+        }
+        catch (HostResponseTooLargeException)
+        {
+        }
+
+        var stripped = response.Results.Select(item => item with
+        {
+            Document = null,
+            UpdatedAt = item.Document?.UpdatedAt ?? item.UpdatedAt,
+        }).ToArray();
+        return ToJsonElement<TransactionResponse>(new TransactionResponse(stripped), out bytesOut);
+    }
+
+    internal static int SerializedLength(StoredDocument? document) => SerializeBounded(document).Length;
+
+    private static ReadOnlyMemory<byte> SerializeBounded<T>(T value)
+    {
+        var buffer = new ResponseBuffer();
+        using (var writer = new Utf8JsonWriter(buffer, new JsonWriterOptions { Encoder = ServerJson.Options.Encoder }))
+        {
+            JsonSerializer.Serialize(writer, value, ServerJson.Options);
+        }
+
+        return buffer.Written;
+    }
+
+    private sealed class ResponseBuffer : IBufferWriter<byte>
+    {
+        private byte[] buffer = [];
+        private int position;
+        public ReadOnlyMemory<byte> Written => buffer.AsMemory(0, position);
+
+        public void Advance(int count)
+        {
+            if ((uint)count > buffer.Length - position)
+            {
+                throw new HostResponseTooLargeException();
+            }
+            position += count;
+        }
+
+        public Span<byte> GetSpan(int sizeHint = 0) => GetMemory(sizeHint).Span;
+
+        public Memory<byte> GetMemory(int sizeHint = 0)
+        {
+            var requested = Math.Max(1, sizeHint);
+            if (requested > AppPlatformLimits.MaxHostCallBytes - position)
+            {
+                throw new HostResponseTooLargeException();
+            }
+            if (requested > buffer.Length - position)
+            {
+                Array.Resize(ref buffer, Math.Min(AppPlatformLimits.MaxHostCallBytes, Math.Max(position + requested, buffer.Length * 2)));
+            }
+            return buffer.AsMemory(position);
+        }
     }
 
     public static JsonElement NullJsonElement() => CachedNullElement;

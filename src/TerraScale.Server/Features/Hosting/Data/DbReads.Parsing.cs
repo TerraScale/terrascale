@@ -202,6 +202,22 @@ public sealed partial class DbReads
             byId[found[i].Id] = found[i];
         }
 
+        var lengths = new Dictionary<string, int>(StringComparer.Ordinal);
+        long bytes = requestedIds.Count + 1;
+        foreach (var id in requestedIds)
+        {
+            if (!lengths.TryGetValue(id, out var length))
+            {
+                length = AppDataAccess.SerializedLength(byId.GetValueOrDefault(id));
+                lengths.Add(id, length);
+            }
+            bytes += length;
+            if (bytes > AppPlatformLimits.MaxHostCallBytes)
+            {
+                return AppDataReadResult.Failed(HostFailure.Limit("Ask for fewer documents or use select to reduce the response size."));
+            }
+        }
+
         var ordered = new StoredDocument?[requestedIds.Count];
         for (var i = 0; i < requestedIds.Count; i++)
         {
