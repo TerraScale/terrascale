@@ -103,7 +103,7 @@ public static class FunctionPlans
         "hobby" => FunctionPlan.Hobby,
         "pro" => FunctionPlan.Pro,
         "scale" => FunctionPlan.Scale,
-        "enterprise" => FunctionPlan.Enterprise,
+        "enterprise" or "platform" => FunctionPlan.Enterprise,
         _ => FunctionPlan.Free,
     };
 

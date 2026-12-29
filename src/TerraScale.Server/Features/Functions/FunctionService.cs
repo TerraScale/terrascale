@@ -19,7 +19,7 @@ public sealed class FunctionService(FunctionStore store, FunctionArtifacts artif
         "hobby" => 25,
         "pro" => 200,
         "scale" => 500,
-        "enterprise" => 1000,
+        "enterprise" or "platform" => 1000,
         _ => 10,
     };
 

@@ -53,12 +53,12 @@ public static class FunctionBudgets
 {
     public const long MaxRequestBytes = 6 * 1024 * 1024;
 
-    public static bool Paid(string plan) => plan is "pro" or "enterprise" or "scale";
+    public static bool Paid(string plan) => plan is "pro" or "enterprise" or "scale" or "platform";
 
     public static FunctionBudget Interactive(string plan) => new(
         TimeSpan.FromSeconds(30),
         Paid(plan) ? TimeSpan.FromSeconds(5) : TimeSpan.FromSeconds(1),
-        plan is "enterprise" ? 128L * 1024 * 1024 : 64L * 1024 * 1024,
+        plan is "enterprise" or "platform" ? 128L * 1024 * 1024 : 64L * 1024 * 1024,
         1024 * 1024,
         MaxRequestBytes,
         Paid(plan) ? 10_000 : 1_000,

@@ -10,7 +10,7 @@ public sealed partial class LauncherProcess(FunctionsSettings settings, TimeProv
     private static readonly TimeSpan MinimumBackoff = TimeSpan.FromSeconds(1);
     private static readonly TimeSpan MaximumBackoff = TimeSpan.FromSeconds(30);
     private static readonly TimeSpan SteadyRun = TimeSpan.FromMinutes(1);
-    private static readonly TimeSpan StopGrace = TimeSpan.FromSeconds(5);
+    private static readonly TimeSpan StopGrace = TimeSpan.FromSeconds(3);
     private const int MaxLineLength = 512;
 
     private readonly TaskCompletionSource wake = new(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -129,7 +129,7 @@ public sealed partial class LauncherProcess(FunctionsSettings settings, TimeProv
             await StopLauncherAsync(process).ConfigureAwait(false);
         }
 
-        await Task.WhenAll(errors, output).ConfigureAwait(false);
+        _ = await Task.WhenAny(Task.WhenAll(errors, output), Task.Delay(TimeSpan.FromSeconds(1), CancellationToken.None)).ConfigureAwait(false);
         return process.ExitCode >= 128 ? $"signal {process.ExitCode - 128}" : $"code {process.ExitCode}";
     }
 

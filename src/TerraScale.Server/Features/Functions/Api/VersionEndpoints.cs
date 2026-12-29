@@ -42,6 +42,9 @@ public sealed class ListVersionsEndpoint(FunctionsAccess access, FunctionService
 
 public sealed class UploadVersionEndpoint(FunctionsAccess access, FunctionService functions, FunctionsView view, BillingStore billing) : FunctionsEndpoint(access)
 {
+    private static readonly SemaphoreSlim UploadSlots = new(2, 2);
+    private static readonly TimeSpan SlotWait = TimeSpan.FromSeconds(2);
+
     public override void Configure()
     {
         Post("/projects/{projectId}/functions/{function}/versions");
@@ -60,41 +63,53 @@ public sealed class UploadVersionEndpoint(FunctionsAccess access, FunctionServic
             return Problem(FunctionProblem.Of(found));
         }
 
-        var language = FunctionNames.Language(function.Language) ?? TerraScale.Functions.Runtime.FunctionLanguage.JavaScript;
-        var read = await VersionUpload.ReadAsync(HttpContext.Request, language, cancellationToken);
-        if (read is not UploadForm form)
+        if (!await UploadSlots.WaitAsync(SlotWait, cancellationToken))
         {
-            return read switch
-            {
-                UploadRefused refused => Problem(new FunctionProblem(refused.Status, refused.Code, refused.Message)),
-                UploadForm => Problem(FunctionProblem.Invalid("The upload could not be read.")),
-            };
+            return Problem(new FunctionProblem(StatusCodes.Status503ServiceUnavailable, "functions_busy", "Too many function versions are being uploaded on this server right now; retry shortly.", TimeSpan.FromSeconds(2)));
         }
 
-        var bytes = form.Manifest.Length + (form.Sources?.Bytes.Length ?? 0) + form.Parts.Sum(static part => (long)part.Bytes.Length);
-        var reserved = await billing.ReserveStorageAsync(caller.OwnerId, caller.ProjectId, bytes, 0, cancellationToken);
-        if (reserved is not StorageReservation reservation)
+        try
         {
-            return reserved switch
+            var language = FunctionNames.Language(function.Language) ?? TerraScale.Functions.Runtime.FunctionLanguage.JavaScript;
+            var read = await VersionUpload.ReadAsync(HttpContext.Request, language, cancellationToken);
+            if (read is not UploadForm form)
             {
-                PlanLimitExceeded exceeded => Problem(FunctionProblem.PlanLimit(
-                    $"This version needs {bytes} bytes of storage, and the project has used {exceeded.Used} of the {exceeded.Limit} bytes its {exceeded.PlanSlug} plan allows. Function code counts toward storage; deleting old versions frees space.")),
-                BillingStorageError => Problem(new FunctionProblem(StatusCodes.Status503ServiceUnavailable, "quota_unavailable", "The project's storage could not be checked right now.", TimeSpan.FromSeconds(5))),
-                StorageReservation => Problem(FunctionProblem.Invalid("The upload could not be reserved.")),
-            };
-        }
-
-        using (reservation)
-        {
-            return await functions.UploadAsync(function, caller, form, cancellationToken) switch
-            {
-                VersionRecord version => await view.VersionAsync(function, version, cancellationToken) switch
+                return read switch
                 {
-                    VersionDetail detail => Json(detail, StatusCodes.Status201Created),
+                    UploadRefused refused => Problem(new FunctionProblem(refused.Status, refused.Code, refused.Message)),
+                    UploadForm => Problem(FunctionProblem.Invalid("The upload could not be read.")),
+                };
+            }
+
+            var bytes = form.Manifest.Length + (form.Sources?.Bytes.Length ?? 0) + form.Parts.Sum(static part => (long)part.Bytes.Length);
+            var reserved = await billing.ReserveStorageAsync(caller.OwnerId, caller.ProjectId, bytes, 0, cancellationToken);
+            if (reserved is not StorageReservation reservation)
+            {
+                return reserved switch
+                {
+                    PlanLimitExceeded exceeded => Problem(FunctionProblem.PlanLimit(
+                        $"This version needs {bytes} bytes of storage, and the project has used {exceeded.Used} of the {exceeded.Limit} bytes its {exceeded.PlanSlug} plan allows. Function code counts toward storage; deleting old versions frees space.")),
+                    BillingStorageError => Problem(new FunctionProblem(StatusCodes.Status503ServiceUnavailable, "quota_unavailable", "The project's storage could not be checked right now.", TimeSpan.FromSeconds(5))),
+                    StorageReservation => Problem(FunctionProblem.Invalid("The upload could not be reserved.")),
+                };
+            }
+
+            using (reservation)
+            {
+                return await functions.UploadAsync(function, caller, form, cancellationToken) switch
+                {
+                    VersionRecord version => await view.VersionAsync(function, version, cancellationToken) switch
+                    {
+                        VersionDetail detail => Json(detail, StatusCodes.Status201Created),
+                        FunctionProblem problem => Problem(problem),
+                    },
                     FunctionProblem problem => Problem(problem),
-                },
-                FunctionProblem problem => Problem(problem),
-            };
+                };
+            }
+        }
+        finally
+        {
+            _ = UploadSlots.Release();
         }
     }
 }
@@ -192,14 +207,25 @@ public sealed class GetVersionSourceEndpoint(FunctionsAccess access, FunctionSer
                     continue;
                 }
 
-                total += entry.Length;
-                if (files.Count >= MaxFiles || total > MaxTextBytes)
+                if (files.Count >= MaxFiles || entry.Length < 0 || total + entry.Length > MaxTextBytes)
                 {
                     return FunctionProblem.Invalid($"The sources hold more than {MaxFiles} files or {MaxTextBytes} bytes; download them as sources.tar.zst instead.");
                 }
 
                 using var text = new MemoryStream();
-                await entry.DataStream.CopyToAsync(text, cancellationToken);
+                var chunk = new byte[16 * 1024];
+                int read;
+                while ((read = await entry.DataStream.ReadAsync(chunk, cancellationToken)) > 0)
+                {
+                    total += read;
+                    if (total > MaxTextBytes)
+                    {
+                        return FunctionProblem.Invalid($"The sources hold more than {MaxFiles} files or {MaxTextBytes} bytes; download them as sources.tar.zst instead.");
+                    }
+
+                    text.Write(chunk, 0, read);
+                }
+
                 files.Add(new SourceFileEntry(entry.Name.TrimStart('.', '/'), Encoding.UTF8.GetString(text.GetBuffer(), 0, (int)text.Length)));
             }
         }

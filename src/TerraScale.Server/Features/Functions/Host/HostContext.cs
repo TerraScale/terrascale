@@ -3,6 +3,22 @@ using System.Text;
 
 namespace TerraScale.Server.Features.Functions.Host;
 
+public sealed class SharedInvocationBudget
+{
+    private int fetches;
+
+    public SharedInvocationBudget(TimeSpan maxWallClock, TimeProvider time)
+    {
+        Deadline = time.GetUtcNow() + maxWallClock;
+    }
+
+    public DateTimeOffset Deadline { get; }
+
+    public SemaphoreSlim FetchSlots { get; } = new(HostContext.MaxConcurrentFetches, HostContext.MaxConcurrentFetches);
+
+    public bool TakeFetch() => Interlocked.Increment(ref fetches) <= HostContext.MaxFetches;
+}
+
 public sealed class HostContext(
     string projectId,
     string ownerId,
@@ -12,7 +28,8 @@ public sealed class HostContext(
     EnvironmentRecord environment,
     string invocationId,
     int callDepth,
-    bool dryRun)
+    bool dryRun,
+    SharedInvocationBudget? sharedBudget = null)
 {
     public const int MaxCallDepth = 8;
     public const int MaxFetches = 50;
@@ -49,7 +66,9 @@ public sealed class HostContext(
 
     public bool DryRun { get; } = dryRun;
 
-    public SemaphoreSlim FetchSlots { get; } = new(MaxConcurrentFetches, MaxConcurrentFetches);
+    public SharedInvocationBudget? SharedBudget { get; } = sharedBudget;
+
+    public SemaphoreSlim FetchSlots { get; } = sharedBudget?.FetchSlots ?? new(MaxConcurrentFetches, MaxConcurrentFetches);
 
     public ConcurrentDictionary<string, HostTransaction> Transactions { get; } = new(StringComparer.Ordinal);
 
@@ -82,7 +101,33 @@ public sealed class HostContext(
     public bool TakeFetch()
     {
         Volatile.Write(ref fetchHappened, 1);
-        return Interlocked.Increment(ref fetches) <= MaxFetches;
+        return SharedBudget is { } shared
+            ? shared.TakeFetch()
+            : Interlocked.Increment(ref fetches) <= MaxFetches;
+    }
+
+    public void PropagateFrom(HostContext child)
+    {
+        ArgumentNullException.ThrowIfNull(child);
+        if (child.MayHaveWritten)
+        {
+            Volatile.Write(ref mayHaveWritten, 1);
+        }
+
+        if (child.FetchHappened)
+        {
+            Volatile.Write(ref fetchHappened, 1);
+        }
+
+        if (child.WritesDiscarded)
+        {
+            Volatile.Write(ref writesDiscarded, 1);
+        }
+
+        _ = Interlocked.Add(ref readUnits, child.ReadUnits);
+        _ = Interlocked.Add(ref writeUnits, child.WriteUnits);
+        _ = Interlocked.Add(ref egressBytes, child.EgressBytes);
+        _ = Interlocked.Add(ref egressRequests, child.EgressRequests);
     }
 
     public void Discarded() => Volatile.Write(ref writesDiscarded, 1);

@@ -59,19 +59,53 @@ static async Task<int> Launch(IReadOnlyDictionary<string, string> options)
         ContainerCpuMilli = Arguments.Number(options, "container-cpu-milli", 0),
     };
     using var stop = new CancellationTokenSource();
-    Console.CancelKeyPress += (_, eventArgs) =>
+    var stopDisposed = 0;
+    void CancelStop()
     {
-        eventArgs.Cancel = true;
-        stop.Cancel();
-    };
-    AppDomain.CurrentDomain.ProcessExit += (_, _) => stop.Cancel();
-    if (options.ContainsKey("until-stdin-closes"))
-    {
-        new Thread(() => WaitForStdinToClose(stop)) { IsBackground = true, Name = "server watch" }.Start();
+        if (Volatile.Read(ref stopDisposed) != 0)
+        {
+            return;
+        }
+
+        try
+        {
+            stop.Cancel();
+        }
+        catch (ObjectDisposedException)
+        {
+        }
     }
 
-    await using var host = new LauncherHost(launcher, TimeProvider.System, static line => Console.Error.WriteLine(line));
-    await host.RunAsync(stop.Token).ConfigureAwait(false);
+    ConsoleCancelEventHandler cancelHandler = (_, eventArgs) =>
+    {
+        eventArgs.Cancel = true;
+        CancelStop();
+    };
+    EventHandler exitHandler = (_, _) => CancelStop();
+    Console.CancelKeyPress += cancelHandler;
+    AppDomain.CurrentDomain.ProcessExit += exitHandler;
+    using var termSignal = System.Runtime.InteropServices.PosixSignalRegistration.Create(System.Runtime.InteropServices.PosixSignal.SIGTERM, context =>
+    {
+        context.Cancel = true;
+        CancelStop();
+    });
+    if (options.ContainsKey("until-stdin-closes"))
+    {
+        new Thread(() => WaitForStdinToClose(CancelStop)) { IsBackground = true, Name = "server watch" }.Start();
+    }
+
+    try
+    {
+        await using var host = new LauncherHost(launcher, TimeProvider.System, static line => Console.Error.WriteLine(line));
+        await host.RunAsync(stop.Token).ConfigureAwait(false);
+    }
+    finally
+    {
+        Console.CancelKeyPress -= cancelHandler;
+        AppDomain.CurrentDomain.ProcessExit -= exitHandler;
+        Volatile.Write(ref stopDisposed, 1);
+    }
+
     return 0;
 }
 
@@ -141,7 +175,7 @@ static async Task<int> Canary(FrameChannel channel, string sandbox)
     return 0;
 }
 
-static void WaitForStdinToClose(CancellationTokenSource stop)
+static void WaitForStdinToClose(Action cancel)
 {
     using var input = Console.OpenStandardInput();
     var buffer = new byte[64];
@@ -155,13 +189,7 @@ static void WaitForStdinToClose(CancellationTokenSource stop)
     {
     }
 
-    try
-    {
-        stop.Cancel();
-    }
-    catch (ObjectDisposedException)
-    {
-    }
+    cancel();
 }
 
 internal static class Arguments

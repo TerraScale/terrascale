@@ -70,7 +70,7 @@ public static class HistoryRetention
         "hobby" => TimeSpan.FromDays(7),
         "pro" => TimeSpan.FromDays(30),
         "scale" => TimeSpan.FromDays(30),
-        "enterprise" => TimeSpan.FromDays(90),
+        "enterprise" or "platform" => TimeSpan.FromDays(90),
         _ => TimeSpan.FromHours(24),
     };
 

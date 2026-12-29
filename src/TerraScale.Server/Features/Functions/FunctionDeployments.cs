@@ -21,7 +21,7 @@ public sealed class FunctionDeployments(FunctionStore store, FunctionService fun
         "hobby" => 3,
         "pro" => 11,
         "scale" => 25,
-        "enterprise" => 50,
+        "enterprise" or "platform" => 50,
         _ => 1,
     };
 

@@ -10,6 +10,8 @@ using TerraScale.Server.Infrastructure;
 
 namespace TerraScale.Server.Features.Functions;
 
+public sealed record ParentInvocation(AdmissionTicket Ticket, HostContext Context);
+
 public sealed record InvokeRequest(
     string ProjectId,
     string OwnerId,
@@ -23,7 +25,8 @@ public sealed record InvokeRequest(
     string? Version,
     int CallDepth,
     string? Caller,
-    Action? Running = null);
+    Action? Running = null,
+    ParentInvocation? Parent = null);
 
 public sealed record InvokeCompleted(
     InvocationDetail Detail,
@@ -140,20 +143,44 @@ public sealed partial class FunctionInvoker(
         }
 
         var budget = FunctionBudgets.Interactive(plan);
-        var admitted = await admission.AdmitAsync(new AdmissionRequest(invocationId, request.ProjectId, FunctionPlans.FromSlug(plan), AdmissionLane.Interactive, budget.MemoryBytes, null), cancellationToken);
-        if (admitted is not AdmissionTicket ticket)
+        AdmissionTicket? ownedTicket = null;
+        AdmissionTicket ticket;
+        if (request.Parent is { } parent)
         {
-            return admitted switch
+            ticket = parent.Ticket;
+            var remaining = parent.Context.SharedBudget is { } parentBudget
+                ? parentBudget.Deadline - time.GetUtcNow()
+                : budget.WallClock;
+            if (remaining <= TimeSpan.Zero)
             {
-                AdmissionBusy { Reason: AdmissionBusyReason.ProjectConcurrency } busy => new FunctionProblem(StatusCodes.Status429TooManyRequests, "functions_project_busy", "This project is already running as many functions as its plan allows on this server.", busy.RetryAfter),
-                AdmissionBusy busy => Busy(busy.RetryAfter),
-                AdmissionDeferred deferred => Busy(deferred.RetryAfter),
-                AdmissionUnavailable unavailable => Unavailable("the functions service is not ready", unavailable.RetryAfter),
-                AdmissionTicket => Busy(TimeSpan.FromSeconds(1)),
-            };
+                return new FunctionProblem(StatusCodes.Status504GatewayTimeout, "function_limit_exceeded", "The nested function call had no wall clock time left.");
+            }
+
+            if (remaining < budget.WallClock)
+            {
+                budget = budget with { WallClock = remaining };
+            }
+        }
+        else
+        {
+            var admitted = await admission.AdmitAsync(new AdmissionRequest(invocationId, request.ProjectId, FunctionPlans.FromSlug(plan), AdmissionLane.Interactive, budget.MemoryBytes, null), cancellationToken);
+            if (admitted is not AdmissionTicket granted)
+            {
+                return admitted switch
+                {
+                    AdmissionBusy { Reason: AdmissionBusyReason.ProjectConcurrency } busy => new FunctionProblem(StatusCodes.Status429TooManyRequests, "functions_project_busy", "This project is already running as many functions as its plan allows on this server.", busy.RetryAfter),
+                    AdmissionBusy busy => Busy(busy.RetryAfter),
+                    AdmissionDeferred deferred => Busy(deferred.RetryAfter),
+                    AdmissionUnavailable unavailable => Unavailable("the functions service is not ready", unavailable.RetryAfter),
+                    AdmissionTicket => Busy(TimeSpan.FromSeconds(1)),
+                };
+            }
+
+            ownedTicket = granted;
+            ticket = granted;
         }
 
-        using (ticket)
+        using (ownedTicket)
         {
             var prepared = await preparation.PreparedAsync(version, cancellationToken);
             if (prepared is not PreparedFunction ready)
@@ -162,12 +189,14 @@ public sealed partial class FunctionInvoker(
             }
 
             var started = time.GetUtcNow();
-            var context = new HostContext(request.ProjectId, request.OwnerId, plan, record, version, env, invocationId, request.CallDepth, request.DryRun);
-            var host = new FunctionHost(hostServices, context, (call, token) => NestedAsync(request, context, call, token));
+            var sharedBudget = request.Parent?.Context.SharedBudget ?? new SharedInvocationBudget(budget.WallClock, time);
+            var context = new HostContext(request.ProjectId, request.OwnerId, plan, record, version, env, invocationId, request.CallDepth, request.DryRun, sharedBudget);
+            var host = new FunctionHost(hostServices, context, (call, token) => NestedAsync(request, context, ticket, call, token));
             using var gate = new FunctionHostGate(host, budget, engine.Describe().MaxConcurrentHostCalls);
             var invocation = new FunctionInvocation(invocationId, request.ProjectId, record.Name, version.Id, handler.Name, 1, request.CallDepth, started, functionEvent, env.Settings);
             request.Running?.Invoke();
             var outcome = await engine.RunAsync(ready, invocation, gate, budget, cancellationToken);
+            request.Parent?.Context.PropagateFrom(context);
             return await FinishAsync(request, record, version, deployment, candidate, env, plan, context, host, outcome, started, cancellationToken);
         }
     }
@@ -180,8 +209,15 @@ public sealed partial class FunctionInvoker(
     private static FunctionProblem Unavailable(string reason, TimeSpan? retryAfter = null) =>
         new(StatusCodes.Status503ServiceUnavailable, "functions_unavailable", "Functions are unavailable on this server: " + reason, retryAfter ?? TimeSpan.FromSeconds(5));
 
-    private async ValueTask<HostCallResult> NestedAsync(InvokeRequest parent, HostContext context, NestedCall call, CancellationToken cancellationToken)
+    private async ValueTask<HostCallResult> NestedAsync(InvokeRequest parent, HostContext context, AdmissionTicket ticket, NestedCall call, CancellationToken cancellationToken)
     {
+        var maxRunners = services.GetService<TerraScale.Functions.Hosting.FunctionsSettings>()?.MaxRunners ?? HostContext.MaxCallDepth;
+        var depthLimit = Math.Min(HostContext.MaxCallDepth, Math.Max(1, maxRunners - 1));
+        if (context.CallDepth + 1 > depthLimit)
+        {
+            return HostAnswers.Invalid($"Function calls can nest at most {depthLimit} deep on this server.");
+        }
+
         var target = await functions.FindAsync(parent.ProjectId, call.Function, false, cancellationToken);
         if (target is not FunctionRecord callee)
         {
@@ -220,6 +256,7 @@ public sealed partial class FunctionInvoker(
                 Version = null,
                 CallDepth = context.CallDepth + 1,
                 Caller = $"function:{context.Function.Name}",
+                Parent = new ParentInvocation(ticket, context),
             },
             cancellationToken);
         return outcome switch

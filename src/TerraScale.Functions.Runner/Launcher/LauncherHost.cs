@@ -40,43 +40,66 @@ public sealed partial class LauncherHost : IAsyncDisposable
     {
         using var linked = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, stopping.Token);
         var token = linked.Token;
-        var watch = Task.Run(() => WatchAsync(token), token);
-        while (!token.IsCancellationRequested)
+        var watch = Task.Run(() => WatchAsync(token), CancellationToken.None);
+        try
         {
-            await WaitUntilEmptyAsync(token).ConfigureAwait(false);
-            var socket = await AcceptOneAsync(token).ConfigureAwait(false);
-            if (socket is null)
+            while (!token.IsCancellationRequested)
             {
-                break;
-            }
+                await WaitUntilEmptyAsync(token).ConfigureAwait(false);
+                var socket = await AcceptOneAsync(token).ConfigureAwait(false);
+                if (socket is null)
+                {
+                    break;
+                }
 
-            using var channel = new FrameChannel(new NetworkStream(socket, true));
-            if (!await HandshakeAsync(channel, token).ConfigureAwait(false))
-            {
-                log("launcher: the server connection did not send a valid hello");
-                continue;
-            }
+                using var channel = new FrameChannel(new NetworkStream(socket, true));
+                if (!await HandshakeAsync(channel, token).ConfigureAwait(false))
+                {
+                    log("launcher: the server connection did not send a valid hello");
+                    continue;
+                }
 
-            server = channel;
-            var connected = Interlocked.Increment(ref generation);
-            Volatile.Write(ref hadTraffic, options.SparesPerLanguage > 0 ? 1 : 0);
-            log("launcher: server connected");
-            if (options.SparesPerLanguage > 0)
-            {
-                Replenish(connected);
-            }
+                server = channel;
+                var connected = Interlocked.Increment(ref generation);
+                Volatile.Write(ref hadTraffic, options.SparesPerLanguage > 0 ? 1 : 0);
+                log("launcher: server connected");
+                if (options.SparesPerLanguage > 0)
+                {
+                    Replenish(connected);
+                }
 
-            await ServerLoopAsync(channel, connected, token).ConfigureAwait(false);
-            server = null;
-            _ = Interlocked.Increment(ref generation);
-            log("launcher: server disconnected, stopping every runner");
+                await ServerLoopAsync(channel, connected, token).ConfigureAwait(false);
+                server = null;
+                _ = Interlocked.Increment(ref generation);
+                log("launcher: server disconnected, stopping every runner");
+                foreach (var runner in runners.Values)
+                {
+                    Kill(runner, KillReason.Stopped);
+                }
+            }
+        }
+        catch (OperationCanceledException) when (token.IsCancellationRequested)
+        {
+        }
+        finally
+        {
+            await stopping.CancelAsync().ConfigureAwait(false);
             foreach (var runner in runners.Values)
             {
                 Kill(runner, KillReason.Stopped);
             }
-        }
 
-        await watch.ConfigureAwait(false);
+            try
+            {
+                await watch.WaitAsync(TimeSpan.FromSeconds(1), CancellationToken.None).ConfigureAwait(false);
+            }
+            catch (OperationCanceledException)
+            {
+            }
+            catch (TimeoutException)
+            {
+            }
+        }
     }
 
     public async ValueTask DisposeAsync()
@@ -171,7 +194,16 @@ public sealed partial class LauncherHost : IAsyncDisposable
     {
         while (!token.IsCancellationRequested)
         {
-            var read = await channel.ReadAsync(token).ConfigureAwait(false);
+            FrameRead read;
+            try
+            {
+                read = await channel.ReadAsync(token).ConfigureAwait(false);
+            }
+            catch (OperationCanceledException) when (token.IsCancellationRequested)
+            {
+                return;
+            }
+
             switch (read)
             {
                 case Frame frame:

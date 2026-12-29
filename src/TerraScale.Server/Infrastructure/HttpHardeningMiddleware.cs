@@ -79,6 +79,11 @@ public static class RequestBodyLimits
             return HostingLimits.MaxComponentBytes + 64L * 1024;
         }
 
+        if (HttpMethods.IsPost(method) && IsFunctionVersionUploadPath(path))
+        {
+            return Features.Functions.VersionUpload.MaxBodyBytes;
+        }
+
         if (StartsWith(path, "/billing/webhook"))
         {
             return StripeWebhookBytes;
@@ -106,6 +111,28 @@ public static class RequestBodyLimits
             || (HttpMethods.IsPost(request.Method) && StartsWith(path, "/app/_/files/") && path.EndsWith("/upload", StringComparison.OrdinalIgnoreCase))
             || (HttpMethods.IsPost(request.Method) && path.EndsWith("/queues/import", StringComparison.OrdinalIgnoreCase) && (StartsWith(path, "/databases/") || StartsWith(path, "/projects/")))
             || (HttpMethods.IsPut(request.Method) && IsObjectPath(path));
+    }
+
+    private static bool IsFunctionVersionUploadPath(string path)
+    {
+        var span = path.AsSpan().TrimEnd('/');
+        if (span.IsEmpty || span[0] != '/')
+        {
+            return false;
+        }
+
+        Span<Range> segments = stackalloc Range[7];
+        var count = span.Split(segments, '/', StringSplitOptions.None);
+        return (count == 4
+                && span[segments[1]].Equals("functions", StringComparison.OrdinalIgnoreCase)
+                && span[segments[2]].Length > 0
+                && span[segments[3]].Equals("versions", StringComparison.OrdinalIgnoreCase))
+            || (count == 6
+                && span[segments[1]].Equals("projects", StringComparison.OrdinalIgnoreCase)
+                && span[segments[2]].Length > 0
+                && span[segments[3]].Equals("functions", StringComparison.OrdinalIgnoreCase)
+                && span[segments[4]].Length > 0
+                && span[segments[5]].Equals("versions", StringComparison.OrdinalIgnoreCase));
     }
 
     private static bool IsObjectPath(string path)
