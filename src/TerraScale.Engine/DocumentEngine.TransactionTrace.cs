@@ -1,11 +1,22 @@
 using System.Diagnostics;
+using System.Globalization;
 using TerraScale.Engine.Query;
 
 namespace TerraScale.Engine;
 
 public sealed class TransactionTrace
 {
+    private int _runStart;
+    private long _clockStart;
+
+    public static readonly TimeSpan WriterBudget =
+        int.TryParse(Environment.GetEnvironmentVariable("TS_TRANSACTION_WRITER_BUDGET_MS"), NumberStyles.None, CultureInfo.InvariantCulture, out var ms) && ms > 0
+            ? TimeSpan.FromMilliseconds(ms)
+            : TimeSpan.FromSeconds(5);
+
     public TransactionVersions? ExpectedVersions { get; init; }
+
+    public bool Limited { get; init; }
 
     public bool VersionConflict { get; internal set; }
 
@@ -15,28 +26,37 @@ public sealed class TransactionTrace
 
     public int? Operation { get; private set; }
 
-    internal bool OneByOne { get; set; }
-
-    internal bool RanTogether { get; private set; }
+    internal void StartClock() => _clockStart = Stopwatch.GetTimestamp();
 
     internal void Reach(int index) => Operation = index;
 
-    internal void ReachRun()
+    internal void ReachRun(int startIndex)
     {
+        _runStart = startIndex;
         Operation = null;
-        RanTogether = true;
     }
 
+    internal void ReachInRun(int offset) => Operation = _runStart + offset;
+
     internal void Leave() => Operation = null;
+
+    internal StorageFailure? Expired() =>
+        Limited && Stopwatch.GetElapsedTime(_clockStart) >= WriterBudget ? StorageFailure.TransactionTimedOut(WriterBudget) : null;
 }
 
 public sealed partial class DocumentEngine
 {
     public ValueTask<TransactionOutcome> ExecuteTransactionAsync(string databaseKey, TransactionRequest request, TransactionTrace trace, CancellationToken cancellationToken = default)
     {
+        ArgumentNullException.ThrowIfNull(request);
         ArgumentNullException.ThrowIfNull(trace);
+        if (ReadTransactionGuards(request, trace) is { } invalid)
+        {
+            return ValueTask.FromResult<TransactionOutcome>(invalid);
+        }
+
         var observer = Volatile.Read(ref _operationObserver);
-        return observer is null ? ExecuteTracedAsync(databaseKey, request, trace, cancellationToken) : Observed(observer, EngineOperation.Write, Stopwatch.GetTimestamp(), ExecuteTracedAsync(databaseKey, request, trace, cancellationToken));
+        return observer is null ? ExecuteTransactionCoreAsync(databaseKey, request, trace, cancellationToken) : Observed(observer, EngineOperation.Write, Stopwatch.GetTimestamp(), ExecuteTransactionCoreAsync(databaseKey, request, trace, cancellationToken));
     }
 
     private ValueTask<TransactionOutcome> ExecuteTransactionCoreAsync(
@@ -54,26 +74,15 @@ public sealed partial class DocumentEngine
             : ExecuteTransactionSlowAsync(databaseKey, request, trace, cancellationToken);
     }
 
-    private async ValueTask<TransactionOutcome> ExecuteTracedAsync(string databaseKey, TransactionRequest request, TransactionTrace trace, CancellationToken cancellationToken)
-    {
-        if (ReadTransactionGuards(request, trace) is { } invalid)
-        {
-            return invalid;
-        }
-
-        var outcome = await ExecuteTransactionCoreAsync(databaseKey, request, trace, cancellationToken).ConfigureAwait(false);
-        if (trace is not { Operation: null, RanTogether: true } || outcome is not (UniqueConstraintFailure or ForeignKeyFailure or EngineValidationFailure))
-        {
-            return outcome;
-        }
-
-        trace.OneByOne = true;
-        return await ExecuteTransactionSlowAsync(databaseKey, request, trace, cancellationToken).ConfigureAwait(false);
-    }
-
     private static TransactionOutcome? RecordAbsent(List<TransactionResultItem> results, string collection, string id)
     {
         results.Add(new TransactionResultItem(TransactionOpKind.Delete, collection, id, Document: null, Missing: true));
         return null;
+    }
+
+    private static TransactionOutcome FailedInRun(TransactionTrace? trace, int offset, TransactionOutcome failure)
+    {
+        trace?.ReachInRun(offset);
+        return failure;
     }
 }

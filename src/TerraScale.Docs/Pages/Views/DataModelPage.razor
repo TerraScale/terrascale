@@ -12,7 +12,7 @@
     <li>Each <strong>collection</strong>, such as <code>posts</code>, has a table and a full-text index. Typed fields can enforce <a href="#foreign-keys">foreign keys</a> between collections.</li>
     <li>Each <a href="#documents">document</a> occupies one row. Use <DocsLink Href="/docs/querying#shorthand-filters">JSON filters</DocsLink> to find posts by author.</li>
 </ul>
-<p>A <a href="#bulk-updates-and-deletes">bulk request</a> can insert up to 250 documents or update or delete up to 1,000.</p>
+<p>A <a href="#bulk-updates-and-deletes">bulk request</a> can insert up to 10,000 documents or update or delete up to 1,000.</p>
 
 <DocsHeadingAnchor Level="2" Id="tenant-databases" Text="Choose a database for each workload" />
 <p>Keep records together when they need a native relationship or a single transaction. For example, an organization’s projects and tasks can share one database. A task can reference a project there and the database can enforce the link. If sign-in runs in another database, store the user’s stable ID and resolve it in your backend. Cross-database references do not cascade, and writes to separate databases commit independently.</p>
@@ -242,7 +242,7 @@
     <tr><td><Badge Tone="sky" Mono="true" Text="PATCH" /></td><td><code>.../collections/{collection}/documents/{id}</code></td><td>Partial JSON object, optional <code>$unset</code></td><td>Merged <code>StoredDocument</code></td></tr>
     <tr><td><Badge Tone="sky" Mono="true" Text="PUT" /></td><td><code>.../collections/{collection}/documents/{id}</code></td><td>Full JSON object</td><td>Created or replaced <code>StoredDocument</code></td></tr>
     <tr><td><Badge Tone="@DashboardTones.Danger" Mono="true" Text="DELETE" /></td><td><code>.../collections/{collection}/documents/{id}</code></td><td></td><td><code>{ "id": "...", "deleted": true }</code></td></tr>
-    <tr><td><Badge Tone="@DashboardTones.Ok" Mono="true" Text="POST" /></td><td><code>.../collections/{collection}/bulk/insert</code></td><td><code>{ "documents": [...] }</code>, 1 to 250</td><td><code>201</code> <code>{ "items": StoredDocument[], "count": n }</code></td></tr>
+    <tr><td><Badge Tone="@DashboardTones.Ok" Mono="true" Text="POST" /></td><td><code>.../collections/{collection}/bulk/insert</code></td><td><code>{ "documents": [...] }</code>, 1 to 10,000</td><td><code>201</code> <code>{ "items": StoredDocument[], "count": n }</code></td></tr>
     <tr><td><Badge Tone="@DashboardTones.Ok" Mono="true" Text="POST" /></td><td><code>.../collections/{collection}/bulk/update</code></td><td><code>{ "where", "set" }</code></td><td><code>BulkWriteResponse</code></td></tr>
     <tr><td><Badge Tone="@DashboardTones.Ok" Mono="true" Text="POST" /></td><td><code>.../collections/{collection}/bulk/delete</code></td><td><code>{ "where" }</code></td><td><code>BulkWriteResponse</code></td></tr>
 </ApiParameterTable>
@@ -286,7 +286,7 @@
     <li>Deletes follow each <code>Ref</code> field's <code>onDelete</code> rule.</li>
     <li>Bulk routes require an API key with the <code>write</code> scope.</li>
 </ul>
-<p><code>POST .../bulk/insert</code> creates 1 to 250 documents atomically; see <DocsLink Href="/docs/querying#bulk-insert">Bulk insert</DocsLink>. Every changed document produces the usual realtime events, Live diffs and <code>document.created</code>, <code>document.updated</code> or <code>document.deleted</code> webhooks.</p>
+<p><code>POST .../bulk/insert</code> creates 1 to 10,000 documents atomically; see <DocsLink Href="/docs/querying#bulk-insert">Bulk insert</DocsLink>. Every changed document produces the usual realtime events, Live diffs and <code>document.created</code>, <code>document.updated</code> or <code>document.deleted</code> webhooks.</p>
 
 <DocsHeadingAnchor Level="2" Id="errors" Text="Errors" />
 <p>Every error uses the same JSON envelope:</p>

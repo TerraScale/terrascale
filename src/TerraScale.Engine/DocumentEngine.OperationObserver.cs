@@ -143,10 +143,10 @@ public sealed partial class DocumentEngine
         return observer is null ? DeleteManyCoreAsync(databaseKey, collectionName, request, tryReserve, cancellationToken) : Observed(observer, EngineOperation.Write, Stopwatch.GetTimestamp(), DeleteManyCoreAsync(databaseKey, collectionName, request, tryReserve, cancellationToken));
     }
 
-    public ValueTask<TransactionOutcome> InsertBatchUtf8Async(string databaseKey, string collectionName, IReadOnlyList<ReadOnlyMemory<byte>> payloadsUtf8, CancellationToken cancellationToken = default)
+    public ValueTask<TransactionOutcome> InsertBatchUtf8Async(string databaseKey, string collectionName, IReadOnlyList<ReadOnlyMemory<byte>> payloadsUtf8, TransactionTrace? trace = null, CancellationToken cancellationToken = default)
     {
         var observer = Volatile.Read(ref _operationObserver);
-        return observer is null ? InsertBatchUtf8CoreAsync(databaseKey, collectionName, payloadsUtf8, cancellationToken) : Observed(observer, EngineOperation.Write, Stopwatch.GetTimestamp(), InsertBatchUtf8CoreAsync(databaseKey, collectionName, payloadsUtf8, cancellationToken));
+        return observer is null ? InsertBatchUtf8CoreAsync(databaseKey, collectionName, payloadsUtf8, trace, cancellationToken) : Observed(observer, EngineOperation.Write, Stopwatch.GetTimestamp(), InsertBatchUtf8CoreAsync(databaseKey, collectionName, payloadsUtf8, trace, cancellationToken));
     }
 
     private static ValueTask<T> Observed<T>(Action<EngineOperation, long> observer, EngineOperation operation, long started, ValueTask<T> pending)

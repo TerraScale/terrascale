@@ -170,6 +170,8 @@ public static class ApiErrorCodes
     public const string InternalError = "internal_error";
     public const string DatabaseBusy = "database_busy";
     public const string QueryTimeout = "query_timeout";
+
+    public const string TransactionTimeout = "transaction_timeout";
     public const string InsufficientScope = "insufficient_scope";
     public const string InsufficientRole = "insufficient_role";
     public const string InviteNotFound = "invite_not_found";
@@ -434,6 +436,7 @@ public static class ApiFailureExtensions
     internal static bool NotStarted(string code) => code is ApiErrorCodes.FunctionsBusy or ApiErrorCodes.FunctionsUnavailable;
 
     internal static bool NeverRetryable(string code) => code is ApiErrorCodes.QueryTimeout
+        or ApiErrorCodes.TransactionTimeout
         or ApiErrorCodes.FeatureUnavailable
         or ApiErrorCodes.BillingNotConfigured
         or ApiErrorCodes.ProviderNotConfigured

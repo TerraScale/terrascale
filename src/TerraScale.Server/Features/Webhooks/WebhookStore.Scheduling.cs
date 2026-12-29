@@ -9,7 +9,7 @@ namespace TerraScale.Server.Features.Webhooks;
 
 public sealed partial class WebhookStore
 {
-    public const int MaxDeliveriesPerTransaction = DocumentEngine.MaxTransactionOperations;
+    public const int MaxDeliveriesPerTransaction = DocumentEngine.InternalBatchOperations;
 
     public const int MaxDeliveriesPerInsert = 32;
 

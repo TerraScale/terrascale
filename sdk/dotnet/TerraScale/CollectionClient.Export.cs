@@ -6,7 +6,7 @@ namespace TerraScale;
 
 public sealed partial class CollectionClient
 {
-    public const int MaxBulkInsertDocuments = 250;
+    public const int MaxBulkInsertDocuments = 10_000;
 
     internal const string NdjsonMediaType = "application/x-ndjson";
 

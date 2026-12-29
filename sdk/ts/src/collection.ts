@@ -94,7 +94,7 @@ export type ExportFormat = 'ndjson' | 'json';
 
 export const EXPORT_MAX_LIMIT = 50_000;
 
-export const MAX_BULK_DOCUMENTS = 250;
+export const MAX_BULK_DOCUMENTS = 10_000;
 
 export interface ExportOptions<TField extends string = string, TRelation extends string = string> extends RequestOptions {
   readonly format?: ExportFormat;

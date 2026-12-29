@@ -39,7 +39,9 @@ public readonly record struct StorageWriteTimedOut(TimeSpan Budget);
 
 public readonly record struct StorageNodeRetiring;
 
-public readonly union StorageFailureKind(StorageFault, StorageTimedOut, StorageContended, StorageWriteTimedOut, StorageNodeRetiring);
+public readonly record struct StorageTransactionTimedOut(TimeSpan Budget);
+
+public readonly union StorageFailureKind(StorageFault, StorageTimedOut, StorageContended, StorageWriteTimedOut, StorageNodeRetiring, StorageTransactionTimedOut);
 
 public readonly record struct StorageFailure(string Detail, StorageFailureKind Kind)
 {
@@ -60,6 +62,9 @@ public readonly record struct StorageFailure(string Detail, StorageFailureKind K
 
     public static StorageFailure WriteTimedOut(TimeSpan budget) =>
         new($"The write exceeded its {(long)budget.TotalMilliseconds} ms time budget and was rolled back.", new StorageWriteTimedOut(budget));
+
+    public static StorageFailure TransactionTimedOut(TimeSpan budget) =>
+        new($"The transaction exceeded its {(long)budget.TotalMilliseconds} ms writer budget and was rolled back.", new StorageTransactionTimedOut(budget));
 }
 
 public readonly record struct DatabaseDeleted(string DatabaseKey);

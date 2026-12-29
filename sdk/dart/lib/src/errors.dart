@@ -34,6 +34,7 @@ const Set<String> nonRetryableErrorCodes = <String>{
   'provider_not_configured',
   'tiering_disabled',
   'query_timeout',
+  'transaction_timeout',
 };
 
 const String requestIdHeader = 'x-request-id';

@@ -27,7 +27,7 @@
     </div>
     <div class="ts-metric-item">
         <span class="muted">Transactions &amp; bulk</span>
-        <strong>250 ops · 1,000 updates</strong>
+        <strong>10,000 ops · 1,000 updates</strong>
     </div>
     <div class="ts-metric-item">
         <span class="muted">Streaming export</span>
@@ -334,10 +334,10 @@
 <p>Each document inserted, updated or deleted uses one <DocsLink Href="/docs/auth-and-billing#plans">database operation</DocsLink>. For inserts, use the response’s <code>count</code>. For updates and deletes, use <code>affected</code>. A batch that rolls back or matches no documents uses zero operations. There is no extra operation for the request itself.</p>
 <p>If a bulk write or transaction exceeds the remaining operation allowance, the service returns <code>402 plan_limit_exceeded</code> without committing any part of the batch. Reduce the batch size or check your allowance in Billing.</p>
 <DocsHeadingAnchor Level="3" Id="bulk-insert" Text="Bulk insert" />
-<p><code>POST .../bulk/insert</code> creates 1 to 250 documents in one transaction: every document is created, or none are. Each document is a JSON object and may carry its own <code>id</code>.</p>
+<p><code>POST .../bulk/insert</code> creates 1 to 10,000 documents, with a body of up to 32 MiB, in one transaction: every document is created, or none are. Each document is a JSON object and may carry its own <code>id</code>.</p>
 <CodeSnippet Title="Request: bulk insert" Language="JSON" Code="@QueryingSnippets.S25" Id="querying-code-25" />
 <CodeSnippet Title="Response: 201 Created" Language="JSON" Code="@QueryingSnippets.S26" Id="querying-code-26" />
-<p>Constraint and foreign key failures roll back the whole batch with the same errors as <a href="#rollback">transactions</a>, such as <code>409 unique_violation</code>. An empty list, more than 250 documents or a non-object entry returns <code>400 validation_error</code>.</p>
+<p>Constraint and foreign key failures roll back the whole batch with the same errors as <a href="#rollback">transactions</a>, such as <code>409 unique_violation</code>, and name the failing document in <code>operation</code>. An empty list, more than 10,000 documents or a non-object entry returns <code>400 validation_error</code>.</p>
 
 <DocsHeadingAnchor Level="3" Id="bulk-update-and-delete" Text="Bulk update and delete" />
 <p><code>POST .../bulk/update</code> and <code>POST .../bulk/delete</code> apply one change to every document matching a <code>where</code> filter, atomically and up to 1,000 documents per call. See <DocsLink Href="/docs/data-model#bulk-updates-and-deletes">Bulk updates and deletes</DocsLink>. All three bulk routes require the <code>write</code> scope on an API key.</p>
@@ -370,10 +370,10 @@
 <p>Lines are ordered by collection name, then by <code>id</code>. The last line always has <code>"end": true</code>, so a response without it is incomplete. One response holds up to 50,000 documents, or fewer with <code>limit</code>. When the last line has a <code>nextCursor</code>, send it as <code>cursor</code> to get the documents after it. Each response is read at its own moment, so pause your writes when a larger export must fit together exactly.</p>
 
 <DocsHeadingAnchor Level="3" Id="explorer-import-and-export" Text="Console import and export" />
-<p>The <strong>Documents</strong> tab of each database in the console has <strong>Export NDJSON</strong> and <strong>Export JSON</strong> buttons that download the selected collection with the current filter and sort. <strong>Import JSON / NDJSON</strong> accepts a pasted or uploaded JSON array (<code>[{...}, {...}]</code>) or NDJSON lines, up to 250 documents and 1.9 MiB, and inserts them with one atomic <a href="#bulk-insert">bulk insert</a>: every document is created or none are, and the exact error is shown on failure.</p>
+<p>The <strong>Documents</strong> tab of each database in the console has <strong>Export NDJSON</strong> and <strong>Export JSON</strong> buttons that download the selected collection with the current filter and sort. <strong>Import JSON / NDJSON</strong> accepts a pasted or uploaded JSON array (<code>[{...}, {...}]</code>) or NDJSON lines, up to 10,000 documents and 1.9 MiB, and inserts them with one atomic <a href="#bulk-insert">bulk insert</a>: every document is created or none are, and the exact error is shown on failure.</p>
 
 <DocsHeadingAnchor Level="2" Id="transactions" Text="Transactions" />
-<p><code>POST /databases/{database}/transactions</code> runs up to 250 operations in one transaction across any collections in the database. Each committed item uses one database operation. A transaction with three writes uses three operations, even if all three target the same document. If the transaction rolls back, it uses zero.</p>
+<p><code>POST /databases/{database}/transactions</code> runs up to 10,000 operations, with a body of up to 32 MiB, in one transaction across any collections in the database. Each committed item uses one database operation. A transaction with three writes uses three operations, even if all three target the same document. If the transaction rolls back, it uses zero.</p>
 <CodeSnippet Title="Request: multi-collection transaction" Language="JSON" Code="@QueryingSnippets.S29" Id="querying-code-29" />
 <ApiParameterTable Caption="Transaction operation types" Headers="@TransactionOpHeaders">
     <tr><td><code>Create</code></td><td>Optional</td><td>Required</td><td>Inserts a document. A ULID is generated without <code>id</code></td></tr>
@@ -398,8 +398,17 @@
     <tr><td>Another version than <code>ifUpdatedAt</code></td><td><code>412</code></td><td><code>precondition_failed</code></td></tr>
     <tr><td>Unknown collection</td><td><code>404</code></td><td><code>collection_not_found</code></td></tr>
     <tr><td>Invalid payload or empty <code>operations</code></td><td><code>400</code></td><td><code>validation_error</code></td></tr>
+    <tr><td>More than 5 seconds of writer time, above 250 operations or a body of 2 MiB</td><td><code>422</code></td><td><code>transaction_timeout</code></td></tr>
+    <tr><td>Body over 32 MiB</td><td><code>413</code></td><td><code>payload_too_large</code></td></tr>
+    <tr><td>No free turn for a large write within 10 seconds, or no memory for its body within 2 seconds</td><td><code>429</code></td><td><code>large_write_busy</code></td></tr>
 </ApiParameterTable>
-<p>These checks use the copy on the server that takes the transaction. Other servers can briefly show only part of a committed transaction. After the commit, each document follows last write wins on its own, so a write made at the same time through another server can replace part of it. The version check of an operation is <code>ifUpdatedAt</code>. An <code>expectedUpdatedAt</code> field inside an operation is ignored. See <DocsLink Href="/docs/consistency">Concurrent writes</DocsLink>.</p>
+<p><code>transaction_timeout</code> has no <code>Retry-After</code>: the same request runs out of time again, so the SDKs never retry it. Split the work into smaller transactions. <code>large_write_busy</code> comes with <code>Retry-After: 2</code> and means nothing was written, so it is safe to send the same request again; the SDKs do that. Transactions and bulk inserts of more than <span class="tabular-nums">1,000</span> operations take a turn per processor core of the server, shared fairly between projects, before they start, so several large writes at once wait instead of slowing each other down. The time limit applies above 250 operations or a body of 2 MiB and covers the operations only: once the last operation is done, the commit always finishes.</p>
+
+<DocsHeadingAnchor Level="3" Id="repeat-a-transaction" Text="Repeat a transaction safely" />
+<p>When an answer is lost, you cannot see whether the transaction was saved. Give every document its own <code>id</code>, and a repeat is harmless: a second <code>Create</code> with the same <code>id</code> fails, and an <code>Upsert</code> writes the same document again. It then also replaces what someone else wrote to that document in between.</p>
+
+<DocsHeadingAnchor Level="3" Id="transactions-on-other-servers" Text="Transactions on other servers" />
+<p>These checks use the copy on the server that takes the transaction. Other servers get the documents after the answer and can show only part of a large transaction until all have arrived: usually not visible up to 250 operations, about a tenth of a second for 2,000 and about a second for 10,000. If the server that took the transaction fails while it passes the documents on, the others keep showing that part until it is back. After the commit, each document follows last write wins on its own, so a write made at the same time through another server can replace part of it. The version check of an operation is <code>ifUpdatedAt</code>. An <code>expectedUpdatedAt</code> field inside an operation is ignored. See <DocsLink Href="/docs/consistency">Concurrent writes</DocsLink>.</p>
 
 @code {
     private static readonly string[] OverviewRouteHeaders = ["Method", "Route", "Input", "Response", "API key scope"];

@@ -265,7 +265,7 @@
 
 <DocsHeadingAnchor Level="3" Id="bulk-inserts-updates-and-deletes" Text="Bulk inserts, updates and deletes" />
 <CodeSnippet Language="TypeScript" Title="Atomic bulk insert, update and delete" Code="@SdkTypeScriptSnippets.S16" Id="sdk-typescript-code-16" />
-<p>All three run atomically and require the <code>write</code> scope. <code>bulkInsert</code> accepts <span class="tabular-nums">1</span>–<span class="tabular-nums">250</span> documents and validates locally without splitting. <code>bulkUpdate</code> and <code>bulkDelete</code> accept callbacks, <a href="#shorthand-filters">shorthand objects</a> or canonical <code>FilterNode</code>s and fail with <span class="tabular-nums">400</span> <code>validation_error</code> if more than <span class="tabular-nums">1,000</span> documents match. See <DocsLink Href="/docs/data-model#bulk-updates-and-deletes">Bulk updates and deletes</DocsLink>.</p>
+<p>All three run atomically and require the <code>write</code> scope. <code>bulkInsert</code> accepts <span class="tabular-nums">1</span>–<span class="tabular-nums">10,000</span> documents and validates locally without splitting. <code>bulkUpdate</code> and <code>bulkDelete</code> accept callbacks, <a href="#shorthand-filters">shorthand objects</a> or canonical <code>FilterNode</code>s and fail with <span class="tabular-nums">400</span> <code>validation_error</code> if more than <span class="tabular-nums">1,000</span> documents match. See <DocsLink Href="/docs/data-model#bulk-updates-and-deletes">Bulk updates and deletes</DocsLink>.</p>
 
 <DocsHeadingAnchor Level="2" Id="schemaless-documents" Text="Schemaless documents" />
 <CodeSnippet Language="TypeScript" Title="Schemaless document operations" Code="@SdkTypeScriptSnippets.S17" Id="sdk-typescript-code-17" />
@@ -333,7 +333,7 @@
 <CodeSnippet Language="TypeScript" Title="Find similar published posts" Code="@SdkTypeScriptSnippets.VectorSearch" Id="sdk-typescript-code-vector-search" />
 
 <DocsHeadingAnchor Level="2" Id="export-and-import" Text="Export and import" />
-<p><code>collection.export(options)</code> calls <DocsLink Href="/docs/querying#export"><code>GET .../export</code></DocsLink> and resolves to <code>SdkResult&lt;string&gt;</code> in <code>'ndjson'</code> (default) or <code>'json'</code> format (limit <span class="tabular-nums">1</span>–<span class="tabular-nums">50,000</span>, default <span class="tabular-nums">10,000</span>). Pair with <code>bulkInsert()</code> (<span class="tabular-nums">1</span>–<span class="tabular-nums">250</span> docs, atomic) to migrate collections:</p>
+<p><code>collection.export(options)</code> calls <DocsLink Href="/docs/querying#export"><code>GET .../export</code></DocsLink> and resolves to <code>SdkResult&lt;string&gt;</code> in <code>'ndjson'</code> (default) or <code>'json'</code> format (limit <span class="tabular-nums">1</span>–<span class="tabular-nums">50,000</span>, default <span class="tabular-nums">10,000</span>). Pair with <code>bulkInsert()</code> (<span class="tabular-nums">1</span>–<span class="tabular-nums">10,000</span> docs, atomic) to migrate collections:</p>
 <CodeSnippet Language="TypeScript" Title="Export and re-import documents" Code="@SdkTypeScriptSnippets.Export" Id="sdk-typescript-code-export" />
 
 <DocsHeadingAnchor Level="2" Id="transactions" Text="Transactions" />

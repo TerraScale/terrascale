@@ -243,7 +243,7 @@ public static partial class ServicesExtension
             services.AddSingleton<ReadResponseCache>();
             services.AddSingleton<TenantDatabaseActivation>();
             services.AddSingleton<TenantReadView>();
-            services.AddSingleton<DatabaseAccess>();
+            services.AddSingleton<DatabaseAccess>().AddSingleton<LargeWriteAdmission>().AddSingleton<LargeWriteTurns>();
             services.AddSingleton<TransactionTickets>();
             services.AddSingleton<DatabaseRouteAccess>();
             services.AddSingleton<DatabaseCatchUp>();
@@ -588,7 +588,7 @@ public static partial class ServicesExtension
             app.UseMiddleware<LocalRateLimiterMiddleware>();
             app.UseMiddleware<CookieCsrfMiddleware>();
             app.UseTerraScaleMcp();
-            app.UseMiddleware<DatabaseRegionProxyMiddleware>();
+            app.UseMiddleware<DatabaseRegionProxyMiddleware>().UseMiddleware<LargeWriteAdmissionMiddleware>();
             var registry = app.Services.GetService<ContainerRegistry>() is not null
                 || (app.Services.GetRequiredService<ContainerAuthorityConfig>().Node is { } authority
                     && app.Services.GetRequiredService<ReplicationConfig>().NodeId != authority);

@@ -59,10 +59,10 @@ public static class RequestBodyLimits
     {
         ArgumentNullException.ThrowIfNull(request);
         var path = request.Path.Value ?? string.Empty;
-        return IsUploadRoute(request) ? UploadBytes(maxObjectBytes) : NonUploadLimit(path);
+        return IsUploadRoute(request) ? UploadBytes(maxObjectBytes) : NonUploadLimit(request.Method, path);
     }
 
-    internal static long NonUploadLimit(string path)
+    internal static long NonUploadLimit(string method, string path)
     {
         if (StartsWith(path, "/v2/ts/") && path.Contains("/blobs/uploads/", StringComparison.Ordinal))
         {
@@ -82,6 +82,11 @@ public static class RequestBodyLimits
         if (StartsWith(path, "/auth/") || StartsWith(path, "/oauth/"))
         {
             return AuthBytes;
+        }
+
+        if (LargeWrites.IsLargeWriteRoute(method, path))
+        {
+            return LargeWrites.MaxBodyBytes;
         }
 
         return GlobalBytes;
@@ -176,7 +181,7 @@ public sealed class HttpHardeningMiddleware(RequestDelegate next, ServerConfig c
         var isUpload = RequestBodyLimits.IsUploadRoute(request);
         var limit = isUpload
             ? RequestBodyLimits.UploadBytes(security.MaxObjectBytes)
-            : RequestBodyLimits.NonUploadLimit(path);
+            : RequestBodyLimits.NonUploadLimit(request.Method, path);
         if (request.ContentLength is { } declared && declared > limit && !isUpload)
         {
             return RejectAsync(context, StatusCodes.Status413PayloadTooLarge, "payload_too_large", string.Create(CultureInfo.InvariantCulture, $"The request body is {declared} bytes; this endpoint accepts at most {limit} bytes."));

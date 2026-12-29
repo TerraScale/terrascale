@@ -166,6 +166,7 @@ export type KnownErrorCode =
   | 'invalid_bookmark'
   | 'project_mismatch'
   | 'query_timeout'
+  | 'transaction_timeout'
   | 'vector_search_budget_exceeded'
   | 'queue_invalid_options'
   | 'queue_invalid_record'
@@ -295,6 +296,7 @@ export const NON_RETRYABLE_CODES: ReadonlySet<string> = new Set([
   'provider_not_configured',
   'tiering_disabled',
   'query_timeout',
+  'transaction_timeout',
 ]);
 
 export function isRetryable(error: SdkError): boolean {

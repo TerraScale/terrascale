@@ -11,7 +11,8 @@ namespace TerraScale.Engine;
 
 public sealed partial class DocumentEngine(string dataDirectory, TimeProvider timeProvider, string nodeId, int maxHotDatabases) : IAsyncDisposable
 {
-    public const int MaxTransactionOperations = 250;
+    public const int MaxTransactionOperations = 10_000;
+    public const int InternalBatchOperations = 250;
     public const string SqliteCacheKbVariable = "TS_SQLITE_CACHE_KB";
     public const string MaxDocumentBytesVariable = "TS_MAX_DOCUMENT_BYTES";
     public const int DefaultMaxDocumentBytes = 2 * 1024 * 1024;
@@ -223,7 +224,7 @@ public sealed partial class DocumentEngine(string dataDirectory, TimeProvider ti
         CancellationToken cancellationToken)
     {
         await using var lease = await _gates.AcquireAsync(databaseKey, cancellationToken).ConfigureAwait(false);
-        if (trace is not { OneByOne: true } && !cancellationToken.IsCancellationRequested && TryExecuteTransactionGatedRaw(databaseKey, request, lease, trace, cancellationToken, out var rawOutcome)) { return rawOutcome; }
+        if (!cancellationToken.IsCancellationRequested && TryExecuteTransactionGatedRaw(databaseKey, request, lease, trace, cancellationToken, out var rawOutcome)) { return rawOutcome; }
         if (!cancellationToken.IsCancellationRequested && TryRentHotConnection(databaseKey, out var hot))
         {
             using (hot)
@@ -601,6 +602,8 @@ public sealed partial class DocumentEngine(string dataDirectory, TimeProvider ti
         TransactionTrace? trace,
         CancellationToken cancellationToken)
     {
+        var runs = PrepareCreateRuns(catalog, request.Operations);
+
         if (!SqliteAdapter.TryBeginImmediate(conn, out var opened, out var refused))
         {
             return refused;
@@ -608,6 +611,7 @@ public sealed partial class DocumentEngine(string dataDirectory, TimeProvider ti
 
         var slot = _hot.Peek(databaseKey);
         await using var tx = opened;
+        trace?.StartClock();
         if (trace?.ExpectedVersions is { } snapshot)
         {
             var current = await ReadTransactionVersionsAsync(new ReadScope(conn, tx, cancellationToken), request).ConfigureAwait(false);
@@ -638,6 +642,8 @@ public sealed partial class DocumentEngine(string dataDirectory, TimeProvider ti
         {
             var op = operations[i];
             trace?.Reach(i);
+            if (trace?.Expired() is { } late) { await SqliteAdapter.RollbackQuietlyAsync(tx).ConfigureAwait(false); return late; }
+
             if (op is null || op.Collection is null || !Enum.IsDefined(op.Op))
             {
                 await SqliteAdapter.RollbackQuietlyAsync(tx).ConfigureAwait(false);
@@ -650,31 +656,21 @@ public sealed partial class DocumentEngine(string dataDirectory, TimeProvider ti
                 return new CollectionNotFound(op.Collection);
             }
 
-            if (op.Op == TransactionOpKind.Create && trace is not { OneByOne: true })
+            if (runs.TryGetValue(i, out var run))
             {
-                var runEnd = i + 1;
-                while (runEnd < operations.Count
-                    && operations[runEnd] is { Op: TransactionOpKind.Create } nextOp
-                    && string.Equals(nextOp.Collection, op.Collection, StringComparison.Ordinal))
+                trace?.ReachRun(i);
+                var db = SqliteRaw.GetHandle(conn);
+                var failure = run.Failure is { } unprepared
+                    ? FailedInRun(trace, run.Failed, unprepared)
+                    : ExecuteBulkCreateRun(db, SqliteAdapter.GetPooledHandleState(db), databaseKey, compiled, run.Documents, results, pendingOps, trace, cancellationToken);
+                if (failure is { } failedBatch)
                 {
-                    runEnd++;
+                    await SqliteAdapter.RollbackQuietlyAsync(tx).ConfigureAwait(false);
+                    return Widen(failedBatch);
                 }
 
-                var runCount = runEnd - i;
-                if (runCount >= 2)
-                {
-                    trace?.ReachRun();
-                    var db = SqliteRaw.GetHandle(conn);
-                    var batchFailure = ExecuteBulkCreateRun(db, SqliteAdapter.GetPooledHandleState(db), databaseKey, compiled, operations, i, runCount, results, pendingOps, cancellationToken);
-                    if (batchFailure is { } failedBatch)
-                    {
-                        await SqliteAdapter.RollbackQuietlyAsync(tx).ConfigureAwait(false);
-                        return Widen(failedBatch);
-                    }
-
-                    i = runEnd - 1;
-                    continue;
-                }
+                i += run.Documents.Length - 1;
+                continue;
             }
 
             var stepFailure = await ExecuteTransactionOperationAsync(conn, tx, slot, databaseKey, catalog, compiled, op, i, results, pendingOps, cancellationToken).ConfigureAwait(false);

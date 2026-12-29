@@ -34,6 +34,7 @@ public let terraScaleNonRetryableCodes: Set<String> = [
     "provider_not_configured",
     "tiering_disabled",
     "query_timeout",
+    "transaction_timeout",
 ]
 
 public let terraScaleRequestIDHeader = "x-request-id"

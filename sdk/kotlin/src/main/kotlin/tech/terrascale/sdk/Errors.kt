@@ -43,6 +43,7 @@ val NON_RETRYABLE_ERROR_CODES: Set<String> = setOf(
     "provider_not_configured",
     "tiering_disabled",
     "query_timeout",
+    "transaction_timeout",
 )
 
 const val REQUEST_ID_HEADER: String = "x-request-id"

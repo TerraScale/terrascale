@@ -19,6 +19,7 @@ import { functionsRegionsPhase } from "./src/phases/functions-regions.ts";
 import { functionsRuntimeCallsPhase, functionsRuntimePhase } from "./src/phases/functions-runtime.ts";
 import { hotRowsPhase } from "./src/phases/hot-rows.ts";
 import { livePhase } from "./src/phases/live.ts";
+import { largeTransactionsPhase } from "./src/phases/large-transactions.ts";
 import { localServerPhase } from "./src/phases/local-server.ts";
 import { mcpPhase } from "./src/phases/mcp.ts";
 import { platformDogfoodPhase } from "./src/phases/platform-dogfood.ts";
@@ -75,6 +76,7 @@ const phases = {
   usage_alerts: usageAlertsPhase,
   rolling_upgrade: rollingUpgradePhase,
   local_server: localServerPhase,
+  large_transactions: largeTransactionsPhase,
 } as const satisfies Record<string, (ctx: Context, step: Step) => Promise<void>>;
 
 type PhaseName = keyof typeof phases;
@@ -85,7 +87,7 @@ const isPhase = (name: string): name is PhaseName => Object.hasOwn(phases, name)
 
 const isolatedLanes: readonly (readonly PhaseName[])[] = [
   ["replication", "bookmark_race", "database_lifecycle", "project_deletion", "usage_alerts", "rolling_upgrade", "cache_purges"],
-  ["retirement", "upload_budget", "slow_uploads", "app_payments", "hot_rows", "local_server"],
+  ["retirement", "upload_budget", "slow_uploads", "app_payments", "hot_rows", "local_server", "large_transactions"],
 ];
 
 const phasesBesideTheLiveServer: readonly PhaseName[] = ["rolling_upgrade", "cache_purges"];

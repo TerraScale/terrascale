@@ -103,7 +103,7 @@
 <p>Insert one document (the response returns the generated <code>id</code>, timestamps <code>createdAt</code>/<code>updatedAt</code>, and <code>data</code>):</p>
 <CodeSnippet Title="POST /databases/main/collections/posts/documents" Language="Shell" Code="@QuickstartSnippets.S12" Id="quickstart-code-12" />
 <CodeSnippet Title="Response" Language="JSON" Code="@QuickstartSnippets.S13" Id="quickstart-code-13" />
-<p>Insert up to 250 documents at once, atomically (every document is created or none are):</p>
+<p>Insert up to 10,000 documents at once, atomically (every document is created or none are):</p>
 <CodeSnippet Title="POST .../bulk/insert" Language="Shell" Code="@QuickstartSnippets.S14" Id="quickstart-code-14" />
 <CodeSnippet Title="Response" Language="JSON" Code="@QuickstartSnippets.S15" Id="quickstart-code-15" />
 <p>Pass your own <code>id</code> in a document (or use <code>PUT .../documents/{id}</code>) to control identifiers. IDs match <code>^[a-zA-Z0-9_-]{1,128}$</code>.</p>

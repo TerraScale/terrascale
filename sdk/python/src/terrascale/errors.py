@@ -22,6 +22,7 @@ NON_RETRYABLE_CODES: frozenset[str] = frozenset(
         "provider_not_configured",
         "tiering_disabled",
         "query_timeout",
+        "transaction_timeout",
     }
 )
 

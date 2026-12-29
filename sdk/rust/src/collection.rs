@@ -21,7 +21,7 @@ use crate::transport::{Call, RequestOptions, Transport};
 use crate::unset::{encode_object, encode_patch};
 use crate::vector_search::{VectorSearchOptions, VectorSearchRequest, VectorSearchResponse};
 
-pub const MAX_BULK_INSERT_DOCUMENTS: usize = 250;
+pub const MAX_BULK_INSERT_DOCUMENTS: usize = 10_000;
 
 #[derive(Debug, Clone, Default)]
 pub struct GetOptions {

@@ -14,7 +14,7 @@ internal static class OpenApiSchemaConventions
     private const string TerraScaleNamespace = "TerraScale.";
     private const string BulkInsertRequest = "BulkInsertRequest";
     private const string BulkInsertDocuments = "documents";
-    private const int MaxBulkInsertDocuments = 250;
+    private const int MaxBulkInsertDocuments = 10_000;
 
     private static readonly HashSet<string> Shapes = new(StringComparer.Ordinal)
     {

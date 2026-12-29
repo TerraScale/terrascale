@@ -304,6 +304,12 @@ export async function teamAuditPhase(ctx: Context, step: Step): Promise<void> {
       "owner creates OAuth client",
     );
 
+    expectJson(
+      await http.post(`${base}/oauth/clients`, { name: "member-app", redirectUris: ["https://member.example.com/callback"] }, { token: viewer.token }),
+      201,
+      "the admin who is removed next creates an OAuth client",
+    );
+
     const preview = await createClient({ url: http.baseUrl }).withToken(owner.userToken).projects.previewRemoveMember(owner.projectId, viewer.userId);
     ok(preview.ok && !preview.data.removed, "preview leaves admin in place");
     const removed = expectJson(
@@ -319,6 +325,7 @@ export async function teamAuditPhase(ctx: Context, step: Step): Promise<void> {
     const adminKeyId = str(field(adminKey, "key.id", "admin key"), "admin key id");
     ok(arr(removed["revoked"], "removed.revoked").some((entry) => isObject(entry) && entry["kind"] === "api_key" && entry["id"] === adminKeyId), "revoked list names the admin's key");
     equal(removed["kept"], [], "nothing kept unless listed");
+    ok(arr(removed["revoked"], "removed.revoked").some((entry) => isObject(entry) && String(entry["kind"]).includes("oauth")), `removal revokes the OAuth client the member created: ${JSON.stringify(removed["revoked"])}`);
     expectJson(await http.get(`${base}/databases`, { token: viewer.token }), 403, "removed member denied");
     const palette = await http.get(`/app/_/palette?projectId=${owner.projectId}`, { headers: { cookie: `ts_session=${viewer.token}` } });
     ok(!palette.text.includes("teamdb") && !palette.text.includes("probe"), "command palette hides the databases from a removed member");

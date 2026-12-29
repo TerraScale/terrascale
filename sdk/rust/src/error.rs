@@ -156,15 +156,17 @@ pub const LAST_AUTH_METHOD: &str = "last_auth_method";
 pub const MFA_NOT_PENDING: &str = "mfa_not_pending";
 pub const SOCIAL_IDENTITY_NOT_FOUND: &str = "social_identity_not_found";
 pub const QUERY_TIMEOUT: &str = "query_timeout";
+pub const TRANSACTION_TIMEOUT: &str = "transaction_timeout";
 pub const DIGEST_MISMATCH: &str = "digest_mismatch";
 pub const SETTLE_TIMEOUT: &str = "settle_timeout";
 
-const NON_RETRYABLE_CODES: [&str; 5] = [
+const NON_RETRYABLE_CODES: [&str; 6] = [
     "feature_unavailable",
     "billing_not_configured",
     "provider_not_configured",
     "tiering_disabled",
     "query_timeout",
+    "transaction_timeout",
 ];
 
 #[non_exhaustive]

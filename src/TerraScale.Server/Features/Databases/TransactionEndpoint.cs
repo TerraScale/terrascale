@@ -7,7 +7,7 @@ using TerraScale.Server.Infrastructure;
 
 namespace TerraScale.Server.Features.Databases;
 
-public sealed class TransactionEndpoint(DatabaseAccess dbAccess, DocumentEngine engine, CloudflarePurgeQueue purgeQueue, DatabaseCatchUp catchUp, RequestAuth auth, TransactionTickets tickets) : Endpoint<TransactionRequest, IResult>
+public sealed class TransactionEndpoint(DatabaseAccess dbAccess, DocumentEngine engine, CloudflarePurgeQueue purgeQueue, DatabaseCatchUp catchUp, RequestAuth auth, TransactionTickets tickets, LargeWriteTurns turns) : Endpoint<TransactionRequest, IResult>
 {
     public override void Configure()
     {
@@ -16,7 +16,7 @@ public sealed class TransactionEndpoint(DatabaseAccess dbAccess, DocumentEngine 
         AuthenticateInHandler();
         Tags("Transactions");
         Summary("Run transaction");
-        Description("Atomically applies up to 250 Create, Update, Upsert and Delete operations across collections; all succeed or none do. A Delete with ifExists accepts a document that is not there. With ifUpdatedAt on an Update, Upsert or Delete, the transaction is refused with 412 when that document has another version. With returnDocuments: false the response holds the updatedAt of each written document instead of the document. An error names the operation that failed. Each committed transaction item counts as one database operation. A rollback counts as zero. Requires the write scope for API keys.");
+        Description($"Atomically applies up to {DocumentEngine.MaxTransactionOperations} Create, Update, Upsert and Delete operations across collections, with a body of up to 32 MiB; all succeed or none do. A Delete with ifExists accepts a document that is not there. With returnDocuments: false the response holds the updatedAt of each written document instead of the document. With ifUpdatedAt on an Update, Upsert or Delete, the transaction is refused with 412 when that document has another version. An error names the operation that failed. Above 250 operations or a body of 2 MiB, more than 5 s of writer time rolls everything back with 422 transaction_timeout, which must not be retried unchanged. Transactions of more than 1,000 operations take a turn per processor core first; when none comes within 10 s the answer is 429 large_write_busy with Retry-After and nothing is written. Each committed transaction item counts as one database operation. A rollback counts as zero. Requires the write scope for API keys.");
         Produces<ApiError>(StatusCodes.Status402PaymentRequired);
         Produces<TransactionResponse>(StatusCodes.Status200OK);
         Produces<ApiError>(StatusCodes.Status409Conflict);
@@ -87,6 +87,11 @@ public sealed class TransactionEndpoint(DatabaseAccess dbAccess, DocumentEngine 
             return BatchReservation.Exceeded();
         }
 
+        return await LargeWrites.InTurnAsync(await turns.EnterAsync(db.Project.Id, request.Operations?.Count ?? 0, cancellationToken), () => InTurnAsync(db, request, versions, batch, cancellationToken));
+    }
+
+    private async ValueTask<IResult> InTurnAsync(AuthorizedDatabase db, TransactionRequest request, TransactionVersions? versions, BatchReservation batch, CancellationToken cancellationToken)
+    {
         var (res, trace, refused) = await RunAsync(db.EngineKey, request, versions, cancellationToken);
         if (refused is { } undecided)
         {
@@ -117,7 +122,7 @@ public sealed class TransactionEndpoint(DatabaseAccess dbAccess, DocumentEngine 
 
     private async ValueTask<(TransactionOutcome Outcome, TransactionTrace Trace, PeersUndecided? Refused)> RunAsync(string databaseKey, TransactionRequest request, TransactionVersions? versions, CancellationToken cancellationToken)
     {
-        var trace = new TransactionTrace { ExpectedVersions = versions };
+        var trace = new TransactionTrace { ExpectedVersions = versions, Limited = LargeWrites.IsLimited(HttpContext, request.Operations?.Count ?? 0) };
         var outcome = await engine.ExecuteTransactionAsync(databaseKey, request, trace, cancellationToken);
         HashSet<string>? sought = null;
         while (outcome is CollectionNotFound missing && (sought ??= new HashSet<string>(StringComparer.Ordinal)).Add(missing.Name))
@@ -127,7 +132,7 @@ public sealed class TransactionEndpoint(DatabaseAccess dbAccess, DocumentEngine 
                 case PeersUndecided undecided:
                     return (outcome, trace, undecided);
                 case true:
-                    trace = new TransactionTrace { ExpectedVersions = versions };
+                    trace = new TransactionTrace { ExpectedVersions = versions, Limited = LargeWrites.IsLimited(HttpContext, request.Operations?.Count ?? 0) };
                     outcome = await engine.ExecuteTransactionAsync(databaseKey, request, trace, cancellationToken);
                     break;
                 case false:

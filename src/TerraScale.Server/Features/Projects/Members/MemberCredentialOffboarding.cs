@@ -381,7 +381,7 @@ public sealed class MemberCredentialOffboarding(
 
         foreach (var client in revoke.OAuthClients)
         {
-            if (operations.Count >= DocumentEngine.MaxTransactionOperations)
+            if (operations.Count >= DocumentEngine.InternalBatchOperations)
             {
                 return new OffboardingPlan([], true);
             }
@@ -407,7 +407,7 @@ public sealed class MemberCredentialOffboarding(
         }
 
         operations.Add(ledger.RecordRemoval(membership.ProjectId, membership.UserId, keep));
-        return new OffboardingPlan([.. operations], operations.Count > DocumentEngine.MaxTransactionOperations);
+        return new OffboardingPlan([.. operations], operations.Count > DocumentEngine.InternalBatchOperations);
     }
 
     private async ValueTask<UserProjectsOutcome> ProjectIdsAsync(string userId, CancellationToken cancellationToken)

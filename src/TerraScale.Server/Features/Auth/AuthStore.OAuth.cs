@@ -282,7 +282,7 @@ public sealed partial class AuthStore
     {
         var filter = Eq(OAuthGrantStore.ApplicationIdField, applicationId);
         var found = await FindManyAsync(collection,
-            new QueryRequest(Where: filter, Select: ["id"], Limit: DocumentEngine.MaxTransactionOperations, IncludeTotal: false),
+            new QueryRequest(Where: filter, Select: ["id"], Limit: DocumentEngine.InternalBatchOperations, IncludeTotal: false),
             cancellationToken);
         return found switch
         {

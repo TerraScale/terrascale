@@ -8,7 +8,7 @@ from .errors import TerraScaleError
 from .filter import FIELD_TYPE_TO_WIRE, ON_DELETE_TO_WIRE, resolve_filter
 from .paths import append_segment, append_static, scoped_path
 
-MAX_BULK_DOCUMENTS = 250
+MAX_BULK_DOCUMENTS = 10_000
 MAX_GET_MANY_IDS = 500
 
 

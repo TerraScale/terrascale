@@ -86,6 +86,7 @@ const (
 	CodeInternalError            = "internal_error"
 	CodeDatabaseBusy             = "database_busy"
 	CodeQueryTimeout             = "query_timeout"
+	CodeTransactionTimeout       = "transaction_timeout"
 	CodeInsufficientScope        = "insufficient_scope"
 	CodeInsufficientRole         = "insufficient_role"
 	CodeInviteNotFound           = "invite_not_found"
@@ -244,7 +245,7 @@ func (e *SdkError) Retryable() bool {
 
 func neverRetryable(code string) bool {
 	switch code {
-	case CodeFeatureUnavailable, CodeBillingNotConfigured, CodeProviderNotConfigured, CodeTieringDisabled, CodeQueryTimeout:
+	case CodeFeatureUnavailable, CodeBillingNotConfigured, CodeProviderNotConfigured, CodeTieringDisabled, CodeQueryTimeout, CodeTransactionTimeout:
 		return true
 	}
 	return false

@@ -199,11 +199,11 @@ async fn bulk_writes_are_never_split() {
     let documents = vec![json!({"n": 1}); MAX_BULK_INSERT_DOCUMENTS + 1];
     let error = todos.bulk_insert(&documents, None).await.unwrap_err();
     assert_eq!((error.code.as_str(), error.kind), ("validation_error", ErrorKind::Invalid));
-    assert!(error.message.contains("at most 250") && error.message.contains("got 251") && error.message.contains("each chunk's result"));
+    assert!(error.message.contains("at most 10000") && error.message.contains("got 10001") && error.message.contains("each chunk's result"));
     assert!(paths.lock().unwrap().is_empty());
     let empty: Vec<Value> = Vec::new();
     let error = todos.bulk_insert(&empty, None).await.unwrap_err();
-    assert_eq!((error.code.as_str(), error.message.as_str()), ("validation_error", "documents must contain between 1 and 250 documents."));
+    assert_eq!((error.code.as_str(), error.message.as_str()), ("validation_error", "documents must contain between 1 and 10000 documents."));
     assert!(paths.lock().unwrap().is_empty());
     let filter = Filter::eq("done", true);
     for error in [todos.bulk_update(&filter, &json!({"done": false}), None).await.unwrap_err(), todos.bulk_delete(&filter, None).await.unwrap_err()] {

@@ -492,6 +492,7 @@ public sealed partial class DocumentEngine
         StorageTimedOut timedOut => LiveBudgetExceeded(timedOut.Budget),
         StorageContended => new(LiveErrorCodes.StorageFailure, "The database is busy; this live query is retried with backoff.", Retryable: true),
         StorageWriteTimedOut timedOut => LiveBudgetExceeded(timedOut.Budget),
+        StorageTransactionTimedOut timedOut => LiveBudgetExceeded(timedOut.Budget),
         StorageNodeRetiring => new(LiveErrorCodes.StorageFailure, "This node is retiring; this live query is retried with backoff.", Retryable: true),
     };
 

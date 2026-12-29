@@ -238,7 +238,7 @@ public sealed partial class TransferSwitch(
             }
         }
 
-        if (operations.Count > DocumentEngine.MaxTransactionOperations)
+        if (operations.Count > DocumentEngine.InternalBatchOperations)
         {
             return new SystemStorageError("The switch has too many changes for one step.");
         }

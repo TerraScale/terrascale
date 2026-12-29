@@ -354,7 +354,7 @@ func (c *Collection[T]) Delete(ctx context.Context, id string, opts *WriteOption
 	return fetchJSON[DeletedResponse](ctx, c.ref.t, cl)
 }
 
-const MaxBulkDocuments = 250
+const MaxBulkDocuments = 10000
 
 func (c *Collection[T]) BulkInsert(ctx context.Context, docs []T) (*BulkInsertResponse[T], error) {
 	if len(docs) == 0 {

@@ -14,7 +14,7 @@ public sealed record BulkInsertResponse(IReadOnlyList<StoredDocument> Items, int
 
 public readonly union BulkInsertPrepareOutcome(TransactionRequest, DocumentQueryInvalid);
 
-public sealed class BulkInsertEndpoint(DatabaseAccess dbAccess, DocumentEngine engine, CloudflarePurgeQueue purgeQueue) : EndpointWithoutRequest<IResult>
+public sealed class BulkInsertEndpoint(DatabaseAccess dbAccess, DocumentEngine engine, CloudflarePurgeQueue purgeQueue, LargeWriteTurns turns) : EndpointWithoutRequest<IResult>
 {
     public const int MaxDocuments = DocumentEngine.MaxTransactionOperations;
 
@@ -25,7 +25,7 @@ public sealed class BulkInsertEndpoint(DatabaseAccess dbAccess, DocumentEngine e
         AuthenticateInHandler();
         Tags("Documents");
         Summary("Bulk insert documents");
-        Description($"Atomically inserts 1-{MaxDocuments} JSON object documents in one transaction: every document is created or none are. Each document may carry its own id. Each inserted document counts as one database operation. A rollback counts as zero. Requires the write scope.");
+        Description($"Atomically inserts 1-{MaxDocuments} JSON object documents (body up to 32 MiB) in one transaction: every document is created or none are. An error names the document that failed in operation. Above 250 documents or a body of 2 MiB, more than 5 s of writer time rolls everything back with 422 transaction_timeout, which must not be retried unchanged. Each document may carry its own id. Each inserted document counts as one database operation. A rollback counts as zero. Requires the write scope.");
         Accepts<BulkInsertRequest>("application/json");
         Produces<ApiError>(StatusCodes.Status402PaymentRequired);
         Produces<BulkInsertResponse>(StatusCodes.Status201Created);
@@ -246,8 +246,11 @@ public sealed class BulkInsertEndpoint(DatabaseAccess dbAccess, DocumentEngine e
             return BatchReservation.Exceeded();
         }
 
-        var res = await engine.InsertBatchUtf8Async(db.EngineKey, collection, payloadsUtf8, cancellationToken);
-        return MapTransactionOutcome(db, collection, res, batch);
+        return await LargeWrites.InTurnAsync(await turns.EnterAsync(db.Project.Id, payloadsUtf8.Count, cancellationToken), async () =>
+        {
+            var trace = new TransactionTrace { Limited = LargeWrites.IsLimited(HttpContext, payloadsUtf8.Count) };
+            return MapTransactionOutcome(db, collection, await engine.InsertBatchUtf8Async(db.EngineKey, collection, payloadsUtf8, trace, cancellationToken), batch, trace);
+        });
     }
 
     private async ValueTask<IResult> InsertAsync(AuthorizedDatabase db, string collection, TransactionRequest transaction, CancellationToken cancellationToken)
@@ -258,20 +261,26 @@ public sealed class BulkInsertEndpoint(DatabaseAccess dbAccess, DocumentEngine e
             return BatchReservation.Exceeded();
         }
 
-        var res = await engine.ExecuteTransactionAsync(db.EngineKey, transaction, cancellationToken);
-        return MapTransactionOutcome(db, collection, res, batch);
+        return await LargeWrites.InTurnAsync(await turns.EnterAsync(db.Project.Id, transaction.Operations.Count, cancellationToken), async () =>
+        {
+            var trace = new TransactionTrace { Limited = LargeWrites.IsLimited(HttpContext, transaction.Operations.Count) };
+            return MapTransactionOutcome(db, collection, await engine.ExecuteTransactionAsync(db.EngineKey, transaction, trace, cancellationToken), batch, trace);
+        });
     }
 
-    private IResult MapTransactionOutcome(AuthorizedDatabase db, string collection, TransactionOutcome res, BatchReservation batch) => res switch
+    private IResult MapTransactionOutcome(AuthorizedDatabase db, string collection, TransactionOutcome res, BatchReservation batch, TransactionTrace trace) => res switch
     {
         TransactionResponse resp => Inserted(db, collection, resp, batch),
-        CollectionNotFound nf => RequestAuth.MapEngineError(nf),
-        DocumentNotFound dnf => RequestAuth.MapEngineError(dnf),
-        EngineValidationFailure v => RequestAuth.MapEngineError(v),
-        UniqueConstraintFailure u => RequestAuth.MapEngineError(u),
-        ForeignKeyFailure fk => RequestAuth.MapEngineError(fk),
+        CollectionNotFound nf => At(RequestAuth.MapEngineError(nf), collection, trace),
+        DocumentNotFound dnf => At(RequestAuth.MapEngineError(dnf), collection, trace),
+        EngineValidationFailure v => At(RequestAuth.MapEngineError(v), collection, trace),
+        UniqueConstraintFailure u => At(RequestAuth.MapEngineError(u), collection, trace),
+        ForeignKeyFailure fk => At(RequestAuth.MapEngineError(fk), collection, trace),
         StorageFailure s => RequestAuth.MapEngineError(s),
     };
+
+    private static IResult At(IResult error, string collection, TransactionTrace trace) =>
+        error is ApiErrorResult result && trace.Operation is { } index ? result.At(new ApiErrorOperation(index, collection, null)) : error;
 
     private IResult Inserted(AuthorizedDatabase db, string collection, TransactionResponse resp, BatchReservation batch)
     {

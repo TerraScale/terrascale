@@ -210,7 +210,7 @@ public sealed partial class BackupService
             {
                 StorageContended => new BackupConflict("The database is busy. Retry the restore shortly."),
                 StorageNodeRetiring => new BackupConflict("This node is retiring and no longer accepts restores. Retry the restore on another node."),
-                StorageFault or StorageTimedOut or StorageWriteTimedOut => new BackupStorageFailure($"Importing the backup failed: {failure.Detail}"),
+                StorageFault or StorageTimedOut or StorageWriteTimedOut or StorageTransactionTimedOut => new BackupStorageFailure($"Importing the backup failed: {failure.Detail}"),
             },
         };
     }

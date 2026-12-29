@@ -9,6 +9,8 @@ public sealed partial class StorageFailureResult(StorageFailure failure) : IResu
 
     public const string WriteTimeoutCode = "write_timeout";
 
+    public const string TransactionTimeoutCode = "transaction_timeout";
+
     public const string StorageBusyCode = "storage_busy";
 
     public const int StorageBusyRetryAfterSeconds = 1;
@@ -24,6 +26,7 @@ public sealed partial class StorageFailureResult(StorageFailure failure) : IResu
         StorageContended => StatusCodes.Status503ServiceUnavailable,
         StorageWriteTimedOut => StatusCodes.Status504GatewayTimeout,
         StorageNodeRetiring => StatusCodes.Status503ServiceUnavailable,
+        StorageTransactionTimedOut => StatusCodes.Status422UnprocessableEntity,
     };
 
     int? IStatusCodeHttpResult.StatusCode => StatusCode;
@@ -45,6 +48,12 @@ public sealed partial class StorageFailureResult(StorageFailure failure) : IResu
                 StatusCodes.Status504GatewayTimeout,
                 WriteTimeoutCode,
                 $"The write did not finish within its {(long)timedOut.Budget.TotalMilliseconds} ms write budget and was rolled back; nothing was applied. The batch is too large to apply in one transaction: split it into smaller batches with fewer or smaller documents.",
+                retryAfterSeconds: null),
+            StorageTransactionTimedOut timedOut => WriteStoppedAsync(
+                httpContext,
+                StatusCodes.Status422UnprocessableEntity,
+                TransactionTimeoutCode,
+                $"The transaction needed more than its {(long)timedOut.Budget.TotalMilliseconds} ms of writer time and was rolled back; nothing was applied. The same request will run out of time again: split it into smaller transactions or remove the slow operations.",
                 retryAfterSeconds: null),
             StorageContended => WriteStoppedAsync(
                 httpContext,

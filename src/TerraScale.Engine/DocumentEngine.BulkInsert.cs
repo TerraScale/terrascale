@@ -13,17 +13,17 @@ namespace TerraScale.Engine;
 public sealed partial class DocumentEngine
 {
     private ValueTask<TransactionOutcome> InsertBatchUtf8CoreAsync(
-        string databaseKey, string collectionName, IReadOnlyList<ReadOnlyMemory<byte>> payloadsUtf8, CancellationToken cancellationToken = default)
+        string databaseKey, string collectionName, IReadOnlyList<ReadOnlyMemory<byte>> payloadsUtf8, TransactionTrace? trace, CancellationToken cancellationToken = default)
     {
         if (payloadsUtf8 is null || payloadsUtf8.Count == 0) { return ValueTask.FromResult<TransactionOutcome>(new EngineValidationFailure("Transaction must contain at least one operation.")); }
         if (payloadsUtf8.Count > MaxTransactionOperations) { return ValueTask.FromResult<TransactionOutcome>(new EngineValidationFailure($"Transaction cannot contain more than {MaxTransactionOperations} operations.")); }
         if (cancellationToken.IsCancellationRequested) { return ValueTask.FromCanceled<TransactionOutcome>(cancellationToken); }
-        return TryInsertBatchUtf8Fast(databaseKey, collectionName, payloadsUtf8, cancellationToken, out var fastOutcome)
-            ? ValueTask.FromResult(fastOutcome) : InsertBatchUtf8FallbackAsync(databaseKey, collectionName, payloadsUtf8, cancellationToken);
+        return TryInsertBatchUtf8Fast(databaseKey, collectionName, payloadsUtf8, trace, cancellationToken, out var fastOutcome)
+            ? ValueTask.FromResult(fastOutcome) : InsertBatchUtf8FallbackAsync(databaseKey, collectionName, payloadsUtf8, trace, cancellationToken);
     }
 
     private async ValueTask<TransactionOutcome> InsertBatchUtf8FallbackAsync(
-        string databaseKey, string collectionName, IReadOnlyList<ReadOnlyMemory<byte>> payloadsUtf8, CancellationToken cancellationToken)
+        string databaseKey, string collectionName, IReadOnlyList<ReadOnlyMemory<byte>> payloadsUtf8, TransactionTrace? trace, CancellationToken cancellationToken)
     {
         var deferredCommits = default(DeferredCommitBuffer);
         TransactionOutcome? rawOutcome = null;
@@ -33,7 +33,7 @@ public sealed partial class DocumentEngine
             {
                 try
                 {
-                    if (TryExecuteBatchUtf8WithSlot(slot, databaseKey, collectionName, payloadsUtf8, ref deferredCommits, cancellationToken, out var outcome))
+                    if (TryExecuteBatchUtf8WithSlot(slot, databaseKey, collectionName, payloadsUtf8, trace, ref deferredCommits, cancellationToken, out var outcome))
                     {
                         rawOutcome = outcome;
                     }
@@ -52,16 +52,16 @@ public sealed partial class DocumentEngine
             for (var i = 0; i < count; i++)
             {
                 try { docs[i] = JsonDocument.Parse(payloadsUtf8[i]); }
-                catch (JsonException ex) { return new EngineValidationFailure($"Invalid JSON payload at index {i}: {ex.Message}"); }
+                catch (JsonException ex) { return FailedInRun(trace, i, new EngineValidationFailure($"Invalid JSON payload at index {i}: {ex.Message}")); }
                 ops[i] = new TransactionOperation(TransactionOpKind.Create, collectionName, Data: docs[i].RootElement);
             }
-            return await ExecuteTransactionAsync(databaseKey, new TransactionRequest(ops), cancellationToken).ConfigureAwait(false);
+            return await ExecuteTransactionCoreAsync(databaseKey, new TransactionRequest(ops), trace, cancellationToken).ConfigureAwait(false);
         }
         finally { for (var i = 0; i < count; i++) { docs[i]?.Dispose(); } }
     }
 
     private bool TryInsertBatchUtf8Fast(
-        string databaseKey, string collectionName, IReadOnlyList<ReadOnlyMemory<byte>> payloadsUtf8, CancellationToken cancellationToken, out TransactionOutcome outcome)
+        string databaseKey, string collectionName, IReadOnlyList<ReadOnlyMemory<byte>> payloadsUtf8, TransactionTrace? trace, CancellationToken cancellationToken, out TransactionOutcome outcome)
     {
         var slot = _hot.TryEnterReader(databaseKey);
         if (slot is null) { outcome = default; return false; }
@@ -76,7 +76,7 @@ public sealed partial class DocumentEngine
         outcome = default;
         try
         {
-            try { succeeded = TryExecuteBatchUtf8WithSlot(slot, databaseKey, collectionName, payloadsUtf8, ref deferredCommits, cancellationToken, out outcome); }
+            try { succeeded = TryExecuteBatchUtf8WithSlot(slot, databaseKey, collectionName, payloadsUtf8, trace, ref deferredCommits, cancellationToken, out outcome); }
             finally { ReleaseHotGate(slot, pinnedGate, ref fallbackGate); }
         }
         finally { FlushDeferredLocalCommits(databaseKey, ref deferredCommits); }
@@ -85,7 +85,7 @@ public sealed partial class DocumentEngine
 
     private bool TryExecuteBatchUtf8WithSlot(
         DbLeaseSlot slot, string databaseKey, string collectionName, IReadOnlyList<ReadOnlyMemory<byte>> payloadsUtf8,
-        ref DeferredCommitBuffer deferredCommits, CancellationToken cancellationToken, out TransactionOutcome outcome)
+        TransactionTrace? trace, ref DeferredCommitBuffer deferredCommits, CancellationToken cancellationToken, out TransactionOutcome outcome)
     {
         if (slot.Catalog is { } fastCatalog)
         {
@@ -104,12 +104,14 @@ public sealed partial class DocumentEngine
                     for (var k = 0; k < count; k++)
                     {
                         if (!DocumentCodec.TryPrepareTypedInsertUtf8(compiled, null, payloadsUtf8[k], timeProvider, out var prepOut, unixTimeMs: nowMs)) { outcome = default; return false; }
-                        if (prepOut is DocumentValidationError invalid) { outcome = new EngineValidationFailure(invalid.Message); return true; }
+                        if (prepOut is DocumentValidationError invalid) { outcome = FailedInRun(trace, k, new EngineValidationFailure(invalid.Message)); return true; }
                         preparedBatch[k] = prepOut is PreparedDocument ready ? ready : default;
                     }
 
                     if (!SqliteRaw.TryBeginImmediateRaw(db, state, out var refused)) { outcome = refused; return true; }
 
+                    trace?.StartClock();
+                    trace?.ReachRun(0);
                     var results = new List<TransactionResultItem>(count);
                     var pendingOps = new List<PendingOp>(count);
                     Span<byte> nowBuf = stackalloc byte[28];
@@ -117,9 +119,10 @@ public sealed partial class DocumentEngine
                     var committed = false;
                     try
                     {
-                        if (ExecutePreparedBulkCreateRaw(db, state, compiled, preparedBatch, count, results, pendingOps, utcNow, nowUtf8, cancellationToken) is { } failedBatch)
+                        if (ExecutePreparedBulkCreateRaw(db, state, compiled, preparedBatch, count, results, pendingOps, utcNow, nowUtf8, trace, cancellationToken) is { } failedBatch)
                         { outcome = failedBatch; return true; }
 
+                        trace?.Leave();
                         var epoch = hasEpoch ? cachedEpoch : CollectionEpoch.None;
                         var commitOutcome = CommitBatchWriteRaw(db, state, slot, databaseKey, pendingOps, epoch, null, nowMs, nowUtf8, compiled.NameUtf8, ref deferredCommits, out _, out _, cancellationToken);
                         if (commitOutcome is int) { committed = true; outcome = new TransactionResponse(results); return true; }
@@ -246,8 +249,10 @@ public sealed partial class DocumentEngine
             }
         }
 
+        var runs = PrepareCreateRuns(catalog, operations);
         if (!SqliteRaw.TryBeginImmediateRaw(db, state, out var refused)) { outcome = refused; return true; }
 
+        trace?.StartClock();
         var results = new List<TransactionResultItem>(operations.Count);
         var pendingOps = new List<PendingOp>(operations.Count);
         DateTimeOffset utcNow = default;
@@ -270,6 +275,7 @@ public sealed partial class DocumentEngine
             {
                 var op = operations[i];
                 trace?.Reach(i);
+                if (trace?.Expired() is { } late) { outcome = late; return true; }
                 CompiledCollection compiled;
                 if (singleCollection || ReferenceEquals(op.Collection, firstCollection) || string.Equals(op.Collection, firstCollection, StringComparison.Ordinal)) { compiled = firstCompiled!; }
                 else { catalog.TryGetCollection(op.Collection!, out compiled!); }
@@ -287,8 +293,10 @@ public sealed partial class DocumentEngine
                     var runCount = runEnd - i;
                     if (runCount >= 2)
                     {
-                        trace?.ReachRun();
-                        if (ExecuteBulkCreateRunRaw(db, state, compiled, operations, i, runCount, results, pendingOps, utcNow, nowMs, nowUtf8, cancellationToken) is { } failedBatch)
+                        trace?.ReachRun(i);
+                        var run = runs[i];
+                        if (run.Failure is { } unprepared) { outcome = FailedInRun(trace, run.Failed, unprepared); return true; }
+                        if (ExecutePreparedBulkCreateRaw(db, state, compiled, run.Documents, runCount, results, pendingOps, utcNow, nowUtf8, trace, cancellationToken) is { } failedBatch)
                         { outcome = failedBatch; return true; }
                         i = runEnd - 1; continue;
                     }
@@ -357,47 +365,21 @@ public sealed partial class DocumentEngine
         RawHandleState? state,
         string databaseKey,
         CompiledCollection compiled,
-        IReadOnlyList<TransactionOperation> operations,
-        int startIndex,
-        int count,
+        PreparedDocument[] prepared,
         List<TransactionResultItem> results,
         List<PendingOp> pendingOps,
+        TransactionTrace? trace,
         CancellationToken cancellationToken)
     {
         var utcNow = NextWriteTimestamp(databaseKey, db);
-        var nowMs = utcNow.ToUnixTimeMilliseconds();
         Span<byte> nowBuf = stackalloc byte[28];
         var nowUtf8 = nowBuf[..StoredDocumentJsonConverter.WriteUtcTimestampIsoZ(utcNow, nowBuf)];
-        return ExecuteBulkCreateRunRaw(db, state, compiled, operations, startIndex, count, results, pendingOps, utcNow, nowMs, nowUtf8, cancellationToken);
-    }
-
-    private TransactionOutcome? ExecuteBulkCreateRunRaw(
-        sqlite3 db, RawHandleState? state, CompiledCollection compiled, IReadOnlyList<TransactionOperation> operations,
-        int startIndex, int count, List<TransactionResultItem> results, List<PendingOp> pendingOps,
-        DateTimeOffset utcNow, long nowMs, ReadOnlySpan<byte> nowUtf8, CancellationToken cancellationToken)
-    {
-        var preparedBatch = new PreparedDocument[count];
-        for (var k = 0; k < count; k++)
-        {
-            var op = operations[startIndex + k];
-            if (op.Data is not { } createData) { return new EngineValidationFailure($"Operation {startIndex + k} (Create) requires data."); }
-            if (op.Id is not null && !Identifiers.IsValidDocumentId(op.Id)) { return new EngineValidationFailure(Identifiers.InvalidDocumentIdMessage); }
-            if (CheckPayloadText(createData) is { } badText) { return badText; }
-
-            var preparedOutcome = DocumentCodec.PrepareForWrite(compiled, op.Id, createData, isPartialUpdate: false, existingData: null, timeProvider, unixTimeMs: nowMs);
-            switch (preparedOutcome)
-            {
-                case DocumentValidationError invalid: return new EngineValidationFailure(invalid.Message);
-                case PreparedDocument prepared when !prepared.TextValidated && CheckTypedText(compiled.Schema, createData, partial: false, prepared) is { } nul: return nul;
-                case PreparedDocument prepared: preparedBatch[k] = prepared; break;
-            }
-        }
-        return ExecutePreparedBulkCreateRaw(db, state, compiled, preparedBatch, count, results, pendingOps, utcNow, nowUtf8, cancellationToken);
+        return ExecutePreparedBulkCreateRaw(db, state, compiled, prepared, prepared.Length, results, pendingOps, utcNow, nowUtf8, trace, cancellationToken);
     }
 
     private TransactionOutcome? ExecutePreparedBulkCreateRaw(
         sqlite3 db, RawHandleState? state, CompiledCollection compiled, PreparedDocument[] preparedBatch, int count,
-        List<TransactionResultItem> results, List<PendingOp> pendingOps, DateTimeOffset utcNow, ReadOnlySpan<byte> nowUtf8, CancellationToken cancellationToken)
+        List<TransactionResultItem> results, List<PendingOp> pendingOps, DateTimeOffset utcNow, ReadOnlySpan<byte> nowUtf8, TransactionTrace? trace, CancellationToken cancellationToken)
     {
         var snapshots = ArrayPool<(IReadOnlyDictionary<string, JsonElement> RawData, byte[] SnapshotUtf8)>.Shared.Rent(count);
         try
@@ -411,28 +393,28 @@ public sealed partial class DocumentEngine
                 {
                     nowText ??= Encoding.UTF8.GetString(nowUtf8);
                     var actualBytes = EngineJson.DocumentValueBytesUtf8(p.Id, nowText, nowText, new DocumentSnapshotUtf8(snapshotUtf8, dataBytes));
-                    if (actualBytes > _maxDocumentBytes) { return new EngineValidationFailure($"Document is {actualBytes} bytes; the maximum is {_maxDocumentBytes} bytes."); }
+                    if (actualBytes > _maxDocumentBytes) { return FailedInRun(trace, k, new EngineValidationFailure($"Document is {actualBytes} bytes; the maximum is {_maxDocumentBytes} bytes.")); }
                 }
                 snapshots[k] = (rawData, snapshotUtf8);
             }
 
             var needRowids = compiled.HasSearchableFields;
-            Span<long> rowids = needRowids ? (count <= MaxTransactionOperations ? stackalloc long[count] : new long[count]) : default;
+            Span<long> rowids = needRowids ? (count <= 256 ? stackalloc long[count] : new long[count]) : default;
             var hasFtsRows = false;
 
             if (state is { IsExclusiveHot: true } && NativeSqlite.IsAvailable)
             {
-                if (ExecuteBulkCreateInsertExclusive(db, state, compiled, preparedBatch, count, nowUtf8, needRowids, rowids, ref hasFtsRows, cancellationToken) is { } exErr) { return exErr; }
+                if (ExecuteBulkCreateInsertExclusive(db, state, compiled, preparedBatch, count, nowUtf8, needRowids, rowids, ref hasFtsRows, trace, cancellationToken) is { } exErr) { return exErr; }
             }
-            else if (ExecuteBulkInsertRented(db, state, compiled, preparedBatch, count, nowUtf8, needRowids, rowids, ref hasFtsRows, cancellationToken) is { } rentedErr) { return rentedErr; }
+            else if (ExecuteBulkInsertRented(db, state, compiled, preparedBatch, count, nowUtf8, needRowids, rowids, ref hasFtsRows, trace, cancellationToken) is { } rentedErr) { return rentedErr; }
 
             if (hasFtsRows)
             {
                 if (state is { IsExclusiveHot: true } && NativeSqlite.IsAvailable)
                 {
-                    if (ExecuteBulkFtsExclusive(db, state, compiled, preparedBatch, count, rowids) is { } ftsExErr) { return ftsExErr; }
+                    if (ExecuteBulkFtsExclusive(db, state, compiled, preparedBatch, count, rowids, trace) is { } ftsExErr) { return ftsExErr; }
                 }
-                else if (ExecuteBulkFtsRented(db, state, compiled, preparedBatch, count, rowids) is { } ftsErr) { return ftsErr; }
+                else if (ExecuteBulkFtsRented(db, state, compiled, preparedBatch, count, rowids, trace) is { } ftsErr) { return ftsErr; }
             }
 
             var collectionName = compiled.Schema.Name;
@@ -469,10 +451,10 @@ public sealed partial class DocumentEngine
 
     private static unsafe TransactionOutcome? ExecuteBulkCreateInsertExclusive(
         sqlite3 db, RawHandleState state, CompiledCollection compiled, PreparedDocument[] preparedBatch, int count,
-        ReadOnlySpan<byte> nowUtf8, bool needRowids, Span<long> rowids, ref bool hasFtsRows, CancellationToken cancellationToken)
+        ReadOnlySpan<byte> nowUtf8, bool needRowids, Span<long> rowids, ref bool hasFtsRows, TransactionTrace? trace, CancellationToken cancellationToken)
     {
         if (SqliteRaw.BorrowExclusiveStatement(db, state, compiled.InsertPositionalSql, out _, out var pInsert, skipClearBindings: true) is { } prepErr) { return MapBulkCreateFailure(prepErr); }
-        if (pInsert == 0) { return ExecuteBulkInsertRented(db, state, compiled, preparedBatch, count, nowUtf8, needRowids, rowids, ref hasFtsRows, cancellationToken); }
+        if (pInsert == 0) { return ExecuteBulkInsertRented(db, state, compiled, preparedBatch, count, nowUtf8, needRowids, rowids, ref hasFtsRows, trace, cancellationToken); }
 
         var pDb = state.DbPtr;
         var useFastStep = !state.HasProgressHandler;
@@ -487,6 +469,7 @@ public sealed partial class DocumentEngine
             for (var k = 0; k < count; k++)
             {
                 if ((k & 31) == 0 && k > 0) { cancellationToken.ThrowIfCancellationRequested(); }
+                if ((k & 31) == 31 && trace?.Expired() is { } late) { return late; }
                 ref readonly var p = ref preparedBatch[k];
                 var rawUtf8 = p.GetSourceUtf8Span();
                 fixed (byte* pRaw = rawUtf8)
@@ -496,10 +479,10 @@ public sealed partial class DocumentEngine
                     else { NativeSqlite.BindText(pInsert, 1, p.Id); }
                     BindPreparedColumnsNative(pInsert, compiled, p, rawUtf8, startIndex: 4, skipExtraBind: allEmptyExtras);
                     var rc = useFastStep ? NativeSqlite.StepFast(pInsert) : NativeSqlite.Step(pInsert);
-                    if (rc != raw.SQLITE_DONE) { var mapped = SqliteRaw.MapError(db, rc); SqliteRaw.EvictExclusiveStatement(state, compiled.InsertPositionalSql); return MapBulkCreateFailure(mapped); }
+                    if (rc != raw.SQLITE_DONE) { var mapped = SqliteRaw.MapError(db, rc); SqliteRaw.EvictExclusiveStatement(state, compiled.InsertPositionalSql); return FailedInRun(trace, k, MapBulkCreateFailure(mapped)); }
                     if (needRowids && HasSearchText(in p)) { rowids[k] = pDb != 0 ? NativeSqlite.LastInsertRowid(pDb) : raw.sqlite3_last_insert_rowid(db); hasFtsRows = true; }
                     var resetRc = NativeSqlite.Reset(pInsert);
-                    if (resetRc != raw.SQLITE_OK) { var mapped = SqliteRaw.MapError(db, resetRc); SqliteRaw.EvictExclusiveStatement(state, compiled.InsertPositionalSql); return MapBulkCreateFailure(mapped); }
+                    if (resetRc != raw.SQLITE_OK) { var mapped = SqliteRaw.MapError(db, resetRc); SqliteRaw.EvictExclusiveStatement(state, compiled.InsertPositionalSql); return FailedInRun(trace, k, MapBulkCreateFailure(mapped)); }
                 }
             }
         }
@@ -507,16 +490,17 @@ public sealed partial class DocumentEngine
     }
 
     private static unsafe TransactionOutcome? ExecuteBulkFtsExclusive(
-        sqlite3 db, RawHandleState state, CompiledCollection compiled, PreparedDocument[] preparedBatch, int count, ReadOnlySpan<long> rowids)
+        sqlite3 db, RawHandleState state, CompiledCollection compiled, PreparedDocument[] preparedBatch, int count, ReadOnlySpan<long> rowids, TransactionTrace? trace)
     {
         if (SqliteRaw.BorrowExclusiveStatement(db, state, compiled.FtsUpsertPositionalSql, out _, out var pFts, skipClearBindings: true) is { } ftsPrepErr) { return MapBulkCreateFailure(ftsPrepErr); }
-        if (pFts == 0) { return ExecuteBulkFtsRented(db, state, compiled, preparedBatch, count, rowids); }
+        if (pFts == 0) { return ExecuteBulkFtsRented(db, state, compiled, preparedBatch, count, rowids, trace); }
 
         var useFastStep = !state.HasProgressHandler;
         Span<byte> idBuf = stackalloc byte[128];
         for (var k = 0; k < count; k++)
         {
             ref readonly var p = ref preparedBatch[k];
+            if ((k & 31) == 31 && trace?.Expired() is { } late) { return late; }
             if (!HasSearchText(in p)) { continue; }
             NativeSqlite.BindInt64(pFts, 1, rowids[k]);
             if (p.Id.Length <= 128 && Ascii.FromUtf16(p.Id.AsSpan(), idBuf, out var idLen) == OperationStatus.Done) { NativeSqlite.BindUtf8Static(pFts, 2, idBuf[..idLen]); }
@@ -528,16 +512,16 @@ public sealed partial class DocumentEngine
                 fixed (byte* pFtsData = ftsUtf8) { _ = pFtsData; NativeSqlite.BindUtf8Static(pFts, 3, ftsUtf8); rc = useFastStep ? NativeSqlite.StepFast(pFts) : NativeSqlite.Step(pFts); }
             }
             else { NativeSqlite.BindText(pFts, 3, p.SearchText); rc = useFastStep ? NativeSqlite.StepFast(pFts) : NativeSqlite.Step(pFts); }
-            if (rc != raw.SQLITE_DONE) { var mapped = SqliteRaw.MapError(db, rc); SqliteRaw.EvictExclusiveStatement(state, compiled.FtsUpsertPositionalSql); return MapBulkCreateFailure(mapped); }
+            if (rc != raw.SQLITE_DONE) { var mapped = SqliteRaw.MapError(db, rc); SqliteRaw.EvictExclusiveStatement(state, compiled.FtsUpsertPositionalSql); return FailedInRun(trace, k, MapBulkCreateFailure(mapped)); }
             var resetRc = NativeSqlite.Reset(pFts);
-            if (resetRc != raw.SQLITE_OK) { var mapped = SqliteRaw.MapError(db, resetRc); SqliteRaw.EvictExclusiveStatement(state, compiled.FtsUpsertPositionalSql); return MapBulkCreateFailure(mapped); }
+            if (resetRc != raw.SQLITE_OK) { var mapped = SqliteRaw.MapError(db, resetRc); SqliteRaw.EvictExclusiveStatement(state, compiled.FtsUpsertPositionalSql); return FailedInRun(trace, k, MapBulkCreateFailure(mapped)); }
         }
         return null;
     }
 
     private static unsafe TransactionOutcome? ExecuteBulkInsertRented(
         sqlite3 db, RawHandleState? state, CompiledCollection compiled, PreparedDocument[] preparedBatch, int count,
-        ReadOnlySpan<byte> nowUtf8, bool needRowids, Span<long> rowids, ref bool hasFtsRows, CancellationToken cancellationToken)
+        ReadOnlySpan<byte> nowUtf8, bool needRowids, Span<long> rowids, ref bool hasFtsRows, TransactionTrace? trace, CancellationToken cancellationToken)
     {
         if (SqliteRaw.RentStatement(db, state, compiled.InsertPositionalSql, out var insertLease, skipClearBindings: true) is { } prepErr) { return MapBulkCreateFailure(prepErr); }
         var insertHealthy = false;
@@ -569,6 +553,7 @@ public sealed partial class DocumentEngine
                         for (var k = 0; k < count; k++)
                         {
                             if ((k & 31) == 0 && k > 0) { cancellationToken.ThrowIfCancellationRequested(); }
+                            if ((k & 31) == 31 && trace?.Expired() is { } late) { return late; }
                             ref readonly var p = ref preparedBatch[k];
                             var rawUtf8 = p.GetSourceUtf8Span();
                             fixed (byte* pRaw = rawUtf8)
@@ -578,7 +563,7 @@ public sealed partial class DocumentEngine
                                 else { NativeSqlite.BindText(pInsert, 1, p.Id); }
                                 BindPreparedColumnsNative(pInsert, compiled, p, rawUtf8, startIndex: 4, skipExtraBind: allEmptyExtras);
                                 var rc = useFastStep ? NativeSqlite.StepFast(pInsert) : NativeSqlite.Step(pInsert);
-                                if (rc != raw.SQLITE_DONE) { return MapBulkCreateFailure(SqliteRaw.MapError(db, rc)); }
+                                if (rc != raw.SQLITE_DONE) { return FailedInRun(trace, k, MapBulkCreateFailure(SqliteRaw.MapError(db, rc))); }
                                 if (needRowids && HasSearchText(in p)) { rowids[k] = NativeSqlite.LastInsertRowid(pDb); hasFtsRows = true; }
                                 NativeSqlite.Reset(pInsert);
                             }
@@ -593,10 +578,11 @@ public sealed partial class DocumentEngine
                 for (var k = 0; k < count; k++)
                 {
                     if ((k & 31) == 0 && k > 0) { cancellationToken.ThrowIfCancellationRequested(); }
+                    if ((k & 31) == 31 && trace?.Expired() is { } late) { return late; }
                     ref readonly var p = ref preparedBatch[k];
                     raw.sqlite3_bind_text(insertStmt, 1, p.Id);
                     BindPreparedColumns(insertStmt, compiled, p, startIndex: 4);
-                    if (SqliteRaw.StepDone(db, insertStmt) is { } stepErr) { return MapBulkCreateFailure(stepErr); }
+                    if (SqliteRaw.StepDone(db, insertStmt) is { } stepErr) { return FailedInRun(trace, k, MapBulkCreateFailure(stepErr)); }
                     if (needRowids && HasSearchText(in p)) { rowids[k] = raw.sqlite3_last_insert_rowid(db); hasFtsRows = true; }
                     raw.sqlite3_reset(insertStmt);
                 }
@@ -607,7 +593,7 @@ public sealed partial class DocumentEngine
     }
 
     private static unsafe TransactionOutcome? ExecuteBulkFtsRented(
-        sqlite3 db, RawHandleState? state, CompiledCollection compiled, PreparedDocument[] preparedBatch, int count, ReadOnlySpan<long> rowids)
+        sqlite3 db, RawHandleState? state, CompiledCollection compiled, PreparedDocument[] preparedBatch, int count, ReadOnlySpan<long> rowids, TransactionTrace? trace)
     {
         if (SqliteRaw.RentStatement(db, state, compiled.FtsUpsertPositionalSql, out var ftsLease, skipClearBindings: true) is { } ftsPrepErr) { return MapBulkCreateFailure(ftsPrepErr); }
         var ftsHealthy = false;
@@ -626,6 +612,7 @@ public sealed partial class DocumentEngine
                     for (var k = 0; k < count; k++)
                     {
                         ref readonly var p = ref preparedBatch[k];
+                        if ((k & 31) == 31 && trace?.Expired() is { } late) { return late; }
                         if (!HasSearchText(in p)) { continue; }
                         NativeSqlite.BindInt64(pFts, 1, rowids[k]);
                         if (p.Id.Length <= 128 && Ascii.FromUtf16(p.Id.AsSpan(), idBuf, out var idLen) == OperationStatus.Done) { NativeSqlite.BindUtf8Static(pFts, 2, idBuf[..idLen]); }
@@ -637,7 +624,7 @@ public sealed partial class DocumentEngine
                             fixed (byte* pFtsData = ftsUtf8) { _ = pFtsData; NativeSqlite.BindUtf8Static(pFts, 3, ftsUtf8); rc = useFastStep ? NativeSqlite.StepFast(pFts) : NativeSqlite.Step(pFts); }
                         }
                         else { NativeSqlite.BindText(pFts, 3, p.SearchText); rc = useFastStep ? NativeSqlite.StepFast(pFts) : NativeSqlite.Step(pFts); }
-                        if (rc != raw.SQLITE_DONE) { return MapBulkCreateFailure(SqliteRaw.MapError(db, rc)); }
+                        if (rc != raw.SQLITE_DONE) { return FailedInRun(trace, k, MapBulkCreateFailure(SqliteRaw.MapError(db, rc))); }
                         NativeSqlite.Reset(pFts);
                     }
                 }
@@ -648,11 +635,12 @@ public sealed partial class DocumentEngine
                 for (var k = 0; k < count; k++)
                 {
                     ref readonly var p = ref preparedBatch[k];
+                    if ((k & 31) == 31 && trace?.Expired() is { } late) { return late; }
                     if (!HasSearchText(in p)) { continue; }
                     raw.sqlite3_bind_int64(ftsStmt, 1, rowids[k]); raw.sqlite3_bind_text(ftsStmt, 2, p.Id);
                     if (p.SearchTextUtf8Length > 0) { raw.sqlite3_bind_text(ftsStmt, 3, p.SearchTextUtf8.AsSpan(0, p.SearchTextUtf8Length)); }
                     else { raw.sqlite3_bind_text(ftsStmt, 3, p.SearchText); }
-                    if (SqliteRaw.StepDone(db, ftsStmt) is { } ftsStepErr) { return MapBulkCreateFailure(ftsStepErr); }
+                    if (SqliteRaw.StepDone(db, ftsStmt) is { } ftsStepErr) { return FailedInRun(trace, k, MapBulkCreateFailure(ftsStepErr)); }
                     raw.sqlite3_reset(ftsStmt);
                 }
             }

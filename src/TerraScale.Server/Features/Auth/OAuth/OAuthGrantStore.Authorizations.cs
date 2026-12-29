@@ -184,7 +184,7 @@ public sealed partial class OAuthGrantStore
         var denials = authorizations
             .Where(static authorization => authorization is { Id.Length: > 0, Subject.Length: > 0 })
             .Select(authorization => ledger.DenyFamily(authorization.Id!, authorization.Subject!))
-            .Chunk(DocumentEngine.MaxTransactionOperations);
+            .Chunk(DocumentEngine.InternalBatchOperations);
         foreach (var chunk in denials)
         {
             if (await ledger.WriteAsync(chunk, cancellationToken) is { } denyFailure)

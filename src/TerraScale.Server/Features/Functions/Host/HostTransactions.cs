@@ -13,7 +13,7 @@ namespace TerraScale.Server.Features.Functions.Host;
 
 public sealed class HostTransaction(string id, ResolvedDatabase database)
 {
-    public const int MaxWrites = DocumentEngine.MaxTransactionOperations;
+    public const int MaxWrites = DocumentEngine.InternalBatchOperations;
     public const long MaxBytes = 4L * 1024 * 1024;
 
     public string Id { get; } = id;
