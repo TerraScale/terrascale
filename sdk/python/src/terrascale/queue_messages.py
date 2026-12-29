@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
 from dataclasses import replace
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, Union
 
 from .errors import TerraScaleError
 from .queue_models import (
@@ -26,7 +26,7 @@ from .transport import RequestOptions
 if TYPE_CHECKING:
     from .queue import AsyncQueueHandle, QueueHandle
 
-LeaseInput = str | QueueLeaseRef | QueueDelivery | "QueueMessage" | "AsyncQueueMessage" | Mapping[str, Any] | tuple[str, str]
+LeaseInput = Union[str, QueueLeaseRef, QueueDelivery, "QueueMessage", "AsyncQueueMessage", Mapping[str, Any], tuple[str, str]]
 
 
 class QueueMessage:

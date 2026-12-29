@@ -3,12 +3,13 @@
         <div class="grid head">
             <div class="apps-head-copy">
                 <div class="apps-eyebrow">
-                    <NewBadge Stage="ReleaseStage.New" />
+                    <NewBadge Stage="ReleaseStage.Alpha" />
                     <span>Hosted WebAssembly apps</span>
                 </div>
                 <h2 id="apps-title">Run apps next to your data</h2>
             </div>
-            <p>Compile Go, TypeScript or Rust to core WebAssembly and run HTTP routes, realtime streams and background jobs directly beside your databases, files and queues. No containers or servers to manage.</p>
+            <div class="apps-lead"><p>Compile your app to WebAssembly and run HTTP routes, live pages and background jobs inside the TerraScale server, right beside your databases, files and queues. No containers to manage.</p>
+                <p class="apps-alpha">Apps are in alpha. We turn them on one account at a time, and APIs can still change. <a class="link" href="mailto:support@terrascale.tech?subject=Apps%20alpha">Ask for access</a></p></div>
         </div>
 
         <div class="grid apps-showcase">
@@ -16,7 +17,7 @@
                 <ul class="apps-list">
                     <li>
                         <h3>Sandboxed WebAssembly</h3>
-                        <p>Core WebAssembly modules run with no direct filesystem, environment or network access. Ten host imports bind databases, files, queues, jobs, secrets, HTTPS with mTLS, XML signing, realtime and logs.</p>
+                        <p>Each app runs in its own sandbox and reaches only what you allow. Database, file, queue and secret calls are function calls in the same process, with no API key.</p>
                     </li>
                     <li>
                         <h3>Realtime and custom domains</h3>
@@ -36,14 +37,14 @@
             <div class="frame apps-frame">
                 <div class="bar row">
                     <span class="mark row"><i class="indicator" aria-hidden="true"></i><code>my-app</code></span>
-                    <span>Go · TypeScript · Rust</span>
+                    <span>Go · TypeScript · Rust · 7 in preview</span>
                 </div>
                 <pre class="apps-cli"><code><span class="apps-prompt">$</span> ts app new my-app --template go-web
 <span class="apps-prompt">$</span> cd my-app
 <span class="apps-prompt">$</span> ts app dev
 <span class="apps-prompt">$</span> ts app deploy</code></pre>
                 <div class="apps-meta">
-                    <a class="link" href="/docs/apps#first-app">See all five starters</a>
+                    <a class="link" href="/docs/apps#first-app">See every language</a>
                     <a class="link" href="/docs/apps-deploy#previews">Previews, pins &amp; rollouts</a>
                 </div>
             </div>

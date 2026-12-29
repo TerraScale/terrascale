@@ -73,7 +73,7 @@ public static class DashboardTabs
         new("files", "Files", DataSection, "FolderOpen", "Buckets and objects stored in TerraScale object storage.", true),
         new(QueuesKey, "Queues", DataSection, "Send", "Durable background queues, dead letters, latency and throughput metrics.", true, Stage: ReleaseStage.New),
         new("functions", "Functions", BuildSection, "Zap", "Write, test, deploy and call JavaScript functions that run next to your data.", true, Live: false, Stage: ReleaseStage.Alpha),
-        new("apps", "Apps", BuildSection, "Rocket", "Deploy WebAssembly apps in any language, with metrics, errors, logs and traces.", true, Live: false, Stage: ReleaseStage.New),
+        new("apps", "Apps", BuildSection, "Rocket", "Deploy WebAssembly apps in any language, with metrics, errors, logs and traces.", true, Live: false, Stage: ReleaseStage.Alpha),
         new("containers", "Containers", BuildSection, "Server", "Inspect container usage and manage releases for approved services as the project owner.", true, Live: false, Stage: ReleaseStage.Alpha),
         new("webhooks", "Webhooks", DataSection, "RadioTower", "Signed event deliveries to your endpoints when data changes.", true),
         new(Auth, "Auth", AccessSection, "ShieldCheck", "Sign-in methods, hosted login page, OAuth apps, sessions, feature gates and audit.", true),

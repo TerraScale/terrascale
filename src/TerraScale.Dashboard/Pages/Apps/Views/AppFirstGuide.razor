@@ -40,7 +40,7 @@
     private string Title => CanManage ? (Plain ? "Create and deploy your first app" : "Deploy another app") : "Try an app locally";
 
     private string Subtitle => CanManage
-        ? "Choose Go, TypeScript or Rust. The CLI builds your folder and uploads only changed files."
+        ? "Choose a language. The CLI builds your folder and uploads only changed files."
         : "Project owners and admins deploy apps. You can run any starter on your machine.";
 
     private DocsCodeTab[] Tabs => CanManage ? AppsTabModel.FirstAppTabs(ProjectId) : AppsTabModel.LocalOnlyTabs();

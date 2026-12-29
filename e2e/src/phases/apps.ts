@@ -135,6 +135,11 @@ export async function appsPhase(ctx: Context, step: Step, starter = prepareStart
         expectFeatureDisabled(await probeRelease(), "deploy while admin Apps gate is off");
         equal((await sendToApp(http.baseUrl, origin, "GET", "/")).status, 403, "disabling Apps stops the existing public app");
         equal(offersApps(await shell()), [false, false, false], "palette and shortcuts hide Apps while gate is off");
+        expectStatus(await http.send("PUT", appsGate, { token: owner.token, json: { enabled: true, tenantId: ownerId } }), 204, "admin turns Apps on for one account");
+        expectStatus(await probeRelease(), 200, "the chosen account deploys while Apps is off for everybody else");
+        equal((await sendToApp(http.baseUrl, origin, "GET", "/")).status, 200, "the chosen account's app serves");
+        expectStatus(await http.delete(`${appsGate}?tenantId=${ownerId}`, { token: owner.token }), 204, "admin removes the account's exception");
+        expectFeatureDisabled(await probeRelease(), "deploy after the exception is gone");
 
         expectStatus(await http.send("PUT", appsGate, { token: owner.token, json: { enabled: true } }), 204, "admin re-enables Apps gate");
         equal(parseJsonReply(await sendToApp(http.baseUrl, origin, "GET", "/"), 200, "GET / after Apps re-enabled")["version"], first, "re-enabling Apps restores the existing app");

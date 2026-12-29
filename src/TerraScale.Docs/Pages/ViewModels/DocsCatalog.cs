@@ -108,7 +108,7 @@ public static class DocsCatalog
             "Platform",
             "Build and deploy WebAssembly apps with built-in auth, databases, files, queues, jobs, secrets, signing and realtime.",
             typeof(AppsPage),
-            Stage: ReleaseStage.New),
+            Stage: ReleaseStage.Alpha),
         new(
             "apps-services",
             "App services",
@@ -142,7 +142,7 @@ public static class DocsCatalog
             "App ABI v2 reference",
             "App ABI v2 Reference — TerraScale Docs",
             "Platform",
-            "Binary frame layout, ten host imports, exports, directives, manifest validation and limits for building TerraScale WebAssembly guest SDKs.",
+            "Binary frame layout, host imports, exports, directives, manifest validation and limits for building TerraScale WebAssembly guest SDKs.",
             typeof(AppsAbiPage)),
         new(
             "apps-observability",

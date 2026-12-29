@@ -9,6 +9,7 @@
                 Noun="@AppNoun"
                 Id="apps-header">
         <Badges>
+            <NewBadge Stage="@ReleaseStage.Alpha" />
             @if (Model.Error is null && !Model.CanManage)
             {
                 <StatusPill Label="Read-only" Tone="@DashboardTones.Muted" ShowDot="false" />
@@ -126,7 +127,7 @@
                     <EmptyState Icon="Rocket"
                                 Flush="true"
                                 Title="No apps deployed yet"
-                                Message="@(Model.CanManage ? "Create an app from a Go, TypeScript or Rust starter and deploy it with the CLI." : "A project owner or admin can deploy the first app. You can run a starter locally with the CLI.")" />
+                                Message="@(Model.CanManage ? "Create an app from a starter and deploy it with the CLI. Apps are in alpha, so APIs can still change." : "A project owner or admin can deploy the first app. You can run a starter locally with the CLI.")" />
                     <AppFirstGuide ProjectId="@Model.ProjectId" CanManage="@Model.CanManage" Plain="true" />
                 </div>
                 @QuotaLine(fleet)
