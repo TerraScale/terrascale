@@ -658,45 +658,20 @@ export async function queuesRealtimePhase(ctx: Context, step: Step): Promise<voi
     ok(Date.now() - delStarted < 1_500, "delete woke waiting receiver immediately");
   });
 
-  await step("channels: disabled by default and return 404 on all routes", async () => {
-    equal((await http.get(`${base}/channels`, { token })).status, 404, "GET /channels when disabled");
-    equal((await http.post(`${base}/channels/room:1/broadcast`, { event: "ping", data: { n: 1 } }, { token })).status, 404, "POST /channels/room:1/broadcast when disabled");
-    equal((await http.get(`${base}/channels/socket`, { token })).status, 404, "GET /channels/socket when disabled");
-    const parsedUrl = new URL(http.baseUrl);
-    const upgradeStatus = await new Promise<number>((resolve, reject) => {
-      const req = httpMod.request({
-        hostname: parsedUrl.hostname,
-        port: Number(parsedUrl.port),
-        path: `${base}/channels/socket`,
-        method: "GET",
-        headers: {
-          authorization: `Bearer ${token}`,
-          connection: "Upgrade",
-          upgrade: "websocket",
-          "sec-websocket-version": "13",
-          "sec-websocket-key": "dGhlIHNhbXBsZSBub25jZQ==",
-        },
-      });
-      req.on("response", (res) => {
-        res.resume();
-        resolve(res.statusCode ?? 0);
-      });
-      req.on("upgrade", (_res, socket) => {
-        socket.destroy();
-        reject(new Error("WebSocket upgrade was accepted while channels are disabled"));
-      });
-      req.on("error", reject);
-      req.end();
-    });
-    equal(upgradeStatus, 404, "WS upgrade /channels/socket when disabled");
+  await step("channels: enabled by default and return 200/400 on routes", async () => {
+    equal((await http.get(`${base}/channels`, { token })).status, 200, "GET /channels when enabled by default");
+    equal((await http.post(`${base}/channels/room:1/broadcast`, { event: "ping", data: { n: 1 } }, { token })).status, 200, "POST /channels/room:1/broadcast when enabled by default");
+    equal((await http.get(`${base}/channels/socket`, { token })).status, 400, "GET /channels/socket without upgrade when enabled by default");
+    const projectChannels = await http.get(`/projects/${encodeURIComponent(tenant.projectId)}/channels`, { token });
+    equal(projectChannels.status, 200, "GET /projects/{projectId}/channels");
   });
 
-  await step("channels: websocket subscribe receives broadcasts and presence", async () => {
+  await step("channels: TS_CHANNELS_ENABLED=false emergency switch returns 404 on all routes", async () => {
     const binary = resolveServerBinary();
     const dotnetRoot = resolveDotnetRoot();
     const reservation = await reservePorts(1);
     const port = reservation.ports[0]!;
-    const tmpDir = fs.mkdtempSync("/tmp/ts-channels-");
+    const tmpDir = fs.mkdtempSync("/tmp/ts-channels-off-");
     const dataDir = `${tmpDir}/data`;
     const s3Dir = `${tmpDir}/s3`;
     const mailDir = `${tmpDir}/mail`;
@@ -729,7 +704,7 @@ export async function queuesRealtimePhase(ctx: Context, step: Step): Promise<voi
       TS_SMTP_CAPTURE_DIR: mailDir,
       TS_PLATFORM_OWNER_EMAIL: PLATFORM_OWNER_EMAIL,
       TS_TIERED_ENABLED: serverFeatures.tieredEnabled,
-      TS_CHANNELS_ENABLED: "true",
+      TS_CHANNELS_ENABLED: "false",
       DOTNET_NOLOGO: "1",
     };
     if (dotnetRoot !== undefined) env["DOTNET_ROOT"] = dotnetRoot;
@@ -742,39 +717,43 @@ export async function queuesRealtimePhase(ctx: Context, step: Step): Promise<voi
           if (r.status === 200) break;
         } catch {
         }
-        if (Date.now() > deadline) throw new Error("channels server did not become ready");
+        if (Date.now() > deadline) throw new Error("channels-off server did not become ready");
         await new Promise((r) => setTimeout(r, 100));
       }
-      const chHttp = new HttpClient(baseUrl);
-      const chTenant = await createTenant(chHttp, "channels", "cdb");
-      const chToken = chTenant.key;
-      const chBase = "/databases/cdb";
-      const url = `${chHttp.baseUrl.replace(/^http/, "ws")}${chBase}/channels/socket`;
-      const alice = new Socket(url, chToken);
-      const bob = new Socket(url, chToken);
-      try {
-        for (const [name, socket] of [["alice", alice], ["bob", bob]] as const) {
-          await socket.send({ op: "subscribe", channel: "room:1" });
-          await socket.next(`${name} subscribed`, (f) => f["op"] === "subscribed" && f["channel"] === "room:1");
-        }
-        await alice.send({ op: "track", channel: "room:1", data: { name: "alice" } });
-        await bob.next("bob sees alice present", (f) => f["op"] === "presence" && presenceData(f, "presence").some((d) => obj(d, "presence data")["name"] === "alice"));
-        expectJson(await chHttp.post(`${chBase}/channels/room:1/broadcast`, { event: "ping", data: { n: 1 } }, { token: chToken }), 200, "HTTP broadcast");
-        for (const [name, socket] of [["alice", alice], ["bob", bob]] as const) {
-          const frame = await socket.next(`${name} HTTP broadcast`, (f) => f["op"] === "broadcast" && f["event"] === "ping");
-          equal([frame["channel"], frame["data"]], ["room:1", { n: 1 }], `${name} broadcast payload`);
-        }
-        await bob.send({ op: "broadcast", channel: "room:1", event: "chat", data: { text: "hi" } });
-        equal((await alice.next("alice socket broadcast", (f) => f["op"] === "broadcast" && f["event"] === "chat"))["data"], { text: "hi" }, "socket broadcast payload");
-        const channels = arr(expectJson(await chHttp.get(`${chBase}/channels`, { token: chToken }), 200, "GET /channels")["channels"], "channels");
-        const room = channels.map((c, i) => obj(c, `channels[${i}]`)).find((c) => c["name"] === "room:1");
-        equal([room?.["subscribers"], room?.["present"]], [2, 1], "room stats");
-        alice.close();
-        await bob.next("bob sees alice leave", (f) => f["op"] === "presence" && presenceData(f, "presence").length === 0);
-      } finally {
-        alice.close();
-        bob.close();
-      }
+      const offHttp = new HttpClient(baseUrl);
+      const offTenant = await createTenant(offHttp, "channels_off", "cdb");
+      const offToken = offTenant.key;
+      const offBase = "/databases/cdb";
+      equal((await offHttp.get(`${offBase}/channels`, { token: offToken })).status, 404, "GET /channels when disabled");
+      equal((await offHttp.post(`${offBase}/channels/room:1/broadcast`, { event: "ping", data: { n: 1 } }, { token: offToken })).status, 404, "POST /channels/room:1/broadcast when disabled");
+      equal((await offHttp.get(`${offBase}/channels/socket`, { token: offToken })).status, 404, "GET /channels/socket when disabled");
+      const parsedUrl = new URL(offHttp.baseUrl);
+      const upgradeStatus = await new Promise<number>((resolve, reject) => {
+        const req = httpMod.request({
+          hostname: parsedUrl.hostname,
+          port: Number(parsedUrl.port),
+          path: `${offBase}/channels/socket`,
+          method: "GET",
+          headers: {
+            authorization: `Bearer ${offToken}`,
+            connection: "Upgrade",
+            upgrade: "websocket",
+            "sec-websocket-version": "13",
+            "sec-websocket-key": "dGhlIHNhbXBsZSBub25jZQ==",
+          },
+        });
+        req.on("response", (res) => {
+          res.resume();
+          resolve(res.statusCode ?? 0);
+        });
+        req.on("upgrade", (_res, socket) => {
+          socket.destroy();
+          reject(new Error("WebSocket upgrade was accepted while channels are disabled"));
+        });
+        req.on("error", reject);
+        req.end();
+      });
+      equal(upgradeStatus, 404, "WS upgrade /channels/socket when disabled");
     } finally {
       if (child.exitCode === null && child.signalCode === null) {
         child.kill("SIGTERM");
@@ -782,6 +761,35 @@ export async function queuesRealtimePhase(ctx: Context, step: Step): Promise<voi
       }
       await reservation.release();
       fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
+  });
+
+  await step("channels: websocket subscribe receives broadcasts and presence", async () => {
+    const url = `${http.baseUrl.replace(/^http/, "ws")}${base}/channels/socket`;
+    const alice = new Socket(url, token);
+    const bob = new Socket(url, token);
+    try {
+      for (const [name, socket] of [["alice", alice], ["bob", bob]] as const) {
+        await socket.send({ op: "subscribe", channel: "room:1" });
+        await socket.next(`${name} subscribed`, (f) => f["op"] === "subscribed" && f["channel"] === "room:1");
+      }
+      await alice.send({ op: "track", channel: "room:1", data: { name: "alice" } });
+      await bob.next("bob sees alice present", (f) => f["op"] === "presence" && presenceData(f, "presence").some((d) => obj(d, "presence data")["name"] === "alice"));
+      expectJson(await http.post(`${base}/channels/room:1/broadcast`, { event: "ping", data: { n: 1 } }, { token }), 200, "HTTP broadcast");
+      for (const [name, socket] of [["alice", alice], ["bob", bob]] as const) {
+        const frame = await socket.next(`${name} HTTP broadcast`, (f) => f["op"] === "broadcast" && f["event"] === "ping");
+        equal([frame["channel"], frame["data"]], ["room:1", { n: 1 }], `${name} broadcast payload`);
+      }
+      await bob.send({ op: "broadcast", channel: "room:1", event: "chat", data: { text: "hi" } });
+      equal((await alice.next("alice socket broadcast", (f) => f["op"] === "broadcast" && f["event"] === "chat"))["data"], { text: "hi" }, "socket broadcast payload");
+      const channels = arr(expectJson(await http.get(`${base}/channels`, { token }), 200, "GET /channels")["channels"], "channels");
+      const room = channels.map((c, i) => obj(c, `channels[${i}]`)).find((c) => c["name"] === "room:1");
+      equal([room?.["subscribers"], room?.["present"]], [2, 1], "room stats");
+      alice.close();
+      await bob.next("bob sees alice leave", (f) => f["op"] === "presence" && presenceData(f, "presence").length === 0);
+    } finally {
+      alice.close();
+      bob.close();
     }
   });
 }

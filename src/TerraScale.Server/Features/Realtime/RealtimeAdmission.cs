@@ -22,6 +22,7 @@ public sealed partial class RealtimeAdmission : IDisposable
     private readonly CancellationTokenSource _stopping = new();
     private readonly CancellationTokenRegistration _lifetimeRegistration;
     private int _activeSubscribers;
+    private int _watcherCount;
     private long _rejected;
     private bool _shuttingDown;
     private int _disposed;
@@ -46,6 +47,8 @@ public sealed partial class RealtimeAdmission : IDisposable
     public bool IsStopping => _stopping.IsCancellationRequested;
 
     public int ActiveSubscribers => Volatile.Read(ref _activeSubscribers);
+
+    public bool HasAnyWatchers => Volatile.Read(ref _activeSubscribers) > 0 || Volatile.Read(ref _watcherCount) > 0;
 
     public long Rejected => Interlocked.Read(ref _rejected);
 
@@ -81,9 +84,36 @@ public sealed partial class RealtimeAdmission : IDisposable
                 return Reject(_config.MaxPerCaller, "caller");
             }
 
-            lease = new RealtimeLease(this, identity, onTerminate, onReauthorize);
+            lease = new RealtimeLease(this, identity, onTerminate, onReauthorize, isWatcher: false);
             Track(lease);
             Interlocked.Increment(ref _activeSubscribers);
+        }
+
+        if (identity.ExpiresAt is { } expiresAt)
+        {
+            lease.ReauthorizeAt(_timeProvider, expiresAt);
+        }
+
+        lease.Reauthorize();
+        return lease;
+    }
+
+    public AcquireLeaseOutcome RegisterWatcher(RealtimeSubscriberIdentity identity, Action<string, string> onTerminate, Action onReauthorize)
+    {
+        ArgumentNullException.ThrowIfNull(identity);
+        ArgumentNullException.ThrowIfNull(onTerminate);
+        ArgumentNullException.ThrowIfNull(onReauthorize);
+        RealtimeLease lease;
+        lock (_lock)
+        {
+            if (_shuttingDown || Volatile.Read(ref _disposed) != 0)
+            {
+                return Reject(_config.MaxSubscribers, "node");
+            }
+
+            lease = new RealtimeLease(this, identity, onTerminate, onReauthorize, isWatcher: true);
+            Track(lease);
+            Interlocked.Increment(ref _watcherCount);
         }
 
         if (identity.ExpiresAt is { } expiresAt)
@@ -112,6 +142,11 @@ public sealed partial class RealtimeAdmission : IDisposable
         _stopping.Cancel();
         foreach (var lease in all)
         {
+            if (lease.IsWatcher)
+            {
+                continue;
+            }
+
             lease.Terminate(RealtimeEventTypes.Shutdown, "server_shutting_down");
         }
 
@@ -137,7 +172,7 @@ public sealed partial class RealtimeAdmission : IDisposable
     {
         ArgumentNullException.ThrowIfNull(batch);
         ArgumentNullException.ThrowIfNull(invalidateAuth);
-        if (Volatile.Read(ref _activeSubscribers) == 0)
+        if (Volatile.Read(ref _activeSubscribers) == 0 && Volatile.Read(ref _watcherCount) == 0)
         {
             return;
         }
@@ -214,7 +249,14 @@ public sealed partial class RealtimeAdmission : IDisposable
             }
 
             Untrack(lease);
-            Interlocked.Decrement(ref _activeSubscribers);
+            if (lease.IsWatcher)
+            {
+                Interlocked.Decrement(ref _watcherCount);
+            }
+            else
+            {
+                Interlocked.Decrement(ref _activeSubscribers);
+            }
         }
     }
 
@@ -228,12 +270,12 @@ public sealed partial class RealtimeAdmission : IDisposable
     {
         var identity = lease.Identity;
         _all.Add(lease);
-        if (identity.ProjectId is { } projectId)
+        if (!lease.IsWatcher && identity.ProjectId is { } projectId)
         {
             _projectCounts[projectId] = _projectCounts.GetValueOrDefault(projectId) + 1;
         }
 
-        if (identity.Caller is { } caller)
+        if (!lease.IsWatcher && identity.Caller is { } caller)
         {
             _callerCounts[caller] = _callerCounts.GetValueOrDefault(caller) + 1;
         }
@@ -269,8 +311,11 @@ public sealed partial class RealtimeAdmission : IDisposable
             _users.Remove(userId);
         }
 
-        Decrement(_projectCounts, identity.ProjectId);
-        Decrement(_callerCounts, identity.Caller);
+        if (!lease.IsWatcher)
+        {
+            Decrement(_projectCounts, identity.ProjectId);
+            Decrement(_callerCounts, identity.Caller);
+        }
         foreach (var key in identity.WatchKeys)
         {
             if (_watchers.TryGetValue(key, out var list) && list.Remove(lease) && list.Count == 0)
@@ -309,15 +354,18 @@ public sealed class RealtimeLease : IDisposable
     private ITimer? _expiry;
     private int _released;
 
-    internal RealtimeLease(RealtimeAdmission owner, RealtimeSubscriberIdentity identity, Action<string, string> onTerminate, Action onReauthorize)
+    internal RealtimeLease(RealtimeAdmission owner, RealtimeSubscriberIdentity identity, Action<string, string> onTerminate, Action onReauthorize, bool isWatcher = false)
     {
         _owner = owner;
         _onTerminate = onTerminate;
         _onReauthorize = onReauthorize;
         Identity = identity;
+        IsWatcher = isWatcher;
     }
 
     public RealtimeSubscriberIdentity Identity { get; }
+
+    public bool IsWatcher { get; }
 
     public bool IsReleased => Volatile.Read(ref _released) == 1;
 

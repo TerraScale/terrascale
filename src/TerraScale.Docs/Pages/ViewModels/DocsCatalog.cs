@@ -55,9 +55,9 @@ public static class DocsCatalog
         new(
             "realtime",
             "Realtime",
-            "Realtime Live Queries & SSE Change Streams — TerraScale Docs",
+            "Realtime Channels, Live Queries & SSE Streams — TerraScale Docs",
             "Database engine",
-            "Watch query results with TerraScale Live and stream resumable changes over Server-Sent Events.",
+            "Broadcast ephemeral events and track presence over WebSocket channels, watch query results with TerraScale Live, and stream resumable changes over SSE.",
             typeof(RealtimePage)),
         new(
             "queues",

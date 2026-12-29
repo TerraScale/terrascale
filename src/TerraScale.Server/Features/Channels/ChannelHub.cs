@@ -3,6 +3,7 @@ using System.Text;
 using System.Text.Json;
 using System.Threading.Channels;
 using NATS.Client.Core;
+using TerraScale.Server.Features.Analytics;
 using TerraScale.Server.Infrastructure;
 
 namespace TerraScale.Server.Features.Channels;
@@ -37,6 +38,8 @@ internal sealed class ChannelTopic(ChannelScope scope, string name, string subje
     public Dictionary<string, JsonElement> Local { get; } = new(StringComparer.Ordinal);
 
     public Dictionary<string, RemoteMember> Remote { get; } = new(StringComparer.Ordinal);
+
+    public long PresenceBytes { get; set; }
 
     public long Published => Interlocked.Read(ref _published);
 
@@ -73,13 +76,15 @@ public sealed partial class ChannelHub : BackgroundService
     private readonly byte[] _relaySelfPrefix;
     private readonly byte[] _relayBroadcastPrefix;
     private readonly long _burstWindowTicks;
+    private readonly CancellationTokenRegistration _lifetimeRegistration;
+    private Task? _drainTask;
     private int _connections;
     private int _relayPending;
     private long _relayDropped;
     private long _reportedDrops;
     private long _slowConsumers;
 
-    public ChannelHub(ChannelsConfig config, TimeProvider time, ILogger<ChannelHub> logger, INatsConnection? nats = null)
+    public ChannelHub(ChannelsConfig config, TimeProvider time, ILogger<ChannelHub> logger, INatsConnection? nats = null, MetricsAggregator? metrics = null, IHostApplicationLifetime? lifetime = null)
     {
         ArgumentNullException.ThrowIfNull(config);
         ArgumentNullException.ThrowIfNull(time);
@@ -88,6 +93,7 @@ public sealed partial class ChannelHub : BackgroundService
         _time = time;
         _logger = logger;
         _nats = nats;
+        UsageMeter = new ChannelUsageMeter(time, metrics);
         if (nats is NatsConnection nc && (nc.Opts.Echo || nc.Opts.WriterBufferSize < RelayBufferSize || nc.Opts.ReaderBufferSize < RelayBufferSize))
         {
             var relayName = string.IsNullOrEmpty(nc.Opts.Name) ? "terrascale-channels" : string.Concat(nc.Opts.Name, "-channels");
@@ -115,6 +121,12 @@ public sealed partial class ChannelHub : BackgroundService
             SingleWriter = false,
             FullMode = BoundedChannelFullMode.Wait,
         });
+        if (lifetime is not null)
+        {
+            _lifetimeRegistration = lifetime.ApplicationStopping.Register(
+                static state => ((ChannelHub)state!).StartDrain(),
+                this);
+        }
     }
 
     public ChannelsConfig Config => _config;
@@ -173,7 +185,10 @@ public sealed partial class ChannelHub : BackgroundService
             {
                 if (key.StartsWith(prefix, StringComparison.Ordinal))
                 {
-                    stats.Add(new ChannelStats(topic.Name, topic.Subscribers.Length, MemberCount(topic), topic.Published));
+                    stats.Add(new ChannelStats(topic.Name, topic.Subscribers.Length, MemberCount(topic), topic.Published)
+                    {
+                        PresenceBytes = topic.PresenceBytes,
+                    });
                 }
             }
         }
@@ -230,8 +245,9 @@ public sealed partial class ChannelHub : BackgroundService
             }
 
             topic.Subscribers = [.. topic.Subscribers.Where(existing => !ReferenceEquals(existing, connection))];
-            if (topic.Local.Remove(connection.Id))
+            if (topic.Local.Remove(connection.Id, out var removedData))
             {
+                AdjustPresenceTotalsLocked(topic, -1, -EstimatePresenceBytes(connection.Id, removedData));
                 subject = topic.Subject;
                 targets = topic.Subscribers;
                 presence = targets.Length > 0 ? PresenceFrame(topic) : null;
@@ -245,7 +261,7 @@ public sealed partial class ChannelHub : BackgroundService
 
         if (presence is { } frame)
         {
-            Fanout(targets, in frame, null);
+            Fanout(targets, in frame, null, this);
         }
 
         if (subject is not null)
@@ -259,6 +275,7 @@ public sealed partial class ChannelHub : BackgroundService
     internal static bool BroadcastLocal(
         ChannelTopic topic,
         ChannelConnection sender,
+        ChannelHub hub,
         ref byte[]? slab,
         ref int slabOffset,
         List<ChannelConnection>? wakeList,
@@ -269,10 +286,17 @@ public sealed partial class ChannelHub : BackgroundService
         var hitHighWater = false;
         if (targets.Length > 1 || (targets.Length == 1 && !ReferenceEquals(targets[0], sender)))
         {
+            var expected = ReferenceEquals(sender, null) ? targets.Length : targets.Length - 1;
+            if (expected > 0 && !hub.TryTakeProjectOutbound(topic.Scope.ProjectId, expected))
+            {
+                hub.RecordProjectError(topic.Scope, ChannelCloseCodes.RateLimited);
+                return false;
+            }
+
             var frame = ChannelFrameCodec.WriteBroadcastFrame(ref slab, ref slabOffset, topic.BroadcastPrefix, parsed.EventUtf8, parsed.EventSafeAscii, parsed.EventString, parsed.DataUtf8, parsed.HasData);
             hitHighWater = wakeList is not null
-                ? FanoutDeferred(targets, in frame, sender, wakeList)
-                : Fanout(targets, in frame, sender);
+                ? FanoutDeferred(targets, in frame, sender, wakeList, hub)
+                : Fanout(targets, in frame, sender, hub);
         }
 
         return hitHighWater;
@@ -288,7 +312,7 @@ public sealed partial class ChannelHub : BackgroundService
         string? subject = null;
         lock (_lock)
         {
-            if (TryGetOrCreate(scope, name, out var topic, out _))
+            if (_topics.TryGetValue(TopicKey(scope, name), out var topic))
             {
                 topic.IncrementPublished();
                 targets = topic.Subscribers;
@@ -299,10 +323,16 @@ public sealed partial class ChannelHub : BackgroundService
 
         if (targets.Length > 0 && prefix is not null)
         {
+            if (!TryTakeProjectOutbound(scope.ProjectId, targets.Length))
+            {
+                RecordProjectError(scope, ChannelCloseCodes.RateLimited);
+                return false;
+            }
+
             byte[]? slab = null;
             var offset = 0;
             var frame = ChannelFrameCodec.WriteBroadcastFrame(ref slab, ref offset, prefix, default, false, eventName, rawData, hasData, useSlab: false);
-            Fanout(targets, in frame, sender);
+            Fanout(targets, in frame, sender, this);
         }
 
         if (_relayNats is not null)
@@ -321,6 +351,7 @@ public sealed partial class ChannelHub : BackgroundService
         ChannelConnection[] targets;
         OutboundFrame presence;
         string subject;
+        var addedBytes = EstimatePresenceBytes(connection.Id, data);
         lock (_lock)
         {
             if (!_topics.TryGetValue(TopicKey(connection.Scope, name), out var topic) || Array.IndexOf(topic.Subscribers, connection) < 0)
@@ -328,18 +359,59 @@ public sealed partial class ChannelHub : BackgroundService
                 return new ChannelRefused("not_subscribed", $"Subscribe to '{name}' before tracking presence.");
             }
 
-            if (!topic.Local.ContainsKey(connection.Id) && !topic.Remote.ContainsKey(connection.Id) && MemberCount(topic) >= _config.MaxPresencePerChannel)
+            var isLocal = topic.Local.TryGetValue(connection.Id, out var existingLocal);
+            RemoteMember existingRemote = default;
+            var isRemote = !isLocal && topic.Remote.TryGetValue(connection.Id, out existingRemote);
+            var existingBytes = isLocal
+                ? EstimatePresenceBytes(connection.Id, existingLocal)
+                : isRemote
+                    ? EstimatePresenceBytes(connection.Id, existingRemote.Data)
+                    : 0;
+            var deltaBytes = addedBytes - existingBytes;
+            var memberDelta = (isLocal || isRemote) ? 0 : 1;
+
+            var maxPresence = _projects.TryGetValue(connection.Scope.ProjectId, out var project)
+                ? project.Limits.MaxPresencePerChannel
+                : _config.MaxPresencePerChannel;
+            var maxProjectBytes = project?.Limits.MaxPresenceBytes ?? _config.MaxPresenceBytesPerProject;
+
+            if (memberDelta > 0 && MemberCount(topic) >= maxPresence)
             {
-                return new ChannelRefused("presence_limit", $"Channel '{name}' already tracks {_config.MaxPresencePerChannel} members.");
+                RecordProjectError(connection.Scope, "presence_limit");
+                return new ChannelRefused("presence_limit", $"Channel '{name}' already tracks {maxPresence} members.");
+            }
+
+            if (topic.PresenceBytes + deltaBytes > _config.MaxPresenceBytesPerChannel)
+            {
+                RecordProjectError(connection.Scope, "presence_too_large");
+                return new ChannelRefused("presence_too_large", $"Channel '{name}' presence state is limited to {_config.MaxPresenceBytesPerChannel} bytes.");
+            }
+
+            if ((project?.PresenceBytes ?? 0) + deltaBytes > maxProjectBytes)
+            {
+                RecordProjectError(connection.Scope, "presence_limit");
+                return new ChannelRefused("presence_limit", $"Project presence memory is limited to {maxProjectBytes} bytes.");
+            }
+
+            if (_totalPresenceBytes + deltaBytes > _config.MaxTotalPresenceBytes)
+            {
+                RecordProjectError(connection.Scope, "presence_limit");
+                return new ChannelRefused("presence_limit", "Server presence capacity is exhausted.");
+            }
+
+            if (isRemote)
+            {
+                topic.Remote.Remove(connection.Id);
             }
 
             topic.Local[connection.Id] = data;
+            AdjustPresenceTotalsLocked(topic, memberDelta, deltaBytes);
             presence = PresenceFrame(topic);
             targets = topic.Subscribers;
             subject = topic.Subject;
         }
 
-        Fanout(targets, in presence, null);
+        Fanout(targets, in presence, null, this);
         Publish(subject, new ChannelRelayMessage(NodeId, ChannelRelayKinds.Track, Data: data, Id: connection.Id, TtlSeconds: TtlSeconds));
         return null;
     }
@@ -351,29 +423,29 @@ public sealed partial class ChannelHub : BackgroundService
         string subject;
         lock (_lock)
         {
-            if (!_topics.TryGetValue(TopicKey(connection.Scope, name), out var topic) || !topic.Local.Remove(connection.Id))
+            if (!_topics.TryGetValue(TopicKey(connection.Scope, name), out var topic) || !topic.Local.Remove(connection.Id, out var removed))
             {
                 return;
             }
 
+            AdjustPresenceTotalsLocked(topic, -1, -EstimatePresenceBytes(connection.Id, removed));
             presence = PresenceFrame(topic);
             targets = topic.Subscribers;
             subject = topic.Subject;
         }
 
-        Fanout(targets, in presence, null);
+        Fanout(targets, in presence, null, this);
         Publish(subject, new ChannelRelayMessage(NodeId, ChannelRelayKinds.Untrack, Id: connection.Id));
     }
 
     internal static byte[] Serialize(ChannelServerFrame frame) =>
         JsonSerializer.SerializeToUtf8Bytes(frame, ServerJson.Options);
 
-    internal static byte[] ErrorFrame(string channel, string code, string message) =>
-        Serialize(new ChannelServerFrame(ChannelOps.Error, channel, Code: code, Message: message));
+    internal static byte[] ErrorFrame(string channel, string code, string message, int? retryAfterMs = null) =>
+        Serialize(new ChannelServerFrame(ChannelOps.Error, channel, Code: code, Message: message, RetryAfterMs: retryAfterMs));
 
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
     {
-        using var linked = stoppingToken.Register(static state => ((CancellationTokenSource)state!).Cancel(), _stopping);
         if (_ownedNats is { } owned)
         {
             _ = ConnectOwnedRelayAsync(owned, stoppingToken);
@@ -388,6 +460,7 @@ public sealed partial class ChannelHub : BackgroundService
                 try
                 {
                     ReportDeliveryPressure();
+                    UsageMeter.Flush();
                     Tick();
                 }
                 catch (Exception ex) when (ex is not OperationCanceledException)
@@ -402,11 +475,14 @@ public sealed partial class ChannelHub : BackgroundService
 
         _relay.Writer.TryComplete();
         await pump.ConfigureAwait(false);
+        UsageMeter.Flush();
         ReportDeliveryPressure();
     }
 
     public override async Task StopAsync(CancellationToken cancellationToken)
     {
+        _lifetimeRegistration.Dispose();
+        await StartDrain().ConfigureAwait(false);
         await _stopping.CancelAsync().ConfigureAwait(false);
         List<IAsyncDisposable> relays = [];
         lock (_lock)
@@ -494,7 +570,7 @@ public sealed partial class ChannelHub : BackgroundService
 
         foreach (var (targets, frame) in pushes)
         {
-            Fanout(targets, in frame, null);
+            Fanout(targets, in frame, null, this);
         }
 
         foreach (var (subject, message) in states)
@@ -519,16 +595,40 @@ public sealed partial class ChannelHub : BackgroundService
         }
 
         var count = _scopeCounts.GetValueOrDefault(scope.Key);
-        if (count >= _config.MaxChannelsPerDatabase || _topics.Count >= _config.MaxChannels)
+        var project = _projects.TryGetValue(scope.ProjectId, out var state) ? state : null;
+        var maxProjectChannels = project?.Limits.MaxChannels ?? _config.MaxChannelsPerProject;
+        if (count >= _config.MaxChannelsPerDatabase)
         {
+            RecordProjectError(scope, "channel_limit");
             topic = null!;
             refused = new ChannelRefused("channel_limit", $"This database already has {_config.MaxChannelsPerDatabase} active channels on this node.");
+            return false;
+        }
+
+        if (project is not null && project.Channels >= maxProjectChannels)
+        {
+            RecordProjectError(scope, "channel_limit");
+            topic = null!;
+            refused = new ChannelRefused("channel_limit", $"This project already has {maxProjectChannels} active channels on this node.");
+            return false;
+        }
+
+        if (_topics.Count >= _config.MaxChannels)
+        {
+            RecordProjectError(scope, "channel_limit");
+            topic = null!;
+            refused = new ChannelRefused("channel_limit", "The channel limit on this node is exhausted.");
             return false;
         }
 
         topic = new ChannelTopic(scope, name, scope.Subject(_config.SubjectPrefix, name)) { IdleSince = _time.GetTimestamp() };
         _topics[key] = topic;
         _scopeCounts[scope.Key] = count + 1;
+        if (project is not null)
+        {
+            project.Channels++;
+        }
+
         refused = null;
         return true;
     }
@@ -542,6 +642,11 @@ public sealed partial class ChannelHub : BackgroundService
 
         topic.Removed = true;
         topic.RelayGeneration++;
+        if (topic.PresenceBytes > 0 || topic.Local.Count > 0 || topic.Remote.Count > 0)
+        {
+            AdjustPresenceTotalsLocked(topic, -(topic.Local.Count + topic.Remote.Count), -topic.PresenceBytes);
+        }
+
         var count = _scopeCounts.GetValueOrDefault(topic.Scope.Key);
         if (count <= 1)
         {
@@ -551,9 +656,15 @@ public sealed partial class ChannelHub : BackgroundService
         {
             _scopeCounts[topic.Scope.Key] = count - 1;
         }
+
+        if (_projects.TryGetValue(topic.Scope.ProjectId, out var project))
+        {
+            project.Channels = Math.Max(0, project.Channels - 1);
+            MaybePruneProjectLocked(topic.Scope.ProjectId, project);
+        }
     }
 
-    private static bool ExpireRemote(ChannelTopic topic, long now)
+    private bool ExpireRemote(ChannelTopic topic, long now)
     {
         if (topic.Remote.Count == 0)
         {
@@ -574,11 +685,16 @@ public sealed partial class ChannelHub : BackgroundService
             return false;
         }
 
+        long removedBytes = 0;
         foreach (var id in expired)
         {
-            topic.Remote.Remove(id);
+            if (topic.Remote.Remove(id, out var member))
+            {
+                removedBytes += EstimatePresenceBytes(id, member.Data);
+            }
         }
 
+        AdjustPresenceTotalsLocked(topic, -expired.Count, -removedBytes);
         return true;
     }
 
@@ -617,36 +733,6 @@ public sealed partial class ChannelHub : BackgroundService
     }
 
     private int TtlSeconds => (int)Math.Ceiling(_config.PresenceTtl.TotalSeconds);
-
-    private static bool Fanout(ChannelConnection[] targets, in OutboundFrame frame, ChannelConnection? except)
-    {
-        var hitHighWater = false;
-        for (var i = 0; i < targets.Length; i++)
-        {
-            var target = targets[i];
-            if (!ReferenceEquals(target, except) && target.TryEnqueue(in frame, out var hw) && hw)
-            {
-                hitHighWater = true;
-            }
-        }
-
-        return hitHighWater;
-    }
-
-    private static bool FanoutDeferred(ChannelConnection[] targets, in OutboundFrame frame, ChannelConnection? except, List<ChannelConnection> wakeList)
-    {
-        var hitHighWater = false;
-        for (var i = 0; i < targets.Length; i++)
-        {
-            var target = targets[i];
-            if (!ReferenceEquals(target, except) && target.TryEnqueueDeferred(in frame, wakeList, out var hw) && hw)
-            {
-                hitHighWater = true;
-            }
-        }
-
-        return hitHighWater;
-    }
 
     private static string TopicKey(ChannelScope scope, string name) => string.Concat(scope.Key, TopicSeparator, name);
 

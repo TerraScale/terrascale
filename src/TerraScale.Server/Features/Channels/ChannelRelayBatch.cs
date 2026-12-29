@@ -38,7 +38,7 @@ public sealed partial class ChannelConnection
     private RelayFrameSlice[]? _relaySlices;
 
     private bool BroadcastLocal(ChannelTopic topic, in ParsedFrame parsed, bool deferWakes) =>
-        ChannelHub.BroadcastLocal(topic, this, ref _txSlab, ref _txSlabOffset, deferWakes ? _wakeList : null, in parsed);
+        ChannelHub.BroadcastLocal(topic, this, _hub, ref _txSlab, ref _txSlabOffset, deferWakes ? _wakeList : null, in parsed);
 
     private bool TryGroupBroadcasts(ChannelTopic topic, byte[] buffer, int payloadOffset, in ParsedFrame first,
         int end, ref int cursor, out ValueTask relayWrite, out bool yieldNow)
@@ -71,11 +71,13 @@ public sealed partial class ChannelConnection
             if (count == 1)
             {
                 slices[0] = RelayFrameSlice.From(payloadOffset, in first);
+                _hub.RecordProjectInboundOp(Scope, payloadOffset >= 0 ? first.EventLength + first.DataLength : 0);
                 yieldNow = BroadcastLocal(topic, in first, true);
             }
 
             _tokens -= 1;
             slices[count++] = RelayFrameSlice.From(offset, in next);
+            _hub.RecordProjectInboundOp(Scope, length);
             budget -= overhead + next.EventLength + next.DataLength;
             cursor = offset + length;
             yieldNow |= BroadcastLocal(topic, in next, true);
@@ -90,8 +92,16 @@ public sealed partial class ChannelConnection
 
 public sealed partial class ChannelHub
 {
-    internal bool CanPublishDirect => _relayNats is NatsConnection { ConnectionState: NatsConnectionState.Open }
-        && Volatile.Read(ref _relayPending) == 0;
+    internal bool CanPublishDirect
+    {
+        get
+        {
+            lock (_relayOrderLock)
+            {
+                return _relayNats is NatsConnection { ConnectionState: NatsConnectionState.Open } && !_relayDraining && _relayPending == 0;
+            }
+        }
+    }
 
     internal int BroadcastOverhead => ChannelFrameCodec.RelayRecordOverhead(_relayBroadcastPrefix.Length);
 

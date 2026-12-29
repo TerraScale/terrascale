@@ -27,9 +27,24 @@ public sealed class ChannelSocket : IAsyncDisposable
     private readonly SemaphoreSlim _sendGate = new(1, 1);
     private readonly SemaphoreSlim _wake = new(0);
     private readonly CancellationTokenSource _disposed = new();
+    private static readonly HashSet<string> FatalCloseReasons = new(StringComparer.Ordinal)
+    {
+        "api_key_revoked",
+        "session_revoked",
+        "unauthorized",
+        "forbidden",
+        "insufficient_scope",
+        "insufficient_role",
+        "project_deleted",
+        "database_deleted",
+        "quota_exceeded",
+    };
+
     private ClientWebSocket? _socket;
     private Task? _loop;
     private RealtimeStatus _status = RealtimeStatus.Idle;
+    private int _retryAfterMs;
+    private ApiFailure? _fatalClose;
 
     internal ChannelSocket(SdkTransport transport, string path, ChannelSocketOptions? options)
     {
@@ -253,6 +268,12 @@ public sealed class ChannelSocket : IAsyncDisposable
                 {
                     continue;
                 }
+                if (Interlocked.Exchange(ref _fatalClose, null) is { } fatal)
+                {
+                    FailAll(fatal);
+                    SetStatus(RealtimeStatus.Closed);
+                    return;
+                }
             }
             if (_options.MaxReconnectAttempts is { } max && attempt >= max)
             {
@@ -264,7 +285,9 @@ public sealed class ChannelSocket : IAsyncDisposable
             SetStatus(RealtimeStatus.Reconnecting);
             try
             {
-                await Task.Delay(ReconnectDelay(attempt++), _transport.TimeProvider, token).ConfigureAwait(false);
+                var hinted = Interlocked.Exchange(ref _retryAfterMs, 0);
+                var delay = hinted > 0 ? TimeSpan.FromMilliseconds(Math.Min(hinted, 60_000)) : ReconnectDelay(attempt++);
+                await Task.Delay(delay, _transport.TimeProvider, token).ConfigureAwait(false);
             }
             catch (OperationCanceledException)
             {
@@ -358,6 +381,10 @@ public sealed class ChannelSocket : IAsyncDisposable
                 while (!result.EndOfMessage && result.MessageType != WebSocketMessageType.Close);
                 if (result.MessageType == WebSocketMessageType.Close)
                 {
+                    if (socket.CloseStatusDescription is { Length: > 0 } reason && FatalCloseReasons.Contains(reason))
+                    {
+                        Interlocked.CompareExchange(ref _fatalClose, FrameFailure(new ChannelFrameWire("error", string.Empty, Code: reason, Message: $"The connection was closed: {reason}.")), null);
+                    }
                     return;
                 }
                 if (result.MessageType == WebSocketMessageType.Text)
@@ -418,9 +445,14 @@ public sealed class ChannelSocket : IAsyncDisposable
                 }
                 break;
             case "error":
+                TryCaptureRetryHint(utf8);
                 var failure = FrameFailure(frame);
                 if (state is null)
                 {
+                    if (frame.Code is { Length: > 0 } errCode && FatalCloseReasons.Contains(errCode))
+                    {
+                        Interlocked.CompareExchange(ref _fatalClose, failure, null);
+                    }
                     Broadcast(failure);
                     break;
                 }
@@ -592,6 +624,21 @@ public sealed class ChannelSocket : IAsyncDisposable
         var scaled = min * Math.Pow(2, Math.Min(attempt, 16));
         var capped = scaled > max ? max : scaled;
         return capped / 2 + capped / 2 * Random.Shared.NextDouble();
+    }
+
+    private void TryCaptureRetryHint(ReadOnlySpan<byte> utf8)
+    {
+        try
+        {
+            using var doc = JsonDocument.Parse(utf8.ToArray());
+            if (doc.RootElement.TryGetProperty("retryAfterMs", out var value) && value.TryGetInt32(out var ms) && ms > 0)
+            {
+                Interlocked.Exchange(ref _retryAfterMs, Math.Min(ms, 60_000));
+            }
+        }
+        catch (JsonException)
+        {
+        }
     }
 
     private static byte[] Frame(ChannelFrameWire frame) => JsonSerializer.SerializeToUtf8Bytes(frame, SdkWireJsonContext.Default.ChannelFrameWire);

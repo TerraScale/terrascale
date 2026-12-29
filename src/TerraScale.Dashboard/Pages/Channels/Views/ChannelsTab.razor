@@ -1,0 +1,172 @@
+@using TerraScale.Dashboard.Pages.Channels.Models
+@using TerraScale.Dashboard.Pages.Analytics.Models
+@using TerraScale.Dashboard.Pages.Databases.Models
+
+<ConsolePage data-tab="channels" data-range="@Model.Range" data-refine-scope>
+    <div class="ts-stack" id="channels-page" data-stream-url="@Model.StreamUrl" data-signals__ifmissing="{_chFilter: '', _chStatus: 'all'}">
+        <PageHeader Title="Channels" Subtitle="Live WebSocket connections, active channels, presence, traffic and errors on this server." Stage="ReleaseStage.New">
+            <Actions>
+                <a class="ts-btn ts-btn-ghost ts-btn-sm btn btn-ghost btn-sm"
+                   href="@ChannelsRoutes.PageUrl(Model.ProjectId, Model.Database, Model.Range)"
+                   data-on:click="@DashboardNav.Page"
+                   title="Refresh channels">
+                    @UiIcons.Svg("RefreshCw", 14)
+                    <span>Refresh</span>
+                </a>
+                <a class="ts-btn ts-btn-secondary ts-btn-sm btn btn-secondary btn-sm"
+                   href="@($"{DashboardUrls.Docs}/realtime#channels")"
+                   target="_blank"
+                   rel="noopener">
+                    Channels docs @UiIcons.Svg("ExternalLink", 13)
+                </a>
+            </Actions>
+        </PageHeader>
+
+        <ErrorBanner Error="@Model.Error" Id="channels-page-error" RetryUrl="@ChannelsRoutes.PageUrl(Model.ProjectId, Model.Database, Model.Range)" />
+
+        <MetricSummaryBar Id="channels-summary-metrics" AriaLabel="Realtime channel totals">
+            <div class="ts-metric-item" id="channels-metric-subscribers">
+                <span class="stat-label ts-stat-label">Live subscribers</span>
+                <strong class="stat-value ts-stat-value tabular-nums">@DashboardFormat.Count(Model.TotalSubscribers)</strong>
+                <span class="stat-sub ts-stat-sub">Open subscriptions on this server</span>
+            </div>
+            <div class="ts-metric-item" id="channels-metric-active">
+                <span class="stat-label ts-stat-label">Active channels</span>
+                <strong class="stat-value ts-stat-value tabular-nums">@DashboardFormat.Count(Model.ActiveCount)</strong>
+                <span class="stat-sub ts-stat-sub tabular-nums">@($"{DashboardFormat.Count(Model.Channels.Count)} listed across {(Model.Database is not null ? "1 database" : $"{Model.Databases.Count} databases")}")</span>
+            </div>
+            <div class="ts-metric-item" id="channels-metric-present">
+                <span class="stat-label ts-stat-label">Presence</span>
+                <strong class="stat-value ts-stat-value tabular-nums">@DashboardFormat.Count(Model.TotalPresent)</strong>
+                <span class="stat-sub ts-stat-sub">Tracked members across regions</span>
+            </div>
+            <div class="ts-metric-item" id="channels-metric-traffic">
+                <span class="stat-label ts-stat-label">@($"Traffic · {Model.Range}")</span>
+                <strong class="stat-value ts-stat-value tabular-nums">@(Model.Traffic is { } t ? DashboardFormat.Compact(t.Requests) : "—")</strong>
+                <span class="stat-sub ts-stat-sub tabular-nums">@TrafficSubtitle</span>
+            </div>
+            <div class="ts-metric-item" id="channels-metric-errors">
+                <span class="stat-label ts-stat-label">@($"Errors · {Model.Range}")</span>
+                <strong class="@ErrorValueClass">@(Model.Traffic is { } te ? DashboardFormat.Count(te.Errors) : "—")</strong>
+                <span class="stat-sub ts-stat-sub tabular-nums">@ErrorSubtitle</span>
+            </div>
+        </MetricSummaryBar>
+
+        <div class="ts-row-between ts-wrap-gap">
+            <RangeSegmentedControl AriaLabel="Channel metrics range" Id="channels-range">
+                @foreach (var range in ChannelsRoutes.Ranges)
+                {
+                    <a class="@(range == Model.Range ? "ts-segmented-item is-active" : "ts-segmented-item")"
+                       aria-current="@(range == Model.Range ? "page" : null)"
+                       href="@ChannelsRoutes.PageUrl(Model.ProjectId, Model.Database, range)"
+                       data-on:click="@DashboardNav.Page">@range</a>
+                }
+            </RangeSegmentedControl>
+
+            @if (Model.Databases.Count > 1)
+            {
+                <div class="ts-filter-pills" role="group" aria-label="Filter by database">
+                    <a class="@(Model.Database is null ? "ts-filter-pill is-active" : "ts-filter-pill")"
+                       href="@ChannelsRoutes.PageUrl(Model.ProjectId, null, Model.Range)"
+                       data-on:click="@DashboardNav.Page">All databases</a>
+                    @foreach (var db in Model.Databases)
+                    {
+                        <a class="@(Model.Database == db ? "ts-filter-pill is-active" : "ts-filter-pill")"
+                           href="@ChannelsRoutes.PageUrl(Model.ProjectId, db, Model.Range)"
+                           data-on:click="@DashboardNav.Page">@db</a>
+                    }
+                </div>
+            }
+        </div>
+
+        <section class="ts-card card ts-card-flush" aria-labelledby="channels-list-title">
+            <div class="ts-card-header ts-row-between">
+                <div class="ts-row ts-gap-sm">
+                    <h2 class="card-title" id="channels-list-title">Active channels</h2>
+                    <CountBadge Count="@CollectionCounts.Known(Model.Channels.Count, Model.Error is null)"
+                                Noun="@(new CountNoun("channel", "channels"))" />
+                </div>
+                @if (Model.Channels.Count > 1)
+                {
+                    <div class="ts-filter-pills" role="group" aria-label="Filter channels by status">
+                        <button type="button" class="ts-filter-pill is-active" data-class:is-active="$_chStatus === 'all'" data-on:click="$_chStatus = 'all'">All (@Model.Channels.Count)</button>
+                        <button type="button" class="ts-filter-pill" data-class:is-active="$_chStatus === 'active'" data-on:click="$_chStatus = 'active'">Active (@Model.ActiveCount)</button>
+                    </div>
+                }
+            </div>
+            @if (Model.Channels.Count > 1)
+            {
+                <div class="ts-messaging-filter-bar">
+                    <TableFilter Signal="_chFilter" TableId="project-channels-table" Placeholder="Filter by channel or database…" Label="Filter channels" Id="project-channels-filter" />
+                </div>
+            }
+            <DataTable TItem="ChannelDirectoryRow" Items="@Model.Channels" Id="project-channels-table" Flush="true" Compact="true" Caption="Project channels" EmptyIcon="RadioTower"
+                       EmptyTitle="No active channels right now" EmptyMessage="Channels appear as soon as a client subscribes over WebSocket. Messages are ephemeral and are not stored.">
+                <EmptyActions>
+                    <a class="ts-btn ts-btn-secondary ts-btn-sm btn btn-secondary btn-sm" href="@($"{DashboardUrls.Docs}/realtime#channels")" target="_blank" rel="noopener">Connect a channel @UiIcons.Svg("ExternalLink", 13)</a>
+                </EmptyActions>
+                <Header>
+                    <th scope="col">Channel</th>
+                    <th scope="col">Database</th>
+                    <th scope="col">Status</th>
+                    <th scope="col" class="ts-num">Subscribers</th>
+                    <th scope="col" class="ts-num">Present</th>
+                    <th scope="col" class="ts-num">Published</th>
+                    <th scope="col"><span class="sr-only">Actions</span></th>
+                </Header>
+                <Row Context="channel">
+                    <tr data-filter-text="@DashboardFilter.Text(channel.Name, channel.Database, channel.Active ? "active" : "idle")"
+                        data-active="@(channel.Active ? "1" : "0")"
+                        data-show="@RowShow">
+                        <td><CopyPill Value="@channel.Name" Label="channel name" /></td>
+                        <td class="mono">@channel.Database</td>
+                        <td class="ts-nowrap">
+                            @if (channel.Active)
+                            {
+                                <StatusPill Label="Active" Tone="@DashboardTones.Ok" />
+                            }
+                            else
+                            {
+                                <StatusPill Label="Idle" Tone="@DashboardTones.Muted" ShowDot="false" />
+                            }
+                        </td>
+                        <td class="ts-num tabular-nums">@DashboardFormat.Count(channel.Subscribers)</td>
+                        <td class="ts-num tabular-nums">@DashboardFormat.Count(channel.Present)</td>
+                        <td class="ts-num tabular-nums">@DashboardFormat.Count(channel.Published)</td>
+                        <td class="ts-nowrap">
+                            <a class="ts-btn ts-btn-ghost ts-btn-sm btn btn-ghost btn-sm"
+                               href="@DatabasesRoutes.TabUrl(Model.ProjectId, channel.Database, DatabasesRoutes.RealtimeTab)"
+                               data-on:click="@DashboardNav.Page">Open database</a>
+                        </td>
+                    </tr>
+                </Row>
+            </DataTable>
+        </section>
+
+        <p class="muted ts-meta-text">Updated @Model.LoadedAt.ToString("HH:mm:ss 'UTC'"). Traffic and errors include WebSocket connections, messages, Live streams, and change streams. Channel broadcasts are ephemeral — use Queues for durable work.</p>
+    </div>
+</ConsolePage>
+
+@code {
+    [Parameter, EditorRequired]
+    public ChannelsTabModel Model { get; set; } = default!;
+
+    private const string RowShow =
+        "(!$_chFilter.trim() || (el.dataset.filterText || '').includes($_chFilter.trim().toLowerCase())) "
+        + "&& ($_chStatus === 'all' || ($_chStatus === 'active' && el.dataset.active === '1'))";
+
+    private string TrafficSubtitle => Model.Traffic is { } t
+        ? $"{DashboardFormat.Bytes(t.BytesOut)} delivered"
+        : $"No traffic in {Model.Range}";
+
+    private string ErrorValueClass => Model.Traffic switch
+    {
+        { Errors: > 0 } t when t.ErrorRate >= 0.05d => "stat-value ts-stat-value tabular-nums text-danger",
+        { Errors: > 0 } => "stat-value ts-stat-value tabular-nums text-warn",
+        _ => "stat-value ts-stat-value tabular-nums",
+    };
+
+    private string ErrorSubtitle => Model.Traffic is { } t && t.Requests > 0
+        ? $"{AnalyticsRoutes.ErrorRate(t.ErrorRate)} error rate"
+        : $"No errors in {Model.Range}";
+}

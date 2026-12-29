@@ -16,13 +16,15 @@ public sealed partial class ChannelConnection : IDisposable
     private const int MaxChunkBytes = 65_536;
     private const int WriteCoalesceBytes = 65_536;
     private const int WriteBatchSize = 128;
-    private const string SlowConsumer = "slow_consumer";
+    private const int FastFrameYieldBatch = 16;
+    private const string SlowConsumer = ChannelCloseCodes.SlowConsumer;
 
     private readonly WebSocket? _socket;
     private readonly Stream? _stream;
     private readonly Action? _abort;
     private readonly ChannelHub _hub;
     private readonly ChannelsConfig _config;
+    private readonly string? _callerKey;
     private readonly Func<CancellationToken, ValueTask<ChannelCloseReason?>> _reauthorize;
     private readonly TimeProvider _time;
     private readonly ILogger _logger;
@@ -33,6 +35,9 @@ public sealed partial class ChannelConnection : IDisposable
     private readonly CancellationTokenSource _cts = new();
     private readonly int _batchLimit;
     private readonly double _tokensPerTick;
+    private readonly long _idleTimeoutTicks;
+    private readonly long _fragmentTimeoutTicks;
+    private readonly long _errorThrottleTicks;
     private ChannelTopic? _lastTopic;
     private byte[]? _txSlab;
     private int _txSlabOffset;
@@ -41,21 +46,26 @@ public sealed partial class ChannelConnection : IDisposable
     private int _awaitingPong;
     private double _tokens;
     private long _lastRefill;
+    private long _lastActivity;
+    private long _lastRateErrorTick;
+    private int _consecutiveRateErrors;
+    private int _consecutiveInvalidFrames;
+    private int _inboundSinceQuotaCheck;
 
-    public ChannelConnection(WebSocket socket, ChannelHub hub, ChannelScope scope, Func<CancellationToken, ValueTask<ChannelCloseReason?>> reauthorize, TimeProvider time, ILogger logger)
-        : this(socket, null, null, hub, scope, reauthorize, time, logger)
+    public ChannelConnection(WebSocket socket, ChannelHub hub, ChannelScope scope, Func<CancellationToken, ValueTask<ChannelCloseReason?>> reauthorize, TimeProvider time, ILogger logger, string? callerKey = null)
+        : this(socket, null, null, hub, scope, reauthorize, time, logger, callerKey)
     {
         ArgumentNullException.ThrowIfNull(socket);
     }
 
-    internal ChannelConnection(Stream stream, Action abort, ChannelHub hub, ChannelScope scope, Func<CancellationToken, ValueTask<ChannelCloseReason?>> reauthorize, TimeProvider time, ILogger logger)
-        : this(null, stream, abort, hub, scope, reauthorize, time, logger)
+    internal ChannelConnection(Stream stream, Action abort, ChannelHub hub, ChannelScope scope, Func<CancellationToken, ValueTask<ChannelCloseReason?>> reauthorize, TimeProvider time, ILogger logger, string? callerKey = null)
+        : this(null, stream, abort, hub, scope, reauthorize, time, logger, callerKey)
     {
         ArgumentNullException.ThrowIfNull(stream);
         ArgumentNullException.ThrowIfNull(abort);
     }
 
-    private ChannelConnection(WebSocket? socket, Stream? stream, Action? abort, ChannelHub hub, ChannelScope scope, Func<CancellationToken, ValueTask<ChannelCloseReason?>> reauthorize, TimeProvider time, ILogger logger)
+    private ChannelConnection(WebSocket? socket, Stream? stream, Action? abort, ChannelHub hub, ChannelScope scope, Func<CancellationToken, ValueTask<ChannelCloseReason?>> reauthorize, TimeProvider time, ILogger logger, string? callerKey)
     {
         ArgumentNullException.ThrowIfNull(hub);
         ArgumentNullException.ThrowIfNull(scope);
@@ -67,17 +77,22 @@ public sealed partial class ChannelConnection : IDisposable
         _abort = abort;
         _hub = hub;
         _config = hub.Config;
+        _callerKey = callerKey;
         _reauthorize = reauthorize;
         _time = time;
         _logger = logger;
         Scope = scope;
         Id = Ulid.NewUlid().ToString().ToLowerInvariant();
         IdUtf8 = Encoding.UTF8.GetBytes(Id);
-        _outbound = new OutboundQueue(_config.SendQueueFrames);
+        _outbound = new OutboundQueue(_config.SendQueueFrames, _config.MaxSendQueueBytes, hub);
         _batchLimit = Math.Clamp(_config.SendQueueFrames / 4, 1, 128);
         _tokensPerTick = (double)_config.InboundMessagesPerSecond / time.TimestampFrequency;
+        _idleTimeoutTicks = _config.IdleTimeout == Timeout.InfiniteTimeSpan ? 0 : (long)(_config.IdleTimeout.TotalSeconds * time.TimestampFrequency);
+        _fragmentTimeoutTicks = (long)(_config.FragmentTimeout.TotalSeconds * time.TimestampFrequency);
+        _errorThrottleTicks = time.TimestampFrequency;
         _tokens = _config.InboundBurst;
         _lastRefill = time.GetTimestamp();
+        _lastActivity = _lastRefill;
     }
 
     public string Id { get; }
@@ -91,6 +106,7 @@ public sealed partial class ChannelConnection : IDisposable
     internal bool TryEnqueue(in OutboundFrame frame, out bool hitHighWater)
     {
         if (_outbound.TryEnqueue(in frame, deferSignal: false, out _, out hitHighWater)) { return true; }
+        _hub.RecordProjectError(Scope, SlowConsumer);
         Terminate(new ChannelCloseReason(WebSocketCloseStatus.PolicyViolation, SlowConsumer, "The connection fell too far behind and was closed."));
         return false;
     }
@@ -103,6 +119,7 @@ public sealed partial class ChannelConnection : IDisposable
             return true;
         }
 
+        _hub.RecordProjectError(Scope, SlowConsumer);
         Terminate(new ChannelCloseReason(WebSocketCloseStatus.PolicyViolation, SlowConsumer, "The connection fell too far behind and was closed."));
         return false;
     }
@@ -111,15 +128,36 @@ public sealed partial class ChannelConnection : IDisposable
 
     public void RequestReauthorize() => _reauthSignal.Writer.TryWrite(true);
 
+    internal void BeginGracefulShutdown(int retryAfterMs)
+    {
+        if (Volatile.Read(ref _close) is not null) { return; }
+        var err = OutboundFrame.CreatePreFramed(ChannelHub.ErrorFrame(
+            string.Empty,
+            ChannelCloseCodes.ServerShuttingDown,
+            "The server is shutting down. Reconnect after retryAfterMs.",
+            retryAfterMs));
+        _outbound.TryEnqueue(in err, deferSignal: false, out _, out _);
+        Terminate(new ChannelCloseReason(WebSocketCloseStatus.EndpointUnavailable, ChannelCloseCodes.ServerShuttingDown, "The server is shutting down."));
+    }
+
     public void Terminate(ChannelCloseReason reason)
     {
         ArgumentNullException.ThrowIfNull(reason);
         if (Interlocked.CompareExchange(ref _close, reason, null) is not null) { return; }
         _outbound.Complete();
-        if (reason.Code == SlowConsumer)
+        if (ChannelCloseCodes.IsImmediateAbort(reason.Code))
         {
-            _hub.RecordSlowConsumer();
+            if (reason.Code is SlowConsumer or ChannelCloseCodes.MemoryPressure)
+            {
+                _hub.RecordSlowConsumer();
+            }
+
+            _outbound.DrainAndRelease();
             AbortTransport();
+        }
+        else if (ChannelCloseCodes.IsFastClose(reason.Code))
+        {
+            _ = _cts.CancelAsync();
         }
     }
 
@@ -146,15 +184,36 @@ public sealed partial class ChannelConnection : IDisposable
         byte[]? fragBuf = null;
         var buffered = 0;
         var fragLen = 0;
+        long fragStart = 0;
         var inFrag = false;
         var fragAscii = true;
         try
         {
-            while (Volatile.Read(ref _close) is null && !cancellationToken.IsCancellationRequested)
+            while (Volatile.Read(ref _close) is null && !cancellationToken.IsCancellationRequested && !_cts.IsCancellationRequested)
             {
                 if (buffered == rxBuf.Length && rxBuf.Length < MaxChunkBytes) { rxBuf = GrowReadBuffer(rxBuf, buffered); }
                 var avail = rxBuf.Length - buffered;
-                var read = await stream.ReadAsync(rxBuf.AsMemory(buffered, avail), CancellationToken.None).ConfigureAwait(false);
+                int read;
+                if (inFrag && _fragmentTimeoutTicks > 0)
+                {
+                    using var fragCts = CancellationTokenSource.CreateLinkedTokenSource(_cts.Token);
+                    fragCts.CancelAfter(_config.FragmentTimeout);
+                    try
+                    {
+                        read = await stream.ReadAsync(rxBuf.AsMemory(buffered, avail), fragCts.Token).ConfigureAwait(false);
+                    }
+                    catch (OperationCanceledException) when (!_cts.IsCancellationRequested)
+                    {
+                        _hub.RecordProjectError(Scope, ChannelCloseCodes.FragmentTimeout);
+                        Terminate(new ChannelCloseReason(WebSocketCloseStatus.ProtocolError, ChannelCloseCodes.FragmentTimeout, "Incomplete WebSocket message timed out."));
+                        return;
+                    }
+                }
+                else
+                {
+                    read = await stream.ReadAsync(rxBuf.AsMemory(buffered, avail), _cts.Token).ConfigureAwait(false);
+                }
+
                 if (read == 0) { Terminate(new ChannelCloseReason(WebSocketCloseStatus.NormalClosure, "closed", "Closed by client.")); return; }
                 buffered += read;
                 RefillTokens();
@@ -232,9 +291,16 @@ public sealed partial class ChannelConnection : IDisposable
                         var frameBytes = h.HeaderLength + plen;
                         if (h.Fin && !inFrag && frameBytes <= rxBuf.Length) { break; }
 
+                        if (inFrag && _fragmentTimeoutTicks > 0 && _time.GetTimestamp() - fragStart > _fragmentTimeoutTicks)
+                        {
+                            _hub.RecordProjectError(Scope, ChannelCloseCodes.FragmentTimeout);
+                            Terminate(new ChannelCloseReason(WebSocketCloseStatus.ProtocolError, ChannelCloseCodes.FragmentTimeout, "Incomplete WebSocket message timed out."));
+                            return;
+                        }
+
                         FlushWakes();
                         batchCount = 0;
-                        if (!inFrag) { fragAscii = true; }
+                        if (!inFrag) { fragAscii = true; fragStart = _time.GetTimestamp(); }
                         pos += h.HeaderLength;
                         fragBuf ??= ArrayPool<byte>.Shared.Rent(max);
                         var copied = Math.Min(plen, buffered - pos);
@@ -248,7 +314,27 @@ public sealed partial class ChannelConnection : IDisposable
                         var maskOff = copied;
                         while (maskOff < plen)
                         {
-                            var got = await stream.ReadAsync(fragBuf.AsMemory(fragLen + maskOff, plen - maskOff), CancellationToken.None).ConfigureAwait(false);
+                            int got;
+                            if (_fragmentTimeoutTicks > 0)
+                            {
+                                using var fragCts = CancellationTokenSource.CreateLinkedTokenSource(_cts.Token);
+                                fragCts.CancelAfter(_config.FragmentTimeout);
+                                try
+                                {
+                                    got = await stream.ReadAsync(fragBuf.AsMemory(fragLen + maskOff, plen - maskOff), fragCts.Token).ConfigureAwait(false);
+                                }
+                                catch (OperationCanceledException) when (!_cts.IsCancellationRequested)
+                                {
+                                    _hub.RecordProjectError(Scope, ChannelCloseCodes.FragmentTimeout);
+                                    Terminate(new ChannelCloseReason(WebSocketCloseStatus.ProtocolError, ChannelCloseCodes.FragmentTimeout, "Incomplete WebSocket message timed out."));
+                                    return;
+                                }
+                            }
+                            else
+                            {
+                                got = await stream.ReadAsync(fragBuf.AsMemory(fragLen + maskOff, plen - maskOff), _cts.Token).ConfigureAwait(false);
+                            }
+
                             if (got == 0) { Terminate(new ChannelCloseReason(WebSocketCloseStatus.NormalClosure, "closed", "Closed by client.")); return; }
                             if (!ChannelWebSocketWire.UnmaskInPlace(fragBuf.AsSpan(fragLen + maskOff, got), h.MaskKey, maskOff)) { fragAscii = false; }
                             maskOff += got;
@@ -306,20 +392,15 @@ public sealed partial class ChannelConnection : IDisposable
                 return true;
             }
 
-            if (pos == buffered || shouldYield)
+            if (pos == buffered || shouldYield || ++batchCount >= FastFrameYieldBatch)
             {
                 if (_wakeList.Count > 0) { FlushWakes(); }
                 batchCount = 0;
-                if (shouldYield)
+                if (shouldYield || pos < buffered)
                 {
                     yieldNow = true;
                     return true;
                 }
-            }
-            else if (++batchCount >= _batchLimit)
-            {
-                FlushWakes();
-                batchCount = 0;
             }
         }
 
@@ -378,8 +459,20 @@ public sealed partial class ChannelConnection : IDisposable
             var result = first;
             while (!result.EndOfMessage)
             {
-                if (length >= max) { Terminate(new ChannelCloseReason(WebSocketCloseStatus.MessageTooBig, "frame_too_large", $"Messages are limited to {max} bytes.")); return false; }
-                result = await socket.ReceiveAsync(buffer.AsMemory(length, max - length), cancellationToken).ConfigureAwait(false);
+                if (length >= max) { _hub.RecordProjectError(Scope, ChannelCloseCodes.FrameTooLarge); Terminate(new ChannelCloseReason(WebSocketCloseStatus.MessageTooBig, "frame_too_large", $"Messages are limited to {max} bytes.")); return false; }
+                using var fragCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, _cts.Token);
+                fragCts.CancelAfter(_config.FragmentTimeout);
+                try
+                {
+                    result = await socket.ReceiveAsync(buffer.AsMemory(length, max - length), fragCts.Token).ConfigureAwait(false);
+                }
+                catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested && !_cts.IsCancellationRequested)
+                {
+                    _hub.RecordProjectError(Scope, ChannelCloseCodes.FragmentTimeout);
+                    Terminate(new ChannelCloseReason(WebSocketCloseStatus.ProtocolError, ChannelCloseCodes.FragmentTimeout, "Incomplete WebSocket message timed out."));
+                    return false;
+                }
+
                 if (result.MessageType == WebSocketMessageType.Close) { Terminate(new ChannelCloseReason(WebSocketCloseStatus.NormalClosure, "closed", "Closed by client.")); return false; }
                 length += result.Count;
             }
@@ -446,11 +539,48 @@ public sealed partial class ChannelConnection : IDisposable
         var deferWakes = cursor < end;
         relayWrite = ValueTask.CompletedTask;
         var payload = buffer.AsSpan(payloadOffset, payloadLength);
-        if (!knownValidUtf8 && !Utf8.IsValid(payload)) { Terminate(InvalidText); return false; }
+        if (!knownValidUtf8 && !Utf8.IsValid(payload)) { _hub.RecordProjectError(Scope, ChannelCloseCodes.InvalidUtf8); Terminate(InvalidText); return false; }
         var ok = ChannelFrameCodec.TryParse(payload, relay: false, out var parsed);
         if (Volatile.Read(ref _close) is not null) { return false; }
-        if (!ok) { Error(string.Empty, "invalid_message", "Messages must be JSON objects with op and channel."); return false; }
-        if (!TakeToken()) { Error(GetChannelString(in parsed), "rate_limited", $"Send at most {_config.InboundMessagesPerSecond} messages per second."); return false; }
+        if (!ok)
+        {
+            _hub.RecordProjectError(Scope, ChannelCloseCodes.InvalidMessage);
+            Error(string.Empty, "invalid_message", "Messages must be JSON objects with op and channel.");
+            if (++_consecutiveInvalidFrames >= _config.MaxConsecutiveInvalidFrames)
+            {
+                Terminate(new ChannelCloseReason(WebSocketCloseStatus.InvalidMessageType, ChannelCloseCodes.InvalidMessage, "Too many invalid messages."));
+            }
+
+            return false;
+        }
+
+        _consecutiveInvalidFrames = 0;
+        if (!TakeToken() || !_hub.TryTakeCallerInbound(_callerKey) || !_hub.TryTakeProjectInbound(Scope.ProjectId))
+        {
+            _hub.RecordProjectError(Scope, ChannelCloseCodes.RateLimited);
+            var now = _time.GetTimestamp();
+            if (now - _lastRateErrorTick >= _errorThrottleTicks)
+            {
+                _lastRateErrorTick = now;
+                Error(GetChannelString(in parsed), "rate_limited", $"Send at most {_config.InboundMessagesPerSecond} messages per second.");
+            }
+
+            if (++_consecutiveRateErrors >= _config.MaxConsecutiveRateLimitErrors)
+            {
+                Terminate(new ChannelCloseReason(WebSocketCloseStatus.PolicyViolation, ChannelCloseCodes.RateLimited, "Rate limit exceeded repeatedly."));
+            }
+
+            return true;
+        }
+
+        _consecutiveRateErrors = 0;
+        Volatile.Write(ref _lastActivity, _time.GetTimestamp());
+        if (++_inboundSinceQuotaCheck >= 100)
+        {
+            _inboundSinceQuotaCheck = 0;
+            RequestReauthorize();
+        }
+
         var op = ChannelFrameCodec.ParseOp(in parsed);
         if (op == ChannelClientOp.Broadcast && TryGetSubscribed(in parsed, out var topic))
         {
@@ -466,19 +596,28 @@ public sealed partial class ChannelConnection : IDisposable
                 return yieldNow;
             }
 
+            _hub.RecordProjectInboundOp(Scope, payloadLength);
             var highWater = BroadcastLocal(topic, in parsed, deferWakes);
             relayWrite = _hub.PublishBroadcast(topic.Subject, buffer, payloadOffset, in parsed);
             return highWater;
         }
 
         var channel = GetChannelString(in parsed);
-        if (!ChannelNames.IsValid(channel)) { Error(channel, "invalid_channel", "Channel names are 1 to 96 letters, digits, underscores, colons or hyphens."); return false; }
+        if (!ChannelNames.IsValid(channel))
+        {
+            _hub.RecordProjectError(Scope, "invalid_channel");
+            Error(string.Empty, "invalid_channel", "Channel names are 1 to 96 letters, digits, underscores, colons or hyphens.");
+            return false;
+        }
+
         switch (op)
         {
             case ChannelClientOp.Subscribe:
+                _hub.RecordProjectTraffic(Scope, 1, 0, payloadLength, 0);
                 Subscribe(channel);
                 break;
             case ChannelClientOp.Unsubscribe:
+                _hub.RecordProjectTraffic(Scope, 1, 0, payloadLength, 0);
                 if (_channels.Remove(channel))
                 {
                     if (_lastTopic is not null && string.Equals(_lastTopic.Name, channel, StringComparison.Ordinal)) { _lastTopic = null; }
@@ -491,12 +630,15 @@ public sealed partial class ChannelConnection : IDisposable
                 Error(channel, "not_subscribed", $"Subscribe to '{channel}' before broadcasting.");
                 break;
             case ChannelClientOp.Track:
+                _hub.RecordProjectInboundOp(Scope, payloadLength);
                 Track(channel, parsed.DataUtf8, parsed.HasData);
                 break;
             case ChannelClientOp.Untrack:
+                _hub.RecordProjectTraffic(Scope, 1, 0, payloadLength, 0);
                 if (_channels.ContainsKey(channel)) { _hub.Untrack(this, channel); }
                 break;
             default:
+                _hub.RecordProjectError(Scope, "invalid_op");
                 Error(channel, "invalid_op", "op must be subscribe, unsubscribe, broadcast, track or untrack.");
                 break;
         }
@@ -548,8 +690,21 @@ public sealed partial class ChannelConnection : IDisposable
     private void Track(string channel, ReadOnlySpan<byte> rawData, bool hasData)
     {
         if (!_channels.ContainsKey(channel)) { Error(channel, "not_subscribed", $"Subscribe to '{channel}' before tracking presence."); return; }
-        if (hasData && rawData.Length > _config.MaxPresenceDataBytes) { Error(channel, "presence_too_large", $"Presence data is limited to {_config.MaxPresenceDataBytes} bytes."); return; }
-        var value = hasData ? JsonElement.Parse(rawData) : ChannelHub.NullElement;
+        if (hasData && rawData.Length > _config.MaxPresenceDataBytes) { _hub.RecordProjectError(Scope, "presence_too_large"); Error(channel, "presence_too_large", $"Presence data is limited to {_config.MaxPresenceDataBytes} bytes."); return; }
+        JsonElement value;
+        try
+        {
+            value = hasData
+                ? JsonElement.Parse(rawData, new JsonDocumentOptions { MaxDepth = _config.MaxJsonDepth })
+                : ChannelHub.NullElement;
+        }
+        catch (JsonException)
+        {
+            _hub.RecordProjectError(Scope, ChannelCloseCodes.InvalidMessage);
+            Error(channel, ChannelCloseCodes.InvalidMessage, "Presence data must be valid JSON.");
+            return;
+        }
+
         if (_hub.Track(this, channel, value) is { } refused) { Error(channel, refused.Code, refused.Message); }
     }
 
@@ -560,132 +715,6 @@ public sealed partial class ChannelConnection : IDisposable
     {
         for (var i = 0; i < _wakeList.Count; i++) { _wakeList[i].FlushSignal(); }
         _wakeList.Clear();
-    }
-
-    private async Task WriteLoopAsync(CancellationToken cancellationToken)
-    {
-        try
-        {
-            if (_stream is not null) { await WriteStreamLoopAsync(_stream).ConfigureAwait(false); await CloseStreamAsync(_stream).ConfigureAwait(false); }
-            else { await WriteSocketLoopAsync(_socket!, cancellationToken).ConfigureAwait(false); await CloseSocketAsync(_socket!).ConfigureAwait(false); }
-        }
-        catch (Exception ex) when (ex is OperationCanceledException or WebSocketException or IOException or ObjectDisposedException)
-        {
-            Terminate(new ChannelCloseReason(WebSocketCloseStatus.NormalClosure, "closed", "The connection closed."));
-        }
-    }
-
-    private async Task WriteStreamLoopAsync(Stream stream)
-    {
-        var batch = new OutboundFrame[WriteBatchSize];
-        byte[]? coalesce = null;
-        try
-        {
-            while (await _outbound.WaitToReadAsync().ConfigureAwait(false))
-            {
-                while (true)
-                {
-                    var count = _outbound.TryDequeueBatch(batch);
-                    if (count == 0) { break; }
-                    try
-                    {
-                        var first = batch[0];
-                        if (count == 1 && first.HeaderLength != 0)
-                        {
-                            await stream.WriteAsync(first.WireMemory, CancellationToken.None).ConfigureAwait(false);
-                            break;
-                        }
-
-                        var idx = 0;
-                        var written = 0;
-                        while (idx < count)
-                        {
-                            var item = batch[idx];
-                            if (item.HeaderLength != 0)
-                            {
-                                var runBuf = item.Buffer;
-                                var runOff = item.Offset;
-                                var runLen = item.Length;
-                                var next = idx + 1;
-                                while (next < count)
-                                {
-                                    ref readonly var cand = ref batch[next];
-                                    if (cand.HeaderLength == 0 || !ReferenceEquals(cand.Buffer, runBuf) || cand.Offset != runOff + runLen) { break; }
-                                    runLen += cand.Length;
-                                    next++;
-                                }
-
-                                if (written > 0 && runLen >= 4_096)
-                                {
-                                    await stream.WriteAsync(coalesce!.AsMemory(0, written), CancellationToken.None).ConfigureAwait(false);
-                                    written = 0;
-                                }
-
-                                if (written == 0 && (next == count || runLen >= 4_096))
-                                {
-                                    await stream.WriteAsync(runBuf.AsMemory(runOff, runLen), CancellationToken.None).ConfigureAwait(false);
-                                    idx = next;
-                                    continue;
-                                }
-                            }
-
-                            coalesce ??= ArrayPool<byte>.Shared.Rent(WriteCoalesceBytes);
-                            var wireLen = item.HeaderLength != 0 ? item.Length : ChannelWebSocketWire.GetHeaderLength(item.Length) + item.Length;
-                            if (written > 0 && written + wireLen > coalesce.Length)
-                            {
-                                await stream.WriteAsync(coalesce.AsMemory(0, written), CancellationToken.None).ConfigureAwait(false);
-                                written = 0;
-                            }
-
-                            if (wireLen > coalesce.Length)
-                            {
-                                if (item.HeaderLength == 0)
-                                {
-                                    var h = ChannelWebSocketWire.WriteTextHeader(coalesce, item.Length);
-                                    await stream.WriteAsync(coalesce.AsMemory(0, h), CancellationToken.None).ConfigureAwait(false);
-                                }
-
-                                await stream.WriteAsync(item.WireMemory, CancellationToken.None).ConfigureAwait(false);
-                                idx++;
-                                continue;
-                            }
-
-                            if (item.HeaderLength == 0) { written += ChannelWebSocketWire.WriteTextHeader(coalesce.AsSpan(written), item.Length); }
-                            item.Buffer.AsSpan(item.Offset, item.Length).CopyTo(coalesce.AsSpan(written));
-                            written += item.Length;
-                            idx++;
-                        }
-
-                        if (written > 0) { await stream.WriteAsync(coalesce.AsMemory(0, written), CancellationToken.None).ConfigureAwait(false); }
-                        if (count < batch.Length) { break; }
-                    }
-                    finally { batch.AsSpan(0, count).Clear(); }
-                }
-            }
-        }
-        finally { if (coalesce is not null) { ArrayPool<byte>.Shared.Return(coalesce); } }
-    }
-
-    private async Task WriteSocketLoopAsync(WebSocket socket, CancellationToken cancellationToken)
-    {
-        var batch = new OutboundFrame[WriteBatchSize];
-        while (await _outbound.WaitToReadAsync().ConfigureAwait(false))
-        {
-            while (true)
-            {
-                var count = _outbound.TryDequeueBatch(batch);
-                if (count == 0) { break; }
-                try
-                {
-                    for (var i = 0; i < count; i++)
-                    {
-                        var item = batch[i];
-                        if (item.HeaderLength >= 0) { await socket.SendAsync(item.PayloadMemory, WebSocketMessageType.Text, endOfMessage: true, cancellationToken).ConfigureAwait(false); }
-                    }
-                }
-                finally { batch.AsSpan(0, count).Clear(); }
-            }
-        }
     }
 
     [LoggerMessage(EventId = 9303, Level = LogLevel.Warning, Message = "Channel connection failed")]

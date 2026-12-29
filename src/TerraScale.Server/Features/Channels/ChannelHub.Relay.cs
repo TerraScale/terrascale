@@ -34,7 +34,18 @@ public sealed partial class ChannelHub
         topic.Relay = null;
         topic.RelayStarting = false;
         topic.RelayGeneration++;
-        topic.Remote.Clear();
+        if (topic.Remote.Count > 0)
+        {
+            long removedBytes = 0;
+            foreach (var (id, member) in topic.Remote)
+            {
+                removedBytes += EstimatePresenceBytes(id, member.Data);
+            }
+
+            AdjustPresenceTotalsLocked(topic, -topic.Remote.Count, -removedBytes);
+            topic.Remote.Clear();
+        }
+
         topic.IdleSince = _time.GetTimestamp();
         return sub;
     }
@@ -309,10 +320,16 @@ public sealed partial class ChannelHub
             var receivers = topic.Subscribers;
             if (receivers.Length > 0)
             {
+                if (!TryTakeProjectOutbound(topic.Scope.ProjectId, receivers.Length))
+                {
+                    RecordProjectError(topic.Scope, ChannelCloseCodes.RateLimited);
+                    return;
+                }
+
                 var frame = ChannelFrameCodec.WriteBroadcastFrame(ref slab, ref slabOffset, topic.BroadcastPrefix, fastEvent, eventSafeAscii: true, eventString: null, fastData, fastHasData, useSlab: true);
                 if (burstSub is not null) { burstSub.EnqueueBurst(receivers, in frame); }
-                else if (wakeList is not null) { FanoutDeferred(receivers, in frame, null, wakeList); }
-                else { Fanout(receivers, in frame, null); }
+                else if (wakeList is not null) { FanoutDeferred(receivers, in frame, null, wakeList, this); }
+                else { Fanout(receivers, in frame, null, this); }
             }
 
             return;
@@ -331,10 +348,16 @@ public sealed partial class ChannelHub
             var receivers = topic.Subscribers;
             if (receivers.Length > 0)
             {
+                if (!TryTakeProjectOutbound(topic.Scope.ProjectId, receivers.Length))
+                {
+                    RecordProjectError(topic.Scope, ChannelCloseCodes.RateLimited);
+                    return;
+                }
+
                 var frame = ChannelFrameCodec.WriteBroadcastFrame(ref slab, ref slabOffset, topic.BroadcastPrefix, parsed.EventUtf8, parsed.EventSafeAscii, parsed.EventString, parsed.DataUtf8, parsed.HasData, useSlab: true);
                 if (burstSub is not null) { burstSub.EnqueueBurst(receivers, in frame); }
-                else if (wakeList is not null) { FanoutDeferred(receivers, in frame, null, wakeList); }
-                else { Fanout(receivers, in frame, null); }
+                else if (wakeList is not null) { FanoutDeferred(receivers, in frame, null, wakeList, this); }
+                else { Fanout(receivers, in frame, null, this); }
             }
 
             return;
@@ -350,9 +373,15 @@ public sealed partial class ChannelHub
             var receivers = topic.Subscribers;
             if (receivers.Length > 0)
             {
+                if (!TryTakeProjectOutbound(topic.Scope.ProjectId, receivers.Length))
+                {
+                    RecordProjectError(topic.Scope, ChannelCloseCodes.RateLimited);
+                    return;
+                }
+
                 var frame = OutboundFrame.CreatePreFramed(Serialize(new ChannelServerFrame(ChannelOps.Broadcast, topic.Name, message.Event, message.Data)));
                 if (burstSub is not null) { burstSub.EnqueueBurst(receivers, in frame); }
-                else { Fanout(receivers, in frame, null); }
+                else { Fanout(receivers, in frame, null, this); }
             }
 
             return;
@@ -384,7 +413,7 @@ public sealed partial class ChannelHub
             presenceFrame = PresenceFrame(topic);
         }
 
-        Fanout(targets, in presenceFrame, null);
+        Fanout(targets, in presenceFrame, null, this);
     }
 
     private static void FlushRelayWakes(List<ChannelConnection> wakeList)
@@ -400,21 +429,45 @@ public sealed partial class ChannelHub
             return false;
         }
 
-        if (!topic.Remote.ContainsKey(id) && MemberCount(topic) >= _config.MaxPresencePerChannel * 4)
+        var data = Present(message.Data);
+        var addedBytes = EstimatePresenceBytes(id, data);
+        if (addedBytes > _config.MaxPresenceDataBytes + 88)
         {
             return false;
         }
 
-        var data = Present(message.Data);
+        var existed = topic.Remote.TryGetValue(id, out var existing);
+        var deltaBytes = existed ? addedBytes - EstimatePresenceBytes(id, existing.Data) : addedBytes;
+        var memberDelta = existed ? 0 : 1;
+        if (!existed && MemberCount(topic) >= _config.MaxPresencePerChannel * 4)
+        {
+            return false;
+        }
+
+        if (topic.PresenceBytes + deltaBytes > _config.MaxPresenceBytesPerChannel
+            || _totalPresenceBytes + deltaBytes > _config.MaxTotalPresenceBytes)
+        {
+            return false;
+        }
+
         topic.Remote[id] = new RemoteMember(message.Node, data, expiresAt);
+        AdjustPresenceTotalsLocked(topic, memberDelta, deltaBytes);
         return true;
     }
 
-    private static bool ApplyUntrack(ChannelTopic topic, ChannelRelayMessage message) =>
-        message.Id is { Length: > 0 } id
-        && topic.Remote.TryGetValue(id, out var member)
-        && string.Equals(member.Node, message.Node, StringComparison.Ordinal)
-        && topic.Remote.Remove(id);
+    private bool ApplyUntrack(ChannelTopic topic, ChannelRelayMessage message)
+    {
+        if (message.Id is not { Length: > 0 } id
+            || !topic.Remote.TryGetValue(id, out var member)
+            || !string.Equals(member.Node, message.Node, StringComparison.Ordinal)
+            || !topic.Remote.Remove(id))
+        {
+            return false;
+        }
+
+        AdjustPresenceTotalsLocked(topic, -1, -EstimatePresenceBytes(id, member.Data));
+        return true;
+    }
 
     private bool ApplyState(ChannelTopic topic, ChannelRelayMessage message, long expiresAt)
     {
@@ -428,21 +481,43 @@ public sealed partial class ChannelHub
                 continue;
             }
 
+            var data = Present(member.Data);
+            var addedBytes = EstimatePresenceBytes(id, data);
+            if (addedBytes > _config.MaxPresenceDataBytes + 88)
+            {
+                continue;
+            }
+
             if (!topic.Remote.TryGetValue(id, out var existing))
             {
-                if (MemberCount(topic) >= _config.MaxPresencePerChannel * 4)
+                if (MemberCount(topic) >= _config.MaxPresencePerChannel * 4
+                    || topic.PresenceBytes + addedBytes > _config.MaxPresenceBytesPerChannel
+                    || _totalPresenceBytes + addedBytes > _config.MaxTotalPresenceBytes)
                 {
                     continue;
                 }
 
+                topic.Remote[id] = new RemoteMember(message.Node, data, expiresAt);
+                AdjustPresenceTotalsLocked(topic, 1, addedBytes);
                 changed = true;
             }
-            else if (!string.Equals(existing.Data.GetRawText(), Present(member.Data).GetRawText(), StringComparison.Ordinal))
+            else
             {
-                changed = true;
-            }
+                var deltaBytes = addedBytes - EstimatePresenceBytes(id, existing.Data);
+                if (topic.PresenceBytes + deltaBytes > _config.MaxPresenceBytesPerChannel
+                    || _totalPresenceBytes + deltaBytes > _config.MaxTotalPresenceBytes)
+                {
+                    continue;
+                }
 
-            topic.Remote[id] = new RemoteMember(message.Node, Present(member.Data), expiresAt);
+                if (!string.Equals(existing.Data.GetRawText(), data.GetRawText(), StringComparison.Ordinal))
+                {
+                    changed = true;
+                }
+
+                topic.Remote[id] = new RemoteMember(message.Node, data, expiresAt);
+                AdjustPresenceTotalsLocked(topic, 0, deltaBytes);
+            }
         }
 
         List<string>? gone = null;
@@ -456,11 +531,16 @@ public sealed partial class ChannelHub
 
         if (gone is not null)
         {
+            long removedBytes = 0;
             foreach (var id in gone)
             {
-                topic.Remote.Remove(id);
+                if (topic.Remote.Remove(id, out var member))
+                {
+                    removedBytes += EstimatePresenceBytes(id, member.Data);
+                }
             }
 
+            AdjustPresenceTotalsLocked(topic, -gone.Count, -removedBytes);
             changed = true;
         }
 
@@ -525,44 +605,54 @@ public sealed partial class ChannelHub
             return;
         }
 
-        if (_relayNats is NatsConnection nc
-            && Volatile.Read(ref _relayPending) == 0
-            && nc.ConnectionState == NatsConnectionState.Open)
+        lock (_relayOrderLock)
         {
-            try
+            if (_relayNats is NatsConnection nc
+                && !_relayDraining
+                && _relayPending == 0
+                && nc.ConnectionState == NatsConnectionState.Open)
             {
-                var vt = nc.PublishAsync(
-                    subject,
-                    payload,
-                    headers: null,
-                    replyTo: null,
-                    serializer: RawBytesNatsSerializer.Instance,
-                    opts: null,
-                    cancellationToken: _stopping.Token);
-                if (!vt.IsCompletedSuccessfully)
+                try
                 {
-                    _ = AwaitRelayWriteTaskAsync(vt);
+                    var vt = nc.PublishAsync(
+                        subject,
+                        payload,
+                        headers: null,
+                        replyTo: null,
+                        serializer: RawBytesNatsSerializer.Instance,
+                        opts: null,
+                        cancellationToken: _stopping.Token);
+                    if (!vt.IsCompletedSuccessfully)
+                    {
+                        _ = AwaitRelayWriteTaskAsync(vt);
+                    }
+
+                    return;
+                }
+                catch (OperationCanceledException) when (_stopping.IsCancellationRequested)
+                {
+                    return;
+                }
+                catch (Exception ex)
+                {
+                    Interlocked.Increment(ref _relayDropped);
+                    LogRelayFailed(_logger, "publish", ex);
+                    return;
+                }
+            }
+
+            _relayPending++;
+            _relayDraining = true;
+            if (!_relay.Writer.TryWrite(new RelayOutbound(subject, payload)))
+            {
+                _relayPending--;
+                if (_relayPending == 0)
+                {
+                    _relayDraining = false;
                 }
 
-                return;
-            }
-            catch (OperationCanceledException) when (_stopping.IsCancellationRequested)
-            {
-                return;
-            }
-            catch (Exception ex)
-            {
                 Interlocked.Increment(ref _relayDropped);
-                LogRelayFailed(_logger, "publish", ex);
-                return;
             }
-        }
-
-        Interlocked.Increment(ref _relayPending);
-        if (!_relay.Writer.TryWrite(new RelayOutbound(subject, payload)))
-        {
-            Interlocked.Decrement(ref _relayPending);
-            Interlocked.Increment(ref _relayDropped);
         }
     }
 
@@ -595,7 +685,14 @@ public sealed partial class ChannelHub
                 }
                 finally
                 {
-                    Interlocked.Decrement(ref _relayPending);
+                    lock (_relayOrderLock)
+                    {
+                        _relayPending--;
+                        if (_relayPending == 0)
+                        {
+                            _relayDraining = false;
+                        }
+                    }
                 }
             }
         }
@@ -615,110 +712,4 @@ public sealed partial class ChannelHub
 
     [LoggerMessage(EventId = 9302, Level = LogLevel.Warning, Message = "Channel relay {Operation} failed")]
     private static partial void LogRelayFailed(ILogger logger, string operation, Exception exception);
-
-    private sealed class ChannelRelaySubscription(
-        ChannelHub hub,
-        NatsConnection connection,
-        ChannelTopic topic,
-        int generation,
-        CancellationToken cancellationToken)
-        : NatsSubBase(connection, connection.SubscriptionManager, topic.Subject, queueGroup: null, opts: null, cancellationToken), IAsyncDisposable
-    {
-        private readonly Lock _wakeLock = new();
-        private readonly List<ChannelConnection> _wakeList = [];
-        private readonly int _batchLimit = Math.Clamp(hub._config.SendQueueFrames / 4, 1, 128);
-        private byte[]? _slab;
-        private int _slabOffset;
-        private long _lastBroadcastTicks;
-        private int _batchCount;
-        private bool _flushQueued;
-
-        protected override ValueTask ReceiveInternalAsync(
-            string subject,
-            string? replyTo,
-            ReadOnlySequence<byte>? headersBuffer,
-            ReadOnlySequence<byte> payloadBuffer)
-        {
-            hub.HandleRelaySequence(topic, generation, in payloadBuffer, ref _slab, ref _slabOffset, ref _lastBroadcastTicks, this);
-            return ValueTask.CompletedTask;
-        }
-
-        internal void EnqueueBurst(ChannelConnection[] receivers, in OutboundFrame frame)
-        {
-            bool flushNow;
-            var scheduleFlush = false;
-            lock (_wakeLock)
-            {
-                FanoutDeferred(receivers, in frame, null, _wakeList);
-                flushNow = ++_batchCount >= _batchLimit;
-                if (flushNow)
-                {
-                    _batchCount = 0;
-                }
-                else if (!_flushQueued && _wakeList.Count > 0)
-                {
-                    _flushQueued = true;
-                    scheduleFlush = true;
-                }
-            }
-
-            if (flushNow)
-            {
-                FlushWakes();
-            }
-            else if (scheduleFlush)
-            {
-                ThreadPool.UnsafeQueueUserWorkItem(static sub => sub.FlushWakes(), this, preferLocal: false);
-            }
-        }
-
-        private void FlushWakes()
-        {
-            ChannelConnection? single = null;
-            ChannelConnection[]? toWake = null;
-            var count = 0;
-            lock (_wakeLock)
-            {
-                _flushQueued = false;
-                _batchCount = 0;
-                count = _wakeList.Count;
-                if (count == 1)
-                {
-                    single = _wakeList[0];
-                    _wakeList.Clear();
-                }
-                else if (count > 1)
-                {
-                    toWake = ArrayPool<ChannelConnection>.Shared.Rent(count);
-                    _wakeList.CopyTo(toWake);
-                    _wakeList.Clear();
-                }
-            }
-
-            if (single is not null)
-            {
-                single.FlushSignal();
-                return;
-            }
-
-            if (toWake is null)
-            {
-                return;
-            }
-
-            try
-            {
-                for (var i = 0; i < count; i++)
-                {
-                    toWake[i].FlushSignal();
-                }
-            }
-            finally
-            {
-                ArrayPool<ChannelConnection>.Shared.Return(toWake, clearArray: true);
-            }
-        }
-
-        protected override void TryComplete() => FlushWakes();
-    }
 }

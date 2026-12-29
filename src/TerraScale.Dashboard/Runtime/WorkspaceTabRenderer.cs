@@ -45,6 +45,9 @@ using TerraScale.Dashboard.Pages.Overview.Views;
 using TerraScale.Dashboard.Pages.Projects.Models;
 using TerraScale.Dashboard.Pages.Projects.ViewModels;
 using TerraScale.Dashboard.Pages.Projects.Views;
+using TerraScale.Dashboard.Pages.Channels.Models;
+using TerraScale.Dashboard.Pages.Channels.ViewModels;
+using TerraScale.Dashboard.Pages.Channels.Views;
 using TerraScale.Dashboard.Pages.Queues.Models;
 using TerraScale.Dashboard.Pages.Queues.ViewModels;
 using TerraScale.Dashboard.Pages.Queues.Views;
@@ -83,6 +86,7 @@ public sealed class WorkspaceTabRenderer(
     KeysViewModel keysViewModel,
     ProjectsViewModel projectsViewModel,
     QueuesViewModel queuesViewModel,
+    ChannelsViewModel channelsViewModel,
     SetupViewModel setupViewModel,
     TeamViewModel teamViewModel,
     UsageViewModel usageViewModel,
@@ -212,6 +216,21 @@ public sealed class WorkspaceTabRenderer(
                         cancellationToken);
                     var html = await razor.RenderAsync<FilesTab>(
                         DashboardResponses.Parameters((nameof(FilesTab.Model), model)),
+                        cancellationToken);
+                    return (html, null);
+                }
+
+            case ChannelsRoutes.Key:
+                {
+                    var db = view["db"].Trim();
+                    var range = view["range"].Trim();
+                    var model = await channelsViewModel.LoadAsync(
+                        scope,
+                        db.Length > 0 ? db : null,
+                        range.Length > 0 ? range : null,
+                        cancellationToken);
+                    var html = await razor.RenderAsync<ChannelsTab>(
+                        DashboardResponses.Parameters((nameof(ChannelsTab.Model), (object?)model)),
                         cancellationToken);
                     return (html, null);
                 }

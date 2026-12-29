@@ -49,9 +49,25 @@ public sealed class BroadcastChannelEndpoint(DatabaseAccess dbAccess, ChannelHub
         return access switch
         {
             AccessDenied denied => ChannelEndpointSupport.Denied(denied),
-            AuthorizedDatabase database => Results.Json(
-                new ChannelBroadcastResponse(hub.Broadcast(ChannelEndpointSupport.Scope(database), channel, request.Event, request.Data)),
-                ServerJson.Options),
+            AuthorizedDatabase database => PublishAuthorized(hub, database, channel, request),
         };
+    }
+
+    private static IResult PublishAuthorized(ChannelHub hub, AuthorizedDatabase database, string channel, ChannelBroadcastRequest request)
+    {
+        var scope = ChannelEndpointSupport.Scope(database);
+        var dataBytes = request.Data is { ValueKind: not JsonValueKind.Undefined } payload
+            ? System.Runtime.InteropServices.JsonMarshal.GetRawUtf8Value(payload).Length
+            : 0;
+        if (!hub.TryTakeProjectInbound(scope.ProjectId))
+        {
+            hub.RecordProjectError(scope, ChannelCloseCodes.RateLimited);
+            return RequestAuth.ErrorResult(StatusCodes.Status429TooManyRequests, "rate_limited", "Project channel broadcast rate limit exceeded.");
+        }
+
+        hub.RecordProjectTraffic(scope, 1, 0, dataBytes, 0);
+        return Results.Json(
+            new ChannelBroadcastResponse(hub.Broadcast(scope, channel, request.Event, request.Data)),
+            ServerJson.Options);
     }
 }

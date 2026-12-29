@@ -201,6 +201,7 @@ public static class ProjectAccessPolicy
         new(Get, QueueRoute + "/errors", Viewer, ApiKeyScopes.DbRead),
         new(Post, QueueRoute + "/replay", Admin, ApiKeyScopes.DbAdmin),
         new(Post, QueueRoute + "/purge", Admin, ApiKeyScopes.DbAdmin),
+        new(Get, "/channels", Viewer, ApiKeyScopes.LiveRead),
         new(Get, Database + "/channels", Viewer, ApiKeyScopes.LiveRead),
         new(Get, Database + "/channels/socket", Member, ApiKeyScopes.LiveRead | ApiKeyScopes.DbWrite),
         new(Post, Database + "/channels/{channel}/broadcast", Member, ApiKeyScopes.DbWrite),

@@ -69,6 +69,18 @@ function deferred(): Deferred {
   return { promise, resolve };
 }
 
+const FATAL_CLOSE_REASONS = new Set([
+  'api_key_revoked',
+  'session_revoked',
+  'unauthorized',
+  'forbidden',
+  'insufficient_scope',
+  'insufficient_role',
+  'project_deleted',
+  'database_deleted',
+  'quota_exceeded',
+]);
+
 function closedError(message = 'The realtime connection is closed.'): SdkError {
   return createSdkError('network', 'socket_closed', message);
 }
@@ -319,6 +331,8 @@ export class RealtimeChannels {
   #status: RealtimeStatus = 'idle';
   #generation = 0;
   #attempt = 0;
+  #retryAfterMs: number | null = null;
+  #fatalClose: SdkError | null = null;
   #timer: ReturnType<typeof setTimeout> | undefined;
   #closed = false;
 
@@ -511,12 +525,23 @@ export class RealtimeChannels {
         this.#receive(event.data);
       }
     });
-    socket.addEventListener('close', () => {
+    socket.addEventListener('close', (event) => {
       if (this.#socket !== socket) {
         return;
       }
       this.#socket = null;
       this.#resetChannels();
+      const reason = typeof event.reason === 'string' ? event.reason : '';
+      if (this.#fatalClose !== null) {
+        const error = this.#fatalClose;
+        this.#fatalClose = null;
+        this.#fail(error);
+        return;
+      }
+      if (reason !== '' && FATAL_CLOSE_REASONS.has(reason)) {
+        this.#fail(frameError({ op: 'error', channel: '', code: reason, message: `The connection was closed: ${reason}.` }));
+        return;
+      }
       if (!this.#closed && this.#channels.size > 0) {
         this.#scheduleReconnect();
       } else if (!this.#closed) {
@@ -565,7 +590,14 @@ export class RealtimeChannels {
         return;
       case 'error': {
         const error = frameError(frame);
+        const rawRetry = (frame as { readonly retryAfterMs?: unknown }).retryAfterMs;
+        if (typeof rawRetry === 'number' && Number.isFinite(rawRetry) && rawRetry > 0) {
+          this.#retryAfterMs = Math.min(rawRetry, 60_000);
+        }
         if (state === undefined) {
+          if (typeof frame.code === 'string' && FATAL_CLOSE_REASONS.has(frame.code)) {
+            this.#fatalClose = error;
+          }
           this.#broadcastError(error);
           return;
         }
@@ -617,8 +649,14 @@ export class RealtimeChannels {
     }
     const min = Math.max(50, this.#options.minReconnectDelayMs ?? 500);
     const cap = Math.max(min, this.#options.maxReconnectDelayMs ?? 30_000);
-    const base = Math.min(cap, min * 2 ** Math.min(this.#attempt, 16));
-    const delay = Math.floor(base / 2 + Math.random() * (base / 2));
+    let delay: number;
+    if (this.#retryAfterMs !== null) {
+      delay = this.#retryAfterMs;
+      this.#retryAfterMs = null;
+    } else {
+      const base = Math.min(cap, min * 2 ** Math.min(this.#attempt, 16));
+      delay = Math.floor(base / 2 + Math.random() * (base / 2));
+    }
     this.#attempt++;
     this.#setStatus('reconnecting');
     this.#clearTimer();

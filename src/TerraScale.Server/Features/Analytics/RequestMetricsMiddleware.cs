@@ -553,7 +553,7 @@ public static class EndpointGroups
             ?? Match(section, "subscription", "subscription", Billing)
             ?? Match(section, "storage", "storage", Storage)
             ?? Match(section, "events", "stream", Realtime)
-            ?? Match(section, "realtime", "realtime", Realtime)
+            ?? Match(section, "realtime", "channels", Realtime)
             ?? Other;
     }
 

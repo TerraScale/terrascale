@@ -356,4 +356,65 @@ internal static class RealtimeSnippets
         id: <event-id>
         data: {"q":{},"w":{"e":0,"n":"<node>","s":44,"vv":{"<node>":44}}}
         """;
+
+    public static IReadOnlyList<DocsCodeTab> Channels { get; } =
+    [
+        new("TypeScript", "TypeScript", """
+            const rt = db.realtime();
+            const room = rt.channel<{ text: string }, { name: string }>('room:lobby');
+            room.on('chat', (data) => console.log('chat:', data.text));
+            room.onPresence((members) => console.log('present:', members.length));
+            await room.ready();
+            room.track({ name: 'alice' });
+            room.broadcast('chat', { text: 'hello' });
+            """),
+        new(".NET", "C#", """
+            await using var room = db.Channel("room:lobby").Subscribe();
+            await room.WaitSubscribedAsync(ct);
+            await room.TrackAsync(JsonSerializer.SerializeToElement(new { name = "alice" }), ct);
+            await room.BroadcastAsync("chat", JsonSerializer.SerializeToElement(new { text = "hello" }), ct);
+            await foreach (var signal in room.ReadAllAsync(ct))
+            {
+                Console.WriteLine(signal);
+            }
+            """),
+        new("Go", "Go", """
+            socket, err := db.ConnectChannels(ctx, nil)
+            if err != nil { return err }
+            defer socket.Close()
+            room, err := socket.Join(ctx, "room:lobby")
+            if err != nil { return err }
+            defer room.Leave()
+            _ = room.Track(map[string]any{"name": "alice"})
+            _ = room.Broadcast("chat", map[string]any{"text": "hello"})
+            for ev := range room.Events() {
+                fmt.Println(ev.Op, ev.Event, string(ev.Data))
+            }
+            """),
+        new("Rust", "Rust", """
+            let socket = db.connect_channels(ChannelSocketOptions::default()).await?;
+            let mut room = socket.join("room:lobby").await?;
+            room.track(&serde_json::json!({ "name": "alice" })).await?;
+            room.broadcast("chat", &serde_json::json!({ "text": "hello" })).await?;
+            while let Some(ev) = room.recv().await {
+                println!("{:?}", ev);
+            }
+            """),
+        new("HTTP", "Shell", """
+            curl -sS -X POST "$TS_URL/databases/main/channels/room:lobby/broadcast" \
+              -H "Authorization: Bearer $TS_KEY" \
+              -H "Content-Type: application/json" \
+              -d '{"event":"chat","data":{"text":"hello"}}'
+
+            curl -sS "$TS_URL/projects/$TS_PROJECT/channels" \
+              -H "Authorization: Bearer $TS_KEY"
+            """),
+        new("WebSocket", "JSON", """
+            {"op":"subscribe","channel":"room:lobby"}
+            {"op":"track","channel":"room:lobby","data":{"name":"alice"}}
+            {"op":"broadcast","channel":"room:lobby","event":"chat","data":{"text":"hello"}}
+            {"op":"untrack","channel":"room:lobby"}
+            {"op":"unsubscribe","channel":"room:lobby"}
+            """),
+    ];
 }

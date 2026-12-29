@@ -5,6 +5,7 @@ import (
 	"crypto/rand"
 	"encoding/json"
 	"errors"
+	randv2 "math/rand/v2"
 	"net"
 	"sync"
 	"sync/atomic"
@@ -44,6 +45,8 @@ type ChannelSocket struct {
 	channels map[string]*Channel
 	status   atomic.Value
 	err      error
+	fatalErr error
+	retryMs  atomic.Int64
 	done     chan struct{}
 }
 
@@ -319,6 +322,14 @@ func (s *ChannelSocket) run(conn *wsConn) {
 			s.finish(nil)
 			return
 		}
+		s.mu.Lock()
+		fatal := s.fatalErr
+		s.fatalErr = nil
+		s.mu.Unlock()
+		if fatal != nil {
+			s.finish(fatal)
+			return
+		}
 		if s.opts.Reconnect != nil && !*s.opts.Reconnect {
 			s.finish(networkError(err))
 			return
@@ -326,7 +337,13 @@ func (s *ChannelSocket) run(conn *wsConn) {
 		s.setStatus(ChannelSocketConnecting, networkError(err))
 		for {
 			attempt++
-			delay := min(s.opts.ReconnectDelay<<min(attempt-1, 6), channelMaxReconnectDelay)
+			var delay time.Duration
+			if hinted := s.retryMs.Swap(0); hinted > 0 {
+				delay = min(time.Duration(hinted)*time.Millisecond, 60*time.Second)
+			} else {
+				base := min(s.opts.ReconnectDelay<<min(attempt-1, 6), channelMaxReconnectDelay)
+				delay = base/2 + time.Duration(randv2.Int64N(int64(max(base/2, time.Millisecond))))
+			}
 			if !sleepContext(s.ctx, delay) {
 				s.finish(nil)
 				return
@@ -408,6 +425,21 @@ func (s *ChannelSocket) serve(conn *wsConn) error {
 		conn.maybeShrinkReadBuf()
 		if !ok {
 			continue
+		}
+		if event.Op == ChannelOpError && event.Channel == "" {
+			var meta struct {
+				RetryAfterMs int64 `json:"retryAfterMs"`
+			}
+			if json.Unmarshal(data, &meta) == nil && meta.RetryAfterMs > 0 {
+				s.retryMs.Store(meta.RetryAfterMs)
+			}
+			if isFatalChannelClose(event.Code) {
+				s.mu.Lock()
+				s.fatalErr = event.Err()
+				s.mu.Unlock()
+				conn.close()
+				return nil
+			}
 		}
 		s.dispatch(event)
 	}
@@ -615,6 +647,15 @@ func (c *Channel) Untrack() error {
 	c.tracked = nil
 	c.s.mu.Unlock()
 	return c.s.write(channelFrame{Op: "untrack", Channel: c.name})
+}
+
+func isFatalChannelClose(code string) bool {
+	switch code {
+	case "api_key_revoked", "session_revoked", "unauthorized", "forbidden", "insufficient_scope", "insufficient_role", "project_deleted", "database_deleted", "quota_exceeded":
+		return true
+	default:
+		return false
+	}
 }
 
 func (c *Channel) Leave() error {

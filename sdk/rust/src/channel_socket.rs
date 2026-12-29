@@ -60,6 +60,7 @@ struct State {
     channels: HashMap<String, Entry>,
     writer: Option<Arc<WsWriter>>,
     error: Option<SdkError>,
+    retry_after_ms: Option<u64>,
     closed: bool,
     generation: u64,
 }
@@ -324,8 +325,32 @@ impl Drop for Channel {
     }
 }
 
+fn is_fatal_close_code(code: &str) -> bool {
+    matches!(
+        code,
+        "api_key_revoked"
+            | "session_revoked"
+            | "unauthorized"
+            | "forbidden"
+            | "insufficient_scope"
+            | "insufficient_role"
+            | "project_deleted"
+            | "database_deleted"
+            | "quota_exceeded"
+    )
+}
+
+fn jitter_delay(base: Duration, attempt: u32) -> Duration {
+    let scaled = base.saturating_mul(1 << attempt.saturating_sub(1).min(6)).min(MAX_RECONNECT_DELAY);
+    let nanos = u64::from(std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default().subsec_nanos());
+    let half = scaled / 2;
+    let half_ms = u64::try_from(half.as_millis()).unwrap_or(1).max(1);
+    half + Duration::from_millis(nanos % half_ms)
+}
+
 enum Served {
     Shutdown,
+    Fatal(SdkError),
     Failed(SdkError),
 }
 
@@ -357,6 +382,20 @@ async fn serve(inner: &Inner, reader: &mut WsReader, writer: &WsWriter, stop: &m
             Ok(bytes) => {
                 last_read = Instant::now();
                 if let Ok(event) = serde_json::from_slice::<ChannelEvent>(&bytes) {
+                    if event.op == ChannelEventOp::Error && event.channel.is_empty() {
+                        if let Ok(meta) = serde_json::from_slice::<Value>(&bytes) {
+                            if let Some(ms) = meta.get("retryAfterMs").and_then(Value::as_u64) {
+                                if ms > 0 {
+                                    inner.lock().retry_after_ms = Some(ms.min(60_000));
+                                }
+                            }
+                        }
+                        if let Some(code) = event.code.as_deref() {
+                            if is_fatal_close_code(code) {
+                                return Served::Fatal(event.error().unwrap_or_else(|| SdkError::aborted("The connection was closed.")));
+                            }
+                        }
+                    }
                     inner.dispatch(event);
                 }
             }
@@ -391,6 +430,10 @@ async fn run(inner: Arc<Inner>, mut reader: WsReader, mut stop: watch::Receiver<
                 inner.finish(None);
                 return;
             }
+            Served::Fatal(error) => {
+                inner.finish(Some(error));
+                return;
+            }
             Served::Failed(error) => error,
         };
         if !inner.options.reconnect {
@@ -401,7 +444,9 @@ async fn run(inner: Arc<Inner>, mut reader: WsReader, mut stop: watch::Receiver<
         let mut attempt: u32 = 0;
         let (next_reader, next_writer) = loop {
             attempt = attempt.saturating_add(1);
-            let delay = inner.options.reconnect_delay.saturating_mul(1 << attempt.saturating_sub(1).min(6)).min(MAX_RECONNECT_DELAY);
+            let hinted = inner.lock().retry_after_ms.take();
+            let delay = hinted
+                .map_or_else(|| jitter_delay(inner.options.reconnect_delay, attempt), Duration::from_millis);
             if !pause(delay, &mut stop).await {
                 inner.finish(None);
                 return;

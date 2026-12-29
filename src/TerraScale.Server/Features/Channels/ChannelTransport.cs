@@ -35,36 +35,58 @@ internal sealed class OutboundQueue : IValueTaskSource<bool>
 {
     private readonly Lock _lock = new();
     private readonly OutboundFrame[] _items;
-    private readonly int _half, _highWater;
+    private readonly int _half, _highWater, _maxBytes;
+    private readonly ChannelHub? _hub;
     private ManualResetValueTaskSourceCore<bool> _waiter;
-    private int _head, _tail, _count;
+    private int _head, _tail, _count, _queuedBytes;
     private bool _completed, _waiting, _wakeQueued;
 
-    public OutboundQueue(int capacity)
+    public OutboundQueue(int capacity, int maxBytes = int.MaxValue, ChannelHub? hub = null)
     {
         _items = new OutboundFrame[capacity];
         _half = Math.Max(1, capacity >> 1);
         _highWater = Math.Max(1, (capacity * 3) >> 2);
+        _maxBytes = maxBytes;
+        _hub = hub;
         _waiter.RunContinuationsAsynchronously = false;
     }
+
+    public int QueuedBytes => Volatile.Read(ref _queuedBytes);
 
     public bool TryEnqueue(in OutboundFrame frame, bool deferSignal, out bool addToWakeList, out bool hitHighWater)
     {
         addToWakeList = false;
         hitHighWater = false;
+        var frameBytes = frame.Length;
+        if (_hub is { } hub && !hub.TryReserveQueuedBytes(frameBytes))
+        {
+            return false;
+        }
+
         var signalNow = false;
+        var accepted = false;
         lock (_lock)
         {
-            if (_completed || _count == _items.Length) { return false; }
-            _items[_tail] = frame;
-            _tail = _tail + 1 == _items.Length ? 0 : _tail + 1;
-            _count++;
-            if (_waiting)
+            if (!_completed && _count < _items.Length && (_queuedBytes == 0 || _queuedBytes + frameBytes <= _maxBytes))
             {
-                if (!deferSignal || _count >= _half) { _waiting = _wakeQueued = false; signalNow = true; }
-                else if (!_wakeQueued) { _wakeQueued = addToWakeList = true; }
+                _items[_tail] = frame;
+                _tail = _tail + 1 == _items.Length ? 0 : _tail + 1;
+                _count++;
+                _queuedBytes += frameBytes;
+                accepted = true;
+                if (_waiting)
+                {
+                    if (!deferSignal || _count >= _half) { _waiting = _wakeQueued = false; signalNow = true; }
+                    else if (!_wakeQueued) { _wakeQueued = addToWakeList = true; }
+                }
+                else if (_count >= _highWater && ((_count - _highWater) & 15) == 0) { hitHighWater = true; }
             }
-            else if (_count >= _highWater && ((_count - _highWater) & 15) == 0) { hitHighWater = true; }
+        }
+
+        if (!accepted)
+        {
+            _hub?.ReleaseQueuedBytes(frameBytes);
+            return false;
         }
 
         if (signalNow) { _waiter.SetResult(true); }
@@ -102,9 +124,11 @@ internal sealed class OutboundQueue : IValueTaskSource<bool>
 
     public int TryDequeueBatch(Span<OutboundFrame> dst)
     {
+        long released = 0;
+        int n;
         lock (_lock)
         {
-            var n = Math.Min(_count, dst.Length);
+            n = Math.Min(_count, dst.Length);
             if (n == 0) { return 0; }
             var items = _items;
             var first = Math.Min(n, items.Length - _head);
@@ -114,7 +138,47 @@ internal sealed class OutboundQueue : IValueTaskSource<bool>
             if (second > 0) { items.AsSpan(0, second).CopyTo(dst[first..]); items.AsSpan(0, second).Clear(); _head = second; }
             else { _head = _head + first == items.Length ? 0 : _head + first; }
             _count -= n;
-            return n;
+            for (var i = 0; i < n; i++)
+            {
+                released += dst[i].Length;
+            }
+
+            _queuedBytes = Math.Max(0, _queuedBytes - (int)released);
+        }
+
+        if (released > 0)
+        {
+            _hub?.ReleaseQueuedBytes(released);
+        }
+
+        return n;
+    }
+
+    public void DrainAndRelease()
+    {
+        long released;
+        lock (_lock)
+        {
+            _completed = true;
+            _wakeQueued = false;
+            released = _queuedBytes;
+            _queuedBytes = 0;
+            if (_count > 0)
+            {
+                Array.Clear(_items);
+                _head = _tail = _count = 0;
+            }
+
+            if (_waiting)
+            {
+                _waiting = false;
+                _waiter.SetResult(false);
+            }
+        }
+
+        if (released > 0)
+        {
+            _hub?.ReleaseQueuedBytes(released);
         }
     }
 
@@ -422,7 +486,7 @@ internal static class ChannelFrameCodec
         result = default;
         try
         {
-            var reader = new Utf8JsonReader(payload, isFinalBlock: true, state: default);
+            var reader = new Utf8JsonReader(payload, isFinalBlock: true, new JsonReaderState(new JsonReaderOptions { MaxDepth = ChannelsConfig.DefaultMaxJsonDepth }));
             if (!reader.Read() || reader.TokenType != JsonTokenType.StartObject) { return false; }
             while (reader.Read())
             {

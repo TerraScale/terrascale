@@ -298,7 +298,7 @@ public sealed partial class ChangeStreamHub : IDisposable
 
     private void OnCommitted(CommittedDispatch item)
     {
-        if (_admission.ActiveSubscribers == 0)
+        if (!_admission.HasAnyWatchers)
         {
             return;
         }

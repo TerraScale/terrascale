@@ -5,11 +5,48 @@
     <li><a href="#raw-change-streams">Raw change streams</a> send each committed insert, update and delete. Use them for audit logs, cache invalidation and sync jobs.</li>
 </ul>
 <nav class="docs-task-links" aria-label="Realtime examples">
+    <a href="#channels">Channels</a>
     <a href="#watch-a-query">Watch a query</a>
     <a href="#datastar">Use Datastar</a>
     <a href="#raw-change-streams">Stream writes</a>
     <DocsLink Href="/docs/queues">Queue background work</DocsLink>
 </nav>
+
+<DocsHeadingAnchor Level="2" Id="channels" Text="Channels" />
+<p>Channels provide ephemeral WebSocket pub/sub and online presence across every region of a database, plus an HTTP broadcast route. Messages are delivered in sender order to connected subscribers and are not stored; use <DocsLink Href="/docs/queues">Queues</DocsLink> when work must survive offline consumers.</p>
+<p>Channels are on by default for all customers. API keys need <code>live:subscribe</code> to list channels, <code>db:write</code> to broadcast over HTTP, and both <code>live:subscribe</code> and <code>db:write</code> to open a WebSocket. Browser sessions use same-origin cookies and are verified against the request origin.</p>
+<DocsCodeGroup Id="realtime-cg-channels" AriaLabel="Subscribe, track presence, and broadcast on a channel" Tabs="@RealtimeSnippets.Channels" />
+<p>The native channel client helpers are included in the TypeScript, .NET, Go, and Rust SDKs. Python, Dart, Kotlin, Swift, and Blood can use the HTTP broadcast endpoint or any standard WebSocket client with the JSON frame format shown above.</p>
+<ApiParameterTable Caption="Channel routes" Headers="@EndpointHeaders">
+    <tr><td><Badge Tone="@DashboardTones.Info" Mono="true" Text="GET" /></td><td><code>/projects/{projectId}/channels</code></td><td>Live connections, active channels, presence, traffic, errors, and effective plan limits across the project</td></tr>
+    <tr><td><Badge Tone="@DashboardTones.Info" Mono="true" Text="GET" /></td><td><code>/databases/{database}/channels</code></td><td>Active channels on the serving node for one database</td></tr>
+    <tr><td><Badge Tone="@DashboardTones.Ok" Mono="true" Text="POST" /></td><td><code>/databases/{database}/channels/{channel}/broadcast</code></td><td>Publish an ephemeral event to subscribers in every region</td></tr>
+    <tr><td><Badge Tone="@DashboardTones.Info" Mono="true" Text="GET" /></td><td><code>/databases/{database}/channels/socket</code></td><td>Upgrade to a WebSocket (RFC 6455, version 13) for subscribe, broadcast, and presence</td></tr>
+</ApiParameterTable>
+<ApiParameterTable Caption="Channel limits per plan (per node)" Headers="@ChannelPlanHeaders">
+    <tr><td>Free</td><td>50</td><td>100</td><td>100 / s</td><td>2,500 / s</td><td>64</td><td>2 MiB</td></tr>
+    <tr><td>Hobby</td><td>250</td><td>500</td><td>250 / s</td><td>10,000 / s</td><td>128</td><td>8 MiB</td></tr>
+    <tr><td>Pro</td><td>1,000</td><td>2,000</td><td>1,000 / s</td><td>50,000 / s</td><td>256</td><td>32 MiB</td></tr>
+    <tr><td>Scale</td><td>5,000</td><td>5,000</td><td>2,500 / s</td><td>150,000 / s</td><td>256</td><td>32 MiB</td></tr>
+    <tr><td>Enterprise</td><td>10,000</td><td>10,000</td><td>10,000 / s</td><td>500,000 / s</td><td>256</td><td>32 MiB</td></tr>
+</ApiParameterTable>
+<ul>
+    <li><strong>Per connection:</strong> 64 KiB max frame, JSON depth 32, 100 subscriptions, 50 inbound msg/s (burst 100), 512 KiB send queue (256 frames), 10 minute idle timeout when unsubscribed, 15 second fragment timeout.</li>
+    <li><strong>Per API key or user:</strong> 50 concurrent connections, 250 inbound msg/s (burst 500).</li>
+    <li><strong>Per channel &amp; presence:</strong> names 1–96 ASCII letters, digits, <code>_</code>, <code>:</code>, or <code>-</code>; 4 KiB per presence member; 48 KiB presence state per channel; 1,000 active channels per database. Presence expires ~30 s after a server crashes.</li>
+    <li><strong>Metering &amp; billing:</strong> opening a socket or sending an HTTP broadcast counts as 1 operation. Each accepted inbound WebSocket <code>broadcast</code> or <code>track</code> frame counts as 1 operation plus bytes in. Delivered local frames count outbound frames and bytes only — cross-region relay traffic is never double counted.</li>
+    <li><strong>Broker outages:</strong> local delivery on each server continues unaffected while the cross-region message relay is unreachable. Cross-region broadcasts and presence updates sent during the outage are dropped; presence converges within ~10 s after recovery.</li>
+</ul>
+<ApiParameterTable Caption="WebSocket close codes" Headers="@CloseCodeHeaders">
+    <tr><td><code>1000</code></td><td><code>closed</code>, <code>idle_timeout</code></td><td>Normal close or idle connection with no subscriptions</td></tr>
+    <tr><td><code>1001</code></td><td><code>server_shutting_down</code>, <code>keepalive_timeout</code></td><td>Graceful deploy (reconnect after <code>retryAfterMs</code> from the error frame) or missed ping/pong</td></tr>
+    <tr><td><code>1002</code></td><td><code>protocol_error</code>, <code>fragment_timeout</code></td><td>Malformed WebSocket frame or stalled fragmented message</td></tr>
+    <tr><td><code>1003</code></td><td><code>invalid_message</code></td><td>Non-text frame or repeated invalid JSON</td></tr>
+    <tr><td><code>1007</code></td><td><code>invalid_utf8</code></td><td>Text frame with invalid UTF-8</td></tr>
+    <tr><td><code>1008</code></td><td><code>slow_consumer</code>, <code>rate_limited</code>, <code>api_key_revoked</code>, <code>session_revoked</code>, <code>unauthorized</code>, <code>forbidden</code>, <code>insufficient_scope</code>, <code>project_deleted</code>, <code>database_deleted</code>, <code>quota_exceeded</code></td><td>Policy close. Clients stop reconnecting on revoked/deleted/unauthorized/quota reasons and back off on slow consumer or rate limit</td></tr>
+    <tr><td><code>1009</code></td><td><code>frame_too_large</code></td><td>Frame exceeded 64 KiB</td></tr>
+    <tr><td><code>1011</code></td><td><code>internal_error</code></td><td>Unexpected server failure; reconnect with jittered backoff</td></tr>
+</ApiParameterTable>
 
 <DocsHeadingAnchor Level="2" Id="watch-a-query" Text="Watch a query" />
 <p>To use <code>watch</code>, <DocsLink Href="/docs/quickstart#integrations">install the SDK from source</DocsLink>. If you use SDK 0.1.0, open a <a href="#sdks">Live session</a> instead.</p>
@@ -351,6 +388,8 @@
     private static readonly string[] ResumeHeaders = ["Server state", "First frame for that alias"];
     private static readonly string[] ParamNotesHeaders = ["Parameter", "Notes"];
     private static readonly string[] ErrorCauseHeaders = ["Status", "Error code", "Cause"];
+    private static readonly string[] ChannelPlanHeaders = ["Plan", "Connections", "Channels", "Inbound", "Outbound", "Presence/ch", "Presence RAM"];
+    private static readonly string[] CloseCodeHeaders = ["Code", "Reason", "Meaning"];
     private static readonly string[] DatastarPatchHeaders = ["Live change", "Datastar patch"];
     private static readonly string[] DatastarSignalHeaders = ["Query kind", "Signal value"];
     private static readonly string[] StreamRouteHeaders = ["Method", "Route", "Delivers", "Resume"];

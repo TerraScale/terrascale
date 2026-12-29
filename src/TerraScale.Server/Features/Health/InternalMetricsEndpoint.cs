@@ -77,6 +77,7 @@ public sealed class InternalMetricsEndpoint(
             Functions = FunctionsRegistration.Health(services),
             FunctionsCapacity = FunctionCapacityRegistration.Report(services),
             FunctionsUsage = services.GetService<TerraScale.Server.Features.Functions.FunctionAbuseControl>()?.Report(),
+            Channels = services.GetService<TerraScale.Server.Features.Channels.ChannelHub>()?.GetSaturation(),
         };
         return Results.Json(report, ServerJson.Options, statusCode: StatusCodes.Status200OK);
     }

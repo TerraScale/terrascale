@@ -5,9 +5,40 @@ using System.Text.Json;
 
 namespace TerraScale.Server.Features.Channels;
 
-public sealed record ChannelStats(string Name, int Subscribers, int Present, long Published);
+public sealed record ChannelStats(string Name, int Subscribers, int Present, long Published)
+{
+    public long PresenceBytes { get; init; }
+}
 
 public sealed record ChannelListResponse(IReadOnlyList<ChannelStats> Channels);
+
+public sealed record ProjectChannelEntry(
+    string Database,
+    string Name,
+    int Subscribers,
+    int Present,
+    long Published,
+    long PresenceBytes);
+
+public sealed record ChannelsProjectResponse(
+    string ProjectId,
+    int Connections,
+    int ActiveChannels,
+    long Present,
+    long PresenceBytes,
+    long MessagesIn,
+    long MessagesOut,
+    long BytesIn,
+    long BytesOut,
+    long Errors,
+    string PlanSlug,
+    int MaxConnections,
+    int MaxChannels,
+    int MaxInboundPerSecond,
+    int MaxOutboundPerSecond,
+    bool RelayEnabled,
+    bool RelayConnected,
+    IReadOnlyList<ProjectChannelEntry> Channels);
 
 public sealed record ChannelBroadcastRequest(
     [property: Description("Event name delivered to subscribers.")] string Event,
@@ -25,7 +56,8 @@ public sealed record ChannelServerFrame(
     string? Event = null,
     JsonElement? Data = null,
     string? Code = null,
-    string? Message = null);
+    string? Message = null,
+    int? RetryAfterMs = null);
 
 public sealed record ChannelRelayMessage(
     string Node,

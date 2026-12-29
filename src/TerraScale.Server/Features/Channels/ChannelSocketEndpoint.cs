@@ -1,6 +1,7 @@
 using System.Net.WebSockets;
 using Microsoft.AspNetCore.Http.Features;
 using TerraScale.Endpoints;
+using TerraScale.Server.Features.Billing;
 using TerraScale.Server.Features.Databases;
 using TerraScale.Server.Features.Realtime;
 using TerraScale.Server.Infrastructure;
@@ -14,7 +15,8 @@ public sealed class ChannelSocketEndpoint(
     TimeProvider time,
     ILogger<ChannelSocketEndpoint> logger,
     ChannelHub? hub = null,
-    RealtimeAdmission? admission = null) : EndpointWithoutRequest<IResult>
+    RealtimeAdmission? admission = null,
+    BillingStore? billing = null) : EndpointWithoutRequest<IResult>
 {
     private const ApiKeyScopes RequiredScopes = ApiKeyScopes.LiveRead | ApiKeyScopes.DbWrite;
 
@@ -44,8 +46,16 @@ public sealed class ChannelSocketEndpoint(
             return RequestAuth.ErrorResult(StatusCodes.Status400BadRequest, "websocket_required", "This endpoint only accepts WebSocket upgrade requests.");
         }
 
+        if (!string.Equals(HttpContext.Request.Headers.SecWebSocketVersion.ToString(), "13", StringComparison.Ordinal)
+            || !ChannelWebSocketWire.TryCreateAcceptKey(HttpContext.Request.Headers.SecWebSocketKey, out var acceptKey))
+        {
+            hub.RecordProjectError(null, ChannelCloseCodes.ProtocolError);
+            return RequestAuth.ErrorResult(StatusCodes.Status400BadRequest, "invalid_upgrade", "A valid RFC 6455 WebSocket upgrade request (version 13) is required.");
+        }
+
         if (CookieBlocked(HttpContext) is { } blocked)
         {
+            hub.RecordProjectError(null, "origin_rejected");
             return RequestAuth.ErrorResult(StatusCodes.Status403Forbidden, "csrf_blocked", blocked.Reason);
         }
 
@@ -53,25 +63,43 @@ public sealed class ChannelSocketEndpoint(
         return access switch
         {
             AccessDenied denied => ChannelEndpointSupport.Denied(denied),
-            AuthorizedDatabase database => await OpenAsync(database, hub, cancellationToken),
+            AuthorizedDatabase database => await OpenAsync(database, hub, acceptKey, cancellationToken),
         };
     }
 
-    private async ValueTask<IResult> OpenAsync(AuthorizedDatabase database, ChannelHub channelHub, CancellationToken cancellationToken)
+    private async ValueTask<IResult> OpenAsync(AuthorizedDatabase database, ChannelHub channelHub, string acceptKey, CancellationToken cancellationToken)
     {
         if (await CheckScopesAsync(HttpContext, cancellationToken) is { } scopeDenied)
         {
+            channelHub.RecordProjectError(ChannelEndpointSupport.Scope(database), scopeDenied.Code);
             return RequestAuth.ErrorResult(StatusCodes.Status403Forbidden, scopeDenied.Code, scopeDenied.Message);
         }
+
+        var identity = await RealtimeEndpointSupport.IdentifyAsync(auth, HttpContext, database.Project.Id, database.Database.Id, cancellationToken);
+        var planSlug = ResolvePlanSlug(database.Project.OwnerId, database.Project.Id);
+        return channelHub.TryAcquire(database.Project.Id, identity.Caller, planSlug) switch
+        {
+            ChannelAdmissionRefused refused => new ApiServiceUnavailable(refused.Message, refused.Code, refused.RetryAfter),
+            ChannelConnectionHandle acquired => OpenWithHandle(database, channelHub, identity, acquired, acceptKey),
+        };
+    }
+
+    private IResult OpenWithHandle(
+        AuthorizedDatabase database,
+        ChannelHub channelHub,
+        RealtimeSubscriberIdentity identity,
+        ChannelConnectionHandle channelHandle,
+        string acceptKey)
+    {
 
         var holder = new ChannelLeaseHolder();
         RealtimeLease? lease = null;
         if (admission is not null)
         {
-            var identity = await RealtimeEndpointSupport.IdentifyAsync(auth, HttpContext, database.Project.Id, database.Database.Id, cancellationToken);
-            switch (admission.TryAcquire(identity, holder.Terminate, holder.Reauthorize))
+            switch (admission.RegisterWatcher(identity, holder.Terminate, holder.Reauthorize))
             {
                 case RealtimeCapacityExceeded full:
+                    channelHub.Release(channelHandle);
                     return RealtimeEndpointSupport.CapacityExceeded(full);
                 case RealtimeLease acquired:
                     lease = acquired;
@@ -79,27 +107,22 @@ public sealed class ChannelSocketEndpoint(
             }
         }
 
-        if (!channelHub.TryAcquireConnection())
-        {
-            lease?.Dispose();
-            return new ApiServiceUnavailable("The channel connection limit on this node is exhausted.", "channel_capacity_exceeded", RealtimeAdmission.CapacityRetryAfter);
-        }
-
         var context = HttpContext;
+        var scope = ChannelEndpointSupport.Scope(database);
+        var ownerId = database.Project.OwnerId;
         return new ChannelSocketResult(async () =>
         {
             try
             {
                 if (HttpProtocol.IsHttp11(context.Request.Protocol)
-                    && context.Features.Get<IHttpUpgradeFeature>() is { IsUpgradableRequest: true } upgrade
-                    && ChannelWebSocketWire.TryCreateAcceptKey(context.Request.Headers.SecWebSocketKey, out var acceptKey))
+                    && context.Features.Get<IHttpUpgradeFeature>() is { IsUpgradableRequest: true } upgrade)
                 {
                     context.Response.StatusCode = StatusCodes.Status101SwitchingProtocols;
                     context.Response.Headers.Connection = "Upgrade";
                     context.Response.Headers.Upgrade = "websocket";
                     context.Response.Headers.SecWebSocketAccept = acceptKey;
                     await using var stream = await upgrade.UpgradeAsync();
-                    using var connection = new ChannelConnection(stream, context.Abort, channelHub, ChannelEndpointSupport.Scope(database), ct => ReauthorizeAsync(context, ct), time, logger);
+                    using var connection = new ChannelConnection(stream, context.Abort, channelHub, scope, ct => ReauthorizeAsync(context, ownerId, scope, ct), time, logger, identity.Caller);
                     holder.Attach(connection);
                     await connection.RunAsync(context.RequestAborted);
                 }
@@ -110,7 +133,7 @@ public sealed class ChannelSocketEndpoint(
                         KeepAliveInterval = channelHub.Config.KeepAliveInterval,
                         KeepAliveTimeout = channelHub.Config.KeepAliveTimeout,
                     });
-                    using var connection = new ChannelConnection(socket, channelHub, ChannelEndpointSupport.Scope(database), ct => ReauthorizeAsync(context, ct), time, logger);
+                    using var connection = new ChannelConnection(socket, channelHub, scope, ct => ReauthorizeAsync(context, ownerId, scope, ct), time, logger, identity.Caller);
                     holder.Attach(connection);
                     await connection.RunAsync(context.RequestAborted);
                 }
@@ -118,9 +141,29 @@ public sealed class ChannelSocketEndpoint(
             finally
             {
                 lease?.Dispose();
-                channelHub.ReleaseConnection();
+                channelHub.Release(channelHandle);
             }
         });
+    }
+
+    private string ResolvePlanSlug(string ownerId, string projectId)
+    {
+        if (PlatformIdentity.IsPlatformProject(projectId))
+        {
+            return BillingStore.PlatformPlanSlug;
+        }
+
+        if (billing is not null && billing.TryGetCachedMonthlyRequestQuota(ownerId, projectId, out var quota))
+        {
+            return quota switch
+            {
+                QuotaAvailable available => available.PlanSlug,
+                PlanLimitExceeded exceeded => exceeded.PlanSlug,
+                BillingStorageError => "free",
+            };
+        }
+
+        return "pro";
     }
 
     private CsrfBlocked? CookieBlocked(HttpContext context)
@@ -147,14 +190,14 @@ public sealed class ChannelSocketEndpoint(
         {
             AuthenticatedApiKey key when (key.Scopes & RequiredScopes) != RequiredScopes => new ChannelCloseReason(
                 WebSocketCloseStatus.PolicyViolation,
-                "insufficient_scope",
+                ChannelCloseCodes.InsufficientScope,
                 "Channel sockets require an API key with the live read and database write scopes."),
-            UnauthorizedCaller => new ChannelCloseReason(WebSocketCloseStatus.PolicyViolation, "unauthorized", "Authentication is required."),
+            UnauthorizedCaller => new ChannelCloseReason(WebSocketCloseStatus.PolicyViolation, ChannelCloseCodes.Unauthorized, "Authentication is required."),
             AuthenticatedUser or AuthenticatedApiKey => null,
         };
     }
 
-    private async ValueTask<ChannelCloseReason?> ReauthorizeAsync(HttpContext context, CancellationToken cancellationToken)
+    private async ValueTask<ChannelCloseReason?> ReauthorizeAsync(HttpContext context, string ownerId, ChannelScope scope, CancellationToken cancellationToken)
     {
         RequestAuth.InvalidateCallerCache(context);
         var access = await dbAccess.AuthorizeAsync(context, cancellationToken);
@@ -165,7 +208,24 @@ public sealed class ChannelSocketEndpoint(
                 : new ChannelCloseReason(WebSocketCloseStatus.PolicyViolation, denied.Error.Code, denied.Error.Message);
         }
 
-        return await CheckScopesAsync(context, cancellationToken);
+        if (await CheckScopesAsync(context, cancellationToken) is { } scopeDenied)
+        {
+            return scopeDenied;
+        }
+
+        if (billing is not null
+            && !PlatformIdentity.IsPlatformProject(scope.ProjectId)
+            && billing.TryGetCachedMonthlyRequestQuota(ownerId, scope.ProjectId, out var quota)
+            && quota is PlanLimitExceeded)
+        {
+            hub?.RecordProjectError(scope, ChannelCloseCodes.QuotaExceeded);
+            return new ChannelCloseReason(
+                WebSocketCloseStatus.PolicyViolation,
+                ChannelCloseCodes.QuotaExceeded,
+                "The monthly operation allowance for this plan has been reached.");
+        }
+
+        return null;
     }
 }
 
@@ -186,7 +246,14 @@ public sealed class ChannelLeaseHolder
 
         if (pending is not null)
         {
-            connection.Terminate(pending);
+            if (pending.Code == ChannelCloseCodes.ServerShuttingDown)
+            {
+                connection.BeginGracefulShutdown(1_500 + Random.Shared.Next(0, 7_000));
+            }
+            else
+            {
+                connection.Terminate(pending);
+            }
         }
     }
 
@@ -203,7 +270,19 @@ public sealed class ChannelLeaseHolder
             _pending ??= close;
         }
 
-        connection?.Terminate(close);
+        if (connection is null)
+        {
+            return;
+        }
+
+        if (eventType == RealtimeEventTypes.Shutdown)
+        {
+            connection.BeginGracefulShutdown(1_500 + Random.Shared.Next(0, 7_000));
+        }
+        else
+        {
+            connection.Terminate(close);
+        }
     }
 
     public void Reauthorize()

@@ -29,6 +29,8 @@ public sealed record SaturationReport(
     public TerraScale.Functions.Capacity.FunctionCapacityReport? FunctionsCapacity { get; init; }
 
     public TerraScale.Server.Features.Functions.FunctionUsageReport? FunctionsUsage { get; init; }
+
+    public TerraScale.Server.Features.Channels.ChannelsSaturation? Channels { get; init; }
 }
 
 public sealed record ProcessSaturation(
