@@ -92,8 +92,9 @@ public static class SchemaTemplateValidator
         }
 
         var result = new SchemaTemplateRequest(request.Name, request.Version, normalized);
-        return JsonSerializer.SerializeToUtf8Bytes(result.Collections, ServerJson.Options).Length > MaxDefinitionBytes
-            ? Invalid($"The template definition must be at most {MaxDefinitionBytes / 1024} KiB.")
+        var bytes = JsonSerializer.SerializeToUtf8Bytes(result.Collections, ServerJson.Options).Length;
+        return bytes > MaxDefinitionBytes
+            ? Invalid($"A template definition may have at most {MaxDefinitionBytes / 1024} KiB; this one has {(bytes + 1023) / 1024} KiB. Shorten descriptions and allowedValues, or publish fewer collections and add the others to each database with collections/bulk/create, up to {DocumentEngine.MaxCollectionsPerRequest} per request.")
             : result;
     }
 

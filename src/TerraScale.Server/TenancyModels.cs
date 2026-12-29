@@ -1,3 +1,4 @@
+using System.ComponentModel;
 using TerraScale.Engine.Schema;
 
 namespace TerraScale.Server;
@@ -97,7 +98,8 @@ public sealed record SchemaRolloutItem(
     string Database,
     string State,
     IReadOnlyList<string> Changes,
-    string? Error = null);
+    string? Error = null,
+    [property: Description("True when the server that answered has every collection, field, index and relation of this template version in this database. Another server can still be receiving them.")] bool Complete = false);
 
 public sealed record SchemaRolloutResult(IReadOnlyList<SchemaRolloutItem> Items);
 

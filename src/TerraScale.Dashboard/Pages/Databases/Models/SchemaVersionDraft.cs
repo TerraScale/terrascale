@@ -172,9 +172,9 @@ public static class SchemaDraftRules
             CheckCollection(collection, byName, issues);
         }
 
-        if (issues.Count == 0 && ToCompactJson(template).Length > MaxDefinitionBytes)
+        if (issues.Count == 0 && ToCompactJson(template).Length is var size && size > MaxDefinitionBytes)
         {
-            issues.Add($"The template must be at most {MaxDefinitionBytes / 1024} KiB.");
+            issues.Add($"The template may have at most {MaxDefinitionBytes / 1024} KiB; this one has {(size + 1023) / 1024} KiB. Shorten descriptions and allowed values, or publish fewer collections.");
         }
 
         return issues;

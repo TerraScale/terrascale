@@ -24,6 +24,9 @@ export async function largeTemplates(ctx: Context): Promise<void> {
   const collections = linkedCollections(most);
   const astray = { ...collections[0], relations: [{ name: "astray", targetCollection: "nowhere", localField: "id", targetField: "id" }] };
   ok(str(expectJson(await publish(1, [astray, ...collections.slice(1)]), 400, "relation to an unknown collection")["message"], "refusal").includes("part_000.astray"), "the refusal names the relation");
+  const wordy = collections.slice(0, 100).map((item) => ({ ...item, fields: [...arr(item["fields"], "fields"), { name: "kind", type: "Text", allowedValues: Array.from({ length: 256 }, (_, i) => `${i}-${"v".repeat(70)}`) }] }));
+  const oversize = str(expectJson(await publish(1, wordy), 400, "a definition that is too large")["message"], "refusal");
+  ok(/at most 1536 KiB; this one has (19|20)\d\d KiB/.test(oversize) && oversize.includes("collections/bulk/create"), `the refusal names the size and a way out: ${oversize}`);
   expectJson(await publish(1, collections), 200, "publish the largest template");
 
   expectJson(
@@ -56,4 +59,34 @@ export async function largeTemplates(ctx: Context): Promise<void> {
   const later = `part_${most - 2}`;
   expectJson(await insert(later, { id: "n", title: "plain", note: "green lantern" }), 201, "write the new field");
   equal(arr(expectJson(await http.post(`${database}/collections/${later}/search`, { query: "lantern" }, { token }), 200, "search the new field")["items"], "found").length, 1, "a field that became searchable later is found");
+
+  const linked = (name: string, ...targets: readonly string[]) => ({ name, mode: "Schema", fields: targets.map((target) => ({ name: `${target}_id`, type: "Ref", refCollection: target })) });
+  const ring = (version: number, items: readonly object[]) => http.post(`${base}/schema-templates`, { name: "ring", version, collections: items }, { token });
+  const circle = [linked("egg", "hen"), linked("hen", "egg", "hen"), linked("nest", "egg")];
+  const circular = str(expectJson(await ring(1, circle), 400, "ref fields that form a circle")["message"], "refusal");
+  ok(circular.includes("collections 'egg', 'hen' reference each other") && circular.includes("two template versions"), `the refusal names only the circle and the way out: ${circular}`);
+  expectJson(await ring(1, [linked("egg"), circle[1] ?? {}, circle[2] ?? {}]), 200, "a collection may refer to itself");
+  expectJson(await ring(2, circle), 200, "the next version may close the circle");
+
+  const roll = async (name: string, version: number, preview: boolean) =>
+    obj(arr(expectJson(await http.post(`${base}/schema-rollouts`, { template: "ring", version, databases: [name], preview }, { token }), 200, `roll out ring ${version}`)["items"], "items")[0], "item");
+  const create = async (name: string): Promise<string> => {
+    expectJson(await http.post(`${base}/databases`, { name }, { token }), 201, `database ${name}`);
+    return `${base}/databases/${name}/collections`;
+  };
+  const farm = await create("farm");
+  const reversed = expectJson(await http.post(`${farm}/bulk/create`, { collections: [linked("nest", "egg"), linked("hen", "egg", "hen"), linked("egg")] }, { token }), 201, "ref fields to later collections");
+  equal(arr(reversed["created"], "created").length, 3, "bulk create sorts the collections itself");
+  equal([(await roll("farm", 1, true))["complete"], (await roll("farm", 2, true))["complete"]], [true, false], "a preview tells which version the database has completely");
+  const closed = await roll("farm", 2, false);
+  equal([closed["state"], closed["complete"]], ["applied", true], "the circle is added to a database that has the collections");
+  await create("empty");
+  equal((await roll("empty", 2, false))["state"], "blocked", "a new database cannot start with a circle");
+
+  const other = await create("other");
+  expectJson(await http.post(`${other}/bulk/create`, { collections: ["egg", "hen", "nest"].map((name) => ({ name, mode: "Hybrid", fields: [] })) }, { token }), 201, "collections with another mode");
+  const review = await roll("other", 1, false);
+  const reason = str(review["error"], "error");
+  equal([review["state"], review["complete"]], ["blocked", false], "changes that need review are not applied");
+  ok(["'egg'", "'hen'", "'nest'"].every((name) => reason.includes(`collection ${name} is Hybrid`)), `the short text names the changes: ${reason}`);
 }

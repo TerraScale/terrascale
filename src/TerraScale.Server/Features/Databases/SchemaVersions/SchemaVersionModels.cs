@@ -108,7 +108,7 @@ public sealed record SchemaPlan(IReadOnlyList<SchemaStep> Steps, IReadOnlyList<s
     public IReadOnlyList<string> Describe() =>
     [
         .. Steps.Select(SchemaPlanner.Describe),
-        .. Blockers.Select(static blocker => "blocked: " + blocker),
+        .. Blockers.Select(static blocker => SchemaRolloutService.BlockedPrefix + blocker),
         .. Notes.Select(static note => "keep: " + note),
     ];
 }
