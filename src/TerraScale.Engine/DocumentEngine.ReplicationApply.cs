@@ -65,10 +65,15 @@ public sealed partial class DocumentEngine
             {
                 if (tombstoneHlc == 0 && !tally.Waiters && !backlog.Parked && !backlog.Waiting && !backlog.InvalidLetters && tally.RetryFailure is null)
                 {
-                    var runEnd = FindCleanDocumentRun(entries, i);
+                    var runEnd = FindCleanRun(entries, i);
                     if (runEnd - i >= 2)
                     {
                         var runOutcome = await TryApplyCleanBatchAsync(conn, tally, databaseKey, entries, i, runEnd, sourcePeerNode: null, cursorAdvance, skipped, cancellationToken).ConfigureAwait(false);
+                        if (runOutcome is not CleanBatchApplied)
+                        {
+                            ForgetSchemaRun(databaseKey, entries, i, runEnd);
+                        }
+
                         switch (runOutcome)
                         {
                             case CleanBatchApplied:

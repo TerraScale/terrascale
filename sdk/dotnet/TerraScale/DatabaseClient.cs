@@ -86,6 +86,22 @@ public sealed partial class DatabaseClient
         CancellationToken cancellationToken = default) =>
         CreateCollectionAsync(new CreateCollectionRequest(name, mode), cancellationToken);
 
+    public Task<CreateCollectionsOutcome> CreateCollectionsAsync(
+        IReadOnlyList<CreateCollectionRequest> collections,
+        bool skipExisting = false,
+        CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(collections);
+        return Transport.SendBodyAsync<CreateCollectionsRequest, CreatedCollections, CreateCollectionsOutcome>(
+            HttpMethod.Post,
+            $"{Path}/collections/bulk/create",
+            new CreateCollectionsRequest(collections, skipExisting),
+            SdkWireJsonContext.Default.CreateCollectionsRequest,
+            SdkWireJsonContext.Default.CreatedCollections,
+            static body => body,
+            cancellationToken);
+    }
+
     public Task<GetCollectionOutcome> GetCollectionAsync(string name, CancellationToken cancellationToken = default) =>
         Transport.GetAsync<CollectionDefinition, GetCollectionOutcome>(
             CollectionPath(name),

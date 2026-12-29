@@ -334,8 +334,20 @@ public static class SchemaPlanner
         CancellationToken cancellationToken)
     {
         var touched = new SortedSet<string>(StringComparer.Ordinal);
+        var created = CreatedTogether(steps);
+        if (created.Count > 0 && await CreateTogetherAsync(engine, engineKey, created, cancellationToken) is { } refused)
+        {
+            return new SchemaStepFailed($"create {created.Count.ToString(CultureInfo.InvariantCulture)} collection(s) together", refused);
+        }
+
+        touched.UnionWith(created.Keys);
         foreach (var step in steps)
         {
+            if (step is CreateCollectionStep || step is AddRelationStep relate && created.ContainsKey(relate.Collection))
+            {
+                continue;
+            }
+
             var error = await ApplyStepAsync(engine, engineKey, step, cancellationToken);
             if (error is not null)
             {
@@ -354,6 +366,37 @@ public static class SchemaPlanner
 
         return new SchemaStepsApplied([.. touched]);
     }
+
+    private static OrderedDictionary<string, CreateCollectionRequest> CreatedTogether(IReadOnlyList<SchemaStep> steps)
+    {
+        var relations = steps
+            .Select(static step => step is AddRelationStep add ? add : null)
+            .OfType<AddRelationStep>()
+            .ToLookup(static add => add.Collection, static add => add.Relation, StringComparer.Ordinal);
+        var created = new OrderedDictionary<string, CreateCollectionRequest>(StringComparer.Ordinal);
+        foreach (var step in steps)
+        {
+            if (step is CreateCollectionStep create)
+            {
+                created.Add(create.Request.Name, create.Request with { Relations = [.. relations[create.Request.Name]] });
+            }
+        }
+
+        return created;
+    }
+
+    private static async ValueTask<string?> CreateTogetherAsync(
+        DocumentEngine engine,
+        string engineKey,
+        OrderedDictionary<string, CreateCollectionRequest> collections,
+        CancellationToken cancellationToken) =>
+        await engine.CreateSchemaAsync(engineKey, [.. collections.Values], cancellationToken) switch
+        {
+            CollectionsCreated => null,
+            CollectionAlreadyExists exists => $"Collection '{exists.Name}' already exists.",
+            EngineValidationFailure invalid => invalid.Message,
+            StorageFailure failure => failure.Detail,
+        };
 
     private static async ValueTask<string?> ApplyStepAsync(DocumentEngine engine, string engineKey, SchemaStep step, CancellationToken cancellationToken) =>
         step switch

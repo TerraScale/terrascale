@@ -274,6 +274,13 @@ export async function apiSurfacePhase(ctx: Context, step: Step): Promise<void> {
     equal(names(created["existing"], "existing"), [col], "existing collections");
     expectStatus(await http.post(`${base}/notes/documents`, { id: "n1", author: "nobody" }, { token }), 409, "the reference to a collection of the same request works");
     equal(names(expectJson(await create([people, notes], true), 201, "again")["created"], "created again"), [], "a repeat creates nothing");
+    const shelf = (target: string) => ({ name: "shelf", mode: "Schema", fields: [], relations: [{ name: "books", targetCollection: target, localField: "id", targetField: "shelf_id", many: true }] });
+    const book = { name: "book", mode: "Schema", fields: [{ name: "shelf_id", type: "Ref", refCollection: "shelf" }] };
+    const missing = expectJson(await create([shelf("nowhere"), book]), 400, "relation to an unknown collection");
+    ok(String(missing["message"]).includes("shelf.books") && String(missing["message"]).includes("nowhere"), `the refusal names the relation and its target: ${String(missing["message"])}`);
+    expectStatus(await http.get(`${base}/shelf`, { token }), 404, "nothing was created beside the unknown relation");
+    const linked = expectJson(await create([shelf("book"), book]), 201, "relation to a later collection");
+    equal(arr(obj(arr(linked["created"], "created")[0], "shelf")["relations"], "relations").length, 1, "the relation to a later collection is there");
   });
 
   await step("a transaction names the operation that failed, deletes what may be gone and can answer without documents", async () => {

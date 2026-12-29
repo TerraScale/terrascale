@@ -309,6 +309,8 @@ namespace TerraScale;
 [JsonSerializable(typeof(IndexDefinition))]
 [JsonSerializable(typeof(CollectionDefinition))]
 [JsonSerializable(typeof(CreateCollectionRequest))]
+[JsonSerializable(typeof(CreateCollectionsRequest))]
+[JsonSerializable(typeof(CreatedCollections))]
 [JsonSerializable(typeof(AddFieldRequest))]
 [JsonSerializable(typeof(SetCollectionDescriptionRequest))]
 [JsonSerializable(typeof(AddRelationRequest))]

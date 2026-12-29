@@ -77,6 +77,10 @@ public sealed record CreateCollectionRequest(
     public string? Description { get; init; }
 }
 
+public sealed record CreateCollectionsRequest(IReadOnlyList<CreateCollectionRequest> Collections, bool SkipExisting = false);
+
+public sealed record CreatedCollections(IReadOnlyList<CollectionDefinition> Created, IReadOnlyList<CollectionDefinition> Existing);
+
 public sealed record SetCollectionDescriptionRequest(string Description, string? ExpectedDescription = null);
 
 public sealed record AddFieldRequest(FieldDefinition Field);

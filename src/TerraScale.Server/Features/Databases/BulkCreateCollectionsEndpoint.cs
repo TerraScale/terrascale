@@ -8,7 +8,7 @@ using TerraScale.Server.Infrastructure;
 namespace TerraScale.Server.Features.Databases;
 
 public sealed record BulkCreateCollectionsRequest(
-    [property: Description("The collections to create, in this order. A reference may name a collection earlier in the list.")] IReadOnlyList<CreateCollectionRequest>? Collections,
+    [property: Description("The collections to create, in this order. A Ref field may name a collection earlier in the list; a relation may name any collection in the list.")] IReadOnlyList<CreateCollectionRequest>? Collections,
     [property: Description("Leave a collection that is already there as it is instead of answering 409. Default false.")] bool SkipExisting = false);
 
 public sealed record BulkCreateCollectionsResponse(IReadOnlyList<CollectionDefinition> Created, IReadOnlyList<CollectionDefinition> Existing);

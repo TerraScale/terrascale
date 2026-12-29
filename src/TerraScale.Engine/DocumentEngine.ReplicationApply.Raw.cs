@@ -324,6 +324,8 @@ public sealed partial class DocumentEngine
                 return await RollbackCleanAsync(tx, outcome).ConfigureAwait(false);
             }
 
+            var buildsSchema = entries[start] is { } opening && BuildsSchema(opening);
+            catalog = buildsSchema ? GrowingCatalog(catalog) : catalog;
             var histories = HistoriesFor(databaseKey);
             var watermarks = new WatermarkAccumulator();
             var staged = new List<(OpLogEntry Entry, ApplyRemoteOpOutcome Outcome)>(end - start);
@@ -339,6 +341,8 @@ public sealed partial class DocumentEngine
                     : await OpLogApplier.StageNewAsync(conn, tx, catalog, entry, histories, now, watermarks, cancellationToken).ConfigureAwait(false);
                 if (outcome is StorageFailure stepFailure) { return await RollbackCleanAsync(tx, CleanFailureOrFallback(stepFailure)).ConfigureAwait(false); }
                 if (outcome is not (RemoteOpApplied or RemoteOpSuperseded or RemoteOpDuplicate)) { return await RollbackCleanAsync(tx, new CleanBatchFallback()).ConfigureAwait(false); }
+                if (buildsSchema && MovesCollectionEpoch(entry)) { ForgetCollectionEpoch(databaseKey, entry.Collection); }
+                if (buildsSchema && outcome is RemoteOpApplied && !await GrowAsync(conn, tx, catalog, entry.Collection, cancellationToken).ConfigureAwait(false)) { return await RollbackCleanAsync(tx, new CleanBatchFallback()).ConfigureAwait(false); }
                 staged.Add((entry, outcome));
                 processedCount++;
                 lastSourceSeq = entry.Seq;
@@ -370,6 +374,7 @@ public sealed partial class DocumentEngine
             var commitOutcome = await SqliteAdapter.CommitAsync(tx, cancellationToken).ConfigureAwait(false);
             if (commitOutcome is not int) { return await RollbackCleanAsync(tx, CleanWriteFailureOrFallback(commitOutcome)).ConfigureAwait(false); }
             if (committedCursorSeq > 0) { tally.CommittedPeerCursor = Math.Max(tally.CommittedPeerCursor, committedCursorSeq); }
+            if (buildsSchema) { RefreshHotSlotForRemoteOp(databaseKey, staged[0].Entry, applied: true, localSeq: 0L); }
             BumpDatabaseWriteEpoch(databaseKey);
 
             var hotSlot = _hot.Peek(databaseKey);

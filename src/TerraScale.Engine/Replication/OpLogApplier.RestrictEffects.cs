@@ -64,7 +64,7 @@ internal static partial class OpLogApplier
 
         for (var i = 0; i < edges.Count; i++)
         {
-            var edge = new DeleteChildEdge(edges[i].Child, edges[i].Field, cascade: true, searchable: false, statement: string.Empty);
+            var edge = new DeleteChildEdge(edges[i].Child, parentSchema.Name, edges[i].Field, cascade: true, searchable: false, statement: string.Empty);
             if (edge.CaptureCascadeSql is { } captureSql)
             {
                 var captured = await SqliteAdapter.ExecuteAsync(conn, tx, captureSql, effects.Parameters(edge, parentId, 1), cancellationToken).ConfigureAwait(false);

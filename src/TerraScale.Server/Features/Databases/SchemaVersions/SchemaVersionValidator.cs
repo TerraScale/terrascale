@@ -9,13 +9,13 @@ namespace TerraScale.Server.Features.Databases.SchemaVersions;
 public static class SchemaTemplateValidator
 {
     public const int MaxVersion = 1_000_000;
-    public const int MaxCollections = 64;
+    public const int MaxCollections = DocumentEngine.MaxCollectionsPerSchema;
     public const int MaxFields = 256;
     public const int MaxIndexes = 32;
     public const int MaxIndexFields = 8;
     public const int MaxRelations = 32;
     public const int MaxAllowedValues = 256;
-    public const int MaxDefinitionBytes = 256 * 1024;
+    public const int MaxDefinitionBytes = 1536 * 1024;
 
     private static readonly HashSet<string> ReservedFields = new(StringComparer.Ordinal) { "id", "createdAt", "updatedAt", "_data", "_extra" };
 
@@ -45,7 +45,7 @@ public static class SchemaTemplateValidator
 
         if (collections.Count > MaxCollections)
         {
-            return Invalid($"A schema template may declare at most {MaxCollections} collections.");
+            return Invalid($"A schema template may declare at most {MaxCollections} collections; this one declares {collections.Count}. Publish up to {MaxCollections} of them and add the others to each database with collections/bulk/create, up to {DocumentEngine.MaxCollectionsPerRequest} per request.");
         }
 
         var normalized = new List<CreateCollectionRequest>(collections.Count);

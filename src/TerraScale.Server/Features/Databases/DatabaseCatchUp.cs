@@ -52,16 +52,15 @@ public sealed class DatabaseCatchUp(SystemStore systemStore, DocumentEngine engi
 
     public ValueTask<PeersUndecided?> FindReferencedAsync(string databaseKey, IReadOnlyList<CreateCollectionRequest>? requests, CancellationToken cancellationToken)
     {
-        var known = new HashSet<string>(StringComparer.Ordinal);
+        var known = (requests ?? []).Select(static request => request?.Name).OfType<string>().ToHashSet(StringComparer.Ordinal);
         var referenced = new List<string>();
         foreach (var request in requests ?? [])
         {
-            if (request?.Name is not { } name)
+            if (request is null)
             {
                 continue;
             }
 
-            known.Add(name);
             Collect(request.Fields?.Select(static field => field?.RefCollection));
             Collect(request.Relations?.Select(static relation => relation?.TargetCollection));
         }
