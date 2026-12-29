@@ -47,7 +47,7 @@ public sealed partial class QueueService : IDisposable
         _deleted = engine.AddDatabaseDeletedListener(deleted =>
         {
             _metrics?.RemoveDatabase(deleted.DatabaseKey);
-            NotifyDatabase(deleted.DatabaseKey);
+            NotifyDatabase(deleted.DatabaseKey, deleted: true);
         });
         _restored = engine.AddDatabaseRestoredListener(restored =>
         {
@@ -180,7 +180,7 @@ public sealed partial class QueueService : IDisposable
                     InvalidateStats(databaseKey, command.Queue);
                     _lastReceivedAt.TryRemove((databaseKey, command.Queue), out _);
                     _statsCache.TryRemove((databaseKey, command.Queue), out _);
-                    NotifyLocal(databaseKey, command.Queue);
+                    NotifyLocal(databaseKey, command.Queue, int.MaxValue, deleted: true);
                     return new QueueDeleted(deleted.Name, totalDeleted, Done: true);
                 }
             }
@@ -309,12 +309,12 @@ public sealed partial class QueueService : IDisposable
         NotifyLocal(databaseKey, queue);
     }
 
-    private void NotifyLocal(string databaseKey, string queue, int count = int.MaxValue)
+    private void NotifyLocal(string databaseKey, string queue, int count = int.MaxValue, bool deleted = false)
     {
-        if (count <= 0) { return; }
+        if (count <= 0 && !deleted) { return; }
         if (_signals.TryGetValue((databaseKey, queue), out var signal))
         {
-            signal.Wake(count);
+            signal.Wake(count, deleted);
         }
     }
 
@@ -375,8 +375,9 @@ public sealed partial class QueueService : IDisposable
             while (true)
             {
                 var generation = signal.Generation;
+                var deletedGeneration = signal.DeletedGeneration;
                 var outcome = await ReceiveGroupedAsync(databaseKey, receive, cancellationToken).ConfigureAwait(false);
-                if (outcome is not QueueReceived { Messages.Count: 0 } empty || _stopped)
+                if (outcome is not QueueReceived { Messages.Count: 0 } empty || _stopped || signal.DeletedGeneration != deletedGeneration)
                 {
                     return outcome;
                 }
@@ -406,6 +407,10 @@ public sealed partial class QueueService : IDisposable
                 }
 
                 var woken = await signal.WaitAsync(generation, remaining, _time, cancellationToken).ConfigureAwait(false);
+                if (signal.DeletedGeneration != deletedGeneration)
+                {
+                    return empty;
+                }
                 _ = woken;
             }
         }
@@ -436,7 +441,7 @@ public sealed partial class QueueService : IDisposable
         }
     }
 
-    private void NotifyDatabase(string databaseKey)
+    private void NotifyDatabase(string databaseKey, bool deleted = false)
     {
         foreach (var key in _lastReceivedAt.Keys)
         {
@@ -450,7 +455,7 @@ public sealed partial class QueueService : IDisposable
         {
             if (string.Equals(key.DatabaseKey, databaseKey, StringComparison.Ordinal))
             {
-                signal.Wake(int.MaxValue);
+                signal.Wake(int.MaxValue, deleted);
             }
         }
     }
@@ -469,6 +474,7 @@ public sealed partial class QueueService : IDisposable
         private readonly Lock _gate = new();
         private readonly LinkedList<TaskCompletionSource<bool>> _queue = new();
         private long _generation;
+        private long _deletedGeneration;
         private int _refs;
         private bool _retired;
 
@@ -479,6 +485,17 @@ public sealed partial class QueueService : IDisposable
                 lock (_gate)
                 {
                     return _generation;
+                }
+            }
+        }
+
+        public long DeletedGeneration
+        {
+            get
+            {
+                lock (_gate)
+                {
+                    return _deletedGeneration;
                 }
             }
         }
@@ -565,9 +582,9 @@ public sealed partial class QueueService : IDisposable
             }
         }
 
-        public void Wake(int count)
+        public void Wake(int count, bool deleted = false)
         {
-            if (count <= 0)
+            if (count <= 0 && !deleted)
             {
                 return;
             }
@@ -577,6 +594,10 @@ public sealed partial class QueueService : IDisposable
             lock (_gate)
             {
                 _generation++;
+                if (deleted)
+                {
+                    _deletedGeneration++;
+                }
                 while (count > 0 && _queue.First is { } first)
                 {
                     _queue.RemoveFirst();
