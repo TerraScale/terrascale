@@ -1,3 +1,4 @@
+import { stringifyJson } from "./numbers.ts";
 import { err, hostError, ok, type HostError, type Result } from "./result.ts";
 import type { JsonObject } from "./types.ts";
 
@@ -81,7 +82,7 @@ export function validateManifestDescription(
       );
     }
   }
-  const encoded = textEncoder.encode(JSON.stringify(description));
+  const encoded = textEncoder.encode(stringifyJson(description));
   if (encoded.length > MAX_DESCRIBE_MANIFEST_BYTES) {
     return err(
       hostError(

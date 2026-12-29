@@ -6,30 +6,36 @@ import (
 )
 
 type CronEvent struct {
-	Name        string `json:"name"`
-	ScheduledAt string `json:"scheduledAt"`
-	Attempt     int    `json:"attempt"`
+	Tenant      *Tenant       `json:"tenant,omitempty"`
+	Instance    *InstanceInfo `json:"instance,omitempty"`
+	Name        string        `json:"name"`
+	ScheduledAt string        `json:"scheduledAt"`
+	Attempt     int           `json:"attempt"`
 }
 
 type QueueEvent[T any] struct {
-	Queue   string `json:"queue"`
-	ID      string `json:"id"`
-	Attempt int    `json:"attempt"`
-	Payload T      `json:"payload"`
+	Instance *InstanceInfo `json:"instance,omitempty"`
+	Queue    string        `json:"queue"`
+	ID       string        `json:"id"`
+	Attempt  int           `json:"attempt"`
+	Payload  T             `json:"payload"`
 }
 
 type JobEvent[T any] struct {
-	ID      string `json:"id"`
-	Export  string `json:"export"`
-	Attempt int    `json:"attempt"`
-	Payload T      `json:"payload"`
+	DueAt    string        `json:"dueAt,omitempty"`
+	Instance *InstanceInfo `json:"instance,omitempty"`
+	ID       string        `json:"id"`
+	Export   string        `json:"export"`
+	Attempt  int           `json:"attempt"`
+	Payload  T             `json:"payload"`
 }
 
 type PaymentQuoteRequest struct {
-	Reference string  `json:"reference"`
-	Page      string  `json:"page"`
-	User      *User   `json:"user"`
-	Tenant    *Tenant `json:"tenant,omitempty"`
+	Instance  *InstanceInfo `json:"instance,omitempty"`
+	Reference string        `json:"reference"`
+	Page      string        `json:"page"`
+	User      *User         `json:"user"`
+	Tenant    *Tenant       `json:"tenant,omitempty"`
 }
 
 type PaymentQuote struct {
@@ -41,14 +47,16 @@ type PaymentQuote struct {
 }
 
 type PaymentConfirmEvent struct {
-	Reference    string `json:"reference"`
-	Receipt      string `json:"receipt"`
-	Amount       int    `json:"amount"`
-	Currency     string `json:"currency"`
-	Mode         string `json:"mode"`
-	UserID       string `json:"userId"`
-	Page         string `json:"page"`
-	InvocationID string `json:"invocationId"`
+	Tenant       *Tenant       `json:"tenant,omitempty"`
+	Instance     *InstanceInfo `json:"instance,omitempty"`
+	Reference    string        `json:"reference"`
+	Receipt      string        `json:"receipt"`
+	Amount       int           `json:"amount"`
+	Currency     string        `json:"currency"`
+	Mode         string        `json:"mode"`
+	UserID       string        `json:"userId"`
+	Page         string        `json:"page"`
+	InvocationID string        `json:"invocationId"`
 }
 
 type PaymentConfirmResult struct {

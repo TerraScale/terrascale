@@ -1,199 +1,139 @@
-import { createHash } from "node:crypto";
-import { chmodSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
-import { homedir } from "node:os";
-import { delimiter, join } from "node:path";
 import { gunzipSync } from "node:zlib";
+import { createHash } from "node:crypto";
+import { readFileSync } from "node:fs";
 
-export const EXTISM_JS_VERSION = "v1.7.0";
-export const BINARYEN_VERSION = "version_120";
+const digest = "4981a9e0d051c5e1710e1b14404319e63dc405b4cf64ce62238bd822dfc56608";
 
-const EXTISM_JS_ASSETS: Record<string, { readonly file: string; readonly sha256: string; readonly exe: string }> = {
-  "linux-x64": {
-    file: "extism-js-x86_64-linux-v1.7.0.gz",
-    sha256: "63b72da2f5e88655522dc21477de549f238a2f40546a69ce4e0fce7e78654035",
-    exe: "extism-js",
-  },
-  "linux-arm64": {
-    file: "extism-js-aarch64-linux-v1.7.0.gz",
-    sha256: "025f4050b199d68413c159bde1187271ae270021a9f7171e7beb509922821f2a",
-    exe: "extism-js",
-  },
-  "darwin-arm64": {
-    file: "extism-js-aarch64-macos-v1.7.0.gz",
-    sha256: "12c01c2bb2240a6a05a4f8babe680c793c397d84e6a1497a7ca1312e78a475c3",
-    exe: "extism-js",
-  },
-  "darwin-x64": {
-    file: "extism-js-x86_64-macos-v1.7.0.gz",
-    sha256: "cce4a756eceb34b5aaac5ea864607d6c8b0610535e2c1b0c05a96bdbda69c7bb",
-    exe: "extism-js",
-  },
-  "win32-x64": {
-    file: "extism-js-x86_64-windows-v1.7.0.gz",
-    sha256: "409ac023f88f79d763fbf9dd5bb5d9b2fd595ac452e0822d49bf7d05bf6794be",
-    exe: "extism-js.exe",
-  },
-  "win32-arm64": {
-    file: "extism-js-aarch64-windows-v1.7.0.gz",
-    sha256: "60ce28cb20d63aa27a4bec555e692891c0353b5db52684383a9891030e19006d",
-    exe: "extism-js.exe",
-  },
-};
-
-const BINARYEN_ASSETS: Record<string, { readonly file: string; readonly sha256: string; readonly dir: string }> = {
-  "linux-x64": {
-    file: "binaryen-version_120-x86_64-linux.tar.gz",
-    sha256: "ddb097af51d1bdb17300d986b0de7d97422f1933dedb4c9eda3510e0bf4076cc",
-    dir: "binaryen-version_120",
-  },
-  "darwin-x64": {
-    file: "binaryen-version_120-x86_64-macos.tar.gz",
-    sha256: "fa7e6be27c0885f7595220bc8eae08cedd5d6c54b1097eec0e71264b48167df3",
-    dir: "binaryen-version_120",
-  },
-  "darwin-arm64": {
-    file: "binaryen-version_120-arm64-macos.tar.gz",
-    sha256: "65f4163853897ff86897c067010aba37507a5ba34e1c2cba25593f0a67909510",
-    dir: "binaryen-version_120",
-  },
-  "win32-x64": {
-    file: "binaryen-version_120-x86_64-windows.tar.gz",
-    sha256: "c471e2847242f40b57553a7f8742d5527034b0a14d67af27a43544ace1c180a8",
-    dir: "binaryen-version_120",
-  },
-};
-
-export interface ToolchainPaths {
-  readonly extismJs: string;
-  readonly binaryenBin: string;
-}
-
-function cacheRoot(): string {
-  const override = process.env.TS_TOOLCHAIN_CACHE;
-  if (override) {
-    return override;
-  }
-  const xdg = process.env.XDG_CACHE_HOME;
-  if (xdg) {
-    return join(xdg, "terrascale", "guest-ts");
-  }
-  return join(homedir(), ".cache", "terrascale", "guest-ts");
-}
-
-function findOnPath(executable: string): string | null {
-  const pathEnv = process.env.PATH ?? "";
-  for (const dir of pathEnv.split(delimiter)) {
-    if (!dir) continue;
-    const candidate = join(dir, executable);
-    if (existsSync(candidate)) {
-      return candidate;
-    }
-  }
-  return null;
-}
-
-function sha256Hex(bytes: Uint8Array): string {
-  return createHash("sha256").update(bytes).digest("hex");
-}
-
-async function downloadVerified(url: string, expectedSha256: string): Promise<Uint8Array> {
-  const response = await fetch(url);
-  if (!response.ok) {
-    throw new Error(`Failed to download ${url}: HTTP ${response.status}`);
-  }
-  const bytes = new Uint8Array(await response.arrayBuffer());
-  const actual = sha256Hex(bytes);
-  if (actual !== expectedSha256) {
-    throw new Error(`Checksum mismatch for ${url}: expected ${expectedSha256}, got ${actual}`);
-  }
+function leb(n: number, signed = false): number[] {
+  const bytes = [];
+  do {
+    const value = n & 127;
+    n >>>= 7;
+    bytes.push(value | (n || signed && (value & 64) ? 128 : 0));
+  } while (bytes.at(-1)! & 128);
   return bytes;
 }
 
-export async function ensureExtismJs(): Promise<string> {
-  const envPath = process.env.TS_EXTISM_JS;
-  if (envPath && existsSync(envPath)) {
-    return envPath;
+function read(data: Buffer, cursor: { pos: number }): number {
+  let value = 0;
+  for (let shift = 0; shift < 35; shift += 7) {
+    const b = data.readUInt8(cursor.pos++);
+    value |= (b & 127) << shift;
+    if (!(b & 128)) return value;
   }
-  const key = `${process.platform}-${process.arch}`;
-  const asset = EXTISM_JS_ASSETS[key];
-  const exeName = asset?.exe ?? (process.platform === "win32" ? "extism-js.exe" : "extism-js");
-  const onPath = findOnPath(exeName);
-  if (onPath) {
-    return onPath;
-  }
-  const dir = join(cacheRoot(), `extism-js-${EXTISM_JS_VERSION}`);
-  const target = join(dir, exeName);
-  if (existsSync(target)) {
-    return target;
-  }
-  if (!asset) {
-    throw new Error(`No pinned extism-js ${EXTISM_JS_VERSION} binary for ${key}. Set TS_EXTISM_JS.`);
-  }
-  mkdirSync(dir, { recursive: true });
-  const url = `https://github.com/extism/js-pdk/releases/download/${EXTISM_JS_VERSION}/${asset.file}`;
-  process.stderr.write(`Downloading extism-js ${EXTISM_JS_VERSION} (${key})...\n`);
-  const compressed = await downloadVerified(url, asset.sha256);
-  const binary = gunzipSync(compressed);
-  writeFileSync(target, binary);
-  if (process.platform !== "win32") {
-    chmodSync(target, 0o755);
-  }
-  return target;
+  throw new Error("Invalid engine section");
 }
 
-export async function ensureBinaryen(): Promise<string> {
-  const mergeName = process.platform === "win32" ? "wasm-merge.exe" : "wasm-merge";
-  const optName = process.platform === "win32" ? "wasm-opt.exe" : "wasm-opt";
-
-  const envDir = process.env.TS_BINARYEN_BIN;
-  if (envDir && existsSync(join(envDir, mergeName)) && existsSync(join(envDir, optName))) {
-    return envDir;
-  }
-  const mergePath = findOnPath(mergeName);
-  const optPath = findOnPath(optName);
-  if (mergePath && optPath) {
-    return join(mergePath, "..");
-  }
-  const key = `${process.platform}-${process.arch}`;
-  const asset = BINARYEN_ASSETS[key];
-  const dir = join(cacheRoot(), `binaryen-${BINARYEN_VERSION}`);
-  const binDir = join(dir, asset?.dir ?? `binaryen-${BINARYEN_VERSION}`, "bin");
-  if (existsSync(join(binDir, mergeName)) && existsSync(join(binDir, optName))) {
-    return binDir;
-  }
-  if (!asset) {
-    throw new Error(
-      `No pinned binaryen ${BINARYEN_VERSION} archive for ${key}. Install binaryen or set TS_BINARYEN_BIN.`,
-    );
-  }
-  mkdirSync(dir, { recursive: true });
-  const url = `https://github.com/WebAssembly/binaryen/releases/download/${BINARYEN_VERSION}/${asset.file}`;
-  const archivePath = join(dir, asset.file);
-  process.stderr.write(`Downloading binaryen ${BINARYEN_VERSION} (${key})...\n`);
-  const bytes = await downloadVerified(url, asset.sha256);
-  writeFileSync(archivePath, bytes);
-  const proc = Bun.spawnSync(["tar", "-xzf", archivePath, "-C", dir], {
-    stdout: "pipe",
-    stderr: "pipe",
-  });
-  rmSync(archivePath, { force: true });
-  if (proc.exitCode !== 0) {
-    throw new Error(`Failed to extract binaryen archive: ${proc.stderr.toString()}`);
-  }
-  if (!existsSync(join(binDir, mergeName))) {
-    throw new Error(`Extracted binaryen archive did not contain ${join(binDir, mergeName)}`);
-  }
-  return binDir;
+function vector(data: Buffer) {
+  const cursor = { pos: 0 };
+  const count = read(data, cursor);
+  return { count, items: data.subarray(cursor.pos) };
 }
 
-export async function resolveToolchain(): Promise<ToolchainPaths> {
-  const [extismJs, binaryenBin] = await Promise.all([ensureExtismJs(), ensureBinaryen()]);
-  return { extismJs, binaryenBin };
+function append(data: Buffer, entries: Buffer[]) {
+  const { count, items } = vector(data);
+  return Buffer.concat([Buffer.from(leb(count + entries.length)), items, ...entries]);
 }
 
-export function verifyCachedFile(path: string, expectedSha256: string): boolean {
-  if (!existsSync(path)) {
-    return false;
+function entry(name: string, kind: number, index: number) {
+  return Buffer.from([...leb(name.length), ...Buffer.from(name), kind, ...leb(index)]);
+}
+
+function body(code: number[]) {
+  return Buffer.from([...leb(code.length + 2), 0, ...code, 11]);
+}
+
+function bytecode(engine: Buffer, source: string): Buffer {
+  const mod = new WebAssembly.Module(engine);
+  let memory: WebAssembly.Memory;
+  let output: Buffer | undefined;
+  const copy = (ptr: number, length: number) => Buffer.from(new Uint8Array(memory.buffer, ptr, length));
+  const imports: WebAssembly.Imports = {
+    terrascale: {
+      output_write(ptr: number, length: number) { output = copy(ptr, length); },
+      error_write(ptr: number, length: number) { throw new Error(copy(ptr, length).toString()); },
+    },
+    wasi_snapshot_preview1: {
+      random_get(ptr: number, len: number) {
+        crypto.getRandomValues(new Uint8Array(memory.buffer, ptr, len));
+        return 0;
+      },
+      environ_sizes_get(count: number, size: number) {
+        const view = new DataView(memory.buffer);
+        view.setUint32(count, 0, true);
+        view.setUint32(size, 0, true);
+        return 0;
+      },
+      environ_get() { return 0; },
+      clock_time_get(_id: number, _precision: bigint, ptr: number) {
+        new DataView(memory.buffer).setBigUint64(ptr, BigInt(Date.now()) * 1000000n, true);
+        return 0;
+      },
+    },
+  };
+  for (const { module, name } of WebAssembly.Module.imports(mod)) {
+    imports[module]![name] ??= () => 52;
   }
-  return sha256Hex(readFileSync(path)) === expectedSha256;
+  const compiler = new WebAssembly.Instance(mod, imports).exports;
+  memory = compiler.memory as WebAssembly.Memory;
+  const bytes = Buffer.from(source);
+  const ptr = (compiler.prepare as CallableFunction)(bytes.length);
+  new Uint8Array(memory.buffer, ptr, bytes.length).set(bytes);
+  if ((compiler.compile as CallableFunction)() !== 0 || !output) throw new Error("Guest compilation failed");
+  return output;
+}
+
+export function compileGuest(js: string, names: string[]) {
+  const packed = readFileSync(new URL("./engine.gz.b64", import.meta.url), "ascii");
+  const bytes = gunzipSync(Buffer.from(packed, "base64"), { maxOutputLength: 4 * 1024 * 1024 });
+  if (createHash("sha256").update(bytes).digest("hex") !== digest) {
+    throw new Error("Guest engine SHA-256 mismatch. Reinstall @terrascale/guest.");
+  }
+  const sections = new Map<number, Buffer>();
+  const cursor = { pos: 8 };
+  while (cursor.pos < bytes.length) {
+    const id = bytes.readUInt8(cursor.pos++);
+    const size = read(bytes, cursor);
+    sections.set(id, bytes.subarray(cursor.pos, cursor.pos + size));
+    cursor.pos += size;
+  }
+  const exports = vector(sections.get(7)!);
+  const indices = new Map<string, number>();
+  const offset = { pos: 0 };
+  for (let i = 0; i < exports.count; i++) {
+    const length = read(exports.items, offset);
+    const name = exports.items.toString("utf8", offset.pos, offset.pos + length);
+    offset.pos += length + 1;
+    indices.set(name, read(exports.items, offset));
+  }
+  const initType = vector(sections.get(1)!).count;
+  const start = vector(sections.get(2)!).count + vector(sections.get(3)!).count;
+  const segment = vector(sections.get(11)!).count;
+  const source = bytecode(bytes, js +
+    "\n;globalThis.__dispatch = i => module.exports[" + JSON.stringify(names) + "[i]]();");
+  const size = [65, ...leb(source.length, true)];
+  const init = body([...size, 16, ...leb(indices.get("prepare")!), 65, 0, ...size,
+    252, 8, ...leb(segment), 0, 252, 9, ...leb(segment)]);
+  const handlers = names.map((_, i) =>
+    body([65, ...leb(i, true), 16, ...leb(indices.get("dispatch")!)]));
+  sections.set(1, append(sections.get(1)!, [Buffer.from([96,0,0]), Buffer.from([96,0,1,127])]));
+  sections.set(3, append(sections.get(3)!, [init, ...handlers].map((_,i) => Buffer.from(leb(initType + Number(i > 0))))));
+  sections.set(7, append(Buffer.from([0]), [
+    entry("memory", 2, 0),
+    entry("_initialize", 0, start),
+    ...names.map((name,i) => entry(name, 0, start + 1 + i)),
+  ]));
+  sections.set(10, append(sections.get(10)!, [init, ...handlers]));
+  sections.set(11, append(sections.get(11)!, [Buffer.concat([Buffer.from([1, ...leb(source.length)]), source])]));
+  const parts = [bytes.subarray(0, 8)];
+  for (const [id, data] of sections) {
+    if (id === 10) {
+      const count = leb(segment + 1);
+      parts.push(Buffer.from([12, count.length, ...count]));
+    }
+    parts.push(Buffer.from([id, ...leb(data.length)]), data);
+  }
+  const result = Buffer.concat(parts);
+  if (!WebAssembly.validate(result)) throw new Error("Invalid guest WebAssembly module");
+  return result;
 }

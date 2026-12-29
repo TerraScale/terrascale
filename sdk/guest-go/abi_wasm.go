@@ -2,183 +2,140 @@
 
 package ts
 
-import "encoding/binary"
+import (
+	"math"
+	"runtime"
+	"unsafe"
+)
 
-//go:wasmimport extism:host/env input_length
-func extismInputLength() uint64
+//go:wasmimport terrascale input_len
+func hostInputLen() uint32
 
-//go:wasmimport extism:host/env input_load_u8
-func extismInputLoadU8(offset uint64) uint32
+//go:wasmimport terrascale input_read
+func hostInputRead(ptr unsafe.Pointer)
 
-//go:wasmimport extism:host/env input_load_u64
-func extismInputLoadU64(offset uint64) uint64
+//go:wasmimport terrascale output_write
+func hostOutputWrite(ptr unsafe.Pointer, length uint32)
 
-//go:wasmimport extism:host/env output_set
-func extismOutputSet(offset uint64, length uint64)
+//go:wasmimport terrascale error_write
+func hostErrorWrite(ptr unsafe.Pointer, length uint32)
 
-//go:wasmimport extism:host/env error_set
-func extismErrorSet(offset uint64)
+//go:wasmimport terrascale response_read
+func hostResponseRead(ptr unsafe.Pointer)
 
-//go:wasmimport extism:host/env alloc
-func extismAlloc(length uint64) uint64
+//go:wasmimport terrascale ts_db
+func hostDB(ptr unsafe.Pointer, length uint32) uint32
 
-//go:wasmimport extism:host/env free
-func extismFree(offset uint64)
+//go:wasmimport terrascale ts_files
+func hostFiles(ptr unsafe.Pointer, length uint32) uint32
 
-//go:wasmimport extism:host/env length
-func extismLength(offset uint64) uint64
+//go:wasmimport terrascale ts_queues
+func hostQueues(ptr unsafe.Pointer, length uint32) uint32
 
-//go:wasmimport extism:host/env load_u8
-func extismLoadU8(offset uint64) uint32
+//go:wasmimport terrascale ts_jobs
+func hostJobs(ptr unsafe.Pointer, length uint32) uint32
 
-//go:wasmimport extism:host/env load_u64
-func extismLoadU64(offset uint64) uint64
+//go:wasmimport terrascale ts_auth
+func hostAuth(ptr unsafe.Pointer, length uint32) uint32
 
-//go:wasmimport extism:host/env store_u8
-func extismStoreU8(offset uint64, value uint32)
+//go:wasmimport terrascale ts_secrets
+func hostSecrets(ptr unsafe.Pointer, length uint32) uint32
 
-//go:wasmimport extism:host/env store_u64
-func extismStoreU64(offset uint64, value uint64)
+//go:wasmimport terrascale ts_http_fetch
+func hostHTTPFetch(ptr unsafe.Pointer, length uint32) uint32
 
-//go:wasmimport extism:host/user ts_db
-func hostDB(ptr uint64) uint64
+//go:wasmimport terrascale ts_crypto
+func hostCrypto(ptr unsafe.Pointer, length uint32) uint32
 
-//go:wasmimport extism:host/user ts_files
-func hostFiles(ptr uint64) uint64
+//go:wasmimport terrascale ts_realtime
+func hostRealtime(ptr unsafe.Pointer, length uint32) uint32
 
-//go:wasmimport extism:host/user ts_queues
-func hostQueues(ptr uint64) uint64
+//go:wasmimport terrascale ts_log
+func hostLog(ptr unsafe.Pointer, length uint32) uint32
 
-//go:wasmimport extism:host/user ts_jobs
-func hostJobs(ptr uint64) uint64
+//go:wasmimport terrascale ts_app_call
+func hostAppCall(ptr unsafe.Pointer, length uint32) uint32
 
-//go:wasmimport extism:host/user ts_auth
-func hostAuth(ptr uint64) uint64
-
-//go:wasmimport extism:host/user ts_secrets
-func hostSecrets(ptr uint64) uint64
-
-//go:wasmimport extism:host/user ts_http_fetch
-func hostHTTPFetch(ptr uint64) uint64
-
-//go:wasmimport extism:host/user ts_crypto
-func hostCrypto(ptr uint64) uint64
-
-//go:wasmimport extism:host/user ts_realtime
-func hostRealtime(ptr uint64) uint64
-
-//go:wasmimport extism:host/user ts_log
-func hostLog(ptr uint64) uint64
-
-//go:wasmimport extism:host/user ts_app_call
-func hostAppCall(ptr uint64) uint64
-
-//go:wasmimport extism:host/user ts_telemetry
-func hostTelemetry(ptr uint64) uint64
+//go:wasmimport terrascale ts_telemetry
+func hostTelemetry(ptr unsafe.Pointer, length uint32) uint32
 
 func readInput() []byte {
-	n := int(extismInputLength())
+	n := int(hostInputLen())
 	if n <= 0 {
 		return nil
 	}
 	buf := make([]byte, n)
-	i := 0
-	for ; i+8 <= n; i += 8 {
-		binary.LittleEndian.PutUint64(buf[i:i+8], extismInputLoadU64(uint64(i)))
-	}
-	for ; i < n; i++ {
-		buf[i] = byte(extismInputLoadU8(uint64(i)))
-	}
-	return buf
-}
-
-func allocBytes(data []byte) uint64 {
-	n := uint64(len(data))
-	off := extismAlloc(n)
-	i := 0
-	for ; i+8 <= len(data); i += 8 {
-		extismStoreU64(off+uint64(i), binary.LittleEndian.Uint64(data[i:i+8]))
-	}
-	for ; i < len(data); i++ {
-		extismStoreU8(off+uint64(i), uint32(data[i]))
-	}
-	return off
-}
-
-func readMemory(off uint64) []byte {
-	n := int(extismLength(off))
-	if n <= 0 {
-		return nil
-	}
-	buf := make([]byte, n)
-	i := 0
-	for ; i+8 <= n; i += 8 {
-		binary.LittleEndian.PutUint64(buf[i:i+8], extismLoadU64(off+uint64(i)))
-	}
-	for ; i < n; i++ {
-		buf[i] = byte(extismLoadU8(off + uint64(i)))
-	}
+	hostInputRead(unsafe.Pointer(unsafe.SliceData(buf)))
+	runtime.KeepAlive(buf)
 	return buf
 }
 
 func writeOutput(data []byte) {
 	if len(data) == 0 {
-		extismOutputSet(0, 0)
+		hostOutputWrite(nil, 0)
 		return
 	}
-	off := allocBytes(data)
-	extismOutputSet(off, uint64(len(data)))
+	hostOutputWrite(unsafe.Pointer(unsafe.SliceData(data)), uint32(len(data)))
+	runtime.KeepAlive(data)
 }
 
 func writeError(msg string) int32 {
 	if msg == "" {
 		msg = "guest error"
 	}
-	if len(msg) > MaxErrorBytes {
-		msg = msg[:MaxErrorBytes]
-	}
-	off := allocBytes([]byte(msg))
-	extismErrorSet(off)
+	msg = truncateString(msg, MaxErrorBytes)
+	hostErrorWrite(unsafe.Pointer(unsafe.StringData(msg)), uint32(len(msg)))
+	runtime.KeepAlive(msg)
 	return 1
 }
 
 func invokeHostModule(module string, frame []byte) ([]byte, error) {
+	if uint64(len(frame)) > uint64(math.MaxUint32) {
+		return nil, &Error{Code: CodeInvalidRequest, Message: "host request frame exceeds address limit"}
+	}
+	var ptr unsafe.Pointer
+	if len(frame) > 0 {
+		ptr = unsafe.Pointer(unsafe.SliceData(frame))
+	}
+	length := uint32(len(frame))
+	var respLen uint32
 	switch module {
-	case ModuleDB, ModuleFiles, ModuleQueues, ModuleJobs, ModuleAuth,
-		ModuleSecrets, ModuleHTTPFetch, ModuleCrypto, ModuleRealtime, ModuleLog, ModuleAppCall, ModuleTelemetry:
+	case ModuleDB:
+		respLen = hostDB(ptr, length)
+	case ModuleFiles:
+		respLen = hostFiles(ptr, length)
+	case ModuleQueues:
+		respLen = hostQueues(ptr, length)
+	case ModuleJobs:
+		respLen = hostJobs(ptr, length)
+	case ModuleAuth:
+		respLen = hostAuth(ptr, length)
+	case ModuleSecrets:
+		respLen = hostSecrets(ptr, length)
+	case ModuleHTTPFetch:
+		respLen = hostHTTPFetch(ptr, length)
+	case ModuleCrypto:
+		respLen = hostCrypto(ptr, length)
+	case ModuleRealtime:
+		respLen = hostRealtime(ptr, length)
+	case ModuleLog:
+		respLen = hostLog(ptr, length)
+	case ModuleAppCall:
+		respLen = hostAppCall(ptr, length)
+	case ModuleTelemetry:
+		respLen = hostTelemetry(ptr, length)
 	default:
 		return nil, &Error{Code: CodeInvalidRequest, Message: "unknown host module: " + module}
 	}
-	reqOff := allocBytes(frame)
-	var respOff uint64
-	switch module {
-	case ModuleDB:
-		respOff = hostDB(reqOff)
-	case ModuleFiles:
-		respOff = hostFiles(reqOff)
-	case ModuleQueues:
-		respOff = hostQueues(reqOff)
-	case ModuleJobs:
-		respOff = hostJobs(reqOff)
-	case ModuleAuth:
-		respOff = hostAuth(reqOff)
-	case ModuleSecrets:
-		respOff = hostSecrets(reqOff)
-	case ModuleHTTPFetch:
-		respOff = hostHTTPFetch(reqOff)
-	case ModuleCrypto:
-		respOff = hostCrypto(reqOff)
-	case ModuleRealtime:
-		respOff = hostRealtime(reqOff)
-	case ModuleLog:
-		respOff = hostLog(reqOff)
-	case ModuleAppCall:
-		respOff = hostAppCall(reqOff)
-	case ModuleTelemetry:
-		respOff = hostTelemetry(reqOff)
+	runtime.KeepAlive(frame)
+	if respLen == 0 {
+		return nil, nil
 	}
-	extismFree(reqOff)
-	resp := readMemory(respOff)
-	extismFree(respOff)
+	if respLen > uint32(math.MaxInt32) {
+		return nil, &Error{Code: CodeInternal, Message: "host response frame exceeds address limit"}
+	}
+	resp := make([]byte, int(respLen))
+	hostResponseRead(unsafe.Pointer(unsafe.SliceData(resp)))
+	runtime.KeepAlive(resp)
 	return resp, nil
 }

@@ -1,0 +1,7 @@
+{
+  "abi": 2,
+  "name": "cache",
+  "component": "dist/app.wasm",
+  "instances": "long-lived",
+  "limits": { "memoryMb": 64, "timeoutMs": 2000, "concurrency": 8 }
+}

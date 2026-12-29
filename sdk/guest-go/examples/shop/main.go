@@ -57,6 +57,7 @@ func buildRouter() *ts.Router {
 		if err != nil {
 			return ts.ErrorResponse(err)
 		}
+		fmt.Println("shop: rendering catalog", len(prodPage.Items))
 		css := req.SharedAsset("theme", "shop.css")
 		if css == "" {
 			css = "/assets/shop.css"
@@ -145,6 +146,7 @@ func buildRouter() *ts.Router {
 		if err != nil {
 			return ts.ErrorResponse(err)
 		}
+		fmt.Println("shop: rendering catalog", len(prodPage.Items))
 		html, err := page.Render(listTmpl, "list", prodPage.Items)
 		if err != nil {
 			return ts.ErrorResponse(err)

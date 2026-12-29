@@ -76,6 +76,8 @@ pub struct Request {
     pub shared_assets: BTreeMap<String, String>,
     #[serde(default)]
     pub time: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub instance: Option<InstanceInfo>,
     #[serde(skip)]
     pub body: Vec<u8>,
     #[serde(skip)]
@@ -597,6 +599,85 @@ pub struct WsCloseInput {
     pub code: Option<u16>,
 }
 
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct InstanceInfo {
+    #[serde(default)]
+    pub id: String,
+    #[serde(default)]
+    pub calls: u64,
+    #[serde(default)]
+    pub started_at: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub key: Option<String>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct StartInstanceInfo {
+    #[serde(default)]
+    pub id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub key: Option<String>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct StartEvent {
+    #[serde(default)]
+    pub instance: StartInstanceInfo,
+    #[serde(default)]
+    pub tenant: Option<TenantInfo>,
+    #[serde(default)]
+    pub version: String,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum StopReason {
+    Idle,
+    Age,
+    Memory,
+    Deploy,
+    Shutdown,
+    Evicted,
+    #[serde(other)]
+    Unknown,
+}
+
+impl StopReason {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Idle => "idle",
+            Self::Age => "age",
+            Self::Memory => "memory",
+            Self::Deploy => "deploy",
+            Self::Shutdown => "shutdown",
+            Self::Evicted => "evicted",
+            Self::Unknown => "unknown",
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct StopEvent {
+    #[serde(default = "default_stop_reason")]
+    pub reason: StopReason,
+}
+
+impl Default for StopEvent {
+    fn default() -> Self {
+        Self {
+            reason: default_stop_reason(),
+        }
+    }
+}
+
+const fn default_stop_reason() -> StopReason {
+    StopReason::Shutdown
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct OkReply {
@@ -606,5 +687,36 @@ pub struct OkReply {
 impl Default for OkReply {
     fn default() -> Self {
         Self { ok: true }
+    }
+}
+
+pub fn escape_html(value: &str) -> String {
+    value.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;")
+        .replace('"', "&quot;").replace('\'', "&#39;")
+}
+
+impl Response {
+    pub fn cache_public(mut self, seconds: u32, tags: &[&str]) -> Self {
+        self.set_header("Cache-Control", format!("public, s-maxage={seconds}"));
+        if !tags.is_empty() {
+            self.set_header("X-TS-Cache-Tags", tags.join(","));
+        }
+        self
+    }
+}
+
+impl Request {
+    pub fn form_value(&self, name: &str) -> Option<String> {
+        if let Some(value) = self.field(name) {
+            return Some(value.to_owned());
+        }
+        let content_type = self.header("content-type")?.split(';').next()?.trim();
+        if !content_type.eq_ignore_ascii_case("application/x-www-form-urlencoded") {
+            return None;
+        }
+        self.text().ok()?.split('&').find_map(|pair| {
+            let (key, value) = pair.split_once('=').unwrap_or((pair, ""));
+            (percent_decode(key) == name).then(|| percent_decode(value))
+        })
     }
 }

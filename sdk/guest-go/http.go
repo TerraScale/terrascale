@@ -2,6 +2,8 @@ package ts
 
 import (
 	"encoding/json"
+	"html"
+	"strconv"
 	"strings"
 )
 
@@ -39,6 +41,13 @@ type Tenant struct {
 	Slug       string `json:"slug,omitempty"`
 }
 
+type InstanceInfo struct {
+	ID        string `json:"id"`
+	Calls     int64  `json:"calls"`
+	StartedAt string `json:"startedAt"`
+	Key       string `json:"key,omitempty"`
+}
+
 type Request struct {
 	ID           string            `json:"id"`
 	Method       string            `json:"method"`
@@ -54,6 +63,7 @@ type Request struct {
 	Version      string            `json:"version"`
 	Tenant       *Tenant           `json:"tenant"`
 	User         *User             `json:"user"`
+	Instance     *InstanceInfo     `json:"instance,omitempty"`
 	Uploads      []UploadedFile    `json:"uploads"`
 	Fields       map[string]string `json:"fields"`
 	SharedAssets map[string]string `json:"sharedAssets,omitempty"`
@@ -386,3 +396,13 @@ func Ptr[T any](v T) *T { return &v }
 type HandlerFunc func(*Request) *Response
 
 type Middleware func(HandlerFunc) HandlerFunc
+
+func EscapeHTML(text string) string { return html.EscapeString(text) }
+
+func (r *Response) CachePublic(seconds uint32, tags ...string) *Response {
+	r.SetHeader("Cache-Control", "public, s-maxage="+strconv.FormatUint(uint64(seconds), 10))
+	if len(tags) > 0 {
+		r.SetHeader("X-TS-Cache-Tags", strings.Join(tags, ","))
+	}
+	return r
+}

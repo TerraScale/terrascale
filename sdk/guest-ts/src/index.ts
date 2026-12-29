@@ -1,7 +1,11 @@
+import type {} from "./runtime.d.ts";
+export { onStart, onStop, type StartInput, type StopInput } from "./lifecycle.ts";
+export type { InstanceMeta } from "./types.ts";
 export {
   App,
   Context,
   createApp,
+  requireUser,
   createEnv,
   payment_confirm,
   payment_quote,
@@ -287,3 +291,6 @@ export {
   type UploadMeta,
   type WireFormat,
 } from "./types.ts";
+export { QueryBuilder, type Comparison } from "./query.ts";
+export { signInUrl, signOutUrl } from "./clients/auth.ts";
+export { startSpan } from "./telemetry.ts";

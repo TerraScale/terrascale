@@ -50,9 +50,7 @@ func writeError(msg string) int32 {
 	if msg == "" {
 		msg = "guest error"
 	}
-	if len(msg) > MaxErrorBytes {
-		msg = msg[:MaxErrorBytes]
-	}
+	msg = truncateString(msg, MaxErrorBytes)
 	stubMu.Lock()
 	stubError = msg
 	stubMu.Unlock()

@@ -1,3 +1,4 @@
+import { stringifyJson } from "./numbers.ts";
 import { escapeHtml, isSafeHtml, raw, type SafeHtml } from "./html.ts";
 import type { JsonObject, LiveRenderEvent } from "./types.ts";
 
@@ -8,7 +9,7 @@ export interface DatastarActionOptions {
 }
 
 export function escapeJsonForAttr(value: unknown): string {
-  return escapeHtml(JSON.stringify(value));
+  return escapeHtml(stringifyJson(value));
 }
 
 export const ds = {
@@ -54,7 +55,7 @@ export const ds = {
     url: string,
     opts?: DatastarActionOptions,
   ): string {
-    const quoted = JSON.stringify(url);
+    const quoted = stringifyJson(url);
     if (!opts) {
       return `@${method}(${quoted})`;
     }
@@ -65,7 +66,7 @@ export const ds = {
     if (Object.keys(config).length === 0) {
       return `@${method}(${quoted})`;
     }
-    return `@${method}(${quoted}, ${JSON.stringify(config)})`;
+    return `@${method}(${quoted}, ${stringifyJson(config)})`;
   },
 };
 

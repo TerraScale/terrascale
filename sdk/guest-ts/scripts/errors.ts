@@ -122,10 +122,9 @@ export function mapGeneratedPosition(
 }
 
 export function rewriteStackWithSourceMap(text: string, mapPath: string): string {
-  const frameRe = /(eval_script|[^\s()]+index\.js):(\d+):(\d+)(\)?)/g;
-  return text.replace(frameRe, (full, file: string, lineStr: string, colStr: string, closeParen: string) => {
-    const rawLine = Number.parseInt(lineStr, 10);
-    const line = file === "eval_script" ? Math.max(1, rawLine - 1) : rawLine;
+  const frameRe = /([^\s()]*index\.js):(\d+):(\d+)(\)?)/g;
+  return text.replace(frameRe, (full, _file: string, lineStr: string, colStr: string, closeParen: string) => {
+    const line = Number.parseInt(lineStr, 10);
     const col = Number.parseInt(colStr, 10);
     const mapped = mapGeneratedPosition(mapPath, line, col);
     if (!mapped) {

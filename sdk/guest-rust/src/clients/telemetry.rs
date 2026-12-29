@@ -27,6 +27,7 @@ thread_local! {
     static EVENT_COUNT: Cell<u32> = const { Cell::new(0) };
     static METRIC_COUNT: Cell<u32> = const { Cell::new(0) };
     static LAST_PANIC_LOCATION: RefCell<Option<String>> = const { RefCell::new(None) };
+    static LAST_PANIC_MESSAGE: RefCell<Option<String>> = const { RefCell::new(None) };
     static PANIC_CAPTURED: Cell<bool> = const { Cell::new(false) };
 }
 
@@ -125,6 +126,7 @@ pub fn reset_scope() {
     EVENT_COUNT.with(|cell| cell.set(0));
     METRIC_COUNT.with(|cell| cell.set(0));
     LAST_PANIC_LOCATION.with(|cell| *cell.borrow_mut() = None);
+    LAST_PANIC_MESSAGE.with(|cell| *cell.borrow_mut() = None);
     PANIC_CAPTURED.with(|cell| cell.set(false));
 }
 
@@ -136,6 +138,16 @@ pub fn record_panic_location(location: Option<String>) {
 
 pub fn take_panic_location() -> Option<String> {
     LAST_PANIC_LOCATION.with(|cell| cell.borrow_mut().take())
+}
+
+pub fn record_panic_message(message: Option<String>) {
+    LAST_PANIC_MESSAGE.with(|cell| {
+        *cell.borrow_mut() = message;
+    });
+}
+
+pub fn take_panic_message() -> Option<String> {
+    LAST_PANIC_MESSAGE.with(|cell| cell.borrow_mut().take())
 }
 
 pub fn set_tag(key: impl Into<String>, value: impl Into<String>) {
@@ -531,5 +543,22 @@ impl Telemetry {
 
     pub fn script_tag_with(&self, src: Option<&str>, nonce: Option<&str>) -> String {
         script_tag_with(src, nonce)
+    }
+}
+
+impl Telemetry {
+    pub fn span<T>(&self, name: &str, run: impl FnOnce() -> T) -> T {
+        struct Span<'a>(&'a str, std::time::Instant);
+        impl Drop for Span<'_> {
+            fn drop(&mut self) {
+                let us = self.1.elapsed().as_micros() as u64;
+                let req = serde_json::json!({
+                    "op": "span", "name": self.0, "startAgoUs": us, "durationUs": us
+                });
+                let _ = call_frame::<Value, Value>(HostFn::Telemetry, &req, &[]);
+            }
+        }
+        let _span = Span(name, std::time::Instant::now());
+        run()
     }
 }

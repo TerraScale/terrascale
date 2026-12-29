@@ -1,12 +1,13 @@
 import { callHostRaw, compactObject } from "../host.ts";
 import { ok, type HostError, type Result } from "../result.ts";
-import type { CallerMeta, TenantMeta } from "../types.ts";
+import type { CallerMeta, InstanceMeta, TenantMeta } from "../types.ts";
 
 export interface AppCallCaller {
   readonly app: string;
 }
 
 export interface AppCallInput {
+  readonly instance?: InstanceMeta;
   readonly payload: unknown;
   readonly caller: AppCallCaller;
   readonly user: CallerMeta | null;
@@ -41,6 +42,7 @@ export interface RegistryToolEntry {
 }
 
 export interface RegistryAppEntry {
+  readonly untrusted?: boolean;
   readonly app: string;
   readonly mount: string;
   readonly version: string;
@@ -50,6 +52,9 @@ export interface RegistryAppEntry {
 }
 
 export interface AppRegistryResponse {
+  readonly untrusted?: boolean;
+  readonly permissionsNote?: string;
+  readonly trustNote?: string;
   readonly apps: readonly RegistryAppEntry[];
 }
 

@@ -519,7 +519,7 @@ fn panic_in_app_code_becomes_clean_error() {
     .unwrap();
 
     let res = execute_frame(&raw, |_| panic!("boom from app"));
-    assert_eq!(res, Err("internal: panic: boom from app".to_owned()));
+    assert!(matches!(res, Err(message) if message.contains("sdk_tests.rs:") && message.ends_with("boom from app")));
 
     let queue_raw = Frame::from_meta(
         Format::MessagePack,
@@ -625,4 +625,25 @@ fn app_calls_registry_describe_and_shared_assets() {
     }))
     .unwrap();
     assert_eq!(confirm_in.receipt, "rcpt-1");
+}
+
+#[test]
+fn instance_metadata_is_scoped_to_one_call() -> Result<(), String> {
+    for format in [Format::Json, Format::MessagePack] {
+        for meta in [
+            json!({"instance":{"id":"abc","calls":42,"startedAt":"now","key":"room"}}),
+            json!({"reason":"deploy"}),
+        ] {
+            let raw = Frame::from_meta(format, &meta, Vec::new())
+                .and_then(|frame| frame.encode())
+                .map_err(|err| err.to_string())?;
+            execute_frame(&raw, |frame| {
+                let instance = terrascale_app::current_instance();
+                assert_eq!(serde_json::to_value(instance)?, meta["instance"]);
+                Ok(frame)
+            })?;
+            assert!(terrascale_app::current_instance().is_none());
+        }
+    }
+    Ok(())
 }

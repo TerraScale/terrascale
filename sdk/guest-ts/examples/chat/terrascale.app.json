@@ -3,7 +3,7 @@
   "name": "chat",
   "component": "dist/app.wasm",
   "wire": "json",
-  "instances": "reuse",
+  "instances": "long-lived",
   "limits": {
     "memoryMb": 128,
     "timeoutMs": 30000,

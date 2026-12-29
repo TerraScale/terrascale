@@ -62,15 +62,7 @@ export function resetTelemetryScope(): void {
 }
 
 function isTelemetryAvailable(): boolean {
-  try {
-    if (typeof Host === "undefined" || typeof Host.getFunctions !== "function") {
-      return false;
-    }
-    const fns = Host.getFunctions();
-    return typeof fns.ts_telemetry === "function";
-  } catch {
-    return false;
-  }
+  return typeof __hosts !== "undefined" && __hosts.includes("ts_telemetry");
 }
 
 function truncate(value: string, maxLen: number): string {
@@ -349,4 +341,22 @@ export function createTelemetryClient(): TelemetryClient {
     tag: (key, value) => setTelemetryTags({ [key]: value }),
     scriptTag: telemetryScript,
   };
+}
+
+export function startSpan(name: string): () => void;
+export function startSpan<T>(name: string, block: () => T): T;
+export function startSpan<T>(name: string, block?: () => T): T | (() => void) {
+  const start = Date.now();
+  const end = () => {
+    const us = Math.max(0, Date.now() - start) * 1000;
+    try {
+      callHost<JsonObject>("ts_telemetry", { op: "span", name, startAgoUs: us, durationUs: us });
+    } catch {}
+  };
+  if (!block) return end;
+  try {
+    return block();
+  } finally {
+    end();
+  }
 }

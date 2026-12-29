@@ -26,3 +26,13 @@ func (RealtimeClient) PublishBytes(room, event string, data any, body []byte) (*
 	}
 	return &res, nil
 }
+
+type PurgeResult struct {
+	Delivered string `json:"delivered"`
+	Purged    int    `json:"purged"`
+}
+
+func (RealtimeClient) PurgeCache(tags, paths []string) (PurgeResult, error) {
+	res, _, err := callHost[PurgeResult](ModuleRealtime, withOp("purgeCache", map[string]any{"tags": tags, "paths": paths}), nil)
+	return res, err
+}

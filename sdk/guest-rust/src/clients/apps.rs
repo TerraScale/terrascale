@@ -246,9 +246,16 @@ struct CallEnvelope<T> {
 }
 
 #[derive(Debug, Deserialize)]
-struct RegistryEnvelope {
+#[serde(rename_all = "camelCase")]
+pub struct RegistryEnvelope {
     #[serde(default)]
-    apps: Vec<RegistryApp>,
+    pub apps: Vec<RegistryApp>,
+    #[serde(default)]
+    pub untrusted: bool,
+    #[serde(default)]
+    pub permissions_note: String,
+    #[serde(default)]
+    pub trust_note: String,
 }
 
 pub fn call<T: DeserializeOwned>(
@@ -303,12 +310,16 @@ fn call_raw_payload<T: DeserializeOwned, P: Serialize>(
 }
 
 pub fn registry() -> Result<Vec<RegistryApp>> {
+    Ok(registry_details()?.apps)
+}
+
+pub fn registry_details() -> Result<RegistryEnvelope> {
     #[derive(Serialize)]
     struct Req {
         op: &'static str,
     }
     let (env, _): (RegistryEnvelope, _) = call_required(HostFn::AppCall, &Req { op: "registry" }, &[])?;
-    Ok(env.apps)
+    Ok(env)
 }
 
 pub fn format_shared_asset_url(

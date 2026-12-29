@@ -1,28 +1,8 @@
-interface ExtismMemoryObject {
-  readonly offset: number;
-  readonly length: number;
-  readBytes(): ArrayBuffer;
-  readString(): string;
-  free(): void;
-}
-
-interface ExtismHost {
-  inputBytes(): ArrayBuffer;
-  inputString(): string;
-  outputBytes(data: ArrayBuffer): void;
-  outputString(data: string): void;
-  getFunctions(): Record<string, ((offset: number) => number) | undefined>;
-}
-
-interface ExtismMemory {
-  fromBuffer(data: ArrayBuffer): ExtismMemoryObject;
-  fromString(data: string): ExtismMemoryObject;
-  find(offset: number): ExtismMemoryObject | null;
-}
-
 declare global {
-  const Host: ExtismHost;
-  const Memory: ExtismMemory;
+  const __hosts: readonly string[];
+  function __input(): Uint8Array;
+  function __output(data: Uint8Array): void;
+  function __host(name: string, data: Uint8Array): Uint8Array;
 
   class TextEncoder {
     encode(input?: string): Uint8Array;
@@ -36,6 +16,7 @@ declare global {
   class URL {
     constructor(url: string, base?: string | URL);
     href: string;
+    readonly origin: string;
     protocol: string;
     host: string;
     hostname: string;

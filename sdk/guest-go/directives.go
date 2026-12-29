@@ -101,15 +101,17 @@ type LiveMessage struct {
 }
 
 type LiveEvent struct {
-	Event   string          `json:"event"`
-	Changes []LiveChange    `json:"changes,omitempty"`
-	Message *LiveMessage    `json:"message,omitempty"`
-	State   json.RawMessage `json:"state,omitempty"`
-	User    *User           `json:"user,omitempty"`
-	Tenant  *Tenant         `json:"tenant,omitempty"`
-	Path    string          `json:"path,omitempty"`
-	Query   string          `json:"query,omitempty"`
-	Version string          `json:"version,omitempty"`
+	Room     string          `json:"room,omitempty"`
+	Instance *InstanceInfo   `json:"instance,omitempty"`
+	Event    string          `json:"event"`
+	Changes  []LiveChange    `json:"changes,omitempty"`
+	Message  *LiveMessage    `json:"message,omitempty"`
+	State    json.RawMessage `json:"state,omitempty"`
+	User     *User           `json:"user,omitempty"`
+	Tenant   *Tenant         `json:"tenant,omitempty"`
+	Path     string          `json:"path,omitempty"`
+	Query    string          `json:"query,omitempty"`
+	Version  string          `json:"version,omitempty"`
 }
 
 func (e *LiveEvent) DecodeState(dst any) error {
@@ -227,10 +229,11 @@ func (b *ProxyBuilder) Response() *Response {
 }
 
 type ProxyEvent struct {
-	Event string          `json:"event"`
-	Data  string          `json:"data"`
-	Index int             `json:"index"`
-	State json.RawMessage `json:"state,omitempty"`
+	Instance *InstanceInfo   `json:"instance,omitempty"`
+	Event    string          `json:"event"`
+	Data     string          `json:"data"`
+	Index    int             `json:"index"`
+	State    json.RawMessage `json:"state,omitempty"`
 }
 
 type ProxyChunk struct {
@@ -283,6 +286,7 @@ func (b *SocketBuilder) Response() *Response {
 }
 
 type SocketMessage struct {
+	Instance   *InstanceInfo   `json:"instance,omitempty"`
 	Connection string          `json:"connection"`
 	Rooms      []string        `json:"rooms"`
 	State      json.RawMessage `json:"state,omitempty"`
@@ -307,6 +311,7 @@ func (m *SocketMessage) Text() string {
 }
 
 type SocketClose struct {
+	Instance   *InstanceInfo   `json:"instance,omitempty"`
 	Connection string          `json:"connection"`
 	Rooms      []string        `json:"rooms"`
 	State      json.RawMessage `json:"state,omitempty"`

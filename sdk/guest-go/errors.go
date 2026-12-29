@@ -192,3 +192,7 @@ func withOp(op string, fields map[string]any) map[string]any {
 	out["op"] = op
 	return out
 }
+
+func CallHostRaw(module string, meta any, body []byte) (json.RawMessage, []byte, error) {
+	return callHostRaw(module, meta, body)
+}

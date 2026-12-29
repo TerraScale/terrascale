@@ -1,3 +1,4 @@
+import { parseJson, stringifyJson } from "./numbers.ts";
 import { decodeMessagePackObject, encodeMessagePack } from "./msgpack.ts";
 import { err, hostError, ok, type HostError, type Result } from "./result.ts";
 import {
@@ -21,6 +22,7 @@ export interface DecodedFrame<M extends JsonObject = JsonObject> {
 
 export function readFrame<M extends JsonObject = JsonObject>(
   raw: Uint8Array,
+  metadata: "json" | "http" = "json",
 ): Result<DecodedFrame<M>, HostError> {
   if (raw.length < FRAME_HEADER_SIZE) {
     return err(hostError("invalid_request", "Frame is shorter than 8 bytes."));
@@ -60,7 +62,7 @@ export function readFrame<M extends JsonObject = JsonObject>(
     }
     let parsed: unknown;
     try {
-      parsed = JSON.parse(text);
+      parsed = metadata === "http" ? JSON.parse(text) : parseJson(text);
     } catch {
       return err(hostError("invalid_request", "Frame meta is not valid JSON."));
     }
@@ -85,7 +87,7 @@ export function writeFrame(
   let metaBytes: Uint8Array;
   if (format === WIRE_JSON) {
     try {
-      metaBytes = textEncoder.encode(JSON.stringify(meta));
+      metaBytes = textEncoder.encode(stringifyJson(meta));
     } catch {
       return err(hostError("invalid_request", "Frame meta could not be encoded as JSON."));
     }

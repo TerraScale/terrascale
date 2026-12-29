@@ -55,6 +55,7 @@ const FACTORY_TO_HOST: Readonly<Record<string, (typeof ALL_HOST_FUNCTIONS)[numbe
   captureError: "ts_telemetry",
   trackEvent: "ts_telemetry",
   recordMetric: "ts_telemetry",
+  startSpan: "ts_telemetry",
   setTelemetryTags: "ts_telemetry",
 };
 
@@ -244,19 +245,18 @@ export function renderPluginDts(analysis: DtsAnalysis): string {
   const lines: string[] = [];
   lines.push("declare module 'main' {");
   for (const name of analysis.exports) {
-    lines.push(`  export function ${name}(): I32;`);
+    lines.push(`  export function ${name}(): number;`);
   }
   lines.push("}");
-  if (analysis.hostFunctions.length > 0) {
-    lines.push("");
-    lines.push("declare module 'extism:host' {");
-    lines.push("  interface user {");
-    for (const fn of analysis.hostFunctions) {
-      lines.push(`    ${fn}(ptr: PTR): PTR;`);
-    }
-    lines.push("  }");
-    lines.push("}");
+  lines.push("", "declare module 'terrascale' {");
+  lines.push("  export function input_len(): number;");
+  lines.push("  export function input_read(ptr: number): void;");
+  lines.push("  export function response_read(ptr: number): void;");
+  lines.push("  export function output_write(ptr: number, length: number): void;");
+  lines.push("  export function error_write(ptr: number, length: number): void;");
+  for (const fn of analysis.hostFunctions) {
+    lines.push(`  export function ${fn}(ptr: number, length: number): number;`);
   }
-  lines.push("");
+  lines.push("}", "");
   return lines.join("\n");
 }

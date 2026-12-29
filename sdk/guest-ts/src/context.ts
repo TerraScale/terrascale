@@ -114,6 +114,13 @@ export class Context<V extends JsonObject = JsonObject> {
     return this;
   }
 
+  cachePublic(seconds: number, tags: readonly string[] = []): this {
+    if (!Number.isSafeInteger(seconds) || seconds < 0) throw new RangeError("Use a non-negative cache lifetime in seconds");
+    this.header("Cache-Control", "public, s-maxage=" + seconds);
+    if (tags.length) this.header("X-TS-Cache-Tags", tags.join(","));
+    return this;
+  }
+
   header(name: string, value: string, options?: { readonly append?: boolean }): this {
     if (options?.append) {
       this.resHeaders.append(name, value);

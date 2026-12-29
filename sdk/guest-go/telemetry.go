@@ -8,6 +8,7 @@ import (
 	"runtime/debug"
 	"strings"
 	"sync"
+	"time"
 )
 
 const (
@@ -496,4 +497,15 @@ func truncateString(s string, maxBytes int) string {
 		n--
 	}
 	return s[:n]
+}
+
+func (t TelemetryClient) Span(name string) func() {
+	start := time.Now()
+	return func() {
+		defer func() { _ = recover() }()
+		us := time.Since(start).Microseconds()
+		_, _, _ = callHostRaw(ModuleTelemetry, map[string]any{
+			"op": "span", "name": name, "startAgoUs": us, "durationUs": us,
+		}, nil)
+	}
 }

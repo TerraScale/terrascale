@@ -1,7 +1,7 @@
 use std::panic::{catch_unwind, AssertUnwindSafe};
 
 use serde::de::DeserializeOwned;
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 
 use crate::clients::apps::{
     clear_current_shared_assets, set_current_shared_assets, AppDescription, ToolInput, ToolOutput,
@@ -11,14 +11,59 @@ use crate::directives::{ProxyOutput, RenderOutput, SocketOutput};
 use crate::error::Result;
 use crate::frame::{truncate_utf8, Frame, MAX_ERROR_TEXT};
 use crate::host::{
-    install_panic_hook, panic_payload_to_error, read_input, set_current_format, set_error,
-    write_output,
+    install_panic_hook, panic_payload_to_error, read_input_bytes, set_current_format,
+    set_current_instance, set_error, write_output,
 };
 use crate::types::{
-    CronEvent, JobEvent, OkReply, PaymentConfirmInput, PaymentConfirmOutput, PaymentQuoteInput,
-    PaymentQuoteOutput, ProxyInput, QueueEvent, RenderInput, Request, Response, WsCloseInput,
-    WsMessageInput,
+    CronEvent, InstanceInfo, JobEvent, OkReply, PaymentConfirmInput, PaymentConfirmOutput,
+    PaymentQuoteInput, PaymentQuoteOutput, ProxyInput, QueueEvent, RenderInput, Request, Response,
+    StartEvent, StopEvent, WsCloseInput, WsMessageInput,
 };
+
+#[derive(Deserialize)]
+struct InstanceEnvelope {
+    #[serde(default)]
+    instance: Option<InstanceInfo>,
+    #[serde(default)]
+    tenant: Option<crate::TenantInfo>,
+    #[serde(default)]
+    room: Option<String>,
+    #[serde(default, rename = "dueAt")]
+    due_at: Option<String>,
+}
+
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct EventContext {
+    pub tenant: Option<crate::TenantInfo>,
+    pub room: Option<String>,
+    pub due_at: Option<String>,
+}
+
+thread_local! {
+    static EVENT: std::cell::RefCell<EventContext> = std::cell::RefCell::default();
+}
+
+pub fn current_event() -> EventContext {
+    EVENT.with(|event| event.borrow().clone())
+}
+
+struct SharedAssetsGuard;
+
+impl Drop for SharedAssetsGuard {
+    fn drop(&mut self) {
+        clear_current_shared_assets();
+    }
+}
+
+struct InstanceGuard;
+
+impl Drop for InstanceGuard {
+    fn drop(&mut self) {
+        set_current_instance(None);
+        EVENT.with(|event| event.take());
+    }
+}
 
 pub fn execute_frame<F>(raw: &[u8], handler: F) -> std::result::Result<Vec<u8>, String>
 where
@@ -26,9 +71,17 @@ where
 {
     install_panic_hook();
     telemetry::reset_scope();
+    let _instance_guard = InstanceGuard;
     let result = catch_unwind(AssertUnwindSafe(|| -> Result<Vec<u8>> {
         let frame = Frame::decode(raw)?;
         set_current_format(frame.format);
+        let meta = frame.decode_meta::<InstanceEnvelope>()?;
+        set_current_instance(meta.instance);
+        EVENT.with(|event| event.replace(EventContext {
+            tenant: meta.tenant,
+            room: meta.room,
+            due_at: meta.due_at,
+        }));
         let output = handler(frame)?;
         output.encode()
     }));
@@ -39,10 +92,7 @@ where
             Err(truncate_utf8(&err.to_string(), MAX_ERROR_TEXT))
         }
         Err(payload) => {
-            let msg = truncate_utf8(
-                &panic_payload_to_error(payload).to_string(),
-                MAX_ERROR_TEXT,
-            );
+            let msg = truncate_utf8(&panic_payload_to_error(payload).to_string(), MAX_ERROR_TEXT);
             telemetry::capture_panic_message(&msg, "export");
             Err(msg)
         }
@@ -54,7 +104,13 @@ where
     F: FnOnce(Frame) -> Result<Frame>,
 {
     install_panic_hook();
-    let raw = read_input();
+    let raw = match read_input_bytes() {
+        Ok(bytes) => bytes,
+        Err(err) => {
+            set_error(&err.to_string());
+            return 1;
+        }
+    };
     match execute_frame(&raw, handler) {
         Ok(bytes) => match write_output(&bytes) {
             Ok(()) => 0,
@@ -70,16 +126,36 @@ where
     }
 }
 
-fn encode_reply<T: Serialize>(format: crate::frame::Format, meta: &T, body: Vec<u8>) -> Result<Frame> {
+fn encode_reply<T: Serialize>(
+    format: crate::frame::Format,
+    meta: &T,
+    body: Vec<u8>,
+) -> Result<Frame> {
     Frame::from_meta(format, meta, body)
 }
 
-struct SharedAssetsGuard;
+pub fn run_on_start<F>(handler: F) -> i32
+where
+    F: FnOnce(StartEvent) -> Result<()>,
+{
+    dispatch_io(|frame| {
+        let format = frame.format;
+        let event: StartEvent = frame.decode_meta()?;
+        handler(event)?;
+        encode_reply(format, &OkReply::default(), Vec::new())
+    })
+}
 
-impl Drop for SharedAssetsGuard {
-    fn drop(&mut self) {
-        clear_current_shared_assets();
-    }
+pub fn run_on_stop<F>(handler: F) -> i32
+where
+    F: FnOnce(StopEvent) -> Result<()>,
+{
+    dispatch_io(|frame| {
+        let format = frame.format;
+        let event: StopEvent = frame.decode_meta()?;
+        handler(event)?;
+        encode_reply(format, &OkReply::default(), Vec::new())
+    })
 }
 
 pub fn run_handle<F>(handler: F) -> i32
@@ -100,10 +176,8 @@ where
                 Response::text(500, "internal error")
             }
             Err(payload) => {
-                let msg = truncate_utf8(
-                    &panic_payload_to_error(payload).to_string(),
-                    MAX_ERROR_TEXT,
-                );
+                let msg =
+                    truncate_utf8(&panic_payload_to_error(payload).to_string(), MAX_ERROR_TEXT);
                 telemetry::capture_panic_message(&msg, "http");
                 Response::text(500, "internal error")
             }
@@ -263,7 +337,13 @@ where
         let mut input: ToolInput<T> = frame.decode_meta()?;
         input.body = frame.body;
         let output = handler(input)?;
-        encode_reply(format, &ToolEnvelope { result: output.result }, output.body)
+        encode_reply(
+            format,
+            &ToolEnvelope {
+                result: output.result,
+            },
+            output.body,
+        )
     })
 }
 
@@ -276,6 +356,26 @@ where
         let description = handler()?;
         encode_reply(format, &description, Vec::new())
     })
+}
+
+#[macro_export]
+macro_rules! export_on_start {
+    ($handler:path) => {
+        #[no_mangle]
+        pub extern "C" fn on_start() -> i32 {
+            $crate::exports::run_on_start($handler)
+        }
+    };
+}
+
+#[macro_export]
+macro_rules! export_on_stop {
+    ($handler:path) => {
+        #[no_mangle]
+        pub extern "C" fn on_stop() -> i32 {
+            $crate::exports::run_on_stop($handler)
+        }
+    };
 }
 
 #[macro_export]

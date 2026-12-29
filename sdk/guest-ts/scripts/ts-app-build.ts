@@ -1,9 +1,9 @@
 import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
-import { delimiter, dirname, join, resolve } from "node:path";
+import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { detectHostFunctions, extractExports, renderPluginDts } from "./dts.ts";
 import { formatCodeFrame, rewriteStackWithSourceMap } from "./errors.ts";
-import { resolveToolchain } from "./toolchain.ts";
+import { compileGuest } from "./toolchain.ts";
 
 const SDK_ENTRY_PATH = resolve(dirname(fileURLToPath(import.meta.url)), "..", "src", "index.ts");
 
@@ -15,14 +15,12 @@ interface BuildArgs {
   readonly hosts: readonly string[] | undefined;
   readonly exposes: readonly string[] | undefined;
   readonly allHosts: boolean;
-  readonly skipOpt: boolean;
   readonly skipTypecheck: boolean;
   readonly minify: boolean;
   readonly explainError: string | undefined;
   readonly mapPath: string | undefined;
 }
 
-const CORE_WASM_HEADER = new Uint8Array([0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00]);
 const ALL_HOSTS = [
   "ts_db",
   "ts_files",
@@ -46,7 +44,6 @@ function parseArgs(argv: readonly string[]): BuildArgs {
   let hosts: string[] | undefined;
   let exposes: string[] | undefined;
   let allHosts = false;
-  let skipOpt = false;
   let skipTypecheck = false;
   let minify = false;
   let explainError: string | undefined;
@@ -86,7 +83,6 @@ function parseArgs(argv: readonly string[]): BuildArgs {
         allHosts = true;
         break;
       case "--skip-opt":
-        skipOpt = true;
         break;
       case "--skip-typecheck":
         skipTypecheck = true;
@@ -124,24 +120,11 @@ function parseArgs(argv: readonly string[]): BuildArgs {
     hosts,
     exposes,
     allHosts,
-    skipOpt,
     skipTypecheck,
     minify,
     explainError,
     mapPath: mapPath ? resolve(mapPath) : undefined,
   };
-}
-
-function hasCoreWasmHeader(bytes: Uint8Array): boolean {
-  if (bytes.length < CORE_WASM_HEADER.length) {
-    return false;
-  }
-  for (let i = 0; i < CORE_WASM_HEADER.length; i++) {
-    if (bytes[i] !== CORE_WASM_HEADER[i]) {
-      return false;
-    }
-  }
-  return true;
 }
 
 function findTsconfig(entryPath: string): string | null {
@@ -252,6 +235,7 @@ async function main(): Promise<void> {
       entrypoints: [bundleEntry],
       target: "browser",
       format: "cjs",
+      banner: "globalThis.__hosts=" + JSON.stringify(hostFunctions) + ";",
       minify: args.minify,
       sourcemap: "external",
       outdir: dirname(args.jsOut),
@@ -280,35 +264,10 @@ async function main(): Promise<void> {
   }
 
   const mapFile = `${args.jsOut}.map`;
-  const toolchain = await resolveToolchain();
-  const extismArgs = [args.jsOut, "-i", args.dts, "-o", args.out];
-  if (args.skipOpt) {
-    extismArgs.push("--skip-opt");
-  }
-
   const compileStart = performance.now();
-  const env = {
-    ...process.env,
-    PATH: `${toolchain.binaryenBin}${delimiter}${process.env.PATH ?? ""}`,
-  };
-  const proc = Bun.spawnSync([toolchain.extismJs, ...extismArgs], {
-    env,
-    stdout: "pipe",
-    stderr: "pipe",
-  });
+  const wasmBytes = compileGuest(readFileSync(args.jsOut, "utf8"), exports);
+  writeFileSync(args.out, wasmBytes);
   const compileMs = performance.now() - compileStart;
-
-  if (proc.exitCode !== 0) {
-    const rawErr = `${proc.stderr.toString()}\n${proc.stdout.toString()}`.trim();
-    throw new Error(
-      `extism-js failed (exit ${proc.exitCode}):\n${rewriteStackWithSourceMap(rawErr, mapFile)}`,
-    );
-  }
-
-  const wasmBytes = new Uint8Array(readFileSync(args.out));
-  if (!hasCoreWasmHeader(wasmBytes)) {
-    throw new Error(`Output ${args.out} is not a valid core WebAssembly module.`);
-  }
 
   const totalMs = performance.now() - startedAt;
   process.stdout.write(

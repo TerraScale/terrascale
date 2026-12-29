@@ -529,3 +529,36 @@ impl Log {
         self.write(LogLevel::Error, message, None)
     }
 }
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct PurgeResult {
+    pub delivered: String,
+    pub purged: u64,
+}
+
+impl Realtime {
+    pub fn purge_cache(&self, tags: &[&str], paths: &[&str]) -> Result<PurgeResult> {
+        let request = serde_json::json!({"op":"purgeCache","tags":tags,"paths":paths});
+        call_required(HostFn::Realtime, &request, &[]).map(|(result, _)| result)
+    }
+}
+
+fn account_url(action: &str, page: &str) -> String {
+    let mut url = format!("/_auth/{action}?page=");
+    for byte in page.bytes() {
+        if byte.is_ascii_alphanumeric() || b"-._~".contains(&byte) {
+            url.push(char::from(byte));
+        } else {
+            url.push_str(&format!("%{byte:02X}"));
+        }
+    }
+    url
+}
+
+pub fn sign_in_url(page: &str) -> String {
+    account_url("login", page)
+}
+
+pub fn sign_out_url(page: &str) -> String {
+    account_url("logout", page)
+}

@@ -1,3 +1,4 @@
+import { parseJson } from "./numbers.ts";
 import type { HeaderPair } from "./types.ts";
 
 const textEncoder = new TextEncoder();
@@ -201,7 +202,7 @@ export class PolyfillRequest {
   }
 
   json<T = unknown>(): Promise<T> {
-    return Promise.resolve(JSON.parse(textDecoder.decode(this.bodyBytes)) as T);
+    return Promise.resolve(parseJson(textDecoder.decode(this.bodyBytes)) as T);
   }
 }
 

@@ -1,0 +1,8 @@
+[
+  {"method":"GET","path":"/session","status":200,"body":"anonymous"},
+  {"method":"POST","path":"/notes","status":200,"body":"hello"},
+  {"method":"POST","path":"/files","status":200,"body":"bc"},
+  {"method":"POST","path":"/queue","status":200,"body":"hello"},
+  {"method":"POST","path":"/room","status":200,"body":"accepted"},
+  {"method":"POST","path":"/purge","status":200,"body":"accepted"}
+]

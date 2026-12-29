@@ -3,7 +3,7 @@
   "name": "shop",
   "component": "dist/shop.wasm",
   "wire": "json",
-  "instances": "reuse",
+  "instances": "fresh",
   "limits": {
     "memoryMb": 128,
     "timeoutMs": 30000,

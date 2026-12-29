@@ -9,6 +9,11 @@ export interface SortSpec {
 
 export interface IncludeSpec {
   readonly relation: string;
+  readonly as?: string;
+  readonly where?: JsonObject;
+  readonly sort?: readonly SortSpec[];
+  readonly limit?: number;
+  readonly include?: readonly (IncludeSpec | string)[];
   readonly select?: readonly string[];
 }
 
@@ -118,6 +123,7 @@ export interface AggregateRequest {
 }
 
 export interface SearchRequest extends QueryOptions {
+  readonly query?: string;
   readonly q?: string;
   readonly text?: string;
   readonly fields?: readonly string[];
@@ -264,7 +270,7 @@ function createCollection<T extends JsonObject>(name: string, database?: string)
     search(request) {
       return callHost<QueryPage<T>>(
         "ts_db",
-        compactObject({ ...base(), ...request, op: "search" }),
+        compactObject({ ...base(), ...request, query: request.query ?? request.q ?? request.text, op: "search" }),
       );
     },
     vectorSearch(request) {

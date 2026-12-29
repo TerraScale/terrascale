@@ -7,14 +7,16 @@ type AppCaller struct {
 }
 
 type AppCallInput[T any] struct {
-	Payload T         `json:"payload"`
-	Caller  AppCaller `json:"caller"`
-	User    *User     `json:"user,omitempty"`
-	Tenant  *Tenant   `json:"tenant,omitempty"`
-	Body    []byte    `json:"-"`
+	Instance *InstanceInfo `json:"instance,omitempty"`
+	Payload  T             `json:"payload"`
+	Caller   AppCaller     `json:"caller"`
+	User     *User         `json:"user,omitempty"`
+	Tenant   *Tenant       `json:"tenant,omitempty"`
+	Body     []byte        `json:"-"`
 }
 
 type AppRegistryEntry struct {
+	Untrusted   bool            `json:"untrusted"`
 	App         string          `json:"app"`
 	Mount       string          `json:"mount"`
 	Version     string          `json:"version"`
@@ -24,7 +26,10 @@ type AppRegistryEntry struct {
 }
 
 type AppRegistryResult struct {
-	Apps []AppRegistryEntry `json:"apps"`
+	Untrusted       bool               `json:"untrusted"`
+	PermissionsNote string             `json:"permissionsNote"`
+	TrustNote       string             `json:"trustNote"`
+	Apps            []AppRegistryEntry `json:"apps"`
 }
 
 type appCallEnvelope struct {

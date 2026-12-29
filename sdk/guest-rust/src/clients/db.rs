@@ -648,3 +648,45 @@ impl<T> Collection<T> {
         Ok(res)
     }
 }
+
+#[derive(Debug, Clone, Copy, Serialize)]
+pub enum Comparison {
+    Eq,
+    Neq,
+    Gt,
+    Gte,
+    Lt,
+    Lte,
+}
+
+impl QueryRequest {
+    pub fn compare(mut self, field: &str, op: Comparison, value: impl Into<Value>) -> Self {
+        let condition = serde_json::json!({"field":field,"op":op,"value":value.into()});
+        self.where_filter = Some(match self.where_filter {
+            Some(previous) => serde_json::json!({"op":"And","children":[previous,condition]}),
+            None => condition,
+        });
+        self
+    }
+
+    pub fn where_eq(self, field: &str, value: impl Into<Value>) -> Self {
+        self.compare(field, Comparison::Eq, value)
+    }
+}
+
+impl<T: DeserializeOwned> Collection<T> {
+    pub fn pages(&self, query: QueryRequest) -> impl Iterator<Item = Result<QueryPage<T>>> + '_ {
+        let mut next = Some(query);
+        std::iter::from_fn(move || {
+            let mut request = next.take()?;
+            let page = self.query(&request);
+            if let Ok(result) = &page {
+                if let Some(cursor) = result.next_cursor.as_ref().filter(|c| !c.is_empty()) {
+                    request.cursor = Some(cursor.clone());
+                    next = Some(request);
+                }
+            }
+            Some(page)
+        })
+    }
+}

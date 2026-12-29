@@ -1,5 +1,7 @@
 package ts
 
+import "net/url"
+
 type SessionInfo struct {
 	User   *User   `json:"user"`
 	Tenant *Tenant `json:"tenant"`
@@ -29,3 +31,15 @@ func (AuthClient) Feature(key string) (*FeatureFlag, error) {
 	}
 	return &res, nil
 }
+
+func RequireUser(next HandlerFunc) HandlerFunc {
+	return func(req *Request) *Response {
+		if !req.IsAuthenticated() {
+			return Text(401, "unauthorized")
+		}
+		return next(req)
+	}
+}
+
+func SignInURL(page string) string  { return "/_auth/login?page=" + url.QueryEscape(page) }
+func SignOutURL(page string) string { return "/_auth/logout?page=" + url.QueryEscape(page) }

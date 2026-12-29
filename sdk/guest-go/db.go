@@ -1,6 +1,9 @@
 package ts
 
-import "encoding/json"
+import (
+	"encoding/json"
+	"iter"
+)
 
 type FilterOp string
 
@@ -592,4 +595,17 @@ func (q QueryBuilder[T]) First() (*Doc[T], error) {
 	}
 	doc := page.Items[0]
 	return &doc, nil
+}
+
+func (q QueryBuilder[T]) Pages() iter.Seq2[*Page[T], error] {
+	return func(yield func(*Page[T], error) bool) {
+		q := q
+		for {
+			page, err := q.Run()
+			if !yield(page, err) || err != nil || page.NextCursor == "" {
+				return
+			}
+			q = q.Cursor(page.NextCursor)
+		}
+	}
 }

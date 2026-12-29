@@ -147,13 +147,17 @@ pub fn decode_host_envelope<T: DeserializeOwned>(frame: &Frame) -> Result<Option
     }
 }
 
-pub fn truncate_utf8(input: &str, max_bytes: usize) -> String {
+pub fn truncate_utf8_slice(input: &str, max_bytes: usize) -> &str {
     if input.len() <= max_bytes {
-        return input.to_owned();
+        return input;
     }
     let mut end = max_bytes;
     while end > 0 && !input.is_char_boundary(end) {
         end -= 1;
     }
-    input[..end].to_owned()
+    &input[..end]
+}
+
+pub fn truncate_utf8(input: &str, max_bytes: usize) -> String {
+    truncate_utf8_slice(input, max_bytes).to_owned()
 }

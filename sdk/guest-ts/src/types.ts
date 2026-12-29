@@ -7,7 +7,7 @@ export const FRAME_HEADER_SIZE = 8;
 export const MAX_META_BYTES = 1024 * 1024;
 export const MAX_META_DEPTH = 40;
 
-export type JsonPrimitive = string | number | boolean | null;
+export type JsonPrimitive = string | number | bigint | boolean | null;
 export type JsonValue = JsonPrimitive | readonly JsonValue[] | { readonly [key: string]: JsonValue };
 export type JsonObject = Record<string, unknown>;
 
@@ -49,6 +49,7 @@ export interface UploadMeta {
 }
 
 export interface RequestMeta {
+  readonly instance?: InstanceMeta;
   readonly id: string;
   readonly method: string;
   readonly path: string;
@@ -125,12 +126,15 @@ export interface ResponseMeta {
 }
 
 export interface CronInput {
+  readonly tenant?: TenantMeta | null;
+  readonly instance?: InstanceMeta;
   readonly name: string;
   readonly scheduledAt: string;
   readonly attempt: number;
 }
 
 export interface QueueMessageInput<T = unknown> {
+  readonly instance?: InstanceMeta;
   readonly queue: string;
   readonly id: string;
   readonly attempt: number;
@@ -138,6 +142,8 @@ export interface QueueMessageInput<T = unknown> {
 }
 
 export interface JobInput<T = unknown> {
+  readonly dueAt?: string;
+  readonly instance?: InstanceMeta;
   readonly id?: string;
   readonly export?: string;
   readonly attempt?: number;
@@ -145,6 +151,7 @@ export interface JobInput<T = unknown> {
 }
 
 export interface PaymentQuoteInput {
+  readonly instance?: InstanceMeta;
   readonly reference: string;
   readonly page: string;
   readonly user: CallerMeta;
@@ -160,6 +167,8 @@ export interface PaymentQuote {
 }
 
 export interface PaymentConfirmInput {
+  readonly tenant?: TenantMeta | null;
+  readonly instance?: InstanceMeta;
   readonly reference: string;
   readonly receipt: string;
   readonly amount: number;
@@ -187,6 +196,8 @@ export interface LiveMessage {
 }
 
 export interface LiveRenderInput<S extends JsonObject = JsonObject> {
+  readonly room?: string;
+  readonly instance?: InstanceMeta;
   readonly event: "change" | "message";
   readonly changes?: readonly LiveChange[];
   readonly message?: LiveMessage;
@@ -228,6 +239,7 @@ export interface LiveRenderOutput<S extends JsonObject = JsonObject> {
 }
 
 export interface ProxyTransformInput<S extends JsonObject = JsonObject> {
+  readonly instance?: InstanceMeta;
   readonly event: string;
   readonly data: string;
   readonly index: number;
@@ -246,6 +258,7 @@ export interface ProxyTransformOutput<S extends JsonObject = JsonObject> {
 }
 
 export interface SocketMessageInput<S extends JsonObject = JsonObject> {
+  readonly instance?: InstanceMeta;
   readonly connection: string;
   readonly rooms: readonly string[];
   readonly state?: S;
@@ -255,6 +268,7 @@ export interface SocketMessageInput<S extends JsonObject = JsonObject> {
 }
 
 export interface SocketCloseInput<S extends JsonObject = JsonObject> {
+  readonly instance?: InstanceMeta;
   readonly connection: string;
   readonly rooms: readonly string[];
   readonly state?: S;
@@ -279,4 +293,11 @@ export interface Doc<T = JsonObject> {
   readonly createdAt: string;
   readonly updatedAt: string;
   readonly data: T;
+}
+
+export interface InstanceMeta {
+  readonly id: string;
+  readonly calls: number;
+  readonly startedAt: string;
+  readonly key?: string;
 }

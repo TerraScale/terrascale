@@ -299,3 +299,12 @@ fn match_segments(pattern: &[Segment], path: &str) -> Option<BTreeMap<String, St
         None
     }
 }
+
+pub fn require_user<H: Handler>(next: H) -> impl Fn(Request) -> Result<Response> {
+    move |req: Request| {
+        if req.user.as_ref().is_none_or(|user| user.id.is_empty()) {
+            return Ok(Response::text(401, "unauthorized"));
+        }
+        next.call(req)
+    }
+}

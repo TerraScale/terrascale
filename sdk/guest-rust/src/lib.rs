@@ -1,3 +1,6 @@
+#[cfg(all(target_arch = "wasm32", target_os = "unknown"))]
+compile_error!("TerraScale guests require wasm32-wasip1 for host randomness and logging. Build with --target wasm32-wasip1.");
+
 pub mod clients;
 pub mod directives;
 pub mod error;
@@ -18,12 +21,15 @@ pub use directives::{
     SocketAction, SocketOutput,
 };
 pub use error::{Error, ErrorCode, Result};
+pub use exports::{current_event, EventContext};
 pub use frame::{Format, Frame, ABI_VERSION, HEADER_SIZE, MAX_ERROR_TEXT, MAX_META_BYTES};
-pub use host::{call_raw, current_format, install_panic_hook, HostFn};
-pub use router::{Handler, Middleware, Next, Router};
+pub use host::{call_raw, current_format, current_instance, install_panic_hook, HostFn};
+pub use router::{require_user, Handler, Middleware, Next, Router};
 pub use types::{
-    Cookie, CronEvent, JobEvent, OkReply, PaymentConfirmInput, PaymentConfirmOutput,
+    Cookie, CronEvent, InstanceInfo, JobEvent, OkReply, PaymentConfirmInput, PaymentConfirmOutput,
     PaymentQuoteInput, PaymentQuoteOutput, ProxyInput, QueueEvent, RenderChange, RenderInput,
-    RenderMessage, Request, Response, ResponseMeta, TenantInfo, UploadedFile, UserInfo,
-    WsCloseInput, WsMessageInput,
+    RenderMessage, Request, Response, ResponseMeta, StartEvent, StartInstanceInfo, StopEvent,
+    StopReason, TenantInfo, UploadedFile, UserInfo, WsCloseInput, WsMessageInput,
 };
+pub use clients::services::{sign_in_url, sign_out_url};
+pub use types::escape_html;

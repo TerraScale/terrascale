@@ -40,44 +40,19 @@ function toHostErrorCode(value: unknown): HostErrorCode {
   return "internal";
 }
 
-function toArrayBuffer(bytes: Uint8Array): ArrayBuffer {
-  if (bytes.byteOffset === 0 && bytes.byteLength === bytes.buffer.byteLength && bytes.buffer instanceof ArrayBuffer) {
-    return bytes.buffer;
-  }
-  return bytes.slice().buffer as ArrayBuffer;
-}
-
 export function callHostRaw<T>(
   name: HostFunctionName,
   meta: JsonObject,
   body?: Uint8Array,
 ): Result<HostResponse<T>, HostError> {
-  const fns = Host.getFunctions();
-  const fn = fns[name];
-  if (typeof fn !== "function") {
-    return err(hostError("unavailable", `Host function '${name}' is not declared in plugin.d.ts.`));
+  if (!__hosts.includes(name)) {
+    return err(hostError("unavailable", "Host function " + name + " was not enabled at build time."));
   }
   const encoded = writeFrame(activeWire, meta, body);
   if (!encoded.ok) {
     return encoded;
   }
-  const memIn = Memory.fromBuffer(toArrayBuffer(encoded.data));
-  let respPtr: number;
-  try {
-    respPtr = fn(memIn.offset);
-  } finally {
-    memIn.free();
-  }
-  const memOut = Memory.find(respPtr);
-  if (!memOut) {
-    return err(hostError("internal", `Host function '${name}' returned no memory block.`));
-  }
-  let rawBytes: Uint8Array;
-  try {
-    rawBytes = new Uint8Array(memOut.readBytes());
-  } finally {
-    memOut.free();
-  }
+  const rawBytes = __host(name, encoded.data);
   const decoded = readFrame<JsonObject>(rawBytes);
   if (!decoded.ok) {
     return decoded;
@@ -113,12 +88,12 @@ export function callHost<T>(
   return ok(response.data.result);
 }
 
-export function readInputFrame<M extends JsonObject = JsonObject>(): Result<
+export function readInputFrame<M extends JsonObject = JsonObject>(metadata: "json" | "http" = "json"): Result<
   { readonly format: WireFormat; readonly meta: M; readonly body: Uint8Array },
   HostError
 > {
-  const bytes = new Uint8Array(Host.inputBytes());
-  const decoded = readFrame<M>(bytes);
+  const bytes = __input();
+  const decoded = readFrame<M>(bytes, metadata);
   if (decoded.ok) {
     activeWire = decoded.data.format;
   }
@@ -134,7 +109,7 @@ export function writeOutputFrame(
   if (!encoded.ok) {
     return encoded;
   }
-  Host.outputBytes(toArrayBuffer(encoded.data));
+  __output(encoded.data);
   return ok(undefined);
 }
 

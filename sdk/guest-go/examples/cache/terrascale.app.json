@@ -1,0 +1,33 @@
+{
+  "abi": 2,
+  "name": "cache",
+  "component": "dist/cache.wasm",
+  "wire": "json",
+  "instances": {
+    "mode": "long-lived",
+    "key": "none",
+    "max": 1,
+    "warm": 1,
+    "idleSeconds": 300,
+    "maxAgeSeconds": 3600
+  },
+  "limits": {
+    "memoryMb": 128,
+    "timeoutMs": 30000,
+    "concurrency": 8
+  },
+  "databases": {
+    "main": {
+      "name": "cache",
+      "access": "write"
+    }
+  },
+  "routes": [
+    {
+      "host": "cache.example.app",
+      "path": "/",
+      "tenant": "none",
+      "reserved": ["www"]
+    }
+  ]
+}

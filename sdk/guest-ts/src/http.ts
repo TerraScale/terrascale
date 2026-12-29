@@ -1,3 +1,4 @@
+import { parseJson, stringifyJson } from "./numbers.ts";
 import { isSafeHtml, type SafeHtml } from "./html.ts";
 import { GuestHeaders } from "./polyfills.ts";
 import { err, hostError, ok, type HostError, type Result } from "./result.ts";
@@ -94,6 +95,13 @@ export class GuestRequest {
     return this.cookies[name];
   }
 
+  formValue(name: string): string | null {
+    if (Object.hasOwn(this.fields, name)) return this.fields[name] ?? null;
+    const contentType = this.header("content-type")?.split(";")[0]?.trim().toLowerCase();
+    if (contentType !== "application/x-www-form-urlencoded") return null;
+    return new URLSearchParams(this.text()).get(name);
+  }
+
   private searchParams(): URLSearchParams {
     if (!this.parsedSearch) {
       this.parsedSearch = new URLSearchParams(this.query);
@@ -126,7 +134,7 @@ export class GuestRequest {
       return err(hostError("invalid_request", "Request body is empty."));
     }
     try {
-      return ok(JSON.parse(textDecoder.decode(this.bodyBytes)) as T);
+      return ok(parseJson(textDecoder.decode(this.bodyBytes)) as T);
     } catch {
       return err(hostError("invalid_request", "Request body is not valid JSON."));
     }
@@ -215,7 +223,7 @@ export class GuestResponse {
   }
 
   static json(data: unknown, status = 200, headers?: GuestResponseInit["headers"]): GuestResponse {
-    const res = new GuestResponse(textEncoder.encode(JSON.stringify(data)), { status, headers });
+    const res = new GuestResponse(textEncoder.encode(stringifyJson(data)), { status, headers });
     if (!res.headers.has("content-type")) {
       res.headers.set("content-type", "application/json; charset=utf-8");
     }

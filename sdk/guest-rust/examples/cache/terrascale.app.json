@@ -1,0 +1,6 @@
+{
+  "abi": 2,
+  "name": "cache",
+  "component": "target/wasm32-wasip1/release/cache_app.wasm",
+  "instances": "long-lived"
+}

@@ -27,3 +27,6 @@ export function createAuthClient(): AuthClient {
     },
   };
 }
+
+export const signInUrl = (page = "/"): string => "/_auth/login?page=" + encodeURIComponent(page);
+export const signOutUrl = (page = "/"): string => "/_auth/logout?page=" + encodeURIComponent(page);

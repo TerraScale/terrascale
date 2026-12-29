@@ -1,3 +1,4 @@
+import { parseJson } from "../numbers.ts";
 import { callHostRaw, compactObject } from "../host.ts";
 import { GuestHeaders } from "../polyfills.ts";
 import { err, hostError, ok, type HostError, type Result } from "../result.ts";
@@ -89,7 +90,7 @@ export function createHttpFetchClient(): HttpFetchClient {
         },
         json<T = unknown>() {
           try {
-            return ok(JSON.parse(textDecoder.decode(body)) as T);
+            return ok(parseJson(textDecoder.decode(body)) as T);
           } catch {
             return err(hostError("upstream_failed", "Response body is not valid JSON."));
           }
