@@ -97,7 +97,10 @@ public sealed record SchemaRolloutItem(
     string Database,
     string State,
     IReadOnlyList<string> Changes,
-    string? Error = null);
+    string? Error = null)
+{
+    public bool? Complete { get; init; }
+}
 
 public sealed record SchemaRolloutResult(IReadOnlyList<SchemaRolloutItem> Items);
 

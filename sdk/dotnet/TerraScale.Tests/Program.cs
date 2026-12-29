@@ -46,6 +46,16 @@ using (var dropping = new StandIn(path => path.EndsWith("/warm", StringCompariso
     Check(dropping.Heads.Count == 1, $"a conditional delete arrived {dropping.Heads.Count} times after a lost connection");
 }
 
+const string rollout = """{"items":[{"database":"whole","state":"applied","changes":[],"complete":true},{"database":"part","state":"applied","changes":[],"complete":false},{"database":"unknown","state":"applied","changes":[]}]}""";
+using (var servers = new StandIn(_ => $"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {rollout.Length}\r\n\r\n{rollout}"))
+{
+    using var client = new TerraScaleClient(new Uri($"http://127.0.0.1:{servers.Port}"), "secret");
+    var answered = await client.Tenancy("p").PreviewSchemaRolloutAsync("suite", 1, ["whole", "part", "unknown"]).ConfigureAwait(false);
+    Check(
+        answered is SchemaRolloutResult { Items: [{ Complete: true }, { Complete: false }, { Complete: null }] },
+        "a rollout does not tell a complete database, an incomplete one and a server that does not say apart");
+}
+
 var claims = $$"""{"p":"p","s":"read","exp":{{TimeProvider.System.GetUtcNow().ToUnixTimeSeconds() + 3600}}}""";
 var issued = $"v0.{System.Buffers.Text.Base64Url.EncodeToString(System.Text.Encoding.UTF8.GetBytes(claims))}.";
 string? user = null;
