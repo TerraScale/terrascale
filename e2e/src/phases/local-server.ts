@@ -122,6 +122,27 @@ export async function localServerPhase(_ctx: Context, step: Step): Promise<void>
       ok(!uncertain.ok && uncertain.error.outcomeUnknown === true && uncertain.error.retryable === false, "truncated acknowledgement needs reconciliation");
       equal(sent, 1, "no blind retry");
       ok((await db.collection(tasks).get("restored")).ok, "the interrupted write reached storage");
+      const upserts = (prefix: string, count: number, bytes = 1) => Array.from({ length: count }, (_, i) => ({ op: "Upsert" as const, collection: "tasks", id: `${prefix}${i}`, data: { rev: i, pad: "p".repeat(bytes) } }));
+      const prepare = async (operations: object[]) => {
+        const res = await http.post(`${database}/transactions`, { operations: [], prepare: operations }, { token });
+        return [res.status, field(res.body, "code", "prepare")];
+      };
+      equal(expectJson(await http.post(`${database}/transactions`, { operations: [], prepare: upserts("p", 250) }, { token }), 200, "prepare 250")["code"], undefined, "250 upserts can be prepared");
+      equal(await prepare(upserts("p", 251)), [400, "validation_error"], "more than 250 operations cannot be prepared");
+      equal(await prepare(upserts("p", 200, 11_000)), [413, "payload_too_large"], "more than 2 MiB cannot be prepared");
+      const steps: string[] = [];
+      const counting = createClient({ url, apiKey: token, recoverTransactions: true, fetch: (input, init) => {
+        const body = typeof init?.body === "string" ? init.body : "";
+        steps.push(body.includes('"prepare"') ? "prepare" : body.includes('"commitTicket"') ? "commit" : "direct");
+        return fetch(input, init);
+      } }).db("localdb");
+      for (const [operations, expected] of [[upserts("s", 250), ["prepare", "commit"]], [upserts("m", 251), ["direct"]], [upserts("b", 200, 11_000), ["direct"]]] as const) {
+        steps.length = 0;
+        const result = await counting.runTransaction({ operations });
+        ok(result.ok && result.data.results.length === operations.length, "the SDK saves small and large upserts");
+        equal(steps, [...expected], `${operations.length} upserts are sent in the right number of requests`);
+      }
+      expectStatus(await http.post(`${database}/transactions`, { operations: [...upserts("s", 250), ...upserts("m", 251), ...upserts("b", 200)].map(({ id }) => ({ op: "Delete", collection: "tasks", id })) }, { token }), 200, "remove them again");
       for (const fault of ["before", "lost", "newer"]) {
         let attempts = 0;
         let committed: unknown;

@@ -42,6 +42,23 @@ import type { DatabaseDetails, HydrateDatabaseResponse, IndexInfo } from './type
 
 export const MAX_BULK_COLLECTIONS = 100;
 
+const MAX_PREPARED_OPERATIONS = 250;
+
+const MAX_PREPARED_BYTES = 2 * 1024 * 1024;
+
+const prepareBody = (request: TransactionRequest) => ({ ...request, operations: [], prepare: request.operations });
+
+function canPrepare(request: TransactionRequest): boolean {
+  if (request.operations.length === 0 || request.operations.length > MAX_PREPARED_OPERATIONS) {
+    return false;
+  }
+  try {
+    return new TextEncoder().encode(JSON.stringify(prepareBody(request))).byteLength <= MAX_PREPARED_BYTES;
+  } catch {
+    return true;
+  }
+}
+
 export interface DownloadedBackup extends DownloadedObject {
   readonly backupId: string;
   readonly sha256: string | null;
@@ -310,7 +327,7 @@ export class DatabaseClient {
 
   async runTransaction(request: TransactionRequest, options?: RequestOptions): Promise<SdkResult<TransactionResponse>> {
     const limits = this.#transport.transactionLimits(options);
-    if (limits && request.operations.length > 0 && request.operations.every(op => op.op === 'Upsert' && op.id !== undefined)) {
+    if (limits && canPrepare(request) && request.operations.every(op => op.op === 'Upsert' && op.id !== undefined)) {
       return confirmTransaction(request, await this.#recoverableTransaction(request, limits, options));
     }
     const result = await this.#transport.json<TransactionResponse>({
@@ -332,7 +349,7 @@ export class DatabaseClient {
     const path = this.#transactionsPath;
     const prepared = await this.#transport.json<{ commitTicket: string }>({
       method: 'POST', path, idempotent: true, options,
-      json: { ...request, operations: [], prepare: request.operations },
+      json: prepareBody(request),
     });
     if (!prepared.ok) return prepared;
     const commitTicket = prepared.data?.commitTicket;

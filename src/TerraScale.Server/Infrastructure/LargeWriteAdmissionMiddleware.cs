@@ -90,7 +90,7 @@ internal sealed class LargeBodyStream(Stream inner, LargeWriteAdmission admissio
 
         while (_large && _reserved < (_read + LargeWriteAdmission.ChunkBytes - 1) / LargeWriteAdmission.ChunkBytes * ReservedPerChunk)
         {
-            if (!await admission.TryReserveAsync(_reserved, ReservedPerChunk, cancellationToken))
+            if (!await admission.TryReserveAsync(this, ReservedPerChunk, cancellationToken))
             {
                 Refusal = LargeWrites.Busy(new LargeWriteBusy("Too many large writes are being received by this server right now."));
                 throw new BadHttpRequestException("The large request body was refused.");
@@ -139,8 +139,12 @@ internal sealed class LargeBodyStream(Stream inner, LargeWriteAdmission admissio
 
     protected override void Dispose(bool disposing)
     {
-        admission.Release(_reserved);
-        _reserved = 0;
+        if (_large)
+        {
+            admission.Release(this, _reserved);
+            _large = false;
+        }
+
         base.Dispose(disposing);
     }
 }

@@ -38,10 +38,12 @@ public static class LargeWrites
 
     internal static void MarkLargeBody(HttpContext context) => context.Items[LargeBody] = true;
 
+    internal static bool HasLargeBody(HttpContext context) => context.Items.ContainsKey(LargeBody);
+
     public static bool IsLimited(HttpContext context, int operations)
     {
         ArgumentNullException.ThrowIfNull(context);
-        return operations > DocumentEngine.InternalBatchOperations || context.Items.ContainsKey(LargeBody);
+        return operations > DocumentEngine.InternalBatchOperations || HasLargeBody(context);
     }
 
     public static IResult Busy(LargeWriteBusy busy) => new BusyResult(busy.Reason);
@@ -92,12 +94,13 @@ public sealed class LargeWriteAdmission(TimeProvider timeProvider)
     private const long MaxBudgetBytes = 1024L * 1024 * 1024;
 
     private readonly Lock _gate = new();
+    private readonly LinkedList<object> _bodies = [];
     private long _inUse;
     private TaskCompletionSource _released = new(TaskCreationOptions.RunContinuationsAsynchronously);
 
     public long BudgetBytes { get; } = Math.Clamp(GC.GetGCMemoryInfo().TotalAvailableMemoryBytes / 4, ChunkBytes * (long)MemoryFactor, MaxBudgetBytes);
 
-    internal async ValueTask<bool> TryReserveAsync(long own, long bytes, CancellationToken cancellationToken)
+    internal async ValueTask<bool> TryReserveAsync(object body, long bytes, CancellationToken cancellationToken)
     {
         var deadline = timeProvider.GetTimestamp() + (long)(MaxWait.TotalSeconds * timeProvider.TimestampFrequency);
         while (true)
@@ -105,7 +108,12 @@ public sealed class LargeWriteAdmission(TimeProvider timeProvider)
             Task released;
             lock (_gate)
             {
-                if (_inUse == own || _inUse + bytes <= BudgetBytes)
+                if (_bodies.Find(body) is not { } place)
+                {
+                    place = _bodies.AddLast(body);
+                }
+
+                if (place.Previous is null || _inUse + bytes <= BudgetBytes)
                 {
                     _inUse += bytes;
                     return true;
@@ -131,16 +139,12 @@ public sealed class LargeWriteAdmission(TimeProvider timeProvider)
         }
     }
 
-    public void Release(long bytes)
+    public void Release(object body, long bytes)
     {
-        if (bytes <= 0)
-        {
-            return;
-        }
-
         TaskCompletionSource released;
         lock (_gate)
         {
+            _ = _bodies.Remove(body);
             _inUse = Math.Max(0, _inUse - bytes);
             released = _released;
             _released = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);

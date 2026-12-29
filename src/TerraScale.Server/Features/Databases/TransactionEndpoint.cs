@@ -1,3 +1,4 @@
+using System.Globalization;
 using TerraScale.Endpoints;
 using TerraScale.Engine;
 using TerraScale.Engine.Query;
@@ -41,9 +42,14 @@ public sealed class TransactionEndpoint(DatabaseAccess dbAccess, DocumentEngine 
             return RequestAuth.ErrorResult(400, "validation_error", "Transaction tickets require an API key and empty operations.");
         }
 
+        if (LargeWrites.HasLargeBody(HttpContext))
+        {
+            return RequestAuth.ErrorResult(StatusCodes.Status413PayloadTooLarge, "payload_too_large", $"The request body is {HttpContext.Request.ContentLength?.ToString(CultureInfo.InvariantCulture) ?? $"more than {RequestBodyLimits.GlobalBytes}"} bytes; this endpoint accepts at most {RequestBodyLimits.GlobalBytes} bytes.");
+        }
+
         if (request.Prepare is { } operations)
         {
-            if (request.CommitTicket.HasValue || operations.Count is 0 or > DocumentEngine.MaxTransactionOperations
+            if (request.CommitTicket.HasValue || operations.Count is 0 or > DocumentEngine.InternalBatchOperations
                 || operations.Any(static op => op is not { Op: TransactionOpKind.Upsert, Id: not null, Data: not null, IfExists: false }))
             {
                 return RequestAuth.ErrorResult(400, "validation_error", "Only upserts with explicit ids can be prepared.");
