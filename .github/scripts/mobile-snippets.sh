@@ -9,10 +9,11 @@ vector=$models/VectorSearchSnippets.cs
 realtime=$models/RealtimeSnippets.cs
 install=$models/SourceInstallSnippets.cs
 aggregate=$models/AggregateSdkSnippets.cs
+queues=$models/QueuesSnippets.Sdk.cs
 
 snippet() {
-  awk -v opening="$2" '
-    !inside && index($0, opening) { inside = 1; next }
+  awk -v opening="$2" -v nth="${3:-1}" '
+    !inside && index($0, opening) && ++seen == nth { inside = 1; next }
     inside && /^[[:space:]]*"""/ { found = 1; exit }
     inside {
       if (!indent && match($0, /[^ ]/)) indent = RSTART
@@ -20,6 +21,19 @@ snippet() {
     }
     END { exit !found }
   ' "$1" || { echo "mobile-snippets: no closed snippet after $2 in $1" >&2; exit 1; }
+}
+
+queue_file() {
+  local produce consume
+  produce="$(snippet "$queues" "new(\"$name\", \"$name\", \"\"\"" 1)"
+  consume="$(snippet "$queues" "new(\"$name\", \"$name\", \"\"\"" 2)"
+  [[ $name != Kotlin ]] || printf 'package docs\n\n'
+  grep -hE '^import ' <<< "$produce"$'\n'"$consume" | sort -u
+  sed '/^import /d; /^\(val\|final\|let\) client = /,$d' <<< "$produce"
+  printf '%s\n' "$queue_helpers"
+  sed -n '/^\(val\|final\|let\) client = /,$p' <<< "$produce"
+  sed '/^import /d' <<< "$consume"
+  printf '}\n'
 }
 
 case "$language" in
@@ -33,6 +47,12 @@ private let tickets = try! TerraScaleClient(url: "http://127.0.0.1:1").db("main"
 
 private func render(_ items: [StoredDocument<[String: JSONValue]>]) {}
 '
+    queue_helpers='
+private func fetchSessionTokenFromYourBackend() async throws -> String { "" }
+
+private func sendEmailOnce(id: String, body: JSONValue) async throws {}
+
+func queueExamples(projectId: String) async throws {'
     ;;
   kotlin)
     name=Kotlin
@@ -50,6 +70,12 @@ private val tickets = TerraScaleClient(url = "http://127.0.0.1:1").db("main").co
 
 private fun render(items: List<StoredDocument<JsonObject>>) = check(items.size >= 0)
 '
+    queue_helpers='
+private suspend fun fetchSessionTokenFromYourBackend(): String = ""
+
+private suspend fun sendEmailOnce(id: String, job: EmailJob) = check(id.isNotEmpty() && job.to.isNotEmpty())
+
+suspend fun queueExamples(projectId: String) {'
     ;;
   dart)
     name=Dart
@@ -63,6 +89,12 @@ void render(List<StoredDocument<JsonMap>> items) {}
 
 void showError(Object error) {}
 "
+    queue_helpers="
+Future<String> fetchSessionTokenFromYourBackend() async => '';
+
+Future<void> sendEmailOnce(String id, Object? body) async {}
+
+Future<void> queueExamples(String projectId) async {"
     ;;
   *)
     echo "usage: .github/scripts/mobile-snippets.sh swift|kotlin|dart" >&2
@@ -70,7 +102,7 @@ void showError(Object error) {}
     ;;
 esac
 
-unknown="$(grep -rlE "\"$name\", \"$name\"" src/TerraScale.Docs --include='*.cs' --include='*.razor' | grep -vxF -e "$vector" -e "$realtime" -e "$install" -e "$aggregate" || true)"
+unknown="$(grep -rlE "\"$name\", \"$name\"" src/TerraScale.Docs --include='*.cs' --include='*.razor' | grep -vxF -e "$vector" -e "$realtime" -e "$install" -e "$aggregate" -e "$queues" || true)"
 if [[ -n "$unknown" ]]; then
   echo "mobile-snippets: $unknown has $name snippets that are not compiled; add the file here and to the paths of mobile-sdks.yml" >&2
   exit 1
@@ -83,4 +115,5 @@ snippet "$aggregate" "const string $name = \"\"\"" > "$out/Aggregate.$extension"
   printf '%s\n' "$context"
   snippet "$realtime" "new(\"$name\", \"$name\", \"\"\""
 } > "$out/Realtime.$extension"
+queue_file > "$out/Queues.$extension"
 wc -l "$out"/*
