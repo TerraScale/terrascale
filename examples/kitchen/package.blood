@@ -1,0 +1,1 @@
+Package { name: "kitchen", ffi: Ffi { symbols: ["*"], common: Link { ld_flags: ["--allow-undefined"] } } }

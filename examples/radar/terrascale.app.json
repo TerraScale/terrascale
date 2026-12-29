@@ -1,0 +1,11 @@
+{
+  "abi": 2,
+  "name": "radar",
+  "component": "dist/app.wasm",
+  "wire": "json",
+  "instances": {"mode":"long-lived","max":16,"warm":2},
+  "limits": {"memoryMb":64,"timeoutMs":30000,"concurrency":16},
+  "databases": {"main":{"name":"radar","access":"write"}},
+  "fetch": {"allow":["earthquake.usgs.gov"]},
+  "crons": [{"name":"refresh","schedule":"17 3 * * *","timezone":"UTC","export":"on_cron"}]
+}

@@ -1,0 +1,66 @@
+<section>
+    <header>
+        <h2>@Data.Name.Value</h2>
+        <span class="@(Data.Online.Value ? "online" : "offline")">@Data.Region.Value</span>
+        <small>@Data.Arrival.Value</small>
+    </header>
+    <div class="paper" @ref="paper" @onpointermove="Move" @onpointerup="End" @onpointercancel="Cancel">
+        <i class="@Data.Pulse.Value" style="@Data.Duration.Value"></i>
+        @foreach (var n in Data.Notes) {
+            <div class="@("note c" + n.Color.Value)" style="@n.Style" @key="n.Index">
+                <button disabled="@(!Data.Online.Value)" class="grab" title="Drag or move with arrow keys" aria-label="Move note" @onpointerdown="(DomEvent e) => Start(e,n)" @onkeydown="(DomEvent e) => Key(e,n)">⠿</button>
+                <button disabled="@(!Data.Online.Value)" class="color" title="Change colour" aria-label="Change colour" @onclick="() => Paint(n)">◐</button>
+                <textarea disabled="@(!Data.Online.Value)" rows="2" aria-label="Edit note" placeholder="Write a note…" maxlength="60" value="@n.Text.Value" @oninput="(DomEvent e) => Edit(e,n)"></textarea>
+            </div>
+        }
+    </div>
+    <label>Shared slider<input disabled="@(!Data.Online.Value)" aria-label="Shared slider" type="range" min="0" max="100" value="@Data.Level.Value" @oninput="(DomEvent e) => Slide(e)" /><b>@(Data.Level.Value)%</b></label>
+    <output role="alert">@Data.Error.Value</output>
+</section>
+@code {
+    public Pane Data { get; set; } = null!;
+    private Note? moving;
+    private double x,y;
+    private int sx,sy;
+    private void Start(DomEvent e,Note n)
+    {
+        moving = n;
+        sx = n.X.Value;
+        sy = n.Y.Value;
+        x = e.ClientX;
+        y = e.ClientY;
+        paper.SetPointerCapture(e.PointerId);
+    }
+    private void Move(DomEvent e)
+    {
+        if (moving == null) return;
+        var rect = paper.GetRect();
+        moving.X.Value = Math.Clamp(sx+(int)((e.ClientX-x)*100/(rect.Width*0.54)),0,100);
+        moving.Y.Value = Math.Clamp(sy+(int)((e.ClientY-y)*100/(rect.Height*0.56)),0,100);
+        Data.Save(moving);
+    }
+    private void End(DomEvent e)
+    {
+        if (moving != null) Data.Save(moving);
+        moving = null;
+    }
+    private void Cancel(DomEvent e)
+    {
+        if (moving != null) { moving.X.Value=sx; moving.Y.Value=sy; Data.Save(moving); }
+        moving = null;
+    }
+    private void Key(DomEvent e,Note n)
+    {
+        if (!e.Key.StartsWith("Arrow")) return;
+        n.X.Value = Math.Clamp(n.X.Value+(e.Key=="ArrowRight"?5:e.Key=="ArrowLeft"?-5:0),0,100);
+        n.Y.Value = Math.Clamp(n.Y.Value+(e.Key=="ArrowDown"?5:e.Key=="ArrowUp"?-5:0),0,100);
+        Data.Save(n);
+    }
+    private void Paint(Note n) { n.Color.Value=(n.Color.Value+1)%4; Data.Save(n); }
+    private void Edit(DomEvent e,Note n) { n.Text.Value=e.Value.Replace('\n',' '); Data.Save(n); }
+    private void Slide(DomEvent e)
+    {
+        Program.ManualSlider();
+        Data.SaveSlider(int.Parse(e.Value));
+    }
+}

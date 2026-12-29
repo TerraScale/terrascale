@@ -1,0 +1,14 @@
+import {open} from "./browser/Atlas.mjs"
+const platform = {
+  request: (url, body) => fetch(url, body ? {method:"POST",body,signal:AbortSignal.timeout(10000)} : {}),
+  header: (r, name) => r.headers.get(name) ?? "",
+  status: r => r.status,
+  text: r => r.text(),
+  reader: r => r.body.pipeThrough(new TextDecoderStream()).getReader(),
+  read: async stream => (await stream.read()).value ?? "",
+  now: () => performance.now(),
+  uuid: () => crypto.randomUUID(),
+}
+const config = await (await fetch("/atlas/hosts.json")).json()
+const app = await open({modules:{platform}})
+app.start(config.regional,config.closest || location.origin)

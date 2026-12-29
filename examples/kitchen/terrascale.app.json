@@ -1,0 +1,7 @@
+{
+ "abi":2,"name":"kitchen","component":"dist/app.wasm","instances":"long-lived",
+ "routes":[{"host":"demo.terrascale.tech","path":"/kitchen","tenant":"none"}],
+ "databases":{"main":{"name":"kitchen","access":"write"}},
+ "queues":[{"name":"bell","database":"main","export":"on_queue_message","maxAttempts":4,"concurrency":3}],
+ "crons":[{"name":"dawn","schedule":"* * * * *","timezone":"UTC","export":"on_cron"}]
+}

@@ -1,0 +1,9 @@
+{
+  "abi": 2, "name": "regions", "component": "dist/regions.wasm",
+  "wire": "json", "instances": "long-lived",
+  "limits": {"memoryMb":128,"timeoutMs":30000,"concurrency":16},
+  "assets": {"directory":"public","path":"/atlas"},
+  "fetch":{"allow":["terrascale.tech"]},
+  "databases":{"main":{"name":"regions","access":"write"}},
+  "crons":[{"name":"prune","schedule":"* * * * *","timezone":"UTC","export":"on_cron"}]
+}

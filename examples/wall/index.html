@@ -1,0 +1,347 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<link rel="icon" href="data:,">
+<title>Pixel wall · TerraScale</title>
+<style>
+:root{color-scheme:light dark;--bg:light-dark(#f5f5f4,#090a0c);--ink:light-dark(#121418,#f5f6f8);--muted:light-dark(#565d6a,#98a0ad);--line:light-dark(#12141822,#f5f6f832);--blue:light-dark(#2158e8,#4a7dff);font:15px Geist,system-ui,sans-serif;color:var(--ink);background:var(--bg);accent-color:var(--blue)}
+*{box-sizing:border-box}
+body{margin:0}
+header,nav,section,footer,.row{display:flex;align-items:center;gap:16px;flex-wrap:wrap}
+header{padding:10px 4%;border-bottom:1px solid var(--line);font-size:14px}
+a{color:inherit;text-decoration:none}a:hover{text-decoration:underline}
+strong,h1{font-weight:600}
+nav,.push{margin-left:auto}
+main{width:min(94%,1040px, max(680px, (100dvh - 280px)*1.6));margin:clamp(16px,3vh,36px) auto}
+h1{font-size:clamp(26px,4vw,38px);letter-spacing:-.045em;margin:0}
+p{margin:4px 0 16px;color:var(--muted)}
+small,footer,output,#metrics{font-size:13px;color:var(--muted);font-variant-numeric:tabular-nums}
+button{border:1px solid var(--line);font:inherit;color:inherit;background:none;border-radius:6px;min-width:36px;height:36px;cursor:pointer}
+button:hover{border-color:var(--ink)}
+:focus-visible{outline:2px solid var(--blue);outline-offset:2px}
+#palette{display:grid;grid-template-columns:repeat(16,1fr);gap:6px;flex:1}
+#palette button{min-width:0;border:1px solid #0002}
+#palette button[aria-pressed=true]{outline:2px solid var(--ink);outline-offset:2px}
+#view{margin:14px 0;overflow:auto;border:1px solid var(--line);border-radius:8px;background:#fff;aspect-ratio:1.6;position:relative}
+#paper{position:relative}
+canvas{display:block;width:100%;image-rendering:pixelated;touch-action:none;cursor:crosshair}
+#paper.grid:after{content:"";position:absolute;inset:0;pointer-events:none;background:linear-gradient(#152b5020 1px,transparent 1px),linear-gradient(90deg,#152b5020 1px,transparent 1px);background-size:calc(100% / 128) calc(100% / 80)}
+#view:focus-within{outline:2px solid var(--blue)}
+#markers{position:absolute;inset:0;pointer-events:none;overflow:hidden}
+i{position:absolute;width:calc(100% / 128);aspect-ratio:1;outline:2px solid #121418;box-shadow:0 0 0 3px white}
+i.remote{width:14px;height:18px;outline:none;box-shadow:none;background:transparent;filter:drop-shadow(0 1px 1px #0007)}
+i.remote:before{content:"";display:block;background:var(--paint);clip-path:polygon(0 0,100% 65%,56% 68%,32% 100%);width:100%;height:100%}
+i span{position:absolute;top:90%;left:65%;background:var(--paint);color:var(--text);border-radius:4px;font:13px system-ui;padding:3px 6px;white-space:nowrap}
+input{min-width:60px;flex:1}
+footer{margin-top:14px;justify-content:space-between}
+#notice{color:light-dark(#b45309,#fbbf24)}
+#live{color:var(--blue)}
+#metrics{display:flex;gap:14px;flex-wrap:wrap}
+@media(max-width:760px){
+header{gap:8px}nav{width:100%;gap:20px}nav a{padding:10px 0}
+#palette{grid-template-columns:repeat(8,1fr);flex-basis:100%}
+button{height:44px;min-width:44px}
+.row,section,footer{gap:8px}
+#metrics{width:100%;margin:4px 0}
+#view{aspect-ratio:1.6}
+#paper{min-width:100%}
+input{height:44px}
+}
+</style>
+<header><a href="/"><strong>TerraScale</strong></a> / Pixel wall <small>Go · <span id="size"></span></small><nav><a href="/regions">Regions</a><a href="/wall" aria-current="page">Wall</a><a href="/radar">Radar</a><a href="/kitchen">Kitchen</a></nav></header>
+<main>
+<section><svg width="40" height="40" viewBox="0 0 10 10" aria-hidden="true" shape-rendering="crispEdges"><path fill="#2158e8" d="M3 0h4v2h1v1h2v4H8v1H7v2H3V8H2V7H0V3h2V2h1z"/><path fill="#38bdf8" d="M2 2h6v6H2z"/><path fill="white" d="M3 3h1v2H3zm3 0h1v2H6zM3 6h4v1H3z"/></svg><h1>Pixel wall</h1>
+<div id="metrics" class="push"><span id="people">Connecting…</span><span id="rate"></span><span id="echo">Stroke echo —</span></div></section>
+<p>Drag to paint together, then rewind to see how the wall changed.</p>
+<div class="row"><div id="palette" role="group" aria-label="Paint colour"></div><button id="pan" aria-pressed="false">Pan</button><button id="less" aria-label="Zoom out">−</button><output id="scale">1×</output><button id="more" aria-label="Zoom in">+</button><small id="notice" role="status"></small></div>
+<div id="view"><div id="paper"><canvas id="wall" width="128" height="80" tabindex="0" aria-label="Pixel wall. Move with arrows and paint with space."></canvas><div id="markers"></div></div></div>
+<section><label id="stamp" for="time"></label><input id="time" type="range" min="-600" max="0" value="0"><button id="play">Play</button><button id="live">Live</button></section>
+<footer><span id="name"></span><span>Arrow keys to move · Space to paint</span><span>96 cells per second</span></footer>
+</main>
+<script>
+const $=id=>document.getElementById(id)
+const root=location.pathname.startsWith('/wall')?'/wall':''
+const canvas=$('wall'),ctx=canvas.getContext('2d'),slider=$('time'),view=$('view')
+const colors='ffffff d1dae6 748297 172339 2158e8 38bdf8 0d9488 35d597 98d044 f5e450 f79838 e64343 f185b8 8854cb 84482c e8b48e'.split(' ').map(c=>'#'+c)
+const names='White Mist Slate Ink Cobalt Sky Teal Mint Lime Yellow Orange Red Pink Violet Umber Sand'.split(' ')
+const animals='Otter Finch Badger Gecko Puffin Moth Panda Wren Fox Lynx Seal Hare Owl Yak Cat Koala'.split(' ')
+const animal=id=>animals[parseInt(id[0],16)]+' '+id.slice(1,5)
+const visitors=new Map(),waiting=new Map(),events=new Map(),base=new Uint8Array(10240),keys=Array(10240).fill('')
+let socket,me,offset=0,selected=4,pos=5184,zoom=1,pan=false,drag=null,seq=0,lastMove=0,since=0,busy=false,online=false,warning
+const now=()=>Date.now()+offset
+const at=s=>Number(s.K.slice(0,13))
+$('size').textContent=Math.round(Number('WASMSIZE')/1000)+' KB'
+function warn(s){
+ clearTimeout(warning)
+ $('notice').textContent=s
+ warning=setTimeout(()=>$('notice').textContent='',4000)
+}
+function select(i){
+ selected=i
+ Array.from($('palette').children).forEach((b,j)=>b.setAttribute('aria-pressed',j===i))
+}
+colors.forEach((c,i)=>{
+ const b=document.createElement('button')
+ b.title=names[i]
+ b.setAttribute('aria-label',names[i])
+ b.style.background=c
+ b.onclick=()=>select(i)
+ $('palette').append(b)
+})
+select(4)
+function changeZoom(z){
+ const x=(view.scrollLeft+view.clientWidth/2)/canvas.clientWidth,y=(view.scrollTop+view.clientHeight/2)/canvas.clientHeight
+ zoom=Math.min(6,Math.max(1,z))
+ $('paper').style.width=zoom*100+'%'
+ $('paper').classList.toggle('grid',zoom>1)
+ $('scale').textContent=zoom+'×'
+ view.scrollTo(x*canvas.clientWidth-view.clientWidth/2,y*canvas.clientHeight-view.clientHeight/2)
+}
+$('less').onclick=()=>changeZoom(zoom-1)
+$('more').onclick=()=>changeZoom(zoom+1)
+$('pan').onclick=()=>{
+ pan=!pan
+ $('pan').setAttribute('aria-pressed',pan)
+ $('pan').textContent=pan?'Paint':'Pan'
+ canvas.style.cursor=pan?'grab':'crosshair'
+}
+function mark(p,name,c,age){
+ const i=document.createElement('i')
+ i.style.left=p%128/128*100+'%'
+ i.style.top=Math.floor(p/128)/80*100+'%'
+ if(name){
+  i.className='remote'
+  i.style.setProperty('--paint',colors[c])
+  i.style.setProperty('--text',[2,3,4,6,11,13,14].includes(c)?'white':'#121418')
+  i.style.opacity=matchMedia('(prefers-reduced-motion: reduce)').matches?1:Math.min(1,(5000-age)/1500)
+  const span=document.createElement('span')
+  span.textContent=name
+  if(p%128>95)span.style.left='-90px'
+  if(p>=128*66)span.style.top='-24px'
+  i.append(span)
+ }
+ $('markers').append(i)
+}
+let scheduled=false,preview=null,scene=false,playing=0
+function render(){
+ if(scheduled)return
+ scheduled=true
+ requestAnimationFrame(()=>{
+ scheduled=false
+ const t=now()+Number(slider.value)*1000
+ const pixels=(!since&&preview?preview:base).slice()
+ if(scene&&slider.value!=='0'&&t<Number(scene)){
+  const reveal=Math.max(0,Math.min(1,1+(t-Number(scene))/170000))
+  for(let y=0;y<80;y++)for(let x=0;x<128;x++){
+   const p=128*y+x
+   if(!keys[p]&&((y-6)*88+(y%2?110-x:x-17))>reveal*5900)pixels[p]=0
+  }
+ }
+ for(const s of [...events.values()].sort((a,b)=>a.K<b.K?-1:1)){
+  if(slider.value==='0'||at(s)<=t)for(const p of s.P)if(s.K>keys[p])pixels[p]=s.C
+ }
+ if(drag?.points)for(const p of drag.points)pixels[p]=selected
+ ctx.fillStyle=colors[0]
+ ctx.fillRect(0,0,128,80)
+ pixels.forEach((c,p)=>{if(c){ctx.fillStyle=colors[c];ctx.fillRect(p%128,p>>7,1,1)}})
+ $('markers').replaceChildren()
+ if(slider.value==='0'){
+  for(const [id,v] of visitors)if(id!==me&&v.x>=0&&Date.now()-v.moved<5000)mark(v.x,animal(id),v.c,Date.now()-v.moved)
+  if(canvas.matches(':focus-visible'))mark(pos)
+ }
+ $('stamp').textContent=new Date(t).toLocaleTimeString([],{hour12:false})
+ slider.setAttribute('aria-valuetext',$('stamp').textContent)
+ if(!fading&&!playing&&[...visitors.values()].some(v=>v.x>=0&&Date.now()-v.moved<5000)){fading=true;setTimeout(fade,120)}
+ })
+}
+let fading=false
+function fade(){
+ fading=false;render()
+}
+function stop(){
+ clearInterval(playing)
+ playing=0
+ $('play').textContent='Play'
+ render()
+}
+slider.oninput=stop
+$('live').onclick=()=>{slider.value=0;stop()}
+$('play').onclick=()=>{
+ if(playing)return stop()
+ if(slider.value==='0')slider.value=-600
+ const start=performance.now(),from=Number(slider.value)
+ $('play').textContent='Pause'
+ playing=setInterval(()=>{
+  slider.value=Math.min(0,from+(performance.now()-start)*.06)
+  if(slider.value==='0')stop()
+  render()
+ },50)
+ render()
+}
+function send(data){
+ if(socket.readyState!==1)return false
+ socket.send(JSON.stringify(data))
+ return true
+}
+function strokeID(){
+ const alphabet='0123456789ABCDEFGHJKMNPQRSTVWXYZ'
+ let ms=now(),id=''
+ for(let i=0;i<10;i++){id=alphabet[ms%32]+id;ms=Math.floor(ms/32)}
+ for(const n of crypto.getRandomValues(new Uint8Array(16)))id+=alphabet[n%32]
+ return id
+}
+function flush(){
+ if(!me)return
+ const t=performance.now()
+ for(const q of waiting.values()){
+  if(t-q.last<4500)continue
+  if(send(q.data)){q.last=t;break}
+ }
+}
+function stroke(points){
+ if(!online||!me)return warn('Still syncing. Try again shortly.')
+ if(slider.value!=='0')return warn('Return to live to paint.')
+ if(points.length>96)return warn('Keep each stroke to 96 cells or fewer.')
+ if(waiting.size>=32)return warn('Waiting for the room. Try again shortly.')
+ const data={C:selected,P:points,N:++seq,ID:strokeID()},t=performance.now()
+ waiting.set(data.ID,{data,start:t,last:t})
+ send(data)
+}
+function cursor(){
+ if(Date.now()-lastMove<125)return
+ send({X:pos,C:selected})
+ lastMove=Date.now()
+}
+function cell(e){
+ const b=canvas.getBoundingClientRect()
+ return Math.max(0,Math.min(127,Math.floor((e.clientX-b.left)*128/b.width)))+128*Math.max(0,Math.min(79,Math.floor((e.clientY-b.top)*80/b.height)))
+}
+canvas.onpointerdown=e=>{
+ if(drag||e.button!==0)return
+ canvas.setPointerCapture(e.pointerId)
+ pos=cell(e)
+ drag={id:e.pointerId,x:e.clientX+view.scrollLeft,y:e.clientY+view.scrollTop,points:pan?null:new Set([pos])}
+ render()
+}
+canvas.onpointermove=e=>{
+ if(drag&&drag.id!==e.pointerId)return
+ if(drag&&!drag.points)return view.scrollTo(drag.x-e.clientX,drag.y-e.clientY)
+ const next=cell(e)
+ if(drag){
+  const dx=next%128-pos%128,dy=(next>>7)-(pos>>7),steps=Math.max(Math.abs(dx),Math.abs(dy))
+  for(let i=1;i<=steps&&drag.points.size<=96;i++)drag.points.add(pos+Math.round(dx*i/steps)+128*Math.round(dy*i/steps))
+  render()
+ }
+ pos=next
+ cursor()
+}
+canvas.onpointerup=e=>{
+ if(drag?.id!==e.pointerId)return
+ canvas.onpointermove(e)
+ if(drag.points)stroke([...drag.points])
+ drag=null
+ render()
+}
+canvas.onpointercancel=()=>{drag=null;render()}
+canvas.onfocus=canvas.onblur=render
+canvas.onkeydown=e=>{
+ let x=pos%128,y=pos>>7
+ switch(e.key){
+ case 'ArrowUp':y--;break
+ case 'ArrowDown':y++;break
+ case 'ArrowLeft':x--;break
+ case 'ArrowRight':x++;break
+ case ' ':stroke([pos]);break
+ default:return
+ }
+ e.preventDefault()
+ pos=Math.max(0,Math.min(79,y))*128+Math.max(0,Math.min(127,x))
+ const a=canvas.clientWidth/128
+ if((pos%128)*a<view.scrollLeft||(pos%128+1)*a>view.scrollLeft+view.clientWidth)view.scrollLeft=(pos%128)*a-view.clientWidth/2
+ if((pos>>7)*a<view.scrollTop||((pos>>7)+1)*a>view.scrollTop+view.clientHeight)view.scrollTop=(pos>>7)*a-view.clientHeight/2
+ cursor();render()
+}
+async function read(path){
+ const r=await fetch(root+path,{cache:'no-store'})
+ if(!r.ok)throw Error()
+ return r.json()
+}
+async function sync(){
+ if(busy)return
+ busy=true
+ try{
+ let cursor='',start
+ if(!since){
+  const b=await read('/base')
+  scene=b.scene
+  base.set(Uint8Array.from(atob(b.colors),v=>v.charCodeAt(0)))
+ }
+ do{
+  const p=await read('/history?cursor='+encodeURIComponent(cursor)+(since?'&from='+(since-30000):''))
+  start??=p.now
+  for(const s of p.items)events.set(s.K,s)
+  cursor=p.next
+ }while(cursor)
+ since=start
+ online=true
+ render()
+ }catch{warn('History unavailable. Retrying…')}
+ finally{busy=false}
+}
+function connect(){
+ socket=new WebSocket((location.protocol==='https:'?'wss://':'ws://')+location.host+root+'/paint')
+ socket.onopen=()=>{send({N:-1,X:pos,C:selected});sync()}
+ socket.onmessage=e=>{
+  const m=JSON.parse(e.data)
+  if(m.error){waiting.delete(m.key);return warn(m.error)}
+  if(m.retry)return warn('Saving delayed. Retrying…')
+  if(m.you){
+   preview=Uint8Array.from(atob(m.preview),v=>v.charCodeAt(0));render()
+   me=m.you;offset=m.now-Date.now();flush()
+   $('name').textContent='Painting as '+animal(me)
+   return
+  }
+  if(m.left)visitors.delete(m.left)
+  if(m.id){
+   const last=visitors.get(m.id),seen=Date.now()
+   visitors.set(m.id,m.x===-1&&last?{...last,seen}:{seen,moved:seen,x:m.x??m.stroke.P.at(-1),c:m.c??m.stroke.C})
+  }
+  if(m.stroke){
+   events.set(m.stroke.K,m.stroke)
+   if(m.id===me&&waiting.has(m.key)){
+    $('echo').textContent='Stroke echo '+Math.round(performance.now()-waiting.get(m.key).start)+' ms'
+    waiting.delete(m.key)
+   }
+  }
+  render()
+ }
+ socket.onclose=()=>{
+  me=null;online=false;visitors.clear()
+  if(waiting.size)warn('Connection lost. Checking saved strokes…')
+  for(const q of waiting.values())q.last=-Infinity
+  setTimeout(connect,1200+Math.random()*1500)
+ }
+}
+setInterval(()=>{
+ const t=now()
+ let rate=0
+ for(const [k,s] of events){
+  if(at(s)>t-1000)rate++
+  if(at(s)<t-600000){
+   for(const p of s.P)if(k>keys[p]){base[p]=s.C;keys[p]=k}
+   events.delete(k)
+  }
+ }
+ for(const [id,v] of visitors)if(Date.now()-v.seen>15000)visitors.delete(id)
+ $('people').textContent=me?(online?visitors.size+' here now':'Syncing…'):'Connecting…'
+ $('rate').textContent=me?rate+(rate===1?' stroke/s':' strokes/s'):''
+ flush()
+ render()
+},1000)
+setInterval(()=>send({N:1}),5000)
+setInterval(sync,15000+Math.random()*5000)
+connect()
+render()
+</script>
+</html>

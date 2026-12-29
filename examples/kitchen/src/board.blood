@@ -1,0 +1,94 @@
+namespace kitchen;
+fn name(dish: u64) -> str {
+ if dish==0 { return "Rare steak" }
+ if dish==1 { return "Black pudding" }
+ if dish==2 { return "Bloody Mary" }
+ "Beetroot heart"
+}
+fn since(start: u64, stop: u64) -> u64 {
+ if start>stop { return 0 }
+ stop-start
+}
+fn elapsed(ms: u64) -> str {
+ if ms<1000 { return "$ms ms" }
+ let d = (ms+50)/100
+ "${d/10}.${d%10} s"
+}
+fn card(row: std.json.Value, clock: u64) -> str {
+ let t = field(row,"data")
+ let state = string(t,"state")
+ let dish = name(num(t,"dish"))
+ let id = string(row,"id")
+ let k = id.len()
+ if k<5 { return "" }
+ let code = id[k-5..k]
+ let begin = num(t,"begin")
+ let end = num(t,"end")
+ let placed = num(t,"placed")
+ let attempt = num(t,"attempt")
+ let extra = ""
+ let text = "<time data-from='$placed'>${elapsed(since(placed,clock))}</time> elapsed"
+ if begin>0 {
+  let wait = since(placed,begin)
+  let duration = since(begin,end)
+  text = "Attempt $attempt<br>${elapsed(wait)} to stove<br>${elapsed(duration)} cooking"
+  if state=="stove" {
+   let expires = num(t,"expiry")
+   text = "Attempt $attempt<br>${elapsed(wait)} to stove<br><time data-from='$begin'>${elapsed(since(begin,clock))}</time> cooking"
+   extra = "<span class='wine' data-until='$expires'><i></i><span>${elapsed(since(clock,expires))} lease left</span></span>"
+  }
+ }
+ if state=="bin" {
+  extra = if num(t,"replayed")==1 { "<small>Resurrected</small>" } else { "<button data-replay='$id'>Resurrect</button>" }
+ }
+ if state=="scheduled" { text.push(" · delayed") }
+ "<article id='t$id' class='$state'><small>#$code</small><strong>$dish</strong><div>$text</div>$extra</article>"
+}
+fn lane(title: str, total: u64, html: str) -> str {
+ let more = if total>4 { "<small>+${total-4} more</small>" } else { "" }
+ "<section><h3>$title <b>$total</b></h3>$html$more</section>"
+}
+fn board(rows: std.json.Value) -> str needs { Host } {
+ let items = field(rows,"items")
+ let clock = now()
+ let counts = [0u64,0,0,0,0,0]
+ let cards = ["","","","","",""]
+ let starts = 0u64
+ let revivals = 0u64
+ let i = 0u64
+ while i<items.len() {
+  let row = at(items,i)
+  let ticket = field(row,"data")
+  starts = starts+num(ticket,"attempt")
+  revivals = revivals+num(ticket,"reborn")
+  let state = string(ticket,"state")
+  let j = if state=="waiting" { 0u64 } else if state=="stove" { 1u64 } else if state=="served" { 2u64 } else if state=="burnt" { 3u64 } else if state=="bin" { 4u64 } else { 5u64 }
+  counts[j] = counts[j]+1
+  if counts[j]<=4 { cards[j].push(card(row,clock)) }
+  i = i+1
+ }
+ let lanes = ""
+ let titles = ["Waiting","On the stove","Served","Burnt · retry","Coffin","Delayed"]
+ let j = 0u64
+ while j < 6 {
+  if j!=5 || counts[5]>0 { lanes.push(lane(titles[j],counts[j],cards[j])) }
+  j = j+1
+ }
+ let waiting = counts[0]
+ let stats = "<div class='totals'><div><b>$waiting</b>Waiting</div><div><b>${counts[1]}</b>Cooking</div><div><b>${counts[2]}</b>Served</div><div><b>${counts[4]}</b>Coffin</div></div>"
+ let note = if !items.is_array() { "Board unavailable" } else if items.len()==0 { "No tickets yet. The night is young." } else { "Latest tickets in each lane" }
+ "<div id='board' data-clock='$clock' data-wait='$waiting' data-orders='${items.len()}' data-starts='$starts' data-burn='${counts[3]}' data-dead='${counts[4]}' data-revive='$revivals'>$stats<div class='rail'><h2>Ticket rail</h2><small>$note</small></div><div class='lanes'>$lanes</div></div>"
+}
+fn query() -> std.json.Value needs { Host } {
+ db("query",r#""limit":500,"sort":[{"field":"placed","direction":"Desc"}]"#)
+}
+fn output(meta: str) -> i32 needs { Host } {
+ let b = frame(meta,"")
+ Host.write(b.view_of())
+ 0
+}
+@export("render")
+pub fn render() -> i32 needs { Host } {
+ let html = quote(board(query()))
+ output("{\"events\":[{\"type\":\"elements\",\"html\":$html}]}")
+}

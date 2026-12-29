@@ -1,0 +1,178 @@
+namespace kitchen;
+fn db(op: str, args: str) -> std.json.Value needs { Host } {
+ result("db","{\"op\":\"$op\",\"collection\":\"tickets\",$args}")
+}
+fn ticket(id: str) -> std.json.Value needs { Host } {
+ field(db("get","\"id\":${quote(id)}"),"data")
+}
+fn change(id: str, fields: str) -> bool needs { Host } {
+ db("update","\"id\":${quote(id)},\"data\":{$fields}").is_object()
+}
+fn queue(op: str, args: str) -> std.json.Value needs { Host } {
+ result("queues","{\"op\":\"$op\",\"queue\":\"orders\",$args}")
+}
+fn job(delay: u64, payload: str, key: str) -> bool needs { Host } {
+ result("jobs","{\"op\":\"schedule\",\"export\":\"on_job\",\"payload\":$payload,\"delaySeconds\":$delay,\"dedupeKey\":${quote(key)}}").is_object()
+}
+fn bell() -> bool needs { Host } {
+ result("queues",r#"{"op":"send","queue":"bell","payload":{}}"#).is_object()
+}
+fn send(id: str) -> bool needs { Host } {
+ queue("send","\"payload\":${quote(id)},\"dedupeKey\":${quote(id)}").is_object()
+}
+fn start() -> bool needs { Host } {
+ let res = queue("receive",r#""max":4,"leaseSeconds":30"#)
+ if !res.is_object() { return false }
+ let msgs = field(res,"messages")
+ let i = 0u64
+ while i < msgs.len() {
+  let m = at(msgs,i)
+  let id = string(m,"payload")
+  let expiry = stamp(string(m,"expiresAt"))
+  let begin = now()
+  let a = num(m,"attempt")
+  let lease = quote(string(m,"lease"))
+  let mid = quote(string(m,"id"))
+  let data = "{\"id\":${quote(id)},\"mid\":$mid,\"lease\":$lease,\"a\":$a}"
+  if !change(id,"\"state\":\"stove\",\"begin\":$begin,\"expiry\":$expiry,\"attempt\":$a") { return false }
+  if !job(3,data,"finish-$id-$a") { return false }
+  i = i+1
+ }
+ if i == 4 { let key = string(at(msgs,0),"id"); return job(1,r#"{"wake":1}"#,"wake-$key-$i-${now()}") }
+ true
+}
+@export("on_queue_message")
+pub fn cook() -> i32 needs { Host } { done(start()) }
+fn finish(p: std.json.Value) -> bool needs { Host } {
+ let id = string(p,"id")
+ let t = ticket(id)
+ let dish = num(t,"dish")
+ let a = num(p,"a")
+ if string(t,"state") != "stove" || a != num(t,"attempt") { return true }
+ let burn = num(t,"reborn") == 0 && ((dish == 1 && a == 1) || dish == 3)
+ let state = if !burn { "served" } else if a < 2 { "burnt" } else { "bin" }
+ let op = if !burn { "ack" } else if a < 2 { "retry" } else { "deadLetter" }
+ let extra = if op == "retry" { ",\"delaySeconds\":2" } else { "" }
+ let mid = quote(string(p,"mid"))
+ let lease = quote(string(p,"lease"))
+ let r = queue(op,"\"id\":$mid,\"lease\":$lease$extra")
+ if !r.is_object() { return false }
+ let end = now()
+ if !change(id,"\"state\":\"$state\",\"end\":$end") { return false }
+ if state == "burnt" { return job(3,r#"{"wake":1}"#,"burn-$id") }
+ true
+}
+@export("on_job")
+pub fn run_job() -> i32 needs { Host } {
+ let p = field(unpack(Host.size(),true).meta,"payload")
+ if num(p,"wake") == 1 { return done(bell()) }
+ let delivery = string(p,"delivery")
+ if !delivery.is_empty() {
+  return done(change(delivery,"\"state\":\"waiting\"") && send(delivery) && bell())
+ }
+ done(finish(p))
+}
+@export("on_cron")
+pub fn dawn() -> i32 needs { Host } {
+ let cutoff = now()-900000
+ let filter = "\"where\":{\"field\":\"placed\",\"op\":\"Lt\",\"value\":$cutoff}"
+ let tickets = db("bulkDelete",filter)
+ let limits = result("db","{\"op\":\"bulkDelete\",\"collection\":\"limits\",$filter}")
+ done(tickets.is_object() && limits.is_object() && bell())
+}
+fn reserve(key: str, count: u64, max: u64, clock: u64) -> bool needs { Host } {
+ let id = quote(key)
+ let attempt = 0u64
+ while attempt<5 {
+ attempt = attempt+1
+ let row = result("db","{\"op\":\"get\",\"collection\":\"limits\",\"id\":$id}")
+ let n = num(field(row,"data"),"n")+count
+ if n > max { return false }
+ let data = "{\"n\":$n,\"placed\":$clock}"
+ let cmd = if row.is_object() {
+  let version = field(row,"updatedAt").encode()
+  "\"op\":\"update\",\"expectedUpdatedAt\":$version"
+ } else { "\"op\":\"insert\"" }
+ if result("db","{$cmd,\"collection\":\"limits\",\"id\":$id,\"data\":$data}").is_object() { return true }
+ }
+ false
+}
+fn admit(n: u64, operations: str, time: u64) -> bool needs { Host } {
+ let retry = 0u64
+ while retry<12 {
+  retry = retry+1
+  let guard = result("db",r#"{"op":"get","collection":"limits","id":"admissions"}"#)
+  let inventory = db("query",r#""total":true,"limit":1"#)
+  if !field(inventory,"total").is_number() || num(inventory,"total")+n>480 { return false }
+  let op = if guard.is_object() {
+   let stamp = field(guard,"updatedAt").encode()
+   "\"op\":\"update\",\"expectedUpdatedAt\":$stamp"
+  } else { "\"op\":\"insert\"" }
+  let gate = "{$op,\"collection\":\"limits\",\"id\":\"admissions\",\"data\":{\"placed\":$time}}"
+  let tx = result("db","{\"op\":\"transaction\",\"returnDocuments\":false,\"operations\":[$gate$operations]}")
+  if tx.is_object() { return true }
+ }
+ false
+}
+fn order(body: str, request: str) -> str needs { Host } {
+ if body.len()>160 { return "Invalid ticket" }
+ let parts = body.split(",")
+ if parts.len()!=5 || parts[3].len()>60 || parts[3].is_empty() || parts[4].len()>60 { return "Invalid ticket" }
+ let dish = std.num.parse_u64(parts[0]) ?? 99
+ let n = std.num.parse_u64(parts[1]) ?? 0
+ let delayed = parts[2]=="1"
+ let time = now()
+ let minute = time/60000
+ let visitor = digest("${parts[3]}-$minute")
+ let reborn = 0u64
+ if !parts[4].is_empty() {
+  let old = ticket(parts[4])
+  if string(old,"state")!="bin" || n!=1 { return "Already resurrected" }
+  dish = num(old,"dish")
+  reborn = 1
+ }
+ if dish>3 || n<1 || n>50 { return "Choose 1 to 50 dishes" }
+ if !reserve(visitor[0..26],n,100,time) || !reserve("floor-$minute",n,300,time) { return "Order limit reached. Try next minute." }
+ if reborn==1 && !reserve("r-${parts[4]}",1,1,time) { return "Already resurrected" }
+ let ids = ""
+ let i = 0u64
+ let operations = ""
+ let state = if delayed { "scheduled" } else { "waiting" }
+ let origin = quote(parts[4])
+ let batch = digest(request)
+ let prefix = batch[0..21]
+ let suffix = batch[21..24]
+ while i<n {
+  let serial = 10000+i
+  let id = "$prefix$suffix${serial%100}"
+  operations.push(",{\"op\":\"insert\",\"collection\":\"tickets\",\"id\":\"$id\",\"data\":{\"dish\":$dish,\"placed\":$time,\"state\":\"$state\",\"reborn\":$reborn,\"origin\":$origin}}")
+  ids.push(" $id")
+  i = i+1
+ }
+ if !admit(n,operations,time) { return "Full house. Try after cleanup." }
+ i = 0
+ while i<n {
+  let serial = 10000+i
+  let id = "$prefix$suffix${serial%100}"
+  let ok = if delayed { job(10,"{\"delivery\":\"$id\"}","deliver-$id") } else { send(id) }
+  if !ok { return "Kitchen unavailable" }
+  i = i+1
+ }
+ if reborn==1 { let updated = change(parts[4],"\"replayed\":1") }
+ if !delayed && !bell() { return "Waiting for a cook" }
+ "Accepted $n$ids"
+}
+@export("handle")
+pub fn handle() -> i32 needs { Host } {
+ let req = unpack(Host.size(),true)
+ let path = string(req.meta,"path")
+ if path.starts_with("/kitchen/") { path = path[8..path.len()].clone() }
+ if path=="/order" && string(req.meta,"method")=="POST" { return respond(200,"text/plain",order(req.body,string(req.meta,"id"))) }
+ let rows = query()
+ if path=="/board" { return respond(200,"application/json",rows.encode()) }
+ if path=="/live" {
+  let html = quote(board(rows))
+  return output("{\"status\":200,\"directive\":{\"kind\":\"live\",\"watch\":[{\"collection\":\"tickets\",\"database\":\"main\"}],\"render\":\"render\",\"share\":\"rail\",\"html\":$html}}")
+ }
+ respond(200,"text/html; charset=utf-8",page(board(rows)))
+}
