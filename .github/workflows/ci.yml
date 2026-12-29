@@ -294,17 +294,7 @@ jobs:
           env -u TS_COMPILE_CACHE dotnet build src/TerraScale.Server/TerraScale.Server.csproj -c Release -m:1 -p:RunAnalyzers=false -o "$RUNNER_TEMP/live-server"
       - name: Install the NATS version of production
         if: matrix.part == 'queues'
-        env:
-          NATS_VERSION: v2.11.17
-          NATS_SHA256: ad608dd0ea8bbfa58c40e3b8f58ed67478eec26166ec49c502db8d17589b51b5
-        run: |
-          set -euo pipefail
-          name="nats-server-$NATS_VERSION-linux-amd64"
-          curl -fsSL --retry 3 --max-time 60 -o "$RUNNER_TEMP/$name.tar.gz" "https://github.com/nats-io/nats-server/releases/download/$NATS_VERSION/$name.tar.gz"
-          echo "$NATS_SHA256  $RUNNER_TEMP/$name.tar.gz" | sha256sum --check --strict
-          tar -xzf "$RUNNER_TEMP/$name.tar.gz" -C "$RUNNER_TEMP" "$name/nats-server"
-          sudo install -m 0755 "$RUNNER_TEMP/$name/nats-server" /usr/sbin/nats-server
-          nats-server --version
+        run: bash .github/scripts/install-nats.sh
       - name: Run critical E2E
         working-directory: e2e
         env:
