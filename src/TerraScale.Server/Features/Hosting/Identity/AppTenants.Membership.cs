@@ -46,6 +46,11 @@ public sealed partial class AppTenants
             {
                 if (version != (Volatile.Read(ref _epoch), Volatile.Read(ref _membershipEpoch)))
                 {
+                    if (attempt == 2)
+                    {
+                        return allowed;
+                    }
+
                     continue;
                 }
 

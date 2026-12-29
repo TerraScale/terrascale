@@ -197,6 +197,11 @@ internal sealed class AppEdgeMiddleware
             }
         }
 
+        if (_bookmarks is not null && context.Request.Headers.Cookie.Count > 0)
+        {
+            await _bookmarks.ReadAsync(context, match, ct).ConfigureAwait(false);
+        }
+
         if (match.IsHostOwned || AppEdgeHeaders.IsHostOwnedPath(match.Path))
         {
             if (isPreview)
@@ -207,6 +212,7 @@ internal sealed class AppEdgeMiddleware
 
             if (_hostRouteHandler is not null)
             {
+                _bookmarks?.TrackHostRoute(context, match);
                 await _hostRouteHandler(context, match, ct).ConfigureAwait(false);
             }
             else
@@ -316,15 +322,15 @@ internal sealed class AppEdgeMiddleware
 
             context.Response.OnStarting(static state =>
             {
-                var (request, isHttps, preview, cookies) = ((AppEdgeRequest, bool, bool, AppBookmarkCookie?))state;
-                if (request.Http.Features.Get<AppBookmarks>() is { } bookmarks)
+                var (http, route, isHttps, authenticated, cookies) = ((HttpContext, AppRouteMatch, bool, bool, AppBookmarkCookie?))state;
+                if (http.Features.Get<AppBookmarks>() is { } bookmarks)
                 {
-                    cookies?.Write(request, bookmarks);
+                    cookies?.Write(http, route, bookmarks);
                 }
 
-                AppEdgeHeaders.ApplyFinalSecurityHeaders(request.Http, isHttps, request.User is not null, preview);
+                AppEdgeHeaders.ApplyFinalSecurityHeaders(http, isHttps, authenticated, route.PreviewVersion is not null);
                 return Task.CompletedTask;
-            }, (edgeRequest, _publicUrlIsHttps, isPreview, _bookmarks));
+            }, (context, match, _publicUrlIsHttps, user is not null, _bookmarks));
 
             var browserTelemetryEnabled = manifest.Observability is { Browser: true } or { Analytics: true };
             if (browserTelemetryEnabled && AppEdgeHeaders.IsObservabilityPath(match.Path))
@@ -356,11 +362,6 @@ internal sealed class AppEdgeMiddleware
                     await AppEdgeResponse.WriteErrorAsync(context, HostingError.Missing(), _publicUrlIsHttps, ct).ConfigureAwait(false);
                     completed = true;
                     return;
-            }
-
-            if (_bookmarks is not null && context.Request.Headers.Cookie.Count > 0)
-            {
-                await _bookmarks.ReadAsync(edgeRequest, ct).ConfigureAwait(false);
             }
 
             compression = AppEdgeResponse.TryAttachCompression(context);

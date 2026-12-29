@@ -54,6 +54,14 @@ internal sealed class AppBookmarks
         http.Features.Set(state);
     }
 
+    internal static void Collect(HttpContext http, Entry entry)
+    {
+        var state = http.Features.Get<AppBookmarks>() ?? new AppBookmarks();
+        state.Add(entry);
+        state.Changed = true;
+        http.Features.Set(state);
+    }
+
     internal void Add(Entry entry)
     {
         _entries.RemoveAll(previous => previous.Database == entry.Database);
@@ -67,6 +75,8 @@ internal sealed class AppBookmarks
 
 internal sealed class AppBookmarkCookie(
     ServerConfig config,
+    HostingDatabase hosting,
+    DocumentEngine engine,
     ReplicationCoordinator coordinator,
     PeerDiscovery peers,
     TimeProvider time) : IDisposable
@@ -84,12 +94,42 @@ internal sealed class AppBookmarkCookie(
 
     public void Dispose() => CryptographicOperations.ZeroMemory(_key);
 
-    private static byte[] Scope(AppKey app, AppTenant? tenant) =>
-        JsonSerializer.SerializeToUtf8Bytes(new[] { app.ProjectId, app.Name, tenant?.Id }, HostingJson.Options);
+    private static byte[] Scope(AppRouteMatch match) =>
+        JsonSerializer.SerializeToUtf8Bytes(new[] { match.Key.ProjectId, match.Host, match.Tenant?.Id, match.PreviewVersion }, HostingJson.Options);
 
-    internal async ValueTask ReadAsync(AppEdgeRequest request, CancellationToken cancellationToken)
+    internal void TrackHostRoute(HttpContext http, AppRouteMatch match)
     {
-        var http = request.Http;
+        var slot = http.Request.Path.StartsWithSegments("/_auth", StringComparison.Ordinal)
+            ? coordinator.BeginCommitScope()
+            : null;
+        if (slot is null && http.Features.Get<AppBookmarks>() is null)
+        {
+            return;
+        }
+
+        http.Response.OnStarting(static state =>
+        {
+            var (cookies, context, route, commits) = ((AppBookmarkCookie, HttpContext, AppRouteMatch, CommitBookmarkSlot?))state;
+            cookies.CompleteHostRoute(context, route, commits);
+            return Task.CompletedTask;
+        }, (this, http, match, slot));
+    }
+
+    private void CompleteHostRoute(HttpContext http, AppRouteMatch match, CommitBookmarkSlot? slot)
+    {
+        if (slot?.Resolve(hosting.DatabaseKey) is { } committed)
+        {
+            AppBookmarks.Collect(http, new AppBookmarks.Entry(hosting.DatabaseKey, committed));
+        }
+
+        if (http.Features.Get<AppBookmarks>() is { } state)
+        {
+            Write(http, match, state);
+        }
+    }
+
+    internal async ValueTask ReadAsync(HttpContext http, AppRouteMatch match, CancellationToken cancellationToken)
+    {
         var value = http.Request.Cookies[http.Request.IsHttps ? SecureName : LocalName];
         if (value is not { Length: > 0 and <= MaxLength })
         {
@@ -107,7 +147,7 @@ internal sealed class AppBookmarkCookie(
 
             var plain = new byte[bytes.Length - Prefix];
             using var aes = new AesGcm(_key, TagSize);
-            aes.Decrypt(bytes.AsSpan(0, NonceSize), bytes.AsSpan(Prefix), bytes.AsSpan(NonceSize, TagSize), plain, Scope(request.Key, request.Tenant));
+            aes.Decrypt(bytes.AsSpan(0, NonceSize), bytes.AsSpan(Prefix), bytes.AsSpan(NonceSize, TagSize), plain, Scope(match));
             payload = JsonSerializer.Deserialize<Payload>(plain, HostingJson.Options);
         }
         catch (Exception error) when (error is FormatException or CryptographicException or JsonException)
@@ -151,12 +191,35 @@ internal sealed class AppBookmarkCookie(
             return false;
         }
 
-        return await coordinator.WaitForBookmarkAsync(entry.Database, entry.Bookmark, cancellationToken).ConfigureAwait(false) is BookmarkReached;
+        if (await coordinator.WaitForBookmarkAsync(entry.Database, entry.Bookmark, cancellationToken).ConfigureAwait(false) is not BookmarkReached)
+        {
+            return false;
+        }
+
+        if (entry.Database == hosting.DatabaseKey && entry.Bookmark.OriginNode != engine.NodeId)
+        {
+            while (true)
+            {
+                var result = await engine.HasReachedBookmarkAsync(entry.Database, entry.Bookmark, cancellationToken).ConfigureAwait(false);
+                if (result is not bool reached)
+                {
+                    return false;
+                }
+
+                if (reached)
+                {
+                    return true;
+                }
+
+                await Task.Delay(10, cancellationToken).ConfigureAwait(false);
+            }
+        }
+
+        return true;
     }
 
-    internal void Write(AppEdgeRequest request, AppBookmarks state)
+    internal void Write(HttpContext http, AppRouteMatch match, AppBookmarks state)
     {
-        var http = request.Http;
         http.Response.Headers.CacheControl = "private, no-store";
         var secure = http.Request.IsHttps;
         var name = secure ? SecureName : LocalName;
@@ -175,7 +238,7 @@ internal sealed class AppBookmarkCookie(
                 var bytes = new byte[Prefix + plain.Length];
                 RandomNumberGenerator.Fill(bytes.AsSpan(0, NonceSize));
                 using var aes = new AesGcm(_key, TagSize);
-                aes.Encrypt(bytes.AsSpan(0, NonceSize), plain, bytes.AsSpan(Prefix), bytes.AsSpan(NonceSize, TagSize), Scope(request.Key, request.Tenant));
+                aes.Encrypt(bytes.AsSpan(0, NonceSize), plain, bytes.AsSpan(Prefix), bytes.AsSpan(NonceSize, TagSize), Scope(match));
                 http.Response.Cookies.Append(name, WebEncoders.Base64UrlEncode(bytes), options);
                 return;
             }
