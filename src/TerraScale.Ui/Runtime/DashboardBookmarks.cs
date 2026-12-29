@@ -115,7 +115,9 @@ internal sealed class DashboardBookmarks(
         return response;
     }
 
-    private string Scope(PathString path) => Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(target(path))).AsSpan(0, ScopeLength / 2));
+    internal static string ScopeOf(string database) => Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(database)).AsSpan(0, ScopeLength / 2));
+
+    private string Scope(PathString path) => ScopeOf(target(path));
 
     private static bool IsValid(string value) =>
         value.Length is > 0 and <= 512 && value.All(static c => c is > ' ' and < (char)127);

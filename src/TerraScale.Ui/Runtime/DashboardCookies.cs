@@ -36,6 +36,9 @@ public static class DashboardCookies
     public static void SetBookmark(HttpContext context, string bookmark) =>
         context.Response.Cookies.Append(Bookmark, bookmark, Options(context, BookmarkLifetime, httpOnly: true));
 
+    public static void SetBookmark(HttpContext context, string database, string bookmark) =>
+        SetBookmark(context, $"{DashboardBookmarks.ScopeOf(database)}|{bookmark}");
+
     public static void ClearBookmark(HttpContext context) =>
         context.Response.Cookies.Delete(Bookmark, Options(context, maxAge: null, httpOnly: true));
 

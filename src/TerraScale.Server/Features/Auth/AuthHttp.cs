@@ -12,6 +12,8 @@ public static class AuthHttp
 
     private const string SocialStateCookiePath = "/auth/social";
 
+    private sealed class IssuedSessionCookie;
+
     private const int MaxReturnUrlLength = 2048;
 
     private static readonly TimeSpan SocialStateLifetime = TimeSpan.FromMinutes(10);
@@ -48,8 +50,19 @@ public static class AuthHttp
         && !url.Contains('\\', StringComparison.Ordinal)
         && !url.Any(char.IsControl);
 
-    public static void AppendSessionCookie(HttpContext context, string token) =>
+    public static void AppendSessionCookie(HttpContext context, string token)
+    {
         context.Response.Cookies.Append(RequestAuth.SessionCookieName, token, SessionCookieOptions(context, SystemStore.SessionLifetime));
+        context.Features.Set(new IssuedSessionCookie());
+    }
+
+    public static bool IssuedSession(HttpContext context) => context.Features.Get<IssuedSessionCookie>() is not null;
+
+    public static bool SignsInOnGet(HttpRequest request) =>
+        HttpMethods.IsGet(request.Method)
+        && request.Path.StartsWithSegments("/auth/social", StringComparison.OrdinalIgnoreCase, out var rest)
+        && rest.Value is { } tail
+        && tail.TrimEnd('/').EndsWith("/callback", StringComparison.OrdinalIgnoreCase);
 
     public static void DeleteSessionCookie(HttpContext context) =>
         context.Response.Cookies.Delete(RequestAuth.SessionCookieName, SessionCookieOptions(context, maxAge: null));

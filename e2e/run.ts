@@ -35,6 +35,7 @@ import { tenantIsolationPhase } from "./src/phases/tenant-isolation.ts";
 import { tieringBackupsPhase } from "./src/phases/tiering-backups.ts";
 import { uploadBudgetPhase } from "./src/phases/upload-budget.ts";
 import { usageAlertsPhase } from "./src/phases/usage-alerts.ts";
+import { signInBookmarksPhase } from "./src/phases/sign-in-bookmarks.ts";
 import { slowUploadsPhase } from "./src/phases/slow-uploads.ts";
 import { Runner, type Step } from "./src/runner.ts";
 import { resolveServerBinary, ServerProcess, startLimitMs } from "./src/server.ts";
@@ -65,6 +66,7 @@ const phases = {
   functions_capacity: functionsCapacityPhase,
   replication: replicationPhase,
   bookmark_race: bookmarkRacePhase,
+  sign_in_bookmarks: signInBookmarksPhase,
   cache_purges: cachePurgesPhase,
   database_lifecycle: databaseLifecyclePhase,
   project_deletion: projectDeletionPhase,
@@ -86,7 +88,7 @@ const allPhases = Object.keys(phases) as PhaseName[];
 const isPhase = (name: string): name is PhaseName => Object.hasOwn(phases, name);
 
 const isolatedLanes: readonly (readonly PhaseName[])[] = [
-  ["replication", "bookmark_race", "database_lifecycle", "project_deletion", "usage_alerts", "rolling_upgrade", "cache_purges"],
+  ["replication", "bookmark_race", "sign_in_bookmarks", "database_lifecycle", "project_deletion", "usage_alerts", "rolling_upgrade", "cache_purges"],
   ["retirement", "upload_budget", "slow_uploads", "app_payments", "hot_rows", "local_server", "large_transactions"],
 ];
 

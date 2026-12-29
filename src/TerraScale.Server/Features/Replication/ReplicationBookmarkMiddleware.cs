@@ -1,8 +1,10 @@
 using System.Buffers;
 using TerraScale.Engine;
 using TerraScale.Engine.Replication;
+using TerraScale.Server.Features.Auth;
 using TerraScale.Server.Features.Files.Catalog;
 using TerraScale.Server.Infrastructure;
+using TerraScale.Ui.Runtime;
 
 namespace TerraScale.Server.Features.Replication;
 
@@ -58,6 +60,11 @@ public sealed class ReplicationBookmarkMiddleware(
         if (written is { } resolved)
         {
             s.Context.Response.Headers[BookmarkHeader] = resolved.Format();
+        }
+
+        if (AuthHttp.IssuedSession(s.Context) && s.Slot.Resolve(SystemStore.SystemDb) is { } signedIn)
+        {
+            DashboardCookies.SetBookmark(s.Context, SystemStore.SystemDb, signedIn.Format());
         }
 
         return Task.CompletedTask;
@@ -121,7 +128,7 @@ public sealed class ReplicationBookmarkMiddleware(
             }
         }
 
-        if (isReadOnly || IsSelfStampedDocumentWriteRoute(context.Request, parsedRoute))
+        if ((isReadOnly && !AuthHttp.SignsInOnGet(context.Request)) || IsSelfStampedDocumentWriteRoute(context.Request, parsedRoute))
         {
             return next(context);
         }
@@ -168,7 +175,7 @@ public sealed class ReplicationBookmarkMiddleware(
             return;
         }
 
-        if (isReadOnly || IsSelfStampedDocumentWriteRoute(context.Request, parsedRoute))
+        if ((isReadOnly && !AuthHttp.SignsInOnGet(context.Request)) || IsSelfStampedDocumentWriteRoute(context.Request, parsedRoute))
         {
             await next(context);
             return;
