@@ -61,17 +61,19 @@ public sealed partial class DocumentEngine
             }
 
             var appliedBefore = tally.AppliedEntries.Count;
+            var aloneUntil = 0;
             for (var i = 0; i < entries.Count; i++)
             {
-                if (tombstoneHlc == 0 && !tally.Waiters && !backlog.Parked && !backlog.Waiting && !backlog.InvalidLetters && tally.RetryFailure is null)
+                if (i >= aloneUntil && tombstoneHlc == 0 && !tally.Waiters && !backlog.Parked && !backlog.Waiting && !backlog.InvalidLetters && tally.RetryFailure is null)
                 {
                     var runEnd = FindCleanRun(entries, i);
                     if (runEnd - i >= 2)
                     {
                         var runOutcome = await TryApplyCleanBatchAsync(conn, tally, databaseKey, entries, i, runEnd, sourcePeerNode: null, cursorAdvance, skipped, cancellationToken).ConfigureAwait(false);
-                        if (runOutcome is not CleanBatchApplied)
+                        if (runOutcome is not CleanBatchApplied && entries[i] is { } leading && BuildsSchema(leading))
                         {
                             ForgetSchemaRun(databaseKey, entries, i, runEnd);
+                            aloneUntil = runEnd;
                         }
 
                         switch (runOutcome)

@@ -47,7 +47,7 @@ public sealed partial class DocumentEngine
             return new EngineValidationFailure($"collections must contain between 1 and {MaxCollectionsPerRequest} collections.");
         }
 
-        return await CreateInOneTransactionAsync(databaseKey, requests, skipExisting, cancellationToken).ConfigureAwait(false);
+        return await CreateInOneTransactionAsync(databaseKey, requests, skipExisting, relationsApart: false, cancellationToken).ConfigureAwait(false);
     }
 
     public async ValueTask<CreateCollectionsOutcome> CreateSchemaAsync(
@@ -64,13 +64,13 @@ public sealed partial class DocumentEngine
         cancellationToken.ThrowIfCancellationRequested();
         if (requests.Count <= MaxCollectionsPerRequest)
         {
-            return await CreateInOneTransactionAsync(databaseKey, requests, skipExisting: true, CancellationToken.None).ConfigureAwait(false);
+            return await CreateInOneTransactionAsync(databaseKey, requests, skipExisting: true, relationsApart: true, CancellationToken.None).ConfigureAwait(false);
         }
 
         await LargeSchemas.WaitAsync(cancellationToken).ConfigureAwait(false);
         try
         {
-            return await CreateInOneTransactionAsync(databaseKey, requests, skipExisting: true, CancellationToken.None).ConfigureAwait(false);
+            return await CreateInOneTransactionAsync(databaseKey, requests, skipExisting: true, relationsApart: true, CancellationToken.None).ConfigureAwait(false);
         }
         finally
         {
@@ -82,13 +82,14 @@ public sealed partial class DocumentEngine
         string databaseKey,
         IReadOnlyList<CreateCollectionRequest> requests,
         bool skipExisting,
+        bool relationsApart,
         CancellationToken cancellationToken)
     {
         await using var lease = await _gates.AcquireAsync(databaseKey, cancellationToken).ConfigureAwait(false);
         var openOutcome = await OpenAndBootstrapLockedAsync(databaseKey, cancellationToken).ConfigureAwait(false);
         return openOutcome switch
         {
-            SqliteConnection conn => await RunCreateCollectionsAsync(conn, databaseKey, requests, skipExisting, cancellationToken).ConfigureAwait(false),
+            SqliteConnection conn => await RunCreateCollectionsAsync(conn, databaseKey, requests, skipExisting, relationsApart, cancellationToken).ConfigureAwait(false),
             SqliteBusy b => StorageFailure.Busy(b.Detail),
             SqliteStorageFailure f => new StorageFailure(f.Detail),
         };
@@ -99,6 +100,7 @@ public sealed partial class DocumentEngine
         string databaseKey,
         IReadOnlyList<CreateCollectionRequest> requests,
         bool skipExisting,
+        bool relationsApart,
         CancellationToken cancellationToken)
     {
         await using (conn)
@@ -107,7 +109,7 @@ public sealed partial class DocumentEngine
             return loaded switch
             {
                 StorageFailure f => f,
-                Dictionary<string, CollectionDefinition> existing => PlanCollections(requests, existing, skipExisting) switch
+                Dictionary<string, CollectionDefinition> existing => PlanCollections(requests, existing, skipExisting, relationsApart) switch
                 {
                     PlannedCollections { Created.Count: 0 } nothing => new CollectionsCreated([], nothing.Existing),
                     PlannedCollections plan => await CommitCreateCollectionsAsync(conn, databaseKey, plan, cancellationToken).ConfigureAwait(false),
@@ -121,7 +123,8 @@ public sealed partial class DocumentEngine
     private PlanCollectionsOutcome PlanCollections(
         IReadOnlyList<CreateCollectionRequest> requests,
         Dictionary<string, CollectionDefinition> stored,
-        bool skipExisting)
+        bool skipExisting,
+        bool relationsApart)
     {
         var known = new Dictionary<string, CollectionDefinition>(stored, StringComparer.Ordinal);
         var created = new List<string>(requests.Count);
@@ -151,7 +154,7 @@ public sealed partial class DocumentEngine
                 continue;
             }
 
-            var first = WithKnownRelations(request, known);
+            var first = relationsApart ? request with { Relations = [] } : WithKnownRelations(request, known);
             var validated = SchemaCompiler.Validate(first, known);
             if (validated is SchemaValidationError invalid)
             {
@@ -169,7 +172,7 @@ public sealed partial class DocumentEngine
                 known.Add(schema.Name, schema);
                 created.Add(schema.Name);
                 ops.Add(new PendingOp(OpLogKinds.CollectionCreate, schema.Name, null, payload, Clock.Next()));
-                if (!ReferenceEquals(first, request))
+                if ((first.Relations?.Count ?? 0) < (request.Relations?.Count ?? 0))
                 {
                     later.Add(request);
                 }
