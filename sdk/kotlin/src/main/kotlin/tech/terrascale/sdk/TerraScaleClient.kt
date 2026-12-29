@@ -19,6 +19,7 @@ class TerraScaleClient private constructor(
         httpClient: TerraScaleHttpClient? = null,
         okHttpClient: OkHttpClient? = null,
         json: Json = defaultTerraScaleJson,
+        autoBatch: Boolean = true,
     ) : this(
         TerraScaleTransport(
             rawBaseUrl = url,
@@ -36,6 +37,7 @@ class TerraScaleClient private constructor(
             },
             ownsHttpClient = httpClient == null && okHttpClient == null,
             json = json,
+            autoBatch = autoBatch,
         ),
     )
 
@@ -70,6 +72,22 @@ class TerraScaleClient private constructor(
             projectId = projectId,
             name = database,
         )
+    }
+
+    suspend fun listProjectQueues(
+        projectId: String? = null,
+        options: ProjectQueueListOptions? = null,
+    ): ProjectQueuesResponse {
+        return listProjectQueuesRequest(transport, projectId, options)
+    }
+
+    suspend fun getProjectQueueMetrics(
+        projectId: String? = null,
+        range: String,
+        database: String? = null,
+        options: RequestOptions? = null,
+    ): ProjectQueueMetricsResponse {
+        return getProjectQueueMetricsRequest(transport, projectId, range, database, options)
     }
 
     override fun close() {

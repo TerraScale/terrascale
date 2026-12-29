@@ -58,8 +58,11 @@ public sealed partial class DocumentEngine
 
         public Dictionary<string, int>? StaleIncarnations { get; private set; }
 
+        public bool LoggedSuperseded { get; private set; }
+
         public void NoteSuperseded(OpLogEntry entry, RemoteOpSuperseded superseded)
         {
+            LoggedSuperseded = true;
             if (superseded.DisplacedDocument && _announce is { } announce)
             {
                 Announce(final: false);

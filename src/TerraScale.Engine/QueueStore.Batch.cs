@@ -5,6 +5,36 @@ namespace TerraScale.Engine;
 
 internal readonly partial struct QueueStore
 {
+    private static readonly int[] AckChunkSizes = [100, 50, 25, 10, 5, 1];
+    private static readonly string[] AckBatchDeleteSqls = BuildAckBatchDeleteSqls();
+
+    private static string[] BuildAckBatchDeleteSqls()
+    {
+        var sqls = new string[AckChunkSizes.Length];
+        var sb = new System.Text.StringBuilder(2048);
+        for (var c = 0; c < AckChunkSizes.Length; c++)
+        {
+            var n = AckChunkSizes[c];
+            if (n == 1)
+            {
+                sqls[c] = AckDeleteSql;
+                continue;
+            }
+            sb.Clear();
+            sb.Append("WITH v(id,lease) AS (VALUES ");
+            var p = 3;
+            for (var i = 0; i < n; i++)
+            {
+                if (i > 0) { sb.Append(','); }
+                sb.Append("(?").Append(p).Append(",?").Append(p + 1).Append(')');
+                p += 2;
+            }
+            sb.Append(") DELETE FROM _ts_jobs WHERE seq IN (SELECT j.seq FROM v CROSS JOIN _ts_jobs j INDEXED BY _ts_jobs_id ON j.queue=?1 AND j.id=v.id WHERE j.lease=v.lease AND j.due>?2 AND j.dead=0) RETURNING id");
+            sqls[c] = sb.ToString();
+        }
+        return sqls;
+    }
+
     internal QueueReceiveBatchResult ReceiveBatch(string queue, IReadOnlyList<ReceiveQueueBatchItem> items, List<PendingOp>? pending, out bool mutated)
     {
         mutated = false;
@@ -53,6 +83,7 @@ internal readonly partial struct QueueStore
         var callerIdx = 0;
         var rounds = 0;
         var hitByteCap = false;
+        bool? lastHasLanes = null;
         long totalBytes = 0;
         const long MaxGroupReceiveBytes = 8L * 1024 * 1024;
 
@@ -63,7 +94,8 @@ internal readonly partial struct QueueStore
                 updates.Clear();
                 var fetchLimit = totalLimit - assigned;
                 if (fetchLimit <= 0) { break; }
-                var candidates = ReadReceiveCandidates(queueUtf8, fetchLimit, rawBodyOnly: rawBodyOnly);
+                var candidates = ReadReceiveCandidates(queueUtf8, fetchLimit, out var roundHasLanes, rawBodyOnly: rawBodyOnly);
+                lastHasLanes = roundHasLanes;
                 long newlyLeased = 0, roundDead = 0;
                 for (var i = 0; i < candidates.Count; i++)
                 {
@@ -120,24 +152,21 @@ internal readonly partial struct QueueStore
                 if (hitByteCap || rounds >= 32 || roundDead == 0 || assigned >= totalLimit) { break; }
             }
 
-            var hasEmpty = assigned < items.Count;
-            var moreReady = rounds >= 32 && hasEmpty;
-            DateTimeOffset? nextDue = null;
-            if (hasEmpty)
+            var hasEmpty = false;
+            for (var i = 0; i < items.Count; i++)
             {
-                for (var i = 0; i < items.Count; i++)
+                if (deliveries[i] is not { Count: > 0 })
                 {
-                    if (deliveries[i] is not { Count: > 0 })
-                    {
-                        nextDue = moreReady ? At(_now) : ReadNextDue(queueUtf8);
-                        break;
-                    }
+                    hasEmpty = true;
+                    break;
                 }
             }
+            var moreReady = (hitByteCap || rounds >= 32) && hasEmpty;
+            DateTimeOffset? nextDue = hasEmpty ? (moreReady ? At(_now) : ReadNextDue(queueUtf8, hasLanes: lastHasLanes)) : null;
             for (var i = 0; i < items.Count; i++)
             {
                 results[i] = deliveries[i] is { Count: > 0 } list
-                    ? new QueueReceived(list, DeadLettered: i == 0 ? deadLettered : 0, LeasesExpired: i == 0 ? leasesExpired : 0, MoreReady: moreReady && list.Count == 0)
+                    ? new QueueReceived(list, DeadLettered: i == 0 ? deadLettered : 0, LeasesExpired: i == 0 ? leasesExpired : 0, MoreReady: false)
                     : new QueueReceived([], nextDue, DeadLettered: i == 0 ? deadLettered : 0, LeasesExpired: i == 0 ? leasesExpired : 0, MoreReady: moreReady);
             }
             return new ReceiveQueueBatchOutcome(results, nextDue, deadLettered, leasesExpired, moreReady);
@@ -160,15 +189,12 @@ internal readonly partial struct QueueStore
         List<string>? removedIds = pending is not null ? new List<string>(items.Count) : null;
         var acked = 0;
 
-        Borrow(AckDeleteSql, out var lease);
-        var healthy = false;
-        var wasReset = false;
-        try
+        var validCount = 0;
+        var hasDuplicateId = false;
+        HashSet<string>? seenIds = null;
+        if (items.Count >= 2)
         {
-            var stmt = lease.Stmt!;
-            var pStmt = lease.StmtPtr;
-            BindUtf8Static(stmt, pStmt, 1, queueUtf8);
-            BindInt64(stmt, pStmt, 4, _now);
+            seenIds = new HashSet<string>(items.Count, StringComparer.Ordinal);
             for (var i = 0; i < items.Count; i++)
             {
                 var item = items[i];
@@ -177,34 +203,162 @@ internal readonly partial struct QueueStore
                     outcomes[i] = Invalid("Supply a message ID and lease.");
                     continue;
                 }
-                healthy = wasReset = false;
-                if (TryEncodeAscii(item.Id, idBuf, out var idUtf8)) { BindUtf8Static(stmt, pStmt, 2, idUtf8); } else { BindText(stmt, pStmt, 2, item.Id); }
-                if (TryEncodeAscii(item.Lease, leaseBuf, out var leaseUtf8)) { BindUtf8Static(stmt, pStmt, 3, leaseUtf8); } else { BindText(stmt, pStmt, 3, item.Lease); }
-                var rc = StepStmt(stmt, pStmt);
-                var deleted = false;
-                if (rc == raw.SQLITE_ROW)
+                validCount++;
+                if (!seenIds.Add(item.Id)) { hasDuplicateId = true; }
+            }
+        }
+
+        if (items.Count >= 2 && validCount >= 2 && !hasDuplicateId)
+        {
+            var deletedIds = new HashSet<string>(validCount, StringComparer.Ordinal);
+            var validIndices = new int[validCount];
+            var vi = 0;
+            for (var i = 0; i < items.Count; i++)
+            {
+                var item = items[i];
+                if (!string.IsNullOrEmpty(item.Id) && !string.IsNullOrEmpty(item.Lease))
                 {
-                    deleted = true;
-                    var doneRc = StepStmt(stmt, pStmt);
-                    if (doneRc != raw.SQLITE_DONE) { ThrowSqliteError(doneRc); }
+                    validIndices[vi++] = i;
                 }
-                else if (rc != raw.SQLITE_DONE) { ThrowSqliteError(rc); }
-                var resetRc = Reset(stmt, pStmt);
-                if (resetRc != raw.SQLITE_OK) { ThrowSqliteError(resetRc); }
-                healthy = wasReset = true;
-                if (deleted)
+            }
+            var offset = 0;
+            var remaining = validCount;
+            for (var c = 0; c < AckChunkSizes.Length && remaining > 0; c++)
+            {
+                var chunkSize = AckChunkSizes[c];
+                if (remaining < chunkSize) { continue; }
+                var repeats = remaining / chunkSize;
+                Borrow(AckBatchDeleteSqls[c], out var chunkLease);
+                var chunkHealthy = false;
+                var chunkReset = false;
+                try
                 {
-                    outcomes[i] = new QueueMutation(item.Id);
-                    removedIds?.Add(item.Id);
+                    var stmt = chunkLease.Stmt!;
+                    var pStmt = chunkLease.StmtPtr;
+                    BindUtf8Static(stmt, pStmt, 1, queueUtf8);
+                    BindInt64(stmt, pStmt, chunkSize == 1 ? 4 : 2, _now);
+                    for (var r = 0; r < repeats; r++)
+                    {
+                        chunkHealthy = chunkReset = false;
+                        if (chunkSize == 1)
+                        {
+                            var item = items[validIndices[offset]];
+                            if (TryEncodeAscii(item.Id, idBuf, out var idUtf8)) { BindUtf8Static(stmt, pStmt, 2, idUtf8); } else { BindText(stmt, pStmt, 2, item.Id); }
+                            if (TryEncodeAscii(item.Lease, leaseBuf, out var leaseUtf8)) { BindUtf8Static(stmt, pStmt, 3, leaseUtf8); } else { BindText(stmt, pStmt, 3, item.Lease); }
+                            var rc1 = StepStmt(stmt, pStmt);
+                            if (rc1 == raw.SQLITE_ROW)
+                            {
+                                deletedIds.Add(item.Id);
+                                var doneRc = StepStmt(stmt, pStmt);
+                                if (doneRc != raw.SQLITE_DONE) { ThrowSqliteError(doneRc); }
+                            }
+                            else if (rc1 != raw.SQLITE_DONE) { ThrowSqliteError(rc1); }
+                        }
+                        else
+                        {
+                            var scratch = GetBindScratch();
+                            var scratchPos = 0;
+                            var p = 3;
+                            for (var k = 0; k < chunkSize; k++)
+                            {
+                                var item = items[validIndices[offset + k]];
+                                if (pStmt != 0 && scratchPos + item.Id.Length <= scratch.Length
+                                    && System.Text.Ascii.FromUtf16(item.Id, scratch.AsSpan(scratchPos, item.Id.Length), out var idLen) == System.Buffers.OperationStatus.Done)
+                                {
+                                    _ = Storage.NativeSqlite.BindUtf8Static(pStmt, p, scratch.AsSpan(scratchPos, idLen));
+                                    scratchPos += idLen;
+                                }
+                                else { BindText(stmt, pStmt, p, item.Id); }
+                                if (pStmt != 0 && scratchPos + item.Lease.Length <= scratch.Length
+                                    && System.Text.Ascii.FromUtf16(item.Lease, scratch.AsSpan(scratchPos, item.Lease.Length), out var leaseLen) == System.Buffers.OperationStatus.Done)
+                                {
+                                    _ = Storage.NativeSqlite.BindUtf8Static(pStmt, p + 1, scratch.AsSpan(scratchPos, leaseLen));
+                                    scratchPos += leaseLen;
+                                }
+                                else { BindText(stmt, pStmt, p + 1, item.Lease); }
+                                p += 2;
+                            }
+                            while (true)
+                            {
+                                var rc = StepStmt(stmt, pStmt);
+                                if (rc == raw.SQLITE_DONE) { break; }
+                                if (rc != raw.SQLITE_ROW) { ThrowSqliteError(rc); }
+                                deletedIds.Add(ColString(stmt, pStmt, 0));
+                            }
+                        }
+                        var resetRc = Reset(stmt, pStmt);
+                        if (resetRc != raw.SQLITE_OK) { ThrowSqliteError(resetRc); }
+                        chunkHealthy = chunkReset = true;
+                        offset += chunkSize;
+                    }
+                }
+                finally { chunkLease.Return(chunkHealthy, alreadyReset: chunkReset); }
+                remaining -= repeats * chunkSize;
+            }
+            for (var i = 0; i < validCount; i++)
+            {
+                var idx = validIndices[i];
+                var id = items[idx].Id;
+                if (deletedIds.Contains(id))
+                {
+                    outcomes[idx] = new QueueMutation(id);
+                    removedIds?.Add(id);
                     acked++;
                 }
                 else
                 {
-                    outcomes[i] = new QueueFailure(409, "lease_lost", "The message lease is no longer active.");
+                    outcomes[idx] = new QueueFailure(409, "lease_lost", "The message lease is no longer active.");
                 }
             }
         }
-        finally { lease.Return(healthy, alreadyReset: wasReset); }
+        else
+        {
+            Borrow(AckDeleteSql, out var lease);
+            var healthy = false;
+            var wasReset = false;
+            try
+            {
+                var stmt = lease.Stmt!;
+                var pStmt = lease.StmtPtr;
+                BindUtf8Static(stmt, pStmt, 1, queueUtf8);
+                BindInt64(stmt, pStmt, 4, _now);
+                for (var i = 0; i < items.Count; i++)
+                {
+                    var item = items[i];
+                    if (string.IsNullOrEmpty(item.Id) || string.IsNullOrEmpty(item.Lease))
+                    {
+                        outcomes[i] = Invalid("Supply a message ID and lease.");
+                        continue;
+                    }
+                    healthy = wasReset = false;
+                    if (TryEncodeAscii(item.Id, idBuf, out var idUtf8)) { BindUtf8Static(stmt, pStmt, 2, idUtf8); } else { BindText(stmt, pStmt, 2, item.Id); }
+                    if (TryEncodeAscii(item.Lease, leaseBuf, out var leaseUtf8)) { BindUtf8Static(stmt, pStmt, 3, leaseUtf8); } else { BindText(stmt, pStmt, 3, item.Lease); }
+                    var rc = StepStmt(stmt, pStmt);
+                    var deleted = false;
+                    if (rc == raw.SQLITE_ROW)
+                    {
+                        deleted = true;
+                        var doneRc = StepStmt(stmt, pStmt);
+                        if (doneRc != raw.SQLITE_DONE) { ThrowSqliteError(doneRc); }
+                    }
+                    else if (rc != raw.SQLITE_DONE) { ThrowSqliteError(rc); }
+                    var resetRc = Reset(stmt, pStmt);
+                    if (resetRc != raw.SQLITE_OK) { ThrowSqliteError(resetRc); }
+                    healthy = wasReset = true;
+                    if (deleted)
+                    {
+                        outcomes[i] = new QueueMutation(item.Id);
+                        removedIds?.Add(item.Id);
+                        acked++;
+                    }
+                    else
+                    {
+                        outcomes[i] = new QueueFailure(409, "lease_lost", "The message lease is no longer active.");
+                    }
+                }
+            }
+            finally { lease.Return(healthy, alreadyReset: wasReset); }
+        }
 
         if (acked > 0)
         {
@@ -224,7 +378,7 @@ internal readonly partial struct QueueStore
                 }
                 finally { metaLease.Return(metaHealthy, alreadyReset: metaReset); }
                 pending.Add(new PendingOp(OpLogKinds.Queue, "ts_queues", null, string.Empty, 0,
-                    SerializeRemoveBatchDeltaWriter(in next, queueUtf8, _now, removedIds!)));
+                    SerializeRemoveBatchDeltaFast(in next, queueUtf8, _now, removedIds!)));
             }
             else
             {

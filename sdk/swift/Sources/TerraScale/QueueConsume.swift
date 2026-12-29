@@ -47,222 +47,23 @@ public struct QueueConsumeSummary: Sendable, Equatable {
     public let leaseLost: Int64
 }
 
-private let minBackoffMs: Int64 = 250
-private let maxBackoffMs: Int64 = 30_000
-private let maxRetryDelayMs: Int64 = 300_000
-private let extendRetryMs: Int64 = 2_000
-private let minExtendDelayMs: Int64 = 500
-
-private func defaultRetryDelayMs(attempt: Int) -> Int64 {
-    let shift = min(max(attempt - 1, 0), 16)
-    return min(maxRetryDelayMs, Int64(1000) << shift)
-}
-
-private func retryDelayFor(options: QueueConsumeOptions, attempt: Int, error: Error) -> Int64 {
-    let value = options.fixedRetryDelayMs
-        ?? options.retryDelayMs?(attempt, error)
-        ?? defaultRetryDelayMs(attempt: attempt)
-    return value > 0 ? value : 0
-}
-
-private func truncateErrorText(_ error: Error) -> String {
-    let raw = String(describing: error)
-    let text = raw.isEmpty ? "handler_error" : raw
-    if text.count > terraScaleMaxQueueErrorLength {
-        return String(text.prefix(terraScaleMaxQueueErrorLength))
-    }
-    return text
-}
-
-private func computeExtendDelayMs(expiresAt: String, fallbackVisibilitySeconds: Int) -> Int64 {
-    let remainingMs: Int64
-    if let parsed = parseISO8601Date(expiresAt) {
-        remainingMs = Int64(parsed.timeIntervalSinceNow * 1000.0)
-    } else {
-        remainingMs = Int64(fallbackVisibilitySeconds) * 1000
-    }
-    return max(minExtendDelayMs, remainingMs / 2)
-}
-
-private actor ConsumeState {
-    var received: Int64 = 0
-    var acknowledged: Int64 = 0
-    var retried: Int64 = 0
-    var failed: Int64 = 0
-    var leaseLost: Int64 = 0
-    var inFlight = 0
-    var slotWaiters: [CheckedContinuation<Void, Never>] = []
-
-    func incrementReceived(_ count: Int) {
-        received += Int64(count)
-    }
-
-    func incrementAcknowledged(_ count: Int64) {
-        acknowledged += count
-    }
-
-    func incrementRetried() {
-        retried += 1
-    }
-
-    func incrementFailed() {
-        failed += 1
-    }
-
-    func incrementLeaseLost(_ count: Int64 = 1) {
-        leaseLost += count
-    }
-
-    func enterBatch(_ count: Int) {
-        received += Int64(count)
-        inFlight += count
-    }
-
-    func snapshotCounts() -> (received: Int64, inFlight: Int) {
-        (received, inFlight)
-    }
-
-    func enterHandler() {
-        inFlight += 1
-    }
-
-    func exitHandler() {
-        inFlight -= 1
-        if !slotWaiters.isEmpty {
-            let waiter = slotWaiters.removeFirst()
-            waiter.resume()
-        }
-    }
-
-    func waitForSlot(limit: Int) async {
-        while inFlight >= limit {
-            await withCheckedContinuation { continuation in
-                slotWaiters.append(continuation)
-            }
-        }
-    }
-
-    func summary() -> QueueConsumeSummary {
-        QueueConsumeSummary(
-            received: received,
-            acknowledged: acknowledged,
-            retried: retried,
-            failed: failed,
-            leaseLost: leaseLost
-        )
-    }
-}
-
-private actor AckBatcher<T: Codable & Sendable> {
-    private let queue: QueueHandle<T>
-    private let concurrency: Int
-    private let state: ConsumeState
-    private let onError: (@Sendable (TerraScaleError) -> Void)?
-    private var pending: [QueueLeaseRef] = []
-    private var running = false
-    private var waiters: [CheckedContinuation<Void, Never>] = []
-
-    init(
-        queue: QueueHandle<T>,
-        concurrency: Int,
-        state: ConsumeState,
-        onError: (@Sendable (TerraScaleError) -> Void)?
-    ) {
-        self.queue = queue
-        self.concurrency = concurrency
-        self.state = state
-        self.onError = onError
-    }
-
-    func enqueue(_ ref: QueueLeaseRef, hasOtherInFlight: Bool) {
-        pending.append(ref)
-        if !running {
-            running = true
-            let shouldYield = concurrency > 1 && hasOtherInFlight && pending.count < terraScaleMaxQueueBatch
-            Task.detached { [weak self] in
-                if shouldYield {
-                    await Task.yield()
+private func releaseMessages<T: Codable & Sendable>(
+    queue: QueueHandle<T>,
+    messages: [QueueMessage<T>]
+) async {
+    guard !messages.isEmpty else { return }
+    let workers = min(4, messages.count)
+    await withTaskGroup(of: Void.self) { group in
+        for start in 0..<workers {
+            group.addTask {
+                var i = start
+                while i < messages.count {
+                    let msg = messages[i]
+                    _ = try? await queue.retry(id: msg.id, lease: msg.lease, options: QueueRetryOptions(delayMs: 0))
+                    i += workers
                 }
-                await self?.drainLoop()
             }
         }
-    }
-
-    func flushAndWait() async {
-        if running {
-            await withCheckedContinuation { continuation in
-                waiters.append(continuation)
-            }
-        }
-        if !pending.isEmpty {
-            await drainNow()
-        }
-    }
-
-    private func drainLoop() async {
-        await drainNow()
-        running = false
-        let currentWaiters = waiters
-        waiters.removeAll()
-        for waiter in currentWaiters {
-            waiter.resume()
-        }
-    }
-
-    private func drainNow() async {
-        while !pending.isEmpty {
-            let count = min(pending.count, terraScaleMaxQueueBatch)
-            let batch = Array(pending.prefix(count))
-            pending.removeFirst(count)
-            do {
-                let response = try await queue.ackBatch(batch)
-                await state.incrementAcknowledged(Int64(response.acknowledged))
-                if !response.lost.isEmpty {
-                    await state.incrementLeaseLost(Int64(response.lost.count))
-                }
-            } catch let error as TerraScaleError {
-                if error.code == terraScaleQueueCodeLeaseLost {
-                    await state.incrementLeaseLost(Int64(batch.count))
-                } else {
-                    onError?(error)
-                }
-            } catch {
-            }
-        }
-    }
-}
-
-private actor ActiveTaskTracker {
-    private var finished: [UInt64] = []
-
-    func markFinished(_ id: UInt64) {
-        finished.append(id)
-    }
-
-    func takeFinished() -> [UInt64] {
-        if finished.isEmpty {
-            return []
-        }
-        let copy = finished
-        finished.removeAll(keepingCapacity: true)
-        return copy
-    }
-}
-
-private final class LeaseLostFlag: @unchecked Sendable {
-    private let lock = NSLock()
-    private var lost = false
-
-    func markLost() {
-        lock.lock()
-        lost = true
-        lock.unlock()
-    }
-
-    var isLost: Bool {
-        lock.lock()
-        defer { lock.unlock() }
-        return lost
     }
 }
 
@@ -271,7 +72,9 @@ func consumeQueue<T: Codable & Sendable>(
     options: QueueConsumeOptions,
     handler: @escaping @Sendable (QueueMessage<T>) async throws -> QueueDecision
 ) async throws -> QueueConsumeSummary {
-    try requireQueueIntInRange("concurrency", options.concurrency, min: 1, max: terraScaleMaxQueueReceive)
+    guard options.concurrency >= 1 else {
+        throw queueInvalid("concurrency must be at least 1.")
+    }
     try requireQueueIntInRange("waitMs", options.waitMs, min: 0, max: terraScaleMaxQueueWaitMs)
     try requireQueueIntInRange(
         "visibilitySeconds",
@@ -287,118 +90,33 @@ func consumeQueue<T: Codable & Sendable>(
     let waitMs = options.waitMs
     let maxMessages = options.maxMessages ?? Int64.max
     let fallbackVisibility = options.visibilitySeconds ?? terraScaleDefaultQueueVisibilitySeconds
-    let state = ConsumeState()
-    let ackBatcher = AckBatcher(
-        queue: queue,
-        concurrency: concurrency,
-        state: state,
-        onError: options.onError
-    )
 
-    var fatalError: TerraScaleError?
-    var backoffMs = minBackoffMs
-    var activeTasks: [UInt64: Task<Void, Never>] = [:]
-    var nextTaskID: UInt64 = 1
-    let tracker = ActiveTaskTracker()
+    let coordinator = QueueConsumeCoordinator<T>(concurrency: concurrency, maxMessages: maxMessages)
+    let ackBatcher = QueueAckBatcher(queue: queue, coordinator: coordinator, onError: options.onError)
+    let leaseExtender: QueueLeaseExtender<T>? = options.autoExtend
+        ? QueueLeaseExtender(
+            queue: queue,
+            visibilitySeconds: options.visibilitySeconds,
+            fallbackVisibility: fallbackVisibility,
+            coordinator: coordinator,
+            onError: options.onError
+        )
+        : nil
+    let extenderTask = leaseExtender.map { ext in
+        Task { await ext.run() }
+    }
 
-    while !Task.isCancelled {
-        let counts = await state.snapshotCounts()
-        if counts.received >= maxMessages {
-            break
-        }
-        let finished = await tracker.takeFinished()
-        for id in finished {
-            activeTasks.removeValue(forKey: id)
-        }
-        await state.waitForSlot(limit: concurrency)
-        if Task.isCancelled {
-            break
-        }
-        let afterWait = await state.snapshotCounts()
-        let roomLong = min(Int64(concurrency - afterWait.inFlight), maxMessages - afterWait.received)
-        if roomLong <= 0 {
-            continue
-        }
-        let messages: [QueueMessage<T>]
-        do {
-            messages = try await queue.receive(
-                options: QueueReceiveOptions(
-                    limit: Int(roomLong),
-                    waitMs: waitMs,
-                    visibilitySeconds: options.visibilitySeconds
-                )
-            )
-        } catch is CancellationError {
-            break
-        } catch let error as TerraScaleError {
-            if error.kind == .aborted || Task.isCancelled {
-                break
-            }
-            if !error.isRetryable {
-                fatalError = error
-                break
-            }
-            options.onError?(error)
-            let wait = max(backoffMs, Int64(error.retryAfterSeconds ?? 0) * 1000)
-            backoffMs = min(maxBackoffMs, backoffMs * 2)
-            do {
-                try await Task.sleep(nanoseconds: UInt64(wait) * 1_000_000)
-            } catch {
-                break
-            }
-            continue
-        }
-
-        backoffMs = minBackoffMs
-        await state.enterBatch(messages.count)
-        let batchHasOthers = messages.count > 1
-        for message in messages {
-            let taskID = nextTaskID
-            nextTaskID &+= 1
-            let task = Task.detached {
-                let lostFlag = LeaseLostFlag()
-                let extender: Task<Void, Never>?
-                if options.autoExtend {
-                    let initialExpires = message.expiresAt
-                    let vis = options.visibilitySeconds
-                    let onErr = options.onError
-                    extender = Task.detached {
-                        var expiresAt = initialExpires
-                        while !Task.isCancelled {
-                            let delayMs = computeExtendDelayMs(
-                                expiresAt: expiresAt,
-                                fallbackVisibilitySeconds: fallbackVisibility
-                            )
-                            do {
-                                try await Task.sleep(nanoseconds: UInt64(delayMs) * 1_000_000)
-                            } catch {
-                                return
-                            }
-                            do {
-                                let extended = try await queue.extend(
-                                    id: message.id,
-                                    lease: message.lease,
-                                    options: vis.map { QueueExtendOptions(visibilitySeconds: $0) }
-                                )
-                                expiresAt = extended.expiresAt
-                                    ?? formatISO8601(Date().addingTimeInterval(Double(delayMs * 2) / 1000.0))
-                            } catch let error as TerraScaleError {
-                                if error.code == terraScaleQueueCodeLeaseLost {
-                                    lostFlag.markLost()
-                                    await state.incrementLeaseLost(1)
-                                    return
-                                }
-                                onErr?(error)
-                                expiresAt = formatISO8601(Date().addingTimeInterval(Double(extendRetryMs * 2) / 1000.0))
-                            } catch {
-                                return
-                            }
-                        }
-                    }
-                } else {
-                    extender = nil
+    let workerTasks = (0..<concurrency).map { _ in
+        Task {
+            while let item = await coordinator.nextWork() {
+                let message = item.message
+                let activeLease = item.lease
+                if let activeLease, activeLease.isLost {
+                    await leaseExtender?.unregister(activeLease)
+                    await coordinator.finishWork()
+                    continue
                 }
-
+                let startNs = DispatchTime.now().uptimeNanoseconds
                 var decision: QueueDecision = .ack
                 var thrown: Error?
                 do {
@@ -406,27 +124,32 @@ func consumeQueue<T: Codable & Sendable>(
                 } catch {
                     thrown = error
                 }
-                extender?.cancel()
-                await extender?.value
+                let elapsedNs = Int64(DispatchTime.now().uptimeNanoseconds &- startNs)
+                await coordinator.observeHandler(nanos: elapsedNs)
+                if let activeLease {
+                    await leaseExtender?.unregister(activeLease)
+                }
 
-                if !lostFlag.isLost {
+                if activeLease?.isLost != true {
                     if let thrown {
-                        await state.incrementFailed()
+                        await coordinator.incrementFailed()
                         options.onHandlerError?(thrown, message.id)
-                        let delayMs = retryDelayFor(options: options, attempt: message.attempt, error: thrown)
+                        let delayMs = queueConsumeRetryDelayFor(options: options, attempt: message.attempt, error: thrown)
                         do {
                             _ = try await queue.retry(
                                 id: message.id,
                                 lease: message.lease,
                                 options: QueueRetryOptions(
                                     delayMs: delayMs > 0 ? delayMs : nil,
-                                    error: truncateErrorText(thrown)
+                                    error: queueConsumeTruncateErrorText(thrown)
                                 )
                             )
-                            await state.incrementRetried()
+                            await coordinator.incrementRetried()
                         } catch let error as TerraScaleError {
                             if error.code == terraScaleQueueCodeLeaseLost {
-                                await state.incrementLeaseLost(1)
+                                if activeLease == nil || activeLease!.markLost() {
+                                    await coordinator.incrementLeaseLost(1)
+                                }
                             } else {
                                 options.onError?(error)
                             }
@@ -439,33 +162,139 @@ func consumeQueue<T: Codable & Sendable>(
                                 lease: message.lease,
                                 options: QueueRetryOptions(delayMs: delayMs > 0 ? delayMs : nil)
                             )
-                            await state.incrementRetried()
+                            await coordinator.incrementRetried()
                         } catch let error as TerraScaleError {
                             if error.code == terraScaleQueueCodeLeaseLost {
-                                await state.incrementLeaseLost(1)
+                                if activeLease == nil || activeLease!.markLost() {
+                                    await coordinator.incrementLeaseLost(1)
+                                }
                             } else {
                                 options.onError?(error)
                             }
                         } catch {
                         }
                     } else {
-                        await ackBatcher.enqueue(message.ref, hasOtherInFlight: batchHasOthers)
+                        await ackBatcher.enqueue(message.ref)
                     }
                 }
-                await state.exitHandler()
-                await tracker.markFinished(taskID)
+                await coordinator.finishWork()
             }
-            activeTasks[taskID] = task
         }
     }
 
-    for task in activeTasks.values {
-        await task.value
+    await withTaskCancellationHandler {
+        await withTaskGroup(of: Void.self) { group in
+            for r in 0..<queueConsumeMaxReceivers {
+                let extra = r > 0
+                let recvWait = extra ? 0 : waitMs
+                group.addTask {
+                    var failures = 0
+                    while !Task.isCancelled {
+                        let slot = await coordinator.reserveSlots(extra: extra)
+                        if slot.shouldExit {
+                            return
+                        }
+                        if slot.limit <= 0 {
+                            await coordinator.waitForReceive(extra: extra)
+                            continue
+                        }
+                        let messages: [QueueMessage<T>]
+                        do {
+                            messages = try await queue.receive(
+                                options: QueueReceiveOptions(
+                                    limit: slot.limit,
+                                    waitMs: recvWait,
+                                    visibilitySeconds: options.visibilitySeconds
+                                )
+                            )
+                        } catch is CancellationError {
+                            await coordinator.releaseRequested(slot.limit)
+                            await coordinator.requestCancel()
+                            return
+                        } catch let error as TerraScaleError {
+                            if error.kind == .aborted || Task.isCancelled {
+                                await coordinator.releaseRequested(slot.limit)
+                                await coordinator.requestCancel()
+                                return
+                            }
+                            if !error.isRetryable {
+                                await coordinator.onFatalError(error, requestedCount: slot.limit)
+                                return
+                            }
+                            await coordinator.releaseRequested(slot.limit)
+                            options.onError?(error)
+                            failures += 1
+                            let backoff = min(queueConsumeMaxBackoffMs, queueConsumeMinBackoffMs << min(failures, 6))
+                            let wait = max(backoff, Int64(error.retryAfterSeconds ?? 0) * 1000)
+                            do {
+                                try await Task.sleep(nanoseconds: UInt64(wait) * 1_000_000)
+                            } catch {
+                                await coordinator.requestCancel()
+                                return
+                            }
+                            continue
+                        } catch {
+                            await coordinator.releaseRequested(slot.limit)
+                            await coordinator.requestCancel()
+                            return
+                        }
+                        failures = 0
+                        var items: [QueuedConsumeItem<T>] = []
+                        items.reserveCapacity(messages.count)
+                        for msg in messages {
+                            let active = await leaseExtender?.register(id: msg.id, lease: msg.lease, expiresAt: msg.expiresAt)
+                            items.append(QueuedConsumeItem(message: msg, lease: active))
+                        }
+                        let toRelease = await coordinator.onReceiveSuccess(
+                            requestedCount: slot.limit,
+                            items: items,
+                            full: messages.count == slot.limit
+                        )
+                        if !toRelease.isEmpty {
+                            for item in toRelease {
+                                if let lease = item.lease {
+                                    await leaseExtender?.unregister(lease)
+                                }
+                            }
+                            await releaseMessages(queue: queue, messages: toRelease.map { $0.message })
+                            return
+                        }
+                    }
+                    await coordinator.requestCancel()
+                }
+            }
+        }
+    } onCancel: {
+        Task {
+            await coordinator.requestCancel()
+        }
     }
-    await ackBatcher.flushAndWait()
 
+    if Task.isCancelled {
+        let leftover = await coordinator.markCancelled()
+        if !leftover.isEmpty {
+            for item in leftover {
+                if let lease = item.lease {
+                    await leaseExtender?.unregister(lease)
+                }
+            }
+            await releaseMessages(queue: queue, messages: leftover.map { $0.message })
+        }
+    } else {
+        await coordinator.finishFetching()
+    }
+
+    for wt in workerTasks {
+        await wt.value
+    }
+    await leaseExtender?.stop()
+    extenderTask?.cancel()
+    await extenderTask?.value
+    await ackBatcher.flushAndClose()
+
+    let (summary, fatalError) = await coordinator.summary()
     if let fatalError {
         throw fatalError
     }
-    return await state.summary()
+    return summary
 }

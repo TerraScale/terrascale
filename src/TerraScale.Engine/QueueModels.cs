@@ -50,6 +50,7 @@ public sealed record QueueSend(JsonElement Body, int? DelayMs = null, DateTimeOf
 {
     [System.Text.Json.Serialization.JsonIgnore] public string? Tenant { get; init; }
     [System.Text.Json.Serialization.JsonIgnore] public int? AttemptLimit { get; init; }
+    [System.Text.Json.Serialization.JsonIgnore] public bool KeepKey { get; init; }
     [System.Text.Json.Serialization.JsonIgnore] public string? Traceparent { get; init; }
     public bool HasBody => !RawBodyUtf8.IsEmpty || Body.ValueKind != JsonValueKind.Undefined;
 

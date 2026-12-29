@@ -4,6 +4,8 @@
 
 @{
     var health = QueueText.ProjectHealth(Data.Rows, Model.RenderedAt);
+    var isPaged = Data.NextCursor is { Length: > 0 } || Model.Query.Cursor.Length > 0;
+    var healthDetail = isPaged ? $"{health.Detail} on this page" : health.Detail;
     var deadRow = Data.Rows.FirstOrDefault(static r => r.Dead > 0);
     var expiredRow = Data.Rows.FirstOrDefault(r => QueueText.HasExpiredLeases(r.ExpiredLeases, r.OldestExpiredLeaseAt, Model.RenderedAt));
     var metrics = Data.Metrics;
@@ -59,8 +61,8 @@
 
 <div class="ts-q-health-line" id="queues-project-health" data-has-data="@(Data.Error is null ? "1" : null)">
     <div class="ts-q-health-main">
-        <StatusPill Label="@health.Label" Tone="@health.Tone" Title="@health.Detail" />
-        <span class="ts-q-health-summary">@health.Detail</span>
+        <StatusPill Label="@health.Label" Tone="@health.Tone" Title="@healthDetail" />
+        <span class="ts-q-health-summary">@healthDetail</span>
         @if (observedAt is { } obs)
         {
             <span class="ts-q-live-meta">@($"Observed {DashboardFormat.Time(obs)}")</span>
@@ -100,10 +102,17 @@ else if (Data.Error is not null && Data.Rows.Count == 0)
 else if (Data.Rows.Count == 0 && Model.Query.Search.Length == 0 && Model.Query.Cursor.Length == 0 && Data.Other is null)
 {
     <EmptyState Title="No queues yet"
-                Message="Run background jobs reliably with automatic retries, delays, and dead-letter inspection."
+                Message="@(Model.Databases.Count == 0 ? "Create a database first, then send messages to a queue to run background jobs reliably." : "Run background jobs reliably with automatic retries, delays, and dead-letter inspection.")"
                 Icon="Inbox"
                 Id="queues-empty">
-        @if (Model.CanAdminister && Model.Databases.Count > 0)
+        @if (Model.Databases.Count == 0)
+        {
+            <a class="ts-btn ts-btn-primary btn btn-primary" href="@DashboardTabs.PageUrl(DashboardTabs.DatabasesKey, Model.ProjectId)" data-on:click="@DashboardNav.Page">
+                @UiIcons.Svg("Database", 14)
+                <span>Create a database</span>
+            </a>
+        }
+        else if (Model.CanAdminister)
         {
             <button type="button" class="ts-btn ts-btn-primary btn btn-primary" data-slideover-open="@QueuesRoutes.SendSlideOverId">
                 @UiIcons.Svg("Send", 14)
@@ -196,7 +205,7 @@ else
         <div class="ts-metric-item">
             <span class="stat-label">Backlog</span>
             <strong class="stat-value tabular-nums">@DashboardFormat.Count(backlogNow)</strong>
-            <span class="stat-sub">Ready + delayed + in flight</span>
+            <span class="stat-sub">@(isPaged ? "On this page" : "Ready + delayed + in flight")</span>
         </div>
     </MetricSummaryBar>
 
@@ -221,6 +230,10 @@ else
                             <option value="@db.Name" selected="@(string.Equals(db.Name, Model.Query.Database, StringComparison.Ordinal))">@db.Name</option>
                         }
                     </select>
+                }
+                else if (Model.Query.Database.Length > 0)
+                {
+                    <input type="hidden" name="db" value="@Model.Query.Database" />
                 }
                 <select class="ts-select select" name="sort" aria-label="Sort queues" data-q-autosubmit>
                     @foreach (var option in QueuesRoutes.Sorts)
@@ -256,7 +269,7 @@ else
                 <tr data-queue="@row.Name" data-database="@row.Database">
                     <td>
                         <div class="ts-q-cell-stack">
-                            <a class="ts-q-name-link" href="@QueuesRoutes.QueueUrl(Model.ProjectId, row.Database, row.Name, targetTab, range: Model.Query.Range)" data-on:click="@DashboardNav.Page">@row.Name</a>
+                            <a class="ts-q-name-link" title="@row.Name" href="@QueuesRoutes.QueueUrl(Model.ProjectId, row.Database, row.Name, targetTab, range: Model.Query.Range)" data-on:click="@DashboardNav.Page">@row.Name</a>
                             <div><StatusPill Label="@rowHealth.Label" Tone="@rowHealth.Tone" Title="@rowHealth.Detail" /></div>
                         </div>
                     </td>

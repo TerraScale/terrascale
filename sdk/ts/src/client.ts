@@ -9,6 +9,7 @@ import { FilesClient } from './files.js';
 import { tokenSource, Transport, type FetchLike, type TokenProvider, type TransportConfig } from './http.js';
 import { OAuthClientsClient } from './oauth.js';
 import { ProjectsClient } from './projects.js';
+import { closeQueueBatchers, setDefaultQueueAutoBatch } from './queue-batcher.js';
 import { TenancyClient } from './tenancy.js';
 import type { DatabaseInfo } from './types.js';
 import type { ReadBatchingOptions } from './read-batch.js';
@@ -35,6 +36,7 @@ export interface ClientOptions {
   readonly readBatching?: boolean | ReadBatchingOptions | undefined;
   readonly readCache?: boolean | ReadCacheOptions | undefined;
   readonly diagnostics?: ReadDiagnosticsOptions | undefined;
+  readonly queueAutoBatch?: boolean | undefined;
 }
 
 export class TerraScaleClient {
@@ -135,6 +137,10 @@ export class TerraScaleClient {
   clearReadCache(): Promise<void> {
     return this.#transport.clearReadCache();
   }
+
+  close(): Promise<void> {
+    return closeQueueBatchers(this.#transport);
+  }
 }
 
 export function createClient(options: ClientOptions): TerraScaleClient {
@@ -156,12 +162,14 @@ export function createClient(options: ClientOptions): TerraScaleClient {
     diagnostics: options.diagnostics,
   };
   const source = tokenSource(options.getToken);
-  return new TerraScaleClient(
-    new Transport(config, {
-      token: options.token ?? null,
-      apiKey: options.apiKey ?? null,
-      bookmark: options.bookmark ?? null,
-      ...(source === undefined ? {} : { source }),
-    }),
-  );
+  const transport = new Transport(config, {
+    token: options.token ?? null,
+    apiKey: options.apiKey ?? null,
+    bookmark: options.bookmark ?? null,
+    ...(source === undefined ? {} : { source }),
+  });
+  if (options.queueAutoBatch === false) {
+    setDefaultQueueAutoBatch(transport, false);
+  }
+  return new TerraScaleClient(transport);
 }

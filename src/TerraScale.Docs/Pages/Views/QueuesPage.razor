@@ -45,10 +45,11 @@
 
 <DocsHeadingAnchor Level="2" Id="sdk-examples" Text="Producer and consumer examples" />
 <p>Every SDK covers native queue operations and includes a <code>consume</code> loop that acknowledges in batches, extends leases for long handlers, retries failures with their error text, and never acknowledges a message whose handler failed.</p>
-<p>The Python, Kotlin, Dart, Swift, and Blood SDKs are available from source only. The TypeScript, .NET, Go, and Rust native queue clients are also in source until released beyond SDK 0.1.0; see <DocsLink Href="/docs/quickstart#integrations">source installs</DocsLink>.</p>
+<p>For .NET, install the <code>TerraScale</code> package from NuGet in version <span class="tabular-nums">0.5.0</span> or later. The queue clients of the other SDKs are available from source; see <DocsLink Href="/docs/quickstart#integrations">source installs</DocsLink>.</p>
 
 <DocsHeadingAnchor Level="3" Id="producer-examples" Text="Send a message" />
 <DocsCodeGroup Id="queues-cg-produce" AriaLabel="Send a queue message in each SDK" Tabs="@QueuesSnippets.Produce" />
+<p>Sends and acknowledgements that your code starts at the same time share requests, up to 250 messages each. A call on its own leaves at once, so nothing waits for a batch to fill. Every call still gets its own result, and an invalid message fails alone. To send each call by itself, turn off automatic batching on the client or the queue.</p>
 
 <DocsHeadingAnchor Level="3" Id="consumer-examples" Text="Consume messages" />
 <DocsCodeGroup Id="queues-cg-consume" AriaLabel="Consume queue messages in each SDK" Tabs="@QueuesSnippets.Consume" />
@@ -166,6 +167,7 @@
     <tr><td><code>404</code></td><td><code>message_not_found</code></td><td>The message was already acknowledged, purged, or never existed</td><td>Remove it from your UI or retry list</td></tr>
     <tr><td><code>409</code></td><td><code>lease_lost</code></td><td>The lease expired or another worker received or settled the message</td><td>Stop working on that message if possible and do not retry the settle call</td></tr>
     <tr><td><code>409</code></td><td><code>queue_not_empty</code></td><td>Deleting a queue that still holds messages</td><td>Purge messages first or pass <code>force=true</code></td></tr>
+    <tr><td><code>503</code></td><td><code>server_memory_low</code></td><td>The server is short of memory and does not open another database right now; nothing was stored or delivered. Calls that acknowledge, extend or retry a delivery are never refused for this reason</td><td>Retry after the <code>Retry-After</code> delay</td></tr>
     <tr><td><code>503</code></td><td><code>queue_owner_unavailable</code></td><td>The database's queue owner cannot be reached right now</td><td>Retry with a delay (exponential backoff with jitter); reuse <code>deduplicationId</code> on uncertain sends</td></tr>
     <tr><td><code>503</code></td><td><code>queue_broker_unavailable</code></td><td>Queue delivery coordination is temporarily unavailable</td><td>Retry with a delay; reuse <code>deduplicationId</code> on uncertain sends</td></tr>
 </ApiParameterTable>

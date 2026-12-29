@@ -1,6 +1,9 @@
 import 'package:http/http.dart' as http;
 
 import 'database.dart';
+import 'models.dart';
+import 'queue_admin.dart';
+import 'queue_extra_models.dart';
 import 'token.dart';
 import 'transport.dart';
 
@@ -15,6 +18,7 @@ final class TerraScaleClient {
     String? bookmark,
     bool forwardBookmarks = true,
     http.Client? httpClient,
+    bool autoBatch = true,
   }) : _transport = TerraScaleTransport(
           baseUrl: url,
           token: token,
@@ -25,6 +29,7 @@ final class TerraScaleClient {
           bookmark: bookmark,
           forwardBookmarks: forwardBookmarks,
           httpClient: httpClient,
+          autoBatch: autoBatch,
         );
 
   TerraScaleClient._(this._transport);
@@ -54,6 +59,32 @@ final class TerraScaleClient {
       transport: _transport,
       projectId: projectId,
       name: database,
+    );
+  }
+
+  Future<ProjectQueuesResponse> listProjectQueues({
+    String? projectId,
+    ProjectQueueListOptions? options,
+  }) {
+    return listProjectQueuesRequest(
+      transport: _transport,
+      projectId: projectId,
+      options: options,
+    );
+  }
+
+  Future<ProjectQueueMetricsResponse> getProjectQueueMetrics({
+    String? projectId,
+    required String range,
+    String? database,
+    RequestOptions? options,
+  }) {
+    return getProjectQueueMetricsRequest(
+      transport: _transport,
+      projectId: projectId,
+      range: range,
+      database: database,
+      options: options,
     );
   }
 

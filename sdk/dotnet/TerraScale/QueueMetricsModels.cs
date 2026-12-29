@@ -53,7 +53,10 @@ public sealed record QueueMetricsSeriesPoint(
     long? OldestReadyAgeMs,
     DateTimeOffset? LastReceivedAt,
     QueuePercentiles WaitMs,
-    QueuePercentiles ProcessMs);
+    QueuePercentiles ProcessMs)
+{
+    public bool? HasGauge { get; init; }
+}
 
 public sealed record QueueRankingItem(
     string Database,
@@ -90,7 +93,13 @@ public sealed record ProjectQueueEntry(
     double? WaitP95Ms,
     double? ProcessP95Ms,
     DateTimeOffset ObservedAt,
-    IReadOnlyList<long>? SentHourly24h = null);
+    IReadOnlyList<long>? SentHourly24h = null)
+{
+    public long? ExpiredLeases { get; init; }
+    public DateTimeOffset? OldestExpiredLeaseAt { get; init; }
+    public int? MaxAttempts { get; init; }
+    public int? VisibilitySeconds { get; init; }
+}
 
 public sealed record ProjectQueueOther(
     long Sent24h,

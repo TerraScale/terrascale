@@ -32,7 +32,7 @@ permissions:
 jobs:
   release:
     runs-on: ubuntu-24.04
-    timeout-minutes: 30
+    timeout-minutes: 60
     permissions:
       contents: read
       id-token: write
@@ -213,6 +213,9 @@ jobs:
 
       - name: Remove the build id of the live server copy, because the functions launcher of this checkout has none and refuses a server that has one
         run: rm -f "$RUNNER_TEMP/live-server/build-id"
+
+      - name: Install the NATS version of production
+        run: bash .github/scripts/install-nats.sh
 
       - name: Verify (zero comments, policy checks, Release build -warnaserror, SDK builds and pack checks, critical E2E against a running server)
         env:

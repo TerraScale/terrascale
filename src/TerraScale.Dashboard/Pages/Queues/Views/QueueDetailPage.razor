@@ -30,7 +30,7 @@
     </div>
     <div class="ts-q-health-actions">
         <span class="ts-q-live-meta">@($"Updated {DashboardFormat.Time(Model.RenderedAt)}")</span>
-        @if (Model.Query.Tab == QueuesRoutes.DefaultTab)
+        @if (Model.Query.Tab == QueuesRoutes.DefaultTab && !Data.ColdDatabase && Data.Error is null)
         {
             <RangeSegmentedControl AriaLabel="Time range">
                 @foreach (var range in QueuesRoutes.Ranges)
@@ -76,6 +76,19 @@
 else if (Data.Error is { NeedsAdminRole: true })
 {
     <AdminRoleNotice Id="queue-noperm" What="Queues" />
+}
+else if (Data.Error is { StatusCode: StatusCodes.Status404NotFound })
+{
+    <div id="queue-error" data-status="404">
+        <EmptyState Title="Queue not found"
+                    Message="@($"{stats.Name} does not exist in {Model.Query.Database}. It may have been deleted or renamed.")"
+                    Icon="Inbox"
+                    Id="queue-not-found">
+            <a class="ts-btn ts-btn-secondary btn btn-secondary"
+               href="@QueuesRoutes.ProjectUrl(Model.ProjectId)"
+               data-on:click="@DashboardNav.Page">All queues</a>
+        </EmptyState>
+    </div>
 }
 else if (Data.Error is not null)
 {

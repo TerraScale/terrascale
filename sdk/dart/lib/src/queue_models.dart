@@ -157,6 +157,7 @@ final class QueueSendOptions {
     this.deduplicationId,
     this.group,
     this.request,
+    this.cancelSignal,
   });
 
   final int? delayMs;
@@ -164,6 +165,7 @@ final class QueueSendOptions {
   final String? deduplicationId;
   final String? group;
   final RequestOptions? request;
+  final Future<void>? cancelSignal;
 }
 
 final class QueueBatchMessage<T> {

@@ -1,4 +1,3 @@
-using System.Threading.Channels;
 using Microsoft.Data.Sqlite;
 using TerraScale.Engine.Query;
 using TerraScale.Engine.Replication;
@@ -11,16 +10,51 @@ public readonly union RetireDatabaseOutcome(DatabaseDeleted, DocumentNotFound, C
 
 public sealed partial class DocumentEngine
 {
-    private readonly Channel<bool> _ownDeletes = Channel.CreateBounded<bool>(new BoundedChannelOptions(1) { FullMode = BoundedChannelFullMode.DropWrite });
-
-    public async ValueTask WaitForOwnDatabaseDeleteAsync(CancellationToken cancellationToken) =>
-        _ = await _ownDeletes.Reader.ReadAsync(cancellationToken).ConfigureAwait(false);
-
     public bool HoldsCollection(string databaseKey, string collection) =>
         _hot.Peek(databaseKey) is { State: HotState.Hot, Catalog: { } catalog } && catalog.TryGetCollection(collection, out _);
 
+    private const string DeleteNamesRecordSql = $"""
+        SELECT EXISTS (
+            SELECT 1 FROM _ts_db_tombstones t
+            JOIN _ts_oplog o ON o.origin_node = t.origin_node AND o.hlc = t.hlc AND o.kind = '{OpLogKinds.DatabaseDelete}'
+            JOIN _ts_doc_versions v ON v.collection = @collection AND v.doc_id = @record AND v.hlc < t.hlc
+            WHERE t.database_key = @key AND json_extract(o.payload, '$.recordId') = @record);
+        """;
+
+    public async ValueTask<DeleteMarkOutcome> DeleteNamesRecordAsync(string databaseKey, string recordCollection, string recordId, CancellationToken cancellationToken = default)
+    {
+        var opened = await OpenAndBootstrapAsync(SystemDatabaseKey, cancellationToken).ConfigureAwait(false);
+        if (opened is not SqliteConnection conn)
+        {
+            return opened switch
+            {
+                SqliteBusy b => StorageFailure.Busy(b.Detail),
+                SqliteStorageFailure f => new StorageFailure(f.Detail),
+                SqliteConnection => new StorageFailure("The system database could not be opened."),
+            };
+        }
+
+        await using (conn)
+        {
+            var named = await SqliteAdapter.QueryAsync(
+                conn,
+                transaction: null,
+                DeleteNamesRecordSql,
+                [("@key", databaseKey), ("@collection", recordCollection), ("@record", recordId)],
+                static reader => reader.GetBoolean(0),
+                cancellationToken).ConfigureAwait(false);
+            return named switch
+            {
+                IReadOnlyList<bool> rows => rows.Count > 0 && rows[0],
+                SqliteBusy b => StorageFailure.Busy(b.Detail),
+                SqliteStorageFailure f => new StorageFailure(f.Detail),
+            };
+        }
+    }
+
     public async ValueTask<RetireDatabaseOutcome> RetireDatabaseAsync(
         string databaseKey,
+        string recordId,
         IReadOnlyList<TransactionOperation> systemRecords,
         CancellationToken cancellationToken = default)
     {
@@ -38,12 +72,12 @@ public sealed partial class DocumentEngine
         PeerCursorOrMissing retired;
         await using (await _gates.AcquireAsync(databaseKey, cancellationToken).ConfigureAwait(false))
         {
-            retired = await RecordRetirementAsync(databaseKey, systemRecords, cancellationToken).ConfigureAwait(false);
+            retired = await RecordRetirementAsync(databaseKey, recordId, systemRecords, cancellationToken).ConfigureAwait(false);
             if (retired is long hlc)
             {
                 _pendingRemoteDeletes.AddOrUpdate(databaseKey, hlc, (_, known) => Math.Max(known, hlc));
                 RaiseDatabaseDeleted(new DatabaseDeletedEvent(databaseKey, hlc, Remote: false));
-                _ownDeletes.Writer.TryWrite(true);
+                WakePendingDatabaseDeletes();
             }
         }
 
@@ -58,7 +92,7 @@ public sealed partial class DocumentEngine
 
     private readonly union PeerCursorOrMissing(long, DocumentNotFound, CollectionNotFound, StorageFailure);
 
-    private async ValueTask<PeerCursorOrMissing> RecordRetirementAsync(string databaseKey, IReadOnlyList<TransactionOperation> records, CancellationToken cancellationToken)
+    private async ValueTask<PeerCursorOrMissing> RecordRetirementAsync(string databaseKey, string recordId, IReadOnlyList<TransactionOperation> records, CancellationToken cancellationToken)
     {
         BumpTombstoneEpoch(databaseKey);
         try
@@ -67,7 +101,7 @@ public sealed partial class DocumentEngine
             var opened = await OpenAndBootstrapLockedAsync(SystemDatabaseKey, cancellationToken).ConfigureAwait(false);
             return opened switch
             {
-                SqliteConnection conn => await WriteRetirementAsync(conn, databaseKey, records, cancellationToken).ConfigureAwait(false),
+                SqliteConnection conn => await WriteRetirementAsync(conn, databaseKey, recordId, records, cancellationToken).ConfigureAwait(false),
                 SqliteBusy b => StorageFailure.Busy(b.Detail),
                 SqliteStorageFailure f => new StorageFailure(f.Detail),
             };
@@ -81,6 +115,7 @@ public sealed partial class DocumentEngine
     private async ValueTask<PeerCursorOrMissing> WriteRetirementAsync(
         SqliteConnection conn,
         string databaseKey,
+        string recordId,
         IReadOnlyList<TransactionOperation> records,
         CancellationToken cancellationToken)
     {
@@ -117,7 +152,7 @@ public sealed partial class DocumentEngine
                 }
             }
 
-            var marked = await MarkRetiredAsync(conn, tx, databaseKey, cancellationToken).ConfigureAwait(false);
+            var marked = await MarkRetiredAsync(conn, tx, databaseKey, recordId, cancellationToken).ConfigureAwait(false);
             if (marked is not OpLogEntry entry)
             {
                 await SqliteAdapter.RollbackQuietlyAsync(tx).ConfigureAwait(false);
@@ -145,7 +180,7 @@ public sealed partial class DocumentEngine
 
     private readonly union MarkRetiredOutcome(OpLogEntry, StorageFailure);
 
-    private async ValueTask<MarkRetiredOutcome> MarkRetiredAsync(SqliteConnection conn, SqliteTransaction tx, string databaseKey, CancellationToken cancellationToken)
+    private async ValueTask<MarkRetiredOutcome> MarkRetiredAsync(SqliteConnection conn, SqliteTransaction tx, string databaseKey, string recordId, CancellationToken cancellationToken)
     {
         var now = QueryCompiler.FormatTimestamp(timeProvider.GetUtcNow());
         var entry = OpLogWriter.CreateLocal(
@@ -154,7 +189,7 @@ public sealed partial class DocumentEngine
             OpLogKinds.DatabaseDelete,
             OpLogKinds.DatabaseDeleteCollection,
             null,
-            EngineJson.SerializeDatabaseDelete(new DatabaseDeletePayload(databaseKey)),
+            EngineJson.SerializeDatabaseDelete(new DatabaseDeletePayload(databaseKey, recordId)),
             now,
             timeProvider);
         var written = MapReplicationWriteFailure(await SqliteAdapter.ExecuteAsync(

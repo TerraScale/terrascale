@@ -1,6 +1,8 @@
 import 'collection.dart';
 import 'models.dart';
 import 'queue.dart';
+import 'queue_admin.dart';
+import 'queue_extra_models.dart';
 import 'transport.dart';
 
 final class DatabaseClient {
@@ -42,7 +44,7 @@ final class DatabaseClient {
     );
   }
 
-  QueueHandle<Object?> queue(String queueName) {
+  QueueHandle<Object?> queue(String queueName, {bool autoBatch = true}) {
     return QueueHandle<Object?>(
       transport: _transport,
       projectId: projectId,
@@ -50,6 +52,7 @@ final class DatabaseClient {
       name: queueName,
       fromJson: (Object? json) => json,
       toJson: (Object? value) => value,
+      autoBatch: autoBatch,
     );
   }
 
@@ -57,6 +60,7 @@ final class DatabaseClient {
     String queueName, {
     required QueueDecoder<T> fromJson,
     required QueueEncoder<T> toJson,
+    bool autoBatch = true,
   }) {
     return QueueHandle<T>(
       transport: _transport,
@@ -65,6 +69,7 @@ final class DatabaseClient {
       name: queueName,
       fromJson: fromJson,
       toJson: toJson,
+      autoBatch: autoBatch,
     );
   }
 
@@ -73,6 +78,21 @@ final class DatabaseClient {
       transport: _transport,
       projectId: projectId,
       database: name,
+      options: options,
+    );
+  }
+
+  Future<TransactionResponse> transaction(
+    List<TransactionOperation> operations, {
+    bool returnDocuments = true,
+    RequestOptions? options,
+  }) {
+    return executeTransactionRequest(
+      transport: _transport,
+      projectId: projectId,
+      database: name,
+      operations: operations,
+      returnDocuments: returnDocuments,
       options: options,
     );
   }

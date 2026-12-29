@@ -95,6 +95,43 @@ internal readonly partial struct QueueStore
     private static byte[] SerializeSingleSendDeltaGeneral(in QueueMeta meta, ReadOnlySpan<byte> queueUtf8, long timestamp,
         string id, long due, ReadOnlySpan<byte> bodyUtf8, string? lane, string? token)
     {
+        if (IsSafeJsonAscii(id) && (lane is null || IsSafeJsonAscii(lane)) && (token is null || IsSafeJsonAscii(token)))
+        {
+            ReadOnlySpan<byte> c0 = "{\"id\":\""u8, c1 = "\",\"due\":"u8, c2 = ",\"body\":"u8;
+            ReadOnlySpan<byte> cLane = ",\"lane\":\""u8, cToken = ",\"token\":\""u8, c3 = ",\"insert\":true}"u8;
+            Span<byte> verBuf = stackalloc byte[20], attBuf = stackalloc byte[12], visBuf = stackalloc byte[12];
+            Span<byte> enqBuf = stackalloc byte[20], ackBuf = stackalloc byte[20], tsBuf = stackalloc byte[20];
+            Span<byte> dueBuf = stackalloc byte[20];
+            var headerLen = MeasureHeader(in meta, queueUtf8, timestamp,
+                verBuf, out var verLen, attBuf, out var attLen, visBuf, out var visLen,
+                enqBuf, out var enqLen, ackBuf, out var ackLen, tsBuf, out var tsLen);
+            _ = Utf8Formatter.TryFormat(due, dueBuf, out var dueLen);
+            var totalLen = headerLen + c0.Length + id.Length + c1.Length + dueLen + c2.Length + bodyUtf8.Length
+                + (lane is not null ? cLane.Length + lane.Length + 1 : 0)
+                + (token is not null ? cToken.Length + token.Length + 1 : 0)
+                + c3.Length + DeltaEnd.Length;
+            var output = GC.AllocateUninitializedArray<byte>(totalLen);
+            var dst = output.AsSpan();
+            var pos = 0;
+            WriteHeaderDirect(dst, ref pos, queueUtf8, verBuf[..verLen], attBuf[..attLen], visBuf[..visLen], enqBuf[..enqLen], ackBuf[..ackLen], tsBuf[..tsLen]);
+            Copy(c0, dst, ref pos);
+            CopyAscii(id, dst, ref pos);
+            Copy(c1, dst, ref pos);
+            Copy(dueBuf[..dueLen], dst, ref pos);
+            Copy(c2, dst, ref pos);
+            Copy(bodyUtf8, dst, ref pos);
+            if (lane is not null) { Copy(cLane, dst, ref pos); CopyAscii(lane, dst, ref pos); dst[pos++] = (byte)'"'; }
+            if (token is not null) { Copy(cToken, dst, ref pos); CopyAscii(token, dst, ref pos); dst[pos++] = (byte)'"'; }
+            Copy(c3, dst, ref pos);
+            Copy(DeltaEnd, dst, ref pos);
+            return output;
+        }
+        return SerializeSingleSendDeltaGeneralWriter(in meta, queueUtf8, timestamp, id, due, bodyUtf8, lane, token);
+    }
+
+    private static byte[] SerializeSingleSendDeltaGeneralWriter(in QueueMeta meta, ReadOnlySpan<byte> queueUtf8, long timestamp,
+        string id, long due, ReadOnlySpan<byte> bodyUtf8, string? lane, string? token)
+    {
         var buffer = EngineJson.AcquireBuffer();
         var writer = EngineJson.AcquireFastWriter(buffer);
         Span<byte> idBuf = stackalloc byte[32];
@@ -156,6 +193,58 @@ internal readonly partial struct QueueStore
             Copy(c3, dst, ref pos);
         }
 
+        Copy(DeltaEnd, dst, ref pos);
+        return output;
+    }
+
+    private static byte[] SerializeSendDeltaFastGeneral(in QueueMeta meta, ReadOnlySpan<byte> queueUtf8, long timestamp, ReadOnlySpan<SendEntry> entries, int totalBodyBytes)
+    {
+        ReadOnlySpan<byte> c0 = "{\"id\":\""u8, c1 = "\",\"due\":"u8, c2 = ",\"body\":"u8;
+        ReadOnlySpan<byte> cLane = ",\"lane\":\""u8, cToken = ",\"token\":\""u8, c3 = ",\"insert\":true}"u8;
+        Span<byte> verBuf = stackalloc byte[20], attBuf = stackalloc byte[12], visBuf = stackalloc byte[12];
+        Span<byte> enqBuf = stackalloc byte[20], ackBuf = stackalloc byte[20], tsBuf = stackalloc byte[20];
+        Span<byte> dueBuf = stackalloc byte[20];
+        var headerLen = MeasureHeader(in meta, queueUtf8, timestamp,
+            verBuf, out var verLen, attBuf, out var attLen, visBuf, out var visLen,
+            enqBuf, out var enqLen, ackBuf, out var ackLen, tsBuf, out var tsLen);
+
+        var itemsLen = entries.Length - 1 + totalBodyBytes
+            + entries.Length * (c0.Length + c1.Length + c2.Length + c3.Length);
+        for (var i = 0; i < entries.Length; i++)
+        {
+            ref readonly var entry = ref entries[i];
+            if (!IsSafeJsonAscii(entry.Id)
+                || (entry.Lane is not null && !IsSafeJsonAscii(entry.Lane))
+                || (entry.Token is not null && !IsSafeJsonAscii(entry.Token))
+                || entry.Tenant is not null || entry.AttemptLimit is not null || entry.Traceparent is not null || entry.GuestKey is not null)
+            {
+                return SerializeSendDeltaWriter(in meta, queueUtf8, timestamp, entries);
+            }
+            _ = Utf8Formatter.TryFormat(entry.Due, dueBuf, out var dueLen);
+            itemsLen += entry.Id.Length + dueLen;
+            if (entry.Lane is not null) { itemsLen += cLane.Length + entry.Lane.Length + 1; }
+            if (entry.Token is not null) { itemsLen += cToken.Length + entry.Token.Length + 1; }
+        }
+
+        var output = GC.AllocateUninitializedArray<byte>(headerLen + itemsLen + DeltaEnd.Length);
+        var dst = output.AsSpan();
+        var pos = 0;
+        WriteHeaderDirect(dst, ref pos, queueUtf8, verBuf[..verLen], attBuf[..attLen], visBuf[..visLen], enqBuf[..enqLen], ackBuf[..ackLen], tsBuf[..tsLen]);
+        for (var i = 0; i < entries.Length; i++)
+        {
+            if (i > 0) { dst[pos++] = (byte)','; }
+            ref readonly var entry = ref entries[i];
+            Copy(c0, dst, ref pos);
+            CopyAscii(entry.Id, dst, ref pos);
+            Copy(c1, dst, ref pos);
+            _ = Utf8Formatter.TryFormat(entry.Due, dueBuf, out var dueLen);
+            Copy(dueBuf[..dueLen], dst, ref pos);
+            Copy(c2, dst, ref pos);
+            Copy(entry.BodyUtf8Span(), dst, ref pos);
+            if (entry.Lane is not null) { Copy(cLane, dst, ref pos); CopyAscii(entry.Lane, dst, ref pos); dst[pos++] = (byte)'"'; }
+            if (entry.Token is not null) { Copy(cToken, dst, ref pos); CopyAscii(entry.Token, dst, ref pos); dst[pos++] = (byte)'"'; }
+            Copy(c3, dst, ref pos);
+        }
         Copy(DeltaEnd, dst, ref pos);
         return output;
     }
@@ -465,6 +554,48 @@ internal readonly partial struct QueueStore
             EngineJson.ReleaseFastWriter(writer);
             EngineJson.ReleaseBuffer(buffer);
         }
+    }
+
+    private static byte[] SerializeRemoveBatchDeltaFast(in QueueMeta meta, ReadOnlySpan<byte> queueUtf8, long timestamp, List<string> ids)
+    {
+        if (meta.Deleted || ids.Count == 0)
+        {
+            return SerializeRemoveBatchDeltaWriter(in meta, queueUtf8, timestamp, ids);
+        }
+        if (ids.Count == 1)
+        {
+            return SerializeSingleRemoveDeltaFast(in meta, queueUtf8, timestamp, ids[0]);
+        }
+        ReadOnlySpan<byte> c0 = "{\"id\":\""u8, c1 = "\",\"due\":"u8, c2 = ",\"remove\":true}"u8;
+        Span<byte> verBuf = stackalloc byte[20], attBuf = stackalloc byte[12], visBuf = stackalloc byte[12];
+        Span<byte> enqBuf = stackalloc byte[20], ackBuf = stackalloc byte[20], tsBuf = stackalloc byte[20];
+        var headerLen = MeasureHeader(in meta, queueUtf8, timestamp,
+            verBuf, out var verLen, attBuf, out var attLen, visBuf, out var visLen,
+            enqBuf, out var enqLen, ackBuf, out var ackLen, tsBuf, out var tsLen);
+        var idTotal = 0;
+        for (var i = 0; i < ids.Count; i++)
+        {
+            var id = ids[i];
+            if (!IsSafeJsonAscii(id)) { return SerializeRemoveBatchDeltaWriter(in meta, queueUtf8, timestamp, ids); }
+            idTotal += id.Length;
+        }
+        var totalLen = headerLen + ids.Count * (c0.Length + c1.Length + tsLen + c2.Length) + (ids.Count - 1) + idTotal + DeltaEnd.Length;
+        var output = GC.AllocateUninitializedArray<byte>(totalLen);
+        var dst = output.AsSpan();
+        var pos = 0;
+        WriteHeaderDirect(dst, ref pos, queueUtf8, verBuf[..verLen], attBuf[..attLen], visBuf[..visLen], enqBuf[..enqLen], ackBuf[..ackLen], tsBuf[..tsLen]);
+        var tsSlice = tsBuf[..tsLen];
+        for (var i = 0; i < ids.Count; i++)
+        {
+            if (i > 0) { dst[pos++] = (byte)','; }
+            Copy(c0, dst, ref pos);
+            CopyAscii(ids[i], dst, ref pos);
+            Copy(c1, dst, ref pos);
+            Copy(tsSlice, dst, ref pos);
+            Copy(c2, dst, ref pos);
+        }
+        Copy(DeltaEnd, dst, ref pos);
+        return output;
     }
 
     private static byte[] SerializeRemoveBatchDeltaWriter(in QueueMeta meta, ReadOnlySpan<byte> queueUtf8, long timestamp, List<string> ids)

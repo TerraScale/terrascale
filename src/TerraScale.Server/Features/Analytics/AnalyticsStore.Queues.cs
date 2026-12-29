@@ -27,16 +27,26 @@ public sealed partial class AnalyticsStore
 
     private const string QueueLatestUpsert =
         """
-        INSERT INTO queue_latest (project_id, database_key, queue_name, region, ready, delayed, in_flight, dead, oldest_ready_age_ms, last_received_at_ms, observed_at_ms)
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        INSERT INTO queue_latest (project_id, database_key, queue_name, region, ready, delayed, in_flight, dead, oldest_ready_age_ms, last_received_at_ms, observed_at_ms, expired_leases, oldest_expired_lease_at_ms, max_attempts, visibility_seconds, alive_at_ms, deleted_at_ms)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
         ON CONFLICT(project_id, database_key, queue_name, region) DO UPDATE SET
-            ready = CASE WHEN excluded.observed_at_ms >= observed_at_ms THEN excluded.ready ELSE ready END,
-            delayed = CASE WHEN excluded.observed_at_ms >= observed_at_ms THEN excluded.delayed ELSE delayed END,
-            in_flight = CASE WHEN excluded.observed_at_ms >= observed_at_ms THEN excluded.in_flight ELSE in_flight END,
-            dead = CASE WHEN excluded.observed_at_ms >= observed_at_ms THEN excluded.dead ELSE dead END,
-            oldest_ready_age_ms = CASE WHEN excluded.observed_at_ms >= observed_at_ms THEN excluded.oldest_ready_age_ms ELSE oldest_ready_age_ms END,
-            last_received_at_ms = CASE WHEN excluded.last_received_at_ms >= 0 AND (last_received_at_ms < 0 OR excluded.last_received_at_ms > last_received_at_ms) THEN excluded.last_received_at_ms ELSE last_received_at_ms END,
-            observed_at_ms = MAX(observed_at_ms, excluded.observed_at_ms);
+            ready = CASE WHEN ? = 1 AND excluded.observed_at_ms >= observed_at_ms THEN excluded.ready ELSE ready END,
+            delayed = CASE WHEN ? = 1 AND excluded.observed_at_ms >= observed_at_ms THEN excluded.delayed ELSE delayed END,
+            in_flight = CASE WHEN ? = 1 AND excluded.observed_at_ms >= observed_at_ms THEN excluded.in_flight ELSE in_flight END,
+            dead = CASE WHEN ? = 1 AND excluded.observed_at_ms >= observed_at_ms THEN excluded.dead ELSE dead END,
+            oldest_ready_age_ms = CASE WHEN ? = 1 AND excluded.observed_at_ms >= observed_at_ms THEN excluded.oldest_ready_age_ms ELSE oldest_ready_age_ms END,
+            expired_leases = CASE WHEN ? = 1 AND excluded.observed_at_ms >= observed_at_ms THEN excluded.expired_leases ELSE expired_leases END,
+            oldest_expired_lease_at_ms = CASE WHEN ? = 1 AND excluded.observed_at_ms >= observed_at_ms THEN excluded.oldest_expired_lease_at_ms ELSE oldest_expired_lease_at_ms END,
+            max_attempts = CASE WHEN ? = 1 AND excluded.observed_at_ms >= observed_at_ms THEN excluded.max_attempts ELSE max_attempts END,
+            visibility_seconds = CASE WHEN ? = 1 AND excluded.observed_at_ms >= observed_at_ms THEN excluded.visibility_seconds ELSE visibility_seconds END,
+            last_received_at_ms = CASE
+                WHEN excluded.deleted_at_ms > 0 AND excluded.deleted_at_ms >= deleted_at_ms AND excluded.deleted_at_ms >= MAX(alive_at_ms, excluded.alive_at_ms) THEN -1
+                WHEN excluded.last_received_at_ms >= 0 AND (last_received_at_ms < 0 OR excluded.last_received_at_ms > last_received_at_ms) THEN excluded.last_received_at_ms
+                ELSE last_received_at_ms
+            END,
+            alive_at_ms = MAX(alive_at_ms, excluded.alive_at_ms),
+            deleted_at_ms = MAX(deleted_at_ms, excluded.deleted_at_ms),
+            observed_at_ms = CASE WHEN ? = 1 THEN MAX(observed_at_ms, excluded.observed_at_ms) ELSE observed_at_ms END;
         """;
 
     private QueueMetricsRecorder? _queueRecorder;
@@ -72,6 +82,12 @@ public sealed partial class AnalyticsStore
                 oldest_ready_age_ms INTEGER NOT NULL DEFAULT -1,
                 last_received_at_ms INTEGER NOT NULL DEFAULT -1,
                 observed_at_ms INTEGER NOT NULL DEFAULT 0,
+                expired_leases INTEGER NOT NULL DEFAULT 0,
+                oldest_expired_lease_at_ms INTEGER NOT NULL DEFAULT -1,
+                max_attempts INTEGER NOT NULL DEFAULT 0,
+                visibility_seconds INTEGER NOT NULL DEFAULT 0,
+                alive_at_ms INTEGER NOT NULL DEFAULT 0,
+                deleted_at_ms INTEGER NOT NULL DEFAULT 0,
                 PRIMARY KEY (project_id, database_key, queue_name, region)
             ) WITHOUT ROWID;
             """;
@@ -210,9 +226,13 @@ public sealed partial class AnalyticsStore
                 {
                     ct.ThrowIfCancellationRequested();
                     var delta = deltas[i];
-                    UpsertQueueBucket(db, minuteStmt, delta.Key.BucketEpoch, delta);
-                    UpsertQueueBucket(db, hourStmt, AnalyticsWindow.Floor(delta.Key.BucketEpoch, HourStep), delta);
-                    if (delta.Values.HasGauge && delta.Values.ObservedAtMs > 0)
+                    var isDbTombstone = string.Equals(delta.Key.Queue, QueueMetricsRecorder.DatabaseTombstoneQueue, StringComparison.Ordinal);
+                    if (!isDbTombstone)
+                    {
+                        UpsertQueueBucket(db, minuteStmt, delta.Key.BucketEpoch, delta);
+                        UpsertQueueBucket(db, hourStmt, AnalyticsWindow.Floor(delta.Key.BucketEpoch, HourStep), delta);
+                    }
+                    if (delta.Values.HasGauge || delta.Values.AliveAtMs > 0 || delta.Values.DeletedAtMs > 0)
                     {
                         UpsertQueueLatest(db, latestStmt, delta);
                     }
@@ -281,6 +301,7 @@ public sealed partial class AnalyticsStore
     private static void UpsertQueueLatest(sqlite3 db, sqlite3_stmt stmt, in QueueBucketDelta delta)
     {
         var v = delta.Values;
+        var hasGauge = v.HasGauge && v.ObservedAtMs > 0 ? 1L : 0L;
         Check(raw.sqlite3_bind_text(stmt, 1, delta.Key.ProjectId), db);
         Check(raw.sqlite3_bind_text(stmt, 2, delta.Key.Database), db);
         Check(raw.sqlite3_bind_text(stmt, 3, delta.Key.Queue), db);
@@ -291,7 +312,17 @@ public sealed partial class AnalyticsStore
         Check(raw.sqlite3_bind_int64(stmt, 8, v.Dead), db);
         Check(raw.sqlite3_bind_int64(stmt, 9, v.OldestReadyAgeMs ?? -1), db);
         Check(raw.sqlite3_bind_int64(stmt, 10, v.LastReceivedAtMs ?? -1), db);
-        Check(raw.sqlite3_bind_int64(stmt, 11, v.ObservedAtMs), db);
+        Check(raw.sqlite3_bind_int64(stmt, 11, hasGauge == 1 ? v.ObservedAtMs : 0), db);
+        Check(raw.sqlite3_bind_int64(stmt, 12, v.ExpiredLeases), db);
+        Check(raw.sqlite3_bind_int64(stmt, 13, v.OldestExpiredLeaseAtMs ?? -1), db);
+        Check(raw.sqlite3_bind_int64(stmt, 14, v.MaxAttempts), db);
+        Check(raw.sqlite3_bind_int64(stmt, 15, v.VisibilitySeconds), db);
+        Check(raw.sqlite3_bind_int64(stmt, 16, v.AliveAtMs), db);
+        Check(raw.sqlite3_bind_int64(stmt, 17, v.DeletedAtMs), db);
+        for (var i = 18; i <= 27; i++)
+        {
+            Check(raw.sqlite3_bind_int64(stmt, i, hasGauge), db);
+        }
         var rc = raw.sqlite3_step(stmt);
         if (rc != raw.SQLITE_DONE)
         {
@@ -351,7 +382,7 @@ public sealed partial class AnalyticsStore
                 async (conn, ct) =>
                 {
                     await using var command = conn.CreateCommand();
-                    command.CommandText = $"DELETE FROM {QueueLatestTable} WHERE observed_at_ms < @cutoff;";
+                    command.CommandText = $"DELETE FROM {QueueLatestTable} WHERE observed_at_ms < @cutoff AND alive_at_ms < @cutoff AND deleted_at_ms < @cutoff;";
                     command.Parameters.AddWithValue("@cutoff", latestCutoffMs);
                     return await command.ExecuteNonQueryAsync(ct);
                 },
@@ -548,7 +579,7 @@ public sealed partial class AnalyticsStore
         {
             await using var stateCmd = source.Connection.CreateCommand();
             var sql = new StringBuilder(256);
-            sql.Append("SELECT database_key, queue_name, region, ready, delayed, in_flight, dead, oldest_ready_age_ms, last_received_at_ms, observed_at_ms FROM ");
+            sql.Append("SELECT database_key, queue_name, region, ready, delayed, in_flight, dead, oldest_ready_age_ms, last_received_at_ms, observed_at_ms, expired_leases, oldest_expired_lease_at_ms, max_attempts, visibility_seconds, alive_at_ms, deleted_at_ms FROM ");
             sql.Append(QueueLatestTable);
             sql.Append(" WHERE project_id = @project");
             stateCmd.Parameters.AddWithValue("@project", projectId);
@@ -566,6 +597,12 @@ public sealed partial class AnalyticsStore
                 var queueName = reader.GetString(1);
                 var oldest = reader.GetInt64(7);
                 var lastRecv = reader.GetInt64(8);
+                var expiredLeases = reader.GetInt64(10);
+                var oldestExpired = reader.GetInt64(11);
+                var maxAttempts = reader.GetInt32(12);
+                var visibility = reader.GetInt32(13);
+                var aliveAtMs = reader.GetInt64(14);
+                var deletedAtMs = reader.GetInt64(15);
                 var state = new QueueGaugeState(
                     projectId,
                     dbName,
@@ -577,12 +614,15 @@ public sealed partial class AnalyticsStore
                     reader.GetInt64(6),
                     oldest >= 0 ? oldest : null,
                     lastRecv >= 0 ? lastRecv : null,
-                    reader.GetInt64(9));
+                    reader.GetInt64(9),
+                    maxAttempts > 0 ? expiredLeases : null,
+                    maxAttempts > 0 && oldestExpired >= 0 ? oldestExpired : null,
+                    maxAttempts > 0 ? maxAttempts : null,
+                    maxAttempts > 0 ? visibility : null,
+                    aliveAtMs > 0 ? aliveAtMs : null,
+                    deletedAtMs > 0 ? deletedAtMs : null);
                 var key = (dbName, queueName);
-                if (!states.TryGetValue(key, out var prev) || state.ObservedAtMs >= prev.ObservedAtMs)
-                {
-                    states[key] = state;
-                }
+                states[key] = states.TryGetValue(key, out var prev) ? QueueGaugeState.Merge(prev, state) : state;
             }
 
             if (_queueRecorder is { } liveRecorder)
@@ -590,10 +630,7 @@ public sealed partial class AnalyticsStore
                 foreach (var live in liveRecorder.SnapshotLiveGauges(projectId, database))
                 {
                     var key = (live.Database, live.Queue);
-                    if (!states.TryGetValue(key, out var prev) || live.ObservedAtMs >= prev.ObservedAtMs)
-                    {
-                        states[key] = live;
-                    }
+                    states[key] = states.TryGetValue(key, out var prev) ? QueueGaugeState.Merge(prev, live) : live;
                 }
             }
         }

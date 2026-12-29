@@ -136,28 +136,47 @@ public sealed class ReceiveQueueMessagesEndpoint(DatabaseAccess dbAccess, QueueS
             }
             if (!hasRaw && bodyBytes > 32 * 1024) { return QueueEndpointSupport.Ok(new QueueReceiveResponse(received.Messages)); }
         }
-        return DirectJson.Write(received.Messages, static (writer, messages) =>
+        if (bodyBytes > 32 * 1024)
         {
-            writer.WriteStartObject();
-            writer.WriteStartArray("messages"u8);
-            for (var i = 0; i < messages.Count; i++)
+            var estimated = bodyBytes + received.Messages.Count * 224 + 32;
+            var pooled = DirectJson.RentAsyncBuffer(estimated);
+            try
             {
-                var message = messages[i];
-                writer.WriteStartObject();
-                writer.WriteString("id"u8, message.Id);
-                writer.WritePropertyName("body"u8);
-                if (message.RawBodyUtf8 is { } raw) { writer.WriteRawValue(raw, skipInputValidation: true); }
-                else { message.Body.WriteTo(writer); }
-                if (message.Tenant is { } tenant) { writer.WriteString("tenant"u8, tenant); }
-                if (message.Group is { } group) { writer.WriteString("group"u8, group); }
-                writer.WriteNumber("attempt"u8, message.Attempt);
-                writer.WriteString("enqueuedAt"u8, message.EnqueuedAt);
-                writer.WriteString("lease"u8, message.Lease);
-                writer.WriteString("expiresAt"u8, message.ExpiresAt);
-                writer.WriteEndObject();
+                using var writer = new Utf8JsonWriter(pooled, DirectJson.WriterOptions);
+                WriteReceivedMessages(writer, received.Messages);
+                writer.Flush();
+                return DirectJson.RawUtf8(pooled);
             }
-            writer.WriteEndArray();
+            catch
+            {
+                pooled.Dispose();
+                throw;
+            }
+        }
+        return DirectJson.Write(received.Messages, WriteReceivedMessages);
+    }
+
+    private static void WriteReceivedMessages(Utf8JsonWriter writer, IReadOnlyList<QueueDelivery> messages)
+    {
+        writer.WriteStartObject();
+        writer.WriteStartArray("messages"u8);
+        for (var i = 0; i < messages.Count; i++)
+        {
+            var message = messages[i];
+            writer.WriteStartObject();
+            writer.WriteString("id"u8, message.Id);
+            writer.WritePropertyName("body"u8);
+            if (message.RawBodyUtf8 is { } raw) { writer.WriteRawValue(raw, skipInputValidation: true); }
+            else { message.Body.WriteTo(writer); }
+            if (message.Tenant is { } tenant) { writer.WriteString("tenant"u8, tenant); }
+            if (message.Group is { } group) { writer.WriteString("group"u8, group); }
+            writer.WriteNumber("attempt"u8, message.Attempt);
+            writer.WriteString("enqueuedAt"u8, message.EnqueuedAt);
+            writer.WriteString("lease"u8, message.Lease);
+            writer.WriteString("expiresAt"u8, message.ExpiresAt);
             writer.WriteEndObject();
-        });
+        }
+        writer.WriteEndArray();
+        writer.WriteEndObject();
     }
 }

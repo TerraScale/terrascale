@@ -8,6 +8,7 @@ using TerraScale.Engine;
 using TerraScale.Engine.Replication;
 using TerraScale.Server.Features.Analytics;
 using TerraScale.Server.Features.Live;
+using TerraScale.Server.Features.Memory;
 using TerraScale.Server.Features.Realtime;
 using TerraScale.Server.Features.Replication;
 using TerraScale.Server.Features.Tiering;
@@ -198,7 +199,10 @@ public sealed class InternalMetricsEndpoint(
     private EngineSaturation EngineStats()
     {
         var diagnostics = services.GetRequiredService<DocumentEngine>().GetEngineDiagnostics();
-        return new EngineSaturation(diagnostics.OpenDatabases, diagnostics.TotalDatabaseBytes, diagnostics.TotalWalBytes);
+        return new EngineSaturation(diagnostics.OpenDatabases, diagnostics.TotalDatabaseBytes, diagnostics.TotalWalBytes)
+        {
+            Memory = services.GetService<DatabaseMemoryGuard>()?.Status(),
+        };
     }
 
     private MailSaturation? MailStats()

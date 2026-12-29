@@ -1,0 +1,231 @@
+using Microsoft.Data.Sqlite;
+using TerraScale.Engine.Replication;
+using TerraScale.Engine.Storage;
+
+namespace TerraScale.Engine;
+
+public readonly record struct QueuesTaken(int Queues);
+
+public readonly record struct QueueChangesUnseen(string Queue, string PeerNode);
+
+public readonly union TakeQueuesOutcome(QueuesTaken, QueueChangesUnseen, StorageFailure);
+
+public sealed partial class DocumentEngine
+{
+    private const string AttachCopySql = "ATTACH DATABASE @path AS copy;";
+
+    private const string CopyEpochSql = "SELECT COALESCE((SELECT CAST(value AS INTEGER) FROM copy._ts_meta WHERE key = @key), 0);";
+
+    private const string NewerQueuesSql = $"""
+        SELECT c.name, EXISTS (
+            SELECT 1 FROM main._ts_oplog o
+            WHERE o.origin_node = @self AND o.kind = '{OpLogKinds.Queue}'
+              AND o.seq > COALESCE((SELECT p.last_seq FROM copy._ts_peer_cursors p WHERE p.peer_node = @self), 0)
+              AND json_extract(o.payload, '$.settings.name') = c.name)
+        FROM copy._ts_queues c LEFT JOIN main._ts_queues m ON m.name = c.name
+        WHERE m.name IS NULL OR c.version > m.version
+        ORDER BY c.name;
+        """;
+
+    private const string TakeQueueSql = """
+        DELETE FROM main._ts_jobs WHERE queue = @queue;
+        DELETE FROM main._ts_job_keys WHERE queue = @queue;
+        INSERT INTO main._ts_jobs (queue, id, body, created, due, lane, attempt, lease, dead, last_error, dead_reason, tenant, attempt_limit, traceparent, guest_key)
+        SELECT queue, id, body, created, due, lane, attempt, lease, dead, last_error, dead_reason, tenant, attempt_limit, traceparent, guest_key FROM copy._ts_jobs WHERE queue = @queue ORDER BY seq;
+        INSERT INTO main._ts_job_keys (queue, token, id, expires)
+        SELECT queue, token, id, expires FROM copy._ts_job_keys WHERE queue = @queue;
+        INSERT OR REPLACE INTO main._ts_queues (name, version, attempts, visibility, enqueued, acknowledged, deleted, jobs, dead, leased)
+        SELECT name, version, attempts, visibility, enqueued, acknowledged, deleted, jobs, dead, leased FROM copy._ts_queues WHERE name = @queue;
+        """;
+
+    private const string TakenLabelSql = "SELECT 1 FROM main._ts_jobs WHERE queue = @queue AND tenant <> '' LIMIT 1;";
+
+    private readonly record struct NewerQueue(string Name, bool Unseen);
+
+    private static string QueuesTakenKey(string peerNode, long restoreEpoch) => $"queues_taken:{restoreEpoch}:{peerNode}";
+
+    public async ValueTask<PeerCursorOutcome> QueuesTakenThroughAsync(string databaseKey, string peerNode, long restoreEpoch, CancellationToken cancellationToken = default) =>
+        await OpenLocalAsync(databaseKey, cancellationToken).ConfigureAwait(false) switch
+        {
+            SqliteConnection conn => await ReadQueuesTakenAsync(conn, QueuesTakenKey(peerNode, restoreEpoch), cancellationToken).ConfigureAwait(false),
+            DatabaseNotLocal => 0L,
+            SqliteBusy b => StorageFailure.Busy(b.Detail),
+            SqliteStorageFailure f => new StorageFailure(f.Detail),
+        };
+
+    private static async ValueTask<PeerCursorOutcome> ReadQueuesTakenAsync(SqliteConnection conn, string key, CancellationToken cancellationToken)
+    {
+        await using (conn)
+        {
+            return await ReadMetaLongAsync(conn, null, key, cancellationToken).ConfigureAwait(false) switch
+            {
+                long through => through,
+                StorageFailure failure => failure,
+            };
+        }
+    }
+
+    public async ValueTask<TakeQueuesOutcome> TakeNewerQueuesAsync(
+        string databaseKey,
+        string copyPath,
+        string peerNode,
+        long restoreEpoch,
+        long through,
+        CancellationToken cancellationToken = default)
+    {
+        if (await PrepareCopiedQueuesAsync(copyPath, cancellationToken).ConfigureAwait(false) is { } unprepared)
+        {
+            return unprepared;
+        }
+
+        TakeQueuesOutcome taken;
+        await using (await _gates.AcquireAsync(databaseKey, cancellationToken).ConfigureAwait(false))
+        {
+            if (!DatabaseExists(databaseKey))
+            {
+                return StorageFailure.Busy($"Database '{databaseKey}' is not on this server any more.");
+            }
+
+            taken = await SqliteAdapter.OpenDirectAsync(DatabasePath(databaseKey), cancellationToken).ConfigureAwait(false) switch
+            {
+                SqliteConnection conn => await TakeFromCopyAsync(conn, copyPath, peerNode, restoreEpoch, through, cancellationToken).ConfigureAwait(false),
+                SqliteBusy b => StorageFailure.Busy(b.Detail),
+                SqliteStorageFailure f => new StorageFailure(f.Detail),
+            };
+            if (taken is QueuesTaken { Queues: > 0 })
+            {
+                BumpDatabaseWriteEpoch(databaseKey);
+            }
+        }
+
+        if (taken is QueuesTaken && _databaseBacklogs.ContainsKey(databaseKey))
+        {
+            RequestParkedDrain(databaseKey);
+        }
+
+        return taken;
+    }
+
+    private async ValueTask<StorageFailure?> PrepareCopiedQueuesAsync(string copyPath, CancellationToken cancellationToken)
+    {
+        var opened = await SqliteAdapter.OpenDirectAsync(copyPath, cancellationToken).ConfigureAwait(false);
+        if (opened is not SqliteConnection conn)
+        {
+            return opened switch
+            {
+                SqliteBusy b => StorageFailure.Busy(b.Detail),
+                SqliteStorageFailure f => new StorageFailure(f.Detail),
+                SqliteConnection => null,
+            };
+        }
+
+        await using (conn)
+        {
+            await using var tx = conn.BeginTransaction();
+            return EnsureQueueSchema(conn, tx) ?? MapReplicationWriteFailure(await SqliteAdapter.CommitAsync(tx, cancellationToken).ConfigureAwait(false));
+        }
+    }
+
+    private StorageFailure? EnsureQueueSchema(SqliteConnection conn, SqliteTransaction tx)
+    {
+        try
+        {
+            new QueueStore(conn, tx, timeProvider.GetUtcNow().ToUnixTimeMilliseconds()).EnsureSchema();
+            return null;
+        }
+        catch (SqliteException exception)
+        {
+            return new StorageFailure(exception.Message);
+        }
+    }
+
+    private async ValueTask<TakeQueuesOutcome> TakeFromCopyAsync(
+        SqliteConnection conn,
+        string copyPath,
+        string peerNode,
+        long restoreEpoch,
+        long through,
+        CancellationToken cancellationToken)
+    {
+        await using (conn)
+        {
+            var attached = MapReplicationWriteFailure(await SqliteAdapter.ExecuteAsync(conn, null, AttachCopySql, [("@path", copyPath)], cancellationToken).ConfigureAwait(false));
+            if (attached is { } unattached)
+            {
+                return unattached;
+            }
+
+            if (!SqliteAdapter.TryBeginImmediate(conn, out var opened, out var refused))
+            {
+                return refused;
+            }
+
+            await using var tx = opened;
+            var taken = EnsureQueueSchema(conn, tx) is { } unprepared
+                ? unprepared
+                : await ReplaceNewerQueuesAsync(conn, tx, peerNode, restoreEpoch, through, cancellationToken).ConfigureAwait(false);
+            if (taken is not QueuesTaken)
+            {
+                await SqliteAdapter.RollbackQuietlyAsync(tx).ConfigureAwait(false);
+                return taken;
+            }
+
+            return MapReplicationWriteFailure(await SqliteAdapter.CommitAsync(tx, cancellationToken).ConfigureAwait(false)) is { } uncommitted ? uncommitted : taken;
+        }
+    }
+
+    private async ValueTask<TakeQueuesOutcome> ReplaceNewerQueuesAsync(
+        SqliteConnection conn,
+        SqliteTransaction tx,
+        string peerNode,
+        long restoreEpoch,
+        long through,
+        CancellationToken cancellationToken)
+    {
+        var epochs = await SqliteAdapter.QueryAsync(conn, tx, CopyEpochSql, [("@key", RestoreEpochMetaKey)], static reader => reader.GetInt64(0), cancellationToken).ConfigureAwait(false);
+        if (epochs is not IReadOnlyList<long> { Count: 1 } copied)
+        {
+            return QueryFailure(epochs);
+        }
+
+        var local = await ReadMetaLongAsync(conn, tx, RestoreEpochMetaKey, cancellationToken).ConfigureAwait(false);
+        if (local is not long epoch || epoch != restoreEpoch || copied[0] != restoreEpoch)
+        {
+            return local is StorageFailure unread ? unread : StorageFailure.Busy("The database was restored while its queues were being copied.");
+        }
+
+        var found = await SqliteAdapter.QueryAsync(conn, tx, NewerQueuesSql, [("@self", nodeId)], static reader => new NewerQueue(reader.GetString(0), reader.GetBoolean(1)), cancellationToken).ConfigureAwait(false);
+        if (found is not IReadOnlyList<NewerQueue> newer)
+        {
+            return QueryFailure(found);
+        }
+
+        for (var i = 0; i < newer.Count; i++)
+        {
+            if (newer[i].Unseen)
+            {
+                return new QueueChangesUnseen(newer[i].Name, peerNode);
+            }
+
+            if (MapReplicationWriteFailure(await SqliteAdapter.ExecuteAsync(conn, tx, TakeQueueSql, [("@queue", newer[i].Name)], cancellationToken).ConfigureAwait(false)) is { } failure)
+            {
+                return failure;
+            }
+
+            var labeled = await SqliteAdapter.QueryAsync(conn, tx, TakenLabelSql, [("@queue", newer[i].Name)], static reader => reader.GetInt64(0), cancellationToken).ConfigureAwait(false);
+            if (labeled is not IReadOnlyList<long> labels)
+            {
+                return QueryFailure(labeled);
+            }
+
+            if (labels.Count > 0 && MapReplicationWriteFailure(await SqliteAdapter.ExecuteAsync(conn, tx, QueueStore.LabelIndexes, [], cancellationToken).ConfigureAwait(false)) is { } unindexed)
+            {
+                return unindexed;
+            }
+        }
+
+        var noted = MapReplicationWriteFailure(await SqliteAdapter.ExecuteAsync(
+            conn, tx, RaiseCompactedThroughSql, [("@key", QueuesTakenKey(peerNode, restoreEpoch)), ("@seq", through)], cancellationToken).ConfigureAwait(false));
+        return noted is { } unnoted ? unnoted : new QueuesTaken(newer.Count);
+    }
+}

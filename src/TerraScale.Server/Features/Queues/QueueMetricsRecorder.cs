@@ -13,11 +13,15 @@ public sealed partial class QueueMetricsRecorder
 
     public const string OtherQueueName = "other";
 
+    public const string DatabaseTombstoneQueue = "*";
+
     public const int DefaultMaxTrackedQueues = 4096;
 
     public const int DefaultMaxOtherProjects = 512;
 
     public const int DefaultMaxTrackedLeases = 16_384;
+
+    private const int MaxTombstones = 4096;
 
     private const long MinuteCacheWindowMs = 250;
 
@@ -33,6 +37,8 @@ public sealed partial class QueueMetricsRecorder
     private readonly ConcurrentDictionary<QueueSlotKey, QueueSlot> _slots = new();
     private readonly ConcurrentDictionary<string, QueueSlot> _otherSlots = new(StringComparer.Ordinal);
     private readonly ConcurrentDictionary<string, LeaseTiming> _leases = new(StringComparer.Ordinal);
+    private readonly ConcurrentDictionary<QueueSlotKey, long> _pendingTombstones = new();
+    private readonly ConcurrentDictionary<QueueSlotKey, long> _recentTombstones = new();
     private readonly ConcurrentQueue<CompletedBucket> _completed = new();
 
     private int _trackedQueueCount;
@@ -160,9 +166,24 @@ public sealed partial class QueueMetricsRecorder
         var bucket = EnterBucket(slot, minute);
         try
         {
+            MarkAlive(slot, bucket, nowMs);
             var oldestAge = stats.OldestReadyAt is { } oldest ? Math.Max(0, nowMs - oldest.ToUnixTimeMilliseconds()) : -1;
             var lastRecv = stats.LastReceivedAt?.ToUnixTimeMilliseconds() ?? -1;
-            WriteGauge(slot, bucket, stats.Ready, stats.Delayed, stats.InFlight, stats.Dead, oldestAge, lastRecv, nowMs);
+            var oldestExpired = stats.OldestExpiredLeaseAt?.ToUnixTimeMilliseconds() ?? -1;
+            WriteGauge(
+                slot,
+                bucket,
+                stats.Ready,
+                stats.Delayed,
+                stats.InFlight,
+                stats.Dead,
+                oldestAge,
+                lastRecv,
+                nowMs,
+                stats.ExpiredLeases,
+                oldestExpired,
+                stats.MaxAttempts,
+                stats.VisibilitySeconds);
         }
         finally
         {
@@ -182,6 +203,7 @@ public sealed partial class QueueMetricsRecorder
         var bucket = EnterBucket(slot, FloorMinute(nowMs));
         try
         {
+            MarkAlive(slot, bucket, nowMs);
             Interlocked.Increment(ref bucket.Sent);
             if (bytes > 0)
             {
@@ -206,6 +228,9 @@ public sealed partial class QueueMetricsRecorder
         Volatile.Write(ref slot.LastActivityMs, nowMs);
         var count = Math.Min(items.Count, outcome.Results.Length);
         long acked = 0;
+        var removedLeases = 0;
+        var processMax = 0L;
+        Span<int> histCounts = stackalloc int[QueueHistogram.Buckets];
         var bucket = EnterBucket(slot, FloorMinute(nowMs));
         try
         {
@@ -219,10 +244,21 @@ public sealed partial class QueueMetricsRecorder
                 acked++;
                 if (_leases.TryRemove(items[i].Lease, out var timing))
                 {
-                    Interlocked.Decrement(ref _trackedLeaseCount);
+                    removedLeases++;
                     var processMs = Math.Max(0, nowTick - timing.ReceivedTick);
-                    RecordHistogram(ref bucket.ProcessHist, ref bucket.ProcessMaxMs, processMs);
+                    histCounts[QueueHistogram.IndexFor(processMs)]++;
+                    if (processMs > processMax) { processMax = processMs; }
                 }
+            }
+
+            if (removedLeases > 0)
+            {
+                Interlocked.Add(ref _trackedLeaseCount, -removedLeases);
+                for (var b = 0; b < QueueHistogram.Buckets; b++)
+                {
+                    if (histCounts[b] > 0) { Interlocked.Add(ref bucket.ProcessHist[b], histCounts[b]); }
+                }
+                if (processMax > 0) { UpdateMax(ref bucket.ProcessMaxMs, processMax); }
             }
 
             if (acked > 0)
@@ -261,28 +297,6 @@ public sealed partial class QueueMetricsRecorder
         return result;
     }
 
-    public void RemoveQueue(string databaseKey, string queue)
-    {
-        if (_slots.TryRemove(new QueueSlotKey(databaseKey, queue), out var slot))
-        {
-            Interlocked.Decrement(ref _trackedQueueCount);
-            FlushSlotToCompleted(slot);
-        }
-    }
-
-    public void RemoveDatabase(string databaseKey)
-    {
-        foreach (var key in _slots.Keys)
-        {
-            if (string.Equals(key.DatabaseKey, databaseKey, StringComparison.Ordinal)
-                && _slots.TryRemove(key, out var slot))
-            {
-                Interlocked.Decrement(ref _trackedQueueCount);
-                FlushSlotToCompleted(slot);
-            }
-        }
-    }
-
     public IReadOnlyList<QueueBucketDelta> Drain()
     {
         var merged = new Dictionary<QueueBucketKey, QueueBucketValues>();
@@ -302,6 +316,7 @@ public sealed partial class QueueMetricsRecorder
             DrainSlotCurrent(slot, merged);
         }
 
+        DrainPendingTombstones(merged);
         SweepStaleLeases();
 
         if (merged.Count == 0)
@@ -324,6 +339,16 @@ public sealed partial class QueueMetricsRecorder
         for (var i = 0; i < deltas.Count; i++)
         {
             var delta = deltas[i];
+            if (delta.Values.DeletedAtMs > 0)
+            {
+                RecordTombstone(new QueueSlotKey($"p_{delta.Key.ProjectId}_{delta.Key.Database}", delta.Key.Queue), delta.Values.DeletedAtMs);
+            }
+
+            if (string.Equals(delta.Key.Queue, DatabaseTombstoneQueue, StringComparison.Ordinal))
+            {
+                continue;
+            }
+
             if (TryResolveByProjectDatabase(delta.Key.ProjectId, delta.Key.Database, delta.Key.Queue, out var slot))
             {
                 var bucket = new QueueBucket(delta.Key.BucketEpoch);
@@ -386,13 +411,18 @@ public sealed partial class QueueMetricsRecorder
             }
 
             var observed = Volatile.Read(ref slot.GaugeObservedAtMs);
-            if (observed == 0)
+            var alive = Volatile.Read(ref slot.AliveAtMs);
+            if (observed == 0 && alive == 0)
             {
                 continue;
             }
 
             var oldest = Volatile.Read(ref slot.GaugeOldestReadyAgeMs);
             var lastRecv = Volatile.Read(ref slot.GaugeLastReceivedAtMs);
+            var maxAttempts = Volatile.Read(ref slot.GaugeMaxAttempts);
+            var visibility = Volatile.Read(ref slot.GaugeVisibilitySeconds);
+            var expired = Volatile.Read(ref slot.GaugeExpiredLeases);
+            var oldestExpired = Volatile.Read(ref slot.GaugeOldestExpiredLeaseAtMs);
             result.Add(new QueueGaugeState(
                 slot.ProjectId,
                 slot.Database,
@@ -404,7 +434,46 @@ public sealed partial class QueueMetricsRecorder
                 Volatile.Read(ref slot.GaugeDead),
                 oldest >= 0 ? oldest : null,
                 lastRecv >= 0 ? lastRecv : null,
-                observed));
+                observed,
+                maxAttempts > 0 ? expired : null,
+                maxAttempts > 0 && oldestExpired >= 0 ? oldestExpired : null,
+                maxAttempts > 0 ? maxAttempts : null,
+                maxAttempts > 0 ? visibility : null,
+                alive > 0 ? alive : null,
+                null));
+        }
+
+        foreach (var (key, deletedAtMs) in _pendingTombstones)
+        {
+            if (!TieredStorageService.TryParseDatabaseKey(key.DatabaseKey, out var tombProject, out var tombDb))
+            {
+                continue;
+            }
+
+            if (!string.Equals(tombProject, projectId, StringComparison.Ordinal)
+                || (database is not null && !string.Equals(tombDb, database, StringComparison.Ordinal)))
+            {
+                continue;
+            }
+
+            result.Add(new QueueGaugeState(
+                tombProject,
+                tombDb,
+                key.Queue,
+                _config.Region,
+                0,
+                0,
+                0,
+                0,
+                null,
+                null,
+                0,
+                null,
+                null,
+                null,
+                null,
+                null,
+                deletedAtMs));
         }
 
         if (database is null && _otherSlots.TryGetValue(projectId, out var other))
@@ -459,6 +528,7 @@ public sealed partial class QueueMetricsRecorder
         var bucket = EnterBucket(slot, FloorMinute(nowMs));
         try
         {
+            MarkAlive(slot, bucket, nowMs);
             Interlocked.Add(ref bucket.Sent, accepted);
             if (bytes > 0)
             {
@@ -493,14 +563,63 @@ public sealed partial class QueueMetricsRecorder
         {
             if (count > 0)
             {
+                MarkAlive(slot, bucket, nowMs);
                 Interlocked.Add(ref bucket.Received, count);
-                for (var i = 0; i < count; i++)
+                if (count == 1)
                 {
-                    var delivery = received.Messages[i];
+                    var delivery = received.Messages[0];
                     var readyMs = delivery.ReadyAtMs > 0 ? delivery.ReadyAtMs : delivery.EnqueuedAt.ToUnixTimeMilliseconds();
                     var waitMs = Math.Max(0, nowMs - readyMs);
                     RecordHistogram(ref bucket.WaitHist, ref bucket.WaitMaxMs, waitMs);
                     TrackLease(delivery.Lease, nowTick);
+                }
+                else
+                {
+                    Span<int> histCounts = stackalloc int[QueueHistogram.Buckets];
+                    var waitMax = 0L;
+                    var tracked = 0;
+                    var canTrack = Volatile.Read(ref _trackedLeaseCount) < _maxTrackedLeases;
+                    var addedCount = 0;
+                    var droppedCount = 0;
+                    if (canTrack)
+                    {
+                        var reserved = Interlocked.Add(ref _trackedLeaseCount, count);
+                        if (reserved > _maxTrackedLeases)
+                        {
+                            var allow = Math.Max(0, count - (reserved - _maxTrackedLeases));
+                            if (count - allow > 0) { Interlocked.Add(ref _trackedLeaseCount, -(count - allow)); }
+                            tracked = allow;
+                            droppedCount = count - allow;
+                        }
+                        else
+                        {
+                            tracked = count;
+                        }
+                    }
+                    else
+                    {
+                        droppedCount = count;
+                    }
+                    for (var i = 0; i < count; i++)
+                    {
+                        var delivery = received.Messages[i];
+                        var readyMs = delivery.ReadyAtMs > 0 ? delivery.ReadyAtMs : delivery.EnqueuedAt.ToUnixTimeMilliseconds();
+                        var waitMs = Math.Max(0, nowMs - readyMs);
+                        histCounts[QueueHistogram.IndexFor(waitMs)]++;
+                        if (waitMs > waitMax) { waitMax = waitMs; }
+                        if (i < tracked && delivery.Lease.Length > 0 && _leases.TryAdd(delivery.Lease, new LeaseTiming(nowTick)))
+                        {
+                            addedCount++;
+                        }
+                    }
+                    var unused = tracked - addedCount;
+                    if (unused > 0) { Interlocked.Add(ref _trackedLeaseCount, -unused); }
+                    if (droppedCount > 0) { Interlocked.Add(ref _droppedLeaseTimings, droppedCount); }
+                    for (var b = 0; b < QueueHistogram.Buckets; b++)
+                    {
+                        if (histCounts[b] > 0) { Interlocked.Add(ref bucket.WaitHist[b], histCounts[b]); }
+                    }
+                    if (waitMax > 0) { UpdateMax(ref bucket.WaitMaxMs, waitMax); }
                 }
 
                 Volatile.Write(ref bucket.HasGauge, 1);
@@ -584,30 +703,6 @@ public sealed partial class QueueMetricsRecorder
                 Interlocked.Decrement(ref bucket.InFlightWriters);
             }
         }
-    }
-
-    private void RecordDelete(string databaseKey, QueueDeleted deleted)
-    {
-        if (TryResolveSlot(databaseKey, deleted.Name, out var slot))
-        {
-            var nowMs = NowMs();
-            var bucket = EnterBucket(slot, FloorMinute(nowMs));
-            try
-            {
-                if (deleted.DeletedMessages > 0)
-                {
-                    Interlocked.Add(ref bucket.Purged, deleted.DeletedMessages);
-                }
-
-                WriteGauge(slot, bucket, 0, 0, 0, 0, -1, -1, nowMs);
-            }
-            finally
-            {
-                Interlocked.Decrement(ref bucket.InFlightWriters);
-            }
-        }
-
-        RemoveQueue(databaseKey, deleted.Name);
     }
 
     private void RecordDelta(string databaseKey, string queue, long replayed = 0, long purged = 0)

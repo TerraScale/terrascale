@@ -1,4 +1,5 @@
 using TerraScale.Functions.Runner;
+using TerraScale.Server.Features.Memory;
 using TerraScale.Server.Features.Replication;
 using TerraScale.Server.Infrastructure.Mail;
 using TerraScale.Storage;
@@ -114,7 +115,10 @@ public sealed record ObjectUploadSaturation(
     bool Exhausted,
     long RefusedTotal);
 
-public sealed record EngineSaturation(int OpenDatabases, long TotalDatabaseBytes, long TotalWalBytes);
+public sealed record EngineSaturation(int OpenDatabases, long TotalDatabaseBytes, long TotalWalBytes)
+{
+    public DatabaseMemoryStatus? Memory { get; init; }
+}
 
 public sealed record MailSaturation(
     bool Configured,

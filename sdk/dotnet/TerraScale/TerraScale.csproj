@@ -9,7 +9,7 @@
     <EnableTrimAnalyzer>true</EnableTrimAnalyzer>
     <EnableAotAnalyzer>true</EnableAotAnalyzer>
     <PackageId>TerraScale</PackageId>
-    <Version>0.4.0</Version>
+    <Version>0.5.0</Version>
     <Authors>TerraScale</Authors>
     <Company>TerraScale</Company>
     <Product>TerraScale</Product>
@@ -23,12 +23,15 @@
     <PublishRepositoryUrl>true</PublishRepositoryUrl>
     <EmbedUntrackedSources>true</EmbedUntrackedSources>
     <PackageProjectUrl>https://terrascale.tech/docs/sdk-dotnet</PackageProjectUrl>
-    <PackageReleaseNotes>New in 0.4.0:
-- Delete a tenant that has no databases with DeleteTenantAsync. There is no way back. A tenant that still has databases answers with a Conflict that names them in Databases.
-- One bulk insert or transaction can hold up to 10,000 operations and 32 MiB. MaxBulkInsertDocuments is now 10,000, so code that splits by it sends larger requests after a rebuild. A self-hosted server from before 29 December 2026 accepts at most 250.
-- A large write that takes too long answers transaction_timeout, which is never retried by itself.
-- Read and set the description of a collection.
-No code from 0.3.0 has to change.
+    <PackageReleaseNotes>New in 0.5.0:
+- Native queues. db.Queue(name) sends, receives, acknowledges, retries, extends, replays and purges messages, one at a time or in batches. ConsumeAsync runs a worker that extends leases while your code runs.
+- SendAsync and AckAsync calls that run at the same time share requests, which makes many parallel calls several times faster. Each call still gets its own result. Set AutoBatch to false on the client options, or use WithAutoBatch(false) on a queue, to send every call by itself.
+- A transaction can add a queue message, so the message exists only if the write does.
+- Queue metrics and recent errors for a queue, and queues and metrics for a whole project.
+- An app release can name the queues that it works on.
+Delivery is at least once. A message can arrive again after a crash or an expired lease, so make your handler safe to repeat.
+Code from 0.4.0 only has to change if it deconstructs AppRelease or DeployAppRequest, which have one more value now. Rebuild code that creates either of them.
+Channels: db.Channel and db.Realtime do not work on terrascale.tech yet. Their calls answer 404 until channels are switched on there.
 Functions: client.Functions does not work on terrascale.tech yet. Its calls answer 404 not_found until functions are switched on there.
 
 All changes: https://github.com/TerraScale/terrascale/commits/main/sdk/dotnet</PackageReleaseNotes>

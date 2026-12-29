@@ -91,7 +91,7 @@ public sealed class QueueConfigureEndpoint(DashboardTabScopes scopes, QueuesView
     protected override bool CloseDialogs => true;
 
     protected override ValueTask<QueueActionOutcome> RunAsync(DashboardTabScope scope, string projectId, DashboardForm form, WorkspaceView view, CancellationToken cancellationToken) =>
-        QueuesViewModel.ConfigureAsync(scope.Client, projectId, form["db"], form["queue"], form["maxAttempts"], form["visibilitySeconds"], cancellationToken);
+        QueuesViewModel.ConfigureAsync(scope.Client, projectId, form["db"], form["queue"], form["maxAttempts"], form["visibilitySeconds"], cancellationToken, resetNewForm: view[QueuesRoutes.TabField] != QueuesRoutes.SettingsTab);
 }
 
 public sealed class QueueSendEndpoint(DashboardTabScopes scopes, QueuesViewModel viewModel) : QueueActionEndpoint(scopes, viewModel)

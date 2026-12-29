@@ -11,6 +11,7 @@ namespace TerraScale.Server.Features.Queues;
 public sealed class SendQueueBatchEndpoint(DatabaseAccess dbAccess, QueueService queues, Replication.FleetKeyAccess fleet) : Endpoint<QueueBatchRequest, IResult>
 {
     private const int MaxBufferedBatchBytes = 2 * 1024 * 1024;
+    private PooledUtf8Body _pooledBody;
 
     public override void Configure()
     {
@@ -43,60 +44,141 @@ public sealed class SendQueueBatchEndpoint(DatabaseAccess dbAccess, QueueService
             return new Validation("The JSON request body is invalid.");
         }
 
-        using (body)
+        var ownedBody = false;
+        try
         {
-            try
+            if (TryParseSimpleBatch(body, out var batch))
             {
-                if (TryParseSimpleBatch(body.Span, out var batch)) { return batch; }
-                var options = HttpContext.RequestServices.GetRequiredService<IOptions<Microsoft.AspNetCore.Http.Json.JsonOptions>>().Value.SerializerOptions;
-                var parsed = JsonSerializer.Deserialize(body.Span, options.GetTypeInfo<QueueBatchRequest>());
-                return parsed is null ? new Validation("A JSON request body is required.") : parsed;
+                _pooledBody = body;
+                ownedBody = true;
+                return batch;
             }
-            catch (JsonException)
-            {
-                return new Validation("The JSON request body is invalid.");
-            }
+            var options = HttpContext.RequestServices.GetRequiredService<IOptions<Microsoft.AspNetCore.Http.Json.JsonOptions>>().Value.SerializerOptions;
+            var parsed = JsonSerializer.Deserialize(body.Span, options.GetTypeInfo<QueueBatchRequest>());
+            return parsed is null ? new Validation("A JSON request body is required.") : parsed;
+        }
+        catch (JsonException)
+        {
+            return new Validation("The JSON request body is invalid.");
+        }
+        finally
+        {
+            if (!ownedBody) { body.Dispose(); }
         }
     }
 
-    private static bool TryParseSimpleBatch(ReadOnlySpan<byte> utf8, out QueueBatchRequest result)
+    private static bool TryParseSimpleBatch(PooledUtf8Body body, out QueueBatchRequest result)
     {
+        var utf8 = body.Span;
         result = default!;
         var reader = new Utf8JsonReader(utf8);
         if (!reader.Read() || reader.TokenType != JsonTokenType.StartObject) { return false; }
         if (!reader.Read() || reader.TokenType != JsonTokenType.PropertyName || !reader.ValueTextEquals("messages"u8)) { return false; }
         if (!reader.Read() || reader.TokenType != JsonTokenType.StartArray) { return false; }
 
+        var owned = body.Memory;
+        List<QueueSendRequest>? list = null;
         Span<int> starts = stackalloc int[QueueEndpointSupport.MaxBatchMessages];
         Span<int> lengths = stackalloc int[QueueEndpointSupport.MaxBatchMessages];
-        var count = 0;
+        var simpleCount = 0;
+        var hasMetadata = false;
 
         while (reader.Read())
         {
             if (reader.TokenType == JsonTokenType.EndArray) { break; }
-            if (reader.TokenType != JsonTokenType.StartObject || count >= QueueEndpointSupport.MaxBatchMessages) { return false; }
-            if (!reader.Read() || reader.TokenType != JsonTokenType.PropertyName || !reader.ValueTextEquals("body"u8)) { return false; }
-            if (!reader.Read() || reader.TokenType is JsonTokenType.None or JsonTokenType.Comment) { return false; }
-            var start = (int)reader.TokenStartIndex;
-            if (reader.TokenType is JsonTokenType.StartObject or JsonTokenType.StartArray)
+            if (reader.TokenType != JsonTokenType.StartObject) { return false; }
+            var total = (list?.Count ?? 0) + simpleCount;
+            if (total >= QueueEndpointSupport.MaxBatchMessages) { return false; }
+
+            var bodyStart = -1;
+            var bodyEnd = -1;
+            int? delayMs = null;
+            string? group = null;
+            string? dedupId = null;
+            var itemHasMeta = false;
+
+            while (reader.Read())
             {
-                reader.Skip();
+                if (reader.TokenType == JsonTokenType.EndObject) { break; }
+                if (reader.TokenType != JsonTokenType.PropertyName) { return false; }
+                if (reader.ValueTextEquals("body"u8))
+                {
+                    if (bodyStart >= 0 || !reader.Read() || reader.TokenType is JsonTokenType.None or JsonTokenType.Comment) { return false; }
+                    bodyStart = (int)reader.TokenStartIndex;
+                    if (reader.TokenType is JsonTokenType.StartObject or JsonTokenType.StartArray)
+                    {
+                        reader.Skip();
+                    }
+                    bodyEnd = (int)reader.BytesConsumed;
+                    if (bodyEnd <= bodyStart) { return false; }
+                }
+                else if (reader.ValueTextEquals("delayMs"u8))
+                {
+                    if (!reader.Read()) { return false; }
+                    if (reader.TokenType == JsonTokenType.Null) { delayMs = null; continue; }
+                    if (reader.TokenType != JsonTokenType.Number || !reader.TryGetInt32(out var d)) { return false; }
+                    delayMs = d;
+                    itemHasMeta = true;
+                }
+                else if (reader.ValueTextEquals("group"u8))
+                {
+                    if (!reader.Read()) { return false; }
+                    if (reader.TokenType == JsonTokenType.Null) { group = null; continue; }
+                    if (reader.TokenType != JsonTokenType.String) { return false; }
+                    group = reader.GetString();
+                    itemHasMeta = true;
+                }
+                else if (reader.ValueTextEquals("deduplicationId"u8))
+                {
+                    if (!reader.Read()) { return false; }
+                    if (reader.TokenType == JsonTokenType.Null) { dedupId = null; continue; }
+                    if (reader.TokenType != JsonTokenType.String) { return false; }
+                    dedupId = reader.GetString();
+                    itemHasMeta = true;
+                }
+                else
+                {
+                    return false;
+                }
             }
-            var end = (int)reader.BytesConsumed;
-            if (end <= start) { return false; }
-            if (!reader.Read() || reader.TokenType != JsonTokenType.EndObject) { return false; }
-            starts[count] = start;
-            lengths[count] = end - start;
-            count++;
+
+            if (bodyStart < 0) { return false; }
+            if (itemHasMeta || hasMetadata)
+            {
+                if (!hasMetadata)
+                {
+                    hasMetadata = true;
+                    list = new List<QueueSendRequest>(QueueEndpointSupport.MaxBatchMessages);
+                    for (var i = 0; i < simpleCount; i++)
+                    {
+                        list.Add(new QueueSendRequest(default, RawBodyUtf8: owned.Slice(starts[i], lengths[i])));
+                    }
+                    simpleCount = 0;
+                }
+                list!.Add(new QueueSendRequest(default, delayMs, null, dedupId, group, owned.Slice(bodyStart, bodyEnd - bodyStart)));
+            }
+            else
+            {
+                starts[simpleCount] = bodyStart;
+                lengths[simpleCount] = bodyEnd - bodyStart;
+                simpleCount++;
+            }
         }
 
-        if (count == 0 || !reader.Read() || reader.TokenType != JsonTokenType.EndObject || reader.Read()) { return false; }
+        if (!reader.Read() || reader.TokenType != JsonTokenType.EndObject || reader.Read()) { return false; }
 
-        var owned = utf8.ToArray();
-        var messages = new QueueSendRequest[count];
-        for (var i = 0; i < count; i++)
+        if (hasMetadata)
         {
-            messages[i] = new QueueSendRequest(default, RawBodyUtf8: owned.AsMemory(starts[i], lengths[i]));
+            if (list is not { Count: > 0 }) { return false; }
+            result = new QueueBatchRequest(list);
+            return true;
+        }
+
+        if (simpleCount == 0) { return false; }
+        var messages = new QueueSendRequest[simpleCount];
+        for (var i = 0; i < simpleCount; i++)
+        {
+            messages[i] = new QueueSendRequest(default, RawBodyUtf8: owned.Slice(starts[i], lengths[i]));
         }
         result = new QueueBatchRequest(messages);
         return true;
@@ -104,37 +186,45 @@ public sealed class SendQueueBatchEndpoint(DatabaseAccess dbAccess, QueueService
 
     public override async ValueTask<IResult> HandleAsync(QueueBatchRequest request, CancellationToken cancellationToken)
     {
-        var access = await QueueEndpointSupport.AuthorizeAsync(dbAccess, HttpContext, cancellationToken);
-        if (access.Database is not { } db)
+        try
         {
-            return access.Error!;
-        }
-
-        if (request.Messages is not { Count: > 0 and <= QueueEndpointSupport.MaxBatchMessages } messages)
-        {
-            return QueueEndpointSupport.Invalid($"messages must contain 1 to {QueueEndpointSupport.MaxBatchMessages} items.");
-        }
-
-        var sends = new QueueSend[messages.Count];
-        for (var i = 0; i < messages.Count; i++)
-        {
-            if (QueueEndpointSupport.CheckLabel(db, messages[i]?.Tenant, fleet) is { } denied) { return denied; }
-            if (!QueueEndpointSupport.TryToSend(messages[i], out sends[i], out var error))
+            var access = await QueueEndpointSupport.AuthorizeAsync(dbAccess, HttpContext, cancellationToken);
+            if (access.Database is not { } db)
             {
-                return QueueEndpointSupport.Invalid($"messages[{i}]: {error}");
+                return access.Error!;
             }
-        }
 
-        if (sends.Any(static send => send.Tenant is not null)
-            && await QueueEndpointSupport.CheckLabelsAsync(HttpContext, db, fleet, cancellationToken) is { } blocked) { return blocked; }
-        using var batch = new BatchReservation(HttpContext);
-        if (!batch.TryReserve(sends.Length))
+            if (request.Messages is not { Count: > 0 and <= QueueEndpointSupport.MaxBatchMessages } messages)
+            {
+                return QueueEndpointSupport.Invalid($"messages must contain 1 to {QueueEndpointSupport.MaxBatchMessages} items.");
+            }
+
+            var sends = new QueueSend[messages.Count];
+            for (var i = 0; i < messages.Count; i++)
+            {
+                if (QueueEndpointSupport.CheckLabel(db, messages[i]?.Tenant, fleet) is { } denied) { return denied; }
+                if (!QueueEndpointSupport.TryToSend(messages[i], out sends[i], out var error))
+                {
+                    return QueueEndpointSupport.Invalid($"messages[{i}]: {error}");
+                }
+            }
+
+            if (sends.Any(static send => send.Tenant is not null)
+                && await QueueEndpointSupport.CheckLabelsAsync(HttpContext, db, fleet, cancellationToken) is { } blocked) { return blocked; }
+            using var batch = new BatchReservation(HttpContext);
+            if (!batch.TryReserve(sends.Length))
+            {
+                return BatchReservation.Exceeded();
+            }
+
+            var outcome = await queues.ExecuteAsync(db.EngineKey, new SendQueueCommand(QueueEndpointSupport.Queue(HttpContext), sends), 0, cancellationToken);
+            return QueueEndpointSupport.Result(outcome, result => result is QueueSent sent ? Sent(sent, batch) : null);
+        }
+        finally
         {
-            return BatchReservation.Exceeded();
+            _pooledBody.Dispose();
+            _pooledBody = default;
         }
-
-        var outcome = await queues.ExecuteAsync(db.EngineKey, new SendQueueCommand(QueueEndpointSupport.Queue(HttpContext), sends), 0, cancellationToken);
-        return QueueEndpointSupport.Result(outcome, result => result is QueueSent sent ? Sent(sent, batch) : null);
     }
 
     private static IResult Sent(QueueSent sent, BatchReservation batch)

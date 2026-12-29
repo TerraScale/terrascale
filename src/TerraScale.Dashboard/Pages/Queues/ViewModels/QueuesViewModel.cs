@@ -103,12 +103,12 @@ public sealed partial class QueuesViewModel(TimeProvider timeProvider)
                     entry.Delayed,
                     entry.InFlight,
                     entry.Dead,
-                    0,
+                    entry.ExpiredLeases ?? 0,
                     entry.OldestReadyAgeMs is { } ageMs ? now - TimeSpan.FromMilliseconds(ageMs) : null,
-                    null,
+                    entry.OldestExpiredLeaseAt,
                     entry.LastReceivedAt,
-                    QueueText.DefaultMaxAttempts,
-                    QueueText.DefaultVisibilitySeconds,
+                    entry.MaxAttempts ?? QueueText.DefaultMaxAttempts,
+                    entry.VisibilitySeconds ?? QueueText.DefaultVisibilitySeconds,
                     entry.Sent24h,
                     entry.Acknowledged24h,
                     entry.Sent24h,
@@ -361,7 +361,9 @@ public sealed partial class QueuesViewModel(TimeProvider timeProvider)
         var groups = response.Groups.Select(g =>
         {
             var exampleText = !string.IsNullOrWhiteSpace(g.ExampleError)
-                ? QueueText.ErrorPreview(g.ExampleError)
+                ? (string.Equals(g.ExampleError.Trim(), "max_attempts", StringComparison.OrdinalIgnoreCase)
+                    ? QueueText.DeadReasonLabel(g.ExampleError)
+                    : QueueText.ErrorPreview(g.ExampleError))
                 : string.Empty;
             if (exampleText.Length == 0 && byId.TryGetValue(g.ExampleMessageId, out var example))
             {
@@ -397,6 +399,8 @@ public sealed partial class QueuesViewModel(TimeProvider timeProvider)
 
                 var hasPlaceholder = g.Signature.Contains("<num>", StringComparison.Ordinal)
                     || g.Signature.Contains("<ip>", StringComparison.Ordinal)
+                    || g.Signature.Contains("<ts>", StringComparison.Ordinal)
+                    || g.Signature.Contains("<email>", StringComparison.Ordinal)
                     || g.Signature.Contains("<id>", StringComparison.Ordinal);
                 hasDifferentTexts = matchingTexts.Count > 1 || (hasPlaceholder && g.Count > matchedCount);
             }
@@ -481,7 +485,8 @@ public sealed partial class QueuesViewModel(TimeProvider timeProvider)
         p.InFlight,
         p.Dead,
         p.WaitMs.P95Ms,
-        p.ProcessMs.P95Ms);
+        p.ProcessMs.P95Ms,
+        p.HasGauge ?? true);
 
     private static QueueRankingRow MapRanking(QueueRankingItem r) => new(
         r.Database,

@@ -1,0 +1,640 @@
+namespace terrascale
+
+const MAX_AUTO_BATCH_IN_FLIGHT: u64 = 4
+
+const MAX_AUTO_BATCH_BODY_BYTES: u64 = 1_900_000
+
+const AUTO_BATCH_ENVELOPE_BYTES: u64 = 14
+
+struct BatchWaiter {
+    priv id: u64
+    priv payload: str
+    priv msg_id: str
+    priv lease: str
+    priv size: u64
+    priv cancelled: bool
+}
+
+struct WaiterFlag {
+    priv id: u64
+    priv flag: std.sync.Shared<std.sync.WaitFlag>
+}
+
+struct BatchLane {
+    priv in_flight: u64 = 0
+    priv waiters: Vec<BatchWaiter> = []
+}
+
+struct LeaderJob {
+    priv key: str
+    priv single_path: str
+    priv batch_path: str
+    priv scope: str
+    priv is_ack: bool
+    priv idempotent: bool
+    priv items: Vec<BatchWaiter>
+}
+
+pub struct QueueBatcher {
+    priv next_id: u64 = 1
+    priv closed: bool = false
+    priv lanes: Map<str, BatchLane>
+    priv jobs: Map<u64, LeaderJob>
+    priv results: Map<u64, Result<Reply, Error>>
+    priv abandoned: Set<u64>
+    priv flags: Vec<WaiterFlag>
+}
+
+fn close_session(move store: std.sync.Shared<std.sync.Mutex<Session>>) {
+    let flags = std.sync.Shared.with_mutex(store, |mut s: Session| -> Vec<std.sync.Shared<std.sync.WaitFlag>> {
+        s.batcher.closed = true
+        s.batcher.lanes.clear()
+        s.batcher.jobs.clear()
+        s.batcher.results.clear()
+        s.batcher.abandoned.clear()
+        let out: Vec<std.sync.Shared<std.sync.WaitFlag>> = []
+        while (try s.batcher.flags.pop()).ok() is .Some(entry) {
+            let WaiterFlag { flag, .. } = move entry
+            out.push(move flag)
+        }
+        out
+    })
+    for f in move flags {
+        notify_and_release(move f)
+    }
+    std.sync.Shared.release_mutex_with(move store) { move s =>
+        for entry in move s.batcher.flags {
+            let WaiterFlag { flag, .. } = move entry
+            notify_and_release(move flag)
+        }
+    }
+}
+
+fn new_queue_batcher() -> QueueBatcher {
+    QueueBatcher {
+        lanes: Map.new()
+        jobs: Map.new()
+        results: Map.new()
+        abandoned: Set.new()
+        flags: []
+    }
+}
+
+fn lane_key(is_ack: bool, batch_path: str, idempotent: bool) -> str {
+    let kind = if is_ack { "a" } else { "s" }
+    let idem = if idempotent { "1" } else { "0" }
+    "$kind|$idem|$batch_path"
+}
+
+fn is_content_error(err: Error) -> bool {
+    if !(err.kind == .Http) { return false }
+    let st = err.status ?? 0
+    st == 400 || st == 413
+}
+
+fn cancelled_error() -> Error {
+    Error { kind: .Network, code: "cancelled", message: "Request was cancelled." }
+}
+
+fn batch_paths(call: Call) -> Option<(bool, str, str)> {
+    if call.method != .Post || call.timeout_ms is .Some { return .None }
+    let path = call.path
+    if !path.contains("/queues/") { return .None }
+    if path.ends_with("/send") {
+        let base: view str = path[0..path.len() - 5]
+        return .Some((false, path.clone(), "$base/batch"))
+    }
+    if path.ends_with("/ack") {
+        let base: view str = path[0..path.len() - 4]
+        return .Some((true, path.clone(), "$base/ack/batch"))
+    }
+    .None
+}
+
+fn take_waiter_payload(call: Call, is_ack: bool) -> Option<(str, str, str, u64)> {
+    let .Some(body) = call.body.clone() else { return .None }
+    if !is_ack {
+        if body.len() > MAX_AUTO_BATCH_BODY_BYTES { return .None }
+        return .Some((body.clone(), "", "", body.len()))
+    }
+    let parsed = (try std.json.decode<QueueLeaseRef>(body)).ok()?
+    if parsed.id.len() == 0 || parsed.lease.len() == 0 { return .None }
+    let size = parsed.id.len() + parsed.lease.len() + 24
+    .Some((body, parsed.id, parsed.lease, size))
+}
+
+fn notify_and_release(move flag: std.sync.Shared<std.sync.WaitFlag>) {
+    flag.with { wf => wf.notify_all() }
+    std.sync.Shared.release(move flag)
+}
+
+fn take_flags(mut flags: Vec<WaiterFlag>, wanted: Set<u64>) -> Vec<std.sync.Shared<std.sync.WaitFlag>> {
+    let matched: Vec<std.sync.Shared<std.sync.WaitFlag>> = []
+    let i: u64 = 0
+    while i < flags.len() {
+        if wanted.contains(flags[i].id) {
+            let entry = try std.Vec.swap_remove(mut flags, i)
+            let .Ok(removed) = move entry else { break }
+            let WaiterFlag { flag, .. } = move removed
+            matched.push(move flag)
+        } else {
+            i = i + 1
+        }
+    }
+    matched
+}
+
+fn take_one_flag(mut flags: Vec<WaiterFlag>, target_id: u64) -> Option<std.sync.Shared<std.sync.WaitFlag>> {
+    let i: u64 = 0
+    while i < flags.len() {
+        if flags[i].id == target_id {
+            let entry = try std.Vec.swap_remove(mut flags, i)
+            let .Ok(removed) = move entry else { return .None }
+            let WaiterFlag { flag, .. } = move removed
+            return .Some(move flag)
+        }
+        i = i + 1
+    }
+    .None
+}
+
+fn pop_claimed_batch(mut lane: BatchLane) -> (Vec<BatchWaiter>, Set<u64>) {
+    let claimed: Vec<BatchWaiter> = []
+    let drop_ids: Set<u64> = Set.new()
+    let remaining: Vec<BatchWaiter> = []
+    let size: u64 = AUTO_BATCH_ENVELOPE_BYTES
+    let full = false
+    let rev: Vec<BatchWaiter> = []
+    while (try lane.waiters.pop()).ok() is .Some(item) {
+        rev.push(move item)
+    }
+    while (try rev.pop()).ok() is .Some(w) {
+        if full {
+            remaining.push(move w)
+        } else if w.cancelled {
+            let _ = drop_ids.insert(w.id)
+        } else if claimed.len() >= MAX_QUEUE_BATCH {
+            full = true
+            remaining.push(move w)
+        } else {
+            let added = if claimed.len() > 0 { w.size + 1 } else { w.size }
+            if claimed.len() > 0 && size + added > MAX_AUTO_BATCH_BODY_BYTES {
+                full = true
+                remaining.push(move w)
+            } else {
+                size = size + added
+                claimed.push(move w)
+            }
+        }
+    }
+    lane.waiters = move remaining
+    (move claimed, move drop_ids)
+}
+
+fn promote_next_leader(
+    store: std.sync.Shared<std.sync.Mutex<Session>>,
+    key: str,
+    single_path: str,
+    batch_path: str,
+    scope: str,
+    is_ack: bool,
+    idempotent: bool,
+) {
+    let (wake, drops) = std.sync.Shared.with_mutex(store, |mut s: Session| -> (Option<std.sync.Shared<std.sync.WaitFlag>>, Vec<std.sync.Shared<std.sync.WaitFlag>>) {
+        let .Some(lane) = s.batcher.lanes.remove(key) else { return (.None, []) }
+        if lane.waiters.len() == 0 {
+            let next_flight = if lane.in_flight > 0 { lane.in_flight - 1 } else { 0 }
+            if next_flight > 0 {
+                let updated = BatchLane { in_flight: next_flight, waiters: [] }
+                let _ = s.batcher.lanes.insert(key.clone(), move updated)
+            }
+            return (.None, [])
+        }
+        let (claimed, drop_ids) = pop_claimed_batch(mut lane)
+        let df: Vec<std.sync.Shared<std.sync.WaitFlag>> = if drop_ids.len() > 0 {
+            take_flags(mut s.batcher.flags, drop_ids)
+        } else {
+            []
+        }
+        if claimed.len() == 0 {
+            let next_flight = if lane.in_flight > 0 { lane.in_flight - 1 } else { 0 }
+            if next_flight > 0 || lane.waiters.len() > 0 {
+                let updated = BatchLane { in_flight: next_flight, waiters: move lane.waiters }
+                let _ = s.batcher.lanes.insert(key.clone(), move updated)
+            }
+            return (.None, move df)
+        }
+        let leader_id = claimed[0].id
+        let lf = take_one_flag(mut s.batcher.flags, leader_id)
+        let job = LeaderJob {
+            key: key.clone()
+            single_path: single_path.clone()
+            batch_path: batch_path.clone()
+            scope: scope.clone()
+            is_ack
+            idempotent
+            items: move claimed
+        }
+        let _ = s.batcher.jobs.insert(leader_id, move job)
+        let _ = s.batcher.lanes.insert(key.clone(), move lane)
+        (move lf, move df)
+    })
+    for df in move drops {
+        std.sync.Shared.release(move df)
+    }
+    match move wake {
+        .Some(f) => notify_and_release(move f)
+        .None => ()
+    }
+}
+
+fn store_batch_outcomes(
+    store: std.sync.Shared<std.sync.Mutex<Session>>,
+    mut outcomes: Vec<(u64, Result<Reply, Error>)>,
+) {
+    let wake_ids: Set<u64> = Set.new()
+    let to_wake = std.sync.Shared.with_mutex(store, |mut s: Session| -> Vec<std.sync.Shared<std.sync.WaitFlag>> {
+        while (try outcomes.pop()).ok() is .Some((wid, res)) {
+            if s.batcher.abandoned.remove(wid) {
+                let _ = wake_ids.insert(wid)
+            } else {
+                let _ = s.batcher.results.insert(wid, move res)
+                let _ = wake_ids.insert(wid)
+            }
+        }
+        if wake_ids.len() > 0 {
+            take_flags(mut s.batcher.flags, wake_ids)
+        } else {
+            []
+        }
+    })
+    for f in move to_wake {
+        notify_and_release(move f)
+    }
+}
+
+fn execute_send_job(
+    config: Config,
+    root: str,
+    store: std.sync.Shared<std.sync.Mutex<Session>>,
+    move job: LeaderJob,
+) -> Vec<(u64, Result<Reply, Error>)> needs { http.Client, std.sys.Clock, std.sys.Random } {
+    let outcomes: Vec<(u64, Result<Reply, Error>)> = []
+    let count = job.items.len()
+    if count == 1 {
+        let .Some(w) = (try job.items.pop()).ok() else { return outcomes }
+        let single = Call {
+            method: .Post
+            path: job.single_path
+            scope: job.scope
+            body: .Some(w.payload.clone())
+            idempotent: job.idempotent
+        }
+        let ans = try send_call(config, root, store, single)
+        outcomes.push((w.id, move ans))
+        return outcomes
+    }
+    let body = "{\"messages\":["
+    for i in 0..count {
+        if i > 0 { body.push(",") }
+        body.push(job.items[i].payload)
+    }
+    body.push("]}")
+    let batch_call = Call {
+        method: .Post
+        path: job.batch_path.clone()
+        scope: job.scope.clone()
+        body: .Some(body)
+        idempotent: job.idempotent
+    }
+    let answer = try send_call(config, root, store, batch_call)
+    match move answer {
+        .Ok(reply) => {
+            let decoded = try std.json.decode<QueueBatchSent>(reply.body)
+            match move decoded {
+                .Ok(parsed) => {
+                    if parsed.messages.len() == count {
+                        let rev_w: Vec<BatchWaiter> = []
+                        let rev_m: Vec<QueueSent> = []
+                        while (try job.items.pop()).ok() is .Some(w) { rev_w.push(move w) }
+                        while (try parsed.messages.pop()).ok() is .Some(m) { rev_m.push(move m) }
+                        while (try rev_w.pop()).ok() is .Some(w) {
+                            let .Some(m) = (try rev_m.pop()).ok() else { break }
+                            let item_reply = Reply {
+                                status: reply.status
+                                request_id: reply.request_id.clone()
+                                body: std.json.encode(m)
+                            }
+                            outcomes.push((w.id, .Ok(move item_reply)))
+                        }
+                        return outcomes
+                    }
+                    let mismatch = parse_error("Queue batch response length did not match request.", .Some(reply.status), reply.request_id)
+                    while (try job.items.pop()).ok() is .Some(w) {
+                        outcomes.push((w.id, .Err(mismatch.clone())))
+                    }
+                }
+                .Err(bad) => {
+                    let perr = parse_error("The response does not match the expected type: ${bad.format()}", .Some(reply.status), reply.request_id)
+                    while (try job.items.pop()).ok() is .Some(w) {
+                        outcomes.push((w.id, .Err(perr.clone())))
+                    }
+                }
+            }
+        }
+        .Err(err) => {
+            if is_content_error(err) {
+                let rev: Vec<BatchWaiter> = []
+                while (try job.items.pop()).ok() is .Some(w) { rev.push(move w) }
+                while (try rev.pop()).ok() is .Some(w) {
+                    let single = Call {
+                        method: .Post
+                        path: job.single_path.clone()
+                        scope: job.scope.clone()
+                        body: .Some(w.payload.clone())
+                        idempotent: job.idempotent
+                    }
+                    let ans = try send_call(config, root, store, single)
+                    outcomes.push((w.id, move ans))
+                }
+            } else {
+                while (try job.items.pop()).ok() is .Some(w) {
+                    outcomes.push((w.id, .Err(err.clone())))
+                }
+            }
+        }
+    }
+    outcomes
+}
+
+fn has_duplicate_msg_id(items: [BatchWaiter]) -> bool {
+    if items.len() < 2 { return false }
+    let seen: Set<str> = Set.new()
+    for i in 0..items.len() {
+        if !seen.insert(items[i].msg_id.clone()) { return true }
+    }
+    false
+}
+
+fn execute_ack_job(
+    config: Config,
+    root: str,
+    store: std.sync.Shared<std.sync.Mutex<Session>>,
+    move job: LeaderJob,
+) -> Vec<(u64, Result<Reply, Error>)> needs { http.Client, std.sys.Clock, std.sys.Random } {
+    let outcomes: Vec<(u64, Result<Reply, Error>)> = []
+    let count = job.items.len()
+    if count == 1 {
+        let .Some(w) = (try job.items.pop()).ok() else { return outcomes }
+        let single = Call {
+            method: .Post
+            path: job.single_path
+            scope: job.scope
+            body: .Some(w.payload.clone())
+            idempotent: false
+        }
+        let ans = try send_call(config, root, store, single)
+        outcomes.push((w.id, move ans))
+        return outcomes
+    }
+    let refs: Vec<QueueLeaseRef> = []
+    for i in 0..count {
+        refs.push(QueueLeaseRef { id: job.items[i].msg_id.clone(), lease: job.items[i].lease.clone() })
+    }
+    let batch_call = Call {
+        method: .Post
+        path: job.batch_path.clone()
+        scope: job.scope.clone()
+        body: .Some(std.json.encode(QueueAckBatchBody { messages: refs }))
+        idempotent: false
+    }
+    let answer = try send_call(config, root, store, batch_call)
+    match move answer {
+        .Ok(reply) => {
+            let decoded = try std.json.decode<QueueAckBatchResult>(reply.body)
+            match move decoded {
+                .Ok(parsed) => {
+                    if parsed.lost.len() > 0 && has_duplicate_msg_id(job.items.view_of()) {
+                        let rev: Vec<BatchWaiter> = []
+                        while (try job.items.pop()).ok() is .Some(w) { rev.push(move w) }
+                        while (try rev.pop()).ok() is .Some(w) {
+                            let single = Call {
+                                method: .Post
+                                path: job.single_path.clone()
+                                scope: job.scope.clone()
+                                body: .Some(w.payload.clone())
+                                idempotent: false
+                            }
+                            let ans = try send_call(config, root, store, single)
+                            outcomes.push((w.id, move ans))
+                        }
+                        return outcomes
+                    }
+                    let lost_set: Set<str> = Set.new()
+                    for id in move parsed.lost { let _ = lost_set.insert(id) }
+                    while (try job.items.pop()).ok() is .Some(w) {
+                        if lost_set.contains(w.msg_id) {
+                            let le = Error {
+                                kind: .Http
+                                code: CODE_LEASE_LOST
+                                message: "The message lease is no longer active."
+                                status: .Some(409u16)
+                                request_id: reply.request_id.clone()
+                            }
+                            outcomes.push((w.id, .Err(move le)))
+                        } else {
+                            let item_reply = Reply {
+                                status: reply.status
+                                request_id: reply.request_id.clone()
+                                body: std.json.encode(QueueMutation { id: w.msg_id.clone(), expires_at: .None })
+                            }
+                            outcomes.push((w.id, .Ok(move item_reply)))
+                        }
+                    }
+                }
+                .Err(bad) => {
+                    let perr = parse_error("The response does not match the expected type: ${bad.format()}", .Some(reply.status), reply.request_id)
+                    while (try job.items.pop()).ok() is .Some(w) {
+                        outcomes.push((w.id, .Err(perr.clone())))
+                    }
+                }
+            }
+        }
+        .Err(err) => {
+            if is_content_error(err) {
+                let rev: Vec<BatchWaiter> = []
+                while (try job.items.pop()).ok() is .Some(w) { rev.push(move w) }
+                while (try rev.pop()).ok() is .Some(w) {
+                    let single = Call {
+                        method: .Post
+                        path: job.single_path.clone()
+                        scope: job.scope.clone()
+                        body: .Some(w.payload.clone())
+                        idempotent: false
+                    }
+                    let ans = try send_call(config, root, store, single)
+                    outcomes.push((w.id, move ans))
+                }
+            } else {
+                while (try job.items.pop()).ok() is .Some(w) {
+                    outcomes.push((w.id, .Err(err.clone())))
+                }
+            }
+        }
+    }
+    outcomes
+}
+
+fn send_batched(
+    config: Config,
+    root: str,
+    store: std.sync.Shared<std.sync.Mutex<Session>>,
+    call: Call,
+) -> Reply needs { http.Client, std.sys.Clock, std.sys.Random } fails { Error } {
+    if !config.auto_batch || !call.auto_batch {
+        return send_call(config, root, store, call)?
+    }
+    let .Some((is_ack, single_path, batch_path)) = batch_paths(call) else {
+        return send_call(config, root, store, call)?
+    }
+    let .Some(raw_body) = call.body.clone() else {
+        return send_call(config, root, store, call)?
+    }
+    if !is_ack && raw_body.len() > MAX_AUTO_BATCH_BODY_BYTES {
+        return send_call(config, root, store, call)?
+    }
+    let key = lane_key(is_ack, batch_path, call.idempotent)
+    let my_id: u64 = 0
+    let go_direct = false
+    let closed_now = false
+    let need_wait = false
+    std.sync.Shared.with_mutex(store, |mut s: Session| -> () {
+        if s.batcher.closed {
+            closed_now = true
+            return
+        }
+        let lane = s.batcher.lanes.remove(key) ?? BatchLane {}
+        if lane.in_flight < MAX_AUTO_BATCH_IN_FLIGHT {
+            lane.in_flight = lane.in_flight + 1
+            let _ = s.batcher.lanes.insert(key.clone(), move lane)
+            go_direct = true
+            return
+        }
+        let _ = s.batcher.lanes.insert(key.clone(), move lane)
+        need_wait = true
+    })
+    if closed_now { fail cancelled_error() }
+    if go_direct {
+        let single_res = try send_call(config, root, store, call)
+        promote_next_leader(store, key, single_path, batch_path, call.scope, is_ack, call.idempotent)
+        return single_res?
+    }
+    let .Some((payload, msg_id, lease, size)) = take_waiter_payload(call, is_ack) else {
+        return send_call(config, root, store, call)?
+    }
+    let my_flag = std.sync.Shared.with_mutex(store, |mut s: Session| -> Option<std.sync.Shared<std.sync.WaitFlag>> {
+        if s.batcher.closed {
+            closed_now = true
+            return .None
+        }
+        let lane = s.batcher.lanes.remove(key) ?? BatchLane {}
+        if lane.in_flight < MAX_AUTO_BATCH_IN_FLIGHT {
+            lane.in_flight = lane.in_flight + 1
+            let _ = s.batcher.lanes.insert(key.clone(), move lane)
+            go_direct = true
+            return .None
+        }
+        let wid = s.batcher.next_id
+        s.batcher.next_id = wid + 1
+        my_id = wid
+        let wf = std.sync.Shared.new(std.sync.WaitFlag.new())
+        let handle = wf.share()
+        s.batcher.flags.push(WaiterFlag { id: wid, flag: move wf })
+        lane.waiters.push(BatchWaiter {
+            id: wid
+            payload: payload.clone()
+            msg_id: msg_id.clone()
+            lease: lease.clone()
+            size
+            cancelled: false
+        })
+        let _ = s.batcher.lanes.insert(key.clone(), move lane)
+        .Some(move handle)
+    })
+    let _ = need_wait
+    if closed_now {
+        match move my_flag {
+            .Some(f) => std.sync.Shared.release(move f)
+            .None => ()
+        }
+        fail cancelled_error()
+    }
+    if go_direct {
+        match move my_flag {
+            .Some(f) => std.sync.Shared.release(move f)
+            .None => ()
+        }
+        let single_res = try send_call(config, root, store, call)
+        promote_next_leader(store, key, single_path, batch_path, call.scope, is_ack, call.idempotent)
+        return single_res?
+    }
+    let .Some(wf) = move my_flag else { fail cancelled_error() }
+    let woken = wf.with { f => f.wait_cancel(.None) }
+    std.sync.Shared.release(move wf)
+    let my_job: Option<LeaderJob> = .None
+    let direct_res: Option<Result<Reply, Error>> = .None
+    let drop_self = std.sync.Shared.with_mutex(store, |mut s: Session| -> Option<std.sync.Shared<std.sync.WaitFlag>> {
+        if s.batcher.jobs.remove(my_id) is .Some(j) {
+            my_job = .Some(move j)
+            .None
+        } else if s.batcher.results.remove(my_id) is .Some(r) {
+            direct_res = .Some(move r)
+            .None
+        } else if !woken {
+            let _ = s.batcher.abandoned.insert(my_id)
+            let df = take_one_flag(mut s.batcher.flags, my_id)
+            if s.batcher.lanes.remove(key) is .Some(lane) {
+                for i in 0..lane.waiters.len() {
+                    if lane.waiters[i].id == my_id {
+                        lane.waiters[i].cancelled = true
+                    }
+                }
+                let _ = s.batcher.lanes.insert(key.clone(), move lane)
+            }
+            move df
+        } else {
+            .None
+        }
+    })
+    match move drop_self {
+        .Some(df) => std.sync.Shared.release(move df)
+        .None => ()
+    }
+    if my_job is .Some(job) {
+        let j_key = job.key.clone()
+        let j_single = job.single_path.clone()
+        let j_batch = job.batch_path.clone()
+        let j_scope = job.scope.clone()
+        let j_ack = job.is_ack
+        let j_idem = job.idempotent
+        let outcomes = if j_ack {
+            execute_ack_job(config, root, store, move job)
+        } else {
+            execute_send_job(config, root, store, move job)
+        }
+        store_batch_outcomes(store, mut outcomes)
+        promote_next_leader(store, j_key, j_single, j_batch, j_scope, j_ack, j_idem)
+        let mine: Option<Result<Reply, Error>> = .None
+        std.sync.Shared.with_mutex(store, |mut s: Session| -> () {
+            mine = s.batcher.results.remove(my_id)
+        })
+        if mine is .Some(res) {
+            return res?
+        }
+        fail cancelled_error()
+    }
+    if direct_res is .Some(res) {
+        return res?
+    }
+    fail cancelled_error()
+}

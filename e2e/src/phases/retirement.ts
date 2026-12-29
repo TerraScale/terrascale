@@ -120,6 +120,47 @@ async function runRetirement(root: string, nodes: ClusterNode[], step: Step): Pr
     }
   });
 
+  await step("an insert that arrives again after its delete was cleaned up leaves the change log too", async () => {
+    const orders = `${dbBase}/collections/orders/documents`;
+    const databaseKey = `p_${projectId}_main`;
+    const asKeeper = { ...agent, "x-terrascale-peer-node": "gru-1" };
+    const logOf = (node: ClusterNode): { readonly docs: string[]; readonly last: number } => {
+      const [file] = fs.globSync(`**/${databaseKey}.*`, { cwd: node.spec.dataDir }).filter((name) => !/-(wal|shm)$/.test(name));
+      ok(file !== undefined, `the file of main on ${node.spec.name}`);
+      const db = new DatabaseSync(path.join(node.spec.dataDir, file), { readOnly: true });
+      try {
+        const rows = db.prepare("SELECT seq, doc_id AS doc, kind FROM _ts_oplog ORDER BY seq").all();
+        return { docs: rows.filter((row) => row["doc"] !== null).map((row) => `${String(row["doc"])}:${String(row["kind"])}`), last: Number(rows.at(-1)?.["seq"]) };
+      } finally {
+        db.close();
+      }
+    };
+    expectJson(await leave.post(orders, { id: "late", total: 9 }, { token }), 201, "short-lived write on gru-2");
+    const pulled = expectJson(await leaveInternal.get(`/internal/replication/pull?db=${databaseKey}&since=0`, { headers: asKeeper }), 200, "log of gru-2");
+    const insert = arr(pulled["entries"], "entries").map((entry) => obj(entry, "entry")).find((entry) => entry["docId"] === "late");
+    ok(insert !== undefined, "the insert in the log of gru-2");
+    expectJson(await leave.delete(`${orders}/late`, { token }), 200, "delete on gru-2");
+    expectJson(await leave.post(orders, { id: "stays", total: 43 }, { token }), 201, "write on gru-2");
+    const settled = ["gone:doc_delete", "kept:doc_insert", "late:doc_delete", "stays:doc_insert"];
+    const settles = async (label: string): Promise<void> => {
+      for (const node of [retiring, keeper]) {
+        await eventually(() => JSON.stringify(logOf(node).docs) === JSON.stringify(settled), 20_000, () => `${label}: ${node.spec.name} log is ${JSON.stringify(logOf(node).docs)}`);
+      }
+    };
+    await settles("before the insert arrives again");
+    const before = logOf(retiring).last;
+    const pushed = await leaveInternal.post("/internal/replication/push", { sourceNode: "gru-1", databaseKey, entries: [insert], restoreEpoch: 0 }, { headers: asKeeper });
+    equal(expectJson(pushed, 200, "the insert arrives again")["superseded"], 1, "the insert is older than the delete");
+    await settles("after the insert arrived again");
+    ok(logOf(retiring).last > before, "the numbering of the log never goes back");
+    expectJson(await leave.post(orders, { id: "next", total: 44 }, { token }), 201, "the next write on gru-2");
+    await eventually(async () => (await keep.get(`${orders}/next`, { token })).status === 200, 20_000, () => "gru-1 never received the next write");
+    for (const node of [leave, keep]) {
+      expectStatus(await node.get(`${orders}/late`, { token }), 404, "the deleted document stays deleted");
+      expectJson(await node.get(`${orders}/stays`, { token }), 200, "the live document stays");
+    }
+  });
+
   await step("a retired node refuses writes, hands every database off, and its data is served after it stops", async () => {
     expectJson(await leave.post(`/projects/${projectId}/databases`, { name: "archive" }, { token }), 201, "archive on gru-2");
     expectJson(await leave.post(`/projects/${projectId}/databases/archive/collections`, { name: "old", mode: "Schemaless" }, { token }), 201, "collection in archive");

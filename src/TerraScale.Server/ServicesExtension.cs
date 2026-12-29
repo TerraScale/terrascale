@@ -13,6 +13,7 @@ using TerraScale.Endpoints;
 using TerraScale.Endpoints.Razor;
 using TerraScale.Engine;
 using TerraScale.Landing;
+using TerraScale.Server.Features.Memory;
 using TerraScale.Server.Features.Analytics;
 using TerraScale.Server.Features.Auth;
 using TerraScale.Server.Features.Auth.Mfa;
@@ -186,6 +187,9 @@ public static partial class ServicesExtension
                 sp,
                 sp.GetRequiredService<IHostApplicationLifetime>(),
                 sp.GetRequiredService<ILoggerFactory>()));
+            services.AddSingleton(MemoryMarks.FromEnvironment());
+            services.AddSingleton<DatabaseMemoryGuard>();
+            services.AddHostedService(static sp => sp.GetRequiredService<DatabaseMemoryGuard>());
             services.AddHostedService(sp => new WalCheckpointWorker(
                 sp.GetRequiredService<DocumentEngine>(),
                 WalCheckpointWorker.ReadInterval(),

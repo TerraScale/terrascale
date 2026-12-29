@@ -20,6 +20,7 @@ type ClientOptions struct {
 	MaxAttempts      int
 	Bookmark         string
 	ForwardBookmarks *bool
+	AutoBatch        *bool
 }
 
 type Client struct {
@@ -43,11 +44,22 @@ func NewClient(opts ClientOptions) (*Client, error) {
 	if opts.ForwardBookmarks != nil {
 		forward = *opts.ForwardBookmarks
 	}
-	cfg := newTransportConfig(raw, filesRoot, opts.RegionURLs, opts.HTTPClient, opts.Headers, opts.Timeout, opts.MaxAttempts, forward)
+	autoBatch := true
+	if opts.AutoBatch != nil {
+		autoBatch = *opts.AutoBatch
+	}
+	cfg := newTransportConfig(raw, filesRoot, opts.RegionURLs, opts.HTTPClient, opts.Headers, opts.Timeout, opts.MaxAttempts, forward, autoBatch)
 	if cfg.headerErr != nil {
 		return nil, cfg.headerErr
 	}
 	return &Client{t: newTransport(cfg, opts.Token, newCredential(opts.APIKey), newTokenSource(opts.TokenProvider), opts.Bookmark)}, nil
+}
+
+func (c *Client) Close() error {
+	if c.t.queueBatcher != nil {
+		c.t.queueBatcher.close()
+	}
+	return nil
 }
 
 func (c *Client) URL() string {

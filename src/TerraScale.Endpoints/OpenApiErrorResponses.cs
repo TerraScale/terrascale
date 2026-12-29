@@ -26,7 +26,7 @@ internal static class OpenApiErrorResponses
         [StatusCodes.Status429TooManyRequests] = new("TooManyRequests", "Too many requests. Wait for the `Retry-After` interval before retrying.", true),
         [StatusCodes.Status500InternalServerError] = new("InternalError", "An unexpected server error occurred. Include `requestId` when you report it.", false),
         [StatusCodes.Status502BadGateway] = new("BadGateway", "An upstream service failed to complete the request.", false),
-        [StatusCodes.Status503ServiceUnavailable] = new("ServiceUnavailable", "The service or one of its dependencies is temporarily unavailable. A quota check can fail with `quota_unavailable`. Honor `Retry-After` when present.", true),
+        [StatusCodes.Status503ServiceUnavailable] = new("ServiceUnavailable", "The service or one of its dependencies is temporarily unavailable. A quota check can fail with `quota_unavailable`. `server_memory_low` means that the server is short of memory and does not open another database right now; nothing was read or written. Honor `Retry-After` when present.", true),
     };
 
     internal static void Apply(OpenApiDocument document)

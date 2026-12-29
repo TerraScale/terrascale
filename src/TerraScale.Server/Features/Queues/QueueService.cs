@@ -47,7 +47,7 @@ public sealed partial class QueueService : IDisposable
         _deleted = engine.AddDatabaseDeletedListener(deleted =>
         {
             _metrics?.RemoveDatabase(deleted.DatabaseKey);
-            NotifyDatabase(deleted.DatabaseKey);
+            NotifyDatabase(deleted.DatabaseKey, deleted: true);
         });
         _restored = engine.AddDatabaseRestoredListener(restored =>
         {
@@ -112,9 +112,9 @@ public sealed partial class QueueService : IDisposable
             return await AckGroupedAsync(databaseKey, ack, cancellationToken).ConfigureAwait(false);
         }
 
-        if (command is SendQueueCommand send && CanCombine(send, out var bytes))
+        if (command is SendQueueCommand send && CanCombine(send, out var bytes, out var allSimple))
         {
-            return await PublishAsync(databaseKey, send, bytes, cancellationToken).ConfigureAwait(false);
+            return await PublishAsync(databaseKey, send, bytes, allSimple, cancellationToken).ConfigureAwait(false);
         }
 
         var statsQueue = MutationQueue(command);
@@ -189,7 +189,7 @@ public sealed partial class QueueService : IDisposable
                     InvalidateStats(databaseKey, command.Queue);
                     _lastReceivedAt.TryRemove((databaseKey, command.Queue), out _);
                     _statsCache.TryRemove((databaseKey, command.Queue), out _);
-                    NotifyLocal(databaseKey, command.Queue);
+                    NotifyLocal(databaseKey, command.Queue, int.MaxValue, deleted: true);
                     return new QueueDeleted(deleted.Name, totalDeleted, Done: true);
                 }
             }
@@ -320,13 +320,13 @@ public sealed partial class QueueService : IDisposable
 
     internal event Action<string, string>? QueueChanged;
 
-    private void NotifyLocal(string databaseKey, string queue, int count = int.MaxValue)
+    private void NotifyLocal(string databaseKey, string queue, int count = int.MaxValue, bool deleted = false)
     {
-        if (count <= 0) { return; }
+        if (count <= 0 && !deleted) { return; }
         QueueChanged?.Invoke(databaseKey, queue);
         if (_signals.TryGetValue((databaseKey, queue), out var signal))
         {
-            signal.Wake(count);
+            signal.Wake(count, deleted);
         }
     }
 
@@ -354,17 +354,36 @@ public sealed partial class QueueService : IDisposable
     private static string? Wakes(QueueCommand command, QueueOutcome outcome) =>
         command switch
         {
-            SendQueueCommand send => outcome is QueueSent sent && sent.Messages.Any(static receipt => !receipt.Duplicate) ? send.Queue : null,
+            SendQueueCommand send => outcome is QueueSent sent && HasNonDuplicate(sent.Messages) ? send.Queue : null,
             SettleQueueCommand settle => outcome is QueueMutation ? settle.Queue : null,
             ConfigureQueueCommand configure => outcome is QueueStats ? configure.Queue : null,
             ReplayQueueCommand replay => outcome is QueueReplayed { Replayed: > 0 } ? replay.Queue : null,
             ListQueues or GetQueueCommand or DeleteQueueCommand or ReceiveQueueCommand or BrowseQueueMessagesCommand or GetQueueMessageCommand or PurgeQueueCommand => null,
         };
 
+    private static bool HasNonDuplicate(IReadOnlyList<QueueReceipt> receipts)
+    {
+        for (var i = 0; i < receipts.Count; i++)
+        {
+            if (!receipts[i].Duplicate) { return true; }
+        }
+        return false;
+    }
+
+    private static int CountNonDuplicate(IReadOnlyList<QueueReceipt> receipts)
+    {
+        var count = 0;
+        for (var i = 0; i < receipts.Count; i++)
+        {
+            if (!receipts[i].Duplicate) { count++; }
+        }
+        return count;
+    }
+
     private static int WakeCount(QueueCommand command, QueueOutcome outcome) =>
         command switch
         {
-            SendQueueCommand => outcome is QueueSent sent ? sent.Messages.Count(static r => !r.Duplicate) : 0,
+            SendQueueCommand => outcome is QueueSent sent ? CountNonDuplicate(sent.Messages) : 0,
             SettleQueueCommand => 1,
             ReplayQueueCommand => outcome is QueueReplayed replayed ? (replayed.Replayed > int.MaxValue ? int.MaxValue : (int)replayed.Replayed) : 0,
             ConfigureQueueCommand or DeleteQueueCommand or ListQueues or GetQueueCommand or ReceiveQueueCommand or BrowseQueueMessagesCommand or GetQueueMessageCommand or PurgeQueueCommand => int.MaxValue,
@@ -388,8 +407,9 @@ public sealed partial class QueueService : IDisposable
             while (true)
             {
                 var generation = signal.Generation;
+                var deletedGeneration = signal.DeletedGeneration;
                 var outcome = await ReceiveGroupedAsync(databaseKey, receive, cancellationToken).ConfigureAwait(false);
-                if (outcome is not QueueReceived { Messages.Count: 0 } empty || _stopped)
+                if (outcome is not QueueReceived { Messages.Count: 0 } empty || _stopped || signal.DeletedGeneration != deletedGeneration)
                 {
                     return outcome;
                 }
@@ -419,6 +439,10 @@ public sealed partial class QueueService : IDisposable
                 }
 
                 var woken = await signal.WaitAsync(generation, remaining, _time, cancellationToken).ConfigureAwait(false);
+                if (signal.DeletedGeneration != deletedGeneration)
+                {
+                    return empty;
+                }
                 _ = woken;
             }
         }
@@ -449,7 +473,7 @@ public sealed partial class QueueService : IDisposable
         }
     }
 
-    private void NotifyDatabase(string databaseKey)
+    private void NotifyDatabase(string databaseKey, bool deleted = false)
     {
         foreach (var key in _lastReceivedAt.Keys)
         {
@@ -463,7 +487,7 @@ public sealed partial class QueueService : IDisposable
         {
             if (string.Equals(key.DatabaseKey, databaseKey, StringComparison.Ordinal))
             {
-                signal.Wake(int.MaxValue);
+                signal.Wake(int.MaxValue, deleted);
             }
         }
     }
@@ -482,6 +506,7 @@ public sealed partial class QueueService : IDisposable
         private readonly Lock _gate = new();
         private readonly LinkedList<TaskCompletionSource<bool>> _queue = new();
         private long _generation;
+        private long _deletedGeneration;
         private int _refs;
         private bool _retired;
 
@@ -492,6 +517,17 @@ public sealed partial class QueueService : IDisposable
                 lock (_gate)
                 {
                     return _generation;
+                }
+            }
+        }
+
+        public long DeletedGeneration
+        {
+            get
+            {
+                lock (_gate)
+                {
+                    return _deletedGeneration;
                 }
             }
         }
@@ -578,9 +614,9 @@ public sealed partial class QueueService : IDisposable
             }
         }
 
-        public void Wake(int count)
+        public void Wake(int count, bool deleted = false)
         {
-            if (count <= 0)
+            if (count <= 0 && !deleted)
             {
                 return;
             }
@@ -590,6 +626,10 @@ public sealed partial class QueueService : IDisposable
             lock (_gate)
             {
                 _generation++;
+                if (deleted)
+                {
+                    _deletedGeneration++;
+                }
                 while (count > 0 && _queue.First is { } first)
                 {
                     _queue.RemoveFirst();

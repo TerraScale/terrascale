@@ -58,7 +58,6 @@ from .transport_helpers import (
     fast_post_exception as _fast_post_exception,
 )
 
-
 _EMPTY_CACHE_INFO = ReadCacheInfo()
 
 
@@ -447,9 +446,11 @@ class SyncTransport:
     def __init__(self, config: TransportConfig, http_client: httpx.Client | None = None) -> None:
         self.state = TransportState(config)
         self._owns_client = http_client is None
-        self._client = http_client or httpx.Client(follow_redirects=False)
+        self._client = http_client or httpx.Client(follow_redirects=False, limits=httpx.Limits(max_connections=256, max_keepalive_connections=128))
 
     def close(self) -> None:
+        from .queue_batcher import close_sync_queue_batchers
+        close_sync_queue_batchers(self)
         if self._owns_client:
             self._client.close()
 
@@ -615,9 +616,11 @@ class AsyncTransport:
     def __init__(self, config: TransportConfig, http_client: httpx.AsyncClient | None = None) -> None:
         self.state = TransportState(config)
         self._owns_client = http_client is None
-        self._client = http_client or httpx.AsyncClient(follow_redirects=False)
+        self._client = http_client or httpx.AsyncClient(follow_redirects=False, limits=httpx.Limits(max_connections=256, max_keepalive_connections=128))
 
     async def aclose(self) -> None:
+        from .queue_batcher_async import close_async_queue_batchers
+        await close_async_queue_batchers(self)
         if self._owns_client:
             await self._client.aclose()
 

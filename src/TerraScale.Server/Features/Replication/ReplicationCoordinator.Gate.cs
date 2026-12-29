@@ -324,6 +324,7 @@ public sealed partial class ReplicationCoordinator
         var retry = now + (long)(CatchUpRetryDelay.TotalSeconds * _timeProvider.TimestampFrequency);
         var behind = 0;
         var firstFailure = false;
+        var stalled = false;
         lock (_failingLock)
         {
             behind = _index.Peek(databaseKey).Behind.Length;
@@ -339,11 +340,23 @@ public sealed partial class ReplicationCoordinator
                 static (_, current, state) => current with { NextRetry = state.Retry },
                 (Now: now, Retry: retry));
             firstFailure = failing.FirstFailure == now;
+            stalled = !failing.Stalled
+                && _timeProvider.GetElapsedTime(failing.FirstFailure, now) >= _config.StalledAfter
+                && !OnlyUnreachable(_index.Peek(databaseKey).Behind);
+            if (stalled)
+            {
+                _failing[databaseKey] = failing with { Stalled = true };
+            }
         }
 
         if (firstFailure)
         {
             LogCatchUpFailing(_logger, databaseKey, behind);
+        }
+
+        if (stalled)
+        {
+            LogCatchUpStalled(_logger, databaseKey, (long)_config.StalledAfter.TotalSeconds, behind);
         }
     }
 
@@ -420,7 +433,12 @@ public sealed partial class ReplicationCoordinator
             : (await PullDatabaseAsync(peer, databaseKey, highWaterHint: -1, cancellationToken)).CaughtUp;
     }
 
-    private readonly record struct FailingCatchUp(long FirstFailure, long NextRetry);
+    public int StalledCatchUps => _failing.Values.Count(static failing => failing.Stalled);
+
+    private readonly record struct FailingCatchUp(long FirstFailure, long NextRetry, bool Stalled = false);
+
+    [LoggerMessage(EventId = 7189, Level = LogLevel.Error, Message = "{DatabaseKey} has not caught up for more than {Seconds} s although {Behind} peer(s) hold newer data and answer; this server keeps answering with old data for it")]
+    private static partial void LogCatchUpStalled(ILogger logger, string databaseKey, long seconds, int behind);
 
     [LoggerMessage(EventId = 7118, Level = LogLevel.Warning, Message = "Replication could not catch up {DatabaseKey} from {Behind} peer(s); retrying in the background, reads wait at most the catch-up bound")]
     private static partial void LogCatchUpFailing(ILogger logger, string databaseKey, int behind);

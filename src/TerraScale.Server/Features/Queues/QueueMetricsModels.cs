@@ -43,14 +43,17 @@ public sealed record QueueMetricsSeriesPoint(
     long Replayed,
     long Purged,
     long BytesSent,
-    long Ready,
-    long Delayed,
-    long InFlight,
-    long Dead,
+    long? Ready,
+    long? Delayed,
+    long? InFlight,
+    long? Dead,
     long? OldestReadyAgeMs,
     DateTimeOffset? LastReceivedAt,
     QueuePercentiles WaitMs,
-    QueuePercentiles ProcessMs);
+    QueuePercentiles ProcessMs)
+{
+    public bool? HasGauge { get; init; }
+}
 
 public sealed record QueueRankingItem(
     string Database,
@@ -87,7 +90,13 @@ public sealed record ProjectQueueEntry(
     double? WaitP95Ms,
     double? ProcessP95Ms,
     DateTimeOffset ObservedAt,
-    IReadOnlyList<long>? SentHourly24h = null);
+    IReadOnlyList<long>? SentHourly24h = null)
+{
+    public long? ExpiredLeases { get; init; }
+    public DateTimeOffset? OldestExpiredLeaseAt { get; init; }
+    public int? MaxAttempts { get; init; }
+    public int? VisibilitySeconds { get; init; }
+}
 
 public sealed record ProjectQueueOther(
     long Sent24h,
@@ -268,12 +277,18 @@ public sealed class QueueBucketValues
     public long? OldestReadyAgeMs { get; set; }
     public long? LastReceivedAtMs { get; set; }
     public long ObservedAtMs { get; set; }
+    public long ExpiredLeases { get; set; }
+    public long? OldestExpiredLeaseAtMs { get; set; }
+    public int MaxAttempts { get; set; }
+    public int VisibilitySeconds { get; set; }
+    public long AliveAtMs { get; set; }
+    public long DeletedAtMs { get; set; }
 
     public bool HasCounts =>
         Sent != 0 || Received != 0 || Acknowledged != 0 || Retried != 0
         || LeasesExpired != 0 || DeadLettered != 0 || Replayed != 0 || Purged != 0 || BytesSent != 0;
 
-    public bool IsEmpty => !HasCounts && !HasGauge && WaitMaxMs == 0 && ProcessMaxMs == 0;
+    public bool IsEmpty => !HasCounts && !HasGauge && WaitMaxMs == 0 && ProcessMaxMs == 0 && AliveAtMs == 0 && DeletedAtMs == 0;
 
     public void AddCountsAndHistograms(QueueBucketValues other)
     {
@@ -297,6 +312,16 @@ public sealed class QueueBucketValues
 
     public void MergeGauge(QueueBucketValues other)
     {
+        if (other.AliveAtMs > AliveAtMs)
+        {
+            AliveAtMs = other.AliveAtMs;
+        }
+
+        if (other.DeletedAtMs > DeletedAtMs)
+        {
+            DeletedAtMs = other.DeletedAtMs;
+        }
+
         if (!other.HasGauge)
         {
             return;
@@ -312,6 +337,10 @@ public sealed class QueueBucketValues
             OldestReadyAgeMs = other.OldestReadyAgeMs;
             LastReceivedAtMs = other.LastReceivedAtMs;
             ObservedAtMs = other.ObservedAtMs;
+            ExpiredLeases = other.ExpiredLeases;
+            OldestExpiredLeaseAtMs = other.OldestExpiredLeaseAtMs;
+            MaxAttempts = other.MaxAttempts;
+            VisibilitySeconds = other.VisibilitySeconds;
         }
     }
 
@@ -348,7 +377,33 @@ public sealed record QueueGaugeState(
     long Dead,
     long? OldestReadyAgeMs,
     long? LastReceivedAtMs,
-    long ObservedAtMs);
+    long ObservedAtMs,
+    long? ExpiredLeases = null,
+    long? OldestExpiredLeaseAtMs = null,
+    int? MaxAttempts = null,
+    int? VisibilitySeconds = null,
+    long? AliveAtMs = null,
+    long? DeletedAtMs = null)
+{
+    internal static QueueGaugeState Merge(QueueGaugeState a, QueueGaugeState b)
+    {
+        var newer = b.ObservedAtMs >= a.ObservedAtMs ? b : a;
+        var older = ReferenceEquals(newer, b) ? a : b;
+        var alive = a.AliveAtMs is null ? b.AliveAtMs : b.AliveAtMs is null ? a.AliveAtMs : Math.Max(a.AliveAtMs.Value, b.AliveAtMs.Value);
+        var deleted = a.DeletedAtMs is null ? b.DeletedAtMs : b.DeletedAtMs is null ? a.DeletedAtMs : Math.Max(a.DeletedAtMs.Value, b.DeletedAtMs.Value);
+        var pickGauge = newer.ObservedAtMs > 0 ? newer : older;
+        var fallback = ReferenceEquals(pickGauge, newer) ? older : newer;
+        return pickGauge with
+        {
+            AliveAtMs = alive,
+            DeletedAtMs = deleted,
+            ExpiredLeases = pickGauge.ExpiredLeases ?? fallback.ExpiredLeases,
+            OldestExpiredLeaseAtMs = pickGauge.MaxAttempts is > 0 ? pickGauge.OldestExpiredLeaseAtMs : fallback.OldestExpiredLeaseAtMs,
+            MaxAttempts = pickGauge.MaxAttempts ?? fallback.MaxAttempts,
+            VisibilitySeconds = pickGauge.VisibilitySeconds ?? fallback.VisibilitySeconds,
+        };
+    }
+}
 
 public static partial class QueueErrorNormalizer
 {

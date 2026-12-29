@@ -193,3 +193,248 @@ data class QueueReplayResponse(
 data class QueuePurgeResponse(
     val purged: Long,
 )
+
+@Serializable
+data class QueuePercentiles(
+    val p50Ms: Double? = null,
+    val p95Ms: Double? = null,
+    val p99Ms: Double? = null,
+    val samples: Long = 0L,
+)
+
+@Serializable
+data class QueueMetricTotals(
+    val sent: Long = 0L,
+    val received: Long = 0L,
+    val acknowledged: Long = 0L,
+    val retried: Long = 0L,
+    val leasesExpired: Long = 0L,
+    val deadLettered: Long = 0L,
+    val replayed: Long = 0L,
+    val purged: Long = 0L,
+    val bytesSent: Long = 0L,
+    val waitMs: QueuePercentiles = QueuePercentiles(),
+    val processMs: QueuePercentiles = QueuePercentiles(),
+)
+
+@Serializable
+data class QueueMetricsSeriesPoint(
+    val bucketStart: String,
+    val sent: Long = 0L,
+    val received: Long = 0L,
+    val acknowledged: Long = 0L,
+    val retried: Long = 0L,
+    val leasesExpired: Long = 0L,
+    val deadLettered: Long = 0L,
+    val replayed: Long = 0L,
+    val purged: Long = 0L,
+    val bytesSent: Long = 0L,
+    val ready: Long = 0L,
+    val delayed: Long = 0L,
+    val inFlight: Long = 0L,
+    val dead: Long = 0L,
+    val oldestReadyAgeMs: Long? = null,
+    val lastReceivedAt: String? = null,
+    val waitMs: QueuePercentiles = QueuePercentiles(),
+    val processMs: QueuePercentiles = QueuePercentiles(),
+)
+
+@Serializable
+data class AnalyticsNodeCoverage(
+    val node: String,
+    val region: String,
+)
+
+@Serializable
+data class AnalyticsMissingNode(
+    val node: String,
+    val region: String,
+    val since: String,
+    val reason: String,
+)
+
+@Serializable
+data class AnalyticsCoverage(
+    val complete: Boolean,
+    val nodes: List<AnalyticsNodeCoverage> = emptyList(),
+    val missing: List<AnalyticsMissingNode> = emptyList(),
+)
+
+@Serializable
+data class QueueMetricsResponse(
+    val projectId: String,
+    val database: String,
+    val queue: String,
+    val range: String,
+    val observedAt: String? = null,
+    val totals: QueueMetricTotals,
+    val previousTotals: QueueMetricTotals,
+    val series: List<QueueMetricsSeriesPoint> = emptyList(),
+    val coverage: AnalyticsCoverage? = null,
+)
+
+@Serializable
+data class QueueErrorGroup(
+    val signature: String,
+    val count: Int,
+    val firstSeenAt: String,
+    val lastSeenAt: String,
+    val exampleMessageId: String,
+    val exampleError: String? = null,
+)
+
+@Serializable
+data class QueueErrorsResponse(
+    val projectId: String,
+    val database: String,
+    val queue: String,
+    val scanned: Int,
+    val truncated: Boolean,
+    val groups: List<QueueErrorGroup> = emptyList(),
+)
+
+enum class ProjectQueueSort(val wireValue: String) {
+    PROBLEMS("problems"),
+    DEPTH("depth"),
+    THROUGHPUT("throughput"),
+    FAILURES("failures"),
+    NAME("name"),
+}
+
+data class ProjectQueueListOptions(
+    val limit: Int? = null,
+    val cursor: String? = null,
+    val database: String? = null,
+    val search: String? = null,
+    val sort: ProjectQueueSort? = null,
+    val request: RequestOptions? = null,
+)
+
+@Serializable
+data class ProjectQueueEntry(
+    val database: String,
+    val name: String,
+    val ready: Long = 0L,
+    val delayed: Long = 0L,
+    val inFlight: Long = 0L,
+    val dead: Long = 0L,
+    val oldestReadyAgeMs: Long? = null,
+    val lastReceivedAt: String? = null,
+    val sent24h: Long = 0L,
+    val received24h: Long = 0L,
+    val acknowledged24h: Long = 0L,
+    val retried24h: Long = 0L,
+    val leasesExpired24h: Long = 0L,
+    val deadLettered24h: Long = 0L,
+    val replayed24h: Long = 0L,
+    val purged24h: Long = 0L,
+    val bytesSent24h: Long = 0L,
+    val waitP95Ms: Double? = null,
+    val processP95Ms: Double? = null,
+    val observedAt: String,
+    val sentHourly24h: List<Long>? = null,
+)
+
+@Serializable
+data class ProjectQueueOther(
+    val sent24h: Long = 0L,
+    val acknowledged24h: Long = 0L,
+    val deadLettered24h: Long = 0L,
+    val ready: Long = 0L,
+    val delayed: Long = 0L,
+    val inFlight: Long = 0L,
+    val dead: Long = 0L,
+)
+
+@Serializable
+data class ProjectQueuesResponse(
+    val projectId: String,
+    val queues: List<ProjectQueueEntry> = emptyList(),
+    val nextCursor: String? = null,
+    val observedAt: String? = null,
+    val coverage: AnalyticsCoverage? = null,
+    val other: ProjectQueueOther? = null,
+)
+
+@Serializable
+data class QueueRankingItem(
+    val database: String,
+    val name: String,
+    val sent: Long = 0L,
+    val acknowledged: Long = 0L,
+    val retried: Long = 0L,
+    val leasesExpired: Long = 0L,
+    val deadLettered: Long = 0L,
+    val bytesSent: Long = 0L,
+    val waitP95Ms: Double? = null,
+    val processP95Ms: Double? = null,
+    val ready: Long = 0L,
+    val dead: Long = 0L,
+)
+
+@Serializable
+data class ProjectQueueMetricsResponse(
+    val projectId: String,
+    val range: String,
+    val database: String? = null,
+    val observedAt: String? = null,
+    val totals: QueueMetricTotals,
+    val previousTotals: QueueMetricTotals,
+    val series: List<QueueMetricsSeriesPoint> = emptyList(),
+    val topByVolume: List<QueueRankingItem> = emptyList(),
+    val topByFailures: List<QueueRankingItem> = emptyList(),
+    val topByWaitingTime: List<QueueRankingItem> = emptyList(),
+    val coverage: AnalyticsCoverage? = null,
+)
+
+enum class TransactionOpKind(val wireValue: String) {
+    CREATE("Create"),
+    UPDATE("Update"),
+    UPSERT("Upsert"),
+    DELETE("Delete"),
+    ENQUEUE("Enqueue"),
+}
+
+data class TransactionOperation(
+    val op: TransactionOpKind,
+    val collection: String,
+    val id: String? = null,
+    val data: kotlinx.serialization.json.JsonElement? = null,
+    val ifExists: Boolean = false,
+    val ifUpdatedAt: String? = null,
+) {
+    companion object {
+        fun enqueue(
+            queue: String,
+            body: kotlinx.serialization.json.JsonElement,
+            delayMs: Long? = null,
+            deliverAt: String? = null,
+            deduplicationId: String? = null,
+            group: String? = null,
+        ): TransactionOperation {
+            val payload = kotlinx.serialization.json.buildJsonObject {
+                put("body", body)
+                if (delayMs != null) put("delayMs", kotlinx.serialization.json.JsonPrimitive(delayMs))
+                if (deliverAt != null) put("deliverAt", kotlinx.serialization.json.JsonPrimitive(deliverAt))
+                if (deduplicationId != null) put("deduplicationId", kotlinx.serialization.json.JsonPrimitive(deduplicationId))
+                if (group != null) put("group", kotlinx.serialization.json.JsonPrimitive(group))
+            }
+            return TransactionOperation(op = TransactionOpKind.ENQUEUE, collection = queue, data = payload)
+        }
+    }
+}
+
+@Serializable
+data class TransactionResultItem(
+    val op: String,
+    val collection: String,
+    val id: String,
+    val document: StoredDocument<kotlinx.serialization.json.JsonObject>? = null,
+    val missing: Boolean = false,
+    val updatedAt: String? = null,
+)
+
+@Serializable
+data class TransactionResponse(
+    val results: List<TransactionResultItem> = emptyList(),
+)

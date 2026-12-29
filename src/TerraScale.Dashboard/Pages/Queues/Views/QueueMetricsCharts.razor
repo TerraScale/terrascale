@@ -17,11 +17,12 @@ else
         new("Sent", Metrics.Series.Select(static p => (double)p.Sent).ToArray(), DashboardTones.Accent),
         new("Processed", Metrics.Series.Select(static p => (double)p.Acknowledged).ToArray(), DashboardTones.Ok),
     };
+    var latestBacklog = Metrics.Series.LastOrDefault(static p => p.HasGauge);
     var backlog = new ChartSeries[]
     {
-        new("Ready", Metrics.Series.Select(static p => (double)p.Ready).ToArray(), DashboardTones.Info),
-        new("Delayed", Metrics.Series.Select(static p => (double)p.Delayed).ToArray(), DashboardTones.Muted),
-        new("In flight", Metrics.Series.Select(static p => (double)p.InFlight).ToArray(), DashboardTones.Ok),
+        new("Ready", Metrics.Series.Select(static p => p.HasGauge ? (double)p.Ready : double.NaN).ToArray(), DashboardTones.Info),
+        new("Delayed", Metrics.Series.Select(static p => p.HasGauge ? (double)p.Delayed : double.NaN).ToArray(), DashboardTones.Muted),
+        new("In flight", Metrics.Series.Select(static p => p.HasGauge ? (double)p.InFlight : double.NaN).ToArray(), DashboardTones.Ok),
     };
     var waitSeries = new ChartSeries[]
     {
@@ -54,7 +55,7 @@ else
                   Icon="Layers"
                   ShowLegendTotals="false"
                   Kind="@(new StackedBarChart())"
-                  Summary="@(Metrics.Series.Count > 0 ? $"{DashboardFormat.Count(Metrics.Series[^1].Backlog)} latest" : "0")"
+                  Summary="@(latestBacklog is not null ? $"{DashboardFormat.Count(latestBacklog.Backlog)} latest" : "—")"
                   Height="164"
                   Labels="@labels"
                   Times="@times"
@@ -91,7 +92,7 @@ else
     {
         <details class="ts-disclosure ts-q-data-table" data-preserve-attr="open">
             <summary class="ts-disclosure-summary">
-                <span>View chart data as table (@Metrics.Series.Count buckets)</span>
+                <span>@($"View chart data as table ({Metrics.Series.Count} {(Metrics.Series.Count == 1 ? "bucket" : "buckets")})")</span>
             </summary>
             <div class="ts-disclosure-body">
                 <DataTable TItem="QueuePointView" Items="@Metrics.Series" Id="@($"{IdPrefix}-table")" Flush="true" Compact="true" Caption="Queue metrics buckets">
@@ -109,7 +110,7 @@ else
                             <td class="mono tabular-nums">@QueueText.BucketTime(point.BucketStart)</td>
                             <td class="ts-num tabular-nums">@DashboardFormat.Count(point.Sent)</td>
                             <td class="ts-num tabular-nums">@DashboardFormat.Count(point.Acknowledged)</td>
-                            <td class="ts-num tabular-nums">@DashboardFormat.Count(point.Backlog)</td>
+                            <td class="ts-num tabular-nums">@(point.HasGauge ? DashboardFormat.Count(point.Backlog) : "—")</td>
                             <td class="ts-num tabular-nums">@QueueText.Milliseconds(point.WaitP95Ms)</td>
                             <td class="ts-num tabular-nums">@QueueText.Milliseconds(point.ProcessP95Ms)</td>
                             <td class="ts-num tabular-nums">@DashboardFormat.Count(point.Failed)</td>

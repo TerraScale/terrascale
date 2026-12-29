@@ -53,6 +53,15 @@ const MAX_RETRY_DELAY_MS = 300_000;
 const EXTEND_RETRY_MS = 2_000;
 const MIN_EXTEND_MS = 500;
 const FALLBACK_EXTEND_MS = 5_000;
+const MAX_ACK_IN_FLIGHT = 4;
+const MAX_CONSUME_RECEIVERS = 4;
+const MAX_CONSUME_AHEAD = 500;
+const CONSUME_AHEAD_TIME_MS = 500;
+const CONSUME_ACK_BATCH = 100;
+
+function nowHighResMs(): number {
+  return typeof performance !== 'undefined' && typeof performance.now === 'function' ? performance.now() : Date.now();
+}
 
 function defaultRetryDelay(attempt: number): number {
   return Math.min(MAX_RETRY_DELAY_MS, 1000 * 2 ** Math.max(0, Math.min(attempt - 1, 16)));
@@ -73,13 +82,23 @@ function aborted(signal: AbortSignal | undefined): boolean {
   return signal?.aborted === true;
 }
 
-function nextExtendTime(expiresAt: string, nowMs: number): number {
+function nextExtendTime(expiresAt: string, nowMs: number, visibilitySeconds?: number): number {
   const exp = Date.parse(expiresAt);
+  const capMs = visibilitySeconds === undefined ? Number.POSITIVE_INFINITY : visibilitySeconds * 500;
   if (!Number.isFinite(exp)) {
-    return nowMs + FALLBACK_EXTEND_MS;
+    return nowMs + Math.min(FALLBACK_EXTEND_MS, Math.max(MIN_EXTEND_MS, capMs));
   }
   const remaining = exp - nowMs;
-  return nowMs + Math.max(MIN_EXTEND_MS, Math.floor(remaining / 2));
+  const half = Math.floor(remaining / 2);
+  return nowMs + Math.max(MIN_EXTEND_MS, Math.min(half, capMs));
+}
+
+function safeRetryDelayMs(raw: number): number {
+  return Number.isFinite(raw) && raw > 0 ? Math.floor(raw) : 0;
+}
+
+function isThenable(value: unknown): value is PromiseLike<QueueDecision | void> {
+  return typeof value === 'object' && value !== null && typeof (value as { readonly then?: unknown }).then === 'function';
 }
 
 class LeaseTracker<T> {
@@ -100,7 +119,7 @@ class LeaseTracker<T> {
   track(message: QueueMessage<T>): HeldEntry<T> {
     const entry: HeldEntry<T> = {
       message,
-      nextExtendAt: nextExtendTime(message.expiresAt, Date.now()),
+      nextExtendAt: nextExtendTime(message.expiresAt, Date.now(), this.#visibilitySeconds),
       extending: false,
       leaseLost: false,
       removed: false,
@@ -159,26 +178,32 @@ class LeaseTracker<T> {
       if (entry.nextExtendAt <= nowMs) {
         entry.extending = true;
         const opts = this.#visibilitySeconds === undefined ? undefined : { visibilitySeconds: this.#visibilitySeconds };
-        void this.#queue.extend(entry.message, opts).then((result) => {
-          entry.extending = false;
-          if (this.#stopped || entry.removed) {
-            return;
-          }
-          if (result.ok) {
-            const after = Date.now();
-            entry.nextExtendAt = result.data.expiresAt != null
-              ? nextExtendTime(result.data.expiresAt, after)
-              : after + FALLBACK_EXTEND_MS;
-            this.#ensureTimer(entry.nextExtendAt);
-          } else if (result.error.code === 'lease_lost') {
-            entry.leaseLost = true;
-            this.release(entry);
-          } else {
-            this.#onError?.(result.error);
-            entry.nextExtendAt = Date.now() + EXTEND_RETRY_MS;
-            this.#ensureTimer(entry.nextExtendAt);
-          }
-        });
+        void this.#queue.extend(entry.message, opts).then(
+          (result) => {
+            entry.extending = false;
+            if (this.#stopped || entry.removed) {
+              return;
+            }
+            if (result.ok) {
+              const after = Date.now();
+              entry.nextExtendAt =
+                result.data.expiresAt != null
+                  ? nextExtendTime(result.data.expiresAt, after, this.#visibilitySeconds)
+                  : after + Math.min(FALLBACK_EXTEND_MS, this.#visibilitySeconds === undefined ? FALLBACK_EXTEND_MS : Math.max(MIN_EXTEND_MS, this.#visibilitySeconds * 500));
+              this.#ensureTimer(entry.nextExtendAt);
+            } else if (result.error.code === 'lease_lost') {
+              entry.leaseLost = true;
+              this.release(entry);
+            } else {
+              this.#onError?.(result.error);
+              entry.nextExtendAt = Date.now() + EXTEND_RETRY_MS;
+              this.#ensureTimer(entry.nextExtendAt);
+            }
+          },
+          () => {
+            entry.extending = false;
+          },
+        );
       } else if (entry.nextExtendAt < earliest) {
         earliest = entry.nextExtendAt;
       }
@@ -195,8 +220,10 @@ class AckBatcher<T> {
   readonly #counters: Counters;
   readonly #onError: ((error: SdkError) => void) | undefined;
   readonly #pending: QueueLeaseRef[] = [];
+  readonly #drainWaiters: (() => void)[] = [];
   #scheduled = false;
-  #inFlight: Promise<void> | null = null;
+  #inFlight = 0;
+  #draining = false;
 
   constructor(queue: NativeQueueHandle<T>, maxBatch: number, counters: Counters, onError: ((error: SdkError) => void) | undefined) {
     this.#queue = queue;
@@ -207,63 +234,80 @@ class AckBatcher<T> {
 
   enqueue(ref: QueueLeaseRef): void {
     this.#pending.push(ref);
-    if (this.#pending.length >= this.#maxBatch) {
+    if (this.#inFlight === 0) {
+      if (!this.#scheduled) {
+        this.#scheduled = true;
+        queueMicrotask(() => {
+          this.#scheduled = false;
+          this.#kick();
+        });
+      }
+      return;
+    }
+    if (this.#inFlight < MAX_ACK_IN_FLIGHT && this.#pending.length >= CONSUME_ACK_BATCH) {
       this.#kick();
-    } else if (!this.#scheduled) {
-      this.#scheduled = true;
-      queueMicrotask(() => {
-        this.#scheduled = false;
-        this.#kick();
-      });
     }
   }
 
   async drain(): Promise<void> {
-    while (this.#pending.length > 0 || this.#inFlight !== null) {
-      if (this.#inFlight !== null) {
-        await this.#inFlight;
-      } else {
-        this.#kick();
-      }
+    this.#draining = true;
+    this.#kick();
+    if (this.#pending.length === 0 && this.#inFlight === 0) {
+      return;
+    }
+    await new Promise<void>((resolve) => {
+      this.#drainWaiters.push(resolve);
+    });
+  }
+
+  #notifyDrain(): void {
+    if (this.#pending.length > 0 || this.#inFlight > 0) {
+      return;
+    }
+    const waiters = this.#drainWaiters.splice(0, this.#drainWaiters.length);
+    for (let i = 0; i < waiters.length; i++) {
+      waiters[i]!();
     }
   }
 
   #kick(): void {
-    if (this.#inFlight !== null || this.#pending.length === 0) {
-      return;
-    }
-    this.#inFlight = this.#flushLoop().finally(() => {
-      this.#inFlight = null;
-      if (this.#pending.length > 0) {
-        this.#kick();
+    while (this.#pending.length > 0 && this.#inFlight < MAX_ACK_IN_FLIGHT) {
+      if (this.#inFlight > 0 && !this.#draining && this.#pending.length < CONSUME_ACK_BATCH) {
+        break;
       }
-    });
-  }
-
-  async #flushLoop(): Promise<void> {
-    while (this.#pending.length > 0) {
       const count = Math.min(this.#maxBatch, this.#pending.length);
+      this.#inFlight++;
       if (count === 1) {
         const ref = this.#pending.shift()!;
-        const result = await this.#queue.ack(ref);
-        if (result.ok) {
-          this.#counters.acknowledged++;
-        } else if (result.error.code === 'lease_lost') {
-          this.#counters.leaseLost++;
-        } else {
-          this.#onError?.(result.error);
-        }
-        continue;
-      }
-      const batch = this.#pending.splice(0, count);
-      const result = await this.#queue.ackBatch(batch);
-      if (result.ok) {
-        this.#counters.acknowledged += result.data.acknowledged;
-        this.#counters.leaseLost += result.data.lost.length;
-      } else if (result.error.code === 'lease_lost') {
-        this.#counters.leaseLost += batch.length;
+        void this.#queue.ack(ref).then((result) => {
+          if (result.ok) {
+            this.#counters.acknowledged++;
+          } else if (result.error.code === 'lease_lost') {
+            this.#counters.leaseLost++;
+          } else {
+            this.#onError?.(result.error);
+          }
+        }).finally(() => {
+          this.#inFlight--;
+          this.#kick();
+          this.#notifyDrain();
+        });
       } else {
-        this.#onError?.(result.error);
+        const batch = this.#pending.splice(0, count);
+        void this.#queue.ackBatch(batch).then((result) => {
+          if (result.ok) {
+            this.#counters.acknowledged += result.data.acknowledged;
+            this.#counters.leaseLost += result.data.lost.length;
+          } else if (result.error.code === 'lease_lost') {
+            this.#counters.leaseLost += batch.length;
+          } else {
+            this.#onError?.(result.error);
+          }
+        }).finally(() => {
+          this.#inFlight--;
+          this.#kick();
+          this.#notifyDrain();
+        });
       }
     }
   }
@@ -275,7 +319,7 @@ export async function consumeQueue<T>(
   options: QueueConsumeOptions = {},
 ): Promise<SdkResult<QueueConsumeSummary>> {
   const problem =
-    intInRange('concurrency', options.concurrency, 1, MAX_QUEUE_RECEIVE) ??
+    intInRange('concurrency', options.concurrency, 1, MAX_QUEUE_BATCH) ??
     intInRange('waitMs', options.waitMs, 0, MAX_QUEUE_WAIT_MS) ??
     intInRange('visibilitySeconds', options.visibilitySeconds, 1, MAX_VISIBILITY_SECONDS) ??
     intInRange('maxMessages', options.maxMessages, 1, Number.MAX_SAFE_INTEGER) ??
@@ -289,7 +333,12 @@ export async function consumeQueue<T>(
   const waitMs = options.waitMs ?? DEFAULT_WAIT_MS;
   const limitTotal = options.maxMessages ?? Number.POSITIVE_INFINITY;
   const maxAckBatch = options.maxAckBatch ?? MAX_QUEUE_BATCH;
-  const prefetch = options.prefetch ?? (limitTotal === 1 ? 0 : Math.min(MAX_QUEUE_RECEIVE, concurrency));
+  const fixed = options.prefetch !== undefined || limitTotal === 1;
+  const base = fixed
+    ? concurrency + (options.prefetch ?? 0)
+    : concurrency + Math.min(concurrency, MAX_QUEUE_RECEIVE);
+  const ceiling = fixed ? base : Math.max(base, MAX_CONSUME_AHEAD);
+  const batch = MAX_QUEUE_RECEIVE;
   const autoExtend = options.autoExtend !== false;
   const counters: Counters = { received: 0, acknowledged: 0, retried: 0, failed: 0, leaseLost: 0 };
   const tracker = autoExtend ? new LeaseTracker<T>(queue, options) : null;
@@ -300,15 +349,81 @@ export async function consumeQueue<T>(
   let running = 0;
   let dispatching = false;
   let stopped = false;
+  let recvStopped = false;
   let failure: SdkError | null = null;
-  let wakeFetch: (() => void) | null = null;
+  let receiveReserved = 0;
+  let receiveInFlightMain = false;
+  let extraInFlight = 0;
+  let backlog = false;
+  let handlerAvgMs = 0;
+  let wakeMain: (() => void) | null = null;
+  const wakeExtras: (() => void)[] = [];
   let wakeDone: (() => void) | null = null;
+  let wakeDrainRecv: (() => void) | null = null;
+  let backoff = MIN_BACKOFF_MS;
+  let backoffUntil = 0;
+  const released: QueueMessage<T>[] = [];
 
-  const notifyFetch = (): void => {
-    const fn = wakeFetch;
+  const capacity = (): number => {
+    if (handlerAvgMs <= 0 || ceiling === base) {
+      return base;
+    }
+    const ahead = Math.floor((concurrency * CONSUME_AHEAD_TIME_MS) / handlerAvgMs);
+    return Math.min(Math.max(ahead, base), ceiling);
+  };
+
+  const observeHandler = (spentMs: number): void => {
+    const next = Math.max(spentMs, 0.001);
+    if (handlerAvgMs <= 0) {
+      handlerAvgMs = next;
+    } else if (next < handlerAvgMs) {
+      handlerAvgMs = Math.max(handlerAvgMs - (handlerAvgMs - next) / 8, 0.001);
+    } else {
+      handlerAvgMs = handlerAvgMs + (next - handlerAvgMs) / 2;
+    }
+  };
+
+  const queueLen = (): number => prefetched.length - head;
+
+  const reserveSlots = (): number => {
+    const held = running + queueLen() + receiveReserved;
+    const cap = capacity();
+    const rawTake = Math.min(batch, cap - held);
+    if (rawTake <= 0 || (held > 0 && rawTake < Math.min(batch, Math.ceil(cap / 2)))) {
+      return 0;
+    }
+    const remaining = limitTotal - counters.received - receiveReserved;
+    if (remaining <= 0) {
+      return 0;
+    }
+    return Math.min(rawTake, remaining);
+  };
+
+  const notifyMain = (): void => {
+    const fn = wakeMain;
     if (fn !== null) {
-      wakeFetch = null;
+      wakeMain = null;
       fn();
+    }
+  };
+
+  const notifyExtra = (force = false): void => {
+    if ((!force && !backlog) || wakeExtras.length === 0) {
+      return;
+    }
+    const fns = wakeExtras.splice(0, wakeExtras.length);
+    for (let i = 0; i < fns.length; i++) {
+      fns[i]!();
+    }
+  };
+
+  const notifyAllReceivers = (): void => {
+    notifyMain();
+    notifyExtra(recvStopped || stopped || aborted(signal) || counters.received >= limitTotal);
+    const drain = wakeDrainRecv;
+    if (drain !== null && !receiveInFlightMain && extraInFlight === 0) {
+      wakeDrainRecv = null;
+      drain();
     }
   };
 
@@ -319,8 +434,6 @@ export async function consumeQueue<T>(
       fn();
     }
   };
-
-  const queueLen = (): number => prefetched.length - head;
 
   const popEntry = (): HeldEntry<T> | undefined => {
     if (head >= prefetched.length) {
@@ -343,14 +456,17 @@ export async function consumeQueue<T>(
     tracker?.release(entry);
     running--;
     dispatch();
-    notifyFetch();
+    notifyMain();
+    notifyExtra();
     if (running === 0 && (stopped || aborted(signal) || (counters.received >= limitTotal && queueLen() === 0))) {
       notifyDone();
+      notifyAllReceivers();
     }
   };
 
   const runEntry = (entry: HeldEntry<T>): void => {
     const message = entry.message;
+    const started = nowHighResMs();
     let outcome: QueueDecision | void | Promise<QueueDecision | void> = undefined;
     let thrown = false;
     let cause: unknown;
@@ -361,12 +477,23 @@ export async function consumeQueue<T>(
       cause = error;
     }
     if (!thrown && (outcome === undefined || outcome === 'ack')) {
-      acker.enqueue(message);
+      observeHandler(nowHighResMs() - started);
+      if (entry.leaseLost) {
+        counters.leaseLost++;
+      } else {
+        acker.enqueue(message);
+      }
       finishEntry(entry);
       return;
     }
-    if (!thrown && (outcome === 'retry' || (typeof outcome === 'object' && outcome !== null && !(outcome instanceof Promise)))) {
-      const delayMs = typeof outcome === 'object' ? Math.max(0, Math.floor((outcome as { readonly retryDelayMs: number }).retryDelayMs)) : 0;
+    if (!thrown && (outcome === 'retry' || (typeof outcome === 'object' && outcome !== null && !isThenable(outcome)))) {
+      observeHandler(nowHighResMs() - started);
+      if (entry.leaseLost) {
+        counters.leaseLost++;
+        finishEntry(entry);
+        return;
+      }
+      const delayMs = typeof outcome === 'object' ? safeRetryDelayMs((outcome as { readonly retryDelayMs: number }).retryDelayMs) : 0;
       void message.retry(delayMs === 0 ? {} : { delayMs }).then((result) => {
         if (result.ok) {
           counters.retried++;
@@ -380,8 +507,14 @@ export async function consumeQueue<T>(
       return;
     }
     if (thrown) {
+      observeHandler(nowHighResMs() - started);
       counters.failed++;
       options.onHandlerError?.(cause, message as QueueMessage<unknown>);
+      if (entry.leaseLost) {
+        counters.leaseLost++;
+        finishEntry(entry);
+        return;
+      }
       const delayMs = retryDelayFor(options, message as QueueMessage<unknown>, cause);
       const error = formatErrorText(cause);
       void message.retry(delayMs === 0 ? { error } : { delayMs, error }).then((result) => {
@@ -396,10 +529,16 @@ export async function consumeQueue<T>(
       });
       return;
     }
-    void Promise.resolve(outcome).then(
+    const pending = outcome as PromiseLike<QueueDecision | void>;
+    void pending.then(
       (decision) => {
+        observeHandler(nowHighResMs() - started);
+        if (entry.leaseLost) {
+          counters.leaseLost++;
+          return undefined;
+        }
         if (decision === 'retry' || (typeof decision === 'object' && decision !== null)) {
-          const delayMs = typeof decision === 'object' ? Math.max(0, Math.floor(decision.retryDelayMs)) : 0;
+          const delayMs = typeof decision === 'object' ? safeRetryDelayMs(decision.retryDelayMs) : 0;
           return message.retry(delayMs === 0 ? {} : { delayMs }).then((result) => {
             if (result.ok) {
               counters.retried++;
@@ -414,8 +553,13 @@ export async function consumeQueue<T>(
         return undefined;
       },
       (error: unknown) => {
+        observeHandler(nowHighResMs() - started);
         counters.failed++;
         options.onHandlerError?.(error, message as QueueMessage<unknown>);
+        if (entry.leaseLost) {
+          counters.leaseLost++;
+          return undefined;
+        }
         const delayMs = retryDelayFor(options, message as QueueMessage<unknown>, error);
         const text = formatErrorText(error);
         return message.retry(delayMs === 0 ? { error: text } : { delayMs, error: text }).then((result) => {
@@ -428,7 +572,7 @@ export async function consumeQueue<T>(
           }
         });
       },
-    ).finally(() => finishEntry(entry));
+    ).then(() => finishEntry(entry), () => finishEntry(entry));
   };
 
   const dispatch = (): void => {
@@ -451,69 +595,182 @@ export async function consumeQueue<T>(
       }
     } finally {
       dispatching = false;
+      if (running === 0 && (stopped || aborted(signal) || (counters.received >= limitTotal && queueLen() === 0))) {
+        notifyDone();
+        notifyAllReceivers();
+      }
     }
   };
 
-  const targetBuffer = concurrency + prefetch;
-  let backoff = MIN_BACKOFF_MS;
-  try {
-    while (!stopped && !aborted(signal) && counters.received < limitTotal) {
-      const held = running + queueLen();
-      const room = Math.min(MAX_QUEUE_RECEIVE, targetBuffer - held, limitTotal - counters.received);
-      if (room <= 0) {
+  const releaseMessages = async (messages: readonly QueueMessage<T>[]): Promise<void> => {
+    if (messages.length === 0) {
+      return;
+    }
+    let next = 0;
+    const width = Math.min(8, messages.length);
+    const tasks: Promise<void>[] = [];
+    for (let i = 0; i < width; i++) {
+      tasks.push(
+        (async () => {
+          while (next < messages.length) {
+            const msg = messages[next++]!;
+            await msg.retry({ delayMs: 0 }).catch(() => undefined);
+          }
+        })(),
+      );
+    }
+    await Promise.all(tasks);
+  };
+
+  const receiveOptsVis = options.visibilitySeconds;
+  const runOneReceive = (room: number, extra: boolean): Promise<void> => {
+    if (extra) {
+      extraInFlight++;
+    } else {
+      receiveInFlightMain = true;
+    }
+    receiveReserved += room;
+    return queue.receive({
+      limit: room,
+      waitMs: extra ? 0 : waitMs,
+      ...(receiveOptsVis === undefined ? {} : { visibilitySeconds: receiveOptsVis }),
+      ...(signal === undefined ? {} : { signal }),
+    }).then(
+      (received) => {
+        if (extra) {
+          extraInFlight--;
+        } else {
+          receiveInFlightMain = false;
+        }
+        receiveReserved -= room;
+        if (!received.ok) {
+          if (received.error.kind === 'aborted' || aborted(signal)) {
+            stopped = true;
+          } else if (!isRetryable(received.error)) {
+            failure ??= received.error;
+            stopped = true;
+          } else {
+            options.onError?.(received.error);
+            const wait = Math.max(backoff, (received.error.retryAfterSeconds ?? 0) * 1000);
+            backoff = Math.min(MAX_BACKOFF_MS, backoff * 2);
+            backoffUntil = Date.now() + wait;
+          }
+          notifyAllReceivers();
+          return;
+        }
+        backoff = MIN_BACKOFF_MS;
+        backoffUntil = 0;
+        const messages = received.data;
+        backlog = messages.length === room;
+        if (stopped || aborted(signal)) {
+          for (let i = 0; i < messages.length; i++) {
+            released.push(messages[i]!);
+          }
+          notifyAllReceivers();
+          return;
+        }
+        for (let i = 0; i < messages.length; i++) {
+          const message = messages[i]!;
+          counters.received++;
+          const entry: HeldEntry<T> = tracker !== null
+            ? tracker.track(message)
+            : { message, nextExtendAt: 0, extending: false, leaseLost: false, removed: false };
+          prefetched.push(entry);
+        }
+        dispatch();
+        notifyAllReceivers();
+      },
+      (cause: unknown) => {
+        if (extra) {
+          extraInFlight--;
+        } else {
+          receiveInFlightMain = false;
+        }
+        receiveReserved -= room;
+        if (!aborted(signal)) {
+          options.onError?.(cause as SdkError);
+        }
+        stopped = true;
+        notifyAllReceivers();
+      },
+    );
+  };
+
+  const extraLoop = async (): Promise<void> => {
+    while (!recvStopped && !stopped && !aborted(signal) && counters.received < limitTotal) {
+      if (backoffUntil > 0) {
+        const wait = backoffUntil - Date.now();
+        if (wait > 0 && !(await pause(wait, signal))) {
+          break;
+        }
+        continue;
+      }
+      if (!backlog) {
         await new Promise<void>((resolve) => {
-          wakeFetch = resolve;
+          wakeExtras.push(resolve);
         });
         continue;
       }
-      const received = await queue.receive({
-        limit: room,
-        waitMs,
-        ...(options.visibilitySeconds === undefined ? {} : { visibilitySeconds: options.visibilitySeconds }),
-        ...(signal === undefined ? {} : { signal }),
-      });
-      if (!received.ok) {
-        if (received.error.kind === 'aborted' || aborted(signal)) {
-          break;
-        }
-        if (!isRetryable(received.error)) {
-          failure = received.error;
-          break;
-        }
-        options.onError?.(received.error);
-        const wait = Math.max(backoff, (received.error.retryAfterSeconds ?? 0) * 1000);
-        backoff = Math.min(MAX_BACKOFF_MS, backoff * 2);
-        if (!(await pause(wait, signal))) {
-          break;
-        }
+      const room = reserveSlots();
+      if (room <= 0) {
+        await new Promise<void>((resolve) => {
+          wakeExtras.push(resolve);
+        });
         continue;
       }
-      backoff = MIN_BACKOFF_MS;
-      const messages = received.data;
-      if (aborted(signal)) {
-        break;
+      await runOneReceive(room, true);
+    }
+  };
+
+  const extras: Promise<void>[] = [];
+  if (MAX_CONSUME_RECEIVERS > 1) {
+    for (let i = 1; i < MAX_CONSUME_RECEIVERS; i++) {
+      extras.push(extraLoop());
+    }
+  }
+
+  try {
+    while (!stopped && !aborted(signal) && counters.received < limitTotal) {
+      if (backoffUntil > 0) {
+        const wait = backoffUntil - Date.now();
+        if (wait > 0 && !(await pause(wait, signal))) {
+          break;
+        }
+        backoffUntil = 0;
+        continue;
       }
-      for (let i = 0; i < messages.length; i++) {
-        const message = messages[i]!;
-        counters.received++;
-        const entry: HeldEntry<T> = tracker !== null
-          ? tracker.track(message)
-          : { message, nextExtendAt: 0, extending: false, leaseLost: false, removed: false };
-        prefetched.push(entry);
+      const room = reserveSlots();
+      if (room <= 0) {
+        if (counters.received + receiveReserved >= limitTotal && !receiveInFlightMain && extraInFlight === 0) {
+          break;
+        }
+        await new Promise<void>((resolve) => {
+          wakeMain = resolve;
+        });
+        continue;
       }
-      dispatch();
+      await runOneReceive(room, false);
+    }
+    recvStopped = true;
+    backlog = false;
+    notifyExtra(true);
+    await Promise.all(extras);
+    if (receiveInFlightMain || extraInFlight > 0) {
+      await new Promise<void>((resolve) => {
+        wakeDrainRecv = resolve;
+      });
     }
     if (aborted(signal) || failure !== null) {
-      stopped = true;
       while (true) {
         const unstarted = popEntry();
         if (unstarted === undefined) {
           break;
         }
         tracker?.release(unstarted);
+        released.push(unstarted.message);
       }
     }
-    while (running > 0 || (!stopped && queueLen() > 0)) {
+    while (running > 0 || (!aborted(signal) && failure === null && queueLen() > 0)) {
       dispatch();
       if (running === 0) {
         break;
@@ -522,8 +779,7 @@ export async function consumeQueue<T>(
         wakeDone = resolve;
       });
     }
-    stopped = true;
-    await acker.drain();
+    await Promise.all([acker.drain(), releaseMessages(released)]);
   } finally {
     tracker?.stop();
   }

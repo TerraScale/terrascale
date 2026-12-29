@@ -86,8 +86,8 @@ func NewHTTPTransport() *http.Transport {
 	return &http.Transport{
 		Proxy:                 http.ProxyFromEnvironment,
 		DialContext:           dialer.DialContext,
-		MaxIdleConns:          256,
-		MaxIdleConnsPerHost:   128,
+		MaxIdleConns:          512,
+		MaxIdleConnsPerHost:   256,
 		MaxConnsPerHost:       0,
 		IdleConnTimeout:       90 * time.Second,
 		TLSHandshakeTimeout:   10 * time.Second,
@@ -128,29 +128,32 @@ type transportConfig struct {
 	hasBookmark      bool
 	hasAffinity      bool
 	forwardBookmarks bool
+	autoBatch        bool
 	timeout          time.Duration
 	attempts         int
 }
 
 type transport struct {
-	cfg         *transportConfig
-	token       atomic.Pointer[credential]
-	apiKey      *credential
-	source      *tokenSource
-	exclusive   bool
-	bookmark    *CausalBookmark
-	affinity    regionAffinity
-	readTokens  *readTokenCache
-	regionHints *regionHintCache
+	cfg          *transportConfig
+	token        atomic.Pointer[credential]
+	apiKey       *credential
+	source       *tokenSource
+	exclusive    bool
+	bookmark     *CausalBookmark
+	affinity     regionAffinity
+	readTokens   *readTokenCache
+	regionHints  *regionHintCache
+	queueBatcher *queueBatchHub
 }
 
-func newTransportConfig(root, filesRoot string, regionURLs map[string]string, client *http.Client, headers http.Header, timeout time.Duration, attempts int, forward bool) *transportConfig {
+func newTransportConfig(root, filesRoot string, regionURLs map[string]string, client *http.Client, headers http.Header, timeout time.Duration, attempts int, forward, autoBatch bool) *transportConfig {
 	cfg := &transportConfig{
 		root:             trimTrailingSlashes(root),
 		filesRoot:        trimTrailingSlashes(filesRoot),
 		regionURLs:       regionURLs,
 		client:           client,
 		forwardBookmarks: forward,
+		autoBatch:        autoBatch,
 		timeout:          timeout,
 		attempts:         attempts,
 	}
@@ -179,6 +182,7 @@ func newTransport(cfg *transportConfig, token string, apiKey *credential, source
 		readTokens:  newReadTokenCache(),
 		regionHints: newRegionHintCache(cfg.root, cfg.regionURLs),
 	}
+	t.queueBatcher = newQueueBatchHub(t)
 	t.token.Store(newCredential(token))
 	return t
 }
@@ -215,7 +219,7 @@ func (t *transport) withHeaders(headers http.Header) *transport {
 	for name, values := range headers {
 		merged[http.CanonicalHeaderKey(name)] = values
 	}
-	cfg := newTransportConfig(t.cfg.root, t.cfg.filesRoot, t.cfg.regionURLs, t.cfg.client, merged, t.cfg.timeout, t.cfg.attempts, t.cfg.forwardBookmarks)
+	cfg := newTransportConfig(t.cfg.root, t.cfg.filesRoot, t.cfg.regionURLs, t.cfg.client, merged, t.cfg.timeout, t.cfg.attempts, t.cfg.forwardBookmarks, t.cfg.autoBatch)
 	if cfg.headerErr == nil {
 		cfg.headerErr = t.cfg.headerErr
 	}

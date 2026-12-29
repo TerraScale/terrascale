@@ -2,6 +2,7 @@ package tech.terrascale.sdk
 
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.SupervisorJob
@@ -11,14 +12,14 @@ import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.sync.Mutex
-import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
-import kotlinx.coroutines.yield
+import kotlinx.coroutines.withTimeoutOrNull
 import java.time.Instant
+import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicBoolean
-import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicLong
+import java.util.concurrent.atomic.AtomicReference
+import kotlin.math.max
 import kotlin.math.min
 
 sealed interface QueueDecision {
@@ -46,11 +47,16 @@ data class QueueConsumeSummary(
     val leaseLost: Long,
 )
 
-private const val CONSUME_MIN_BACKOFF_MS: Long = 250L
-private const val CONSUME_MAX_BACKOFF_MS: Long = 30_000L
+private const val CONSUME_MIN_BACKOFF_MS: Long = 100L
+private const val CONSUME_MAX_BACKOFF_MS: Long = 5_000L
 private const val CONSUME_MAX_RETRY_DELAY_MS: Long = 300_000L
-private const val CONSUME_EXTEND_RETRY_MS: Long = 2_000L
+private const val CONSUME_EXTEND_RETRY_MS: Long = 1_000L
 private const val CONSUME_MIN_EXTEND_DELAY_MS: Long = 500L
+private const val CONSUME_ACK_MAX_IN_FLIGHT: Int = 4
+private const val CONSUME_ACK_BATCH_THRESHOLD: Int = 100
+private const val CONSUME_MAX_RECEIVERS: Int = 4
+private const val CONSUME_MAX_AHEAD: Int = 500
+private const val CONSUME_AHEAD_TIME_NANOS: Long = 500_000_000L
 
 private fun defaultRetryDelayMs(attempt: Int): Long {
     val shift = (attempt - 1).coerceIn(0, 16)
@@ -68,76 +74,192 @@ private fun truncateErrorText(cause: Throwable): String {
     return if (raw.length > MAX_QUEUE_ERROR_LENGTH) raw.substring(0, MAX_QUEUE_ERROR_LENGTH) else raw
 }
 
-private fun computeExtendDelayMs(expiresAt: String, fallbackVisibilitySeconds: Int): Long {
-    val parsed = try {
+private fun parseExpiryMs(expiresAt: String, fallbackVisibilitySeconds: Int): Long {
+    return try {
         Instant.parse(expiresAt).toEpochMilli()
     } catch (_: Exception) {
-        null
+        System.currentTimeMillis() + fallbackVisibilitySeconds * 1000L
     }
-    val remaining = if (parsed != null) {
-        parsed - System.currentTimeMillis()
-    } else {
-        fallbackVisibilitySeconds * 1000L
-    }
-    return (remaining / 2L).coerceAtLeast(CONSUME_MIN_EXTEND_DELAY_MS)
 }
 
-private class AckBatcher<T>(
+private fun computeNextExtendAtMs(expiresAt: String, fallbackVisibilitySeconds: Int): Long {
+    val now = System.currentTimeMillis()
+    val expiry = parseExpiryMs(expiresAt, fallbackVisibilitySeconds)
+    val remaining = expiry - now
+    val delay = (remaining / 2L).coerceAtLeast(CONSUME_MIN_EXTEND_DELAY_MS)
+    return now + delay
+}
+
+private class ActiveLease(
+    val id: String,
+    val lease: String,
+    @Volatile var nextExtendAtMs: Long,
+    @Volatile var extending: Boolean = false,
+    val done: AtomicBoolean = AtomicBoolean(false),
+    val lost: AtomicBoolean = AtomicBoolean(false),
+)
+
+private class QueuedItem<T>(
+    val message: QueueMessage<T>,
+    val activeLease: ActiveLease?,
+)
+
+private class LeaseExtender<T>(
     private val queue: QueueHandle<T>,
-    private val concurrency: Int,
-    private val inFlight: AtomicInteger,
+    private val visibilitySeconds: Int?,
+    private val fallbackVisibility: Int,
+    private val leaseLostCount: AtomicLong,
+    private val onError: ((TerraScaleError) -> Unit)?,
+    private val scope: CoroutineScope,
+) {
+    private val leases = ConcurrentHashMap<String, ActiveLease>()
+    private val wakeup = Channel<Unit>(Channel.CONFLATED)
+
+    fun register(id: String, lease: String, expiresAt: String): ActiveLease {
+        val nextAt = computeNextExtendAtMs(expiresAt, fallbackVisibility)
+        val active = ActiveLease(id = id, lease = lease, nextExtendAtMs = nextAt)
+        leases[id] = active
+        val delayMs = nextAt - System.currentTimeMillis()
+        if (delayMs <= 2_000L) {
+            wakeup.trySend(Unit)
+        }
+        return active
+    }
+
+    fun unregister(active: ActiveLease) {
+        active.done.set(true)
+        leases.remove(active.id, active)
+    }
+
+    suspend fun run() {
+        while (currentCoroutineContext().isActive) {
+            val now = System.currentTimeMillis()
+            var earliest = Long.MAX_VALUE
+            for (active in leases.values) {
+                if (active.done.get() || active.lost.get() || active.extending) {
+                    continue
+                }
+                val due = active.nextExtendAtMs
+                if (due <= now) {
+                    active.extending = true
+                    scope.launch {
+                        extendOne(active)
+                    }
+                } else if (due < earliest) {
+                    earliest = due
+                }
+            }
+            val sleepMs = if (earliest == Long.MAX_VALUE) {
+                1_000L
+            } else {
+                (earliest - System.currentTimeMillis()).coerceIn(50L, 1_000L)
+            }
+            withTimeoutOrNull(sleepMs) {
+                wakeup.receive()
+            }
+        }
+    }
+
+    private suspend fun extendOne(active: ActiveLease) {
+        if (active.done.get() || active.lost.get()) {
+            active.extending = false
+            return
+        }
+        try {
+            val extended = queue.extend(
+                active.id,
+                active.lease,
+                if (visibilitySeconds != null) QueueExtendOptions(visibilitySeconds = visibilitySeconds) else null,
+            )
+            if (!active.done.get()) {
+                val next = extended.expiresAt
+                    ?: Instant.now().plusSeconds(fallbackVisibility.toLong()).toString()
+                active.nextExtendAtMs = computeNextExtendAtMs(next, fallbackVisibility)
+            }
+        } catch (ce: CancellationException) {
+            throw ce
+        } catch (error: TerraScaleError) {
+            if (error.code == QUEUE_CODE_LEASE_LOST) {
+                if (active.lost.compareAndSet(false, true)) {
+                    leaseLostCount.incrementAndGet()
+                }
+                leases.remove(active.id, active)
+            } else if (!active.done.get()) {
+                onError?.invoke(error)
+                active.nextExtendAtMs = System.currentTimeMillis() + CONSUME_EXTEND_RETRY_MS
+            }
+        } finally {
+            active.extending = false
+            if (!active.done.get() && !active.lost.get()) {
+                wakeup.trySend(Unit)
+            }
+        }
+    }
+}
+
+private class ConsumeAckBatcher<T>(
+    private val queue: QueueHandle<T>,
+    private val scope: CoroutineScope,
     private val acknowledged: AtomicLong,
     private val leaseLost: AtomicLong,
     private val onError: ((TerraScaleError) -> Unit)?,
 ) {
-    private val lock = Mutex()
+    private val lock = Any()
     private val pending = ArrayDeque<QueueLeaseRef>()
-    private val signal = Channel<Unit>(Channel.CONFLATED)
-    @Volatile
-    private var closed = false
+    private var inFlight = 0
+    private var closing = false
+    private val idleSignal = Channel<Unit>(Channel.CONFLATED)
 
-    suspend fun enqueue(ref: QueueLeaseRef) {
-        lock.withLock {
+    fun enqueue(ref: QueueLeaseRef) {
+        val batch: List<QueueLeaseRef>?
+        synchronized(lock) {
             pending.addLast(ref)
+            batch = popBatchIfEligibleLocked()
         }
-        signal.trySend(Unit)
-    }
-
-    suspend fun run() {
-        while (true) {
-            signal.receive()
-            if (concurrency > 1 && !closed) {
-                val shouldYield = lock.withLock { pending.size in 1 until MAX_QUEUE_BATCH }
-                if (shouldYield && inFlight.get() > 0) {
-                    yield()
-                }
-            }
-            drainAll()
-            val done = lock.withLock { closed && pending.isEmpty() }
-            if (done) {
-                return
-            }
+        if (batch != null) {
+            dispatch(batch)
         }
     }
 
-    suspend fun closeAndFlush() {
-        closed = true
-        signal.trySend(Unit)
+    suspend fun flushAndClose() {
+        val toSend = ArrayList<List<QueueLeaseRef>>()
+        synchronized(lock) {
+            closing = true
+            while (true) {
+                val batch = popBatchIfEligibleLocked() ?: break
+                toSend.add(batch)
+            }
+        }
+        for (batch in toSend) {
+            dispatch(batch)
+        }
+        while (true) {
+            val done = synchronized(lock) { inFlight == 0 && pending.isEmpty() }
+            if (done) return
+            idleSignal.receive()
+        }
     }
 
-    private suspend fun drainAll() {
-        while (true) {
-            val batch = lock.withLock {
-                if (pending.isEmpty()) {
-                    return@withLock null
-                }
-                val count = min(pending.size, MAX_QUEUE_BATCH)
-                val out = ArrayList<QueueLeaseRef>(count)
-                repeat(count) {
-                    out.add(pending.removeFirst())
-                }
-                out
-            } ?: return
+    private fun popBatchIfEligibleLocked(): List<QueueLeaseRef>? {
+        if (pending.isEmpty()) {
+            return null
+        }
+        val canSend = inFlight == 0 ||
+            (inFlight < CONSUME_ACK_MAX_IN_FLIGHT && (closing || pending.size >= CONSUME_ACK_BATCH_THRESHOLD))
+        if (!canSend) {
+            return null
+        }
+        val count = min(pending.size, MAX_QUEUE_BATCH)
+        val out = ArrayList<QueueLeaseRef>(count)
+        repeat(count) {
+            out.add(pending.removeFirst())
+        }
+        inFlight++
+        return out
+    }
+
+    private fun dispatch(batch: List<QueueLeaseRef>) {
+        scope.launch {
             try {
                 val result = withContext(NonCancellable) {
                     queue.ackBatch(batch)
@@ -152,6 +274,19 @@ private class AckBatcher<T>(
                 } else {
                     onError?.invoke(error)
                 }
+            } finally {
+                val next: List<QueueLeaseRef>?
+                val isIdle: Boolean
+                synchronized(lock) {
+                    inFlight--
+                    next = popBatchIfEligibleLocked()
+                    isIdle = inFlight == 0 && pending.isEmpty()
+                }
+                if (next != null) {
+                    dispatch(next)
+                } else if (isIdle) {
+                    idleSignal.trySend(Unit)
+                }
             }
         }
     }
@@ -162,7 +297,9 @@ internal suspend fun <T> consumeQueue(
     options: QueueConsumeOptions,
     handler: suspend (QueueMessage<T>) -> QueueDecision,
 ): QueueConsumeSummary {
-    requireIntInRange("concurrency", options.concurrency, 1, MAX_QUEUE_RECEIVE)
+    if (options.concurrency < 1) {
+        throw queueInvalid("concurrency must be at least 1.")
+    }
     requireLongInRange("waitMs", options.waitMs, 0L, MAX_QUEUE_WAIT_MS)
     requireIntInRange("visibilitySeconds", options.visibilitySeconds, 1, MAX_QUEUE_VISIBILITY_SECONDS)
     if (options.maxMessages != null && options.maxMessages < 1L) {
@@ -173,184 +310,392 @@ internal suspend fun <T> consumeQueue(
     val waitMs = options.waitMs
     val maxMessages = options.maxMessages ?: Long.MAX_VALUE
     val fallbackVisibility = options.visibilitySeconds ?: DEFAULT_QUEUE_VISIBILITY_SECONDS
+    val base = concurrency + min(concurrency, MAX_QUEUE_RECEIVE)
+    val ceiling = max(base, CONSUME_MAX_AHEAD)
 
     val receivedCount = AtomicLong(0L)
     val acknowledgedCount = AtomicLong(0L)
     val retriedCount = AtomicLong(0L)
     val failedCount = AtomicLong(0L)
     val leaseLostCount = AtomicLong(0L)
-    val inFlight = AtomicInteger(0)
+    val handlerNanos = AtomicLong(0L)
+    val backlog = AtomicBoolean(false)
+
+    val stateLock = Any()
+    var inFlight = 0
+    var requested = 0
+    var stopFetching = false
+    var cancelled = false
+    val readyBuffer = ArrayDeque<QueuedItem<T>>()
+    val wakeMain = Channel<Unit>(Channel.CONFLATED)
+    val wakeExtra = Channel<Unit>(CONSUME_MAX_RECEIVERS - 1)
+    val drainDone = Channel<Unit>(Channel.CONFLATED)
+    val fatalErrorRef = AtomicReference<TerraScaleError?>(null)
 
     val workerSupervisor = SupervisorJob()
     val workerScope = CoroutineScope(currentCoroutineContext().minusKey(Job) + workerSupervisor)
-    val slotReleased = Channel<Unit>(Channel.CONFLATED)
-    val ackBatcher = AckBatcher(queue, concurrency, inFlight, acknowledgedCount, leaseLostCount, options.onError)
-    val flusherJob = workerScope.launch { ackBatcher.run() }
+    val ackBatcher = ConsumeAckBatcher(queue, workerScope, acknowledgedCount, leaseLostCount, options.onError)
+    val leaseExtender = if (options.autoExtend) {
+        LeaseExtender(queue, options.visibilitySeconds, fallbackVisibility, leaseLostCount, options.onError, workerScope)
+    } else {
+        null
+    }
+    val extenderJob = leaseExtender?.let { ext -> workerScope.launch { ext.run() } }
 
-    val runningJobs = ArrayList<Job>(concurrency)
-    var fatalError: TerraScaleError? = null
-    var backoffMs = CONSUME_MIN_BACKOFF_MS
+    fun wakeReceivers() {
+        wakeMain.trySend(Unit)
+        if (backlog.get()) {
+            wakeExtra.trySend(Unit)
+        }
+    }
 
-    try {
-        while (currentCoroutineContext().isActive && receivedCount.get() < maxMessages) {
-            runningJobs.removeAll { !it.isActive }
-            val currentRunning = inFlight.get()
-            if (currentRunning >= concurrency) {
-                slotReleased.receive()
-                continue
+    fun wakeAll() {
+        wakeMain.trySend(Unit)
+        repeat(CONSUME_MAX_RECEIVERS - 1) {
+            wakeExtra.trySend(Unit)
+        }
+    }
+
+    fun capacity(): Int {
+        val spent = handlerNanos.get()
+        if (spent <= 0L || ceiling == base) {
+            return base
+        }
+        val ahead = (concurrency.toLong() * CONSUME_AHEAD_TIME_NANOS) / spent
+        return min(max(ahead, base.toLong()), ceiling.toLong()).toInt()
+    }
+
+    fun observeHandler(spentNanos: Long) {
+        val sample = max(spentNanos, 1L)
+        while (true) {
+            val last = handlerNanos.get()
+            val next = when {
+                last <= 0L -> sample
+                sample < last -> max(last - (last - sample) / 8L, 1L)
+                else -> last + (sample - last + 1L) / 2L
             }
-            val remainingTotal = maxMessages - receivedCount.get()
-            val room = min((concurrency - currentRunning).toLong(), remainingTotal).toInt()
-            val messages = try {
-                queue.receive(
-                    QueueReceiveOptions(
-                        limit = room,
-                        waitMs = waitMs,
-                        visibilitySeconds = options.visibilitySeconds,
-                    ),
-                )
-            } catch (_: CancellationException) {
-                break
-            } catch (error: TerraScaleError) {
-                if (error.kind == TerraScaleErrorKind.ABORTED || !currentCoroutineContext().isActive) {
-                    break
-                }
-                if (!error.isRetryable) {
-                    fatalError = error
-                    break
-                }
-                options.onError?.invoke(error)
-                val wait = maxOf(backoffMs, (error.retryAfterSeconds ?: 0) * 1000L)
-                backoffMs = min(CONSUME_MAX_BACKOFF_MS, backoffMs * 2L)
+            if (handlerNanos.compareAndSet(last, next)) {
+                return
+            }
+        }
+    }
+
+    fun reserveSlotsLocked(): Int {
+        val held = requested + readyBuffer.size + inFlight
+        val cap = capacity()
+        var take = min(MAX_QUEUE_RECEIVE, cap - held)
+        if (maxMessages != Long.MAX_VALUE) {
+            val remaining = maxMessages - (receivedCount.get() + requested)
+            if (remaining < take.toLong()) {
+                take = remaining.toInt()
+            }
+        }
+        if (take <= 0) {
+            return 0
+        }
+        val threshold = min(MAX_QUEUE_RECEIVE, (cap + 1) / 2)
+        if (held > 0 && take < threshold) {
+            if (maxMessages == Long.MAX_VALUE) {
+                return 0
+            }
+            val remaining = maxMessages - (receivedCount.get() + requested)
+            if (remaining >= threshold.toLong()) {
+                return 0
+            }
+        }
+        requested += take
+        return take
+    }
+
+    val releaseJobs = ConcurrentHashMap.newKeySet<Job>()
+
+    fun releaseMessages(messages: List<QueueMessage<T>>) {
+        if (messages.isEmpty()) return
+        for (msg in messages) {
+            val rJob = workerScope.launch(start = CoroutineStart.LAZY) {
                 try {
-                    delay(wait)
-                } catch (_: CancellationException) {
-                    break
+                    withContext(NonCancellable) {
+                        queue.retry(msg.id, msg.lease, QueueRetryOptions(delayMs = 0L))
+                    }
+                } catch (_: Throwable) {
                 }
+            }
+            rJob.invokeOnCompletion { releaseJobs.remove(rJob) }
+            releaseJobs.add(rJob)
+            rJob.start()
+        }
+    }
+
+    val activeHandlers = ConcurrentHashMap.newKeySet<Job>()
+
+    fun dispatchReadyLocked() {
+        while (!cancelled && inFlight < concurrency && readyBuffer.isNotEmpty()) {
+            val item = readyBuffer.removeFirst()
+            val message = item.message
+            val activeLease = item.activeLease
+            if (activeLease != null && activeLease.lost.get()) {
+                leaseExtender?.unregister(activeLease)
                 continue
             }
+            inFlight++
+            lateinit var job: Job
+            job = workerScope.launch(start = CoroutineStart.LAZY) {
+                val startedAt = System.nanoTime()
+                var decision: QueueDecision = QueueDecision.Ack
+                var thrown: Throwable? = null
+                try {
+                    decision = handler(message)
+                } catch (cause: Throwable) {
+                    thrown = cause
+                } finally {
+                    observeHandler(System.nanoTime() - startedAt)
+                    if (activeLease != null) {
+                        leaseExtender?.unregister(activeLease)
+                    }
+                }
 
-            backoffMs = CONSUME_MIN_BACKOFF_MS
-            for (message in messages) {
-                receivedCount.incrementAndGet()
-                inFlight.incrementAndGet()
-                val job = workerScope.launch {
-                    val lost = AtomicBoolean(false)
-                    val extenderJob = if (options.autoExtend) {
-                        launch {
-                            var expiresAt = message.expiresAt
-                            while (isActive) {
-                                val sleepMs = computeExtendDelayMs(expiresAt, fallbackVisibility)
-                                delay(sleepMs)
-                                try {
-                                    val extended = queue.extend(
-                                        message.id,
-                                        message.lease,
-                                        if (options.visibilitySeconds != null) {
-                                            QueueExtendOptions(visibilitySeconds = options.visibilitySeconds)
-                                        } else {
-                                            null
-                                        },
-                                    )
-                                    expiresAt = extended.expiresAt ?: Instant.now().plusMillis(sleepMs * 2L).toString()
-                                } catch (ce: CancellationException) {
-                                    throw ce
-                                } catch (error: TerraScaleError) {
-                                    if (error.code == QUEUE_CODE_LEASE_LOST) {
-                                        lost.set(true)
-                                        leaseLostCount.incrementAndGet()
-                                        return@launch
-                                    }
-                                    options.onError?.invoke(error)
-                                    expiresAt = Instant.now().plusMillis(CONSUME_EXTEND_RETRY_MS * 2L).toString()
+                try {
+                    if (activeLease != null && activeLease.lost.get()) {
+                        return@launch
+                    }
+                    if (thrown is CancellationException && synchronized(stateLock) { cancelled }) {
+                        try {
+                            withContext(NonCancellable) {
+                                queue.retry(message.id, message.lease, QueueRetryOptions(delayMs = 0L))
+                            }
+                        } catch (_: Throwable) {
+                        }
+                        return@launch
+                    }
+                    if (thrown != null) {
+                        failedCount.incrementAndGet()
+                        options.onHandlerError?.invoke(thrown, message.id)
+                        val retryDelay = retryDelayFor(options, message.attempt, thrown)
+                        val errorText = truncateErrorText(thrown)
+                        try {
+                            withContext(NonCancellable) {
+                                queue.retry(
+                                    message.id,
+                                    message.lease,
+                                    QueueRetryOptions(
+                                        delayMs = if (retryDelay > 0L) retryDelay else null,
+                                        error = errorText,
+                                    ),
+                                )
+                            }
+                            retriedCount.incrementAndGet()
+                        } catch (error: TerraScaleError) {
+                            if (error.code == QUEUE_CODE_LEASE_LOST) {
+                                if (activeLease == null || activeLease.lost.compareAndSet(false, true)) {
+                                    leaseLostCount.incrementAndGet()
                                 }
+                            } else {
+                                options.onError?.invoke(error)
+                            }
+                        }
+                    } else if (decision is QueueDecision.Retry) {
+                        val retryDelay = if (decision.delayMs > 0L) decision.delayMs else null
+                        try {
+                            withContext(NonCancellable) {
+                                queue.retry(
+                                    message.id,
+                                    message.lease,
+                                    QueueRetryOptions(delayMs = retryDelay),
+                                )
+                            }
+                            retriedCount.incrementAndGet()
+                        } catch (error: TerraScaleError) {
+                            if (error.code == QUEUE_CODE_LEASE_LOST) {
+                                if (activeLease == null || activeLease.lost.compareAndSet(false, true)) {
+                                    leaseLostCount.incrementAndGet()
+                                }
+                            } else {
+                                options.onError?.invoke(error)
                             }
                         }
                     } else {
-                        null
+                        ackBatcher.enqueue(message.ref)
                     }
-
-                    var decision: QueueDecision = QueueDecision.Ack
-                    var thrown: Throwable? = null
-                    try {
-                        decision = handler(message)
-                    } catch (cause: Throwable) {
-                        thrown = cause
-                    } finally {
-                        extenderJob?.cancel()
-                        extenderJob?.join()
+                } finally {
+                    activeHandlers.remove(job)
+                    synchronized(stateLock) {
+                        inFlight--
+                        dispatchReadyLocked()
+                        if (stopFetching && readyBuffer.isEmpty() && inFlight == 0) {
+                            drainDone.trySend(Unit)
+                        }
                     }
+                    wakeReceivers()
+                }
+            }
+            activeHandlers.add(job)
+            job.start()
+        }
+    }
 
-                    try {
-                        if (lost.get()) {
+    val parentContext = currentCoroutineContext()
+    val receiverJobs = ArrayList<Job>(CONSUME_MAX_RECEIVERS)
+
+    for (r in 0 until CONSUME_MAX_RECEIVERS) {
+        val extra = r > 0
+        val recvWait = if (extra) 0L else waitMs
+        val wake = if (extra) wakeExtra else wakeMain
+        receiverJobs.add(
+            workerScope.launch {
+                var failures = 0
+                while (parentContext.isActive) {
+                    val reqLimit: Int
+                    synchronized(stateLock) {
+                        if (stopFetching) return@launch
+                        if (receivedCount.get() >= maxMessages) {
+                            stopFetching = true
+                            wakeAll()
                             return@launch
                         }
-                        if (thrown != null) {
-                            failedCount.incrementAndGet()
-                            options.onHandlerError?.invoke(thrown, message.id)
-                            val retryDelay = retryDelayFor(options, message.attempt, thrown)
-                            val errorText = truncateErrorText(thrown)
-                            try {
-                                withContext(NonCancellable) {
-                                    queue.retry(
-                                        message.id,
-                                        message.lease,
-                                        QueueRetryOptions(
-                                            delayMs = if (retryDelay > 0L) retryDelay else null,
-                                            error = errorText,
-                                        ),
-                                    )
-                                }
-                                retriedCount.incrementAndGet()
-                            } catch (error: TerraScaleError) {
-                                if (error.code == QUEUE_CODE_LEASE_LOST) {
-                                    leaseLostCount.incrementAndGet()
-                                } else {
-                                    options.onError?.invoke(error)
-                                }
-                            }
-                        } else if (decision is QueueDecision.Retry) {
-                            val retryDelay = if (decision.delayMs > 0L) decision.delayMs else null
-                            try {
-                                withContext(NonCancellable) {
-                                    queue.retry(
-                                        message.id,
-                                        message.lease,
-                                        QueueRetryOptions(delayMs = retryDelay),
-                                    )
-                                }
-                                retriedCount.incrementAndGet()
-                            } catch (error: TerraScaleError) {
-                                if (error.code == QUEUE_CODE_LEASE_LOST) {
-                                    leaseLostCount.incrementAndGet()
-                                } else {
-                                    options.onError?.invoke(error)
-                                }
-                            }
-                        } else {
-                            ackBatcher.enqueue(message.ref)
-                        }
-                    } finally {
-                        inFlight.decrementAndGet()
-                        slotReleased.trySend(Unit)
+                        reqLimit = if (!extra || backlog.get()) reserveSlotsLocked() else 0
                     }
+                    if (reqLimit <= 0) {
+                        wake.receive()
+                        continue
+                    }
+
+                    val messages = try {
+                        queue.receive(
+                            QueueReceiveOptions(
+                                limit = reqLimit,
+                                waitMs = recvWait,
+                                visibilitySeconds = options.visibilitySeconds,
+                            ),
+                        )
+                    } catch (_: CancellationException) {
+                        synchronized(stateLock) {
+                            requested -= reqLimit
+                        }
+                        wakeAll()
+                        return@launch
+                    } catch (error: TerraScaleError) {
+                        synchronized(stateLock) {
+                            requested -= reqLimit
+                        }
+                        if (error.kind == TerraScaleErrorKind.ABORTED || !parentContext.isActive) {
+                            wakeAll()
+                            return@launch
+                        }
+                        if (!error.isRetryable) {
+                            fatalErrorRef.compareAndSet(null, error)
+                            synchronized(stateLock) {
+                                stopFetching = true
+                                cancelled = true
+                            }
+                            wakeAll()
+                            drainDone.trySend(Unit)
+                            return@launch
+                        }
+                        options.onError?.invoke(error)
+                        failures++
+                        val backoff = min(CONSUME_MAX_BACKOFF_MS, CONSUME_MIN_BACKOFF_MS shl min(failures, 6))
+                        val wait = max(backoff, (error.retryAfterSeconds ?: 0) * 1000L)
+                        try {
+                            delay(wait)
+                        } catch (_: CancellationException) {
+                            return@launch
+                        }
+                        continue
+                    }
+
+                    failures = 0
+                    backlog.set(messages.size == reqLimit)
+                    var toRelease: List<QueueMessage<T>>? = null
+                    synchronized(stateLock) {
+                        requested -= reqLimit
+                        if (cancelled || !parentContext.isActive) {
+                            toRelease = messages
+                        } else if (messages.isNotEmpty()) {
+                            receivedCount.addAndGet(messages.size.toLong())
+                            for (msg in messages) {
+                                val active = leaseExtender?.register(msg.id, msg.lease, msg.expiresAt)
+                                readyBuffer.addLast(QueuedItem(msg, active))
+                            }
+                            dispatchReadyLocked()
+                            if (receivedCount.get() >= maxMessages) {
+                                stopFetching = true
+                                wakeAll()
+                                if (readyBuffer.isEmpty() && inFlight == 0) {
+                                    drainDone.trySend(Unit)
+                                }
+                                return@launch
+                            }
+                        }
+                    }
+                    val release = toRelease
+                    if (release != null) {
+                        releaseMessages(release)
+                        wakeAll()
+                        return@launch
+                    }
+                    wakeReceivers()
                 }
-                runningJobs.add(job)
+            },
+        )
+    }
+
+    try {
+        while (parentContext.isActive) {
+            val done = synchronized(stateLock) {
+                cancelled || (stopFetching && readyBuffer.isEmpty() && inFlight == 0)
+            }
+            if (done) break
+            withTimeoutOrNull(100L) {
+                drainDone.receive()
             }
         }
     } finally {
         withContext(NonCancellable) {
-            for (job in runningJobs) {
-                job.join()
+            val bufferedToRelease = ArrayList<QueueMessage<T>>()
+            synchronized(stateLock) {
+                stopFetching = true
+                if (!parentContext.isActive || fatalErrorRef.get() != null) {
+                    cancelled = true
+                }
+                if (cancelled) {
+                    while (readyBuffer.isNotEmpty()) {
+                        val item = readyBuffer.removeFirst()
+                        if (item.activeLease != null) {
+                            leaseExtender?.unregister(item.activeLease)
+                        }
+                        bufferedToRelease.add(item.message)
+                    }
+                } else {
+                    dispatchReadyLocked()
+                }
             }
-            ackBatcher.closeAndFlush()
-            flusherJob.join()
+            wakeAll()
+            for (receiver in receiverJobs) {
+                receiver.cancel()
+            }
+            for (receiver in receiverJobs) {
+                receiver.join()
+            }
+            if (bufferedToRelease.isNotEmpty()) {
+                releaseMessages(bufferedToRelease)
+            }
+            for (handlerJob in activeHandlers.toList()) {
+                handlerJob.join()
+            }
+            for (releaseJob in releaseJobs.toList()) {
+                releaseJob.join()
+            }
+            extenderJob?.cancel()
+            extenderJob?.join()
+            ackBatcher.flushAndClose()
             workerScope.cancel()
-            slotReleased.close()
+            wakeMain.close()
+            wakeExtra.close()
+            drainDone.close()
         }
     }
 
-    fatalError?.let { throw it }
+    fatalErrorRef.get()?.let { throw it }
 
     return QueueConsumeSummary(
         received = receivedCount.get(),

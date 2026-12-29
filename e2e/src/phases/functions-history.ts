@@ -56,7 +56,8 @@ function addPairInOneMillisecond(gru: FunctionsNode, fra: FunctionsNode, project
     const db = new DatabaseSync(path.join(node.dataDir, "_functions_history.db"), { timeout: 5_000 });
     try {
       detail ??= JSON.parse(str(db.prepare("SELECT detail FROM invocations WHERE id = ?").get(like.id)?.["detail"], "detail")) as JsonObject;
-      const id = `${like.id.slice(0, 21)}${index}${like.id.slice(22)}`;
+      const free = ["0", "1", "2"].filter((letter) => letter !== like.id[21]);
+      const id = `${like.id.slice(0, 21)}${free[index]}${like.id.slice(22)}`;
       db.prepare("INSERT INTO invocations (id, project_id, function, handler, version_number, environment, trigger, status, started_ms, retain_until_ms, detail) VALUES (?, ?, 'say', 'say', 1, 'production', 'call', 'ok', ?, ?, ?)")
         .run(id, project.tenant.projectId, at, at + 3_600_000, JSON.stringify({ ...detail, id, startedAt: `${start}${index === 0 ? "9" : "1"}+00:00` }));
       return id;

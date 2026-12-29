@@ -43,12 +43,14 @@ public sealed partial class NativeQueueClient
     private readonly Uri? _extendUri;
     private readonly string? _dbKey;
     private readonly ApiFailure? _invalidName;
+    private readonly bool _autoBatch;
 
-    internal NativeQueueClient(DatabaseClient database, string name)
+    internal NativeQueueClient(DatabaseClient database, string name, bool autoBatch = true)
     {
         ArgumentNullException.ThrowIfNull(name);
         _database = database;
         Name = name;
+        _autoBatch = autoBatch;
         _invalidName = MessagingNames.Validate("queue", name);
         _path = $"{database.Path}/queues/{SdkPath.Segment(name)}";
         _sendPath = $"{_path}/send";
@@ -73,6 +75,11 @@ public sealed partial class NativeQueueClient
     }
 
     public string Name { get; }
+
+    public bool AutoBatch => _autoBatch;
+
+    public NativeQueueClient WithAutoBatch(bool autoBatch) =>
+        _autoBatch == autoBatch ? this : new(_database, Name, autoBatch);
 
     private SdkTransport Transport => _database.Transport;
 
@@ -114,6 +121,10 @@ public sealed partial class NativeQueueClient
                 WriteSendOptions(writer, options);
                 writer.WriteEndObject();
             }
+            if (_autoBatch && Transport.QueueBatchers is { } pool)
+            {
+                return EnqueuePooledSendAsync(pool, options?.DeduplicationId is not null, buffer, cancellationToken);
+            }
             return Transport.SendQueueJsonAsync(_sendUri, _sendPath, _dbKey, new PooledJsonContent(buffer), null, ParseSentDelegate, cancellationToken);
         }
         catch
@@ -148,6 +159,10 @@ public sealed partial class NativeQueueClient
                 WriteSendOptions(writer, options);
                 writer.WriteEndObject();
             }
+            if (_autoBatch && Transport.QueueBatchers is { } pool)
+            {
+                return EnqueuePooledSendAsync(pool, options?.DeduplicationId is not null, buffer, cancellationToken);
+            }
             return Transport.SendQueueJsonAsync(_sendUri, _sendPath, _dbKey, new PooledJsonContent(buffer), null, ParseSentDelegate, cancellationToken);
         }
         catch
@@ -157,6 +172,53 @@ public sealed partial class NativeQueueClient
         }
     }
 
+    private Task<SendQueueMessageOutcome> EnqueuePooledSendAsync(QueueBatcherPool pool, bool retryable, PooledBufferWriter buffer, CancellationToken cancellationToken)
+    {
+        if (!Transport.HasDynamicQueueToken)
+        {
+            return pool.SendAsync(
+                Transport,
+                _path,
+                _sendPath,
+                _batchPath,
+                _sendUri,
+                _batchUri,
+                _dbKey,
+                Transport.Session.CredentialKey,
+                retryable,
+                buffer,
+                cancellationToken);
+        }
+        return EnqueueDynamicSendAsync(pool, retryable, buffer, cancellationToken);
+    }
+
+    private async Task<SendQueueMessageOutcome> EnqueueDynamicSendAsync(QueueBatcherPool pool, bool retryable, PooledBufferWriter buffer, CancellationToken cancellationToken)
+    {
+        string credKey;
+        try
+        {
+            credKey = await Transport.ResolveQueueCredentialKeyAsync(cancellationToken).ConfigureAwait(false);
+        }
+        catch
+        {
+            buffer.Dispose();
+            throw;
+        }
+        return await pool.SendAsync(
+            Transport,
+            _path,
+            _sendPath,
+            _batchPath,
+            _sendUri,
+            _batchUri,
+            _dbKey,
+            credKey,
+            retryable,
+            buffer,
+            cancellationToken).ConfigureAwait(false);
+    }
+
+    [System.Runtime.CompilerServices.OverloadResolutionPriority(1)]
     public Task<SendQueueBatchOutcome> SendBatchAsync(IReadOnlyList<QueueBatchMessage> messages, CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(messages);
@@ -278,7 +340,7 @@ public sealed partial class NativeQueueClient
         {
             return Task.FromResult<ReceiveQueueOutcome>(visibilityError);
         }
-        var waitMs = wait is { } wv ? (int)wv.TotalMilliseconds : (int?)null;
+        var waitMs = wait is { } wv ? (int)Math.Min(CeilMs(wv), int.MaxValue) : (int?)null;
         var visSeconds = Seconds(visibility);
         var timeoutOverride = LongPollTimeout(waitMs);
         var content = WriteReceiveContent(limit, waitMs, visSeconds);
@@ -306,7 +368,7 @@ public sealed partial class NativeQueueClient
         JsonTypeInfo<T> typeInfo,
         CancellationToken cancellationToken)
     {
-        var waitMs = wait is { } wv ? (int)wv.TotalMilliseconds : (int?)null;
+        var waitMs = wait is { } wv ? (int)Math.Min(CeilMs(wv), int.MaxValue) : (int?)null;
         var visSeconds = Seconds(visibility);
         var timeoutOverride = LongPollTimeout(waitMs);
         var content = WriteReceiveContent(limit, waitMs, visSeconds);
@@ -336,6 +398,25 @@ public sealed partial class NativeQueueClient
         {
             return Task.FromResult<QueueMutationOutcome>(MessagingNames.Invalid("A queue message id and lease are required."));
         }
+        if (_autoBatch && Transport.QueueBatchers is { } pool)
+        {
+            if (!Transport.HasDynamicQueueToken)
+            {
+                return pool.AckAsync(
+                    Transport,
+                    _path,
+                    _ackPath,
+                    _ackBatchPath,
+                    _ackUri,
+                    _ackBatchUri,
+                    _dbKey,
+                    Transport.Session.CredentialKey,
+                    id,
+                    lease,
+                    cancellationToken);
+            }
+            return EnqueueDynamicAckAsync(pool, id, lease, cancellationToken);
+        }
         var buffer = new PooledBufferWriter(128);
         try
         {
@@ -353,6 +434,23 @@ public sealed partial class NativeQueueClient
             buffer.Dispose();
             throw;
         }
+    }
+
+    private async Task<QueueMutationOutcome> EnqueueDynamicAckAsync(QueueBatcherPool pool, string id, string lease, CancellationToken cancellationToken)
+    {
+        var credKey = await Transport.ResolveQueueCredentialKeyAsync(cancellationToken).ConfigureAwait(false);
+        return await pool.AckAsync(
+            Transport,
+            _path,
+            _ackPath,
+            _ackBatchPath,
+            _ackUri,
+            _ackBatchUri,
+            _dbKey,
+            credKey,
+            id,
+            lease,
+            cancellationToken).ConfigureAwait(false);
     }
 
     public Task<QueueAckBatchOutcome> AckBatchAsync(IReadOnlyList<QueueLeaseRef> messages, CancellationToken cancellationToken = default)
@@ -437,9 +535,9 @@ public sealed partial class NativeQueueClient
         {
             return Task.FromResult<QueueMutationOutcome>(MessagingNames.Invalid("A queue message id and lease are required."));
         }
-        if (delay is { } d && d < TimeSpan.Zero)
+        if (delay is { } d && (d < TimeSpan.Zero || d > MaxDelay))
         {
-            return Task.FromResult<QueueMutationOutcome>(MessagingNames.Invalid("Retry delay must not be negative."));
+            return Task.FromResult<QueueMutationOutcome>(MessagingNames.Invalid("Retry delay must be between 0 and 7 days."));
         }
         var buffer = new PooledBufferWriter(192);
         try
@@ -451,7 +549,7 @@ public sealed partial class NativeQueueClient
                 writer.WriteString("lease"u8, lease);
                 if (delay is { } value)
                 {
-                    writer.WriteNumber("delayMs"u8, (long)value.TotalMilliseconds);
+                    writer.WriteNumber("delayMs"u8, CeilMs(value));
                 }
                 if (error is not null)
                 {
@@ -691,7 +789,7 @@ public sealed partial class NativeQueueClient
             ? new QueueSendWire(body)
             : new QueueSendWire(
                 body,
-                options.Delay is { } d ? (long)d.TotalMilliseconds : null,
+                options.Delay is { } d ? CeilMs(d) : null,
                 options.DeliverAt?.ToUniversalTime(),
                 options.DeduplicationId,
                 options.Group);

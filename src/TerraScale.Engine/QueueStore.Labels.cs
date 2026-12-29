@@ -11,7 +11,7 @@ internal readonly partial struct QueueStore
         ALTER TABLE _ts_jobs ADD COLUMN guest_key TEXT;
         """;
 
-    private const string LabelIndexes = """
+    internal const string LabelIndexes = """
         CREATE INDEX IF NOT EXISTS _ts_jobs_tenant ON _ts_jobs(queue,tenant,due) WHERE dead=0 AND tenant<>'';
         CREATE INDEX IF NOT EXISTS _ts_jobs_unlabeled ON _ts_jobs(queue,due) WHERE dead=0 AND tenant='';
         """;

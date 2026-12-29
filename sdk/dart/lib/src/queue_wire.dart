@@ -1,0 +1,179 @@
+import 'dart:convert';
+
+import 'errors.dart';
+import 'queue_models.dart';
+
+void validateQueueName(String name) {
+  if (name.isEmpty || name.length > maxQueueResourceNameLength) {
+    throw queueInvalid(
+      'Queue names must be 1 to $maxQueueResourceNameLength characters.',
+      code: 'invalid_name',
+    );
+  }
+  for (var i = 0; i < name.length; i++) {
+    final code = name.codeUnitAt(i);
+    final valid = (code >= 0x41 && code <= 0x5A) ||
+        (code >= 0x61 && code <= 0x7A) ||
+        (code >= 0x30 && code <= 0x39) ||
+        code == 0x5F ||
+        code == 0x3A ||
+        code == 0x2D;
+    if (!valid) {
+      throw queueInvalid(
+        "Invalid queue name '$name': use 1 to $maxQueueResourceNameLength letters, digits, '_', ':' or '-'.",
+        code: 'invalid_name',
+      );
+    }
+  }
+}
+
+String encodeQueueReceiveBody(int? limit, int? waitMs, int? visibilitySeconds) {
+  if (limit == null && waitMs == null && visibilitySeconds == null) {
+    return '{}';
+  }
+  final buffer = StringBuffer('{');
+  var first = true;
+  if (limit != null) {
+    buffer
+      ..write('"limit":')
+      ..write(limit);
+    first = false;
+  }
+  if (waitMs != null) {
+    if (!first) {
+      buffer.write(',');
+    }
+    buffer
+      ..write('"waitMs":')
+      ..write(waitMs);
+    first = false;
+  }
+  if (visibilitySeconds != null) {
+    if (!first) {
+      buffer.write(',');
+    }
+    buffer
+      ..write('"visibilitySeconds":')
+      ..write(visibilitySeconds);
+  }
+  buffer.write('}');
+  return buffer.toString();
+}
+
+void writeQueueSendPayload(
+  StringBuffer buffer,
+  Object? body, {
+  int? delayMs,
+  Object? deliverAt,
+  String? deduplicationId,
+  String? group,
+}) {
+  final String encoded;
+  try {
+    encoded = jsonEncode(body);
+  } catch (cause) {
+    throw queueInvalid('Queue message body must be JSON-serializable.', code: 'invalid_document', cause: cause);
+  }
+  final size = _utf8Length(encoded);
+  if (size > maxQueueBodyBytes) {
+    throw TerraScaleError(
+      kind: TerraScaleErrorKind.invalid,
+      code: 'payload_too_large',
+      message: 'Queue message body is $size bytes; the limit is $maxQueueBodyBytes.',
+    );
+  }
+  if (delayMs != null && (delayMs < 0 || delayMs > maxQueueDelayMs)) {
+    throw queueInvalid('delayMs must be an integer from 0 to $maxQueueDelayMs.');
+  }
+  if (delayMs != null && deliverAt != null) {
+    throw queueInvalid('Pass delayMs or deliverAt, not both.');
+  }
+  String? normalizedDeliverAt;
+  if (deliverAt != null) {
+    if (deliverAt is DateTime) {
+      normalizedDeliverAt = deliverAt.toUtc().toIso8601String();
+    } else if (deliverAt is String) {
+      final parsed = DateTime.tryParse(deliverAt);
+      if (parsed == null) {
+        throw queueInvalid('deliverAt must be a valid ISO-8601 timestamp.');
+      }
+      normalizedDeliverAt = parsed.toUtc().toIso8601String();
+    } else {
+      throw queueInvalid('deliverAt must be a DateTime or ISO-8601 string.');
+    }
+  }
+  if (deduplicationId != null && deduplicationId.isEmpty) {
+    throw queueInvalid('deduplicationId must not be empty.');
+  }
+  if (group != null && group.isEmpty) {
+    throw queueInvalid('group must not be empty.');
+  }
+  buffer
+    ..write('{"body":')
+    ..write(encoded);
+  if (delayMs != null) {
+    buffer
+      ..write(',"delayMs":')
+      ..write(delayMs);
+  }
+  if (normalizedDeliverAt != null) {
+    buffer
+      ..write(',"deliverAt":')
+      ..write(jsonEncode(normalizedDeliverAt));
+  }
+  if (deduplicationId != null) {
+    buffer
+      ..write(',"deduplicationId":')
+      ..write(jsonEncode(deduplicationId));
+  }
+  if (group != null) {
+    buffer
+      ..write(',"group":')
+      ..write(jsonEncode(group));
+  }
+  buffer.write('}');
+}
+
+int _utf8Length(String text) {
+  var bytes = 0;
+  final length = text.length;
+  for (var i = 0; i < length; i++) {
+    final code = text.codeUnitAt(i);
+    if (code < 0x80) {
+      bytes += 1;
+    } else if (code < 0x800) {
+      bytes += 2;
+    } else if (code >= 0xD800 &&
+        code <= 0xDBFF &&
+        i + 1 < length &&
+        text.codeUnitAt(i + 1) >= 0xDC00 &&
+        text.codeUnitAt(i + 1) <= 0xDFFF) {
+      bytes += 4;
+      i++;
+    } else {
+      bytes += 3;
+    }
+  }
+  return bytes;
+}
+
+void requireQueueLease(String id, String lease) {
+  if (id.isEmpty || lease.isEmpty) {
+    throw queueInvalid('A queue message id and lease are required.');
+  }
+}
+
+void requireQueueIntInRange(String name, int? value, int min, int max) {
+  if (value != null && (value < min || value > max)) {
+    throw queueInvalid('$name must be an integer from $min to $max.');
+  }
+}
+
+TerraScaleError queueInvalid(String message, {String code = 'validation_error', Object? cause}) {
+  return TerraScaleError(
+    kind: TerraScaleErrorKind.invalid,
+    code: code,
+    message: message,
+    cause: cause,
+  );
+}

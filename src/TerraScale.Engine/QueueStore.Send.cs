@@ -323,9 +323,9 @@ internal readonly partial struct QueueStore
                     ? Math.Max(_now, deliverAt.ToUnixTimeMilliseconds())
                     : item.DelayMs is > 0 ? _now + item.DelayMs.Value : _now;
                 if (due != _now) { chunkHasDelay = true; }
-                if (item.Group is not null || item.Tenant is not null || item.AttemptLimit is not null || item.Traceparent is not null) { chunkHasLane = true; }
+                if (item.Group is not null || item.Tenant is not null || item.AttemptLimit is not null || item.Traceparent is not null || item.KeepKey) { chunkHasLane = true; }
 
-                buffer[batchCount++] = new SendEntry(id, due, item.Body, ScopeValue(item.Tenant, item.Group), token, bytes, item.RawBodyUtf8, item.Tenant, item.AttemptLimit, item.Traceparent, item.DeduplicationId);
+                buffer[batchCount++] = new SendEntry(id, due, item.Body, ScopeValue(item.Tenant, item.Group), token, bytes, item.RawBodyUtf8, item.Tenant, item.AttemptLimit, item.Traceparent, item.KeepKey ? item.DeduplicationId : null);
                 if (batchCount > maxUsed) { maxUsed = batchCount; }
                 receipts[i] = new QueueReceipt(id, false) { VisibleAt = At(due) };
             }
@@ -377,7 +377,7 @@ internal readonly partial struct QueueStore
         {
             var payloadUtf8 = simpleUniform && !hasAnyToken
                 ? SerializeSendDeltaFast(in meta, queueUtf8, _now, entries, totalBodyBytes)
-                : SerializeSendDeltaWriter(in meta, queueUtf8, _now, entries);
+                : SerializeSendDeltaFastGeneral(in meta, queueUtf8, _now, entries, totalBodyBytes);
             pending.Add(new PendingOp(OpLogKinds.Queue, "ts_queues", null, string.Empty, 0, payloadUtf8));
         }
     }

@@ -42,6 +42,8 @@ public sealed class TerraScaleClientOptions
     public TimeProvider TimeProvider { get; init; } = TimeProvider.System;
 
     public IJsonTypeInfoResolver? TypeInfoResolver { get; init; }
+
+    public bool AutoBatch { get; init; } = true;
 }
 
 public sealed record TerraScaleRequestOptions
@@ -81,8 +83,8 @@ public sealed class TerraScaleClient : IDisposable
     {
     }
 
-    private TerraScaleClient(Func<HttpClient, SdkTransport> transportFactory, SdkHttpLease lease)
-        : this(lease, transportFactory(lease.HttpClient))
+    private TerraScaleClient(Func<HttpClient, QueueBatcherPool, SdkTransport> transportFactory, SdkHttpLease lease)
+        : this(lease, transportFactory(lease.HttpClient, lease.QueueBatchers))
     {
     }
 
@@ -271,7 +273,7 @@ public sealed class TerraScaleClient : IDisposable
         return new SdkHttpLease(client, ownsHttpClient: true);
     }
 
-    private static Func<HttpClient, SdkTransport> CreateTransportFactory(TerraScaleClientOptions options)
+    private static Func<HttpClient, QueueBatcherPool, SdkTransport> CreateTransportFactory(TerraScaleClientOptions options)
     {
         ArgumentNullException.ThrowIfNull(options);
         var baseAddress = CreateBaseAddress(options);
@@ -294,7 +296,8 @@ public sealed class TerraScaleClient : IDisposable
         var timeProvider = options.TimeProvider;
         var policy = SdkPolicy.Create(options.MaxAttempts, options.Timeout, options.NoProgressTimeout);
         var regionHints = new RegionHintCache(baseAddress, options.RegionUrls);
-        return client => new SdkTransport(client, baseAddress, session, timeProvider, policy, userJsonOptions, filesBaseAddress, regionHints);
+        var autoBatch = options.AutoBatch;
+        return (client, queueBatchers) => new SdkTransport(client, baseAddress, session, timeProvider, policy, userJsonOptions, filesBaseAddress, regionHints, queueBatchers, autoBatch);
     }
 
     private static Uri CreateBaseAddress(TerraScaleClientOptions options)

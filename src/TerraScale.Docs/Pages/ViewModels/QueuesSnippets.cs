@@ -104,7 +104,7 @@ internal static partial class QueuesSnippets
 
           const committed = await tx.commit();
           if (!committed.ok) {
-            if (committed.error.code === "document_exists") return "ack";
+            if (committed.error.code === "unique_violation") return "ack";
             return { retryDelayMs: 5000 };
           }
 

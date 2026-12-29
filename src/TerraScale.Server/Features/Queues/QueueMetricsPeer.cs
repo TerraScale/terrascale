@@ -48,7 +48,13 @@ public sealed record QueueMetricsStateRow(
     long Dead,
     long? OldestReadyAgeMs,
     long? LastReceivedAtMs,
-    long ObservedAtMs);
+    long ObservedAtMs,
+    long? ExpiredLeases = null,
+    long? OldestExpiredLeaseAtMs = null,
+    int? MaxAttempts = null,
+    int? VisibilitySeconds = null,
+    long? AliveAtMs = null,
+    long? DeletedAtMs = null);
 
 public sealed record QueueMetricsPartialResponse(
     string Node,
@@ -278,7 +284,13 @@ public sealed partial class GetQueueMetricsPartialEndpoint(
                 s.Dead,
                 s.OldestReadyAgeMs,
                 s.LastReceivedAtMs,
-                s.ObservedAtMs);
+                s.ObservedAtMs,
+                s.ExpiredLeases,
+                s.OldestExpiredLeaseAtMs,
+                s.MaxAttempts,
+                s.VisibilitySeconds,
+                s.AliveAtMs,
+                s.DeletedAtMs);
         }
 
         return new QueueMetricsPartialResponse(node, region, rows, states);

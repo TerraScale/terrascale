@@ -19,6 +19,10 @@ from .models import (
     ReadCacheInfo,
 )
 from .paths import scoped_path
+from .queue_batcher import set_sync_auto_batch
+from .queue_batcher_async import set_async_auto_batch
+from .queue_metrics_models import ProjectQueueMetrics, ProjectQueuesPage
+from .queue_models import MAX_QUEUE_LIST_LIMIT, PROJECT_QUEUE_SORTS, QUEUE_METRICS_RANGES, check_int_range
 from .transport import (
     DEFAULT_MAX_ATTEMPTS,
     DEFAULT_TIMEOUT_SECONDS,
@@ -58,6 +62,7 @@ class TerraScaleClient:
         etag_cache_size: int = 256,
         headers: Mapping[str, str] | None = None,
         region_urls: Mapping[str, str] | None = None,
+        queue_auto_batch: bool = True,
         http_client: httpx.Client | None = None,
     ) -> None:
         config = TransportConfig(
@@ -72,6 +77,8 @@ class TerraScaleClient:
             region_urls=region_urls,
         )
         self._transport = SyncTransport(config, http_client=http_client)
+        if not queue_auto_batch:
+            set_sync_auto_batch(self._transport, False)
         self.project_id = project_id or None
 
     def __enter__(self) -> Self:
@@ -180,6 +187,54 @@ class TerraScaleClient:
         pid = project_id if project_id is not None else self.project_id
         return DatabaseClient(self._transport, pid, name)
 
+    def list_project_queues(
+        self,
+        *,
+        project_id: str | None = None,
+        limit: int | None = None,
+        cursor: str | None = None,
+        database: str | None = None,
+        search: str | None = None,
+        sort: str | None = None,
+        options: RequestOptions | None = None,
+    ) -> ProjectQueuesPage:
+        check_int_range("limit", limit, 1, MAX_QUEUE_LIST_LIMIT)
+        if sort is not None and sort not in PROJECT_QUEUE_SORTS:
+            raise TerraScaleError("invalid", "validation_error", "sort must be one of problems, depth, throughput, failures or name.")
+        pid = project_id if project_id is not None else self.project_id
+        query: dict[str, str | None] = {}
+        if limit is not None:
+            query["limit"] = str(limit)
+        if cursor:
+            query["cursor"] = cursor
+        if database:
+            query["database"] = database
+        if search:
+            query["search"] = search
+        if sort is not None:
+            query["sort"] = sort
+        raw = self._transport.json("GET", scoped_path(pid, "queues"), query=query or None, options=options)
+        return ProjectQueuesPage.from_dict(raw)
+
+    def project_queue_metrics(
+        self,
+        *,
+        project_id: str | None = None,
+        range: str | None = None,
+        database: str | None = None,
+        options: RequestOptions | None = None,
+    ) -> ProjectQueueMetrics:
+        if range is not None and range not in QUEUE_METRICS_RANGES:
+            raise TerraScaleError("invalid", "validation_error", "range must be one of 1h, 24h, 7d or 30d.")
+        pid = project_id if project_id is not None else self.project_id
+        query: dict[str, str | None] = {}
+        if range is not None:
+            query["range"] = range
+        if database:
+            query["database"] = database
+        raw = self._transport.json("GET", scoped_path(pid, "queue-metrics"), query=query or None, options=options)
+        return ProjectQueueMetrics.from_dict(raw)
+
 
 class AsyncTerraScaleClient:
     def __init__(
@@ -195,6 +250,7 @@ class AsyncTerraScaleClient:
         etag_cache_size: int = 256,
         headers: Mapping[str, str] | None = None,
         region_urls: Mapping[str, str] | None = None,
+        queue_auto_batch: bool = True,
         http_client: httpx.AsyncClient | None = None,
     ) -> None:
         config = TransportConfig(
@@ -209,6 +265,8 @@ class AsyncTerraScaleClient:
             region_urls=region_urls,
         )
         self._transport = AsyncTransport(config, http_client=http_client)
+        if not queue_auto_batch:
+            set_async_auto_batch(self._transport, False)
         self.project_id = project_id or None
 
     async def __aenter__(self) -> Self:
@@ -317,3 +375,51 @@ class AsyncTerraScaleClient:
     def db(self, name: str, *, project_id: str | None = None) -> AsyncDatabaseClient:
         pid = project_id if project_id is not None else self.project_id
         return AsyncDatabaseClient(self._transport, pid, name)
+
+    async def list_project_queues(
+        self,
+        *,
+        project_id: str | None = None,
+        limit: int | None = None,
+        cursor: str | None = None,
+        database: str | None = None,
+        search: str | None = None,
+        sort: str | None = None,
+        options: RequestOptions | None = None,
+    ) -> ProjectQueuesPage:
+        check_int_range("limit", limit, 1, MAX_QUEUE_LIST_LIMIT)
+        if sort is not None and sort not in PROJECT_QUEUE_SORTS:
+            raise TerraScaleError("invalid", "validation_error", "sort must be one of problems, depth, throughput, failures or name.")
+        pid = project_id if project_id is not None else self.project_id
+        query: dict[str, str | None] = {}
+        if limit is not None:
+            query["limit"] = str(limit)
+        if cursor:
+            query["cursor"] = cursor
+        if database:
+            query["database"] = database
+        if search:
+            query["search"] = search
+        if sort is not None:
+            query["sort"] = sort
+        raw = await self._transport.json("GET", scoped_path(pid, "queues"), query=query or None, options=options)
+        return ProjectQueuesPage.from_dict(raw)
+
+    async def project_queue_metrics(
+        self,
+        *,
+        project_id: str | None = None,
+        range: str | None = None,
+        database: str | None = None,
+        options: RequestOptions | None = None,
+    ) -> ProjectQueueMetrics:
+        if range is not None and range not in QUEUE_METRICS_RANGES:
+            raise TerraScaleError("invalid", "validation_error", "range must be one of 1h, 24h, 7d or 30d.")
+        pid = project_id if project_id is not None else self.project_id
+        query: dict[str, str | None] = {}
+        if range is not None:
+            query["range"] = range
+        if database:
+            query["database"] = database
+        raw = await self._transport.json("GET", scoped_path(pid, "queue-metrics"), query=query or None, options=options)
+        return ProjectQueueMetrics.from_dict(raw)

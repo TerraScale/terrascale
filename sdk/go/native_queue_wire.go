@@ -48,10 +48,14 @@ func (t *transport) doRaw(ctx context.Context, c *call, decode func(body []byte,
 
 func appendEncodedBody(b []byte, enc *json.Encoder, buf *bytes.Buffer, v any) ([]byte, int, error) {
 	if raw, ok := v.(json.RawMessage); ok {
-		if len(raw) == 0 {
+		trimmed := bytes.TrimSpace(raw)
+		if len(trimmed) == 0 {
 			return append(b, "null"...), 4, nil
 		}
-		return append(b, raw...), len(raw), nil
+		if !json.Valid(trimmed) {
+			return nil, 0, invalidDocumentError("Queue message body is not valid JSON.")
+		}
+		return append(b, trimmed...), len(trimmed), nil
 	}
 	if raw, ok := v.([]byte); ok {
 		encoded, err := marshalJSON(raw)
@@ -72,11 +76,8 @@ func appendEncodedBody(b []byte, enc *json.Encoder, buf *bytes.Buffer, v any) ([
 }
 
 func encodeQueueSendInto(out *bytes.Buffer, msg QueueMessage) error {
-	if msg.Delay < 0 || msg.Delay > MaxQueueDelay {
-		return validationError("Queue message delay must be between 0 and 7 days.")
-	}
-	if msg.Delay > 0 && msg.DeliverAt != nil {
-		return validationError("Set either a delay or deliverAt, not both.")
+	if err := validateSendOptions(msg.SendOptions); err != nil {
+		return err
 	}
 	tmp := getBuffer()
 	defer putBuffer(tmp)
@@ -87,6 +88,9 @@ func encodeQueueSendInto(out *bytes.Buffer, msg QueueMessage) error {
 	var err error
 	b, bodyLen, err = appendEncodedBody(b, enc, tmp, msg.Body)
 	if err != nil {
+		if _, ok := AsSdkError(err); ok {
+			return err
+		}
 		return invalidDocumentError("Queue message body could not be encoded as JSON: " + err.Error())
 	}
 	if bodyLen > MaxQueueBodyBytes {
@@ -122,11 +126,8 @@ func encodeQueueBatchInto(out *bytes.Buffer, messages []QueueMessage) error {
 	b := append(out.AvailableBuffer(), `{"messages":[`...)
 	for i := range messages {
 		msg := &messages[i]
-		if msg.Delay < 0 || msg.Delay > MaxQueueDelay {
-			return validationError("Queue message delay must be between 0 and 7 days.")
-		}
-		if msg.Delay > 0 && msg.DeliverAt != nil {
-			return validationError("Set either a delay or deliverAt, not both.")
+		if err := validateSendOptions(msg.SendOptions); err != nil {
+			return err
 		}
 		if i > 0 {
 			b = append(b, ',')
@@ -136,6 +137,9 @@ func encodeQueueBatchInto(out *bytes.Buffer, messages []QueueMessage) error {
 		var err error
 		b, bodyLen, err = appendEncodedBody(b, enc, tmp, msg.Body)
 		if err != nil {
+			if _, ok := AsSdkError(err); ok {
+				return err
+			}
 			return invalidDocumentError("Queue message body could not be encoded as JSON: " + err.Error())
 		}
 		if bodyLen > MaxQueueBodyBytes {
@@ -178,7 +182,7 @@ func appendQueueReceive(b []byte, limit *int, wait time.Duration, visSeconds int
 			b = append(b, ',')
 		}
 		b = append(b, `"waitMs":`...)
-		b = strconv.AppendInt(b, wait.Milliseconds(), 10)
+		b = strconv.AppendInt(b, ceilMillis(wait), 10)
 		wrote = true
 	}
 	if visSeconds > 0 {
@@ -491,6 +495,9 @@ func decodeFastAckBatch(data []byte, status int) (*AckBatchResult, error) {
 	}
 	if err := unmarshalExact(data, out); err != nil {
 		return nil, NewSdkError(KindParse, CodeInvalidJSON, "Failed to parse JSON response: "+err.Error(), status, err)
+	}
+	if out.Lost == nil {
+		out.Lost = []string{}
 	}
 	return out, nil
 }

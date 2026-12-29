@@ -596,6 +596,36 @@ export async function queueOwnerPhase(_ctx: Context, step: Step): Promise<void> 
       });
       ok((await readKvEntry(brokerSpecs[0]!.client, ownerKeyHash(projectId!, newDbId))) !== null, "new db entry intact");
       mark("delete/recreate ok");
+
+      expectJson(await clients[0]!.send("PATCH", `${base}/queues/m_exp`, { token, json: { maxAttempts: 7, visibilitySeconds: 1 } }), 200, "configure m_exp");
+      expectJson(await clients[0]!.post(`${base}/queues/m_exp/send`, { body: { e: 1 } }, { token }), 200, "send m_exp");
+      expectJson(await clients[0]!.post(`${base}/queues/m_exp/receive`, { limit: 1 }, { token }), 200, "receive m_exp");
+      const qm = expectJson(await clients[0]!.get(`${base}/queues/m_exp/metrics?range=1h`, { token }), 200, "m_exp metrics 1h");
+      const series = arr(qm["series"], "m_exp.series");
+      equal(series.length, 60, "gap-preserving 1h series length");
+      const emptyPoint = series.map((x, i) => obj(x, `series[${i}]`)).find((pt) => pt["sent"] === 0);
+      ok(emptyPoint !== undefined && emptyPoint["hasGauge"] === false && emptyPoint["ready"] === undefined, "empty bucket has zero counts and unknown gauge");
+      await delay(1_500);
+      expectJson(await clients[0]!.get(`${base}/queues/m_exp`, { token }), 200, "refresh m_exp stats");
+      const listed = arr(expectJson(await clients[0]!.get(`/projects/${projectId}/queues`, { token }), 200, "list project queues")["queues"], "queues");
+      const mExpRow = listed.map((x, i) => obj(x, `queues[${i}]`)).find((row) => row["name"] === "m_exp");
+      ok(mExpRow !== undefined && mExpRow["maxAttempts"] === 7 && mExpRow["visibilitySeconds"] === 1 && Number(mExpRow["expiredLeases"]) >= 1 && typeof mExpRow["oldestExpiredLeaseAt"] === "string", "project list includes expired lease and config fields");
+      expectJson(await clients[0]!.post(`${base}/queues/m_del/send`, { body: { d: 1 } }, { token }), 200, "send m_del");
+      expectJson(await clients[0]!.get(`${base}/queues/m_del`, { token }), 200, "stats m_del");
+      const sentBeforeDel = Number(obj(expectJson(await clients[0]!.get(`/projects/${projectId}/queue-metrics?range=24h`, { token }), 200, "project metrics before delete")["totals"], "totals")["sent"]);
+      expectJson(await clients[0]!.delete(`${base}/queues/m_del?force=true`, { token }), 200, "delete m_del");
+      for (let i = 0; i < clients.length; i++) {
+        const nodeQueues = arr(expectJson(await clients[i]!.get(`/projects/${projectId}/queues`, { token }), 200, `node ${i} queues after delete`)["queues"], "queues");
+        ok(!nodeQueues.map((x, j) => obj(x, `q[${j}]`)).some((row) => row["name"] === "m_del"), `m_del hidden immediately on ${nodeSpecs[i]!.name}`);
+      }
+      const sentAfterDel = Number(obj(expectJson(await clients[0]!.get(`/projects/${projectId}/queue-metrics?range=24h`, { token }), 200, "project metrics after delete")["totals"], "totals")["sent"]);
+      ok(sentAfterDel >= sentBeforeDel, `project totals preserved after delete (${sentAfterDel} < ${sentBeforeDel})`);
+      expectJson(await clients[0]!.post(`${base}/queues/m_del/send`, { body: { d: 2 } }, { token }), 200, "recreate m_del");
+      for (let i = 0; i < clients.length; i++) {
+        const nodeQueues = arr(expectJson(await clients[i]!.get(`/projects/${projectId}/queues`, { token }), 200, `node ${i} queues after recreate`)["queues"], "queues");
+        ok(nodeQueues.map((x, j) => obj(x, `q[${j}]`)).some((row) => row["name"] === "m_del"), `m_del visible after recreate on ${nodeSpecs[i]!.name}`);
+      }
+      mark("metrics series/tombstones/leases ok");
     } finally {
       await Promise.all(nodes.map((n) => n.stop()));
       await Promise.all(brokers.map((b) => stopProcess(b, "SIGTERM")));

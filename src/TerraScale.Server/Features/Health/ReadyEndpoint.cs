@@ -4,7 +4,7 @@ using TerraScale.Server.Infrastructure;
 
 namespace TerraScale.Server.Features.Health;
 
-public sealed record ReadyResponse(string Status, string Region, string Node, bool Limited);
+public sealed record ReadyResponse(string Status, string Region, string Node, bool Limited, int StalledDatabases);
 
 public sealed class ReadyEndpoint(ReadinessProbe probe) : EndpointWithoutRequest<IResult>
 {
@@ -27,7 +27,7 @@ public sealed class ReadyEndpoint(ReadinessProbe probe) : EndpointWithoutRequest
         return result switch
         {
             ReadyOk ok => Results.Json(
-                new ReadyResponse("ready", ok.Region, string.Empty, ok.Degraded.Count > 0),
+                new ReadyResponse("ready", ok.Region, string.Empty, ok.Degraded.Count > 0, ok.StalledDatabases),
                 ServerJson.Options,
                 statusCode: StatusCodes.Status200OK),
             ReadyStopping => Unavailable(),

@@ -633,6 +633,31 @@ export async function queuesRealtimePhase(ctx: Context, step: Step): Promise<voi
     agent.destroy();
   });
 
+  await step("queue: implicit dead excludes oldestReadyAt and delete wakes waiting receivers", async () => {
+    expectJson(await patch("/queues/impdead", { maxAttempts: 1, visibilitySeconds: 1 }), 200, "PATCH impdead");
+    expectJson(await post("/queues/impdead/send", { body: { old: true } }), 200, "send impdead old");
+    single(await receive("impdead", { limit: 1 }, "lease impdead"), "impdead lease");
+    await new Promise((r) => setTimeout(r, 1_300));
+    const deadOnly = await stats("impdead");
+    equal([deadOnly["ready"], deadOnly["dead"]], [0, 1], "implicit dead counts");
+    ok(!("oldestReadyAt" in deadOnly) || deadOnly["oldestReadyAt"] === null, "implicit dead leaves oldestReadyAt empty");
+    const freshAt = Date.now();
+    expectJson(await post("/queues/impdead/send", { body: { fresh: true } }), 200, "send impdead fresh");
+    expectJson(await post("/queues/impdead/send", { body: { later: true }, delayMs: 60_000 }), 200, "send impdead delayed");
+    const mixed = await stats("impdead");
+    equal([mixed["ready"], mixed["delayed"], mixed["dead"]], [1, 1, 1], "mixed implicit dead counts");
+    ok(Date.parse(str(mixed["oldestReadyAt"], "mixed.oldestReadyAt")) >= freshAt - 500, "oldestReadyAt points to fresh message");
+    expectJson(await http.delete(`${base}/queues/impdead?force=true`, { token }), 200, "delete impdead");
+
+    const waiter = post("/queues/waitdel/receive", { limit: 1, waitMs: 5_000 });
+    await new Promise((r) => setTimeout(r, 200));
+    expectJson(await patch("/queues/waitdel", { maxAttempts: 3, visibilitySeconds: 30 }), 200, "create waitdel");
+    const delStarted = Date.now();
+    expectJson(await http.delete(`${base}/queues/waitdel?force=true`, { token }), 200, "delete waitdel");
+    equal(arr(expectJson(await waiter, 200, "waitdel waiter")["messages"], "waitdel.messages").length, 0, "waitdel returned empty");
+    ok(Date.now() - delStarted < 1_500, "delete woke waiting receiver immediately");
+  });
+
   await step("channels: disabled by default and return 404 on all routes", async () => {
     equal((await http.get(`${base}/channels`, { token })).status, 404, "GET /channels when disabled");
     equal((await http.post(`${base}/channels/room:1/broadcast`, { event: "ping", data: { n: 1 } }, { token })).status, 404, "POST /channels/room:1/broadcast when disabled");

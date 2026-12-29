@@ -8,6 +8,21 @@ internal sealed partial class SdkTransport
 {
     internal string? QueueDbKey(string path) => regionHints is not null ? RegionHintCache.DatabaseRouteKey(path) : null;
 
+    internal async ValueTask<string> ResolveQueueCredentialKeyAsync(CancellationToken cancellationToken)
+    {
+        var authorized = session.Headers.Count > 0 && HasHeader(session.Headers, "Authorization");
+        if (authorized || session.Token is { Length: > 0 } || session.Tokens is null)
+        {
+            return session.CredentialKey;
+        }
+        var resolved = await BearerAsync(authorized: false, cancellationToken).ConfigureAwait(false);
+        var (bearer, unavailable) = Split(resolved);
+        return unavailable is null ? QueueBatcherPool.ComputeCredentialKey(bearer.Token, session.Headers) : session.CredentialKey;
+    }
+
+    internal bool HasDynamicQueueToken =>
+        session.Tokens is not null && session.Token is null && !(session.Headers.Count > 0 && HasHeader(session.Headers, "Authorization"));
+
     internal async Task<TOutcome> SendQueueJsonAsync<TOutcome>(
         Uri? cachedUri,
         string path,

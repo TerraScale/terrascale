@@ -31,7 +31,10 @@ pub mod projects;
 pub mod query;
 pub mod query_expr;
 pub mod queue;
+pub mod queue_batch;
 pub mod queue_consume;
+pub mod queue_metrics;
+mod queue_wire;
 mod read_token;
 pub mod realtime;
 mod redact;
@@ -116,6 +119,11 @@ pub use queue::{
     MAX_RESOURCE_NAME_LENGTH,
 };
 pub use queue_consume::{ConsumeErrorHook, ConsumeOptions, RetryDelayHook, DEFAULT_CONSUME_BATCH, DEFAULT_CONSUME_WAIT, HANDLER_FAILED};
+pub use queue_metrics::{
+    ProjectQueueEntry, ProjectQueueListOptions, ProjectQueueMetricsResponse, ProjectQueueOther, ProjectQueueSort,
+    ProjectQueuesResponse, QueueErrorGroup, QueueErrorsResponse, QueueMetricTotals, QueueMetricsResponse,
+    QueueMetricsSeriesPoint, QueuePercentiles, QueueRankingItem,
+};
 pub use tenancy::Tenancy;
 pub use read_token::READ_TOKEN_HEADER;
 pub use region_hint::REGIONS_HEADER;

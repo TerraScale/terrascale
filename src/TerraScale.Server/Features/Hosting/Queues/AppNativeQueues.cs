@@ -139,6 +139,7 @@ public sealed class AppNativeQueues(AppDataAccess access, QueueService queues, Q
                 Tenant = string.IsNullOrEmpty(call.Tenant) ? null : call.Tenant,
                 AttemptLimit = call.Attempts,
                 Traceparent = call.Traceparent,
+                KeepKey = call.Key is not null,
             }]),
             "receive" => new ReceiveQueueCommand(call.Queue, call.Limit, call.Visibility) { Tenant = call.Tenant },
             _ => new SettleQueueCommand(call.Queue, call.Id!, call.Lease!, call.Op, call.DelayMs, call.Visibility,

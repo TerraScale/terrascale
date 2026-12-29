@@ -1,11 +1,16 @@
 import 'dart:convert';
+import 'dart:typed_data';
 
-import 'errors.dart';
 import 'models.dart';
 import 'path.dart';
+import 'queue_auto_batcher.dart';
 import 'queue_consume.dart';
+import 'queue_extra_models.dart';
 import 'queue_models.dart';
+import 'queue_wire.dart';
 import 'transport.dart';
+
+export 'queue_wire.dart' show queueInvalid, requireQueueIntInRange, validateQueueName;
 
 export 'queue_models.dart'
     show
@@ -73,8 +78,8 @@ final class QueueMessage<T> {
 
   QueueLeaseRef get ref => QueueLeaseRef(id: id, lease: lease);
 
-  Future<QueueMutation> ack({RequestOptions? options}) {
-    return _queue.ack(id, lease, options: options);
+  Future<QueueMutation> ack({RequestOptions? options, Future<void>? cancelSignal}) {
+    return _queue.ack(id, lease, options: options, cancelSignal: cancelSignal);
   }
 
   Future<QueueMutation> retry({QueueRetryOptions? options}) {
@@ -94,9 +99,11 @@ final class QueueHandle<T> {
     required this.name,
     required QueueDecoder<T> fromJson,
     required QueueEncoder<T> toJson,
+    bool autoBatch = true,
   })  : _transport = transport,
         _fromJson = fromJson,
         _toJson = toJson,
+        _useAutoBatch = transport.autoBatch && autoBatch,
         _basePath = _buildQueueBasePath(projectId, database, name) {
     _sendPath = '$_basePath/send';
     _batchPath = '$_basePath/batch';
@@ -108,6 +115,8 @@ final class QueueHandle<T> {
     _messagesPath = '$_basePath/messages';
     _replayPath = '$_basePath/replay';
     _purgePath = '$_basePath/purge';
+    _metricsPath = '$_basePath/metrics';
+    _errorsPath = '$_basePath/errors';
     final origin = _transport.baseUrl;
     _baseUri = Uri.parse('$origin$_basePath');
     _sendUri = Uri.parse('$origin$_sendPath');
@@ -119,6 +128,7 @@ final class QueueHandle<T> {
     _extendUri = Uri.parse('$origin$_extendPath');
     _replayUri = Uri.parse('$origin$_replayPath');
     _purgeUri = Uri.parse('$origin$_purgePath');
+    _errorsUri = Uri.parse('$origin$_errorsPath');
   }
 
   final TerraScaleTransport _transport;
@@ -127,6 +137,7 @@ final class QueueHandle<T> {
   final String name;
   final QueueDecoder<T> _fromJson;
   final QueueEncoder<T> _toJson;
+  final bool _useAutoBatch;
   final String _basePath;
   late final String _sendPath;
   late final String _batchPath;
@@ -138,6 +149,8 @@ final class QueueHandle<T> {
   late final String _messagesPath;
   late final String _replayPath;
   late final String _purgePath;
+  late final String _metricsPath;
+  late final String _errorsPath;
   late final Uri _baseUri;
   late final Uri _sendUri;
   late final Uri _batchUri;
@@ -148,6 +161,7 @@ final class QueueHandle<T> {
   late final Uri _extendUri;
   late final Uri _replayUri;
   late final Uri _purgeUri;
+  late final Uri _errorsUri;
 
   Future<QueueStats> get({RequestOptions? options}) async {
     final json = await _transport.requestJsonObject(
@@ -161,7 +175,7 @@ final class QueueHandle<T> {
 
   Future<QueueSent> send(T body, {QueueSendOptions? options}) async {
     final buffer = StringBuffer();
-    _writeSendPayload(
+    writeQueueSendPayload(
       buffer,
       _toJson(body),
       delayMs: options?.delayMs,
@@ -169,13 +183,29 @@ final class QueueHandle<T> {
       deduplicationId: options?.deduplicationId,
       group: options?.group,
     );
-    final json = await _transport.requestJsonObject(
+    final payloadBytes = Uint8List.fromList(utf8.encode(buffer.toString()));
+    final idempotent = options?.deduplicationId != null;
+    final reqOpts = options?.request;
+    if (_useAutoBatch && !_hasCustomRequestOptions(reqOpts) && payloadBytes.length <= maxAutoBatchBytes) {
+      final credential = await _transport.resolveBatchCredential();
+      return _transport.queueBatchers.enqueueSend(
+        transport: _transport,
+        queuePath: _basePath,
+        sendUri: _sendUri,
+        batchUri: _batchUri,
+        payloadBytes: payloadBytes,
+        idempotent: idempotent,
+        credential: credential,
+        cancelSignal: options?.cancelSignal,
+      );
+    }
+    final json = await _transport.requestJsonObjectBytes(
       method: 'POST',
       path: _sendPath,
       prebuiltUri: _sendUri,
-      encodedJsonBody: buffer.toString(),
-      idempotent: options?.deduplicationId != null,
-      options: options?.request,
+      bodyBytes: payloadBytes,
+      idempotent: idempotent,
+      options: reqOpts,
     );
     return QueueSent.fromJson(json);
   }
@@ -197,7 +227,7 @@ final class QueueHandle<T> {
       if (message.deduplicationId == null) {
         idempotent = false;
       }
-      _writeSendPayload(
+      writeQueueSendPayload(
         buffer,
         _toJson(message.body),
         delayMs: message.delayMs,
@@ -207,11 +237,11 @@ final class QueueHandle<T> {
       );
     }
     buffer.write(']}');
-    final json = await _transport.requestJsonObject(
+    final json = await _transport.requestJsonObjectBytes(
       method: 'POST',
       path: _batchPath,
       prebuiltUri: _batchUri,
-      encodedJsonBody: buffer.toString(),
+      bodyBytes: utf8.encode(buffer.toString()),
       idempotent: idempotent,
       options: options,
     );
@@ -238,7 +268,7 @@ final class QueueHandle<T> {
       1,
       maxQueueVisibilitySeconds,
     );
-    final encodedBody = _encodeReceiveBody(limit, waitMs, visibilitySeconds);
+    final encodedBody = encodeQueueReceiveBody(limit, waitMs, visibilitySeconds);
     final reqOpts = options?.request;
     final effectiveRequest = waitMs != null && waitMs > 0 && reqOpts?.timeout == null
         ? RequestOptions(
@@ -271,21 +301,40 @@ final class QueueHandle<T> {
   Future<QueueMutation> ackRef(
     QueueLeaseRef message, {
     RequestOptions? options,
+    Future<void>? cancelSignal,
   }) {
-    return ack(message.id, message.lease, options: options);
+    return ack(message.id, message.lease, options: options, cancelSignal: cancelSignal);
   }
 
   Future<QueueMutation> ack(
     String id,
     String lease, {
     RequestOptions? options,
+    Future<void>? cancelSignal,
   }) async {
-    _requireLease(id, lease);
-    final json = await _transport.requestJsonObject(
+    requireQueueLease(id, lease);
+    final payloadBytes = Uint8List.fromList(
+      utf8.encode('{"id":${jsonEncode(id)},"lease":${jsonEncode(lease)}}'),
+    );
+    if (_useAutoBatch && !_hasCustomRequestOptions(options) && payloadBytes.length <= maxAutoBatchBytes) {
+      final credential = await _transport.resolveBatchCredential();
+      return _transport.queueBatchers.enqueueAck(
+        transport: _transport,
+        queuePath: _basePath,
+        ackUri: _ackUri,
+        ackBatchUri: _ackBatchUri,
+        id: id,
+        lease: lease,
+        payloadBytes: payloadBytes,
+        credential: credential,
+        cancelSignal: cancelSignal,
+      );
+    }
+    final json = await _transport.requestJsonObjectBytes(
       method: 'POST',
       path: _ackPath,
       prebuiltUri: _ackUri,
-      encodedJsonBody: '{"id":${jsonEncode(id)},"lease":${jsonEncode(lease)}}',
+      bodyBytes: payloadBytes,
       options: options,
     );
     return QueueMutation.fromJson(json);
@@ -304,7 +353,7 @@ final class QueueHandle<T> {
         buffer.write(',');
       }
       final msg = messages[i];
-      _requireLease(msg.id, msg.lease);
+      requireQueueLease(msg.id, msg.lease);
       buffer
         ..write('{"id":')
         ..write(jsonEncode(msg.id))
@@ -313,11 +362,11 @@ final class QueueHandle<T> {
         ..write('}');
     }
     buffer.write(']}');
-    final json = await _transport.requestJsonObject(
+    final json = await _transport.requestJsonObjectBytes(
       method: 'POST',
       path: _ackBatchPath,
       prebuiltUri: _ackBatchUri,
-      encodedJsonBody: buffer.toString(),
+      bodyBytes: utf8.encode(buffer.toString()),
       options: options,
     );
     return QueueAckBatchResponse.fromJson(json);
@@ -335,7 +384,7 @@ final class QueueHandle<T> {
     String lease, {
     QueueRetryOptions? options,
   }) async {
-    _requireLease(id, lease);
+    requireQueueLease(id, lease);
     final delayMs = options?.delayMs;
     if (delayMs != null && delayMs < 0) {
       throw queueInvalid('delayMs must be a non-negative integer.');
@@ -382,7 +431,7 @@ final class QueueHandle<T> {
     String lease, {
     QueueExtendOptions? options,
   }) async {
-    _requireLease(id, lease);
+    requireQueueLease(id, lease);
     final seconds = options?.visibilitySeconds;
     requireQueueIntInRange('visibilitySeconds', seconds, 1, maxQueueVisibilitySeconds);
     final buffer = StringBuffer()
@@ -533,6 +582,32 @@ final class QueueHandle<T> {
     return QueuePurgeResponse.fromJson(json);
   }
 
+  Future<QueueMetricsResponse> metrics({
+    String range = '24h',
+    RequestOptions? options,
+  }) async {
+    if (range.trim().isEmpty) {
+      throw queueInvalid('range must not be empty.');
+    }
+    final json = await _transport.requestJsonObject(
+      method: 'GET',
+      path: _metricsPath,
+      query: <String, String?>{'range': range},
+      options: options,
+    );
+    return QueueMetricsResponse.fromJson(json);
+  }
+
+  Future<QueueErrorsResponse> errors({RequestOptions? options}) async {
+    final json = await _transport.requestJsonObject(
+      method: 'GET',
+      path: _errorsPath,
+      prebuiltUri: _errorsUri,
+      options: options,
+    );
+    return QueueErrorsResponse.fromJson(json);
+  }
+
   Future<QueueConsumeSummary> consume(
     QueueHandler<T> handler, {
     QueueConsumeOptions options = const QueueConsumeOptions(),
@@ -554,199 +629,16 @@ final class QueueHandle<T> {
   }
 }
 
-Future<QueueListResponse> listQueuesRequest({
-  required TerraScaleTransport transport,
-  required String? projectId,
-  required String database,
-  QueueListOptions? options,
-}) async {
-  requireQueueIntInRange('limit', options?.limit, 1, maxQueueReceive);
-  final query = <String, String?>{
-    if (options?.limit != null) 'limit': options!.limit!.toString(),
-    if (options?.cursor != null && options!.cursor!.isNotEmpty) 'cursor': options.cursor,
-  };
-  final path = buildScopedPath(projectId, <String>['databases', database, 'queues']);
-  final json = await transport.requestJsonObject(
-    method: 'GET',
-    path: path,
-    query: query.isEmpty ? null : query,
-    options: options?.request,
-  );
-  return QueueListResponse.fromJson(json);
-}
-
-void validateQueueName(String name) {
-  if (name.isEmpty || name.length > maxQueueResourceNameLength) {
-    throw queueInvalid(
-      'Queue names must be 1 to $maxQueueResourceNameLength characters.',
-      code: 'invalid_name',
-    );
+bool _hasCustomRequestOptions(RequestOptions? options) {
+  if (options == null) {
+    return false;
   }
-  for (var i = 0; i < name.length; i++) {
-    final code = name.codeUnitAt(i);
-    final valid = (code >= 0x41 && code <= 0x5A) ||
-        (code >= 0x61 && code <= 0x7A) ||
-        (code >= 0x30 && code <= 0x39) ||
-        code == 0x5F ||
-        code == 0x3A ||
-        code == 0x2D;
-    if (!valid) {
-      throw queueInvalid(
-        "Invalid queue name '$name': use 1 to $maxQueueResourceNameLength letters, digits, '_', ':' or '-'.",
-        code: 'invalid_name',
-      );
-    }
-  }
+  return options.timeout != null ||
+      options.maxAttempts != null ||
+      (options.headers != null && options.headers!.isNotEmpty);
 }
 
 String _buildQueueBasePath(String? projectId, String database, String name) {
   validateQueueName(name);
   return buildScopedPath(projectId, <String>['databases', database, 'queues', name]);
-}
-
-String _encodeReceiveBody(int? limit, int? waitMs, int? visibilitySeconds) {
-  if (limit == null && waitMs == null && visibilitySeconds == null) {
-    return '{}';
-  }
-  final buffer = StringBuffer('{');
-  var first = true;
-  if (limit != null) {
-    buffer
-      ..write('"limit":')
-      ..write(limit);
-    first = false;
-  }
-  if (waitMs != null) {
-    if (!first) {
-      buffer.write(',');
-    }
-    buffer
-      ..write('"waitMs":')
-      ..write(waitMs);
-    first = false;
-  }
-  if (visibilitySeconds != null) {
-    if (!first) {
-      buffer.write(',');
-    }
-    buffer
-      ..write('"visibilitySeconds":')
-      ..write(visibilitySeconds);
-  }
-  buffer.write('}');
-  return buffer.toString();
-}
-
-void _writeSendPayload(
-  StringBuffer buffer,
-  Object? body, {
-  int? delayMs,
-  Object? deliverAt,
-  String? deduplicationId,
-  String? group,
-}) {
-  final String encoded;
-  try {
-    encoded = jsonEncode(body);
-  } catch (cause) {
-    throw queueInvalid('Queue message body must be JSON-serializable.', code: 'invalid_document', cause: cause);
-  }
-  final size = _utf8Length(encoded);
-  if (size > maxQueueBodyBytes) {
-    throw TerraScaleError(
-      kind: TerraScaleErrorKind.invalid,
-      code: 'payload_too_large',
-      message: 'Queue message body is $size bytes; the limit is $maxQueueBodyBytes.',
-    );
-  }
-  if (delayMs != null && (delayMs < 0 || delayMs > maxQueueDelayMs)) {
-    throw queueInvalid('delayMs must be an integer from 0 to $maxQueueDelayMs.');
-  }
-  if (delayMs != null && deliverAt != null) {
-    throw queueInvalid('Pass delayMs or deliverAt, not both.');
-  }
-  String? normalizedDeliverAt;
-  if (deliverAt != null) {
-    if (deliverAt is DateTime) {
-      normalizedDeliverAt = deliverAt.toUtc().toIso8601String();
-    } else if (deliverAt is String) {
-      final parsed = DateTime.tryParse(deliverAt);
-      if (parsed == null) {
-        throw queueInvalid('deliverAt must be a valid ISO-8601 timestamp.');
-      }
-      normalizedDeliverAt = parsed.toUtc().toIso8601String();
-    } else {
-      throw queueInvalid('deliverAt must be a DateTime or ISO-8601 string.');
-    }
-  }
-  if (deduplicationId != null && deduplicationId.isEmpty) {
-    throw queueInvalid('deduplicationId must not be empty.');
-  }
-  if (group != null && group.isEmpty) {
-    throw queueInvalid('group must not be empty.');
-  }
-  buffer
-    ..write('{"body":')
-    ..write(encoded);
-  if (delayMs != null) {
-    buffer
-      ..write(',"delayMs":')
-      ..write(delayMs);
-  }
-  if (normalizedDeliverAt != null) {
-    buffer
-      ..write(',"deliverAt":')
-      ..write(jsonEncode(normalizedDeliverAt));
-  }
-  if (deduplicationId != null) {
-    buffer
-      ..write(',"deduplicationId":')
-      ..write(jsonEncode(deduplicationId));
-  }
-  if (group != null) {
-    buffer
-      ..write(',"group":')
-      ..write(jsonEncode(group));
-  }
-  buffer.write('}');
-}
-
-int _utf8Length(String text) {
-  var bytes = 0;
-  final length = text.length;
-  for (var i = 0; i < length; i++) {
-    final code = text.codeUnitAt(i);
-    if (code < 0x80) {
-      bytes += 1;
-    } else if (code < 0x800) {
-      bytes += 2;
-    } else if (code >= 0xD800 && code <= 0xDBFF && i + 1 < length) {
-      bytes += 4;
-      i++;
-    } else {
-      bytes += 3;
-    }
-  }
-  return bytes;
-}
-
-void _requireLease(String id, String lease) {
-  if (id.isEmpty || lease.isEmpty) {
-    throw queueInvalid('A queue message id and lease are required.');
-  }
-}
-
-void requireQueueIntInRange(String name, int? value, int min, int max) {
-  if (value != null && (value < min || value > max)) {
-    throw queueInvalid('$name must be an integer from $min to $max.');
-  }
-}
-
-TerraScaleError queueInvalid(String message, {String code = 'validation_error', Object? cause}) {
-  return TerraScaleError(
-    kind: TerraScaleErrorKind.invalid,
-    code: code,
-    message: message,
-    cause: cause,
-  );
 }

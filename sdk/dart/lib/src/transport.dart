@@ -6,8 +6,11 @@ import 'package:http/http.dart' as http;
 
 import 'bookmark.dart';
 import 'errors.dart';
+import 'http_client.dart';
 import 'models.dart';
 import 'path.dart';
+export 'path.dart' show findHeaderValue;
+import 'queue_auto_batcher.dart';
 import 'read_token.dart';
 import 'redirect.dart';
 import 'token.dart';
@@ -18,6 +21,7 @@ const int maxRetryAfterSeconds = 5;
 const int _baseRetryDelayMs = 100;
 const int _maxRetryDelayMs = 2000;
 const String bookmarkHeader = 'x-terrascale-bookmark';
+final Converter<List<int>, Object?> _utf8JsonDecoder = utf8.decoder.fuse(json.decoder);
 
 final class TerraScaleTransport {
   TerraScaleTransport({
@@ -32,19 +36,22 @@ final class TerraScaleTransport {
     bool forwardBookmarks = true,
     http.Client? httpClient,
     bool ownsHttpClient = false,
+    bool autoBatch = true,
   }) : this._internal(
           baseUrl: validateAndNormalizeBaseUrl(baseUrl),
           token: token,
           tokenSource: tokenSource,
           exclusiveToken: exclusiveToken,
-          defaultHeaders: _validateAndCopyHeaders(headers),
+          defaultHeaders: validateAndCopyHeaders(headers),
           timeout: timeout,
           maxAttempts: maxAttempts < 1 ? 1 : maxAttempts,
           bookmarks: BookmarkState(bookmark),
           readTokens: ReadTokenCache(),
           forwardBookmarks: forwardBookmarks,
-          httpClient: httpClient ?? http.Client(),
+          httpClient: httpClient ?? createDefaultHttpClient(),
           ownsHttpClient: httpClient == null ? true : ownsHttpClient,
+          autoBatch: autoBatch,
+          queueBatchers: QueueAutoBatcherRegistry(),
         );
 
   TerraScaleTransport._internal({
@@ -60,6 +67,8 @@ final class TerraScaleTransport {
     required bool forwardBookmarks,
     required http.Client httpClient,
     required bool ownsHttpClient,
+    required this.autoBatch,
+    required this.queueBatchers,
   })  : _token = token,
         _tokenSource = tokenSource,
         _exclusiveToken = exclusiveToken,
@@ -72,10 +81,10 @@ final class TerraScaleTransport {
         _httpClient = httpClient,
         _ownsHttpClient = ownsHttpClient,
         _random = math.Random(),
-        _hasDefaultAuth = _hasHeader(defaultHeaders, 'authorization'),
-        _hasDefaultAccept = _hasHeader(defaultHeaders, 'accept'),
-        _hasDefaultContentType = _hasHeader(defaultHeaders, 'content-type'),
-        _hasDefaultBookmark = _hasHeader(defaultHeaders, bookmarkHeader);
+        _hasDefaultAuth = hasHttpHeader(defaultHeaders, 'authorization'),
+        _hasDefaultAccept = hasHttpHeader(defaultHeaders, 'accept'),
+        _hasDefaultContentType = hasHttpHeader(defaultHeaders, 'content-type'),
+        _hasDefaultBookmark = hasHttpHeader(defaultHeaders, bookmarkHeader);
 
   final String baseUrl;
   String? _token;
@@ -94,6 +103,8 @@ final class TerraScaleTransport {
   final bool _hasDefaultAccept;
   final bool _hasDefaultContentType;
   final bool _hasDefaultBookmark;
+  final bool autoBatch;
+  final QueueAutoBatcherRegistry queueBatchers;
   int _sessionRevision = 1;
   final StreamController<void> _sessionChanges = StreamController<void>.broadcast(sync: true);
 
@@ -136,11 +147,13 @@ final class TerraScaleTransport {
       forwardBookmarks: _forwardBookmarks,
       httpClient: _httpClient,
       ownsHttpClient: false,
+      autoBatch: autoBatch,
+      queueBatchers: queueBatchers,
     );
   }
 
   TerraScaleTransport withHeaders(Map<String, String> headers) {
-    final validated = _validateAndCopyHeaders(headers);
+    final validated = validateAndCopyHeaders(headers);
     final merged = <String, String>{..._defaultHeaders};
     for (final entry in validated.entries) {
       merged.removeWhere((key, _) => key.toLowerCase() == entry.key.toLowerCase());
@@ -159,10 +172,13 @@ final class TerraScaleTransport {
       forwardBookmarks: _forwardBookmarks,
       httpClient: _httpClient,
       ownsHttpClient: false,
+      autoBatch: autoBatch,
+      queueBatchers: queueBatchers,
     );
   }
 
   void close() {
+    queueBatchers.close();
     if (!_sessionChanges.isClosed) {
       unawaited(_sessionChanges.close());
     }
@@ -171,14 +187,24 @@ final class TerraScaleTransport {
     }
   }
 
+  Future<BatchCredential> resolveBatchCredential() async {
+    final startRevision = _sessionRevision;
+    final resolved = await _resolveToken(renewedToken: null);
+    return BatchCredential(
+      revision: startRevision,
+      token: resolved.token,
+      fromProvider: resolved.fromProvider,
+    );
+  }
+
   Future<http.StreamedResponse> openEventStream({
     required String path,
     required Object jsonBody,
     RequestOptions? options,
   }) async {
-    final requestHeaders = _mergeHeaders(_defaultHeaders, options?.headers);
-    final hasAuthOverride = _hasHeader(requestHeaders, 'authorization');
-    final hasBookmarkHeader = _hasHeader(requestHeaders, bookmarkHeader);
+    final requestHeaders = mergeHttpHeaders(_defaultHeaders, options?.headers);
+    final hasAuthOverride = hasHttpHeader(requestHeaders, 'authorization');
+    final hasBookmarkHeader = hasHttpHeader(requestHeaders, bookmarkHeader);
     final encodedBody = _encodeJsonBody(jsonBody);
     final scope = bookmarkScope(path);
     final uri = Uri.parse(buildRequestUrl(baseUrl, path, null));
@@ -208,7 +234,7 @@ final class TerraScaleTransport {
       final headers = <String, String>{...requestHeaders};
       headers.removeWhere((key, _) => key.toLowerCase() == 'accept');
       headers['accept'] = 'text/event-stream';
-      if (!_hasHeader(headers, 'content-type')) {
+      if (!hasHttpHeader(headers, 'content-type')) {
         headers['content-type'] = 'application/json';
       }
       if (!hasAuthOverride && resolvedAuth.token != null) {
@@ -309,15 +335,36 @@ final class TerraScaleTransport {
     return valid;
   }
 
+  Future<JsonMap> requestJsonObjectBytes({
+    required String method,
+    required String path,
+    required List<int> bodyBytes,
+    Uri? prebuiltUri,
+    bool? idempotent,
+    RequestOptions? options,
+    int? expectedRevision,
+  }) =>
+      requestJsonObject(
+        method: method,
+        path: path,
+        rawBodyBytes: bodyBytes,
+        prebuiltUri: prebuiltUri,
+        idempotent: idempotent,
+        options: options,
+        expectedRevision: expectedRevision,
+      );
+
   Future<JsonMap> requestJsonObject({
     required String method,
     required String path,
     Map<String, String?>? query,
     Object? jsonBody,
     String? encodedJsonBody,
+    List<int>? rawBodyBytes,
     Uri? prebuiltUri,
     bool? idempotent,
     RequestOptions? options,
+    int? expectedRevision,
   }) async {
     final decoded = await requestJson(
       method: method,
@@ -325,9 +372,11 @@ final class TerraScaleTransport {
       query: query,
       jsonBody: jsonBody,
       encodedJsonBody: encodedJsonBody,
+      rawBodyBytes: rawBodyBytes,
       prebuiltUri: prebuiltUri,
       idempotent: idempotent,
       options: options,
+      expectedRevision: expectedRevision,
     );
     if (decoded is Map<String, Object?>) {
       return decoded;
@@ -349,19 +398,23 @@ final class TerraScaleTransport {
     Map<String, String?>? query,
     Object? jsonBody,
     String? encodedJsonBody,
+    List<int>? rawBodyBytes,
     Uri? prebuiltUri,
     bool? idempotent,
     RequestOptions? options,
+    int? expectedRevision,
   }) async {
     final extraHeaders = options?.headers;
     final hasExtraHeaders = extraHeaders != null && extraHeaders.isNotEmpty;
-    final requestHeaders = hasExtraHeaders ? _mergeHeaders(_defaultHeaders, extraHeaders) : _defaultHeaders;
-    final hasAuthOverride = hasExtraHeaders ? _hasHeader(requestHeaders, 'authorization') : _hasDefaultAuth;
-    final hasAccept = hasExtraHeaders ? _hasHeader(requestHeaders, 'accept') : _hasDefaultAccept;
-    final hasContentType = hasExtraHeaders ? _hasHeader(requestHeaders, 'content-type') : _hasDefaultContentType;
-    final hasBookmarkHeader = hasExtraHeaders ? _hasHeader(requestHeaders, bookmarkHeader) : _hasDefaultBookmark;
-    final encodedBody = encodedJsonBody ?? (jsonBody == null ? null : _encodeJsonBody(jsonBody));
-    final bodyBytes = encodedBody == null ? null : utf8.encode(encodedBody);
+    final requestHeaders = hasExtraHeaders ? mergeHttpHeaders(_defaultHeaders, extraHeaders) : _defaultHeaders;
+    final hasAuthOverride = hasExtraHeaders ? hasHttpHeader(requestHeaders, 'authorization') : _hasDefaultAuth;
+    final hasAccept = hasExtraHeaders ? hasHttpHeader(requestHeaders, 'accept') : _hasDefaultAccept;
+    final hasContentType = hasExtraHeaders ? hasHttpHeader(requestHeaders, 'content-type') : _hasDefaultContentType;
+    final hasBookmarkHeader = hasExtraHeaders ? hasHttpHeader(requestHeaders, bookmarkHeader) : _hasDefaultBookmark;
+    final bodyBytes = rawBodyBytes ??
+        ((encodedJsonBody ?? (jsonBody == null ? null : _encodeJsonBody(jsonBody))) == null
+            ? null
+            : utf8.encode(encodedJsonBody ?? _encodeJsonBody(jsonBody!)));
     final isIdempotent = idempotent ?? (method == 'GET' || method == 'HEAD');
     final scope = bookmarkScope(path);
     final inferredProject = isInferredProjectPath(path);
@@ -369,7 +422,7 @@ final class TerraScaleTransport {
     final maxAttempts = configuredAttempts < 1 ? 1 : configuredAttempts;
     final timeout = options?.timeout ?? _timeout;
     final stopwatch = timeout == null || timeout <= Duration.zero ? null : (Stopwatch()..start());
-    final startRevision = _sessionRevision;
+    final startRevision = expectedRevision ?? _sessionRevision;
 
     var edgeTokenFailed = false;
     var refreshed = false;
@@ -467,10 +520,10 @@ final class TerraScaleTransport {
             }
           }
         }
-        final text = utf8.decode(response.bodyBytes, allowMalformed: true);
         if (response.statusCode >= 200 && response.statusCode < 300) {
-          return _parseJsonText(text, response.statusCode);
+          return _parseJsonBytes(response.bodyBytes, response.statusCode);
         }
+        final text = utf8.decode(response.bodyBytes, allowMalformed: true);
         throw parseHttpError(
           status: response.statusCode,
           reasonPhrase: response.reasonPhrase,
@@ -617,8 +670,8 @@ final class TerraScaleTransport {
     }
   }
 
-  Object? _parseJsonText(String text, int status) {
-    if (text.trim().isEmpty) {
+  Object? _parseJsonBytes(List<int> bytes, int status) {
+    if (bytes.isEmpty) {
       throw TerraScaleError(
         kind: TerraScaleErrorKind.parse,
         code: 'empty_response',
@@ -627,8 +680,17 @@ final class TerraScaleTransport {
       );
     }
     try {
-      return jsonDecode(text);
+      return _utf8JsonDecoder.convert(bytes);
     } on FormatException catch (cause) {
+      final text = utf8.decode(bytes, allowMalformed: true);
+      if (text.trim().isEmpty) {
+        throw TerraScaleError(
+          kind: TerraScaleErrorKind.parse,
+          code: 'empty_response',
+          message: 'Expected a JSON response body but the body was empty.',
+          status: status,
+        );
+      }
       throw TerraScaleError(
         kind: TerraScaleErrorKind.parse,
         code: 'invalid_json',
@@ -702,59 +764,4 @@ final class _RetryVerdict {
 
   final bool retry;
   final bool outcomeUnknown;
-}
-
-Map<String, String> _validateAndCopyHeaders(Map<String, String>? headers) {
-  if (headers == null || headers.isEmpty) {
-    return const <String, String>{};
-  }
-  final copy = <String, String>{};
-  for (final entry in headers.entries) {
-    if (!isValidHeaderName(entry.key) || !isValidHeaderValue(entry.value)) {
-      final subject = isValidHeaderName(entry.key) ? 'The ${entry.key} header' : 'A header';
-      throw TerraScaleError(
-        kind: TerraScaleErrorKind.invalid,
-        code: 'invalid_request',
-        message: '$subject has a name or value that is not valid in HTTP; the request was not sent.',
-      );
-    }
-    copy.removeWhere((key, _) => key.toLowerCase() == entry.key.toLowerCase());
-    copy[entry.key] = entry.value;
-  }
-  return Map<String, String>.unmodifiable(copy);
-}
-
-Map<String, String> _mergeHeaders(Map<String, String> base, Map<String, String>? extra) {
-  final merged = <String, String>{...base};
-  if (extra == null || extra.isEmpty) {
-    return merged;
-  }
-  final validated = _validateAndCopyHeaders(extra);
-  for (final entry in validated.entries) {
-    merged.removeWhere((key, _) => key.toLowerCase() == entry.key.toLowerCase());
-    merged[entry.key] = entry.value;
-  }
-  return merged;
-}
-
-bool _hasHeader(Map<String, String> headers, String lowerName) {
-  for (final key in headers.keys) {
-    if (key.toLowerCase() == lowerName) {
-      return true;
-    }
-  }
-  return false;
-}
-
-String? findHeaderValue(Map<String, String> headers, String lowerName) {
-  final direct = headers[lowerName];
-  if (direct != null) {
-    return direct;
-  }
-  for (final entry in headers.entries) {
-    if (entry.key.toLowerCase() == lowerName) {
-      return entry.value;
-    }
-  }
-  return null;
 }

@@ -197,6 +197,98 @@ async function runDatabaseLifecycle(root: string, nodes: ClusterNode[], step: St
     }
   });
 
+  await step("a server that knows a delete before the record is gone does not make the database again for a reader, and serves the name once it is made again", async () => {
+    const internal = new HttpClient(str(node(1).internalUrl, "gru-2 internal"));
+    const headers = { "x-terrascale-peer-secret": shared.TS_PEER_SECRET, "x-terrascale-peer-node": "gru-1" };
+    for (let round = 0; round < 3; round++) {
+      const name = `marked${round}`;
+      const url = `${base}/${name}`;
+      const reachesEach = async (collection: string): Promise<void> => {
+        for (const [index, each] of nodes.entries()) {
+          await eventually(`${name}.${collection} on ${each.spec.name}`, 20_000, async () => {
+            const { status } = await at(index).get(`${url}/collections/${collection}`, { token });
+            return status === 200 ? undefined : `status ${status}`;
+          }, () => delay(20));
+        }
+      };
+      const recordId = str(expectJson(await at(0).post(base, { name, regions: ["gru", "fra"] }, { token }), 201, `create ${name}`)["id"], "record id");
+      expectJson(await at(0).post(`${url}/collections`, { name: "before", mode: "Schemaless" }, { token }), 201, `first collection of ${name}`);
+      await reachesEach("before");
+      await delay(20);
+      const mark = {
+        seq: 1,
+        opId: `marked-${randomBytes(12).toString("hex")}`,
+        originNode: "gru-1",
+        hlc: 0,
+        kind: "db_delete",
+        collection: "ts_databases",
+        docId: null,
+        payload: JSON.stringify({ databaseKey: `p_${project}_${name}`, recordId }),
+        createdAt: new Date().toISOString(),
+      };
+      const body = JSON.stringify({ sourceNode: "gru-1", databaseKey: "_system", entries: [mark], restoreEpoch: 0 }).replace('"hlc":0', `"hlc":${BigInt(Date.now()) << 16n}`);
+      equal(expectJson(await internal.send("POST", "/internal/replication/push", { headers, body, contentType: "application/json" }), 200, "the delete arrives before the end of the record")["applied"], 1, "the delete is applied");
+      await eventually(`files of ${name} on gru-2`, 20_000, () => filesOf(node(1), `${project}_${name}`).join(", ") || undefined);
+      for (let turn = 0; turn < 20; turn++) {
+        await at(1).get(`${url}/collections`, { token });
+        equal(filesOf(node(1), `${project}_${name}`), [], `files of ${name} on gru-2 after reader ${turn}`);
+      }
+      expectStatus(await at(0).delete(url, { token }), 200, `delete ${name}`);
+      await eventually(`${name} made again`, 20_000, async () => {
+        const { status } = await at(0).post(base, { name, regions: ["gru", "fra"] }, { token });
+        return status === 201 ? undefined : `status ${status}`;
+      });
+      expectJson(await at(0).post(`${url}/collections`, { name: "after", mode: "Schemaless" }, { token }), 201, `new collection of ${name}`);
+      await reachesEach("after");
+      expectStatus(await at(0).delete(url, { token }), 200, `delete ${name} again`);
+    }
+    for (const each of nodes) {
+      await eventually(`files on ${each.spec.name}`, 20_000, () => filesOf(each, `${project}_marked`).join(", ") || undefined);
+    }
+  });
+
+  await step("servers go on copying databases whose name two of them gave away at once, also after one delete", async () => {
+    const names = Array.from({ length: 20 }, (_, i) => `twin${i}`);
+    const twins: string[] = [];
+    for (const name of names) {
+      const made = await Promise.all([at(0), at(1)].map((client) => client.post(base, { name, regions: ["gru", "fra"] }, { token })));
+      if (made.every(({ status }) => status === 201)) {
+        twins.push(name);
+      }
+    }
+    ok(twins.length > 0, "two servers gave away the same name at least once");
+    await delay(2_000);
+    for (const name of twins) {
+      expectStatus(await at(0).delete(`${base}/${name}`, { token }), 200, `delete ${name}`);
+    }
+    await delay(3_000);
+    const written: string[] = [];
+    for (const name of twins) {
+      const url = `${base}/${name}`;
+      if ((await at(1).get(url, { token })).status !== 200) {
+        continue;
+      }
+      await eventually(`a collection in ${name}`, 20_000, async () => {
+        const { status } = await at(1).post(`${url}/collections`, { name: "c", mode: "Schemaless" }, { token });
+        return status === 201 || status === 409 ? undefined : `status ${status}`;
+      });
+      expectJson(await at(1).post(`${url}/collections/c/documents`, { id: "new" }, { token }), 201, `write into ${name} on gru-2`);
+      written.push(name);
+    }
+    if (written.length > 0) {
+      await eventually(`a write into one of ${written.length} databases on gru-1`, 20_000, async () => {
+        const answers = await Promise.all(written.map((name) => at(0).get(`${base}/${name}/collections/c/documents/new`, { token })));
+        return answers.some(({ status }) => status === 200) ? undefined : "none arrived";
+      });
+    }
+    for (const name of names) {
+      await eventually(`${name} gone`, 20_000, async () => {
+        const { status } = await at(0).delete(`${base}/${name}`, { token });
+        return status === 404 ? undefined : `status ${status}`;
+      });
+    }
+  });
+
   await step("the first collection of a new database that others ask for reaches every server", async () => {
     const made: string[] = [];
     for (let round = 0; round < 12; round++) {

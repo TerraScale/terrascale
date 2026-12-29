@@ -73,13 +73,8 @@ public sealed partial class QueueService
         }
     }
 
-    private void EndStatsMutationSent(StatsMutationToken token, QueueSent sent, bool immediateOnly, long minDueMs)
+    private void EndStatsMutationSent(StatsMutationToken token, long added, bool immediateOnly, long minDueMs)
     {
-        var added = 0L;
-        for (var i = 0; i < sent.Messages.Count; i++)
-        {
-            if (!sent.Messages[i].Duplicate) { added++; }
-        }
         if (!_statsCache.TryGetValue((token.DatabaseKey, token.Queue), out var entry)) { return; }
         lock (entry.Gate)
         {
@@ -102,32 +97,18 @@ public sealed partial class QueueService
         }
     }
 
-    private void EndStatsMutationReceived(StatsMutationToken token, IReadOnlyList<QueueDelivery> deliveries, int deadLettered)
+    private void EndStatsMutationReceivedSummary(StatsMutationToken token, int deliveredCount, bool anyAttemptGt1, long minExpiresMs, int deadLettered)
     {
-        if (deliveries.Count > 0)
+        if (deliveredCount > 0)
         {
             RecordLastReceivedAt(token.DatabaseKey, token.Queue, _time.GetUtcNow().ToUnixTimeMilliseconds());
         }
         if (!_statsCache.TryGetValue((token.DatabaseKey, token.Queue), out var entry)) { return; }
-        var minExpires = long.MaxValue;
-        var canDelta = deadLettered == 0 && deliveries.Count > 0;
-        if (canDelta)
-        {
-            for (var i = 0; i < deliveries.Count; i++)
-            {
-                if (deliveries[i].Attempt > 1)
-                {
-                    canDelta = false;
-                    break;
-                }
-                var expMs = deliveries[i].ExpiresAt.ToUnixTimeMilliseconds();
-                if (expMs < minExpires) { minExpires = expMs; }
-            }
-        }
+        var canDelta = deadLettered == 0 && deliveredCount > 0 && !anyAttemptGt1;
         lock (entry.Gate)
         {
             if (entry.ActiveMutations > 0) { entry.ActiveMutations--; }
-            if (deliveries.Count == 0 && deadLettered == 0) { return; }
+            if (deliveredCount == 0 && deadLettered == 0) { return; }
             if (!canDelta || entry.Dirty || !entry.CanApplyDeltas || entry.Stats is null
                 || entry.ActiveMutations != 0 || entry.Epoch != token.Epoch)
             {
@@ -136,7 +117,7 @@ public sealed partial class QueueService
                 return;
             }
             var stats = entry.Stats;
-            var newReady = Math.Max(0L, stats.Ready - deliveries.Count);
+            var newReady = Math.Max(0L, stats.Ready - deliveredCount);
             if (newReady > 0)
             {
                 entry.Dirty = true;
@@ -146,14 +127,31 @@ public sealed partial class QueueService
             entry.Stats = stats with
             {
                 Ready = 0L,
-                InFlight = stats.InFlight + deliveries.Count,
+                InFlight = stats.InFlight + deliveredCount,
                 OldestReadyAt = null,
             };
-            if (minExpires < long.MaxValue && (entry.NextTransitionAtMs == 0 || minExpires < entry.NextTransitionAtMs))
+            if (minExpiresMs < long.MaxValue && (entry.NextTransitionAtMs == 0 || minExpiresMs < entry.NextTransitionAtMs))
             {
-                entry.NextTransitionAtMs = minExpires;
+                entry.NextTransitionAtMs = minExpiresMs;
             }
         }
+    }
+
+    private void EndStatsMutationReceived(StatsMutationToken token, IReadOnlyList<QueueDelivery> deliveries, int deadLettered)
+    {
+        var minExpires = long.MaxValue;
+        var anyAttemptGt1 = false;
+        for (var i = 0; i < deliveries.Count; i++)
+        {
+            if (deliveries[i].Attempt > 1)
+            {
+                anyAttemptGt1 = true;
+                break;
+            }
+            var expMs = deliveries[i].ExpiresAt.ToUnixTimeMilliseconds();
+            if (expMs < minExpires) { minExpires = expMs; }
+        }
+        EndStatsMutationReceivedSummary(token, deliveries.Count, anyAttemptGt1, minExpires, deadLettered);
     }
 
     private void EndStatsMutationAcked(StatsMutationToken token, int count)

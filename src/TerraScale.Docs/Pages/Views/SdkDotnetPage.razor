@@ -2,7 +2,7 @@
 <h1>.NET SDK</h1>
 <SdkHeaderCard Language=".NET"
                PackageName="TerraScale"
-               Version="0.4.0"
+               Version="0.5.0"
                RuntimeRequirement=".NET 10 / 11 · C# 15 · Native AOT"
                IconSrc="@StaticAssets["assets/language-icons/dotnet.svg"]"
                Description="Use the .NET 11 SDK to build apps targeting .NET 10 or 11."
@@ -26,7 +26,7 @@
 <p>Install the package from <a href="https://www.nuget.org/packages/TerraScale">NuGet</a>. The package bundles <code>TerraScale.Generators</code> under <code>analyzers/dotnet/cs</code> with symbols packed as a <code>.snupkg</code>.</p>
 <p>To use changes that are not released yet, choose <strong>Source package</strong>. Use a clean checkout at <code>../terrascale</code> next to your app. The package version includes the Git revision so NuGet can distinguish builds. If you change the source locally, use a new version for each build.</p>
 <ApiParameterTable Caption=".NET SDK package summary" Headers="@PropertyHeaders">
-    <tr><td>Package</td><td><code>TerraScale</code> (MIT, version <span class="tabular-nums">0.4.0</span>)</td></tr>
+    <tr><td>Package</td><td><code>TerraScale</code> (MIT, version <span class="tabular-nums">0.5.0</span>)</td></tr>
     <tr><td>Runtime</td><td>.NET 10 / .NET 11 · C# 15</td></tr>
     <tr><td>Code generation</td><td><code>TerraScale.Generators</code> generates <code>Utf8JsonReader</code> and <code>Utf8JsonWriter</code> codecs for your documents at compile time</td></tr>
     <tr><td>Native AOT</td><td><code>PublishAot=true</code> and <code>PublishTrimmed=true</code> with zero reflection by default</td></tr>
@@ -445,7 +445,7 @@
 </ul>
 
 <DocsHeadingAnchor Level="2" Id="realtime" Text="Realtime" />
-<p>The SDK source includes <DocsLink Href="/docs/queues">queues</DocsLink>. For release 0.1.0 use the HTTP examples in that guide.</p>
+<p><DocsLink Href="/docs/queues">Queues</DocsLink> are in the package from version <span class="tabular-nums">0.5.0</span>.</p>
 <CodeSnippet Language="C#" Title="Queue a job" Code="@MessagingSnippets.Dotnet" Id="sdk-dotnet-messaging" />
 <p><code>SubscribeAsync</code> opens a Server-Sent Events stream returning <code>CollectionSubscription&lt;T&gt;</code>. <code>ReadAllAsync</code> yields typed change events and resumes automatically with <code>Last-Event-ID</code>:</p>
 <CodeSnippet Language="C#" Title="Subscribe to collection change events" Code="@SdkDotnetSnippets.S39" Id="sdk-dotnet-code-39" />

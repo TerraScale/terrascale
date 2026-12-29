@@ -200,6 +200,10 @@ impl TerraScaleClient {
         self.transport.set_bookmark(bookmark);
     }
 
+    pub fn close(&self) {
+        self.transport.close();
+    }
+
     pub fn affinity(&self) -> Option<Arc<str>> {
         self.transport.affinity()
     }

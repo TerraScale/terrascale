@@ -65,7 +65,8 @@ public sealed record QueuePointView(
     long InFlight,
     long Dead,
     double? WaitP95Ms,
-    double? ProcessP95Ms)
+    double? ProcessP95Ms,
+    bool HasGauge = true)
 {
     public long Backlog => Ready + Delayed + InFlight;
     public long Failed => Retried + LeasesExpired + DeadLettered;

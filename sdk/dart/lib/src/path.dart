@@ -154,3 +154,58 @@ const String _hexDigits = '0123456789ABCDEF';
 String _hexByte(int byte) {
   return '${_hexDigits[(byte >> 4) & 0xF]}${_hexDigits[byte & 0xF]}';
 }
+
+Map<String, String> validateAndCopyHeaders(Map<String, String>? headers) {
+  if (headers == null || headers.isEmpty) {
+    return const <String, String>{};
+  }
+  final copy = <String, String>{};
+  for (final entry in headers.entries) {
+    if (!isValidHeaderName(entry.key) || !isValidHeaderValue(entry.value)) {
+      final subject = isValidHeaderName(entry.key) ? 'The ${entry.key} header' : 'A header';
+      throw TerraScaleError(
+        kind: TerraScaleErrorKind.invalid,
+        code: 'invalid_request',
+        message: '$subject has a name or value that is not valid in HTTP; the request was not sent.',
+      );
+    }
+    copy.removeWhere((key, _) => key.toLowerCase() == entry.key.toLowerCase());
+    copy[entry.key] = entry.value;
+  }
+  return Map<String, String>.unmodifiable(copy);
+}
+
+Map<String, String> mergeHttpHeaders(Map<String, String> base, Map<String, String>? extra) {
+  final merged = <String, String>{...base};
+  if (extra == null || extra.isEmpty) {
+    return merged;
+  }
+  final validated = validateAndCopyHeaders(extra);
+  for (final entry in validated.entries) {
+    merged.removeWhere((key, _) => key.toLowerCase() == entry.key.toLowerCase());
+    merged[entry.key] = entry.value;
+  }
+  return merged;
+}
+
+bool hasHttpHeader(Map<String, String> headers, String lowerName) {
+  for (final key in headers.keys) {
+    if (key.toLowerCase() == lowerName) {
+      return true;
+    }
+  }
+  return false;
+}
+
+String? findHeaderValue(Map<String, String> headers, String lowerName) {
+  final direct = headers[lowerName];
+  if (direct != null) {
+    return direct;
+  }
+  for (final entry in headers.entries) {
+    if (entry.key.toLowerCase() == lowerName) {
+      return entry.value;
+    }
+  }
+  return null;
+}

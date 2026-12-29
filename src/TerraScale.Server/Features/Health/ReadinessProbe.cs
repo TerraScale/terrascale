@@ -8,7 +8,7 @@ namespace TerraScale.Server.Features.Health;
 
 public sealed record ReadyDegradation(string Component, string Code, DateTimeOffset CheckedAt);
 
-public readonly record struct ReadyOk(string Region, string Node, IReadOnlyList<ReadyDegradation> Degraded);
+public readonly record struct ReadyOk(string Region, string Node, IReadOnlyList<ReadyDegradation> Degraded, int StalledDatabases);
 
 public readonly record struct ReadyStopping;
 
@@ -129,7 +129,7 @@ public sealed partial class ReadinessProbe(
             return new ReadyStopping();
         }
 
-        return new ReadyOk(config.Region, config.Node, degraded);
+        return new ReadyOk(config.Region, config.Node, degraded, replication?.StalledCatchUps ?? 0);
     }
 
     private IReadOnlyList<ReadyDegradation> ObjectStorageDegradation()

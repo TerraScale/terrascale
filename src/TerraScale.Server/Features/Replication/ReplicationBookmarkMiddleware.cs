@@ -3,6 +3,7 @@ using TerraScale.Engine;
 using TerraScale.Engine.Replication;
 using TerraScale.Server.Features.Auth;
 using TerraScale.Server.Features.Files.Catalog;
+using TerraScale.Server.Features.Memory;
 using TerraScale.Server.Infrastructure;
 using TerraScale.Ui.Runtime;
 
@@ -13,7 +14,8 @@ public sealed class ReplicationBookmarkMiddleware(
     ReplicationCoordinator coordinator,
     RequestAuth auth,
     UnreplicatedWaitLimiter limiter,
-    EdgeReadToken edgeReadToken)
+    EdgeReadToken edgeReadToken,
+    DatabaseMemoryGuard memory)
 {
     public const string BookmarkHeader = "X-TerraScale-Bookmark";
     public const string BookmarkStatusHeader = "X-TerraScale-Bookmark-Status";
@@ -101,6 +103,11 @@ public sealed class ReplicationBookmarkMiddleware(
             targetDatabase = shortTask.Result;
         }
 
+        if (targetDatabase is not null && memory.Refuses(targetDatabase, context.Request))
+        {
+            return DatabaseMemoryGuard.RefuseAsync(context);
+        }
+
         if (hasBookmarkHeader
             && CarriesCredentials(context.Request)
             && ((targetDatabase is not null && coordinator.ShouldWaitForBookmark(targetDatabase, bookmark))
@@ -144,6 +151,12 @@ public sealed class ReplicationBookmarkMiddleware(
         bool hasBookmarkHeader)
     {
         var targetDatabase = await pendingShort;
+        if (targetDatabase is not null && memory.Refuses(targetDatabase, context.Request))
+        {
+            await DatabaseMemoryGuard.RefuseAsync(context);
+            return;
+        }
+
         var waitForBookmark = hasBookmarkHeader && CarriesCredentials(context.Request);
         await InvokeSlowAfterTargetAsync(context, shortDatabase, targetDatabase, bookmark, hasBookmarkHeader, waitForBookmark);
     }

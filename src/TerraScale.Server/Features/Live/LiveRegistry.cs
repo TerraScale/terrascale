@@ -91,6 +91,8 @@ public sealed class LiveRegistry : IDisposable
 
     public LiveWatermark EmptyWatermark { get; }
 
+    public bool IsWatched(string databaseKey) => _databases.ContainsKey(databaseKey);
+
     public int ActiveStreams => Volatile.Read(ref _activeStreams);
 
     public LiveOpenOutcome Open(LiveOpenRequest request)

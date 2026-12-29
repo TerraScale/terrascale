@@ -35,6 +35,8 @@ public sealed record ReplicationConfig(
 
     public TimeSpan ActiveRetention { get; init; } = DefaultActiveRetention;
 
+    public TimeSpan StalledAfter { get; init; } = TimeSpan.FromMinutes(5);
+
     public string StateDirectory { get; init; } = string.Empty;
 
     public string DataDirectory { get; init; } = string.Empty;
@@ -87,6 +89,7 @@ public sealed record ReplicationConfig(
             TimeSpan.FromSeconds(30))
         {
             ActiveRetention = TimeSpan.FromSeconds(ReadPositiveLong("TS_REPLICATION_ACTIVE_RETENTION_SECONDS", (long)DefaultActiveRetention.TotalSeconds)),
+            StalledAfter = TimeSpan.FromSeconds(ReadPositiveLong("TS_REPLICATION_STALLED_AFTER_SECONDS", 300)),
             StateDirectory = Path.Combine(config.DataDirectory, "replication"),
             DataDirectory = config.DataDirectory,
             StartupWarnings = warnings,

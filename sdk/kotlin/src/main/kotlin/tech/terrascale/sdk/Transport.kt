@@ -33,6 +33,8 @@ internal class TerraScaleTransport private constructor(
     private val httpClient: TerraScaleHttpClient,
     private val ownsHttpClient: Boolean,
     val json: Json,
+    val autoBatch: Boolean,
+    val queueBatchers: QueueAutoBatcherRegistry,
 ) {
     private val hasDefaultAuth: Boolean = hasHeader(defaultHeaders, "authorization")
     private val hasDefaultAccept: Boolean = hasHeader(defaultHeaders, "accept")
@@ -52,6 +54,7 @@ internal class TerraScaleTransport private constructor(
         httpClient: TerraScaleHttpClient,
         ownsHttpClient: Boolean,
         json: Json = defaultTerraScaleJson,
+        autoBatch: Boolean = true,
     ) : this(
         baseUrl = validateAndNormalizeBaseUrl(rawBaseUrl),
         session = SessionState(token = token, bookmark = bookmark),
@@ -64,6 +67,8 @@ internal class TerraScaleTransport private constructor(
         httpClient = httpClient,
         ownsHttpClient = ownsHttpClient,
         json = json,
+        autoBatch = autoBatch,
+        queueBatchers = QueueAutoBatcherRegistry(),
     )
 
     val token: String?
@@ -98,6 +103,8 @@ internal class TerraScaleTransport private constructor(
             httpClient = httpClient,
             ownsHttpClient = false,
             json = json,
+            autoBatch = autoBatch,
+            queueBatchers = queueBatchers,
         )
     }
 
@@ -115,13 +122,26 @@ internal class TerraScaleTransport private constructor(
             httpClient = httpClient,
             ownsHttpClient = false,
             json = json,
+            autoBatch = autoBatch,
+            queueBatchers = queueBatchers,
         )
     }
 
     fun close() {
+        queueBatchers.close()
         if (ownsHttpClient) {
             httpClient.close()
         }
+    }
+
+    suspend fun resolveBatchCredential(): BatchCredential {
+        val startRevision = session.revision
+        val resolved = resolveToken(null)
+        return BatchCredential(
+            revision = startRevision,
+            token = resolved.token,
+            fromProvider = resolved.fromProvider,
+        )
     }
 
     suspend fun <R> sendJson(
@@ -133,6 +153,28 @@ internal class TerraScaleTransport private constructor(
         options: RequestOptions? = null,
         deserializer: DeserializationStrategy<R>,
     ): R {
+        return sendJsonBytes(
+            method = method,
+            path = path,
+            query = query,
+            bodyBytes = bodyText?.toByteArray(StandardCharsets.UTF_8),
+            idempotent = idempotent,
+            options = options,
+            deserializer = deserializer,
+            expectedRevision = null,
+        )
+    }
+
+    suspend fun <R> sendJsonBytes(
+        method: String,
+        path: String,
+        query: List<Pair<String, String>> = emptyList(),
+        bodyBytes: ByteArray? = null,
+        idempotent: Boolean? = null,
+        options: RequestOptions? = null,
+        deserializer: DeserializationStrategy<R>,
+        expectedRevision: Long? = null,
+    ): R {
         val extraHeaders = options?.headers
         val hasExtra = !extraHeaders.isNullOrEmpty()
         val requestHeaders = if (hasExtra) mergeHeaders(defaultHeaders, extraHeaders) else defaultHeaders
@@ -142,7 +184,6 @@ internal class TerraScaleTransport private constructor(
         val hasBookmarkHeader = if (hasExtra) hasHeader(requestHeaders, BOOKMARK_HEADER) else hasDefaultBookmark
         val scope = bookmarkScope(path)
         val inferredProject = isInferredProjectPath(path)
-        val bodyBytes = bodyText?.toByteArray(StandardCharsets.UTF_8)
         val isIdempotent = idempotent ?: (method == "GET" || method == "HEAD")
         val resolvedMaxAttempts = (options?.maxAttempts ?: maxAttempts).coerceAtLeast(1)
         val effectiveTimeoutMs = options?.timeoutMs ?: timeoutMs
@@ -151,7 +192,7 @@ internal class TerraScaleTransport private constructor(
         } else {
             null
         }
-        val startRevision = session.revision
+        val startRevision = expectedRevision ?: session.revision
 
         var edgeTokenFailed = false
         var refreshed = false

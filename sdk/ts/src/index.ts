@@ -37,7 +37,14 @@ export {
   type TenantTokenMinterOptions,
   type TenantTokenScope,
 } from './tenant-tokens.js';
-export { ProjectsClient, type CreateApiKeyOptions, type CreateDatabaseOptions, type ProjectSubscribeOptions } from './projects.js';
+export {
+  ProjectsClient,
+  type CreateApiKeyOptions,
+  type CreateDatabaseOptions,
+  type ProjectQueueMetricsOptions,
+  type ProjectQueuesOptions,
+  type ProjectSubscribeOptions,
+} from './projects.js';
 export { streamCursorPages, type CursorPage, type PageOptions } from './pagination.js';
 export { BillingClient } from './billing.js';
 export { DiscoveryClient } from './discovery.js';
@@ -317,15 +324,21 @@ export type * from './types-data.js';
 export type * from './types-tenancy.js';
 export {
   NativeQueueHandle,
+  type NativeQueueOptions,
   type QueueBrowseOptions,
   type QueueDeleteOptions,
   type QueueExtendOptions,
   type QueueListOptions,
   type QueueMessage,
+  type QueueMetricsOptions,
   type QueueReceiveOptions,
   type QueueRetryOptions,
   type QueueSendRequestOptions,
 } from './queue.js';
+export {
+  QUEUE_AUTO_BATCH_MAX_BYTES,
+  QUEUE_AUTO_BATCH_MAX_IN_FLIGHT,
+} from './queue-batcher.js';
 export { type QueueConsumeOptions, type QueueConsumeSummary, type QueueDecision, type QueueHandler } from './queue-consume.js';
 export {
   MAX_QUEUE_BATCH,
@@ -364,20 +377,34 @@ export type {
   ChannelServerOp,
   ChannelStats,
   PresenceMember,
+  ProjectQueueEntry,
+  ProjectQueueMetricsResponse,
+  ProjectQueueOther,
+  ProjectQueueSort,
+  ProjectQueuesResponse,
   QueueAckBatchResponse,
   QueueBatchMessage,
   QueueBatchSent,
   QueueConfiguration,
   QueueDeletedResponse,
   QueueDelivery,
+  QueueErrorGroup,
+  QueueErrorsResponse,
   QueueLeaseRef,
   QueueList,
   QueueMessageInfo,
   QueueMessagesResponse,
   QueueMessageState,
+  QueueMetricsCoverage,
+  QueueMetricsRange,
+  QueueMetricsResponse,
+  QueueMetricsSeriesPoint,
+  QueueMetricTotals,
   QueueMutation,
+  QueuePercentiles,
   QueuePurgeResponse,
   QueuePurgeState,
+  QueueRankingItem,
   QueueReceiveResponse,
   QueueReplayRequest,
   QueueReplayResponse,

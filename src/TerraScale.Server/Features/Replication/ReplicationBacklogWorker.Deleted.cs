@@ -33,7 +33,7 @@ public sealed partial class ReplicationBacklogWorker
             while (!stoppingToken.IsCancellationRequested)
             {
                 await RemoveDeletedAsync(stoppingToken);
-                await engine.WaitForOwnDatabaseDeleteAsync(stoppingToken);
+                await engine.WaitForPendingDatabaseDeletesAsync(stoppingToken);
             }
         }
         catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested)

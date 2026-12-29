@@ -13,6 +13,7 @@ pub struct Config {
     pub max_attempts: u64 = 3
     pub bookmark_ttl_ms: u64 = 10_000
     pub max_response_bytes: u64 = 33_554_432
+    pub auto_batch: bool = true
 }
 
 pub fn Config.new(credential: str) -> Config { Config { credential: credential.clone() } }
@@ -23,6 +24,8 @@ pub fn Config.with_timeout_ms(move c: Config, timeout_ms: u64) -> Config { Confi
 
 pub fn Config.with_max_attempts(move c: Config, max_attempts: u64) -> Config { Config { max_attempts, ..c } }
 
+pub fn Config.with_auto_batch(move c: Config, auto_batch: bool) -> Config { Config { auto_batch, ..c } }
+
 pub struct Call {
     priv method: http.Method
     priv path: str
@@ -31,6 +34,7 @@ pub struct Call {
     priv body: Option<str> = .None
     priv idempotent: bool = false
     priv timeout_ms: Option<u64> = .None
+    priv auto_batch: bool = false
 }
 
 pub struct Reply {
@@ -50,6 +54,7 @@ struct Session {
     priv marks: Map<str, Mark>
     priv affinity: str
     priv affinity_expires_s: i64
+    priv batcher: QueueBatcher
 }
 
 pub shareable service Api {
@@ -64,8 +69,9 @@ pub shareable service Api {
 pub layer Live(config: Config): Api needs { http.Client, std.sys.Clock, std.sys.Random } fails { Error } {
     let root: str = checked_root(config)?
     let store: std.sync.Shared<std.sync.Mutex<Session>> = new_session()
+    defer close_session(move store)
 
-    fn send(call: Call) -> Reply fails { Error } { send_call(config, root, store, call)? }
+    fn send(call: Call) -> Reply fails { Error } { send_batched(config, root, store, call)? }
 
     fn open_stream(call: Call) -> http.OpenedResponse fails { Error } { open_call(config, root, store, call)? }
 
@@ -81,7 +87,7 @@ pub layer Live(config: Config): Api needs { http.Client, std.sys.Clock, std.sys.
 }
 
 fn new_session() -> std.sync.Shared<std.sync.Mutex<Session>> {
-    std.sync.Shared.new_mutex(Session { marks: Map.new(), affinity: "", affinity_expires_s: 0 })
+    std.sync.Shared.new_mutex(Session { marks: Map.new(), affinity: "", affinity_expires_s: 0, batcher: new_queue_batcher() })
 }
 
 fn checked_root(config: Config) -> str fails { Error } {

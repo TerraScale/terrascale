@@ -12,19 +12,20 @@ public sealed partial class QueueService
     private readonly Lock _publishLock = new();
     private readonly Dictionary<(string Database, string Queue), PublishGroup> _tails = [];
 
-    private sealed class PublishGroup(SendQueueCommand first, int bytes, bool writing)
+    private sealed class PublishGroup(SendQueueCommand first, int bytes, bool allSimple, bool writing)
     {
         public TaskCompletionSource<QueueOutcome>? Completion;
         public List<QueueSend>? Combined;
         public int Count => Combined?.Count ?? first.Messages.Count;
         public int Bytes = bytes;
+        public bool AllSimple = allSimple;
         public bool Writing = writing;
         public CausalBookmark? Bookmark;
 
         public Task<QueueOutcome> WaitAsync() =>
             (Completion ??= new(TaskCreationOptions.RunContinuationsAsynchronously)).Task;
 
-        public void Append(SendQueueCommand send, int bytes)
+        public void Append(SendQueueCommand send, int bytes, bool simple)
         {
             if (Combined is null)
             {
@@ -33,25 +34,38 @@ public sealed partial class QueueService
             }
             Combined.AddRange(send.Messages);
             Bytes += bytes;
+            if (!simple) { AllSimple = false; }
         }
     }
 
-    private static bool CanCombine(SendQueueCommand send, out int bytes)
+    private static bool CanCombine(SendQueueCommand send, out int bytes, out bool allSimple)
     {
         bytes = 0;
+        allSimple = true;
         if (send.Messages is not { Count: > 0 and <= QueueEndpointSupport.MaxBatchMessages }) { return false; }
         for (var i = 0; i < send.Messages.Count; i++)
         {
             var message = send.Messages[i];
-            if (message is not { Group: null, DeduplicationId: null, DelayMs: null, DeliverAt: null }
-                || !message.HasBody) { return false; }
-            bytes += message.BodyUtf8Span().Length;
-            if (bytes > 256 * 1024) { return false; }
+            if (message is null || !message.HasBody || message.DeliverAt.HasValue) { return false; }
+            if (message.DelayMs is < 0 or > 7 * 86_400_000
+                || message.Group is { Length: 0 or > 128 }
+                || message.DeduplicationId is { Length: 0 or > 128 })
+            {
+                return false;
+            }
+            if (message.Group is not null || message.DeduplicationId is not null || message.DelayMs is > 0)
+            {
+                allSimple = false;
+            }
+            var msgBytes = message.BodyUtf8Span().Length;
+            if (msgBytes > 256 * 1024) { return false; }
+            bytes += msgBytes;
+            if (bytes > 1024 * 1024) { return false; }
         }
         return true;
     }
 
-    private async ValueTask<QueueOutcome> PublishAsync(string database, SendQueueCommand send, int bytes, CancellationToken ct)
+    private async ValueTask<QueueOutcome> PublishAsync(string database, SendQueueCommand send, int bytes, bool allSimple, CancellationToken ct)
     {
         ct.ThrowIfCancellationRequested();
         var key = (database, send.Queue);
@@ -66,14 +80,14 @@ public sealed partial class QueueService
             {
                 group = tail;
                 index = group.Count;
-                group.Append(send, bytes);
+                group.Append(send, bytes, allSimple);
                 pending = group.WaitAsync();
             }
             else
             {
                 pending = tail?.WaitAsync();
                 index = 0;
-                group = new PublishGroup(send, bytes, pending is null);
+                group = new PublishGroup(send, bytes, allSimple, pending is null);
                 _tails[key] = group;
             }
         }
@@ -105,7 +119,7 @@ public sealed partial class QueueService
                         try
                         {
                             if (group.Combined is not null) { group.Bookmark = _replication.CurrentCommitScope?.Resolve(database); }
-                            EndStatsMutationSent(statsToken, published, immediateOnly: true, minDueMs: _time.GetUtcNow().ToUnixTimeMilliseconds());
+                            EndStatsMutationSent(statsToken, added, immediateOnly: group.AllSimple, minDueMs: _time.GetUtcNow().ToUnixTimeMilliseconds());
                             statsDone = true;
                             if (added > 0) { NotifyLocal(database, send.Queue, added); }
                         }
