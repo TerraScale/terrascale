@@ -19,12 +19,15 @@ public sealed partial class NativeQueueClient
         {
             return MessagingNames.Invalid("Pass Delay or DeliverAt, not both.");
         }
-        if (options.DeduplicationId is { Length: 0 } || options.Group is { Length: 0 })
+        if (options.DeduplicationId is { Length: 0 or > 128 } || options.Group is { Length: 0 or > 128 })
         {
-            return MessagingNames.Invalid("DeduplicationId and Group must not be empty.");
+            return MessagingNames.Invalid("DeduplicationId and Group must be 1 to 128 characters.");
         }
         return null;
     }
+
+    internal static long CeilMs(TimeSpan value) =>
+        value.Ticks <= 0 ? 0 : value.Ticks / TimeSpan.TicksPerMillisecond + (value.Ticks % TimeSpan.TicksPerMillisecond > 0 ? 1 : 0);
 
     private static void WriteSendOptions(Utf8JsonWriter writer, QueueSendOptions? options)
     {
@@ -34,7 +37,7 @@ public sealed partial class NativeQueueClient
         }
         if (options.Delay is { } delay)
         {
-            writer.WriteNumber("delayMs"u8, (long)delay.TotalMilliseconds);
+            writer.WriteNumber("delayMs"u8, CeilMs(delay));
         }
         if (options.DeliverAt is { } deliverAt)
         {
@@ -92,7 +95,7 @@ public sealed partial class NativeQueueClient
     private static ApiFailure EmptyBodyFailure(HttpResponseMessage response, string message) =>
         new UnexpectedResponse((int)response.StatusCode, ApiErrorCodes.EmptyResponse, message, SdkTransport.RequestIdOf(response));
 
-    private static SendQueueMessageOutcome ParseSent(ReadOnlyMemory<byte> utf8, HttpResponseMessage response)
+    internal static SendQueueMessageOutcome ParseSent(ReadOnlyMemory<byte> utf8, HttpResponseMessage response)
     {
         var reader = new Utf8JsonReader(utf8.Span);
         if (!reader.Read() || reader.TokenType != JsonTokenType.StartObject)
@@ -126,7 +129,7 @@ public sealed partial class NativeQueueClient
         return id is null ? EmptyBodyFailure(response, "Missing id.") : new QueueSent(id, duplicate);
     }
 
-    private static SendQueueBatchOutcome ParseBatch(ReadOnlyMemory<byte> utf8, HttpResponseMessage response) =>
+    internal static SendQueueBatchOutcome ParseBatch(ReadOnlyMemory<byte> utf8, HttpResponseMessage response) =>
         JsonSerializer.Deserialize(utf8.Span, SdkWireJsonContext.Default.QueueBatchResponse) is { } value
             ? value
             : EmptyBodyFailure(response, "The response body was null.");
@@ -218,7 +221,7 @@ public sealed partial class NativeQueueClient
         return items;
     }
 
-    private static QueueMutationOutcome ParseMutation(ReadOnlyMemory<byte> utf8, HttpResponseMessage response)
+    internal static QueueMutationOutcome ParseMutation(ReadOnlyMemory<byte> utf8, HttpResponseMessage response)
     {
         var reader = new Utf8JsonReader(utf8.Span);
         if (!reader.Read() || reader.TokenType != JsonTokenType.StartObject)
@@ -248,7 +251,7 @@ public sealed partial class NativeQueueClient
         return id is null ? EmptyBodyFailure(response, "Missing id.") : new QueueMutation(id, expiresAt);
     }
 
-    private static QueueAckBatchOutcome ParseAckBatch(ReadOnlyMemory<byte> utf8, HttpResponseMessage response) =>
+    internal static QueueAckBatchOutcome ParseAckBatch(ReadOnlyMemory<byte> utf8, HttpResponseMessage response) =>
         JsonSerializer.Deserialize(utf8.Span, SdkWireJsonContext.Default.QueueAckBatchResponse) is { } value
             ? value
             : EmptyBodyFailure(response, "The response body was null.");

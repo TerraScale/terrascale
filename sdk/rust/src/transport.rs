@@ -50,6 +50,7 @@ struct Shared {
     api_key: Option<HeaderValue>,
     default_auth: Option<HeaderValue>,
     upgrade_client: OnceLock<reqwest::Client>,
+    queue_batchers: Arc<crate::queue_batch::QueueBatcherPool>,
 }
 
 impl std::fmt::Debug for Shared {
@@ -183,12 +184,37 @@ impl Transport {
                 api_key,
                 default_auth,
                 upgrade_client: OnceLock::new(),
+                queue_batchers: Arc::new(crate::queue_batch::QueueBatcherPool::new()),
             }),
             token: Arc::new(RwLock::new(token_slot(config.token.as_deref())?)),
             source: config.token_provider.map(|provider| Arc::new(TokenSource::new(provider))),
             bookmarks: BookmarkTracker::new(config.bookmark.as_deref()),
             read_tokens: ReadTokenCache::new(),
         })
+    }
+
+    pub(crate) fn queue_batchers(&self) -> &Arc<crate::queue_batch::QueueBatcherPool> {
+        &self.shared.queue_batchers
+    }
+
+    pub(crate) fn close(&self) {
+        self.shared.queue_batchers.close();
+    }
+
+    pub(crate) async fn queue_auth_hash(&self) -> SdkResult<[u8; 32]> {
+        let token = match self.token() {
+            Some(t) => Some(t),
+            None => match &self.source {
+                Some(source) => source.get().await?,
+                None => None,
+            },
+        };
+        let api_key = if token.is_none() {
+            self.shared.api_key.as_ref().or(self.shared.default_auth.as_ref()).map(HeaderValue::as_bytes)
+        } else {
+            None
+        };
+        Ok(crate::queue_batch::auth_hash_for(token.as_deref(), api_key, &self.shared.default_headers))
     }
 
     pub fn base_url(&self) -> &str {

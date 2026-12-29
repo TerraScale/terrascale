@@ -1,13 +1,15 @@
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
-use serde_json::value::RawValue;
 use serde_json::Value;
-use std::io::Write;
 use std::sync::Arc;
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, SystemTime};
 
 use crate::database::Database;
 use crate::error::{SdkError, SdkResult};
+pub(crate) use crate::queue_wire::{
+    ceil_millis, check_resource_name, encode_ack_bytes, encode_lease, encode_message, encode_receive,
+    visibility_seconds, write_ack_item, write_json_str, write_message_into,
+};
 use crate::transport::{Call, RequestOptions};
 
 pub const LEASE_LOST: &str = "lease_lost";
@@ -270,234 +272,24 @@ impl QueuePaths {
     }
 }
 
-pub(crate) fn check_resource_name(kind: &str, name: &str) -> SdkResult<()> {
-    if name.is_empty() || name.len() > MAX_RESOURCE_NAME_LENGTH {
-        return Err(SdkError::validation_error(format!("{kind} names must be 1 to {MAX_RESOURCE_NAME_LENGTH} characters.")));
-    }
-    let valid = name.bytes().all(|c| c.is_ascii_alphanumeric() || matches!(c, b'_' | b':' | b'-'));
-    if !valid {
-        return Err(SdkError::validation_error(format!(
-            "{kind} name {name:?} may only contain letters, digits, '_', ':' and '-'."
-        )));
-    }
-    Ok(())
-}
-
-fn ceil_millis(duration: Duration) -> u64 {
-    let millis = duration.as_millis();
-    let rounded = if duration.subsec_nanos().is_multiple_of(1_000_000) { millis } else { millis.saturating_add(1) };
-    u64::try_from(rounded).unwrap_or(u64::MAX)
-}
-
-pub(crate) fn visibility_seconds(duration: Duration) -> SdkResult<u64> {
-    if duration < Duration::from_secs(1) || duration > MAX_QUEUE_VISIBILITY {
-        return Err(SdkError::validation_error("Visibility must be between 1s and 1h."));
-    }
-    let seconds = duration.as_secs();
-    Ok(if duration.subsec_nanos() == 0 { seconds } else { seconds.saturating_add(1) })
-}
-
-fn civil_from_days(days: i64) -> (i64, u32, u32) {
-    let z = days + 719_468;
-    let era = z.div_euclid(146_097);
-    let doe = z.rem_euclid(146_097);
-    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
-    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
-    let mp = (5 * doy + 2) / 153;
-    let day = doy - (153 * mp + 2) / 5 + 1;
-    let month = if mp < 10 { mp + 3 } else { mp - 9 };
-    let year = yoe + era * 400 + i64::from(month <= 2);
-    (year, u32::try_from(month).unwrap_or(1), u32::try_from(day).unwrap_or(1))
-}
-
-fn format_iso_millis(total: i64) -> String {
-    let days = total.div_euclid(86_400_000);
-    let rest = total.rem_euclid(86_400_000);
-    let (year, month, day) = civil_from_days(days);
-    let hours = rest / 3_600_000;
-    let minutes = rest / 60_000 % 60;
-    let seconds = rest / 1000 % 60;
-    let ms = rest % 1000;
-    format!("{year:04}-{month:02}-{day:02}T{hours:02}:{minutes:02}:{seconds:02}.{ms:03}Z")
-}
-
-#[derive(Debug, Clone, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub(crate) struct SendWire {
-    body: Box<RawValue>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    delay_ms: Option<u64>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    deliver_at: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    deduplication_id: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    group: Option<String>,
-}
-
-pub(crate) fn encode_message<B: Serialize + ?Sized>(body: &B, options: &SendOptions) -> SdkResult<SendWire> {
-    let raw = serde_json::value::to_raw_value(body)
-        .map_err(|e| SdkError::invalid_document(format!("Queue message body could not be encoded as JSON: {e}")))?;
-    if raw.get().len() > MAX_QUEUE_BODY_BYTES {
-        return Err(SdkError::validation_error("Queue message bodies must be at most 256 KiB."));
-    }
-    if let Some(d) = options.delay {
-        if d > MAX_QUEUE_DELAY {
-            return Err(SdkError::validation_error("Queue message delay must be between 0 and 7 days."));
-        }
-    }
-    let delay = options.delay.filter(|delay| !delay.is_zero());
-    if delay.is_some() && options.deliver_at.is_some() {
-        return Err(SdkError::validation_error("Set either a delay or deliverAt, not both."));
-    }
-    let deliver_at = match options.deliver_at {
-        None => None,
-        Some(at) => {
-            let millis = at
-                .duration_since(UNIX_EPOCH)
-                .map_err(|_| SdkError::validation_error("deliverAt must not be before 1970."))?
-                .as_millis();
-            let millis = i64::try_from(millis)
-                .ok()
-                .filter(|&ms| ms <= 253_402_300_799_999)
-                .ok_or_else(|| SdkError::validation_error("deliverAt must be before year 10000."))?;
-            Some(format_iso_millis(millis))
-        }
-    };
-    Ok(SendWire {
-        body: raw,
-        delay_ms: delay.map(ceil_millis),
-        deliver_at,
-        deduplication_id: options.deduplication_id.clone().filter(|v| !v.is_empty()),
-        group: options.group.clone().filter(|v| !v.is_empty()),
-    })
-}
-
-fn write_json_str(out: &mut Vec<u8>, value: &str) {
-    if serde_json::to_writer(&mut *out, value).is_err() {
-        out.extend_from_slice(b"\"\"");
-    }
-}
-
-fn push_u64(out: &mut Vec<u8>, value: u64) {
-    let _ = write!(out, "{value}");
-}
-
-fn write_message_into<B: Serialize + ?Sized>(out: &mut Vec<u8>, body: &B, options: &SendOptions) -> SdkResult<()> {
-    if let Some(d) = options.delay {
-        if d > MAX_QUEUE_DELAY {
-            return Err(SdkError::validation_error("Queue message delay must be between 0 and 7 days."));
-        }
-    }
-    let delay = options.delay.filter(|delay| !delay.is_zero());
-    if delay.is_some() && options.deliver_at.is_some() {
-        return Err(SdkError::validation_error("Set either a delay or deliverAt, not both."));
-    }
-    let deliver_at = match options.deliver_at {
-        None => None,
-        Some(at) => {
-            let millis = at
-                .duration_since(UNIX_EPOCH)
-                .map_err(|_| SdkError::validation_error("deliverAt must not be before 1970."))?
-                .as_millis();
-            let millis = i64::try_from(millis)
-                .ok()
-                .filter(|&ms| ms <= 253_402_300_799_999)
-                .ok_or_else(|| SdkError::validation_error("deliverAt must be before year 10000."))?;
-            Some(format_iso_millis(millis))
-        }
-    };
-    out.extend_from_slice(br#"{"body":"#);
-    let body_start = out.len();
-    serde_json::to_writer(&mut *out, body)
-        .map_err(|e| SdkError::invalid_document(format!("Queue message body could not be encoded as JSON: {e}")))?;
-    if out.len().saturating_sub(body_start) > MAX_QUEUE_BODY_BYTES {
-        return Err(SdkError::validation_error("Queue message bodies must be at most 256 KiB."));
-    }
-    if let Some(d) = delay {
-        out.extend_from_slice(br#","delayMs":"#);
-        push_u64(out, ceil_millis(d));
-    }
-    if let Some(at) = deliver_at {
-        out.extend_from_slice(br#","deliverAt":"#);
-        write_json_str(out, &at);
-    }
-    if let Some(dedup) = options.deduplication_id.as_deref().filter(|v| !v.is_empty()) {
-        out.extend_from_slice(br#","deduplicationId":"#);
-        write_json_str(out, dedup);
-    }
-    if let Some(group) = options.group.as_deref().filter(|v| !v.is_empty()) {
-        out.extend_from_slice(br#","group":"#);
-        write_json_str(out, group);
-    }
-    out.push(b'}');
-    Ok(())
-}
-
-fn encode_receive(limit: Option<u32>, wait: Duration, visibility_seconds: Option<u64>) -> Vec<u8> {
-    let mut out = Vec::with_capacity(64);
-    out.push(b'{');
-    let mut wrote = false;
-    if let Some(limit) = limit {
-        out.extend_from_slice(br#""limit":"#);
-        push_u64(&mut out, u64::from(limit));
-        wrote = true;
-    }
-    if !wait.is_zero() {
-        if wrote {
-            out.push(b',');
-        }
-        out.extend_from_slice(br#""waitMs":"#);
-        push_u64(&mut out, ceil_millis(wait));
-        wrote = true;
-    }
-    if let Some(vis) = visibility_seconds {
-        if wrote {
-            out.push(b',');
-        }
-        out.extend_from_slice(br#""visibilitySeconds":"#);
-        push_u64(&mut out, vis);
-    }
-    out.push(b'}');
-    out
-}
-
-fn encode_lease(id: &str, lease: &str, delay_ms: Option<u64>, visibility_seconds: Option<u64>, error: Option<&str>) -> Vec<u8> {
-    let cap = id.len() + lease.len() + error.map_or(0, str::len) + 64;
-    let mut out = Vec::with_capacity(cap);
-    out.extend_from_slice(br#"{"id":"#);
-    write_json_str(&mut out, id);
-    out.extend_from_slice(br#","lease":"#);
-    write_json_str(&mut out, lease);
-    if let Some(ms) = delay_ms {
-        out.extend_from_slice(br#","delayMs":"#);
-        push_u64(&mut out, ms);
-    }
-    if let Some(vis) = visibility_seconds {
-        out.extend_from_slice(br#","visibilitySeconds":"#);
-        push_u64(&mut out, vis);
-    }
-    if let Some(err) = error {
-        out.extend_from_slice(br#","error":"#);
-        write_json_str(&mut out, err);
-    }
-    out.push(b'}');
-    out
-}
-
 #[derive(Debug, Clone)]
 pub struct Queue {
     database: Database,
     name: String,
     paths: Option<Arc<QueuePaths>>,
     error: Option<SdkError>,
+    auto_batch: bool,
 }
 
 impl Database {
     pub fn queue(&self, name: &str) -> Queue {
+        self.queue_with_auto_batch(name, true)
+    }
+
+    pub fn queue_with_auto_batch(&self, name: &str, auto_batch: bool) -> Queue {
         let error = check_resource_name("Queue", name).err();
         let paths = if error.is_none() { QueuePaths::build(self, name).map(Arc::new) } else { None };
-        Queue { database: self.clone(), name: name.to_owned(), paths, error }
+        Queue { database: self.clone(), name: name.to_owned(), paths, error, auto_batch }
     }
 
     pub async fn list_queues(&self, list: Option<&QueueListOptions>, options: Option<&RequestOptions>) -> SdkResult<QueueListPage> {
@@ -524,6 +316,24 @@ impl Queue {
 
     pub fn database(&self) -> &Database {
         &self.database
+    }
+
+    pub fn auto_batch(&self) -> bool {
+        self.auto_batch
+    }
+
+    pub fn with_auto_batch(&self, enabled: bool) -> Self {
+        Self {
+            database: self.database.clone(),
+            name: self.name.clone(),
+            paths: self.paths.clone(),
+            error: self.error.clone(),
+            auto_batch: enabled,
+        }
+    }
+
+    pub(crate) fn action_path(&self, action: &str) -> SdkResult<String> {
+        self.path(action)
     }
 
     fn base_path(&self) -> SdkResult<String> {
@@ -584,10 +394,23 @@ impl Queue {
     }
 
     pub async fn send<B: Serialize + ?Sized>(&self, body: &B, send: Option<&SendOptions>, options: Option<&RequestOptions>) -> SdkResult<SentMessage> {
+        let base_path = self.base_path()?;
         let path = self.path("send")?;
         let mut encoded = Vec::with_capacity(288);
         let default_opts = SendOptions::default();
-        write_message_into(&mut encoded, body, send.unwrap_or(&default_opts))?;
+        let send_opts = send.unwrap_or(&default_opts);
+        write_message_into(&mut encoded, body, send_opts)?;
+        if self.auto_batch && options.is_none() {
+            let batch_path = self.path("batch")?;
+            let auth_hash = self.database.transport().queue_auth_hash().await?;
+            let retryable = send_opts.deduplication_id.is_some();
+            return self
+                .database
+                .transport()
+                .queue_batchers()
+                .enqueue_send(self.database.transport(), &base_path, &path, &batch_path, auth_hash, retryable, encoded)
+                .await;
+        }
         self.database.transport().json(Call::post(path, options).json_bytes(encoded)).await
     }
 
@@ -631,6 +454,29 @@ impl Queue {
     }
 
     pub async fn ack(&self, id: &str, lease: &str, options: Option<&RequestOptions>) -> SdkResult<LeaseResult> {
+        if self.auto_batch && options.is_none() {
+            let base_path = self.base_path()?;
+            let ack_path = self.path("ack")?;
+            let ack_batch_path = self.path("ack/batch")?;
+            if id.is_empty() || lease.is_empty() {
+                return Err(SdkError::validation_error("Message id and lease are required."));
+            }
+            let auth_hash = self.database.transport().queue_auth_hash().await?;
+            return self
+                .database
+                .transport()
+                .queue_batchers()
+                .enqueue_ack(
+                    self.database.transport(),
+                    &base_path,
+                    &ack_path,
+                    &ack_batch_path,
+                    auth_hash,
+                    id.to_owned(),
+                    lease.to_owned(),
+                )
+                .await;
+        }
         self.lease("ack", id, lease, None, None, None, options).await
     }
 
@@ -661,6 +507,11 @@ impl Queue {
     }
 
     pub async fn retry(&self, id: &str, lease: &str, retry: Option<&RetryOptions>, options: Option<&RequestOptions>) -> SdkResult<LeaseResult> {
+        if let Some(d) = retry.and_then(|r| r.delay) {
+            if d > MAX_QUEUE_DELAY {
+                return Err(SdkError::validation_error("Retry delay must be between 0 and 7 days."));
+            }
+        }
         let delay_ms = retry.and_then(|r| r.delay).filter(|d| !d.is_zero()).map(ceil_millis);
         let error = retry.and_then(|r| r.error.as_deref());
         self.lease("retry", id, lease, delay_ms, None, error, options).await
@@ -715,6 +566,9 @@ impl Queue {
             ReplayRequest::Ids(ids) => {
                 if ids.is_empty() || ids.len() > MAX_QUEUE_REPLAY_IDS {
                     return Err(SdkError::validation_error(format!("ids must contain 1 to {MAX_QUEUE_REPLAY_IDS} message IDs.")));
+                }
+                if ids.iter().any(String::is_empty) {
+                    return Err(SdkError::validation_error("Message ids must not be empty."));
                 }
                 serde_json::json!({ "ids": ids })
             }

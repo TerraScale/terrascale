@@ -165,6 +165,8 @@ internal sealed class SdkHttpLease(HttpClient httpClient, bool ownsHttpClient) :
 
     public HttpClient HttpClient { get; } = httpClient;
 
+    public QueueBatcherPool QueueBatchers { get; } = new();
+
     public SdkHttpLease Acquire()
     {
         var current = Volatile.Read(ref _references);
@@ -182,9 +184,13 @@ internal sealed class SdkHttpLease(HttpClient httpClient, bool ownsHttpClient) :
 
     public void Dispose()
     {
-        if (Interlocked.Decrement(ref _references) == 0 && ownsHttpClient)
+        if (Interlocked.Decrement(ref _references) == 0)
         {
-            HttpClient.Dispose();
+            QueueBatchers.Close();
+            if (ownsHttpClient)
+            {
+                HttpClient.Dispose();
+            }
         }
     }
 }
@@ -207,8 +213,11 @@ internal sealed class SdkSession(
     }
 
     private string? _token = token;
+    private string _credentialKey = QueueBatcherPool.ComputeCredentialKey(token, headers);
     private CachedBearer? _cachedBearer = token is { Length: > 0 } ? new CachedBearer(token, new AuthenticationHeaderValue("Bearer", token)) : null;
     private CachedBearer? _cachedAltBearer;
+
+    public string CredentialKey => Volatile.Read(ref _credentialKey);
 
     public string? Token
     {
@@ -216,6 +225,7 @@ internal sealed class SdkSession(
         set
         {
             Volatile.Write(ref _token, value);
+            Volatile.Write(ref _credentialKey, QueueBatcherPool.ComputeCredentialKey(value, Headers));
             Volatile.Write(ref _cachedBearer, value is { Length: > 0 } ? new CachedBearer(value, new AuthenticationHeaderValue("Bearer", value)) : null);
             ReadTokens.Clear();
         }

@@ -39,7 +39,9 @@ internal sealed partial class SdkTransport(
     SdkPolicy policy,
     JsonSerializerOptions? userJsonOptions = null,
     Uri? filesBaseAddress = null,
-    RegionHintCache? regionHints = null)
+    RegionHintCache? regionHints = null,
+    QueueBatcherPool? queueBatchers = null,
+    bool autoBatch = true)
 {
     public const string JsonMediaType = "application/json";
 
@@ -61,13 +63,17 @@ internal sealed partial class SdkTransport(
 
     public SdkPolicy Policy => policy;
 
-    public SdkTransport WithSession(SdkSession next) => new(httpClient, baseAddress, next, timeProvider, policy, userJsonOptions, _filesBaseAddress, regionHints);
+    public QueueBatcherPool? QueueBatchers => queueBatchers;
 
-    public SdkTransport WithPolicy(SdkPolicy next) => new(httpClient, baseAddress, session, timeProvider, next, userJsonOptions, _filesBaseAddress, regionHints);
+    public bool AutoBatch => autoBatch;
+
+    public SdkTransport WithSession(SdkSession next) => new(httpClient, baseAddress, next, timeProvider, policy, userJsonOptions, _filesBaseAddress, regionHints, queueBatchers, autoBatch);
+
+    public SdkTransport WithPolicy(SdkPolicy next) => new(httpClient, baseAddress, session, timeProvider, next, userJsonOptions, _filesBaseAddress, regionHints, queueBatchers, autoBatch);
 
     public SdkTransport ForFiles() => ReferenceEquals(_filesBaseAddress, baseAddress) && regionHints is null
         ? this
-        : new(httpClient, _filesBaseAddress, session, timeProvider, policy, userJsonOptions, _filesBaseAddress, regionHints: null);
+        : new(httpClient, _filesBaseAddress, session, timeProvider, policy, userJsonOptions, _filesBaseAddress, regionHints: null, queueBatchers, autoBatch);
 
     public static HttpContent Json<T>(T value, JsonTypeInfo<T> typeInfo) => Json(value, typeInfo, null);
 

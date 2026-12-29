@@ -24,7 +24,7 @@ use crate::queue::{
 pub const DEFAULT_CONSUME_BATCH: u32 = 10;
 pub const DEFAULT_CONSUME_WAIT: Duration = Duration::from_secs(20);
 pub const HANDLER_FAILED: &str = "handler_failed";
-const ACK_COALESCE_DELAY: Duration = Duration::from_millis(1);
+const MAX_ACK_IN_FLIGHT: usize = 4;
 
 pub type ConsumeErrorHook = Arc<dyn Fn(&SdkError) + Send + Sync>;
 pub type RetryDelayHook = Arc<dyn Fn(&QueueDelivery<Value>, &SdkError) -> Option<Duration> + Send + Sync>;
@@ -63,7 +63,8 @@ struct Settings {
 
 impl Settings {
     fn new(options: ConsumeOptions) -> SdkResult<Self> {
-        let batch = options.batch.unwrap_or(DEFAULT_CONSUME_BATCH);
+        let concurrency = options.concurrency.filter(|c| *c > 0).unwrap_or_else(|| options.batch.unwrap_or(DEFAULT_CONSUME_BATCH) as usize);
+        let batch = options.batch.unwrap_or_else(|| u32::try_from(concurrency.clamp(1, MAX_QUEUE_RECEIVE_LIMIT as usize)).unwrap_or(DEFAULT_CONSUME_BATCH));
         if !(1..=MAX_QUEUE_RECEIVE_LIMIT).contains(&batch) {
             return Err(SdkError::validation_error(format!("batch must be between 1 and {MAX_QUEUE_RECEIVE_LIMIT}.")));
         }
@@ -74,7 +75,6 @@ impl Settings {
         if let Some(visibility) = options.visibility {
             visibility_seconds(visibility)?;
         }
-        let concurrency = options.concurrency.filter(|c| *c > 0).unwrap_or(batch as usize);
         Ok(Self { batch, concurrency, wait, visibility: options.visibility, options })
     }
 
@@ -212,11 +212,20 @@ impl LeaseTracker {
                 }
             }
             if !due.is_empty() {
+                let mut futs = FuturesUnordered::new();
                 for (key, id, lease) in due.drain(..) {
+                    let q = queue.clone();
+                    let vis = self.visibility;
+                    futs.push(async move {
+                        let res = q.extend(&id, &lease, Some(vis), None).await;
+                        (key, res)
+                    });
+                }
+                while let Some((key, res)) = futs.next().await {
                     if self.stop.load(Ordering::Acquire) {
                         return;
                     }
-                    match queue.extend(&id, &lease, Some(self.visibility), None).await {
+                    match res {
                         Ok(_) => {
                             let mut guard = self.entries.lock().unwrap_or_else(PoisonError::into_inner);
                             if let Some(entry) = guard.get_mut(&key) {
@@ -268,14 +277,39 @@ fn done_one(pending: &AtomicI64, wake_recv: &Notify) {
 async fn run_acker(
     queue: Queue,
     mut ack_rx: mpsc::Receiver<AckMessage>,
-    pending: Arc<AtomicI64>,
-    concurrency: usize,
+    _pending: Arc<AtomicI64>,
+    _concurrency: usize,
     on_error: Option<ConsumeErrorHook>,
 ) {
-    let mut batch: Vec<AckMessage> = Vec::with_capacity(MAX_QUEUE_BATCH_MESSAGES);
-    while let Some(first) = ack_rx.recv().await {
+    let mut in_flight = FuturesUnordered::new();
+    let mut closed = false;
+    while !closed || !in_flight.is_empty() {
+        let first = if in_flight.is_empty() {
+            match ack_rx.recv().await {
+                Some(msg) => Some(msg),
+                None => {
+                    closed = true;
+                    None
+                }
+            }
+        } else if closed || in_flight.len() >= MAX_ACK_IN_FLIGHT {
+            let _ = in_flight.next().await;
+            None
+        } else {
+            match select(pin!(ack_rx.recv()), pin!(in_flight.next())).await {
+                Either::Left((Some(msg), _)) => Some(msg),
+                Either::Left((None, _)) => {
+                    closed = true;
+                    None
+                }
+                Either::Right((_, _)) => None,
+            }
+        };
+        let Some(first) = first else {
+            continue;
+        };
+        let mut batch = Vec::with_capacity(MAX_QUEUE_BATCH_MESSAGES);
         batch.push(first);
-        let mut closed = false;
         while batch.len() < MAX_QUEUE_BATCH_MESSAGES {
             match ack_rx.try_recv() {
                 Ok(next) => batch.push(next),
@@ -286,32 +320,11 @@ async fn run_acker(
                 }
             }
         }
-        if !closed && batch.len() < MAX_QUEUE_BATCH_MESSAGES && concurrency > 1 && pending.load(Ordering::Acquire) > 0 {
-            let mut sleep = pin!(tokio::time::sleep(ACK_COALESCE_DELAY));
-            while batch.len() < MAX_QUEUE_BATCH_MESSAGES {
-                let recv = pin!(ack_rx.recv());
-                match select(recv, sleep.as_mut()).await {
-                    Either::Left((Some(msg), _)) => {
-                        batch.push(msg);
-                        if pending.load(Ordering::Acquire) == 0 {
-                            break;
-                        }
-                    }
-                    Either::Left((None, _)) => {
-                        closed = true;
-                        break;
-                    }
-                    Either::Right((_, _)) => break,
-                }
-            }
-        }
-        flush_acks(&queue, &mut batch, on_error.as_ref()).await;
-        if closed {
-            break;
-        }
-    }
-    if !batch.is_empty() {
-        flush_acks(&queue, &mut batch, on_error.as_ref()).await;
+        let q = queue.clone();
+        let err_hook = on_error.clone();
+        in_flight.push(async move {
+            flush_acks(&q, &mut batch, err_hook.as_ref()).await;
+        });
     }
 }
 
@@ -329,6 +342,12 @@ async fn flush_acks(queue: &Queue, batch: &mut Vec<AckMessage>, on_error: Option
         Err(error) => report_hook(on_error, &error),
     }
     batch.clear();
+}
+
+fn is_transient_receive_error(error: &SdkError) -> bool {
+    error.is_retryable()
+        || matches!(error.status, Some(502..=504))
+        || matches!(error.kind, ErrorKind::Network | ErrorKind::Timeout)
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -364,7 +383,7 @@ async fn run_receiver(
                 failures = 0;
                 deliveries
             }
-            Err(error) if error.is_retryable() => {
+            Err(error) if is_transient_receive_error(&error) => {
                 settings.report(&error);
                 failures = failures.saturating_add(1);
                 let delay = backoff(failures, &error);

@@ -56,6 +56,10 @@ impl Projects {
         Self { transport }
     }
 
+    pub(crate) fn transport_ref(&self) -> &Transport {
+        &self.transport
+    }
+
     pub fn transfers(&self) -> ProjectTransfers {
         ProjectTransfers::new(self.transport.clone())
     }
