@@ -1,0 +1,215 @@
+@using TerraScale.Dashboard.Pages.Queues.Models
+
+@if (Model.CanAdminister)
+{
+    var selectedDb = Model.Query.Database.Length > 0 ? Model.Query.Database : Model.Databases.FirstOrDefault()?.Name ?? string.Empty;
+    var selectedQueue = Model.Query.Queue;
+
+    <SlideOverForm Id="@QueuesRoutes.SendSlideOverId"
+                   FormId="@QueuesRoutes.SendFormId"
+                   Title="Send message"
+                   Description="Enqueue a JSON message into a queue. Sending to a new name creates the queue with 5 attempts and a 30 s lease."
+                   Action="@Model.ActionUrl("send")"
+                   Size="DialogSize.Panel"
+                   SubmitLabel="Send message"
+                   BusyLabel="Sending…"
+                   SubmitExpression="@ConsoleActions.Submit(Model.ActionUrl("send"))">
+        <FormField Label="Database" For="queue-send-db" Hint="Database that owns this queue.">
+            <select class="ts-select select mono" id="queue-send-db" name="db" required>
+                @foreach (var db in Model.Databases)
+                {
+                    <option value="@db.Name" selected="@(string.Equals(db.Name, selectedDb, StringComparison.Ordinal))">@db.Name</option>
+                }
+            </select>
+        </FormField>
+        <FormField Label="Queue name" For="queue-send-name" Hint="Letters, digits, underscores, colons, or hyphens (up to 96 characters).">
+            <input class="ts-input input mono"
+                   id="queue-send-name"
+                   name="queue"
+                   required
+                   maxlength="96"
+                   pattern="[A-Za-z0-9_:\-]{1,96}"
+                   value="@selectedQueue"
+                   placeholder="emails"
+                   autocomplete="off"
+                   spellcheck="false" />
+        </FormField>
+        <JsonCodeEditor Name="body"
+                        Id="queue-send-body"
+                        Label="Message body (JSON)"
+                        Rows="6"
+                        Value="@DefaultBody"
+                        Hint="Any JSON value up to 64 KiB." />
+        <div class="ts-db-publish-grid">
+            <FormField Label="Delay (seconds)" For="queue-send-delay" Hint="0 to 86,400 seconds before ready.">
+                <input class="ts-input input tabular-nums" id="queue-send-delay" name="delaySeconds" type="number" min="0" max="86400" step="1" value="0" />
+            </FormField>
+            <FormField Label="Group (optional)" For="queue-send-group" Hint="Messages in one group deliver in order.">
+                <input class="ts-input input mono" id="queue-send-group" name="group" maxlength="@QueueText.MaxKeyLength" placeholder="user:ada" autocomplete="off" spellcheck="false" />
+            </FormField>
+        </div>
+        <FormField Label="Deduplication ID (optional)" For="queue-send-dedup" Hint="Optional idempotency key up to 128 characters.">
+            <input class="ts-input input mono" id="queue-send-dedup" name="deduplicationId" maxlength="@QueueText.MaxKeyLength" placeholder="welcome:ada" autocomplete="off" spellcheck="false" />
+        </FormField>
+    </SlideOverForm>
+
+    <SlideOverForm Id="@QueuesRoutes.NewSlideOverId"
+                   FormId="@QueuesRoutes.NewFormId"
+                   Title="New queue"
+                   Description="Create a queue or update its delivery settings. Changes apply to future deliveries."
+                   Action="@Model.ActionUrl("configure")"
+                   Size="DialogSize.Compact"
+                   SubmitLabel="Save queue"
+                   BusyLabel="Saving…"
+                   SubmitExpression="@ConsoleActions.Submit(Model.ActionUrl("configure"))">
+        <FormField Label="Database" For="queue-new-db" Hint="Database that owns this queue.">
+            <select class="ts-select select mono" id="queue-new-db" name="db" required>
+                @foreach (var db in Model.Databases)
+                {
+                    <option value="@db.Name" selected="@(string.Equals(db.Name, selectedDb, StringComparison.Ordinal))">@db.Name</option>
+                }
+            </select>
+        </FormField>
+        <FormField Label="Queue name" For="queue-new-name" Hint="Letters, digits, underscores, colons, or hyphens.">
+            <input class="ts-input input mono" id="queue-new-name" name="queue" required maxlength="96" pattern="[A-Za-z0-9_:\-]{1,96}" placeholder="emails" autocomplete="off" spellcheck="false" />
+        </FormField>
+        <FormField Label="Max attempts" For="queue-new-attempts" Hint="Deliveries before a message moves to dead letters (1 to 100).">
+            <input class="ts-input input tabular-nums" id="queue-new-attempts" name="maxAttempts" type="number" min="1" max="100" step="1" required value="@QueueText.DefaultMaxAttempts" />
+        </FormField>
+        <FormField Label="Visibility timeout (seconds)" For="queue-new-visibility" Hint="Lease duration before another consumer can take it (1 to 3,600).">
+            <input class="ts-input input tabular-nums" id="queue-new-visibility" name="visibilitySeconds" type="number" min="1" max="3600" step="1" required value="@QueueText.DefaultVisibilitySeconds" />
+        </FormField>
+    </SlideOverForm>
+
+    <dialog class="ts-dialog ts-dialog-compact ts-modal confirm-dialog"
+            tabindex="-1"
+            data-preserve-attr="open"
+            id="@QueuesRoutes.ReplayAllModalId"
+            role="alertdialog"
+            aria-modal="true"
+            aria-labelledby="@($"{QueuesRoutes.ReplayAllModalId}-title")"
+            data-dialog>
+        <div class="ts-dialog-frame">
+            <DialogHeader TitleId="@($"{QueuesRoutes.ReplayAllModalId}-title")"
+                          Title="Replay all dead letters?"
+                          Icon="RefreshCw"
+                          CloseAttribute="data-modal-close"
+                          HeaderClass="ts-dialog-header ts-modal-head" />
+            <form class="ts-dialog-form" method="post" action="@Model.ActionUrl("replay-all")" data-on:submit__prevent="@ConsoleActions.Submit(Model.ActionUrl("replay-all"))">
+                <div class="ts-dialog-body ts-modal-body" data-dialog-body>
+                    <input type="hidden" name="db" id="queue-replay-all-db" value="@selectedDb" />
+                    <input type="hidden" name="queue" id="queue-replay-all-queue" value="@selectedQueue" />
+                    <p class="ts-dialog-target">
+                        <span class="ts-dialog-target-kind">Queue</span>
+                        <strong class="ts-dialog-target-name mono" id="queue-replay-all-target">@selectedQueue</strong>
+                    </p>
+                    <p class="confirm-message" id="queue-replay-all-msg"></p>
+                </div>
+                <div class="ts-dialog-footer ts-modal-footer confirm-actions">
+                    <div class="ts-dialog-actions">
+                        <button type="button" class="ts-btn ts-btn-ghost btn btn-ghost" data-modal-close>Cancel</button>
+                        <button type="submit" class="ts-btn ts-btn-primary btn btn-primary">Replay all</button>
+                    </div>
+                </div>
+            </form>
+        </div>
+    </dialog>
+
+    <dialog class="ts-dialog ts-dialog-compact ts-modal confirm-dialog confirm-dialog-danger"
+            tabindex="-1"
+            data-preserve-attr="open"
+            id="@QueuesRoutes.PurgeModalId"
+            role="alertdialog"
+            aria-modal="true"
+            aria-labelledby="@($"{QueuesRoutes.PurgeModalId}-title")"
+            data-dialog>
+        <div class="ts-dialog-frame">
+            <DialogHeader TitleId="@($"{QueuesRoutes.PurgeModalId}-title")"
+                          Title="Purge messages?"
+                          Icon="AlertTriangle"
+                          Danger="true"
+                          CloseAttribute="data-modal-close"
+                          HeaderClass="ts-dialog-header ts-modal-head" />
+            <form class="ts-dialog-form" method="post" action="@Model.ActionUrl("purge")" data-on:submit__prevent="@ConsoleActions.Submit(Model.ActionUrl("purge"))">
+                <div class="ts-dialog-body ts-modal-body" data-dialog-body>
+                    <input type="hidden" name="db" id="queue-purge-db" value="@selectedDb" />
+                    <input type="hidden" name="queue" id="queue-purge-queue" value="@selectedQueue" />
+                    <input type="hidden" name="state" id="queue-purge-state" value="dead" />
+                    <input type="hidden" id="queue-purge-expected" value="@selectedQueue" />
+                    <p class="ts-dialog-target">
+                        <span class="ts-dialog-target-kind">Queue</span>
+                        <strong class="ts-dialog-target-name mono" id="queue-purge-target">@selectedQueue</strong>
+                    </p>
+                    <p class="confirm-message" id="queue-purge-msg"></p>
+                    <div class="ts-field ts-dialog-confirm-field">
+                        <label class="ts-label" for="queue-purge-confirm-input">Type <code class="mono" id="queue-purge-code">@selectedQueue</code> to confirm</label>
+                        <input class="ts-input input mono" type="text" id="queue-purge-confirm-input" name="@DashboardConfirm.NameField" autocomplete="off" spellcheck="false" autocapitalize="off" placeholder="Type the name" />
+                    </div>
+                </div>
+                <div class="ts-dialog-footer ts-modal-footer confirm-actions">
+                    <p class="ts-dialog-hint" id="queue-purge-hint"></p>
+                    <div class="ts-dialog-actions">
+                        <button type="button" class="ts-btn ts-btn-ghost btn btn-ghost" data-modal-close>Cancel</button>
+                        <button type="submit" class="ts-btn ts-btn-danger btn btn-danger" id="queue-purge-submit" disabled>Purge messages</button>
+                    </div>
+                </div>
+            </form>
+        </div>
+    </dialog>
+
+    <dialog class="ts-dialog ts-dialog-compact ts-modal confirm-dialog confirm-dialog-danger"
+            tabindex="-1"
+            data-preserve-attr="open"
+            id="@QueuesRoutes.DeleteModalId"
+            role="alertdialog"
+            aria-modal="true"
+            aria-labelledby="@($"{QueuesRoutes.DeleteModalId}-title")"
+            data-dialog>
+        <div class="ts-dialog-frame">
+            <DialogHeader TitleId="@($"{QueuesRoutes.DeleteModalId}-title")"
+                          Title="Delete this queue?"
+                          Icon="AlertTriangle"
+                          Danger="true"
+                          CloseAttribute="data-modal-close"
+                          HeaderClass="ts-dialog-header ts-modal-head" />
+            <form class="ts-dialog-form" method="post" action="@Model.ActionUrl("delete")" data-on:submit__prevent="@ConsoleActions.Submit(Model.ActionUrl("delete"))">
+                <div class="ts-dialog-body ts-modal-body" data-dialog-body>
+                    <input type="hidden" name="db" id="queue-delete-db" value="@selectedDb" />
+                    <input type="hidden" name="queue" id="queue-delete-queue" value="@selectedQueue" />
+                    <input type="hidden" id="queue-delete-expected" value="@selectedQueue" />
+                    <input type="hidden" id="queue-delete-total" value="0" />
+                    <p class="ts-dialog-target">
+                        <span class="ts-dialog-target-kind">Queue</span>
+                        <strong class="ts-dialog-target-name mono" id="queue-delete-target">@selectedQueue</strong>
+                    </p>
+                    <p class="confirm-message" id="queue-delete-msg"></p>
+                    <div class="ts-q-force-box" id="queue-delete-force-box" hidden>
+                        <strong>Queue is not empty</strong>
+                        <label>
+                            <input type="checkbox" id="queue-delete-force" name="force" value="true" />
+                            <span>Force delete and permanently remove all remaining messages.</span>
+                        </label>
+                    </div>
+                    <div class="ts-field ts-dialog-confirm-field">
+                        <label class="ts-label" for="queue-delete-confirm-input">Type <code class="mono" id="queue-delete-code">@selectedQueue</code> to confirm</label>
+                        <input class="ts-input input mono" type="text" id="queue-delete-confirm-input" name="@DashboardConfirm.NameField" autocomplete="off" spellcheck="false" autocapitalize="off" placeholder="Type the name" />
+                    </div>
+                </div>
+                <div class="ts-dialog-footer ts-modal-footer confirm-actions">
+                    <p class="ts-dialog-hint" id="queue-delete-hint"></p>
+                    <div class="ts-dialog-actions">
+                        <button type="button" class="ts-btn ts-btn-ghost btn btn-ghost" data-modal-close>Cancel</button>
+                        <button type="submit" class="ts-btn ts-btn-danger btn btn-danger" id="queue-delete-submit" disabled>Delete queue</button>
+                    </div>
+                </div>
+            </form>
+        </div>
+    </dialog>
+}
+
+@code {
+    private const string DefaultBody = "{\n  \"task\": \"welcome\",\n  \"to\": \"ada@example.com\"\n}";
+
+    [Parameter, EditorRequired]
+    public QueuesTabModel Model { get; set; } = default!;
+}

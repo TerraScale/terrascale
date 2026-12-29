@@ -394,6 +394,8 @@ public sealed class ThresholdCompressionMiddleware(RequestDelegate next)
                 || StartsWithSegment(value, "/metrics")
                 || StartsWithSegment(value, "/webhooks")
                 || StartsWithSegment(value, "/usage")
+                || StartsWithSegment(value, "/queues")
+                || StartsWithSegment(value, "/queue-metrics")
                 || StartsWithSegment(value, "/schema-templates")
                 || StartsWithSegment(value, "/schema-rollouts"));
     }

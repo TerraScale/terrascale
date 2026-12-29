@@ -34,6 +34,11 @@ internal class TerraScaleTransport private constructor(
     private val ownsHttpClient: Boolean,
     val json: Json,
 ) {
+    private val hasDefaultAuth: Boolean = hasHeader(defaultHeaders, "authorization")
+    private val hasDefaultAccept: Boolean = hasHeader(defaultHeaders, "accept")
+    private val hasDefaultContentType: Boolean = hasHeader(defaultHeaders, "content-type")
+    private val hasDefaultBookmark: Boolean = hasHeader(defaultHeaders, BOOKMARK_HEADER)
+    private val okHttpClient: OkHttpTerraScaleClient? = httpClient as? OkHttpTerraScaleClient
     constructor(
         rawBaseUrl: String,
         token: String? = null,
@@ -128,10 +133,13 @@ internal class TerraScaleTransport private constructor(
         options: RequestOptions? = null,
         deserializer: DeserializationStrategy<R>,
     ): R {
-        val requestHeaders = mergeHeaders(defaultHeaders, options?.headers)
-        val hasAuthOverride = hasHeader(requestHeaders, "authorization")
-        val hasAccept = hasHeader(requestHeaders, "accept")
-        val hasBookmarkHeader = hasHeader(requestHeaders, BOOKMARK_HEADER)
+        val extraHeaders = options?.headers
+        val hasExtra = !extraHeaders.isNullOrEmpty()
+        val requestHeaders = if (hasExtra) mergeHeaders(defaultHeaders, extraHeaders) else defaultHeaders
+        val hasAuthOverride = if (hasExtra) hasHeader(requestHeaders, "authorization") else hasDefaultAuth
+        val hasAccept = if (hasExtra) hasHeader(requestHeaders, "accept") else hasDefaultAccept
+        val hasContentType = if (hasExtra) hasHeader(requestHeaders, "content-type") else hasDefaultContentType
+        val hasBookmarkHeader = if (hasExtra) hasHeader(requestHeaders, BOOKMARK_HEADER) else hasDefaultBookmark
         val scope = bookmarkScope(path)
         val inferredProject = isInferredProjectPath(path)
         val bodyBytes = bodyText?.toByteArray(StandardCharsets.UTF_8)
@@ -197,11 +205,14 @@ internal class TerraScaleTransport private constructor(
             }
 
             val remainingMs = remainingTimeoutMs(deadlineMs, effectiveTimeoutMs)
-            val outgoingHeaders = LinkedHashMap<String, String>(requestHeaders)
+            val outgoingHeaders = LinkedHashMap<String, String>(requestHeaders.size + 4)
+            if (requestHeaders.isNotEmpty()) {
+                outgoingHeaders.putAll(requestHeaders)
+            }
             if (!hasAccept) {
                 outgoingHeaders["Accept"] = "application/json"
             }
-            if (bodyBytes != null && !hasHeader(outgoingHeaders, "content-type")) {
+            if (bodyBytes != null && !hasContentType) {
                 outgoingHeaders["Content-Type"] = "application/json"
             }
             if (!hasAuthOverride && bearer != null) {
@@ -212,7 +223,7 @@ internal class TerraScaleTransport private constructor(
             }
 
             try {
-                val response = executeOnce(
+                val fast = executeOnceFast(
                     method = method,
                     url = url,
                     headers = outgoingHeaders,
@@ -220,27 +231,34 @@ internal class TerraScaleTransport private constructor(
                     remainingMs = remainingMs,
                     configuredTimeoutMs = effectiveTimeoutMs,
                 )
-                redirectError(method, path, url, response)?.let { throw it }
-                session.observeBookmark(response.headers[BOOKMARK_HEADER], scope, startRevision)
+                val responseHeaders = fast.headers
+                redirectError(
+                    method = method,
+                    path = path,
+                    url = url,
+                    statusCode = fast.statusCode,
+                    location = fast.locationHeader ?: responseHeaders?.get("location"),
+                )?.let { throw it }
+                session.observeBookmark(fast.bookmarkHeader, scope, startRevision)
                 if (session.revision == startRevision && !hasAuthOverride) {
-                    if (response.statusCode in 200..299 || response.statusCode == 304) {
-                        session.readTokens.observe(response.headers[READ_TOKEN_HEADER], inferredProject, sessionAuth.token)
-                    } else if (response.statusCode == 401 || response.statusCode == 403) {
-                        if (response.statusCode == 401 && usedEdgeToken != null && readProjectKey != null) {
+                    if (fast.statusCode in 200..299 || fast.statusCode == 304) {
+                        session.readTokens.observe(fast.readTokenHeader, inferredProject, sessionAuth.token)
+                    } else if (fast.statusCode == 401 || fast.statusCode == 403) {
+                        if (fast.statusCode == 401 && usedEdgeToken != null && readProjectKey != null) {
                             session.readTokens.evict(readProjectKey, usedEdgeToken)
                         } else {
                             session.readTokens.clear()
                         }
                     }
                 }
-                val text = String(response.bodyBytes, StandardCharsets.UTF_8)
-                if (response.statusCode in 200..299) {
-                    return decodeJsonResponse(text, response.statusCode, deserializer)
+                val text = String(fast.bodyBytes, StandardCharsets.UTF_8)
+                if (fast.statusCode in 200..299) {
+                    return decodeJsonResponse(text, fast.statusCode, deserializer)
                 }
                 throw parseHttpError(
-                    status = response.statusCode,
-                    reasonPhrase = response.reasonPhrase,
-                    headers = response.headers,
+                    status = fast.statusCode,
+                    reasonPhrase = fast.reasonPhrase,
+                    headers = responseHeaders ?: emptyMap(),
                     bodyText = text,
                 )
             } catch (error: TerraScaleError) {
@@ -461,6 +479,72 @@ internal class TerraScaleTransport private constructor(
             )
         }
         return remaining
+    }
+
+    private suspend fun executeOnceFast(
+        method: String,
+        url: String,
+        headers: Map<String, String>,
+        bodyBytes: ByteArray?,
+        remainingMs: Long?,
+        configuredTimeoutMs: Long?,
+    ): FastHttpResponse {
+        val fastClient = okHttpClient
+        if (fastClient != null) {
+            return try {
+                fastClient.executeFast(
+                    method = method,
+                    url = url,
+                    headers = headers,
+                    bodyBytes = bodyBytes,
+                    timeoutMs = remainingMs,
+                )
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (error: TerraScaleError) {
+                throw error
+            } catch (cause: SocketTimeoutException) {
+                val ms = configuredTimeoutMs ?: remainingMs ?: 0L
+                throw TerraScaleError(
+                    kind = TerraScaleErrorKind.TIMEOUT,
+                    code = "timeout",
+                    message = "Request timed out after ${ms}ms.",
+                    cause = cause,
+                )
+            } catch (cause: InterruptedIOException) {
+                val ms = configuredTimeoutMs ?: remainingMs ?: 0L
+                throw TerraScaleError(
+                    kind = TerraScaleErrorKind.TIMEOUT,
+                    code = "timeout",
+                    message = "Request timed out after ${ms}ms.",
+                    cause = cause,
+                )
+            } catch (cause: IOException) {
+                throw TerraScaleError(
+                    kind = TerraScaleErrorKind.NETWORK,
+                    code = "network_error",
+                    message = "Network request failed: ${cause.message ?: cause}",
+                    cause = cause,
+                )
+            } catch (cause: Throwable) {
+                throw TerraScaleError(
+                    kind = TerraScaleErrorKind.NETWORK,
+                    code = "network_error",
+                    message = "Network request failed: ${cause.message ?: cause}",
+                    cause = cause,
+                )
+            }
+        }
+        val response = executeOnce(method, url, headers, bodyBytes, remainingMs, configuredTimeoutMs)
+        return FastHttpResponse(
+            statusCode = response.statusCode,
+            reasonPhrase = response.reasonPhrase,
+            bookmarkHeader = response.headers[BOOKMARK_HEADER],
+            readTokenHeader = response.headers[READ_TOKEN_HEADER],
+            locationHeader = response.headers["location"],
+            headers = response.headers,
+            bodyBytes = response.bodyBytes,
+        )
     }
 
     private suspend fun executeOnce(

@@ -1,0 +1,632 @@
+package terrascale
+
+import (
+	"context"
+	"encoding/json"
+	"net/http"
+	"strconv"
+	"time"
+)
+
+const (
+	CodeLeaseLost             = "lease_lost"
+	MaxQueueBatchMessages     = 250
+	MaxQueueReceiveLimit      = 100
+	MaxQueueBodyBytes         = 256 * 1024
+	MaxQueueWait              = 30 * time.Second
+	MaxQueueVisibility        = time.Hour
+	MaxQueueDelay             = 7 * 24 * time.Hour
+	MaxQueueAttempts          = 100
+	MaxQueueReplayIDs         = 100
+	MaxNativeQueueErrorLength = 2000
+	MaxResourceNameLength     = 96
+	DefaultQueueVisibility    = 30 * time.Second
+)
+
+type QueueStats struct {
+	Name                 string `json:"name"`
+	Ready                int64  `json:"ready"`
+	Delayed              int64  `json:"delayed"`
+	InFlight             int64  `json:"inFlight"`
+	Dead                 int64  `json:"dead"`
+	ExpiredLeases        int64  `json:"expiredLeases"`
+	OldestReadyAt        string `json:"oldestReadyAt,omitempty"`
+	OldestExpiredLeaseAt string `json:"oldestExpiredLeaseAt,omitempty"`
+	LastReceivedAt       string `json:"lastReceivedAt,omitempty"`
+	MaxAttempts          int    `json:"maxAttempts"`
+	VisibilitySeconds    int    `json:"visibilitySeconds"`
+	Enqueued             int64  `json:"enqueued"`
+	Acknowledged         int64  `json:"acknowledged"`
+}
+
+type QueueListOptions struct {
+	Limit  *int
+	Cursor string
+}
+
+type QueueListPage struct {
+	Queues     []QueueStats `json:"queues"`
+	NextCursor string       `json:"nextCursor,omitempty"`
+}
+
+type QueueConfig struct {
+	MaxAttempts *int
+	Visibility  time.Duration
+}
+
+type SendOptions struct {
+	Delay           time.Duration
+	DeliverAt       *time.Time
+	DeduplicationID string
+	Group           string
+}
+
+type QueueMessage struct {
+	Body any
+	SendOptions
+}
+
+type SentMessage struct {
+	ID        string `json:"id"`
+	Duplicate bool   `json:"duplicate"`
+}
+
+type ReceiveOptions struct {
+	Limit      *int
+	Wait       time.Duration
+	Visibility time.Duration
+}
+
+type QueueDelivery struct {
+	ID         string          `json:"id"`
+	Body       json.RawMessage `json:"body"`
+	Group      string          `json:"group,omitempty"`
+	Attempt    int             `json:"attempt"`
+	EnqueuedAt string          `json:"enqueuedAt"`
+	Lease      string          `json:"lease"`
+	ExpiresAt  string          `json:"expiresAt"`
+}
+
+func (d *QueueDelivery) Decode(out any) error {
+	if fastUnmarshalInto(d.Body, out) {
+		return nil
+	}
+	if err := unmarshalExact(d.Body, out); err != nil {
+		return parseError("Failed to decode queue message body: "+err.Error(), 0, err)
+	}
+	return nil
+}
+
+type QueueMessageInfo struct {
+	ID         string          `json:"id"`
+	Body       json.RawMessage `json:"body"`
+	State      string          `json:"state"`
+	Group      string          `json:"group,omitempty"`
+	Attempt    int             `json:"attempt"`
+	EnqueuedAt string          `json:"enqueuedAt"`
+	DueAt      string          `json:"dueAt,omitempty"`
+	ExpiresAt  string          `json:"expiresAt,omitempty"`
+	LastError  string          `json:"lastError,omitempty"`
+	DeadReason string          `json:"deadReason,omitempty"`
+}
+
+func (m *QueueMessageInfo) Decode(out any) error {
+	if err := unmarshalExact(m.Body, out); err != nil {
+		return parseError("Failed to decode queue message body: "+err.Error(), 0, err)
+	}
+	return nil
+}
+
+type BrowseOptions struct {
+	State  string
+	Limit  *int
+	Cursor string
+}
+
+type QueueMessagesPage struct {
+	Messages   []QueueMessageInfo `json:"messages"`
+	NextCursor string             `json:"nextCursor,omitempty"`
+}
+
+type LeaseResult struct {
+	ID        string `json:"id"`
+	ExpiresAt string `json:"expiresAt,omitempty"`
+}
+
+type AckMessage struct {
+	ID    string `json:"id"`
+	Lease string `json:"lease"`
+}
+
+type AckBatchResult struct {
+	Acknowledged int      `json:"acknowledged"`
+	Lost         []string `json:"lost"`
+}
+
+type ReplayRequest struct {
+	ID  string   `json:"id,omitempty"`
+	IDs []string `json:"ids,omitempty"`
+	All bool     `json:"all,omitempty"`
+}
+
+type ReplayResult struct {
+	Replayed int64    `json:"replayed"`
+	NotFound []string `json:"notFound"`
+}
+
+type PurgeResult struct {
+	Purged int64 `json:"purged"`
+}
+
+type DeleteQueueResult struct {
+	Name            string `json:"name"`
+	Deleted         bool   `json:"deleted"`
+	DeletedMessages int64  `json:"deletedMessages"`
+}
+
+type NativeQueue struct {
+	db           *Database
+	name         string
+	err          error
+	base         string
+	sendPath     string
+	batchPath    string
+	receivePath  string
+	ackPath      string
+	ackBatchPath string
+	retryPath    string
+	extendPath   string
+}
+
+type queueSendWire struct {
+	Body            json.RawMessage `json:"body"`
+	DelayMs         *int64          `json:"delayMs,omitempty"`
+	DeliverAt       string          `json:"deliverAt,omitempty"`
+	DeduplicationID string          `json:"deduplicationId,omitempty"`
+	Group           string          `json:"group,omitempty"`
+}
+
+type queueConfigWire struct {
+	MaxAttempts       *int `json:"maxAttempts,omitempty"`
+	VisibilitySeconds *int `json:"visibilitySeconds,omitempty"`
+}
+
+type queueReceiveWire struct {
+	Limit             *int   `json:"limit,omitempty"`
+	WaitMs            *int64 `json:"waitMs,omitempty"`
+	VisibilitySeconds *int   `json:"visibilitySeconds,omitempty"`
+}
+
+type queueLeaseWire struct {
+	ID                string `json:"id"`
+	Lease             string `json:"lease"`
+	DelayMs           *int64 `json:"delayMs,omitempty"`
+	VisibilitySeconds *int   `json:"visibilitySeconds,omitempty"`
+	Error             string `json:"error,omitempty"`
+}
+
+func checkResourceName(kind, name string) error {
+	if name == "" || len(name) > MaxResourceNameLength {
+		return validationError(kind + " names must be 1 to " + strconv.Itoa(MaxResourceNameLength) + " characters.")
+	}
+	for i := 0; i < len(name); i++ {
+		c := name[i]
+		switch {
+		case 'a' <= c && c <= 'z', 'A' <= c && c <= 'Z', '0' <= c && c <= '9', c == '_', c == ':', c == '-':
+		default:
+			return validationError(kind + " name " + strconv.Quote(name) + " may only contain letters, digits, '_', ':' and '-'.")
+		}
+	}
+	return nil
+}
+
+func (db *Database) Queue(name string) *NativeQueue {
+	err := checkResourceName("Queue", name)
+	q := &NativeQueue{db: db, name: name, err: err}
+	if err == nil && db.baseErr == nil {
+		base := db.base + "/queues/" + name
+		q.base = base
+		q.sendPath = base + "/send"
+		q.batchPath = base + "/batch"
+		q.receivePath = base + "/receive"
+		q.ackPath = base + "/ack"
+		q.ackBatchPath = base + "/ack/batch"
+		q.retryPath = base + "/retry"
+		q.extendPath = base + "/extend"
+	}
+	return q
+}
+
+func (db *Database) ListQueues(ctx context.Context, opts *QueueListOptions) (*QueueListPage, error) {
+	path, err := db.path("queues")
+	if err != nil {
+		return nil, err
+	}
+	var q queryParams
+	if opts != nil {
+		if opts.Limit != nil {
+			if *opts.Limit < 1 || *opts.Limit > 100 {
+				return nil, validationError("limit must be between 1 and 100.")
+			}
+			q.addInt("limit", opts.Limit)
+		}
+		if opts.Cursor != "" {
+			q.add("cursor", opts.Cursor)
+		}
+	}
+	return fetchJSON[QueueListPage](ctx, db.t, &call{method: http.MethodGet, path: path, query: &q})
+}
+
+func (q *NativeQueue) Name() string {
+	return q.name
+}
+
+func (q *NativeQueue) basePath() (string, error) {
+	if q.err != nil {
+		return "", q.err
+	}
+	if q.base != "" {
+		return q.base, nil
+	}
+	return q.db.path("queues", q.name)
+}
+
+func (q *NativeQueue) path(action string) (string, error) {
+	if q.err != nil {
+		return "", q.err
+	}
+	if q.base != "" {
+		return q.base + "/" + action, nil
+	}
+	return q.db.path("queues", q.name, action)
+}
+
+func (q *NativeQueue) Get(ctx context.Context) (*QueueStats, error) {
+	path, err := q.basePath()
+	if err != nil {
+		return nil, err
+	}
+	return fetchJSON[QueueStats](ctx, q.db.t, &call{method: http.MethodGet, path: path})
+}
+
+func (q *NativeQueue) Configure(ctx context.Context, cfg QueueConfig) (*QueueStats, error) {
+	path, err := q.basePath()
+	if err != nil {
+		return nil, err
+	}
+	body := queueConfigWire{MaxAttempts: cfg.MaxAttempts}
+	if cfg.MaxAttempts != nil && (*cfg.MaxAttempts < 1 || *cfg.MaxAttempts > MaxQueueAttempts) {
+		return nil, validationError("maxAttempts must be between 1 and " + strconv.Itoa(MaxQueueAttempts) + ".")
+	}
+	if cfg.Visibility != 0 {
+		seconds, err := visibilitySeconds(cfg.Visibility)
+		if err != nil {
+			return nil, err
+		}
+		body.VisibilitySeconds = &seconds
+	}
+	return fetchJSON[QueueStats](ctx, q.db.t, &call{method: http.MethodPatch, path: path, json: &body})
+}
+
+func (q *NativeQueue) Delete(ctx context.Context, force bool) (*DeleteQueueResult, error) {
+	path, err := q.basePath()
+	if err != nil {
+		return nil, err
+	}
+	var params queryParams
+	if force {
+		params.add("force", "true")
+	}
+	return fetchJSON[DeleteQueueResult](ctx, q.db.t, &call{method: http.MethodDelete, path: path, query: &params})
+}
+
+func (q *NativeQueue) Send(ctx context.Context, body any, opts *SendOptions) (*SentMessage, error) {
+	path := q.sendPath
+	if path == "" {
+		var err error
+		if path, err = q.path("send"); err != nil {
+			return nil, err
+		}
+	}
+	msg := QueueMessage{Body: body}
+	if opts != nil {
+		msg.SendOptions = *opts
+	}
+	buf := getBuffer()
+	defer putBuffer(buf)
+	if err := encodeQueueSendInto(buf, msg); err != nil {
+		return nil, err
+	}
+	var out *SentMessage
+	err := q.db.t.doRaw(ctx, &call{method: http.MethodPost, path: path, rawJSON: buf.Bytes()}, func(data []byte, status int) error {
+		var derr error
+		out, derr = decodeFastSentMessage(data, status)
+		return derr
+	})
+	return out, err
+}
+
+func (q *NativeQueue) SendBatch(ctx context.Context, messages []QueueMessage) ([]SentMessage, error) {
+	path := q.batchPath
+	if path == "" {
+		var err error
+		if path, err = q.path("batch"); err != nil {
+			return nil, err
+		}
+	}
+	if len(messages) == 0 || len(messages) > MaxQueueBatchMessages {
+		return nil, validationError("A queue batch must contain 1 to " + strconv.Itoa(MaxQueueBatchMessages) + " messages.")
+	}
+	buf := getBuffer()
+	defer putBuffer(buf)
+	if err := encodeQueueBatchInto(buf, messages); err != nil {
+		return nil, err
+	}
+	var out []SentMessage
+	err := q.db.t.doRaw(ctx, &call{method: http.MethodPost, path: path, rawJSON: buf.Bytes()}, func(data []byte, status int) error {
+		var derr error
+		out, derr = decodeFastSentBatch(data, status, len(messages))
+		return derr
+	})
+	return out, err
+}
+
+func (q *NativeQueue) Receive(ctx context.Context, opts *ReceiveOptions) ([]QueueDelivery, error) {
+	path := q.receivePath
+	if path == "" {
+		var err error
+		if path, err = q.path("receive"); err != nil {
+			return nil, err
+		}
+	}
+	var limit *int
+	var wait time.Duration
+	var visSeconds int
+	var grace time.Duration
+	hint := 1
+	if opts != nil {
+		if opts.Limit != nil {
+			if *opts.Limit < 1 || *opts.Limit > MaxQueueReceiveLimit {
+				return nil, validationError("limit must be between 1 and " + strconv.Itoa(MaxQueueReceiveLimit) + ".")
+			}
+			limit = opts.Limit
+			hint = *opts.Limit
+		}
+		if opts.Wait < 0 || opts.Wait > MaxQueueWait {
+			return nil, validationError("wait must be between 0 and 30s.")
+		}
+		if opts.Wait > 0 {
+			wait = opts.Wait
+			grace = opts.Wait
+		}
+		if opts.Visibility != 0 {
+			seconds, err := visibilitySeconds(opts.Visibility)
+			if err != nil {
+				return nil, err
+			}
+			visSeconds = seconds
+		}
+	}
+	var scratch [96]byte
+	raw := appendQueueReceive(scratch[:0], limit, wait, visSeconds)
+	var out []QueueDelivery
+	err := q.db.t.doRaw(ctx, &call{method: http.MethodPost, path: path, rawJSON: raw, grace: grace}, func(data []byte, status int) error {
+		var derr error
+		out, derr = decodeFastReceive(data, status, hint)
+		return derr
+	})
+	return out, err
+}
+
+func (q *NativeQueue) Ack(ctx context.Context, id, lease string) (*LeaseResult, error) {
+	path := q.ackPath
+	if path == "" {
+		var err error
+		if path, err = q.path("ack"); err != nil {
+			return nil, err
+		}
+	}
+	if id == "" || lease == "" {
+		return nil, validationError("Message id and lease are required.")
+	}
+	var scratch [160]byte
+	raw := appendQueueAck(scratch[:0], id, lease)
+	var out *LeaseResult
+	err := q.db.t.doRaw(ctx, &call{method: http.MethodPost, path: path, rawJSON: raw}, func(data []byte, status int) error {
+		var derr error
+		out, derr = decodeFastLeaseResult(data, status)
+		return derr
+	})
+	return out, err
+}
+
+func (q *NativeQueue) AckBatch(ctx context.Context, messages []AckMessage) (*AckBatchResult, error) {
+	path := q.ackBatchPath
+	if path == "" {
+		var err error
+		if path, err = q.path("ack/batch"); err != nil {
+			return nil, err
+		}
+	}
+	if len(messages) == 0 || len(messages) > MaxQueueBatchMessages {
+		return nil, validationError("An ack batch must contain 1 to " + strconv.Itoa(MaxQueueBatchMessages) + " messages.")
+	}
+	for i := range messages {
+		if messages[i].ID == "" || messages[i].Lease == "" {
+			return nil, validationError("Message id and lease are required.")
+		}
+	}
+	buf := getBuffer()
+	defer putBuffer(buf)
+	raw := appendQueueAckBatch(buf.AvailableBuffer(), messages)
+	var out *AckBatchResult
+	err := q.db.t.doRaw(ctx, &call{method: http.MethodPost, path: path, rawJSON: raw}, func(data []byte, status int) error {
+		var derr error
+		out, derr = decodeFastAckBatch(data, status)
+		return derr
+	})
+	return out, err
+}
+
+func (q *NativeQueue) Retry(ctx context.Context, id, lease string, delay time.Duration, errText string) (*LeaseResult, error) {
+	wire := queueLeaseWire{ID: id, Lease: lease, Error: errText}
+	if delay < 0 {
+		return nil, validationError("Retry delay must not be negative.")
+	}
+	if delay > 0 {
+		ms := ceilMillis(delay)
+		wire.DelayMs = &ms
+	}
+	return q.leaseFast(ctx, q.retryPath, "retry", wire)
+}
+
+func (q *NativeQueue) Extend(ctx context.Context, id, lease string, visibility time.Duration) (*LeaseResult, error) {
+	wire := queueLeaseWire{ID: id, Lease: lease}
+	if visibility != 0 {
+		seconds, err := visibilitySeconds(visibility)
+		if err != nil {
+			return nil, err
+		}
+		wire.VisibilitySeconds = &seconds
+	}
+	return q.leaseFast(ctx, q.extendPath, "extend", wire)
+}
+
+func (q *NativeQueue) ListMessages(ctx context.Context, opts *BrowseOptions) (*QueueMessagesPage, error) {
+	path, err := q.path("messages")
+	if err != nil {
+		return nil, err
+	}
+	var params queryParams
+	state := "ready"
+	if opts != nil {
+		if opts.State != "" {
+			state = opts.State
+		}
+		if opts.Limit != nil {
+			if *opts.Limit < 1 || *opts.Limit > 100 {
+				return nil, validationError("limit must be between 1 and 100.")
+			}
+			params.addInt("limit", opts.Limit)
+		}
+		if opts.Cursor != "" {
+			params.add("cursor", opts.Cursor)
+		}
+	}
+	if state != "ready" && state != "delayed" && state != "in_flight" && state != "dead" {
+		return nil, validationError("state must be one of ready, delayed, in_flight or dead.")
+	}
+	params.add("state", state)
+	return fetchJSON[QueueMessagesPage](ctx, q.db.t, &call{method: http.MethodGet, path: path, query: &params})
+}
+
+func (q *NativeQueue) GetMessage(ctx context.Context, id string) (*QueueMessageInfo, error) {
+	if q.err != nil {
+		return nil, q.err
+	}
+	if id == "" {
+		return nil, validationError("Message id is required.")
+	}
+	path, err := q.db.path("queues", q.name, "messages", id)
+	if err != nil {
+		return nil, err
+	}
+	return fetchJSON[QueueMessageInfo](ctx, q.db.t, &call{method: http.MethodGet, path: path})
+}
+
+func (q *NativeQueue) Replay(ctx context.Context, req ReplayRequest) (*ReplayResult, error) {
+	path, err := q.path("replay")
+	if err != nil {
+		return nil, err
+	}
+	modes := 0
+	if req.ID != "" {
+		modes++
+	}
+	if req.IDs != nil {
+		modes++
+	}
+	if req.All {
+		modes++
+	}
+	if modes != 1 {
+		return nil, validationError("Supply exactly one of id, ids or all: true.")
+	}
+	if req.IDs != nil && (len(req.IDs) == 0 || len(req.IDs) > MaxQueueReplayIDs) {
+		return nil, validationError("ids must contain 1 to " + strconv.Itoa(MaxQueueReplayIDs) + " message IDs.")
+	}
+	return fetchJSON[ReplayResult](ctx, q.db.t, &call{method: http.MethodPost, path: path, json: &req})
+}
+
+func (q *NativeQueue) Purge(ctx context.Context, state string) (*PurgeResult, error) {
+	path, err := q.path("purge")
+	if err != nil {
+		return nil, err
+	}
+	if state != "ready" && state != "delayed" && state != "dead" {
+		return nil, validationError("state must be one of ready, delayed or dead.")
+	}
+	body := struct {
+		State string `json:"state"`
+	}{State: state}
+	return fetchJSON[PurgeResult](ctx, q.db.t, &call{method: http.MethodPost, path: path, json: &body})
+}
+
+func (q *NativeQueue) leaseFast(ctx context.Context, cached, action string, wire queueLeaseWire) (*LeaseResult, error) {
+	path := cached
+	if path == "" {
+		var err error
+		if path, err = q.path(action); err != nil {
+			return nil, err
+		}
+	}
+	if wire.ID == "" || wire.Lease == "" {
+		return nil, validationError("Message id and lease are required.")
+	}
+	buf := getBuffer()
+	defer putBuffer(buf)
+	raw := appendQueueLease(buf.AvailableBuffer(), wire)
+	var out *LeaseResult
+	err := q.db.t.doRaw(ctx, &call{method: http.MethodPost, path: path, rawJSON: raw}, func(data []byte, status int) error {
+		var derr error
+		out, derr = decodeFastLeaseResult(data, status)
+		return derr
+	})
+	return out, err
+}
+
+func visibilitySeconds(d time.Duration) (int, error) {
+	if d < time.Second || d > MaxQueueVisibility {
+		return 0, validationError("Visibility must be between 1s and 1h.")
+	}
+	return int((d + time.Second - 1) / time.Second), nil
+}
+
+func ceilMillis(d time.Duration) int64 {
+	return int64((d + time.Millisecond - 1) / time.Millisecond)
+}
+
+func encodeQueueMessage(msg QueueMessage) (*queueSendWire, error) {
+	raw, err := marshalJSON(msg.Body)
+	if err != nil {
+		return nil, invalidDocumentError("Queue message body could not be encoded as JSON: " + err.Error())
+	}
+	if len(raw) > MaxQueueBodyBytes {
+		return nil, validationError("Queue message bodies must be at most 256 KiB.")
+	}
+	wire := &queueSendWire{Body: raw, DeduplicationID: msg.DeduplicationID, Group: msg.Group}
+	if msg.Delay < 0 || msg.Delay > MaxQueueDelay {
+		return nil, validationError("Queue message delay must be between 0 and 7 days.")
+	}
+	if msg.Delay > 0 && msg.DeliverAt != nil {
+		return nil, validationError("Set either a delay or deliverAt, not both.")
+	}
+	if msg.Delay > 0 {
+		ms := ceilMillis(msg.Delay)
+		wire.DelayMs = &ms
+	}
+	if msg.DeliverAt != nil {
+		wire.DeliverAt = FormatTime(*msg.DeliverAt)
+	}
+	return wire, nil
+}

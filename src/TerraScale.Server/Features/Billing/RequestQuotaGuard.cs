@@ -215,6 +215,17 @@ public sealed class RequestQuotaGuard(
         }
 
         var policyRoute = ProjectAccessPolicy.For(request.HttpContext).Route;
+        if (policyRoute.StartsWith("/databases/{database}/channels/", StringComparison.Ordinal))
+        {
+            return false;
+        }
+        if (policyRoute.StartsWith("/databases/{database}/queues/", StringComparison.Ordinal))
+        {
+            return policyRoute == "/databases/{database}/queues/{queue}"
+                || policyRoute.EndsWith("/send", StringComparison.Ordinal)
+                || policyRoute.EndsWith("/batch", StringComparison.Ordinal)
+                || policyRoute.EndsWith("/replay", StringComparison.Ordinal);
+        }
         return (policyRoute == "/databases" || policyRoute.StartsWith("/databases/", StringComparison.Ordinal))
             && !policyRoute.EndsWith("/evict", StringComparison.Ordinal)
             && !policyRoute.EndsWith("/hydrate", StringComparison.Ordinal)

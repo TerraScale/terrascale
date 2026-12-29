@@ -109,6 +109,7 @@ internal static class AppHostRegistration
         services.AddSingleton<ProjectAppFiles>();
         services.AddSingleton(static provider => provider.GetRequiredService<ProjectAppFiles>().Bind());
         services.AddSingleton<IServerInitializer, AppHostInitializer>();
+        services.AddHostedService<AppQueueWorker>();
         services.AddSingleton<ReserveAppStorage>(static provider =>
         {
             var store = provider.GetRequiredService<SystemStore>();

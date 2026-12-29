@@ -380,6 +380,7 @@
     <tr><td><code>Update</code></td><td>Required</td><td>Required</td><td>Partial merge into an existing document</td></tr>
     <tr><td><code>Upsert</code></td><td>Required</td><td>Required</td><td>Creates or replaces the document</td></tr>
     <tr><td><code>Delete</code></td><td>Required</td><td></td><td>Deletes the document. <code>onDelete</code> rules apply. With <code>"ifExists": true</code> a document that is not there is no error, and its result has <code>"missing": true</code></td></tr>
+    <tr><td><code>Enqueue</code></td><td></td><td>Required</td><td>Sends a queue message. <code>collection</code> names the queue and <code>data</code> is a send object</td></tr>
 </ApiParameterTable>
 <p>Operations run in order, so later operations can reference documents created earlier in the same request. <code>Update</code> data may contain <DocsLink Href="/docs/data-model#removing-fields-with-unset"><code>$unset</code></DocsLink>.</p>
 <CodeSnippet Title="Response: TransactionResponse" Language="JSON" Code="@QueryingSnippets.S30" Id="querying-code-30" />
@@ -387,6 +388,10 @@
 
 <DocsHeadingAnchor Level="3" Id="transaction-version-checks" Text="Version checks" />
 <p>Add <code>"ifUpdatedAt"</code> to an <code>Update</code>, <code>Upsert</code> or <code>Delete</code> to run the transaction only while that document still has the <code>updatedAt</code> you last read. All versions are checked before the first operation runs. When one differs, nothing is written and the response is <code>412</code> with the code <code>precondition_failed</code> and the <code>operation</code> at fault. A document that is not there gives <code>404</code>. <code>Create</code> does not accept it.</p>
+
+<DocsHeadingAnchor Level="3" Id="enqueue-in-a-transaction" Text="Enqueue in a transaction" />
+<p>An <code>Enqueue</code> operation sends a message to a <DocsLink Href="/docs/queues">queue</DocsLink> only if the rest of the transaction commits, so a worker never sees work for a write that rolled back. <code>data</code> takes the same <code>body</code>, <code>delayMs</code>, <code>deliverAt</code>, <code>deduplicationId</code> and <code>group</code> properties as <DocsLink Href="/docs/queues#send-messages"><code>.../send</code></DocsLink>, and the result carries the message <code>id</code>. Workers waiting on the queue are woken once the transaction commits.</p>
+<CodeSnippet Title="Request and response: write an order and enqueue its fulfilment" Language="JSON" Code="@MessagingSnippets.TransactionEnqueue" Id="querying-code-enqueue" />
 
 <DocsHeadingAnchor Level="3" Id="rollback" Text="Rollback" />
 <p>If any operation fails, the whole transaction rolls back and nothing is written. The response is the error of the failing operation, and <code>operation</code> says which one it was, for example <code>{ "index": 1, "collection": "posts", "id": "p1" }</code>. The index counts from 0. An app that sends many changes at once can set that one aside and send the others again. <code>operation</code> is left out when no single operation is at fault.</p>

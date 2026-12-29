@@ -261,6 +261,8 @@ public static class ApiErrorCodes
     public const string DigestMismatch = "digest_mismatch";
     public const string InvalidBookmark = "invalid_bookmark";
     public const string ProjectMismatch = "project_mismatch";
+    public const string LeaseLost = "lease_lost";
+    public const string InvalidName = "invalid_name";
 }
 
 public static class ApiFailureExtensions

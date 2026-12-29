@@ -5,6 +5,7 @@ use crate::database::Database;
 use crate::enums::TransactionOpKind;
 use crate::error::{SdkError, SdkResult};
 use crate::models::{TransactionOperation, TransactionRequest, TransactionResponse};
+use crate::queue::{check_resource_name, encode_message, SendOptions};
 use crate::transport::RequestOptions;
 use crate::unset::{merge_unset_patch, to_object};
 
@@ -82,6 +83,18 @@ impl TransactionBuilder {
 
     pub fn delete(self, collection: &str, id: &str) -> Self {
         self.push(TransactionOpKind::Delete, collection, Some(id), None)
+    }
+
+    pub fn enqueue<B: Serialize + ?Sized>(self, queue: &str, body: &B, options: Option<&SendOptions>) -> Self {
+        let encoded = check_resource_name("Queue", queue)
+            .and_then(|()| encode_message(body, options.unwrap_or(&SendOptions::default())))
+            .and_then(|wire| {
+                serde_json::to_value(wire).map_err(|e| SdkError::invalid_document(format!("Queue message could not be encoded as JSON: {e}")))
+            });
+        match encoded {
+            Ok(data) => self.push(TransactionOpKind::Enqueue, queue, None, Some(data)),
+            Err(error) => self.reject(error),
+        }
     }
 
     pub fn to_request(&self) -> TransactionRequest {

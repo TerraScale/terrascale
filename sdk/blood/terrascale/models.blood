@@ -71,6 +71,7 @@ pub enum WriteOp {
     Update
     Upsert
     Delete
+    Enqueue
 }
 
 @derive(std.Json, Eq)

@@ -1,0 +1,135 @@
+@using TerraScale.Dashboard.Pages.Queues.Models
+
+@if (Metrics is null)
+{
+    <EmptyState Id="@($"{IdPrefix}-empty")"
+                Title="No metrics data yet"
+                Message="@(MetricsUnavailable ? "Queue metrics are not available on this server yet. Live queue counts and messages still work." : "Traffic metrics appear here once messages are sent or processed in this range.")"
+                Icon="LineChart"
+                Compact="true" />
+}
+else
+{
+    var labels = Metrics.Series.Select(p => QueueText.BucketLabel(p.BucketStart, Metrics.Range)).ToArray();
+    var times = Metrics.Series.Select(p => QueueText.BucketTime(p.BucketStart)).ToArray();
+    var sentProcessed = new ChartSeries[]
+    {
+        new("Sent", Metrics.Series.Select(static p => (double)p.Sent).ToArray(), DashboardTones.Accent),
+        new("Processed", Metrics.Series.Select(static p => (double)p.Acknowledged).ToArray(), DashboardTones.Ok),
+    };
+    var backlog = new ChartSeries[]
+    {
+        new("Ready", Metrics.Series.Select(static p => (double)p.Ready).ToArray(), DashboardTones.Info),
+        new("Delayed", Metrics.Series.Select(static p => (double)p.Delayed).ToArray(), DashboardTones.Muted),
+        new("In flight", Metrics.Series.Select(static p => (double)p.InFlight).ToArray(), DashboardTones.Ok),
+    };
+    var waitSeries = new ChartSeries[]
+    {
+        new("p95 wait (ms)", Metrics.Series.Select(static p => p.WaitP95Ms ?? double.NaN).ToArray(), DashboardTones.Warn),
+        new("p95 process (ms)", Metrics.Series.Select(static p => p.ProcessP95Ms ?? double.NaN).ToArray(), DashboardTones.Accent),
+    };
+    var failures = new ChartSeries[]
+    {
+        new("Retried", Metrics.Series.Select(static p => (double)p.Retried).ToArray(), DashboardTones.Warn),
+        new("Expired leases", Metrics.Series.Select(static p => (double)p.LeasesExpired).ToArray(), DashboardTones.Info),
+        new("Dead-lettered", Metrics.Series.Select(static p => (double)p.DeadLettered).ToArray(), DashboardTones.Danger),
+    };
+
+    <ts-chart-group class="ts-q-charts-grid" id="@($"{IdPrefix}-charts")">
+        <SvgChart Id="@($"{IdPrefix}-sent-chart")"
+                  Title="Sent vs processed (messages)"
+                  Icon="Activity"
+                  Hero="true"
+                  ShowLegendTotals="true"
+                  Kind="@(new LineChart())"
+                  Summary="@($"{DashboardFormat.Count(Metrics.Totals.Sent)} sent · {DashboardFormat.Count(Metrics.Totals.Acknowledged)} processed")"
+                  Height="196"
+                  Labels="@labels"
+                  Times="@times"
+                  Series="@sentProcessed"
+                  EmptyMessage="No messages sent in this time range." />
+
+        <SvgChart Id="@($"{IdPrefix}-backlog-chart")"
+                  Title="Backlog (messages)"
+                  Icon="Layers"
+                  ShowLegendTotals="false"
+                  Kind="@(new StackedBarChart())"
+                  Summary="@(Metrics.Series.Count > 0 ? $"{DashboardFormat.Count(Metrics.Series[^1].Backlog)} latest" : "0")"
+                  Height="164"
+                  Labels="@labels"
+                  Times="@times"
+                  Series="@backlog"
+                  EmptyMessage="No backlog snapshots in this time range." />
+
+        <SvgChart Id="@($"{IdPrefix}-wait-chart")"
+                  Title="Waiting &amp; processing time (p95 ms)"
+                  Icon="Clock"
+                  Kind="@(new LineChart())"
+                  FormatValue="@FormatMs"
+                  Summary="@($"Wait {QueueText.Milliseconds(Metrics.Totals.WaitP95Ms)} · Process {QueueText.Milliseconds(Metrics.Totals.ProcessP95Ms)}")"
+                  Height="164"
+                  Labels="@labels"
+                  Times="@times"
+                  Series="@waitSeries"
+                  EmptyMessage="No latency samples in this time range." />
+
+        <SvgChart Id="@($"{IdPrefix}-failures-chart")"
+                  Title="Failures (messages)"
+                  Icon="AlertTriangle"
+                  ShowLegendTotals="true"
+                  Kind="@(new StackedBarChart())"
+                  Summary="@($"{DashboardFormat.Count(Metrics.Totals.Failed)} total")"
+                  Height="164"
+                  Labels="@labels"
+                  Times="@times"
+                  Series="@failures"
+                  ZeroSeriesMessage="No retries, expired leases, or dead letters in this range."
+                  EmptyMessage="No failure events in this time range." />
+    </ts-chart-group>
+
+    @if (Metrics.Series.Count > 0)
+    {
+        <details class="ts-disclosure ts-q-data-table" data-preserve-attr="open">
+            <summary class="ts-disclosure-summary">
+                <span>View chart data as table (@Metrics.Series.Count buckets)</span>
+            </summary>
+            <div class="ts-disclosure-body">
+                <DataTable TItem="QueuePointView" Items="@Metrics.Series" Id="@($"{IdPrefix}-table")" Flush="true" Compact="true" Caption="Queue metrics buckets">
+                    <Header>
+                        <th scope="col">Time (UTC)</th>
+                        <th scope="col" class="ts-num">Sent</th>
+                        <th scope="col" class="ts-num">Processed</th>
+                        <th scope="col" class="ts-num">Backlog</th>
+                        <th scope="col" class="ts-num">p95 wait</th>
+                        <th scope="col" class="ts-num">p95 process</th>
+                        <th scope="col" class="ts-num">Failures</th>
+                    </Header>
+                    <Row Context="point">
+                        <tr>
+                            <td class="mono tabular-nums">@QueueText.BucketTime(point.BucketStart)</td>
+                            <td class="ts-num tabular-nums">@DashboardFormat.Count(point.Sent)</td>
+                            <td class="ts-num tabular-nums">@DashboardFormat.Count(point.Acknowledged)</td>
+                            <td class="ts-num tabular-nums">@DashboardFormat.Count(point.Backlog)</td>
+                            <td class="ts-num tabular-nums">@QueueText.Milliseconds(point.WaitP95Ms)</td>
+                            <td class="ts-num tabular-nums">@QueueText.Milliseconds(point.ProcessP95Ms)</td>
+                            <td class="ts-num tabular-nums">@DashboardFormat.Count(point.Failed)</td>
+                        </tr>
+                    </Row>
+                </DataTable>
+            </div>
+        </details>
+    }
+}
+
+@code {
+    [Parameter, EditorRequired]
+    public string IdPrefix { get; set; } = string.Empty;
+
+    [Parameter]
+    public QueueMetricsView? Metrics { get; set; }
+
+    [Parameter]
+    public bool MetricsUnavailable { get; set; }
+
+    private static string FormatMs(double value) => QueueText.Milliseconds(value);
+}

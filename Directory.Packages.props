@@ -12,6 +12,9 @@
     <PackageVersion Include="Jint" Version="4.18.2" />
   </ItemGroup>
   <ItemGroup Label="Hosting and API">
+    <PackageVersion Include="NATS.Client.Core" Version="3.3.2" />
+    <PackageVersion Include="NATS.Client.JetStream" Version="3.3.2" />
+    <PackageVersion Include="NATS.Client.KeyValueStore" Version="3.3.2" />
     <PackageVersion Include="Wasmtime" Version="50.0.1" />
     <PackageVersion Include="Microsoft.AspNetCore.OpenApi" Version="11.0.0" />
     <PackageVersion Include="RazorSlices" Version="0.12.2" />

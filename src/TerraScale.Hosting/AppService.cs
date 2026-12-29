@@ -70,19 +70,28 @@ public sealed partial class AppService(
         {
             return HostingError.Invalid("Read-only access requires a project database.");
         }
+        var queues = AppQueues.Normalize(request.Queues);
+        if (queues is not null && (request.Database is null || AppPersonalDatabase.IsSelector(request.Database) || request.ReadOnly))
+        {
+            return HostingError.Invalid("Queue workers need read and write access to a project database.");
+        }
+        if (queues is not null && !AppQueues.IsList(queues))
+        {
+            return HostingError.Invalid($"Bind 1 to {HostingLimits.MaxQueues} distinct queue names of 1 to 96 letters, digits, underscores, colons or hyphens.");
+        }
         var version = AppBundles.Digest(component);
         var existing = await catalog.GetAsync(key, cancellationToken);
         return existing switch
         {
             AppRecord when request.CreateOnly => new HostingError(409, "app_already_exists", "Choose a new app name or deploy from the existing app."),
             AppRecord current when request.ExpectedVersion is not null && request.ExpectedVersion != current.Version => HostingError.Conflict(),
-            AppRecord current => await DeployReleaseAsync(key, current, version, component, request, cancellationToken),
+            AppRecord current => await DeployReleaseAsync(key, current, version, component, request with { Queues = queues }, cancellationToken),
             HostingError { Status: 404 } when request.ExpectedVersion is not null => HostingError.Conflict(),
             HostingError { Status: 404 } => await catalog.ListAsync(key.ProjectId, cancellationToken) switch
             {
                 AppRecords list when list.Items.Count >= HostingLimits.MaxApps =>
                     new HostingError(409, "app_limit", $"A project can host up to {HostingLimits.MaxApps} apps."),
-                AppRecords => await DeployReleaseAsync(key, null, version, component, request, cancellationToken),
+                AppRecords => await DeployReleaseAsync(key, null, version, component, request with { Queues = queues }, cancellationToken),
                 HostingError failure => failure,
             },
             HostingError error => error,
@@ -94,12 +103,12 @@ public sealed partial class AppService(
     {
         if (request.Database is null)
         {
-            return await PrepareAsync(key, current, version, component, request.Component, null, ct);
+            return await PrepareAsync(key, current, version, component, request.Component, null, null, ct);
         }
         return await documents.ResolveAsync(key, request.Database, ct) switch
         {
             AppDatabaseLocation location => await PrepareAsync(key, current, version, component, request.Component,
-                new AppDatabase(request.Database, location.Id, request.ReadOnly), ct),
+                new AppDatabase(request.Database, location.Id, request.ReadOnly), request.Queues, ct),
             HostingError error => error,
         };
     }
@@ -145,13 +154,14 @@ public sealed partial class AppService(
 
         return await bundles.GetAsync(current.Key, release.Version, ct) switch
         {
-            byte[] component => await PrepareAsync(current.Key, current, release.Version, component, null, release.Database, ct),
+            byte[] component => await PrepareAsync(current.Key, current, release.Version, component, null, release.Database, release.Queues, ct),
             HostingError error => error,
         };
     }
 
     private async ValueTask<HostedAppResult> PrepareAsync(
-        AppKey key, AppRecord? current, string version, byte[] component, byte[]? package, AppDatabase? database, CancellationToken ct)
+        AppKey key, AppRecord? current, string version, byte[] component, byte[]? package, AppDatabase? database,
+        IReadOnlyList<string>? queues, CancellationToken ct)
     {
         var previous = current?.Releases ?? [];
         var release = previous.FirstOrDefault(item => item.Version == version);
@@ -159,6 +169,11 @@ public sealed partial class AppService(
         {
             return new HostingError(409, "database_binding_changed",
                 "A release keeps its original database access. Specify the same access or build a new version.");
+        }
+        if (release is not null && !AppQueues.Same(release.Queues, queues))
+        {
+            return new HostingError(409, "queue_binding_changed",
+                "A release keeps its original queue workers. Specify the same queues or build a new version.");
         }
         if (current is not null && current.Version == version)
         {
@@ -181,7 +196,7 @@ public sealed partial class AppService(
             {
                 return failure;
             }
-            release = new AppRelease(version, time.GetUtcNow(), component.Length, database);
+            release = new AppRelease(version, time.GetUtcNow(), component.Length, database, queues);
         }
 
         AppRelease[] next = [release, .. previous.Where(item => item.Version != version).Take(HostingLimits.MaxReleases - 1)];

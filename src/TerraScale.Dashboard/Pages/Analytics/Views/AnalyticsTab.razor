@@ -1,3 +1,5 @@
+@inject DashboardOptions Options
+
 <ConsolePage data-tab="metrics" data-range="@Model.Range" data-refine-scope>
     <PageHeader Title="Metrics" Id="metrics-header">
         <Actions>
@@ -202,7 +204,13 @@
                             <td>
                                 <div class="stack-xs ts-analytics-endpoint">
                                     <div class="row-between">
-                                        <span class="ts-analytics-endpoint-name">@endpoint.Name</span>
+                                        <span class="ts-row ts-messaging-title-row">
+                                            <span class="ts-analytics-endpoint-name">@endpoint.Name</span>
+                                            @if (endpoint.Area is { Length: > 0 } drillArea && Model.EndpointDrilldownUrl(drillArea, Options.ChannelsEnabled) is { } drilldown)
+                                            {
+                                                <a class="ts-db-tile-link" href="@drilldown" data-on:click="@DashboardNav.Page">@($"Inspect {drillArea}") @UiIcons.Svg("ArrowRight", 12)</a>
+                                            }
+                                        </span>
                                         <span class="mono muted tabular-nums">@SharePct(endpoint.Requests, Model.Requests)%</span>
                                     </div>
                                     @if (endpoint.Method is { } method)
@@ -276,6 +284,10 @@
         }
         </TabPanel>
 
+        <TabPanel Group="metrics" Key="messaging">
+            <MessagingAnalytics Model="@Model" />
+        </TabPanel>
+
         <TabPanel Group="metrics" Key="breakdown">
             <div class="ts-analytics-breakdown-grid">
                 <section class="ts-analytics-breakdown-col">
@@ -325,6 +337,7 @@
     [
         new("traffic", "Traffic", Icon: "LineChart"),
         new("endpoints", "Endpoints", CollectionCounts.Known(Model.Endpoints.Count, Model.Analytics is not null), new CountNoun("endpoint", "endpoints"), Icon: "Table"),
+        new("messaging", "Messaging", Icon: "RadioTower"),
         new("breakdown", "Status & storage", Icon: "HardDrive", Tone: Model.ErrorRate >= 0.05 ? Model.ErrorTone : null, ToneLabel: Model.ServerErrors > 0 ? "Many errors, some of them server errors" : "Many client errors"),
     ];
 

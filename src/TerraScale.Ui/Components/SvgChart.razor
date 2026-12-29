@@ -66,7 +66,7 @@
                                 {
                                     <path class="@($"chart-area chart-tone-{shape.Tone}")" d="@area"></path>
                                 }
-                                <path class="@($"{(shape.Line ? "chart-line" : "chart-bar")} chart-tone-{shape.Tone}")" d="@shape.Path" vector-effect="non-scaling-stroke"></path>
+                                <path class="@($"{(shape.Line ? "chart-line" : "chart-bar")}{(shape.Dashed ? " is-dashed" : string.Empty)} chart-tone-{shape.Tone}")" d="@shape.Path" vector-effect="non-scaling-stroke"></path>
                             }
                         }
                     </svg>
@@ -88,7 +88,7 @@
                 @foreach (var item in Legend)
                 {
                     <li>
-                        <span class="@($"chart-swatch chart-tone-{item.Tone}")"></span>
+                        <span class="@($"chart-swatch{(item.Dashed ? " is-dashed" : string.Empty)} chart-tone-{item.Tone}")"></span>
                         <span>@item.Name</span>
                         <strong data-series="@item.Name" data-readings="@item.Values">@item.Last</strong>
                         @if (ShowLegendTotals && item.TotalDisplay is { Length: > 0 } totalDisplay)
@@ -160,8 +160,8 @@
     [Parameter]
     public bool ShowLegendTotals { get; set; }
 
-    private sealed record Shape(string Tone, string Path, bool Line, string? Area = null);
-    private sealed record LegendEntry(string Name, string Tone, string Values, string Last, string? TotalDisplay);
+    private sealed record Shape(string Tone, string Path, bool Line, string? Area = null, bool Dashed = false);
+    private sealed record LegendEntry(string Name, string Tone, string Values, string Last, string? TotalDisplay, bool Dashed = false);
     private sealed record AxisTick(string Label, string Position);
 
     private readonly List<Shape> Shapes = [];
@@ -229,6 +229,22 @@
             grandTotal += seriesSums[s];
         }
 
+        var dashedFlags = new bool[Series.Count];
+        if (line && Series.Count > 1)
+        {
+            for (var s = 1; s < Series.Count; s++)
+            {
+                for (var prev = 0; prev < s; prev++)
+                {
+                    if (SameLineSeries(Series[prev], Series[s], Labels.Count))
+                    {
+                        dashedFlags[s] = true;
+                        break;
+                    }
+                }
+            }
+        }
+
         for (var s = 0; s < Series.Count; s++)
         {
             var series = Series[s];
@@ -251,7 +267,7 @@
                 }
             }
 
-            Legend.Add(new LegendEntry(series.Name, tone, string.Join('|', values), values[^1], totalDisplay));
+            Legend.Add(new LegendEntry(series.Name, tone, string.Join('|', values), values[^1], totalDisplay, dashedFlags[s]));
         }
 
         AllZero = maximum <= 0d;
@@ -299,7 +315,7 @@
         {
             if (line)
             {
-                AddLine(Series[i]);
+                AddLine(Series[i], dashedFlags[i]);
             }
             else
             {
@@ -312,7 +328,10 @@
     {
         var path = new StringBuilder();
         var slot = (double)Width / Labels.Count;
-        var width = Math.Max(4d, slot * .74 / (offsets is null ? Series.Count : 1));
+        var columns = offsets is null ? Series.Count : 1;
+        var rawWidth = slot * .74 / columns;
+        var width = Math.Max(4d, Math.Min(rawWidth, 64d / columns));
+        var groupWidth = width * columns;
         for (var i = 0; i < Labels.Count; i++)
         {
             var value = Value(series, i);
@@ -321,7 +340,7 @@
                 continue;
             }
 
-            var left = (i + .13) * slot + (offsets is null ? column * width : 0);
+            var left = (i + .5) * slot - groupWidth / 2d + (offsets is null ? column * width : 0);
             var bottom = Height - (offsets?[i] ?? 0);
             var height = offsets is null ? Math.Max(2d, Scale(value)) : Scale(value);
             if (offsets is not null)
@@ -338,7 +357,7 @@
         }
     }
 
-    private void AddLine(ChartSeries series)
+    private void AddLine(ChartSeries series, bool dashed)
     {
         var step = (double)Width / Labels.Count;
         var path = new StringBuilder();
@@ -361,7 +380,7 @@
             path.Append(CultureInfo.InvariantCulture, $"M{left:0.##} {y:0.##}L{right:0.##} {y:0.##}");
             var single = path.ToString();
             var singleArea = FillArea ? $"{single}V{Height}H{N(left)}Z" : null;
-            Shapes.Add(new Shape(SafeTone(series.Tone), single, true, singleArea));
+            Shapes.Add(new Shape(SafeTone(series.Tone), single, true, singleArea, dashed));
             return;
         }
 
@@ -407,8 +426,35 @@
 
         if (path.Length > 0)
         {
-            Shapes.Add(new Shape(SafeTone(series.Tone), path.ToString(), true, area?.ToString()));
+            Shapes.Add(new Shape(SafeTone(series.Tone), path.ToString(), true, area?.ToString(), dashed));
         }
+    }
+
+    private static bool SameLineSeries(ChartSeries first, ChartSeries second, int count)
+    {
+        var anyPoint = false;
+        for (var i = 0; i < count; i++)
+        {
+            var g1 = IsGap(first, i);
+            var g2 = IsGap(second, i);
+            if (g1 != g2)
+            {
+                return false;
+            }
+
+            if (g1)
+            {
+                continue;
+            }
+
+            anyPoint = true;
+            if (Math.Abs(Value(first, i) - Value(second, i)) > 0.0001d)
+            {
+                return false;
+            }
+        }
+
+        return anyPoint;
     }
 
     private double Scale(double value) => Math.Clamp(value / Max, 0d, 1d) * Math.Max(1d, Height - TopInset);

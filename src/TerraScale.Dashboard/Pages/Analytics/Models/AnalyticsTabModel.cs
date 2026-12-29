@@ -51,6 +51,17 @@ public sealed record AnalyticsTabModel(
 
     public string UsageUrl => DashboardTabs.PageUrl(DashboardTabs.UsageKey, ProjectId);
 
+    public string? EndpointDrilldownUrl(string endpointGroup, bool channelsEnabled = false) => Database is not { Length: > 0 } database
+        ? null
+        : endpointGroup.ToLowerInvariant() switch
+        {
+            MessagingText.QueuesEndpointGroup => TerraScale.Dashboard.Pages.Queues.Models.QueuesRoutes.ProjectUrl(ProjectId, database),
+            MessagingText.RealtimeEndpointGroup when channelsEnabled => DatabasesRoutes.TabUrl(ProjectId, database, DatabasesRoutes.RealtimeTab, null, Tenant),
+            _ => null,
+        };
+
+    public static string QuickstartUrl => $"{DashboardUrls.Docs}/quickstart";
+
     public string RangeUrl(string range) => AnalyticsRoutes.PageUrl(ProjectId, range, Database, Sort, Tenant);
 
     public string DatabaseUrl(string? database) => AnalyticsRoutes.PageUrl(ProjectId, Range, database, Sort, TenantFor(database));

@@ -224,7 +224,7 @@ public sealed partial class BillingStore
         private const int MaxOwners = 16_384;
         private const int MaxProjectOwnerEntries = 65_536;
 
-        private const long MaxStorageQuotaHeadroomBudgetBytes = 4L * 1024 * 1024;
+        private const long MaxStorageQuotaHeadroomBudgetBytes = 16L * 1024 * 1024;
         private const long MinBatchEstimateBytes = 512L;
 
         private readonly TimeProvider _timeProvider;

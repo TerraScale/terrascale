@@ -1,8 +1,12 @@
+mod alloc_counter;
 mod e2e;
 mod e2e_live;
 mod fake;
 mod items;
 mod micro;
+mod queue_bench;
+mod queue_bench_consume;
+mod queue_bench_plain;
 mod real;
 mod report;
 
@@ -77,13 +81,6 @@ fn main() {
     let mode = std::env::args()
         .nth(1)
         .unwrap_or_else(|| "bench".to_string());
-    let env = match BenchEnv::read() {
-        Ok(env) => env,
-        Err(error) => {
-            log(&error);
-            std::process::exit(2);
-        }
-    };
     let runtime = match tokio::runtime::Builder::new_multi_thread()
         .enable_all()
         .build()
@@ -91,6 +88,18 @@ fn main() {
         Ok(runtime) => runtime,
         Err(error) => {
             log(&format!("tokio runtime: {error}"));
+            std::process::exit(2);
+        }
+    };
+    if mode == "queue" {
+        let code = runtime.block_on(queue_bench::run_queue_main());
+        runtime.shutdown_timeout(std::time::Duration::from_secs(1));
+        std::process::exit(code);
+    }
+    let env = match BenchEnv::read() {
+        Ok(env) => env,
+        Err(error) => {
+            log(&error);
             std::process::exit(2);
         }
     };

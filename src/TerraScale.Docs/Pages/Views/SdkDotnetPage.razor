@@ -445,6 +445,8 @@
 </ul>
 
 <DocsHeadingAnchor Level="2" Id="realtime" Text="Realtime" />
+<p>The SDK source includes <DocsLink Href="/docs/queues">queues</DocsLink>. For release 0.1.0 use the HTTP examples in that guide.</p>
+<CodeSnippet Language="C#" Title="Queue a job" Code="@MessagingSnippets.Dotnet" Id="sdk-dotnet-messaging" />
 <p><code>SubscribeAsync</code> opens a Server-Sent Events stream returning <code>CollectionSubscription&lt;T&gt;</code>. <code>ReadAllAsync</code> yields typed change events and resumes automatically with <code>Last-Event-ID</code>:</p>
 <CodeSnippet Language="C#" Title="Subscribe to collection change events" Code="@SdkDotnetSnippets.S39" Id="sdk-dotnet-code-39" />
 <ApiParameterTable Caption="SubscribeOptions properties" Headers="@SubscribeOptionHeaders">
@@ -490,6 +492,7 @@
 <p><code>Tier</code> is <code>StorageTiers.Hot</code> or <code>StorageTiers.Cold</code>. A read by ID can leave the database cold. <code>db.HydrateAsync()</code> warms one ahead of traffic and returns <code>Hydrated = false</code> when already hot. See <DocsLink Href="/docs/operations#hydrate">Hydrate</DocsLink>.</p>
 
 <DocsHeadingAnchor Level="2" Id="queues" Text="Queues" />
+<p>Use <code>db.Queue(name)</code> for a <DocsLink Href="/docs/queues">native queue</DocsLink> and its <code>NativeQueueClient</code>. It shares deliveries with the HTTP API and hosted workers. The collection-backed client below uses separate storage, even when the queue names match.</p>
 <p><code>db.Queues(options)</code> returns a <code>QueueClient</code> that stores messages as documents in a schemaless collection, <code>queue_messages</code> by default. To try the queue client from source, use the <code>ProjectReference</code> install option. Call <code>EnsureAsync</code> once to create the collection and its scan index, then lease, settle and retry messages from your workers:</p>
 <CodeSnippet Language="C#" Title="Enqueue, lease and acknowledge a message" Code="@SdkDotnetSnippets.Queues" Id="sdk-dotnet-code-queues" />
 <p>Delivery is at least once. A lease hides a message for <code>VisibilityTimeout</code> (<span class="tabular-nums">30</span> seconds by default); renew it with <code>ExtendLeaseAsync</code>. Every settle call returns <code>QueueLeaseLost</code> when the lease expired and another worker may have taken the message, so make the work idempotent.</p>

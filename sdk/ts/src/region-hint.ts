@@ -121,6 +121,7 @@ export class RegionHintCache {
   readonly #baseUrl: string;
   readonly #regionUrls: ReadonlyMap<string, string>;
   readonly #entries = new Map<string, RegionHintEntry>();
+  readonly canPin: boolean;
 
   constructor(baseUrl: string, regionUrls?: Readonly<Record<string, string>>) {
     this.#baseUrl = trimTrailingSlashes(baseUrl);
@@ -135,6 +136,7 @@ export class RegionHintCache {
       }
     }
     this.#regionUrls = normalized;
+    this.canPin = normalized.size > 0 || resolveRegionalOrigin(this.#baseUrl, 'a', normalized) !== null;
   }
 
   get(dbKey: string, now?: number): string | null {

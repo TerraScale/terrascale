@@ -45,7 +45,7 @@ else
                             {
                                 <hr class="ts-menu-sep" />
                             }
-                            <a class="ts-menu-item" href="@action.Url(ActiveProjectId)" data-attr:href="@action.NavHref" data-show="@action.TargetShowExpression" style="@(action.TargetShowExpression is not null && Tab.Key is not ("databases" or "explorer") ? "display: none" : null)" data-on:click="@DashboardNav.Page">@UiIcons.Svg(action.Icon, 15) <span>@action.Label</span></a>
+                            <a class="ts-menu-item" href="@action.Url(ActiveProjectId)" data-attr:href="@action.NavHref" data-show="@action.TargetShowExpression" style="@(action.TargetShowExpression is not null && Tab.Key is not ("databases" or "explorer") ? "display: none" : null)" data-on:click="@DashboardNav.Page">@UiIcons.Svg(action.Icon, 15) <span>@action.Label</span>@if (action.Stage is { } actionStage) { <NewBadge Stage="@actionStage" /> }</a>
                         }
                     </div>
                 </details>
@@ -181,7 +181,7 @@ else
         </div>
     </div>;
 
-    internal sealed record CreateAction(string Tab, string Anchor, string Icon, string Label, string Keywords, string? Section = null, string? TargetShowExpression = null)
+    internal sealed record CreateAction(string Tab, string Anchor, string Icon, string Label, string Keywords, string? Section = null, string? TargetShowExpression = null, ReleaseStage? Stage = null)
     {
         public bool AvailableTo(ProjectInfo? project) =>
             Tab == "projects" || project is { IsPlatform: false }
@@ -207,6 +207,8 @@ else
         new("databases", "#databases-create-collection-slideover", "Layers", "New collection", "create collection table schema", TargetShowExpression: CollectionTargetShow),
         new("explorer", "#explorer-insert-drawer", "Braces", "Insert document", "new create json row", TargetShowExpression: DocumentTargetShow),
         new("files", "#files-create", "FolderOpen", "New bucket", "create storage bucket upload file object storage"),
+        new("queues", "#queues-new-slideover", "Plus", "New queue", "create queue background job worker", Stage: ReleaseStage.New),
+        new("queues", "#queues-send-slideover", "Send", "Send message", "send enqueue queue test message", Stage: ReleaseStage.New),
         new("keys", "#keys-api-form", "KeyRound", "New API key", "create api key token secret"),
         new(DashboardAuthSections.Tab, "#keys-oauth-form", "ShieldCheck", "New OAuth application", "register create client oauth", DashboardAuthSections.OAuth),
         new(DashboardAuthSections.Tab, "#login-page-form", "Sliders", "Customize login page", "hosted sign in page branding logo theme", DashboardAuthSections.LoginPage),
@@ -308,6 +310,9 @@ else
             .Where(static pair => pair.Key is not null)
             .Select(static pair => (pair.Tab, pair.Key!));
 
+    private static string MessagingNavHref(string section) =>
+        $"window.tsMessagingHref({DashboardNav.NavHref(DashboardTabs.DatabasesKey)}, {DashboardJson.JsString(section)}, ${DashboardTabs.LoadingSignal})";
+
     private IReadOnlyList<CommandPaletteItem> CommandItems
     {
         get
@@ -327,6 +332,20 @@ else
                     OnClick: DashboardNav.Page,
                     HrefExpression: NavigationHref(item.Key),
                     Stage: item.Stage));
+            }
+
+            if (Options?.ChannelsEnabled == true && ActiveProject is { IsPlatform: false })
+            {
+                items.Add(new CommandPaletteItem(
+                    Id: "db-realtime",
+                    Label: "Realtime channels & broadcast",
+                    Href: DashboardTabs.PageUrl(DashboardTabs.DatabasesKey, ActiveProjectId),
+                    Group: DashboardTabs.DataSection,
+                    Description: "Inspect WebSocket subscribers, presence and broadcast test events",
+                    Icon: "Activity",
+                    Keywords: "realtime channels websocket presence pubsub broadcast live",
+                    OnClick: DashboardNav.Page,
+                    HrefExpression: MessagingNavHref("realtime")));
             }
 
             foreach (var section in DashboardAuthSections.All.Where(static section => section.Key != DashboardAuthSections.Overview))
@@ -367,7 +386,8 @@ else
                     Group: "Create",
                     Icon: action.Icon,
                     Keywords: action.Keywords,
-                    OnClick: DashboardNav.Page));
+                    OnClick: DashboardNav.Page,
+                    Stage: action.Stage));
             }
 
             items.Add(new CommandPaletteItem(
@@ -450,6 +470,31 @@ else
                 Icon: "BookOpen",
                 Keywords: "docs guide sdk quickstart"));
             items.Add(new CommandPaletteItem(
+                Id: "dev-queues-docs",
+                Label: "Queues documentation",
+                Href: $"{DashboardUrls.Docs}/queues",
+                Group: "Developers",
+                Description: "Durable queues, FIFO groups, retries and dead letters",
+                Icon: "Send",
+                Keywords: "docs queues dead letter dlq worker fifo retry"));
+            items.Add(Options?.ChannelsEnabled == true
+                ? new CommandPaletteItem(
+                    Id: "dev-realtime-docs",
+                    Label: "Realtime & channels documentation",
+                    Href: $"{DashboardUrls.Docs}/realtime#channels",
+                    Group: "Developers",
+                    Description: "Live queries, SSE change streams, WebSocket channels and presence",
+                    Icon: "Activity",
+                    Keywords: "docs realtime channels websocket presence broadcast live")
+                : new CommandPaletteItem(
+                    Id: "dev-realtime-docs",
+                    Label: "Realtime documentation",
+                    Href: $"{DashboardUrls.Docs}/realtime",
+                    Group: "Developers",
+                    Description: "Live queries and SSE change streams",
+                    Icon: "Activity",
+                    Keywords: "docs realtime sse live"));
+            items.Add(new CommandPaletteItem(
                 Id: "dev-api",
                 Label: "API reference",
                 Href: DashboardUrls.ApiDocs,
@@ -500,6 +545,7 @@ else
         "databases" => "D",
         "explorer" => "E",
         "files" => "F",
+        "queues" => "Q",
         "apps" => "H",
         "webhooks" => "W",
         "auth" => "A",
@@ -520,7 +566,7 @@ else
 
     private string PageWidthClass => Tab.Key switch
     {
-        "databases" or "explorer" or "files" or "webhooks" or "auth" => "ts-page-fluid",
+        "databases" or "explorer" or "files" or "queues" or "webhooks" or "auth" => "ts-page-fluid",
         "account" => "ts-page-readable",
         _ => "ts-page-standard",
     };

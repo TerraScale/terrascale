@@ -26,6 +26,10 @@ public sealed class TransactionTrace
 
     public int? Operation { get; private set; }
 
+    public List<(string Queue, long Bytes)>? Enqueues { get; private set; }
+
+    internal void RecordEnqueue(string queue, long bytes) => (Enqueues ??= []).Add((queue, bytes));
+
     internal void StartClock() => _clockStart = Stopwatch.GetTimestamp();
 
     internal void Reach(int index) => Operation = index;

@@ -265,7 +265,7 @@ export class ServerProcess {
     return new ServerProcess(binary, reservation, port, dataDir, s3Dir, mailDir, purgeCapture, paymentProviders, resolveDotnetRoot());
   }
 
-  start(extraEnv?: Record<string, string>): void {
+  start(extraEnv?: Record<string, string>, launcher?: readonly [string, ...string[]]): void {
     const env: NodeJS.ProcessEnv = { ...process.env };
     const scrubbedPrefixes = ["TS_S3_", "TS_TIERED_", "TS_WEBHOOKS_", "TS_METRICS_", "TS_SMTP_", "TS_MAIL_", "TS_CF_", "TS_EDGE_", "TS_READ_CDN_", "TS_CONTAINER_REGISTRY_", "TS_INFINITEPAY_", "TS_MERCADOPAGO_", "TS_POLAR_", "TS_BILLING_PRICE_"];
     for (const key of Object.keys(env)) {
@@ -331,7 +331,7 @@ export class ServerProcess {
     if (this.dotnetRoot !== undefined) {
       env["DOTNET_ROOT"] = this.dotnetRoot;
     }
-    const child = spawn(this.binary, [], {
+    const child = spawn(launcher?.[0] ?? this.binary, launcher ? [...launcher.slice(1), this.binary] : [], {
       cwd: this.dataDir,
       env,
       stdio: ["ignore", "pipe", "pipe"],

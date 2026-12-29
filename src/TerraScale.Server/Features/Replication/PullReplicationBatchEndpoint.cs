@@ -212,6 +212,7 @@ public sealed class PullReplicationBatchEndpoint(
             RestoreEpoch = served.RestoreEpoch,
             Exists = true,
             SystemSeq = coordinator.SystemSeq,
+            QueueCompactedThrough = served.QueueCompactedThrough,
         };
         return (new ReplicationPullBatchItemResult(databaseKey, StatusCodes.Status200OK, Response: response), EstimateStoredBytes(served.Entries));
     }

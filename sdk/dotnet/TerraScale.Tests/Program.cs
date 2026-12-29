@@ -99,6 +99,8 @@ using (var keeping = new StandIn(_ => $"HTTP/1.1 409 Conflict\r\nContent-Type: a
     Check(keeping.Heads.TryDequeue(out var asked) && asked.StartsWith("DELETE /projects/p/tenants/t ", StringComparison.Ordinal), "a tenant delete used another address");
 }
 
+failures += await QueueTests.RunAsync().ConfigureAwait(false);
+
 Console.WriteLine(failures == 0 ? "ok" : $"{failures} checks failed");
 return failures == 0 ? 0 : 1;
 

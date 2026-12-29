@@ -5,7 +5,7 @@ use reqwest::Method;
 use serde::de::DeserializeOwned;
 use std::collections::HashMap;
 use std::pin::pin;
-use std::sync::{Arc, PoisonError, RwLock};
+use std::sync::{Arc, OnceLock, PoisonError, RwLock};
 use std::time::Duration;
 use tokio::time::Instant;
 
@@ -49,6 +49,7 @@ struct Shared {
     forward_bookmarks: bool,
     api_key: Option<HeaderValue>,
     default_auth: Option<HeaderValue>,
+    upgrade_client: OnceLock<reqwest::Client>,
 }
 
 impl std::fmt::Debug for Shared {
@@ -181,6 +182,7 @@ impl Transport {
                 forward_bookmarks: config.forward_bookmarks,
                 api_key,
                 default_auth,
+                upgrade_client: OnceLock::new(),
             }),
             token: Arc::new(RwLock::new(token_slot(config.token.as_deref())?)),
             source: config.token_provider.map(|provider| Arc::new(TokenSource::new(provider))),
@@ -250,6 +252,7 @@ impl Transport {
             TimeoutSetting::After(limit) if limit.is_zero() => None,
             TimeoutSetting::After(limit) => Some(limit),
         };
+        let limit = limit.map(|limit| limit.saturating_add(call.grace));
         let attempts = call.options.and_then(|o| o.max_attempts).unwrap_or(self.shared.max_attempts).max(1);
         Plan {
             idempotent: call.idempotent,
@@ -338,6 +341,7 @@ impl Transport {
             }
         };
         Ok(Prepared {
+            upgrade: call.upgrade,
             method: call.method,
             url: String::new(),
             use_files_url: call.use_files_url,
@@ -364,8 +368,13 @@ impl Transport {
             prepared.headers.clone()
         };
         let write = is_write(&prepared.method, &prepared.path_with_query);
+        let upgrade_client = if prepared.upgrade { Some(self.upgrade_client()?) } else { None };
         let response = match &self.shared.backend {
-            Backend::Reqwest(client) => {
+            Backend::Custom(_) if prepared.upgrade => {
+                return Err(SdkError::invalid_request("Custom HTTP handlers do not support WebSocket upgrades."));
+            }
+            Backend::Reqwest(default_client) => {
+                let client = upgrade_client.as_ref().unwrap_or(default_client);
                 let mut builder = client.request(prepared.method.clone(), prepared.url.as_str()).headers(headers);
                 match (&mut prepared.payload, progress) {
                     (Payload::Empty, _) => {}
@@ -421,6 +430,20 @@ impl Transport {
             }
         }
         Ok(response)
+    }
+
+    fn upgrade_client(&self) -> SdkResult<reqwest::Client> {
+        if let Some(client) = self.shared.upgrade_client.get() {
+            return Ok(client.clone());
+        }
+        let client = reqwest::Client::builder()
+            .http1_only()
+            .tcp_nodelay(true)
+            .connect_timeout(CONNECT_TIMEOUT)
+            .pool_max_idle_per_host(0)
+            .build()
+            .map_err(|e| SdkError::invalid_request(format!("Failed to build WebSocket client: {e}")))?;
+        Ok(self.shared.upgrade_client.get_or_init(|| client).clone())
     }
 
     async fn attempt(
@@ -652,6 +675,7 @@ enum Payload {
 }
 
 struct Prepared {
+    upgrade: bool,
     method: Method,
     url: String,
     use_files_url: bool,

@@ -52,7 +52,11 @@ public sealed record AnalyticsBucket(
     public long? ClientClosed { get; init; }
 
     public long? LatencySamples { get; init; }
+
+    public MessagingTraffic? Messaging { get; init; }
 }
+
+public sealed record MessagingTraffic(long QueueRequests, long RealtimeRequests, long Errors, long BytesOut);
 
 public sealed record AnalyticsEndpointStat(
     string EndpointGroup,

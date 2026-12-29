@@ -1,0 +1,90 @@
+@using TerraScale.Dashboard.Pages.Databases.Models
+@inject DashboardOptions Options
+
+@{
+    var queues = Model.Analytics?.Endpoints.FirstOrDefault(static item => string.Equals(item.EndpointGroup, "queues", StringComparison.OrdinalIgnoreCase));
+    var realtime = Model.Analytics?.Endpoints.FirstOrDefault(static item => string.Equals(item.EndpointGroup, "realtime", StringComparison.OrdinalIgnoreCase));
+    var requests = (queues?.Requests ?? 0) + (realtime?.Requests ?? 0);
+    var errors = (queues?.Errors ?? 0) + (realtime?.Errors ?? 0);
+    var bytes = (queues?.BytesOut ?? 0) + (realtime?.BytesOut ?? 0);
+    var scopeLabel = Model.Database is { Length: > 0 } scopeDb ? scopeDb : "Whole project";
+}
+<section class="ts-section-flat stack" id="analytics-messaging">
+    <SectionHeader Title="Messaging activity">
+        <Actions>
+            @if (Model.Database is { } database)
+            {
+                <a class="ts-btn ts-btn-secondary ts-btn-sm" href="@TerraScale.Dashboard.Pages.Queues.Models.QueuesRoutes.ProjectUrl(Model.ProjectId, database)" data-on:click="@DashboardNav.Page">Queues</a>
+                @if (Options.ChannelsEnabled)
+                {
+                    <a class="ts-btn ts-btn-secondary ts-btn-sm" href="@DatabasesRoutes.TabUrl(Model.ProjectId, database, DatabasesRoutes.RealtimeTab, tenant: Model.Tenant)">Realtime</a>
+                }
+            }
+            else
+            {
+                <a class="ts-btn ts-btn-secondary ts-btn-sm" href="@DatabasesRoutes.ListUrl(Model.ProjectId)" data-on:click="@DashboardNav.Page">Browse databases</a>
+            }
+        </Actions>
+    </SectionHeader>
+    <p class="ts-hint">@scopeLabel · Last @Model.Range · @Model.Interval · UTC</p>
+    @if (Model.Analytics is null)
+    {
+        <p class="ts-hint">Messaging details are unavailable for this window.</p>
+    }
+    else if (requests == 0 && bytes == 0)
+    {
+        <EmptyState Id="analytics-messaging-empty" Title="No messaging traffic yet" Message="@(Options.ChannelsEnabled ? "Send a job, subscribe to a live query or open a channel to see activity here." : "Send a job or subscribe to a live query to see activity here.")" Icon="RadioTower" Compact="true">
+            <a class="ts-btn ts-btn-secondary ts-btn-sm" href="@($"{DashboardUrls.Docs}/queues")">Read the guide</a>
+        </EmptyState>
+    }
+    else
+    {
+        <MetricSummaryBar Id="messaging-kpis" AriaLabel="Messaging request summary">
+            <div class="ts-metric-item">
+                <span class="stat-label ts-stat-label">Queue requests</span>
+                <strong class="stat-value ts-stat-value">@DashboardFormat.Count(queues?.Requests ?? 0)</strong>
+                <span class="stat-sub ts-stat-sub">@(queues is { P95Ms: > 0 } ? $"p95 {AnalyticsRoutes.Milliseconds(queues.P95Ms)}" : "No timed requests")</span>
+            </div>
+            <div class="ts-metric-item">
+                <span class="stat-label ts-stat-label">Realtime requests</span>
+                <strong class="stat-value ts-stat-value">@DashboardFormat.Count(realtime?.Requests ?? 0)</strong>
+                <span class="stat-sub ts-stat-sub">@(Options.ChannelsEnabled ? "Channels and streams" : "Live streams")</span>
+            </div>
+            <div class="ts-metric-item">
+                <span class="stat-label ts-stat-label">Request errors</span>
+                <strong class="stat-value ts-stat-value">@DashboardFormat.Count(errors)</strong>
+                <span class="stat-sub ts-stat-sub">@(requests == 0 ? "No requests" : $"{AnalyticsRoutes.ErrorRate((double)errors / requests)} of requests")</span>
+            </div>
+            <div class="ts-metric-item">
+                <span class="stat-label ts-stat-label">Data sent</span>
+                <strong class="stat-value ts-stat-value">@DashboardFormat.Bytes(bytes)</strong>
+                <span class="stat-sub ts-stat-sub">Outbound responses</span>
+            </div>
+        </MetricSummaryBar>
+        var series = Model.Analytics.Series;
+        @if (series.Sum(static b => b.Messaging?.QueueRequests ?? 0) == (queues?.Requests ?? 0)
+            && series.Sum(static b => b.Messaging?.RealtimeRequests ?? 0) == (realtime?.Requests ?? 0)
+            && series.Sum(static b => b.Messaging?.Errors ?? 0) == errors && series.Sum(static b => b.Messaging?.BytesOut ?? 0) == bytes)
+        {
+            var charts = new AnalyticsCharts(series, Model.Range);
+            ChartSeries[] traffic = [
+                new("Queues", series.Select(static b => (double)(b.Messaging?.QueueRequests ?? 0)).ToArray(), DashboardTones.Accent),
+                new("Realtime", series.Select(static b => (double)(b.Messaging?.RealtimeRequests ?? 0)).ToArray(), "teal")];
+            ChartSeries[] failures = [new("Errors", series.Select(static b => (double)(b.Messaging?.Errors ?? 0)).ToArray(), DashboardTones.Danger)];
+            <ts-chart-group class="grid-2">
+                <SvgChart Id="messaging-requests" Title="Requests by service" Height="188" Labels="@charts.Labels" Times="@charts.Times" Series="@traffic" ZeroSeriesMessage="No requests in this range" />
+                <SvgChart Id="messaging-errors" Title="Request errors" Height="188" Labels="@charts.Labels" Times="@charts.Times" Series="@failures" ZeroSeriesMessage="No errors in this range" />
+            </ts-chart-group>
+        }
+        else
+        {
+            <p class="ts-hint">The timeline is incomplete. Totals include all reporting nodes.</p>
+        }
+        <p class="ts-hint">Each batch counts as one request. Queue latency includes time spent waiting for work. Realtime counts connections and HTTP calls. Individual socket frames are excluded from request totals.</p>
+    }
+</section>
+
+@code {
+    [Parameter, EditorRequired]
+    public AnalyticsTabModel Model { get; set; } = default!;
+}

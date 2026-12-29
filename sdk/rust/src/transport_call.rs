@@ -83,6 +83,8 @@ pub(crate) struct Call<'a> {
     pub options: Option<&'a RequestOptions>,
     pub idempotent: bool,
     pub long_running: bool,
+    pub upgrade: bool,
+    pub grace: Duration,
     pub use_files_url: bool,
     pub use_read_token: bool,
     pub project_id: Option<String>,
@@ -102,6 +104,8 @@ impl<'a> Call<'a> {
             options,
             idempotent,
             long_running: false,
+            upgrade: false,
+            grace: Duration::ZERO,
             use_files_url: false,
             use_read_token: false,
             project_id: None,
@@ -116,6 +120,10 @@ impl<'a> Call<'a> {
         Self::new(Method::POST, path, options)
     }
 
+    pub fn patch(path: String, options: Option<&'a RequestOptions>) -> Self {
+        Self::new(Method::PATCH, path, options)
+    }
+
     pub fn delete(path: String, options: Option<&'a RequestOptions>) -> Self {
         Self::new(Method::DELETE, path, options).idempotent(true)
     }
@@ -127,6 +135,16 @@ impl<'a> Call<'a> {
 
     pub fn long_running(mut self) -> Self {
         self.long_running = true;
+        self
+    }
+
+    pub fn upgrade(mut self) -> Self {
+        self.upgrade = true;
+        self
+    }
+
+    pub fn grace(mut self, grace: Duration) -> Self {
+        self.grace = grace;
         self
     }
 

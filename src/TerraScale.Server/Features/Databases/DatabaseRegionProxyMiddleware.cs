@@ -1,3 +1,4 @@
+using TerraScale.Server.Features.Queues;
 using TerraScale.Engine.Replication;
 using TerraScale.Server.Features.Billing;
 using TerraScale.Server.Features.Replication;
@@ -17,7 +18,8 @@ public sealed class DatabaseRegionProxyMiddleware(
     RegionProxyClient proxyClient,
     DatabaseRouteAccess routeAccess,
     DatabaseCatchUp catchUp,
-    ReplicationLatencyTracker latency)
+    ReplicationLatencyTracker latency,
+    QueueAuthority authority)
 {
     private const string EdgeTokenPrefix = EdgeReadToken.Version + ".";
 
@@ -65,6 +67,18 @@ public sealed class DatabaseRegionProxyMiddleware(
             var lookup = dbTask.Result;
             if (lookup is DatabaseInfo cachedDb)
             {
+                if (IsQueueRequest(context))
+                {
+                    if (authority.TryIsLocalCached(cachedDb, out var dbKey))
+                    {
+                        ReadCacheHeaders.ApplyNoStore(context.Response);
+                        context.Features.Set(new LocalQueueOwner(cachedDb.ProjectId, cachedDb.Id, dbKey));
+                        DatabaseAccess.StashResolvedDatabase(context, cachedDb);
+                        return InvokeScopedQueueAsync(context, dbKey);
+                    }
+
+                    return RouteQueueAsync(context, projectId, cachedDb, cancellationToken);
+                }
                 if (DatabaseRegions.AllowsRegion(cachedDb.Regions, config.Region))
                 {
                     DatabaseAccess.StashResolvedDatabase(context, cachedDb);
@@ -127,6 +141,12 @@ public sealed class DatabaseRegionProxyMiddleware(
             return;
         }
 
+        if (IsQueueRequest(context))
+        {
+            await RouteQueueAsync(context, projectId, db, cancellationToken);
+            return;
+        }
+
         if (DatabaseRegions.AllowsRegion(db.Regions, config.Region))
         {
             DatabaseAccess.StashResolvedDatabase(context, db);
@@ -135,6 +155,33 @@ public sealed class DatabaseRegionProxyMiddleware(
         }
 
         await ProxyWrongRegionAsync(context, projectId, db, cancellationToken);
+    }
+
+    private static bool IsQueueRequest(HttpContext context) =>
+        ProjectAccessPolicy.For(context).Route.StartsWith("/databases/{database}/queues", StringComparison.Ordinal);
+
+    private async Task InvokeScopedQueueAsync(HttpContext context, string dbKey)
+    {
+        using var scope = authority.EnterScope(dbKey);
+        await next(context);
+    }
+
+    private async Task RouteQueueAsync(HttpContext context, string projectId, DatabaseInfo db, CancellationToken cancellationToken)
+    {
+        ReadCacheHeaders.ApplyNoStore(context.Response);
+        if (await routeAccess.DenialAsync(context, projectId, db.Name, db, cancellationToken) is { } denied)
+        {
+            await RequestAuth.ErrorResult(denied.StatusCode, denied.Error.Code, denied.Error.Message).ExecuteAsync(context);
+            return;
+        }
+        if (await authority.ForwardAsync(context, db, null, cancellationToken) is { } result)
+        {
+            await result.ExecuteAsync(context);
+            return;
+        }
+        DatabaseAccess.StashResolvedDatabase(context, db);
+        using var scope = authority.EnterScope(db.ProjectId, db.Id);
+        await next(context);
     }
 
     private async Task ProxyWrongRegionAsync(

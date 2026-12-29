@@ -8,7 +8,7 @@ using TerraScale.Server.Infrastructure;
 
 namespace TerraScale.Server.Features.Analytics;
 
-public sealed record AnalyticsPartialBucket(long Bucket, long[] Values);
+public sealed record AnalyticsPartialBucket(long Bucket, long[] Values, MessagingTraffic? Messaging = null);
 
 public sealed record AnalyticsPartialGroup(string Group, long[] Values);
 

@@ -220,6 +220,7 @@ public sealed partial class DocumentEngine
         var origin = await ReadOriginMaxHlcAsync(conn, tx, nodeId, cancellationToken).ConfigureAwait(false);
         var epoch = await ReadMetaLongAsync(conn, tx, RestoreEpochMetaKey, cancellationToken).ConfigureAwait(false);
         var floor = await ReadMetaLongAsync(conn, tx, CompactedThroughMetaKey, cancellationToken).ConfigureAwait(false);
+        var queueFloor = await ReadMetaLongAsync(conn, tx, QueueCompactedThroughMetaKey, cancellationToken).ConfigureAwait(false);
         return stats switch
         {
             StorageFailure f => f,
@@ -232,14 +233,18 @@ public sealed partial class DocumentEngine
                     long restoreEpoch => floor switch
                     {
                         StorageFailure f => f,
-                        long compactedThrough => new OpLogBatch(
-                            databaseKey,
-                            entries,
-                            entries.Count > 0 && entries[^1].Seq < s.LastSeq,
-                            s.LastSeq,
-                            s.MaxHlc,
-                            originMax,
-                            restoreEpoch) { CompactedThrough = compactedThrough },
+                        long compactedThrough => queueFloor switch
+                        {
+                            StorageFailure f => f,
+                            long queueCompactedThrough => new OpLogBatch(
+                                databaseKey,
+                                entries,
+                                entries.Count > 0 && entries[^1].Seq < s.LastSeq,
+                                s.LastSeq,
+                                s.MaxHlc,
+                                originMax,
+                                restoreEpoch) { CompactedThrough = compactedThrough, QueueCompactedThrough = queueCompactedThrough },
+                        },
                     },
                 },
             },

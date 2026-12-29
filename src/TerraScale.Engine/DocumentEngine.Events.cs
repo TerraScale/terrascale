@@ -185,7 +185,13 @@ public sealed partial class DocumentEngine
             }
             catch (Exception ex) when (ex is not OutOfMemoryException)
             {
-                ReportFault(new ListenerFault(listeners[i], databaseKey, ex));
+                try
+                {
+                    ReportFault(new ListenerFault(listeners[i], databaseKey, ex));
+                }
+                catch (Exception)
+                {
+                }
             }
         }
     }

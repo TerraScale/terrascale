@@ -492,6 +492,7 @@ public static class EndpointGroups
     public const string Collections = "collections";
     public const string Databases = "databases";
     public const string Files = "files";
+    public const string Queues = "queues";
     public const string Realtime = "realtime";
     public const string Functions = "functions";
     public const string Backups = "backups";
@@ -502,7 +503,7 @@ public static class EndpointGroups
     public const string Storage = "storage";
     public const string Other = "other";
 
-    public static readonly string[] All = [Documents, Queries, Search, Aggregate, Transactions, Collections, Databases, Files, Realtime, Backups, Webhooks, Analytics, Billing, Keys, Storage, Other];
+    public static readonly string[] All = [Documents, Queries, Search, Aggregate, Transactions, Collections, Databases, Files, Queues, Realtime, Functions, Backups, Webhooks, Analytics, Billing, Keys, Storage, Other];
 
     public static string? AreaOf(string group) => group switch
     {
@@ -514,7 +515,9 @@ public static class EndpointGroups
         Collections => "Collections",
         Databases => "Databases",
         Files => "Files",
+        Queues => "Queues",
         Realtime => "Realtime",
+        Functions => "Functions",
         Backups => "Backups",
         Webhooks => "Webhooks",
         Analytics => "Analytics",
@@ -526,7 +529,7 @@ public static class EndpointGroups
     };
 
     public static bool IsBillable(string group) =>
-        group is Documents or Queries or Search or Aggregate or Transactions or Collections or Databases or Realtime or Functions;
+        group is Documents or Queries or Search or Aggregate or Transactions or Collections or Databases or Realtime or Queues or Functions;
 
     public static string ClassifySection(ReadOnlySpan<char> path, ReadOnlySpan<Range> segments)
     {
@@ -568,6 +571,8 @@ public static class EndpointGroups
         }
 
         return Match(sub, "transactions", "transactions", Transactions)
+            ?? Match(sub, "queues", "queues", Queues)
+            ?? Match(sub, "channels", "channels", Realtime)
             ?? Match(sub, "backups", "backups", Backups)
             ?? Match(sub, "storage", "evict", Storage)
             ?? Match(sub, "hydrate", "hydrate", Storage)

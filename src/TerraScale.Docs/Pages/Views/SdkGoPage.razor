@@ -361,7 +361,10 @@
 <CodeSnippet Language="Go" Title="Process one order" Code="@SdkGoSnippets.ConsumeQueue" Id="sdk-go-consume-queue" />
 
 <DocsHeadingAnchor Level="2" Id="realtime" Text="Realtime" />
-<p>For raw change events instead of maintained result sets, subscribe at collection, database or project scope:</p>
+<p>The SDK source includes <DocsLink Href="/docs/queues">queues</DocsLink>. For release 0.1.0 use the HTTP examples in that guide.</p>
+<CodeSnippet Language="Go" Title="Queue a job" Code="@MessagingSnippets.Go" Id="sdk-go-messaging" />
+<p>Use <code>db.Queue(name)</code> for a native queue. It has its own storage and handles retries and dead letters. The <code>db.Queues</code> example above works with the <code>queue_messages</code> collection. These two APIs have separate consumers.</p>
+<p>To receive raw changes, subscribe at collection, database or project scope.</p>
 <CodeSnippet Language="Go" Title="Subscribe to a collection change stream" Code="@SdkGoSnippets.Subscribe" Id="sdk-go-code-subscribe" />
 <CodeSnippet Language="Go" Title="Subscribe at database and project scope" Code="@SdkGoSnippets.SubscribeLevels" Id="sdk-go-code-subscribe-levels" />
 <p><code>sub.Events()</code> returns <code>iter.Seq2[CollectionChangeEvent[T], error]</code>, resuming with <code>Last-Event-ID</code> and backoff capped at <span class="tabular-nums">30</span>s (<code>IdleTimeout</code> defaults to <span class="tabular-nums">60</span>s). On overflow it yields <code>EventOverflow</code> with <code>OverflowReason</code> and resyncs unless <code>Resync</code> is <code>false</code>. Events exceeding <code>SubscribeOptions.MaxEventBytes</code> (default <span class="tabular-nums">8</span> MiB, min <code>MinEventBytes</code>) arrive with <code>Document == nil</code> and <code>DocumentOmitted == "event_too_large"</code>. See <DocsLink Href="/docs/realtime#raw-change-streams">Raw change streams</DocsLink>.</p>

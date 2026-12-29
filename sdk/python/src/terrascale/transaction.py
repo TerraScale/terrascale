@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from collections.abc import Awaitable, Callable, Mapping, Sequence
+from datetime import datetime
 from typing import Any
 
 from .collection import (
@@ -11,11 +12,18 @@ from .collection import (
 )
 from .filter import TRANSACTION_OP_TO_WIRE
 from .models import TransactionResponse
+from .queue import AsyncQueueHandle, QueueHandle
+from .queue_models import build_send_payload, validate_queue_name
 from .transport import RequestOptions
 
 
 def _collection_name(target: str | CollectionHandle | AsyncCollectionHandle) -> str:
     return target if isinstance(target, str) else target.name
+
+
+def _queue_name(target: str | QueueHandle | AsyncQueueHandle) -> str:
+    name = target if isinstance(target, str) else target.name
+    return validate_queue_name(name)
 
 
 class _BaseTransactionBuilder:
@@ -66,6 +74,26 @@ class _BaseTransactionBuilder:
         document_id: str,
     ) -> Any:
         return self._push("delete", collection, document_id, None)
+
+    def enqueue(
+        self,
+        queue: str | QueueHandle | AsyncQueueHandle,
+        body: Any,
+        *,
+        delay_ms: int | None = None,
+        deliver_at: str | datetime | None = None,
+        deduplication_id: str | None = None,
+        group: str | None = None,
+    ) -> Any:
+        name = _queue_name(queue)
+        payload = build_send_payload(
+            body,
+            delay_ms=delay_ms,
+            deliver_at=deliver_at,
+            deduplication_id=deduplication_id,
+            group=group,
+        )
+        return self._push("enqueue", name, None, payload)
 
     def to_request(self) -> dict[str, Any]:
         return {"operations": list(self._operations)}

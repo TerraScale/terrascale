@@ -10,6 +10,9 @@ import type {
   InferUpdateInput,
 } from './schema.js';
 import type { TransactionOperation, TransactionRequest, TransactionResponse } from './types.js';
+import type { NativeQueueHandle } from './queue.js';
+import { toSendPayload } from './queue-payload.js';
+import type { QueueSendOptions } from './types-queues.js';
 
 export interface TransactionOptions extends RequestOptions {
   readonly returnDocuments?: boolean | undefined;
@@ -105,6 +108,14 @@ export class TransactionBuilder {
   delete(collection: CollectionTarget, id: string, options?: TransactionDeleteOptions): this;
   delete(collection: CollectionTarget, id: string, options?: TransactionDeleteOptions): this {
     return this.#push('delete', collection, id, undefined, options?.ifExists === true, options?.ifUpdatedAt);
+  }
+
+  enqueue<T>(queue: string | NativeQueueHandle<T>, body: T, options?: QueueSendOptions): this {
+    const payload = toSendPayload(body, options);
+    if (!payload.ok) {
+      return this.#reject(payload.error);
+    }
+    return this.#push('enqueue', typeof queue === 'string' ? queue : queue.name, undefined, payload.data);
   }
 
   returnDocuments(enabled: boolean): this {

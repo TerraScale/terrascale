@@ -11,6 +11,8 @@ public sealed partial class DocumentEngine
 {
     internal const string CompactedThroughMetaKey = "oplog_compacted_through";
 
+    internal const string QueueCompactedThroughMetaKey = "queue_oplog_compacted_through";
+
     private const string CompactionTotalsSql = """
         SELECT COALESCE((SELECT MAX(seq) FROM _ts_oplog), 0),
                (SELECT COUNT(*) FROM _ts_oplog),
@@ -51,8 +53,8 @@ public sealed partial class DocumentEngine
                 WHERE p.seq <= @scanned)
           AND o.seq <= @horizon
           AND o.created_at < @cutoff
-          AND o.doc_id IS NOT NULL
-          AND {ReplicationSchema.CompactionRemovableSql}
+          AND ((o.doc_id IS NOT NULL AND {ReplicationSchema.CompactionRemovableSql})
+               OR o.kind = '{OpLogKinds.Queue}')
         ORDER BY o.seq ASC
         LIMIT @limit;
         """;
@@ -65,9 +67,9 @@ public sealed partial class DocumentEngine
               AND o.seq < (SELECT MAX(m.seq) FROM _ts_oplog m)
               AND o.seq <= COALESCE((SELECT MIN(c.seq) FROM _ts_local_consumers c WHERE c.node_id = @node), o.seq)
               AND o.created_at < @cutoff
-              AND o.doc_id IS NOT NULL
-              AND {ReplicationSchema.CompactionRemovableSql})
-        RETURNING seq;
+              AND ((o.doc_id IS NOT NULL AND {ReplicationSchema.CompactionRemovableSql})
+                   OR o.kind = '{OpLogKinds.Queue}'))
+        RETURNING seq, kind;
         """;
 
     private readonly record struct CompactionState(long LastSeq, long Rows, long RestoreEpoch, long CompactedThrough, DateTimeOffset? LastWriteAt, OpLogConsumerHold? Consumer);
@@ -449,11 +451,11 @@ public sealed partial class DocumentEngine
             tx,
             CompactionDeleteSql,
             CompactionParameters(horizon, plan, [("@seqs", sequenceJson), ("@node", nodeId)]),
-            static reader => reader.GetInt64(0),
+            static reader => (Seq: reader.GetInt64(0), Kind: reader.GetString(1)),
             cancellationToken).ConfigureAwait(false);
         var removed = deleted switch
         {
-            IReadOnlyList<long> rows => rows,
+            IReadOnlyList<(long Seq, string Kind)> rows => rows,
             SqliteUniqueViolation => null,
             SqliteForeignKeyViolation => null,
             SqliteConstraintViolation => null,
@@ -469,14 +471,19 @@ public sealed partial class DocumentEngine
                 SqliteConstraintViolation c => new StorageFailure(c.Detail),
                 SqliteBusy b => StorageFailure.Busy(b.Detail),
                 SqliteStorageFailure f => new StorageFailure(f.Detail),
-                IReadOnlyList<long> => new StorageFailure("Op-log compaction returned no rows."),
+                IReadOnlyList<(long Seq, string Kind)> => new StorageFailure("Op-log compaction returned no rows."),
             };
         }
 
         var max = 0L;
+        var maxQueue = 0L;
         for (var i = 0; i < removed.Count; i++)
         {
-            max = Math.Max(max, removed[i]);
+            max = Math.Max(max, removed[i].Seq);
+            if (string.Equals(removed[i].Kind, OpLogKinds.Queue, StringComparison.Ordinal))
+            {
+                maxQueue = Math.Max(maxQueue, removed[i].Seq);
+            }
         }
 
         if (max > 0)
@@ -485,6 +492,15 @@ public sealed partial class DocumentEngine
             if (MapReplicationWriteFailure(raised) is { } failure)
             {
                 return failure;
+            }
+        }
+
+        if (maxQueue > 0)
+        {
+            var raisedQueue = await SqliteAdapter.ExecuteAsync(conn, tx, RaiseCompactedThroughSql, [("@key", QueueCompactedThroughMetaKey), ("@seq", maxQueue)], cancellationToken).ConfigureAwait(false);
+            if (MapReplicationWriteFailure(raisedQueue) is { } queueFailure)
+            {
+                return queueFailure;
             }
         }
 

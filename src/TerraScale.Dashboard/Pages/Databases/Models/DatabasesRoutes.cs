@@ -31,6 +31,8 @@ public static class DatabasesRoutes
     public const string CollectionField = "col";
     public const string CreateFormId = "databases-create-form";
     public const string BackupFormId = "database-backup-form";
+    public const string BroadcastFormId = "database-broadcast-form";
+    public const string RealtimeTab = "realtime";
     public const string CollectionFormId = "schema-create-collection";
     public const string RangeField = "range";
     public const string DefaultRange = "24h";
@@ -45,6 +47,7 @@ public static class DatabasesRoutes
         new("overview", "Overview", "LayoutDashboard"),
         new(DocumentsTab, "Documents", "Table"),
         new("schema", "Schema", "Sliders"),
+        new(RealtimeTab, "Realtime", "Activity"),
         new(WebhooksTab, "Webhooks", "RadioTower"),
         new("backups", "Backups", "Archive"),
         new("regions", "Regions", "Globe"),
@@ -77,11 +80,14 @@ public static class DatabasesRoutes
     public static string? FormId(string? form, string projectId, string database = "", string collection = "") =>
         form is null ? null
         : form is CreateFormId or TenantCreateFormId or TenantTypeFormId or SavedViewFormId ? $"{form}-{projectId}"
-        : form is BackupFormId or CollectionFormId or TenantDatabaseFormId ? $"{form}-{projectId}-{database}"
+        : form is BackupFormId or CollectionFormId or TenantDatabaseFormId or BroadcastFormId ? $"{form}-{projectId}-{database}"
         : $"{form}-{projectId}-{database}-{collection}";
 
-    public static string RangeUrl(string projectId, string database, string range, string? tenant = null) =>
-        WorkspaceExpressions.WithQuery(DashboardTabs.PageUrl(Key, projectId), (DatabaseField, database), (TenantField, tenant), (RangeField, range == DefaultRange ? null : range));
+    public static string RangeUrl(string projectId, string database, string range, string? tenant = null, string? tab = null)
+    {
+        var url = WorkspaceExpressions.WithQuery(DashboardTabs.PageUrl(Key, projectId), (DatabaseField, database), (TenantField, tenant), (RangeField, range == DefaultRange ? null : range));
+        return tab is { Length: > 0 } and not "overview" ? $"{url}#db-{tab}" : url;
+    }
 
     public static string RangeFragmentUrl(string projectId, string database, string range, string? tenant = null) =>
         WorkspaceExpressions.WithQuery(DashboardTabs.FragmentUrl(Key, projectId), (DatabaseField, database), (TenantField, tenant), (RangeField, range == DefaultRange ? null : range));

@@ -45,7 +45,7 @@ public sealed partial class DatabasesViewModel(TimeProvider timeProvider, Dashbo
         {
             using var speculativeCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
             var preferencesTask = PreferencesAsync(sdk, projectId, cancellationToken);
-            var speculativeTask = ResolveAsync(sdk, projectId, view, query, interactive, speculativeCts.Token);
+            var speculativeTask = ResolveAsync(sdk, projectId, view, query, interactive, now, speculativeCts.Token);
             preferences = await preferencesTask;
             var effective = ApplyDefault(query, preferences.DefaultView);
             if (Same(query, effective))
@@ -56,13 +56,13 @@ public sealed partial class DatabasesViewModel(TimeProvider timeProvider, Dashbo
             {
                 await speculativeCts.CancelAsync();
                 await ((Task)speculativeTask).ConfigureAwait(ConfigureAwaitOptions.SuppressThrowing);
-                resolution = await ResolveAsync(sdk, projectId, view, effective, interactive, cancellationToken);
+                resolution = await ResolveAsync(sdk, projectId, view, effective, interactive, now, cancellationToken);
             }
         }
         else
         {
             var preferencesTask = PreferencesAsync(sdk, projectId, cancellationToken);
-            var resolutionTask = ResolveAsync(sdk, projectId, view, query, interactive, cancellationToken);
+            var resolutionTask = ResolveAsync(sdk, projectId, view, query, interactive, now, cancellationToken);
             await Task.WhenAll(preferencesTask, resolutionTask);
             preferences = await preferencesTask;
             resolution = await resolutionTask;
@@ -309,17 +309,19 @@ public sealed partial class DatabasesViewModel(TimeProvider timeProvider, Dashbo
         };
     }
 
-    private static async Task<DatabaseDetail> DetailAsync(
+    private async Task<DatabaseDetail> DetailAsync(
         TerraScaleClient sdk,
         string projectId,
         string database,
         string requestedCollection,
         string range,
+        DateTimeOffset now,
         CancellationToken cancellationToken)
     {
         var db = sdk.Database(projectId, database);
         var backupsTask = db.GetBackupListAsync(cancellationToken);
         var analyticsTask = sdk.Analytics.GetAnalyticsAsync(projectId, new AnalyticsRange(range), database, cancellationToken);
+        var channelsTask = options.ChannelsEnabled ? ChannelsAsync(db, cancellationToken) : Task.FromResult(ChannelOverview.Cold);
         var probe = await DatabaseTiers.ProbeAsync(db, cancellationToken);
         var (storage, storageError, cold) = probe switch
         {
@@ -356,6 +358,7 @@ public sealed partial class DatabasesViewModel(TimeProvider timeProvider, Dashbo
             Range = range,
             Analytics = analytics,
             AnalyticsError = analyticsError,
+            Channels = await channelsTask,
         };
     }
 

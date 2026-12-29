@@ -1,0 +1,141 @@
+@using TerraScale.Dashboard.Pages.Queues.Models
+
+@{
+    var stats = Data.Stats;
+    var health = QueueText.StatsHealth(stats, Model.RenderedAt);
+    var isDeadTab = Model.Query.Tab == QueuesRoutes.DeadTab;
+    var isSettingsTab = Model.Query.Tab == QueuesRoutes.SettingsTab;
+    var hasExpired = QueueText.HasExpiredLeases(stats.ExpiredLeases, stats.OldestExpiredLeaseAt, Model.RenderedAt);
+}
+
+<div class="ts-q-detail-head" id="queues-detail-view" data-queue="@stats.Name" data-database="@Model.Query.Database" data-tab="@Model.Query.Tab" data-state="@Model.Query.State" data-has-data="@(Data.Error is null && !Data.ColdDatabase ? "1" : null)">
+    <div class="ts-q-detail-left">
+        <a class="ts-q-back-link" href="@QueuesRoutes.ProjectUrl(Model.ProjectId, range: Model.Query.Range)" data-on:click="@DashboardNav.Page">
+            @UiIcons.Svg("ArrowLeft", 14)
+            <span>All queues</span>
+        </a>
+        <div class="ts-q-detail-title">
+            <h2>@stats.Name</h2>
+            <Badge Text="@Model.Query.Database" Mono="true" />
+            @if (!Data.ColdDatabase && Data.Error is null)
+            {
+                <StatusPill Label="@health.Label" Tone="@health.Tone" Title="@health.Detail" />
+                @if (QueueText.Rate(Data.Rate) is { Length: > 0 } rateText)
+                {
+                    <span class="ts-q-rate is-live">@rateText</span>
+                }
+                <span class="ts-q-cell-meta">@($"{QueueText.Attempts(stats.MaxAttempts)} · {QueueText.Visibility(stats.VisibilitySeconds)} lease")</span>
+            }
+        </div>
+    </div>
+    <div class="ts-q-health-actions">
+        <span class="ts-q-live-meta">@($"Updated {DashboardFormat.Time(Model.RenderedAt)}")</span>
+        @if (Model.Query.Tab == QueuesRoutes.DefaultTab)
+        {
+            <RangeSegmentedControl AriaLabel="Time range">
+                @foreach (var range in QueuesRoutes.Ranges)
+                {
+                    <a class="@(range == Model.Query.Range ? "ts-segmented-item is-active" : "ts-segmented-item")"
+                       aria-current="@(range == Model.Query.Range ? "page" : null)"
+                       href="@QueuesRoutes.QueueUrl(Model.ProjectId, Model.Query.Database, stats.Name, Model.Query.Tab, range: range)"
+                       data-on:click="@DashboardNav.Refine">@range</a>
+                }
+            </RangeSegmentedControl>
+        }
+        <button type="button"
+                class="ts-btn ts-btn-ghost ts-btn-sm btn btn-ghost btn-sm"
+                data-on:click="@ConsoleActions.Get(Model.RefreshUrl)">
+            @UiIcons.Svg("RefreshCw", 14)
+            <span>Refresh</span>
+        </button>
+        @if (Model.CanAdminister && !Data.ColdDatabase && Data.Error is null)
+        {
+            <button type="button"
+                    class="@((isDeadTab && stats.Dead > 0) || isSettingsTab ? "ts-btn ts-btn-secondary ts-btn-sm btn btn-secondary btn-sm" : "ts-btn ts-btn-primary ts-btn-sm btn btn-primary btn-sm")"
+                    data-slideover-open="@QueuesRoutes.SendSlideOverId"
+                    data-queue-send-db="@Model.Query.Database"
+                    data-queue-send-open="@stats.Name">
+                @UiIcons.Svg("Send", 14)
+                <span>Send message</span>
+            </button>
+        }
+    </div>
+</div>
+
+@if (Data.ColdDatabase)
+{
+    <EmptyState Title="Database is in cold storage"
+                Message="@($"Return {Model.Query.Database} to active storage to inspect queue depth, expired leases, and dead letters.")"
+                Icon="Clock"
+                Id="queue-cold">
+        <a class="ts-btn ts-btn-secondary btn btn-secondary"
+           href="@QueuesRoutes.ProjectUrl(Model.ProjectId)"
+           data-on:click="@DashboardNav.Page">All queues</a>
+    </EmptyState>
+}
+else if (Data.Error is { NeedsAdminRole: true })
+{
+    <AdminRoleNotice Id="queue-noperm" What="Queues" />
+}
+else if (Data.Error is not null)
+{
+    <ErrorBanner Error="@Data.Error" Id="queue-error" RetryUrl="@Model.CurrentUrl" RetryLabel="Retry" />
+}
+else
+{
+    @if (hasExpired)
+    {
+        <div class="ts-callout ts-callout-warn" role="status" id="queue-expired-leases-alert">
+            <span class="ts-callout-icon" aria-hidden="true">@UiIcons.Svg("Clock", 18)</span>
+            <div class="ts-callout-body">
+                <strong class="ts-callout-title">@($"A consumer took {DashboardFormat.Count(stats.ExpiredLeases)} {(stats.ExpiredLeases == 1 ? "message" : "messages")} and did not finish in time")</strong>
+                <p class="ts-callout-text">@($"Those messages are ready again. Oldest expired lease: {QueueText.Ago(stats.OldestExpiredLeaseAt, Model.RenderedAt)}.")</p>
+            </div>
+        </div>
+    }
+
+    <SubTabBar AriaLabel="Queue sections" Id="queue-detail-tabs">
+        @foreach (var tab in QueuesRoutes.QueueTabs)
+        {
+            var isActive = Model.Query.Tab == tab.Key;
+            <a class="@(isActive ? "ts-subtab is-active" : "ts-subtab")"
+               id="@($"queue-tab-{tab.Key}")"
+               href="@QueuesRoutes.QueueUrl(Model.ProjectId, Model.Query.Database, stats.Name, tab.Key, range: Model.Query.Range)"
+               aria-current="@(isActive ? "page" : null)"
+               data-on:click="@DashboardNav.Page">
+                <span>@tab.Label</span>
+                @if (tab.Key == QueuesRoutes.DeadTab)
+                {
+                    <CountBadge Count="@CollectionCounts.Known(stats.Dead, true)" Noun="@(new CountNoun("dead letter", "dead letters"))" Class="@(stats.Dead > 0 ? "is-danger" : null)" />
+                }
+            </a>
+        }
+    </SubTabBar>
+
+    @switch (Model.Query.Tab)
+    {
+        case QueuesRoutes.MessagesTab:
+            <QueueMessagesTab Model="@Model" Data="@Data" />
+            break;
+        case QueuesRoutes.DeadTab:
+            <QueueDeadLettersTab Model="@Model" Data="@Data" />
+            break;
+        case QueuesRoutes.SettingsTab:
+            <QueueSettingsTab Model="@Model" Data="@Data" />
+            break;
+        case QueuesRoutes.CodeTab:
+            <QueueCodeTab Model="@Model" Data="@Data" />
+            break;
+        default:
+            <QueueOverviewTab Model="@Model" Data="@Data" />
+            break;
+    }
+}
+
+@code {
+    [Parameter, EditorRequired]
+    public QueuesTabModel Model { get; set; } = default!;
+
+    [Parameter, EditorRequired]
+    public QueueDetailContent Data { get; set; } = default!;
+}

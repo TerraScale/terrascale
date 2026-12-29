@@ -38,6 +38,12 @@ struct PostWithAuthor {
     author: Option<std.json.Value>
 }
 
+@derive(std.Json, Eq, Show)
+struct Job {
+    kind: str
+    n: i64 = 0
+}
+
 fn failed(what: str) -> terrascale.Error {
     terrascale.Error { kind: .Parse, code: "check_failed", message: what.clone() }
 }
@@ -206,7 +212,110 @@ fn live(db: terrascale.Database) needs { terrascale.Api, std.sys.Stdio } fails {
     check(last == 2, "watch delivers the first snapshot and then a change")?
 }
 
-fn scenario(db: terrascale.Database) needs { terrascale.Api, std.sys.Stdio } fails { terrascale.Error } {
+fn queues(db: terrascale.Database) needs { terrascale.Api, std.tasks.Tasks, std.sys.Clock, std.sys.Stdio } fails { terrascale.Error } {
+    let q: terrascale.Queue<Job> = db.queue("jobs")
+    let sent = q.send(Job { kind: "plain", n: 1 })?
+    check(sent.id.len() > 0 && !sent.duplicate, "queue send")?
+    let dedup1 = q.send(Job { kind: "dedup", n: 2 }, terrascale.QueueSendOptions { deduplication_id: .Some("d1") })?
+    let dedup2 = q.send(Job { kind: "dedup", n: 2 }, terrascale.QueueSendOptions { deduplication_id: .Some("d1") })?
+    check(dedup1.id == dedup2.id && dedup2.duplicate, "queue send deduplication")?
+    let _ = q.send(Job { kind: "grp", n: 3 }, terrascale.QueueSendOptions { group: .Some("g1") })?
+    let delayed = q.send(Job { kind: "delay", n: 4 }, terrascale.QueueSendOptions { delay_ms: .Some(5_000) })?
+    let batch = q.send_batch([
+        terrascale.QueueBatchMessage.of(Job { kind: "b", n: 10 }),
+        terrascale.QueueBatchMessage.of(Job { kind: "b", n: 11 }),
+        terrascale.QueueBatchMessage.of(Job { kind: "b", n: 12 }),
+    ])?
+    check(batch.len() == 3, "queue send_batch")?
+    let stats = q.get()?
+    check(stats.name == "jobs" && stats.ready >= 6 && stats.delayed >= 1, "queue get")?
+    let listed = db.list_queues(10)?
+    let found = false
+    for item in listed.queues { if item.name == "jobs" { found = true } }
+    check(found, "queue list_queues")?
+    let cfg = q.configure(terrascale.QueueConfig { max_attempts: .Some(2), visibility_seconds: .Some(15) })?
+    check(cfg.max_attempts == 2 && cfg.visibility_seconds == 15, "queue configure")?
+    let delayed_page = q.list_messages(terrascale.QueueBrowseOptions { state: .Delayed, limit: .Some(1) })?
+    check(delayed_page.messages.len() == 1, "queue list_messages")?
+    let info = q.get_message(delayed.id)?
+    check(info.id == delayed.id && info.state == "delayed", "queue get_message")?
+    let received = q.receive(terrascale.QueueReceiveOptions { limit: .Some(10), wait_ms: .Some(500), visibility_seconds: .Some(5) })?
+    check(received.len() >= 3, "queue receive")?
+    let ext = q.extend(received[0].id, received[0].lease, .Some(10))?
+    check(ext.id == received[0].id && ext.expires_at is .Some, "queue extend")?
+    let _ = q.ack(received[0].id, received[0].lease)?
+    let ab = q.ack_batch([received[1].lease_ref(), terrascale.QueueLeaseRef { id: "missing-id", lease: "bad" }])?
+    check(ab.acknowledged == 1 && ab.lost.len() == 1, "queue ack_batch")?
+    let target_id = received[2].id.clone()
+    let _ = q.retry(received[2].id, received[2].lease, .None, .Some("boom-1"))?
+    let re = q.receive(terrascale.QueueReceiveOptions { limit: .Some(10), wait_ms: .Some(3_000), visibility_seconds: .Some(5) })?
+    for m in re {
+        if m.id == target_id {
+            let _ = q.retry(m.id, m.lease, .None, .Some("boom-2"))?
+        } else {
+            let _ = q.ack(m.id, m.lease)?
+        }
+    }
+    let dead = q.get_message(target_id)?
+    check(dead.state == "dead" && dead.last_error == .Some("boom-2"), "queue retry to dead")?
+    let rep = q.replay(terrascale.QueueReplayRequest.one(target_id))?
+    check(rep.replayed == 1, "queue replay one")?
+    let rep_miss = q.replay(terrascale.QueueReplayRequest.many(["nope-1", "nope-2"]))?
+    check(rep_miss.replayed == 0 && rep_miss.not_found.len() == 2, "queue replay many")?
+    let rep_all = q.replay(terrascale.QueueReplayRequest.all())?
+    check(rep_all.replayed == 0, "queue replay all")?
+    let _ = q.purge(.Ready)?
+    let _ = q.purge(.Delayed)?
+    let tx = db.transaction()
+    tx.enqueue("jobs", Job { kind: "tx", n: 99 })?
+    let tx_res = tx.commit()?
+    check(tx_res.len() == 1, "queue transaction enqueue")?
+    let summary = q.consume(terrascale.ConsumeOptions { concurrency: 2, wait_ms: 500, max_messages: .Some(1), auto_extend: false }, |m: terrascale.QueueDelivery<Job>| -> std.Result<terrascale.QueueDecision, str> {
+        if m.body.n == 99 { .Ok(.Ack) } else { .Err("unexpected") }
+    })?
+    check(summary.received == 1 && summary.acknowledged == 1, "queue consume")?
+    let fail_sent = q.send(Job { kind: "fail", n: 77 })?
+    let fail_sum = q.consume(terrascale.ConsumeOptions { concurrency: 1, wait_ms: 500, max_messages: .Some(1), auto_extend: false, retry_delay_ms: .Some(5_000) }, |_m: terrascale.QueueDelivery<Job>| -> std.Result<terrascale.QueueDecision, str> {
+        .Err("handler exploded")
+    })?
+    check(fail_sum.received == 1 && fail_sum.acknowledged == 0 && fail_sum.failed == 1 && fail_sum.retried == 1, "queue consume failing handler not acked")?
+    let fail_info = q.get_message(fail_sent.id)?
+    check(fail_info.state == "delayed" && fail_info.last_error == .Some("handler exploded"), "queue consume stores error text")?
+    let _ = q.purge(.Delayed)?
+    let _ = q.configure(terrascale.QueueConfig { max_attempts: .Some(5), visibility_seconds: .Some(1) })?
+    let _ = q.send(Job { kind: "long", n: 123 })?
+    let long_sum = q.consume(terrascale.ConsumeOptions { concurrency: 1, wait_ms: 500, visibility_seconds: .Some(1), auto_extend: true, max_messages: .Some(1) }, |_m: terrascale.QueueDelivery<Job>| -> std.Result<terrascale.QueueDecision, str> {
+        std.sys.Clock.sleep(std.time.millis(1_600))
+        .Ok(.Ack)
+    })?
+    check(long_sum.received == 1 && long_sum.acknowledged == 1 && long_sum.lease_lost == 0, "queue consume long handler keeps lease")?
+    let _ = q.send(Job { kind: "stop1", n: 1 })?
+    let _ = q.send(Job { kind: "stop2", n: 2 })?
+    let stop_sum = scope {
+        let stop_flag = std.sync.Mutex.new(false)
+        let started = std.sync.Mutex.new(false)
+        let task = fork {
+            try q.consume_until(terrascale.ConsumeOptions { concurrency: 2, wait_ms: 200, visibility_seconds: .Some(5), auto_extend: false }, stop_flag, |_m: terrascale.QueueDelivery<Job>| -> std.Result<terrascale.QueueDecision, str> {
+                started.with { mut flag => flag = true }
+                std.sys.Clock.sleep(std.time.millis(400))
+                .Ok(.Ack)
+            })
+        }
+        while !(started.with { flag => flag }) {
+            std.sys.Clock.sleep(std.time.millis(10))
+        }
+        stop_flag.with { mut s => s = true }
+        let res = std.tasks.Task.join_ok(move task)
+        let _ = std.sync.Mutex.into_inner(move started)
+        let _ = std.sync.Mutex.into_inner(move stop_flag)
+        res?
+    }
+    check(stop_sum.received >= 1 && stop_sum.acknowledged == stop_sum.received, "queue consume stop finishes running")?
+    let del = q.delete(true)?
+    check(del.deleted && del.name == "jobs", "queue delete force")?
+}
+
+fn scenario(db: terrascale.Database) needs { terrascale.Api, std.tasks.Tasks, std.sys.Clock, std.sys.Stdio } fails { terrascale.Error } {
     for name in ["posts", "points", "feed"] {
         let _ = db.create_collection(terrascale.CollectionDefinition { name: name.clone() })?
     }
@@ -215,10 +324,11 @@ fn scenario(db: terrascale.Database) needs { terrascale.Api, std.sys.Stdio } fai
     schema(db)?
     relations(db)?
     transactions(db)?
+    queues(db)?
     live(db)?
 }
 
-fn run(name: str, project: str) needs { terrascale.Api, std.sys.Stdio } fails { terrascale.Error } {
+fn run(name: str, project: str) needs { terrascale.Api, std.tasks.Tasks, std.sys.Clock, std.sys.Stdio } fails { terrascale.Error } {
     check(terrascale.health()?.status == "ok", "health")?
     let db = if project.len() > 0 { terrascale.project(project).db(name) } else { terrascale.db(name) }
     let made = db.create()?

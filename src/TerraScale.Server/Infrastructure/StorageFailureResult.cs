@@ -36,7 +36,12 @@ public sealed partial class StorageFailureResult(StorageFailure failure) : IResu
         ArgumentNullException.ThrowIfNull(httpContext);
         return failure.Kind switch
         {
-            StorageFault => new ApiErrorResult(StatusCodes.Status500InternalServerError, "storage_error", failure.Detail).ExecuteAsync(httpContext),
+            StorageFault => WriteStoppedAsync(
+                httpContext,
+                StatusCodes.Status500InternalServerError,
+                "storage_error",
+                "A storage error occurred. Retry the request.",
+                retryAfterSeconds: null),
             StorageTimedOut timedOut => WriteStoppedAsync(
                 httpContext,
                 StatusCodes.Status504GatewayTimeout,

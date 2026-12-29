@@ -86,6 +86,8 @@ public sealed record ReplicationPullResponse(
     public bool? Exists { get; init; }
 
     public long? SystemSeq { get; init; }
+
+    public long QueueCompactedThrough { get; init; }
 }
 
 public sealed record ReplicationPushRequest(

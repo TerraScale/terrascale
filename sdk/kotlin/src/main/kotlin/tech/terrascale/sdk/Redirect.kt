@@ -21,10 +21,20 @@ internal fun isWrite(method: String, url: String): Boolean = when (method) {
 }
 
 internal fun redirectError(method: String, path: String, url: String, response: HttpResponseData): TerraScaleError? {
-    if (response.statusCode !in REDIRECT_STATUSES || !isWrite(method, url)) {
+    return redirectError(method, path, url, response.statusCode, response.headers["location"])
+}
+
+internal fun redirectError(
+    method: String,
+    path: String,
+    url: String,
+    statusCode: Int,
+    location: String?,
+): TerraScaleError? {
+    if (statusCode !in REDIRECT_STATUSES || !isWrite(method, url)) {
         return null
     }
-    val target = response.headers["location"]?.let { runCatching { URI(url).resolve(it) }.getOrNull() }
+    val target = location?.let { runCatching { URI(url).resolve(it) }.getOrNull() }
     val message = if (target?.host == null) {
         "This address redirects to another address. Use the final address as the base URL."
     } else {
@@ -38,6 +48,6 @@ internal fun redirectError(method: String, path: String, url: String, response: 
         kind = TerraScaleErrorKind.HTTP,
         code = "redirected",
         message = message,
-        status = response.statusCode,
+        status = statusCode,
     )
 }

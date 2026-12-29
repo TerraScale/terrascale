@@ -85,7 +85,7 @@ public static class ApiKeyScopePolicy
     ];
 
     private static readonly string[] ProjectInferredRoots = ["databases", "buckets", "webhooks", "events", "analytics", "metrics", "usage", "audit",
-        "schema-templates", "schema-rollouts", "schema-rollout-jobs", "functions", "function-environments", "function-secrets"];
+        "schema-templates", "schema-rollouts", "schema-rollout-jobs", "functions", "function-environments", "function-secrets", "queues", "queue-metrics"];
 
     public static ApiKeyScopesParseOutcome Parse(IReadOnlyList<string>? requested)
     {

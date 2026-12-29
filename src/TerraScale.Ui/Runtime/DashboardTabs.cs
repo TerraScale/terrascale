@@ -54,6 +54,7 @@ public static class DashboardTabs
     public const string AdminKey = "admin";
     public const string ConsoleSignInKey = "signin";
     public const string DatabasesKey = "databases";
+    public const string QueuesKey = "queues";
     public const string SetupKey = "setup";
 
     private static readonly FrozenDictionary<string, string> Aliases = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase)
@@ -70,6 +71,7 @@ public static class DashboardTabs
         new(DatabasesKey, "Databases", DataSection, "Database", "Schema, Schemaless and Hybrid collections with relationships and indexes.", true),
         new("explorer", "Documents", DataSection, "Search", "Query, insert, edit and delete documents in a database.", true, InNav: false, Parent: DatabasesKey),
         new("files", "Files", DataSection, "FolderOpen", "Buckets and objects stored in TerraScale object storage.", true),
+        new(QueuesKey, "Queues", DataSection, "Send", "Durable background queues, dead letters, latency and throughput metrics.", true, Stage: ReleaseStage.New),
         new("functions", "Functions", BuildSection, "Zap", "Write, test, deploy and call JavaScript functions that run next to your data.", true, Live: false, Stage: ReleaseStage.Alpha),
         new("apps", "Apps", BuildSection, "Rocket", "Manage hosted apps and releases.", true, Live: false, Stage: ReleaseStage.Alpha),
         new("containers", "Containers", BuildSection, "Server", "Inspect container usage and manage releases for approved services as the project owner.", true, Live: false, Stage: ReleaseStage.Alpha),

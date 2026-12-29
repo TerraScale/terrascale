@@ -1,5 +1,6 @@
 @using TerraScale.Dashboard.Pages.Databases.Models
 @inject DashboardAssets StaticAssets
+@inject DashboardOptions Options
 
 <div class="ts-db-frame" id="@($"db-workspace-{Database}")" data-database="@Database">
     <header class="ts-db-frame-head" id="database-frame-header" data-database="@Database" data-tenant="@Binding?.TenantId" data-documents-href="@DatabasesRoutes.DocumentsUrl(ProjectId, Database, Collection, Binding?.TenantId)">
@@ -68,6 +69,10 @@
     <SubTabBar AriaLabel="Database sections" Id="@($"db-tabs-{Database}")" Class="ts-db-tabs">
         @foreach (var tab in DatabasesRoutes.FrameTabs)
         {
+            if (tab.Key == DatabasesRoutes.RealtimeTab && !Options.ChannelsEnabled)
+            {
+                continue;
+            }
             var url = DatabasesRoutes.TabUrl(ProjectId, Database, tab.Key, Collection, Binding?.TenantId);
             @if (InPage && DatabasesRoutes.IsInPage(tab.Key))
             {
@@ -81,6 +86,7 @@
                    data-on:click="@InPageClick(tab.Key)">
                     @UiIcons.Svg(tab.Icon, 14)
                     <span>@tab.Label</span>
+                    @TabBadges?.Invoke(tab.Key)
                 </a>
             }
             else
@@ -91,6 +97,7 @@
                    data-on:click="@DashboardNav.Page">
                     @UiIcons.Svg(tab.Icon, 14)
                     <span>@tab.Label</span>
+                    @TabBadges?.Invoke(tab.Key)
                 </a>
             }
         }
@@ -123,6 +130,9 @@
 
     [Parameter]
     public IReadOnlyList<string> Regions { get; set; } = [];
+
+    [Parameter]
+    public RenderFragment<string>? TabBadges { get; set; }
 
     [Parameter]
     public RenderFragment? Actions { get; set; }

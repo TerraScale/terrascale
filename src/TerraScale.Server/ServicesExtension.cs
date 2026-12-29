@@ -532,6 +532,7 @@ public static partial class ServicesExtension
             var hostingEnabled = services.Any(static descriptor => descriptor.ServiceType == typeof(TerraScale.Hosting.AppOrigins));
             var containersEnabled = services.Any(static descriptor => descriptor.ServiceType == typeof(ContainerReleases));
             var containerUsageEnabled = services.Any(static descriptor => descriptor.ServiceType == typeof(ContainerUsageStore));
+            var channelsEnabled = services.Any(static descriptor => descriptor.ServiceType == typeof(TerraScale.Server.Features.Channels.ChannelHub));
             var options = DashboardOptions.ForLoopback(
                 config.Port,
                 config.PublicUrl,
@@ -544,6 +545,7 @@ public static partial class ServicesExtension
                 HostingEnabled = hostingEnabled,
                 ContainersEnabled = containersEnabled,
                 ContainerUsageEnabled = containerUsageEnabled,
+                ChannelsEnabled = channelsEnabled,
             };
             services.AddSingleton<DashboardBookmarkTarget>(ReplicationBookmarkMiddleware.ResolveTargetDatabase);
             services.AddTerraScaleUi(options);
@@ -573,6 +575,7 @@ public static partial class ServicesExtension
             ArgumentNullException.ThrowIfNull(config);
             var timeProvider = app.Services.GetRequiredService<TimeProvider>();
             app.UseForwardedHeaders();
+            app.UseWebSockets();
             app.UseTerraScaleRequestIdentity(() => FastRequestId.NewString(timeProvider.GetUtcNow().ToUnixTimeMilliseconds()), null);
             app.UseMiddleware<CrashBarrier>();
             app.UseMiddleware<ShutdownDrainMiddleware>();

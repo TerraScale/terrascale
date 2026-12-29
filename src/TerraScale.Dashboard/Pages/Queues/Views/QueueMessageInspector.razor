@@ -1,0 +1,117 @@
+@using TerraScale.Dashboard.Pages.Queues.Models
+
+@if (Message is not null)
+{
+    var pretty = QueueText.PrettyBody(Message.Body);
+    var tone = QueueText.StateTone(Message.State);
+    var label = QueueText.StateLabel(Message.State);
+    <SideInspector Id="queue-msg-inspector"
+                   AriaLabel="Message inspector"
+                   Eyebrow="Message inspector"
+                   Title="@Message.Id"
+                   CloseHref="@CloseHref"
+                   CloseOnClick="@CloseOnClick">
+        <div class="ts-q-inspector-actions">
+            @if (CanAdminister && Message.State == QueueText.DeadState)
+            {
+                <form action="@ReplayUrl" method="post" data-on:submit__prevent="@ConsoleActions.Submit(ReplayUrl)">
+                    <input type="hidden" name="db" value="@Database" />
+                    <input type="hidden" name="queue" value="@Queue.Name" />
+                    <input type="hidden" name="messageId" value="@Message.Id" />
+                    <button type="submit" class="ts-btn ts-btn-primary ts-btn-sm btn btn-primary btn-sm">
+                        @UiIcons.Svg("RefreshCw", 14)
+                        <span>Replay message</span>
+                    </button>
+                </form>
+            }
+            <CopyPill Value="@Message.Id" Display="@QueueText.ShortMessageId(Message.Id)" Label="message ID" />
+        </div>
+
+        @if (Message.DeadReason is { Length: > 0 } reason)
+        {
+            <div class="ts-callout ts-callout-danger" role="status">
+                <div class="ts-callout-body">
+                    <strong class="ts-callout-title">@QueueText.DeadReasonLabel(reason)</strong>
+                    @if (Message.LastError is { Length: > 0 } errorText)
+                    {
+                        <span class="ts-q-error-text-pre">@errorText</span>
+                    }
+                </div>
+            </div>
+        }
+        else if (Message.LastError is { Length: > 0 } lastError)
+        {
+            <div class="ts-callout ts-callout-danger" role="status">
+                <div class="ts-callout-body">
+                    <strong class="ts-callout-title">Last delivery error</strong>
+                    <span class="ts-q-error-text-pre">@lastError</span>
+                </div>
+            </div>
+        }
+
+        <dl class="ts-q-dl">
+            <dt>State</dt>
+            <dd><StatusPill Label="@label" Tone="@tone" /></dd>
+            <dt>Attempts</dt>
+            <dd class="mono">@($"{DashboardFormat.Count(Message.Attempt)} / {DashboardFormat.Count(Queue.MaxAttempts)}")</dd>
+            <dt>Group</dt>
+            <dd class="mono">@(Message.Group is { Length: > 0 } group ? group : "None")</dd>
+            <dt>Enqueued</dt>
+            <dd>
+                @DashboardFormat.Date(Message.EnqueuedAt)
+                <div class="muted">@QueueText.Ago(Message.EnqueuedAt, RenderedAt)</div>
+            </dd>
+            <dt>Due at</dt>
+            <dd>@(Message.DueAt is { } due ? DashboardFormat.Date(due) : "—")</dd>
+            <dt>Expires at</dt>
+            <dd>@(Message.ExpiresAt is { } exp ? DashboardFormat.Date(exp) : "—")</dd>
+            @if (Message.DeadReason is { Length: > 0 } deadReason)
+            {
+                <dt>Dead reason</dt>
+                <dd class="is-danger">@QueueText.DeadReasonLabel(deadReason)</dd>
+            }
+        </dl>
+
+        <CodeSnippet Title="Message body" Language="json" Code="@pretty" />
+    </SideInspector>
+}
+else if (NotFoundId is { Length: > 0 })
+{
+    <SideInspector Id="queue-msg-inspector"
+                   AriaLabel="Message inspector"
+                   Eyebrow="Message not found"
+                   Title="@NotFoundId"
+                   CloseHref="@CloseHref"
+                   CloseOnClick="@CloseOnClick">
+        <p class="muted">@($"No message with ID {NotFoundId} exists in {Queue.Name}.")</p>
+    </SideInspector>
+}
+
+@code {
+    [Parameter, EditorRequired]
+    public string Database { get; set; } = string.Empty;
+
+    [Parameter, EditorRequired]
+    public QueueStats Queue { get; set; } = default!;
+
+    [Parameter]
+    public QueueMessageInfo? Message { get; set; }
+
+    [Parameter]
+    public string? NotFoundId { get; set; }
+
+    [Parameter, EditorRequired]
+    public DateTimeOffset RenderedAt { get; set; }
+
+    [Parameter]
+    public bool CanAdminister { get; set; }
+
+    [Parameter, EditorRequired]
+    public string ReplayUrl { get; set; } = string.Empty;
+
+    [Parameter, EditorRequired]
+    public string CloseHref { get; set; } = string.Empty;
+
+    [Parameter, EditorRequired]
+    public string CloseOnClick { get; set; } = string.Empty;
+}

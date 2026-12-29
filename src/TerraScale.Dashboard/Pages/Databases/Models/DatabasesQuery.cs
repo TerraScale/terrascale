@@ -129,12 +129,13 @@ public sealed record DatabasesQuery(
         var view = tenant.Length > 0 && parsed == DatabasesViews.Standard ? DatabasesViews.Tenants : parsed;
         var type = read(DatabasesRoutes.TypeField);
         var back = read(DatabasesRoutes.BackField);
+        var database = read(DatabasesRoutes.DatabaseField);
         return new DatabasesQuery(
             view,
             tenant,
-            read(DatabasesRoutes.DatabaseField),
+            database,
             search.Length > MaxSearchLength ? search[..MaxSearchLength] : search,
-            read(DatabasesRoutes.CursorField),
+            database.Length > 0 ? string.Empty : read(DatabasesRoutes.CursorField),
             read(DatabasesRoutes.CollectionField),
             DatabasesRoutes.RangeOf(read(DatabasesRoutes.RangeField)))
         {

@@ -22,6 +22,8 @@ public sealed record DashboardOptions(
 
     public bool ContainerUsageEnabled { get; init; } = true;
 
+    public bool ChannelsEnabled { get; init; }
+
     private const int ConsoleSecretBytes = 32;
 
     public static DashboardOptions ForLoopback(

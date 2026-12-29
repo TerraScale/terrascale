@@ -45,6 +45,9 @@ using TerraScale.Dashboard.Pages.Overview.Views;
 using TerraScale.Dashboard.Pages.Projects.Models;
 using TerraScale.Dashboard.Pages.Projects.ViewModels;
 using TerraScale.Dashboard.Pages.Projects.Views;
+using TerraScale.Dashboard.Pages.Queues.Models;
+using TerraScale.Dashboard.Pages.Queues.ViewModels;
+using TerraScale.Dashboard.Pages.Queues.Views;
 using TerraScale.Dashboard.Pages.Setup.Models;
 using TerraScale.Dashboard.Pages.Setup.ViewModels;
 using TerraScale.Dashboard.Pages.Setup.Views;
@@ -68,6 +71,7 @@ public sealed class WorkspaceTabRenderer(
     RazorFragmentRenderer razor,
     DashboardLiveFeed live,
     DashboardOptions options,
+    DashboardTabScopes tabScopes,
     TimeProvider timeProvider,
     AccountViewModel accountViewModel,
     AnalyticsViewModel analyticsViewModel,
@@ -78,6 +82,7 @@ public sealed class WorkspaceTabRenderer(
     FilesViewModel filesViewModel,
     KeysViewModel keysViewModel,
     ProjectsViewModel projectsViewModel,
+    QueuesViewModel queuesViewModel,
     SetupViewModel setupViewModel,
     TeamViewModel teamViewModel,
     UsageViewModel usageViewModel,
@@ -207,6 +212,19 @@ public sealed class WorkspaceTabRenderer(
                         cancellationToken);
                     var html = await razor.RenderAsync<FilesTab>(
                         DashboardResponses.Parameters((nameof(FilesTab.Model), model)),
+                        cancellationToken);
+                    return (html, null);
+                }
+
+            case QueuesRoutes.Key:
+                {
+                    var model = await queuesViewModel.LoadAsync(
+                        scope,
+                        tabScopes,
+                        QueuesQuery.From(view),
+                        cancellationToken);
+                    var html = await razor.RenderAsync<QueuesTab>(
+                        DashboardResponses.Parameters((nameof(QueuesTab.Model), model)),
                         cancellationToken);
                     return (html, null);
                 }

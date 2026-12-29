@@ -153,6 +153,7 @@ public sealed partial class AnalyticsStore(
             }
         }
 
+        removed += await PruneQueueTablesAsync(now, cancellationToken);
         removed += await PruneDirtyAsync((now - AnalyticsConfig.ClusterDayRetention).ToUnixTimeSeconds(), cancellationToken);
         await MaintainAsync(removed > 0, cancellationToken);
         return new AnalyticsFlushed(removed, 0, new Dictionary<string, long>(StringComparer.Ordinal));
@@ -452,6 +453,7 @@ public sealed partial class AnalyticsStore(
                 PRIMARY KEY (project_id, period)
             ) WITHOUT ROWID;
             {DirtyTableSql}
+            {QueueMetricsSchemaSql()}
             """;
     }
 

@@ -153,11 +153,12 @@ func (e *bookmarkEntry) active(now time.Time) bool {
 }
 
 type CausalBookmark struct {
-	current atomic.Pointer[bookmarkEntry]
-	mu      sync.RWMutex
-	pinned  *bookmarkEntry
-	scoped  map[string]*bookmarkEntry
-	ttl     time.Duration
+	current  atomic.Pointer[bookmarkEntry]
+	hasState atomic.Bool
+	mu       sync.RWMutex
+	pinned   *bookmarkEntry
+	scoped   map[string]*bookmarkEntry
+	ttl      time.Duration
 }
 
 func NewCausalBookmark(raw string) *CausalBookmark {
@@ -208,12 +209,14 @@ func (b *CausalBookmark) Set(raw string) {
 		b.pinned = nil
 		b.scoped = nil
 		b.current.Store(nil)
+		b.hasState.Store(false)
 		b.mu.Unlock()
 		return
 	}
 	entry := &bookmarkEntry{raw: strings.TrimSpace(raw), parsed: parsed}
 	b.pinned = entry
 	b.current.Store(entry)
+	b.hasState.Store(true)
 	b.mu.Unlock()
 }
 
@@ -222,6 +225,9 @@ func (b *CausalBookmark) Observe(raw string) bool {
 }
 
 func (b *CausalBookmark) activeFor(scope string, now time.Time) string {
+	if !b.hasState.Load() {
+		return ""
+	}
 	b.mu.RLock()
 	pinned := b.pinned
 	var scoped *bookmarkEntry
@@ -308,6 +314,7 @@ func (b *CausalBookmark) observeScope(scope, raw string, now time.Time) bool {
 	} else if cur.raw == trimmed && !cur.expiresAt.IsZero() {
 		b.current.Store(next)
 	}
+	b.hasState.Store(true)
 	b.mu.Unlock()
 	return updated
 }

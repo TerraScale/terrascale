@@ -123,6 +123,7 @@ public enum TransactionOpKind
     Update,
     Upsert,
     Delete,
+    Enqueue,
 }
 
 public sealed record TransactionOperation(
@@ -313,7 +314,7 @@ public sealed class TransactionResponseJsonConverter : JsonConverter<Transaction
         for (var i = 0; i < results.Count; i++)
         {
             var item = results[i];
-            if (item is null || (uint)item.Op > (uint)TransactionOpKind.Delete)
+            if (item is null || (uint)item.Op > (uint)TransactionOpKind.Enqueue)
             {
                 return false;
             }
@@ -620,6 +621,7 @@ public sealed class TransactionResponseJsonConverter : JsonConverter<Transaction
         TransactionOpKind.Update => "Update"u8,
         TransactionOpKind.Upsert => "Upsert"u8,
         TransactionOpKind.Delete => "Delete"u8,
+        TransactionOpKind.Enqueue => "Enqueue"u8,
         _ => throw new JsonException($"Unknown TransactionOpKind value: {op}."),
     };
 
@@ -651,6 +653,7 @@ public sealed class TransactionResponseJsonConverter : JsonConverter<Transaction
             return TransactionOpKind.Delete;
         }
 
+        if (string.Equals(text, "Enqueue", StringComparison.OrdinalIgnoreCase)) { return TransactionOpKind.Enqueue; }
         throw new JsonException($"Invalid TransactionOpKind '{text}'.");
     }
 }

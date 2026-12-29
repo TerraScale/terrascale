@@ -642,7 +642,7 @@ final class TerraScaleTransport: Sendable {
     #endif
 
     private func decodeResponseJSON<R: Decodable>(_ data: Data, status: Int, as type: R.Type) throws -> R {
-        if data.isEmpty || (String(data: data, encoding: .utf8)?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == true) {
+        if data.isEmpty || data.allSatisfy({ $0 == 0x20 || $0 == 0x0A || $0 == 0x0D || $0 == 0x09 }) {
             throw TerraScaleError(
                 kind: .parse,
                 code: "empty_response",

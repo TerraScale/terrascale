@@ -25,6 +25,9 @@ import { localServerPhase } from "./src/phases/local-server.ts";
 import { mcpPhase } from "./src/phases/mcp.ts";
 import { platformDogfoodPhase } from "./src/phases/platform-dogfood.ts";
 import { projectDeletionPhase } from "./src/phases/project-deletion.ts";
+import { queuesRealtimePhase } from "./src/phases/queues-realtime.ts";
+import { queueReplicationPhase } from "./src/phases/queue-replication.ts";
+import { queueOwnerPhase } from "./src/phases/queue-owner.ts";
 import { readCdnPhase } from "./src/phases/read-cdn.ts";
 import { replicationPhase } from "./src/phases/replication.ts";
 import { responseSizesPhase } from "./src/phases/response-sizes.ts";
@@ -52,6 +55,9 @@ const phases = {
   mcp: mcpPhase,
   read_cdn: readCdnPhase,
   live: livePhase,
+  queues_realtime: queuesRealtimePhase,
+  queue_replication: queueReplicationPhase,
+  queue_owner: queueOwnerPhase,
   files_billing: filesBillingPhase,
   team_audit: teamAuditPhase,
   console_data_dialogs: consoleDataDialogsPhase,
@@ -94,6 +100,8 @@ const isPhase = (name: string): name is PhaseName => Object.hasOwn(phases, name)
 const isolatedLanes: readonly (readonly PhaseName[])[] = [
   ["replication", "bookmark_race", "sign_in_bookmarks", "database_lifecycle", "project_deletion", "usage_alerts", "rolling_upgrade", "cache_purges"],
   ["retirement", "upload_budget", "slow_uploads", "backup_coverage", "app_payments", "hot_rows", "local_server", "large_transactions", "tenant_delete"],
+  ["queue_replication"],
+  ["queue_owner"],
 ];
 
 const phasesBesideTheLiveServer: readonly PhaseName[] = ["rolling_upgrade", "cache_purges"];

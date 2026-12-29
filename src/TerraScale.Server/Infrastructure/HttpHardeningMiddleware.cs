@@ -481,7 +481,9 @@ public sealed class HttpHardeningMiddleware(RequestDelegate next, ServerConfig c
         || MatchesApiRoot(path, "/audit")
         || MatchesApiRoot(path, "/events")
         || MatchesApiRoot(path, "/billing")
-        || MatchesApiRoot(path, "/analytics");
+        || MatchesApiRoot(path, "/analytics")
+        || MatchesApiRoot(path, "/queues")
+        || MatchesApiRoot(path, "/queue-metrics");
 
     private static bool MatchesApiRoot(string path, string root) =>
         string.Equals(path, root, StringComparison.OrdinalIgnoreCase)

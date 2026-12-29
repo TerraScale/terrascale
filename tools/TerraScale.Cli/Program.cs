@@ -30,6 +30,7 @@ internal static class Program
         ts deploy --wasm FILE         Activate a prebuilt component
         ts deploy --create-only       Require a new app name
         ts deploy --database NAME     Bind a project database or @personal for signed-in users
+        ts deploy --queues A,B        Run the app as a worker for queues in that database
         ts invoke /api/PATH           Call an admin function with a body from stdin
         ts list                       List apps for the current project
         ts status [app]               Show the active URL and release history
@@ -51,10 +52,10 @@ internal static class Program
         TS_API_KEY (or TS_OWNER_TOKEN for domain, container and registry commands).
         Use --name APP to override terrascale.json. Use --version SHA with rollback
         or --expected-version SHA with deploy or rollback. Add --read-only to limit
-        database access to reads. Specify --database for each release. Remote commands
-        support --json for scripts. Builds are reused while sources, .NET SDK and ts
-        are unchanged. Add --rebuild to build or deploy to force a fresh build.
-        Run ts <command> --help for command options and examples.
+        database access to reads. Specify --database and --queues for each release.
+        Remote commands support --json for scripts. Builds are reused while sources,
+        .NET SDK and ts are unchanged. Add --rebuild to build or deploy to force a
+        fresh build. Run ts <command> --help for command options and examples.
         """;
 
     public static async Task<int> Main(string[] args)
@@ -204,7 +205,7 @@ internal static class Program
                 || (flag == "--no-watch" && command == "dev");
             var valued = (flag == "--port" && command == "dev")
                 || (flag == "--name" && command is "deploy" or "dev" or "build" or "invoke" or "status" or "rollback" or "delete")
-                || (flag is "--wasm" or "--database" && command == "deploy")
+                || (flag is "--wasm" or "--database" or "--queues" && command == "deploy")
                 || (flag == "--version" && command == "rollback")
                 || (flag == "--expected-version" && command is "deploy" or "rollback" or "invoke");
             if (toggle)
@@ -344,8 +345,13 @@ internal static class Program
         {
             return Error("Use --database NAME with an optional --read-only.", json);
         }
+        IReadOnlyList<string>? queues = options.GetValueOrDefault("--queues")?.Split(',', StringSplitOptions.TrimEntries);
+        if (queues is not null && (database is null || AppPersonalDatabase.IsSelector(database) || readOnly || !AppQueues.IsList(AppQueues.Normalize(queues)!)))
+        {
+            return Error($"Use --queues with a writable project database, listing 1 to {HostingLimits.MaxQueues} distinct queue names.");
+        }
         Task<int> RemoteAsync(byte[]? component) =>
-            RemoteApps.RunAsync(command, endpoint, projectId, name, token, component, version, expected, database, readOnly, createOnly, json, ct);
+            RemoteApps.RunAsync(command, endpoint, projectId, name, token, component, version, expected, database, readOnly, createOnly, queues, json, ct);
         if (command != "deploy")
         {
             return await RemoteAsync(null);

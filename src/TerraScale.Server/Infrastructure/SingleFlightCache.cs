@@ -24,6 +24,20 @@ internal sealed class SingleFlightCache<TKey, TValue>(
         public int Refreshing;
     }
 
+    public bool TryGetFresh(TKey key, out TValue value)
+    {
+        if (_entries.TryGetValue(key, out var current)
+            && clock.GetTimestamp() < Volatile.Read(ref current.FreshUntil)
+            && current.Result.Task.IsCompletedSuccessfully)
+        {
+            value = current.Result.Task.Result;
+            return true;
+        }
+
+        value = default!;
+        return false;
+    }
+
     public Task<TValue> GetOrStart<TState>(TKey key, TState state, Func<TState, TKey, ValueTask<TValue>> compute)
     {
         while (true)

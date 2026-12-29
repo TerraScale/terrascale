@@ -1,0 +1,16 @@
+@using TerraScale.Dashboard.Pages.Queues.Models
+@inject DashboardOptions Options
+
+<section class="ts-q-empty-code" style="margin-inline: 0; max-width: 960px">
+    <DocsCodeGroup Id="queue-code-samples"
+                   AriaLabel="@($"SDK samples for {Data.Stats.Name}")"
+                   Tabs="@QueueSnippets.Tabs(Options.PublicUri, Model.ProjectId, Model.Query.Database, Data.Stats.Name)" />
+</section>
+
+@code {
+    [Parameter, EditorRequired]
+    public QueuesTabModel Model { get; set; } = default!;
+
+    [Parameter, EditorRequired]
+    public QueueDetailContent Data { get; set; } = default!;
+}

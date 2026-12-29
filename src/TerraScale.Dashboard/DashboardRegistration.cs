@@ -20,6 +20,7 @@ public static class DashboardRegistration
             services.AddSingleton<Pages.Databases.ViewModels.DatabasesViewModel>();
             services.AddSingleton<Pages.Explorer.ViewModels.ExplorerViewModel>();
             services.AddSingleton<Pages.Files.ViewModels.FilesViewModel>();
+            services.AddSingleton<Pages.Queues.ViewModels.QueuesViewModel>();
             services.AddSingleton<Pages.Keys.ViewModels.KeysViewModel>();
             services.AddSingleton<Pages.Projects.ViewModels.ProjectsViewModel>();
             services.AddSingleton<Pages.Setup.ViewModels.SetupViewModel>();
@@ -34,6 +35,7 @@ public static class DashboardRegistration
             services.AddFrame<Pages.Databases.Endpoints.DatabasesStreamEndpoint>(DashboardTabs.DatabasesKey);
             services.AddFrame<Pages.Explorer.Endpoints.ExplorerStreamEndpoint>("explorer");
             services.AddFrame<Pages.Files.Endpoints.FilesStreamEndpoint>("files");
+            services.AddFrame<Pages.Queues.Endpoints.QueuesStreamEndpoint>(DashboardTabs.QueuesKey);
             services.AddFrame<Pages.Admin.Endpoints.AdminTabEndpoint>(DashboardTabs.AdminKey);
             services.AddFrame<Pages.Apps.Endpoints.AppsTabEndpoint>("apps");
             services.AddFrame<Pages.Containers.Endpoints.ContainersTabEndpoint>("containers");
