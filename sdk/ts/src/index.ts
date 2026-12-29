@@ -92,11 +92,10 @@ export {
   type ExportOptions,
   type GetDocumentOptions,
   type ListDocumentsOptions,
-  type SearchIdsOptions,
-  type SearchOptions,
   type UpdateDocumentOptions,
   type WriteConditionOptions,
 } from './collection.js';
+export type { SearchIdsOptions, SearchOptions } from './search.js';
 export {
   type VectorSearchHit,
   type VectorSearchOptions,

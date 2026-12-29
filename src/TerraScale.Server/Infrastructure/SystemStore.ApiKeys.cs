@@ -447,11 +447,16 @@ public sealed partial class SystemStore
     {
         ArgumentNullException.ThrowIfNull(claims);
         var key = authCache.FindReadKey(claims.KeyId) ?? await LoadReadKeyAsync(claims.KeyId, cancellationToken);
-        var usable = key is { Active: true }
+        if (key is null)
+        {
+            return new UnauthorizedCaller("The link could not be checked. Try again shortly.") { Code = "link_check_unavailable", StatusCode = StatusCodes.Status503ServiceUnavailable };
+        }
+
+        var usable = key.Active
             && string.Equals(key.ProjectId, claims.ProjectId, StringComparison.Ordinal)
             && (key.Scopes & claims.Scope) == claims.Scope
             && (key.ExpiresAt is not { } expiresAt || expiresAt > timeProvider.GetUtcNow())
-            && (key.UpdatedAt <= key.CreatedAt || claims.IssuedAt >= key.UpdatedAt.ToUnixTimeSeconds());
+            && (key.UpdatedAt <= key.CreatedAt || claims.IssuedAt > key.UpdatedAt.ToUnixTimeMilliseconds());
         return usable
             ? new AuthenticatedApiKey(claims.KeyId, claims.ProjectId, "signed link", claims.Scope)
             : new UnauthorizedCaller("The API key that made this link no longer allows it.") { Code = "link_revoked" };

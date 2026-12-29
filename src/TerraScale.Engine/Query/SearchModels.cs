@@ -24,7 +24,7 @@ public static class SearchLimits
     public const int DefaultLimit = 20;
     public const int MaxLimit = 200;
     public const int MaxIdsLimit = 1000;
-    public const int HybridDepth = 200;
+    public const int HybridDepth = 1000;
     public const int RankOffset = 60;
 }
 

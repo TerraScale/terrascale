@@ -1,4 +1,4 @@
-import { canonicalJson, tryCountGetQuery, tryQueryGetQuery, trySearchGetQuery } from './canonical-query.js';
+import { canonicalJson, tryCountGetQuery, tryQueryGetQuery } from './canonical-query.js';
 import { collectionModeToWire } from './enums.js';
 import { resolveFilter, type FilterInput } from './filter.js';
 import { toDownloadedObject, type DownloadedObject } from './files.js';
@@ -58,13 +58,10 @@ import type {
   QueryRequest,
   QueryResponse,
   SearchHits,
-  SearchLanguage,
-  SearchMatch,
-  SearchRequest,
-  SearchVector,
   StoredDocument,
 } from './types.js';
 import type { BulkWriteResponse, IndexInfo } from './types-data.js';
+import { runSearch, type SearchIdsOptions, type SearchOptions } from './search.js';
 import { runVectorSearch, type VectorSearchOptions, type VectorSearchResponse } from './vector-search.js';
 
 export type { AggregateInput, AggregateMetricInput, AggregateSortInput } from './query.js';
@@ -73,24 +70,6 @@ export interface GetDocumentOptions<TRelation extends string = string, TField ex
   readonly include?: readonly TRelation[];
   readonly select?: readonly TField[];
 }
-
-export interface SearchOptions<TField extends string = string, TRelation extends string = string> extends RequestOptions {
-  readonly limit?: number;
-  readonly offset?: number;
-  readonly where?: FilterInput<TField, TRelation>;
-  readonly include?: readonly IncludeInput[];
-  readonly select?: readonly TField[];
-  readonly includeTotal?: boolean;
-  readonly match?: SearchMatch;
-  readonly languages?: readonly SearchLanguage[];
-  readonly scores?: boolean;
-  readonly vector?: SearchVector;
-}
-
-export type SearchIdsOptions<TField extends string = string, TRelation extends string = string> = Omit<
-  SearchOptions<TField, TRelation>,
-  'include' | 'select' | 'scores'
->;
 
 export interface ListDocumentsOptions<TField extends string = string, TRelation extends string = string> extends RequestOptions {
   readonly limit?: number;
@@ -746,48 +725,11 @@ export class CollectionHandle<TShape extends CollectionShape = CollectionShape> 
     query: string,
     options?: SearchOptions<TShape['field'], TShape['relation']>,
   ): Promise<SdkResult<QueryResponse<TShape['data']>>> {
-    return this.#search<QueryResponse<TShape['data']>>(query, options, false);
+    return runSearch<QueryResponse<TShape['data']>>(this.#ctx.transport, this.#searchPath, query, options, false);
   }
 
   searchIds(query: string, options?: SearchIdsOptions<TShape['field'], TShape['relation']>): Promise<SdkResult<SearchHits>> {
-    return this.#search<SearchHits>(query, options, true);
-  }
-
-  #search<TAnswer>(
-    query: string,
-    options: SearchOptions<TShape['field'], TShape['relation']> | undefined,
-    idsOnly: boolean,
-  ): Promise<SdkResult<TAnswer>> {
-    const request: SearchRequest = {
-      query,
-      ...(idsOnly ? { idsOnly } : {}),
-      ...(options?.match === undefined ? {} : { match: options.match }),
-      ...(options?.languages === undefined || options.languages.length === 0 ? {} : { languages: [...options.languages] }),
-      ...(options?.scores === undefined || idsOnly ? {} : { scores: options.scores }),
-      ...(options?.vector === undefined ? {} : { vector: options.vector }),
-      ...(options?.limit === undefined ? {} : { limit: options.limit }),
-      ...(options?.offset === undefined ? {} : { offset: options.offset }),
-      ...(options?.where === undefined ? {} : { where: resolveFilter(options.where) }),
-      ...(options?.include === undefined || options.include.length === 0 ? {} : { include: options.include.map(toIncludeSpec) }),
-      ...(options?.select === undefined || options.select.length === 0 ? {} : { select: [...options.select] }),
-      ...(options?.includeTotal === undefined ? {} : { includeTotal: options.includeTotal }),
-    };
-    const encodedQuery = trySearchGetQuery(request);
-    if (encodedQuery !== null) {
-      return this.#ctx.transport.json<TAnswer>({
-        method: 'GET',
-        path: this.#searchPath,
-        encodedQuery,
-        options,
-      });
-    }
-    return this.#ctx.transport.json<TAnswer>({
-      method: 'POST',
-      path: this.#searchPath,
-      idempotent: true,
-      json: request,
-      options,
-    });
+    return runSearch<SearchHits>(this.#ctx.transport, this.#searchPath, query, options, true);
   }
 
   vectorSearch(

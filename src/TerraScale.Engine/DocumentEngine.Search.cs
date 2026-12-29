@@ -382,7 +382,7 @@ public sealed partial class DocumentEngine
                 connScope, scope => LoadAndSearchAsync(databaseKey, scope, collectionName, request, ftsQuery, vectorHits, scope.Token), static failure => failure, useDeadline: true, cancellationToken).ConfigureAwait(false),
             HotConnectionScope connScope => await RunReadAsync<QueryDocumentsOutcome>(
                 connScope, scope => LoadAndSearchAsync(databaseKey, scope, collectionName, request, ftsQuery, vectorHits, scope.Token), static failure => failure, cancellationToken).ConfigureAwait(false),
-            DatabaseAbsent => new QueryResponse([], request.IncludeTotal ? 0 : -1, request.Limit, request.Offset),
+            DatabaseAbsent => new QueryResponse([], request.IncludeTotal && request.Vector is null ? 0 : -1, request.Limit, request.Offset),
             SqliteBusy b => StorageFailure.Busy(b.Detail),
             SqliteStorageFailure f => new StorageFailure(f.Detail),
         };

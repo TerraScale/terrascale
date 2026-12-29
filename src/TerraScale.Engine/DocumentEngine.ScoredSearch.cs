@@ -58,8 +58,8 @@ public sealed partial class DocumentEngine
         if (request.IdsOnly && (request.Select is { Count: > 0 } || request.Include is { Count: > 0 })) { return "idsOnly cannot be combined with select or include."; }
         if (request.Languages is { Count: > 0 } languages && languages.Distinct().Count() != languages.Count) { return "languages must not repeat a language."; }
         if (request.Vector is not { } vector) { return null; }
-        return request.Offset + (long)request.Limit > SearchLimits.MaxIdsLimit
-            ? $"With vector, offset plus limit may be at most {SearchLimits.MaxIdsLimit}."
+        return request.Offset + (long)request.Limit > SearchLimits.HybridDepth
+            ? $"With vector, offset plus limit may be at most {SearchLimits.HybridDepth}."
             : ValidateVectorRequest(new VectorSearchRequest(vector.Field, vector.Vector));
     }
 
@@ -71,9 +71,8 @@ public sealed partial class DocumentEngine
             return await SearchSlowAsync(databaseKey, collectionName, request, ftsQuery, singleStatement: false, vectorHits: null, cancellationToken).ConfigureAwait(false);
         }
 
-        var depth = Math.Max(SearchLimits.HybridDepth, request.Offset + request.Limit);
         var outcome = await VectorSearchCoreAsync(
-            databaseKey, collectionName, new VectorSearchRequest(vector.Field, vector.Vector, request.Where, depth), cancellationToken).ConfigureAwait(false);
+            databaseKey, collectionName, new VectorSearchRequest(vector.Field, vector.Vector, request.Where, SearchLimits.HybridDepth), cancellationToken).ConfigureAwait(false);
         HybridVectorOutcome hits = outcome switch
         {
             VectorSearchResult result => new HybridVectorOutcome(result.Response.Items),
@@ -212,8 +211,7 @@ public sealed partial class DocumentEngine
     private static ScoredPageOutcome RankHybrid(sqlite3 db, RawHandleState? state, ScoredSearch search, IReadOnlyList<VectorSearchHit> vectorHits)
     {
         var request = search.Request;
-        var depth = Math.Max(SearchLimits.HybridDepth, request.Offset + request.Limit);
-        var ranked = search.Words.Count == 0 ? new RankedHits([], 0) : ReadTextHits(db, state, search, depth, 0);
+        var ranked = search.Words.Count == 0 ? new RankedHits([], 0) : ReadTextHits(db, state, search, SearchLimits.HybridDepth, 0);
         if (ranked is StorageFailure failure) { return failure; }
         var text = ranked switch { RankedHits value => value.Hits, StorageFailure => [] };
         var current = ReadMatchingIds(db, state, search, vectorHits);

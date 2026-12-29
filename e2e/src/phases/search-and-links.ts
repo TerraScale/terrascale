@@ -84,7 +84,10 @@ export async function checkFileLinks(http: HttpClient, token: string): Promise<v
   const download = await bucket.downloadLink("in/ação 1.txt", { expiresIn: 1 });
   ok(download.ok, "download link");
   const read = await fetch(download.data.url, { headers: { origin } });
-  equal([read.status, await read.text(), read.headers.get("access-control-allow-origin")], [200, "hello", "*"], "the download");
+  equal([read.status, await read.text(), read.headers.get("access-control-allow-origin"), read.headers.get("cache-control")], [200, "hello", "*", "no-store"], "the download");
+  const odd = `${"+&'<".repeat(127)}.t`;
+  const oddLink = await bucket.uploadLink(odd, { contentType: "text/plain" });
+  ok(oddLink.ok && (await put(oddLink.data.url, "odd")).status === 200, "a link for a long key with escaped characters");
   equal((await fetch(download.data.url, { method: "DELETE" })).status, 401, "a download link deletes nothing");
   const base = `/buckets/linked`;
   for (const body of [{ method: "DELETE", key: "a" }, { method: "GET", key: "a", expiresIn: 3601 }, { method: "GET", key: "a", maxBytes: 1 }, { method: "PUT", key: "../a" }]) {

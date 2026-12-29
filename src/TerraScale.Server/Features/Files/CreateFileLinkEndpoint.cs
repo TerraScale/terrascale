@@ -69,7 +69,7 @@ public sealed class CreateFileLinkEndpoint(
         var bucketName = DatabaseAccess.RouteValue(HttpContext, "bucket");
         var expiresAt = now.ToUnixTimeSeconds() + (request.ExpiresIn ?? DefaultSeconds);
         var claims = new FileLinkClaims(
-            projectId, bucketName, request.Key, upload ? HttpMethods.Put : HttpMethods.Get, now.ToUnixTimeSeconds(), expiresAt, key.KeyId,
+            projectId, bucketName, request.Key, upload ? HttpMethods.Put : HttpMethods.Get, now.ToUnixTimeMilliseconds(), expiresAt, key.KeyId,
             request.ContentType is null ? null : ObjectContentTypes.Normalize(request.ContentType), request.MaxBytes, request.CreateOnly);
         if ((key.Scopes & claims.Scope) != claims.Scope)
         {

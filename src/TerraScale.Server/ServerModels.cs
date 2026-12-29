@@ -221,6 +221,8 @@ public readonly record struct UnauthorizedCaller(string Reason)
     public const string RevokedCode = "key_revoked";
 
     public string Code { get => field ?? "unauthorized"; init; }
+
+    public int StatusCode { get => field == 0 ? StatusCodes.Status401Unauthorized : field; init; }
 }
 
 public readonly union CallerIdentity(AuthenticatedUser, AuthenticatedApiKey, UnauthorizedCaller);

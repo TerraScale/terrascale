@@ -1,6 +1,7 @@
 using System.Buffers.Text;
 using System.Security.Cryptography;
 using System.Text;
+using System.Text.Encodings.Web;
 using System.Text.Json;
 using System.Text.Json.Serialization;
 using TerraScale.Server.Infrastructure;
@@ -31,13 +32,24 @@ public sealed class FileLinks(CryptoService crypto, TimeProvider timeProvider)
 {
     public const string QueryKey = "signature";
 
-    private const int MaxTokenLength = 4096;
+    private const int MaxTokenLength = 6144;
     private const string ClaimsItem = "ts.files.link";
+
+    private static readonly JsonSerializerOptions ClaimsJson = new(ServerJson.Options) { Encoder = JavaScriptEncoder.UnsafeRelaxedJsonEscaping };
+
+    public static bool IsPresent(HttpRequest request)
+    {
+        ArgumentNullException.ThrowIfNull(request);
+        return request.QueryString.Value is { Length: > 1 } query
+            && query.Contains(QueryKey, StringComparison.OrdinalIgnoreCase)
+            && request.Path.Value?.Contains("/buckets/", StringComparison.OrdinalIgnoreCase) is true
+            && request.Query.ContainsKey(QueryKey);
+    }
 
     public string Sign(FileLinkClaims claims)
     {
         ArgumentNullException.ThrowIfNull(claims);
-        var payload = Base64Url.EncodeToString(JsonSerializer.SerializeToUtf8Bytes(claims, ServerJson.Options));
+        var payload = Base64Url.EncodeToString(JsonSerializer.SerializeToUtf8Bytes(claims, ClaimsJson));
         return $"{payload}.{Base64Url.EncodeToString(crypto.SignFileLink(Encoding.ASCII.GetBytes(payload)))}";
     }
 
@@ -66,7 +78,7 @@ public sealed class FileLinks(CryptoService crypto, TimeProvider timeProvider)
             || !CryptoService.TryBase64UrlDecode(token[(dot + 1)..], out var signature)
             || !CryptographicOperations.FixedTimeEquals(crypto.SignFileLink(Encoding.UTF8.GetBytes(token[..dot])), signature)
             || !CryptoService.TryBase64UrlDecode(token[..dot], out var payload)
-            || JsonSerializer.Deserialize<FileLinkClaims>(payload, ServerJson.Options) is not { } claims)
+            || JsonSerializer.Deserialize<FileLinkClaims>(payload, ClaimsJson) is not { } claims)
         {
             return new FileLinkRefused("link_invalid", "This link is not valid.");
         }
@@ -103,9 +115,7 @@ public sealed class FileLinkCorsMiddleware(RequestDelegate next)
     {
         ArgumentNullException.ThrowIfNull(context);
         var request = context.Request;
-        if (request.Headers.Origin.Count == 0
-            || request.Path.Value?.Contains("/buckets/", StringComparison.OrdinalIgnoreCase) is not true
-            || !request.Query.ContainsKey(FileLinks.QueryKey))
+        if (request.Headers.Origin.Count == 0 || !FileLinks.IsPresent(request))
         {
             return next(context);
         }

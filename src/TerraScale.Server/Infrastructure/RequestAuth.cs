@@ -185,7 +185,7 @@ public sealed partial class RequestAuth(SystemStore systemStore, ProjectTeamStor
         return caller switch
         {
             UnauthorizedCaller u => ValueTask.FromResult<ProjectAccessOutcome>(
-                new AccessDenied(StatusCodes.Status401Unauthorized, new ApiError(u.Code, u.Reason, requestId))),
+                new AccessDenied(u.StatusCode, new ApiError(u.Code, u.Reason, requestId))),
             AuthenticatedApiKey key when key.ProjectId != projectId => ValueTask.FromResult<ProjectAccessOutcome>(
                 new AccessDenied(StatusCodes.Status403Forbidden, new ApiError("forbidden", "API key does not have access to this project.", requestId))),
             AuthenticatedApiKey when rule.SessionOnly => ValueTask.FromResult<ProjectAccessOutcome>(SessionRequired(requestId)),
@@ -208,7 +208,7 @@ public sealed partial class RequestAuth(SystemStore systemStore, ProjectTeamStor
         return caller switch
         {
             UnauthorizedCaller u => ValueTask.FromResult<ProjectAccessOutcome>(
-                new AccessDenied(StatusCodes.Status401Unauthorized, new ApiError(u.Code, u.Reason, requestId))),
+                new AccessDenied(u.StatusCode, new ApiError(u.Code, u.Reason, requestId))),
             AuthenticatedUser => ValueTask.FromResult<ProjectAccessOutcome>(new AccessDenied(
                 StatusCodes.Status403Forbidden,
                 new ApiError(
