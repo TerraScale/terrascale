@@ -365,6 +365,8 @@ internal readonly partial struct QueueStore
             finally { leasedLease.Return(healthy, alreadyReset: wasReset); }
         }
 
+        if (implicitDead > 0) { return null; }
+
         long readyUnleased = 0, delayed = 0;
         long? oldestReadyDue = minExpiredDue, minFutureDue = minInFlightDue;
         var minDead0 = unleased > 0 || meta.Leased > 0 ? ReadScalarLong(NextDueUngroupedSql, queueUtf8, bindNow: false) : null;
