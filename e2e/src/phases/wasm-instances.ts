@@ -46,16 +46,19 @@ export async function wasmInstancesPhase(ctx: Context, step: Step): Promise<void
       ok(instance(a) !== instance(b), "tenant instances must differ");
       let deploying = true;
       const versions: unknown[] = [];
+      const servedBy: string[] = [];
       const traffic = async () => {
         do {
-          versions.push((await read(alpha))["version"]);
+          const reply = await read(alpha);
+          versions.push(reply["version"]);
+          servedBy.push(instance(reply));
           await new Promise(resolve => setTimeout(resolve, 20));
         } while (deploying);
       };
       const [next] = await Promise.all([deploy(withWasmMarker(bytes, "v2")).finally(() => { deploying = false; }), traffic()]);
       ok(next.version !== first.version && versions.every(v => v === first.version || v === next.version), "only known releases served");
       equal((await read(alpha))["version"], next.version, "new traffic moves to v2");
-      for (const [host, id, visits] of [[alpha, instance(a), 2 + versions.filter(v => v === first.version).length], [beta, instance(b), 1]] as const) {
+      for (const [host, id, visits] of [[alpha, instance(a), 2 + servedBy.filter(id => id === instance(a)).length], [beta, instance(b), 1]] as const) {
         const deadline = Date.now() + 5000;
         for (;;) {
           const reply = await sendToApp(http.baseUrl, host, "GET", `/db?collection=stops&id=${id}`);
