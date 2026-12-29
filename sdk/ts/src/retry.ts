@@ -51,7 +51,7 @@ export function judge(error: SdkError, idempotent: boolean, fallback = false): R
       if (NON_RETRYABLE_CODES.has(error.code)) {
         return FINAL;
       }
-      if (error.status === 429 || (fallback && idempotent)) {
+      if (error.code === 'strong_owner_unavailable' || error.status === 429 || (fallback && idempotent)) {
         return RETRY;
       }
       if (error.status === 502 || error.status === 503 || error.status === 504) {

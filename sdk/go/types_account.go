@@ -106,18 +106,28 @@ type CreatedApiKeyResponse struct {
 	Secret string     `json:"secret"`
 }
 
+type DatabaseConsistency string
+
+const (
+	ConsistencyEventual DatabaseConsistency = "eventual"
+	ConsistencyRegional DatabaseConsistency = "regional"
+	ConsistencyStrong   DatabaseConsistency = "strong"
+)
+
 type CreateDatabaseOptions struct {
-	Regions []string `json:"regions,omitempty"`
+	Regions     []string            `json:"regions,omitempty"`
+	Consistency DatabaseConsistency `json:"consistency,omitempty"`
 }
 
 type DatabaseInfo struct {
-	ID         string                 `json:"id"`
-	ProjectID  string                 `json:"projectId"`
-	Name       string                 `json:"name"`
-	CreatedAt  string                 `json:"createdAt"`
-	IsPlatform bool                   `json:"isPlatform,omitempty"`
-	Regions    []string               `json:"regions,omitempty"`
-	Tenant     *TenantDatabaseBinding `json:"tenant,omitempty"`
+	ID          string                 `json:"id"`
+	ProjectID   string                 `json:"projectId"`
+	Name        string                 `json:"name"`
+	CreatedAt   string                 `json:"createdAt"`
+	IsPlatform  bool                   `json:"isPlatform,omitempty"`
+	Regions     []string               `json:"regions,omitempty"`
+	Tenant      *TenantDatabaseBinding `json:"tenant,omitempty"`
+	Consistency DatabaseConsistency    `json:"consistency,omitempty"`
 }
 
 type DatabaseDetails struct {
@@ -133,6 +143,7 @@ type DatabaseDetails struct {
 	LastSeq         int64                  `json:"lastSeq"`
 	MaxHLC          int64                  `json:"maxHlc"`
 	RestoreEpoch    int64                  `json:"restoreEpoch"`
+	Consistency     DatabaseConsistency    `json:"consistency,omitempty"`
 	Regions         []string               `json:"regions,omitempty"`
 }
 

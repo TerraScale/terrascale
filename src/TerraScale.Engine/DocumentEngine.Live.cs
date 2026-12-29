@@ -494,6 +494,7 @@ public sealed partial class DocumentEngine
         StorageWriteTimedOut timedOut => LiveBudgetExceeded(timedOut.Budget),
         StorageTransactionTimedOut timedOut => LiveBudgetExceeded(timedOut.Budget),
         StorageNodeRetiring => new(LiveErrorCodes.StorageFailure, "This node is retiring; this live query is retried with backoff.", Retryable: true),
+        StorageStrongUnavailable or StorageStrongUndecided => new(LiveErrorCodes.StorageFailure, "The strongly consistent database has no reachable owner; this live query is retried with backoff.", Retryable: true),
     };
 
     private static LiveQueryError LiveValidationFailure(EngineValidationFailure failure) => failure.Kind switch

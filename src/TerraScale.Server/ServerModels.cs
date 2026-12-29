@@ -93,7 +93,7 @@ public sealed record CreatedApiKeyResponse(ApiKeyInfo Key, string Secret);
 
 public sealed record ApiKeyListResponse(IReadOnlyList<ApiKeyInfo> Items, string? NextCursor = null);
 
-public sealed record CreateDatabaseRequest(string Name, IReadOnlyList<string>? Regions = null);
+public sealed record CreateDatabaseRequest(string Name, IReadOnlyList<string>? Regions = null, string? Consistency = null);
 
 public sealed record DatabaseInfo(string Id, string ProjectId, string Name, DateTimeOffset CreatedAt)
 {
@@ -103,6 +103,14 @@ public sealed record DatabaseInfo(string Id, string ProjectId, string Name, Date
     public bool IsPlatform { get; init; }
 
     public IReadOnlyList<string> Regions { get; init; } = [];
+
+    public string Consistency { get; init; } = Features.Consistency.DatabaseConsistency.Eventual;
+
+    [System.Text.Json.Serialization.JsonIgnore]
+    public bool IsStrong => Consistency is Features.Consistency.DatabaseConsistency.Strong or Features.Consistency.DatabaseConsistency.Regional;
+
+    [System.Text.Json.Serialization.JsonIgnore]
+    public bool IsRegional => string.Equals(Consistency, Features.Consistency.DatabaseConsistency.Regional, StringComparison.Ordinal);
 }
 
 public sealed record DatabaseListResponse(IReadOnlyList<DatabaseInfo> Items, string? NextCursor = null);

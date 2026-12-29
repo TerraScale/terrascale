@@ -1,9 +1,10 @@
 <h1>Concurrent writes</h1>
-<p><strong>When two clients write to the same document at once, the last write wins.</strong> Both writes can succeed, even in one region. TerraScale keeps the whole document with the later write timestamp and discards the other version without warning. Conditional writes and unique fields can also conflict.</p>
+<p><strong>By default, when two clients write to the same document at once, the last write wins.</strong> A database can use <a href="#strong">strong consistency</a> instead, inside each region or everywhere, where only one of them succeeds. In the default mode both writes can succeed, even in one region. TerraScale keeps the whole document with the later write timestamp and discards the other version without warning. Conditional writes and unique fields can also conflict.</p>
 <nav class="docs-task-links" aria-label="Concurrent writes">
     <a href="#how-last-is-decided">How "last" is decided</a>
     <a href="#example">Example conflict</a>
     <a href="#server-failure">When a server fails</a>
+    <a href="#strong">Strong consistency</a>
     <a href="#your-data">Stock, balances, bookings</a>
     <a href="#design">Patterns that work</a>
     <a href="#guarantees">What each check catches</a>
@@ -49,7 +50,56 @@
 </ul>
 <p>TerraScale does not tell you when a write has reached a second server. For records you must not lose, such as payments, keep the source, for example your payment provider's records, and write it again with the same id after a failure (<a href="#pattern-1">pattern 1</a>).</p>
 
+<DocsHeadingAnchor Level="2" Id="strong" Text="Strong consistency for a database" />
+<p>Choose how a database settles conflicting writes when you create it. You cannot change it later.</p>
+<ApiParameterTable Caption="Consistency options of a database" Headers="@ModeHeaders">
+    <tr><td><code>eventual</code> (default)</td><td>Last write wins.</td><td>Last write wins.</td><td>Any number of servers. Fastest.</td></tr>
+    <tr><td><code>regional</code></td><td>Exactly one conflicting write succeeds.</td><td>Last write wins.</td><td>Two servers in each of its regions. Writes never wait for another region.</td></tr>
+    <tr><td><code>strong</code></td><td>Exactly one conflicting write succeeds.</td><td>Exactly one conflicting write succeeds.</td><td>Two servers in all of its regions together. Requests from other regions travel to the owner.</td></tr>
+</ApiParameterTable>
+<p>Use <code>strong</code> for stock, balances, bookings and document numbers that several regions change. Use <code>regional</code> when each record is changed in one region only, such as the stock of one store.</p>
+<CodeSnippet Language="Bash" Title="Create a strongly consistent database" Code="@CreateStrong" Id="consistency-code-create-strong" />
+<DocsHeadingAnchor Level="3" Id="strong-guarantees" Text="What it guarantees" />
+<ul>
+    <li><strong>One server decides every write.</strong> Each strong database has one owning server at a time. Every other server and region forwards requests to it. Of two conflicting requests, exactly one succeeds and the other gets <code>412</code> or <code>409</code>. This covers <code>If-Match</code>, <code>expectedUpdatedAt</code>, unique fields, creates with your own id, and transactions.</li>
+    <li><strong>A success answer survives the loss of any one server.</strong> The owner answers only after a second server has the write on its disk.</li>
+    <li><strong>An old owner cannot save anything.</strong> After another server takes over, the old one can no longer confirm a write.</li>
+    <li><strong>Reads see every write confirmed before them,</strong> on every server and region, without a bookmark. They are never cached at the edge.</li>
+    <li><strong>Queue messages belong to the transaction.</strong> <code>Enqueue</code> operations are saved together with the documents, or not at all.</li>
+    <li><strong>It never falls back to last write wins.</strong> If no owner or no second server can be reached, the request fails.</li>
+</ul>
+<DocsHeadingAnchor Level="3" Id="regional" Text="How regional differs" />
+<p>With <code>regional</code>, everything above holds inside each region: each region has its own owner and its own second server, and a region keeps working when another one fails. Between regions the rules of the default mode apply:</p>
+<ul>
+    <li>Two regions can both accept a write to the same version, the same unique value or the same id. The later write then wins on every copy, and a losing document with a unique value is removed.</li>
+    <li>A write made in another region appears after the usual delay between regions. If a server fails, it can disappear for a moment until it arrives again.</li>
+    <li>Queues are delivered from one home region, the first of the database's regions in alphabetical order. Queue requests from other regions travel there. A transaction with an <code>Enqueue</code> operation runs only in the home region; elsewhere it answers <code>409 enqueue_in_home_region</code> and saves nothing.</li>
+    <li>Changes to collections, fields, relations and indexes are also decided in the home region. You can send them from any region; other regions see them after the usual delay, so wait a moment before you write to a new field from another region.</li>
+</ul>
+<DocsHeadingAnchor Level="3" Id="strong-errors" Text="Errors to handle" />
+<ApiParameterTable Caption="Errors of strongly consistent databases" Headers="@StrongErrorHeaders">
+    <tr><td><code>503 strong_owner_unavailable</code></td><td>Nothing was written.</td><td>Retry after <code>Retry-After</code>. The TypeScript, Go and Rust SDKs do this for you, also for creates.</td></tr>
+    <tr><td><code>503 strong_outcome_unknown</code></td><td>The write may or may not be saved.</td><td>Read the data first. Use your own ids, so that a repeated create answers <code>409</code> instead of making a second document.</td></tr>
+    <tr><td><code>409 strong_consistency_unavailable</code></td><td>The database was not created.</td><td>Choose regions with enough servers for the option.</td></tr>
+</ApiParameterTable>
+<p>A lost connection or a client timeout also leaves the result unknown. Queue requests can answer <code>503 queue_owner_unavailable</code> as well.</p>
+<DocsHeadingAnchor Level="3" Id="strong-cost" Text="What it costs" />
+<ul>
+    <li><strong>Writes take a round trip to a second server.</strong> On a test cluster with 0.8 ms between servers of one region, a write took about 6 ms (p50) and 10 ms (p95), compared with 2 ms and 3 ms by default. If the second server is in another region, each write also waits for that distance.</li>
+    <li><strong>Requests from another region travel to the owner,</strong> reads included. Put the servers that write in the owner's region.</li>
+    <li><strong>One database saves one write or transaction at a time:</strong> about 130 a second in that test, and about 5 a second when the second server is 180 ms away. Group related changes in one transaction, and use separate databases for independent work.</li>
+</ul>
+<DocsHeadingAnchor Level="3" Id="strong-limits" Text="Limits and failures" />
+<ul>
+    <li><strong>It needs two running servers in the database's regions,</strong> or in each region with <code>regional</code>. With one left, reads continue and writes answer <code>503</code> until a second one is back. A region with two servers pauses writes while one of them restarts, for example during an update. Choose two regions to keep writing.</li>
+    <li><strong>If the owner fails,</strong> another server takes over after about 5 seconds. A planned move takes less than a second.</li>
+    <li><strong>If the owner and the second server are both lost for good,</strong> their last writes can be lost. The database then stays closed instead of continuing with old data.</li>
+    <li>Live queries and event streams follow the server they are connected to. Read the document again before you decide something from an event.</li>
+    <li>A strong or regional database cannot be replaced by a backup restore, and functions and hosted apps cannot use it yet. Tenant databases and projects with tenant databases cannot use it yet.</li>
+</ul>
+
 <DocsHeadingAnchor Level="2" Id="your-data" Text="What this means for your data" />
+<p>This section and the ones below describe the default mode.</p>
 <ul>
     <li><strong>Stock counts.</strong> Two checkouts read <code>stock: 5</code> and each write <code>stock: 4</code>. If they reach different servers, both can succeed even with <code>If-Match</code>, and the count ends at 4 instead of 3. <em>Instead:</em> store each movement as its own document (<a href="#pattern-1">pattern 1</a>), and let one worker decide who gets the last item (<a href="#pattern-3">pattern 3</a>).</li>
     <li><strong>Balances.</strong> A balance kept as one number can lose one of two payments made at the same time, and a limit checked before the write can let two withdrawals through. <em>Instead:</em> store each payment as its own document (<a href="#pattern-1">pattern 1</a>), and enforce limits in one worker (<a href="#pattern-3">pattern 3</a>).</li>
@@ -69,7 +119,7 @@
     </li>
     <li id="pattern-3"><strong>Let one worker of your own decide what must happen only once.</strong> Bookings, the last item in stock, overdraft limits and invoice numbers need one decision at a time. Send those requests to a single worker that is the only writer of the documents it decides on, and follow <a href="#pattern-2">pattern 2</a>. Also:
         <ul>
-            <li>Before each decision, check that <code>X-TerraScale-Bookmark-Status</code> on the read is <code>reached</code>. If it is <code>timeout</code>, <code>throttled</code> or <code>error</code>, the read may be missing your last decision: wait and read again. The .NET SDK shows the status of its last request as <code>client.LastBookmarkStatus</code>, so send one request at a time. The TypeScript, Go and Rust SDKs do not show it yet, so make that read with plain HTTP.</li>
+            <li>Before each decision, check that <code>X-TerraScale-Bookmark-Status</code> on the read is <code>reached</code>. If it is <code>timeout</code>, <code>throttled</code> or <code>error</code>, the read may be missing your last decision: wait and read again. The .NET SDK shows the status of its last request as <code>client.LastBookmarkStatus</code>, so send one request at a time. TypeScript has <code>client.lastBookmarkStatus</code>, Go has <code>client.LastBookmarkStatus()</code> and Rust has <code>client.last_bookmark_status()</code>.</li>
             <li>If the server that took your last write is down, the status stays <code>timeout</code> until it returns. Wait. Deciding anyway can repeat a decision.</li>
             <li>Make sure only one copy of the worker runs. TerraScale cannot do this for you, because a lock or lease document is last write wins too.</li>
         </ul>
@@ -104,5 +154,17 @@
 </ul>
 
 @code {
+    private static readonly string[] ModeHeaders = ["Option", "Inside a region", "Between regions", "Needs"];
+
+    private static readonly string[] StrongErrorHeaders = ["Answer", "Meaning", "What to do"];
+
+    private const string CreateStrong =
+        """
+        curl https://terrascale.tech/databases \
+          -H "Authorization: Bearer $TERRASCALE_API_KEY" \
+          -H "Content-Type: application/json" \
+          -d '{"name": "ledger", "regions": ["gru", "sjc"], "consistency": "strong"}'
+        """;
+
     private static readonly string[] GuaranteeHeaders = ["Check", "Catches", "Misses"];
 }

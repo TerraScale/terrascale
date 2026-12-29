@@ -329,7 +329,8 @@ public sealed partial class SystemStore
         IReadOnlyList<string>? regions,
         bool createLocalFile,
         CancellationToken cancellationToken,
-        bool firstRun = false)
+        bool firstRun = false,
+        string consistency = Features.Consistency.DatabaseConsistency.Eventual)
     {
         var trimmed = name.Trim();
         if (!Identifiers.IsValidName(trimmed))
@@ -348,6 +349,10 @@ public sealed partial class SystemStore
         if (regions is { Count: > 0 })
         {
             data[RegionsField] = regions;
+        }
+        if (consistency is not Features.Consistency.DatabaseConsistency.Eventual)
+        {
+            data[ConsistencyField] = consistency;
         }
         if (firstRun)
         {

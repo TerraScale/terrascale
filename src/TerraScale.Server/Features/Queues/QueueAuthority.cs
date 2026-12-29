@@ -8,6 +8,7 @@ using NATS.Net;
 using TerraScale.Engine;
 using TerraScale.Engine.Query;
 using TerraScale.Engine.Storage;
+using TerraScale.Server.Features.Consistency;
 using TerraScale.Server.Features.Databases;
 using TerraScale.Server.Features.Replication;
 using TerraScale.Server.Infrastructure;
@@ -38,6 +39,7 @@ public sealed partial class QueueAuthority : IHostedService, IDisposable
     private readonly ILogger<QueueAuthority> _logger;
     private readonly TimeProvider _time;
     private readonly INatsConnection? _nats;
+    private readonly StrongAuthority _strong;
     private readonly HttpClient _internalHttp;
     private readonly ConcurrentDictionary<string, CachedOwner> _dbOwners = new(StringComparer.Ordinal);
     private readonly BoundedLruCache<string> _dbKeyCache = new(4096);
@@ -73,6 +75,7 @@ public sealed partial class QueueAuthority : IHostedService, IDisposable
         RegionProxyClient proxy,
         ILogger<QueueAuthority> logger,
         TimeProvider time,
+        StrongAuthority strong,
         INatsConnection? nats = null)
     {
         _config = config;
@@ -86,6 +89,7 @@ public sealed partial class QueueAuthority : IHostedService, IDisposable
         _logger = logger;
         _time = time;
         _nats = nats;
+        _strong = strong;
         _internalHttp = InternalPeerHttpFactory.CreateClient();
         _ownerLookups = new(time, TimeSpan.Zero, 0, static _ => false);
         _deletedSub = engine.AddDatabaseDeletedListener(deleted => _pendingDeletes.Enqueue(deleted.DatabaseKey));
@@ -104,6 +108,7 @@ public sealed partial class QueueAuthority : IHostedService, IDisposable
     internal bool TryIsLocalCached(DatabaseInfo database, out string dbKey)
     {
         dbKey = string.Empty;
+        if (database.IsStrong) { return false; }
         if (database.IsPlatform || PlatformIdentity.IsProtectedDatabase(database.ProjectId, database.Name)) { return false; }
         if (!DatabaseRegions.AllowsRegion(database.Regions, _config.Region)) { return false; }
         if (_nats is null) { return !_discovery.IsConfigured; }
@@ -130,6 +135,7 @@ public sealed partial class QueueAuthority : IHostedService, IDisposable
         if (_nats is null) { return new QueueOpHandle(null, string.Empty, Allowed: true); }
         var dbKey = _currentDbKey.Value;
         if (string.IsNullOrEmpty(dbKey)) { return new QueueOpHandle(null, string.Empty, Allowed: false); }
+        if (_strong.FindLocal(dbKey) is { } strong) { return new QueueOpHandle(null, string.Empty, Allowed: strong is { Serving: true, DeliversQueues: true }); }
         ActiveOpCounter counter;
         while (true)
         {
@@ -163,6 +169,7 @@ public sealed partial class QueueAuthority : IHostedService, IDisposable
     internal async ValueTask<string?> OwnerAsync(DatabaseInfo database, CancellationToken cancellationToken)
     {
         if (database.IsPlatform || PlatformIdentity.IsProtectedDatabase(database.ProjectId, database.Name)) { return null; }
+        if (database.IsStrong) { return await _strong.QueueOwnerNodeAsync(database, cancellationToken).ConfigureAwait(false); }
         var localAllowed = DatabaseRegions.AllowsRegion(database.Regions, _config.Region);
         if (_nats is null) { return !_discovery.IsConfigured && localAllowed ? _config.Node : null; }
 
@@ -200,6 +207,7 @@ public sealed partial class QueueAuthority : IHostedService, IDisposable
 
     internal async ValueTask<IResult?> ForwardAsync(HttpContext context, DatabaseInfo database, TransactionRequest? transaction, CancellationToken cancellationToken)
     {
+        if (database.IsStrong) { return await ServeStrongAsync(context, database, cancellationToken).ConfigureAwait(false); }
         var dbKey = GetDbKey(database.ProjectId, database.Id);
         var owner = await OwnerAsync(database, cancellationToken).ConfigureAwait(false);
         if (string.Equals(owner, _config.Node, StringComparison.Ordinal) && DatabaseRegions.AllowsRegion(database.Regions, _config.Region))
@@ -244,6 +252,22 @@ public sealed partial class QueueAuthority : IHostedService, IDisposable
             request.ContentLength = length;
             request.Headers.Remove(Hop);
         }
+    }
+
+    private async ValueTask<IResult?> ServeStrongAsync(HttpContext context, DatabaseInfo database, CancellationToken cancellationToken)
+    {
+        if (!_strong.DeliversQueuesHere(database))
+        {
+            return RequestAuth.ErrorResult(
+                StatusCodes.Status409Conflict,
+                "enqueue_in_home_region",
+                $"In a regionally consistent database, a transaction can send queue messages only in the region {StrongAuthority.HomeRegion(database)}. Send the message on its own, or run the transaction there.");
+        }
+
+        var owner = await _strong.QueueOwnerNodeAsync(database, cancellationToken).ConfigureAwait(false);
+        if (!string.Equals(owner, _config.Node, StringComparison.Ordinal)) { return StrongAuthority.Unavailable(context); }
+        context.Features.Set(new LocalQueueOwner(database.ProjectId, database.Id));
+        return null;
     }
 
     internal static IResult UnavailableWithRetry(HttpContext context)

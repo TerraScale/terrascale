@@ -53,6 +53,7 @@ public sealed partial class FunctionHost
 
         return await services.CatchUp.FindDatabaseAsync(context.ProjectId, name, cancellationToken) switch
         {
+            DatabaseInfo { IsStrong: true } => new HostCallRefusal(HostAnswers.Invalid($"The database {name} is strongly consistent, which functions cannot reach yet. Use the HTTP API or an SDK.")),
             DatabaseInfo { Tenant: null } database => await HeldHereAsync(new ResolvedDatabase(logical, database.Name, SystemStore.ResolveEngineKey(context.ProjectId, database.Name)), database.Regions, cancellationToken),
             DatabaseInfo => new HostCallRefusal(HostAnswers.Invalid($"The database {name} is a tenant database, which functions cannot reach yet.")),
             SystemNotFound => new HostCallRefusal(HostAnswers.Invalid($"The database {name} does not exist in this project.")),

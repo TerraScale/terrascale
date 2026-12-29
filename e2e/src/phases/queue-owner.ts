@@ -13,9 +13,9 @@ import type { Step } from "../runner.ts";
 import { containerAllowlistFile, containerLedgerFile, PLATFORM_OWNER_EMAIL, reservePorts, resolveDotnetRoot, resolveServerBinary, serverLimits, startLimitMs } from "../server.ts";
 import { createTenant } from "../tenant.ts";
 
-const delay = (ms: number): Promise<void> => new Promise((resolve) => setTimeout(resolve, ms));
+export const delay = (ms: number): Promise<void> => new Promise((resolve) => setTimeout(resolve, ms));
 
-async function waitFor<T>(label: string, timeoutMs: number, probe: () => Promise<T>, intervalMs = 120): Promise<T> {
+export async function waitFor<T>(label: string, timeoutMs: number, probe: () => Promise<T>, intervalMs = 120): Promise<T> {
   const deadline = Date.now() + timeoutMs;
   let last = "no attempt";
   while (Date.now() < deadline) {
@@ -29,7 +29,7 @@ async function waitFor<T>(label: string, timeoutMs: number, probe: () => Promise
   throw new Error(`${label}: timed out after ${timeoutMs}ms (${last})`);
 }
 
-function findDatabaseFile(dataDir: string, suffix: string): string {
+export function findDatabaseFile(dataDir: string, suffix: string): string {
   const hits: string[] = [];
   const walk = (dir: string): void => {
     for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
@@ -43,7 +43,7 @@ function findDatabaseFile(dataDir: string, suffix: string): string {
   return hits[0]!;
 }
 
-function sqliteQuery(dbPath: string, sql: string): string {
+export function sqliteQuery(dbPath: string, sql: string): string {
   return execFileSync("sqlite3", [dbPath, sql], { encoding: "utf8" }).trim();
 }
 
@@ -51,7 +51,7 @@ function sqliteExec(dbPath: string, sql: string): void {
   execFileSync("sqlite3", [dbPath, sql], { encoding: "utf8" });
 }
 
-class TcpForwarder {
+export class TcpForwarder {
   readonly listenPort: number;
   readonly targetPort: number;
   #server: net.Server;
@@ -141,7 +141,7 @@ class TcpForwarder {
   }
 }
 
-type BrokerSpec = {
+export type BrokerSpec = {
   readonly name: string;
   readonly client: number;
   readonly proxy: number;
@@ -150,12 +150,12 @@ type BrokerSpec = {
   readonly conf: string;
 };
 
-function spawnBroker(spec: BrokerSpec): ChildProcess {
+export function spawnBroker(spec: BrokerSpec): ChildProcess {
   return spawn("/usr/sbin/nats-server", ["-c", spec.conf], { stdio: "ignore" });
 }
 
-async function waitNatsQuorum(specs: readonly BrokerSpec[]): Promise<void> {
-  await waitFor("nats 3-node quorum", 15_000, async () => {
+export async function waitNatsQuorum(specs: readonly BrokerSpec[]): Promise<void> {
+  await waitFor("nats 3-node quorum", 30_000, async () => {
     for (const s of specs) {
       const res = await fetch(`http://127.0.0.1:${s.http}/jsz`, { signal: AbortSignal.timeout(500) });
       if (res.status !== 200) throw new Error(`${s.name} jsz ${res.status}`);
@@ -167,7 +167,7 @@ async function waitNatsQuorum(specs: readonly BrokerSpec[]): Promise<void> {
   }, 100);
 }
 
-async function stopProcess(child: ChildProcess, signal: NodeJS.Signals = "SIGTERM"): Promise<void> {
+export async function stopProcess(child: ChildProcess, signal: NodeJS.Signals = "SIGTERM"): Promise<void> {
   if (child.exitCode !== null || child.signalCode !== null) return;
   await new Promise<void>((resolve) => {
     const force = setTimeout(() => child.kill("SIGKILL"), 2_000);

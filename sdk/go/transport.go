@@ -562,6 +562,8 @@ func (t *transport) attempt(ctl *reqCtl, req *http.Request, c *call, sends int, 
 	var respNow time.Time
 	if values := resp.Header[canonBookmarkStatus]; len(values) > 0 {
 		t.setLastBookmarkStatus(values[0])
+	} else {
+		t.setLastBookmarkStatus("")
 	}
 	if values := resp.Header[canonBookmark]; len(values) > 0 {
 		t.bookmark.observeScope(ctl.dbKey, values[0], ensureNowWith(&respNow, t.cfg.now))

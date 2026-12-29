@@ -262,6 +262,7 @@ export {
   type TokenProvider,
   type TokenRequest,
   type UploadBody,
+  type BookmarkStatus,
 } from './http.js';
 export {
   CF_CACHE_STATUS_HEADER,

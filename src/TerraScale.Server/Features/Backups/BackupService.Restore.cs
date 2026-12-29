@@ -67,6 +67,12 @@ public sealed partial class BackupService
             return new BackupConflict($"Database '{info.DatabaseName}' no longer exists.");
         }
 
+        if (_system is not null
+            && await _system.GetDatabaseByNameAsync(info.ProjectId, info.DatabaseName, cancellationToken) is DatabaseInfo { IsStrong: true })
+        {
+            return new BackupConflict("A strongly consistent database cannot be replaced by a restore. Export the data and import it into a new database.");
+        }
+
         if (!await _snapshotSlot.WaitAsync(0, cancellationToken))
         {
             return new BackupConflict("A backup or restore is already running on this node.");
@@ -210,6 +216,7 @@ public sealed partial class BackupService
             {
                 StorageContended => new BackupConflict("The database is busy. Retry the restore shortly."),
                 StorageNodeRetiring => new BackupConflict("This node is retiring and no longer accepts restores. Retry the restore on another node."),
+                StorageStrongUnavailable or StorageStrongUndecided => new BackupConflict("The strongly consistent database cannot be restored now."),
                 StorageFault or StorageTimedOut or StorageWriteTimedOut or StorageTransactionTimedOut => new BackupStorageFailure($"Importing the backup failed: {failure.Detail}"),
             },
         };

@@ -254,6 +254,8 @@ public sealed record ApplyRemoteBatchResult(
 
     public int ParkedCount { get; init; }
 
+    public int InvalidCount { get; init; }
+
     public string? StallReason { get; init; }
 
     public long CommittedPeerCursor { get; init; }

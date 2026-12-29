@@ -157,6 +157,9 @@ pub const MFA_NOT_PENDING: &str = "mfa_not_pending";
 pub const SOCIAL_IDENTITY_NOT_FOUND: &str = "social_identity_not_found";
 pub const QUERY_TIMEOUT: &str = "query_timeout";
 pub const TRANSACTION_TIMEOUT: &str = "transaction_timeout";
+pub const STRONG_OWNER_UNAVAILABLE: &str = "strong_owner_unavailable";
+pub const STRONG_OUTCOME_UNKNOWN: &str = "strong_outcome_unknown";
+pub const STRONG_CONSISTENCY_UNAVAILABLE: &str = "strong_consistency_unavailable";
 pub const DIGEST_MISMATCH: &str = "digest_mismatch";
 pub const SETTLE_TIMEOUT: &str = "settle_timeout";
 
@@ -246,7 +249,8 @@ impl SdkError {
 
     pub(crate) fn classify(mut self, idempotent: bool) -> Self {
         let blocked = self.never_retryable();
-        let never_sent = self.kind == ErrorKind::Network && matches!(self.code.as_str(), CONNECTION_FAILED | TOKEN_UNAVAILABLE);
+        let never_sent = self.kind == ErrorKind::Network && matches!(self.code.as_str(), CONNECTION_FAILED | TOKEN_UNAVAILABLE)
+            || self.code == STRONG_OWNER_UNAVAILABLE;
         let rate_limited = self.status == Some(429);
         let maybe_applied = !never_sent
             && (matches!(self.kind, ErrorKind::Timeout | ErrorKind::Network) || matches!(self.status, Some(502..=504)));

@@ -194,6 +194,7 @@ public sealed partial class DocumentEngine
         {
             LastOutcome = LastOutcome,
             ParkedCount = ParkedCount,
+            InvalidCount = _deadLetters.Count,
             StallReason = StallReason,
             CommittedPeerCursor = CommittedPeerCursor,
         };

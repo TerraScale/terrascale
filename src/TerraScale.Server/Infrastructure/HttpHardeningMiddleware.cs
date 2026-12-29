@@ -97,6 +97,7 @@ public static class RequestBodyLimits
         ArgumentNullException.ThrowIfNull(request);
         var path = request.Path.Value ?? string.Empty;
         return StartsWith(path, "/internal/replication/")
+            || StartsWith(path, "/internal/strong/")
             || (HttpMethods.IsPost(request.Method) && StartsWith(path, "/app/_/files/") && path.EndsWith("/upload", StringComparison.OrdinalIgnoreCase))
             || (HttpMethods.IsPut(request.Method) && IsObjectPath(path));
     }

@@ -241,6 +241,7 @@ pub struct BookmarkState {
     pinned: Option<(Arc<str>, CausalBookmark)>,
     scoped: HashMap<String, ScopedBookmark>,
     affinity: Option<Affinity>,
+    last_status: Option<Arc<str>>,
 }
 
 impl BookmarkState {
@@ -372,6 +373,16 @@ impl BookmarkTracker {
             guard.scoped.clear();
         }
         self.has_bookmarks.store(has_value, Ordering::Release);
+    }
+
+    pub fn last_status(&self) -> Option<Arc<str>> {
+        self.state.read().ok().and_then(|state| state.last_status.clone())
+    }
+
+    pub(crate) fn note_status(&self, status: Option<&str>) {
+        if let Ok(mut state) = self.state.write() {
+            state.last_status = status.map(Arc::from);
+        }
     }
 
     pub fn observe(&self, raw: &str) -> bool {

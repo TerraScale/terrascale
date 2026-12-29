@@ -177,6 +177,9 @@ public static class ApiErrorCodes
     public const string QueryTimeout = "query_timeout";
 
     public const string TransactionTimeout = "transaction_timeout";
+    public const string StrongOwnerUnavailable = "strong_owner_unavailable";
+    public const string StrongOutcomeUnknown = "strong_outcome_unknown";
+    public const string StrongConsistencyUnavailable = "strong_consistency_unavailable";
     public const string InsufficientScope = "insufficient_scope";
     public const string InsufficientRole = "insufficient_role";
     public const string InviteNotFound = "invite_not_found";

@@ -146,7 +146,7 @@ public sealed partial class DocumentEngine
     {
         var opLogEnabled = IsDatabaseOpLogPersistenceEnabled(databaseKey);
         var hasEpoch = TryGetCachedLocalEpoch(slot, databaseKey, QueueOpCollection, out var cachedEpoch);
-        if ((!hasEpoch && opLogEnabled) || !TryRentDedicatedRawWriter(slot, out var writer))
+        if ((!hasEpoch && opLogEnabled) || !TryRentLocalRawWriter(slot, databaseKey, out var writer))
         {
             outcome = default;
             return false;

@@ -41,21 +41,28 @@ public readonly record struct StorageNodeRetiring;
 
 public readonly record struct StorageTransactionTimedOut(TimeSpan Budget);
 
-public readonly union StorageFailureKind(StorageFault, StorageTimedOut, StorageContended, StorageWriteTimedOut, StorageNodeRetiring, StorageTransactionTimedOut);
+public readonly record struct StorageStrongUnavailable;
+
+public readonly record struct StorageStrongUndecided;
+
+public readonly union StorageFailureKind(StorageFault, StorageTimedOut, StorageContended, StorageWriteTimedOut, StorageNodeRetiring, StorageTransactionTimedOut, StorageStrongUnavailable, StorageStrongUndecided);
 
 public readonly record struct StorageFailure(string Detail, StorageFailureKind Kind)
 {
     public StorageFailure(string detail)
-        : this(detail, RetiringOr(detail, new StorageFault()))
+        : this(detail, Classify(detail, new StorageFault()))
     {
     }
 
-    public static StorageFailure Busy(string detail) => new(detail, RetiringOr(detail, new StorageContended()));
+    public static StorageFailure Busy(string detail) => new(detail, Classify(detail, new StorageContended()));
 
     public static StorageFailure Retiring => new(DocumentEngine.LocalWritesSealedDetail, new StorageNodeRetiring());
 
-    private static StorageFailureKind RetiringOr(string detail, StorageFailureKind otherwise) =>
-        detail.Contains(DocumentEngine.LocalWritesSealedDetail, StringComparison.Ordinal) ? new StorageNodeRetiring() : otherwise;
+    private static StorageFailureKind Classify(string detail, StorageFailureKind otherwise) =>
+        detail.Contains(DocumentEngine.LocalWritesSealedDetail, StringComparison.Ordinal) ? new StorageNodeRetiring()
+        : string.Equals(detail, DocumentEngine.StrongUnavailableDetail, StringComparison.Ordinal) ? new StorageStrongUnavailable()
+        : string.Equals(detail, DocumentEngine.StrongUndecidedDetail, StringComparison.Ordinal) ? new StorageStrongUndecided()
+        : otherwise;
 
     public static StorageFailure TimedOut(TimeSpan budget) =>
         new($"The operation exceeded its {(long)budget.TotalMilliseconds} ms time budget and was stopped.", new StorageTimedOut(budget));

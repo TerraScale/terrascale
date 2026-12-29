@@ -13,6 +13,13 @@ const (
 	maxScopedBookmarks = 1024
 )
 
+const (
+	BookmarkReached   = "reached"
+	BookmarkTimeout   = "timeout"
+	BookmarkThrottled = "throttled"
+	BookmarkError     = "error"
+)
+
 type ParsedBookmark struct {
 	OriginNode string
 	Seq        uint64

@@ -70,7 +70,7 @@ public sealed partial class DocumentEngine
         leaderSeq = 0; leaderHlc = 0; leaderFormattedBookmark = null;
         var opLogEnabled = IsDatabaseOpLogPersistenceEnabled(databaseKey);
         var hasEpoch = TryGetCachedLocalEpoch(slot, databaseKey, collectionName, out var cachedEpoch);
-        if ((hasEpoch || !opLogEnabled) && TryRentDedicatedRawWriter(slot, out var writer))
+        if ((hasEpoch || !opLogEnabled) && TryRentLocalRawWriter(slot, databaseKey, out var writer))
         {
             using (writer)
             {
@@ -115,7 +115,7 @@ public sealed partial class DocumentEngine
                         if (!fastCatalog.TryGetCollection(collectionName, out var fastCompiled)) { task = ValueTask.FromResult<WriteDocumentOutcome>(new CollectionNotFound(collectionName)); return true; }
                         var opLogEnabled = IsDatabaseOpLogPersistenceEnabled(databaseKey);
                         var hasEpoch = TryGetCachedLocalEpoch(slot, databaseKey, collectionName, out var cachedEpoch);
-                        if ((hasEpoch || !opLogEnabled) && TryRentDedicatedRawWriter(slot, out var writer))
+                        if ((hasEpoch || !opLogEnabled) && TryRentLocalRawWriter(slot, databaseKey, out var writer))
                         {
                             using (writer)
                             {
@@ -312,7 +312,7 @@ public sealed partial class DocumentEngine
         {
             try
             {
-                if (readerSlot.Catalog is not null && TryRentDedicatedRawWriter(readerSlot, out var writer))
+                if (readerSlot.Catalog is not null && TryRentLocalRawWriter(readerSlot, databaseKey, out var writer))
                 {
                     using (writer)
                     {

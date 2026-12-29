@@ -47,14 +47,14 @@ public sealed partial class DocumentEngine
         };
     }
 
-    public async ValueTask<ApplyRemoteBatchOutcome> ApplyRemoteBatchAsync(
+    private async ValueTask<ApplyRemoteBatchOutcome> ApplyRemoteEntriesAsync(
         string databaseKey,
         IReadOnlyList<OpLogEntry> entries,
         long sourceRestoreEpoch,
-        string? sourcePeerNode = null,
-        PeerCursorAdvance cursorAdvance = PeerCursorAdvance.ToLastProcessed,
-        IReadOnlyList<OpLogSkip>? skipped = null,
-        CancellationToken cancellationToken = default)
+        string? sourcePeerNode,
+        PeerCursorAdvance cursorAdvance,
+        IReadOnlyList<OpLogSkip>? skipped,
+        CancellationToken cancellationToken)
     {
         var isSystem = string.Equals(databaseKey, SystemDatabaseKey, StringComparison.Ordinal);
         var epoch = TombstoneEpoch(databaseKey);
@@ -532,9 +532,6 @@ public sealed partial class DocumentEngine
             : new PendingOp(kind, collection, doc.Id, string.Empty, 0, snapshot.Utf8Json);
     }
 
-    private static PendingOp DocumentWriteOpFromSnapshot(string kind, string collection, string docId, byte[] snapshotUtf8) =>
-        new(kind, collection, docId, string.Empty, 0, snapshotUtf8);
-
     private static PendingOp DocumentDeleteOp(string collection, DocumentDeleted deleted, long hlc) =>
         new(OpLogKinds.DocumentDelete, collection, deleted.Id, EngineJson.SerializeDocumentDelete(new DocumentDeletePayload(deleted.Id, deleted.Refs)), hlc);
 
@@ -551,6 +548,15 @@ public sealed partial class DocumentEngine
             await SqliteAdapter.RollbackQuietlyAsync(tx).ConfigureAwait(false);
             return refused;
         }
+
+        var (strong, modeKnown) = await StrongCommitsForAsync(databaseKey, cancellationToken).ConfigureAwait(false);
+        if (!modeKnown)
+        {
+            await SqliteAdapter.RollbackQuietlyAsync(tx).ConfigureAwait(false);
+            return new SqliteBusy(StrongUnavailableDetail);
+        }
+
+        var keepEntries = HasLocalCommitListeners || strong is not null;
 
         var now = QueryCompiler.FormatTimestamp(timeProvider.GetUtcNow());
         List<OpLogEntry>? entries = null;
@@ -584,7 +590,7 @@ public sealed partial class DocumentEngine
                     opEpochs[i] = read is CollectionEpoch found ? found : CollectionEpoch.None;
                 }
 
-                if (HasLocalCommitListeners) { entries = new List<OpLogEntry>(ops.Count); }
+                if (keepEntries) { entries = new List<OpLogEntry>(ops.Count); }
                 var db = SqliteRaw.GetHandle(conn);
                 var written = OpLogWriter.AppendLocalBatchRaw(
                     db, SqliteAdapter.GetPooledHandleState(db), nodeId, Clock, ops, CollectionEpoch.None, opEpochs, now, timeProvider, entries, out maxSeq, out maxHlc, cancellationToken);
@@ -656,7 +662,9 @@ public sealed partial class DocumentEngine
             }
         }
 
-        var commit = await SqliteAdapter.CommitAsync(tx, cancellationToken).ConfigureAwait(false);
+        var commit = strong is not null && entries is { Count: > 0 }
+            ? await CommitStrongAsync(strong, conn, tx, databaseKey, entries, cancellationToken).ConfigureAwait(false)
+            : await SqliteAdapter.CommitAsync(tx, cancellationToken).ConfigureAwait(false);
         return commit switch
         {
             int rows => OnLocalBatchCommitted(databaseKey, ops, entries, hasDdl, maxSeq, maxHlc, rows, committedEpoch),
@@ -731,26 +739,6 @@ public sealed partial class DocumentEngine
             SqliteBusy b => b,
             SqliteStorageFailure f => f,
         };
-    }
-
-    private List<OpLogEntry> DrainAfterLocalDrop(string databaseKey, List<OpLogEntry> entries)
-    {
-        for (var i = 0; i < entries.Count; i++)
-        {
-            if (string.Equals(entries[i].Kind, OpLogKinds.CollectionDrop, StringComparison.Ordinal))
-            {
-                RequestParkedDrain(databaseKey);
-                break;
-            }
-        }
-
-        return entries;
-    }
-
-    private static SqliteWriteOutcome? CollectEntry(List<OpLogEntry> entries, OpLogEntry entry)
-    {
-        entries.Add(entry);
-        return null;
     }
 
     private async ValueTask<SqliteOpenOutcome> BootstrapReplicationAsync(SqliteConnection conn, PendingAdmission admission, CancellationToken cancellationToken)

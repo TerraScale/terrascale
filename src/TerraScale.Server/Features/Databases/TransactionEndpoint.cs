@@ -4,6 +4,7 @@ using TerraScale.Endpoints;
 using TerraScale.Engine;
 using TerraScale.Engine.Query;
 using TerraScale.Server.Features.Billing;
+using TerraScale.Server.Features.Consistency;
 using TerraScale.Server.Features.Replication;
 using TerraScale.Server.Infrastructure;
 
@@ -112,7 +113,7 @@ public sealed class TransactionEndpoint(DatabaseAccess dbAccess, DocumentEngine 
         using var queueOp = hasEnqueue ? authority.EnterOperation() : new QueueOpHandle(null, string.Empty, Allowed: true);
         if (hasEnqueue && !queueOp.Allowed)
         {
-            return QueueAuthority.UnavailableWithRetry(HttpContext);
+            return db.Database.IsStrong ? StrongAuthority.Unavailable(HttpContext) : QueueAuthority.UnavailableWithRetry(HttpContext);
         }
 
         var (res, trace, refused) = await RunAsync(db.EngineKey, request, versions, cancellationToken);

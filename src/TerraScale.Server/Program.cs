@@ -1,3 +1,4 @@
+using TerraScale.Server.Features.Consistency;
 using NATS.Client.Core;
 using TerraScale.Server.Features.Analytics;
 using TerraScale.Server.Features.Mcp;
@@ -84,6 +85,7 @@ if (ServerConfig.ReadSecret(["TS_NATS_URL"], ["TS_NATS_URL_FILE"]) is { Length: 
     var options = RegionalBrokers.Configure(broker, config.Region);
     builder.Services.AddSingleton<INatsConnection>(_ => new NatsConnection(options));
 }
+builder.Services.AddTerraScaleStrongConsistency();
 builder.Services.AddTerraScaleQueues();
 builder.Services.AddTerraScaleChannels();
 

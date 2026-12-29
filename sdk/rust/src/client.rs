@@ -196,6 +196,10 @@ impl TerraScaleClient {
         self.transport.bookmark()
     }
 
+    pub fn last_bookmark_status(&self) -> Option<Arc<str>> {
+        self.transport.last_bookmark_status()
+    }
+
     pub fn set_bookmark(&self, bookmark: Option<&str>) {
         self.transport.set_bookmark(bookmark);
     }

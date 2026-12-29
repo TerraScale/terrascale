@@ -1,5 +1,5 @@
 import { AffinityState } from './affinity.js';
-import { activeMark, bookmarkScope, newerMark, resolveBookmarkTtlMs, toMark, type BookmarkMark } from './bookmark.js';
+import { type BookmarkStatus, activeMark, bookmarkScope, newerMark, resolveBookmarkTtlMs, toMark, type BookmarkMark } from './bookmark.js';
 import { CF_CACHE_STATUS_HEADER, ReadDiagnostics, type ReadDiagnosticsOptions, type ReadDiagnosticsSnapshot } from './diagnostics.js';
 import { abortedError, originHost, consumeJson, consumeJsonWithHeaders, consumeStream, consumeText, resolveTimeout, timeoutError, type JsonWithHeaders, type OpenResponse } from './http-errors.js';
 import { trimTrailingSlashes, type RequestPath } from './http-path.js';
@@ -16,7 +16,7 @@ import { createSdkError, fail, ok, withRetryInfo, type SdkError, type SdkResult 
 import { isSocketReset, judge, pause, resolveAttempts, retryDelay } from './retry.js';
 import { TokenSource, type TokenProvider } from './token.js';
 
-export { isNewerBookmark, parseBookmark, type ParsedBookmark } from './bookmark.js';
+export { isNewerBookmark, parseBookmark, type BookmarkStatus, type ParsedBookmark } from './bookmark.js';
 export { describe, isRecord, REQUEST_ID_HEADER, unwrapItems, unwrapItemsOrArray, type JsonWithHeaders, type OpenResponse } from './http-errors.js';
 export { appendSegment, appendStatic, buildUrl, isValidPath, joinPath, keyPath, pathOf, projectArgs, scopedPath } from './http-path.js';
 export type { InvalidPath, QueryParams, RequestPath } from './http-path.js';
@@ -211,6 +211,7 @@ export class Transport {
     return { deadline, attempts: resolveAttempts(options?.maxAttempts, this.#config.maxAttempts) };
   }
 
+  bookmarkStatus: BookmarkStatus | null = null;
   get bookmark(): string | null { return this.#latest?.raw ?? null; }
   get authEpoch(): number { return this.#authEpoch; }
   get writeGeneration(): number { return this.#writeGeneration; }
@@ -771,6 +772,7 @@ export class Transport {
     if (request.isDocumentRead && (response.ok || status === 304)) {
       this.#diagnostics.recordCfResponse(request.pathWithQuery, headers.get(CF_CACHE_STATUS_HEADER));
     }
+    this.bookmarkStatus = response.headers.get(BOOKMARK_STATUS_HEADER) as BookmarkStatus | null;
     this.observeBookmark(headers.get(BOOKMARK_HEADER), request.scope);
     this.#affinity.observe(method, headers);
     if (request.dbKey !== null && status < 500) {
