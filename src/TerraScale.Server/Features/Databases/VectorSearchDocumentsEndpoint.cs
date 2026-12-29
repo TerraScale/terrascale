@@ -15,7 +15,7 @@ public sealed class VectorSearchDocumentsEndpoint(DatabaseAccess dbAccess, Docum
         Tags("Documents");
         Summary("Search documents by vector");
         Description("Ranks documents by exact cosine similarity between `vector` and the numeric array stored in `field`, highest score first and ties by ascending id. "
-            + "Vectors hold 1 to 4096 finite numbers and `limit` accepts 1 to 100 (default 10). `where` uses the query filter syntax. "
+            + "Vectors hold 1 to 4096 finite numbers and `limit` accepts 1 to 1000 (default 10). `where` uses the query filter syntax. "
             + "Documents whose field is missing, not a numeric array, of a different dimension, non-finite or zero magnitude are skipped. "
             + "Each request may scan at most 20000 matching vectors and 64 MiB of vector data; larger scans fail with 422 `vector_search_budget_exceeded` instead of returning partial results. "
             + "Requires the read scope for API keys.");

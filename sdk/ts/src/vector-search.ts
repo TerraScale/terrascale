@@ -2,7 +2,7 @@ import { resolveFilter, type FilterInput } from './filter.js';
 import type { RequestOptions, RequestPath, Transport } from './http.js';
 import { createSdkError, fail, type SdkResult } from './result.js';
 
-export const VECTOR_SEARCH_MAX_LIMIT = 100;
+export const VECTOR_SEARCH_MAX_LIMIT = 1000;
 
 export const VECTOR_SEARCH_MAX_DIMENSIONS = 4096;
 

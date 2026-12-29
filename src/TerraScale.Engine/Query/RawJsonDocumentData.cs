@@ -118,7 +118,7 @@ public sealed class StoredDocumentJsonConverter : JsonConverter<StoredDocument>
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     internal static bool CanWriteDocumentDirect(StoredDocument? doc) =>
-        doc is { Id: not null, Data: RawJsonDocumentData }
+        doc is { Id: not null, Data: RawJsonDocumentData, Score: null }
         && doc.CreatedAt.Offset == TimeSpan.Zero
         && doc.UpdatedAt.Offset == TimeSpan.Zero
         && !doc.Id.AsSpan().ContainsAnyExcept(SafeIdChars);
@@ -217,9 +217,10 @@ public sealed class StoredDocumentJsonConverter : JsonConverter<StoredDocument>
         DateTimeOffset createdAt = default;
         DateTimeOffset updatedAt = default;
         IReadOnlyDictionary<string, JsonElement>? data = null;
+        double? score = null;
         while (reader.Read())
         {
-            if (reader.TokenType == JsonTokenType.EndObject) { return new StoredDocument(id!, createdAt, updatedAt, data!); }
+            if (reader.TokenType == JsonTokenType.EndObject) { return new StoredDocument(id!, createdAt, updatedAt, data!) { Score = score }; }
             if (reader.TokenType != JsonTokenType.PropertyName) { throw new JsonException("Expected property name in StoredDocument."); }
             var name = reader.GetString();
             if (!reader.Read()) { throw new JsonException("Unexpected end of JSON in StoredDocument."); }
@@ -235,6 +236,7 @@ public sealed class StoredDocumentJsonConverter : JsonConverter<StoredDocument>
                 updatedAt = reader.GetDateTimeOffset();
             }
             else if (string.Equals(name, "data", StringComparison.OrdinalIgnoreCase)) { data = DocumentDataJsonConverter.ReadData(ref reader); }
+            else if (string.Equals(name, "score", StringComparison.OrdinalIgnoreCase) && reader.TokenType == JsonTokenType.Number) { score = reader.GetDouble(); }
             else { reader.Skip(); }
         }
         throw new JsonException("Unexpected end of JSON in StoredDocument.");
@@ -246,7 +248,11 @@ public sealed class StoredDocumentJsonConverter : JsonConverter<StoredDocument>
 
         var ignoreNull = IgnoreNull(options);
         writer.WriteStartObject();
-        if (camelCase)
+        if (value.IsHitOnly)
+        {
+            writer.WriteString(camelCase ? "id" : PropertyName(options, "Id"), value.Id);
+        }
+        else if (camelCase)
         {
             WriteNullableString(writer, "id"u8, value.Id, ignoreNull);
             WriteTimestampsUtcFast(writer, "createdAt"u8, "updatedAt"u8, value.CreatedAt, value.UpdatedAt);
@@ -263,6 +269,7 @@ public sealed class StoredDocumentJsonConverter : JsonConverter<StoredDocument>
             else if (!ignoreNull) { writer.WriteNull(dataProp); }
         }
 
+        if (value.Score is { } score) { writer.WriteNumber(camelCase ? "score" : PropertyName(options, "Score"), score); }
         writer.WriteEndObject();
     }
 

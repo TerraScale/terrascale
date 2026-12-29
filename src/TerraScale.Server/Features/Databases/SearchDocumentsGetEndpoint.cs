@@ -21,7 +21,7 @@ public sealed class SearchDocumentsGetEndpoint(
         AuthenticateInHandler();
         Tags("Documents");
         Summary("Search documents");
-        Description("Full-text search over a collection's searchable fields with q, ranked by relevance. Combine with a where filter, include and select; page with limit/offset (cursor and sort are rejected). Requires the read scope.");
+        Description("Full-text search over a collection's searchable fields with q, ranked by relevance. Combine with a where filter, include and select; match, languages, scores and idsOnly work as in the POST body; page with limit/offset (cursor and sort are rejected). Requires the read scope.");
         Produces<QueryResponse>(StatusCodes.Status200OK);
     }
 

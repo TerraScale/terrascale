@@ -375,6 +375,7 @@ namespace TerraScale;
 [JsonSerializable(typeof(ExprNode))]
 [JsonSerializable(typeof(ComputedField))]
 [JsonSerializable(typeof(SearchRequest))]
+[JsonSerializable(typeof(SearchHits))]
 [JsonSerializable(typeof(VectorSearchRequest))]
 [JsonSerializable(typeof(VectorSearchResponse))]
 [JsonSerializable(typeof(TransactionOperation))]

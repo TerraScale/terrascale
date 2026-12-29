@@ -57,7 +57,11 @@ import type {
   DeletedResponse,
   QueryRequest,
   QueryResponse,
+  SearchHits,
+  SearchLanguage,
+  SearchMatch,
   SearchRequest,
+  SearchVector,
   StoredDocument,
 } from './types.js';
 import type { BulkWriteResponse, IndexInfo } from './types-data.js';
@@ -77,7 +81,16 @@ export interface SearchOptions<TField extends string = string, TRelation extends
   readonly include?: readonly IncludeInput[];
   readonly select?: readonly TField[];
   readonly includeTotal?: boolean;
+  readonly match?: SearchMatch;
+  readonly languages?: readonly SearchLanguage[];
+  readonly scores?: boolean;
+  readonly vector?: SearchVector;
 }
+
+export type SearchIdsOptions<TField extends string = string, TRelation extends string = string> = Omit<
+  SearchOptions<TField, TRelation>,
+  'include' | 'select' | 'scores'
+>;
 
 export interface ListDocumentsOptions<TField extends string = string, TRelation extends string = string> extends RequestOptions {
   readonly limit?: number;
@@ -733,8 +746,25 @@ export class CollectionHandle<TShape extends CollectionShape = CollectionShape> 
     query: string,
     options?: SearchOptions<TShape['field'], TShape['relation']>,
   ): Promise<SdkResult<QueryResponse<TShape['data']>>> {
+    return this.#search<QueryResponse<TShape['data']>>(query, options, false);
+  }
+
+  searchIds(query: string, options?: SearchIdsOptions<TShape['field'], TShape['relation']>): Promise<SdkResult<SearchHits>> {
+    return this.#search<SearchHits>(query, options, true);
+  }
+
+  #search<TAnswer>(
+    query: string,
+    options: SearchOptions<TShape['field'], TShape['relation']> | undefined,
+    idsOnly: boolean,
+  ): Promise<SdkResult<TAnswer>> {
     const request: SearchRequest = {
       query,
+      ...(idsOnly ? { idsOnly } : {}),
+      ...(options?.match === undefined ? {} : { match: options.match }),
+      ...(options?.languages === undefined || options.languages.length === 0 ? {} : { languages: [...options.languages] }),
+      ...(options?.scores === undefined || idsOnly ? {} : { scores: options.scores }),
+      ...(options?.vector === undefined ? {} : { vector: options.vector }),
       ...(options?.limit === undefined ? {} : { limit: options.limit }),
       ...(options?.offset === undefined ? {} : { offset: options.offset }),
       ...(options?.where === undefined ? {} : { where: resolveFilter(options.where) }),
@@ -744,14 +774,14 @@ export class CollectionHandle<TShape extends CollectionShape = CollectionShape> 
     };
     const encodedQuery = trySearchGetQuery(request);
     if (encodedQuery !== null) {
-      return this.#ctx.transport.json<QueryResponse<TShape['data']>>({
+      return this.#ctx.transport.json<TAnswer>({
         method: 'GET',
         path: this.#searchPath,
         encodedQuery,
         options,
       });
     }
-    return this.#ctx.transport.json<QueryResponse<TShape['data']>>({
+    return this.#ctx.transport.json<TAnswer>({
       method: 'POST',
       path: this.#searchPath,
       idempotent: true,

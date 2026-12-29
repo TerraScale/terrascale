@@ -385,11 +385,11 @@ func buildCanonicalQueryParams(req *QueryRequest) (*queryParams, bool, error) {
 	return q, true, nil
 }
 
-func buildCanonicalSearchParams(query string, opts *SearchOptions) (*queryParams, bool, error) {
+func buildCanonicalSearchParams(query string, opts *SearchOptions, idsOnly bool) (*queryParams, bool, error) {
 	var includeStr, selectStr string
 	var ok bool
 	if opts != nil {
-		if filterHasArgs(opts.Where) {
+		if opts.Vector != nil || filterHasArgs(opts.Where) {
 			return nil, false, nil
 		}
 		if includeStr, ok = shorthandIncludeSpecsParam(opts.Include); !ok {
@@ -399,21 +399,33 @@ func buildCanonicalSearchParams(query string, opts *SearchOptions) (*queryParams
 			return nil, false, nil
 		}
 	}
-	q := &queryParams{pairs: make([]string, 0, 14)}
+	q := &queryParams{pairs: make([]string, 0, 22)}
+	if idsOnly {
+		q.add("idsOnly", "true")
+	}
 	if opts != nil {
 		q.add("include", includeStr)
 		if opts.IncludeTotal != nil && !*opts.IncludeTotal {
 			q.add("includeTotal", "false")
 		}
+		languages := make([]string, len(opts.Languages))
+		for i, language := range opts.Languages {
+			languages[i] = string(language)
+		}
+		q.add("languages", strings.Join(languages, ","))
 		if opts.Limit != nil && *opts.Limit != defaultSearchLimit {
 			q.addInt("limit", opts.Limit)
 		}
+		q.add("match", string(opts.Match))
 		if opts.Offset != nil && *opts.Offset != 0 {
 			q.addInt("offset", opts.Offset)
 		}
 	}
 	q.pairs = append(q.pairs, "q", query)
 	if opts != nil {
+		if opts.Scores {
+			q.add("scores", "true")
+		}
 		q.add("select", selectStr)
 		if opts.Where != nil {
 			where, err := canonicalFilterParam(opts.Where)

@@ -8,14 +8,20 @@ public sealed record StoredDocument(
     string Id,
     DateTimeOffset CreatedAt,
     DateTimeOffset UpdatedAt,
-    IReadOnlyDictionary<string, JsonElement> Data);
+    IReadOnlyDictionary<string, JsonElement> Data)
+{
+    public double? Score { get; init; }
+}
 
 public sealed record TypedDocument<T>(
     string Id,
     DateTimeOffset CreatedAt,
     DateTimeOffset UpdatedAt,
     T Data,
-    IReadOnlyDictionary<string, JsonElement> RawData);
+    IReadOnlyDictionary<string, JsonElement> RawData)
+{
+    public double? Score { get; init; }
+}
 
 public sealed record UndecodableDocument(string Id, string Detail);
 

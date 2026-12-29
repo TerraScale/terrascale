@@ -8,6 +8,7 @@ import { equal, field, ok } from "../assert.ts";
 import type { Context } from "../context.ts";
 import { expectJson, expectStatus, HttpClient } from "../http.ts";
 import { changedIds, nextFrame } from "../live-wire.ts";
+import { checkSearchOptions } from "./search-and-links.ts";
 import type { Step } from "../runner.ts";
 import { reservePorts, resolveDotnetRoot, resolveServerBinary, startLimitMs } from "../server.ts";
 import { SseStream } from "../sse.ts";
@@ -236,6 +237,11 @@ export async function localServerPhase(_ctx: Context, step: Step): Promise<void>
       equal(field(expectJson(await http.get(`${database}/collections/messages/documents/guarded`, { token }), 200, "version"), "data.text", "version"), "latest", "preserve concurrent insert");
       await stop();
       equal(fs.readdirSync(root).filter((name) => name.startsWith("terrascale-local-")), [], "temporary data after the end");
+    });
+    await step("local server: search for any word, word forms, ids only and with a vector", async () => {
+      await start([]);
+      await checkSearchOptions(http, token, "/databases");
+      await stop();
     });
     await step("local server: --data keeps the data and the key for the next start", async () => {
       const data = path.join(root, "kept");

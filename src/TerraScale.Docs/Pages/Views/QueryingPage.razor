@@ -299,16 +299,30 @@
     <tr><td><code>query</code> (body), <code>q</code> or <code>query</code> (GET)</td><td>Search terms, up to 512 characters and 32 tokens</td></tr>
     <tr><td><code>where</code></td><td>Shorthand or canonical filter applied on top of the text match</td></tr>
     <tr><td><code>include</code>, <code>select</code></td><td>Same as for queries</td></tr>
-    <tr><td><code>limit</code></td><td><code>1</code> to <code>200</code>, default <code>20</code></td></tr>
+    <tr><td><code>match</code></td><td><code>all</code> (default) needs every word. <code>any</code> needs at least one, and documents with more of the words come first</td></tr>
+    <tr><td><code>languages</code></td><td><code>pt</code>, <code>en</code> or both. Also finds other forms of each word</td></tr>
+    <tr><td><code>scores</code></td><td><code>true</code> adds <code>score</code> to each item</td></tr>
+    <tr><td><code>idsOnly</code></td><td><code>true</code> returns only <code>id</code> and <code>score</code>. Not with <code>select</code> or <code>include</code></td></tr>
+    <tr><td><code>vector</code> (body only)</td><td><code>{ "field", "vector" }</code> joins a vector ranking with the text ranking</td></tr>
+    <tr><td><code>limit</code></td><td><code>1</code> to <code>200</code>, default <code>20</code>. Up to <code>1000</code> with <code>idsOnly</code></td></tr>
     <tr><td><code>offset</code></td><td>Rows to skip</td></tr>
     <tr><td><code>includeTotal</code></td><td><code>true</code> by default</td></tr>
 </ApiParameterTable>
 <div class="ts-callout ts-callout-info">
     <div class="ts-stack-xs">
         <strong>Tokenization and pagination rules</strong>
-        <p>Input is tokenized into letters and digits, and every token becomes a prefix term joined with <code>AND</code> (so <code>hybrid region</code> matches words starting with both). Operators and quotes are treated as plain text so user input is safe. Search results are always ordered by BM25 relevance with no <code>cursor</code> or <code>sort</code> — <code>GET .../search</code> rejects both with <code>400 validation_error</code>; page with <code>offset</code>.</p>
+        <p>Input is tokenized into letters and digits, and every token becomes a prefix term. By default a document needs all of them (so <code>hybrid region</code> matches words starting with both); <code>match: "any"</code> changes that. Operators and quotes are treated as plain text so user input is safe. Search results are always ordered by BM25 relevance with no <code>cursor</code> or <code>sort</code> — <code>GET .../search</code> rejects both with <code>400 validation_error</code>; page with <code>offset</code>.</p>
     </div>
 </div>
+
+<DocsHeadingAnchor Level="3" Id="any-word-and-scores" Text="Any word, word forms and scores" />
+<p>With <code>match: "any"</code>, the whole part of <code>score</code> is the number of words that a document matches and the fraction is its relevance, so <code>2.43</code> means two words. <code>languages</code> adds plurals, gender and common endings at search time: with <code>pt</code>, <code>avaliacoes</code> finds <em>Avaliação</em>; with <code>en</code>, <code>categories</code> finds <em>category</em>. Your documents need no change and no new index. Irregular words such as <em>mice</em> are not covered.</p>
+<DocsCodeGroup Id="querying-cg-search-any" AriaLabel="Search for any word" Tabs="@AnySearchTabs" />
+<p>To rank many documents in one small request, set <code>idsOnly</code>, then fetch the ones you show by id. Search cost grows with the number of matching documents: words that most documents contain are slowest, and <code>includeTotal: false</code> or a narrower <code>where</code> helps.</p>
+
+<DocsHeadingAnchor Level="3" Id="text-and-vector" Text="Text and vector together" />
+<p>Send <code>vector</code> with a text search to get one list ranked by both. <code>where</code> applies to both sides, and a document that ranks well in both comes first. The score combines the two positions (reciprocal rank fusion), so compare it only within one answer. <code>total</code> is <code>-1</code>, <code>offset</code> plus <code>limit</code> may be at most 1,000, and the scan limits of <a href="#vector-search">vector search</a> apply, with <code>400 validation_error</code> above them.</p>
+<CodeSnippet Title="POST .../search with text and a vector" Language="JSON" Code="@QueryingSnippets.HybridSearch" Id="querying-code-hybrid-search" />
 
 <DocsHeadingAnchor Level="2" Id="vector-search" Text="Vector search" />
 <p><code>POST .../vector-search</code> ranks documents by exact cosine similarity between a query vector and a numeric array stored in each document. Store embeddings as plain JSON arrays in a <code>Schemaless</code> document, an undeclared <code>Hybrid</code> field or a <code>Json</code> field. Every matching vector is compared, so results are exact rather than approximate.</p>
@@ -318,7 +332,7 @@
     <tr><td><code>field</code></td><td>Field path that holds the vector, such as <code>embedding</code> or <code>meta.embedding</code></td></tr>
     <tr><td><code>vector</code></td><td>1 to 4,096 finite numbers with a non-zero magnitude</td></tr>
     <tr><td><code>where</code></td><td>Shorthand or canonical filter applied before scoring</td></tr>
-    <tr><td><code>limit</code></td><td><code>1</code> to <code>100</code>, default <code>10</code></td></tr>
+    <tr><td><code>limit</code></td><td><code>1</code> to <code>1000</code>, default <code>10</code></td></tr>
 </ApiParameterTable>
 <p>Each item has the document <code>id</code> and a <code>score</code> from <code>-1</code> to <code>1</code>. Items are ordered by score, highest first, then by ascending id. Fetch the documents you need by id or with an <code>In</code> filter on <code>id</code>.</p>
 <div class="ts-callout ts-callout-info">
@@ -452,6 +466,12 @@
     [
         new("Shorthand", "JSON", QueryingSnippets.S19),
         new("Canonical AST", "JSON", QueryingSnippets.S20),
+    ];
+
+    private static readonly DocsCodeTab[] AnySearchTabs =
+    [
+        new("Request", "JSON", QueryingSnippets.AnySearch),
+        new("Response", "JSON", QueryingSnippets.AnySearchResponse),
     ];
 
     private static readonly DocsCodeTab[] SearchTabs =

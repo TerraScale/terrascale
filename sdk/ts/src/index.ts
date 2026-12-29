@@ -92,6 +92,7 @@ export {
   type ExportOptions,
   type GetDocumentOptions,
   type ListDocumentsOptions,
+  type SearchIdsOptions,
   type SearchOptions,
   type UpdateDocumentOptions,
   type WriteConditionOptions,

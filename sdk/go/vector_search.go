@@ -8,7 +8,7 @@ import (
 )
 
 const (
-	VectorSearchMaxLimit      = 100
+	VectorSearchMaxLimit      = 1000
 	VectorSearchMaxDimensions = 4096
 	VectorSearchDefaultLimit  = 10
 )

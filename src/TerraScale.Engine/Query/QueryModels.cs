@@ -107,15 +107,6 @@ public sealed record AggregateRequest(
         || (Metrics?.Any(static m => m?.Expr is not null) ?? false);
 }
 
-public sealed record SearchRequest(
-    string Query,
-    int Limit = 20,
-    int Offset = 0,
-    FilterNode? Where = null,
-    IReadOnlyList<IncludeSpec>? Include = null,
-    IReadOnlyList<string>? Select = null,
-    bool IncludeTotal = true);
-
 [JsonConverter(typeof(StrictEnumConverter<TransactionOpKind>))]
 public enum TransactionOpKind
 {
@@ -149,11 +140,21 @@ public sealed record StoredDocument(
     DateTimeOffset UpdatedAt,
     [property: JsonConverter(typeof(DocumentDataJsonConverter))] IReadOnlyDictionary<string, JsonElement> Data)
 {
+    [Description("Only in search answers that ask for scores: how well the document matches, higher is better.")]
+    public double? Score { get; init; }
+
+    internal bool IsHitOnly { get; private init; }
+
+    internal static StoredDocument Hit(string id, double score) => new(id, default, default, EmptyData) { Score = score, IsHitOnly = true };
+
+    private static readonly IReadOnlyDictionary<string, JsonElement> EmptyData = new Dictionary<string, JsonElement>();
+
     public bool Equals(StoredDocument? other) =>
         other is not null
         && string.Equals(Id, other.Id, StringComparison.Ordinal)
         && CreatedAt.Equals(other.CreatedAt)
         && UpdatedAt.Equals(other.UpdatedAt)
+        && Nullable.Equals(Score, other.Score)
         && EqualityComparer<IReadOnlyDictionary<string, JsonElement>>.Default.Equals(Data, other.Data);
 
     public override int GetHashCode() => HashCode.Combine(Id, CreatedAt, UpdatedAt, Data);

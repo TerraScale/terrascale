@@ -741,6 +741,18 @@ internal static partial class SdkGoSnippets
         for _, hit := range hits.Items {
             fmt.Println(hit.ID, hit.Data.Title)
         }
+
+        ranked, err := posts.SearchIDs(ctx, "hybrid documents", &terrascale.SearchOptions{
+            Match:     terrascale.MatchAny,
+            Languages: []terrascale.SearchLanguage{terrascale.LanguageEnglish, terrascale.LanguagePortuguese},
+            Limit:     terrascale.Int(1000),
+        })
+        if err != nil {
+            return err
+        }
+        for _, hit := range ranked.Items {
+            fmt.Println(hit.ID, hit.Score)
+        }
         """;
 
     public const string Transactions = """
