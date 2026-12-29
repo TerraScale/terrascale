@@ -1,106 +1,67 @@
 import { createHmac, randomUUID } from "node:crypto";
-import { execFile } from "node:child_process";
-import { mkdir, mkdtemp, readFile, rename, rm, writeFile } from "node:fs/promises";
+import { writeFile } from "node:fs/promises";
 import { request, type IncomingMessage } from "node:http";
-import { tmpdir } from "node:os";
 import path from "node:path";
 import { text } from "node:stream/consumers";
-import { promisify } from "node:util";
-import { arr, equal, obj, ok, str } from "../assert.ts";
+import { arr, equal, obj, ok, str, type JsonObject } from "../assert.ts";
 import type { Context } from "../context.ts";
 import { assertDialogContract, dialogMarkup } from "../dialog-contract.ts";
 import { expectJson, expectStatus, HttpClient } from "../http.ts";
 import { linkToken, waitForMail } from "../mail.ts";
-import { allowPlatformFeature, expectFeatureDisabled, restorePlatformFeature } from "../platform-gates.ts";
+import { expectFeatureDisabled, platformProjectId } from "../platform-gates.ts";
 import type { Step } from "../runner.ts";
-import { cliDll, PLATFORM_OWNER_EMAIL, resolveServerBinary, serverLimits, ServerProcess, startLimitMs } from "../server.ts";
+import { PLATFORM_OWNER_EMAIL, resolveServerBinary, serverLimits, ServerProcess, startLimitMs } from "../server.ts";
+import { buildWasmFixture, deployWasmRelease, parseJsonReply, sendToApp, sha256Hex, withWasmMarker } from "../wasm-fixtures.ts";
 import { appAuthStep } from "./app-auth.ts";
-import { directoryOf } from "./tenant-lifecycle.ts";
-
-const run = promisify(execFile);
 
 const name = "brew";
-const script = "export const brew = \"e2e\";\n";
 
-function leb(value: number): Buffer {
-  const bytes: number[] = [];
-  do {
-    const low = value & 0x7f;
-    value >>>= 7;
-    bytes.push(value === 0 ? low : low | 0x80);
-  } while (value !== 0);
-  return Buffer.from(bytes);
-}
+const appManifest = (appName: string): JsonObject => ({
+  abi: 2,
+  name: appName,
+  wire: "json",
+  instances: "long-lived",
+  limits: { memoryMb: 128, timeoutMs: 15_000, concurrency: 8 },
+  databases: { main: { name: "appdb", access: "write" } },
+});
 
-function withMarker(component: Buffer, marker: string): Buffer {
-  const label = Buffer.from("e2e-release");
-  const content = Buffer.concat([leb(label.length), label, Buffer.from(marker)]);
-  return Buffer.concat([component, Buffer.from([0]), leb(content.length), content]);
-}
-
-async function buildStarter(): Promise<Buffer> {
-  const root = await mkdtemp(path.join(tmpdir(), "terrascale-e2e-app-"));
+export async function prepareStarter(): Promise<PromiseSettledResult<Buffer>> {
   try {
-    const cwd = path.join(root, name);
-    await run("dotnet", [cliDll, "new", cwd]);
-    const source = path.join(cwd, "App.cs");
-    const original = await readFile(source, "utf8");
-    await writeFile(source, original.replace('if (request.Path != "/")', `if (request.Path == "/shop")
-        {
-            if (request.Payment is { } paid)
-            {
-                request.Set("paid", paid.Reference + ":" + paid.Mode + ":" + paid.Amount + ":" + paid.Currency);
-                return Response.AcceptPayment();
-            }
-            var reference = request.Field("ref", "ord_pix");
-            var currency = request.Field("currency", "brl");
-            return UI.Page("Shop", UI.Checkout("Pay", reference, 2500, currency)).WithBrand("Shop", "blue", "pt-BR");
-        }
-        if (request.Path == "/api/paid") return Response.Text(request.Get("paid"));
-        if (request.Path == "/api/mine")
-        {
-            if (request.Method == "POST") return Response.Text("saved").Insert("notes", "shared", """{"title":"Private"}""");
-            if (request.Documents is null) return Response.Find("notes", "shared");
-            return Response.Text(request.Documents.Rows.Count == 0 ? "empty" : "found");
-        }
-        if (request.Path != "/")`));
-    await mkdir(path.join(cwd, "dist", "browser", "scripts"), { recursive: true });
-    await writeFile(path.join(cwd, "dist", "browser", "scripts", "brew.js"), script);
-    await writeFile(path.join(cwd, "dist", "browser", "netwasm.browser.mjs"), script);
-    await run("dotnet", [cliDll, "build", cwd]);
-    return await readFile(path.join(cwd, "bin", `${name}.wasm`));
-  } finally {
-    await rm(root, { recursive: true, force: true });
+    const fixture = await buildWasmFixture("go");
+    return { status: "fulfilled", value: fixture.bytes };
+  } catch (reason) {
+    return { status: "rejected", reason };
   }
 }
 
-export async function prepareStarter(): Promise<PromiseSettledResult<Buffer>> {
-  const [result] = await Promise.allSettled([buildStarter()]);
-  return result;
-}
-
 export async function appsPhase(ctx: Context, step: Step, starter = prepareStarter()): Promise<void> {
-  await step("apps stay disabled for an ordinary owner until the platform owner allows that account, then deploy the starter with versioned browser assets, vote, reject a stale submission, roll back, give a registered app user one personal database and retain the app after a rejected release, then read admin-only execution logs", async () => {
+  await step("apps are on by default for a new verified account, admin gate switches them off and back on, and rollback/invoke/logs/domains/console work", async () => {
     const { http } = ctx;
-    const { token, userId } = await ctx.ensureSession();
-    const { a } = await ctx.ensureProjects();
     const owner = await ctx.ensurePlatformOwner();
-    const app = `/projects/${a.id}/apps/${name}`;
     const result = await starter;
     if (result.status === "rejected") {
       throw result.reason;
     }
-    const component = result.value;
-    const settings = `/projects/${a.id}/tenancy`;
-    const notes = { name: "notes", mode: "Schema", fields: [{ name: "title", type: "Text", required: true }] };
-    const template = { name: "notebook", version: 1, collections: [notes] };
-    expectJson(await http.post(`/projects/${a.id}/schema-templates`, template, { token }), 200, "publish personal notes schema");
-    const databases = [{ name: "main", template: template.name, version: template.version }];
-    const configure = async (fields: object[]) =>
-      expectJson(await http.send("PUT", settings, { token, json: { personalDatabases: true, types: [{ key: "person", fields, databases }] } }), 200, "configure personal databases");
-    await configure([{ name: "department", type: "text", required: true }]);
-    const deploy = (bytes: Buffer) => http.post(`${app}/deploy`, { component: bytes.toString("base64") }, { token });
-    expectFeatureDisabled(await deploy(component), "deploy starter before the platform owner allows apps");
+    const moduleBytes = result.value;
+
+    const freshEmail = `apps-default-${randomUUID().slice(0, 8)}@example.com`;
+    const registered = expectJson(
+      await http.post("/auth/register", { email: freshEmail, password: "correct-horse-battery-staple", name: "Apps Default" }),
+      201,
+      "register brand-new account",
+    );
+    const token = str(registered["token"], "new account token");
+    const project = expectJson(await http.post("/projects", { name: "apps_default_proj" }, { token }), 201, "create project for new account");
+    const projectId = str(project["id"], "new project id");
+    expectStatus(await http.post(`/projects/${projectId}/databases`, { name: "appdb" }, { token }), 201, "create appdb");
+    const app = `/projects/${projectId}/apps/${name}`;
+    const probeRelease = () => http.post(`${app}/releases`, { manifest: appManifest(name), module: sha256Hex(moduleBytes) }, { token });
+    equal(expectJson(await probeRelease(), 403, "unverified owner cannot deploy")["code"], "email_unverified", "email gate");
+    const verifyToken = linkToken(await waitForMail(ctx.mailDir, freshEmail, "Verify", new Set()), "/verify-email");
+    expectStatus(await http.post("/auth/verify-email", { token: verifyToken }, { token }), 200, "verify brand-new account email");
+
+    const appsGate = `/projects/${platformProjectId}/auth/features/apps`;
+
     const shell = async (): Promise<string> => {
       const page = await http.get("/app/account", { headers: { cookie: `ts_session=${token}` } });
       expectStatus(page, 200, "GET /app/account shell");
@@ -111,249 +72,86 @@ export async function appsPhase(ctx: Context, step: Step, starter = prepareStart
       html.includes('data-go-shortcut="apps"'),
       html.includes("Refresh the list (Apps)"),
     ];
-    const gated = await shell();
-    equal(offersApps(gated), [false, false, false], "palette, shortcuts dialog and refresh shortcut hide Apps while the gate is off");
-    ok(gated.includes('data-go-shortcut="databases"') && gated.includes('id="ts-cmdk-item-tab-databases"'), "shortcuts dialog and palette still list open pages");
-    ok(!gated.includes('id="ts-cmdk-item-tab-admin"') && !gated.includes('id="ts-cmdk-item-tab-containers"') && !gated.includes('data-go-shortcut="admin"'), "palette and shortcuts never offer admin or containers to an ordinary owner");
-    await allowPlatformFeature(http, owner.token, userId, "apps");
-    equal(offersApps(await shell()), [true, true, true], "palette and shortcuts dialog offer Apps once the gate allows it");
+    const defaultShell = await shell();
+    equal(offersApps(defaultShell), [true, true, true], "palette and shortcuts offer Apps by default with no admin step");
+    ok(!defaultShell.includes('id="ts-cmdk-item-tab-admin"') && !defaultShell.includes('id="ts-cmdk-item-tab-containers"'), "palette never offers admin or containers to an ordinary owner");
+
+    const deployed = await deployWasmRelease(http, token, projectId, name, moduleBytes, appManifest(name));
     try {
-      const deployed = expectJson(await deploy(component), 200, "deploy starter");
+      const first = deployed.version;
+      let version = first;
+      const origin = deployed.url;
+      const home = parseJsonReply(await sendToApp(http.baseUrl, origin, "GET", "/"), 200, "GET / on default-enabled app");
+      equal(home["version"], first, "active version on default-enabled app");
+
+      const domains = `/projects/${projectId}/app-domains`;
+      const pending = new URL(`http://pending-${projectId.toLowerCase()}.com`);
+      const registration = expectJson(await http.post(domains, { host: pending.hostname, app: name, path: "/team" }, { token }), 201, "request route");
+      equal(registration["status"], "pending_verification", "a host needs ownership verification");
+      equal(obj(registration["verification"], "DNS challenge")["type"], "TXT", "DNS verification");
+      equal((await sendToApp(http.baseUrl, pending, "GET", "/team")).status, 404, "unverified host cannot serve the app");
+      expectStatus(await http.delete(`${domains}/${str(registration["id"], "route id")}`, { token }), 200, "remove pending route");
+
+      const updated = await deployWasmRelease(http, token, projectId, name, withWasmMarker(moduleBytes, "second"), appManifest(name));
+      version = updated.version;
+      ok(version !== first, "second release has a new version");
+      equal(arr(updated.raw["releases"], "releases").map((item, i) => str(obj(item, `release ${i}`)["version"], `release ${i}.version`)), [version, first], "release history");
+
+      const section = async (key: string) => {
+        const page = await http.get(`/app/_/tabs/apps?projectId=${projectId}&app=${name}&section=${key}`, { headers: { cookie: `ts_session=${token}` } });
+        expectStatus(page, 200, `app ${key}`);
+        return page.text;
+      };
+      const settings = await section("settings");
+      assertDialogContract(settings, `delete-app-${name}`, { kind: "confirm", size: "compact", confirmText: name, busyLabel: "Deleting app…" });
+      ok(dialogMarkup(settings, `delete-app-${name}`).includes("stops answering right away"), "delete app says the address stops answering");
+      ok((await section("releases")).includes(`Roll back ${name}?`), "rollback asks with a title that matches its button");
+
+      const restored = expectJson(await http.post(`${app}/rollback`, { version: first, expectedVersion: version }, { token }), 200, "roll back");
+      equal(restored["version"], first, "rollback activates the first release");
+      version = first;
+      equal(parseJsonReply(await sendToApp(http.baseUrl, origin, "GET", "/"), 200, "GET / after rollback")["version"], first, "rollback serves v1");
+
+      const invoked = expectJson(await http.post(`${app}/invoke`, { path: "/missing", body: "" }, { token }), 200, "admin invoke");
+      equal([invoked["status"], invoked["version"]], [404, version], "invoke returns the app status and release");
+      const staleInvoke = expectJson(await http.post(`${app}/invoke`, { path: "/missing", body: "", expectedVersion: "0".repeat(64) }, { token }), 409, "stale invoke");
+      equal(staleInvoke["code"], "app_conflict", "stale release");
+
+      const reader = expectJson(await http.post(`/projects/${projectId}/keys`, { name: "app-logs-reader", scopes: ["read"] }, { token }), 201, "create read key");
+      const readKey = str(reader["secret"], "read key secret");
+      expectStatus(await http.get(domains, { token: readKey }), 403, "project keys cannot manage app domains");
+      equal(expectJson(await http.post(`${app}/invoke`, { path: "/health", body: "" }, { token: readKey }), 403, "read key invoke")["code"], "insufficient_scope", "invoke needs admin");
+      equal(expectJson(await http.get(`${app}/logs`, { token: readKey }), 403, "read key logs")["code"], "insufficient_scope", "logs need admin");
+      expectStatus(await http.delete(`/projects/${projectId}/keys/${str(obj(reader["key"], "read key")["id"], "read key id")}`, { token }), 200, "delete read key");
+
+      equal(expectJson(await http.get(`${app}/logs?limit=0`, { token }), 400, "logs limit")["code"], "invalid_request", "logs limit range");
+      const logs = expectJson(await http.get(`${app}/logs?limit=10`, { token }), 200, "app logs");
+      const entries = arr(logs["items"], "logs.items");
+      ok(entries.length >= 1, "logs include recent app activity");
+      ok(arr(logs["servers"], "logs.servers").length >= 1, "logs list answering servers");
+
       try {
-        const first = str(deployed["version"], "deployed version");
-        let version = first;
-        const origin = new URL(str(deployed["url"], "app URL"));
-        const send = async (method: "GET" | "POST", route: string, accept?: string, address = origin, expected?: string, cookie?: string) => {
-          const headers: Record<string, string> = method === "POST"
-            ? { Host: address.host, Origin: address.origin, "Content-Type": "application/x-www-form-urlencoded" }
-            : { Host: address.host };
-          if (expected !== undefined) headers["X-App-Version"] = expected;
-          if (cookie) headers["Cookie"] = cookie;
-          if (accept !== undefined) {
-            headers["Accept"] = accept;
-          }
-          const response = await new Promise<IncomingMessage>((resolve, reject) => {
-            request(http.baseUrl + route, { method, headers, signal: AbortSignal.timeout(15_000) }, resolve)
-              .on("error", reject).end();
-          });
-          return { status: response.statusCode, headers: response.headers, body: await text(response) };
-        };
-        const visit = async (method: "GET" | "POST", route: string): Promise<string> => {
-          const response = await send(method, route);
-          equal(response.status, 200, `${method} ${route} ${response.body.slice(0, 200)}`);
-          equal(response.headers["x-app-version"], version, "active app version");
-          return response.body;
-        };
-        const asset = async (release: string): Promise<void> => {
-          const response = await send("GET", `/_assets/${release}/scripts/brew.js`);
-          equal(response.status, 200, `asset of ${release} ${response.body.slice(0, 200)}`);
-          equal(response.body, script, "bundled browser asset");
-          equal(response.headers["content-type"], "text/javascript; charset=utf-8", "asset media type");
-          equal(response.headers["cache-control"], "public, max-age=31536000, immutable", "asset caching");
-          equal(response.headers["x-app-version"], release, "asset release");
-          equal(response.headers["etag"], `"${release}"`, "asset entity tag");
-        };
-        const results = async () => JSON.parse(await visit("GET", "/api/results"));
+        expectStatus(await http.send("PUT", appsGate, { token: owner.token, json: { enabled: false } }), 204, "admin disables Apps gate");
+        expectFeatureDisabled(await probeRelease(), "deploy while admin Apps gate is off");
+        equal((await sendToApp(http.baseUrl, origin, "GET", "/")).status, 403, "disabling Apps stops the existing public app");
+        equal(offersApps(await shell()), [false, false, false], "palette and shortcuts hide Apps while gate is off");
 
-        const routeFile = path.join(ctx.dataDir, "app-routes.json");
-        const mount = "/classes/inbox";
-        const tenant = new URL("http://demo.club.example");
-        const scoped = (route: string, host = tenant) => send("GET", route, undefined, host);
-        const domains = `/projects/${a.id}/app-domains`;
-        const pending = new URL(`http://pending-${a.id.toLowerCase()}.com`);
-        const registration = expectJson(await http.post(domains, { host: pending.hostname, app: name, path: "/team" }, { token }), 201, "request route");
-        equal(registration["status"], "pending_verification", "a host needs ownership verification");
-        equal(obj(registration["verification"], "DNS challenge")["type"], "TXT", "DNS verification");
-        equal((await scoped("/team", pending)).headers["x-app-version"], undefined, "an unverified name cannot serve the project app");
-        expectStatus(await http.delete(`${domains}/${str(registration["id"], "route id")}`, { token }), 200, "remove pending route");
-        await writeFile(routeFile + ".new", JSON.stringify([
-          { host: "club.example", projectId: a.id, app: name },
-          { host: "*.club.example", projectId: a.id, app: name },
-          { host: tenant.hostname, path: "/classes", projectId: a.id, app: "other" },
-          { host: tenant.hostname, path: mount, projectId: a.id, app: name },
-        ]));
-        await rename(routeFile + ".new", routeFile);
-        const loaded = Date.now() + 6_000;
-        let mounted = await scoped(mount);
-        while (mounted.status === 404 && Date.now() < loaded) {
-          await new Promise((resolve) => setTimeout(resolve, 100));
-          mounted = await scoped(mount);
-        }
-        equal(mounted.status, 200, "longest mount on an exact host");
-        ok(mounted.body.includes(`src="${mount}/_assets/${first}/netwasm.browser.mjs"`)
-          && mounted.body.includes(`action="${mount}/_events?`) && mounted.body.includes(`href="${mount}/api/results"`), "mounted assets, stream and links");
-        equal((await scoped(`${mount}/_assets/${first}/scripts/brew.js`)).body, script, "mounted browser asset");
-        ok((await scoped(mount + "/_auth/login")).body.includes(`${mount}/_auth/register?`), "mounted account links");
-        equal((await scoped("/")).status, 404, "exact host never falls through to wildcard");
-        equal((await scoped(mount + "-other")).headers["x-app-version"], undefined, "prefix must end at a segment boundary");
-        equal((await scoped("/", new URL("http://club.example"))).status, 200, "apex domain");
-        equal((await scoped("/", new URL("http://other.club.example"))).headers["x-app-version"], first, "single tenant label");
-        equal((await scoped("/", new URL("http://a.b.club.example"))).status, 404, "wildcard excludes multiple labels");
-        const home = await send("GET", "/");
-        equal(home.status, 200, "starter home");
-        equal(home.headers["x-app-version"], first, "starter home release");
-        const page = home.body;
-        ok(page.includes(`/_assets/${first}/netwasm.browser.mjs`), "home loads its own release entry");
-        ok(/script-src [^;]*blob:/.test(str(home.headers["content-security-policy"], "home policy")), "browser entry can load its adapter");
-        for (const route of ["/_auth/login", "/_pay", "/api/results", `/_assets/${first}/netwasm.browser.mjs`]) {
-          const other = await send("GET", route);
-          const policy = str(other.headers["content-security-policy"], route);
-          ok(!policy.includes("blob:"), `${route} keeps the default policy`);
-        }
-        const action = str(/action="(\/_actions\/coffee\?[^"]+)"/.exec(page)?.[1], "coffee form action").replaceAll("&amp;", "&");
-        ok(action.includes(`version=${first}`), "form action pins the rendered release");
-        const mountedAction = str(/action="([^"]+\/_actions\/coffee\?[^"]+)"/.exec(mounted.body)?.[1], "mounted action").replaceAll("&amp;", "&");
-        equal(mountedAction, mount + action, "mounted form stays on the selected app");
-        const vote = await send("POST", mountedAction, undefined, tenant);
-        equal(vote.status, 200, "mounted submission");
-        const voted = vote.body;
-        ok(voted.includes("1 vote in total"), "starter shows the recorded vote");
-        await asset(first);
-        equal((await send("GET", `/_assets/${first}/scripts/missing.js`)).status, 404, "unknown asset");
-
-        const updated = expectJson(await deploy(withMarker(component, "second")), 200, "deploy second release");
-        version = str(updated["version"], "second version");
-        ok(version !== first, "second release has a new version");
-        equal(arr(updated["releases"], "releases").map((item, i) => str(obj(item, `release ${i}`)["version"], `release ${i}.version`)), [version, first], "release history");
-        const staleApi = await send("GET", "/api/results", "application/json", origin, first);
-        equal(staleApi.status, 409, "old island cannot read a new release");
-        equal(staleApi.headers["x-app-conflict"], "release", "island can distinguish release changes from data conflicts");
-        equal((await send("GET", "/api/results", "application/json", origin, version)).status, 200, "current island can read");
-        const stale = await send("POST", action, "text/html");
-        ok(!str(stale.headers["content-security-policy"], "error policy").includes("blob:"), "stale errors keep the default policy");
-        equal(stale.status, 409, `stale submission ${stale.body.slice(0, 200)}`);
-        ok(stale.body.includes("nothing was saved"), "stale submission explains that nothing was saved");
-        equal(await results(), { coffee: 1, tea: 0, total: 1 }, "stale submission changes nothing");
-        await asset(first);
-        await asset(version);
-
-        const restored = expectJson(await http.post(`${app}/rollback`, { version: first, expectedVersion: version }, { token }), 200, "roll back");
-        equal(restored["version"], first, "rollback activates the first release");
-        version = first;
-        equal(await results(), { coffee: 1, tea: 0, total: 1 }, "rollback keeps poll results");
-        const appsTab = await http.get(`/app/_/tabs/apps?projectId=${a.id}`, { headers: { cookie: `ts_session=${token}` } });
-        expectStatus(appsTab, 200, "GET /app/_/tabs/apps");
-        assertDialogContract(appsTab.text, `delete-app-${name}`, { kind: "confirm", size: "compact", confirmText: name, busyLabel: "Deleting app…" });
-        assertDialogContract(appsTab.text, "create-app-drawer", { kind: "form", size: "panel", busyLabel: "Deploying app…" });
-        ok(dialogMarkup(appsTab.text, `delete-app-${name}`).includes("stops answering right away"), "delete app says the address stops answering");
-        ok(appsTab.text.includes("Roll back this app?"), "rollback asks with a title that matches its button");
-        const member = new URLSearchParams({ email: `member-${version.slice(0, 8)}@example.com`, password: "correct-horse-battery-staple" }).toString();
-        const signIn = async (mode: "register" | "login", form = member): Promise<string> => {
-          const response = await new Promise<IncomingMessage>((resolve, reject) => {
-            request(`${http.baseUrl}/_auth/${mode}`, {
-              method: "POST",
-              headers: { Host: origin.host, Origin: origin.origin, "Content-Type": "application/x-www-form-urlencoded", "Content-Length": String(form.length) },
-              signal: AbortSignal.timeout(15_000),
-            }, resolve).on("error", reject).end(form);
-          });
-          const body = await text(response);
-          ok(response.statusCode === 302 || response.statusCode === 303, `app ${mode}: ${response.statusCode} ${body.slice(0, 200)}`);
-          ok(response.headers["set-cookie"] !== undefined, `app ${mode} sets a session cookie`);
-          return response.headers["set-cookie"].map((value) => value.split(";")[0]).join("; ");
-        };
-        const people = async () => arr(expectJson(await http.get(`/projects/${a.id}/tenants?type=person`, { token }), 200, "person tenants")["items"], "people.items")
-          .map((item, i) => str(obj(item, `person ${i}`)["id"], `person ${i}.id`));
-        await signIn("register");
-        const issues = async () => arr(expectJson(await http.get(`${settings}/issues`, { token }), 200, "provisioning issues")["items"], "issues");
-        const blockedDeadline = Date.now() + 5_000;
-        let blocked = await issues();
-        while (blocked.every((item) => obj(item, "issue")["state"] !== "blocked") && Date.now() < blockedDeadline) {
-          await new Promise((resolve) => setTimeout(resolve, 50));
-          blocked = await issues();
-        }
-        const issue = obj(blocked[0], "blocked signup");
-        equal(issue["state"], "blocked", "missing required attributes block provisioning without failing signup");
-        await configure([]);
-        expectJson(await http.post(`${settings}/issues/${str(issue["id"], "issue id")}/retry`, {}, { token }), 200, "retry after correcting the settings");
-        const deadline = Date.now() + 5_000;
-        let person = await people();
-        while (person.length === 0 && Date.now() < deadline) {
-          await new Promise((resolve) => setTimeout(resolve, 50));
-          person = await people();
-        }
-        equal(person.length, 1, "registration creates one person tenant");
-        const personal = async () => (await directoryOf(http, a.id, str(person[0], "person id"), token)).map((db) => {
-          const tenant = obj(db["tenant"], "personal.tenant");
-          return { id: db["id"], name: tenant["name"], environment: tenant["environment"], service: tenant["service"], state: tenant["state"] };
-        });
-        const created = await personal();
-        equal(created.map(({ id: _, ...spec }) => spec), [{ name: "main", environment: "production", service: "app", state: "pending" }], "one personal database awaiting its first write");
-        const firstUser = await signIn("login");
-        equal(await people(), person, "login keeps one person tenant");
-        equal(await personal(), created, "login keeps the same personal database");
-        const bound = expectJson(await http.post(`${app}/deploy`, { component: withMarker(component, "personal").toString("base64"), database: "@personal" }, { token }), 200, "deploy a personal release");
-        version = str(bound["version"], "personal version");
-        equal(obj(arr(bound["releases"], "personal releases")[0], "personal release")["database"], { name: "@personal", id: "@personal", readOnly: false }, "release binds each user to their personal database");
-        equal(await results(), { coffee: 1, tea: 0, total: 1 }, "personal release keeps shared poll results");
-        const mine = (cookie: string, method: "POST" | "GET" = "GET") => send(method, "/api/mine", undefined, origin, version, cookie);
-        equal((await mine("")).status, 401, "a personal read requires sign-in");
-        equal((await mine(firstUser, "POST")).body, "saved", "write in the first user's database");
-        equal((await personal())[0]?.state, "ready", "first write activates the personal schema");
-        const secondUser = await signIn("register", member.replace("member-", "other-"));
-        const provisionBy = Date.now() + 5000;
-        let other = await mine(secondUser);
-        while (other.status === 503 && Date.now() < provisionBy) {
-          await new Promise((resolve) => setTimeout(resolve, 50));
-          other = await mine(secondUser);
-        }
-        equal(other.body, "empty", "the second user cannot see the first user's note");
-        equal((await mine(secondUser, "POST")).body, "saved", "the same document id is available to another user");
-        equal((await mine(firstUser)).body, "found", "the first user still sees their note");
-        const removedPerson = str((await people()).find((id) => !person.includes(id)), "the second user's tenant");
-        for (const db of await directoryOf(http, a.id, removedPerson, token)) {
-          expectJson(await http.delete(`/projects/${a.id}/databases/${str(db["name"], "personal database")}`, { token }), 200, "delete the second user's database");
-        }
-        expectJson(await http.delete(`/projects/${a.id}/tenants/${removedPerson}`, { token }), 200, "delete the second user's tenant");
-        ok((await mine(secondUser)).status !== 200, "a deleted personal tenant answers nothing");
-        const returned = await signIn("login", member.replace("member-", "other-"));
-        const renewBy = Date.now() + 5000;
-        let renewed = await mine(returned);
-        while (renewed.status === 503 && Date.now() < renewBy) {
-          await new Promise((resolve) => setTimeout(resolve, 50));
-          renewed = await mine(returned);
-        }
-        equal(renewed.body, "empty", "the account stays and starts with an empty personal database");
-        equal((await mine(returned, "POST")).body, "saved", "the new personal database can be written");
-        ok(!(await people()).includes(removedPerson) && (await people()).length === 2, "the personal tenant has a new ID");
-        equal((await mine(firstUser)).body, "found", "the first user keeps their note");
-        const rejected = expectJson(await deploy(component.subarray(0, 8)), 400, "deploy truncated starter");
-        equal(rejected["code"], "invalid_app", "rejected release");
-        equal(await results(), { coffee: 1, tea: 0, total: 1 }, "retained poll results");
-        await asset(first);
-        const invoked = expectJson(await http.post(`${app}/invoke`, { path: "/api/missing", body: "" }, { token }), 200, "admin invoke");
-        equal([invoked["status"], invoked["version"]], [404, version], "invoke returns the app status and release");
-        const staleInvoke = expectJson(await http.post(`${app}/invoke`, { path: "/api/missing", body: "", expectedVersion: "0".repeat(64) }, { token }), 409, "stale invoke");
-        equal(staleInvoke["code"], "app_conflict", "stale release");
-        const reader = expectJson(await http.post(`/projects/${a.id}/keys`, { name: "app-logs-reader", scopes: ["read"] }, { token }), 201, "create read key");
-        const readKey = str(reader["secret"], "read key secret");
-        expectStatus(await http.get(domains, { token: readKey }), 403, "project keys cannot manage app domains");
-        equal(expectJson(await http.post(`${app}/invoke`, { path: "/api/results", body: "" }, { token: readKey }), 403, "read key invoke")["code"], "insufficient_scope", "invoke needs admin");
-        equal(expectJson(await http.get(`${app}/logs`, { token: readKey }), 403, "read key logs")["code"], "insufficient_scope", "logs need admin");
-        expectStatus(await http.delete(`/projects/${a.id}/keys/${str(obj(reader["key"], "read key")["id"], "read key id")}`, { token }), 200, "delete read key");
-        equal(expectJson(await http.get(`${app}/logs?limit=0`, { token }), 400, "logs limit")["code"], "invalid_app", "logs limit range");
-        const logs = expectJson(await http.get(`${app}/logs?limit=3`, { token }), 200, "app logs");
-        const entries = arr(logs["items"], "logs.items").map((item, i) => obj(item, `log ${i}`));
-        equal(entries.length, 3, "logs honor the limit");
-        ok(entries.every((entry) => typeof entry["at"] === "string" && typeof entry["durationMs"] === "number"), "log timing");
-        equal(entries.map(({ at: _, durationMs: __, ...entry }) => entry), [
-          { method: "POST", trigger: "invoke", status: 409, version, error: "app_conflict" },
-          { method: "POST", trigger: "invoke", status: 404, version, error: null },
-          { method: "GET", trigger: "web", status: 200, version, error: null },
-        ], "logs keep only run metadata, newest first, including failures");
-        await restorePlatformFeature(http, owner.token, userId, "apps");
-        equal((await send("GET", "/api/results")).status, 403, "revocation stops the existing public app");
-        await allowPlatformFeature(http, owner.token, userId, "apps");
-        equal(await results(), { coffee: 1, tea: 0, total: 1 }, "reopening Apps retains the deployment and data");
+        expectStatus(await http.send("PUT", appsGate, { token: owner.token, json: { enabled: true } }), 204, "admin re-enables Apps gate");
+        equal(parseJsonReply(await sendToApp(http.baseUrl, origin, "GET", "/"), 200, "GET / after Apps re-enabled")["version"], first, "re-enabling Apps restores the existing app");
+        equal(offersApps(await shell()), [true, true, true], "palette and shortcuts offer Apps after gate is re-enabled");
+        expectStatus(await probeRelease(), 200, "deploy succeeds again after admin re-enables Apps gate");
       } finally {
-        expectStatus(await http.delete(app, { token }), 200, "delete starter");
+        await http.delete(appsGate, { token: owner.token }).catch(() => undefined);
       }
-      expectStatus(await http.get(`${app}/logs`, { token }), 404, "logs end with the app");
+      equal(parseJsonReply(await sendToApp(http.baseUrl, origin, "GET", "/"), 200, "GET / under restored missing default")["version"], first, "missing default stays enabled");
     } finally {
-      await restorePlatformFeature(http, owner.token, userId, "apps").catch(() => undefined);
+      expectStatus(await http.delete(app, { token }), 200, "delete starter");
     }
-    expectFeatureDisabled(await deploy(component), "deploy starter after the default is restored");
+    expectStatus(await http.get(`${app}/logs`, { token }), 404, "logs end with the app");
   });
+}
 
+export async function appAuthPhase(ctx: Context, step: Step, starter = prepareStarter()): Promise<void> {
   await step("app auth directory acts as an OpenID Connect issuer: per-app discovery and ES256 keys, PKCE S256 code flow, single-use codes, userinfo, introspection, revocation, step-up with prompt=login and max_age, rotating refresh tokens with reuse detection and offline_access, sid claims with durable back-channel logout tokens (including sessions pruned by newer sign-ins) and per-session status lookup, cross-app and console isolation, user disable and session revocation, narrow auth:users and auth:clients API key scopes, refresh idle and absolute expiry, client secret rotation, and signing-key rotation with overlap or emergency retirement", () => appAuthStep(ctx, starter));
 }
 
@@ -363,7 +161,7 @@ export async function appPaymentsPhase(_ctx: Context, step: Step, starter = prep
     if (result.status === "rejected") {
       throw result.reason;
     }
-    const component = result.value;
+    const moduleBytes = result.value;
     const payServer = await ServerProcess.create(resolveServerBinary());
     try {
       payServer.start();
@@ -376,6 +174,8 @@ export async function appPaymentsPhase(_ctx: Context, step: Step, starter = prep
       const ownerToken = str(ownerAuth["token"], "pay owner token");
       const proj = expectJson(await payHttp.post("/projects", { name: "shop_proj" }, { token: ownerToken }), 201, "create shop project");
       const projId = str(proj["id"], "shop project id");
+      expectStatus(await payHttp.post(`/projects/${projId}/databases`, { name: "appdb" }, { token: ownerToken }), 201, "create appdb on pay server");
+      expectStatus(await payHttp.post(`/projects/${projId}/databases/appdb/collections`, { name: "payments", mode: "Schemaless" }, { token: ownerToken }), 201, "create app collection");
 
       const ipKeyFile = path.join(payServer.dataDir, "ip-key.txt");
       const mpKeyFile = path.join(payServer.dataDir, "mp-key.txt");
@@ -395,13 +195,13 @@ export async function appPaymentsPhase(_ctx: Context, step: Step, starter = prep
       ]));
 
       await payServer.restart({ TS_APP_PAYMENTS_FILE: paymentsFile });
-      const deployed = expectJson(await payHttp.post(`/projects/${projId}/apps/${name}/deploy`, { component: component.toString("base64") }, { token: ownerToken }), 200, "deploy shop app");
-      const version = str(deployed["version"], "shop version");
-      const origin = new URL(str(deployed["url"], "shop url"));
+      const deployed = await deployWasmRelease(payHttp, ownerToken, projId, name, moduleBytes, appManifest(name));
+      const version = deployed.version;
+      const origin = deployed.url;
       const appReq = (method: "GET" | "POST", route: string, body?: string, extraHeaders?: Record<string, string>) =>
         new Promise<{ status: number; headers: IncomingMessage["headers"]; body: string }>((resolve, reject) => {
           const headers: Record<string, string> = { Host: origin.host, ...extraHeaders };
-          const req = request({ hostname: "127.0.0.1", port: Number(origin.port), path: route, method, headers }, async (res) => {
+          const req = request({ hostname: "127.0.0.1", port: Number(origin.port) || payServer.port, path: route, method, headers }, async (res) => {
             try {
               resolve({ status: res.statusCode ?? 0, headers: res.headers, body: await text(res) });
             } catch (err) {

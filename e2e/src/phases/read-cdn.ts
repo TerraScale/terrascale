@@ -8,7 +8,6 @@ import type { Step } from "../runner.ts";
 import { serverFeatures } from "../server.ts";
 import { SseStream } from "../sse.ts";
 import { createTenant, type Tenant } from "../tenant.ts";
-import { customHostnamesStep } from "./custom-hostnames.ts";
 
 type RecordedCall = {
   readonly method: string;
@@ -344,5 +343,4 @@ export async function readCdnPhase(ctx: Context, step: Step): Promise<void> {
     }
   });
 
-  await customHostnamesStep(step);
 }

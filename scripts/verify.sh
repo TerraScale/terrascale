@@ -91,6 +91,7 @@ FNR == 1 {
   inside = 0
   delim = FILENAME ~ /\.cs$/ ? "\"\"\"" : "`"
   code = FILENAME ~ /\.(cs|ts|tsx|js|mjs|go)$/
+  is_go = FILENAME ~ /\.go$/
   rust = FILENAME ~ /\.rs$/
   config = FILENAME ~ /\.(yml|yaml)$|(^|\/)(Makefile|Dockerfile|\.dockerignore)$/
   css = FILENAME ~ /\.css$/
@@ -98,7 +99,7 @@ FNR == 1 {
   shell = FILENAME ~ /\.sh$|(^|\/)ts$/
 }
 code {
-  hit = !inside && $0 ~ /^[[:space:]]*(\/\/|\/\*|\*[[:space:]]|\*\/|\*$)/
+  hit = !inside && $0 ~ /^[[:space:]]*(\/\/|\/\*|\*[[:space:]]|\*\/|\*$)/ && !(is_go && $0 ~ /^\/\/go:/)
   if (index($0, delim) || index($0, "\\`")) {
     line = $0
     gsub(/\\`/, "", line)
@@ -144,7 +145,11 @@ for file in "${files[@]}"; do
 done
 leaks=""
 if ((${#leak_files[@]} > 0)); then
-  leaks="$(grep -IniHE "$legacy_pattern" "${leak_files[@]}" || true)"
+  leaks="$(
+    grep -IniHE "$legacy_pattern" "${leak_files[@]}" |
+      sed -E 's@(Add|Deleted)AppErrorIssue@@g; s@https://(api[.]example[.]com|api[.]openai[.]com|fake-ai[.]example[.]invalid)/v1/chat/completions@@g' |
+      grep -iE "$legacy_pattern" || true
+  )"
 fi
 if [[ -n "$leaks" ]]; then
   printf '%s\n' "$leaks" >&2
@@ -432,16 +437,14 @@ check_dotnet_sdk_package() (
   pack_dir="$(mktemp -d "${TMPDIR:-/tmp}/terrascale-pack-check.XXXXXX")"
   version="$(verify_package_version)"
   packages_root="$(dotnet nuget locals global-packages --list | sed -n 's/^global-packages: //p')"
-  cleanup_sdk_pack() {
-    local id
+  trap '
     for id in terrascale terrascale.apps.uikit; do
       if [[ -n "$packages_root" ]]; then
-        rm -rf -- "${packages_root%/}/$id/$version"
+        rm -rf -- "${packages_root:?}/$id/${version:?}"
       fi
     done
     rm -rf -- "$pack_dir"
-  }
-  trap cleanup_sdk_pack EXIT
+  ' EXIT
   local project
   local -a packed=()
   for project in "${dotnet_sdk_packages[@]}"; do
@@ -578,6 +581,40 @@ check_typescript_sdk() {
 check_go_sdk() {
   step "sdk/go vet, build & test"
   (cd sdk/go && CGO_ENABLED=0 go vet ./... && CGO_ENABLED=0 go build ./... && CGO_ENABLED=0 go test ./...)
+  if [[ -f sdk/guest-go/go.mod ]]; then
+    step "sdk/guest-go vet, build & test"
+    (cd sdk/guest-go && CGO_ENABLED=0 go vet ./... && CGO_ENABLED=0 go build ./... && CGO_ENABLED=0 go test ./...)
+    (cd sdk/guest-go && GOOS=wasip1 GOARCH=wasm go build ./...)
+    local example
+    for example in sdk/guest-go/examples/{shop,cache}; do
+      (cd "$example" && GOOS=wasip1 GOARCH=wasm go build -buildmode=c-shared -o /dev/null .)
+    done
+  fi
+  echo "ok"
+}
+
+check_guest_ts_sdk() {
+  step "Guest SDK generated bindings"
+  for generator in sdk/guest-{python,swift,c,zig,dart/scripts}/generate.ts; do
+    bun "$generator" --check
+  done
+  step "sdk/guest-ts typecheck and Wasm build"
+  bun_install sdk/guest-ts
+  (cd sdk/guest-ts && bun run typecheck && bun run build:example)
+  echo "ok"
+}
+
+check_rust_guest_sdk() {
+  if [[ ! -f sdk/guest-rust/Cargo.toml ]]; then
+    return
+  fi
+  step "sdk/guest-rust test, clippy & wasm32-wasip1 check"
+  (cd sdk/guest-rust && cargo test --locked --jobs "$(nproc)" && cargo clippy --all-targets -- -D warnings && cargo check --target wasm32-wasip1 --locked)
+  local example
+  for example in sdk/guest-rust/examples/{invoice,cache}; do
+    step "$example wasm32-wasip1 build"
+    (cd "$example" && cargo build --release --target wasm32-wasip1 --locked --jobs "$(nproc)")
+  done
   echo "ok"
 }
 
@@ -689,11 +726,17 @@ if ((run_sdks)); then
   if [[ -f sdk/ts/package.json ]]; then
     start_check check_typescript_sdk
   fi
+  if [[ -f sdk/guest-ts/package.json ]]; then
+    start_check check_guest_ts_sdk
+  fi
   if [[ -f sdk/go/go.mod ]] && command -v go >/dev/null 2>&1; then
     start_check check_go_sdk
   fi
   if [[ -f sdk/rust/Cargo.toml ]] && command -v cargo >/dev/null 2>&1; then
     start_check check_or_reuse_rust_sdk
+  fi
+  if [[ -f sdk/guest-rust/Cargo.toml ]] && command -v cargo >/dev/null 2>&1; then
+    start_check check_rust_guest_sdk
   fi
 elif ((run_dotnet && !only_packages)) && [[ -f e2e/package.json && -f sdk/ts/package.json ]]; then
   start_check build_typescript_for_e2e
@@ -722,7 +765,7 @@ if ((run_e2e && failed == 0)); then
   start_check check_e2e
 fi
 
-for check in check_dotnet_sdk check_dotnet_cli_package check_go_sdk check_or_reuse_rust_sdk check_e2e; do
+for check in check_dotnet_sdk check_dotnet_cli_package check_guest_ts_sdk check_go_sdk check_or_reuse_rust_sdk check_rust_guest_sdk check_e2e; do
   finish_check "$check" || failed=1
 done
 if ((failed)); then

@@ -5,7 +5,7 @@ cd "${1:?publish root required}"
 test -x out/TerraScale.Server
 test -x out/fn/ts-fn-runner
 test -s out/fn/ts-fn-runner.dll
-for file in TerraScale.Server.dll TerraScale.dll libe_sqlite3.so libsodium.so libwasmtime.so wwwroot/apps.css; do
+for file in TerraScale.Server.dll TerraScale.dll libe_sqlite3.so libsodium.so libwasmtime.so; do
   test -s "out/$file"
 done
 find out -type f -print0 | LC_ALL=C sort -z | xargs -0 sha256sum | sha256sum | cut -c1-32 > build-id

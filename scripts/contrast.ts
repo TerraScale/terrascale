@@ -69,22 +69,6 @@ const site: Rules = {
   decorative: /^--ts-(line|line-strong|control-line|control-line-hover|scrim|chart-grid|chart-baseline|chart-cursor)$/,
 };
 
-const apps: Rules = {
-  grounds: ["--canvas", "--paper", "--surface-raised"],
-  overlays: [],
-  states: [],
-  quiet: [],
-  text: ["--ink", "--ink-body", "--muted", "--accent", "--accent-hover", "--success", "--warning", "--danger"],
-  tints: {},
-  labels: [],
-  labelGrounds: [],
-  onFill: [["--on-accent", "--ts-accent-fill"], ["--on-accent", "--ts-accent-fill-hover"]],
-  fills: ["--fill-accent", "--fill-success", "--fill-warning", "--fill-danger"],
-  apart: ["--fill-success", "--fill-warning", "--fill-danger"],
-  hovers: [["--ts-accent-fill", "--ts-accent-fill-hover"], ["--accent", "--accent-hover"]],
-  decorative: /^--(line|line-strong|control|control-hover)$/,
-};
-
 const listStyles = (directory: string): string[] =>
   readdirSync(directory, { recursive: true, withFileTypes: true })
     .filter(entry => entry.isFile() && entry.name.endsWith(".css"))
@@ -266,7 +250,7 @@ const withoutTheme = (selector: string): string => selector.replace(/:root(\[dat
 const rootSelector = (selector: string): boolean => selector.split(",").every(part => withoutTheme(part) === "" && part.includes(":root"));
 const define = (blocks: readonly Block[], names: ReadonlySet<string>): Block[] => blocks.filter(block => [...block.tokens.keys()].some(name => names.has(name)));
 
-const styles = listStyles(join(root, "src")).filter(file => !file.endsWith("apps.css"));
+const styles = listStyles(join(root, "src"));
 const siteBlocks = styles.flatMap(readBlocks);
 const roots = siteBlocks.filter(block => rootSelector(block.selector));
 const darkRoot = merge(...roots.filter(block => !isLight(block.selector)).map(block => block.tokens));
@@ -286,18 +270,6 @@ for (const block of scoped.filter(candidate => !isLight(candidate.selector))) {
   const light = scoped.filter(candidate => isLight(candidate.selector) && withoutTheme(candidate.selector) === withoutTheme(block.selector));
   check(scope, "dark", merge(darkRoot, block.tokens), site);
   check(scope, "light", merge(lightRoot, block.tokens, ...light.map(candidate => candidate.tokens)), site);
-}
-
-const appNames = new Set([...apps.grounds, ...apps.text, ...apps.fills, "--ts-accent-fill"]);
-const appStyles = join(root, "src/TerraScale.Ui/wwwroot/apps.css");
-const appBlocks = define(readBlocks(appStyles), appNames);
-const appBase = appBlocks.find(block => block.tokens.has("--canvas"));
-if (appBase === undefined) {
-  problems.add(`${relative(root, appStyles)}: no base colors found`);
-} else {
-  for (const theme of themes) {
-    for (const block of appBlocks) check(`${relative(root, appStyles)} ${block.selector}`, theme, merge(appBase.tokens, block.tokens), apps);
-  }
 }
 
 const graphic = /((svg|icon|dot|spinner|spark|glyph|caret|chevron|swatch|chart-tone|chart-zero-line|region-pin)[\w-]*(\[[^\]]*\]|\.[\w-]+|:{1,2}[\w-]+)*|\[data-icon[^\]]*\])$/i;

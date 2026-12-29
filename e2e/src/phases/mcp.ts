@@ -24,7 +24,7 @@ export async function mcpPhase(ctx: Context, step: Step): Promise<void> {
     return obj(result.structuredContent, name);
   };
 
-  await step("stateless discovery, integrity and exactly nine tools", async () => {
+  await step("stateless discovery, integrity and all 17 tools", async () => {
     for (const method of ["GET", "DELETE"]) {
       const response = await http.send(method, "/mcp");
       expectStatus(response, 405, method);
@@ -47,7 +47,10 @@ export async function mcpPhase(ctx: Context, step: Step): Promise<void> {
     expectStatus(notified, 202, "notification");
     equal(notified.text, "", "empty acknowledgement");
     equal(arr((await rpc("tools/list")).tools, "tools").map(t => obj(t, "tool").name),
-      ["me", "login", "sign_out", "use_context", "inspect", "guide", "search_tools", "describe_tool", "execute"], "tools");
+      [
+        "me", "login", "sign_out", "use_context", "inspect", "guide", "search_tools", "describe_tool", "execute",
+        "apps_list", "apps_describe", "apps_logs", "apps_metrics", "apps_preview_create", "apps_promote", "apps_rollback", "apps_secrets_list",
+      ], "tools");
     equal((await rpc("initialize", { protocolVersion: "2025-11-25" })).protocolVersion, "2025-11-25", "compatibility");
     const paths = obj(expectJson(await http.get("/openapi.json"), 200, "catalog").paths, "paths");
     ok(!Object.hasOwn(paths, "/mcp"), "MCP must not catalog itself");

@@ -22,9 +22,9 @@ async function refusedThenReady(port: number, bytes: number): Promise<string[]> 
   socket.on("error", () => undefined);
   socket.on("data", (chunk: Buffer) => { received += chunk.toString("latin1"); });
   socket.setTimeout(15_000, () => socket.destroy());
-  socket.write(`PUT ${database}/collections/notes/documents/large HTTP/1.1\r\nHost: local\r\nAuthorization: Bearer ${token}\r\nContent-Type: application/json\r\nContent-Length: ${bytes}\r\n\r\n`);
+  socket.write(`PUT ${database}/collections/notes/documents/large HTTP/1.1\r\nHost: 127.0.0.1:${port}\r\nAuthorization: Bearer ${token}\r\nContent-Type: application/json\r\nContent-Length: ${bytes}\r\n\r\n`);
   socket.write(Buffer.alloc(bytes, 97));
-  socket.write("GET /ready HTTP/1.1\r\nHost: local\r\nConnection: close\r\n\r\n");
+  socket.write(`GET /ready HTTP/1.1\r\nHost: 127.0.0.1:${port}\r\nConnection: close\r\n\r\n`);
   await closed;
   return [...received.matchAll(/HTTP\/1\.1 (\d{3})/g)].map((match) => match[1] ?? "");
 }
