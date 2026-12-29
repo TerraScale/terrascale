@@ -1,0 +1,12 @@
+<Project Sdk="NetWasm.Sdk/0.16.1">
+  <Import Project="../../TerraScale.Guest/build/TerraScale.Guest.props" />
+  <PropertyGroup>
+    <AssemblyName>cs-web</AssemblyName>
+  </PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="../../TerraScale.Guest/TerraScale.Guest.csproj" />
+  </ItemGroup>
+  <Target Name="CopyDatastar" AfterTargets="Publish" Condition="Exists('../../../../src/TerraScale.Ui/wwwroot/vendor/datastar/datastar.js')">
+    <Copy SourceFiles="../../../../src/TerraScale.Ui/wwwroot/vendor/datastar/datastar.js;../../../../src/TerraScale.Ui/wwwroot/vendor/datastar/LICENSE.txt" DestinationFolder="public" SkipUnchangedFiles="true" />
+  </Target>
+</Project>

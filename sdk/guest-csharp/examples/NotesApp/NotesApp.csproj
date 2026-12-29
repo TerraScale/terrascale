@@ -1,0 +1,9 @@
+<Project Sdk="NetWasm.Sdk/0.16.1">
+  <Import Project="../../TerraScale.Guest/build/TerraScale.Guest.props" />
+  <PropertyGroup>
+    <AssemblyName>NotesApp</AssemblyName>
+  </PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="../../TerraScale.Guest/TerraScale.Guest.csproj" />
+  </ItemGroup>
+</Project>
