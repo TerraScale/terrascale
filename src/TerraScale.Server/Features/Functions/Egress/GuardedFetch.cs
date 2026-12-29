@@ -15,6 +15,10 @@ public sealed record EgressPolicy(
 {
     public static IReadOnlySet<int> StandardPorts { get; } = new HashSet<int> { 80, 443, 8080, 8443 };
 
+    public IReadOnlyList<string> DeniedHosts { get; init; } = [];
+
+    public IReadOnlyDictionary<string, IReadOnlyList<IPAddress>> TestHostSequences { get; init; } = new Dictionary<string, IReadOnlyList<IPAddress>>(StringComparer.OrdinalIgnoreCase);
+
     public static EgressPolicy Production { get; } =
         new(5, 6 * 1024 * 1024, 10 * 1024 * 1024, TimeSpan.FromSeconds(30), StandardPorts, new Dictionary<string, IPAddress>(), new HashSet<IPEndPoint>());
 }
@@ -27,15 +31,17 @@ public sealed record HostFetchRequest(
     TimeSpan? Timeout,
     bool AllowPlainHttp,
     IReadOnlyList<KeyValuePair<string, string>> AddedHeaders,
-    string Redirect = "follow");
+    string Redirect = "follow",
+    long? MaxResponseBytes = null,
+    long? MaxTotalBytes = null);
 
-public sealed record HostFetchResponse(int Status, string StatusText, IReadOnlyList<KeyValuePair<string, string>> Headers, ReadOnlyMemory<byte> Body, string Url, bool Redirected);
+public sealed record HostFetchResponse(int Status, string StatusText, IReadOnlyList<KeyValuePair<string, string>> Headers, ReadOnlyMemory<byte> Body, string Url, bool Redirected, long BytesTransferred = 0);
 
-public sealed record HostFetchBlocked(string Code, string Message);
+public sealed record HostFetchBlocked(string Code, string Message, long BytesTransferred = 0);
 
-public sealed record HostFetchTimedOut(TimeSpan After);
+public sealed record HostFetchTimedOut(TimeSpan After, long BytesTransferred = 0);
 
-public sealed record HostFetchFailed(string Message);
+public sealed record HostFetchFailed(string Message, long BytesTransferred = 0);
 
 public readonly union HostFetchOutcome(HostFetchResponse, HostFetchBlocked, HostFetchTimedOut, HostFetchFailed);
 
@@ -49,13 +55,23 @@ public sealed class GuardedFetch : IDisposable
         "transfer-encoding", "upgrade", "content-length", "expect", "user-agent", "x-terrascale-function",
     };
 
-    private static readonly HashSet<string> CrossOriginStripped = new(StringComparer.OrdinalIgnoreCase)
+    private static readonly HashSet<string> CrossOriginSafeHeaders = new(StringComparer.OrdinalIgnoreCase)
     {
-        "authorization", "cookie", "x-api-key",
+        "accept", "accept-encoding", "accept-language", "cache-control", "content-language",
+        "content-type", "if-modified-since", "if-none-match", "pragma", "range",
     };
+
+    private static readonly string[] BuiltInDeniedHosts =
+    [
+        "localhost",
+        "metadata.google.internal",
+        "metadata.oraclecloud.com",
+        "instance-data",
+    ];
 
     private readonly EgressPolicy policy;
     private readonly Func<IReadOnlyList<(IPAddress Network, int Prefix)>> deniedNetworks;
+    private readonly System.Collections.Concurrent.ConcurrentDictionary<string, int> sequenceCursor = new(StringComparer.OrdinalIgnoreCase);
     private readonly HttpClient client;
 
     public GuardedFetch(EgressPolicy policy, Func<IReadOnlyList<(IPAddress Network, int Prefix)>> deniedNetworks)
@@ -99,39 +115,51 @@ public sealed class GuardedFetch : IDisposable
         }
 
         var timeout = request.Timeout is { } asked && asked > TimeSpan.Zero && asked < policy.DefaultTimeout ? asked : policy.DefaultTimeout;
+        var maxResponseBytes = request.MaxResponseBytes is { } respCap and >= 0 ? Math.Min(respCap, policy.MaxResponseBytes) : policy.MaxResponseBytes;
         using var limit = CancellationTokenSource.CreateLinkedTokenSource(ct);
         limit.CancelAfter(timeout);
+        var origin = url;
         var method = new HttpMethod(request.Method.ToUpperInvariant());
         var headers = request.Headers;
         var body = request.Body;
         var redirected = false;
+        var crossedOrigin = false;
+        long transferred = 0;
         try
         {
             for (var hop = 0; ; hop++)
             {
                 if (CheckUrl(url, request.AllowPlainHttp) is { } refused)
                 {
-                    return refused;
+                    return refused with { BytesTransferred = transferred };
                 }
 
-                using var message = Build(method, url, headers, body, request.AddedHeaders);
+                if (request.MaxTotalBytes is { } totalCap && transferred + body.Length > totalCap)
+                {
+                    return new HostFetchBlocked("plan_limit_exceeded", "This request would exceed the project's fetch egress limit.", transferred);
+                }
+
+                transferred += body.Length;
+                var hopAdded = !crossedOrigin && SameOrigin(origin, url) ? request.AddedHeaders : [];
+                using var message = Build(method, url, headers, body, hopAdded);
                 using var response = await client.SendAsync(message, HttpCompletionOption.ResponseHeadersRead, limit.Token).ConfigureAwait(false);
                 if (IsRedirect(response.StatusCode) && response.Headers.Location is { } location && request.Redirect != "manual")
                 {
                     if (request.Redirect == "error")
                     {
-                        return new HostFetchFailed("the response was a redirect and the request asked for redirect error");
+                        return new HostFetchFailed("the response was a redirect and the request asked for redirect error", transferred);
                     }
 
                     if (hop >= policy.MaxRedirects)
                     {
-                        return new HostFetchBlocked("too_many_redirects", $"the request was redirected more than {policy.MaxRedirects} times");
+                        return new HostFetchBlocked("too_many_redirects", $"the request was redirected more than {policy.MaxRedirects} times", transferred);
                     }
 
                     var next = location.IsAbsoluteUri ? location : new Uri(url, location);
                     if (!SameOrigin(url, next))
                     {
-                        headers = [.. headers.Where(header => !CrossOriginStripped.Contains(header.Key))];
+                        crossedOrigin = true;
+                        headers = [.. headers.Where(static header => CrossOriginSafeHeaders.Contains(header.Key))];
                     }
 
                     if (response.StatusCode == HttpStatusCode.SeeOther
@@ -139,6 +167,7 @@ public sealed class GuardedFetch : IDisposable
                     {
                         method = HttpMethod.Get;
                         body = ReadOnlyMemory<byte>.Empty;
+                        headers = [.. headers.Where(static header => !header.Key.Equals("content-type", StringComparison.OrdinalIgnoreCase) && !header.Key.Equals("content-language", StringComparison.OrdinalIgnoreCase) && !header.Key.Equals("content-encoding", StringComparison.OrdinalIgnoreCase))];
                     }
 
                     url = next;
@@ -146,28 +175,31 @@ public sealed class GuardedFetch : IDisposable
                     continue;
                 }
 
-                return await ReadAsync(response, url, redirected, limit.Token).ConfigureAwait(false);
+                var remainingResponse = request.MaxTotalBytes is { } cap
+                    ? Math.Max(0, Math.Min(maxResponseBytes, cap - transferred))
+                    : maxResponseBytes;
+                return await ReadAsync(response, url, redirected, remainingResponse, transferred, limit.Token).ConfigureAwait(false);
             }
         }
         catch (HttpRequestException error) when (Blocked(error) is { } reason)
         {
-            return new HostFetchBlocked(reason, Explain(reason));
+            return new HostFetchBlocked(reason, Explain(reason), transferred);
         }
         catch (OperationCanceledException) when (!ct.IsCancellationRequested)
         {
-            return new HostFetchTimedOut(timeout);
+            return new HostFetchTimedOut(timeout, transferred);
         }
         catch (HttpRequestException error)
         {
-            return new HostFetchFailed(error.HttpRequestError.ToString());
+            return new HostFetchFailed(error.HttpRequestError.ToString(), transferred);
         }
         catch (IOException error) when (Blocked(error) is { } reason)
         {
-            return new HostFetchBlocked(reason, Explain(reason));
+            return new HostFetchBlocked(reason, Explain(reason), transferred);
         }
         catch (IOException)
         {
-            return new HostFetchFailed("the connection failed");
+            return new HostFetchFailed("the connection failed", transferred);
         }
     }
 
@@ -201,16 +233,45 @@ public sealed class GuardedFetch : IDisposable
         }
 
         var host = url.IdnHost.TrimEnd('.');
-        if (host.Equals("localhost", StringComparison.OrdinalIgnoreCase)
-            || host.EndsWith(".localhost", StringComparison.OrdinalIgnoreCase)
-            || host.EndsWith(".internal", StringComparison.OrdinalIgnoreCase)
-            || host.EndsWith(".local", StringComparison.OrdinalIgnoreCase))
+        if (MatchesDeniedHost(host))
         {
             return new HostFetchBlocked("address_not_allowed", Explain("address_not_allowed"));
         }
 
         return null;
     }
+
+    private bool MatchesDeniedHost(string host)
+    {
+        if (host.EndsWith(".localhost", StringComparison.OrdinalIgnoreCase)
+            || host.EndsWith(".internal", StringComparison.OrdinalIgnoreCase)
+            || host.EndsWith(".local", StringComparison.OrdinalIgnoreCase))
+        {
+            return true;
+        }
+
+        foreach (var denied in BuiltInDeniedHosts)
+        {
+            if (IsHostOrSubdomain(host, denied))
+            {
+                return true;
+            }
+        }
+
+        foreach (var denied in policy.DeniedHosts)
+        {
+            if (IsHostOrSubdomain(host, denied))
+            {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    private static bool IsHostOrSubdomain(string host, string domain) =>
+        host.Equals(domain, StringComparison.OrdinalIgnoreCase)
+        || host.EndsWith("." + domain, StringComparison.OrdinalIgnoreCase);
 
     private bool TestEndpoint(Uri url) =>
         policy.TestEndpoints.Count > 0
@@ -220,13 +281,19 @@ public sealed class GuardedFetch : IDisposable
     private async ValueTask<Stream> ConnectAsync(SocketsHttpConnectionContext context, CancellationToken ct)
     {
         var endpoint = context.DnsEndPoint;
+        var normalized = endpoint.Host.TrimEnd('.').ToLowerInvariant();
         var literal = IPAddress.TryParse(endpoint.Host.Trim('[', ']'), out var parsed) ? parsed : null;
         IPAddress[] addresses;
         if (literal is not null)
         {
             addresses = [literal];
         }
-        else if (policy.TestHosts.TryGetValue(endpoint.Host.TrimEnd('.').ToLowerInvariant(), out var mapped))
+        else if (policy.TestHostSequences.TryGetValue(normalized, out var sequence) && sequence.Count > 0)
+        {
+            var index = sequenceCursor.AddOrUpdate(normalized, 0, static (_, current) => current + 1);
+            addresses = [sequence[Math.Min(index, sequence.Count - 1)]];
+        }
+        else if (policy.TestHosts.TryGetValue(normalized, out var mapped))
         {
             addresses = [mapped];
         }
@@ -298,22 +365,24 @@ public sealed class GuardedFetch : IDisposable
         return message;
     }
 
-    private async ValueTask<HostFetchOutcome> ReadAsync(HttpResponseMessage response, Uri url, bool redirected, CancellationToken ct)
+    private static async ValueTask<HostFetchOutcome> ReadAsync(HttpResponseMessage response, Uri url, bool redirected, long maxResponseBytes, long priorBytes, CancellationToken ct)
     {
-        if (response.Content.Headers.ContentLength > policy.MaxResponseBytes)
+        if (response.Content.Headers.ContentLength > maxResponseBytes)
         {
-            return new HostFetchBlocked("response_too_large", $"the response is larger than {policy.MaxResponseBytes} bytes");
+            return new HostFetchBlocked("response_too_large", $"the response is larger than {maxResponseBytes} bytes", priorBytes);
         }
 
         await using var stream = await response.Content.ReadAsStreamAsync(ct).ConfigureAwait(false);
         using var buffer = new MemoryStream();
         var chunk = new byte[16 * 1024];
+        var transferred = priorBytes;
         int read;
         while ((read = await stream.ReadAsync(chunk, ct).ConfigureAwait(false)) > 0)
         {
-            if (buffer.Length + read > policy.MaxResponseBytes)
+            transferred += read;
+            if (buffer.Length + read > maxResponseBytes)
             {
-                return new HostFetchBlocked("response_too_large", $"the response is larger than {policy.MaxResponseBytes} bytes");
+                return new HostFetchBlocked("response_too_large", $"the response is larger than {maxResponseBytes} bytes", transferred);
             }
 
             buffer.Write(chunk, 0, read);
@@ -322,7 +391,7 @@ public sealed class GuardedFetch : IDisposable
         var headers = new List<KeyValuePair<string, string>>();
         Collect(headers, response.Headers);
         Collect(headers, response.Content.Headers);
-        return new HostFetchResponse((int)response.StatusCode, response.ReasonPhrase ?? string.Empty, headers, buffer.ToArray(), url.AbsoluteUri, redirected);
+        return new HostFetchResponse((int)response.StatusCode, response.ReasonPhrase ?? string.Empty, headers, buffer.ToArray(), url.AbsoluteUri, redirected, transferred);
     }
 
     private static void Collect(List<KeyValuePair<string, string>> target, HttpHeaders source)

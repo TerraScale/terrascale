@@ -52,67 +52,82 @@ public sealed partial class FunctionHost
         {
             new("X-TerraScale-Function", $"{context.Function.Name}; invocation={context.InvocationId}"),
         };
-        switch (await services.Egress.CheckAsync(context.ProjectId, context.Plan, body.Length, cancellationToken))
+        var reserved = await services.Egress.ReserveAsync(context.ProjectId, context.Plan, body.Length, services.Fetch.Policy.MaxResponseBytes, cancellationToken);
+        if (reserved is not EgressReservation reservation)
         {
-            case EgressExhausted exhausted:
-                return Blocked("plan_limit_exceeded", exhausted.Message);
-            case StoreFailed:
-                return HostAnswers.Unavailable("Fetch egress could not be checked right now; try again shortly.");
-            case EgressAllowed:
-                break;
+            return reserved switch
+            {
+                EgressExhausted exhausted => Blocked("plan_limit_exceeded", exhausted.Message),
+                StoreFailed => HostAnswers.Unavailable("Fetch egress could not be checked right now; try again shortly."),
+                EgressReservation => HostAnswers.Unavailable("Fetch egress could not be checked right now; try again shortly."),
+            };
         }
 
-        await context.FetchSlots.WaitAsync(cancellationToken);
-        HostFetchOutcome outcome;
-        try
+        using (reservation)
         {
-            outcome = await services.Fetch.SendAsync(
-                new HostFetchRequest(method, url, headers, body, timeout, context.Environment.AllowInsecureHttp, added, redirect),
-                cancellationToken);
-        }
-        finally
-        {
-            context.FetchSlots.Release();
-        }
+            await context.FetchSlots.WaitAsync(cancellationToken);
+            HostFetchOutcome outcome;
+            try
+            {
+                outcome = await services.Fetch.SendAsync(
+                    new HostFetchRequest(method, url, headers, body, timeout, context.Environment.AllowInsecureHttp, added, redirect, reservation.AllowedResponseBytes, reservation.ReservedBytes),
+                    cancellationToken);
+            }
+            finally
+            {
+                context.FetchSlots.Release();
+            }
 
-        switch (outcome)
-        {
-            case HostFetchResponse response:
-                context.Egress(body.Length + response.Body.Length);
-                context.EgressBilled(services.Egress.Record(context.ProjectId, context.Plan, body.Length + response.Body.Length));
-                return HostAnswers.Write(writer =>
-                {
-                    writer.WriteString("kind", "response");
-                    writer.WriteNumber("status", response.Status);
-                    writer.WriteString("statusText", response.StatusText);
-                    writer.WriteStartArray("headers");
-                    foreach (var (name, value) in response.Headers)
+            var bytes = outcome switch
+            {
+                HostFetchResponse response => response.BytesTransferred,
+                HostFetchBlocked blocked => blocked.BytesTransferred,
+                HostFetchTimedOut timedOut => timedOut.BytesTransferred,
+                HostFetchFailed failed => failed.BytesTransferred,
+            };
+            if (bytes > 0)
+            {
+                context.Egress(bytes);
+                context.EgressBilled(reservation.Complete(bytes));
+            }
+
+            switch (outcome)
+            {
+                case HostFetchResponse response:
+                    return HostAnswers.Write(writer =>
                     {
-                        writer.WriteStartArray();
-                        writer.WriteStringValue(name);
-                        writer.WriteStringValue(value);
-                        writer.WriteEndArray();
-                    }
+                        writer.WriteString("kind", "response");
+                        writer.WriteNumber("status", response.Status);
+                        writer.WriteString("statusText", response.StatusText);
+                        writer.WriteStartArray("headers");
+                        foreach (var (name, value) in response.Headers)
+                        {
+                            writer.WriteStartArray();
+                            writer.WriteStringValue(name);
+                            writer.WriteStringValue(value);
+                            writer.WriteEndArray();
+                        }
 
-                    writer.WriteEndArray();
-                    writer.WriteString("body", Convert.ToBase64String(response.Body.Span));
-                    writer.WriteString("url", response.Url);
-                    writer.WriteBoolean("redirected", response.Redirected);
-                });
-            case HostFetchBlocked blocked:
-                return Blocked(blocked.Code, blocked.Message);
-            case HostFetchTimedOut timedOut:
-                return HostAnswers.Write(writer =>
-                {
-                    writer.WriteString("kind", "timed_out");
-                    writer.WriteString("message", $"The fetch did not finish within {timedOut.After.TotalSeconds:0} s.");
-                });
-            case HostFetchFailed failed:
-                return HostAnswers.Write(writer =>
-                {
-                    writer.WriteString("kind", "failed");
-                    writer.WriteString("message", failed.Message);
-                });
+                        writer.WriteEndArray();
+                        writer.WriteString("body", Convert.ToBase64String(response.Body.Span));
+                        writer.WriteString("url", response.Url);
+                        writer.WriteBoolean("redirected", response.Redirected);
+                    });
+                case HostFetchBlocked blocked:
+                    return Blocked(blocked.Code, blocked.Message);
+                case HostFetchTimedOut timedOut:
+                    return HostAnswers.Write(writer =>
+                    {
+                        writer.WriteString("kind", "timed_out");
+                        writer.WriteString("message", $"The fetch did not finish within {timedOut.After.TotalSeconds:0} s.");
+                    });
+                case HostFetchFailed failed:
+                    return HostAnswers.Write(writer =>
+                    {
+                        writer.WriteString("kind", "failed");
+                        writer.WriteString("message", failed.Message);
+                    });
+            }
         }
 
         return HostAnswers.Write(writer => writer.WriteString("kind", "failed"));
