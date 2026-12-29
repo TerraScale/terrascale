@@ -81,6 +81,13 @@ export function loads(seed: Seed): NamedLoad[] {
       group: "search", name: "search_vector_filtered", concurrency: 2, warmup: 10, operations: 40, ...read,
       request: (i) => send("POST", `${base}/embeddings/vector-search`, { field: "embedding", vector: vectors[i % vectors.length], where: { kind: i % 4 }, limit: 10 }),
     },
+    ...[false, true].map((filtered): NamedLoad => ({
+      group: "search", name: filtered ? "search_vector_repeated_filtered" : "search_vector_repeated",
+      concurrency: 2, warmup: 24, operations: 80, ...read,
+      request: (i) => send("POST", `${base}/embeddings/vector-search`, {
+        field: "embedding", vector: vectors[120 + i % 8], where: filtered ? { kind: i % 4 } : undefined, limit: 10,
+      }),
+    })),
     {
       group: "search", name: "search_vector_before_vectors", concurrency: 2, warmup: 10, operations: 40, ...read,
       request: (i) => send("POST", `${base}/articles/vector-search`, { field: "embedding", vector: vectors[i % vectors.length], limit: 10 }),

@@ -11,23 +11,19 @@ internal readonly struct DirectJsonReadRequestOutcome<TRequest> : IDisposable
     where TRequest : class
 {
     private readonly PooledUtf8Body _rawBody;
-    private readonly bool _hasRawBody;
-    private readonly bool _isEmptyObject;
 
     private DirectJsonReadRequestOutcome(
         ReadCacheEntry? cacheHit,
         IResult? error,
         TRequest? request,
         PooledUtf8Body rawBody,
-        bool hasRawBody,
-        bool isEmptyObject)
+        RawReadCacheKey? admission)
     {
         CacheHit = cacheHit;
         Error = error;
         Request = request;
         _rawBody = rawBody;
-        _hasRawBody = hasRawBody;
-        _isEmptyObject = isEmptyObject;
+        Admission = admission;
     }
 
     public ReadCacheEntry? CacheHit { get; }
@@ -36,30 +32,20 @@ internal readonly struct DirectJsonReadRequestOutcome<TRequest> : IDisposable
 
     public TRequest? Request { get; }
 
-    public bool HasCacheableRawUtf8 => _isEmptyObject || _hasRawBody;
+    public RawReadCacheKey? Admission { get; }
 
-    public ReadOnlySpan<byte> RawUtf8Span => _isEmptyObject
-        ? "{}"u8
-        : _hasRawBody
-            ? _rawBody.Span
-            : [];
+    public ReadOnlySpan<byte> RawUtf8Span => _rawBody.Span.IsEmpty ? "{}"u8 : _rawBody.Span;
 
     public static DirectJsonReadRequestOutcome<TRequest> Hit(ReadCacheEntry entry) =>
-        new(entry, null, null, default, false, false);
+        new(entry, null, null, default, null);
 
     public static DirectJsonReadRequestOutcome<TRequest> Fail(IResult error) =>
-        new(null, error, null, default, false, false);
+        new(null, error, null, default, null);
 
-    public static DirectJsonReadRequestOutcome<TRequest> Parsed(TRequest request, PooledUtf8Body rawBody, bool hasRawBody, bool isEmptyObject = false) =>
-        new(null, null, request, rawBody, hasRawBody, isEmptyObject);
+    public static DirectJsonReadRequestOutcome<TRequest> Parsed(TRequest request, RawReadCacheKey? admission, PooledUtf8Body rawBody = default) =>
+        new(null, null, request, rawBody, admission);
 
-    public void Dispose()
-    {
-        if (_hasRawBody)
-        {
-            _rawBody.Dispose();
-        }
-    }
+    public void Dispose() => _rawBody.Dispose();
 }
 
 internal static class DirectJsonReadRequest
@@ -151,7 +137,8 @@ internal static class DirectJsonReadRequest
                     RequestAuth.ErrorResult(StatusCodes.Status400BadRequest, "validation_error", "The JSON request body is invalid."));
             }
 
-            if (canCache && readCache.TryGetRaw(kind, dbKey, collection, span, writeEpoch, out var hit))
+            RawReadCacheKey? admission = null;
+            if (canCache && readCache.LookupRaw(kind, dbKey, collection, span, writeEpoch, out admission) is { } hit)
             {
                 return DirectJsonReadRequestOutcome<TRequest>.Hit(hit);
             }
@@ -163,16 +150,14 @@ internal static class DirectJsonReadRequest
             }
 
             PooledUtf8Body rawCopy = default;
-            var hasRawCopy = false;
-            if (canCache && span.Length <= ReadResponseCache.MaxRawRequestBytes)
+            if (admission.HasValue)
             {
                 var rented = ArrayPool<byte>.Shared.Rent(span.Length);
                 span.CopyTo(rented);
                 rawCopy = new PooledUtf8Body(rented, 0, span.Length);
-                hasRawCopy = true;
             }
 
-            return DirectJsonReadRequestOutcome<TRequest>.Parsed(parsed, rawCopy, hasRawCopy);
+            return DirectJsonReadRequestOutcome<TRequest>.Parsed(parsed, admission, rawCopy);
         }
         finally
         {
@@ -234,7 +219,8 @@ internal static class DirectJsonReadRequest
         try
         {
             var span = body.Span;
-            if (canCache && readCache.TryGetRaw(kind, dbKey, collection, span, writeEpoch, out var hit))
+            RawReadCacheKey? admission = null;
+            if (canCache && readCache.LookupRaw(kind, dbKey, collection, span, writeEpoch, out admission) is { } hit)
             {
                 return DirectJsonReadRequestOutcome<TRequest>.Hit(hit);
             }
@@ -245,13 +231,13 @@ internal static class DirectJsonReadRequest
                 return DirectJsonReadRequestOutcome<TRequest>.Fail(error!);
             }
 
-            if (canCache && span.Length <= ReadResponseCache.MaxRawRequestBytes)
+            if (admission.HasValue)
             {
                 handedOff = true;
-                return DirectJsonReadRequestOutcome<TRequest>.Parsed(parsed, body, hasRawBody: true);
+                return DirectJsonReadRequestOutcome<TRequest>.Parsed(parsed, admission, body);
             }
 
-            return DirectJsonReadRequestOutcome<TRequest>.Parsed(parsed, default, hasRawBody: false);
+            return DirectJsonReadRequestOutcome<TRequest>.Parsed(parsed, null);
         }
         finally
         {
@@ -271,7 +257,8 @@ internal static class DirectJsonReadRequest
         long writeEpoch)
         where TRequest : class
     {
-        if (canCache && readCache.TryGetRaw(kind, dbKey, collection, "{}"u8, writeEpoch, out var hit))
+        RawReadCacheKey? admission = null;
+        if (canCache && readCache.LookupRaw(kind, dbKey, collection, "{}"u8, writeEpoch, out admission) is { } hit)
         {
             return DirectJsonReadRequestOutcome<TRequest>.Hit(hit);
         }
@@ -282,7 +269,7 @@ internal static class DirectJsonReadRequest
             return DirectJsonReadRequestOutcome<TRequest>.Fail(error!);
         }
 
-        return DirectJsonReadRequestOutcome<TRequest>.Parsed(parsed, default, hasRawBody: false, isEmptyObject: canCache);
+        return DirectJsonReadRequestOutcome<TRequest>.Parsed(parsed, admission);
     }
 
     private static TRequest? Deserialize<TRequest>(ReadOnlySpan<byte> utf8, out IResult? error)

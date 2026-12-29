@@ -16,7 +16,7 @@ import {
   type RequestPath,
   type Transport,
 } from './http.js';
-import { areBatchSimpleTokens, canGetSingle, joined, requestOptionsWithSignal, singleBatch } from './read-batch.js';
+import { areBatchSimpleTokens, batchRequestOptions, canGetSingle, joined, singleBatch } from './read-batch.js';
 import type { ReadCacheEntryMeta } from './read-cache.js';
 import { LiveSession, type LiveQueryArg, type LiveSessionOptions } from './live/session.js';
 import type { LiveCacheDatabase } from './live/cache.js';
@@ -352,7 +352,7 @@ export class CollectionHandle<TShape extends CollectionShape = CollectionShape> 
       areBatchSimpleTokens(options?.include) &&
       areBatchSimpleTokens(options?.select)
     ) {
-      const cacheMode = options?.cache ?? 'default';
+      const settings = batchRequestOptions(options);
       const bookmarkRaw = transport.activeBookmarkFor(docPath);
       const includeList = options?.include === undefined || options.include.length === 0 ? undefined : [...options.include];
       const selectList = options?.select === undefined || options.select.length === 0 ? undefined : [...options.select];
@@ -365,9 +365,9 @@ export class CollectionHandle<TShape extends CollectionShape = CollectionShape> 
         select: selectList,
         includeKey: include ?? '',
         selectKey: select ?? '',
-        timeoutMs: options?.timeoutMs,
-        maxAttempts: options?.maxAttempts,
-        cacheMode,
+        timeoutMs: settings?.timeoutMs,
+        maxAttempts: settings?.maxAttempts,
+        cacheMode: settings?.cache ?? 'default',
         signal: options?.signal,
         bookmarkRaw,
         routeKey: transport.hasReadCache ? appendQuery(docPath, query) : docPath,
@@ -376,10 +376,10 @@ export class CollectionHandle<TShape extends CollectionShape = CollectionShape> 
             method: 'GET',
             path: docPath,
             query,
-            options: requestOptionsWithSignal(options, signal),
+            options: signal === undefined ? settings : { ...settings, signal },
             batchInternal: true,
           }),
-        executeMany: (ids, signal) => this.#runBatchedGetMany(ids, options, signal, include, select),
+        executeMany: (ids, signal) => this.#runBatchedGetMany(ids, signal === undefined ? settings : { ...settings, signal }, includeList, selectList),
       });
     }
     return transport.json<StoredDocument<TShape['data']>>({
@@ -403,6 +403,9 @@ export class CollectionHandle<TShape extends CollectionShape = CollectionShape> 
     if (keys.length === 1 && keys[0] !== undefined && canGetSingle(keys[0], options)) {
       return singleBatch(await this.get(keys[0], options), requested.length);
     }
+    const decompose = this.#ctx.transport.hasReadCache && areBatchSimpleTokens(options?.include) && areBatchSimpleTokens(options?.select);
+    const include = decompose ? joined(options?.include) : undefined;
+    const select = decompose ? joined(options?.select) : undefined;
     let cacheMeta: ReadCacheEntryMeta | null = null;
     const result = await this.#runQueryInternal({
       where: { op: 'In', field: 'id', value: keys },
@@ -410,13 +413,11 @@ export class CollectionHandle<TShape extends CollectionShape = CollectionShape> 
       includeTotal: false,
       ...(options?.include?.length ? { include: options.include.map(toIncludeSpec) } : {}),
       ...(options?.select?.length ? { select: [...options.select] } : {}),
-    }, options, false, this.#ctx.transport.hasReadCache ? (meta) => { cacheMeta = meta; } : undefined);
+    }, options, false, decompose ? (meta) => { cacheMeta = meta; } : undefined);
     if (!result.ok) return result;
     const byId = new Map<string, StoredDocument<TShape['data']>>();
     for (const item of result.data.items) byId.set(item.id, item);
     if (cacheMeta !== null) {
-      const include = options === undefined ? undefined : joined(options.include);
-      const select = options === undefined ? undefined : joined(options.select);
       await this.#decomposeCachedDocs(result.data.items, include, select, cacheMeta);
     }
     return ok(requested.map(id => byId.get(id) ?? null));
@@ -640,10 +641,9 @@ export class CollectionHandle<TShape extends CollectionShape = CollectionShape> 
   }
   async #runBatchedGetMany(
     ids: readonly string[],
-    options: GetDocumentOptions<TShape['relation'], TShape['field']> | undefined,
-    signal: AbortSignal | undefined,
-    include: string | undefined,
-    select: string | undefined,
+    options: RequestOptions | undefined,
+    includeList: readonly string[] | undefined,
+    selectList: readonly string[] | undefined,
   ): Promise<{ readonly result: SdkResult<QueryResponse<unknown>>; readonly onMissingId?: ((id: string) => void) | undefined }> {
     const transport = this.#ctx.transport;
     let cacheMeta: ReadCacheEntryMeta | null = null;
@@ -652,13 +652,15 @@ export class CollectionHandle<TShape extends CollectionShape = CollectionShape> 
         where: { op: 'In', field: 'id', value: [...ids] },
         limit: ids.length,
         includeTotal: false,
-        ...(options?.include?.length ? { include: options.include.map(toIncludeSpec) } : {}),
-        ...(options?.select?.length ? { select: [...options.select] } : {}),
+        ...(includeList ? { include: includeList.map(toIncludeSpec) } : {}),
+        ...(selectList ? { select: selectList } : {}),
       },
-      requestOptionsWithSignal(options, signal),
+      options,
       true,
       transport.hasReadCache ? (meta) => { cacheMeta = meta; } : undefined,
     );
+    const include = joined(includeList);
+    const select = joined(selectList);
     if (result.ok && cacheMeta !== null) {
       await this.#decomposeCachedDocs(result.data.items, include, select, cacheMeta);
     }

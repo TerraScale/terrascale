@@ -28,47 +28,22 @@ export function areBatchSimpleTokens(values: readonly string[] | undefined): boo
     return true;
   }
   for (const value of values) {
-    if (value.length === 0 || value.trim() !== value || value.includes(',')) {
+    if (typeof value !== 'string' || value.length === 0 || value.trim() !== value || value.includes(',') || value.includes('\0')) {
       return false;
     }
   }
   return true;
 }
 
-export function requestOptionsWithSignal(
-  options: RequestOptions | undefined,
-  signal: AbortSignal | undefined,
-): RequestOptions | undefined {
-  if (options === undefined && signal === undefined) {
-    return undefined;
-  }
-  const result: {
-    signal?: AbortSignal;
-    timeoutMs?: number | null;
-    progressTimeoutMs?: number | null;
-    maxAttempts?: number;
-    headers?: HeadersInit;
-    cache?: NonNullable<RequestOptions['cache']>;
-  } = {};
-  if (signal !== undefined) {
-    result.signal = signal;
-  }
-  if (options?.timeoutMs !== undefined) {
-    result.timeoutMs = options.timeoutMs;
-  }
-  if (options?.progressTimeoutMs !== undefined) {
-    result.progressTimeoutMs = options.progressTimeoutMs;
-  }
-  if (options?.maxAttempts !== undefined) {
-    result.maxAttempts = options.maxAttempts;
-  }
-  if (options?.headers !== undefined) {
-    result.headers = options.headers;
-  }
-  if (options?.cache !== undefined) {
-    result.cache = options.cache;
-  }
-  return Object.keys(result).length === 0 ? undefined : result;
+export function batchRequestOptions(options: RequestOptions | undefined): RequestOptions | undefined {
+  if (options === undefined) return undefined;
+  const { timeoutMs, maxAttempts, cache } = options;
+  if (timeoutMs === undefined && maxAttempts === undefined && cache === undefined) return undefined;
+  return {
+    ...(timeoutMs === undefined ? {} : { timeoutMs }),
+    ...(maxAttempts === undefined ? {} : { maxAttempts }),
+    ...(cache === undefined ? {} : { cache }),
+  };
 }
 
 export interface ReadBatchingOptions {

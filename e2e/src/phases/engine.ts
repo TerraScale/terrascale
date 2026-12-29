@@ -151,9 +151,9 @@ export async function enginePhase(ctx: Context, step: Step): Promise<void> {
   await step("exact cosine vector search ranks, filters, skips invalid vectors and enforces read scope", async () => {
     expectJson(await post("/collections", { name: "vectors", mode: "Schemaless" }), 201, "POST vectors");
     const documents = [
-      { id: "v1", kind: "a", emb: [1, 0, 0] },
+      { id: "v1", kind: "a", code: "1", emb: [1, 0, 0] },
       { id: "v2", kind: "a", emb: [0.6, 0.8, 0] },
-      { id: "v3", kind: "b", emb: [3, 0, 0] },
+      { id: "v3", kind: "b", tag: "a", code: 1, emb: [3, 0, 0] },
       { id: "v4", kind: "a", emb: [-1, 0, 0] },
       { id: "v5", kind: "a", emb: [0, 0, 0] },
       { id: "v6", kind: "a", emb: [1, 0] },
@@ -172,6 +172,17 @@ export async function enginePhase(ctx: Context, step: Step): Promise<void> {
     equal(ranked(all, "vector search"), [["v1", 1], ["v3", 1], ["v2", 0.6], ["v4", -1]], "cosine order, id tie-break and skipped invalid vectors");
     const filtered = expectJson(await post("/collections/vectors/vector-search", { field: "emb", vector: [1, 1, 0], where: { kind: "a" }, limit: 2 }), 200, "filtered vector search");
     equal(ranked(filtered, "filtered vector search"), [["v2", 0.989949], ["v1", 0.707107]], "where filter and limit");
+    const firstMatch = async (where: JsonObject, vector: number[]) => {
+      const response = await post("/collections/vectors/vector-search", { field: "emb", vector, where, limit: 1 });
+      return ranked(expectJson(response, 200, "filtered nearest"), "filtered nearest")[0]?.[0];
+    };
+    equal(await firstMatch({ kind: "a" }, [-1, 0, 0]), "v4", "same filter, new direction");
+    equal(await firstMatch({ kind: "a" }, [0, 1, 0]), "v2", "rerank the entire matching set");
+    equal(await firstMatch({ kind: "a" }, [1, 0]), "v6", "same filter, new dimensions");
+    equal(await firstMatch({ tag: "a" }, [1, 0, 0]), "v3", "different filter field");
+    equal(await firstMatch({ code: "1" }, [1, 0, 0]), "v1", "text filter");
+    equal(await firstMatch({ code: "1" }, [2, 0, 0]), "v1", "repeated text filter");
+    equal(await firstMatch({ code: 1 }, [1, 0, 0]), "v3", "numeric filter stays separate");
     const invalid: [JsonObject, string][] = [
       [{ field: "emb", vector: [] }, "empty vector"],
       [{ field: "emb", vector: [0, 0, 0] }, "zero vector"],
@@ -190,11 +201,24 @@ export async function enginePhase(ctx: Context, step: Step): Promise<void> {
     const session = await ctx.ensureSession();
     const readKey = str(expectJson(await http.post(`/projects/${project.id}/keys`, { name: "vector-read", scopes: ["read"] }, { token: session.token }), 201, "read key")["secret"], "read key secret");
     const dbName = base.split("/").at(-1) ?? "";
-    const short = expectJson(await http.post(`/databases/${dbName}/collections/vectors/vector-search`, { field: "emb", vector: [0, 1, 0], limit: 1 }, { token: readKey }), 200, "read key short route");
+    const nearest = { field: "emb", vector: [0, 1, 0], limit: 1 };
+    const vectorUrl = `${base}/collections/vectors/vector-search`;
+    const short = expectJson(await http.post(`/databases/${dbName}/collections/vectors/vector-search`, nearest, { token: readKey }), 200, "read key short route");
     equal(ranked(short, "short route"), [["v2", 0.8]], "read-scoped short route");
+    const optedIn = await http.post(vectorUrl, nearest, { token, headers: { "x-terrascale-read-cache": "private" } });
+    equal(expectJson(optedIn, 200, "repeat vector search"), short, "vector result agrees across routes");
+    equal(optedIn.headers.get("cache-control"), "private, max-age=30, must-revalidate", "private vector search");
+    const repeated = await http.post(vectorUrl, nearest, { token: readKey });
+    equal(expectJson(repeated, 200, "cached vector search"), short, "same result on repeat");
+    equal(repeated.headers.get("cache-control"), "no-store", "vector cache policy belongs to the caller");
     const foreign = await ctx.createApiKey(b.id);
-    const denied = await http.post(`${base}/collections/vectors/vector-search`, { field: "emb", vector: [1, 0, 0] }, { token: foreign.secret });
+    const denied = await http.post(vectorUrl, nearest, { token: foreign.secret });
     ok(denied.status === 403 || denied.status === 404, `foreign project key must not read vectors (got ${denied.status})`);
+    expectJson(await http.send("PATCH", `${base}/collections/vectors/documents/v1`, { token, json: { emb: [0, 1, 0], kind: "b" } }), 200, "change nearest vector");
+    const updated = expectJson(await http.post(vectorUrl, nearest, { token: readKey }), 200, "vector search after write");
+    equal(ranked(updated, "updated"), [["v1", 1]], "a cached result cannot survive a vector update");
+    equal(await firstMatch({ kind: "a" }, [1, 0, 0]), "v2", "updated document left the matching set");
+    equal(await firstMatch({ kind: "b" }, [0, 1, 0]), "v1", "updated document joined a different matching set");
   });
 
   await step("ACID transaction commits atomically and rolls back on FK failure", async () => {

@@ -658,7 +658,7 @@ async function runReplication(root: string, nodes: ClusterNode[], step: Step): P
     equal(obj(expectJson(readRes, 200, "read via fra-1")["data"], "br_1.data")["country"], "BR", "proxied read returns document data");
     equal(readRes.headers.get(regionsHeader), "gru", "proxied read carries X-TerraScale-Regions: gru");
     ok((readRes.headers.get("cache-control") ?? "").includes("no-store"), "proxied wrong-region read sets no-store");
-    await checkProxiedRead(h2, projectId, `${gruOnlyBase}/collections/records/documents/br_1`);
+    await checkProxiedRead(h2, projectId, `${gruOnlyBase}/collections/records`, token);
 
     const detailsRes = await h2.get(gruOnlyBase, { token });
     equal(expectJson(detailsRes, 200, "GET via fra-1")["regions"], ["gru"], "GET database exposes regions");

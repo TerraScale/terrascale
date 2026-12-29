@@ -54,6 +54,11 @@ internal sealed class VectorRow(string id, RowStamp stamp, long sequence, bool i
 
 internal sealed record VectorSnapshot(long WriteEpoch, VectorRow[] Rows);
 
+internal readonly record struct VectorFilterKey(string Sql, object Value)
+{
+    public long Weight(int count) => 192L + (2L * (Sql.Length + ((Value as string)?.Length ?? 0))) + (count * IntPtr.Size);
+}
+
 internal readonly record struct VectorSource(DbLeaseSlot Slot, int SchemaVersion, long RestoreEpoch)
 {
     public static VectorSource Of(DbLeaseSlot slot) => new(slot, slot.SchemaVersion, slot.RestoreEpoch);
@@ -64,6 +69,8 @@ internal readonly record struct VectorSource(DbLeaseSlot Slot, int SchemaVersion
 internal sealed class VectorFieldCache(VectorCache owner, VectorCacheKey key, VectorSource source, CompiledCollection compiled)
 {
     public const long FixedBytes = 4096;
+    public const int MaxFilteredRows = 4096;
+    private const int MaxFilters = 8;
 
     private readonly Lock _gate = new();
     private readonly ConcurrentDictionary<string, VectorRow> _rows = new(concurrencyLevel: 1, capacity: 0, Utf8KeyComparer.Instance);
@@ -73,6 +80,10 @@ internal sealed class VectorFieldCache(VectorCache owner, VectorCacheKey key, Ve
     private bool _retired;
     private bool _holdsArrays;
     private VectorSnapshot? _snapshot;
+    private List<(VectorFilterKey Filter, VectorSnapshot Snapshot)>? _filtered;
+    private int[]? _recentFilters;
+    private int _nextFilter;
+    private long _filteredBytes;
     private long _lastUsed;
 
     public VectorCacheKey Key { get; } = key;
@@ -98,6 +109,86 @@ internal sealed class VectorFieldCache(VectorCache owner, VectorCacheKey key, Ve
 
     public VectorSnapshot? SnapshotAt(long writeEpoch) =>
         Volatile.Read(ref _snapshot) is { } snapshot && snapshot.WriteEpoch == writeEpoch ? snapshot : null;
+
+    public VectorSnapshot? FilteredSnapshotAt(VectorFilterKey filter, long writeEpoch, out bool capture)
+    {
+        capture = false;
+        lock (_gate)
+        {
+            if (_retired || Source.Slot.WriteEpoch != writeEpoch || !IsCurrent) { return null; }
+            if (_filtered is { Count: > 0 } entries)
+            {
+                if (entries[0].Snapshot.WriteEpoch != writeEpoch) { ClearFilteredLocked(); }
+                for (var i = entries.Count - 1; i >= 0; i--)
+                {
+                    var entry = entries[i];
+                    if (entry.Filter != filter) { continue; }
+                    if (i != entries.Count - 1)
+                    {
+                        entries.RemoveAt(i);
+                        entries.Add(entry);
+                    }
+
+                    return entry.Snapshot;
+                }
+            }
+
+            var recent = _recentFilters ??= new int[MaxFilters * 2];
+            var hash = filter.GetHashCode() | 1;
+            capture = recent.AsSpan().Contains(hash);
+            recent[_nextFilter] = hash;
+            _nextFilter = (_nextFilter + 1) % recent.Length;
+            return null;
+        }
+    }
+
+    public void PublishFiltered(VectorFilterKey filter, long sequence, VectorSnapshot snapshot)
+    {
+        var weight = filter.Weight(snapshot.Rows.Length);
+        if (!owner.TryReserve(this, weight)) { return; }
+        lock (_gate)
+        {
+            if (_retired || _sequence != sequence || Source.Slot.WriteEpoch != snapshot.WriteEpoch || !IsCurrent)
+            {
+                owner.Release(weight);
+                return;
+            }
+
+            foreach (var row in snapshot.Rows)
+            {
+                if (!_rows.TryGetValue(row.Id, out var current) || !ReferenceEquals(current, row))
+                {
+                    owner.Release(weight);
+                    return;
+                }
+            }
+
+            var entries = _filtered ??= new(MaxFilters);
+            if (entries.Count > 0 && entries[0].Snapshot.WriteEpoch != snapshot.WriteEpoch) { ClearFilteredLocked(); }
+            foreach (var entry in entries)
+            {
+                if (entry.Filter == filter)
+                {
+                    owner.Release(weight);
+                    return;
+                }
+            }
+
+            if (entries.Count == MaxFilters)
+            {
+                var oldest = entries[0];
+                entries.RemoveAt(0);
+                var removed = oldest.Filter.Weight(oldest.Snapshot.Rows.Length);
+                _filteredBytes -= removed;
+                _bytes -= removed;
+                owner.Release(removed);
+            }
+
+            entries.Add((filter, snapshot));
+            _filteredBytes += weight;
+            _bytes += weight;
+        }
+    }
 
     public void Publish(VectorSnapshot snapshot)
     {
@@ -161,6 +252,7 @@ internal sealed class VectorFieldCache(VectorCache owner, VectorCacheKey key, Ve
             }
 
             Volatile.Write(ref _snapshot, null);
+            ClearFilteredLocked();
             _sequence = sequence;
         }
     }
@@ -209,15 +301,26 @@ internal sealed class VectorFieldCache(VectorCache owner, VectorCacheKey key, Ve
     {
         _rows.Clear();
         Volatile.Write(ref _snapshot, null);
+        ClearFilteredLocked();
         Volatile.Write(ref _holdsArrays, false);
         owner.Release(_bytes);
         _bytes = 0;
+    }
+
+    private void ClearFilteredLocked()
+    {
+        if (_filteredBytes == 0) { return; }
+        _filtered!.Clear();
+        _bytes -= _filteredBytes;
+        owner.Release(_filteredBytes);
+        _filteredBytes = 0;
     }
 
     private void RemoveLocked(string id)
     {
         if (_rows.TryRemove(id, out var removed))
         {
+            ClearFilteredLocked();
             _bytes -= removed.Weight;
             owner.Release(removed.Weight);
         }

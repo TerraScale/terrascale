@@ -6,7 +6,11 @@ namespace TerraScale.Server.Infrastructure;
 
 internal static class BufferedJsonResponse
 {
+    private const int SmallGzipBytes = 8192;
     private static readonly ZLibCompressionOptions GzipOptions = new() { CompressionLevel = 2 };
+
+    [ThreadStatic]
+    private static MemoryStream? spareGzipBuffer;
 
     internal static void NotModified(HttpResponse response, int length)
     {
@@ -44,20 +48,46 @@ internal static class BufferedJsonResponse
             return WriteBrotliAsync(context, payload, entry);
         }
 
-        if (kind == ThresholdCompressionKind.Gzip && entry is not null && Volatile.Read(ref entry.Accessed) != 0 && entry.Owner is { } owner)
+        if (kind == ThresholdCompressionKind.Gzip
+            && (payload.Length <= SmallGzipBytes || (entry is not null && Volatile.Read(ref entry.Accessed) != 0 && entry.Owner is not null)))
         {
-            using var stream = new MemoryStream(Math.Min(8192, payload.Length));
+            return WriteGzipAsync(context, payload, entry);
+        }
+
+        return StreamAsync(context, payload, kind);
+    }
+
+    private static async Task WriteGzipAsync(HttpContext context, ReadOnlyMemory<byte> payload, ReadCacheEntry? entry)
+    {
+        var stream = spareGzipBuffer ?? new MemoryStream(Math.Min(SmallGzipBytes, payload.Length));
+        spareGzipBuffer = null;
+        try
+        {
             using (var compressor = new GZipStream(stream, GzipOptions, leaveOpen: true))
             {
                 compressor.Write(payload.Span);
             }
 
             var encoded = stream.GetBuffer().AsMemory(0, (int)stream.Length);
-            owner.RememberEncoding(entry, kind, encoded.Span);
-            return WriteBodyAsync(context, encoded);
-        }
+            if (entry is not null && Volatile.Read(ref entry.Accessed) != 0)
+            {
+                entry.Owner?.RememberEncoding(entry, ThresholdCompressionKind.Gzip, encoded.Span);
+            }
 
-        return StreamAsync(context, payload, kind);
+            await WriteBodyAsync(context, encoded);
+        }
+        finally
+        {
+            if (stream.Capacity <= SmallGzipBytes * 2)
+            {
+                stream.SetLength(0);
+                spareGzipBuffer = stream;
+            }
+            else
+            {
+                stream.Dispose();
+            }
+        }
     }
 
     private static async Task WriteBrotliAsync(HttpContext context, ReadOnlyMemory<byte> payload, ReadCacheEntry? entry)

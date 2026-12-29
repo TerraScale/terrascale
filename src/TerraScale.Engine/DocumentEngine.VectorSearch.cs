@@ -274,6 +274,21 @@ public sealed partial class DocumentEngine
             return ScoreSnapshot(snapshot, prepared);
         }
 
+        VectorFilterKey? captureFilter = null;
+        if (cache is not null
+            && request.Where is { Op: FilterOperator.Eq, Field: not null, Args: null, Fields: null, Children: null, RelationName: null, RelationFilter: null }
+            && where.Sql.Length <= 1024 && where.Parameters.Count == 1
+            && where.Parameters[0].Value is (long or int or double or string { Length: <= 256 }) and var value)
+        {
+            var filter = new VectorFilterKey(where.Sql, value);
+            if (cache.FilteredSnapshotAt(filter, writeEpoch, out var capture) is { } filtered)
+            {
+                return ScoreSnapshot(filtered, prepared);
+            }
+
+            if (capture) { captureFilter = filter; }
+        }
+
         if (ownsTransaction && !TryBeginDeferredRaw(db, state, out var beginFailure))
         {
             return beginFailure;
@@ -281,7 +296,7 @@ public sealed partial class DocumentEngine
 
         try
         {
-            var scan = new VectorScan(db, state, compiled, fieldSpec, request, prepared, where, cache, writeEpoch);
+            var scan = new VectorScan(db, state, compiled, fieldSpec, request, prepared, where, cache, writeEpoch, captureFilter);
             return SyncVectorCache(scan, cancellationToken) switch
             {
                 StorageFailure failure => failure,
@@ -296,7 +311,7 @@ public sealed partial class DocumentEngine
 
     private sealed record VectorScan(
         sqlite3 Db, RawHandleState? State, CompiledCollection Compiled, VectorFieldSpec Field, VectorSearchRequest Request,
-        PreparedVectorQuery Prepared, CompiledWhere Where, VectorFieldCache? Cache, long WriteEpoch);
+        PreparedVectorQuery Prepared, CompiledWhere Where, VectorFieldCache? Cache, long WriteEpoch, VectorFilterKey? CaptureFilter);
 
     private readonly record struct VectorLogPosition(long Sequence, long CompactedThrough);
 
@@ -397,7 +412,7 @@ public sealed partial class DocumentEngine
         try
         {
             var top = new List<VectorCandidate>(scan.Prepared.Limit + 1);
-            var complete = scan.Request.Where is null && cache is not null ? new List<VectorRow>() : null;
+            var complete = cache is not null && (scan.Request.Where is null || scan.CaptureFilter.HasValue) ? new List<VectorRow>() : null;
             var scanNumber = cache?.NextScan() ?? 0;
             var kept = 0;
             var candidates = 0L;
@@ -425,12 +440,17 @@ public sealed partial class DocumentEngine
                 bytes += row.EncodedBytes;
                 if (candidates > VectorSearchLimits.MaxCandidates) { return CandidateBudgetExceeded(scan.Request.Field); }
                 if (bytes > VectorSearchLimits.MaxScannedBytes) { return ByteBudgetExceeded(scan.Request.Field); }
+                if (scan.CaptureFilter.HasValue && candidates > VectorFieldCache.MaxFilteredRows) { complete = null; }
                 complete?.Add(row);
                 OfferRow(top, row, scan.Prepared);
             }
 
             if (rc != raw.SQLITE_DONE) { return rows.Error(rc, cancellationToken); }
-            if (complete is not null)
+            if (complete is { Count: > 0 } && scan.CaptureFilter is { } filter && !cancellationToken.IsCancellationRequested)
+            {
+                cache!.PublishFiltered(filter, sequence, new VectorSnapshot(scan.WriteEpoch, [.. complete]));
+            }
+            else if (complete is not null && scan.Request.Where is null)
             {
                 cache!.DropUnseen(scanNumber, kept);
                 cache.Publish(new VectorSnapshot(scan.WriteEpoch, [.. complete]));

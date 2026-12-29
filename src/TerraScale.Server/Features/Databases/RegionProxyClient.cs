@@ -188,6 +188,11 @@ public sealed partial class RegionProxyClient : IDisposable
     {
         var statusCode = (int)upstream.StatusCode;
         var preserveEdgeCache = ShouldPreserveEdgeCache(context, upstream, statusCode);
+        var privateRead = statusCode == StatusCodes.Status200OK && HttpMethods.IsPost(context.Request.Method)
+            && ParsedDatabaseRouteFeature.GetOrParse(context) is { IsJsonDocumentEndpoint: true, IsReadOnlyPostPath: true }
+            && upstream.Headers.NonValidated.TryGetValues("Cache-Control", out var policy)
+            && policy.Count == 1 && policy.ToString() == ReadCacheHeaders.PrivateReadPolicy
+            && !upstream.Headers.Contains("Set-Cookie") && !upstream.Headers.Contains(ReadCacheHeaders.ReadTokenHeader);
         target.StatusCode = statusCode;
         var connectionTokens = CollectConnectionTokens(upstream.Headers);
         if (preserveEdgeCache)
@@ -238,6 +243,10 @@ public sealed partial class RegionProxyClient : IDisposable
         target.Headers.Remove(ReadCacheHeaders.CloudflareCdnCacheControlHeader);
         target.Headers.Remove(ReadCacheHeaders.CacheTagHeader);
         target.Headers.CacheControl = "private, no-store";
+        if (privateRead)
+        {
+            ReadCacheHeaders.AllowPrivateCache(context);
+        }
     }
 
     private static bool ShouldPreserveEdgeCache(HttpContext context, HttpResponseMessage upstream, int statusCode)

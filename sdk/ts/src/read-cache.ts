@@ -60,6 +60,24 @@ export interface ReadCacheEntryMeta {
   readonly scopeHash: string;
   readonly writeGeneration: number;
   readonly sessionRevision?: number;
+  readonly batch?: BatchSource;
+}
+
+interface BatchSource {
+  readonly routeKey: string;
+  readonly fields: Readonly<Record<string, unknown>>;
+  readonly count: number;
+}
+
+interface BatchPart {
+  readonly routeKey: string;
+  readonly item: ScopeIndexItem;
+}
+
+interface CachedBatch extends BatchSource {
+  readonly scopeHash: string;
+  readonly parts: readonly BatchPart[];
+  readonly expiresAt: number;
 }
 
 export type ReadCacheLookupResult<T> =
@@ -141,6 +159,7 @@ export class ReadCache {
   readonly #loadedIndexes = new Map<string, Map<string, ScopeIndexItem>>();
   readonly #loadingIndexes = new Map<string, Promise<Map<string, ScopeIndexItem>>>();
   readonly #revalidating = new Set<string>();
+  #lastBatch: CachedBatch | null = null;
 
   constructor(options: ReadCacheOptions, diagnostics: ReadDiagnostics) {
     const maxEntries =
@@ -191,11 +210,39 @@ export class ReadCache {
     return digest;
   }
 
-  async lookup<T>(scopeHash: string, routeKey: string, mode: ReadCacheMode, now = Date.now()): Promise<ReadCacheLookupResult<T>> {
+  lookup<T>(scopeHash: string, routeKey: string, mode: ReadCacheMode, now = Date.now()): Promise<ReadCacheLookupResult<T>> {
     if (mode === 'reload' || mode === 'no-store') {
-      return { state: 'miss' };
+      return Promise.resolve({ state: 'miss' });
     }
-    const storageKey = this.#entryKey(scopeHash, routeKey);
+    const batch = this.#lastBatch;
+    if (batch !== null && batch.scopeHash === scopeHash && batch.routeKey === routeKey && mode === 'default' && !this.#revalidateOnHit) {
+      return this.#lookupBatch<T>(batch, now);
+    }
+    return this.#lookupEntry<T>(scopeHash, routeKey, this.#entryKey(scopeHash, routeKey), mode, now);
+  }
+
+  async #lookupBatch<T>(batch: CachedBatch, now: number): Promise<ReadCacheLookupResult<T>> {
+    const { scopeHash, routeKey, parts } = batch;
+    const index = this.#loadedIndexes.get(scopeHash);
+    const intact = () => this.#lastBatch === batch && index !== undefined && parts.every(({ item }) => index.get(item.k) === item);
+    if (batch.expiresAt > now && intact()) {
+      const hits = await Promise.all(parts.map(part => this.#lookupEntry(scopeHash, part.routeKey, part.item.k, 'default', now)));
+      const items: unknown[] = [];
+      let sizeBytes = 0;
+      for (const hit of hits) {
+        if (hit.state !== 'hit' || hit.stale) break;
+        items.push(hit.data);
+        sizeBytes += hit.sizeBytes;
+      }
+      if (items.length === batch.count && intact()) {
+        return { state: 'hit', data: { ...batch.fields, items } as T, stale: false, etag: null, sizeBytes, routeKey };
+      }
+    }
+    if (this.#lastBatch === batch) this.#lastBatch = null;
+    return { state: 'miss' };
+  }
+
+  async #lookupEntry<T>(scopeHash: string, routeKey: string, storageKey: string, mode: ReadCacheMode, now: number): Promise<ReadCacheLookupResult<T>> {
     const raw = await this.#safeGet(storageKey);
     if (raw === null) {
       return { state: 'miss' };
@@ -238,6 +285,9 @@ export class ReadCache {
   ): Promise<ReadCacheEntryMeta | null> {
     const directives = parseCacheDirectives(headers, routeKey.startsWith('POST '));
     if (directives.noStore) {
+      if (!isStale?.() && (this.#persistIndex || this.#loadedIndexes.has(scopeHash))) {
+        await this.deleteRoute(scopeHash, routeKey);
+      }
       return null;
     }
     const effectiveTtlMs = directives.maxAgeMs === null ? this.#ttlMs : Math.min(this.#ttlMs, directives.maxAgeMs);
@@ -251,13 +301,21 @@ export class ReadCache {
     if (expiresAt <= now && staleUntil <= now && directives.etag === null) {
       return null;
     }
-    const stored = await this.#writeEntry(scopeHash, routeKey, data, directives.etag, directives.tags, expiresAt, staleUntil, now, isStale);
-    if (!stored) {
+    const result = await this.#writeEntry(scopeHash, routeKey, data, directives.etag, directives.tags, expiresAt, staleUntil, now, isStale);
+    if (result === 'skipped' || isStale?.()) {
       return null;
     }
-    return sessionRevision === undefined
-      ? { cacheable: true, expiresAt, staleUntil, tags: directives.tags, scopeHash, writeGeneration }
-      : { cacheable: true, expiresAt, staleUntil, tags: directives.tags, scopeHash, writeGeneration, sessionRevision };
+    const slots = this.#maxEntries - (result === 'stored' ? 1 : 0);
+    if (!isRecord(data) || !Array.isArray(data['items']) || data['items'].length > slots) return null;
+    const meta: ReadCacheEntryMeta = {
+      cacheable: true, expiresAt, staleUntil, tags: directives.tags, scopeHash, writeGeneration,
+      ...(sessionRevision === undefined ? {} : { sessionRevision }),
+    };
+    if (result === 'oversized' && !this.#persistIndex && data['items'].length === data['limit'] && data['offset'] === 0) {
+      const { items, ...fields } = data;
+      if (items.length > 0) return { ...meta, batch: { routeKey, fields, count: items.length } };
+    }
+    return meta;
   }
 
   async storeDecomposedDocument(
@@ -289,6 +347,7 @@ export class ReadCache {
       return;
     }
     let dirty = false;
+    const parts: BatchPart[] | undefined = meta.batch === undefined ? undefined : [];
     for (let i = 0; i < entries.length; i++) {
       if (isStale?.() === true) {
         break;
@@ -304,7 +363,7 @@ export class ReadCache {
         meta.staleUntil,
         now,
       );
-      if (prepared === null) {
+      if (prepared === null || prepared === 'oversized') {
         continue;
       }
       if (!index.has(prepared.storageKey) && index.size >= this.#maxEntries) {
@@ -323,10 +382,14 @@ export class ReadCache {
       }
       index.delete(prepared.storageKey);
       index.set(prepared.storageKey, prepared.item);
+      parts?.push({ routeKey: entry.routeKey, item: prepared.item });
       dirty = true;
       this.#diagnostics.recordCacheWrite(entry.routeKey, prepared.sizeBytes);
     }
     if (dirty && isStale?.() !== true) {
+      if (meta.batch && parts?.length === meta.batch.count) {
+        this.#lastBatch = { ...meta.batch, scopeHash, parts, expiresAt: meta.expiresAt };
+      }
       await this.#saveIndex(scopeHash, index);
     }
   }
@@ -358,6 +421,7 @@ export class ReadCache {
   }
 
   async deleteRoute(scopeHash: string, routeKey: string): Promise<void> {
+    if (this.#lastBatch?.scopeHash === scopeHash && this.#lastBatch.routeKey === routeKey) this.#lastBatch = null;
     await this.#removeEntry(scopeHash, this.#entryKey(scopeHash, routeKey));
   }
 
@@ -389,6 +453,7 @@ export class ReadCache {
   }
 
   async purgeScope(scopeHash: string, reason: 'revoked' | 'logout' | 'manual'): Promise<number> {
+    if (this.#lastBatch?.scopeHash === scopeHash) this.#lastBatch = null;
     const prefix = this.#scopePrefix(scopeHash);
     const index = await this.#loadIndex(scopeHash);
     const keys = new Set<string>(index.keys());
@@ -439,7 +504,7 @@ export class ReadCache {
     expiresAt: number,
     staleUntil: number,
     now: number,
-  ): { readonly storageKey: string; readonly serialized: string; readonly sizeBytes: number; readonly item: ScopeIndexItem } | null {
+  ): { readonly storageKey: string; readonly serialized: string; readonly sizeBytes: number; readonly item: ScopeIndexItem } | 'oversized' | null {
     const parsed = parseReadRoute(routeKey);
     if (parsed === null) {
       return null;
@@ -450,10 +515,11 @@ export class ReadCache {
     } catch {
       return null;
     }
-    if (typeof serializedData !== 'string' || serializedData.length > this.#maxEntryBytes) return null;
+    if (typeof serializedData !== 'string') return null;
+    if (serializedData.length > this.#maxEntryBytes) return 'oversized';
     const sizeBytes = TEXT_ENCODER.encode(serializedData).byteLength;
     if (sizeBytes > this.#maxEntryBytes) {
-      return null;
+      return 'oversized';
     }
     const payload: StoredCachePayload = {
       v: CACHE_SCHEMA_VERSION,
@@ -480,7 +546,7 @@ export class ReadCache {
     }
     const limit = this.#maxEntryBytes + 2048;
     if (serialized.length * 3 > limit && TEXT_ENCODER.encode(serialized).byteLength > limit) {
-      return null;
+      return 'oversized';
     }
     const storageKey = this.#entryKey(scopeHash, routeKey);
     return {
@@ -512,30 +578,33 @@ export class ReadCache {
     staleUntil: number,
     now: number,
     isStale?: () => boolean,
-  ): Promise<boolean> {
+  ): Promise<'stored' | 'oversized' | 'skipped'> {
+    if (this.#lastBatch?.scopeHash === scopeHash && this.#lastBatch.routeKey === routeKey) this.#lastBatch = null;
     const prepared = this.#prepareEntry(scopeHash, routeKey, data, etag, tags, expiresAt, staleUntil, now);
-    if (prepared === null) {
-      return false;
+    if (prepared === null || isStale?.()) return 'skipped';
+    if (prepared === 'oversized') {
+      await this.#removeEntry(scopeHash, this.#entryKey(scopeHash, routeKey));
+      return 'oversized';
     }
     const index = await this.#loadIndex(scopeHash);
-    if (isStale?.()) return false;
+    if (isStale?.()) return 'skipped';
     if (!index.has(prepared.storageKey) && index.size >= this.#maxEntries) {
       await this.#evictOldest(scopeHash, index, now, true);
-      if (isStale?.()) return false;
+      if (isStale?.()) return 'skipped';
     }
     const written = await this.#safeSet(prepared.storageKey, prepared.serialized);
     if (!written) {
-      return false;
+      return 'skipped';
     }
     if (isStale?.()) {
       await this.#safeDelete(prepared.storageKey);
-      return false;
+      return 'skipped';
     }
     index.delete(prepared.storageKey);
     index.set(prepared.storageKey, prepared.item);
     await this.#saveIndex(scopeHash, index);
     this.#diagnostics.recordCacheWrite(routeKey, prepared.sizeBytes);
-    return true;
+    return 'stored';
   }
 
   async #evictOldest(scopeHash: string, index: Map<string, ScopeIndexItem>, now: number, save: boolean): Promise<void> {

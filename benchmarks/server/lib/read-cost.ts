@@ -1,7 +1,7 @@
 import { Api, decoded, encodeRequest, header, type Reply } from "./client.ts";
 import { measure, type Load, type Result } from "./measure.ts";
 import type { ServerNode } from "./node.ts";
-import { articleId, authorId, eventId, sizes, type Seed } from "./seed.ts";
+import { articleId, authorId, eventId, sizes, vector, type Seed } from "./seed.ts";
 
 const fills = (reply: Reply): Buffer => {
   if (!header(reply, "cache-tag") || !header(reply, "cloudflare-cdn-cache-control")) {
@@ -59,6 +59,60 @@ export async function readCosts(url: string, seed: Seed, cdn: boolean, scale: nu
 
 type WarmServer = { readonly label: string; readonly node: ServerNode; readonly seed: Seed };
 
+function warmComparison<T extends WarmServer>(servers: readonly T[], rounds: number, concurrency: number) {
+  const samples = new Map<T, Result[][]>();
+  const targets = servers.map(server => {
+    const { label, node, seed } = server;
+    const results: Result[][] = Array.from({ length: rounds }, () => []);
+    samples.set(server, results);
+    const run = (load: Pick<Load, "name" | "operations" | "request" | "warmup">) =>
+      measure(node.url, [node], { ...load, status: 200, concurrency, digest: decoded, deferDigest: true });
+    return { base: collectionBase(seed), token: seed.token, label, run, results };
+  });
+  const compare = async (round: number, index: number, name: string, operations: number,
+    request: (target: typeof targets[number], i: number) => Buffer) => {
+    let digest: string | undefined;
+    const order = (round + 1 + index) % 2 === 0 ? targets : [...targets].reverse();
+    for (const target of order) {
+      const result = await target.run({ name, warmup: 0, operations, request: i => request(target, i) });
+      if (digest !== undefined && digest !== result.digest) throw new Error(`${name} returned different decoded responses`);
+      digest = result.digest;
+      if (round >= 0) {
+        target.results[round]!.push(result);
+        console.log(`round ${round + 1} ${target.label} ${name} ${result.cpuUs.toFixed(1)}us cpu ${result.responseBytes?.toFixed(1)} response B ${digest}`);
+      }
+    }
+  };
+  return { samples, targets, compare };
+}
+
+export async function warmVectorCosts<T extends WarmServer>(servers: readonly T[], rounds: number, scale: number): Promise<Map<T, Result[][]>> {
+  const count = 5 * Math.ceil(16 * scale);
+  if (!Number.isSafeInteger(rounds) || rounds < 1 || !Number.isSafeInteger(count) || count < 5 || count * rounds > 100_000) {
+    throw new Error("Use positive --rounds and --scale with up to 100,000 vector searches per workload");
+  }
+  const { samples, compare } = warmComparison(servers, rounds, 2);
+  const scenarios = ["", "_filtered", "_repeated", "_repeated_filtered"];
+  for (let round = -1; round < rounds; round++) {
+    const operations = round < 0 ? 120 : count;
+    for (let i = 0; i < scenarios.length; i++) {
+      const index = (round + 1 + i) % scenarios.length;
+      const suffix = scenarios[index]!;
+      const repeated = suffix.includes("_repeated");
+      const filtered = suffix.endsWith("_filtered");
+      const start = repeated ? 1_000_000 : 1_000_008 + (round < 0 ? 0 : 120 + round * count);
+      const bodies = Array.from({ length: repeated ? 8 : operations }, (_, j) => Buffer.from(JSON.stringify({
+        field: "embedding", vector: vector(start + j), where: filtered ? { kind: j % 4 } : undefined, limit: 10,
+      })));
+      await compare(round, index, `warm_search_vector${suffix}`, operations, (target, j) => encodeRequest({
+        method: "POST", path: `${target.base}/embeddings/vector-search`, token: target.token,
+        body: bodies[j % bodies.length]!, headers: { "content-type": "application/json" },
+      }));
+    }
+  }
+  return samples;
+}
+
 export async function warmReadCosts<T extends WarmServer>(servers: readonly T[], rounds: number, scale: number): Promise<Map<T, Result[][]>> {
   const count = 5 * Math.ceil(200 * scale);
   const span = count * rounds;
@@ -71,16 +125,7 @@ export async function warmReadCosts<T extends WarmServer>(servers: readonly T[],
     ["article", "gzip", span], ["article_field", "gzip, br", 0], ["article", "identity", 2 * span],
     ["two_fields", "gzip, br", 0],
   ] as const;
-  const samples = new Map<T, Result[][]>();
-  const targets = servers.map(server => {
-    const { label, node, seed } = server;
-    const base = collectionBase(seed);
-    const results: Result[][] = Array.from({ length: rounds }, () => []);
-    samples.set(server, results);
-    const run = (load: Pick<Load, "name" | "operations" | "request" | "warmup">) =>
-      measure(node.url, [node], { ...load, status: 200, concurrency: 8, digest: decoded, deferDigest: true });
-    return { base, token: seed.token, label, run, results };
-  });
+  const { samples, targets, compare } = warmComparison(servers, rounds, 8);
   for (const target of targets) {
     await target.run({
       name: "prime", warmup: 3_000, operations: 10_000,
@@ -100,19 +145,7 @@ export async function warmReadCosts<T extends WarmServer>(servers: readonly T[],
         if (round >= 0 && seen.has(route)) throw new Error(`Repeated warm benchmark URL in ${name}`);
         seen.add(route);
       }
-      let digest: string | undefined;
-      const order = (round + 1 + index) % 2 === 0 ? targets : [...targets].reverse();
-      for (const target of order) {
-        const result = await target.run({
-          name, warmup: 0, operations, request: j => pointRequest(target.base, routes[j]!, target.token, encoding),
-        });
-        if (digest !== undefined && digest !== result.digest) throw new Error(`${name} returned different decoded responses`);
-        digest = result.digest;
-        if (round >= 0) {
-          target.results[round]!.push(result);
-          console.log(`round ${round + 1} ${target.label} ${name} ${result.cpuUs.toFixed(1)}us cpu ${result.responseBytes?.toFixed(1)} response B ${digest}`);
-        }
-      }
+      await compare(round, index, name, operations, (target, j) => pointRequest(target.base, routes[j]!, target.token, encoding));
     }
   }
   console.log(`Passed ${span * scenarios.length} distinct measured URLs per build`);

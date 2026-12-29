@@ -15,6 +15,7 @@ public static class ReadCacheHeaders
 
     public const string CacheControlPublicRevalidate = "public, max-age=0, must-revalidate";
     public const string CacheControlNoStore = "no-store";
+    internal const string PrivateReadPolicy = "private, max-age=30, must-revalidate";
 
     private const int MaxTagSegmentLength = 256;
     private const int TruncatedTagPrefixLength = 64;
@@ -112,9 +113,11 @@ public static class ReadCacheHeaders
         if (headers["X-TerraScale-Read-Cache"] == "private"
             && !headers.ContainsKey(BookmarkHeader)
             && !headers.ContainsKey("Cookie")
-            && headers.Authorization.Count == 1)
+            && headers.Authorization.Count == 1
+            && !context.Response.Headers.ContainsKey("Set-Cookie")
+            && !context.Response.Headers.ContainsKey(ReadTokenHeader))
         {
-            context.Response.Headers.CacheControl = "private, max-age=30, must-revalidate";
+            context.Response.Headers.CacheControl = PrivateReadPolicy;
         }
     }
 

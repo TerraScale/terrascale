@@ -6,7 +6,27 @@ using TerraScale.Server.Infrastructure;
 
 namespace TerraScale.Server.Features.Databases;
 
+internal readonly union BufferedReadOutcome(DirectJsonWritten, IResult);
+
 public abstract class CachedReadEndpoint<TRequest>(
+    DatabaseAccess dbAccess,
+    DocumentEngine engine,
+    TenantReadView reads,
+    ReadResponseCache readCache) : CachedPostEndpoint<TRequest, DirectJsonReadOutcome>(dbAccess, engine, reads, readCache)
+    where TRequest : class
+{
+    private protected override BufferedReadOutcome Complete(DirectJsonReadOutcome outcome, IBufferWriter<byte> output) =>
+        outcome switch
+        {
+            DirectJsonWritten written => written,
+            CollectionNotFound nf => RequestAuth.MapEngineError(nf),
+            DocumentNotFound dnf => RequestAuth.MapEngineError(dnf),
+            EngineValidationFailure v => RequestAuth.MapEngineError(v),
+            StorageFailure s => RequestAuth.MapEngineError(s),
+        };
+}
+
+public abstract class CachedPostEndpoint<TRequest, TOutcome>(
     DatabaseAccess dbAccess,
     DocumentEngine engine,
     TenantReadView reads,
@@ -17,12 +37,14 @@ public abstract class CachedReadEndpoint<TRequest>(
 
     protected abstract ReadCacheKind CacheKind { get; }
 
-    protected abstract ValueTask<DirectJsonReadOutcome> WriteAsync(
+    protected abstract ValueTask<TOutcome> WriteAsync(
         string dbKey,
         string collection,
         TRequest request,
         IBufferWriter<byte> output,
         CancellationToken cancellationToken);
+
+    private protected abstract BufferedReadOutcome Complete(TOutcome outcome, IBufferWriter<byte> output);
 
     protected abstract IResult ReadTemplate(TemplateDatabaseRead snapshot, string collection, TRequest request);
 
@@ -104,25 +126,23 @@ public abstract class CachedReadEndpoint<TRequest>(
             cancellationToken);
         if (bodyTask.IsCompletedSuccessfully)
         {
-            return HandleLiveOutcomeAsync(dbKey, collection, canCache, writeEpoch, bodyTask.Result, cancellationToken);
+            return HandleLiveOutcomeAsync(dbKey, collection, writeEpoch, bodyTask.Result, cancellationToken);
         }
 
-        return HandleAfterBodyAsync(dbKey, collection, canCache, writeEpoch, bodyTask, cancellationToken);
+        return HandleAfterBodyAsync(dbKey, collection, writeEpoch, bodyTask, cancellationToken);
     }
 
     private async ValueTask<IResult> HandleAfterBodyAsync(
         string dbKey,
         string collection,
-        bool canCache,
         long writeEpoch,
         ValueTask<DirectJsonReadRequestOutcome<TRequest>> pendingBody,
         CancellationToken cancellationToken) =>
-        await HandleLiveOutcomeAsync(dbKey, collection, canCache, writeEpoch, await pendingBody, cancellationToken);
+        await HandleLiveOutcomeAsync(dbKey, collection, writeEpoch, await pendingBody, cancellationToken);
 
     private ValueTask<IResult> HandleLiveOutcomeAsync(
         string dbKey,
         string collection,
-        bool canCache,
         long writeEpoch,
         DirectJsonReadRequestOutcome<TRequest> bodyOutcome,
         CancellationToken cancellationToken)
@@ -140,13 +160,12 @@ public abstract class CachedReadEndpoint<TRequest>(
             return ValueTask.FromResult(error);
         }
 
-        return ExecuteAsync(dbKey, collection, canCache, writeEpoch, bodyOutcome, cancellationToken);
+        return ExecuteAsync(dbKey, collection, writeEpoch, bodyOutcome, cancellationToken);
     }
 
     private async ValueTask<IResult> ExecuteAsync(
         string dbKey,
         string collection,
-        bool canCache,
         long writeEpoch,
         DirectJsonReadRequestOutcome<TRequest> bodyOutcome,
         CancellationToken cancellationToken)
@@ -159,13 +178,10 @@ public abstract class CachedReadEndpoint<TRequest>(
             try
             {
                 var res = await WriteAsync(dbKey, collection, bodyOutcome.Request!, buf, cancellationToken);
-                return res switch
+                return Complete(res, buf) switch
                 {
-                    DirectJsonWritten written => HandOffSuccess(dbKey, collection, canCache, deterministic, bodyOutcome, writeEpoch, written.ItemCount, buf, ref handedOff),
-                    CollectionNotFound nf => RequestAuth.MapEngineError(nf),
-                    DocumentNotFound dnf => RequestAuth.MapEngineError(dnf),
-                    EngineValidationFailure v => RequestAuth.MapEngineError(v),
-                    StorageFailure s => RequestAuth.MapEngineError(s),
+                    DirectJsonWritten written => HandOffSuccess(dbKey, deterministic, bodyOutcome, writeEpoch, written.ItemCount, buf, ref handedOff),
+                    IResult error => error,
                 };
             }
             finally
@@ -203,8 +219,6 @@ public abstract class CachedReadEndpoint<TRequest>(
 
     private IResult HandOffSuccess(
         string dbKey,
-        string collection,
-        bool canCache,
         bool deterministic,
         in DirectJsonReadRequestOutcome<TRequest> bodyOutcome,
         long writeEpoch,
@@ -215,9 +229,9 @@ public abstract class CachedReadEndpoint<TRequest>(
         if (deterministic)
         {
             ReadCacheHeaders.AllowPrivateCache(HttpContext);
-            if (canCache && bodyOutcome.HasCacheableRawUtf8 && engine.IsLocalHot(dbKey) && engine.GetDatabaseWriteEpoch(dbKey) == writeEpoch)
+            if (bodyOutcome.Admission is { } key && engine.IsLocalHot(dbKey) && engine.GetDatabaseWriteEpoch(dbKey) == writeEpoch)
             {
-                readCache.SetRaw(CacheKind, dbKey, collection, bodyOutcome.RawUtf8Span, buf.WrittenSpan, count, writeEpoch);
+                readCache.SetRaw(in key, bodyOutcome.RawUtf8Span, buf.WrittenSpan, count, writeEpoch);
             }
         }
 

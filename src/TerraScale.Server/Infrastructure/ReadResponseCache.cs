@@ -14,6 +14,7 @@ public enum ReadCacheKind : byte
     SearchGet = 5,
     QueryPost = 6,
     Count = 7,
+    VectorSearch = 8,
 }
 
 public readonly struct ReadCacheKey(
@@ -228,7 +229,7 @@ public sealed class ReadResponseCache
     }
 
     private readonly long _maxBytes;
-    private readonly int[] _recentDocuments;
+    private readonly int[] _recentReads;
     private readonly ConcurrentDictionary<ReadCacheKey, ReadCacheEntry> _entries = new();
     private readonly ConcurrentDictionary<RawReadCacheKey, ReadCacheEntry> _rawEntries = new();
     private readonly Queue<ClockItem> _clock = new();
@@ -244,19 +245,20 @@ public sealed class ReadResponseCache
     {
         _maxBytes = Math.Max(0L, maxBytes);
         var slots = BitOperations.RoundUpToPowerOf2((uint)Math.Clamp(_maxBytes / 1024, 0, 65536));
-        _recentDocuments = slots == 0 ? [] : new int[slots];
+        _recentReads = slots == 0 ? [] : new int[slots];
         _maxBytes -= slots * sizeof(int);
     }
 
-    internal bool SeenRecently(in ReadCacheKey key)
+    internal bool SeenRecently(in ReadCacheKey key) => SeenRecently(key.GetHashCode());
+
+    private bool SeenRecently(int hash)
     {
-        if (_recentDocuments.Length == 0)
+        if (_recentReads.Length == 0)
         {
             return true;
         }
 
-        var hash = key.GetHashCode();
-        ref var slot = ref _recentDocuments[hash & (_recentDocuments.Length - 1)];
+        ref var slot = ref _recentReads[hash & (_recentReads.Length - 1)];
         return Interlocked.Exchange(ref slot, hash) == hash;
     }
 
@@ -341,31 +343,30 @@ public sealed class ReadResponseCache
         return created;
     }
 
-    public bool TryGetRaw(
+    internal ReadCacheEntry? LookupRaw(
         ReadCacheKind kind,
         string databaseKey,
         string collection,
         ReadOnlySpan<byte> rawRequestUtf8,
         long currentWriteEpoch,
-        [NotNullWhen(true)] out ReadCacheEntry? entry)
+        out RawReadCacheKey? admission)
     {
+        admission = null;
         if (!IsEnabled || rawRequestUtf8.Length > MaxRawRequestBytes)
         {
-            entry = null;
-            return false;
+            return null;
         }
 
         var key = new RawReadCacheKey(kind, databaseKey, collection, AuthTokenDigest.ComputeBytes(rawRequestUtf8));
-        if (!_rawEntries.TryGetValue(key, out var found) || found.WriteEpoch != currentWriteEpoch)
+        if (!_rawEntries.TryGetValue(key, out var found) || found.WriteEpoch != currentWriteEpoch
+            || found.RawRequestUtf8 is not { } expected || !rawRequestUtf8.SequenceEqual(expected))
         {
-            entry = null;
-            return false;
-        }
+            if (kind != ReadCacheKind.VectorSearch || SeenRecently(key.GetHashCode()))
+            {
+                admission = key;
+            }
 
-        if (found.RawRequestUtf8 is not { } expected || !rawRequestUtf8.SequenceEqual(expected))
-        {
-            entry = null;
-            return false;
+            return null;
         }
 
         if (Volatile.Read(ref found.Accessed) == 0)
@@ -373,14 +374,11 @@ public sealed class ReadResponseCache
             Volatile.Write(ref found.Accessed, 1);
         }
 
-        entry = found;
-        return true;
+        return found;
     }
 
-    public ReadCacheEntry? SetRaw(
-        ReadCacheKind kind,
-        string databaseKey,
-        string collection,
+    internal ReadCacheEntry? SetRaw(
+        in RawReadCacheKey key,
         ReadOnlySpan<byte> rawRequestUtf8,
         ReadOnlySpan<byte> payload,
         int itemCount,
@@ -392,7 +390,6 @@ public sealed class ReadResponseCache
             return null;
         }
 
-        var key = new RawReadCacheKey(kind, databaseKey, collection, AuthTokenDigest.ComputeBytes(rawRequestUtf8));
         var estimatedBytes = payload.Length + rawRequestUtf8.Length + key.EstimatedBytes + EntryOverheadBytes;
         if (estimatedBytes > _maxBytes)
         {

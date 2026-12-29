@@ -1,12 +1,19 @@
-using TerraScale.Endpoints;
+using System.Buffers;
+using System.Text.Json;
 using TerraScale.Engine;
 using TerraScale.Engine.Query;
 using TerraScale.Server.Infrastructure;
 
 namespace TerraScale.Server.Features.Databases;
 
-public sealed class VectorSearchDocumentsEndpoint(DatabaseAccess dbAccess, DocumentEngine engine, TenantReadView reads) : Endpoint<VectorSearchRequest, IResult>
+public sealed class VectorSearchDocumentsEndpoint(
+    DatabaseAccess dbAccess,
+    DocumentEngine engine,
+    TenantReadView reads,
+    ReadResponseCache readCache) : CachedPostEndpoint<VectorSearchRequest, VectorSearchOutcome>(dbAccess, engine, reads, readCache)
 {
+    private readonly union VectorRead(VectorSearchResult, IResult);
+
     public override void Configure()
     {
         Post("/projects/{projectId}/databases/{database}/collections/{collection}/vector-search");
@@ -19,49 +26,53 @@ public sealed class VectorSearchDocumentsEndpoint(DatabaseAccess dbAccess, Docum
             + "Documents whose field is missing, not a numeric array, of a different dimension, non-finite or zero magnitude are skipped. "
             + "Each request may scan at most 20000 matching vectors and 64 MiB of vector data; larger scans fail with 422 `vector_search_budget_exceeded` instead of returning partial results. "
             + "Requires the read scope for API keys.");
+        Accepts<VectorSearchRequest>("application/json");
         Produces<VectorSearchResponse>(StatusCodes.Status200OK);
         Produces<ApiError>(StatusCodes.Status400BadRequest);
         Produces<ApiError>(StatusCodes.Status404NotFound);
         Produces<ApiError>(StatusCodes.Status422UnprocessableEntity);
     }
 
-    public override async ValueTask<IResult> HandleAsync(VectorSearchRequest request, CancellationToken cancellationToken)
-    {
-        var collection = DatabaseAccess.RouteValue(HttpContext, "collection");
-        var access = await dbAccess.AuthorizeAsync(HttpContext, cancellationToken);
-        return access switch
+    protected override ReadCacheKind CacheKind => ReadCacheKind.VectorSearch;
+
+    protected override bool UsesClock(VectorSearchRequest request) => ExpressionClasses.UsesClock(request.Where);
+
+    protected override ValueTask<VectorSearchOutcome> WriteAsync(
+        string dbKey, string collection, VectorSearchRequest request, IBufferWriter<byte> output, CancellationToken cancellationToken) =>
+        Engine.VectorSearchAsync(dbKey, collection, request, cancellationToken);
+
+    private protected override BufferedReadOutcome Complete(VectorSearchOutcome outcome, IBufferWriter<byte> output) =>
+        Map(outcome) switch
         {
-            AccessDenied denied => RequestAuth.ErrorResult(denied.StatusCode, denied.Error.Code, denied.Error.Message),
-            AuthorizedDatabase db => await reads.ResolveAsync(db.Database, db.EngineKey, cancellationToken) switch
-            {
-                ApiServiceUnavailable unavailable => unavailable,
-                LiveDatabaseRead => Map(await engine.VectorSearchAsync(db.EngineKey, collection, request, cancellationToken), request),
-                TemplateDatabaseRead template => Map(template.VectorSearch(collection, request)),
-            },
+            VectorSearchResult result => WriteResult(output, result),
+            IResult error => error,
+        };
+
+    private static DirectJsonWritten WriteResult(IBufferWriter<byte> output, VectorSearchResult result)
+    {
+        using var writer = new Utf8JsonWriter(output, DirectJson.WriterOptions);
+        JsonSerializer.Serialize(writer, result.Response, ServerJson.Options);
+        return new DirectJsonWritten(checked((int)result.RowsRead));
+    }
+
+    protected override IResult ReadTemplate(TemplateDatabaseRead snapshot, string collection, VectorSearchRequest request)
+    {
+        ReadCacheHeaders.ApplyNoStore(HttpContext.Response);
+        ParsedDatabaseRouteFeature.RecordDocumentWork(HttpContext);
+        return Map(snapshot.VectorSearch(collection, request)) switch
+        {
+            VectorSearchResult result => Results.Json(result.Response, ServerJson.Options),
+            IResult error => error,
         };
     }
 
-    private IResult Map(VectorSearchOutcome outcome, VectorSearchRequest? liveRequest = null)
-    {
-        ReadCacheHeaders.ApplyNoStore(HttpContext.Response);
-        return outcome switch
+    private static VectorRead Map(VectorSearchOutcome outcome) =>
+        outcome switch
         {
-            VectorSearchResult result => Found(result, liveRequest),
+            VectorSearchResult result => result,
             CollectionNotFound nf => RequestAuth.MapEngineError(nf),
             EngineValidationFailure v => RequestAuth.MapEngineError(v),
             VectorSearchBudgetExceeded exceeded => RequestAuth.ErrorResult(StatusCodes.Status422UnprocessableEntity, "vector_search_budget_exceeded", exceeded.Message),
             StorageFailure s => RequestAuth.MapEngineError(s),
         };
-    }
-
-    private IResult Found(VectorSearchResult result, VectorSearchRequest? liveRequest)
-    {
-        if (liveRequest is not null && !ExpressionClasses.UsesClock(liveRequest.Where))
-        {
-            ReadCacheHeaders.AllowPrivateCache(HttpContext);
-        }
-
-        ParsedDatabaseRouteFeature.RecordDocumentWork(HttpContext, rowsRead: result.RowsRead);
-        return Results.Json(result.Response, ServerJson.Options);
-    }
 }

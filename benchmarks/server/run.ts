@@ -9,7 +9,7 @@ import { coldReadCosts } from "./lib/cold-read-cost.ts";
 import { loads } from "./lib/loads.ts";
 import { measure, median, type Result } from "./lib/measure.ts";
 import { freePorts, ServerNode } from "./lib/node.ts";
-import { readCosts, warmReadCosts } from "./lib/read-cost.ts";
+import { readCosts, warmReadCosts, warmVectorCosts } from "./lib/read-cost.ts";
 import { billing, seedData, type Seed } from "./lib/seed.ts";
 import { consolePages, firstRequests, idle, liveFanout, readsBesideScans, replicatedReads, type Idle } from "./lib/special.ts";
 
@@ -42,7 +42,8 @@ const originRun = only.some(name => name === "read_cost" || name.startsWith("rea
 const cdnRun = only.some(name => name === "cdn_fill" || name.startsWith("cdn_fill_"));
 if (originRun && cdnRun) throw new Error("Run read_cost and cdn_fill separately so each starts with an empty response cache");
 const coldRun = only.includes("cold_read_cost");
-const warmRun = only.includes("warm_read_cost");
+const warmVectors = only.includes("warm_search_vector");
+const warmRun = only.includes("warm_read_cost") || warmVectors;
 if ((coldRun || warmRun) && (nodeCount !== 1 || only.length !== 1)) throw new Error("Run each warm or cold read workload alone on one local node");
 const scale = Number(values.scale);
 if ((originRun || cdnRun || coldRun || warmRun) && (!Number.isFinite(scale) || scale <= 0)) throw new Error("Use a positive --scale");
@@ -278,7 +279,8 @@ if (!values["seed-only"]) {
     const live: Awaited<ReturnType<typeof startRound>>[] = [];
     try {
       for (const { label, binary } of servers) live.push(await startRound(label, binary, seedDirectory));
-      const samples = await warmReadCosts(live, Number(values.rounds), scale);
+      const runWarm = warmVectors ? warmVectorCosts : warmReadCosts;
+      const samples = await runWarm(live, Number(values.rounds), scale);
       for (const [server, rounds] of samples) {
         const extra = await server.stats(undefined);
         for (const results of rounds) all.push({ server: server.label, nodes: nodeCount, results, extra });

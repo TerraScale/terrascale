@@ -72,7 +72,8 @@ function assertNoStoreHeaders(headers: Headers, label: string): void {
   equal(headers.get("cache-tag"), null, `${label} must omit Cache-Tag`);
 }
 
-export async function checkProxiedRead(http: HttpClient, project: string, path: string): Promise<void> {
+export async function checkProxiedRead(http: HttpClient, project: string, collection: string, token: string): Promise<void> {
+  const path = `${collection}/documents/br_1`;
   const signature = signEdgeAuth(serverFeatures.edgeReadSigningKey, project, path, Math.floor(Date.now() / 1000));
   const headers = { "x-ts-edge-auth": signature, "accept-encoding": "br", "cf-ray": "8f00000000000000-FRA" };
   const response = await http.get(path, { headers });
@@ -84,6 +85,18 @@ export async function checkProxiedRead(http: HttpClient, project: string, path: 
   expectStatus(repeat, 304, "same document across encodings");
   equal(repeat.text, "", "empty conditional response");
   equal(repeat.headers.get("vary")?.toLowerCase(), "accept-encoding", "304 keeps encoding variants");
+  const query = { where: { country: "BR" }, limit: 1 };
+  const optIn = { "x-terrascale-read-cache": "private" };
+  const proxied = await http.post(`${collection}/query`, query, { token, headers: optIn });
+  const result = expectJson(proxied, 200, "private cross-region query");
+  equal(result["items"], [doc], "forwarded query matches document");
+  equal(proxied.headers.get("cache-control"), "private, max-age=30, must-revalidate", "proxy preserves the private read policy");
+  equal(proxied.headers.get("cloudflare-cdn-cache-control"), null, "private query never enters CDN");
+  for (const requestHeaders of [{}, { ...optIn, cookie: "preference=1" }]) {
+    const bypass = await http.post(`${collection}/query`, query, { token, headers: requestHeaders });
+    equal(expectJson(bypass, 200, "cross-region bypass"), result, "bypass preserves the query result");
+    ok(bypass.headers.get("cache-control")?.includes("no-store") === true, "proxied query requires a private opt-in and no cookies");
+  }
 }
 
 export async function readCdnPhase(ctx: Context, step: Step): Promise<void> {
@@ -301,6 +314,31 @@ export async function readCdnPhase(ctx: Context, step: Step): Promise<void> {
     privateClient.setToken(readToken);
     ok((await pending).every(result => !result.ok && result.error.kind === "aborted"), "changing sessions cancels pending batch lookups");
     equal(recorder.calls.length, afterWrite + 2, "a queued batch cannot send under a different credential");
+
+    const bounded = createRecorder();
+    const small = createClient({ url: http.baseUrl, apiKey: token, readCache: { maxEntries: 2, maxEntryBytes: 256 }, fetch: bounded.fetch }).db(db).collection(col);
+    const literal = await small.getMany(["a1"], { select: ["title,category"] });
+    ok(literal.ok, "a field containing a comma uses a query");
+    const separate = await small.get("a1", { select: ["title", "category"] });
+    ok(separate.ok && separate.data.data["category"] === "cdn", "a literal comma cannot populate a two-field document URL");
+    const pair = await small.getMany(["a2", "a1"]);
+    ok(pair.ok && JSON.stringify(pair.data).length > 256, "the group exceeds the entry limit");
+    const sent = bounded.calls.length;
+    const reordered = await small.getMany(["a1", "a2"]);
+    ok(reordered.ok, "a complete batch can be reconstructed from unchanged documents");
+    equal(reordered.data, [pair.data[1], pair.data[0]], "a cached group respects request order");
+    equal(bounded.calls.length, sent, "reusing the group stays within a two-entry cache");
+    ok((await small.get("a1", { cache: "reload" })).ok, "reload a member of the group");
+    ok((await small.getMany(["a1", "a2"])).ok, "read the group after a member changed");
+    equal(bounded.calls.length, sent + 2, "a replacement prevents mixing documents from different responses");
+    const settings: { select: string[]; cache: "no-store" | "default" } = { select: ["title"], cache: "no-store" };
+    const queued = Promise.all(ids.slice(0, 300).map(id => small.get(id, settings)));
+    settings.select[0] = "category";
+    settings.cache = "default";
+    const [projected] = await queued;
+    ok(projected?.ok && projected.data.data["title"] === "Updated Storage Engine", "queued lookups retain the requested fields");
+    equal(bounded.last().method, "POST", "the queued lookup uses one query");
+    assertNoStoreHeaders(bounded.last().headers, "queued lookups retain their cache mode");
 
     expectJson(
       await http.post(
