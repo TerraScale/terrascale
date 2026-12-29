@@ -1,4 +1,4 @@
-using System.Text.Json;
+using System.Diagnostics;
 using System.Threading.Channels;
 
 namespace TerraScale;
@@ -137,31 +137,36 @@ public sealed partial class NativeQueueClient
 
         var concurrency = options.Concurrency;
         var limit = options.MaxMessages ?? long.MaxValue;
-        var prefetch = options.Prefetch ?? (limit == 1 ? 0 : Math.Min(MaxConsumeConcurrency, Math.Max(MaxReceiveMessages, concurrency)));
-        var targetBuffer = concurrency + prefetch;
+        int receiveLimit;
+        int baseCap;
+        int ceiling;
+        if (options.Prefetch is { } fixedPrefetch)
+        {
+            baseCap = Math.Max(1, concurrency + fixedPrefetch);
+            ceiling = baseCap;
+            receiveLimit = Math.Min(MaxReceiveMessages, Math.Max(1, fixedPrefetch == 0 ? concurrency : baseCap));
+        }
+        else
+        {
+            receiveLimit = MaxReceiveMessages;
+            baseCap = concurrency + Math.Min(concurrency, MaxReceiveMessages);
+            ceiling = Math.Max(baseCap, MaxConsumeAhead);
+        }
+
         var counters = new ConsumeCounters();
         var timeProvider = Transport.TimeProvider;
+        using var window = new AdaptiveWindow(concurrency, receiveLimit, baseCap, ceiling, limit);
         using var sweeper = options.AutoExtend ? new LeaseSweeper(this, options) : null;
         var acker = new AckBatcher(this, options.MaxAckBatch, counters, options.OnError);
+        using var receiveCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
 
-        var channel = Channel.CreateBounded<(TItem Item, HeldLease? Held)>(new BoundedChannelOptions(Math.Max(1, targetBuffer))
+        var channel = Channel.CreateBounded<(TItem Item, HeldLease? Held)>(new BoundedChannelOptions(Math.Max(1, ceiling))
         {
-            SingleWriter = true,
+            SingleWriter = false,
             SingleReader = concurrency == 1,
         });
-        var inFlight = 0;
-        var queued = 0;
-        var slotReleased = new SemaphoreSlim(0, 1);
-        var slotSignaled = 0;
         ApiFailure? fatal = null;
-
-        void SignalSlot()
-        {
-            if (Interlocked.Exchange(ref slotSignaled, 1) == 0)
-            {
-                slotReleased.Release();
-            }
-        }
+        var fatalSet = 0;
 
         var workers = new Task[concurrency];
         for (var w = 0; w < concurrency; w++)
@@ -169,93 +174,19 @@ public sealed partial class NativeQueueClient
             workers[w] = RunWorkerAsync(channel.Reader);
         }
 
-        var backoff = MinBackoff;
+        var receivers = new Task[MaxConsumeReceivers];
+        for (var r = 0; r < MaxConsumeReceivers; r++)
+        {
+            receivers[r] = RunReceiverAsync(r > 0, receiveCts.Token);
+        }
+
         try
         {
-            while (!cancellationToken.IsCancellationRequested && Interlocked.Read(ref counters.Received) < limit)
-            {
-                var heldCount = Volatile.Read(ref inFlight) + Volatile.Read(ref queued);
-                var room = (int)Math.Min(MaxReceiveMessages, Math.Min(targetBuffer - heldCount, limit - Interlocked.Read(ref counters.Received)));
-                if (room <= 0)
-                {
-                    Volatile.Write(ref slotSignaled, 0);
-                    heldCount = Volatile.Read(ref inFlight) + Volatile.Read(ref queued);
-                    if (Math.Min(MaxReceiveMessages, Math.Min(targetBuffer - heldCount, limit - Interlocked.Read(ref counters.Received))) > 0)
-                    {
-                        continue;
-                    }
-                    try
-                    {
-                        await slotReleased.WaitAsync(cancellationToken).ConfigureAwait(false);
-                    }
-                    catch (OperationCanceledException)
-                    {
-                        break;
-                    }
-                    continue;
-                }
-                ReceiveListOutcome<TItem> outcome;
-                try
-                {
-                    outcome = await receiveBatch(room, options.Wait, options.Visibility, cancellationToken).ConfigureAwait(false);
-                }
-                catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
-                {
-                    break;
-                }
-                var (messages, failure) = SplitList(outcome);
-                if (failure is { } receiveFailure)
-                {
-                    if (cancellationToken.IsCancellationRequested)
-                    {
-                        break;
-                    }
-                    if (!IsTransientReceiveFailure(receiveFailure))
-                    {
-                        fatal = receiveFailure;
-                        break;
-                    }
-                    options.OnError?.Invoke(receiveFailure);
-                    var wait = receiveFailure is RateLimited { RetryAfterSeconds: { } seconds } && TimeSpan.FromSeconds(seconds) > backoff
-                        ? TimeSpan.FromSeconds(seconds)
-                        : backoff;
-                    backoff = backoff * 2 > MaxBackoff ? MaxBackoff : backoff * 2;
-                    try
-                    {
-                        await Task.Delay(wait, timeProvider, cancellationToken).ConfigureAwait(false);
-                    }
-                    catch (OperationCanceledException)
-                    {
-                        break;
-                    }
-                    continue;
-                }
-                backoff = MinBackoff;
-                if (messages is null || messages.Count == 0)
-                {
-                    continue;
-                }
-                if (cancellationToken.IsCancellationRequested)
-                {
-                    break;
-                }
-                var nowTicks = sweeper is not null ? timeProvider.GetUtcNow().UtcTicks : 0L;
-                for (var i = 0; i < messages.Count; i++)
-                {
-                    var item = messages[i];
-                    var (id, lease, expiresAt) = leaseOf(item);
-                    var held = sweeper?.Track(id, lease, expiresAt, nowTicks);
-                    Interlocked.Increment(ref counters.Received);
-                    Interlocked.Increment(ref queued);
-                    if (!channel.Writer.TryWrite((item, held)))
-                    {
-                        await channel.Writer.WriteAsync((item, held), CancellationToken.None).ConfigureAwait(false);
-                    }
-                }
-            }
+            await Task.WhenAll(receivers).ConfigureAwait(false);
         }
         finally
         {
+            await receiveCts.CancelAsync().ConfigureAwait(false);
             channel.Writer.TryComplete();
             await Task.WhenAll(workers).ConfigureAwait(false);
             if (sweeper is not null)
@@ -263,9 +194,124 @@ public sealed partial class NativeQueueClient
                 await sweeper.StopAsync().ConfigureAwait(false);
             }
             await acker.DrainAsync().ConfigureAwait(false);
-            slotReleased.Dispose();
         }
         return fatal is { } error ? error : counters.Snapshot();
+
+        async Task RunReceiverAsync(bool extra, CancellationToken recvToken)
+        {
+            var wait = extra ? TimeSpan.Zero : options.Wait;
+            var backoff = MinBackoff;
+            while (!recvToken.IsCancellationRequested && Interlocked.Read(ref counters.Received) < limit)
+            {
+                var reqLimit = 0;
+                if (!extra || window.HasBacklog)
+                {
+                    reqLimit = window.ReserveSlots();
+                }
+                if (reqLimit <= 0)
+                {
+                    if (Interlocked.Read(ref counters.Received) >= limit)
+                    {
+                        return;
+                    }
+                    try
+                    {
+                        if (extra)
+                        {
+                            await window.WaitExtraAsync(recvToken).ConfigureAwait(false);
+                        }
+                        else
+                        {
+                            await window.WaitMainAsync(recvToken).ConfigureAwait(false);
+                        }
+                    }
+                    catch (OperationCanceledException)
+                    {
+                        return;
+                    }
+                    continue;
+                }
+                ReceiveListOutcome<TItem> outcome;
+                try
+                {
+                    outcome = await receiveBatch(reqLimit, wait, options.Visibility, recvToken).ConfigureAwait(false);
+                }
+                catch (OperationCanceledException)
+                {
+                    window.ReleaseUnused(reqLimit);
+                    return;
+                }
+                var (messages, failure) = SplitList(outcome);
+                if (failure is { } receiveFailure)
+                {
+                    window.ReleaseUnused(reqLimit);
+                    if (recvToken.IsCancellationRequested)
+                    {
+                        return;
+                    }
+                    if (!IsTransientReceiveFailure(receiveFailure))
+                    {
+                        if (Interlocked.Exchange(ref fatalSet, 1) == 0)
+                        {
+                            fatal = receiveFailure;
+                            await receiveCts.CancelAsync().ConfigureAwait(false);
+                        }
+                        return;
+                    }
+                    options.OnError?.Invoke(receiveFailure);
+                    var delay = receiveFailure is RateLimited { RetryAfterSeconds: { } seconds } && TimeSpan.FromSeconds(seconds) > backoff
+                        ? TimeSpan.FromSeconds(seconds)
+                        : backoff;
+                    backoff = backoff * 2 > MaxBackoff ? MaxBackoff : backoff * 2;
+                    try
+                    {
+                        await Task.Delay(delay, timeProvider, recvToken).ConfigureAwait(false);
+                    }
+                    catch (OperationCanceledException)
+                    {
+                        return;
+                    }
+                    continue;
+                }
+                backoff = MinBackoff;
+                var receivedCount = messages?.Count ?? 0;
+                window.SetBacklog(receivedCount == reqLimit);
+                if (receivedCount < reqLimit)
+                {
+                    window.ReleaseUnused(reqLimit - receivedCount);
+                }
+                if (receivedCount == 0 || messages is null)
+                {
+                    continue;
+                }
+                var nowTicks = sweeper is not null ? timeProvider.GetUtcNow().UtcTicks : 0L;
+                for (var i = 0; i < receivedCount; i++)
+                {
+                    if (recvToken.IsCancellationRequested)
+                    {
+                        window.ReleaseUnused(receivedCount - i);
+                        return;
+                    }
+                    var item = messages[i];
+                    var (id, lease, expiresAt) = leaseOf(item);
+                    var held = sweeper?.Track(id, lease, expiresAt, nowTicks);
+                    var total = Interlocked.Increment(ref counters.Received);
+                    if (!channel.Writer.TryWrite((item, held)))
+                    {
+                        await channel.Writer.WriteAsync((item, held), CancellationToken.None).ConfigureAwait(false);
+                    }
+                    if (total >= limit)
+                    {
+                        if (i + 1 < receivedCount)
+                        {
+                            window.ReleaseUnused(receivedCount - i - 1);
+                        }
+                        await receiveCts.CancelAsync().ConfigureAwait(false);
+                        return;
+                    }
+                }
+            }
+        }
 
         async Task RunWorkerAsync(ChannelReader<(TItem Item, HeldLease? Held)> reader)
         {
@@ -274,13 +320,13 @@ public sealed partial class NativeQueueClient
             {
                 while (reader.TryRead(out var entry))
                 {
-                    Interlocked.Decrement(ref queued);
                     if (cancellationToken.IsCancellationRequested || fatal is not null)
                     {
                         if (entry.Held is { } skipped)
                         {
                             sweeper?.Release(skipped);
                         }
+                        window.DoneOne();
                         if (cancellationToken.IsCancellationRequested)
                         {
                             var (sid, slease, _) = leaseOf(entry.Item);
@@ -292,10 +338,10 @@ public sealed partial class NativeQueueClient
                     if (entry.Held is { } check && Volatile.Read(ref check.Lost) != 0)
                     {
                         Interlocked.Increment(ref counters.LeaseLost);
-                        SignalSlot();
+                        window.DoneOne();
                         continue;
                     }
-                    Interlocked.Increment(ref inFlight);
+                    var started = ceiling > baseCap ? Stopwatch.GetTimestamp() : 0L;
                     try
                     {
                         ValueTask<QueueDecision> decisionTask;
@@ -305,11 +351,19 @@ public sealed partial class NativeQueueClient
                         }
                         catch (Exception syncEx)
                         {
+                            if (started != 0)
+                            {
+                                window.Observe(Stopwatch.GetTimestamp() - started);
+                            }
                             await HandleThrownAsync(entry.Item, syncEx).ConfigureAwait(false);
                             continue;
                         }
                         if (decisionTask.IsCompletedSuccessfully)
                         {
+                            if (started != 0)
+                            {
+                                window.Observe(Stopwatch.GetTimestamp() - started);
+                            }
                             var fastDecision = decisionTask.Result;
                             if (fastDecision is QueueAck)
                             {
@@ -325,7 +379,7 @@ public sealed partial class NativeQueueClient
                         }
                         else
                         {
-                            await HandleSlowAsync(entry.Item, decisionTask).ConfigureAwait(false);
+                            await HandleSlowAsync(entry.Item, decisionTask, started).ConfigureAwait(false);
                         }
                     }
                     finally
@@ -334,8 +388,7 @@ public sealed partial class NativeQueueClient
                         {
                             sweeper?.Release(done);
                         }
-                        Interlocked.Decrement(ref inFlight);
-                        SignalSlot();
+                        window.DoneOne();
                     }
                 }
             }
@@ -354,7 +407,7 @@ public sealed partial class NativeQueueClient
             }
         }
 
-        async Task HandleSlowAsync(TItem item, ValueTask<QueueDecision> pending)
+        async Task HandleSlowAsync(TItem item, ValueTask<QueueDecision> pending, long started)
         {
             QueueDecision decision;
             try
@@ -363,8 +416,16 @@ public sealed partial class NativeQueueClient
             }
             catch (Exception ex)
             {
+                if (started != 0)
+                {
+                    window.Observe(Stopwatch.GetTimestamp() - started);
+                }
                 await HandleThrownAsync(item, ex).ConfigureAwait(false);
                 return;
+            }
+            if (started != 0)
+            {
+                window.Observe(Stopwatch.GetTimestamp() - started);
             }
             var (id, lease, _) = leaseOf(item);
             switch (decision)

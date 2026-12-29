@@ -12,7 +12,7 @@ use std::pin::pin;
 use std::sync::atomic::{AtomicBool, AtomicI64, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
-use tokio::sync::{mpsc, oneshot, Notify};
+use tokio::sync::{mpsc, oneshot, watch, Notify};
 
 use crate::error::{ErrorKind, SdkError, SdkResult};
 use crate::queue::{
@@ -25,6 +25,10 @@ pub const DEFAULT_CONSUME_BATCH: u32 = 10;
 pub const DEFAULT_CONSUME_WAIT: Duration = Duration::from_secs(20);
 pub const HANDLER_FAILED: &str = "handler_failed";
 const MAX_ACK_IN_FLIGHT: usize = 4;
+const MAX_CONSUME_RECEIVERS: usize = 4;
+const MAX_CONSUME_AHEAD: usize = 500;
+const CONSUME_AHEAD_TIME_NANOS: i64 = 500_000_000;
+const CONSUME_ACK_BATCH_THRESHOLD: usize = 100;
 
 pub type ConsumeErrorHook = Arc<dyn Fn(&SdkError) + Send + Sync>;
 pub type RetryDelayHook = Arc<dyn Fn(&QueueDelivery<Value>, &SdkError) -> Option<Duration> + Send + Sync>;
@@ -63,8 +67,8 @@ struct Settings {
 
 impl Settings {
     fn new(options: ConsumeOptions) -> SdkResult<Self> {
-        let concurrency = options.concurrency.filter(|c| *c > 0).unwrap_or_else(|| options.batch.unwrap_or(DEFAULT_CONSUME_BATCH) as usize);
-        let batch = options.batch.unwrap_or_else(|| u32::try_from(concurrency.clamp(1, MAX_QUEUE_RECEIVE_LIMIT as usize)).unwrap_or(DEFAULT_CONSUME_BATCH));
+        let fixed = options.batch.is_some();
+        let batch = options.batch.unwrap_or(DEFAULT_CONSUME_BATCH);
         if !(1..=MAX_QUEUE_RECEIVE_LIMIT).contains(&batch) {
             return Err(SdkError::validation_error(format!("batch must be between 1 and {MAX_QUEUE_RECEIVE_LIMIT}.")));
         }
@@ -75,6 +79,8 @@ impl Settings {
         if let Some(visibility) = options.visibility {
             visibility_seconds(visibility)?;
         }
+        let concurrency = options.concurrency.filter(|c| *c > 0).unwrap_or(batch as usize);
+        let batch = if fixed { batch } else { MAX_QUEUE_RECEIVE_LIMIT };
         Ok(Self { batch, concurrency, wait, visibility: options.visibility, options })
     }
 
@@ -269,48 +275,139 @@ struct QueuedItem {
     lease: Option<LeaseHandle>,
 }
 
-fn done_one(pending: &AtomicI64, wake_recv: &Notify) {
-    pending.fetch_sub(1, Ordering::AcqRel);
-    wake_recv.notify_one();
+struct AdaptiveWindow {
+    concurrency: i64,
+    receive_limit: i64,
+    base: i64,
+    ceiling: i64,
+    pending: AtomicI64,
+    handler_nanos: AtomicI64,
+    backlog: AtomicBool,
+    wake_main: Notify,
+    wake_extra: tokio::sync::Semaphore,
+}
+
+impl AdaptiveWindow {
+    fn new(concurrency: usize, receive_limit: u32, fixed: bool) -> Arc<Self> {
+        let c = i64::try_from(concurrency).unwrap_or(1).max(1);
+        let r = i64::from(receive_limit).max(1);
+        let (base, ceiling) = if fixed {
+            let b = (c.saturating_add(r)).max(r.saturating_mul(2));
+            (b, b)
+        } else {
+            let b = c.saturating_add(c.min(i64::from(MAX_QUEUE_RECEIVE_LIMIT)));
+            let ceil = b.max(i64::try_from(MAX_CONSUME_AHEAD).unwrap_or(500));
+            (b, ceil)
+        };
+        Arc::new(Self {
+            concurrency: c,
+            receive_limit: r,
+            base,
+            ceiling,
+            pending: AtomicI64::new(0),
+            handler_nanos: AtomicI64::new(0),
+            backlog: AtomicBool::new(false),
+            wake_main: Notify::new(),
+            wake_extra: tokio::sync::Semaphore::new(0),
+        })
+    }
+
+    fn ceiling(&self) -> usize {
+        usize::try_from(self.ceiling).unwrap_or(1).max(1)
+    }
+
+    fn is_adaptive(&self) -> bool {
+        self.ceiling > self.base
+    }
+
+    fn capacity(&self) -> i64 {
+        let spent = self.handler_nanos.load(Ordering::Acquire);
+        if spent <= 0 || self.ceiling == self.base {
+            return self.base;
+        }
+        let ahead = self.concurrency.saturating_mul(CONSUME_AHEAD_TIME_NANOS) / spent;
+        ahead.clamp(self.base, self.ceiling)
+    }
+
+    fn observe(&self, spent: Duration) {
+        if !self.is_adaptive() {
+            return;
+        }
+        let next_raw = i64::try_from(spent.as_nanos()).unwrap_or(i64::MAX).max(1);
+        loop {
+            let last = self.handler_nanos.load(Ordering::Acquire);
+            let next = if last <= 0 {
+                next_raw
+            } else if next_raw < last {
+                (last - (last - next_raw) / 8).max(1)
+            } else {
+                last.saturating_add((next_raw - last + 1) / 2)
+            };
+            if self
+                .handler_nanos
+                .compare_exchange_weak(last, next, Ordering::AcqRel, Ordering::Acquire)
+                .is_ok()
+            {
+                return;
+            }
+        }
+    }
+
+    fn reserve_slots(&self) -> u32 {
+        loop {
+            let held = self.pending.load(Ordering::Acquire);
+            let cap = self.capacity();
+            let take = self.receive_limit.min(cap.saturating_sub(held));
+            if take <= 0 || (held > 0 && take < self.receive_limit.min((cap + 1) / 2)) {
+                return 0;
+            }
+            if self
+                .pending
+                .compare_exchange_weak(held, held.saturating_add(take), Ordering::AcqRel, Ordering::Acquire)
+                .is_ok()
+            {
+                return u32::try_from(take).unwrap_or(0);
+            }
+        }
+    }
+
+    fn wake(&self) {
+        self.wake_main.notify_one();
+        if self.backlog.load(Ordering::Acquire) && self.wake_extra.available_permits() < MAX_CONSUME_RECEIVERS - 1 {
+            self.wake_extra.add_permits(1);
+        }
+    }
+
+    fn release_slots(&self, n: i64) {
+        if n <= 0 {
+            return;
+        }
+        self.pending.fetch_sub(n, Ordering::AcqRel);
+        self.wake();
+    }
+
+    fn done_one(&self) {
+        self.release_slots(1);
+    }
+
+    fn set_backlog(&self, value: bool) {
+        self.backlog.store(value, Ordering::Release);
+        if value {
+            self.wake();
+        }
+    }
 }
 
 async fn run_acker(
     queue: Queue,
     mut ack_rx: mpsc::Receiver<AckMessage>,
-    _pending: Arc<AtomicI64>,
-    _concurrency: usize,
     on_error: Option<ConsumeErrorHook>,
 ) {
     let mut in_flight = FuturesUnordered::new();
+    let mut batch: Vec<AckMessage> = Vec::with_capacity(MAX_QUEUE_BATCH_MESSAGES);
     let mut closed = false;
-    while !closed || !in_flight.is_empty() {
-        let first = if in_flight.is_empty() {
-            match ack_rx.recv().await {
-                Some(msg) => Some(msg),
-                None => {
-                    closed = true;
-                    None
-                }
-            }
-        } else if closed || in_flight.len() >= MAX_ACK_IN_FLIGHT {
-            let _ = in_flight.next().await;
-            None
-        } else {
-            match select(pin!(ack_rx.recv()), pin!(in_flight.next())).await {
-                Either::Left((Some(msg), _)) => Some(msg),
-                Either::Left((None, _)) => {
-                    closed = true;
-                    None
-                }
-                Either::Right((_, _)) => None,
-            }
-        };
-        let Some(first) = first else {
-            continue;
-        };
-        let mut batch = Vec::with_capacity(MAX_QUEUE_BATCH_MESSAGES);
-        batch.push(first);
-        while batch.len() < MAX_QUEUE_BATCH_MESSAGES {
+    while !closed || !batch.is_empty() || !in_flight.is_empty() {
+        while !closed && batch.len() < MAX_QUEUE_BATCH_MESSAGES {
             match ack_rx.try_recv() {
                 Ok(next) => batch.push(next),
                 Err(mpsc::error::TryRecvError::Empty) => break,
@@ -320,11 +417,32 @@ async fn run_acker(
                 }
             }
         }
-        let q = queue.clone();
-        let err_hook = on_error.clone();
-        in_flight.push(async move {
-            flush_acks(&q, &mut batch, err_hook.as_ref()).await;
-        });
+        let can_launch = !batch.is_empty()
+            && (in_flight.is_empty()
+                || (in_flight.len() < MAX_ACK_IN_FLIGHT && (batch.len() >= CONSUME_ACK_BATCH_THRESHOLD || closed)));
+        if can_launch {
+            let mut outgoing = std::mem::replace(&mut batch, Vec::with_capacity(MAX_QUEUE_BATCH_MESSAGES));
+            let q = queue.clone();
+            let err_hook = on_error.clone();
+            in_flight.push(async move {
+                flush_acks(&q, &mut outgoing, err_hook.as_ref()).await;
+            });
+            continue;
+        }
+        if in_flight.is_empty() {
+            match ack_rx.recv().await {
+                Some(msg) => batch.push(msg),
+                None => closed = true,
+            }
+        } else if closed || batch.len() >= MAX_QUEUE_BATCH_MESSAGES {
+            let _ = in_flight.next().await;
+        } else {
+            match select(pin!(ack_rx.recv()), pin!(in_flight.next())).await {
+                Either::Left((Some(msg), _)) => batch.push(msg),
+                Either::Left((None, _)) => closed = true,
+                Either::Right((_, _)) => {}
+            }
+        }
     }
 }
 
@@ -350,33 +468,56 @@ fn is_transient_receive_error(error: &SdkError) -> bool {
         || matches!(error.kind, ErrorKind::Network | ErrorKind::Timeout)
 }
 
+async fn wait_stop(stop: &mut watch::Receiver<bool>) {
+    while !*stop.borrow_and_update() {
+        if stop.changed().await.is_err() {
+            return;
+        }
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 async fn run_receiver(
     queue: Queue,
     settings: Settings,
-    max_buffered: usize,
-    pending: Arc<AtomicI64>,
-    wake_recv: Arc<Notify>,
+    extra: bool,
+    window: Arc<AdaptiveWindow>,
     job_tx: mpsc::Sender<QueuedItem>,
-    stop: Arc<Notify>,
-    stopped: Arc<AtomicBool>,
+    stop_tx: watch::Sender<bool>,
+    mut stop_rx: watch::Receiver<bool>,
     tracker: Option<Arc<LeaseTracker>>,
 ) -> SdkResult<()> {
     let mut failures: u32 = 0;
-    while !stopped.load(Ordering::Acquire) {
-        let used = usize::try_from(pending.load(Ordering::Acquire).max(0)).unwrap_or(0);
-        if used >= max_buffered {
-            match select(pin!(stop.notified()), pin!(wake_recv.notified())).await {
+    let wait = if extra { Duration::ZERO } else { settings.wait };
+    while !*stop_rx.borrow() {
+        let limit = if !extra || window.backlog.load(Ordering::Acquire) {
+            window.reserve_slots()
+        } else {
+            0
+        };
+        if limit == 0 {
+            if extra {
+                match select(pin!(wait_stop(&mut stop_rx)), pin!(window.wake_extra.acquire())).await {
+                    Either::Left(_) => return Ok(()),
+                    Either::Right((Ok(permit), _)) => {
+                        permit.forget();
+                        continue;
+                    }
+                    Either::Right((Err(_), _)) => return Ok(()),
+                }
+            }
+            match select(pin!(wait_stop(&mut stop_rx)), pin!(window.wake_main.notified())).await {
                 Either::Left(_) => return Ok(()),
                 Either::Right(_) => continue,
             }
         }
-        let free = max_buffered.saturating_sub(used);
-        let limit = u32::try_from(free).unwrap_or(settings.batch).min(settings.batch);
-        let request = ReceiveOptions { limit: Some(limit), wait: Some(settings.wait), visibility: settings.visibility };
-        let received = match select(pin!(queue.receive::<Box<RawValue>>(&request, None)), pin!(stop.notified())).await {
+        let request = ReceiveOptions { limit: Some(limit), wait: Some(wait), visibility: settings.visibility };
+        let received = match select(pin!(queue.receive::<Box<RawValue>>(&request, None)), pin!(wait_stop(&mut stop_rx))).await {
             Either::Left((result, _)) => result,
-            Either::Right(_) => return Ok(()),
+            Either::Right(_) => {
+                window.release_slots(i64::from(limit));
+                return Ok(());
+            }
         };
         let deliveries = match received {
             Ok(deliveries) => {
@@ -384,31 +525,39 @@ async fn run_receiver(
                 deliveries
             }
             Err(error) if is_transient_receive_error(&error) => {
+                window.release_slots(i64::from(limit));
                 settings.report(&error);
                 failures = failures.saturating_add(1);
                 let delay = backoff(failures, &error);
-                match select(pin!(stop.notified()), pin!(tokio::time::sleep(delay))).await {
+                match select(pin!(wait_stop(&mut stop_rx)), pin!(tokio::time::sleep(delay))).await {
                     Either::Left(_) => return Ok(()),
                     Either::Right(_) => continue,
                 }
             }
-            Err(error) => return Err(error),
+            Err(error) => {
+                window.release_slots(i64::from(limit));
+                let _ = stop_tx.send(true);
+                return Err(error);
+            }
         };
+        let got = i64::try_from(deliveries.len()).unwrap_or(0);
+        window.set_backlog(got == i64::from(limit));
+        if got < i64::from(limit) {
+            window.release_slots(i64::from(limit) - got);
+        }
         if deliveries.is_empty() {
             continue;
         }
-        pending.fetch_add(i64::try_from(deliveries.len()).unwrap_or(0), Ordering::AcqRel);
         let mut iter = deliveries.into_iter();
         while let Some(delivery) = iter.next() {
             let lease = tracker.as_ref().map(|t| t.track(&delivery.id, &delivery.lease));
             let item = QueuedItem { delivery, lease };
-            match select(pin!(job_tx.send(item)), pin!(stop.notified())).await {
+            match select(pin!(job_tx.send(item)), pin!(wait_stop(&mut stop_rx))).await {
                 Either::Left((Ok(()), _)) => {}
                 Either::Left((Err(_), _)) | Either::Right(_) => {
-                    done_one(&pending, &wake_recv);
-                    for _ in iter {
-                        done_one(&pending, &wake_recv);
-                    }
+                    window.done_one();
+                    let rem = i64::try_from(iter.count()).unwrap_or(0);
+                    window.release_slots(rem);
                     return Ok(());
                 }
             }
@@ -436,36 +585,32 @@ impl Queue {
         E: fmt::Display,
         S: Future<Output = ()>,
     {
+        let fixed = options.batch.is_some();
         let settings = Settings::new(options)?;
-        let buf_cap = (settings.concurrency + settings.batch as usize).max(settings.batch as usize * 2);
-        let pending = Arc::new(AtomicI64::new(0));
-        let wake_recv = Arc::new(Notify::new());
-        let stop_notify = Arc::new(Notify::new());
-        let stopped = Arc::new(AtomicBool::new(false));
+        let window = AdaptiveWindow::new(settings.concurrency, settings.batch, fixed);
+        let buf_cap = window.ceiling();
+        let (stop_tx, stop_rx) = watch::channel(false);
         let tracker = (!settings.options.disable_lease_renewal).then(|| LeaseTracker::new(settings.visibility));
         let renew_task = tracker.as_ref().map(|t| {
             tokio::spawn(t.clone().run(self.clone(), settings.options.on_error.clone()))
         });
         let (ack_tx, ack_rx) = mpsc::channel(buf_cap.saturating_mul(2).max(MAX_QUEUE_BATCH_MESSAGES));
-        let ack_task = tokio::spawn(run_acker(
-            self.clone(),
-            ack_rx,
-            pending.clone(),
-            settings.concurrency,
-            settings.options.on_error.clone(),
-        ));
+        let ack_task = tokio::spawn(run_acker(self.clone(), ack_rx, settings.options.on_error.clone()));
         let (job_tx, mut job_rx) = mpsc::channel::<QueuedItem>(buf_cap);
-        let recv_task = tokio::spawn(run_receiver(
-            self.clone(),
-            settings.clone(),
-            buf_cap,
-            pending.clone(),
-            wake_recv.clone(),
-            job_tx,
-            stop_notify.clone(),
-            stopped.clone(),
-            tracker.clone(),
-        ));
+        let mut recv_tasks = Vec::with_capacity(MAX_CONSUME_RECEIVERS);
+        for i in 0..MAX_CONSUME_RECEIVERS {
+            recv_tasks.push(tokio::spawn(run_receiver(
+                self.clone(),
+                settings.clone(),
+                i > 0,
+                window.clone(),
+                job_tx.clone(),
+                stop_tx.clone(),
+                stop_rx.clone(),
+                tracker.clone(),
+            )));
+        }
+        drop(job_tx);
         let mut in_flight = FuturesUnordered::new();
         let mut stop_fut = pin!(stop_signal);
         let mut stop_requested = false;
@@ -477,8 +622,7 @@ impl Queue {
                 match select(stop_fut.as_mut(), in_flight.next()).await {
                     Either::Left(_) => {
                         stop_requested = true;
-                        stopped.store(true, Ordering::Release);
-                        stop_notify.notify_waiters();
+                        let _ = stop_tx.send(true);
                     }
                     Either::Right(_) => {}
                 }
@@ -488,11 +632,10 @@ impl Queue {
                 match select(stop_fut.as_mut(), pin!(job_rx.recv())).await {
                     Either::Left(_) => {
                         stop_requested = true;
-                        stopped.store(true, Ordering::Release);
-                        stop_notify.notify_waiters();
+                        let _ = stop_tx.send(true);
                     }
                     Either::Right((Some(item), _)) => {
-                        in_flight.push(self.process_item(item, &handler, &settings, &ack_tx, &pending, &wake_recv));
+                        in_flight.push(self.process_item(item, &handler, &settings, &ack_tx, &window));
                     }
                     Either::Right((None, _)) => recv_closed = true,
                 }
@@ -502,11 +645,10 @@ impl Queue {
                 match select(stop_fut.as_mut(), step).await {
                     Either::Left(_) => {
                         stop_requested = true;
-                        stopped.store(true, Ordering::Release);
-                        stop_notify.notify_waiters();
+                        let _ = stop_tx.send(true);
                     }
                     Either::Right((Either::Left((Some(item), _)), _)) => {
-                        in_flight.push(self.process_item(item, &handler, &settings, &ack_tx, &pending, &wake_recv));
+                        in_flight.push(self.process_item(item, &handler, &settings, &ack_tx, &window));
                     }
                     Either::Right((Either::Left((None, _)), _)) => recv_closed = true,
                     Either::Right((Either::Right(_), _)) => {}
@@ -514,8 +656,13 @@ impl Queue {
             }
         }
 
-        if let Ok(result) = recv_task.await {
-            recv_result = result;
+        let _ = stop_tx.send(true);
+        for task in recv_tasks {
+            if let Ok(Err(err)) = task.await {
+                if recv_result.is_ok() {
+                    recv_result = Err(err);
+                }
+            }
         }
         while let Ok(item) = job_rx.try_recv() {
             if let Some(l) = &item.lease {
@@ -542,8 +689,7 @@ impl Queue {
         handler: &F,
         settings: &Settings,
         ack_tx: &mpsc::Sender<AckMessage>,
-        pending: &AtomicI64,
-        wake_recv: &Notify,
+        window: &AdaptiveWindow,
     ) where
         T: DeserializeOwned,
         F: Fn(QueueDelivery<T>) -> Fut,
@@ -555,7 +701,7 @@ impl Queue {
             if let Some(l) = &lease {
                 l.tracker.untrack(l.key);
             }
-            done_one(pending, wake_recv);
+            window.done_one();
             return;
         }
         let QueueDelivery { id, body, group, attempt, enqueued_at, lease: lease_token, expires_at } = delivery;
@@ -567,12 +713,13 @@ impl Queue {
                 Ok(rx) => Some(rx),
                 Err(()) => {
                     l.tracker.untrack(l.key);
-                    done_one(pending, wake_recv);
+                    window.done_one();
                     return;
                 }
             },
             None => None,
         };
+        let started = window.is_adaptive().then(Instant::now);
         let typed_result = serde_json::from_str::<T>(body.get())
             .map_err(|e| SdkError::parse_error(format!("Failed to decode queue message body: {e}")))
             .map(|decoded| QueueDelivery {
@@ -605,24 +752,27 @@ impl Queue {
                 }
             }
         };
+        if let Some(at) = started {
+            window.observe(at.elapsed());
+        }
         let lost_after = lease.as_ref().is_some_and(|l| l.tracker.untrack(l.key));
         if lost_after {
-            done_one(pending, wake_recv);
+            window.done_one();
             return;
         }
         match outcome {
             None => {
-                done_one(pending, wake_recv);
+                window.done_one();
             }
             Some(Ok(())) => {
-                done_one(pending, wake_recv);
+                window.done_one();
                 if ack_tx.send(AckMessage { id, lease: lease_token }).await.is_err() {
                     let err = SdkError::validation_error("Failed to enqueue acknowledgement.");
                     settings.report(&err);
                 }
             }
             Some(Err(error)) => {
-                done_one(pending, wake_recv);
+                window.done_one();
                 settings.report(&error);
                 let delay = match (&settings.options.retry_delay, raw_backup) {
                     (Some(hook), Some((group, attempt, enqueued_at, expires_at, raw))) => {

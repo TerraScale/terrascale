@@ -123,9 +123,7 @@ public sealed partial class NativeQueueClient
             }
             if (_autoBatch && Transport.QueueBatchers is { } pool)
             {
-                var bytes = buffer.WrittenSpan.ToArray();
-                buffer.Dispose();
-                return EnqueuePooledSendAsync(pool, options?.DeduplicationId is not null, bytes, cancellationToken);
+                return EnqueuePooledSendAsync(pool, options?.DeduplicationId is not null, buffer, cancellationToken);
             }
             return Transport.SendQueueJsonAsync(_sendUri, _sendPath, _dbKey, new PooledJsonContent(buffer), null, ParseSentDelegate, cancellationToken);
         }
@@ -163,9 +161,7 @@ public sealed partial class NativeQueueClient
             }
             if (_autoBatch && Transport.QueueBatchers is { } pool)
             {
-                var bytes = buffer.WrittenSpan.ToArray();
-                buffer.Dispose();
-                return EnqueuePooledSendAsync(pool, options?.DeduplicationId is not null, bytes, cancellationToken);
+                return EnqueuePooledSendAsync(pool, options?.DeduplicationId is not null, buffer, cancellationToken);
             }
             return Transport.SendQueueJsonAsync(_sendUri, _sendPath, _dbKey, new PooledJsonContent(buffer), null, ParseSentDelegate, cancellationToken);
         }
@@ -176,11 +172,11 @@ public sealed partial class NativeQueueClient
         }
     }
 
-    private Task<SendQueueMessageOutcome> EnqueuePooledSendAsync(QueueBatcherPool pool, bool retryable, byte[] json, CancellationToken cancellationToken)
+    private Task<SendQueueMessageOutcome> EnqueuePooledSendAsync(QueueBatcherPool pool, bool retryable, PooledBufferWriter buffer, CancellationToken cancellationToken)
     {
         if (!Transport.HasDynamicQueueToken)
         {
-            return pool.EnqueueSendAsync(
+            return pool.SendAsync(
                 Transport,
                 _path,
                 _sendPath,
@@ -190,16 +186,25 @@ public sealed partial class NativeQueueClient
                 _dbKey,
                 Transport.Session.CredentialKey,
                 retryable,
-                json,
+                buffer,
                 cancellationToken);
         }
-        return EnqueueDynamicSendAsync(pool, retryable, json, cancellationToken);
+        return EnqueueDynamicSendAsync(pool, retryable, buffer, cancellationToken);
     }
 
-    private async Task<SendQueueMessageOutcome> EnqueueDynamicSendAsync(QueueBatcherPool pool, bool retryable, byte[] json, CancellationToken cancellationToken)
+    private async Task<SendQueueMessageOutcome> EnqueueDynamicSendAsync(QueueBatcherPool pool, bool retryable, PooledBufferWriter buffer, CancellationToken cancellationToken)
     {
-        var credKey = await Transport.ResolveQueueCredentialKeyAsync(cancellationToken).ConfigureAwait(false);
-        return await pool.EnqueueSendAsync(
+        string credKey;
+        try
+        {
+            credKey = await Transport.ResolveQueueCredentialKeyAsync(cancellationToken).ConfigureAwait(false);
+        }
+        catch
+        {
+            buffer.Dispose();
+            throw;
+        }
+        return await pool.SendAsync(
             Transport,
             _path,
             _sendPath,
@@ -209,7 +214,7 @@ public sealed partial class NativeQueueClient
             _dbKey,
             credKey,
             retryable,
-            json,
+            buffer,
             cancellationToken).ConfigureAwait(false);
     }
 
@@ -397,7 +402,7 @@ public sealed partial class NativeQueueClient
         {
             if (!Transport.HasDynamicQueueToken)
             {
-                return pool.EnqueueAckAsync(
+                return pool.AckAsync(
                     Transport,
                     _path,
                     _ackPath,
@@ -434,7 +439,7 @@ public sealed partial class NativeQueueClient
     private async Task<QueueMutationOutcome> EnqueueDynamicAckAsync(QueueBatcherPool pool, string id, string lease, CancellationToken cancellationToken)
     {
         var credKey = await Transport.ResolveQueueCredentialKeyAsync(cancellationToken).ConfigureAwait(false);
-        return await pool.EnqueueAckAsync(
+        return await pool.AckAsync(
             Transport,
             _path,
             _ackPath,

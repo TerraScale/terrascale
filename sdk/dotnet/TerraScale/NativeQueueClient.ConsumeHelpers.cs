@@ -1,9 +1,15 @@
+using System.Diagnostics;
 using System.Text.Json;
 
 namespace TerraScale;
 
 public sealed partial class NativeQueueClient
 {
+    private const int MaxConsumeReceivers = 4;
+    private const int MaxConsumeAhead = 500;
+    private const int ConsumeAckBatchThreshold = 100;
+    private static readonly long ConsumeAheadTimeTicks = TimeSpan.FromMilliseconds(500).Ticks;
+
     private sealed class ConsumeCounters
     {
         public long Received;
@@ -28,6 +34,177 @@ public sealed partial class NativeQueueClient
         public int Extending;
         public int Lost;
         public int Removed;
+    }
+
+    private sealed class AdaptiveWindow(int concurrency, int receiveLimit, int baseCap, int ceiling, long maxMessages) : IDisposable
+    {
+        private readonly long _concurrency = concurrency;
+        private readonly int _receiveLimit = receiveLimit;
+        private readonly int _base = baseCap;
+        private readonly int _ceiling = ceiling;
+        private readonly long _maxMessages = maxMessages;
+        private int _pending;
+        private long _reservedTotal;
+        private long _handlerTicks;
+        private int _backlog;
+        private readonly SemaphoreSlim _wakeMain = new(0, 1);
+        private int _wakeMainSignaled;
+        private readonly SemaphoreSlim _wakeExtra = new(0, MaxConsumeReceivers - 1);
+        private int _wakeExtraCount;
+
+        public int Ceiling => _ceiling;
+
+        public bool HasBacklog => Volatile.Read(ref _backlog) != 0;
+
+        public void SetBacklog(bool value)
+        {
+            Volatile.Write(ref _backlog, value ? 1 : 0);
+            if (value)
+            {
+                Wake();
+            }
+        }
+
+        public int Capacity()
+        {
+            var spent = Volatile.Read(ref _handlerTicks);
+            if (spent <= 0 || _ceiling == _base)
+            {
+                return _base;
+            }
+            var ahead = _concurrency * ConsumeAheadTimeTicks / spent;
+            if (ahead < _base)
+            {
+                return _base;
+            }
+            return ahead > _ceiling ? _ceiling : (int)ahead;
+        }
+
+        public void Observe(long stopwatchElapsed)
+        {
+            var next = stopwatchElapsed * TimeSpan.TicksPerSecond / Stopwatch.Frequency;
+            if (next < 1)
+            {
+                next = 1;
+            }
+            while (true)
+            {
+                var last = Volatile.Read(ref _handlerTicks);
+                long updated;
+                if (last <= 0)
+                {
+                    updated = next;
+                }
+                else if (next < last)
+                {
+                    updated = Math.Max(last - (last - next) / 8, 1);
+                }
+                else
+                {
+                    updated = last + (next - last + 1) / 2;
+                }
+                if (Interlocked.CompareExchange(ref _handlerTicks, updated, last) == last)
+                {
+                    return;
+                }
+            }
+        }
+
+        public int ReserveSlots()
+        {
+            while (true)
+            {
+                var held = Volatile.Read(ref _pending);
+                var capacity = Capacity();
+                var take = Math.Min(_receiveLimit, capacity - held);
+                if (take <= 0 || (held > 0 && take < Math.Min(_receiveLimit, (capacity + 1) / 2)))
+                {
+                    return 0;
+                }
+                if (_maxMessages < long.MaxValue)
+                {
+                    var reserved = Volatile.Read(ref _reservedTotal);
+                    var budget = _maxMessages - reserved;
+                    if (budget <= 0)
+                    {
+                        return 0;
+                    }
+                    if (take > budget)
+                    {
+                        take = (int)budget;
+                    }
+                    if (Interlocked.CompareExchange(ref _reservedTotal, reserved + take, reserved) != reserved)
+                    {
+                        continue;
+                    }
+                    if (Interlocked.CompareExchange(ref _pending, held + take, held) != held)
+                    {
+                        Interlocked.Add(ref _reservedTotal, -take);
+                        continue;
+                    }
+                    return take;
+                }
+                if (Interlocked.CompareExchange(ref _pending, held + take, held) == held)
+                {
+                    return take;
+                }
+            }
+        }
+
+        public void ReleaseUnused(int count)
+        {
+            if (count <= 0)
+            {
+                return;
+            }
+            if (_maxMessages < long.MaxValue)
+            {
+                Interlocked.Add(ref _reservedTotal, -count);
+            }
+            Interlocked.Add(ref _pending, -count);
+            Wake();
+        }
+
+        public void DoneOne()
+        {
+            Interlocked.Decrement(ref _pending);
+            Wake();
+        }
+
+        public void Wake()
+        {
+            if (Interlocked.Exchange(ref _wakeMainSignaled, 1) == 0)
+            {
+                _wakeMain.Release();
+            }
+            if (Volatile.Read(ref _backlog) != 0)
+            {
+                var current = Volatile.Read(ref _wakeExtraCount);
+                if (current < MaxConsumeReceivers - 1
+                    && Interlocked.CompareExchange(ref _wakeExtraCount, current + 1, current) == current)
+                {
+                    _wakeExtra.Release();
+                }
+            }
+        }
+
+        public async Task WaitMainAsync(CancellationToken token)
+        {
+            await _wakeMain.WaitAsync(token).ConfigureAwait(false);
+            Interlocked.Exchange(ref _wakeMainSignaled, 0);
+        }
+
+        public async Task WaitExtraAsync(CancellationToken token)
+        {
+            await _wakeExtra.WaitAsync(token).ConfigureAwait(false);
+            Interlocked.Decrement(ref _wakeExtraCount);
+        }
+
+        public void Dispose()
+        {
+            _wakeMain.Dispose();
+            _wakeExtra.Dispose();
+        }
     }
 
     private sealed class LeaseSweeper : IDisposable
@@ -241,16 +418,16 @@ public sealed partial class NativeQueueClient
             var sendSingle = false;
             lock (_gate)
             {
-                if (_inFlight < MaxAckInFlight && _pending.Count == 0)
+                if (_inFlight == 0 && _pending.Count == 0)
                 {
-                    _inFlight++;
+                    _inFlight = 1;
                     single = new QueueLeaseRef(id, lease);
                     sendSingle = true;
                 }
                 else
                 {
                     _pending.Enqueue(new QueueLeaseRef(id, lease));
-                    if (_inFlight < MaxAckInFlight)
+                    if (_inFlight == 0 || (_inFlight < MaxAckInFlight && _pending.Count >= ConsumeAckBatchThreshold))
                     {
                         _inFlight++;
                         batch = DrainLocked(out sendSingle, out single);
@@ -329,7 +506,7 @@ public sealed partial class NativeQueueClient
             TaskCompletionSource? done = null;
             lock (_gate)
             {
-                if (_pending.Count > 0)
+                if (_pending.Count > 0 && (_inFlight == 1 || _pending.Count >= ConsumeAckBatchThreshold || Volatile.Read(ref _closing) != 0))
                 {
                     batch = DrainLocked(out sendSingle, out single);
                 }

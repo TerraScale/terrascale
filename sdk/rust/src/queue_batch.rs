@@ -132,6 +132,54 @@ pub(crate) fn compute_auth_hash(token: Option<&str>, api_key: Option<&[u8]>, ext
     result
 }
 
+struct SendSlotGuard {
+    batcher: Arc<SendBatcher>,
+}
+
+impl Drop for SendSlotGuard {
+    fn drop(&mut self) {
+        let next = self.batcher.next_work();
+        match next {
+            NextSend::Idle => self.batcher.pool.remove_sender_if_idle(&self.batcher.key, &self.batcher),
+            other => {
+                let batcher = self.batcher.clone();
+                tokio::spawn(async move {
+                    batcher.run_loop(other).await;
+                });
+            }
+        }
+    }
+}
+
+struct AckSlotGuard {
+    batcher: Arc<AckBatcher>,
+}
+
+impl Drop for AckSlotGuard {
+    fn drop(&mut self) {
+        let next = self.batcher.next_work();
+        match next {
+            NextAck::Idle => self.batcher.pool.remove_acker_if_idle(&self.batcher.key, &self.batcher),
+            other => {
+                let batcher = self.batcher.clone();
+                tokio::spawn(async move {
+                    batcher.run_loop(other).await;
+                });
+            }
+        }
+    }
+}
+
+enum SendAcquire {
+    Direct(SendSlotGuard, Vec<u8>),
+    Queued(oneshot::Receiver<SdkResult<SentMessage>>),
+}
+
+enum AckAcquire {
+    Direct(AckSlotGuard, String, String),
+    Queued(oneshot::Receiver<SdkResult<LeaseResult>>),
+}
+
 impl QueueBatcherPool {
     pub(crate) fn new() -> Self {
         Self {
@@ -143,6 +191,7 @@ impl QueueBatcherPool {
         }
     }
 
+    #[allow(clippy::too_many_arguments)]
     pub(crate) async fn enqueue_send(
         self: &Arc<Self>,
         transport: &Transport,
@@ -154,8 +203,7 @@ impl QueueBatcherPool {
         json: Vec<u8>,
     ) -> SdkResult<SentMessage> {
         let key = BatchKey { path: base_path.to_owned(), auth_hash, retryable, is_ack: false };
-        let (tx, rx) = oneshot::channel();
-        let dispatch = {
+        let (acquired, spawn_work) = {
             let mut guard = self.inner.lock().unwrap_or_else(PoisonError::into_inner);
             let inner = guard.get_or_insert_with(|| PoolInner {
                 closed: false,
@@ -179,24 +227,40 @@ impl QueueBatcherPool {
                     })
                 })
                 .clone();
-            let entry = PendingSend { json, tx };
             let mut st = batcher.state.lock().unwrap_or_else(PoisonError::into_inner);
-            if st.in_flight < MAX_AUTO_BATCH_IN_FLIGHT && st.pending.is_empty() {
-                st.in_flight = st.in_flight.saturating_add(1);
-                Some((batcher.clone(), entry))
+            if st.in_flight == 0 && st.pending.is_empty() {
+                st.in_flight = 1;
+                drop(st);
+                (SendAcquire::Direct(SendSlotGuard { batcher }, json), None)
             } else {
-                st.pending.push_back(entry);
-                None
+                let (tx, rx) = oneshot::channel();
+                let entry = PendingSend { json, tx };
+                if st.in_flight < MAX_AUTO_BATCH_IN_FLIGHT && st.pending.is_empty() {
+                    st.in_flight = st.in_flight.saturating_add(1);
+                    drop(st);
+                    (SendAcquire::Queued(rx), Some((batcher, entry)))
+                } else {
+                    st.pending.push_back(entry);
+                    (SendAcquire::Queued(rx), None)
+                }
             }
         };
-        if let Some((batcher, entry)) = dispatch {
+        if let Some((batcher, entry)) = spawn_work {
             tokio::spawn(async move {
                 batcher.run_loop(NextSend::Single(entry)).await;
             });
         }
-        rx.await.map_err(|_| closed_error())?
+        match acquired {
+            SendAcquire::Direct(guard, json) => {
+                let res = transport.json(Call::post(send_path.to_owned(), None).json_bytes(json)).await;
+                drop(guard);
+                res
+            }
+            SendAcquire::Queued(rx) => rx.await.map_err(|_| closed_error())?,
+        }
     }
 
+    #[allow(clippy::too_many_arguments)]
     pub(crate) async fn enqueue_ack(
         self: &Arc<Self>,
         transport: &Transport,
@@ -208,8 +272,7 @@ impl QueueBatcherPool {
         lease: String,
     ) -> SdkResult<LeaseResult> {
         let key = BatchKey { path: base_path.to_owned(), auth_hash, retryable: false, is_ack: true };
-        let (tx, rx) = oneshot::channel();
-        let dispatch = {
+        let (acquired, spawn_work) = {
             let mut guard = self.inner.lock().unwrap_or_else(PoisonError::into_inner);
             let inner = guard.get_or_insert_with(|| PoolInner {
                 closed: false,
@@ -233,22 +296,37 @@ impl QueueBatcherPool {
                     })
                 })
                 .clone();
-            let entry = PendingAck { id, lease, tx };
             let mut st = batcher.state.lock().unwrap_or_else(PoisonError::into_inner);
-            if st.in_flight < MAX_AUTO_BATCH_IN_FLIGHT && st.pending.is_empty() {
-                st.in_flight = st.in_flight.saturating_add(1);
-                Some((batcher.clone(), entry))
+            if st.in_flight == 0 && st.pending.is_empty() {
+                st.in_flight = 1;
+                drop(st);
+                (AckAcquire::Direct(AckSlotGuard { batcher }, id, lease), None)
             } else {
-                st.pending.push_back(entry);
-                None
+                let (tx, rx) = oneshot::channel();
+                if st.in_flight < MAX_AUTO_BATCH_IN_FLIGHT && st.pending.is_empty() {
+                    st.in_flight = st.in_flight.saturating_add(1);
+                    drop(st);
+                    (AckAcquire::Queued(rx), Some((batcher, PendingAck { id, lease, tx })))
+                } else {
+                    st.pending.push_back(PendingAck { id, lease, tx });
+                    (AckAcquire::Queued(rx), None)
+                }
             }
         };
-        if let Some((batcher, entry)) = dispatch {
+        if let Some((batcher, entry)) = spawn_work {
             tokio::spawn(async move {
                 batcher.run_loop(NextAck::Single(entry)).await;
             });
         }
-        rx.await.map_err(|_| closed_error())?
+        match acquired {
+            AckAcquire::Direct(guard, id, lease) => {
+                let encoded = crate::queue::encode_ack_bytes(&id, &lease);
+                let res = transport.json(Call::post(ack_path.to_owned(), None).json_bytes(encoded)).await;
+                drop(guard);
+                res
+            }
+            AckAcquire::Queued(rx) => rx.await.map_err(|_| closed_error())?,
+        }
     }
 
     pub(crate) fn close(&self) {

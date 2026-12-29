@@ -104,7 +104,7 @@ internal sealed partial class QueueBatcherPool
         }
     }
 
-    public Task<SendQueueMessageOutcome> EnqueueSendAsync(
+    public Task<SendQueueMessageOutcome> SendAsync(
         SdkTransport transport,
         string path,
         string sendPath,
@@ -114,30 +114,46 @@ internal sealed partial class QueueBatcherPool
         string? dbKey,
         string credentialKey,
         bool retryable,
-        byte[] messageJson,
+        PooledBufferWriter buffer,
         CancellationToken cancellationToken)
     {
         if (cancellationToken.IsCancellationRequested)
         {
+            buffer.Dispose();
             return Task.FromCanceled<SendQueueMessageOutcome>(cancellationToken);
         }
         var key = new QueueBatchKey(path, credentialKey, transport.Policy.Timeout, transport.Policy.MaxAttempts, retryable, IsAck: false);
+        SendQueueBatcher batcher;
+        var direct = false;
+        Task<SendQueueMessageOutcome>? queuedTask = null;
         lock (_gate)
         {
             if (_closed)
             {
+                buffer.Dispose();
                 return Task.FromResult<SendQueueMessageOutcome>(DisposedFailure);
             }
-            if (!_senders.TryGetValue(key, out var batcher))
+            if (!_senders.TryGetValue(key, out batcher!))
             {
                 batcher = new SendQueueBatcher(this, key, transport, sendPath, batchPath, sendUri, batchUri, dbKey);
                 _senders[key] = batcher;
             }
-            return batcher.Enqueue(messageJson, cancellationToken);
+            direct = batcher.TryAcquireDirect();
+            if (!direct)
+            {
+                var bytes = buffer.WrittenSpan.ToArray();
+                buffer.Dispose();
+                queuedTask = batcher.Enqueue(bytes, cancellationToken);
+            }
         }
+        if (direct)
+        {
+            return batcher.RunDirectAsync(buffer, cancellationToken);
+        }
+        return queuedTask!;
     }
 
-    public Task<QueueMutationOutcome> EnqueueAckAsync(
+    public Task<QueueMutationOutcome> AckAsync(
         SdkTransport transport,
         string path,
         string ackPath,
@@ -155,19 +171,31 @@ internal sealed partial class QueueBatcherPool
             return Task.FromCanceled<QueueMutationOutcome>(cancellationToken);
         }
         var key = new QueueBatchKey(path, credentialKey, transport.Policy.Timeout, transport.Policy.MaxAttempts, Retryable: false, IsAck: true);
+        AckQueueBatcher batcher;
+        var direct = false;
+        Task<QueueMutationOutcome>? queuedTask = null;
         lock (_gate)
         {
             if (_closed)
             {
                 return Task.FromResult<QueueMutationOutcome>(DisposedFailure);
             }
-            if (!_ackers.TryGetValue(key, out var batcher))
+            if (!_ackers.TryGetValue(key, out batcher!))
             {
                 batcher = new AckQueueBatcher(this, key, transport, ackPath, ackBatchPath, ackUri, ackBatchUri, dbKey);
                 _ackers[key] = batcher;
             }
-            return batcher.Enqueue(id, lease, cancellationToken);
+            direct = batcher.TryAcquireDirect();
+            if (!direct)
+            {
+                queuedTask = batcher.Enqueue(id, lease, cancellationToken);
+            }
         }
+        if (direct)
+        {
+            return batcher.RunDirectAsync(id, lease, cancellationToken);
+        }
+        return queuedTask!;
     }
 
     public void Close()
@@ -283,6 +311,38 @@ internal sealed partial class QueueBatcherPool
                 {
                     return _inFlight == 0 && _pending.Count == 0;
                 }
+            }
+        }
+
+        public bool TryAcquireDirect()
+        {
+            lock (_lock)
+            {
+                if (_inFlight == 0 && _pending.Count == 0)
+                {
+                    _inFlight = 1;
+                    return true;
+                }
+                return false;
+            }
+        }
+
+        public async Task<SendQueueMessageOutcome> RunDirectAsync(PooledBufferWriter buffer, CancellationToken cancellationToken)
+        {
+            try
+            {
+                return await transport.SendQueueJsonAsync(
+                    sendUri,
+                    sendPath,
+                    dbKey,
+                    new PooledJsonContent(buffer),
+                    null,
+                    ParseSentDelegate,
+                    cancellationToken).ConfigureAwait(false);
+            }
+            finally
+            {
+                OnSlotFinished();
             }
         }
 

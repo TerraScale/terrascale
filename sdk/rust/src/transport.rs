@@ -81,9 +81,15 @@ impl std::fmt::Debug for TokenSlot {
 }
 
 #[derive(Debug, Clone)]
+struct TokenState {
+    slot: Option<TokenSlot>,
+    auth_hash: [u8; 32],
+}
+
+#[derive(Debug, Clone)]
 pub struct Transport {
     shared: Arc<Shared>,
-    token: Arc<RwLock<Option<TokenSlot>>>,
+    token: Arc<RwLock<TokenState>>,
     source: Option<Arc<TokenSource>>,
     bookmarks: BookmarkTracker,
     read_tokens: ReadTokenCache,
@@ -168,6 +174,8 @@ impl Transport {
         let files_url = resolve_files_url(&config.base_url, config.files_url.as_deref())?;
         let base_url = trim_trailing_slashes(&config.base_url).to_owned();
         let region_hints = RegionHintCache::new(&base_url, &config.region_urls);
+        let initial_token = token_slot(config.token.as_deref())?;
+        let initial_hash = token_auth_hash(initial_token.as_ref(), api_key.as_ref(), default_auth.as_ref(), &config.headers);
         Ok(Self {
             shared: Arc::new(Shared {
                 backend,
@@ -186,7 +194,7 @@ impl Transport {
                 upgrade_client: OnceLock::new(),
                 queue_batchers: Arc::new(crate::queue_batch::QueueBatcherPool::new()),
             }),
-            token: Arc::new(RwLock::new(token_slot(config.token.as_deref())?)),
+            token: Arc::new(RwLock::new(TokenState { slot: initial_token, auth_hash: initial_hash })),
             source: config.token_provider.map(|provider| Arc::new(TokenSource::new(provider))),
             bookmarks: BookmarkTracker::new(config.bookmark.as_deref()),
             read_tokens: ReadTokenCache::new(),
@@ -202,18 +210,14 @@ impl Transport {
     }
 
     pub(crate) async fn queue_auth_hash(&self) -> SdkResult<[u8; 32]> {
-        let token = match self.token() {
-            Some(t) => Some(t),
-            None => match &self.source {
-                Some(source) => source.get().await?,
-                None => None,
-            },
-        };
-        let api_key = if token.is_none() {
-            self.shared.api_key.as_ref().or(self.shared.default_auth.as_ref()).map(HeaderValue::as_bytes)
-        } else {
-            None
-        };
+        {
+            let state = self.token.read().unwrap_or_else(PoisonError::into_inner);
+            if self.source.is_none() || state.slot.is_some() {
+                return Ok(state.auth_hash);
+            }
+        }
+        let token = match &self.source { Some(source) => source.get().await?, None => None };
+        let api_key = if token.is_none() { self.shared.api_key.as_ref().or(self.shared.default_auth.as_ref()).map(HeaderValue::as_bytes) } else { None };
         Ok(crate::queue_batch::auth_hash_for(token.as_deref(), api_key, &self.shared.default_headers))
     }
 
@@ -238,20 +242,23 @@ impl Transport {
     }
 
     pub fn token(&self) -> Option<Arc<str>> {
-        self.token.read().unwrap_or_else(PoisonError::into_inner).as_ref().map(|slot| slot.raw.clone())
+        self.token.read().unwrap_or_else(PoisonError::into_inner).slot.as_ref().map(|slot| slot.raw.clone())
     }
 
     pub fn set_token(&self, token: Option<&str>) -> SdkResult<()> {
         let slot = token_slot(token)?;
-        *self.token.write().unwrap_or_else(PoisonError::into_inner) = slot;
+        let auth_hash = token_auth_hash(slot.as_ref(), self.shared.api_key.as_ref(), self.shared.default_auth.as_ref(), &self.shared.default_headers);
+        *self.token.write().unwrap_or_else(PoisonError::into_inner) = TokenState { slot, auth_hash };
         self.read_tokens.clear();
         Ok(())
     }
 
     pub fn with_token(&self, token: Option<&str>) -> SdkResult<Self> {
+        let slot = token_slot(token)?;
+        let auth_hash = token_auth_hash(slot.as_ref(), self.shared.api_key.as_ref(), self.shared.default_auth.as_ref(), &self.shared.default_headers);
         Ok(Self {
             shared: self.shared.clone(),
-            token: Arc::new(RwLock::new(token_slot(token)?)),
+            token: Arc::new(RwLock::new(TokenState { slot, auth_hash })),
             source: None,
             bookmarks: self.bookmarks.detached(),
             read_tokens: ReadTokenCache::new(),
@@ -291,26 +298,16 @@ impl Transport {
 
     fn headers_for(&self, call: &Call<'_>, accept: &'static str, db_key: Option<&str>) -> (HeaderMap, Option<Arc<TokenSource>>, bool) {
         let shared = &*self.shared;
-        let mut headers = if shared.default_headers.is_empty() {
-            HeaderMap::with_capacity(4)
-        } else {
-            shared.default_headers.clone()
-        };
+        let mut headers = if shared.default_headers.is_empty() { HeaderMap::with_capacity(4) } else { shared.default_headers.clone() };
         if !shared.default_accept {
             headers.insert(ACCEPT, HeaderValue::from_static(accept));
         }
-        let token = self.token.read().unwrap_or_else(PoisonError::into_inner).as_ref().map(|s| s.header.clone());
+        let token = self.token.read().unwrap_or_else(PoisonError::into_inner).slot.as_ref().map(|s| s.header.clone());
         let mut source = None;
         match (token, &self.source) {
-            (Some(auth), _) => {
-                headers.insert(AUTHORIZATION, auth);
-            }
+            (Some(auth), _) => { headers.insert(AUTHORIZATION, auth); }
             (None, Some(provided)) => source = Some(provided.clone()),
-            (None, None) => {
-                if let Some(auth) = shared.api_key.clone() {
-                    headers.insert(AUTHORIZATION, auth);
-                }
-            }
+            (None, None) => if let Some(auth) = shared.api_key.clone() { headers.insert(AUTHORIZATION, auth); },
         }
         let overridden = call.options.is_some_and(|o| o.headers.contains_key(AUTHORIZATION))
             || call.headers.iter().any(|(name, _)| name == AUTHORIZATION);
@@ -741,26 +738,16 @@ impl Prepared {
 
     fn restore_primary_auth(&mut self) {
         match &self.primary_auth {
-            Some(value) => {
-                self.headers.insert(AUTHORIZATION, value.clone());
-            }
-            None => {
-                self.headers.remove(AUTHORIZATION);
-            }
+            Some(value) => { self.headers.insert(AUTHORIZATION, value.clone()); }
+            None => { self.headers.remove(AUTHORIZATION); }
         }
     }
 
     fn authorize(&mut self, token: Option<&str>, fallback: Option<&HeaderValue>) -> SdkResult<()> {
         match (token, fallback) {
-            (Some(token), _) => {
-                self.headers.insert(AUTHORIZATION, bearer(token)?);
-            }
-            (None, Some(value)) => {
-                self.headers.insert(AUTHORIZATION, value.clone());
-            }
-            (None, None) => {
-                self.headers.remove(AUTHORIZATION);
-            }
+            (Some(token), _) => { self.headers.insert(AUTHORIZATION, bearer(token)?); }
+            (None, Some(value)) => { self.headers.insert(AUTHORIZATION, value.clone()); }
+            (None, None) => { self.headers.remove(AUTHORIZATION); }
         }
         Ok(())
     }
@@ -777,6 +764,11 @@ struct Plan {
     limit: Option<Duration>,
     deadline: Option<Instant>,
     idle: Option<Duration>,
+}
+
+fn token_auth_hash(slot: Option<&TokenSlot>, api_key: Option<&HeaderValue>, default_auth: Option<&HeaderValue>, headers: &HeaderMap) -> [u8; 32] {
+    let key = if slot.is_none() { api_key.or(default_auth).map(HeaderValue::as_bytes) } else { None };
+    crate::queue_batch::auth_hash_for(slot.map(|s| s.raw.as_ref()), key, headers)
 }
 
 fn unsafe_method(method: &Method) -> bool {

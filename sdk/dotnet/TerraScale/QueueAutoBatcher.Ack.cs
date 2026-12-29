@@ -58,6 +58,31 @@ internal sealed partial class QueueBatcherPool
             }
         }
 
+        public bool TryAcquireDirect()
+        {
+            lock (_lock)
+            {
+                if (_inFlight == 0 && _pending.Count == 0)
+                {
+                    _inFlight = 1;
+                    return true;
+                }
+                return false;
+            }
+        }
+
+        public async Task<QueueMutationOutcome> RunDirectAsync(string id, string lease, CancellationToken cancellationToken)
+        {
+            try
+            {
+                return await SendSingleAckCoreAsync(id, lease, cancellationToken).ConfigureAwait(false);
+            }
+            finally
+            {
+                OnSlotFinished();
+            }
+        }
+
         public Task<QueueMutationOutcome> Enqueue(string id, string lease, CancellationToken cancellationToken)
         {
             var entry = new PendingAck(id, lease, cancellationToken);
@@ -314,7 +339,10 @@ internal sealed partial class QueueBatcherPool
             }
         }
 
-        private Task<QueueMutationOutcome> SendSingleAckAsync(string id, string lease)
+        private Task<QueueMutationOutcome> SendSingleAckAsync(string id, string lease) =>
+            SendSingleAckCoreAsync(id, lease, CancellationToken.None);
+
+        private Task<QueueMutationOutcome> SendSingleAckCoreAsync(string id, string lease, CancellationToken cancellationToken)
         {
             var buffer = new PooledBufferWriter(128);
             try
@@ -326,7 +354,7 @@ internal sealed partial class QueueBatcherPool
                     writer.WriteString("lease"u8, lease);
                     writer.WriteEndObject();
                 }
-                return transport.SendQueueJsonAsync(ackUri, ackPath, dbKey, new PooledJsonContent(buffer), null, ParseAckDelegate, CancellationToken.None);
+                return transport.SendQueueJsonAsync(ackUri, ackPath, dbKey, new PooledJsonContent(buffer), null, ParseAckDelegate, cancellationToken);
             }
             catch
             {
