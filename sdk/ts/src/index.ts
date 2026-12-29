@@ -133,11 +133,15 @@ export {
   BucketHandle,
   FilesClient,
   type ByteRange,
+  type CopyObjectOptions,
   type DownloadedObject,
+  type DownloadLinkOptions,
+  type FileLink,
   type GetObjectOptions,
   type HeadObjectOptions,
   type ListObjectsOptions,
   type PutObjectOptions,
+  type UploadLinkOptions,
 } from './files.js';
 export {
   DEFAULT_WEBHOOK_TOLERANCE_SECONDS,

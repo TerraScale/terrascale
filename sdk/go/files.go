@@ -31,6 +31,7 @@ const (
 )
 
 var (
+	canonIfMatch       = http.CanonicalHeaderKey("If-Match")
 	canonRange         = http.CanonicalHeaderKey("Range")
 	canonContentType   = http.CanonicalHeaderKey("Content-Type")
 	canonContentLength = http.CanonicalHeaderKey("Content-Length")
@@ -59,6 +60,7 @@ func (o *ListObjectsOptions) query() *queryParams {
 type PutObjectOptions struct {
 	ContentType string
 	IfNoneMatch string
+	IfMatch     string
 	Size        int64
 	OnProgress  func(transferred, total int64)
 }
@@ -125,6 +127,7 @@ func (r *ByteRange) header() (string, error) {
 
 type GetObjectOptions struct {
 	IfNoneMatch  string
+	IfMatch      string
 	Range        *ByteRange
 	Disposition  string
 	VerifySHA256 bool
@@ -133,6 +136,7 @@ type GetObjectOptions struct {
 
 type HeadObjectOptions struct {
 	IfNoneMatch string
+	IfMatch     string
 }
 
 type FilesClient struct {
@@ -283,6 +287,13 @@ func (f *FilesClient) putObject(ctx context.Context, bucket, key string, body io
 			c.headers = http.Header{canonIfNoneMatch: []string{IfNoneMatchAny}}
 			c.idem = false
 		}
+		if opts.IfMatch != "" {
+			if c.headers == nil {
+				c.headers = make(http.Header, 1)
+			}
+			c.headers[canonIfMatch] = []string{opts.IfMatch}
+			c.idem = false
+		}
 		if opts.Size > 0 {
 			c.contentLength = opts.Size
 			total = opts.Size
@@ -310,8 +321,11 @@ func (f *FilesClient) GetObject(ctx context.Context, bucket, key string, opts *G
 			c.query = &queryParams{}
 			c.query.add("disposition", opts.Disposition)
 		}
-		if opts.IfNoneMatch != "" || opts.Range != nil {
-			c.headers = make(http.Header, 2)
+		if opts.IfNoneMatch != "" || opts.IfMatch != "" || opts.Range != nil {
+			c.headers = make(http.Header, 3)
+			if opts.IfMatch != "" {
+				c.headers[canonIfMatch] = []string{opts.IfMatch}
+			}
 			if opts.IfNoneMatch != "" {
 				c.headers[canonIfNoneMatch] = []string{opts.IfNoneMatch}
 			}
@@ -339,8 +353,14 @@ func (f *FilesClient) HeadObject(ctx context.Context, bucket, key string, opts *
 		return nil, err
 	}
 	c := &call{method: http.MethodHead, path: path, allow: notModifiedOnly, files: true}
-	if opts != nil && opts.IfNoneMatch != "" {
-		c.headers = http.Header{canonIfNoneMatch: []string{opts.IfNoneMatch}}
+	if opts != nil {
+		c.headers = make(http.Header, 2)
+		if opts.IfNoneMatch != "" {
+			c.headers[canonIfNoneMatch] = []string{opts.IfNoneMatch}
+		}
+		if opts.IfMatch != "" {
+			c.headers[canonIfMatch] = []string{opts.IfMatch}
+		}
 	}
 	resp, err := f.t.stream(ctx, c)
 	if err != nil {

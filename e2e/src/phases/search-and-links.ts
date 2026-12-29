@@ -58,3 +58,57 @@ export async function checkSearchOptions(http: HttpClient, token: string, databa
   const joined = await notes.search("alfa", { vector: { field: "emb", vector: [0, 1] }, limit: 2 });
   ok(joined.ok && joined.data.items.every((item) => (item.score ?? 0) > 0), "search with a vector in the SDK");
 }
+
+export async function checkFileLinks(http: HttpClient, token: string): Promise<void> {
+  const files = createClient({ url: http.baseUrl, apiKey: token }).files();
+  const created = await files.createBucket("linked");
+  ok(created.ok, "create the bucket");
+  const bucket = files.bucket("linked");
+  const origin = "https://app.example";
+  const upload = await bucket.uploadLink("in/ação 1.txt", { contentType: "text/plain", maxBytes: 5, createOnly: true, expiresIn: 60 });
+  ok(upload.ok && upload.data.method === "PUT" && upload.data.headers["Content-Type"] === "text/plain", "upload link");
+  const put = (url: string, body: string, type = "text/plain"): Promise<Response> => fetch(url, { method: "PUT", body, headers: { "content-type": type, origin } });
+  const preflight = await fetch(upload.data.url, { method: "OPTIONS", headers: { origin, "access-control-request-method": "PUT", "access-control-request-headers": "content-type" } });
+  equal([preflight.status, preflight.headers.get("access-control-allow-origin")], [204, "*"], "a browser may use the link from any page");
+  equal((await put(upload.data.url, "hello", "text/html")).status, 400, "another content type");
+  equal((await put(upload.data.url, "hello!")).status, 413, "a larger body");
+  const chunked = await fetch(upload.data.url, { method: "PUT", headers: { "content-type": "text/plain" }, body: new Blob(["hel", "lo!"]).stream(), duplex: "half" } as RequestInit);
+  equal(chunked.status, 413, "a larger body without a length");
+  equal((await fetch(upload.data.url)).status, 401, "an upload link does not download");
+  equal((await put(upload.data.url.replace("linked", "others"), "hello")).status, 401, "another bucket");
+  equal((await put(upload.data.url.replace("%201.txt", "%202.txt"), "hello")).status, 401, "another key");
+  equal((await put(`${upload.data.url.slice(0, -2)}AA`, "hello")).status, 401, "a changed signature");
+  const stored = await put(upload.data.url, "hello");
+  equal([stored.status, stored.headers.get("access-control-allow-origin")], [200, "*"], "the upload");
+  equal((await put(upload.data.url, "hello")).status, 412, "create only");
+  const download = await bucket.downloadLink("in/ação 1.txt", { expiresIn: 1 });
+  ok(download.ok, "download link");
+  const read = await fetch(download.data.url, { headers: { origin } });
+  equal([read.status, await read.text(), read.headers.get("access-control-allow-origin")], [200, "hello", "*"], "the download");
+  equal((await fetch(download.data.url, { method: "DELETE" })).status, 401, "a download link deletes nothing");
+  const base = `/buckets/linked`;
+  for (const body of [{ method: "DELETE", key: "a" }, { method: "GET", key: "a", expiresIn: 3601 }, { method: "GET", key: "a", maxBytes: 1 }, { method: "PUT", key: "../a" }]) {
+    expectStatus(await http.post(`${base}/links`, body, { token }), 400, `refuse ${JSON.stringify(body)}`);
+  }
+
+  const etag = read.headers.get("etag") ?? "";
+  const copied = await bucket.copy("in/ação 1.txt", "out/copy.txt", { ifMatch: etag, ifNoneMatch: "*" });
+  ok(copied.ok && copied.data.contentType === "text/plain" && `"${copied.data.sha256}"` === etag, "copy keeps bytes and content type");
+  const refused = await Promise.all([
+    bucket.copy("in/ação 1.txt", "out/other.txt", { ifMatch: '"old"' }),
+    bucket.copy("in/ação 1.txt", "out/copy.txt", { ifNoneMatch: "*" }),
+    bucket.copy("in/ação 1.txt", "out/copy.txt", { targetIfMatch: '"old"' }),
+    bucket.copy("missing", "out/other.txt"),
+  ]);
+  equal(refused.map((result) => (result.ok ? 200 : result.error.status)), [412, 412, 412, 404], "copy conditions");
+  ok((await bucket.put("in/ação 1.txt", "changed", { ifMatch: etag })).ok, "replace the version that was read");
+  const copy = await bucket.get("out/copy.txt", { ifMatch: etag });
+  ok(copy.ok, "read with the current ETag");
+  const text = await copy.data.text();
+  ok(text.ok && text.data === "hello", "the copy keeps its own bytes");
+  const stale = await Promise.all([bucket.get("in/ação 1.txt", { ifMatch: etag }), bucket.head("in/ação 1.txt", { ifMatch: etag })]);
+  equal(stale.map((result) => (result.ok ? 200 : result.error.status)), [412, 412], "GET and HEAD refuse an old ETag");
+  await new Promise((resolve) => setTimeout(resolve, Math.max(0, Date.parse(download.data.expiresAt) - Date.now()) + 50));
+  const expired = await fetch(download.data.url);
+  equal([expired.status, (await expired.json() as { code: string }).code], [401, "link_expired"], "an old link");
+}

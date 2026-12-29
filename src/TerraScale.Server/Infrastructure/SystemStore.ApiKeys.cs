@@ -4,6 +4,7 @@ using System.Text.Json;
 using TerraScale.Engine;
 using TerraScale.Engine.Query;
 using TerraScale.Engine.Schema;
+using TerraScale.Server.Features.Files;
 using TerraScale.Server.Features.Replication;
 
 namespace TerraScale.Server.Infrastructure;
@@ -438,51 +439,63 @@ public sealed partial class SystemStore
         long tokenExpiresAtUnix,
         CancellationToken cancellationToken)
     {
+        var key = await LoadReadKeyAsync(keyId, cancellationToken);
+        return key is not null && EvaluateReadKey(key, projectId, tokenExpiresAtUnix);
+    }
+
+    public async ValueTask<CallerIdentity> AuthenticateFileLinkAsync(FileLinkClaims claims, CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(claims);
+        var key = authCache.FindReadKey(claims.KeyId) ?? await LoadReadKeyAsync(claims.KeyId, cancellationToken);
+        var usable = key is { Active: true }
+            && string.Equals(key.ProjectId, claims.ProjectId, StringComparison.Ordinal)
+            && (key.Scopes & claims.Scope) == claims.Scope
+            && (key.ExpiresAt is not { } expiresAt || expiresAt > timeProvider.GetUtcNow())
+            && (key.UpdatedAt <= key.CreatedAt || claims.IssuedAt >= key.UpdatedAt.ToUnixTimeSeconds());
+        return usable
+            ? new AuthenticatedApiKey(claims.KeyId, claims.ProjectId, "signed link", claims.Scope)
+            : new UnauthorizedCaller("The API key that made this link no longer allows it.") { Code = "link_revoked" };
+    }
+
+    private async ValueTask<CachedReadKey?> LoadReadKeyAsync(string keyId, CancellationToken cancellationToken)
+    {
         var epoch = authCache.Epoch;
         var found = await engine.GetDocumentAsync(SystemDb, ApiKeysCol, keyId, cancellationToken: cancellationToken);
         return found switch
         {
-            StoredDocument doc => await EvaluateStoredReadKeyAsync(doc, projectId, keyId, tokenExpiresAtUnix, epoch, cancellationToken),
+            StoredDocument doc => await LoadStoredReadKeyAsync(doc, keyId, epoch, cancellationToken),
             DocumentNotFound => RememberInactiveReadKey(keyId, epoch),
             CollectionNotFound => RememberInactiveReadKey(keyId, epoch),
             EngineValidationFailure => RememberInactiveReadKey(keyId, epoch),
-            StorageFailure => false,
+            StorageFailure => null,
         };
     }
 
-    private async ValueTask<bool> EvaluateStoredReadKeyAsync(
+    private async ValueTask<CachedReadKey?> LoadStoredReadKeyAsync(
         StoredDocument doc,
-        string projectId,
         string keyId,
-        long tokenExpiresAtUnix,
         AuthCacheEpoch epoch,
         CancellationToken cancellationToken)
     {
         var ledger = await ReadKeyLedgerAsync(doc.Id, null, cancellationToken);
         return ledger switch
         {
-            ApiKeyLedgerState state => EvaluateReadKey(
-                authCache.RememberReadKey(
-                    keyId,
-                    new CachedReadKey(
-                        GetString(doc, "project_id"),
-                        UsableScopes(doc),
-                        OptionalInstant(doc, ApiKeyExpiresAtField),
-                        doc.CreatedAt,
-                        doc.UpdatedAt,
-                        Active: !state.Revoked),
-                    epoch),
-                projectId,
-                tokenExpiresAtUnix),
-            SystemStorageError => false,
+            ApiKeyLedgerState state => authCache.RememberReadKey(
+                keyId,
+                new CachedReadKey(
+                    GetString(doc, "project_id"),
+                    UsableScopes(doc),
+                    OptionalInstant(doc, ApiKeyExpiresAtField),
+                    doc.CreatedAt,
+                    doc.UpdatedAt,
+                    Active: !state.Revoked),
+                epoch),
+            SystemStorageError => null,
         };
     }
 
-    private bool RememberInactiveReadKey(string keyId, AuthCacheEpoch epoch)
-    {
+    private CachedReadKey RememberInactiveReadKey(string keyId, AuthCacheEpoch epoch) =>
         authCache.RememberReadKey(keyId, new CachedReadKey(string.Empty, ApiKeyScopes.None, null, default, default, Active: false), epoch);
-        return false;
-    }
 
     private bool EvaluateReadKey(CachedReadKey key, string projectId, long tokenExpiresAtUnix)
     {

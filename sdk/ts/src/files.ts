@@ -23,18 +23,46 @@ export interface ListObjectsOptions extends PageOptions {
 export interface PutObjectOptions extends RequestOptions {
   readonly contentType?: string;
   readonly ifNoneMatch?: '*';
+  readonly ifMatch?: string;
+}
+
+export interface DownloadLinkOptions extends RequestOptions {
+  readonly expiresIn?: number;
+}
+
+export interface UploadLinkOptions extends RequestOptions {
+  readonly expiresIn?: number;
+  readonly contentType?: string;
+  readonly maxBytes?: number;
+  readonly createOnly?: boolean;
+}
+
+export interface FileLink {
+  readonly url: string;
+  readonly method: 'GET' | 'PUT';
+  readonly headers: Readonly<Record<string, string>>;
+  readonly expiresAt: string;
+}
+
+export interface CopyObjectOptions extends RequestOptions {
+  readonly sourceBucket?: string;
+  readonly ifMatch?: string;
+  readonly ifNoneMatch?: '*';
+  readonly targetIfMatch?: string;
 }
 
 export type ByteRange = string | { readonly start: number; readonly end?: number } | { readonly suffix: number };
 
 export interface GetObjectOptions extends RequestOptions {
   readonly ifNoneMatch?: string;
+  readonly ifMatch?: string;
   readonly range?: ByteRange;
   readonly disposition?: 'inline' | 'attachment';
 }
 
 export interface HeadObjectOptions extends RequestOptions {
   readonly ifNoneMatch?: string;
+  readonly ifMatch?: string;
 }
 
 export interface DownloadedObject {
@@ -191,6 +219,18 @@ export class BucketHandle {
     return this.#files.deleteObject(this.name, key, options);
   }
 
+  downloadLink(key: string, options?: DownloadLinkOptions): Promise<SdkResult<FileLink>> {
+    return this.#files.createLink(this.name, 'GET', key, options);
+  }
+
+  uploadLink(key: string, options?: UploadLinkOptions): Promise<SdkResult<FileLink>> {
+    return this.#files.createLink(this.name, 'PUT', key, options);
+  }
+
+  copy(sourceKey: string, key: string, options?: CopyObjectOptions): Promise<SdkResult<ObjectInfo>> {
+    return this.#files.copyObject(this.name, sourceKey, key, options);
+  }
+
   drop(options?: RequestOptions): Promise<SdkResult<DeletedResponse>> {
     return this.#files.deleteBucket(this.name, options);
   }
@@ -245,12 +285,12 @@ export class FilesClient {
     return this.#transport.json<ObjectInfo>({
       method: 'PUT',
       path: this.#objectPath(bucket, key),
-      idempotent: options?.ifNoneMatch === undefined,
+      idempotent: options?.ifNoneMatch === undefined && options?.ifMatch === undefined,
       transfer: true,
       files: true,
       body,
       contentType: options?.contentType,
-      options: withHeaders(options, { 'if-none-match': options?.ifNoneMatch }),
+      options: withHeaders(options, { 'if-none-match': options?.ifNoneMatch, 'if-match': options?.ifMatch }),
     });
   }
 
@@ -264,6 +304,7 @@ export class FilesClient {
       allowStatus: [304],
       options: withHeaders(options, {
         'if-none-match': options?.ifNoneMatch,
+        'if-match': options?.ifMatch,
         range: options?.range === undefined ? undefined : rangeHeader(options.range),
       }),
     });
@@ -276,7 +317,7 @@ export class FilesClient {
       path: this.#objectPath(bucket, key),
       files: true,
       allowStatus: [304],
-      options: withHeaders(options, { 'if-none-match': options?.ifNoneMatch }),
+      options: withHeaders(options, { 'if-none-match': options?.ifNoneMatch, 'if-match': options?.ifMatch }),
     });
     if (!opened.ok) {
       return opened;
@@ -300,6 +341,41 @@ export class FilesClient {
 
   deleteObject(bucket: string, key: string, options?: RequestOptions): Promise<SdkResult<DeletedResponse>> {
     return this.#transport.json<DeletedResponse>({ method: 'DELETE', idempotent: true, path: this.#objectPath(bucket, key), files: true, options });
+  }
+
+  createLink(bucket: string, method: 'GET' | 'PUT', key: string, options?: UploadLinkOptions): Promise<SdkResult<FileLink>> {
+    return this.#transport.json<FileLink>({
+      method: 'POST',
+      path: this.#bucketsPath(bucket, 'links'),
+      files: true,
+      json: {
+        method,
+        key,
+        expiresIn: options?.expiresIn,
+        contentType: options?.contentType,
+        maxBytes: options?.maxBytes,
+        createOnly: options?.createOnly,
+      },
+      options,
+    });
+  }
+
+  copyObject(bucket: string, sourceKey: string, key: string, options?: CopyObjectOptions): Promise<SdkResult<ObjectInfo>> {
+    return this.#transport.json<ObjectInfo>({
+      method: 'POST',
+      path: this.#bucketsPath(bucket, 'copy'),
+      transfer: true,
+      files: true,
+      json: {
+        sourceKey,
+        key,
+        sourceBucket: options?.sourceBucket,
+        ifMatch: options?.ifMatch,
+        ifNoneMatch: options?.ifNoneMatch,
+        targetIfMatch: options?.targetIfMatch,
+      },
+      options,
+    });
   }
 
   #bucketsPath(...rest: readonly string[]): RequestPath {
