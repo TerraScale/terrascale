@@ -64,6 +64,13 @@ public static class AuditActions
     public const string AppInvoked = "app.invoked";
     public const string AppRolledBack = "app.rolled_back";
     public const string AppDeleted = "app.deleted";
+    public const string AppSecretSet = "app_secret.set";
+    public const string AppSecretDeleted = "app_secret.deleted";
+    public const string AppAlertUpdated = "app_alert.updated";
+    public const string AppCachePurged = "app_cache.purged";
+    public const string AssetBundleDeployed = "asset_bundle.deployed";
+    public const string AssetBundleRolledBack = "asset_bundle.rolled_back";
+    public const string AssetBundleDeleted = "asset_bundle.deleted";
     public const string AppAuthClientCreated = "app_auth_client.created";
     public const string AppAuthClientUpdated = "app_auth_client.updated";
     public const string AppAuthClientRotated = "app_auth_client.rotated";
@@ -73,8 +80,11 @@ public static class AuditActions
     public const string AppUserEnabled = "app_user.enabled";
     public const string AppUserSignedOut = "app_user.signed_out";
     public const string AppDomainCreated = "app_domain.created";
+    public const string AppDomainUpdated = "app_domain.updated";
     public const string AppDomainVerified = "app_domain.verified";
     public const string AppDomainDeleted = "app_domain.deleted";
+    public const string AppPinSet = "app_pin.set";
+    public const string AppPinDeleted = "app_pin.deleted";
     public const string ContainerDeployRequested = "container.deploy_requested";
     public const string ContainerRollbackRequested = "container.rollback_requested";
     public const string DatabaseCreated = "database.created";
@@ -123,7 +133,11 @@ public static class AuditTargets
     public const string Feature = "feature";
     public const string AuthPage = "auth_page";
     public const string App = "app";
+    public const string AppSecret = "app_secret";
+    public const string AppAlert = "app_alert";
+    public const string AssetBundle = "asset_bundle";
     public const string AppDomain = "app_domain";
+    public const string AppPin = "app_pin";
     public const string AppAuthClient = "app_auth_client";
     public const string AppAuthKey = "app_auth_key";
     public const string AppUser = "app_user";

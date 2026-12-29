@@ -25,6 +25,7 @@ public sealed partial class AppTickStore(DocumentEngine engine, HostingDatabase 
             [
                 project,
                 new FieldDefinition("app_id", FieldType.Ref, Required: true, RefCollection: HostingSchema.Apps, OnDelete: OnDeleteAction.Cascade),
+                new FieldDefinition("tenant_id", FieldType.Text, MaxLength: 128),
                 new FieldDefinition("cron", FieldType.Text, Required: true, MinLength: 1, MaxLength: 128),
                 new FieldDefinition("slot_at", FieldType.Whole, Required: true),
                 new FieldDefinition("state", FieldType.Text, Required: true, MaxLength: 16, AllowedValues: AppTickStates.All),
@@ -42,12 +43,15 @@ public sealed partial class AppTickStore(DocumentEngine engine, HostingDatabase 
                 new IndexDefinition("hosted_app_ticks_state_lease", ["state", "lease_until"]),
             ]);
 
-    public static string TickId(AppKey app, string cron, DateTimeOffset slot)
+    public static string TickId(AppKey app, string cron, DateTimeOffset slot, string? tenantId = null)
     {
         ArgumentNullException.ThrowIfNull(app);
         ArgumentNullException.ThrowIfNull(cron);
         Span<byte> hash = stackalloc byte[SHA256.HashSizeInBytes];
-        SHA256.HashData(Encoding.UTF8.GetBytes($"{app.Id}\n{cron}\n{slot.ToUnixTimeMilliseconds()}"), hash);
+        var material = string.IsNullOrEmpty(tenantId)
+            ? $"{app.Id}\n{cron}\n{slot.ToUnixTimeMilliseconds()}"
+            : $"{app.Id}\n{tenantId}\n{cron}\n{slot.ToUnixTimeMilliseconds()}";
+        SHA256.HashData(Encoding.UTF8.GetBytes(material), hash);
         return string.Concat("t", Convert.ToHexStringLower(hash[..20]));
     }
 
@@ -58,9 +62,15 @@ public sealed partial class AppTickStore(DocumentEngine engine, HostingDatabase 
         TimeSpan leaseDuration,
         string owner,
         int maxAttempts = DefaultMaxAttempts,
+        string? tenantId = null,
         CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(app);
+        if (tenantId is { Length: 0 or > 128 })
+        {
+            return HostFailure.Invalid("Tenant id must be 1 to 128 characters.");
+        }
+
         if (!AppQueueFormat.IsValidQueueName(cron))
         {
             return HostFailure.Invalid("Cron name is invalid.");
@@ -81,7 +91,7 @@ public sealed partial class AppTickStore(DocumentEngine engine, HostingDatabase 
             return HostFailure.Invalid("maxAttempts must be between 1 and 100.");
         }
 
-        var id = TickId(app, cron, slot);
+        var id = TickId(app, cron, slot, tenantId);
         var nowMs = NowMs();
         var leaseToken = AppQueueFormat.NewLeaseToken();
         var leaseUntilMs = nowMs + AppQueueFormat.CeilMilliseconds(leaseDuration);
@@ -89,6 +99,7 @@ public sealed partial class AppTickStore(DocumentEngine engine, HostingDatabase 
         {
             ["project_id"] = app.ProjectId,
             ["app_id"] = app.Id,
+            ["tenant_id"] = tenantId,
             ["cron"] = cron,
             ["slot_at"] = slot.ToUnixTimeMilliseconds(),
             ["state"] = AppTickStates.Running,

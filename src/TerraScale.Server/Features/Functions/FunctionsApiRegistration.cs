@@ -26,7 +26,8 @@ public static class FunctionsApiRegistration
         services.TryAddSingleton(static provider =>
         {
             var discovery = provider.GetRequiredService<PeerDiscovery>();
-            return new GuardedFetch(provider.GetRequiredService<EgressPolicy>(), () => PeerNetworks(discovery));
+            var replication = provider.GetRequiredService<ReplicationConfig>();
+            return new GuardedFetch(provider.GetRequiredService<EgressPolicy>(), () => PeerNetworks(discovery, replication.PublicUrl));
         });
         services.TryAddSingleton<FunctionStore>();
         services.TryAddSingleton<HistoryStore>();
@@ -89,17 +90,83 @@ public static class FunctionsApiRegistration
     private static string[] Split(string? value) =>
         value?.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries) ?? [];
 
-    public static List<(IPAddress Network, int Prefix)> PeerNetworks(PeerDiscovery discovery)
+    private static readonly System.Runtime.CompilerServices.ConditionalWeakTable<PeerDiscovery, NetworkCache> NetworkCaches = new();
+
+    public static List<(IPAddress Network, int Prefix)> PeerNetworks(PeerDiscovery discovery, string? publicUrl = null)
     {
-        var networks = new List<(IPAddress, int)>();
-        foreach (var peer in discovery.GetPeers())
+        var cache = NetworkCaches.GetOrCreateValue(discovery);
+        lock (cache.Gate)
         {
-            if (Uri.TryCreate(peer.Url, UriKind.Absolute, out var uri) && IPAddress.TryParse(uri.Host.Trim('[', ']'), out var address))
+            publicUrl ??= cache.PublicUrl;
+            var version = discovery.Version;
+            var now = TimeProvider.System.GetUtcNow();
+            if (cache.Version == version && cache.PublicUrl == publicUrl && cache.Expires > now)
             {
-                networks.Add((address, address.AddressFamily == System.Net.Sockets.AddressFamily.InterNetworkV6 ? 128 : 32));
+                return [.. cache.Networks];
             }
+
+            var addresses = new HashSet<IPAddress>();
+            try
+            {
+                foreach (var adapter in System.Net.NetworkInformation.NetworkInterface.GetAllNetworkInterfaces())
+                {
+                    foreach (var local in adapter.GetIPProperties().UnicastAddresses)
+                    {
+                        addresses.Add(local.Address);
+                    }
+                }
+
+                foreach (var peer in discovery.GetPeers())
+                {
+                    AddAddresses(peer.Url, addresses);
+                }
+
+                if (!string.IsNullOrEmpty(publicUrl))
+                {
+                    AddAddresses(publicUrl, addresses);
+                }
+
+                cache.Networks = [];
+                foreach (var address in addresses)
+                {
+                    var ip = address.IsIPv4MappedToIPv6 ? address.MapToIPv4() : address;
+                    cache.Networks.Add((ip, ip.AddressFamily == System.Net.Sockets.AddressFamily.InterNetworkV6 ? 128 : 32));
+                }
+            }
+            catch (Exception ex) when (ex is System.Net.Sockets.SocketException or System.Net.NetworkInformation.NetworkInformationException or ArgumentException)
+            {
+                cache.Networks = [(IPAddress.Any, 0), (IPAddress.IPv6Any, 0)];
+            }
+
+            cache.Version = version;
+            cache.PublicUrl = publicUrl;
+            cache.Expires = now.AddSeconds(15);
+            return [.. cache.Networks];
+        }
+    }
+
+    private static void AddAddresses(string url, HashSet<IPAddress> addresses)
+    {
+        if (!Uri.TryCreate(url, UriKind.Absolute, out var uri))
+        {
+            return;
         }
 
-        return networks;
+        if (IPAddress.TryParse(uri.IdnHost, out var literal))
+        {
+            addresses.Add(literal);
+            return;
+        }
+
+        addresses.UnionWith(Dns.GetHostAddresses(uri.IdnHost));
+    }
+
+    private sealed class NetworkCache
+    {
+        public Lock Gate { get; } = new();
+        public long Version { get; set; }
+        public string? PublicUrl { get; set; }
+        public DateTimeOffset Expires { get; set; }
+        public List<(IPAddress Network, int Prefix)> Networks { get; set; } = [];
     }
 }

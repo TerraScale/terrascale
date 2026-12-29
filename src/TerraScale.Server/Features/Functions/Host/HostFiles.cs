@@ -27,7 +27,7 @@ public sealed partial class FunctionHost
 
     private async ValueTask<BucketResolution> BucketAsync(JsonElement request, bool write, CancellationToken cancellationToken)
     {
-        if (Text(request, "bucket") is not { } name || !Identifiers.IsValidName(name) || FileCatalogStore.IsInternalBucket(name))
+        if (Text(request, "bucket") is not { } name || !Identifiers.IsValidName(name) || FileCatalogStore.IsManagedBucket(name))
         {
             return new HostCallRefusal(HostAnswers.Invalid("A bucket name is required."));
         }

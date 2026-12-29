@@ -25,7 +25,8 @@ public sealed record AppTickRecord(
     DateTimeOffset? FinishedAt,
     string? LastError,
     DateTimeOffset CreatedAt,
-    DateTimeOffset UpdatedAt);
+    DateTimeOffset UpdatedAt,
+    string? TenantId = null);
 
 public sealed record AppTickClaimed(AppTickRecord Tick, bool Recovered);
 public sealed record AppTickAlreadyClaimed(string Id, string State, string? Owner, DateTimeOffset? LeaseUntil);

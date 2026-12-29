@@ -1,4 +1,6 @@
+using TerraScale.Engine;
 using TerraScale.Hosting;
+using TerraScale.Server.Features.Hosting.Identity;
 
 namespace TerraScale.Server.Features.Hosting;
 
@@ -7,7 +9,8 @@ internal sealed class AppDomainService(
     AppDomainRoutes domains,
     AppRoutes routes,
     AppDomainTxtLookup lookup,
-    AppDomainCertificates certificates)
+    AppDomainCertificates certificates,
+    AppTenants? tenants = null)
 {
     internal async ValueTask<AppDomainListOutcome> ListAsync(string projectId, CancellationToken cancellationToken)
     {
@@ -50,6 +53,19 @@ internal sealed class AppDomainService(
         {
             return AppDomainError.Invalid("Use the name of a hosted app in this project: lowercase letters, digits and hyphens, starting with a letter.");
         }
+        string? tenantId = null;
+        if (!string.IsNullOrWhiteSpace(request?.TenantId))
+        {
+            var validated = await ValidateTenantAsync(projectId, request.TenantId, cancellationToken).ConfigureAwait(false);
+            switch (validated)
+            {
+                case ValidatedTenant found:
+                    tenantId = found.TenantId;
+                    break;
+                case AppDomainError error:
+                    return error;
+            }
+        }
         if (await store.ListProjectAsync(projectId, cancellationToken, includeClaims: false) is not AppDomainSet existing)
         {
             return AppDomainError.Storage();
@@ -63,10 +79,67 @@ internal sealed class AppDomainService(
             return AppDomainError.Exists();
         }
         var token = existing.Records.FirstOrDefault(r => r.Host == host)?.Token ?? AppDomainRules.NewToken();
-        return await store.InsertAsync(projectId, host, path, request!.App!, token, cancellationToken) switch
+        return await store.InsertAsync(projectId, host, path, request!.App!, token, tenantId, cancellationToken) switch
         {
             AppDomainRecord record => await CreatedAsync(record, projectId, cancellationToken),
             AppDomainError error => error,
+        };
+    }
+
+    internal async ValueTask<AppDomainInfoOutcome> UpdateAsync(
+        string projectId, string id, UpdateAppDomainRequest? request, CancellationToken cancellationToken)
+    {
+        if (await store.GetAsync(projectId, id, cancellationToken) is not AppDomainRecord record)
+        {
+            return AppDomainError.Missing();
+        }
+        string? tenantId = null;
+        if (!string.IsNullOrWhiteSpace(request?.TenantId))
+        {
+            var validated = await ValidateTenantAsync(projectId, request.TenantId, cancellationToken).ConfigureAwait(false);
+            switch (validated)
+            {
+                case ValidatedTenant found:
+                    tenantId = found.TenantId;
+                    break;
+                case AppDomainError error:
+                    return error;
+            }
+        }
+        return await store.UpdateTenantAsync(record, tenantId, cancellationToken) switch
+        {
+            AppDomainRecord updated => await UpdatedAsync(updated, cancellationToken),
+            AppDomainError error => error,
+        };
+    }
+
+    private async ValueTask<AppDomainInfoOutcome> UpdatedAsync(AppDomainRecord record, CancellationToken cancellationToken)
+    {
+        var claim = await store.GetClaimAsync(record.Host, cancellationToken) is AppDomainClaim current ? current : null;
+        await domains.RefreshAsync(cancellationToken);
+        return await DescribeAsync(record, claim, cancellationToken);
+    }
+
+    private readonly record struct ValidatedTenant(string TenantId);
+    private readonly union TenantValidationOutcome(ValidatedTenant, AppDomainError);
+
+    private async ValueTask<TenantValidationOutcome> ValidateTenantAsync(
+        string projectId, string rawTenantId, CancellationToken cancellationToken)
+    {
+        var tenantId = rawTenantId.Trim();
+        if (!Identifiers.IsValidDocumentId(tenantId))
+        {
+            return AppDomainError.Invalid("tenantId must be a valid tenant identifier.");
+        }
+        if (tenants is null)
+        {
+            return AppDomainError.Storage();
+        }
+        return await tenants.FromIdAsync(projectId, tenantId, cancellationToken).ConfigureAwait(false) switch
+        {
+            AppTenant found => new ValidatedTenant(found.Id),
+            AppTenantMissing => new AppDomainError(StatusCodes.Status404NotFound, "tenant_not_found", "The tenant was not found in this project."),
+            HostingError => AppDomainError.Storage(),
         };
     }
 
@@ -227,7 +300,8 @@ internal sealed class AppDomainService(
             AppDomainRules.Instructions(record.Host, record.Path, record.Token, status),
             https,
             record.CreatedAt,
-            verified ? claim!.VerifiedAt : null);
+            verified ? claim!.VerifiedAt : null,
+            record.TenantId);
     }
 
     private static AppDomainCertificateSubject Subject(AppDomainRecord record, AppDomainClaim? claim) =>

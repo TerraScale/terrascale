@@ -99,14 +99,14 @@ public sealed partial class FileCatalogStore
                     ? $"""
                       SELECT id, project_id, name, object_count, total_bytes, created_at_ms
                       FROM buckets b
-                      WHERE NOT {BucketCoveredSql} AND project_id = @projectId AND substr(name, 1, 1) <> '_' AND name > @afterName
+                      WHERE NOT {BucketCoveredSql} AND project_id = @projectId AND substr(name, 1, 1) <> '_' AND name <> '{HostedAppsBucketName}' AND name > @afterName
                       ORDER BY name ASC
                       LIMIT @limitPlusOne;
                       """
                     : $"""
                       SELECT id, project_id, name, object_count, total_bytes, created_at_ms
                       FROM buckets b
-                      WHERE NOT {BucketCoveredSql} AND project_id = @projectId AND substr(name, 1, 1) <> '_'
+                      WHERE NOT {BucketCoveredSql} AND project_id = @projectId AND substr(name, 1, 1) <> '_' AND name <> '{HostedAppsBucketName}'
                       ORDER BY name ASC
                       LIMIT @limitPlusOne;
                       """;
@@ -148,7 +148,7 @@ public sealed partial class FileCatalogStore
                     $"""
                     SELECT id, project_id, name, object_count, total_bytes, created_at_ms
                     FROM buckets b
-                    WHERE NOT {BucketCoveredSql} AND project_id = @projectId AND substr(name, 1, 1) <> '_'
+                    WHERE NOT {BucketCoveredSql} AND project_id = @projectId AND substr(name, 1, 1) <> '_' AND name <> '{HostedAppsBucketName}'
                     ORDER BY name ASC;
                     """;
                 cmd.Parameters.AddWithValue("@projectId", projectId);

@@ -34,6 +34,8 @@ public static class ApiKeyScopePolicy
     public const string AppsInvokeScope = "apps:invoke";
     public const string AppsDeployScope = "apps:deploy";
     public const string AppsLogsScope = "apps:logs";
+    public const string AppsSecretsScope = "apps:secrets";
+    public const string AppsPreviewScope = "apps:preview";
     public const string FunctionsReadScope = "functions:read";
     public const string FunctionsInvokeScope = "functions:invoke";
     public const string FunctionsDeployScope = "functions:deploy";
@@ -45,6 +47,7 @@ public static class ApiKeyScopePolicy
 
     private const string BaseScopeNames =
         "read, write, admin, db:read, db:write, db:admin, backups:manage, fn:read, fn:invoke, fn:deploy, fn:logs, "
+        + "apps:read, apps:invoke, apps:deploy, apps:logs, apps:secrets, apps:preview, "
         + "files:read, files:write, files:admin, live:subscribe, webhooks:manage, tenancy:manage, metrics:read, audit:read, "
         + "auth:users:read, auth:users:write, auth:clients:manage";
 
@@ -52,7 +55,7 @@ public static class ApiKeyScopePolicy
         Environment.GetEnvironmentVariable(TerraScale.Functions.Hosting.FunctionsSettings.EnabledVariable)?.Trim().ToLowerInvariant() is "1" or "true" or "on";
 
     private static readonly string ValidScopeNames = FunctionsOffered
-        ? BaseScopeNames + ", apps:read, apps:invoke, apps:deploy, apps:logs, functions:read, functions:invoke, functions:deploy, functions:logs, functions:secrets, functions:manage"
+        ? BaseScopeNames + ", functions:read, functions:invoke, functions:deploy, functions:logs, functions:secrets, functions:manage"
         : BaseScopeNames;
 
     private static readonly (ApiKeyScopes Scope, string Name)[] GranularScopes =
@@ -65,6 +68,8 @@ public static class ApiKeyScopePolicy
         (ApiKeyScopes.AppsInvoke, FnInvokeScope),
         (ApiKeyScopes.AppsDeploy, FnDeployScope),
         (ApiKeyScopes.AppsLogs, FnLogsScope),
+        (ApiKeyScopes.AppsSecrets, AppsSecretsScope),
+        (ApiKeyScopes.AppsPreview, AppsPreviewScope),
         (ApiKeyScopes.FilesRead, FilesReadScope),
         (ApiKeyScopes.FilesWrite, FilesWriteScope),
         (ApiKeyScopes.FilesAdmin, FilesAdminScope),
@@ -91,7 +96,7 @@ public static class ApiKeyScopePolicy
     {
         if (requested is null)
         {
-            return new ApiKeyScopesParsed(FunctionsOffered ? ApiKeyScopes.AllWithFunctions : ApiKeyScopes.All);
+            return new ApiKeyScopesParsed(FunctionsOffered ? ApiKeyScopes.LegacyAll | ApiKeyScopes.Functions : ApiKeyScopes.LegacyAll);
         }
 
         if (requested.Count is 0 or > MaxRequestedScopes)
@@ -114,11 +119,14 @@ public static class ApiKeyScopePolicy
         return new ApiKeyScopesParsed(scopes);
     }
 
+    internal static bool RequestsAppUpgrade(IReadOnlyList<string>? names) =>
+        names is not null && names.Any(static name => FromName(name) is ApiKeyScopes.AppsSecrets or ApiKeyScopes.AppsPreview);
+
     public static ApiKeyScopes FromStored(string? stored)
     {
         if (stored is null)
         {
-            return ApiKeyScopes.All;
+            return ApiKeyScopes.LegacyAll;
         }
 
         var scopes = ApiKeyScopes.None;
@@ -203,7 +211,7 @@ public static class ApiKeyScopePolicy
     {
         (true, ReadScope) => ApiKeyScopes.ReadWithFunctions,
         (true, AdminScope) => ApiKeyScopes.AdminWithFunctions,
-        (false, { } offered) when offered.StartsWith("apps:", StringComparison.Ordinal) || offered.StartsWith("functions:", StringComparison.Ordinal) => ApiKeyScopes.None,
+        (false, { } offered) when offered.StartsWith("functions:", StringComparison.Ordinal) => ApiKeyScopes.None,
         (true or false, _) => FromName(name),
     };
 
@@ -237,6 +245,8 @@ public static class ApiKeyScopePolicy
         AppsInvokeScope => ApiKeyScopes.AppsInvoke,
         AppsDeployScope => ApiKeyScopes.AppsDeploy,
         AppsLogsScope => ApiKeyScopes.AppsLogs,
+        AppsSecretsScope => ApiKeyScopes.AppsSecrets,
+        AppsPreviewScope => ApiKeyScopes.AppsPreview,
         FunctionsReadScope => ApiKeyScopes.FunctionsRead,
         FunctionsInvokeScope => ApiKeyScopes.FunctionsInvoke,
         FunctionsDeployScope => ApiKeyScopes.FunctionsDeploy,

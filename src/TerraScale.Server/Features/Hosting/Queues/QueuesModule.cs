@@ -71,6 +71,11 @@ public sealed class QueuesModule(AppQueueStore store) : IAppHostModule
             ? payloadElement
             : JsonSerializer.SerializeToElement<object?>(null);
 
+        if (!TryResolveTenant(invocation, out var tenant, out var tenantError))
+        {
+            return tenantError!;
+        }
+
         var sent = await store.SendAsync(
             invocation,
             bindingName,
@@ -78,7 +83,7 @@ public sealed class QueuesModule(AppQueueStore store) : IAppHostModule
             payload,
             delaySeconds is { } d ? TimeSpan.FromSeconds(d) : TimeSpan.Zero,
             dedupeKey,
-            ResolveTenant(invocation),
+            tenant,
             maxAttempts,
             bytesIn,
             cancellationToken).ConfigureAwait(false);
@@ -120,13 +125,18 @@ public sealed class QueuesModule(AppQueueStore store) : IAppHostModule
             return HostFailure.Invalid(leaseError);
         }
 
+        if (!TryResolveTenant(invocation, out var tenant, out var tenantError))
+        {
+            return tenantError!;
+        }
+
         var received = await store.ReceiveAsync(
             invocation,
             bindingName,
             queue,
             max,
             leaseSeconds is { } seconds ? TimeSpan.FromSeconds(seconds) : null,
-            ResolveTenant(invocation),
+            tenant,
             bytesIn,
             cancellationToken).ConfigureAwait(false);
 
@@ -153,13 +163,18 @@ public sealed class QueuesModule(AppQueueStore store) : IAppHostModule
             return leaseError!;
         }
 
+        if (!TryResolveTenant(invocation, out var tenant, out var tenantError))
+        {
+            return tenantError!;
+        }
+
         var acked = await store.AckAsync(
             invocation,
             bindingName,
             queue,
             id,
             lease,
-            ResolveTenant(invocation),
+            tenant,
             bytesIn,
             cancellationToken).ConfigureAwait(false);
 
@@ -200,6 +215,11 @@ public sealed class QueuesModule(AppQueueStore store) : IAppHostModule
             return HostFailure.Invalid("error must be a string.");
         }
 
+        if (!TryResolveTenant(invocation, out var tenant, out var tenantError))
+        {
+            return tenantError!;
+        }
+
         var retried = await store.RetryAsync(
             invocation,
             bindingName,
@@ -208,7 +228,7 @@ public sealed class QueuesModule(AppQueueStore store) : IAppHostModule
             lease,
             delaySeconds is { } seconds ? TimeSpan.FromSeconds(seconds) : null,
             reason,
-            ResolveTenant(invocation),
+            tenant,
             bytesIn,
             cancellationToken).ConfigureAwait(false);
 
@@ -247,6 +267,11 @@ public sealed class QueuesModule(AppQueueStore store) : IAppHostModule
             return HostFailure.Invalid("reason must be a string.");
         }
 
+        if (!TryResolveTenant(invocation, out var tenant, out var tenantError))
+        {
+            return tenantError!;
+        }
+
         var dead = await store.DeadLetterAsync(
             invocation,
             bindingName,
@@ -254,7 +279,7 @@ public sealed class QueuesModule(AppQueueStore store) : IAppHostModule
             id,
             lease,
             reason,
-            ResolveTenant(invocation),
+            tenant,
             bytesIn,
             cancellationToken).ConfigureAwait(false);
 
@@ -289,6 +314,11 @@ public sealed class QueuesModule(AppQueueStore store) : IAppHostModule
             return HostFailure.Invalid(secError);
         }
 
+        if (!TryResolveTenant(invocation, out var tenant, out var tenantError))
+        {
+            return tenantError!;
+        }
+
         var extended = await store.ExtendLeaseAsync(
             invocation,
             bindingName,
@@ -296,7 +326,7 @@ public sealed class QueuesModule(AppQueueStore store) : IAppHostModule
             id,
             lease,
             TimeSpan.FromSeconds(leaseSeconds),
-            ResolveTenant(invocation),
+            tenant,
             bytesIn,
             cancellationToken).ConfigureAwait(false);
 
@@ -356,19 +386,39 @@ public sealed class QueuesModule(AppQueueStore store) : IAppHostModule
         return true;
     }
 
-    private static string ResolveTenant(AppInvocation invocation)
+    private static bool TryResolveTenant(AppInvocation invocation, out string tenant, out HostFailure? error)
     {
+        if (invocation.Manifest.Tenancy is { Required: true })
+        {
+            if (invocation.Tenant is not { Id: { Length: > 0 } requiredId } || !AppQueueFormat.IsValidTenant(requiredId))
+            {
+                tenant = string.Empty;
+                error = HostFailure.Forbidden("A tenant is required for this queue operation.");
+                return false;
+            }
+
+            tenant = requiredId;
+            error = null;
+            return true;
+        }
+
         if (invocation.Tenant is { Id: { Length: > 0 } tenantId } && AppQueueFormat.IsValidTenant(tenantId))
         {
-            return tenantId;
+            tenant = tenantId;
+            error = null;
+            return true;
         }
 
         if (invocation.SelectedTenant is { Length: > 0 } selected && AppQueueFormat.IsValidTenant(selected))
         {
-            return selected;
+            tenant = selected;
+            error = null;
+            return true;
         }
 
-        return string.Empty;
+        tenant = string.Empty;
+        error = null;
+        return true;
     }
 
     private static JsonElement SerializeMessages(IReadOnlyList<AppQueueMessage> messages)

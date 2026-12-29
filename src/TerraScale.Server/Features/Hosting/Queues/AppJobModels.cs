@@ -43,7 +43,9 @@ public sealed record AppJobRecord(
     string? LastError,
     DateTimeOffset CreatedAt,
     DateTimeOffset UpdatedAt,
-    DateTimeOffset? FinishedAt);
+    DateTimeOffset? FinishedAt,
+    string? TenantId = null,
+    string? Traceparent = null);
 
 public sealed record AppJobScheduled(string Id, DateTimeOffset DueAt);
 public sealed record AppJobDuplicate(AppJobRecord Existing);

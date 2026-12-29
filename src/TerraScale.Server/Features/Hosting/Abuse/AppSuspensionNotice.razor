@@ -1,0 +1,26 @@
+@using Microsoft.AspNetCore.Components
+
+<!doctype html>
+<html lang="en">
+<head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>403 Application Suspended</title>
+    <style>
+        body { font-family: system-ui, sans-serif; max-width: 34rem; margin: 4rem auto; padding: 0 1.25rem; line-height: 1.5; color: #111; }
+        code { font-size: .9em; padding: .15em .4em; border-radius: 4px; background: #f4f4f5; }
+    </style>
+</head>
+<body>
+    <main>
+        <h1>403 Application Suspended</h1>
+        <p>@AppSuspensionPage.PublicMessage</p>
+        <p>Error code <code>@AppSuspensionErrorCodes.AppSuspended</code></p>
+        <p>Request ID <code>@RequestId</code></p>
+    </main>
+</body>
+</html>
+
+@code {
+    [Parameter, EditorRequired] public required string RequestId { get; set; }
+}

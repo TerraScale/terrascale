@@ -306,7 +306,8 @@ public sealed partial class AppTickStore
             TryLong(data, "finished_at", out var finishedAt) ? DateTimeOffset.FromUnixTimeMilliseconds(finishedAt) : null,
             OptionalString(data, "last_error"),
             doc.CreatedAt,
-            doc.UpdatedAt);
+            doc.UpdatedAt,
+            OptionalString(data, "tenant_id"));
         return true;
     }
 

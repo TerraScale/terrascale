@@ -403,6 +403,89 @@ public sealed class AppBlobs(
         }
     }
 
+    public async ValueTask<AppBlobListResult> ListAsync(
+        AppKey key,
+        int limit,
+        string? cursor,
+        CancellationToken cancellationToken)
+    {
+        if (!IsValidKey(key))
+        {
+            return HostingError.Invalid("Invalid application key.");
+        }
+
+        if (limit is < 1 or > CursorPagination.MaxLimit)
+        {
+            return HostingError.Invalid($"Limit must be between 1 and {CursorPagination.MaxLimit}.");
+        }
+
+        if (cursor is { Length: > 0 } && (!FileCatalogStore.TryDecodeCursor(cursor, out _, out var isPrefix) || isPrefix))
+        {
+            return HostingError.Invalid("Invalid blob cursor.");
+        }
+
+        try
+        {
+            if (!await IsCatalogReadyAsync(catalog, discovery, cancellationToken).ConfigureAwait(false))
+            {
+                return HostingError.Storage();
+            }
+
+            var bucketLookup = await catalog.GetBucketByNameAsync(key.ProjectId, BucketName, cancellationToken).ConfigureAwait(false);
+            var bucket = bucketLookup switch
+            {
+                FileBucketRecord found => found,
+                FileCatalogNotFound => null,
+                FileCatalogStorageError => null,
+            };
+            if (bucket is null)
+            {
+                return bucketLookup switch
+                {
+                    FileCatalogNotFound => new AppBlobPage([], null),
+                    FileCatalogStorageError => HostingError.Storage(),
+                    FileBucketRecord => HostingError.Storage(),
+                };
+            }
+
+            var prefix = BlobPrefix(key);
+            var pageOutcome = await catalog.ListObjectsAsync(bucket.Id, prefix, null, limit, cursor, cancellationToken).ConfigureAwait(false);
+            var page = pageOutcome switch
+            {
+                FileObjectListPage found => found,
+                FileCatalogStorageError => null,
+            };
+            if (page is null)
+            {
+                return HostingError.Storage();
+            }
+
+            var items = new List<AppBlobEntry>(page.Items.Count);
+            for (var i = 0; i < page.Items.Count; i++)
+            {
+                var record = page.Items[i];
+                if (!record.Key.StartsWith(prefix, StringComparison.Ordinal))
+                {
+                    continue;
+                }
+
+                var digest = record.Key[prefix.Length..];
+                if (!IsDigest(digest))
+                {
+                    continue;
+                }
+
+                items.Add(new AppBlobEntry(digest, record.SizeBytes, record.UpdatedAt));
+            }
+
+            return new AppBlobPage(items, page.NextCursor);
+        }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+        {
+            return HostingError.Storage();
+        }
+    }
+
     public async ValueTask<HostingResult> DeleteAsync(AppKey key, string sha256, CancellationToken cancellationToken)
     {
         if (!IsValidKey(key) || !IsDigest(sha256))
@@ -653,12 +736,7 @@ public sealed class AppBlobs(
         return await catalog.GetBucketByNameAsync(project.Id, BucketName, cancellationToken).ConfigureAwait(false) switch
         {
             FileBucketRecord bucket => bucket,
-            FileCatalogNotFound => await billing.CheckBucketQuotaAsync(project.OwnerId, project.Id, cancellationToken).ConfigureAwait(false) switch
-            {
-                QuotaAvailable => await CreateBucketAsync(project.Id, cancellationToken).ConfigureAwait(false),
-                PlanLimitExceeded => new HostingError(402, "plan_limit_exceeded", "Project bucket limit reached."),
-                BillingStorageError => HostingError.Storage(),
-            },
+            FileCatalogNotFound => await CreateBucketAsync(project.Id, cancellationToken).ConfigureAwait(false),
             FileCatalogStorageError => HostingError.Storage(),
         };
     }

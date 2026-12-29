@@ -40,6 +40,15 @@ public static class PlatformGuards
                 || string.Equals(collection, HostingSchema.Users, StringComparison.Ordinal)
                 || string.Equals(collection, HostingSchema.Payments, StringComparison.Ordinal)
                 || collection is HostingSchema.AuthClients or HostingSchema.AuthGrants or HostingSchema.AuthKeys or HostingSchema.AuthLogouts
+                    or HostingSchema.AppSecrets or HostingSchema.AppJobs or HostingSchema.AppTicks
+                    or TerraScale.Ui.Runtime.HostingCollections.AppDescriptions
+                    or TerraScale.Ui.Runtime.HostingCollections.AppAlertRules
+                    or TerraScale.Ui.Runtime.HostingCollections.AppAlertStates
+                    or TerraScale.Ui.Runtime.HostingCollections.AppSymbols
+                    or TerraScale.Ui.Runtime.HostingCollections.AppErrorIssues
+                    or TerraScale.Ui.Runtime.HostingCollections.AppErrorAlertRules
+                    or TerraScale.Ui.Runtime.HostingCollections.AppErrorAlertStates
+                    or TerraScale.Ui.Runtime.HostingCollections.AssetBundles
                 || collection is Hosting.AppDomainStore.Routes or Hosting.AppDomainStore.Claims
                 || string.Equals(collection, AuthFailuresCollection, StringComparison.Ordinal)))
         {

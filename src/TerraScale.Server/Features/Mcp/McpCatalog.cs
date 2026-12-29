@@ -81,6 +81,11 @@ internal sealed class McpIndex
 
     public McpOperation? Find(string name) => operations.GetValueOrDefault(name);
 
+    public McpOperation? FindRoute(string method, string path) =>
+        operations.Values.FirstOrDefault(o =>
+            o.Method.Equals(method, StringComparison.OrdinalIgnoreCase)
+            && o.Path.Equals(path, StringComparison.OrdinalIgnoreCase));
+
     public McpResult Search(JsonElement args)
     {
         var limit = 10;

@@ -1,11 +1,12 @@
 using TerraScale.Endpoints;
 using TerraScale.Hosting;
 using TerraScale.Server.Features.Databases;
+using TerraScale.Server.Features.Replication;
 using TerraScale.Server.Infrastructure;
 
 namespace TerraScale.Server.Features.Hosting;
 
-public sealed class PutAppBlobEndpoint(RequestAuth auth, AppReleaseService? releases = null)
+public sealed class PutAppBlobEndpoint(RequestAuth auth, FleetKeyAccess fleet, AppReleaseService? releases = null)
     : EndpointWithoutRequest<IResult>
 {
     public const long MaxBlobBytes = AppPlatformLimits.MaxAssetBundleBytes;
@@ -33,11 +34,11 @@ public sealed class PutAppBlobEndpoint(RequestAuth auth, AppReleaseService? rele
             return AppEndpointSupport.Disabled();
         }
 
-        var projectId = DatabaseAccess.RouteValue(HttpContext, "projectId");
-        var access = await auth.AuthorizeProjectAsync(HttpContext, projectId, cancellationToken).ConfigureAwait(false);
+        var access = await Abuse.AppDeploymentAccess.AuthorizeAsync(auth, HttpContext, DatabaseAccess.RouteValue(HttpContext, "app"), cancellationToken).ConfigureAwait(false);
         return access switch
         {
             AccessDenied denied => AppEndpointSupport.Denied(denied),
+            AuthorizedProjectAccess when fleet.CheckAppUpgrade(HttpContext) is { } blocked => blocked,
             AuthorizedProjectAccess granted => await UploadAsync(releases, granted.Project.Id, cancellationToken).ConfigureAwait(false),
         };
     }

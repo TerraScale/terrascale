@@ -3,6 +3,7 @@ using System.Text;
 using System.Text.Json;
 using System.Net.Http.Headers;
 using TerraScale.Hosting;
+using TerraScale.Server.Features.Hosting.Observe.Traces;
 
 namespace TerraScale.Server.Features.Hosting.Outbound;
 
@@ -248,6 +249,13 @@ public sealed class HttpFetchModule(IAppOutbound outbound, TimeProvider timeProv
             clientCertificate = certName;
         }
 
+        if (!HasHeader(headers, W3cTraceContext.HeaderName)
+            && !HasHeader(secretHeaders, W3cTraceContext.HeaderName)
+            && AppTraceRecorder.OutboundTraceparent(invocation) is { Length: > 0 } traceparent)
+        {
+            headers.Add(new KeyValuePair<string, string>(W3cTraceContext.HeaderName, traceparent));
+        }
+
         var outboundRequest = new AppOutboundRequest(
             invocation.Key,
             invocation.Manifest.FetchAllow,
@@ -324,6 +332,19 @@ public sealed class HttpFetchModule(IAppOutbound outbound, TimeProvider timeProv
         }
 
         return null;
+    }
+
+    private static bool HasHeader(List<KeyValuePair<string, string>> headers, string name)
+    {
+        for (var i = 0; i < headers.Count; i++)
+        {
+            if (string.Equals(headers[i].Key, name, StringComparison.OrdinalIgnoreCase))
+            {
+                return true;
+            }
+        }
+
+        return false;
     }
 
     private static bool IsValidHeaderName(string name)

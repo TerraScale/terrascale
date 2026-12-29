@@ -9,12 +9,13 @@ namespace TerraScale.Server.Features.Hosting;
 internal sealed partial class AppRoutes : BackgroundService
 {
     [JsonUnmappedMemberHandling(JsonUnmappedMemberHandling.Disallow)]
-    private sealed record Binding(string Host, string ProjectId, string App, string Path = "/");
+    private sealed record Binding(string Host, string ProjectId, string App, string Path = "/",
+        string? Tenant = null, IReadOnlyList<string>? Reserved = null);
 
     internal sealed record Mount(AppKey Key, string Prefix);
     private sealed record Snapshot(FrozenDictionary<string, FrozenDictionary<string, Mount>> Hosts);
 
-    private readonly string _file;
+    private readonly string? _file;
     private readonly string _platform;
     private readonly string _domain;
     private readonly TimeProvider _time;
@@ -23,17 +24,24 @@ internal sealed partial class AppRoutes : BackgroundService
     private Snapshot _current;
     private DateTime _modified;
 
-    public AppRoutes(string file, string platform, string domain, TimeProvider time, ILogger<AppRoutes> logger,
+    public AppRoutes(string? file, string platform, string domain, TimeProvider time, ILogger<AppRoutes> logger,
         AppDomainRoutes? domains = null)
     {
         _domains = domains;
-        _file = file;
+        _file = string.IsNullOrEmpty(file) ? null : file;
         _platform = platform.TrimEnd('.').ToLowerInvariant();
         _domain = domain;
         _time = time;
         _logger = logger;
-        _modified = File.GetLastWriteTimeUtc(file);
-        _current = Load();
+        if (_file is null)
+        {
+            _current = new Snapshot(FrozenDictionary<string, FrozenDictionary<string, Mount>>.Empty);
+        }
+        else
+        {
+            _modified = File.GetLastWriteTimeUtc(_file);
+            _current = Load(_file);
+        }
     }
 
     internal bool IsPlatform(ReadOnlySpan<char> host) =>
@@ -106,18 +114,23 @@ internal sealed partial class AppRoutes : BackgroundService
 
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
     {
+        if (_file is not { } file)
+        {
+            return;
+        }
+
         using var timer = new PeriodicTimer(TimeSpan.FromSeconds(1), _time);
         var failed = false;
         while (await timer.WaitForNextTickAsync(stoppingToken))
         {
             try
             {
-                var modified = File.GetLastWriteTimeUtc(_file);
+                var modified = File.GetLastWriteTimeUtc(file);
                 if (modified == _modified && !failed)
                 {
                     continue;
                 }
-                var snapshot = Load();
+                var snapshot = Load(file);
                 Volatile.Write(ref _current, snapshot);
                 _modified = modified;
                 failed = false;
@@ -134,9 +147,9 @@ internal sealed partial class AppRoutes : BackgroundService
         }
     }
 
-    private Snapshot Load()
+    private Snapshot Load(string file)
     {
-        using var stream = File.Open(_file, FileMode.Open, FileAccess.Read, FileShare.Read | FileShare.Delete);
+        using var stream = File.Open(file, FileMode.Open, FileAccess.Read, FileShare.Read | FileShare.Delete);
         if (stream.Length > 32 * 1024 * 1024)
         {
             throw new InvalidDataException("The hosted application route file exceeds 32 MiB.");

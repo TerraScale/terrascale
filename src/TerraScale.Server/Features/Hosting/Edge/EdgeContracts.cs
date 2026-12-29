@@ -31,6 +31,8 @@ internal interface IAppEdgeInvoker
     ValueTask RespondAsync(AppEdgeRequest request, AppCallResult result, CancellationToken cancellationToken);
 
     ValueTask<bool> StillAllowedAsync(AppEdgeRequest request, CancellationToken cancellationToken);
+
+    ValueTask<string?> RevocationReasonAsync(AppEdgeRequest request, CancellationToken cancellationToken);
 }
 
 internal interface IAppDirective
@@ -50,7 +52,7 @@ internal interface IAppEdgeStage
 internal interface IAppReleaseSelector
 {
     ValueTask<AppReleaseLookupResult> SelectAsync(
-        AppKey key, string? previewVersion, string visitor, CancellationToken cancellationToken);
+        AppKey key, string? previewVersion, string visitor, AppTenant? tenant, CancellationToken cancellationToken);
 }
 
 internal interface IAppResponseCache

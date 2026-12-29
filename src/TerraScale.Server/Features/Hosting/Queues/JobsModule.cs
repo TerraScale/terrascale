@@ -1,12 +1,16 @@
 using System.Globalization;
 using System.Text.Json;
 using System.Text.Json.Nodes;
+using TerraScale.Engine;
 using TerraScale.Hosting;
+using TerraScale.Server.Features.Hosting.Edge;
+using TerraScale.Server.Features.Hosting.Observe.Traces;
+using TerraScale.Server.Features.Replication;
 using TerraScale.Server.Infrastructure;
 
 namespace TerraScale.Server.Features.Hosting.Queues;
 
-public sealed class JobsModule(AppJobStore store, TimeProvider time) : IAppHostModule
+public sealed class JobsModule(AppJobStore store, TimeProvider time, ReplicationCoordinator coordinator, HostingDatabase database, DocumentEngine engine) : IAppHostModule
 {
     public string Name => "ts_jobs";
 
@@ -77,6 +81,12 @@ public sealed class JobsModule(AppJobStore store, TimeProvider time) : IAppHostM
             ? payloadElement
             : JsonSerializer.SerializeToElement<object?>(null);
 
+        if (!TryResolveTenant(invocation, out var tenantId, out var tenantError))
+        {
+            return tenantError!;
+        }
+
+        var slot = coordinator.BeginCommitScope();
         var scheduled = await store.ScheduleAsync(
             invocation.Key,
             export,
@@ -84,7 +94,14 @@ public sealed class JobsModule(AppJobStore store, TimeProvider time) : IAppHostM
             dueAt,
             dedupeKey,
             maxAttempts,
+            tenantId,
+            AppTraceRecorder.OutboundTraceparent(invocation),
             cancellationToken).ConfigureAwait(false);
+
+        if (scheduled is AppJobScheduled)
+        {
+            AppBookmarks.Record(invocation, slot, database.DatabaseKey, engine);
+        }
 
         return scheduled switch
         {
@@ -110,7 +127,18 @@ public sealed class JobsModule(AppJobStore store, TimeProvider time) : IAppHostM
             return HostFailure.Invalid("cancel requires a job id.");
         }
 
-        var cancelled = await store.CancelAsync(invocation.Key, id, cancellationToken).ConfigureAwait(false);
+        if (!TryResolveTenant(invocation, out var tenantId, out var tenantError))
+        {
+            return tenantError!;
+        }
+
+        var slot = coordinator.BeginCommitScope();
+        var cancelled = await store.CancelAsync(invocation.Key, id, tenantId, cancellationToken).ConfigureAwait(false);
+        if (cancelled is AppJobCancelled { AlreadyCancelled: false })
+        {
+            AppBookmarks.Record(invocation, slot, database.DatabaseKey, engine);
+        }
+
         return cancelled switch
         {
             AppJobCancelled ok => new HostAnswer(JsonSerializer.SerializeToElement(
@@ -133,7 +161,12 @@ public sealed class JobsModule(AppJobStore store, TimeProvider time) : IAppHostM
             return HostFailure.Invalid("get requires a job id.");
         }
 
-        var found = await store.GetAsync(invocation.Key, id, cancellationToken).ConfigureAwait(false);
+        if (!TryResolveTenant(invocation, out var tenantId, out var tenantError))
+        {
+            return tenantError!;
+        }
+
+        var found = await store.GetAsync(invocation.Key, id, tenantId, cancellationToken).ConfigureAwait(false);
         return found switch
         {
             AppJobRecord job => new HostAnswer(SerializeJob(job)),
@@ -222,6 +255,27 @@ public sealed class JobsModule(AppJobStore store, TimeProvider time) : IAppHostM
 
         dueAt = now;
         error = string.Empty;
+        return true;
+    }
+
+    private static bool TryResolveTenant(AppInvocation invocation, out string? tenantId, out HostFailure? error)
+    {
+        if (invocation.Manifest.Tenancy is { Required: true })
+        {
+            if (invocation.Tenant is not { Id: { Length: > 0 } requiredId } || requiredId.Length > 128)
+            {
+                tenantId = null;
+                error = HostFailure.Forbidden("A tenant is required for this job operation.");
+                return false;
+            }
+
+            tenantId = requiredId;
+            error = null;
+            return true;
+        }
+
+        tenantId = invocation.Tenant is { Id: { Length: > 0 } id } && id.Length <= 128 ? id : null;
+        error = null;
         return true;
     }
 

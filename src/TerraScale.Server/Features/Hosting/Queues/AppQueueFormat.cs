@@ -29,6 +29,7 @@ public static class AppQueueFormat
     public const string LastError = "last_error";
     public const string DeadReason = "dead_reason";
     public const string FinishedAt = "finished_at";
+    public const string Traceparent = "traceparent";
     public const string UnsetKey = "$unset";
 
     public const string Ready = "ready";
@@ -38,6 +39,9 @@ public static class AppQueueFormat
 
     public const string ReasonMaxAttempts = "max_attempts";
     public const string ReasonRejected = "rejected";
+    public const string ReasonMissingTenant = "missing_tenant";
+    public const string ReasonTenantNotFound = "tenant_not_found";
+    public const string ReasonTenantForbidden = "tenant_forbidden";
 
     public const int MaxNameLength = 128;
     public const int MaxKeyLength = 512;
@@ -120,7 +124,8 @@ public readonly record struct AppQueueRecord(
     string? LeaseId,
     string? LastError,
     string? DeadReason,
-    long? FinishedAtMs)
+    long? FinishedAtMs,
+    string? Traceparent = null)
 {
     public static bool TryRead(StoredDocument document, out AppQueueRecord record)
     {
@@ -156,7 +161,8 @@ public readonly record struct AppQueueRecord(
             OptionalString(data, AppQueueFormat.LeaseId),
             OptionalString(data, AppQueueFormat.LastError),
             OptionalString(data, AppQueueFormat.DeadReason),
-            TryLong(data, AppQueueFormat.FinishedAt, out var finished) ? finished : null);
+            TryLong(data, AppQueueFormat.FinishedAt, out var finished) ? finished : null,
+            OptionalString(data, AppQueueFormat.Traceparent));
         return true;
     }
 
@@ -210,7 +216,8 @@ public sealed record AppQueueMessage(
     DateTimeOffset ExpiresAt,
     string Lease,
     DateTimeOffset Version,
-    string? LastError);
+    string? LastError,
+    string? Traceparent = null);
 
 public sealed record AppQueueEnqueued(string Id, string? Key, DateTimeOffset VisibleAt);
 public sealed record AppQueueDuplicate(string Id, string Key, string State, int Attempts);

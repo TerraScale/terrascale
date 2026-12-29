@@ -10,11 +10,58 @@ internal sealed partial class AppDomainRoutes(AppDomainStore store, DocumentEngi
 {
     private static readonly TimeSpan Interval = TimeSpan.FromSeconds(5);
     private readonly SemaphoreSlim _gate = new(1, 1);
-    private FrozenDictionary<string, FrozenDictionary<string, AppRoutes.Mount>> _hosts =
-        FrozenDictionary<string, FrozenDictionary<string, AppRoutes.Mount>>.Empty;
+    private sealed record Snapshot(
+        FrozenDictionary<string, FrozenDictionary<string, AppRoutes.Mount>> Hosts,
+        FrozenDictionary<string, FrozenDictionary<string, string>> Tenants);
+
+    private Snapshot _snapshot = new(
+        FrozenDictionary<string, FrozenDictionary<string, AppRoutes.Mount>>.Empty,
+        FrozenDictionary<string, FrozenDictionary<string, string>>.Empty);
 
     internal AppRoutes.Mount? Resolve(string host, string path, out bool knownHost) =>
-        AppRoutes.Match(Volatile.Read(ref _hosts), host, path, out knownHost);
+        AppRoutes.Match(Volatile.Read(ref _snapshot).Hosts, host, path, out knownHost);
+
+    internal string? ResolveTenantId(string host, string path)
+    {
+        var snapshot = Volatile.Read(ref _snapshot);
+        var dot = host.IndexOf('.');
+        string matchedHost;
+        FrozenDictionary<string, AppRoutes.Mount>? hostPaths;
+        if (snapshot.Hosts.TryGetValue(host, out hostPaths))
+        {
+            matchedHost = host;
+        }
+        else if (dot > 0 && snapshot.Hosts.TryGetValue("*" + host[dot..], out hostPaths) && AppOrigins.IsValidDomain(host))
+        {
+            matchedHost = "*" + host[dot..];
+        }
+        else
+        {
+            return null;
+        }
+
+        if (!snapshot.Tenants.TryGetValue(matchedHost, out var tenantPaths))
+        {
+            return null;
+        }
+
+        var lookup = hostPaths.GetAlternateLookup<ReadOnlySpan<char>>();
+        var prefix = path.AsSpan();
+        while (!prefix.IsEmpty)
+        {
+            if (lookup.TryGetValue(prefix, out var mount))
+            {
+                return tenantPaths.GetValueOrDefault(mount.Prefix);
+            }
+            var slash = prefix.LastIndexOf('/');
+            if (slash <= 0)
+            {
+                break;
+            }
+            prefix = prefix[..slash];
+        }
+        return hostPaths.ContainsKey("") ? tenantPaths.GetValueOrDefault("") : null;
+    }
 
     internal async ValueTask<bool> RefreshAsync(CancellationToken cancellationToken)
     {
@@ -25,7 +72,7 @@ internal sealed partial class AppDomainRoutes(AppDomainStore store, DocumentEngi
             {
                 return false;
             }
-            Volatile.Write(ref _hosts, Build(set));
+            Volatile.Write(ref _snapshot, BuildSnapshot(set));
             return true;
         }
         finally
@@ -74,7 +121,10 @@ internal sealed partial class AppDomainRoutes(AppDomainStore store, DocumentEngi
         while (await timer.WaitForNextTickAsync(stoppingToken));
     }
 
-    internal static FrozenDictionary<string, FrozenDictionary<string, AppRoutes.Mount>> Build(AppDomainSet set)
+    internal static FrozenDictionary<string, FrozenDictionary<string, AppRoutes.Mount>> Build(AppDomainSet set) =>
+        BuildSnapshot(set).Hosts;
+
+    private static Snapshot BuildSnapshot(AppDomainSet set)
     {
         var owners = new Dictionary<string, string>(StringComparer.Ordinal);
         foreach (var claim in set.Claims)
@@ -85,6 +135,7 @@ internal sealed partial class AppDomainRoutes(AppDomainStore store, DocumentEngi
             }
         }
         var hosts = new Dictionary<string, Dictionary<string, AppRoutes.Mount>>(StringComparer.Ordinal);
+        var tenants = new Dictionary<string, Dictionary<string, string>>(StringComparer.Ordinal);
         foreach (var record in set.Records)
         {
             if (!owners.TryGetValue(record.Host, out var owner) || owner != record.ProjectId
@@ -99,9 +150,21 @@ internal sealed partial class AppDomainRoutes(AppDomainStore store, DocumentEngi
             }
             var prefix = record.Path == "/" ? "" : record.Path;
             paths.TryAdd(prefix, new AppRoutes.Mount(new AppKey(record.ProjectId.ToUpperInvariant(), record.App), prefix));
+            if (!string.IsNullOrWhiteSpace(record.TenantId))
+            {
+                if (!tenants.TryGetValue(record.Host, out var tenantPaths))
+                {
+                    tenantPaths = new Dictionary<string, string>(StringComparer.Ordinal);
+                    tenants.Add(record.Host, tenantPaths);
+                }
+                tenantPaths.TryAdd(prefix, record.TenantId);
+            }
         }
-        return hosts.ToFrozenDictionary(static entry => entry.Key,
-            static entry => entry.Value.ToFrozenDictionary(StringComparer.Ordinal), StringComparer.Ordinal);
+        return new Snapshot(
+            hosts.ToFrozenDictionary(static entry => entry.Key,
+                static entry => entry.Value.ToFrozenDictionary(StringComparer.Ordinal), StringComparer.Ordinal),
+            tenants.ToFrozenDictionary(static entry => entry.Key,
+                static entry => entry.Value.ToFrozenDictionary(StringComparer.Ordinal), StringComparer.Ordinal));
     }
 
     public override void Dispose()

@@ -1,5 +1,6 @@
 using TerraScale.Engine;
 using TerraScale.Hosting;
+using TerraScale.Server.Features.Auth;
 using TerraScale.Server.Features.Databases;
 using TerraScale.Server.Features.Hosting.Identity;
 using TerraScale.Server.Features.Replication;
@@ -8,13 +9,20 @@ using TerraScale.Server.Infrastructure;
 
 namespace TerraScale.Server.Features.Hosting.Data;
 
+public sealed record AppRowScope(string TenantField, string TenantId);
+
 public sealed record AppDataTarget(
     string BindingName,
     DatabaseInfo Database,
     string EngineKey,
     AppAccess Access,
     string OwnerId,
-    TenantDatabaseBinding? Tenant = null);
+    TenantDatabaseBinding? Tenant = null)
+{
+    public AppDataScope Scope { get; init; }
+
+    public AppRowScope? RowScope { get; init; }
+}
 
 public readonly union AppDataTargetResult(AppDataTarget, HostFailure);
 
@@ -30,11 +38,13 @@ public sealed class AppDataTargets(
     SystemStore systemStore,
     DatabaseCatchUp catchUp,
     AppTenants tenants,
-    ServerConfig config)
+    ServerConfig config,
+    FeatureGateStore? features = null)
 {
     public const string DefaultBinding = "main";
     public const string DefaultTenantBinding = "tenant";
     private const string DefaultTenantDatabaseName = "main";
+    private const int MaxTenantIdLength = 128;
 
     private readonly union ProjectResolveOutcome(ProjectInfo, HostFailure);
 
@@ -61,6 +71,16 @@ public sealed class AppDataTargets(
             return HostFailure.Forbidden("The requested database binding is not declared in the app manifest.");
         }
 
+        if (await CheckTenancyGateAsync(invocation, cancellationToken).ConfigureAwait(false) is { } gateFailure)
+        {
+            return gateFailure;
+        }
+
+        if (CheckBindingScope(invocation, binding, write) is { } scopeFailure)
+        {
+            return scopeFailure;
+        }
+
         if (write && binding.Access != AppAccess.Write)
         {
             return HostFailure.Forbidden("This database binding is read-only.");
@@ -70,7 +90,7 @@ public sealed class AppDataTargets(
         {
             HostFailure failure => failure,
             ProjectInfo project when binding.Tenant => await ResolveTenantBindingAsync(invocation, project, name, binding, cancellationToken).ConfigureAwait(false),
-            ProjectInfo project => await ResolveOrdinaryBindingAsync(project, name, binding, cancellationToken).ConfigureAwait(false),
+            ProjectInfo project => await ResolveOrdinaryBindingAsync(invocation, project, name, binding, cancellationToken).ConfigureAwait(false),
         };
     }
 
@@ -86,6 +106,11 @@ public sealed class AppDataTargets(
             return HostFailure.Timeout();
         }
 
+        if (invocation.Manifest.Tenancy is { Required: true })
+        {
+            return HostFailure.Forbidden("The tenant operation is forbidden when tenancy is required.");
+        }
+
         var name = bindingName ?? DefaultTenantBinding;
         if (string.IsNullOrWhiteSpace(name))
         {
@@ -97,11 +122,161 @@ public sealed class AppDataTargets(
             return HostFailure.Forbidden("The requested tenant database binding is not declared in the app manifest.");
         }
 
+        if (binding.Scope == AppDataScope.Shared)
+        {
+            return HostFailure.Forbidden("A tenant database binding cannot use shared scope.");
+        }
+
         return await ResolveProjectAsync(invocation.Key.ProjectId, cancellationToken).ConfigureAwait(false) switch
         {
             HostFailure failure => failure,
             ProjectInfo project => await SelectAndResolveTenantDatabaseAsync(invocation, project, name, binding, externalId, cancellationToken).ConfigureAwait(false),
         };
+    }
+
+    private async ValueTask<HostFailure?> CheckTenancyGateAsync(AppInvocation invocation, CancellationToken cancellationToken)
+    {
+        if (invocation.Manifest.Tenancy is not { Required: true } tenancy)
+        {
+            return null;
+        }
+
+        if (invocation.Tenant is not { } tenant || !IsValidTenantId(tenant.Id))
+        {
+            return HostFailure.Forbidden("An active tenant is required for this app.");
+        }
+
+        if (invocation.SelectedTenant is { Length: > 0 } selected
+            && !string.Equals(selected, tenant.Id, StringComparison.Ordinal))
+        {
+            return HostFailure.Forbidden("The selected tenant does not match the invocation tenant.");
+        }
+
+        if (string.IsNullOrWhiteSpace(tenancy.Feature))
+        {
+            return null;
+        }
+
+        if (features is null)
+        {
+            return HostFailure.Forbidden("Tenant feature verification is unavailable.");
+        }
+
+        return await features.EvaluateAsync(invocation.Key.ProjectId, tenancy.Feature, tenant.Id, cancellationToken).ConfigureAwait(false) switch
+        {
+            FeatureDecision { Enabled: true } => null,
+            FeatureDecision => HostFailure.Forbidden("The active tenant does not have the required feature."),
+            SystemStorageError => HostFailure.Unavailable("Tenant feature status is temporarily unavailable."),
+        };
+    }
+
+    private static HostFailure? CheckBindingScope(AppInvocation invocation, AppDatabaseBinding binding, bool write)
+    {
+        var required = invocation.Manifest.Tenancy is { Required: true };
+        if (required && binding.Scope == AppDataScope.Unscoped)
+        {
+            return HostFailure.Forbidden("Database binding must declare a tenancy scope when tenancy is required.");
+        }
+
+        if (binding.Scope == AppDataScope.Shared)
+        {
+            if (binding.Tenant)
+            {
+                return HostFailure.Forbidden("A tenant database binding cannot use shared scope.");
+            }
+
+            if (write || binding.Access != AppAccess.Read)
+            {
+                return HostFailure.Forbidden("Shared database bindings are read-only.");
+            }
+        }
+
+        if (required && binding.Tenant && binding.Scope != AppDataScope.Tenant)
+        {
+            return HostFailure.Forbidden("Tenant database bindings require tenant scope.");
+        }
+
+        return null;
+    }
+
+    private static bool TryResolveRowScope(AppInvocation invocation, AppDatabaseBinding binding, out AppRowScope? scope, out HostFailure? error)
+    {
+        scope = null;
+        error = null;
+        if (binding.Scope != AppDataScope.Tenant || binding.Tenant)
+        {
+            return true;
+        }
+
+        if (!TryResolveActiveTenantId(invocation, out var tenantId, out error))
+        {
+            return false;
+        }
+
+        var tenantField = binding.TenantField;
+        if (!Identifiers.IsValidName(tenantField) || AppRowScoping.IsReservedTenantField(tenantField))
+        {
+            error = HostFailure.Forbidden("The database binding declares an invalid tenant field.");
+            return false;
+        }
+
+        scope = new AppRowScope(tenantField, tenantId);
+        return true;
+    }
+
+    private static bool TryResolveActiveTenantId(AppInvocation invocation, out string tenantId, out HostFailure? error)
+    {
+        var required = invocation.Manifest.Tenancy is { Required: true };
+        if (invocation.Tenant is { } pinned)
+        {
+            if (!IsValidTenantId(pinned.Id))
+            {
+                tenantId = string.Empty;
+                error = HostFailure.Forbidden("The active tenant identifier is invalid.");
+                return false;
+            }
+
+            if (invocation.SelectedTenant is { Length: > 0 } selected
+                && !string.Equals(selected, pinned.Id, StringComparison.Ordinal))
+            {
+                tenantId = string.Empty;
+                error = HostFailure.Forbidden("The selected tenant does not match the invocation tenant.");
+                return false;
+            }
+
+            tenantId = pinned.Id;
+            error = null;
+            return true;
+        }
+
+        if (!required && invocation.SelectedTenant is { Length: > 0 } chosen && IsValidTenantId(chosen))
+        {
+            tenantId = chosen;
+            error = null;
+            return true;
+        }
+
+        tenantId = string.Empty;
+        error = HostFailure.Forbidden("No tenant is active for this invocation.");
+        return false;
+    }
+
+    private static bool IsValidTenantId(string? tenantId)
+    {
+        if (tenantId is not { Length: >= 1 and <= MaxTenantIdLength })
+        {
+            return false;
+        }
+
+        for (var i = 0; i < tenantId.Length; i++)
+        {
+            if (char.IsControl(tenantId[i]))
+            {
+                return false;
+            }
+        }
+
+        return true;
     }
 
     private async ValueTask<AppTenantResolveResult> SelectAndResolveTenantDatabaseAsync(
@@ -162,11 +337,17 @@ public sealed class AppDataTargets(
     }
 
     private async ValueTask<AppDataTargetResult> ResolveOrdinaryBindingAsync(
+        AppInvocation invocation,
         ProjectInfo project,
         string bindingName,
         AppDatabaseBinding binding,
         CancellationToken cancellationToken)
     {
+        if (!TryResolveRowScope(invocation, binding, out var rowScope, out var scopeError))
+        {
+            return scopeError!;
+        }
+
         var dbName = binding.Name;
         if (string.IsNullOrEmpty(dbName) || !Identifiers.IsValidName(dbName))
         {
@@ -184,7 +365,7 @@ public sealed class AppDataTargets(
         var found = await catchUp.FindDatabaseAsync(project.Id, dbName, cancellationToken).ConfigureAwait(false);
         return found switch
         {
-            DatabaseInfo db => VerifyOrdinaryDatabase(project, bindingName, dbName, binding.Access, db),
+            DatabaseInfo db => VerifyOrdinaryDatabase(project, bindingName, dbName, binding.Access, binding.Scope, rowScope, db),
             SystemNotFound => HostFailure.Missing("The bound database was not found."),
             SystemStorageError or PeersUndecided => HostFailure.Unavailable("The database catalog is temporarily unavailable."),
         };
@@ -195,6 +376,8 @@ public sealed class AppDataTargets(
         string bindingName,
         string expectedName,
         AppAccess access,
+        AppDataScope scope,
+        AppRowScope? rowScope,
         DatabaseInfo db)
     {
         if (!string.Equals(db.ProjectId, project.Id, StringComparison.Ordinal)
@@ -216,7 +399,11 @@ public sealed class AppDataTargets(
         }
 
         var engineKey = SystemStore.ResolveEngineKey(project.Id, db.Name);
-        return new AppDataTarget(bindingName, db, engineKey, access, project.OwnerId);
+        return new AppDataTarget(bindingName, db, engineKey, access, project.OwnerId)
+        {
+            Scope = scope,
+            RowScope = rowScope,
+        };
     }
 
     private ValueTask<AppDataTargetResult> ResolveTenantBindingAsync(
@@ -226,26 +413,9 @@ public sealed class AppDataTargets(
         AppDatabaseBinding binding,
         CancellationToken cancellationToken)
     {
-        string tenantId;
-        if (invocation.Tenant is { } pinned)
+        if (!TryResolveActiveTenantId(invocation, out var tenantId, out var error))
         {
-            if (invocation.SelectedTenant is { Length: > 0 } selected
-                && !string.Equals(selected, pinned.Id, StringComparison.Ordinal))
-            {
-                return ValueTask.FromResult<AppDataTargetResult>(
-                    HostFailure.Forbidden("The selected tenant does not match the invocation tenant."));
-            }
-
-            tenantId = pinned.Id;
-        }
-        else if (invocation.SelectedTenant is { Length: > 0 } selected)
-        {
-            tenantId = selected;
-        }
-        else
-        {
-            return ValueTask.FromResult<AppDataTargetResult>(
-                HostFailure.Forbidden("No tenant is active for this invocation."));
+            return ValueTask.FromResult<AppDataTargetResult>(error!);
         }
 
         return ResolveTenantDatabaseAsync(project, tenantId, bindingName, binding, cancellationToken);
@@ -264,7 +434,7 @@ public sealed class AppDataTargets(
         switch (direct)
         {
             case DatabaseInfo db:
-                return VerifyTenantDatabase(project, tenantId, bindingName, binding.Access, db);
+                return VerifyTenantDatabase(project, tenantId, bindingName, binding.Access, binding.Scope, db);
             case SystemStorageError or PeersUndecided:
                 return HostFailure.Unavailable("The database catalog is temporarily unavailable.");
             case SystemNotFound:
@@ -278,7 +448,7 @@ public sealed class AppDataTargets(
 
         return directory switch
         {
-            DatabaseDirectorySlice slice => PickTenantDatabase(project, tenantId, bindingName, binding.Access, slice.Items),
+            DatabaseDirectorySlice slice => PickTenantDatabase(project, tenantId, bindingName, binding.Access, binding.Scope, slice.Items),
             SystemValidation => HostFailure.Invalid("The tenant database could not be resolved."),
             SystemStorageError => HostFailure.Unavailable("The database catalog is temporarily unavailable."),
         };
@@ -289,6 +459,7 @@ public sealed class AppDataTargets(
         string tenantId,
         string bindingName,
         AppAccess access,
+        AppDataScope scope,
         IReadOnlyList<DatabaseInfo> items)
     {
         if (items.Count == 0)
@@ -319,7 +490,7 @@ public sealed class AppDataTargets(
         }
 
         return chosen is not null
-            ? VerifyTenantDatabase(project, tenantId, bindingName, access, chosen)
+            ? VerifyTenantDatabase(project, tenantId, bindingName, access, scope, chosen)
             : HostFailure.Missing("No default database was found for this tenant.");
     }
 
@@ -328,6 +499,7 @@ public sealed class AppDataTargets(
         string tenantId,
         string bindingName,
         AppAccess access,
+        AppDataScope scope,
         DatabaseInfo db)
     {
         if (!string.Equals(db.ProjectId, project.Id, StringComparison.Ordinal)
@@ -351,6 +523,9 @@ public sealed class AppDataTargets(
         }
 
         var engineKey = SystemStore.ResolveEngineKey(project.Id, db.Name);
-        return new AppDataTarget(bindingName, db, engineKey, access, project.OwnerId, bound.Binding);
+        return new AppDataTarget(bindingName, db, engineKey, access, project.OwnerId, bound.Binding)
+        {
+            Scope = scope,
+        };
     }
 }

@@ -38,7 +38,6 @@ public sealed class DbTransactions(AppDataAccess access, LargeWriteTurns turns, 
             return ValueTask.FromResult<HostCallResult>(parseError!);
         }
 
-        var txRequest = new TransactionRequest(operations!, returnDocuments);
         var reserved = false;
         return access.ExecuteWriteAsync(
             invocation,
@@ -59,7 +58,7 @@ public sealed class DbTransactions(AppDataAccess access, LargeWriteTurns turns, 
                 return turnOutcome switch
                 {
                     LargeWriteBusy busy => AppDataWriteResult.Failed(DbWrites.MapLargeWriteBusy(busy, ct)),
-                    LargeWriteTurn turn => await ExecuteInTurnAsync(ctx, turn, txRequest, operations, bytesIn, ct).ConfigureAwait(false),
+                    LargeWriteTurn turn => await ExecuteInTurnAsync(ctx, turn, operations, returnDocuments, bytesIn, ct).ConfigureAwait(false),
                 };
             },
             cancellationToken);
@@ -68,32 +67,19 @@ public sealed class DbTransactions(AppDataAccess access, LargeWriteTurns turns, 
     private async ValueTask<AppDataWriteResult> ExecuteInTurnAsync(
         AppDataWriteContext ctx,
         LargeWriteTurn turn,
-        TransactionRequest request,
         TransactionOperation[] operations,
+        bool returnDocuments,
         long bytesIn,
         CancellationToken cancellationToken)
     {
         using (turn)
         {
-            var trace = new TransactionTrace
+            var limited = operations.Length > DocumentEngine.InternalBatchOperations || bytesIn > RequestBodyLimits.GlobalBytes;
+            return await ctx.Scoped.ExecuteTransactionAsync(operations, returnDocuments, limited, cancellationToken).ConfigureAwait(false) switch
             {
-                Limited = operations.Length > DocumentEngine.InternalBatchOperations || bytesIn > RequestBodyLimits.GlobalBytes,
-            };
-            var outcome = await ctx.Engine.ExecuteTransactionAsync(ctx.Target.EngineKey, request, trace, cancellationToken).ConfigureAwait(false);
-            if (trace.Unmet is { } unmet)
-            {
-                return AppDataWriteResult.Failed(DbWrites.MapPrecondition(unmet, trace.Operation));
-            }
-
-            return outcome switch
-            {
-                TransactionResponse response => CompleteTransaction(ctx, response, request.ReturnDocuments, cancellationToken),
+                TransactionResponse response => CompleteTransaction(ctx, response, returnDocuments, cancellationToken),
                 CollectionNotFound missing => AppDataWriteResult.CollectionMissing(missing.Name),
-                DocumentNotFound missing => AppDataWriteResult.Failed(DbWrites.MapDocumentNotFound(missing, trace.Operation)),
-                EngineValidationFailure invalid => AppDataWriteResult.Failed(DbWrites.MapValidation(invalid, trace.Operation)),
-                UniqueConstraintFailure unique => AppDataWriteResult.Failed(DbWrites.MapUnique(unique, trace.Operation)),
-                ForeignKeyFailure fk => await MapTransactionForeignKeyAsync(ctx, operations, trace.Operation, fk, cancellationToken).ConfigureAwait(false),
-                StorageFailure storage => AppDataWriteResult.Failed(DbWrites.MapStorage(storage, trace.Operation)),
+                HostFailure failure => AppDataWriteResult.Failed(failure),
             };
         }
     }
@@ -105,7 +91,16 @@ public sealed class DbTransactions(AppDataAccess access, LargeWriteTurns turns, 
         CancellationToken cancellationToken)
     {
         var count = response.Results.Count;
-        ctx.Batch.Commit(count);
+        var written = 0;
+        for (var i = 0; i < count; i++)
+        {
+            if (!response.Results[i].Missing)
+            {
+                written++;
+            }
+        }
+
+        ctx.Batch.Commit(written);
         var purges = BuildPurges(response.Results);
         if (cancellationToken.IsCancellationRequested)
         {
@@ -114,46 +109,14 @@ public sealed class DbTransactions(AppDataAccess access, LargeWriteTurns turns, 
                 DbWrites.EnqueuePurgesDirect(purgeQueue, ctx.Target, purges);
             }
 
-            return AppDataWriteResult.Failed(HostFailure.Timeout(), operations: count);
+            return AppDataWriteResult.Failed(HostFailure.Timeout(), operations: written);
         }
 
         var finalResponse = returnDocuments
             ? response
             : StripDocuments(response.Results);
         var result = AppDataAccess.ToJsonElement(finalResponse, out var bytesOut);
-        return AppDataWriteResult.Ok(result, rowsWritten: count, bytesOut: bytesOut, purges: purges, operations: count);
-    }
-
-    private static ValueTask<AppDataWriteResult> MapTransactionForeignKeyAsync(
-        AppDataWriteContext ctx,
-        TransactionOperation[] operations,
-        int? operationIndex,
-        ForeignKeyFailure fk,
-        CancellationToken cancellationToken)
-    {
-        string? collection = null;
-        string? id = null;
-        JsonElement? payload = null;
-        var isDelete = false;
-        if (operationIndex is int index && index >= 0 && index < operations.Length)
-        {
-            var failedOp = operations[index];
-            collection = failedOp.Collection;
-            id = failedOp.Id;
-            payload = failedOp.Data;
-            isDelete = failedOp.Op == TransactionOpKind.Delete;
-        }
-
-        return DbWrites.MapForeignKeyFailedAsync(
-            ctx.Engine,
-            ctx.Target.EngineKey,
-            collection,
-            id,
-            payload,
-            isDelete,
-            fk,
-            operationIndex,
-            cancellationToken);
+        return AppDataWriteResult.Ok(result, rowsWritten: written, bytesOut: bytesOut, purges: purges, operations: written);
     }
 
     private static List<AppDataPurgeTarget>? BuildPurges(IReadOnlyList<TransactionResultItem> results)

@@ -32,6 +32,7 @@ public sealed partial class AppJobStore(DocumentEngine engine, HostingDatabase d
             [
                 project,
                 new FieldDefinition("app_id", FieldType.Ref, Required: true, RefCollection: HostingSchema.Apps, OnDelete: OnDeleteAction.Cascade),
+                new FieldDefinition("tenant_id", FieldType.Text, MaxLength: 128),
                 new FieldDefinition("export", FieldType.Text, Required: true, MinLength: 1, MaxLength: 64),
                 new FieldDefinition("payload", FieldType.Json),
                 new FieldDefinition("due_at", FieldType.Whole, Required: true),
@@ -43,6 +44,7 @@ public sealed partial class AppJobStore(DocumentEngine engine, HostingDatabase d
                 new FieldDefinition("dedupe", FieldType.Text, MaxLength: 512),
                 new FieldDefinition("last_error", FieldType.Text, MaxLength: 2048),
                 new FieldDefinition("finished_at", FieldType.Whole),
+                new FieldDefinition("traceparent", FieldType.Text, MaxLength: 128),
             ],
             [
                 new IndexDefinition("hosted_app_jobs_project", ["project_id"]),
@@ -50,25 +52,49 @@ public sealed partial class AppJobStore(DocumentEngine engine, HostingDatabase d
                 new IndexDefinition("hosted_app_jobs_state_due", ["state", "due_at"]),
             ]);
 
-    public static string DedupeId(AppKey key, string dedupe)
+    public static string DedupeId(AppKey key, string dedupe, string? tenantId = null)
     {
         ArgumentNullException.ThrowIfNull(key);
         ArgumentNullException.ThrowIfNull(dedupe);
         Span<byte> hash = stackalloc byte[SHA256.HashSizeInBytes];
-        SHA256.HashData(Encoding.UTF8.GetBytes($"{key.Id}\n{dedupe}"), hash);
+        var material = string.IsNullOrEmpty(tenantId) ? $"{key.Id}\n{dedupe}" : $"{key.Id}\n{tenantId}\n{dedupe}";
+        SHA256.HashData(Encoding.UTF8.GetBytes(material), hash);
         return string.Concat("j", Convert.ToHexStringLower(hash[..20]));
     }
 
-    public async ValueTask<AppJobScheduleOutcome> ScheduleAsync(
+    public ValueTask<AppJobScheduleOutcome> ScheduleAsync(
         AppKey key,
         string export,
         JsonElement payload,
         DateTimeOffset dueAt,
         string? dedupeKey = null,
         int? maxAttempts = null,
+        string? tenantId = null,
+        CancellationToken cancellationToken = default) =>
+        ScheduleAsync(key, export, payload, dueAt, dedupeKey, maxAttempts, tenantId, traceparent: null, cancellationToken);
+
+    public async ValueTask<AppJobScheduleOutcome> ScheduleAsync(
+        AppKey key,
+        string export,
+        JsonElement payload,
+        DateTimeOffset dueAt,
+        string? dedupeKey,
+        int? maxAttempts,
+        string? tenantId,
+        string? traceparent,
         CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(key);
+        if (tenantId is { Length: 0 or > 128 })
+        {
+            return HostFailure.Invalid("Job tenantId is invalid.");
+        }
+
+        if (traceparent is { Length: > 128 })
+        {
+            traceparent = null;
+        }
+
         if (!AppExportNames.IsValid(export))
         {
             return HostFailure.Invalid("Job export must match ^[a-z][a-z0-9_]{0,63}$.");
@@ -97,7 +123,7 @@ public sealed partial class AppJobStore(DocumentEngine engine, HostingDatabase d
         }
 
         var dueMs = Math.Max(0L, dueAt.ToUnixTimeMilliseconds());
-        var explicitId = dedupeKey is null ? null : DedupeId(key, dedupeKey);
+        var explicitId = dedupeKey is null ? null : DedupeId(key, dedupeKey, tenantId);
 
         var gate = Stripe(key.Id);
         await gate.WaitAsync(cancellationToken).ConfigureAwait(false);
@@ -127,6 +153,7 @@ public sealed partial class AppJobStore(DocumentEngine engine, HostingDatabase d
             {
                 ["project_id"] = key.ProjectId,
                 ["app_id"] = key.Id,
+                ["tenant_id"] = tenantId,
                 ["export"] = export,
                 ["payload"] = payload.ValueKind == JsonValueKind.Undefined ? null : JsonNode.Parse(payload.GetRawText()),
                 ["due_at"] = dueMs,
@@ -138,6 +165,7 @@ public sealed partial class AppJobStore(DocumentEngine engine, HostingDatabase d
                 ["dedupe"] = dedupeKey,
                 ["last_error"] = null,
                 ["finished_at"] = null,
+                ["traceparent"] = traceparent,
             };
 
             var inserted = await engine.InsertDocumentAsync(
@@ -164,7 +192,7 @@ public sealed partial class AppJobStore(DocumentEngine engine, HostingDatabase d
         }
     }
 
-    public async ValueTask<AppJobGetOutcome> GetAsync(AppKey key, string id, CancellationToken cancellationToken = default)
+    public async ValueTask<AppJobGetOutcome> GetAsync(AppKey key, string id, string? tenantId = null, CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(key);
         if (!Identifiers.IsValidDocumentId(id))
@@ -176,7 +204,7 @@ public sealed partial class AppJobStore(DocumentEngine engine, HostingDatabase d
             .ConfigureAwait(false);
         return found switch
         {
-            StoredDocument doc when TryRead(doc, out var record) && OwnedBy(record, key) => record,
+            StoredDocument doc when TryRead(doc, out var record) && OwnedBy(record, key, tenantId) => record,
             StoredDocument => new AppJobNotFound(id),
             DocumentNotFound => new AppJobNotFound(id),
             EngineValidationFailure => HostFailure.Invalid("Job id is invalid."),
@@ -184,7 +212,7 @@ public sealed partial class AppJobStore(DocumentEngine engine, HostingDatabase d
         };
     }
 
-    public async ValueTask<AppJobCancelOutcome> CancelAsync(AppKey key, string id, CancellationToken cancellationToken = default)
+    public async ValueTask<AppJobCancelOutcome> CancelAsync(AppKey key, string id, string? tenantId = null, CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(key);
         if (!Identifiers.IsValidDocumentId(id))
@@ -207,7 +235,7 @@ public sealed partial class AppJobStore(DocumentEngine engine, HostingDatabase d
                 };
             }
 
-            if (!TryRead(doc, out var record) || !OwnedBy(record, key))
+            if (!TryRead(doc, out var record) || !OwnedBy(record, key, tenantId))
             {
                 return new AppJobNotFound(id);
             }
@@ -314,9 +342,10 @@ public sealed partial class AppJobStore(DocumentEngine engine, HostingDatabase d
     private static string FormatVersion(DateTimeOffset updatedAt) =>
         updatedAt.ToString("O", CultureInfo.InvariantCulture);
 
-    private static bool OwnedBy(AppJobRecord record, AppKey key) =>
+    private static bool OwnedBy(AppJobRecord record, AppKey key, string? tenantId = null) =>
         string.Equals(record.ProjectId, key.ProjectId, StringComparison.Ordinal)
-        && string.Equals(record.AppId, key.Id, StringComparison.Ordinal);
+        && string.Equals(record.AppId, key.Id, StringComparison.Ordinal)
+        && (tenantId is null || string.Equals(record.TenantId, tenantId, StringComparison.Ordinal));
 
     private SemaphoreSlim Stripe(string appId) =>
         _scheduleStripes[(uint)StringComparer.Ordinal.GetHashCode(appId) % StripeCount];

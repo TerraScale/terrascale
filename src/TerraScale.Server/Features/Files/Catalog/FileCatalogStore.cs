@@ -12,6 +12,14 @@ namespace TerraScale.Server.Features.Files.Catalog;
 
 public sealed partial class FileCatalogStore : IServerInitializer, IDisposable, IAsyncDisposable
 {
+    private const string ProjectStatsColumns = $"""
+        s.bucket_count - (SELECT COUNT(*) FROM buckets b WHERE b.project_id = s.project_id AND (substr(b.name, 1, 1) = '_' OR b.name = '{HostedAppsBucketName}')),
+        s.object_count - (SELECT COALESCE(SUM(b.object_count), 0) FROM buckets b WHERE b.project_id = s.project_id AND (substr(b.name, 1, 1) = '_' OR b.name = '{HostedAppsBucketName}')),
+        s.total_bytes,
+        (SELECT COALESCE(SUM(b.total_bytes), 0) FROM buckets b WHERE b.project_id = s.project_id AND substr(b.name, 1, 1) = '_'),
+        (SELECT COALESCE(SUM(b.total_bytes), 0) FROM buckets b WHERE b.project_id = s.project_id AND b.name = '{HostedAppsBucketName}')
+        """;
+
     public const string BookmarkDatabaseKey = "__files";
 
     private const int BlobStateLocal = 0;
@@ -281,20 +289,11 @@ public sealed partial class FileCatalogStore : IServerInitializer, IDisposable, 
             async (conn, ct) =>
             {
                 await using var cmd = conn.CreateCommand();
-                cmd.CommandText =
-                    """
-                    SELECT s.bucket_count - (SELECT COUNT(*) FROM buckets b WHERE b.project_id = s.project_id AND substr(b.name, 1, 1) = '_'),
-                        s.object_count - (SELECT COALESCE(SUM(b.object_count), 0) FROM buckets b WHERE b.project_id = s.project_id AND substr(b.name, 1, 1) = '_'),
-                        s.total_bytes,
-                        (SELECT COALESCE(SUM(b.total_bytes), 0) FROM buckets b WHERE b.project_id = s.project_id AND substr(b.name, 1, 1) = '_')
-                    FROM project_storage_stats s
-                    WHERE s.project_id = @projectId
-                    LIMIT 1;
-                    """;
+                cmd.CommandText = $"SELECT {ProjectStatsColumns} FROM project_storage_stats s WHERE s.project_id = @projectId LIMIT 1;";
                 cmd.Parameters.AddWithValue("@projectId", projectId);
                 await using var reader = await cmd.ExecuteReaderAsync(ct);
                 var stats = await reader.ReadAsync(ct)
-                    ? new ProjectFileStats(projectId, Math.Max(0, reader.GetInt64(0)), Math.Max(0, reader.GetInt64(1)), reader.GetInt64(2), reader.GetInt64(3))
+                    ? new ProjectFileStats(projectId, Math.Max(0, reader.GetInt64(0)), Math.Max(0, reader.GetInt64(1)), reader.GetInt64(2), reader.GetInt64(3), reader.GetInt64(4))
                     : new ProjectFileStats(projectId, 0, 0, 0);
                 StoreProjectStatsOnRead(stats, epoch);
                 return stats;
@@ -342,7 +341,7 @@ public sealed partial class FileCatalogStore : IServerInitializer, IDisposable, 
                 {
                     var count = Math.Min(StatsChunkSize, projectIds.Count - offset);
                     await using var cmd = conn.CreateCommand();
-                    var sb = new StringBuilder("SELECT s.project_id, s.bucket_count - (SELECT COUNT(*) FROM buckets b WHERE b.project_id = s.project_id AND substr(b.name, 1, 1) = '_'), s.object_count - (SELECT COALESCE(SUM(b.object_count), 0) FROM buckets b WHERE b.project_id = s.project_id AND substr(b.name, 1, 1) = '_'), s.total_bytes, (SELECT COALESCE(SUM(b.total_bytes), 0) FROM buckets b WHERE b.project_id = s.project_id AND substr(b.name, 1, 1) = '_') FROM project_storage_stats s WHERE s.project_id IN (");
+                    var sb = new StringBuilder($"SELECT s.project_id, {ProjectStatsColumns} FROM project_storage_stats s WHERE s.project_id IN (");
                     for (var i = 0; i < count; i++)
                     {
                         if (i > 0)
@@ -361,7 +360,7 @@ public sealed partial class FileCatalogStore : IServerInitializer, IDisposable, 
                     while (await reader.ReadAsync(ct))
                     {
                         var id = reader.GetString(0);
-                        found[id] = new ProjectFileStats(id, Math.Max(0, reader.GetInt64(1)), Math.Max(0, reader.GetInt64(2)), reader.GetInt64(3), reader.GetInt64(4));
+                        found[id] = new ProjectFileStats(id, Math.Max(0, reader.GetInt64(1)), Math.Max(0, reader.GetInt64(2)), reader.GetInt64(3), reader.GetInt64(4), reader.GetInt64(5));
                     }
                 }
 

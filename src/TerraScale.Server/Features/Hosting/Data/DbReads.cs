@@ -4,7 +4,6 @@ using TerraScale.Engine.Query;
 using TerraScale.Hosting;
 using TerraScale.Server.Features.Analytics;
 using TerraScale.Server.Features.Databases;
-using TerraScale.Server.Infrastructure;
 
 namespace TerraScale.Server.Features.Hosting.Data;
 
@@ -42,19 +41,12 @@ public sealed partial class DbReads(AppDataAccess access)
             DocumentReadOptions readOptions => access.ExecuteReadAsync(
                 invocation,
                 new AppDataReadOptions(bindingName, EndpointGroups.Documents, bytesIn, collection),
-                async (ctx, ct) =>
+                async (ctx, ct) => await ctx.Scoped.GetAsync(collection, id, readOptions, ct).ConfigureAwait(false) switch
                 {
-                    var outcome = ctx.Template is { } template
-                        ? template.Document(collection, id, readOptions)
-                        : await ctx.Engine.GetDocumentAsync(ctx.Target.EngineKey, collection, id, readOptions.Include, readOptions.Select, ct).ConfigureAwait(false);
-                    return outcome switch
-                    {
-                        StoredDocument doc => AppDataReadResult.Ok(AppDataAccess.ToJsonElement(doc, out var bytesOut), 1, bytesOut),
-                        DocumentNotFound => AppDataReadResult.Ok(AppDataAccess.NullJsonElement(), 0, 4),
-                        CollectionNotFound missing => AppDataReadResult.CollectionMissing(missing.Name),
-                        EngineValidationFailure invalid => AppDataReadResult.Failed(AppDataAccess.MapValidation(invalid)),
-                        StorageFailure failure => AppDataReadResult.Failed(AppDataAccess.MapStorage(failure)),
-                    };
+                    StoredDocument doc => AppDataReadResult.Ok(AppDataAccess.ToJsonElement(doc, out var bytesOut), 1, bytesOut),
+                    DocumentNotFound => AppDataReadResult.Ok(AppDataAccess.NullJsonElement(), 0, 4),
+                    CollectionNotFound missing => AppDataReadResult.CollectionMissing(missing.Name),
+                    HostFailure failure => AppDataReadResult.Failed(failure),
                 },
                 cancellationToken),
         };
@@ -101,43 +93,14 @@ public sealed partial class DbReads(AppDataAccess access)
         DocumentReadOptions readOptions,
         CancellationToken ct)
     {
-        if (ids.Count == 0)
+        var distinct = ids.Count == 0 ? (IReadOnlyList<string>)Array.Empty<string>() : DeduplicateIds(ids);
+        return await ctx.Scoped.GetManyAsync(collection, distinct, readOptions, ct).ConfigureAwait(false) switch
         {
-            if (ctx.Template is { } emptyTemplate)
-            {
-                return emptyTemplate.Find(collection) is null
-                    ? AppDataReadResult.CollectionMissing(collection)
-                    : AppDataReadResult.Ok(AppDataAccess.ToJsonElement(Array.Empty<StoredDocument?>(), out var emptyBytes), 0, emptyBytes);
-            }
-
-            return await ctx.Engine.GetCollectionAsync(ctx.Target.EngineKey, collection, ct).ConfigureAwait(false) switch
-            {
-                TerraScale.Engine.Schema.CollectionDefinition => AppDataReadResult.Ok(
-                    AppDataAccess.ToJsonElement(Array.Empty<StoredDocument?>(), out var emptyBytes), 0, emptyBytes),
-                CollectionNotFound missing => AppDataReadResult.CollectionMissing(missing.Name),
-                StorageFailure failure => AppDataReadResult.Failed(AppDataAccess.MapStorage(failure)),
-            };
-        }
-
-        var distinct = DeduplicateIds(ids);
-        var idsElement = JsonSerializer.SerializeToElement(distinct, ServerJson.Options);
-        var query = new QueryRequest(
-            Where: new FilterNode(FilterOperator.In, "id", idsElement),
-            Include: readOptions.Include,
-            Select: readOptions.Select,
-            Limit: distinct.Count,
-            Offset: 0,
-            IncludeTotal: false);
-
-        var outcome = ctx.Template is { } template
-            ? template.Query(collection, query)
-            : await ctx.Engine.QueryAsync(ctx.Target.EngineKey, collection, query, ct).ConfigureAwait(false);
-        return outcome switch
-        {
-            QueryResponse page => BuildOrderedGetMany(ids, page.Items),
+            QueryResponse page => ids.Count == 0
+                ? AppDataReadResult.Ok(AppDataAccess.ToJsonElement(Array.Empty<StoredDocument?>(), out var emptyBytes), 0, emptyBytes)
+                : BuildOrderedGetMany(ids, page.Items),
             CollectionNotFound missing => AppDataReadResult.CollectionMissing(missing.Name),
-            EngineValidationFailure invalid => AppDataReadResult.Failed(AppDataAccess.MapValidation(invalid)),
-            StorageFailure failure => AppDataReadResult.Failed(AppDataAccess.MapStorage(failure)),
+            HostFailure failure => AppDataReadResult.Failed(failure),
         };
     }
 
@@ -189,18 +152,11 @@ public sealed partial class DbReads(AppDataAccess access)
         return access.ExecuteReadAsync(
             invocation,
             new AppDataReadOptions(bindingName, EndpointGroups.Queries, bytesIn, collection),
-            async (ctx, ct) =>
+            async (ctx, ct) => await ctx.Scoped.QueryAsync(collection, queryRequest, ct).ConfigureAwait(false) switch
             {
-                var outcome = ctx.Template is { } template
-                    ? template.Query(collection, queryRequest)
-                    : await ctx.Engine.QueryAsync(ctx.Target.EngineKey, collection, queryRequest, ct).ConfigureAwait(false);
-                return outcome switch
-                {
-                    QueryResponse page => AppDataReadResult.Ok(SerializeQueryPage(page, out var bytesOut), page.Items.Count, bytesOut),
-                    CollectionNotFound missing => AppDataReadResult.CollectionMissing(missing.Name),
-                    EngineValidationFailure invalid => AppDataReadResult.Failed(AppDataAccess.MapValidation(invalid)),
-                    StorageFailure failure => AppDataReadResult.Failed(AppDataAccess.MapStorage(failure)),
-                };
+                QueryResponse page => AppDataReadResult.Ok(SerializeQueryPage(page, out var bytesOut), page.Items.Count, bytesOut),
+                CollectionNotFound missing => AppDataReadResult.CollectionMissing(missing.Name),
+                HostFailure failure => AppDataReadResult.Failed(failure),
             },
             cancellationToken);
     }
@@ -230,18 +186,11 @@ public sealed partial class DbReads(AppDataAccess access)
             AggregateRequest aggregateRequest => access.ExecuteReadAsync(
                 invocation,
                 new AppDataReadOptions(bindingName, EndpointGroups.Aggregate, bytesIn, collection),
-                async (ctx, ct) =>
+                async (ctx, ct) => await ctx.Scoped.AggregateAsync(collection, aggregateRequest, ct).ConfigureAwait(false) switch
                 {
-                    var outcome = ctx.Template is { } template
-                        ? template.Aggregate(collection, aggregateRequest)
-                        : await ctx.Engine.AggregateAsync(ctx.Target.EngineKey, collection, aggregateRequest, ct).ConfigureAwait(false);
-                    return outcome switch
-                    {
-                        AggregateResponse resp => AppDataReadResult.Ok(AppDataAccess.ToJsonElement(resp, out var bytesOut), Math.Max(1, resp.Rows.Count), bytesOut),
-                        CollectionNotFound missing => AppDataReadResult.CollectionMissing(missing.Name),
-                        EngineValidationFailure invalid => AppDataReadResult.Failed(AppDataAccess.MapValidation(invalid)),
-                        StorageFailure failure => AppDataReadResult.Failed(AppDataAccess.MapStorage(failure)),
-                    };
+                    AggregateResponse resp => AppDataReadResult.Ok(AppDataAccess.ToJsonElement(resp, out var bytesOut), Math.Max(1, resp.Rows.Count), bytesOut),
+                    CollectionNotFound missing => AppDataReadResult.CollectionMissing(missing.Name),
+                    HostFailure failure => AppDataReadResult.Failed(failure),
                 },
                 cancellationToken),
         };
@@ -295,18 +244,11 @@ public sealed partial class DbReads(AppDataAccess access)
         return access.ExecuteReadAsync(
             invocation,
             new AppDataReadOptions(bindingName, EndpointGroups.Search, bytesIn, collection),
-            async (ctx, ct) =>
+            async (ctx, ct) => await ctx.Scoped.SearchAsync(collection, searchRequest, ct).ConfigureAwait(false) switch
             {
-                var outcome = ctx.Template is { } template
-                    ? template.Search(collection, searchRequest)
-                    : await ctx.Engine.SearchAsync(ctx.Target.EngineKey, collection, searchRequest, ct).ConfigureAwait(false);
-                return outcome switch
-                {
-                    QueryResponse page => AppDataReadResult.Ok(SerializeQueryPage(page, out var bytesOut), page.Items.Count, bytesOut),
-                    CollectionNotFound missing => AppDataReadResult.CollectionMissing(missing.Name),
-                    EngineValidationFailure invalid => AppDataReadResult.Failed(AppDataAccess.MapValidation(invalid)),
-                    StorageFailure failure => AppDataReadResult.Failed(AppDataAccess.MapStorage(failure)),
-                };
+                QueryResponse page => AppDataReadResult.Ok(SerializeQueryPage(page, out var bytesOut), page.Items.Count, bytesOut),
+                CollectionNotFound missing => AppDataReadResult.CollectionMissing(missing.Name),
+                HostFailure failure => AppDataReadResult.Failed(failure),
             },
             cancellationToken);
     }
@@ -336,19 +278,11 @@ public sealed partial class DbReads(AppDataAccess access)
             VectorSearchRequest vectorRequest => access.ExecuteReadAsync(
                 invocation,
                 new AppDataReadOptions(bindingName, EndpointGroups.Search, bytesIn, collection),
-                async (ctx, ct) =>
+                async (ctx, ct) => await ctx.Scoped.VectorSearchAsync(collection, vectorRequest, ct).ConfigureAwait(false) switch
                 {
-                    var outcome = ctx.Template is { } template
-                        ? template.VectorSearch(collection, vectorRequest)
-                        : await ctx.Engine.VectorSearchAsync(ctx.Target.EngineKey, collection, vectorRequest, ct).ConfigureAwait(false);
-                    return outcome switch
-                    {
-                        VectorSearchResult result => AppDataReadResult.Ok(AppDataAccess.ToJsonElement(result.Response, out var bytesOut), result.RowsRead, bytesOut),
-                        CollectionNotFound missing => AppDataReadResult.CollectionMissing(missing.Name),
-                        EngineValidationFailure invalid => AppDataReadResult.Failed(AppDataAccess.MapValidation(invalid)),
-                        VectorSearchBudgetExceeded exceeded => AppDataReadResult.Failed(HostFailure.Limit(RequestAuth.SanitizeValidationMessage(exceeded.Message))),
-                        StorageFailure failure => AppDataReadResult.Failed(AppDataAccess.MapStorage(failure)),
-                    };
+                    VectorSearchResult result => AppDataReadResult.Ok(AppDataAccess.ToJsonElement(result.Response, out var bytesOut), result.RowsRead, bytesOut),
+                    CollectionNotFound missing => AppDataReadResult.CollectionMissing(missing.Name),
+                    HostFailure failure => AppDataReadResult.Failed(failure),
                 },
                 cancellationToken),
         };

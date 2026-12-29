@@ -8,6 +8,7 @@ using TerraScale.Engine.Schema;
 using TerraScale.Hosting;
 using TerraScale.Server.Features.Analytics;
 using TerraScale.Server.Features.Hosting.Data;
+using TerraScale.Server.Features.Hosting.Observe.Traces;
 
 namespace TerraScale.Server.Features.Hosting.Queues;
 
@@ -64,6 +65,7 @@ public sealed partial class AppQueueStore(AppDataAccess dataAccess, TimeProvider
         }
 
         var explicitId = dedupeKey is null ? null : AppQueueFormat.DocumentIdFor(tenant, queue, dedupeKey);
+        var traceparent = AppTraceRecorder.OutboundTraceparent(invocation);
         AppQueueSendOutcome? captured = null;
 
         var call = await dataAccess.ExecuteWriteAsync(
@@ -94,6 +96,10 @@ public sealed partial class AppQueueStore(AppDataAccess dataAccess, TimeProvider
                         [AppQueueFormat.EnqueuedAt] = nowMs,
                         [AppQueueFormat.VisibleAt] = visibleAtMs,
                     };
+                    if (!string.IsNullOrEmpty(traceparent))
+                    {
+                        doc[AppQueueFormat.Traceparent] = traceparent;
+                    }
 
                     var inserted = await ctx.Engine.InsertDocumentAsync(
                         ctx.Target.EngineKey,
@@ -407,7 +413,8 @@ public sealed partial class AppQueueStore(AppDataAccess dataAccess, TimeProvider
                 FromMs(expiresAtMs),
                 leaseId,
                 saved.UpdatedAt,
-                record.LastError),
+                record.LastError,
+                record.Traceparent),
             PreconditionFailed or DocumentNotFound or CollectionNotFound => new ClaimSkipped(),
             EngineValidationFailure or UniqueConstraintFailure or ForeignKeyFailure or StorageFailure =>
                 MapConditionalFailure(updated),

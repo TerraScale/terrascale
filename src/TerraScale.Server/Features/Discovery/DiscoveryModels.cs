@@ -25,7 +25,10 @@ public sealed record DiscoveryCapabilities(
     public KeyAccessCapability? Keys { get; init; }
 }
 
-public sealed record KeyAccessCapability(bool TenantLimits);
+public sealed record KeyAccessCapability(bool TenantLimits)
+{
+    public bool AppScopes { get; init; }
+}
 
 public sealed record TieringCapability(bool Enabled, string ColdStore);
 

@@ -2,6 +2,7 @@ using System.Text.Json;
 using Microsoft.Extensions.Primitives;
 using TerraScale.Engine;
 using TerraScale.Hosting;
+using TerraScale.Server.Features.Hosting.Edge;
 using TerraScale.Server.Features.Billing;
 using TerraScale.Server.Features.Files;
 using TerraScale.Server.Features.Files.Catalog;
@@ -21,13 +22,14 @@ public sealed class FilesModule(
     PeerDiscovery discovery,
     ReplicatedBlobSync blobSync,
     PlatformEventBus events,
+    ReplicationCoordinator coordinator,
     TimeProvider timeProvider) : IAppHostModule
 {
     public const string ModuleName = "ts_files";
 
     private const int DefaultListLimit = 100;
 
-    internal readonly record struct ResolvedBucket(string ProjectId, string Binding, string BucketName);
+    internal readonly record struct ResolvedBucket(string ProjectId, string Binding, string BucketName, string TenantPrefix);
 
     private sealed record FileObjectMeta(
         string Key,
@@ -67,7 +69,8 @@ public sealed class FilesModule(
 
         try
         {
-            return request.Op switch
+            var slot = request.Op is "put" or "delete" ? coordinator.BeginCommitScope() : null;
+            var result = request.Op switch
             {
                 "put" => await PutAsync(invocation, request, cancellationToken).ConfigureAwait(false),
                 "get" => await GetAsync(invocation, request, cancellationToken).ConfigureAwait(false),
@@ -76,6 +79,13 @@ public sealed class FilesModule(
                 "delete" => await DeleteAsync(invocation, request, cancellationToken).ConfigureAwait(false),
                 _ => HostFailure.Invalid("Unsupported file operation."),
             };
+
+            if (slot is not null)
+            {
+                AppBookmarks.Record(invocation, slot, FileCatalogStore.BookmarkDatabaseKey);
+            }
+
+            return result;
         }
         catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
         {
@@ -95,12 +105,25 @@ public sealed class FilesModule(
             || !Identifiers.IsValidName(binding.Name)
             || FileCatalogStore.IsInternalBucket(binding.Name)
             || string.Equals(binding.Name, AppBlobs.BucketName, StringComparison.Ordinal)
-            || (write && binding.Access != AppAccess.Write))
+            || (binding.Scope == AppDataScope.Unscoped && invocation.Manifest.Tenancy?.Required == true)
+            || (write && (binding.Access != AppAccess.Write || binding.Scope == AppDataScope.Shared)))
         {
             return null;
         }
 
-        return new ResolvedBucket(projectId, bindingName, binding.Name);
+        var tenantPrefix = string.Empty;
+        if (binding.Scope == AppDataScope.Tenant)
+        {
+            var tenantId = invocation.Tenant?.Id;
+            if (string.IsNullOrEmpty(tenantId) || !Identifiers.IsValidDocumentId(tenantId))
+            {
+                return null;
+            }
+
+            tenantPrefix = $"tenants/{tenantId}/";
+        }
+
+        return new ResolvedBucket(projectId, bindingName, binding.Name, tenantPrefix);
     }
 
     internal static HostFailure BucketError(AppInvocation invocation, string? bindingName, bool write)
@@ -130,9 +153,23 @@ public sealed class FilesModule(
             return HostFailure.Forbidden("Bucket is not accessible.");
         }
 
-        if (write && binding.Access != AppAccess.Write)
+        if (binding.Scope == AppDataScope.Unscoped && invocation.Manifest.Tenancy?.Required == true)
+        {
+            return HostFailure.Forbidden("Bucket binding requires a scope.");
+        }
+
+        if (write && (binding.Access != AppAccess.Write || binding.Scope == AppDataScope.Shared))
         {
             return HostFailure.Forbidden("Bucket binding is read-only.");
+        }
+
+        if (binding.Scope == AppDataScope.Tenant)
+        {
+            var tenantId = invocation.Tenant?.Id;
+            if (string.IsNullOrEmpty(tenantId) || !Identifiers.IsValidDocumentId(tenantId))
+            {
+                return HostFailure.Forbidden("Tenant is required for this bucket.");
+            }
         }
 
         return HostFailure.Forbidden("Bucket is not accessible.");
@@ -145,7 +182,7 @@ public sealed class FilesModule(
             return bucketFailure!;
         }
 
-        if (!TryReadKey(request.Meta, out var key, out var keyFailure))
+        if (!TryReadKey(resolved, request.Meta, out var guestKey, out _, out var keyFailure))
         {
             return keyFailure!;
         }
@@ -160,12 +197,12 @@ public sealed class FilesModule(
             return HostFailure.Invalid("Invalid ifNoneMatch value.");
         }
 
-        using var bodyStream = new ReadOnlyMemoryStream(request.Body);
+        using var bodyStream = new AppUploadTarget.ReadOnlyMemoryStream(request.Body);
         var conditions = new ObjectWriteConditions(default, ifNoneMatch, null);
         return await uploads.StoreAsync(
             invocation,
             resolved.Binding,
-            key,
+            guestKey,
             bodyStream,
             contentType,
             AppPlatformLimits.MaxFileCallBytes,
@@ -173,7 +210,7 @@ public sealed class FilesModule(
             conditions,
             cancellationToken).ConfigureAwait(false) switch
         {
-            AppStoredUpload stored => new HostAnswer(ToJson(ToMeta(stored.Record))),
+            AppStoredUpload stored => FormatMetaAnswer(stored.Record, resolved.TenantPrefix),
             HostFailure failure => failure,
         };
     }
@@ -185,7 +222,7 @@ public sealed class FilesModule(
             return bucketFailure!;
         }
 
-        if (!TryReadKey(request.Meta, out var key, out var keyFailure))
+        if (!TryReadKey(resolved, request.Meta, out _, out var storageKey, out var keyFailure))
         {
             return keyFailure!;
         }
@@ -212,7 +249,7 @@ public sealed class FilesModule(
             };
         }
 
-        var objectLookup = await catalog.GetObjectByNameAsync(resolved.ProjectId, resolved.BucketName, key, cancellationToken).ConfigureAwait(false);
+        var objectLookup = await catalog.GetObjectByNameAsync(resolved.ProjectId, resolved.BucketName, storageKey, cancellationToken).ConfigureAwait(false);
         var record = objectLookup switch
         {
             FileObjectRecord found => found,
@@ -229,11 +266,17 @@ public sealed class FilesModule(
             };
         }
 
+        var meta = TryToMeta(record, resolved.TenantPrefix);
+        if (meta is null)
+        {
+            return HostFailure.Internal();
+        }
+
         var start = offset ?? 0L;
         if (length == 0)
         {
             return start <= record.SizeBytes
-                ? new HostAnswer(ToJson(ToMeta(record)), ReadOnlyMemory<byte>.Empty)
+                ? new HostAnswer(ToJson(meta), ReadOnlyMemory<byte>.Empty)
                 : HostFailure.Invalid("Range is not satisfiable.");
         }
 
@@ -244,7 +287,7 @@ public sealed class FilesModule(
             if (record.SizeBytes == 0)
             {
                 return start == 0
-                    ? new HostAnswer(ToJson(ToMeta(record)), ReadOnlyMemory<byte>.Empty)
+                    ? new HostAnswer(ToJson(meta), ReadOnlyMemory<byte>.Empty)
                     : HostFailure.Invalid("Range is not satisfiable.");
             }
 
@@ -280,11 +323,12 @@ public sealed class FilesModule(
             return HostFailure.Limit("File response exceeds the limit.");
         }
 
-        return await ReadObjectBytesAsync(record, range, (int)expectedLength, allowFetch: true, cancellationToken).ConfigureAwait(false);
+        return await ReadObjectBytesAsync(record, meta, range, (int)expectedLength, allowFetch: true, cancellationToken).ConfigureAwait(false);
     }
 
     private async ValueTask<HostCallResult> ReadObjectBytesAsync(
         FileObjectRecord record,
+        FileObjectMeta meta,
         ByteRange? range,
         int expectedLength,
         bool allowFetch,
@@ -293,10 +337,10 @@ public sealed class FilesModule(
         var opened = await files.OpenReadStreamAsync(record, range, cancellationToken).ConfigureAwait(false);
         return opened switch
         {
-            FileDownloadStream download => await DrainDownloadAsync(record, download, expectedLength, cancellationToken).ConfigureAwait(false),
+            FileDownloadStream download => await DrainDownloadAsync(meta, download, expectedLength, cancellationToken).ConfigureAwait(false),
             FileBlobNotFound when allowFetch => await blobSync.FetchForReadAsync(record, cancellationToken).ConfigureAwait(false) switch
             {
-                BlobFetched => await ReadObjectBytesAsync(record, range, expectedLength, allowFetch: false, cancellationToken).ConfigureAwait(false),
+                BlobFetched => await ReadObjectBytesAsync(record, meta, range, expectedLength, allowFetch: false, cancellationToken).ConfigureAwait(false),
                 BlobFetchPending => HostFailure.Unavailable("File bytes are temporarily unavailable."),
                 BlobFetchFailed => HostFailure.Unavailable("File bytes are unavailable."),
             },
@@ -308,7 +352,7 @@ public sealed class FilesModule(
     }
 
     private static async ValueTask<HostCallResult> DrainDownloadAsync(
-        FileObjectRecord record,
+        FileObjectMeta meta,
         FileDownloadStream download,
         int expectedLength,
         CancellationToken cancellationToken)
@@ -323,7 +367,7 @@ public sealed class FilesModule(
 
             if (expectedLength == 0)
             {
-                return new HostAnswer(ToJson(ToMeta(record)), ReadOnlyMemory<byte>.Empty);
+                return new HostAnswer(ToJson(meta), ReadOnlyMemory<byte>.Empty);
             }
 
             var buffer = new byte[expectedLength];
@@ -333,7 +377,7 @@ public sealed class FilesModule(
                 return HostFailure.Unavailable("File bytes are unavailable.");
             }
 
-            return new HostAnswer(ToJson(ToMeta(record)), buffer);
+            return new HostAnswer(ToJson(meta), buffer);
         }
         catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
         {
@@ -352,7 +396,7 @@ public sealed class FilesModule(
             return bucketFailure!;
         }
 
-        if (!TryReadKey(request.Meta, out var key, out var keyFailure))
+        if (!TryReadKey(resolved, request.Meta, out _, out var storageKey, out var keyFailure))
         {
             return keyFailure!;
         }
@@ -373,9 +417,9 @@ public sealed class FilesModule(
             };
         }
 
-        return await catalog.GetObjectByNameAsync(resolved.ProjectId, resolved.BucketName, key, cancellationToken).ConfigureAwait(false) switch
+        return await catalog.GetObjectByNameAsync(resolved.ProjectId, resolved.BucketName, storageKey, cancellationToken).ConfigureAwait(false) switch
         {
-            FileObjectRecord found => new HostAnswer(ToJson(ToMeta(found))),
+            FileObjectRecord found => FormatMetaAnswer(found, resolved.TenantPrefix),
             FileCatalogNotFound => new HostAnswer(NullJson()),
             FileCatalogStorageError => HostFailure.Unavailable("File storage is unavailable."),
         };
@@ -393,12 +437,7 @@ public sealed class FilesModule(
             return HostFailure.Invalid("prefix must be a string.");
         }
 
-        var prefix = ObjectKeys.ValidatePrefix(rawPrefix) switch
-        {
-            ValidObjectKey valid => valid.Value,
-            InvalidObjectKey => null,
-        };
-        if (prefix is null)
+        if (!AppUploadTarget.TryToStoragePrefix(resolved, rawPrefix, out var storagePrefix))
         {
             return HostFailure.Invalid("Invalid prefix.");
         }
@@ -419,14 +458,32 @@ public sealed class FilesModule(
             return HostFailure.Invalid("limit is out of range.");
         }
 
-        if (!TryReadOptionalString(request.Meta, "cursor", out var cursor))
+        if (!TryReadOptionalString(request.Meta, "cursor", out var rawCursor))
         {
             return HostFailure.Invalid("cursor must be a string.");
         }
 
-        if (cursor is { Length: > 0 } && !FileCatalogStore.TryDecodeCursor(cursor, out _, out _))
+        string? storageCursor = null;
+        if (rawCursor is { Length: > 0 })
         {
-            return HostFailure.Invalid("Invalid cursor.");
+            if (!FileCatalogStore.TryDecodeCursor(rawCursor, out var decodedCursorKey, out var cursorIsPrefix))
+            {
+                return HostFailure.Invalid("Invalid cursor.");
+            }
+
+            if (resolved.TenantPrefix.Length > 0)
+            {
+                if (cursorIsPrefix || !AppUploadTarget.TryToStorageKey(resolved, decodedCursorKey, out _, out var prefixedCursorKey))
+                {
+                    return HostFailure.Invalid("Invalid cursor.");
+                }
+
+                storageCursor = FileCatalogStore.EncodeKeyCursor(prefixedCursorKey);
+            }
+            else
+            {
+                storageCursor = rawCursor;
+            }
         }
 
         if (!await AppBlobs.IsCatalogReadyAsync(catalog, discovery, cancellationToken).ConfigureAwait(false))
@@ -453,15 +510,13 @@ public sealed class FilesModule(
 
         return await catalog.ListObjectsAsync(
             bucket.Id,
-            prefix.Length > 0 ? prefix : null,
+            storagePrefix.Length > 0 ? storagePrefix : null,
             delimiter: null,
             limit,
-            cursor is { Length: > 0 } ? cursor : null,
+            storageCursor,
             cancellationToken).ConfigureAwait(false) switch
         {
-            FileObjectListPage page => new HostAnswer(ToJson(new FileListResult(
-                page.Items.Select(ToMeta).ToArray(),
-                page.NextCursor))),
+            FileObjectListPage page => FormatListAnswer(page, resolved.TenantPrefix),
             FileCatalogStorageError => HostFailure.Unavailable("File storage is unavailable."),
         };
     }
@@ -473,7 +528,7 @@ public sealed class FilesModule(
             return bucketFailure!;
         }
 
-        if (!TryReadKey(request.Meta, out var key, out var keyFailure))
+        if (!TryReadKey(resolved, request.Meta, out _, out var storageKey, out var keyFailure))
         {
             return keyFailure!;
         }
@@ -522,7 +577,7 @@ public sealed class FilesModule(
             };
         }
 
-        return await catalog.DeleteObjectAsync(bucket.Id, key, new ObjectWriteConditions(default, default, null), cancellationToken).ConfigureAwait(false) switch
+        return await catalog.DeleteObjectAsync(bucket.Id, storageKey, new ObjectWriteConditions(default, default, null), cancellationToken).ConfigureAwait(false) switch
         {
             DeletedObjectResult deleted => CompleteDelete(project, resolved.BucketName, deleted.Key),
             FileCatalogNotFound => new HostAnswer(ToJson(new FileDeleteResult(false))),
@@ -564,29 +619,73 @@ public sealed class FilesModule(
         return true;
     }
 
-    private static bool TryReadKey(JsonElement meta, out string key, out HostFailure? failure)
+    private static bool TryReadKey(
+        ResolvedBucket resolved,
+        JsonElement meta,
+        out string guestKey,
+        out string storageKey,
+        out HostFailure? failure)
     {
-        key = string.Empty;
+        guestKey = string.Empty;
+        storageKey = string.Empty;
         if (!TryReadOptionalString(meta, "key", out var raw) || raw is null)
         {
             failure = HostFailure.Invalid("key is required.");
             return false;
         }
 
-        var validated = ObjectKeys.Validate(raw) switch
-        {
-            ValidObjectKey valid => valid.Value,
-            InvalidObjectKey => null,
-        };
-        if (validated is null)
+        if (!AppUploadTarget.TryToStorageKey(resolved, raw, out guestKey, out storageKey))
         {
             failure = HostFailure.Invalid("Invalid object key.");
             return false;
         }
 
-        key = validated;
         failure = null;
         return true;
+    }
+
+    private static HostCallResult FormatMetaAnswer(FileObjectRecord record, string tenantPrefix)
+    {
+        var meta = TryToMeta(record, tenantPrefix);
+        return meta is null ? HostFailure.Internal() : new HostAnswer(ToJson(meta));
+    }
+
+    private static HostCallResult FormatListAnswer(FileObjectListPage page, string tenantPrefix)
+    {
+        var items = new FileObjectMeta[page.Items.Count];
+        for (var i = 0; i < page.Items.Count; i++)
+        {
+            var meta = TryToMeta(page.Items[i], tenantPrefix);
+            if (meta is null)
+            {
+                return HostFailure.Internal();
+            }
+
+            items[i] = meta;
+        }
+
+        string? nextCursor = null;
+        if (page.NextCursor is { Length: > 0 } rawNext)
+        {
+            if (tenantPrefix.Length > 0)
+            {
+                if (!FileCatalogStore.TryDecodeCursor(rawNext, out var nextKey, out var nextIsPrefix)
+                    || nextIsPrefix
+                    || nextKey is null
+                    || AppUploadTarget.StripTenantPrefix(nextKey, tenantPrefix) is not { } strippedNext)
+                {
+                    return HostFailure.Internal();
+                }
+
+                nextCursor = FileCatalogStore.EncodeKeyCursor(strippedNext);
+            }
+            else
+            {
+                nextCursor = rawNext;
+            }
+        }
+
+        return new HostAnswer(ToJson(new FileListResult(items, nextCursor)));
     }
 
     private static bool TryReadOptionalString(JsonElement meta, string propertyName, out string? value)
@@ -650,14 +749,19 @@ public sealed class FilesModule(
         }
     }
 
-    private static FileObjectMeta ToMeta(FileObjectRecord record) =>
-        new(
-            record.Key,
-            record.SizeBytes,
-            record.Sha256,
-            record.ContentType,
-            record.ETag,
-            record.UpdatedAt.ToUniversalTime());
+    private static FileObjectMeta? TryToMeta(FileObjectRecord record, string tenantPrefix)
+    {
+        var key = AppUploadTarget.StripTenantPrefix(record.Key, tenantPrefix);
+        return key is null
+            ? null
+            : new FileObjectMeta(
+                key,
+                record.SizeBytes,
+                record.Sha256,
+                record.ContentType,
+                record.ETag,
+                record.UpdatedAt.ToUniversalTime());
+    }
 
     private static JsonElement ToJson<T>(T value) =>
         JsonSerializer.SerializeToElement(value, HostingJson.Options);
@@ -666,74 +770,5 @@ public sealed class FilesModule(
     {
         using var doc = JsonDocument.Parse("null");
         return doc.RootElement.Clone();
-    }
-
-    private sealed class ReadOnlyMemoryStream(ReadOnlyMemory<byte> memory) : Stream
-    {
-        private int _position;
-
-        public override bool CanRead => true;
-
-        public override bool CanSeek => true;
-
-        public override bool CanWrite => false;
-
-        public override long Length => memory.Length;
-
-        public override long Position
-        {
-            get => _position;
-            set
-            {
-                if (value < 0 || value > memory.Length)
-                {
-                    throw new ArgumentOutOfRangeException(nameof(value));
-                }
-
-                _position = (int)value;
-            }
-        }
-
-        public override void Flush()
-        {
-        }
-
-        public override int Read(byte[] buffer, int offset, int count) =>
-            Read(buffer.AsSpan(offset, count));
-
-        public override int Read(Span<byte> buffer)
-        {
-            var remaining = memory.Span[_position..];
-            var toCopy = Math.Min(remaining.Length, buffer.Length);
-            remaining[..toCopy].CopyTo(buffer);
-            _position += toCopy;
-            return toCopy;
-        }
-
-        public override ValueTask<int> ReadAsync(Memory<byte> buffer, CancellationToken cancellationToken = default)
-        {
-            cancellationToken.ThrowIfCancellationRequested();
-            return ValueTask.FromResult(Read(buffer.Span));
-        }
-
-        public override Task<int> ReadAsync(byte[] buffer, int offset, int count, CancellationToken cancellationToken) =>
-            ReadAsync(buffer.AsMemory(offset, count), cancellationToken).AsTask();
-
-        public override long Seek(long offset, SeekOrigin origin)
-        {
-            var next = origin switch
-            {
-                SeekOrigin.Begin => offset,
-                SeekOrigin.Current => _position + offset,
-                SeekOrigin.End => memory.Length + offset,
-                _ => throw new ArgumentOutOfRangeException(nameof(origin)),
-            };
-            Position = next;
-            return _position;
-        }
-
-        public override void SetLength(long value) => throw new NotSupportedException();
-
-        public override void Write(byte[] buffer, int offset, int count) => throw new NotSupportedException();
     }
 }

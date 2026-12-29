@@ -19,7 +19,7 @@ public sealed class RazorFragmentRenderer(IServiceProvider services, ILoggerFact
         await using var html = new HtmlRenderer(services, loggerFactory);
         return await html.Dispatcher.InvokeAsync(async () =>
         {
-            var root = await html.RenderComponentAsync<TComponent>(view).ConfigureAwait(false);
+            var root = await html.RenderComponentAsync<TComponent>(view);
             return root.ToHtmlString();
         }).ConfigureAwait(false);
     }

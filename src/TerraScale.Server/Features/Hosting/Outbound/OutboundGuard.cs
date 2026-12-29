@@ -10,8 +10,8 @@ public delegate ValueTask<IPAddress[]> ResolveHostAddresses(string host, Cancell
 public sealed record AppEgressPolicy(
     IReadOnlyDictionary<string, IPAddress> TestHosts,
     IReadOnlySet<IPEndPoint> TestEndpoints,
-    int MaxConcurrentPerApp = 32,
-    int MaxConnectionsPerServer = 32,
+    int MaxConcurrentPerApp = 256,
+    int MaxConnectionsPerServer = 256,
     TimeSpan? ConnectTimeout = null,
     TimeSpan? PooledConnectionLifetime = null,
     TimeSpan? PooledConnectionIdleTimeout = null,
@@ -381,6 +381,7 @@ public sealed class OutboundGuard
                     && !domain.Contains('*')
                     && domain.Contains('.')
                     && normalizedHost.Length > domain.Length + 1
+                    && !normalizedHost.AsSpan(0, normalizedHost.Length - domain.Length - 1).Contains('.')
                     && normalizedHost.EndsWith("." + domain, StringComparison.OrdinalIgnoreCase))
                 {
                     return true;

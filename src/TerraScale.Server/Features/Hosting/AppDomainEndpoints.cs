@@ -11,6 +11,7 @@ internal static class AppDomainHttp
     internal const string Route = "/projects/{projectId}/app-domains";
     internal const string Tag = "App domains";
     internal const string Access = "Requires the project owner's signed-in session; API keys are not accepted.";
+    internal const string ActionUpdated = "app_domain.updated";
     private const int VerificationsPerMinute = 20;
 
     internal static IResult Disabled() =>
@@ -38,7 +39,9 @@ internal static class AppDomainHttp
     }
 
     internal static Dictionary<string, string> Details(AppDomainInfo info) =>
-        AuditStore.Details(("host", info.Host), ("path", info.Path), ("app", info.App), ("status", info.Status));
+        info.TenantId is { Length: > 0 } tenantId
+            ? AuditStore.Details(("host", info.Host), ("path", info.Path), ("app", info.App), ("status", info.Status), ("tenantId", tenantId))
+            : AuditStore.Details(("host", info.Host), ("path", info.Path), ("app", info.App), ("status", info.Status));
 }
 
 public sealed class ListAppDomainsEndpoint(RequestAuth auth, IServiceProvider services) : EndpointWithoutRequest<IResult>
@@ -100,7 +103,7 @@ public sealed class CreateAppDomainEndpoint(RequestAuth auth, AuditStore audit, 
         {
             return AppDomainHttp.Disabled();
         }
-        return await AppDomainHttp.AuthorizeAsync(auth, HttpContext, cancellationToken) switch
+        return await Abuse.AppDeploymentAccess.AuthorizeAsync(auth, HttpContext, request.App, cancellationToken) switch
         {
             AccessDenied denied => AppEndpointSupport.Denied(denied),
             AuthorizedProjectAccess granted => await domains.CreateAsync(granted.Project.Id, request, cancellationToken) switch
@@ -154,6 +157,48 @@ public sealed class VerifyAppDomainEndpoint(RequestAuth auth, AuditStore audit, 
                 projectId, AuditActions.AppDomainVerified, AuditTargets.AppDomain, info.Id, AppDomainHttp.Details(info)),
             AppDomainError error => AppDomainHttp.Error(error),
         };
+}
+
+public sealed class UpdateAppDomainEndpoint(RequestAuth auth, AuditStore audit, IServiceProvider services)
+    : Endpoint<UpdateAppDomainRequest, IResult>
+{
+    public override void Configure()
+    {
+        Patch(AppDomainHttp.Route + "/{id}");
+        AuthenticateInHandler();
+        Tags(AppDomainHttp.Tag);
+        Summary("Update app domain");
+        Description("Links a custom domain route to a tenant in this project, or unlinks it when tenantId is null. " + AppDomainHttp.Access);
+        Produces<AppDomainInfo>(StatusCodes.Status200OK);
+        Produces<ApiError>(StatusCodes.Status400BadRequest);
+        Produces<ApiError>(StatusCodes.Status401Unauthorized);
+        Produces<ApiError>(StatusCodes.Status403Forbidden);
+        Produces<ApiError>(StatusCodes.Status404NotFound);
+        Produces<ApiError>(StatusCodes.Status409Conflict);
+        Produces<ApiError>(StatusCodes.Status503ServiceUnavailable);
+    }
+
+    public override async ValueTask<IResult> HandleAsync(UpdateAppDomainRequest request, CancellationToken cancellationToken)
+    {
+        if (services.GetService<AppDomainService>() is not { } domains)
+        {
+            return AppDomainHttp.Disabled();
+        }
+        return await AppDomainHttp.AuthorizeAsync(auth, HttpContext, cancellationToken) switch
+        {
+            AccessDenied denied => AppEndpointSupport.Denied(denied),
+            AuthorizedProjectAccess granted => await domains.UpdateAsync(
+                granted.Project.Id,
+                DatabaseAccess.RouteValue(HttpContext, "id"),
+                request,
+                cancellationToken) switch
+            {
+                AppDomainInfo info => await audit.RecordedAsync(HttpContext, AppDomainHttp.Info(info),
+                    granted.Project.Id, AppDomainHttp.ActionUpdated, AuditTargets.AppDomain, info.Id, AppDomainHttp.Details(info)),
+                AppDomainError error => AppDomainHttp.Error(error),
+            },
+        };
+    }
 }
 
 public sealed class DeleteAppDomainEndpoint(RequestAuth auth, AuditStore audit, IServiceProvider services)

@@ -355,7 +355,7 @@ public sealed partial class FileCatalogStore
     {
         Interlocked.Increment(ref _projectStatsEpoch);
         Interlocked.Increment(ref _catalogCacheEpoch);
-        if (!IsInternalBucket(bucket.Name) && _projectStatsCache.TryGetValue(bucket.ProjectId, out var stats))
+        if (!IsManagedBucket(bucket.Name) && _projectStatsCache.TryGetValue(bucket.ProjectId, out var stats))
         {
             _projectStatsCache[bucket.ProjectId] = stats with { BucketCount = stats.BucketCount + 1 };
         }
@@ -377,12 +377,13 @@ public sealed partial class FileCatalogStore
         if (_projectStatsCache.TryGetValue(record.ProjectId, out var stats))
         {
             var delta = record.SizeBytes - (wasExisting ? previousSizeBytes : 0L);
-            var internalBucket = IsInternalBucket(record.BucketName);
+            var managedBucket = IsManagedBucket(record.BucketName);
             _projectStatsCache[record.ProjectId] = stats with
             {
-                ObjectCount = wasExisting || internalBucket ? stats.ObjectCount : stats.ObjectCount + 1,
+                ObjectCount = wasExisting || managedBucket ? stats.ObjectCount : stats.ObjectCount + 1,
                 TotalBytes = Math.Max(0L, stats.TotalBytes + delta),
-                FunctionCodeBytes = internalBucket ? Math.Max(0L, stats.FunctionCodeBytes + delta) : stats.FunctionCodeBytes,
+                FunctionCodeBytes = IsInternalBucket(record.BucketName) ? Math.Max(0L, stats.FunctionCodeBytes + delta) : stats.FunctionCodeBytes,
+                AppStorageBytes = record.BucketName == HostedAppsBucketName ? Math.Max(0L, stats.AppStorageBytes + delta) : stats.AppStorageBytes,
             };
         }
 
@@ -412,12 +413,13 @@ public sealed partial class FileCatalogStore
         Interlocked.Increment(ref _catalogCacheEpoch);
         if (_projectStatsCache.TryGetValue(projectId, out var stats))
         {
-            var internalBucket = IsInternalBucket(bucketName);
+            var managedBucket = IsManagedBucket(bucketName);
             _projectStatsCache[projectId] = stats with
             {
-                ObjectCount = internalBucket ? stats.ObjectCount : Math.Max(0L, stats.ObjectCount - 1),
+                ObjectCount = managedBucket ? stats.ObjectCount : Math.Max(0L, stats.ObjectCount - 1),
                 TotalBytes = Math.Max(0L, stats.TotalBytes - sizeBytes),
-                FunctionCodeBytes = internalBucket ? Math.Max(0L, stats.FunctionCodeBytes - sizeBytes) : stats.FunctionCodeBytes,
+                FunctionCodeBytes = IsInternalBucket(bucketName) ? Math.Max(0L, stats.FunctionCodeBytes - sizeBytes) : stats.FunctionCodeBytes,
+                AppStorageBytes = bucketName == HostedAppsBucketName ? Math.Max(0L, stats.AppStorageBytes - sizeBytes) : stats.AppStorageBytes,
             };
         }
 

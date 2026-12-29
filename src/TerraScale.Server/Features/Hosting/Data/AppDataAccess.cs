@@ -1,10 +1,8 @@
-using System.Collections.Concurrent;
-using System.Runtime.CompilerServices;
 using System.Text;
 using System.Text.Json;
 using TerraScale.Endpoints;
 using TerraScale.Engine;
-using TerraScale.Engine.Replication;
+using TerraScale.Server.Features.Hosting.Edge;
 using TerraScale.Hosting;
 using TerraScale.Server.Features.Analytics;
 using TerraScale.Server.Features.Billing;
@@ -17,7 +15,10 @@ namespace TerraScale.Server.Features.Hosting.Data;
 
 public sealed record AppDataReadOptions(string? BindingName, string EndpointGroup, long BytesIn = 0, string? Collection = null);
 
-public sealed record AppDataReadContext(AppDataTarget Target, DocumentEngine Engine, TemplateDatabaseRead? Template);
+public sealed record AppDataReadContext(AppDataTarget Target, DocumentEngine Engine, TemplateDatabaseRead? Template)
+{
+    public AppScopedData Scoped { get; init; } = null!;
+}
 
 public sealed record AppDataReadResult(HostCallResult Outcome, long RowsRead = 0, long BytesOut = 0, int StatusCode = StatusCodes.Status200OK, string? MissingCollection = null)
 {
@@ -33,7 +34,10 @@ public sealed record AppDataReadResult(HostCallResult Outcome, long RowsRead = 0
 
 public sealed record AppDataWriteOptions(string? BindingName, string EndpointGroup, long BytesIn = 0, bool IsBatch = false, bool IsDelete = false, string? Collection = null);
 
-public sealed record AppDataWriteContext(AppDataTarget Target, DocumentEngine Engine, AppDataBatchReservation Batch);
+public sealed record AppDataWriteContext(AppDataTarget Target, DocumentEngine Engine, AppDataBatchReservation Batch)
+{
+    public AppScopedData Scoped { get; init; } = null!;
+}
 
 public readonly record struct AppDataPurgeTarget(string Collection, string? DocumentId, bool CreatedOnly = false, bool AllDocuments = false)
 {
@@ -139,38 +143,8 @@ public sealed partial class AppDataAccess(
 
     private const int MaxCollectionRetries = 16;
 
-    private sealed class InvocationBookmarks
-    {
-        public CausalBookmark? Initial;
-        public readonly ConcurrentDictionary<string, string> Latest = new(StringComparer.Ordinal);
-    }
-
     private readonly record struct QuotaAcquired(OperationAllowance? SingleAllowance, AppDataBatchReservation? Batch);
     private readonly union QuotaAcquireOutcome(QuotaAcquired, HostFailure);
-
-    private readonly ConditionalWeakTable<AppInvocation, InvocationBookmarks> _bookmarks = new();
-
-    public void SetInitialBookmark(AppInvocation invocation, CausalBookmark bookmark)
-    {
-        ArgumentNullException.ThrowIfNull(invocation);
-        _bookmarks.GetOrCreateValue(invocation).Initial = bookmark;
-    }
-
-    public string? TryGetBookmark(AppInvocation invocation, string engineKey)
-    {
-        ArgumentNullException.ThrowIfNull(invocation);
-        return _bookmarks.TryGetValue(invocation, out var state) && state.Latest.TryGetValue(engineKey, out var bookmark)
-            ? bookmark
-            : null;
-    }
-
-    public IReadOnlyDictionary<string, string> GetBookmarks(AppInvocation invocation)
-    {
-        ArgumentNullException.ThrowIfNull(invocation);
-        return _bookmarks.TryGetValue(invocation, out var state)
-            ? new Dictionary<string, string>(state.Latest, StringComparer.Ordinal)
-            : new Dictionary<string, string>(StringComparer.Ordinal);
-    }
 
     public async ValueTask<HostCallResult> ExecuteReadAsync(
         AppInvocation invocation,
@@ -215,40 +189,72 @@ public sealed partial class AppDataAccess(
             return RecordFailure(target, options.EndpointGroup, started, options.BytesIn, 0, quotaFailure);
         }
 
-        await WaitInitialBookmarkAsync(invocation, target.EngineKey, cancellationToken).ConfigureAwait(false);
-        if (await EnsureReadGateAsync(target.EngineKey, cancellationToken).ConfigureAwait(false) is { } gateFailure)
+        var singleAllowance = quota switch
         {
-            return RecordFailure(target, options.EndpointGroup, started, options.BytesIn, 1, gateFailure);
-        }
-
-        return await tenantReadView.ResolveAsync(target.Database, target.EngineKey, cancellationToken).ConfigureAwait(false) switch
-        {
-            ApiServiceUnavailable => RecordFailure(target, options.EndpointGroup, started, options.BytesIn, 1, HostFailure.Unavailable("The database schema is temporarily unavailable. Retry shortly.")),
-            LiveDatabaseRead => await RunReadWithCatchUpAsync(target, template: null, options, action, started, cancellationToken).ConfigureAwait(false),
-            TemplateDatabaseRead resolvedTemplate => await RunReadWithCatchUpAsync(target, resolvedTemplate, options, action, started, cancellationToken).ConfigureAwait(false),
+            QuotaAcquired acquired => acquired.SingleAllowance,
+            HostFailure => null,
         };
+        var singleReleased = false;
+        var singleConsumed = false;
+        try
+        {
+            if (await EnsureReadGateAsync(target.EngineKey, cancellationToken).ConfigureAwait(false) is { } gateFailure)
+            {
+                return RecordFailure(target, options.EndpointGroup, started, options.BytesIn, 0, gateFailure);
+            }
+
+            return await tenantReadView.ResolveAsync(target.Database, target.EngineKey, cancellationToken).ConfigureAwait(false) switch
+            {
+                ApiServiceUnavailable => RecordFailure(target, options.EndpointGroup, started, options.BytesIn, 0, HostFailure.Unavailable("The database schema is temporarily unavailable. Retry shortly.")),
+                LiveDatabaseRead => await RunReadWithCatchUpAsync(invocation, target, template: null, options, action, started, singleAllowance, () => singleConsumed = true, cancellationToken).ConfigureAwait(false),
+                TemplateDatabaseRead resolvedTemplate => await RunReadWithCatchUpAsync(invocation, target, resolvedTemplate, options, action, started, singleAllowance, () => singleConsumed = true, cancellationToken).ConfigureAwait(false),
+            };
+        }
+        finally
+        {
+            if (!singleConsumed)
+            {
+                ReleaseSingle(singleAllowance, ref singleReleased);
+            }
+        }
     }
 
     private async ValueTask<HostCallResult> RunReadWithCatchUpAsync(
+        AppInvocation invocation,
         AppDataTarget target,
         TemplateDatabaseRead? template,
         AppDataReadOptions options,
         Func<AppDataReadContext, CancellationToken, ValueTask<AppDataReadResult>> action,
         long started,
+        OperationAllowance? singleAllowance,
+        Action markConsumed,
         CancellationToken cancellationToken)
     {
+        _ = singleAllowance;
+        string? confirmedAbsent = null;
         if (template is null
             && options.Collection is { Length: > 0 } collection
             && !engine.HoldsCollection(target.EngineKey, collection)
-            && engine.DatabaseExists(target.EngineKey)
-            && await catchUp.FindCollectionAsync(target.EngineKey, collection, cancellationToken).ConfigureAwait(false) is PeersUndecided)
+            && engine.DatabaseExists(target.EngineKey))
         {
-            return RecordFailure(target, options.EndpointGroup, started, options.BytesIn, 1, HostFailure.Unavailable("This server is still catching up on this database. Retry shortly."));
+            var lookup = await catchUp.FindCollectionAsync(target.EngineKey, collection, cancellationToken).ConfigureAwait(false);
+            if (lookup is PeersUndecided)
+            {
+                return RecordFailure(target, options.EndpointGroup, started, options.BytesIn, 0, HostFailure.Unavailable("This server is still catching up on this database. Retry shortly."));
+            }
+
+            if (lookup is false)
+            {
+                confirmedAbsent = collection;
+            }
         }
 
-        var readContext = new AppDataReadContext(target, engine, template);
+        var readContext = new AppDataReadContext(target, engine, template)
+        {
+            Scoped = CreateScopedData(invocation, target, template),
+        };
         var result = await action(readContext, cancellationToken).ConfigureAwait(false);
-        if (template is null && result.MissingCollection is { Length: > 0 } missing)
+        if (template is null && result.MissingCollection is { Length: > 0 } missing && !string.Equals(confirmedAbsent, missing, StringComparison.Ordinal))
         {
             switch (await catchUp.FindCollectionAsync(target.EngineKey, missing, cancellationToken).ConfigureAwait(false))
             {
@@ -263,7 +269,13 @@ public sealed partial class AppDataAccess(
             }
         }
 
-        RecordMetrics(target, options.EndpointGroup, started, result.StatusCode, options.BytesIn, result.BytesOut, result.RowsRead, 0, 1);
+        var ops = result.Outcome is HostAnswer ? 1L : 0L;
+        if (ops > 0)
+        {
+            markConsumed();
+        }
+
+        RecordMetrics(target, options.EndpointGroup, started, result.StatusCode, options.BytesIn, result.BytesOut, result.RowsRead, 0, ops);
         return result.Outcome;
     }
 
@@ -319,36 +331,46 @@ public sealed partial class AppDataAccess(
         CancellationToken cancellationToken)
     {
         var singleReleased = false;
+        var singleConsumed = false;
         using var batch = acquired.Batch ?? AppDataBatchReservation.Unrestricted;
         try
         {
-            await WaitInitialBookmarkAsync(invocation, target.EngineKey, cancellationToken).ConfigureAwait(false);
             if (await EnsureReadGateAsync(target.EngineKey, cancellationToken).ConfigureAwait(false) is { } gateFailure)
             {
-                ReleaseSingle(acquired.SingleAllowance, ref singleReleased);
                 return RecordFailure(target, options.EndpointGroup, started, options.BytesIn, 0, gateFailure);
             }
 
             if (await EnsureSchemaBeforeWriteAsync(target.Database, cancellationToken).ConfigureAwait(false) is { } schemaFailure)
             {
-                ReleaseSingle(acquired.SingleAllowance, ref singleReleased);
                 return RecordFailure(target, options.EndpointGroup, started, options.BytesIn, 0, schemaFailure);
             }
 
+            string? confirmedAbsent = null;
             if (options.Collection is { Length: > 0 } collection
                 && !engine.HoldsCollection(target.EngineKey, collection)
-                && engine.DatabaseExists(target.EngineKey)
-                && await catchUp.FindCollectionAsync(target.EngineKey, collection, cancellationToken).ConfigureAwait(false) is PeersUndecided)
+                && engine.DatabaseExists(target.EngineKey))
             {
-                ReleaseSingle(acquired.SingleAllowance, ref singleReleased);
-                return RecordFailure(target, options.EndpointGroup, started, options.BytesIn, 0, HostFailure.Unavailable("This server is still catching up on this database. Retry shortly."));
+                var lookup = await catchUp.FindCollectionAsync(target.EngineKey, collection, cancellationToken).ConfigureAwait(false);
+                if (lookup is PeersUndecided)
+                {
+                    return RecordFailure(target, options.EndpointGroup, started, options.BytesIn, 0, HostFailure.Unavailable("This server is still catching up on this database. Retry shortly."));
+                }
+
+                if (lookup is false)
+                {
+                    confirmedAbsent = collection;
+                }
             }
 
-            var writeContext = new AppDataWriteContext(target, engine, batch);
+            var writeContext = new AppDataWriteContext(target, engine, batch)
+            {
+                Scoped = CreateScopedData(invocation, target, template: null),
+            };
             var slot = coordinator.BeginCommitScope();
             var result = await action(writeContext, cancellationToken).ConfigureAwait(false);
             HashSet<string>? sought = null;
             while (result.MissingCollection is { Length: > 0 } missing
+                && !string.Equals(confirmedAbsent, missing, StringComparison.Ordinal)
                 && (sought ??= new HashSet<string>(StringComparer.Ordinal)).Count < MaxCollectionRetries
                 && sought.Add(missing))
             {
@@ -366,25 +388,31 @@ public sealed partial class AppDataAccess(
                 }
             }
 
+            AppBookmarks.Record(invocation, slot, target.EngineKey, result.RowsWritten > 0 ? engine : null);
             if (result.Outcome is HostAnswer)
             {
-                var bookmark = result.Bookmark ?? slot.Resolve(target.EngineKey)?.Format() ?? engine.TryGetFormattedLocalBookmark(target.EngineKey);
-                if (bookmark is { Length: > 0 })
-                {
-                    _bookmarks.GetOrCreateValue(invocation).Latest[target.EngineKey] = bookmark;
-                }
-
                 EnqueuePurges(target, result.Purges);
             }
 
             var ops = options.IsBatch ? Math.Max(result.Operations, batch.Committed) : result.Operations;
+            if (!options.IsBatch && ops > 0)
+            {
+                singleConsumed = true;
+            }
+
             RecordMetrics(target, options.EndpointGroup, started, result.StatusCode, options.BytesIn, result.BytesOut, 0, result.RowsWritten, ops);
             return result.Outcome;
         }
         catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
         {
-            ReleaseSingle(acquired.SingleAllowance, ref singleReleased);
             return HostFailure.Timeout();
+        }
+        finally
+        {
+            if (!singleConsumed)
+            {
+                ReleaseSingle(acquired.SingleAllowance, ref singleReleased);
+            }
         }
     }
 
@@ -527,16 +555,6 @@ public sealed partial class AppDataAccess(
         return HostFailure.Unavailable(message);
     }
 
-    private async ValueTask WaitInitialBookmarkAsync(AppInvocation invocation, string engineKey, CancellationToken cancellationToken)
-    {
-        if (_bookmarks.TryGetValue(invocation, out var state)
-            && state.Initial is { } bookmark
-            && coordinator.ShouldWaitForBookmark(engineKey, bookmark))
-        {
-            _ = await coordinator.WaitForBookmarkAsync(engineKey, bookmark, cancellationToken).ConfigureAwait(false);
-        }
-    }
-
     private async ValueTask<HostFailure?> EnsureReadGateAsync(string engineKey, CancellationToken cancellationToken) =>
         coordinator.CheckReadGate(engineKey) is GateOpen or GateStale
             ? null
@@ -612,139 +630,6 @@ public sealed partial class AppDataAccess(
             allowance.Release(1);
             released = true;
         }
-    }
-
-    public static HostFailure MapCollectionNotFound(CollectionNotFound missing) =>
-        HostFailure.Missing($"Collection '{missing.Name}' was not found.");
-
-    public static HostFailure MapDocumentNotFound(DocumentNotFound missing) =>
-        HostFailure.Missing($"Document '{missing.Id}' was not found.");
-
-    public static HostFailure MapValidation(EngineValidationFailure failure) => failure.Kind switch
-    {
-        InvalidRequest or ExpressionOverflow => HostFailure.Invalid(RequestAuth.SanitizeValidationMessage(failure.Message)),
-        ResponseBudgetExceeded => HostFailure.Limit(RequestAuth.SanitizeValidationMessage(failure.Message)),
-    };
-
-    public static HostFailure MapUnique(UniqueConstraintFailure _) =>
-        HostFailure.Conflict("A document with this unique value already exists.");
-
-    public static HostFailure MapForeignKey(ForeignKeyFailure failure) =>
-        HostFailure.Conflict(RequestAuth.SanitizeForeignKeyMessage(failure.Detail));
-
-    public static HostFailure MapPrecondition(PreconditionFailed failed) =>
-        HostFailure.Precondition($"Document '{failed.Id}' was modified; current updatedAt is {failed.CurrentUpdatedAt:O}.");
-
-    public static HostFailure MapStorage(StorageFailure failure) =>
-        DocumentEngine.AsExpressionOverflow(failure) is { } overflow
-            ? MapValidation(overflow)
-            : failure.Kind switch
-            {
-                StorageTimedOut or StorageWriteTimedOut or StorageTransactionTimedOut => HostFailure.Timeout(),
-                StorageContended => HostFailure.Unavailable("The database is temporarily busy. Retry shortly."),
-                StorageNodeRetiring => HostFailure.Unavailable("This server is draining writes. Retry shortly."),
-                StorageFault => HostFailure.Internal(),
-            };
-
-    public static int StatusCodeFor(HostFailure failure) => failure.Code switch
-    {
-        "invalid_request" => StatusCodes.Status400BadRequest,
-        "not_found" => StatusCodes.Status404NotFound,
-        "forbidden" => StatusCodes.Status403Forbidden,
-        "conflict" or "wrong_region" => StatusCodes.Status409Conflict,
-        "precondition_failed" => StatusCodes.Status412PreconditionFailed,
-        "quota_exceeded" => StatusCodes.Status402PaymentRequired,
-        "limit_exceeded" => StatusCodes.Status422UnprocessableEntity,
-        "unavailable" => StatusCodes.Status503ServiceUnavailable,
-        "timeout" => StatusCodes.Status504GatewayTimeout,
-        _ => StatusCodes.Status500InternalServerError,
-    };
-
-    public static bool TryReadBinding(JsonElement meta, out string? bindingName, out HostFailure? error)
-    {
-        if (meta.ValueKind != JsonValueKind.Object)
-        {
-            bindingName = null;
-            error = HostFailure.Invalid("Request metadata must be a JSON object.");
-            return false;
-        }
-
-        if (!meta.TryGetProperty("database", out var prop) || prop.ValueKind == JsonValueKind.Null)
-        {
-            bindingName = null;
-            error = null;
-            return true;
-        }
-
-        if (prop.ValueKind != JsonValueKind.String || prop.GetString() is not { Length: > 0 } value || string.IsNullOrWhiteSpace(value))
-        {
-            bindingName = null;
-            error = HostFailure.Invalid("database must be a non-empty string.");
-            return false;
-        }
-
-        bindingName = value;
-        error = null;
-        return true;
-    }
-
-    public static bool TryReadCollection(JsonElement meta, out string collection, out HostFailure? error)
-    {
-        if (meta.ValueKind != JsonValueKind.Object
-            || !meta.TryGetProperty("collection", out var prop)
-            || prop.ValueKind != JsonValueKind.String
-            || prop.GetString() is not { Length: > 0 } value
-            || !Identifiers.IsValidName(value))
-        {
-            collection = string.Empty;
-            error = HostFailure.Invalid("collection must be a valid collection name.");
-            return false;
-        }
-
-        collection = value;
-        error = null;
-        return true;
-    }
-
-    public static bool TryReadDocumentId(JsonElement meta, out string id, out HostFailure? error)
-    {
-        if (meta.ValueKind != JsonValueKind.Object
-            || !meta.TryGetProperty("id", out var prop)
-            || prop.ValueKind != JsonValueKind.String
-            || prop.GetString() is not { Length: > 0 } value
-            || !Identifiers.IsValidDocumentId(value))
-        {
-            id = string.Empty;
-            error = HostFailure.Invalid("id must be a valid document id.");
-            return false;
-        }
-
-        id = value;
-        error = null;
-        return true;
-    }
-
-    public static long EstimateInputBytes(HostRequest request)
-    {
-        ArgumentNullException.ThrowIfNull(request);
-        var metaBytes = request.Meta.ValueKind == JsonValueKind.Undefined ? 0L : Encoding.UTF8.GetByteCount(request.Meta.GetRawText());
-        return metaBytes + request.Body.Length;
-    }
-
-    public static JsonElement ToJsonElement<T>(T value, out long bytesOut)
-    {
-        var utf8 = JsonSerializer.SerializeToUtf8Bytes(value, ServerJson.Options);
-        bytesOut = utf8.Length;
-        using var doc = JsonDocument.Parse(utf8);
-        return doc.RootElement.Clone();
-    }
-
-    public static JsonElement NullJsonElement() => CachedNullElement;
-
-    private static JsonElement CreateNullElement()
-    {
-        using var doc = JsonDocument.Parse("null");
-        return doc.RootElement.Clone();
     }
 
     [LoggerMessage(EventId = 8610, Level = LogLevel.Warning, Message = "Hosted app quota check for project {ProjectId} failed: {Reason}")]

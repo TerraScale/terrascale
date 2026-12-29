@@ -13,7 +13,7 @@ public static class PlatformFeatures
     public const string Registry = "registry";
     public const string Functions = "functions";
 
-    public static bool Restricted(string key) => key is Apps or Containers or Registry or Functions;
+    public static bool Restricted(string key) => key is Containers or Registry or Functions;
 
     public const string Signups = "signups";
     public const string Checkout = "checkout";

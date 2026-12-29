@@ -32,6 +32,8 @@ public sealed class AppOutbound : IAppOutbound, IDisposable
         "content-length",
     };
 
+    internal Abuse.AppAbuseAccounts? Accounts { get; init; }
+
     private readonly OutboundGuard guard;
     private readonly IAppSecrets secrets;
     private readonly LeaseAppClientCertificate? leaseCertificate;
@@ -86,9 +88,10 @@ public sealed class AppOutbound : IAppOutbound, IDisposable
         var gate = appGates.GetOrAdd(request.Key, _ => new SemaphoreSlim(maxConcurrentPerApp, maxConcurrentPerApp));
         if (!gate.Wait(0, CancellationToken.None))
         {
-            return HostFailure.Limit("Too many concurrent outbound requests.");
+            return new HostFailure("limit_exceeded", "Concurrent outbound request limit reached. Retry in 1 second.", Retryable: true);
         }
 
+        IDisposable? quotaLease = null;
         HandlerEntry? poolEntry = null;
         var released = 0;
 
@@ -96,6 +99,7 @@ public sealed class AppOutbound : IAppOutbound, IDisposable
         {
             if (Interlocked.Exchange(ref released, 1) == 0)
             {
+                quotaLease?.Dispose();
                 poolEntry?.Release();
                 gate.Release();
             }
@@ -103,6 +107,17 @@ public sealed class AppOutbound : IAppOutbound, IDisposable
 
         try
         {
+            if (Accounts is not null)
+            {
+                var admission = await Accounts.CheckOutboundAsync(request.Key.ProjectId, cancellationToken).ConfigureAwait(false);
+                quotaLease = admission.Lease;
+                if (admission.Refusal is { } refusal)
+                {
+                    Release();
+                    return new HostFailure("limit_exceeded", refusal.Message, Retryable: true);
+                }
+            }
+
             var resolvedHeaders = await ResolveHeadersAsync(request, cancellationToken).ConfigureAwait(false);
             var headers = resolvedHeaders switch
             {
@@ -395,6 +410,8 @@ public sealed class AppOutbound : IAppOutbound, IDisposable
             PooledConnectionIdleTimeout = policy.PooledConnectionIdleTimeout ?? TimeSpan.FromSeconds(30),
             ConnectTimeout = policy.ConnectTimeout ?? TimeSpan.FromSeconds(10),
             MaxConnectionsPerServer = policy.MaxConnectionsPerServer,
+            MaxResponseDrainSize = 0,
+            ResponseDrainTimeout = TimeSpan.Zero,
             MaxResponseHeadersLength = policy.MaxResponseHeadersLengthKb,
             ConnectCallback = guard.ConnectAsync,
         };
@@ -415,10 +432,17 @@ public sealed class AppOutbound : IAppOutbound, IDisposable
 
     private async ValueTask<ResolvedHeadersResult> ResolveHeadersAsync(AppOutboundRequest request, CancellationToken cancellationToken)
     {
+        var remaining = HttpFetchModule.MaxTotalHeaderBytes;
         var connectionNominated = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         for (var i = 0; i < request.Headers.Count; i++)
         {
             var (name, value) = request.Headers[i];
+            remaining -= Encoding.UTF8.GetByteCount(name) + Encoding.UTF8.GetByteCount(value);
+            if (remaining < 0)
+            {
+                return HostFailure.Limit("Combined headers exceed the byte limit.");
+            }
+
             if (name.Equals("connection", StringComparison.OrdinalIgnoreCase) && !string.IsNullOrWhiteSpace(value))
             {
                 var tokens = value.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
@@ -447,8 +471,9 @@ public sealed class AppOutbound : IAppOutbound, IDisposable
                 return HostFailure.Invalid("A header value contains invalid control characters.");
             }
 
+            remaining -= Encoding.UTF8.GetByteCount(name);
             secretCache ??= new Dictionary<string, string>(StringComparer.Ordinal);
-            var expanded = await ExpandTemplateAsync(request.Key, template, secretCache, cancellationToken).ConfigureAwait(false);
+            var expanded = await ExpandTemplateAsync(request.Key, template, secretCache, Math.Min(remaining, HttpFetchModule.MaxHeaderValueBytes), cancellationToken).ConfigureAwait(false);
             switch (expanded)
             {
                 case ExpandedValue ok:
@@ -457,6 +482,7 @@ public sealed class AppOutbound : IAppOutbound, IDisposable
                         return HostFailure.Invalid("A header value contains invalid control characters.");
                     }
 
+                    remaining -= Encoding.UTF8.GetByteCount(ok.Value);
                     secretNames.Add(name);
                     secretValues.Add(new KeyValuePair<string, string>(name, ok.Value));
                     break;
@@ -496,10 +522,22 @@ public sealed class AppOutbound : IAppOutbound, IDisposable
         AppKey key,
         string template,
         Dictionary<string, string> cache,
+        int remaining,
         CancellationToken cancellationToken)
     {
+        const string limitMessage = "Expanded headers exceed the byte limit.";
+        if (remaining < 0 || Encoding.UTF8.GetByteCount(template) > HttpFetchModule.MaxHeaderValueBytes)
+        {
+            return HostFailure.Limit(limitMessage);
+        }
+
         if (!template.Contains("{{", StringComparison.Ordinal))
         {
+            if (Encoding.UTF8.GetByteCount(template) > remaining)
+            {
+                return HostFailure.Limit(limitMessage);
+            }
+
             return new ExpandedValue(template);
         }
 
@@ -508,6 +546,12 @@ public sealed class AppOutbound : IAppOutbound, IDisposable
         while (pos < template.Length)
         {
             var start = template.IndexOf("{{", pos, StringComparison.Ordinal);
+            remaining -= Encoding.UTF8.GetByteCount(template.AsSpan(pos, (start < 0 ? template.Length : start) - pos));
+            if (remaining < 0)
+            {
+                return HostFailure.Limit(limitMessage);
+            }
+
             if (start < 0)
             {
                 builder.Append(template, pos, template.Length - pos);
@@ -542,6 +586,11 @@ public sealed class AppOutbound : IAppOutbound, IDisposable
                                 return HostFailure.Forbidden("Only text secrets can be used in headers.");
                             }
 
+                            if (secret.Value.Length > remaining)
+                            {
+                                return HostFailure.Limit(limitMessage);
+                            }
+
                             try
                             {
                                 secretValue = StrictUtf8.GetString(secret.Value);
@@ -559,6 +608,12 @@ public sealed class AppOutbound : IAppOutbound, IDisposable
                         }
                         break;
                 }
+            }
+
+            remaining -= Encoding.UTF8.GetByteCount(secretValue.AsSpan());
+            if (remaining < 0)
+            {
+                return HostFailure.Limit(limitMessage);
             }
 
             builder.Append(secretValue);

@@ -102,14 +102,15 @@ public sealed partial class DbWrites
             return ValueTask.FromResult<HostCallResult>(dataError!);
         }
 
-        var bulkRequest = new BulkUpdateRequest(where, data);
         return access.ExecuteWriteAsync(
             invocation,
             new AppDataWriteOptions(bindingName, EndpointGroups.Documents, bytesIn, IsBatch: true, IsDelete: false, Collection: collection),
-            async (ctx, ct) =>
+            async (ctx, ct) => await ctx.Scoped.BulkUpdateAsync(collection, where!, data, ctx.Batch.TryReserve, ct).ConfigureAwait(false) switch
             {
-                var outcome = await ctx.Engine.UpdateManyAsync(ctx.Target.EngineKey, collection, bulkRequest, ctx.Batch.TryReserve, ct).ConfigureAwait(false);
-                return await MapBulkWriteOutcomeAsync(ctx, collection, data, isDelete: false, outcome, ct).ConfigureAwait(false);
+                BulkWriteResponse response => CompleteBulkCount(ctx, collection, response, ct),
+                BulkWriteLimitExceeded => AppDataWriteResult.Failed(ctx.Batch.ExceededFailure()),
+                CollectionNotFound missing => AppDataWriteResult.CollectionMissing(missing.Name),
+                HostFailure failure => AppDataWriteResult.Failed(failure),
             },
             cancellationToken);
     }
@@ -143,14 +144,15 @@ public sealed partial class DbWrites
             return ValueTask.FromResult<HostCallResult>(whereError!);
         }
 
-        var bulkRequest = new BulkDeleteRequest(where);
         return access.ExecuteWriteAsync(
             invocation,
             new AppDataWriteOptions(bindingName, EndpointGroups.Documents, bytesIn, IsBatch: true, IsDelete: true, Collection: collection),
-            async (ctx, ct) =>
+            async (ctx, ct) => await ctx.Scoped.BulkDeleteAsync(collection, where!, ctx.Batch.TryReserve, ct).ConfigureAwait(false) switch
             {
-                var outcome = await ctx.Engine.DeleteManyAsync(ctx.Target.EngineKey, collection, bulkRequest, ctx.Batch.TryReserve, ct).ConfigureAwait(false);
-                return await MapBulkWriteOutcomeAsync(ctx, collection, payload: null, isDelete: true, outcome, ct).ConfigureAwait(false);
+                BulkWriteResponse response => CompleteBulkCount(ctx, collection, response, ct),
+                BulkWriteLimitExceeded => AppDataWriteResult.Failed(ctx.Batch.ExceededFailure()),
+                CollectionNotFound missing => AppDataWriteResult.CollectionMissing(missing.Name),
+                HostFailure failure => AppDataWriteResult.Failed(failure),
             },
             cancellationToken);
     }
@@ -170,25 +172,11 @@ public sealed partial class DbWrites
             {
                 Limited = payloads.Length > DocumentEngine.InternalBatchOperations || payloadBytes > RequestBodyLimits.GlobalBytes,
             };
-            var outcome = await ctx.Engine.InsertBatchUtf8Async(ctx.Target.EngineKey, collection, payloads, trace, cancellationToken).ConfigureAwait(false);
-            return outcome switch
+            return await ctx.Scoped.BulkInsertAsync(collection, payloads, items, trace, cancellationToken).ConfigureAwait(false) switch
             {
                 TransactionResponse response => CompleteBulkInsert(ctx, collection, response, cancellationToken),
                 CollectionNotFound missing => AppDataWriteResult.CollectionMissing(missing.Name),
-                DocumentNotFound missing => AppDataWriteResult.Failed(MapDocumentNotFound(missing, trace.Operation)),
-                EngineValidationFailure invalid => AppDataWriteResult.Failed(MapValidation(invalid, trace.Operation)),
-                UniqueConstraintFailure unique => AppDataWriteResult.Failed(MapUnique(unique, trace.Operation)),
-                ForeignKeyFailure fk => AppDataWriteResult.Failed(await MapForeignKeyAsync(
-                    ctx.Engine,
-                    ctx.Target.EngineKey,
-                    collection,
-                    documentId: null,
-                    payload: trace.Operation is int index && index >= 0 && index < items.Length ? items[index] : null,
-                    isDelete: false,
-                    fk,
-                    trace.Operation,
-                    cancellationToken).ConfigureAwait(false)),
-                StorageFailure storage => AppDataWriteResult.Failed(MapStorage(storage, trace.Operation)),
+                HostFailure failure => AppDataWriteResult.Failed(failure),
             };
         }
     }
@@ -217,23 +205,6 @@ public sealed partial class DbWrites
         var result = AppDataAccess.ToJsonElement(new BulkInsertPayload(count, ids), out var bytesOut);
         return AppDataWriteResult.Ok(result, rowsWritten: count, bytesOut: bytesOut, purges: [purge], operations: count);
     }
-
-    private ValueTask<AppDataWriteResult> MapBulkWriteOutcomeAsync(
-        AppDataWriteContext ctx,
-        string collection,
-        JsonElement? payload,
-        bool isDelete,
-        BulkWriteOutcome outcome,
-        CancellationToken cancellationToken) => outcome switch
-    {
-        BulkWriteResponse response => ValueTask.FromResult(CompleteBulkCount(ctx, collection, response, cancellationToken)),
-        BulkWriteLimitExceeded => ValueTask.FromResult(AppDataWriteResult.Failed(ctx.Batch.ExceededFailure())),
-        CollectionNotFound missing => ValueTask.FromResult(AppDataWriteResult.CollectionMissing(missing.Name)),
-        EngineValidationFailure invalid => ValueTask.FromResult(AppDataWriteResult.Failed(MapValidation(invalid))),
-        UniqueConstraintFailure unique => ValueTask.FromResult(AppDataWriteResult.Failed(MapUnique(unique))),
-        ForeignKeyFailure fk => MapForeignKeyFailedAsync(ctx.Engine, ctx.Target.EngineKey, collection, documentId: null, payload, isDelete, fk, operationIndex: null, cancellationToken),
-        StorageFailure storage => ValueTask.FromResult(AppDataWriteResult.Failed(MapStorage(storage))),
-    };
 
     private AppDataWriteResult CompleteBulkCount(
         AppDataWriteContext ctx,

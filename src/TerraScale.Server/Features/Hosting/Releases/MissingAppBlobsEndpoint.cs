@@ -1,11 +1,12 @@
 using TerraScale.Endpoints;
 using TerraScale.Hosting;
 using TerraScale.Server.Features.Databases;
+using TerraScale.Server.Features.Replication;
 using TerraScale.Server.Infrastructure;
 
 namespace TerraScale.Server.Features.Hosting;
 
-public sealed class MissingAppBlobsEndpoint(RequestAuth auth, AppReleaseService? releases = null)
+public sealed class MissingAppBlobsEndpoint(RequestAuth auth, FleetKeyAccess fleet, AppReleaseService? releases = null)
     : Endpoint<MissingBlobsRequest, IResult>
 {
     public override void Configure()
@@ -34,6 +35,7 @@ public sealed class MissingAppBlobsEndpoint(RequestAuth auth, AppReleaseService?
         return access switch
         {
             AccessDenied denied => AppEndpointSupport.Denied(denied),
+            AuthorizedProjectAccess when fleet.CheckAppUpgrade(HttpContext) is { } blocked => blocked,
             AuthorizedProjectAccess granted => await CheckAsync(releases, granted.Project.Id, request, cancellationToken).ConfigureAwait(false),
         };
     }

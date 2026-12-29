@@ -2,11 +2,12 @@ using TerraScale.Endpoints;
 using TerraScale.Hosting;
 using TerraScale.Server.Features.Databases;
 using TerraScale.Server.Features.Projects.Audit;
+using TerraScale.Server.Features.Replication;
 using TerraScale.Server.Infrastructure;
 
 namespace TerraScale.Server.Features.Hosting;
 
-public sealed class CreateAppReleaseEndpoint(RequestAuth auth, AuditStore audit, AppReleaseService? releases = null)
+public sealed class CreateAppReleaseEndpoint(RequestAuth auth, FleetKeyAccess fleet, AuditStore audit, AppReleaseService? releases = null)
     : Endpoint<CreateAppReleaseRequest, IResult>
 {
     public override void Configure()
@@ -32,11 +33,11 @@ public sealed class CreateAppReleaseEndpoint(RequestAuth auth, AuditStore audit,
             return AppEndpointSupport.Disabled();
         }
 
-        var projectId = DatabaseAccess.RouteValue(HttpContext, "projectId");
-        var access = await auth.AuthorizeProjectAsync(HttpContext, projectId, cancellationToken).ConfigureAwait(false);
+        var access = await Abuse.AppDeploymentAccess.AuthorizeAsync(auth, HttpContext, DatabaseAccess.RouteValue(HttpContext, "app"), cancellationToken).ConfigureAwait(false);
         return access switch
         {
             AccessDenied denied => AppEndpointSupport.Denied(denied),
+            AuthorizedProjectAccess when fleet.CheckAppUpgrade(HttpContext) is { } blocked => blocked,
             AuthorizedProjectAccess granted => await CreateAsync(releases, granted.Project.Id, request, cancellationToken).ConfigureAwait(false),
         };
     }

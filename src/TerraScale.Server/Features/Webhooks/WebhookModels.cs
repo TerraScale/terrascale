@@ -39,6 +39,8 @@ public static class WebhookEventTypes
 
     public const string UsageThreshold = "usage.threshold";
 
+    public const string AppAlert = "app.alert";
+
     public const string Ping = "webhook.ping";
 
     public static IReadOnlyList<string> Subscribable { get; } =
@@ -58,6 +60,7 @@ public static class WebhookEventTypes
         CollectionDeleted,
         BillingUpdated,
         UsageThreshold,
+        AppAlert,
     ];
 
     public static IReadOnlyList<string> Collection { get; } = [CollectionCreated, CollectionDeleted];

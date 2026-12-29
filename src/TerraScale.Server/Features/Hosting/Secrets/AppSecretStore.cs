@@ -48,6 +48,7 @@ public sealed partial class AppSecretStore : IAppSecrets, IDisposable
     private readonly AppSecretCipher _cipher;
     private readonly TimeProvider _time;
     private readonly ILogger<AppSecretStore> _logger;
+    private readonly ITimer _sweep;
     private readonly TimeSpan _cacheTtl;
     private readonly int _maxCacheEntries;
     private readonly Lock _cacheLock = new();
@@ -84,6 +85,8 @@ public sealed partial class AppSecretStore : IAppSecrets, IDisposable
         _remoteSub = engine.AddRemoteApplyListener(OnBatch);
         _restoreSub = engine.AddDatabaseRestoredListener(OnRestored);
         _deleteSub = engine.AddDatabaseDeletedListener(OnDeleted);
+        var interval = TimeSpan.FromMilliseconds(Math.Clamp(_cacheTtl.TotalMilliseconds, 1, 5000));
+        _sweep = time.CreateTimer(static state => ((AppSecretStore)state!).EvictExpired(), this, interval, interval);
     }
 
     public static CreateCollectionRequest Definitions(FieldDefinition project) =>
@@ -471,6 +474,7 @@ public sealed partial class AppSecretStore : IAppSecrets, IDisposable
             ClearCacheLocked();
         }
 
+        _sweep.Dispose();
         _localSub.Dispose();
         _remoteSub.Dispose();
         _restoreSub.Dispose();

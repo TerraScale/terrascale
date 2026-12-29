@@ -205,6 +205,57 @@ public sealed partial class AppJobStore
         };
     }
 
+    public async ValueTask<AppJobFailOutcome> FailPermanentlyAsync(
+        string id,
+        string leaseToken,
+        string? error = null,
+        CancellationToken cancellationToken = default)
+    {
+        if (!Identifiers.IsValidDocumentId(id) || string.IsNullOrEmpty(leaseToken))
+        {
+            return HostFailure.Invalid("Job id and lease token are required.");
+        }
+
+        var loaded = await LoadActiveLeaseAsync(id, leaseToken, cancellationToken).ConfigureAwait(false);
+        if (loaded is not ActiveJobLease active)
+        {
+            return loaded switch
+            {
+                AppJobLeaseLost lost => lost,
+                HostFailure failure => failure,
+                ActiveJobLease => HostFailure.Internal(),
+            };
+        }
+
+        var truncated = error is null ? active.Record.LastError : AppQueueFormat.TruncateError(error);
+        var patch = new JsonObject
+        {
+            ["state"] = AppJobStates.Failed,
+            ["lease_token"] = null,
+            ["lease_until"] = null,
+            ["last_error"] = truncated,
+            ["finished_at"] = active.NowMs,
+        };
+
+        var updated = await engine.UpdateDocumentConditionalAsync(
+            database.DatabaseKey,
+            Collection,
+            id,
+            JsonSerializer.SerializeToElement(patch),
+            partial: true,
+            FormatVersion(active.Record.UpdatedAt),
+            cancellationToken).ConfigureAwait(false);
+
+        return updated switch
+        {
+            StoredDocument => new AppJobFailed(id, active.Record.Attempts, truncated),
+            PreconditionFailed or DocumentNotFound => new AppJobLeaseLost(id),
+            EngineValidationFailure => HostFailure.Invalid("Job failure update is invalid."),
+            UniqueConstraintFailure or ForeignKeyFailure or CollectionNotFound or StorageFailure =>
+                HostFailure.Unavailable("Job storage is unavailable."),
+        };
+    }
+
     public async ValueTask<AppJobExtendOutcome> ExtendLeaseAsync(
         string id,
         string leaseToken,
@@ -411,7 +462,9 @@ public sealed partial class AppJobStore
             OptionalString(data, "last_error"),
             doc.CreatedAt,
             doc.UpdatedAt,
-            TryLong(data, "finished_at", out var finishedAt) ? DateTimeOffset.FromUnixTimeMilliseconds(finishedAt) : null);
+            TryLong(data, "finished_at", out var finishedAt) ? DateTimeOffset.FromUnixTimeMilliseconds(finishedAt) : null,
+            OptionalString(data, "tenant_id"),
+            OptionalString(data, "traceparent"));
         return true;
     }
 
