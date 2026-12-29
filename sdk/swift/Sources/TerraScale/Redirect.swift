@@ -82,7 +82,11 @@ final class GuardedSession: Sendable {
     let session: URLSession
 
     init(like session: URLSession) {
-        self.session = URLSession(configuration: session.configuration, delegate: RedirectGuard(), delegateQueue: nil)
+        let config = session.configuration
+        config.httpMaximumConnectionsPerHost = 64
+        config.urlCache = nil
+        config.requestCachePolicy = .reloadIgnoringLocalCacheData
+        self.session = URLSession(configuration: config, delegate: RedirectGuard(), delegateQueue: nil)
     }
 
     deinit {

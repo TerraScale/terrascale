@@ -15,7 +15,8 @@ public struct TerraScaleClient: Sendable, CustomStringConvertible {
         maxAttempts: Int = terraScaleDefaultMaxAttempts,
         bookmark: String? = nil,
         forwardBookmarks: Bool = true,
-        session: URLSession = .shared
+        session: URLSession = .shared,
+        autoBatch: Bool = true
     ) throws {
         self.transport = try TerraScaleTransport(
             baseURL: url,
@@ -26,7 +27,8 @@ public struct TerraScaleClient: Sendable, CustomStringConvertible {
             maxAttempts: maxAttempts,
             bookmark: bookmark,
             forwardBookmarks: forwardBookmarks,
-            session: session
+            session: session,
+            autoBatch: autoBatch
         )
     }
 
@@ -39,7 +41,8 @@ public struct TerraScaleClient: Sendable, CustomStringConvertible {
         maxAttempts: Int = terraScaleDefaultMaxAttempts,
         bookmark: String? = nil,
         forwardBookmarks: Bool = true,
-        session: URLSession = .shared
+        session: URLSession = .shared,
+        autoBatch: Bool = true
     ) throws {
         try self.init(
             url: url.absoluteString,
@@ -50,7 +53,8 @@ public struct TerraScaleClient: Sendable, CustomStringConvertible {
             maxAttempts: maxAttempts,
             bookmark: bookmark,
             forwardBookmarks: forwardBookmarks,
-            session: session
+            session: session,
+            autoBatch: autoBatch
         )
     }
 
@@ -82,6 +86,32 @@ public struct TerraScaleClient: Sendable, CustomStringConvertible {
 
     public func db(_ database: String, projectId: String? = nil) -> DatabaseClient {
         DatabaseClient(transport: transport, projectId: projectId, name: database)
+    }
+
+    public func listProjectQueues(
+        projectId: String? = nil,
+        options: ProjectQueueListOptions? = nil
+    ) async throws -> ProjectQueuesResponse {
+        try await listProjectQueuesRequest(transport: transport, projectId: projectId, options: options)
+    }
+
+    public func getProjectQueueMetrics(
+        projectId: String? = nil,
+        range: String,
+        database: String? = nil,
+        options: RequestOptions? = nil
+    ) async throws -> ProjectQueueMetricsResponse {
+        try await getProjectQueueMetricsRequest(
+            transport: transport,
+            projectId: projectId,
+            range: range,
+            database: database,
+            options: options
+        )
+    }
+
+    public func close() async {
+        await transport.close()
     }
 
     public var description: String {

@@ -33,21 +33,23 @@ public struct DatabaseClient: Sendable {
         )
     }
 
-    public func queue(_ name: String) -> QueueHandle<JSONValue> {
+    public func queue(_ name: String, autoBatch: Bool = true) -> QueueHandle<JSONValue> {
         QueueHandle<JSONValue>(
             transport: transport,
             projectId: projectId,
             database: self.name,
-            name: name
+            name: name,
+            autoBatch: autoBatch
         )
     }
 
-    public func queue<T: Codable & Sendable>(_ name: String, as type: T.Type) -> QueueHandle<T> {
+    public func queue<T: Codable & Sendable>(_ name: String, as type: T.Type, autoBatch: Bool = true) -> QueueHandle<T> {
         QueueHandle<T>(
             transport: transport,
             projectId: projectId,
             database: self.name,
-            name: name
+            name: name,
+            autoBatch: autoBatch
         )
     }
 
@@ -56,6 +58,21 @@ public struct DatabaseClient: Sendable {
             transport: transport,
             projectId: projectId,
             database: self.name,
+            options: options
+        )
+    }
+
+    public func transaction(
+        _ operations: [TransactionOperation],
+        returnDocuments: Bool = true,
+        options: RequestOptions? = nil
+    ) async throws -> TransactionResponse {
+        try await executeTransactionRequest(
+            transport: transport,
+            projectId: projectId,
+            database: self.name,
+            operations: operations,
+            returnDocuments: returnDocuments,
             options: options
         )
     }

@@ -208,6 +208,9 @@ final class TerraScaleTransport: Sendable {
     private let maxAttempts: Int
     let forwardBookmarks: Bool
     let session: URLSession
+    let autoBatch: Bool
+    let queueBatchers: QueueAutoBatcherRegistry
+    let headersKey: String
     private let guarded: GuardedSession?
 
     init(
@@ -220,22 +223,23 @@ final class TerraScaleTransport: Sendable {
         maxAttempts: Int = terraScaleDefaultMaxAttempts,
         bookmark: String? = nil,
         forwardBookmarks: Bool = true,
-        session: URLSession = .shared
+        session: URLSession = .shared,
+        autoBatch: Bool = true
     ) throws {
         self.baseURL = try validateAndNormalizeBaseURL(baseURL)
         self.sessionBox = SessionBox(token: token, bookmark: bookmark)
         self.tokenSource = tokenSource
         self.exclusiveToken = exclusiveToken
-        self.defaultHeaders = try validateAndCopyHeaders(headers)
+        let validated = try validateAndCopyHeaders(headers)
+        self.defaultHeaders = validated
+        self.headersKey = validated.isEmpty ? "" : validated.keys.sorted().map { "\($0)=\(validated[$0] ?? "")" }.joined(separator: "\n")
         self.timeout = timeout
         self.maxAttempts = max(1, maxAttempts)
         self.forwardBookmarks = forwardBookmarks
         self.session = session
-        #if canImport(FoundationNetworking)
-        self.guarded = GuardedSession(like: session)
-        #else
-        self.guarded = nil
-        #endif
+        self.autoBatch = autoBatch
+        self.queueBatchers = QueueAutoBatcherRegistry()
+        self.guarded = session.delegate == nil ? GuardedSession(like: session) : nil
     }
 
     private init(
@@ -248,18 +252,23 @@ final class TerraScaleTransport: Sendable {
         maxAttempts: Int,
         forwardBookmarks: Bool,
         session: URLSession,
-        guarded: GuardedSession?
+        guarded: GuardedSession?,
+        autoBatch: Bool,
+        queueBatchers: QueueAutoBatcherRegistry
     ) {
         self.baseURL = validatedBaseURL
         self.sessionBox = sessionBox
         self.tokenSource = tokenSource
         self.exclusiveToken = exclusiveToken
         self.defaultHeaders = validatedHeaders
+        self.headersKey = validatedHeaders.isEmpty ? "" : validatedHeaders.keys.sorted().map { "\($0)=\(validatedHeaders[$0] ?? "")" }.joined(separator: "\n")
         self.timeout = timeout
         self.maxAttempts = maxAttempts
         self.forwardBookmarks = forwardBookmarks
         self.session = session
         self.guarded = guarded
+        self.autoBatch = autoBatch
+        self.queueBatchers = queueBatchers
     }
 
     var token: String? { sessionBox.token }
@@ -284,7 +293,9 @@ final class TerraScaleTransport: Sendable {
             maxAttempts: maxAttempts,
             forwardBookmarks: forwardBookmarks,
             session: session,
-            guarded: guarded
+            guarded: guarded,
+            autoBatch: autoBatch,
+            queueBatchers: queueBatchers
         )
     }
 
@@ -300,7 +311,23 @@ final class TerraScaleTransport: Sendable {
             maxAttempts: maxAttempts,
             forwardBookmarks: forwardBookmarks,
             session: session,
-            guarded: guarded
+            guarded: guarded,
+            autoBatch: autoBatch,
+            queueBatchers: queueBatchers
+        )
+    }
+
+    func close() async {
+        await queueBatchers.close()
+    }
+
+    func resolveBatchCredential() async throws -> BatchCredential {
+        let startRevision = sessionBox.revision
+        let resolved = try await resolveToken(renewedToken: nil)
+        return BatchCredential(
+            revision: startRevision,
+            token: resolved.token,
+            fromProvider: resolved.fromProvider
         )
     }
 
@@ -311,6 +338,7 @@ final class TerraScaleTransport: Sendable {
         bodyData: Data? = nil,
         idempotent: Bool? = nil,
         options: RequestOptions? = nil,
+        expectedRevision: UInt64? = nil,
         as responseType: R.Type = R.self
     ) async throws -> R {
         let requestHeaders = try mergeHeaders(base: defaultHeaders, extra: options?.headers)
@@ -328,7 +356,7 @@ final class TerraScaleTransport: Sendable {
             }
             return Date().addingTimeInterval(effectiveTimeout)
         }()
-        let startRevision = sessionBox.revision
+        let startRevision = expectedRevision ?? sessionBox.revision
 
         var edgeTokenFailed = false
         var refreshed = false
@@ -554,7 +582,8 @@ final class TerraScaleTransport: Sendable {
             return try await performLinuxDataTask(request)
             #else
             let write = isWrite(method: request.httpMethod ?? "GET", path: request.url?.path ?? "")
-            return try await session.data(for: request, delegate: write ? RedirectGuard() : nil)
+            let sender = session.delegate == nil ? guarded?.session ?? session : session
+            return try await sender.data(for: request, delegate: write ? RedirectGuard() : nil)
             #endif
         } catch is CancellationError {
             throw TerraScaleError(kind: .aborted, code: "aborted", message: "Request was aborted.")
@@ -651,7 +680,7 @@ final class TerraScaleTransport: Sendable {
             )
         }
         do {
-            return try JSONDecoder().decode(R.self, from: data)
+            return try sharedJSONCodec.decode(R.self, from: data)
         } catch {
             throw TerraScaleError(
                 kind: .parse,
