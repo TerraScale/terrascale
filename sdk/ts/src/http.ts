@@ -577,6 +577,7 @@ export class Transport {
         countedSend = true;
         this.#diagnostics.recordReadRequestSent();
       }
+      const started = globalThis.performance?.now() ?? Date.now();
       const outcome = await executeAttempt(
         this.#fetch,
         this.#observe,
@@ -608,9 +609,15 @@ export class Transport {
         );
         return result;
       }
-      const error = result.error;
+      const error = result.error.kind === 'network' || result.error.kind === 'timeout'
+        ? {
+            ...result.error,
+            elapsedMs: Math.max(0, Math.round((globalThis.performance?.now() ?? Date.now()) - started)),
+            responseHeadersReceived: outcome.responseHeaders !== null,
+          }
+        : result.error;
       if (pinnedOrigin !== null && request.dbKey !== null && isPinFallbackError(error)) {
-        this.#regionHints.evict(request.dbKey, pinnedOrigin);
+        this.#regionHints.markFailed(request.dbKey, pinnedOrigin);
         pinFallback = true;
       }
       if (spec.atomicWrite && (error.kind === 'parse' || error.kind === 'aborted'

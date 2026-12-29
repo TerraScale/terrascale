@@ -6,6 +6,8 @@ export const REGION_HINT_TTL_MS = 5 * 60 * 1000;
 
 export const REGION_HINT_MAX_ENTRIES = 1024;
 
+const REGION_FAILURE_COOLDOWN_MS = 60_000;
+
 const REGION_LABEL = /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/;
 
 const IPV4_LITERAL = /^\d{1,3}(?:\.\d{1,3}){3}$/;
@@ -13,6 +15,7 @@ const IPV4_LITERAL = /^\d{1,3}(?:\.\d{1,3}){3}$/;
 interface RegionHintEntry {
   readonly origin: string;
   readonly expiresAt: number;
+  readonly failed?: boolean;
 }
 
 export function databaseRouteKey(path: string): string | null {
@@ -143,7 +146,7 @@ export class RegionHintCache {
       return null;
     }
     if (entry.expiresAt > (now ?? Date.now())) {
-      return entry.origin;
+      return entry.failed ? null : entry.origin;
     }
     this.#entries.delete(dbKey);
     return null;
@@ -158,7 +161,11 @@ export class RegionHintCache {
     if (origin === null || origin === this.#baseUrl) {
       return;
     }
-    if (!this.#entries.has(dbKey) && this.#entries.size >= REGION_HINT_MAX_ENTRIES) {
+    const current = this.#entries.get(dbKey);
+    if (current?.failed && current.origin === origin && current.expiresAt > now) {
+      return;
+    }
+    if (!current && this.#entries.size >= REGION_HINT_MAX_ENTRIES) {
       this.#prune(now);
       if (this.#entries.size >= REGION_HINT_MAX_ENTRIES) {
         const oldest = this.#entries.keys().next().value;
@@ -171,10 +178,10 @@ export class RegionHintCache {
     this.#entries.set(dbKey, { origin, expiresAt: now + REGION_HINT_TTL_MS });
   }
 
-  evict(dbKey: string, origin: string): void {
+  markFailed(dbKey: string, origin: string): void {
     const current = this.#entries.get(dbKey);
     if (current !== undefined && current.origin === origin) {
-      this.#entries.delete(dbKey);
+      this.#entries.set(dbKey, { origin, failed: true, expiresAt: Date.now() + REGION_FAILURE_COOLDOWN_MS });
     }
   }
 

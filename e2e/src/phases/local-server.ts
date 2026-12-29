@@ -120,6 +120,26 @@ export async function localServerPhase(_ctx: Context, step: Step): Promise<void>
       ok(!stale.ok && stale.error.status === 412, "stale delete rejects the batch");
       const preserved = await db.collection(messages).get("mixed");
       ok(preserved.ok && preserved.data.data.rev === 2, "stale batch leaves the document intact");
+      const regional = "http://127.0.0.1:1";
+      const routes: string[] = [];
+      const recovering = createClient({ url, apiKey: token, regionUrls: { gru: regional }, fetch: async (input, init) => {
+        const origin = new URL(input).origin;
+        routes.push(origin);
+        if (origin === regional) throw Object.assign(new Error("connection reset"), { code: "ECONNRESET" });
+        const response = await fetch(input, init);
+        response.headers.set("x-terrascale-regions", "gru");
+        return response;
+      } }).db("localdb").collection(messages);
+      const before = await recovering.get("mixed");
+      ok(before.ok, "learn the regional route");
+      const reset = await recovering.upsert("mixed", { rev: 3 }, { expectedUpdatedAt: before.data.updatedAt });
+      ok(!reset.ok && reset.error.outcomeUnknown && !reset.error.retryable, "regional reset requires reconciliation");
+      ok(reset.error.responseHeadersReceived === false && (reset.error.elapsedMs ?? -1) >= 0, "reset before headers has attempt timing");
+      const checked = await recovering.get("mixed", { cache: "no-store" });
+      ok(checked.ok && checked.data.updatedAt === before.data.updatedAt, "verify the prior version before writing");
+      const recovered = await recovering.upsert("mixed", { rev: 3 }, { expectedUpdatedAt: checked.data.updatedAt });
+      ok(recovered.ok, "a recovery read cannot immediately pin the failed origin again");
+      equal(routes, [url, regional, url, url], "one attempt per guarded write");
       let sent = 0;
       const interrupted = createClient({ url, apiKey: token, fetch: async (input, init) => {
         sent++;
