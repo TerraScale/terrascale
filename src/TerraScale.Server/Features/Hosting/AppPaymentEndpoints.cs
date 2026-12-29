@@ -46,6 +46,7 @@ public sealed class ListAppPaymentsEndpoint(RequestAuth auth, SystemStore system
         AuthenticateInHandler();
         Tags("Apps");
         Summary("List application orders and payment confirmation status");
+        Description("Lists the orders of one hosted app, newest first, with amount, currency, payment status and whether the app confirmed the payment. Pass the returned cursor to read the next page. Requires the session of a project owner.");
         Produces<AppPaymentPage>(StatusCodes.Status200OK);
     }
 
@@ -94,6 +95,7 @@ public sealed class RetryAppPaymentEndpoint(RequestAuth auth, SystemStore system
         AuthenticateInHandler();
         Tags("Apps");
         Summary("Retry application confirmation of a paid order");
+        Description("Asks the app again to confirm an order that is paid but not confirmed yet. It never charges the buyer again. Requires the session of a project owner.");
         Produces(StatusCodes.Status204NoContent);
     }
 
