@@ -221,6 +221,34 @@ async function runLargeTransactions(root: string, nodes: ClusterNode[], step: St
     ok(anonymous.includes(" 401 "), `a large one without a login is refused: ${anonymous}`);
   });
 
+  await step("a large body that stops arriving, or only drips, gives its place back after about 10 seconds", async () => {
+    const stalled = (drip: boolean): Promise<[string, number]> => {
+      const { hostname, port } = new URL(node.url);
+      return new Promise((resolve, reject) => {
+        let sentAt = 0;
+        let timer: ReturnType<typeof setInterval> | undefined;
+        const socket = net.connect(Number(port), hostname, () => {
+          socket.write(`POST ${dbBase}/transactions HTTP/1.1\r\nHost: ${hostname}\r\nAuthorization: Bearer ${token}\r\nContent-Type: application/json\r\nContent-Length: ${31 * 1024 * 1024}\r\n\r\n{"operations":[`);
+          socket.write(" ".repeat(12 * 1024 * 1024), () => {
+            sentAt = performance.now();
+            if (drip) timer = setInterval(() => socket.write(" "), 1_000);
+          });
+        });
+        socket.setTimeout(40_000, () => socket.destroy(new Error("a stalled body was never refused")));
+        socket.once("data", (data) => {
+          socket.destroy();
+          resolve([data.toString("latin1").split("\r\n")[0] ?? "", performance.now() - sentAt]);
+        });
+        socket.once("close", () => clearInterval(timer));
+        socket.once("error", reject);
+      });
+    };
+    for (const [answer, waited] of await Promise.all([stalled(false), stalled(true)])) {
+      ok(answer.includes(" 408 ") && waited > 5_000 && waited < 25_000, `${answer} after ${Math.round(waited)} ms`);
+    }
+    expectJson(await transaction(creates("after", 3_000)), 200, "a large write after the stalled ones");
+  });
+
   await step("prepare 250 parents with 40 children each", async () => {
     expectJson(await http.post(`${dbBase}/collections`, { name: "parents", mode: "Schema", fields: [{ name: "n", type: "Whole" }] }, { token }), 201, "parents");
     expectJson(await http.post(`${dbBase}/collections`, { name: "children", mode: "Schema", fields: [{ name: "parent", type: "Ref", refCollection: "parents", onDelete: "Cascade" }] }, { token }), 201, "children");

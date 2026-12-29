@@ -51,13 +51,12 @@ public sealed class LargeWriteAdmissionMiddleware(RequestDelegate next, LargeWri
 internal sealed class LargeBodyStream(Stream inner, LargeWriteAdmission admission, TimeProvider time, Func<ValueTask<IResult?>> admit) : Stream
 {
     private const long ReservedPerChunk = (long)LargeWriteAdmission.ChunkBytes * LargeWriteAdmission.MemoryFactor;
-    private static readonly TimeSpan Grace = TimeSpan.FromSeconds(5);
+    private static readonly TimeSpan MaxSilence = TimeSpan.FromSeconds(10);
 
     private bool _large;
     private long _read;
-    private long _readWhenLarge;
     private long _reserved;
-    private TimeSpan _receiving;
+    private TimeSpan _patience = MaxSilence;
 
     public IResult? Refusal { get; private set; }
 
@@ -74,7 +73,6 @@ internal sealed class LargeBodyStream(Stream inner, LargeWriteAdmission admissio
     public async ValueTask<bool> BecomeLargeAsync()
     {
         _large = true;
-        _readWhenLarge = _read;
         Refusal = await admit();
         return Refusal is not null;
     }
@@ -119,21 +117,19 @@ internal sealed class LargeBodyStream(Stream inner, LargeWriteAdmission admissio
 
     private async ValueTask<int> ReadInTimeAsync(Memory<byte> buffer, CancellationToken cancellationToken)
     {
-        var allowed = Grace + TimeSpan.FromSeconds((double)(_read - _readWhenLarge) / LargeWriteAdmission.MinBodyBytesPerSecond) - _receiving;
-        using var limit = new CancellationTokenSource(allowed > TimeSpan.Zero ? allowed : TimeSpan.Zero, time);
+        using var limit = new CancellationTokenSource(_patience, time);
         using var linked = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, limit.Token);
         var started = time.GetTimestamp();
         try
         {
-            return await inner.ReadAsync(buffer, linked.Token);
+            var count = await inner.ReadAsync(buffer, linked.Token);
+            var left = _patience - time.GetElapsedTime(started) + TimeSpan.FromSeconds((double)count / LargeWriteAdmission.MinBodyBytesPerSecond);
+            _patience = left < TimeSpan.Zero ? TimeSpan.Zero : left < MaxSilence ? left : MaxSilence;
+            return count;
         }
         catch (OperationCanceledException) when (limit.IsCancellationRequested && !cancellationToken.IsCancellationRequested)
         {
             throw new BadHttpRequestException("The request body was not received in time.", StatusCodes.Status408RequestTimeout);
-        }
-        finally
-        {
-            _receiving += time.GetElapsedTime(started);
         }
     }
 
