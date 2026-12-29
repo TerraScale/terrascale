@@ -8,7 +8,7 @@ namespace TerraScale.Server.Features.Health;
 
 public sealed record ReadyDegradation(string Component, string Code, DateTimeOffset CheckedAt);
 
-public readonly record struct ReadyOk(string Region, string Node, IReadOnlyList<ReadyDegradation> Degraded);
+public readonly record struct ReadyOk(string Region, string Node, IReadOnlyList<ReadyDegradation> Degraded, int StalledDatabases);
 
 public readonly record struct ReadyStopping;
 
@@ -45,8 +45,6 @@ public sealed partial class ReadinessProbe(
     public const string ProbeFileName = ".ready-probe";
 
     public const string ObjectStorageComponent = "object_storage";
-
-    public const string ReplicationComponent = "replication";
 
     private static readonly TimeSpan WritableCacheWindow = TimeSpan.FromSeconds(1);
 
@@ -126,17 +124,12 @@ public sealed partial class ReadinessProbe(
         }
 
         var degraded = ObjectStorageDegradation();
-        if (replication is { StalledCatchUps: > 0 })
-        {
-            degraded = [.. degraded, new ReadyDegradation(ReplicationComponent, "databases_not_catching_up", timeProvider.GetUtcNow())];
-        }
-
         if (lifetime.ApplicationStopping.IsCancellationRequested)
         {
             return new ReadyStopping();
         }
 
-        return new ReadyOk(config.Region, config.Node, degraded);
+        return new ReadyOk(config.Region, config.Node, degraded, replication?.StalledCatchUps ?? 0);
     }
 
     private IReadOnlyList<ReadyDegradation> ObjectStorageDegradation()

@@ -224,9 +224,12 @@ async function runQueueCatchUp(root: string, ports: readonly number[], nodes: Cl
     await forgotten(databases[0]);
     const small = make(1, { TS_REPLICATION_MAX_SNAPSHOT_BYTES: "4096" });
     await start(1);
-    await waitFor("fra-1 says that it is limited", 60_000, async () => {
-      equal(expectJson(await at(1).get("/ready"), 200, "ready")["limited"], true, "limited");
+    await waitFor("fra-1 counts the database that does not catch up", 60_000, async () => {
+      equal(expectJson(await at(1).get("/ready"), 200, "ready")["stalledDatabases"], 1, "stalled databases");
     });
+    const ready = await at(1).get("/ready");
+    equal(expectJson(ready, 200, "ready")["limited"], false, "one database does not limit the server");
+    ok(!ready.text.includes(databases[0]), "the public answer names no database");
     const said = small.logs.dump();
     ok(/"LogLevel":"Error"[^\n]*its queues could not be copied/.test(said), "the log says why");
     ok(/"LogLevel":"Error"[^\n]*has not caught up for more than/.test(said), "the log says that it lasts");
@@ -234,6 +237,6 @@ async function runQueueCatchUp(root: string, ports: readonly number[], nodes: Cl
     make(1);
     await start(1);
     await same("all servers equal once the copy is possible");
-    equal(expectJson(await at(1).get("/ready"), 200, "ready")["limited"], false, "no longer limited");
+    equal(expectJson(await at(1).get("/ready"), 200, "ready")["stalledDatabases"], 0, "no database is stalled any more");
   });
 }
