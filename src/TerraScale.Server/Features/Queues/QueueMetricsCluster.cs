@@ -1,6 +1,8 @@
 using System.Buffers.Text;
 using System.Text;
+using System.Text.Json;
 using TerraScale.Engine;
+using TerraScale.Engine.Replication;
 using TerraScale.Server.Features.Analytics;
 using TerraScale.Server.Features.Databases;
 using TerraScale.Server.Features.Replication;
@@ -13,33 +15,107 @@ public readonly union ProjectQueueMetricsQueryOutcome(ProjectQueueMetricsRespons
 
 public readonly union QueueMetricsQueryOutcome(QueueMetricsResponse, AnalyticsInvalidRange, AnalyticsStorageFailure);
 
-public sealed class QueueMetricsCluster(
-    AnalyticsConfig config,
-    AnalyticsStore store,
-    QueueMetricsRecorder recorder,
-    PeerDiscovery discovery,
-    QueueMetricsPeerClient peers,
-    DocumentEngine engine,
-    TimeProvider timeProvider,
-    QueueService queues)
+public sealed partial class QueueMetricsCluster : IDisposable
 {
     private const int MaxGaugeScanPerTick = 256;
     private const int MaxSqliteRefreshPerTick = 16;
     private const long GaugeRefreshIntervalMs = 60_000;
     private const double MaxRefreshBudgetMs = 20;
 
+    private readonly AnalyticsConfig _config;
+    private readonly AnalyticsStore _store;
+    private readonly QueueMetricsRecorder _recorder;
+    private readonly PeerDiscovery _discovery;
+    private readonly QueueMetricsPeerClient _peers;
+    private readonly DocumentEngine _engine;
+    private readonly TimeProvider _timeProvider;
+    private readonly QueueService _queues;
+    private readonly IDisposable _deletedSub;
+    private readonly IDisposable _remoteSub;
     private int _refreshCursor;
+
+    public QueueMetricsCluster(
+        AnalyticsConfig config,
+        AnalyticsStore store,
+        QueueMetricsRecorder recorder,
+        PeerDiscovery discovery,
+        QueueMetricsPeerClient peers,
+        DocumentEngine engine,
+        TimeProvider timeProvider,
+        QueueService queues)
+    {
+        _config = config;
+        _store = store;
+        _recorder = recorder;
+        _discovery = discovery;
+        _peers = peers;
+        _engine = engine;
+        _timeProvider = timeProvider;
+        _queues = queues;
+        _deletedSub = engine.AddDatabaseDeletedListener(OnDatabaseDeleted);
+        _remoteSub = engine.AddRemoteApplyListener(OnRemoteApplied);
+    }
+
+    public void Dispose()
+    {
+        _deletedSub.Dispose();
+        _remoteSub.Dispose();
+    }
+
+    private void OnDatabaseDeleted(DatabaseDeletedEvent deleted)
+    {
+        var deletedAtMs = deleted.Remote && deleted.Hlc > 0
+            ? HybridLogicalClock.PhysicalMs(deleted.Hlc)
+            : 0;
+        _recorder.RecordDatabaseDelete(deleted.DatabaseKey, deletedAtMs);
+    }
+
+    private void OnRemoteApplied(CommittedOpBatch batch)
+    {
+        var entries = batch.Entries;
+        for (var i = 0; i < entries.Count; i++)
+        {
+            var entry = entries[i];
+            if (!string.Equals(entry.Kind, OpLogKinds.Queue, StringComparison.Ordinal)
+                || !entry.Payload.Contains("\"deleted\":true", StringComparison.Ordinal))
+            {
+                continue;
+            }
+
+            try
+            {
+                using var doc = JsonDocument.Parse(entry.Payload);
+                var root = doc.RootElement;
+                if (!root.TryGetProperty("settings", out var settings)
+                    || !settings.TryGetProperty("deleted", out var deletedProp)
+                    || deletedProp.ValueKind != JsonValueKind.True
+                    || !settings.TryGetProperty("name", out var nameProp)
+                    || nameProp.GetString() is not { Length: > 0 } queueName)
+                {
+                    continue;
+                }
+
+                var ts = root.TryGetProperty("timestamp", out var tsProp) && tsProp.TryGetInt64(out var parsedTs)
+                    ? parsedTs
+                    : 0;
+                _recorder.RecordRemoteDelete(batch.DatabaseKey, queueName, ts);
+            }
+            catch (JsonException)
+            {
+            }
+        }
+    }
 
     public async ValueTask RefreshActiveGaugesAsync(CancellationToken cancellationToken)
     {
-        var active = recorder.GetActiveSlots();
+        var active = _recorder.GetActiveSlots();
         if (active.Count == 0)
         {
             return;
         }
 
-        var nowMs = timeProvider.GetUtcNow().ToUnixTimeMilliseconds();
-        var started = timeProvider.GetTimestamp();
+        var nowMs = _timeProvider.GetUtcNow().ToUnixTimeMilliseconds();
+        var started = _timeProvider.GetTimestamp();
         var count = Math.Min(active.Count, MaxGaugeScanPerTick);
         var start = Math.Abs(Interlocked.Add(ref _refreshCursor, count) - count) % active.Count;
         var sqliteRefreshed = 0;
@@ -47,9 +123,9 @@ public sealed class QueueMetricsCluster(
         {
             cancellationToken.ThrowIfCancellationRequested();
             var target = active[(start + i) % active.Count];
-            if (queues.TryGetCachedStats(target.DatabaseKey, target.Queue, out var cachedStats, out var fresh))
+            if (_queues.TryGetCachedStats(target.DatabaseKey, target.Queue, out var cachedStats, out var fresh))
             {
-                recorder.RecordStats(target.DatabaseKey, cachedStats, updateRefreshTime: fresh);
+                _recorder.RecordStats(target.DatabaseKey, cachedStats, updateRefreshTime: fresh);
                 if (fresh)
                 {
                     continue;
@@ -57,18 +133,18 @@ public sealed class QueueMetricsCluster(
             }
 
             if (sqliteRefreshed >= MaxSqliteRefreshPerTick
-                || timeProvider.GetElapsedTime(started).TotalMilliseconds >= MaxRefreshBudgetMs
+                || _timeProvider.GetElapsedTime(started).TotalMilliseconds >= MaxRefreshBudgetMs
                 || (target.LastGaugeRefreshMs > 0 && nowMs - target.LastGaugeRefreshMs < GaugeRefreshIntervalMs)
-                || !engine.IsLocalHot(target.DatabaseKey))
+                || !_engine.IsLocalHot(target.DatabaseKey))
             {
                 continue;
             }
 
             sqliteRefreshed++;
-            var outcome = await queues.ExecuteAsync(target.DatabaseKey, new GetQueueCommand(target.Queue), 0, cancellationToken).ConfigureAwait(false);
+            var outcome = await _queues.ExecuteAsync(target.DatabaseKey, new GetQueueCommand(target.Queue), 0, cancellationToken).ConfigureAwait(false);
             if (outcome is QueueFailure { Status: 404 })
             {
-                recorder.RemoveQueue(target.DatabaseKey, target.Queue);
+                _recorder.RemoveQueue(target.DatabaseKey, target.Queue);
             }
         }
     }
@@ -83,7 +159,7 @@ public sealed class QueueMetricsCluster(
         bool hideTenantHandles,
         CancellationToken cancellationToken)
     {
-        var now = timeProvider.GetUtcNow();
+        var now = _timeProvider.GetUtcNow();
         var end = AnalyticsWindow.Floor(now.ToUnixTimeSeconds(), AnalyticsStore.HourStep) + AnalyticsStore.HourStep;
         var start = end - (AnalyticsStore.HourStep * 24);
         var fanOut = await FanOutAsync(projectId, AnalyticsStore.QueueHourTable, start, end, database, null, includeStates: true, cancellationToken);
@@ -95,6 +171,7 @@ public sealed class QueueMetricsCluster(
         var perQueue = new Dictionary<(string Database, string Queue), QueueBucketValues>();
         var perQueueHourly = new Dictionary<(string Database, string Queue), long[]>();
         var states = new Dictionary<(string Database, string Queue), QueueGaugeState>();
+        var dbTombstones = new Dictionary<string, long>(StringComparer.Ordinal);
         var otherSent = 0L;
         var otherAck = 0L;
         var otherDead = 0L;
@@ -159,6 +236,16 @@ public sealed class QueueMetricsCluster(
 
             foreach (var s in part.States)
             {
+                if (string.Equals(s.Queue, QueueMetricsRecorder.DatabaseTombstoneQueue, StringComparison.Ordinal))
+                {
+                    var dbDeletedAt = s.DeletedAtMs ?? s.ObservedAtMs;
+                    if (dbDeletedAt > dbTombstones.GetValueOrDefault(s.Database))
+                    {
+                        dbTombstones[s.Database] = dbDeletedAt;
+                    }
+                    continue;
+                }
+
                 if (IsOtherRow(s.Database, s.Queue))
                 {
                     if (!hideTenantHandles)
@@ -181,22 +268,26 @@ public sealed class QueueMetricsCluster(
                     continue;
                 }
 
+                var incoming = new QueueGaugeState(
+                    projectId,
+                    s.Database,
+                    s.Queue,
+                    part.Region,
+                    s.Ready,
+                    s.Delayed,
+                    s.InFlight,
+                    s.Dead,
+                    s.OldestReadyAgeMs,
+                    s.LastReceivedAtMs,
+                    s.ObservedAtMs,
+                    s.ExpiredLeases,
+                    s.OldestExpiredLeaseAtMs,
+                    s.MaxAttempts,
+                    s.VisibilitySeconds,
+                    s.AliveAtMs,
+                    s.DeletedAtMs);
                 var key = (s.Database, s.Queue);
-                if (!states.TryGetValue(key, out var prev) || s.ObservedAtMs >= prev.ObservedAtMs)
-                {
-                    states[key] = new QueueGaugeState(
-                        projectId,
-                        s.Database,
-                        s.Queue,
-                        part.Region,
-                        s.Ready,
-                        s.Delayed,
-                        s.InFlight,
-                        s.Dead,
-                        s.OldestReadyAgeMs,
-                        s.LastReceivedAtMs,
-                        s.ObservedAtMs);
-                }
+                states[key] = states.TryGetValue(key, out var prev) ? QueueGaugeState.Merge(prev, incoming) : incoming;
                 if (s.ObservedAtMs > maxObservedMs)
                 {
                     maxObservedMs = s.ObservedAtMs;
@@ -220,13 +311,32 @@ public sealed class QueueMetricsCluster(
             }
 
             var hasState = states.TryGetValue(key, out var state);
+            var queueDeleted = state?.DeletedAtMs ?? 0;
+            var dbDeleted = dbTombstones.GetValueOrDefault(key.Database);
+            var effectiveDeleted = Math.Max(queueDeleted, dbDeleted);
+            if (effectiveDeleted > 0)
+            {
+                var alive = state is not null
+                    ? (state.AliveAtMs ?? (state.DeletedAtMs is > 0 ? 0 : state.ObservedAtMs))
+                    : 0;
+                if (values.ObservedAtMs > alive && (state?.DeletedAtMs is not > 0 || values.ObservedAtMs > state.DeletedAtMs.Value))
+                {
+                    alive = values.ObservedAtMs;
+                }
+
+                if (effectiveDeleted >= alive)
+                {
+                    continue;
+                }
+            }
+
             var ready = hasState ? state!.Ready : values.Ready;
             var delayed = hasState ? state!.Delayed : values.Delayed;
             var inFlight = hasState ? state!.InFlight : values.InFlight;
             var dead = hasState ? state!.Dead : values.Dead;
             var oldestAge = hasState ? state!.OldestReadyAgeMs : values.OldestReadyAgeMs;
             var lastRecvMs = hasState ? state!.LastReceivedAtMs : values.LastReceivedAtMs;
-            var observedMs = Math.Max(hasState ? state!.ObservedAtMs : 0, values.ObservedAtMs);
+            var observedMs = Math.Max(hasState ? Math.Max(state!.ObservedAtMs, state.AliveAtMs ?? 0) : 0, values.ObservedAtMs);
             if (observedMs <= 0)
             {
                 observedMs = now.ToUnixTimeMilliseconds();
@@ -253,7 +363,13 @@ public sealed class QueueMetricsCluster(
                 QueueHistogram.SingleQuantile(values.WaitHist, values.WaitMaxMs, 0.95),
                 QueueHistogram.SingleQuantile(values.ProcessHist, values.ProcessMaxMs, 0.95),
                 DateTimeOffset.FromUnixTimeMilliseconds(observedMs),
-                perQueueHourly.TryGetValue(key, out var sentHourly) ? sentHourly : null));
+                perQueueHourly.TryGetValue(key, out var sentHourly) ? sentHourly : null)
+            {
+                ExpiredLeases = state?.ExpiredLeases,
+                OldestExpiredLeaseAt = state?.OldestExpiredLeaseAtMs is { } expMs and >= 0 ? DateTimeOffset.FromUnixTimeMilliseconds(expMs) : null,
+                MaxAttempts = state?.MaxAttempts,
+                VisibilitySeconds = state?.VisibilitySeconds,
+            });
         }
 
         entries.Sort((a, b) => CompareEntries(a, b, sort));
@@ -277,7 +393,7 @@ public sealed class QueueMetricsCluster(
         bool hideTenantHandles,
         CancellationToken cancellationToken)
     {
-        var resolved = AnalyticsWindow.Resolve(range, timeProvider.GetUtcNow());
+        var resolved = AnalyticsWindow.Resolve(range, _timeProvider.GetUtcNow());
         if (resolved is AnalyticsInvalidRange invalid)
         {
             return invalid;
@@ -365,7 +481,7 @@ public sealed class QueueMetricsCluster(
             }
         }
 
-        var series = BuildSeries(seriesCounts, seriesGauges);
+        var series = BuildSeries(window, seriesCounts, seriesGauges);
         var items = new List<QueueRankingItem>(perQueue.Count);
         foreach (var (key, values) in perQueue)
         {
@@ -427,7 +543,7 @@ public sealed class QueueMetricsCluster(
         string? range,
         CancellationToken cancellationToken)
     {
-        var resolved = AnalyticsWindow.Resolve(range, timeProvider.GetUtcNow());
+        var resolved = AnalyticsWindow.Resolve(range, _timeProvider.GetUtcNow());
         if (resolved is AnalyticsInvalidRange invalid)
         {
             return invalid;
@@ -482,29 +598,7 @@ public sealed class QueueMetricsCluster(
             }
         }
 
-        var series = new List<QueueMetricsSeriesPoint>(seriesCounts.Count);
-        foreach (var (bucket, point) in seriesCounts)
-        {
-            series.Add(new QueueMetricsSeriesPoint(
-                DateTimeOffset.FromUnixTimeSeconds(bucket),
-                point.Sent,
-                point.Received,
-                point.Acknowledged,
-                point.Retried,
-                point.LeasesExpired,
-                point.DeadLettered,
-                point.Replayed,
-                point.Purged,
-                point.BytesSent,
-                point.Ready,
-                point.Delayed,
-                point.InFlight,
-                point.Dead,
-                point.OldestReadyAgeMs,
-                point.LastReceivedAtMs is >= 0 ? DateTimeOffset.FromUnixTimeMilliseconds(point.LastReceivedAtMs.Value) : null,
-                QueueHistogram.Compute(point.WaitHist, point.WaitMaxMs),
-                QueueHistogram.Compute(point.ProcessHist, point.ProcessMaxMs)));
-        }
+        var series = BuildQueueSeries(window, seriesCounts);
 
         var observedAt = maxObservedMs > 0 ? DateTimeOffset.FromUnixTimeMilliseconds(maxObservedMs) : (DateTimeOffset?)null;
         return new QueueMetricsResponse(
@@ -519,63 +613,6 @@ public sealed class QueueMetricsCluster(
             fanOut.Coverage);
     }
 
-    private static List<QueueMetricsSeriesPoint> BuildSeries(
-        SortedDictionary<long, QueueBucketValues> seriesCounts,
-        Dictionary<long, Dictionary<(string Database, string Queue), QueueBucketValues>> seriesGauges)
-    {
-        var series = new List<QueueMetricsSeriesPoint>(seriesCounts.Count);
-        foreach (var (bucket, point) in seriesCounts)
-        {
-            long ready = 0;
-            long delayed = 0;
-            long inFlight = 0;
-            long dead = 0;
-            long? oldestAge = null;
-            long? lastRecvMs = null;
-            if (seriesGauges.TryGetValue(bucket, out var queueMap))
-            {
-                foreach (var qGauge in queueMap.Values)
-                {
-                    ready += qGauge.Ready;
-                    delayed += qGauge.Delayed;
-                    inFlight += qGauge.InFlight;
-                    dead += qGauge.Dead;
-                    if (qGauge.OldestReadyAgeMs is { } age && (oldestAge is null || age > oldestAge))
-                    {
-                        oldestAge = age;
-                    }
-
-                    if (qGauge.LastReceivedAtMs is { } last && (lastRecvMs is null || last > lastRecvMs))
-                    {
-                        lastRecvMs = last;
-                    }
-                }
-            }
-
-            series.Add(new QueueMetricsSeriesPoint(
-                DateTimeOffset.FromUnixTimeSeconds(bucket),
-                point.Sent,
-                point.Received,
-                point.Acknowledged,
-                point.Retried,
-                point.LeasesExpired,
-                point.DeadLettered,
-                point.Replayed,
-                point.Purged,
-                point.BytesSent,
-                ready,
-                delayed,
-                inFlight,
-                dead,
-                oldestAge,
-                lastRecvMs is >= 0 ? DateTimeOffset.FromUnixTimeMilliseconds(lastRecvMs.Value) : null,
-                QueueHistogram.Compute(point.WaitHist, point.WaitMaxMs),
-                QueueHistogram.Compute(point.ProcessHist, point.ProcessMaxMs)));
-        }
-
-        return series;
-    }
-
     private async ValueTask<FanOutResult> FanOutAsync(
         string projectId,
         string table,
@@ -586,7 +623,7 @@ public sealed class QueueMetricsCluster(
         bool includeStates,
         CancellationToken cancellationToken)
     {
-        var listed = discovery.GetPeers();
+        var listed = _discovery.GetPeers();
         var peerTasks = new Task<(PeerDescriptor Peer, QueueMetricsPartialOutcome Outcome)>[listed.Count];
         for (var i = 0; i < listed.Count; i++)
         {
@@ -594,7 +631,7 @@ public sealed class QueueMetricsCluster(
             peerTasks[i] = FetchPeerAsync(peer, projectId, table, fromEpoch, toEpoch, database, queue, includeStates, cancellationToken);
         }
 
-        var local = await store.ReadLocalQueueMetricsAsync(projectId, table, fromEpoch, toEpoch, database, queue, includeStates, cancellationToken);
+        var local = await _store.ReadLocalQueueMetricsAsync(projectId, table, fromEpoch, toEpoch, database, queue, includeStates, cancellationToken);
         if (peerTasks.Length > 0)
         {
             await Task.WhenAll(peerTasks);
@@ -612,11 +649,11 @@ public sealed class QueueMetricsCluster(
         };
         var parts = new List<QueueMetricsPartialResponse>(peerTasks.Length + 1)
         {
-            GetQueueMetricsPartialEndpoint.ToResponse(config.Node, config.Region, localRead),
+            GetQueueMetricsPartialEndpoint.ToResponse(_config.Node, _config.Region, localRead),
         };
         var nodes = new List<AnalyticsNodeCoverage>(peerTasks.Length + 1)
         {
-            new(config.Node, config.Region),
+            new(_config.Node, _config.Region),
         };
         var missing = new List<AnalyticsMissingNode>();
         var since = DateTimeOffset.FromUnixTimeSeconds(fromEpoch);
@@ -653,52 +690,7 @@ public sealed class QueueMetricsCluster(
         string? queue,
         bool includeStates,
         CancellationToken cancellationToken) =>
-        (peer, await peers.FetchAsync(peer, projectId, table, fromEpoch, toEpoch, database, queue, includeStates, cancellationToken));
-
-    private static bool IsOtherRow(string database, string queue) =>
-        string.Equals(database, QueueMetricsRecorder.OtherDatabaseName, StringComparison.Ordinal)
-        && string.Equals(queue, QueueMetricsRecorder.OtherQueueName, StringComparison.Ordinal);
-
-    private static void AddRowCounts(QueueBucketValues target, QueueMetricsPartialRow row)
-    {
-        target.Sent += row.Sent;
-        target.Received += row.Received;
-        target.Acknowledged += row.Acknowledged;
-        target.Retried += row.Retried;
-        target.LeasesExpired += row.LeasesExpired;
-        target.DeadLettered += row.DeadLettered;
-        target.Replayed += row.Replayed;
-        target.Purged += row.Purged;
-        target.BytesSent += row.BytesSent;
-        target.WaitMaxMs = Math.Max(target.WaitMaxMs, row.WaitMaxMs);
-        target.ProcessMaxMs = Math.Max(target.ProcessMaxMs, row.ProcessMaxMs);
-        var waitLen = Math.Min(QueueHistogram.Buckets, row.WaitHist.Length);
-        for (var i = 0; i < waitLen; i++)
-        {
-            target.WaitHist[i] += row.WaitHist[i];
-        }
-
-        var procLen = Math.Min(QueueHistogram.Buckets, row.ProcessHist.Length);
-        for (var i = 0; i < procLen; i++)
-        {
-            target.ProcessHist[i] += row.ProcessHist[i];
-        }
-    }
-
-    private static void MergeRowGauge(QueueBucketValues target, QueueMetricsPartialRow row)
-    {
-        if (!target.HasGauge || row.ObservedAtMs >= target.ObservedAtMs)
-        {
-            target.HasGauge = true;
-            target.Ready = row.Ready;
-            target.Delayed = row.Delayed;
-            target.InFlight = row.InFlight;
-            target.Dead = row.Dead;
-            target.OldestReadyAgeMs = row.OldestReadyAgeMs;
-            target.LastReceivedAtMs = row.LastReceivedAtMs;
-            target.ObservedAtMs = row.ObservedAtMs;
-        }
-    }
+        (peer, await _peers.FetchAsync(peer, projectId, table, fromEpoch, toEpoch, database, queue, includeStates, cancellationToken));
 
     private static int CompareEntries(ProjectQueueEntry a, ProjectQueueEntry b, ProjectQueueSort sort)
     {
@@ -733,7 +725,10 @@ public sealed class QueueMetricsCluster(
     }
 
     private static int ProblemRank(ProjectQueueEntry entry) =>
-        entry.Dead > 0 ? 2 : entry.OldestReadyAgeMs is > 60_000 ? 1 : 0;
+        entry.Dead > 0 ? 3
+        : entry.ExpiredLeases is > 0 ? 2
+        : entry.OldestReadyAgeMs is > 60_000 ? 1
+        : 0;
 
     private static string EncodeOffset(int offset)
     {

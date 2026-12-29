@@ -103,12 +103,12 @@ public sealed partial class QueuesViewModel(TimeProvider timeProvider)
                     entry.Delayed,
                     entry.InFlight,
                     entry.Dead,
-                    0,
+                    entry.ExpiredLeases ?? 0,
                     entry.OldestReadyAgeMs is { } ageMs ? now - TimeSpan.FromMilliseconds(ageMs) : null,
-                    null,
+                    entry.OldestExpiredLeaseAt,
                     entry.LastReceivedAt,
-                    QueueText.DefaultMaxAttempts,
-                    QueueText.DefaultVisibilitySeconds,
+                    entry.MaxAttempts ?? QueueText.DefaultMaxAttempts,
+                    entry.VisibilitySeconds ?? QueueText.DefaultVisibilitySeconds,
                     entry.Sent24h,
                     entry.Acknowledged24h,
                     entry.Sent24h,
@@ -485,7 +485,8 @@ public sealed partial class QueuesViewModel(TimeProvider timeProvider)
         p.InFlight,
         p.Dead,
         p.WaitMs.P95Ms,
-        p.ProcessMs.P95Ms);
+        p.ProcessMs.P95Ms,
+        p.HasGauge ?? true);
 
     private static QueueRankingRow MapRanking(QueueRankingItem r) => new(
         r.Database,

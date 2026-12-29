@@ -245,6 +245,15 @@ public sealed partial class AnalyticsStore
             await alter.ExecuteNonQueryAsync(cancellationToken);
         }
 
+        var queueLatestColumns = await ColumnNamesAsync(conn, QueueLatestTable, cancellationToken);
+        await AddIntegerColumnsAsync(conn, QueueLatestTable, ((string[])["expired_leases", "max_attempts", "visibility_seconds", "alive_at_ms", "deleted_at_ms"]).Where(column => !queueLatestColumns.Contains(column)).ToList(), cancellationToken);
+        if (queueLatestColumns.Count > 0 && !queueLatestColumns.Contains("oldest_expired_lease_at_ms"))
+        {
+            await using var alter = conn.CreateCommand();
+            alter.CommandText = $"ALTER TABLE {QueueLatestTable} ADD COLUMN oldest_expired_lease_at_ms INTEGER NOT NULL DEFAULT -1;";
+            await alter.ExecuteNonQueryAsync(cancellationToken);
+        }
+
         await using var index = conn.CreateCommand();
         index.CommandText = "CREATE INDEX IF NOT EXISTS ix_pending_billing_queue ON pending_billing (queue_position);";
         await index.ExecuteNonQueryAsync(cancellationToken);
