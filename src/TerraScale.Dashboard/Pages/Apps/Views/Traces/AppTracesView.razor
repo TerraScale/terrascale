@@ -1,0 +1,13 @@
+@if (Model.Waterfall is { } waterfall)
+{
+    <AppTraceWaterfallView Model="@waterfall" />
+}
+else if (Model.List is { } list)
+{
+    <AppTracesListView Model="@list" />
+}
+
+@code {
+    [Parameter, EditorRequired]
+    public AppTracesSectionModel Model { get; set; } = default!;
+}

@@ -405,6 +405,16 @@
     background: var(--ts-fill-teal);
   }
 
+  .ts-bu-rail-seg-apps {
+    display: block;
+    height: 100%;
+  }
+
+  .ts-bu-rail-seg-apps,
+  .ts-bu-rail-dot.is-apps {
+    background: var(--ts-cat-emerald);
+  }
+
   .ts-bu-rail-seg-code {
     display: block;
     height: 100%;

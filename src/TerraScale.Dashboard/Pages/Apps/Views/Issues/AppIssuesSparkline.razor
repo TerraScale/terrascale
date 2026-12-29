@@ -1,0 +1,55 @@
+@{
+    var points = Points ?? [];
+    var max = points.Count > 0 ? points.Max(static p => p.Count) : 0L;
+    var total = points.Sum(static p => p.Count);
+    var width = 72;
+    var height = 22;
+    var isWarn = string.Equals(Level, "warn", StringComparison.OrdinalIgnoreCase)
+        || string.Equals(Level, "warning", StringComparison.OrdinalIgnoreCase);
+}
+
+@if (points.Count == 0 || max == 0)
+{
+    <span class="ts-obs-spark" role="img" aria-label="No events in selected range">
+        <svg viewBox="0 0 @width @height" aria-hidden="true" focusable="false">
+            <line class="ts-obs-spark-base" x1="0" y1="@(height - 1)" x2="@width" y2="@(height - 1)" />
+        </svg>
+    </span>
+}
+else
+{
+    var count = Math.Min(points.Count, 24);
+    var slice = points.Skip(Math.Max(0, points.Count - count)).ToArray();
+    var slot = (double)width / count;
+    var barWidth = Math.Max(1.5, slot - 1.0);
+    <span class="ts-obs-spark" role="img" aria-label="@($"{DashboardFormat.Count(total)} events, peak {DashboardFormat.Count(max)} per bucket")" title="@($"Peak {DashboardFormat.Count(max)} in one bucket")">
+        <svg viewBox="0 0 @width @height" aria-hidden="true" focusable="false">
+            <line class="ts-obs-spark-base" x1="0" y1="@(height - 1)" x2="@width" y2="@(height - 1)" />
+            @for (var i = 0; i < slice.Length; i++)
+            {
+                var value = slice[i].Count;
+                if (value <= 0)
+                {
+                    continue;
+                }
+
+                var barHeight = Math.Max(2.0, (double)value / max * (height - 2));
+                var x = (i * slot).ToString("0.##", CultureInfo.InvariantCulture);
+                var y = (height - 1 - barHeight).ToString("0.##", CultureInfo.InvariantCulture);
+                var w = barWidth.ToString("0.##", CultureInfo.InvariantCulture);
+                var h = barHeight.ToString("0.##", CultureInfo.InvariantCulture);
+                var isPeak = value == max;
+                var css = isPeak ? (isWarn ? "ts-obs-spark-bar is-warn" : "ts-obs-spark-bar is-peak") : "ts-obs-spark-bar";
+                <rect class="@css" x="@x" y="@y" width="@w" height="@h" rx="1" />
+            }
+        </svg>
+    </span>
+}
+
+@code {
+    [Parameter, EditorRequired]
+    public IReadOnlyList<AppErrorTrendPoint> Points { get; set; } = [];
+
+    [Parameter]
+    public string Level { get; set; } = "error";
+}

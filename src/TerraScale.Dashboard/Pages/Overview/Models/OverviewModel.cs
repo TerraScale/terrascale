@@ -75,6 +75,48 @@ public readonly record struct OverviewCount(int? Value, string Detail, bool AtLe
 
 public sealed record OverviewResource(string Id, string Label, string Icon, OverviewCount Count, string Href);
 
+public sealed record OverviewAppSpotlight(
+    string App,
+    string Url,
+    long Requests,
+    long Errors,
+    double ErrorRate,
+    double P95Ms,
+    long LatencySamples,
+    bool IsRising,
+    string RisingSummary,
+    string Href);
+
+public sealed record OverviewAppsSummary(
+    string Range,
+    bool MetricsAvailable,
+    DashboardError? Error,
+    ProjectAppsMetricsTotals? Totals,
+    AppMetricsCoverage? Coverage,
+    int PlanAppLimit,
+    string? PlanName,
+    OverviewAppSpotlight? BusiestApp,
+    OverviewAppSpotlight? MostFailingApp,
+    int DegradedCount,
+    int RisingCount,
+    int? NewIssuesCount,
+    int? FiringAlertsCount,
+    string AppsUrl,
+    string IssuesUrl,
+    string AlertsUrl,
+    string? FirstLiveAppUrl)
+{
+    public bool HasServerData => MetricsAvailable && Totals is not null && (Coverage is null || Coverage.Complete || Coverage.Nodes.Count > 0);
+
+    public bool HasMissingServers => Coverage is { } c && (!c.Complete || c.Missing.Count > 0);
+
+    public bool HasTotalLatency => HasServerData && Totals is { LatencySamples: >= 20 };
+
+    public int AppCount => Totals?.Apps ?? 0;
+
+    public int NeedsRedeployCount => Totals?.NeedsRedeploy ?? 0;
+}
+
 public sealed record OverviewModel(
     ProjectInfo Project,
     OverviewTraffic Traffic,
@@ -83,7 +125,8 @@ public sealed record OverviewModel(
     AuditNames ActivityNames,
     DashboardError? ActivityError,
     bool CanViewActivity,
-    bool NeverRequested)
+    bool NeverRequested,
+    OverviewAppsSummary? Apps = null)
 {
     public string ProjectId => Project.Id;
 

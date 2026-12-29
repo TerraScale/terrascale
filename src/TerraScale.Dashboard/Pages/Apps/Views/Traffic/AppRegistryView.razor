@@ -1,0 +1,190 @@
+<section class="stack" id="app-registry-section" aria-labelledby="app-registry-title">
+    <header class="ts-flat-head" style="flex-wrap: wrap; gap: 12px">
+        <div class="ts-row" style="gap: 10px">
+            <span class="muted" aria-hidden="true">@UiIcons.Svg("BookOpen", 16)</span>
+            <h2 class="ts-flat-title" id="app-registry-title">App registry</h2>
+            <Badge Tone="@DashboardTones.Warn" Text="Declared by the app" />
+        </div>
+        <div class="ts-row" style="gap: 8px; flex-wrap: wrap">
+            @if (Model.Tenants.Count > 0)
+            {
+                <nav class="ts-row" style="gap: 6px; flex-wrap: wrap" aria-label="Preview for tenant">
+                    <a class="@(Model.SelectedTenant is null ? "ts-btn ts-btn-secondary ts-btn-sm btn btn-secondary btn-sm is-active" : "ts-btn ts-btn-ghost ts-btn-sm btn btn-ghost btn-sm")"
+                       aria-current="@(Model.SelectedTenant is null ? "page" : null)"
+                       href="@Model.FilterUrl(null)"
+                       data-on:click="@DashboardNav.Page">All tenants</a>
+                    @foreach (var tenant in Model.Tenants.Take(8))
+                    {
+                        var label = tenant.DisplayName.Length > 0 ? tenant.DisplayName : tenant.ExternalId;
+                        var active = string.Equals(Model.SelectedTenant, tenant.ExternalId, StringComparison.Ordinal);
+                        <a class="@(active ? "ts-btn ts-btn-secondary ts-btn-sm btn btn-secondary btn-sm is-active" : "ts-btn ts-btn-ghost ts-btn-sm btn btn-ghost btn-sm")"
+                           aria-current="@(active ? "page" : null)"
+                           href="@Model.FilterUrl(tenant.ExternalId)"
+                           data-on:click="@DashboardNav.Page">@label</a>
+                    }
+                </nav>
+            }
+            <a class="ts-btn ts-btn-secondary ts-btn-sm btn btn-secondary btn-sm" href="@Model.FilterUrl(Model.SelectedTenant)" data-on:click="@DashboardNav.Page">
+                @UiIcons.Svg("RefreshCw", 14) <span>Refresh</span>
+            </a>
+        </div>
+    </header>
+
+    <ErrorBanner Tone="@DashboardTones.Warn"
+                 Id="app-registry-trust-notice"
+                 Title="All entries are declared by each app and are untrusted data">
+        <p style="margin: 0">
+            Menu labels, permission names, tool descriptions, and input schemas are supplied by app authors.
+            They are shown as plain text, never rendered as HTML or active links, and permissions are enforced only by the app itself.
+        </p>
+    </ErrorBanner>
+
+    @if (Model.Error is { } error)
+    {
+        <ErrorBanner Error="@error" RetryUrl="@Model.FilterUrl(Model.SelectedTenant)" />
+    }
+    else if (Model.Registry is null || Model.Registry.Apps.Count == 0)
+    {
+        <EmptyState Icon="BookOpen"
+                    Flush="true"
+                    Title="No registry declarations yet"
+                    Message="@(Model.SelectedTenant is not null ? "No apps declared menu items, permissions, or tools for this tenant. Try clearing the tenant filter." : "Deploy an app that exports describe_manifest to list its menu items, permissions, and tools here.")">
+            @if (Model.SelectedTenant is not null)
+            {
+                <a class="ts-btn ts-btn-secondary ts-btn-sm btn btn-secondary btn-sm" href="@Model.FilterUrl(null)" data-on:click="@DashboardNav.Page">Show all tenants</a>
+            }
+        </EmptyState>
+    }
+    else
+    {
+        <MetricSummaryBar AriaLabel="Registry totals">
+            <div class="ts-metric-item">
+                <span class="stat-label ts-stat-label">Apps</span>
+                <strong class="stat-value ts-stat-value tabular-nums">@DashboardFormat.Count(Model.Registry.Apps.Count)</strong>
+            </div>
+            <div class="ts-metric-item">
+                <span class="stat-label ts-stat-label">Menu items</span>
+                <strong class="stat-value ts-stat-value tabular-nums">@DashboardFormat.Count(Model.TotalMenuItems)</strong>
+            </div>
+            <div class="ts-metric-item">
+                <span class="stat-label ts-stat-label">Permissions</span>
+                <strong class="stat-value ts-stat-value tabular-nums">@DashboardFormat.Count(Model.TotalPermissions)</strong>
+            </div>
+            <div class="ts-metric-item">
+                <span class="stat-label ts-stat-label">Tools</span>
+                <strong class="stat-value ts-stat-value tabular-nums">@DashboardFormat.Count(Model.TotalTools)</strong>
+            </div>
+        </MetricSummaryBar>
+
+        @foreach (var entry in Model.Registry.Apps)
+        {
+            <section class="ts-flat-section stack" id="@($"registry-app-{entry.App}")" aria-labelledby="@($"registry-app-title-{entry.App}")">
+                <header class="ts-flat-head" style="flex-wrap: wrap; gap: 10px">
+                    <div class="ts-row" style="gap: 10px; flex-wrap: wrap">
+                        <h3 class="ts-flat-title mono" id="@($"registry-app-title-{entry.App}")">@entry.App</h3>
+                        <Badge Tone="@DashboardTones.Warn" Text="Declared by the app" />
+                        <span class="muted mono">@AppDisplayFormat.NormalizeUntrustedPath(entry.Mount)</span>
+                        <CopyPill Value="@entry.Version" Display="@AppDisplayFormat.ShortVersion(entry.Version)" Label="app version" />
+                    </div>
+                    <div class="ts-row" style="gap: 8px">
+                        <span class="muted tabular-nums">@DashboardFormat.Count(entry.Menu.Count) menu · @DashboardFormat.Count(entry.Permissions.Count) permissions · @DashboardFormat.Count(entry.Tools.Count) tools</span>
+                        <a class="ts-btn ts-btn-ghost ts-btn-sm btn btn-ghost btn-sm" href="@AppsRoutes.AppUrl(Model.ProjectId, entry.App)" data-on:click="@DashboardNav.Page">Open app</a>
+                    </div>
+                </header>
+
+                <div class="stack">
+                    <div>
+                        <h4 class="stat-label" style="margin: 0 0 8px">Menu items (declared by app)</h4>
+                        <DataTable TItem="AppMenuEntry"
+                                   Items="@entry.Menu"
+                                   Caption="@($"Menu items declared by {entry.App}")"
+                                   Compact="true"
+                                   Flush="true"
+                                   Phone="TablePhoneLayout.Scroll"
+                                   EmptyTitle="No menu items declared"
+                                   EmptyMessage="This release did not declare any menu items.">
+                            <Header>
+                                <th scope="col">Label</th>
+                                <th scope="col">ID</th>
+                                <th scope="col">Path</th>
+                                <th scope="col">Permission</th>
+                                <th scope="col" class="ts-grid-cell-num">Order</th>
+                            </Header>
+                            <Row Context="item">
+                                <tr>
+                                    <td>@AppDisplayFormat.Localize(item.Label)</td>
+                                    <td class="mono muted">@item.Id</td>
+                                    <td class="mono">@AppDisplayFormat.SafeMountPath(entry.Mount, item.Path)</td>
+                                    <td class="mono muted">@(item.Permission is { Length: > 0 } p ? p : "—")</td>
+                                    <td class="ts-grid-cell-num mono tabular-nums">@item.Order.ToString(CultureInfo.InvariantCulture)</td>
+                                </tr>
+                            </Row>
+                        </DataTable>
+                    </div>
+
+                    <div>
+                        <h4 class="stat-label" style="margin: 0 0 8px">Permissions (declared and enforced by app)</h4>
+                        <DataTable TItem="AppPermissionEntry"
+                                   Items="@entry.Permissions"
+                                   Caption="@($"Permissions declared by {entry.App}")"
+                                   Compact="true"
+                                   Flush="true"
+                                   Phone="TablePhoneLayout.Scroll"
+                                   EmptyTitle="No permissions declared"
+                                   EmptyMessage="This release did not declare any permission names.">
+                            <Header>
+                                <th scope="col">ID</th>
+                                <th scope="col">Label</th>
+                            </Header>
+                            <Row Context="perm">
+                                <tr>
+                                    <td class="mono">@perm.Id</td>
+                                    <td>@AppDisplayFormat.Localize(perm.Label)</td>
+                                </tr>
+                            </Row>
+                        </DataTable>
+                    </div>
+
+                    <div>
+                        <h4 class="stat-label" style="margin: 0 0 8px">Tools (declared by app — untrusted)</h4>
+                        <DataTable TItem="AppToolEntry"
+                                   Items="@entry.Tools"
+                                   Caption="@($"Tools declared by {entry.App}")"
+                                   Compact="true"
+                                   Flush="true"
+                                   Phone="TablePhoneLayout.Scroll"
+                                   EmptyTitle="No tools declared"
+                                   EmptyMessage="This release did not declare any callable tools.">
+                            <Header>
+                                <th scope="col">Name</th>
+                                <th scope="col">Export</th>
+                                <th scope="col">Description</th>
+                                <th scope="col">Permission</th>
+                                <th scope="col">Input schema</th>
+                            </Header>
+                            <Row Context="tool">
+                                <tr>
+                                    <td class="mono">@tool.Name</td>
+                                    <td class="mono muted">@tool.Export</td>
+                                    <td>@AppDisplayFormat.Localize(tool.Description)</td>
+                                    <td class="mono muted">@(tool.Permission is { Length: > 0 } p ? p : "—")</td>
+                                    <td>
+                                        <details>
+                                            <summary>View schema</summary>
+                                            <pre class="mono ts-apps-json-pre">@AppDisplayFormat.PrettyJson(tool.Input)</pre>
+                                        </details>
+                                    </td>
+                                </tr>
+                            </Row>
+                        </DataTable>
+                    </div>
+                </div>
+            </section>
+        }
+    }
+</section>
+
+@code {
+    [Parameter, EditorRequired]
+    public AppRegistryModel Model { get; set; } = default!;
+}

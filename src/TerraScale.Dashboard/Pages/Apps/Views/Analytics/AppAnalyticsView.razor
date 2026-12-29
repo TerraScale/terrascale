@@ -1,0 +1,599 @@
+<section class="stack" id="app-analytics-section" aria-label="Analytics" data-range="@Model.Range">
+    <div class="ts-obs-toolbar">
+        <div class="ts-obs-filters">
+            <RangeSegmentedControl AriaLabel="Time range">
+                @foreach (var range in AppAnalyticsRoutes.Ranges)
+                {
+                    var active = string.Equals(range, Model.Range, StringComparison.Ordinal);
+                    <a class="@(active ? "ts-segmented-item is-active" : "ts-segmented-item")"
+                       aria-current="@(active ? "page" : null)"
+                       href="@Model.RangeUrl(range)"
+                       data-on:click="@DashboardNav.Page">@AppAnalyticsRoutes.RangeLabel(range)</a>
+                }
+            </RangeSegmentedControl>
+        </div>
+        <div class="ts-obs-filters">
+            <a class="ts-btn ts-btn-secondary ts-btn-sm btn btn-secondary btn-sm" href="@Model.RetryUrl" data-on:click="@DashboardNav.Page">
+                @UiIcons.Svg("RefreshCw", 14) <span>Refresh</span>
+            </a>
+        </div>
+    </div>
+
+    <div class="ts-obs-privacy-note" role="note" id="app-analytics-privacy-note">
+        <span aria-hidden="true">@UiIcons.Svg("ShieldCheck", 16)</span>
+        <span>@AppAnalyticsRoutes.PrivacyNote</span>
+    </div>
+
+    @if (Model.IsAnalyticsOff)
+    {
+        <section class="stack-sm" id="app-analytics-off-guide" aria-labelledby="analytics-off-heading">
+            <EmptyState Flush="true"
+                        Compact="true"
+                        Icon="LineChart"
+                        Title="Analytics is turned off in this app’s manifest"
+                        Message="Add the observability block below to terrascale.app.json and deploy a new release to turn on cookie-free page views, referrers, events, and Web Vitals. Server-side events work even without the browser script." />
+            <h3 class="ts-flat-title" id="analytics-off-heading" style="margin: 0">Turn on analytics in terrascale.app.json</h3>
+            <CodeSnippet Title="terrascale.app.json" Language="json" Code="@AppAnalyticsRoutes.EnableManifestSnippet" />
+        </section>
+    }
+
+    @if (Model.Error is { } error)
+    {
+        <ErrorBanner Error="@error" RetryUrl="@Model.RetryUrl" />
+    }
+    else if (Model.Analytics is null)
+    {
+        <EmptyState Icon="LineChart"
+                    Flush="true"
+                    Title="Analytics unavailable"
+                    Message="Could not load analytics for this range. Retry to query the servers again.">
+            <a class="ts-btn ts-btn-primary ts-btn-sm btn btn-primary btn-sm" href="@Model.RetryUrl" data-on:click="@DashboardNav.Page">Retry</a>
+        </EmptyState>
+    }
+    else
+    {
+        var data = Model.Analytics;
+        var totals = data.Totals;
+
+        @if (Model.HasMissingServers)
+        {
+            <ErrorBanner Tone="@DashboardTones.Warn"
+                         Id="app-analytics-coverage-warning"
+                         Title="Partial data — some servers did not answer">
+                <ul class="stack-xs" style="margin: 4px 0 0; padding-left: 18px">
+                    @foreach (var missing in data.Coverage.Missing)
+                    {
+                        <li>
+                            <span class="mono">@missing.Node</span>
+                            <span class="muted">(@missing.Region.ToUpperInvariant())</span>
+                            — @missing.Reason
+                        </li>
+                    }
+                </ul>
+            </ErrorBanner>
+        }
+
+        var dayCount = Math.Max(1, data.Series.Count);
+        var isMultiDay = dayCount > 1;
+        var avgDailyVisitors = isMultiDay
+            ? (long)Math.Round((double)totals.Visitors / dayCount, MidpointRounding.AwayFromZero)
+            : totals.Visitors;
+        var visitorSumHint = "Each visitor is counted per UTC day, so one person visiting on three days counts three times.";
+        <MetricSummaryBar Id="app-analytics-kpis" AriaLabel="Analytics summary">
+            <div class="ts-metric-item">
+                <span class="stat-label ts-stat-label">@(isMultiDay ? "Avg daily visitors" : "Visitors")</span>
+                <strong class="stat-value ts-stat-value tabular-nums">@DashboardFormat.Count(avgDailyVisitors)</strong>
+                <span class="stat-sub ts-stat-sub" title="@(isMultiDay ? visitorSumHint : null)">@(isMultiDay ? $"Daily visitors, added up: {DashboardFormat.Count(totals.Visitors)}" : "Counted per UTC day")</span>
+            </div>
+            <div class="ts-metric-item">
+                <span class="stat-label ts-stat-label">Page views</span>
+                <strong class="stat-value ts-stat-value tabular-nums">@DashboardFormat.Count(totals.PageViews)</strong>
+                <span class="stat-sub ts-stat-sub tabular-nums">@DashboardFormat.Count(totals.Visits) @(totals.Visits == 1 ? "visit" : "visits")</span>
+            </div>
+            <div class="ts-metric-item">
+                <span class="stat-label ts-stat-label">Bounce rate</span>
+                <strong class="stat-value ts-stat-value tabular-nums">@(totals.Visits > 0 ? AppAnalyticsRoutes.Percent(totals.BounceRate) : "—")</strong>
+                <span class="stat-sub ts-stat-sub tabular-nums">@DashboardFormat.Count(totals.Bounces) single-page @(totals.Bounces == 1 ? "visit" : "visits")</span>
+            </div>
+            <div class="ts-metric-item">
+                <span class="stat-label ts-stat-label">Avg time on page</span>
+                <strong class="stat-value ts-stat-value tabular-nums">@(totals.TimeOnPageSamples > 0 ? AppFormat.Duration(totals.AvgTimeOnPageMs) : "—")</strong>
+                <span class="stat-sub ts-stat-sub tabular-nums">@DashboardFormat.Count(totals.Events) custom @(totals.Events == 1 ? "event" : "events")</span>
+            </div>
+        </MetricSummaryBar>
+
+        @if (!Model.HasAnyTraffic)
+        {
+            <EmptyState Flush="true"
+                        Compact="true"
+                        Icon="Activity"
+                        Title="No visits recorded in this range"
+                        Message="@(Model.IsAnalyticsOff ? "Turn on analytics in terrascale.app.json and deploy a release to start collecting data." : "Visits and events appear here shortly after visitors load your app.")" />
+        }
+        else
+        {
+            var labels = data.Series.Select(static p => AppAnalyticsRoutes.ShortDay(p.Day)).ToArray();
+            var fullDays = data.Series.Select(static p => p.Day).ToArray();
+            var pageViewsSeries = new ChartSeries[] { new("Page views", data.Series.Select(static p => (double)p.PageViews).ToArray(), DashboardTones.Accent) };
+            var visitorsSeries = new ChartSeries[] { new("Visitors", data.Series.Select(static p => (double)p.Visitors).ToArray(), "teal") };
+            var eventsSeries = new ChartSeries[] { new("Events", data.Series.Select(static p => (double)p.Events).ToArray(), "sky") };
+
+            <section class="stack-sm" aria-labelledby="analytics-views-chart-heading">
+                <h3 class="sr-only" id="analytics-views-chart-heading">Page views per day</h3>
+                <SvgChart Id="app-analytics-views-chart"
+                          Title="Page views per day"
+                          Kind="@(new BarChart())"
+                          Height="180"
+                          Labels="@labels"
+                          Times="@fullDays"
+                          Series="@pageViewsSeries"
+                          Summary="@($"{DashboardFormat.Count(totals.PageViews)} views")" />
+                <details class="ts-obs-chart-table">
+                    <summary>View daily data as table</summary>
+                    <div class="table-wrap ts-table-wrap ts-table-wrap-flush" role="region" tabindex="0" aria-label="Daily analytics table">
+                        <table class="table ts-table ts-table-compact">
+                            <caption class="sr-only">Daily page views, visitors, visits, bounce rate, average time, and custom events</caption>
+                            <thead>
+                                <tr>
+                                    <th scope="col">Day (UTC)</th>
+                                    <th scope="col" class="ts-grid-cell-num">Page views</th>
+                                    <th scope="col" class="ts-grid-cell-num">Visitors</th>
+                                    <th scope="col" class="ts-grid-cell-num">Visits</th>
+                                    <th scope="col" class="ts-grid-cell-num">Bounce rate</th>
+                                    <th scope="col" class="ts-grid-cell-num">Avg time</th>
+                                    <th scope="col" class="ts-grid-cell-num">Events</th>
+                                </tr>
+                            </thead>
+                            <tbody>
+                                @foreach (var pt in data.Series)
+                                {
+                                    <tr>
+                                        <td class="mono ts-nowrap">@pt.Day</td>
+                                        <td class="ts-grid-cell-num mono tabular-nums">@DashboardFormat.Count(pt.PageViews)</td>
+                                        <td class="ts-grid-cell-num mono tabular-nums">@DashboardFormat.Count(pt.Visitors)</td>
+                                        <td class="ts-grid-cell-num mono tabular-nums">@DashboardFormat.Count(pt.Visits)</td>
+                                        <td class="ts-grid-cell-num mono tabular-nums">@(pt.Visits > 0 ? AppAnalyticsRoutes.Percent(pt.BounceRate) : "—")</td>
+                                        <td class="ts-grid-cell-num mono tabular-nums">@(pt.PageViews > 0 && pt.AvgTimeOnPageMs > 0 ? AppFormat.Duration(pt.AvgTimeOnPageMs) : "—")</td>
+                                        <td class="ts-grid-cell-num mono tabular-nums">@DashboardFormat.Count(pt.Events)</td>
+                                    </tr>
+                                }
+                            </tbody>
+                        </table>
+                    </div>
+                </details>
+            </section>
+
+            <div class="ts-obs-two-col">
+                <section class="stack-sm">
+                    <SvgChart Id="app-analytics-visitors-chart"
+                              Title="Visitors per day"
+                              Kind="@(new LineChart())"
+                              FillArea="true"
+                              Compact="true"
+                              Height="140"
+                              Labels="@labels"
+                              Times="@fullDays"
+                              Series="@visitorsSeries"
+                              Summary="@(isMultiDay ? $"Avg {DashboardFormat.Count(avgDailyVisitors)}/day · {DashboardFormat.Count(totals.Visitors)} daily visitors, added up" : $"{DashboardFormat.Count(totals.Visitors)} visitors")" />
+                    @if (isMultiDay)
+                    {
+                        <p class="muted ts-obs-sr-text" style="margin: 0" title="@visitorSumHint">Daily visitors, added up: @DashboardFormat.Count(totals.Visitors). @visitorSumHint</p>
+                    }
+                    <details class="ts-obs-chart-table">
+                        <summary>View visitors table</summary>
+                        <div class="table-wrap ts-table-wrap ts-table-wrap-flush" role="region" tabindex="0" aria-label="Daily visitors table">
+                            <table class="table ts-table ts-table-compact">
+                                <caption class="sr-only">Daily visitors</caption>
+                                <thead>
+                                    <tr>
+                                        <th scope="col">Day (UTC)</th>
+                                        <th scope="col" class="ts-grid-cell-num">Visitors</th>
+                                    </tr>
+                                </thead>
+                                <tbody>
+                                    @foreach (var pt in data.Series)
+                                    {
+                                        <tr>
+                                            <td class="mono ts-nowrap">@pt.Day</td>
+                                            <td class="ts-grid-cell-num mono tabular-nums">@DashboardFormat.Count(pt.Visitors)</td>
+                                        </tr>
+                                    }
+                                </tbody>
+                            </table>
+                        </div>
+                    </details>
+                </section>
+
+                <section class="stack-sm">
+                    <SvgChart Id="app-analytics-events-chart"
+                              Title="Custom events per day"
+                              Kind="@(new BarChart())"
+                              Compact="true"
+                              Height="140"
+                              Labels="@labels"
+                              Times="@fullDays"
+                              Series="@eventsSeries"
+                              Summary="@($"{DashboardFormat.Count(totals.Events)} events")" />
+                    <details class="ts-obs-chart-table">
+                        <summary>View events table</summary>
+                        <div class="table-wrap ts-table-wrap ts-table-wrap-flush" role="region" tabindex="0" aria-label="Daily custom events table">
+                            <table class="table ts-table ts-table-compact">
+                                <caption class="sr-only">Daily custom events</caption>
+                                <thead>
+                                    <tr>
+                                        <th scope="col">Day (UTC)</th>
+                                        <th scope="col" class="ts-grid-cell-num">Events</th>
+                                    </tr>
+                                </thead>
+                                <tbody>
+                                    @foreach (var pt in data.Series)
+                                    {
+                                        <tr>
+                                            <td class="mono ts-nowrap">@pt.Day</td>
+                                            <td class="ts-grid-cell-num mono tabular-nums">@DashboardFormat.Count(pt.Events)</td>
+                                        </tr>
+                                    }
+                                </tbody>
+                            </table>
+                        </div>
+                    </details>
+                </section>
+            </div>
+        }
+
+        <section class="stack-sm" aria-labelledby="analytics-vitals-heading">
+            <h3 class="ts-flat-title" id="analytics-vitals-heading">Web Vitals (75th percentile)</h3>
+            @{
+                var lcp = AppAnalyticsRoutes.RateLcp(data.WebVitals.Lcp);
+                var inp = AppAnalyticsRoutes.RateInp(data.WebVitals.Inp);
+                var cls = AppAnalyticsRoutes.RateCls(data.WebVitals.Cls);
+            }
+            <div class="ts-obs-vitals-grid">
+                <div class="ts-obs-vital-row">
+                    <div class="ts-obs-vital-head">
+                        <strong>Largest Contentful Paint (LCP)</strong>
+                        <StatusPill Label="@lcp.Label" Tone="@lcp.Tone" />
+                    </div>
+                    <span class="ts-obs-vital-val mono">@lcp.ValueText</span>
+                    <span class="muted ts-obs-sr-text">@lcp.ThresholdText · @DashboardFormat.Count(lcp.Samples) samples</span>
+                </div>
+                <div class="ts-obs-vital-row">
+                    <div class="ts-obs-vital-head">
+                        <strong>Interaction to Next Paint (INP)</strong>
+                        <StatusPill Label="@inp.Label" Tone="@inp.Tone" />
+                    </div>
+                    <span class="ts-obs-vital-val mono">@inp.ValueText</span>
+                    <span class="muted ts-obs-sr-text">@inp.ThresholdText · @DashboardFormat.Count(inp.Samples) samples</span>
+                </div>
+                <div class="ts-obs-vital-row">
+                    <div class="ts-obs-vital-head">
+                        <strong>Cumulative Layout Shift (CLS)</strong>
+                        <StatusPill Label="@cls.Label" Tone="@cls.Tone" />
+                    </div>
+                    <span class="ts-obs-vital-val mono">@cls.ValueText</span>
+                    <span class="muted ts-obs-sr-text">@cls.ThresholdText · @DashboardFormat.Count(cls.Samples) samples</span>
+                </div>
+            </div>
+            @if (!Model.Flags.Browser && data.WebVitals.Lcp.Samples == 0 && data.WebVitals.Inp.Samples == 0 && data.WebVitals.Cls.Samples == 0)
+            {
+                <p class="muted ts-obs-sr-text" style="margin: 0">Turn on <span class="mono">"browser": true</span> in <span class="mono">terrascale.app.json</span> to collect Web Vitals from visitors.</p>
+            }
+        </section>
+
+        <div class="ts-obs-two-col">
+            <section class="stack-sm" aria-labelledby="analytics-pages-heading">
+                <h3 class="ts-flat-title" id="analytics-pages-heading">Top pages</h3>
+                @if (data.TopPages.Count == 0)
+                {
+                    <p class="muted" style="margin: 0">No page views yet.</p>
+                }
+                else
+                {
+                    <div class="table-wrap ts-table-wrap ts-table-wrap-flush ts-table-cards" role="region" tabindex="0" aria-label="Top pages">
+                        <table class="table ts-table ts-table-compact">
+                            <caption class="sr-only">Top pages (paths are escaped plain text, IDs are normalized)</caption>
+                            <thead>
+                                <tr>
+                                    <th scope="col">Path</th>
+                                    <th scope="col" class="ts-grid-cell-num">Views</th>
+                                    <th scope="col" class="ts-grid-cell-num">Visitors</th>
+                                    <th scope="col" class="ts-grid-cell-num">Avg time</th>
+                                </tr>
+                            </thead>
+                            <tbody>
+                                @foreach (var row in data.TopPages)
+                                {
+                                    <tr>
+                                        <td class="mono" style="overflow-wrap: anywhere" data-label="Path">@row.Path</td>
+                                        <td class="ts-grid-cell-num mono tabular-nums" data-label="Views">@DashboardFormat.Count(row.PageViews)</td>
+                                        <td class="ts-grid-cell-num mono tabular-nums" data-label="Visitors">@DashboardFormat.Count(row.Visitors)</td>
+                                        <td class="ts-grid-cell-num mono tabular-nums" data-label="Avg time">@(row.AvgTimeOnPageMs > 0 ? AppFormat.Duration(row.AvgTimeOnPageMs) : "—")</td>
+                                    </tr>
+                                }
+                            </tbody>
+                        </table>
+                    </div>
+                }
+            </section>
+
+            <section class="stack-sm" aria-labelledby="analytics-sources-heading">
+                <h3 class="ts-flat-title" id="analytics-sources-heading">Sources</h3>
+                @if (data.Referrers.Count == 0 && data.Campaigns.Count == 0)
+                {
+                    <p class="muted" style="margin: 0">No referrer or campaign data yet.</p>
+                }
+                else
+                {
+                    @if (data.Referrers.Count > 0)
+                    {
+                        <div class="table-wrap ts-table-wrap ts-table-wrap-flush ts-table-cards" role="region" tabindex="0" aria-label="Referrer hosts">
+                            <table class="table ts-table ts-table-compact">
+                                <caption class="sr-only">Referrer hosts (escaped plain text, never linked)</caption>
+                                <thead>
+                                    <tr>
+                                        <th scope="col">Referrer host</th>
+                                        <th scope="col" class="ts-grid-cell-num">Visits</th>
+                                        <th scope="col" class="ts-grid-cell-num">Visitors</th>
+                                    </tr>
+                                </thead>
+                                <tbody>
+                                    @foreach (var row in data.Referrers)
+                                    {
+                                        <tr>
+                                            <td class="mono" style="overflow-wrap: anywhere" data-label="Host">@row.Host</td>
+                                            <td class="ts-grid-cell-num mono tabular-nums" data-label="Visits">@DashboardFormat.Count(row.Visits)</td>
+                                            <td class="ts-grid-cell-num mono tabular-nums" data-label="Visitors">@DashboardFormat.Count(row.Visitors)</td>
+                                        </tr>
+                                    }
+                                </tbody>
+                            </table>
+                        </div>
+                    }
+
+                    @if (data.Campaigns.Count > 0)
+                    {
+                        <div class="table-wrap ts-table-wrap ts-table-wrap-flush ts-table-cards" role="region" tabindex="0" aria-label="Campaigns">
+                            <table class="table ts-table ts-table-compact">
+                                <caption class="sr-only">Campaign parameters</caption>
+                                <thead>
+                                    <tr>
+                                        <th scope="col">Source / medium / campaign</th>
+                                        <th scope="col" class="ts-grid-cell-num">Visits</th>
+                                        <th scope="col" class="ts-grid-cell-num">Visitors</th>
+                                    </tr>
+                                </thead>
+                                <tbody>
+                                    @foreach (var c in data.Campaigns)
+                                    {
+                                        <tr>
+                                            <td class="mono" style="overflow-wrap: anywhere" data-label="Campaign">@FormatCampaign(c)</td>
+                                            <td class="ts-grid-cell-num mono tabular-nums" data-label="Visits">@DashboardFormat.Count(c.Visits)</td>
+                                            <td class="ts-grid-cell-num mono tabular-nums" data-label="Visitors">@DashboardFormat.Count(c.Visitors)</td>
+                                        </tr>
+                                    }
+                                </tbody>
+                            </table>
+                        </div>
+                    }
+                }
+            </section>
+        </div>
+
+        <div class="ts-obs-two-col">
+            <section class="stack-sm" aria-labelledby="analytics-countries-heading">
+                <h3 class="ts-flat-title" id="analytics-countries-heading">Countries</h3>
+                @if (data.Countries.Count == 0)
+                {
+                    <p class="muted" style="margin: 0">No country data yet. Countries appear when the edge provides a region header.</p>
+                }
+                else
+                {
+                    var totalCountryVisits = Math.Max(1L, data.Countries.Sum(static c => c.Visits));
+                    <BreakdownBarList Id="app-analytics-countries-bars"
+                                      Items="@data.Countries.Take(10).Select(c => BarItem(c.Country, c.Visits, totalCountryVisits, "sky")).ToArray()" />
+                    <details class="ts-obs-chart-table">
+                        <summary>View countries table</summary>
+                        <div class="table-wrap ts-table-wrap ts-table-wrap-flush" role="region" tabindex="0" aria-label="Countries table">
+                            <table class="table ts-table ts-table-compact">
+                                <caption class="sr-only">Visits and visitors by country</caption>
+                                <thead>
+                                    <tr>
+                                        <th scope="col">Country</th>
+                                        <th scope="col" class="ts-grid-cell-num">Visits</th>
+                                        <th scope="col" class="ts-grid-cell-num">Visitors</th>
+                                    </tr>
+                                </thead>
+                                <tbody>
+                                    @foreach (var row in data.Countries)
+                                    {
+                                        <tr>
+                                            <td class="mono">@row.Country</td>
+                                            <td class="ts-grid-cell-num mono tabular-nums">@DashboardFormat.Count(row.Visits)</td>
+                                            <td class="ts-grid-cell-num mono tabular-nums">@DashboardFormat.Count(row.Visitors)</td>
+                                        </tr>
+                                    }
+                                </tbody>
+                            </table>
+                        </div>
+                    </details>
+                }
+            </section>
+
+            <section class="stack-sm" aria-labelledby="analytics-devices-heading">
+                <h3 class="ts-flat-title" id="analytics-devices-heading">Devices</h3>
+                @if (data.Devices.Count == 0)
+                {
+                    <p class="muted" style="margin: 0">No device data yet.</p>
+                }
+                else
+                {
+                    var totalDeviceVisits = Math.Max(1L, data.Devices.Sum(static d => d.Visits));
+                    <BreakdownBarList Id="app-analytics-devices-bars"
+                                      Items="@data.Devices.Select(d => BarItem(d.Device, d.Visits, totalDeviceVisits, "teal")).ToArray()" />
+                    <details class="ts-obs-chart-table">
+                        <summary>View devices table</summary>
+                        <div class="table-wrap ts-table-wrap ts-table-wrap-flush" role="region" tabindex="0" aria-label="Devices table">
+                            <table class="table ts-table ts-table-compact">
+                                <caption class="sr-only">Visits and visitors by device class</caption>
+                                <thead>
+                                    <tr>
+                                        <th scope="col">Device</th>
+                                        <th scope="col" class="ts-grid-cell-num">Visits</th>
+                                        <th scope="col" class="ts-grid-cell-num">Visitors</th>
+                                    </tr>
+                                </thead>
+                                <tbody>
+                                    @foreach (var row in data.Devices)
+                                    {
+                                        <tr>
+                                            <td class="mono">@row.Device</td>
+                                            <td class="ts-grid-cell-num mono tabular-nums">@DashboardFormat.Count(row.Visits)</td>
+                                            <td class="ts-grid-cell-num mono tabular-nums">@DashboardFormat.Count(row.Visitors)</td>
+                                        </tr>
+                                    }
+                                </tbody>
+                            </table>
+                        </div>
+                    </details>
+                }
+            </section>
+        </div>
+
+        <section class="stack-sm" aria-labelledby="analytics-custom-events-heading">
+            <h3 class="ts-flat-title" id="analytics-custom-events-heading">Custom events</h3>
+            @if (data.CustomEvents.Count == 0)
+            {
+                <p class="muted" style="margin: 0">No custom events yet. Send events from app code with telemetry or from the browser with window.tsTrack.</p>
+            }
+            else
+            {
+                <div class="table-wrap ts-table-wrap ts-table-wrap-flush ts-table-cards" role="region" tabindex="0" aria-label="Custom events">
+                    <table class="table ts-table ts-table-compact">
+                        <caption class="sr-only">Custom event counts and properties</caption>
+                        <thead>
+                            <tr>
+                                <th scope="col">Event</th>
+                                <th scope="col" class="ts-grid-cell-num">Count</th>
+                                <th scope="col" class="ts-grid-cell-num">Visitors</th>
+                                <th scope="col">Properties</th>
+                            </tr>
+                        </thead>
+                        <tbody>
+                            @foreach (var ev in data.CustomEvents)
+                            {
+                                <tr>
+                                    <td class="mono" style="overflow-wrap: anywhere" data-label="Event">@ev.Name</td>
+                                    <td class="ts-grid-cell-num mono tabular-nums" data-label="Count">@DashboardFormat.Count(ev.Count)</td>
+                                    <td class="ts-grid-cell-num mono tabular-nums" data-label="Visitors">@DashboardFormat.Count(ev.Visitors)</td>
+                                    <td data-label="Properties">
+                                        @if (ev.Properties.Count == 0)
+                                        {
+                                            <span class="muted">—</span>
+                                        }
+                                        else
+                                        {
+                                            <details>
+                                                <summary class="muted">@ev.Properties.Count @(ev.Properties.Count == 1 ? "property" : "properties")</summary>
+                                                <ul class="stack-xs" style="margin: 6px 0 0; padding-left: 16px">
+                                                    @foreach (var prop in ev.Properties)
+                                                    {
+                                                        <li>
+                                                            <span class="mono">@prop.Key</span>:
+                                                            @string.Join(", ", prop.Values.Select(static v => $"{v.Value} ({DashboardFormat.Count(v.Count)})"))
+                                                        </li>
+                                                    }
+                                                </ul>
+                                            </details>
+                                        }
+                                    </td>
+                                </tr>
+                            }
+                        </tbody>
+                    </table>
+                </div>
+            }
+        </section>
+
+        <section class="stack-sm" aria-labelledby="analytics-funnel-heading">
+            <h3 class="ts-flat-title" id="analytics-funnel-heading">Funnels (today UTC)</h3>
+            <p class="muted ts-obs-sr-text" style="margin: 0">
+                Enter 1 to 6 comma-separated steps using <span class="mono">page:/path</span> or <span class="mono">event:name</span>. Because daily visitor keys are destroyed at day end, ordered funnels run for the current UTC day only.
+            </p>
+            <form method="get" action="/app/apps" class="ts-obs-search-form" aria-label="Run funnel">
+                <input type="hidden" name="projectId" value="@Model.ProjectId" />
+                <input type="hidden" name="app" value="@Model.AppName" />
+                <input type="hidden" name="section" value="@AppAnalyticsRoutes.SectionKey" />
+                <input type="hidden" name="range" value="@Model.Range" />
+                <input type="hidden" name="day" value="@AppAnalyticsRoutes.TodayDay(Model.Now)" />
+                <input type="text"
+                       name="steps"
+                       value="@Model.FunnelStepsRaw"
+                       class="ts-input input mono ts-obs-search-input"
+                       placeholder="page:/,page:/pricing,event:signup"
+                       aria-label="Funnel steps" />
+                <button type="submit" class="ts-btn ts-btn-secondary ts-btn-sm btn btn-secondary btn-sm">Run funnel</button>
+            </form>
+
+            @if (Model.FunnelError is { } funnelError)
+            {
+                <ErrorBanner Error="@funnelError" RetryUrl="@Model.RetryUrl" />
+            }
+            else if (Model.Funnel is { Steps.Count: > 0 } funnel)
+            {
+                var startVisitors = Math.Max(1L, funnel.Steps[0].Visitors);
+                <div class="table-wrap ts-table-wrap ts-table-wrap-flush ts-table-cards" role="region" tabindex="0" aria-label="Funnel results">
+                    <table class="table ts-table ts-table-compact">
+                        <caption class="sr-only">Ordered funnel conversion for @funnel.Day</caption>
+                        <thead>
+                            <tr>
+                                <th scope="col">Step</th>
+                                <th scope="col">Target</th>
+                                <th scope="col">Conversion bar</th>
+                                <th scope="col" class="ts-grid-cell-num">Visitors</th>
+                                <th scope="col" class="ts-grid-cell-num">From prev</th>
+                                <th scope="col" class="ts-grid-cell-num">From start</th>
+                            </tr>
+                        </thead>
+                        <tbody>
+                            @foreach (var step in funnel.Steps)
+                            {
+                                var widthPct = Math.Clamp((double)step.Visitors / startVisitors * 100d, 0d, 100d).ToString("0.#", CultureInfo.InvariantCulture);
+                                <tr>
+                                    <td class="mono tabular-nums" data-label="Step">@(step.Index + 1) · @step.Kind</td>
+                                    <td class="mono" style="overflow-wrap: anywhere" data-label="Target">@step.Target</td>
+                                    <td data-label="Conversion">
+                                        <div class="ts-obs-funnel-bar-track" role="progressbar" aria-label="@step.Target" aria-valuemin="0" aria-valuemax="100" aria-valuenow="@widthPct">
+                                            <div class="ts-obs-funnel-bar-fill" style="@($"width: {widthPct}%")"></div>
+                                        </div>
+                                    </td>
+                                    <td class="ts-grid-cell-num mono tabular-nums" data-label="Visitors">@DashboardFormat.Count(step.Visitors)</td>
+                                    <td class="ts-grid-cell-num mono tabular-nums" data-label="From prev">@AppAnalyticsRoutes.Percent(step.ConversionFromPrevious)</td>
+                                    <td class="ts-grid-cell-num mono tabular-nums" data-label="From start">@AppAnalyticsRoutes.Percent(step.ConversionFromStart)</td>
+                                </tr>
+                            }
+                        </tbody>
+                    </table>
+                </div>
+            }
+        </section>
+    }
+</section>
+
+@code {
+    [Parameter, EditorRequired]
+    public AppAnalyticsModel Model { get; set; } = default!;
+
+    private static BreakdownBarItem BarItem(string label, long count, long total, string tone)
+    {
+        var share = Math.Clamp((double)count / total * 100d, 0d, 100d);
+        return new BreakdownBarItem(label, DashboardFormat.Count(count), share, DashboardFormat.Percent(share / 100d), tone);
+    }
+
+    private static string FormatCampaign(AppAnalyticsCampaignStat c)
+    {
+        var parts = new[] { c.Source, c.Medium, c.Campaign, c.Term, c.Content }
+            .Where(static s => !string.IsNullOrWhiteSpace(s))
+            .ToArray();
+        return parts.Length > 0 ? string.Join(" / ", parts) : "(direct)";
+    }
+}

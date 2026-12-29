@@ -11,18 +11,32 @@ internal static class AdminRenderer
     private static readonly string Selector =
         $"{DashboardTabs.MainSelector}[data-tab='{AdminTabModel.Tab}'] {DashboardTabs.TargetSelector}";
 
-    internal static ValueTask<AdminTabModel> LoadAsync(DashboardTabScope scope, DashboardOptions options, WorkspaceView view, CancellationToken cancellationToken)
+    internal static ValueTask<AdminTabModel> LoadAsync(DashboardTabScope scope, DashboardOptions options, WorkspaceView view, CancellationToken cancellationToken) =>
+        LoadAsync(scope, options, view, httpFactory: null, cancellationToken);
+
+    internal static ValueTask<AdminTabModel> LoadAsync(
+        DashboardTabScope scope,
+        DashboardOptions options,
+        WorkspaceView view,
+        IHttpClientFactory? httpFactory,
+        CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(scope);
         ArgumentNullException.ThrowIfNull(options);
         ArgumentNullException.ThrowIfNull(view);
-        return AdminTabViewModel.LoadAsync(scope, options.PlatformProjectId, view, cancellationToken);
+        return AdminTabViewModel.LoadAsync(scope, options.PlatformProjectId, view, options, httpFactory, cancellationToken);
     }
 
-    internal static async ValueTask<AdminTabModel> RenderAdminAsync(DatastarWriter writer, DashboardTabScope scope, DashboardOptions options, WorkspaceView view, CancellationToken cancellationToken)
+    internal static async ValueTask<AdminTabModel> RenderAdminAsync(
+        DatastarWriter writer,
+        DashboardTabScope scope,
+        DashboardOptions options,
+        WorkspaceView view,
+        CancellationToken cancellationToken,
+        IHttpClientFactory? httpFactory = null)
     {
         ArgumentNullException.ThrowIfNull(writer);
-        var model = await LoadAsync(scope, options, view, cancellationToken);
+        var model = await LoadAsync(scope, options, view, httpFactory, cancellationToken);
         await writer.PatchComponentAsync<AdminTab>(
             DashboardResponses.Parameters((nameof(AdminTab.Model), model)),
             Selector,
@@ -38,15 +52,15 @@ internal static class AdminRenderer
             cancellationToken);
 }
 
-public sealed class AdminTabEndpoint(DashboardTabScopes scopes, DashboardLiveFeed live, DashboardOptions options) : WorkspaceTabEndpoint(scopes, live)
+public sealed class AdminTabEndpoint(DashboardTabScopes scopes, DashboardLiveFeed live, DashboardOptions options, IHttpClientFactory? httpFactory = null) : WorkspaceTabEndpoint(scopes, live)
 {
     protected override string TabKey => AdminTabModel.Tab;
 
     protected override async ValueTask RenderAsync(DatastarWriter writer, DashboardTabScope scope, WorkspaceView view, CancellationToken cancellationToken) =>
-        _ = await AdminRenderer.RenderAdminAsync(writer, scope with { ProjectId = options.PlatformProjectId }, options, view, cancellationToken);
+        _ = await AdminRenderer.RenderAdminAsync(writer, scope with { ProjectId = options.PlatformProjectId }, options, view, cancellationToken, httpFactory);
 }
 
-public sealed class FindOwnerEndpoint(DashboardTabScopes scopes, DashboardOptions options) : WorkspaceActionEndpoint(scopes)
+public sealed class FindOwnerEndpoint(DashboardTabScopes scopes, DashboardOptions options, IHttpClientFactory? httpFactory = null) : WorkspaceActionEndpoint(scopes)
 {
     protected override string TabKey => AdminTabModel.Tab;
 
@@ -57,15 +71,19 @@ public sealed class FindOwnerEndpoint(DashboardTabScopes scopes, DashboardOption
         ArgumentNullException.ThrowIfNull(scope);
         return ValueTask.FromResult(DatastarResults.Stream(async (writer, ct) =>
         {
-            var model = await AdminRenderer.RenderAdminAsync(writer, scope with { ProjectId = options.PlatformProjectId }, options, view, ct);
+            var model = await AdminRenderer.RenderAdminAsync(writer, scope with { ProjectId = options.PlatformProjectId }, options, view, ct, httpFactory);
             await AdminRenderer.ReplaceUrlAsync(writer, AdminTabModel.Page(model.SelectedKey, model.LookupOwner), ct);
             await DashboardResponses.TabLoadedAsync(writer, ct);
         }));
     }
 }
 
-public abstract class AdminCommandEndpoint(DashboardTabScopes scopes, DashboardOptions options) : ConsoleCommandEndpoint(scopes)
+public abstract class AdminCommandEndpoint(DashboardTabScopes scopes, DashboardOptions options, IHttpClientFactory? httpFactory = null) : ConsoleCommandEndpoint(scopes)
 {
+    protected DashboardOptions Options => options;
+
+    protected IHttpClientFactory? HttpFactory => httpFactory;
+
     protected override string TabKey => AdminTabModel.Tab;
 
     protected override ValueTask<DatastarResponse> ExecuteAsync(DashboardTabScope scope, DashboardForm form, WorkspaceView view, CancellationToken cancellationToken)
@@ -75,10 +93,10 @@ public abstract class AdminCommandEndpoint(DashboardTabScopes scopes, DashboardO
     }
 
     protected override async ValueTask RenderTabAsync(DatastarWriter writer, DashboardTabScope scope, WorkspaceView view, CancellationToken cancellationToken) =>
-        _ = await AdminRenderer.RenderAdminAsync(writer, scope, options, view, cancellationToken);
+        _ = await AdminRenderer.RenderAdminAsync(writer, scope, options, view, cancellationToken, httpFactory);
 }
 
-public sealed class ChangePlatformGateEndpoint(DashboardTabScopes scopes, DashboardOptions options) : AdminCommandEndpoint(scopes, options)
+public sealed class ChangePlatformGateEndpoint(DashboardTabScopes scopes, DashboardOptions options, IHttpClientFactory? httpFactory = null) : AdminCommandEndpoint(scopes, options, httpFactory)
 {
     protected override string ActionPath => AdminTabModel.Action;
 
@@ -86,10 +104,26 @@ public sealed class ChangePlatformGateEndpoint(DashboardTabScopes scopes, Dashbo
         AdminTabViewModel.ChangeAsync(scope, projectId, form, cancellationToken);
 }
 
-public sealed class ChangeProjectPlanEndpoint(DashboardTabScopes scopes, DashboardOptions options) : AdminCommandEndpoint(scopes, options)
+public sealed class ChangeProjectPlanEndpoint(DashboardTabScopes scopes, DashboardOptions options, IHttpClientFactory? httpFactory = null) : AdminCommandEndpoint(scopes, options, httpFactory)
 {
     protected override string ActionPath => AdminTabModel.ProjectPlanAction;
 
     protected override ValueTask<ConsoleCommandOutcome> CommandAsync(DashboardTabScope scope, string projectId, DashboardForm form, CancellationToken cancellationToken) =>
         AdminTabViewModel.ChangeProjectPlanAsync(scope, projectId, form, cancellationToken);
+}
+
+public sealed class SuspendAdminAppEndpoint(DashboardTabScopes scopes, DashboardOptions options, IHttpClientFactory? httpFactory = null) : AdminCommandEndpoint(scopes, options, httpFactory)
+{
+    protected override string ActionPath => AdminTabModel.SuspendAppAction;
+
+    protected override ValueTask<ConsoleCommandOutcome> CommandAsync(DashboardTabScope scope, string projectId, DashboardForm form, CancellationToken cancellationToken) =>
+        AdminTabViewModel.SuspendAppAsync(scope, projectId, Options, form, HttpFactory, cancellationToken);
+}
+
+public sealed class ResumeAdminAppEndpoint(DashboardTabScopes scopes, DashboardOptions options, IHttpClientFactory? httpFactory = null) : AdminCommandEndpoint(scopes, options, httpFactory)
+{
+    protected override string ActionPath => AdminTabModel.ResumeAppAction;
+
+    protected override ValueTask<ConsoleCommandOutcome> CommandAsync(DashboardTabScope scope, string projectId, DashboardForm form, CancellationToken cancellationToken) =>
+        AdminTabViewModel.ResumeAppAsync(scope, projectId, Options, form, HttpFactory, cancellationToken);
 }

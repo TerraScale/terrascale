@@ -17,12 +17,14 @@ public sealed class KeysViewModel(DashboardOptions options, TimeProvider timePro
             return new KeysTabModel(projectId, [], null, [], null, ConsoleActions.LiveLabel(trigger, timeProvider.GetUtcNow()));
         }
 
-        var limits = TenantLimitsAsync(scope.Client, cancellationToken);
+        var limits = KeyCapabilitiesAsync(scope.Client, cancellationToken);
         var (keys, keysError) = KeysOf(await PagedListing.ApiKeysAsync(scope.Client, projectId, cancellationToken));
+        var capabilities = await limits;
         return new KeysTabModel(projectId, keys, keysError, [], null, ConsoleActions.LiveLabel(trigger, timeProvider.GetUtcNow()))
         {
             UnverifiedEmail = scope.User.Info.EmailVerified ? null : scope.User.Email,
-            TenantLimits = await limits,
+            TenantLimits = capabilities?.TenantLimits == true,
+            AppScopes = capabilities?.AppScopes == true,
             Functions = scope.User.Products.Functions,
         };
     }
@@ -62,11 +64,11 @@ public sealed class KeysViewModel(DashboardOptions options, TimeProvider timePro
         };
     }
 
-    private static async Task<bool> TenantLimitsAsync(TerraScaleClient sdk, CancellationToken cancellationToken) =>
+    private static async Task<KeyAccessCapability?> KeyCapabilitiesAsync(TerraScaleClient sdk, CancellationToken cancellationToken) =>
         await sdk.Discovery.GetDiscoveryAsync(cancellationToken) switch
         {
-            DiscoveryResponse discovery => discovery.Capabilities?.Keys is { TenantLimits: true },
-            ApiFailure => false,
+            DiscoveryResponse discovery => discovery.Capabilities?.Keys,
+            ApiFailure => null,
         };
 
     private static ApiKeyTenants? TenantsOf(KeyTenantInput input) => input.Mode switch

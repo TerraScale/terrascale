@@ -1,0 +1,188 @@
+@using TerraScale.Dashboard.Pages.Apps.Models
+@using TerraScale.Dashboard.Pages.Apps.Views
+
+<div class="ts-stack" id="app-overview">
+    <MetricSummaryBar AriaLabel="@($"Live summary for {Model.App.Name}")">
+        <div class="ts-metric-item" id="app-overview-status">
+            <span class="ts-label">Status</span>
+            <strong>
+                @if (Model.App.NeedsRedeploy)
+                {
+                    <StatusPill Label="Needs redeploy" Tone="@DashboardTones.Warn" />
+                }
+                else if (Model.Rollout is { } rollout)
+                {
+                    <StatusPill Label="@($"Rolling out {rollout.Percentage}%")" Tone="@DashboardTones.Info" />
+                }
+                else if (Model.IsLive)
+                {
+                    <StatusPill Label="Live" Tone="@DashboardTones.Ok" />
+                }
+                else
+                {
+                    <StatusPill Label="Not live" Tone="@DashboardTones.Muted" ShowDot="false" />
+                }
+            </strong>
+        </div>
+        <div class="ts-metric-item" id="app-overview-requests">
+            <span class="ts-label">Requests, last hour</span>
+            <strong class="mono tabular-nums">@(Model.HourTotals is { } req ? DashboardFormat.Count(req.Requests) : "—")</strong>
+        </div>
+        <div class="ts-metric-item" id="app-overview-errors">
+            <span class="ts-label">Errors, last hour</span>
+            <strong class="mono tabular-nums" style="@ErrorColorStyle">
+                @if (Model.HourTotals is { } err)
+                {
+                    <span>@DashboardFormat.Count(err.Errors)</span>
+                    <span class="muted" style="font-weight: 400"> (@AppFormat.ErrorRate(err.ErrorRate))</span>
+                }
+                else
+                {
+                    <span>—</span>
+                }
+            </strong>
+        </div>
+        <div class="ts-metric-item" id="app-overview-deploy">
+            <span class="ts-label">Last deploy</span>
+            <strong class="tabular-nums" title="@AppFormat.ExactTime(Model.App.UpdatedAt)">
+                <time datetime="@Model.App.UpdatedAt.ToUniversalTime().ToString("O", CultureInfo.InvariantCulture)">@AppFormat.RelativeTime(Model.App.UpdatedAt, Model.Now)</time>
+            </strong>
+        </div>
+    </MetricSummaryBar>
+
+    @if (Model.MetricsError is { } metricsError)
+    {
+        <ErrorBanner Error="@metricsError" RetryUrl="@Model.RetryUrl" Id="app-overview-metrics-error" />
+    }
+
+    <section class="ts-flat-section" aria-labelledby="app-overview-details-title">
+        <header class="ts-flat-head">
+            <h2 class="ts-flat-title" id="app-overview-details-title">Active deployment</h2>
+            <a class="ts-btn ts-btn-secondary ts-btn-sm btn btn-secondary btn-sm" href="@Model.ReleasesUrl" data-on:click="@DashboardNav.Page">View releases</a>
+        </header>
+        <KeyValueMetaRow AriaLabel="Active deployment details">
+            <div class="ts-kv-item">
+                <dt class="stat-label">Address</dt>
+                <dd>
+                    @if (Model.SafeUrl is { } safeUrl)
+                    {
+                        <a class="mono" href="@safeUrl" target="_blank" rel="noopener noreferrer">@AppFormat.DisplayHost(Model.App.Url)</a>
+                    }
+                    else
+                    {
+                        <span class="mono muted">@AppFormat.DisplayHost(Model.App.Url)</span>
+                    }
+                </dd>
+            </div>
+            <div class="ts-kv-item">
+                <dt class="stat-label">Active version</dt>
+                <dd>
+                    @if (Model.App.Version.Length > 0)
+                    {
+                        <CopyPill Value="@Model.App.Version" Display="@AppFormat.ShortVersion(Model.App.Version)" Label="active version" />
+                    }
+                    else
+                    {
+                        <span class="muted">None deployed</span>
+                    }
+                </dd>
+            </div>
+            <div class="ts-kv-item">
+                <dt class="stat-label">Running since</dt>
+                <dd class="tabular-nums">
+                    @if (Model.ActiveSince is { } since)
+                    {
+                        <time datetime="@since.ToUniversalTime().ToString("O", CultureInfo.InvariantCulture)" title="@AppFormat.ExactTime(since)">@AppFormat.RelativeTime(since, Model.Now)</time>
+                    }
+                    else
+                    {
+                        <span class="muted">—</span>
+                    }
+                </dd>
+            </div>
+            <div class="ts-kv-item">
+                <dt class="stat-label">Size</dt>
+                <dd class="mono tabular-nums">
+                    @if (Model.ActiveRelease is { } active)
+                    {
+                        var total = AppFormat.ReleaseSize(active);
+                        <span title="@($"Module: {DashboardFormat.Bytes(active.ModuleBytes)}, Assets: {DashboardFormat.Bytes(active.AssetBytes)} ({DashboardFormat.Count(active.AssetCount)} files)")">@DashboardFormat.Bytes(total)</span>
+                    }
+                    else
+                    {
+                        <span class="muted">—</span>
+                    }
+                </dd>
+            </div>
+            <div class="ts-kv-item">
+                <dt class="stat-label">Releases</dt>
+                <dd class="mono tabular-nums">@DashboardFormat.Count(Model.App.Releases.Count)</dd>
+            </div>
+            <div class="ts-kv-item">
+                <dt class="stat-label">Previews</dt>
+                <dd class="mono tabular-nums">@DashboardFormat.Count(Model.PreviewCount)</dd>
+            </div>
+        </KeyValueMetaRow>
+    </section>
+
+    <section class="ts-flat-section" id="app-overview-attention" aria-labelledby="app-overview-attention-title">
+        <header class="ts-flat-head">
+            <h2 class="ts-flat-title" id="app-overview-attention-title">Needs attention</h2>
+            @if (Model.Attention.Count == 0)
+            {
+                <StatusPill Label="All clear" Tone="@DashboardTones.Ok" />
+            }
+            else
+            {
+                <CountBadge Count="@CollectionCounts.Of(Model.Attention.Count)" Noun="@IssueNoun" />
+            }
+        </header>
+        @if (Model.Attention.Count == 0)
+        {
+            <EmptyState Flush="true"
+                        Compact="true"
+                        Icon="CheckCircle2"
+                        Title="Nothing needs your attention"
+                        Message="No legacy format warnings, failed triggers, pending domain checks or tripped rollbacks were reported.">
+                <a class="ts-btn ts-btn-secondary ts-btn-sm btn btn-secondary btn-sm" href="@Model.TrafficUrl" data-on:click="@DashboardNav.Page">Open traffic</a>
+            </EmptyState>
+        }
+        else
+        {
+            <div class="ts-stack-sm">
+                @foreach (var item in Model.Attention)
+                {
+                    <div class="@($"ts-callout ts-callout-{item.Tone}")" role="status" style="flex-wrap: wrap; gap: 12px">
+                        <span class="ts-callout-icon" aria-hidden="true">@UiIcons.Svg(item.Icon, 18)</span>
+                        <div class="ts-callout-body ts-stack-xs" style="min-width: 14rem; flex: 1">
+                            <strong class="ts-callout-title">@item.Title</strong>
+                            <span class="ts-callout-message">@item.Message</span>
+                        </div>
+                        @if (item.ActionUrl is { Length: > 0 } url && item.ActionLabel is { Length: > 0 } label)
+                        {
+                            if (url.StartsWith("/app/", StringComparison.Ordinal))
+                            {
+                                <a class="ts-btn ts-btn-secondary ts-btn-sm btn btn-secondary btn-sm" href="@url" data-on:click="@DashboardNav.Page">@label</a>
+                            }
+                            else
+                            {
+                                <a class="ts-btn ts-btn-secondary ts-btn-sm btn btn-secondary btn-sm" href="@url">@label</a>
+                            }
+                        }
+                    </div>
+                }
+            </div>
+        }
+    </section>
+</div>
+
+@code {
+    private static readonly CountNoun IssueNoun = new("item", "items");
+
+    [Parameter, EditorRequired]
+    public AppOverviewModel Model { get; set; } = default!;
+
+    private string? ErrorColorStyle => Model.HourTotals is { Errors: > 0 }
+        ? "color: var(--ts-danger)"
+        : null;
+}

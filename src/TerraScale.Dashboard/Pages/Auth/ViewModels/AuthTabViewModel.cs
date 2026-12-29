@@ -253,14 +253,14 @@ internal static class AuthTabViewModel
             ? new AppsLoad([], DashboardErrorMapper.Map(new ServiceUnavailable("hosting_disabled", "App hosting is disabled.", null)))
             : await sdk.Apps.ListAsync(projectId, cancellationToken) switch
             {
-                HostedAppList list => new AppsLoad([.. list.Items.OrderBy(static app => app.Name, StringComparer.Ordinal)], null),
+                HostedReleaseAppList list => new AppsLoad([.. list.Items.OrderBy(static app => app.Name, StringComparer.Ordinal)], null),
                 ApiFailure failure => new AppsLoad([], DashboardErrorMapper.Map(failure)),
             };
 
     private static AuthTabModel WithApps(AuthTabModel model, AppsLoad apps) =>
         model with { Apps = apps.Items, AppsError = apps.Error };
 
-    private sealed record AppsLoad(IReadOnlyList<HostedAppInfo> Items, DashboardError? Error);
+    private sealed record AppsLoad(IReadOnlyList<HostedReleaseAppInfo> Items, DashboardError? Error);
 
     private static async ValueTask<KeysTabModel> OAuthAsync(TerraScaleClient sdk, string projectId, CancellationToken cancellationToken) =>
         await PagedListing.OAuthClientsAsync(sdk, projectId, cancellationToken) switch

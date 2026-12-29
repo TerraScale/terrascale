@@ -14,7 +14,7 @@ public readonly union FindOwnerOutcome(UserInfo, ConsoleInvalid, ApiFailure);
 
 internal static class AdminTabViewModel
 {
-    private const string AuditPrefix = "feature.,project_plan.";
+    private const string AuditPrefix = "feature.,project_plan.,app.suspended,app.resumed,project_apps.";
     private const int OwnerIdMaxLength = 128;
     private const int OwnerInputMaxLength = 320;
     private const int AccountBatch = 500;
@@ -40,7 +40,16 @@ internal static class AdminTabViewModel
         && string.Equals(project.Id, platformProjectId, StringComparison.Ordinal)
         && string.Equals(project.OwnerId, user.Id, StringComparison.Ordinal);
 
-    internal static async ValueTask<AdminTabModel> LoadAsync(DashboardTabScope scope, string platformProjectId, WorkspaceView view, CancellationToken cancellationToken)
+    internal static ValueTask<AdminTabModel> LoadAsync(DashboardTabScope scope, string platformProjectId, WorkspaceView view, CancellationToken cancellationToken) =>
+        LoadAsync(scope, platformProjectId, view, options: null, httpFactory: null, cancellationToken);
+
+    internal static async ValueTask<AdminTabModel> LoadAsync(
+        DashboardTabScope scope,
+        string platformProjectId,
+        WorkspaceView view,
+        DashboardOptions? options,
+        IHttpClientFactory? httpFactory,
+        CancellationToken cancellationToken)
     {
         var selected = view[AdminTabModel.GateQuery];
         var showAudit = string.Equals(view[AdminTabModel.AuditQuery], "1", StringComparison.Ordinal) && selected.Length == 0;
@@ -53,13 +62,18 @@ internal static class AdminTabViewModel
         };
         return await AuthorizeAsync(scope, platformProjectId, cancellationToken) switch
         {
-            AdminOwner owner => await LoadOwnerAsync(scope, empty with { OwnerId = owner.Project.OwnerId }, cancellationToken),
+            AdminOwner owner => await LoadOwnerAsync(scope, empty with { OwnerId = owner.Project.OwnerId }, options, httpFactory, cancellationToken),
             ApiFailure failure => empty with { Error = DashboardErrorMapper.Map(failure) },
             AdminDenied => empty with { Denied = true },
         };
     }
 
-    private static async ValueTask<AdminTabModel> LoadOwnerAsync(DashboardTabScope scope, AdminTabModel model, CancellationToken cancellationToken)
+    private static async ValueTask<AdminTabModel> LoadOwnerAsync(
+        DashboardTabScope scope,
+        AdminTabModel model,
+        DashboardOptions? options,
+        IHttpClientFactory? httpFactory,
+        CancellationToken cancellationToken)
     {
         var platformProjectId = model.ProjectId;
         var features = scope.Client.Auth.Features(platformProjectId);
@@ -69,7 +83,10 @@ internal static class AdminTabViewModel
         var plansTask = scope.Client.Billing.ListPlansAsync(cancellationToken);
         var auditLimit = model.ShowAudit ? AdminTabModel.FullAuditCount : AdminTabModel.AuditCount;
         var auditTask = scope.Client.Projects.ListAuditLogsAsync(platformProjectId, new PageOptions(auditLimit), null, AuditPrefix, cancellationToken);
-        await Task.WhenAll(gatesTask, projectPlansTask, projectsTask, plansTask, auditTask);
+        var suspensionsTask = options is not null
+            ? AdminSuspensionsViewModel.ListAsync(scope, options, httpFactory, cancellationToken).AsTask()
+            : Task.FromResult<AdminSuspensionsLoadOutcome>(new AdminSuspensionsLoaded([]));
+        await Task.WhenAll(gatesTask, projectPlansTask, projectsTask, plansTask, auditTask, suspensionsTask);
         model = await gatesTask switch
         {
             IReadOnlyList<FeatureGate> items => model with
@@ -98,6 +115,11 @@ internal static class AdminTabViewModel
         {
             ItemPage<AuditLogEntry> page => model with { Audit = page.Items },
             ApiFailure failure => model with { AuditError = DashboardErrorMapper.Map(failure) },
+        };
+        model = await suspensionsTask switch
+        {
+            AdminSuspensionsLoaded loaded => model with { Suspensions = loaded.Items },
+            AdminSuspensionsLoadFailed failed => model with { SuspensionsError = failed.Error },
         };
         return await WithAccountsAsync(scope, model, cancellationToken);
     }
@@ -301,6 +323,34 @@ internal static class AdminTabViewModel
             ApiFailure failure => new ConsoleApiFailed(failure),
         };
     }
+
+    internal static async ValueTask<ConsoleCommandOutcome> SuspendAppAsync(
+        DashboardTabScope scope,
+        string platformProjectId,
+        DashboardOptions options,
+        DashboardForm form,
+        IHttpClientFactory? httpFactory,
+        CancellationToken cancellationToken) =>
+        await AuthorizeAsync(scope, platformProjectId, cancellationToken) switch
+        {
+            AdminOwner => await AdminSuspensionsViewModel.SuspendAsync(scope, options, form, httpFactory, cancellationToken),
+            AdminDenied => new ConsoleInvalid("Owner access required", "Only the verified platform owner can suspend apps."),
+            ApiFailure failure => new ConsoleApiFailed(failure),
+        };
+
+    internal static async ValueTask<ConsoleCommandOutcome> ResumeAppAsync(
+        DashboardTabScope scope,
+        string platformProjectId,
+        DashboardOptions options,
+        DashboardForm form,
+        IHttpClientFactory? httpFactory,
+        CancellationToken cancellationToken) =>
+        await AuthorizeAsync(scope, platformProjectId, cancellationToken) switch
+        {
+            AdminOwner => await AdminSuspensionsViewModel.ResumeAsync(scope, options, form, httpFactory, cancellationToken),
+            AdminDenied => new ConsoleInvalid("Owner access required", "Only the verified platform owner can resume apps."),
+            ApiFailure failure => new ConsoleApiFailed(failure),
+        };
 
     private static ConsoleCommandOutcome Naming(ConsoleCommandOutcome outcome, PlatformGateDefinition gate, UserInfo owner) =>
         outcome switch

@@ -1,0 +1,67 @@
+@using TerraScale.Dashboard.Pages.Apps.Models
+
+@if (Points is null)
+{
+    <span class="muted" aria-label="Trend unavailable">—</span>
+}
+else if (TotalRequests <= 0)
+{
+    <span class="ts-fleet-quiet-cell">No requests yet</span>
+}
+else
+{
+    var width = 84;
+    var height = 22;
+    var slice = Points.Count > 28 ? Points.Skip(Points.Count - 28).ToArray() : Points;
+    var count = slice.Count;
+    var slot = (double)width / count;
+    var barWidth = Math.Max(1.5, slot - 1.2);
+    <span class="ts-fleet-spark" role="img" aria-label="@AriaText" title="@AriaText">
+        <svg viewBox="0 0 @width @height" aria-hidden="true" focusable="false">
+            <line class="ts-fleet-spark-base" x1="0" y1="@(height - 1)" x2="@width" y2="@(height - 1)" />
+            @for (var i = 0; i < count; i++)
+            {
+                var pt = slice[i];
+                if (pt.Requests <= 0)
+                {
+                    continue;
+                }
+
+                var reqHeight = Math.Max(2.0, (double)pt.Requests / MaxRequests * (height - 2));
+                var x = (i * slot).ToString("0.##", CultureInfo.InvariantCulture);
+                var y = (height - 1 - reqHeight).ToString("0.##", CultureInfo.InvariantCulture);
+                var w = barWidth.ToString("0.##", CultureInfo.InvariantCulture);
+                var h = reqHeight.ToString("0.##", CultureInfo.InvariantCulture);
+                var reqClass = IsRising && i >= count / 2 ? "ts-fleet-spark-bar is-rising" : "ts-fleet-spark-bar";
+                <rect class="@reqClass" x="@x" y="@y" width="@w" height="@h" rx="1" />
+                if (pt.Errors > 0)
+                {
+                    var errRatio = Math.Clamp((double)pt.Errors / pt.Requests, 0d, 1d);
+                    var errHeight = Math.Max(1.5, reqHeight * errRatio);
+                    var ey = (height - 1 - errHeight).ToString("0.##", CultureInfo.InvariantCulture);
+                    var eh = errHeight.ToString("0.##", CultureInfo.InvariantCulture);
+                    var errClass = IsRising || errRatio >= 0.05d ? "ts-fleet-spark-err is-danger" : "ts-fleet-spark-err";
+                    <rect class="@errClass" x="@x" y="@ey" width="@w" height="@eh" rx="0.5" />
+                }
+            }
+        </svg>
+    </span>
+}
+
+@code {
+    [Parameter]
+    public IReadOnlyList<ProjectAppSparklinePoint>? Points { get; set; }
+
+    [Parameter]
+    public bool IsRising { get; set; }
+
+    private long TotalRequests => Points?.Sum(static p => Math.Max(0, p.Requests)) ?? 0;
+
+    private long TotalErrors => Points?.Sum(static p => Math.Max(0, p.Errors)) ?? 0;
+
+    private long MaxRequests => Points is { Count: > 0 } pts ? Math.Max(1, pts.Max(static p => Math.Max(0, p.Requests))) : 1;
+
+    private string AriaText => TotalErrors > 0
+        ? $"{DashboardFormat.Count(TotalRequests)} requests, {DashboardFormat.Count(TotalErrors)} errors{(IsRising ? ", errors rising" : string.Empty)}"
+        : $"{DashboardFormat.Count(TotalRequests)} requests, no errors";
+}

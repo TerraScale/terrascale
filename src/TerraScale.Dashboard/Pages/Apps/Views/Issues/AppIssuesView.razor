@@ -1,0 +1,13 @@
+@if (Model.Detail is { } detail)
+{
+    <AppIssueDetailView Model="@detail" />
+}
+else if (Model.List is { } list)
+{
+    <AppIssuesListView Model="@list" />
+}
+
+@code {
+    [Parameter, EditorRequired]
+    public AppIssuesSectionModel Model { get; set; } = default!;
+}

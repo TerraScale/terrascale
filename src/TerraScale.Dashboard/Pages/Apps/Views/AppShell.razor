@@ -1,0 +1,121 @@
+@using TerraScale.Dashboard.Pages.Apps.Models
+@using TerraScale.Dashboard.Pages.Apps.Views.Overview
+@using TerraScale.Dashboard.Pages.Apps.Views.Releases
+@using TerraScale.Dashboard.Pages.Apps.Views.Settings
+
+<ConsolePage data-tab="@AppsRoutes.Tab" data-project="@Model.ProjectId" data-app="@Model.Name" data-section="@AppsRoutes.SectionKey(Model.Section)">
+    <PageHeader ShowHeading="true" Eyebrow="Apps" Title="@Model.Name" Id="app-shell-header">
+        <Badges>
+            @if (Model.App is { } app)
+            {
+                <StatusPill Label="@Model.StatusLabel" Tone="@Model.StatusTone" ShowDot="@(Model.StatusTone != DashboardTones.Muted)" />
+                @if (AppFormat.SafeHttpUrl(app.Url) is { } safeUrl)
+                {
+                    <DomainBadgeLink Host="@AppFormat.DisplayHost(app.Url)"
+                                     Href="@safeUrl"
+                                     StatusLabel="@(app.NeedsRedeploy ? "Legacy format" : "HTTPS")"
+                                     StatusTone="@(app.NeedsRedeploy ? DashboardTones.Warn : DashboardTones.Ok)" />
+                }
+            }
+            @if (Model.Error is null && !Model.CanManage)
+            {
+                <StatusPill Label="Read-only" Tone="@DashboardTones.Muted" ShowDot="false" />
+            }
+        </Badges>
+        <Actions>
+            <div class="ts-row" style="gap: 8px; flex-wrap: wrap">
+                <a class="ts-btn ts-btn-secondary ts-btn-sm btn btn-secondary btn-sm" href="@Model.ListUrl" data-on:click="@DashboardNav.Page">
+                    @UiIcons.Svg("ArrowLeft", 14) <span>All apps</span>
+                </a>
+                @if (Model.Error is null)
+                {
+                    <button type="button" class="ts-btn ts-btn-secondary ts-btn-sm btn btn-secondary btn-sm" data-shortcut="R" aria-keyshortcuts="r" data-on:click="@ConsoleActions.Get(Model.RefreshUrl)">
+                        @UiIcons.Svg("RefreshCw", 14) <span>Refresh</span> <kbd class="ts-btn-kbd" aria-hidden="true">R</kbd>
+                    </button>
+                }
+            </div>
+        </Actions>
+    </PageHeader>
+
+    @if (Model.Error is null && Model.Viewer is { } viewer)
+    {
+        <AppNotices Items="@Model.Suspensions" Viewer="@viewer" ProjectId="@Model.ProjectId" IsOwner="@Model.IsOwner" AppName="@Model.Name" />
+    }
+
+    @if (Model.Error is { Code: "hosting_disabled" })
+    {
+        <EmptyState Icon="Globe" Flush="true" Title="App hosting is unavailable" Message="Hosted apps are turned off on this server. You can still build and run an app on your machine." />
+        <AppFirstGuide ProjectId="@Model.ProjectId" CanManage="false" Plain="true" />
+    }
+    else if (Model.Error is { StatusCode: StatusCodes.Status404NotFound })
+    {
+        <EmptyState Icon="Rocket" Flush="true" Title="@($"There is no app named {Model.Name}")" Message="It may have been deleted or renamed. Return to the apps list to view every app in this project.">
+            <a class="ts-btn ts-btn-secondary btn btn-secondary" href="@Model.ListUrl" data-on:click="@DashboardNav.Page">Back to apps</a>
+        </EmptyState>
+    }
+    else if (Model.Error is { StatusCode: StatusCodes.Status403Forbidden })
+    {
+        <EmptyState Icon="ShieldCheck" Flush="true" Title="You can't view this app" Message="Reading hosted apps needs the Viewer role or higher. Ask a project owner or admin for access." />
+    }
+    else if (Model.Error is { } error)
+    {
+        <ErrorBanner Error="@error" RetryUrl="@(Model.RetryUrl ?? Model.Url(Model.Section))" />
+    }
+    else if (Model.App is not null)
+    {
+        <nav class="ts-app-nav" id="app-sections" aria-label="@($"Sections for {Model.Name}")">
+            @foreach (var group in AppsRoutes.SectionGroups)
+            {
+                <div class="ts-app-nav-group" role="group" aria-label="@group.Label">
+                    <span class="ts-app-nav-label" aria-hidden="true">@group.Label</span>
+                    <div class="ts-app-nav-links">
+                        @foreach (var item in group.Sections)
+                        {
+                            var active = item == Model.Section;
+                            var key = AppsRoutes.SectionKey(item);
+                            <a class="@(active ? "ts-subtab is-active" : "ts-subtab")"
+                               id="@($"app-section-{key}")"
+                               href="@Model.Url(item)"
+                               aria-current="@(active ? "page" : null)"
+                               data-on:click="@DashboardNav.Page">
+                                @UiIcons.Svg(AppsRoutes.SectionIcon(item), 14)
+                                <span>@AppsRoutes.SectionLabel(item)</span>
+                            </a>
+                        }
+                    </div>
+                </div>
+            }
+        </nav>
+
+        @switch (Model.Body)
+        {
+            case AppOverviewModel overview:
+                <AppOverview Model="@overview" />
+                break;
+            case AppReleasesModel releases:
+                <AppReleases Model="@releases" />
+                break;
+            case AppSettingsModel settings:
+                <AppSettings Model="@settings" />
+                break;
+            case AppSectionRender external:
+                <DynamicComponent Type="@external.ComponentType" Parameters="@external.ToComponentParameters()" />
+                break;
+            case AppSectionUnavailable unavailable:
+                <EmptyState Icon="@AppsRoutes.SectionIcon(unavailable.Section)"
+                            Flush="true"
+                            Title="@unavailable.Title"
+                            Message="@unavailable.Message">
+                    <a class="ts-btn ts-btn-secondary btn btn-secondary" href="@Model.Url(AppSection.Overview)" data-on:click="@DashboardNav.Page">Back to overview</a>
+                </EmptyState>
+                break;
+            case AppNoBody:
+                break;
+        }
+    }
+</ConsolePage>
+
+@code {
+    [Parameter, EditorRequired]
+    public AppShellModel Model { get; set; } = default!;
+}

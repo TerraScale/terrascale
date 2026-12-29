@@ -28,6 +28,8 @@ public sealed record AdminTabModel(string ProjectId, string OwnerId, string Sele
     public const string Action = "gates/change";
     public const string FindOwnerAction = "owners/find";
     public const string ProjectPlanAction = "project-plans/change";
+    public const string SuspendAppAction = "apps/suspend";
+    public const string ResumeAppAction = "apps/resume";
     public const string OverrideForm = "feature-override";
     public const int AuditCount = 8;
     public const int FullAuditCount = 100;
@@ -41,6 +43,10 @@ public sealed record AdminTabModel(string ProjectId, string OwnerId, string Sele
     public IReadOnlyList<AdminProjectPlanRow> ProjectRows { get; init; } = [];
 
     public DashboardError? ProjectRowsError { get; init; }
+
+    public IReadOnlyList<AdminAppSuspension> Suspensions { get; init; } = [];
+
+    public DashboardError? SuspensionsError { get; init; }
 
     public IReadOnlyList<ProjectPlanChoice> PlanChoices { get; init; } = ProjectPlanChoices.From([]);
 
@@ -99,9 +105,15 @@ public sealed record AdminTabModel(string ProjectId, string OwnerId, string Sele
 
     public string ProjectPlanFilter { get; } = DashboardBusy.Signal("admin-project-plan-filter", ProjectId);
 
+    public string SuspensionsFilter { get; } = DashboardBusy.Signal("admin-app-suspensions-filter", ProjectId);
+
     public string ChangeUrl => ConsoleActions.Url(Tab, Action, null, (GateQuery, SelectedKey), (OwnerQuery, LookupOwner));
 
     public string ProjectPlanChangeUrl => ConsoleActions.Url(Tab, ProjectPlanAction, null, (GateQuery, SelectedKey), (OwnerQuery, LookupOwner));
+
+    public string SuspendAppUrl => ConsoleActions.Url(Tab, SuspendAppAction, null, (GateQuery, SelectedKey), (OwnerQuery, LookupOwner));
+
+    public string ResumeAppUrl => ConsoleActions.Url(Tab, ResumeAppAction, null, (GateQuery, SelectedKey), (OwnerQuery, LookupOwner));
 
     public string AuditUrl => WorkspaceExpressions.WithQuery(DashboardTabs.PageUrl(Tab, null), (AuditQuery, "1"), (OwnerQuery, LookupOwner));
 

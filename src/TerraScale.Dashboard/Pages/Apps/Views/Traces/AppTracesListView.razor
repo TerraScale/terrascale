@@ -1,0 +1,204 @@
+<section class="stack" id="app-traces-section" aria-label="Traces" data-range="@Model.Filters.Range">
+    <div class="ts-obs-toolbar">
+        <div class="ts-obs-filters">
+            <RangeSegmentedControl AriaLabel="Time range">
+                @foreach (var range in AppTracesRoutes.Ranges)
+                {
+                    var active = string.Equals(range, Model.Filters.Range, StringComparison.Ordinal);
+                    <a class="@(active ? "ts-segmented-item is-active" : "ts-segmented-item")"
+                       aria-current="@(active ? "page" : null)"
+                       href="@Model.ListUrl(range: range)"
+                       data-on:click="@DashboardNav.Page">@range</a>
+                }
+            </RangeSegmentedControl>
+            <RangeSegmentedControl AriaLabel="Sort traces">
+                @foreach (var sort in AppTracesRoutes.Sorts)
+                {
+                    var active = string.Equals(sort, Model.Filters.Sort, StringComparison.Ordinal);
+                    <a class="@(active ? "ts-segmented-item is-active" : "ts-segmented-item")"
+                       aria-current="@(active ? "page" : null)"
+                       href="@Model.ListUrl(sort: sort)"
+                       data-on:click="@DashboardNav.Page">@AppTracesRoutes.SortLabel(sort)</a>
+                }
+            </RangeSegmentedControl>
+        </div>
+        <div class="ts-obs-filters">
+            <a class="ts-btn ts-btn-secondary ts-btn-sm btn btn-secondary btn-sm" href="@Model.RetryUrl" data-on:click="@DashboardNav.Page">
+                @UiIcons.Svg("RefreshCw", 14) <span>Refresh</span>
+            </a>
+        </div>
+    </div>
+
+    <p class="muted ts-obs-sr-text" style="margin: 0">
+        Traces are kept for 7 days on all errors, all requests slower than 1 s, and a 1% sample of other requests. Arguments, bodies, headers, cookies, and query strings are never stored.
+    </p>
+
+    <form method="get" action="/app/apps" class="ts-obs-search-form" role="search" aria-label="Filter traces">
+        <input type="hidden" name="projectId" value="@Model.ProjectId" />
+        <input type="hidden" name="app" value="@Model.AppName" />
+        <AppTenantPicker Filter="@Model.Filters.Tenant" />
+        <input type="hidden" name="section" value="@AppTracesRoutes.SectionKey" />
+        <input type="hidden" name="range" value="@Model.Filters.Range" />
+        <input type="hidden" name="sort" value="@Model.Filters.Sort" />
+        <input type="text"
+               name="route"
+               value="@Model.Filters.Route"
+               class="ts-input input mono ts-obs-search-input"
+               placeholder="Route path or prefix (e.g. /api/orders*)"
+               aria-label="Filter by route" />
+        <select name="status" class="ts-input input ts-obs-select" aria-label="Filter by status">
+            <option value="" selected="@(Model.Filters.Status is null)">All statuses</option>
+            @foreach (var status in AppTracesRoutes.StatusFilters)
+            {
+                <option value="@status" selected="@(string.Equals(status, Model.Filters.Status, StringComparison.Ordinal))">@AppTracesRoutes.StatusFilterLabel(status)</option>
+            }
+        </select>
+        <input type="number"
+               name="minDurationMs"
+               value="@Model.Filters.MinDurationMs"
+               min="0"
+               max="3600000"
+               class="ts-input input ts-obs-select"
+               placeholder="Min ms"
+               aria-label="Minimum duration in milliseconds" />
+        <input type="number"
+               name="maxDurationMs"
+               value="@Model.Filters.MaxDurationMs"
+               min="0"
+               max="3600000"
+               class="ts-input input ts-obs-select"
+               placeholder="Max ms"
+               aria-label="Maximum duration in milliseconds" />
+        <button type="submit" class="ts-btn ts-btn-secondary ts-btn-sm btn btn-secondary btn-sm">Apply</button>
+        @if (Model.Filters.HasActiveFilter)
+        {
+            <a class="ts-btn ts-btn-ghost ts-btn-sm btn btn-ghost btn-sm"
+               href="@Model.ListUrl(clearOptional: true)"
+               data-on:click="@DashboardNav.Page">Clear</a>
+        }
+    </form>
+
+    @if (Model.Error is { } error)
+    {
+        <ErrorBanner Error="@error" RetryUrl="@Model.RetryUrl" />
+    }
+    else if (Model.Response is null)
+    {
+        <EmptyState Icon="Activity"
+                    Flush="true"
+                    Title="Traces unavailable"
+                    Message="Could not load traces right now. Retry to query the servers again.">
+            <a class="ts-btn ts-btn-primary ts-btn-sm btn btn-primary btn-sm" href="@Model.RetryUrl" data-on:click="@DashboardNav.Page">Retry</a>
+        </EmptyState>
+    }
+    else
+    {
+        var response = Model.Response;
+
+        @if (Model.HasMissingServers)
+        {
+            <ErrorBanner Tone="@DashboardTones.Warn"
+                         Id="app-traces-coverage-warning"
+                         Title="Partial data — some servers did not answer">
+                <ul class="stack-xs" style="margin: 4px 0 0; padding-left: 18px">
+                    @foreach (var missing in response.Coverage.Missing)
+                    {
+                        <li>
+                            <span class="mono">@missing.Node</span>
+                            <span class="muted">(@missing.Region.ToUpperInvariant())</span>
+                            — @missing.Reason
+                        </li>
+                    }
+                </ul>
+            </ErrorBanner>
+        }
+
+        @if (response.Items.Count == 0)
+        {
+            <EmptyState Icon="Activity"
+                        Flush="true"
+                        Title="@(Model.Filters.HasActiveFilter ? "No matching traces" : "No traces kept in this range")"
+                        Message="@(Model.Filters.HasActiveFilter ? "Try clearing a filter or widening the time range up to 7 days." : "Traces appear when requests fail, run slower than 1 s, or are selected in the 1% sample.")">
+                @if (Model.Filters.HasActiveFilter)
+                {
+                    <a class="ts-btn ts-btn-secondary btn btn-secondary"
+                       href="@AppTracesRoutes.ListUrl(Model.ProjectId, Model.AppName, range: "7d")"
+                       data-on:click="@DashboardNav.Page">Show last 7 days</a>
+                }
+            </EmptyState>
+        }
+        else
+        {
+            <div class="table-wrap ts-table-wrap ts-table-wrap-flush ts-table-cards" role="region" tabindex="0" aria-label="Recorded traces">
+                <table class="table ts-table ts-table-compact">
+                    <caption class="sr-only">Slow, failed, and sampled traces for @Model.AppName</caption>
+                    <thead>
+                        <tr>
+                            <th scope="col">Request</th>
+                            <th scope="col">Status</th>
+                            <th scope="col">Reason</th>
+                            <th scope="col" class="ts-grid-cell-num">Duration</th>
+                            <th scope="col" class="ts-grid-cell-num">Spans</th>
+                            <th scope="col">Time</th>
+                            <th scope="col">Release / server</th>
+                        </tr>
+                    </thead>
+                    <tbody>
+                        @foreach (var item in response.Items)
+                        {
+                            var detailUrl = Model.TraceUrl(item.TraceId);
+                            var label = item.Route is { Length: > 0 } route
+                                ? $"{item.Method ?? item.Trigger} {route}"
+                                : item.Trigger;
+                            <tr>
+                                <td data-label="Request">
+                                    <div class="ts-obs-issue-cell">
+                                        <a class="ts-obs-issue-title mono" href="@detailUrl" data-on:click="@DashboardNav.Page">@label</a>
+                                        <div class="ts-obs-issue-meta">
+                                            <span class="mono">@item.TraceId[..Math.Min(item.TraceId.Length, 12)]</span>
+                                            @if (item.ParentSpanId is { Length: > 0 })
+                                            {
+                                                <Badge Tone="@DashboardTones.Info" Text="Nested call" />
+                                            }
+                                            @if (item.ErrorCode is { Length: > 0 } errCode)
+                                            {
+                                                <span class="mono">@errCode</span>
+                                            }
+                                        </div>
+                                    </div>
+                                </td>
+                                <td class="ts-nowrap" data-label="Status">
+                                    <StatusPill Label="@(item.Status is { } st ? st.ToString(CultureInfo.InvariantCulture) : (item.ErrorCode is { Length: > 0 } ? "Error" : "OK"))"
+                                                Tone="@AppTracesRoutes.StatusTone(item.Status, item.ErrorCode)" />
+                                </td>
+                                <td class="ts-nowrap" data-label="Reason">
+                                    <Badge Tone="@AppTracesRoutes.SampleReasonTone(item.SampleReason)" Text="@AppTracesRoutes.SampleReasonLabel(item.SampleReason)" />
+                                </td>
+                                <td class="ts-grid-cell-num mono tabular-nums ts-nowrap" data-label="Duration">@AppFormat.Duration(item.DurationMs)</td>
+                                <td class="ts-grid-cell-num mono tabular-nums ts-nowrap" data-label="Spans">
+                                    <span>@DashboardFormat.Count(item.SpanCount)</span>
+                                    @if (item.DroppedSpans > 0)
+                                    {
+                                        <div class="muted ts-obs-sr-text">@DashboardFormat.Count(item.DroppedSpans) dropped</div>
+                                    }
+                                </td>
+                                <td class="mono tabular-nums ts-nowrap" data-label="Time">
+                                    <time datetime="@item.StartedAt.ToString("O")" title="@AppTracesRoutes.ExactTime(item.StartedAt)">@AppFormat.RelativeTime(item.StartedAt, Model.Now)</time>
+                                </td>
+                                <td class="ts-nowrap" data-label="Release">
+                                    <div class="mono">@AppFormat.ShortVersion(item.Version)</div>
+                                    <div class="muted ts-obs-sr-text mono">@item.Node (@item.Region.ToUpperInvariant())</div>
+                                </td>
+                            </tr>
+                        }
+                    </tbody>
+                </table>
+            </div>
+        }
+    }
+</section>
+
+@code {
+    [Parameter, EditorRequired]
+    public AppTracesListModel Model { get; set; } = default!;
+}

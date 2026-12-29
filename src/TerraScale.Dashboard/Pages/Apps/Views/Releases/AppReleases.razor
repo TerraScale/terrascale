@@ -1,0 +1,515 @@
+@using TerraScale.Dashboard.Pages.Apps.Models
+@using TerraScale.Dashboard.Pages.Apps.Views
+
+<div class="ts-stack" id="app-releases">
+    @if (Model.App.NeedsRedeploy)
+    {
+        <AppLegacyNotice Id="app-releases-legacy-notice" AppName="@Model.App.Name" />
+    }
+
+    <section class="ts-flat-section" id="app-rollout-section" aria-labelledby="app-rollout-title">
+        <header class="ts-flat-head">
+            <div class="ts-row" style="gap: 10px; flex-wrap: wrap">
+                <h2 class="ts-flat-title" id="app-rollout-title">Gradual rollout</h2>
+                @if (Model.Rollout is { } activeRollout)
+                {
+                    <StatusPill Label="@($"{activeRollout.Percentage}% on candidate")" Tone="@DashboardTones.Info" />
+                }
+                else
+                {
+                    <StatusPill Label="No active rollout" Tone="@DashboardTones.Muted" ShowDot="false" />
+                }
+            </div>
+        </header>
+
+        @if (Model.RolloutError is { } rolloutError)
+        {
+            <ErrorBanner Error="@rolloutError" RetryUrl="@Model.PageUrl" />
+        }
+        else if (Model.Rollout is { } rollout)
+        {
+            var baseTotals = Model.BaselineMetrics?.Totals;
+            var candTotals = Model.CandidateMetrics?.Totals;
+            var updateBusy = DashboardBusy.Signal(AppsRoutes.Tab, Model.ProjectId, Model.App.Name, "rollout-update");
+            var finishBusy = DashboardBusy.Signal(AppsRoutes.Tab, Model.ProjectId, Model.App.Name, "rollout-finish");
+            var abortBusy = DashboardBusy.Signal(AppsRoutes.Tab, Model.ProjectId, Model.App.Name, "rollout-abort");
+
+            <div class="ts-stack-sm">
+                <div class="ts-row-between" style="flex-wrap: wrap; gap: 8px">
+                    <span class="ts-row" style="gap: 8px; flex-wrap: wrap">
+                        <span style="display: inline-block; width: 10px; height: 10px; border-radius: 2px; background: var(--ts-accent)" aria-hidden="true"></span>
+                        <span class="muted">Candidate (filled)</span>
+                        <CopyPill Value="@rollout.CandidateVersion" Display="@rollout.CandidateShortVersion" Label="candidate version" />
+                        <strong class="mono tabular-nums">@rollout.Percentage%</strong>
+                    </span>
+                    <span class="ts-row" style="gap: 8px; flex-wrap: wrap">
+                        <span style="display: inline-block; width: 10px; height: 10px; border-radius: 2px; background: var(--ts-surface-raised); border: 1px solid var(--ts-line)" aria-hidden="true"></span>
+                        <span class="muted">Baseline</span>
+                        <CopyPill Value="@rollout.BaselineVersion" Display="@AppFormat.ShortVersion(rollout.BaselineVersion)" Label="baseline version" />
+                        <strong class="mono tabular-nums">@(100 - rollout.Percentage)%</strong>
+                    </span>
+                </div>
+                <div class="ts-breakdown-bar" role="progressbar" aria-label="Candidate traffic percentage" aria-valuemin="0" aria-valuemax="100" aria-valuenow="@rollout.Percentage">
+                    <span style="@($"width: {rollout.Percentage}%; background: var(--ts-accent)")"></span>
+                </div>
+                <p class="ts-hint" title="@AppFormat.ExactTime(rollout.StartedAt)">
+                    Started <time datetime="@rollout.StartedAt.ToUniversalTime().ToString("O", CultureInfo.InvariantCulture)">@AppFormat.RelativeTime(rollout.StartedAt, Model.Now)</time>
+                    · Updated <time datetime="@rollout.UpdatedAt.ToUniversalTime().ToString("O", CultureInfo.InvariantCulture)" title="@AppFormat.ExactTime(rollout.UpdatedAt)">@AppFormat.RelativeTime(rollout.UpdatedAt, Model.Now)</time>
+                </p>
+
+                <div class="table-wrap ts-table-wrap ts-table-wrap-flush ts-table-cards" role="region" tabindex="0" aria-label="Live error comparison">
+                    <table class="table ts-table ts-table-compact">
+                        <caption class="sr-only">Live error comparison for the last hour</caption>
+                        <thead>
+                            <tr>
+                                <th scope="col">Track</th>
+                                <th scope="col">Version</th>
+                                <th scope="col" class="ts-num">Requests, 1 h</th>
+                                <th scope="col" class="ts-num">Errors, 1 h</th>
+                                <th scope="col" class="ts-num">Error rate</th>
+                                <th scope="col" class="ts-num">p95 latency</th>
+                            </tr>
+                        </thead>
+                        <tbody>
+                            <tr>
+                                <td data-label="Track">Baseline</td>
+                                <td data-label="Version" class="mono">@AppFormat.ShortVersion(rollout.BaselineVersion)</td>
+                                <td data-label="Requests, 1 h" class="ts-num mono tabular-nums">@(baseTotals is not null ? DashboardFormat.Count(baseTotals.Requests) : "—")</td>
+                                <td data-label="Errors, 1 h" class="ts-num mono tabular-nums">@(baseTotals is not null ? DashboardFormat.Count(baseTotals.Errors) : "—")</td>
+                                <td data-label="Error rate" class="ts-num mono tabular-nums">@(baseTotals is not null ? AppFormat.ErrorRate(baseTotals.ErrorRate) : "—")</td>
+                                <td data-label="p95 latency" class="ts-num mono tabular-nums">@(baseTotals is not null ? AppFormat.Duration(baseTotals.DurationMs.P95) : "—")</td>
+                            </tr>
+                            <tr>
+                                <td data-label="Track">Candidate</td>
+                                <td data-label="Version" class="mono">@rollout.CandidateShortVersion</td>
+                                <td data-label="Requests, 1 h" class="ts-num mono tabular-nums">@(candTotals is not null ? DashboardFormat.Count(candTotals.Requests) : "—")</td>
+                                <td data-label="Errors, 1 h" class="ts-num mono tabular-nums" style="@(candTotals is { Errors: > 0 } ? "color: var(--ts-danger)" : null)">@(candTotals is not null ? DashboardFormat.Count(candTotals.Errors) : "—")</td>
+                                <td data-label="Error rate" class="ts-num mono tabular-nums">
+                                    @if (candTotals is not null)
+                                    {
+                                        <span>@AppFormat.ErrorRate(candTotals.ErrorRate)</span>
+                                        @if (baseTotals is not null)
+                                        {
+                                            var higher = candTotals.ErrorRate > baseTotals.ErrorRate + 0.005;
+                                            <span class="muted" style="@(higher ? "color: var(--ts-warn)" : null)"> (@AppFormat.ErrorRateDelta(candTotals.ErrorRate, baseTotals.ErrorRate))</span>
+                                        }
+                                    }
+                                    else
+                                    {
+                                        <span>—</span>
+                                    }
+                                </td>
+                                <td data-label="p95 latency" class="ts-num mono tabular-nums">@(candTotals is not null ? AppFormat.Duration(candTotals.DurationMs.P95) : "—")</td>
+                            </tr>
+                        </tbody>
+                    </table>
+                </div>
+
+                @if (Model.CanManage)
+                {
+                    <div class="ts-row" style="gap: 12px; flex-wrap: wrap; align-items: flex-end">
+                        <form method="post" action="@Model.RolloutUpdateUrl" class="ts-row" style="gap: 8px; align-items: flex-end" data-indicator="@updateBusy" data-on:submit__prevent="@ConsoleActions.Submit(Model.RolloutUpdateUrl)">
+                            <input type="hidden" name="app" value="@Model.App.Name" />
+                            <input type="hidden" name="section" value="releases" />
+                            <input type="hidden" name="candidateVersion" value="@rollout.CandidateVersion" />
+                            <FormField Label="Candidate traffic (%)" For="rollout-pct-input">
+                                <input class="ts-input input mono tabular-nums" id="rollout-pct-input" name="percentage" type="number" min="1" max="99" step="1" value="@rollout.Percentage" required style="width: 6.5rem" />
+                            </FormField>
+                            <SubmitButton Busy="@updateBusy" Class="ts-btn ts-btn-secondary ts-btn-sm btn btn-secondary btn-sm">Update share</SubmitButton>
+                        </form>
+                        <form method="post" action="@Model.RolloutFinishUrl" data-indicator="@finishBusy" data-on:submit__prevent="@Model.ConfirmFinishRollout(rollout)">
+                            <input type="hidden" name="app" value="@Model.App.Name" />
+                            <input type="hidden" name="section" value="releases" />
+                            <input type="hidden" name="candidateVersion" value="@rollout.CandidateVersion" />
+                            <SubmitButton Busy="@finishBusy" Class="ts-btn ts-btn-primary ts-btn-sm btn btn-primary btn-sm">Finish rollout (100%)</SubmitButton>
+                        </form>
+                        <form method="post" action="@Model.RolloutAbortUrl" data-indicator="@abortBusy" data-on:submit__prevent="@Model.ConfirmAbortRollout(rollout)">
+                            <input type="hidden" name="app" value="@Model.App.Name" />
+                            <input type="hidden" name="section" value="releases" />
+                            <input type="hidden" name="candidateVersion" value="@rollout.CandidateVersion" />
+                            <SubmitButton Busy="@abortBusy" Class="ts-btn ts-btn-secondary ts-btn-sm btn btn-secondary btn-sm">Abort rollout</SubmitButton>
+                        </form>
+                    </div>
+                }
+                else
+                {
+                    <p class="ts-hint">Only project owners and admins can adjust, finish or abort a rollout.</p>
+                }
+            </div>
+        }
+        else if (Model.NonActiveReleases.Count == 0)
+        {
+            <EmptyState Flush="true"
+                        Compact="true"
+                        Icon="Activity"
+                        Title="No active rollout"
+                        Message="Deploy a second release with ts app deploy to shift traffic gradually and compare live errors." />
+        }
+        else if (!Model.CanManage)
+        {
+            <EmptyState Flush="true"
+                        Compact="true"
+                        Icon="Activity"
+                        Title="No active rollout"
+                        Message="All traffic is on the active release. Project owners and admins can start a gradual rollout." />
+        }
+        else
+        {
+            var startBusy = DashboardBusy.Signal(AppsRoutes.Tab, Model.ProjectId, Model.App.Name, "rollout-start");
+            <form method="post" action="@Model.RolloutStartUrl" class="ts-row" style="gap: 12px; flex-wrap: wrap; align-items: flex-end" data-indicator="@startBusy" data-on:submit__prevent="@ConsoleActions.Submit(Model.RolloutStartUrl)">
+                <input type="hidden" name="app" value="@Model.App.Name" />
+                <input type="hidden" name="section" value="releases" />
+                <input type="hidden" name="expectedVersion" value="@Model.App.Version" />
+                <FormField Label="Candidate release" For="rollout-version-select">
+                    <select class="ts-select select mono" id="rollout-version-select" name="version" required>
+                        @foreach (var rel in Model.NonActiveReleases)
+                        {
+                            <option value="@rel.Version">@AppFormat.ShortVersion(rel.Version) (@AppFormat.RelativeTime(rel.CreatedAt, Model.Now))</option>
+                        }
+                    </select>
+                </FormField>
+                <FormField Label="Initial share (%)" For="rollout-start-pct">
+                    <input class="ts-input input mono tabular-nums" id="rollout-start-pct" name="percentage" type="number" min="1" max="99" step="1" value="10" required style="width: 6.5rem" />
+                </FormField>
+                <SubmitButton Busy="@startBusy" Class="ts-btn ts-btn-primary ts-btn-sm btn btn-primary btn-sm">Start gradual rollout</SubmitButton>
+            </form>
+        }
+    </section>
+
+    <section class="ts-flat-section" id="app-releases-history" aria-labelledby="app-releases-history-title">
+        <header class="ts-flat-head">
+            <h2 class="ts-flat-title" id="app-releases-history-title">Release history</h2>
+            <CountBadge Count="@CollectionCounts.Of(Model.App.Releases.Count)" Noun="@ReleaseNoun" />
+        </header>
+        <DataTable TItem="HostedReleaseInfo"
+                   Items="@Model.App.Releases"
+                   Id="app-releases-table"
+                   Flush="true"
+                   Compact="true"
+                   Caption="@($"Release history for {Model.App.Name}")"
+                   EmptyTitle="No releases yet"
+                   EmptyMessage="Run ts app deploy from your app folder to create the first release."
+                   EmptyIcon="Layers">
+            <Header>
+                <tr>
+                    <th scope="col">Version</th>
+                    <th scope="col">Created</th>
+                    <th scope="col" class="ts-num">Size</th>
+                    <th scope="col">Database</th>
+                    <th scope="col">State</th>
+                    <th scope="col" class="ts-num">Action</th>
+                </tr>
+            </Header>
+            <Row Context="release">
+                @{
+                    var isActive = string.Equals(release.Version, Model.App.Version, StringComparison.Ordinal);
+                    var isCandidate = Model.Rollout is { } r && string.Equals(release.Version, r.CandidateVersion, StringComparison.Ordinal);
+                    var isPinned = Model.Pins.Any(p => string.Equals(p.Version, release.Version, StringComparison.Ordinal));
+                    var totalBytes = AppFormat.ReleaseSize(release);
+                    var dbSummary = AppFormat.ReleaseDatabaseSummary(release.Manifest);
+                    var isNewer = Model.IsNewerThanActive(release);
+                }
+                <tr class="@(isActive ? "selectable active" : null)" id="@($"release-row-{AppFormat.ShortVersion(release.Version)}")">
+                    <td data-label="Version" class="ts-nowrap">
+                        <CopyPill Value="@release.Version" Display="@AppFormat.ShortVersion(release.Version)" Label="full version" />
+                    </td>
+                    <td data-label="Created" class="muted ts-nowrap tabular-nums" title="@AppFormat.ExactTime(release.CreatedAt)">
+                        <time datetime="@release.CreatedAt.ToUniversalTime().ToString("O", CultureInfo.InvariantCulture)">@AppFormat.RelativeTime(release.CreatedAt, Model.Now)</time>
+                    </td>
+                    <td data-label="Size" class="ts-num mono ts-nowrap tabular-nums" title="@($"Module: {DashboardFormat.Bytes(release.ModuleBytes)}, Assets: {DashboardFormat.Bytes(release.AssetBytes)} ({DashboardFormat.Count(release.AssetCount)} files)")">
+                        @DashboardFormat.Bytes(totalBytes)
+                    </td>
+                    <td data-label="Database" class="mono muted">@(dbSummary ?? "None")</td>
+                    <td data-label="State" class="ts-nowrap">
+                        <div class="ts-row" style="gap: 6px; flex-wrap: wrap">
+                            @if (isActive)
+                            {
+                                <StatusPill Label="Active" Tone="@DashboardTones.Ok" />
+                            }
+                            else if (isCandidate)
+                            {
+                                <StatusPill Label="@($"Rollout {Model.Rollout!.Percentage}%")" Tone="@DashboardTones.Info" />
+                            }
+                            else if (release.NeedsRedeploy)
+                            {
+                                <StatusPill Label="Needs redeploy" Tone="@DashboardTones.Warn" />
+                            }
+                            else
+                            {
+                                <StatusPill Label="Previous" Tone="@DashboardTones.Muted" ShowDot="false" />
+                            }
+                            @if (isPinned)
+                            {
+                                <Badge Text="Pinned" Tone="@DashboardTones.Info" />
+                            }
+                        </div>
+                    </td>
+                    <td data-label="Action" class="ts-num ts-nowrap">
+                        @if (isActive)
+                        {
+                            <span class="muted">Running</span>
+                        }
+                        else if (isCandidate && Model.CanManage)
+                        {
+                            var activeRollout = Model.Rollout!;
+                            var finishRowBusy = DashboardBusy.Signal(AppsRoutes.Tab, Model.ProjectId, Model.App.Name, "rollout-finish-row");
+                            var abortRowBusy = DashboardBusy.Signal(AppsRoutes.Tab, Model.ProjectId, Model.App.Name, "rollout-abort-row");
+                            <div class="ts-row" style="gap: 6px; justify-content: flex-end; flex-wrap: wrap">
+                                <form method="post" action="@Model.RolloutFinishUrl" data-indicator="@finishRowBusy" data-on:submit__prevent="@Model.ConfirmFinishRollout(activeRollout)">
+                                    <input type="hidden" name="app" value="@Model.App.Name" />
+                                    <input type="hidden" name="section" value="releases" />
+                                    <input type="hidden" name="candidateVersion" value="@activeRollout.CandidateVersion" />
+                                    <SubmitButton Busy="@finishRowBusy" Class="ts-btn ts-btn-primary ts-btn-sm btn btn-primary btn-sm">Finish</SubmitButton>
+                                </form>
+                                <form method="post" action="@Model.RolloutAbortUrl" data-indicator="@abortRowBusy" data-on:submit__prevent="@Model.ConfirmAbortRollout(activeRollout)">
+                                    <input type="hidden" name="app" value="@Model.App.Name" />
+                                    <input type="hidden" name="section" value="releases" />
+                                    <input type="hidden" name="candidateVersion" value="@activeRollout.CandidateVersion" />
+                                    <SubmitButton Busy="@abortRowBusy" Class="ts-btn ts-btn-secondary ts-btn-sm btn btn-secondary btn-sm">Abort</SubmitButton>
+                                </form>
+                            </div>
+                        }
+                        else if (Model.Rollout is not null)
+                        {
+                            <span class="muted">Finish or abort rollout</span>
+                        }
+                        else if (Model.CanManage)
+                        {
+                            var busy = DashboardBusy.Signal(AppsRoutes.Tab, Model.ProjectId, Model.App.Name, release.Version);
+                            <form method="post" action="@Model.RollbackUrl" data-indicator="@busy" data-on:submit__prevent="@Model.ConfirmActivate(release)">
+                                <input type="hidden" name="app" value="@Model.App.Name" />
+                                <input type="hidden" name="section" value="releases" />
+                                <input type="hidden" name="version" value="@release.Version" />
+                                <input type="hidden" name="expectedVersion" value="@Model.App.Version" />
+                                <SubmitButton Busy="@busy" Class="ts-btn ts-btn-secondary ts-btn-sm btn btn-secondary btn-sm" AriaLabel="@($"{(isNewer ? "Activate" : "Roll back")} {Model.App.Name} to {AppFormat.ShortVersion(release.Version)}")">
+                                    @(isNewer ? "Activate" : "Roll back")
+                                </SubmitButton>
+                            </form>
+                        }
+                        else
+                        {
+                            <span class="muted">Admin required</span>
+                        }
+                    </td>
+                </tr>
+            </Row>
+        </DataTable>
+    </section>
+
+    <section class="ts-flat-section" id="app-previews-section" aria-labelledby="app-previews-title">
+        <header class="ts-flat-head">
+            <h2 class="ts-flat-title" id="app-previews-title">Previews</h2>
+            <CountBadge Count="@CollectionCounts.Of(Model.Previews.Count)" Noun="@PreviewNoun" />
+        </header>
+
+        <div class="ts-callout ts-callout-warn" role="note" id="app-previews-live-warning" style="flex-wrap: wrap; gap: 10px">
+            <span class="ts-callout-icon" aria-hidden="true">@UiIcons.Svg("AlertTriangle", 18)</span>
+            <div class="ts-callout-body" style="min-width: 14rem; flex: 1">
+                <span class="ts-callout-message">Previews use your live databases and buckets unless you pass database or bucket overrides when creating them (<code class="mono">ts app preview --db BIND=NAME</code>).</span>
+            </div>
+        </div>
+
+        @if (Model.PreviewsError is { } previewsError)
+        {
+            <ErrorBanner Error="@previewsError" RetryUrl="@Model.PageUrl" />
+        }
+        else
+        {
+            <DataTable TItem="HostedPreviewInfo"
+                       Items="@Model.Previews"
+                       Id="app-previews-table"
+                       Flush="true"
+                       Compact="true"
+                       Caption="@($"Previews for {Model.App.Name}")"
+                       EmptyTitle="No active previews"
+                       EmptyMessage="Run ts app preview from your app folder to test a change on a temporary address."
+                       EmptyIcon="Globe">
+                <Header>
+                    <tr>
+                        <th scope="col">Version</th>
+                        <th scope="col">Address</th>
+                        <th scope="col">Expires</th>
+                        <th scope="col">Data</th>
+                        <th scope="col" class="ts-num">Actions</th>
+                    </tr>
+                </Header>
+                <Row Context="preview">
+                    <tr id="@($"preview-row-{preview.ShortVersion}")">
+                        <td data-label="Version" class="ts-nowrap">
+                            <CopyPill Value="@preview.Version" Display="@preview.ShortVersion" Label="preview version" />
+                        </td>
+                        <td data-label="Address">
+                            @if (AppFormat.SafeHttpUrl(preview.Url) is { } safePreviewUrl)
+                            {
+                                <a class="mono" style="white-space: normal; overflow-wrap: anywhere" href="@safePreviewUrl" target="_blank" rel="noopener noreferrer">@AppFormat.DisplayHost(preview.Url)</a>
+                            }
+                            else
+                            {
+                                <span class="mono muted">@AppFormat.DisplayHost(preview.Url)</span>
+                            }
+                        </td>
+                        <td data-label="Expires" class="muted ts-nowrap tabular-nums" title="@AppFormat.ExactTime(preview.ExpiresAt)">
+                            <time datetime="@preview.ExpiresAt.ToUniversalTime().ToString("O", CultureInfo.InvariantCulture)">@AppFormat.RelativeTime(preview.ExpiresAt, Model.Now)</time>
+                        </td>
+                        <td data-label="Data" class="ts-nowrap">
+                            @if (preview.SharesLiveDatabases || preview.SharesLiveBuckets)
+                            {
+                                <StatusPill Label="Uses live data" Tone="@DashboardTones.Warn" />
+                            }
+                            else
+                            {
+                                <StatusPill Label="Overridden" Tone="@DashboardTones.Ok" />
+                            }
+                        </td>
+                        <td data-label="Actions" class="ts-num ts-nowrap">
+                            @if (Model.CanManage)
+                            {
+                                var promoteBusy = DashboardBusy.Signal(AppsRoutes.Tab, Model.ProjectId, Model.App.Name, "promote", preview.ShortVersion);
+                                var deleteBusy = DashboardBusy.Signal(AppsRoutes.Tab, Model.ProjectId, Model.App.Name, "delete-preview", preview.ShortVersion);
+                                <div class="ts-row" style="gap: 6px; justify-content: flex-end">
+                                    <form method="post" action="@Model.PreviewPromoteUrl" data-indicator="@promoteBusy" data-on:submit__prevent="@Model.ConfirmPromotePreview(preview)">
+                                        <input type="hidden" name="app" value="@Model.App.Name" />
+                                        <input type="hidden" name="section" value="releases" />
+                                        <input type="hidden" name="version" value="@preview.Version" />
+                                        <input type="hidden" name="expectedVersion" value="@Model.App.Version" />
+                                        <SubmitButton Busy="@promoteBusy" Class="ts-btn ts-btn-primary ts-btn-sm btn btn-primary btn-sm">Promote</SubmitButton>
+                                    </form>
+                                    <form method="post" action="@Model.PreviewDeleteUrl" data-indicator="@deleteBusy" data-on:submit__prevent="@Model.ConfirmDeletePreview(preview)">
+                                        <input type="hidden" name="app" value="@Model.App.Name" />
+                                        <input type="hidden" name="section" value="releases" />
+                                        <input type="hidden" name="version" value="@preview.Version" />
+                                        <SubmitButton Busy="@deleteBusy" Class="ts-btn ts-btn-ghost ts-btn-sm btn btn-ghost btn-sm">Delete</SubmitButton>
+                                    </form>
+                                </div>
+                            }
+                            else
+                            {
+                                <span class="muted">Admin required</span>
+                            }
+                        </td>
+                    </tr>
+                </Row>
+            </DataTable>
+        }
+    </section>
+
+    <section class="ts-flat-section" id="app-pins-section" aria-labelledby="app-pins-title">
+        <header class="ts-flat-head">
+            <h2 class="ts-flat-title" id="app-pins-title">Tenant pins</h2>
+            <CountBadge Count="@CollectionCounts.Of(Model.Pins.Count)" Noun="@PinNoun" />
+        </header>
+        <p class="ts-hint">Pin a tenant to a specific release while others follow the active version or gradual rollout. Removing a pin releases that tenant back to everyone.</p>
+
+        @if (Model.PinsError is { } pinsError)
+        {
+            <ErrorBanner Error="@pinsError" RetryUrl="@Model.PageUrl" />
+        }
+
+        @if (Model.CanManage && Model.App.Releases.Count > 0)
+        {
+            var pinBusy = DashboardBusy.Signal(AppsRoutes.Tab, Model.ProjectId, Model.App.Name, "pin-set");
+            <form method="post" action="@Model.PinSetUrl" class="ts-row" style="gap: 12px; flex-wrap: wrap; align-items: flex-end" data-indicator="@pinBusy" data-on:submit__prevent="@ConsoleActions.Submit(Model.PinSetUrl)">
+                <input type="hidden" name="app" value="@Model.App.Name" />
+                <input type="hidden" name="section" value="releases" />
+                <FormField Label="Tenant ID" For="pin-tenant-input">
+                    <input class="ts-input input mono"
+                           id="pin-tenant-input"
+                           name="tenantId"
+                           value="@Model.PinLookupTenantId"
+                           list="@(Model.AvailableTenants.Count > 0 ? "pin-tenant-options" : null)"
+                           placeholder="Select or paste a tenant ID"
+                           required
+                           autocomplete="off"
+                           spellcheck="false"
+                           style="min-width: 17rem" />
+                    @if (Model.AvailableTenants.Count > 0)
+                    {
+                        <datalist id="pin-tenant-options">
+                            @foreach (var tenant in Model.AvailableTenants)
+                            {
+                                <option value="@tenant.Id">@tenant.DisplayName (@tenant.ExternalId)</option>
+                            }
+                        </datalist>
+                    }
+                </FormField>
+                <FormField Label="Release version" For="pin-version-select">
+                    <select class="ts-select select mono" id="pin-version-select" name="version" required>
+                        @foreach (var rel in Model.App.Releases)
+                        {
+                            <option value="@rel.Version">@AppFormat.ShortVersion(rel.Version) (@AppFormat.RelativeTime(rel.CreatedAt, Model.Now))</option>
+                        }
+                    </select>
+                </FormField>
+                <SubmitButton Busy="@pinBusy" Class="ts-btn ts-btn-secondary ts-btn-sm btn btn-secondary btn-sm">Pin tenant</SubmitButton>
+            </form>
+        }
+
+        <DataTable TItem="AppTenantPinRow"
+                   Items="@Model.Pins"
+                   Id="app-pins-table"
+                   Flush="true"
+                   Compact="true"
+                   Caption="@($"Pinned tenants for {Model.App.Name}")"
+                   EmptyTitle="No tenants pinned"
+                   EmptyMessage="@(Model.MorePins ? "Showing the first 200 pins." : "All tenants follow the active release and any gradual rollout. Pin a tenant above to hold it on a version.")"
+                   EmptyIcon="Users">
+            <Header>
+                <tr>
+                    <th scope="col">Tenant</th>
+                    <th scope="col">Pinned version</th>
+                    <th scope="col">Pinned</th>
+                    <th scope="col" class="ts-num">Actions</th>
+                </tr>
+            </Header>
+            <Row Context="pin">
+                <tr id="@($"pin-row-{pin.TenantId}")">
+                    <td data-label="Tenant">
+                        <div class="ts-stack-xs">
+                            <span>@(pin.TenantName ?? pin.TenantId)</span>
+                            @if (pin.TenantName is not null)
+                            {
+                                <span class="mono muted">@pin.TenantId</span>
+                            }
+                        </div>
+                    </td>
+                    <td data-label="Pinned version" class="ts-nowrap">
+                        <CopyPill Value="@pin.Version" Display="@AppFormat.ShortVersion(pin.Version)" Label="pinned version" />
+                    </td>
+                    <td data-label="Pinned" class="muted ts-nowrap tabular-nums" title="@AppFormat.ExactTime(pin.PinnedAt)">
+                        <time datetime="@pin.PinnedAt.ToUniversalTime().ToString("O", CultureInfo.InvariantCulture)">@AppFormat.RelativeTime(pin.PinnedAt, Model.Now)</time>
+                    </td>
+                    <td data-label="Actions" class="ts-num ts-nowrap">
+                        @if (Model.CanManage)
+                        {
+                            var unpinBusy = DashboardBusy.Signal(AppsRoutes.Tab, Model.ProjectId, Model.App.Name, "unpin", pin.TenantId);
+                            <form method="post" action="@Model.PinDeleteUrl" data-indicator="@unpinBusy" data-on:submit__prevent="@Model.ConfirmReleasePin(pin)">
+                                <input type="hidden" name="app" value="@Model.App.Name" />
+                                <input type="hidden" name="section" value="releases" />
+                                <input type="hidden" name="tenantId" value="@pin.TenantId" />
+                                <SubmitButton Busy="@unpinBusy" Class="ts-btn ts-btn-secondary ts-btn-sm btn btn-secondary btn-sm">Release to everyone</SubmitButton>
+                            </form>
+                        }
+                        else
+                        {
+                            <span class="muted">Admin required</span>
+                        }
+                    </td>
+                </tr>
+            </Row>
+        </DataTable>
+
+        @if (Model.MorePins)
+        {
+            <p class="ts-hint">Showing the first 200 tenant pins for this app.</p>
+        }
+    </section>
+</div>
+
+@code {
+    private static readonly CountNoun ReleaseNoun = new("release", "releases");
+    private static readonly CountNoun PreviewNoun = new("preview", "previews");
+    private static readonly CountNoun PinNoun = new("pin", "pins");
+
+    [Parameter, EditorRequired]
+    public AppReleasesModel Model { get; set; } = default!;
+}

@@ -1,0 +1,94 @@
+<section class="ts-flat-section" id="admin-app-suspensions" aria-labelledby="admin-app-suspensions-heading">
+    <header class="ts-flat-head">
+        <div class="ts-row">
+            <h2 class="ts-flat-title" id="admin-app-suspensions-heading">App suspensions</h2>
+            <CountBadge Count="@SuspensionCount" Noun="@SuspensionNoun" Id="admin-app-suspensions-count" />
+        </div>
+        @if (Model.SuspensionsError is null && Model.Suspensions.Count > 0)
+        {
+            <TableFilter Signal="@Model.SuspensionsFilter" TableId="admin-app-suspension-list" Placeholder="Search suspensions…" Label="Search active app suspensions" Total="@Model.Suspensions.Count" Noun="@SuspensionNoun" />
+        }
+    </header>
+
+    <p class="ts-hint">Suspend a single app or all apps of a project with a required reason. Public hosts answer 403 <code>app_suspended</code>, active streams and sockets close, and background tasks stop. Data is never deleted.</p>
+
+    <form class="ts-row" id="admin-suspend-form" method="post" action="@Model.SuspendAppUrl" style="gap: 8px; flex-wrap: wrap; margin-bottom: 12px" data-indicator="@Model.Busy("app-suspend")" data-on:submit__prevent="@ConsoleActions.Submit(Model.SuspendAppUrl)">
+        <label class="sr-only" for="admin-suspend-project">Project ID</label>
+        <input id="admin-suspend-project" class="ts-input input" name="projectId" list="admin-suspend-projects" placeholder="Project ID" autocomplete="off" required maxlength="128" />
+        <datalist id="admin-suspend-projects">
+            @foreach (var row in Model.ProjectRows)
+            {
+                <option value="@row.ProjectId">@row.Name</option>
+            }
+        </datalist>
+        <label class="sr-only" for="admin-suspend-app">App name (optional)</label>
+        <input id="admin-suspend-app" class="ts-input input" name="appName" placeholder="App name (blank = whole project)" autocomplete="off" autocapitalize="none" spellcheck="false" maxlength="32" />
+        <label class="sr-only" for="admin-suspend-reason">Reason</label>
+        <input id="admin-suspend-reason" class="ts-input input" name="reason" placeholder="Reason shown to project owner" required maxlength="500" style="min-width: 240px; flex: 1" />
+        <SubmitButton Busy="@Model.Busy("app-suspend")" Variant="danger" Size="sm" BusyLabel="Suspending…">Suspend</SubmitButton>
+    </form>
+
+    <ErrorBanner Error="@Model.SuspensionsError" Title="App suspensions unavailable" RetryUrl="@AdminTabModel.Page(Model.SelectedKey, Model.LookupOwner)" Id="admin-app-suspensions-error" />
+
+    @if (Model.SuspensionsError is null)
+    {
+        <DataTable TItem="AdminAppSuspension"
+                   Items="@Model.Suspensions"
+                   Id="admin-app-suspension-list"
+                   Flush="true"
+                   Caption="Active app suspensions"
+                   EmptyTitle="No suspended apps"
+                   EmptyMessage="All apps are currently allowed to serve."
+                   EmptyIcon="ShieldCheck">
+            <Header>
+                <th>Scope</th>
+                <th>Target</th>
+                <th>Reason</th>
+                <th>Suspended</th>
+                <th><span class="sr-only">Actions</span></th>
+            </Header>
+            <Row Context="item">
+                <tr data-suspension="@item.Id"
+                    data-scope="@item.Scope"
+                    data-project="@item.ProjectId"
+                    data-app="@(item.AppName ?? string.Empty)"
+                    data-filter-text="@DashboardFilter.Text(item.Scope, item.ProjectId, item.AppName ?? string.Empty, item.Reason)"
+                    data-show="@DashboardFilter.Show(Model.SuspensionsFilter)">
+                    <td data-label="Scope">
+                        <Badge Tone="@(item.Scope == "project" ? DashboardTones.Danger : DashboardTones.Warn)" Text="@(item.Scope == "project" ? "Project" : "App")" />
+                    </td>
+                    <td data-label="Target">
+                        <div class="stack-xs">
+                            <strong>@(item.AppName is { Length: > 0 } name ? $"{item.ProjectId}/{name}" : item.ProjectId)</strong>
+                            <span class="mono muted ts-break">@item.ProjectId</span>
+                        </div>
+                    </td>
+                    <td data-label="Reason">@item.Reason</td>
+                    <td class="muted ts-nowrap tabular-nums" data-label="Suspended">@DashboardFormat.Date(item.SuspendedAt)</td>
+                    <td data-label="Actions">
+                        <form class="ts-row-actions"
+                              method="post"
+                              action="@Model.ResumeAppUrl"
+                              data-indicator="@Model.Busy("app-resume", item.Id)"
+                              data-on:submit__prevent="@ConsoleActions.Submit(Model.ResumeAppUrl)">
+                            <input type="hidden" name="projectId" value="@item.ProjectId" />
+                            <input type="hidden" name="appName" value="@(item.AppName ?? string.Empty)" />
+                            <SubmitButton Busy="@Model.Busy("app-resume", item.Id)" Variant="secondary" Size="sm" BusyLabel="Resuming…" AriaLabel="@($"Resume {item.ProjectId}{(item.AppName is { Length: > 0 } app ? "/" + app : string.Empty)}")">Resume</SubmitButton>
+                        </form>
+                    </td>
+                </tr>
+            </Row>
+        </DataTable>
+    }
+</section>
+
+@code {
+    private static readonly CountNoun SuspensionNoun = new("suspension", "suspensions");
+
+    [Parameter, EditorRequired]
+    public AdminTabModel Model { get; set; } = default!;
+
+    private CollectionCount SuspensionCount => Model.SuspensionsError is not null
+        ? CollectionCounts.Unknown
+        : CollectionCounts.Of(Model.Suspensions.Count);
+}

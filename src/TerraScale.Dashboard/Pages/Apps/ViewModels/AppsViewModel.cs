@@ -1,3 +1,4 @@
+using TerraScale.Dashboard.Pages.Admin.ViewModels;
 using TerraScale.Dashboard.Pages.Apps.Models;
 using TerraScale.Dashboard.Runtime;
 
@@ -5,153 +6,444 @@ namespace TerraScale.Dashboard.Pages.Apps.ViewModels;
 
 internal static class AppsViewModel
 {
-    internal static async ValueTask<AppsTabModel> LoadAsync(
+    internal readonly union AppsPage(AppsTabModel, AppShellModel);
+
+    internal static async ValueTask<AppsPage> LoadPageAsync(
+        DashboardTabScope scope,
+        WorkspaceView view,
+        bool hostingEnabled,
+        TimeProvider timeProvider,
+        IReadOnlyList<IAppSectionProvider> sectionProviders,
+        IReadOnlyList<IAppListPanelProvider> panelProviders,
+        CancellationToken cancellationToken)
+    {
+        var projectId = scope.RequireProjectId;
+        var now = timeProvider.GetUtcNow();
+        var appName = view[AppsRoutes.AppQuery];
+        if (AppsRoutes.IsValidName(appName))
+        {
+            var section = AppsRoutes.ParseSection(view[AppsRoutes.SectionQuery]);
+            var shell = await LoadShellAsync(
+                scope.Client,
+                projectId,
+                scope.InitialProject,
+                appName,
+                section,
+                view,
+                hostingEnabled,
+                now,
+                sectionProviders,
+                cancellationToken);
+            return shell.Error is not null ? shell : shell with
+            {
+                Viewer = scope.User,
+                TenantId = section is AppSection.Traces or AppSection.Issues or AppSection.Logs ? view["tenantId"] : null,
+                Suspensions = await AdminSuspensionsViewModel.ForProjectAsync(scope, cancellationToken),
+            };
+        }
+
+        var panel = AppsRoutes.ParsePanel(view[AppsRoutes.PanelQuery]);
+        var list = await LoadListAsync(
+            scope.Client,
+            projectId,
+            scope.InitialProject,
+            panel,
+            view,
+            hostingEnabled,
+            now,
+            panelProviders,
+            cancellationToken);
+        return list.Error is not null ? list : list with
+        {
+            Viewer = scope.User,
+            Suspensions = await AdminSuspensionsViewModel.ForProjectAsync(scope, cancellationToken),
+        };
+    }
+
+    internal static async ValueTask<AppsTabModel> LoadListAsync(
         TerraScaleClient client,
         string projectId,
         ProjectInfo? initialProject,
+        AppsListPanel panel,
+        WorkspaceView view,
         bool hostingEnabled,
+        DateTimeOffset now,
+        IReadOnlyList<IAppListPanelProvider> panelProviders,
         CancellationToken cancellationToken)
     {
-        var hasInitial = initialProject?.Id == projectId;
-        var projectTask = hasInitial ? null : client.Projects.GetProjectAsync(projectId, cancellationToken);
-        var appsTask = hostingEnabled ? client.Apps.ListAsync(projectId, cancellationToken) : null;
-        var databasesTask = DatabaseTargets.ChoicesAsync(client, projectId, null, null, cancellationToken);
-        await Task.WhenAll(new Task?[] { projectTask, appsTask, databasesTask }.OfType<Task>());
-
-        ProjectInfo project;
-        if (hasInitial)
+        var access = await ResolveAccessAsync(client, projectId, initialProject, cancellationToken);
+        if (access is DashboardError accessError)
         {
-            project = initialProject!;
+            return new AppsTabModel(projectId, [], false, now, panel, Error: accessError);
         }
-        else
+
+        var granted = access switch
         {
-            var projectOutcome = await projectTask!;
-            if (projectOutcome is ApiFailure projectFailure)
+            Access value => value,
+            DashboardError => default,
+        };
+
+        if (!hostingEnabled)
+        {
+            return new AppsTabModel(
+                projectId,
+                [],
+                false,
+                now,
+                panel,
+                Error: DashboardErrorMapper.Map(new ServiceUnavailable("hosting_disabled", "App hosting is disabled.", null)));
+        }
+
+        var panelProvider = panel == AppsListPanel.Apps
+            ? null
+            : panelProviders.FirstOrDefault(p => p.Panel == panel);
+
+        if (panel != AppsListPanel.Apps)
+        {
+            if (panelProvider is null)
             {
-                return new AppsTabModel(projectId, [], false, DashboardErrorMapper.Map(projectFailure));
+                return new AppsTabModel(projectId, [], granted.CanManage, now, panel, HasPanelProvider: false);
             }
 
-            project = projectOutcome switch
-            {
-                ProjectInfo info => info,
-                ApiFailure => default!,
-            };
+            var panelContext = new AppListPanelContext(
+                client,
+                projectId,
+                granted.CanManage,
+                granted.IsOwner,
+                view,
+                now,
+                AppsRoutes.ListUrl(projectId, panel),
+                AppsRoutes.ListFragmentUrl(projectId, panel));
+            var render = await panelProvider.LoadAsync(panelContext, cancellationToken);
+            return new AppsTabModel(projectId, [], granted.CanManage, now, panel, render, HasPanelProvider: true);
         }
 
-        var canManage = project.Role is ProjectRoles.Owner or ProjectRoles.Admin;
-        var (databases, more) = OrdinaryOf(await databasesTask);
-        return appsTask is null
-            ? new AppsTabModel(project.Id, [], false, DashboardErrorMapper.Map(new ServiceUnavailable("hosting_disabled", "App hosting is disabled.", null)), Databases: databases) { MoreDatabases = more }
-            : await appsTask switch
-            {
-                HostedAppList apps => new AppsTabModel(project.Id, apps.Items, canManage, Databases: databases) { MoreDatabases = more },
-                ApiFailure failure => new AppsTabModel(project.Id, [], false, DashboardErrorMapper.Map(failure), databases) { MoreDatabases = more },
-            };
-    }
+        var range = AppsFleetRoutes.ParseRange(view[AppsFleetRoutes.RangeQuery]);
+        var sort = AppsFleetRoutes.ParseSort(view[AppsFleetRoutes.SortQuery]);
+        var descending = AppsFleetRoutes.ParseDescending(view[AppsFleetRoutes.DirQuery], sort);
+        var query = AppsFleetRoutes.CleanQuery(view[AppsFleetRoutes.SearchQuery]);
 
-    private static (IReadOnlyList<string> Names, bool More) OrdinaryOf(DatabaseChoicesOutcome outcome) => outcome switch
-    {
-        DatabaseChoices choices => (
-            [.. choices.Items.Where(static db => db.Tenant is null).Select(static db => db.Name)],
-            choices.HasMore),
-        ApiFailure => ([], true),
-    };
+        var metricsTask = client.Apps.GetProjectMetricsAsync(projectId, range, cancellationToken);
+        var usageTask = client.Billing.GetProjectUsageAsync(projectId, cancellationToken);
+        await Task.WhenAll(metricsTask, usageTask);
 
-    private static ConsoleCommandOutcome BindingProblemOf(DatabaseTargetOutcome outcome) => outcome switch
-    {
-        DatabaseTarget => new ConsoleInvalid("Choose a project database", "Apps can bind only ordinary project databases. Tenant databases are reached through the tenant APIs."),
-        DatabaseMissing missing => new ConsoleInvalid("Database not found", $"No project database named {missing.Name} is available. Pick one from the list or create it under Databases."),
-        ApiFailure failure => new ConsoleApiFailed(failure),
-    };
-
-    internal static async ValueTask<ConsoleCommandOutcome> DeployAsync(
-        TerraScaleClient client, string projectId, DashboardForm form, IFormFile? file, CancellationToken cancellationToken)
-    {
-        var name = form["app"];
-        var expected = form["expectedVersion"];
-        var create = form["mode"] == "create";
-        if (name.Length is < 1 or > 32 || !char.IsAsciiLetterLower(name[0]) || name[^1] == '-'
-            || name.Any(c => !char.IsAsciiLetterLower(c) && !char.IsAsciiDigit(c) && c != '-'))
+        var usage = await usageTask switch
         {
-            return new ConsoleInvalid("Check the app name", AppsTabModel.NameRule);
-        }
-        if (form["mode"] is not ("create" or "update") || create != (expected.Length == 0))
-        {
-            return new ConsoleInvalid("Refresh Apps", "Review the active release before deploying.");
-        }
-        var access = form["access"];
-        var database = form["database"];
-        if (access is not ("none" or "read" or "write") || (access == "none") != (database.Length == 0))
-        {
-            return new ConsoleInvalid("Check database access", "Choose a project database and access level, or select no database access.");
-        }
-        if (access != "none" && !SchemaForms.IsName(database))
-        {
-            return new ConsoleInvalid("Check database access", "Database names start with a lowercase letter and use a-z, 0-9 or _.");
-        }
-        if (file is null || file.Length is < 8 or > DeployAppRequest.MaxComponentBytes)
-        {
-            return new ConsoleInvalid("Choose an app bundle", "Select a .wasm file of up to 4 MiB produced by ts build.");
-        }
-        if (file.Length == 8)
-        {
-            return new ConsoleInvalid("Invalid app bundle", "This file has a Wasm header but no code. Run ts build and choose the generated .wasm file.");
-        }
-        var bytes = new byte[file.Length];
-        await using (var stream = file.OpenReadStream())
-        {
-            await stream.ReadExactlyAsync(bytes, cancellationToken);
-        }
-        if (!bytes.AsSpan().StartsWith("\0asm\r\0\u0001\0"u8))
-        {
-            return new ConsoleInvalid("Invalid app bundle", "Select the .wasm app bundle produced by ts build.");
-        }
-        var request = new DeployAppRequest(bytes, create ? null : expected, access == "none" ? null : database,
-            ReadOnly: access == "read", CreateOnly: create).Compressed();
-        if (request.Component.Length > DeployAppRequest.MaxPackageBytes)
-        {
-            return new ConsoleInvalid("App bundle too large", "The compressed bundle must fit within 1 MiB.");
-        }
-        if (access != "none"
-            && await DatabaseTargets.ResolveAsync(client, projectId, database, null, cancellationToken) is var binding
-            && binding is not DatabaseTarget { IsTenant: false })
-        {
-            return BindingProblemOf(binding);
-        }
-        return await client.Apps.DeployAsync(projectId, name, request, cancellationToken) switch
-        {
-            HostedAppInfo app => new ConsoleApplied(AppsTabModel.UploadId(create ? null : app.Name), DashboardTones.Ok,
-                $"{app.Name} now runs version {AppsTabModel.ShortVersion(app.Version)}.", "App deployed"),
-            ApiFailure { Code: "app_already_exists" } => new ConsoleInvalid("Name already in use", "Use Deploy release under the existing app or pick another name."),
-            ApiFailure { Code: "database_binding_changed" } => new ConsoleInvalid("Database access changed", "Keep this bundle’s original database access or build a new version."),
-            ApiFailure { Code: "app_limit" } => new ConsoleInvalid("Project app limit reached", "This project already has 10 apps."),
-            ApiFailure failure when WorkspaceResponses.IsConflict(failure) => new ConsoleInvalid("The app changed", "Refresh Apps and review the active version."),
-            ApiFailure failure => new ConsoleApiFailed(failure),
+            ProjectUsage value => value,
+            ApiFailure => null,
         };
+        var planLimit = AppsFleetAnalysis.PlanAppLimitOf(usage);
+        var planName = AppsFleetAnalysis.PlanNameOf(usage);
+
+        var metricsOutcome = await metricsTask;
+        var list = metricsOutcome switch
+        {
+            ProjectAppsMetricsResponse metrics => BuildMetricsList(
+                projectId,
+                metrics,
+                granted.CanManage,
+                now,
+                panel,
+                sort,
+                descending,
+                query,
+                planLimit,
+                planName),
+            ApiFailure failure => await HandleMetricsFailureAsync(
+                client,
+                projectId,
+                failure,
+                granted.CanManage,
+                now,
+                panel,
+                range,
+                sort,
+                descending,
+                query,
+                planLimit,
+                planName,
+                cancellationToken),
+        };
+        return list with { IsOwner = granted.IsOwner };
     }
 
-    internal static async ValueTask<ConsoleCommandOutcome> RollbackAsync(
+    private static AppsTabModel BuildMetricsList(
+        string projectId,
+        ProjectAppsMetricsResponse metrics,
+        bool canManage,
+        DateTimeOffset now,
+        AppsListPanel panel,
+        string sort,
+        bool descending,
+        string? query,
+        int planLimit,
+        string? planName)
+    {
+        var allRows = new AppsFleetRow[metrics.Apps.Count];
+        var appInfos = new HostedReleaseAppInfo[metrics.Apps.Count];
+        var hasServerData = metrics.Coverage.Complete || metrics.Coverage.Nodes.Count > 0;
+        for (var i = 0; i < metrics.Apps.Count; i++)
+        {
+            var item = metrics.Apps[i];
+            var rising = AppsFleetAnalysis.AnalyzeRisingErrors(item.Series);
+            allRows[i] = new AppsFleetRow(
+                item.App,
+                item.Url,
+                item.Version,
+                item.LastDeploy,
+                hasServerData ? item.State : (item.NeedsRedeploy ? "needs_redeploy" : "unknown"),
+                item.NeedsRedeploy,
+                item.RolloutPercent,
+                hasServerData ? item : null,
+                hasServerData ? rising : RisingErrorInfo.None);
+            appInfos[i] = new HostedReleaseAppInfo(
+                projectId,
+                item.App,
+                item.Url,
+                item.Version,
+                item.LastDeploy,
+                item.NeedsRedeploy,
+                []);
+        }
+
+        var visible = AppsFleetAnalysis.FilterAndSort(allRows, query, sort, descending);
+        var fleet = new AppsFleetViewData(
+            metrics.Range,
+            sort,
+            descending,
+            query,
+            metrics.Totals,
+            metrics.Coverage,
+            allRows,
+            visible,
+            planLimit,
+            planName,
+            MetricsNotice: null,
+            metrics.Start,
+            metrics.End,
+            metrics.StepSeconds);
+        return new AppsTabModel(projectId, appInfos, canManage, now, panel, Fleet: fleet);
+    }
+
+    private static async ValueTask<AppsTabModel> HandleMetricsFailureAsync(
         TerraScaleClient client,
         string projectId,
-        DashboardForm form,
+        ApiFailure failure,
+        bool canManage,
+        DateTimeOffset now,
+        AppsListPanel panel,
+        string range,
+        string sort,
+        bool descending,
+        string? query,
+        int planLimit,
+        string? planName,
         CancellationToken cancellationToken)
     {
-        var name = form["app"];
-        var version = form["version"];
-        var expected = form["expectedVersion"];
-        if (name.Length == 0 || version.Length == 0 || expected.Length == 0 || version == expected)
+        if (failure is NotFound)
         {
-            return new ConsoleInvalid("Choose a previous release", "Refresh Apps and select a release to roll back to.");
+            return await client.Apps.ListAsync(projectId, cancellationToken) switch
+            {
+                HostedReleaseAppList apps => BuildFallbackList(
+                    projectId,
+                    apps.Items,
+                    canManage,
+                    now,
+                    panel,
+                    range,
+                    sort,
+                    descending,
+                    query,
+                    planLimit,
+                    planName,
+                    "Metrics are not available on this server version."),
+                ApiFailure listFailure => new AppsTabModel(projectId, [], canManage, now, panel, Error: DashboardErrorMapper.Map(listFailure)),
+            };
         }
 
-        var request = new RollbackAppRequest(Version: version, ExpectedVersion: expected);
-        return await client.Apps.RollbackAsync(projectId, name, request, cancellationToken) switch
+        return new AppsTabModel(projectId, [], canManage, now, panel, Error: DashboardErrorMapper.Map(failure));
+    }
+
+    private static AppsTabModel BuildFallbackList(
+        string projectId,
+        IReadOnlyList<HostedReleaseAppInfo> apps,
+        bool canManage,
+        DateTimeOffset now,
+        AppsListPanel panel,
+        string range,
+        string sort,
+        bool descending,
+        string? query,
+        int planLimit,
+        string? planName,
+        string notice)
+    {
+        var allRows = new AppsFleetRow[apps.Count];
+        for (var i = 0; i < apps.Count; i++)
         {
-            HostedAppInfo app => new ConsoleApplied(null, DashboardTones.Ok, $"{app.Name} now runs version {AppsTabModel.ShortVersion(app.Version)}.", "App rolled back"),
-            ApiFailure failure when WorkspaceResponses.IsConflict(failure) =>
-                new ConsoleInvalid("The active release changed", "Refresh Apps and review the latest releases before rolling back."),
-            ApiFailure failure => new ConsoleApiFailed(failure),
+            var app = apps[i];
+            var state = app.NeedsRedeploy ? "needs_redeploy" : "unknown";
+            allRows[i] = new AppsFleetRow(
+                app.Name,
+                app.Url,
+                app.Version,
+                app.UpdatedAt,
+                state,
+                app.NeedsRedeploy,
+                null,
+                null,
+                RisingErrorInfo.None,
+                app.Releases.Count);
+        }
+
+        var visible = AppsFleetAnalysis.FilterAndSort(allRows, query, sort, descending);
+        var fleet = new AppsFleetViewData(
+            range,
+            sort,
+            descending,
+            query,
+            Totals: null,
+            Coverage: null,
+            allRows,
+            visible,
+            planLimit,
+            planName,
+            notice,
+            Start: null,
+            End: null,
+            StepSeconds: 0);
+        return new AppsTabModel(projectId, apps, canManage, now, panel, Fleet: fleet);
+    }
+
+    internal static async ValueTask<AppShellModel> LoadShellAsync(
+        TerraScaleClient client,
+        string projectId,
+        ProjectInfo? initialProject,
+        string appName,
+        AppSection section,
+        WorkspaceView view,
+        bool hostingEnabled,
+        DateTimeOffset now,
+        IReadOnlyList<IAppSectionProvider> sectionProviders,
+        CancellationToken cancellationToken)
+    {
+        var pageUrl = AppsRoutes.AppUrl(projectId, appName, section);
+        var access = await ResolveAccessAsync(client, projectId, initialProject, cancellationToken);
+        if (access is DashboardError accessError)
+        {
+            return new AppShellModel(projectId, appName, section, false, false, null, null, null, AppNoBody.Instance, now, accessError, pageUrl);
+        }
+
+        var granted = access switch
+        {
+            Access value => value,
+            DashboardError => default,
         };
+
+        if (!hostingEnabled)
+        {
+            return new AppShellModel(
+                projectId,
+                appName,
+                section,
+                false,
+                false,
+                null,
+                null,
+                null,
+                AppNoBody.Instance,
+                now,
+                DashboardErrorMapper.Map(new ServiceUnavailable("hosting_disabled", "App hosting is disabled.", null)),
+                pageUrl);
+        }
+
+        var appOutcome = await client.Apps.GetAsync(projectId, appName, cancellationToken);
+        if (appOutcome is ApiFailure appFailure)
+        {
+            return new AppShellModel(
+                projectId,
+                appName,
+                section,
+                granted.CanManage,
+                granted.IsOwner,
+                null,
+                null,
+                null,
+                AppNoBody.Instance,
+                now,
+                DashboardErrorMapper.Map(appFailure),
+                pageUrl);
+        }
+
+        var app = appOutcome switch
+        {
+            HostedReleaseAppInfo info => info,
+            ApiFailure => default!,
+        };
+
+        var refreshUrl = AppsRoutes.FragmentUrl(projectId, appName, section);
+
+        switch (section)
+        {
+            case AppSection.Overview:
+                {
+                    var overview = await AppOverviewViewModel.LoadAsync(client, projectId, app, granted.CanManage, now, cancellationToken);
+                    return new AppShellModel(projectId, appName, section, granted.CanManage, granted.IsOwner, app, overview.Rollout, overview.RollbackGuard, overview, now, RetryUrl: pageUrl);
+                }
+
+            case AppSection.Releases:
+                {
+                    var releases = await AppReleasesViewModel.LoadAsync(client, projectId, app, granted.CanManage, view, now, cancellationToken);
+                    return new AppShellModel(projectId, appName, section, granted.CanManage, granted.IsOwner, app, releases.Rollout, releases.RollbackGuard, releases, now, RetryUrl: pageUrl);
+                }
+
+            case AppSection.Settings:
+                {
+                    var rolloutOutcome = await client.Apps.GetRolloutAsync(projectId, appName, cancellationToken);
+                    AppRolloutInfo? rollout = null;
+                    HostedRollbackGuardInfo? guard = null;
+                    DashboardError? guardError = null;
+                    switch (rolloutOutcome)
+                    {
+                        case HostedAppRolloutStatus status:
+                            rollout = status.Rollout;
+                            guard = status.RollbackGuard;
+                            break;
+                        case ApiFailure failure:
+                            guardError = DashboardErrorMapper.Map(failure);
+                            break;
+                    }
+
+                    var settings = new AppSettingsModel(projectId, app, granted.CanManage, now, guard, guardError);
+                    return new AppShellModel(projectId, appName, section, granted.CanManage, granted.IsOwner, app, rollout, guard, settings, now, RetryUrl: pageUrl);
+                }
+
+            case AppSection.Traffic:
+            case AppSection.Issues:
+            case AppSection.Logs:
+            case AppSection.Traces:
+            case AppSection.Analytics:
+            case AppSection.Routes:
+            case AppSection.Triggers:
+            case AppSection.Secrets:
+            case AppSection.Assets:
+                {
+                    var provider = sectionProviders.FirstOrDefault(p => p.Section == section);
+                    if (provider is null)
+                    {
+                        var label = AppsRoutes.SectionLabel(section);
+                        var unavailable = new AppSectionUnavailable(section, $"{label} is not wired yet", $"The {label.ToLowerInvariant()} view for {app.Name} is not registered in this build.");
+                        return new AppShellModel(projectId, appName, section, granted.CanManage, granted.IsOwner, app, null, null, unavailable, now, RetryUrl: pageUrl);
+                    }
+
+                    var context = new AppSectionContext(client, projectId, app, granted.CanManage, granted.IsOwner, view, now, pageUrl, refreshUrl);
+                    var render = await provider.LoadAsync(context, cancellationToken);
+                    return new AppShellModel(projectId, appName, section, granted.CanManage, granted.IsOwner, app, null, null, render, now, RetryUrl: pageUrl);
+                }
+
+            default:
+                throw new ArgumentOutOfRangeException(nameof(section));
+        }
     }
 
     internal static async ValueTask<ConsoleCommandOutcome> DeleteAsync(
@@ -161,7 +453,7 @@ internal static class AppsViewModel
         CancellationToken cancellationToken)
     {
         var name = form["app"];
-        if (name.Length == 0)
+        if (!AppsRoutes.IsValidName(name))
         {
             return new ConsoleInvalid("Choose an app", "Refresh Apps and select an app to delete.");
         }
@@ -171,13 +463,41 @@ internal static class AppsViewModel
         {
             return new ConsoleInvalid(
                 "Name does not match",
-                typed.Length == 0 ? "Type the app name to confirm the deletion. Nothing was deleted." : $"The name you typed does not match '{name}'. Nothing was deleted.");
+                typed.Length == 0
+                    ? "Type the app name to confirm deletion. Nothing was deleted."
+                    : $"The name you typed does not match '{name}'. Nothing was deleted.");
         }
 
         return await client.Apps.DeleteAsync(projectId, name, cancellationToken) switch
         {
-            DeletedResponse => new ConsoleApplied(null, DashboardTones.Ok, $"{name} and its releases were permanently deleted.", "App deleted"),
+            DeletedAppResponse => new ConsoleRedirected(AppsRoutes.ListUrl(projectId)),
             ApiFailure failure => new ConsoleApiFailed(failure),
         };
     }
+
+    private static async ValueTask<AccessOutcome> ResolveAccessAsync(
+        TerraScaleClient client,
+        string projectId,
+        ProjectInfo? initialProject,
+        CancellationToken cancellationToken)
+    {
+        if (initialProject?.Id == projectId)
+        {
+            return AccessOf(initialProject);
+        }
+
+        return await client.Projects.GetProjectAsync(projectId, cancellationToken) switch
+        {
+            ProjectInfo project => AccessOf(project),
+            ApiFailure failure => DashboardErrorMapper.Map(failure),
+        };
+    }
+
+    private static Access AccessOf(ProjectInfo project) => new(
+        project.Role is ProjectRoles.Owner or ProjectRoles.Admin,
+        project.Role is ProjectRoles.Owner);
+
+    private readonly record struct Access(bool CanManage, bool IsOwner);
+
+    private readonly union AccessOutcome(Access, DashboardError);
 }

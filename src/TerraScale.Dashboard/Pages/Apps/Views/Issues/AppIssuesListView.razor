@@ -1,0 +1,344 @@
+<section class="stack" id="app-issues-section" aria-label="Issues" data-range="@Model.Filters.Range" data-status="@Model.Filters.Status">
+    <div class="ts-obs-toolbar">
+        <div class="ts-obs-filters">
+            <RangeSegmentedControl AriaLabel="Issue state">
+                @foreach (var status in AppIssuesRoutes.Statuses)
+                {
+                    var active = string.Equals(status, Model.Filters.Status, StringComparison.Ordinal);
+                    var count = StatusCount(status);
+                    <a class="@(active ? "ts-segmented-item is-active" : "ts-segmented-item")"
+                       aria-current="@(active ? "page" : null)"
+                       href="@Model.ListUrl(status: status, cursor: null)"
+                       data-on:click="@DashboardNav.Page">
+                        @AppIssuesRoutes.StatusLabel(status)
+                        @if (count is { } c)
+                        {
+                            <span class="mono tabular-nums muted">@DashboardFormat.Compact(c)</span>
+                        }
+                    </a>
+                }
+            </RangeSegmentedControl>
+        </div>
+
+        <div class="ts-obs-filters">
+            <RangeSegmentedControl AriaLabel="Time range">
+                @foreach (var range in AppIssuesRoutes.Ranges)
+                {
+                    var active = string.Equals(range, Model.Filters.Range, StringComparison.Ordinal);
+                    <a class="@(active ? "ts-segmented-item is-active" : "ts-segmented-item")"
+                       aria-current="@(active ? "page" : null)"
+                       href="@Model.ListUrl(range: range, cursor: null)"
+                       data-on:click="@DashboardNav.Page">@range</a>
+                }
+            </RangeSegmentedControl>
+            <a class="ts-btn ts-btn-secondary ts-btn-sm btn btn-secondary btn-sm" href="@Model.RetryUrl" data-on:click="@DashboardNav.Page">
+                @UiIcons.Svg("RefreshCw", 14) <span>Refresh</span>
+            </a>
+        </div>
+    </div>
+
+    <form method="get" action="/app/apps" class="ts-obs-search-form" role="search" aria-label="Filter issues">
+        <input type="hidden" name="projectId" value="@Model.ProjectId" />
+        <input type="hidden" name="app" value="@Model.AppName" />
+        <AppTenantPicker Filter="@Model.Filters.Tenant" />
+        <input type="hidden" name="section" value="@AppIssuesRoutes.SectionKey" />
+        <input type="hidden" name="status" value="@Model.Filters.Status" />
+        <input type="hidden" name="range" value="@Model.Filters.Range" />
+        <input type="search"
+               name="q"
+               value="@Model.Filters.Query"
+               class="ts-input input ts-obs-search-input"
+               placeholder="Search error title, type, or location"
+               aria-label="Search issues"
+               autocomplete="off" />
+        <select name="sort" class="ts-input input ts-obs-select" aria-label="Sort issues">
+            @foreach (var sort in AppIssuesRoutes.Sorts)
+            {
+                <option value="@sort" selected="@(string.Equals(sort, Model.Filters.Sort, StringComparison.Ordinal))">@AppIssuesRoutes.SortLabel(sort)</option>
+            }
+        </select>
+        <select name="level" class="ts-input input ts-obs-select" aria-label="Filter by level">
+            <option value="" selected="@(Model.Filters.Level is null)">All levels</option>
+            @foreach (var level in AppIssuesRoutes.Levels)
+            {
+                <option value="@level" selected="@(string.Equals(level, Model.Filters.Level, StringComparison.Ordinal))">@AppIssuesRoutes.LevelLabel(level)</option>
+            }
+        </select>
+        <select name="source" class="ts-input input ts-obs-select" aria-label="Filter by source">
+            <option value="" selected="@(Model.Filters.Source is null)">All sources</option>
+            @foreach (var source in AppIssuesRoutes.Sources)
+            {
+                <option value="@source" selected="@(string.Equals(source, Model.Filters.Source, StringComparison.Ordinal))">@AppIssuesRoutes.SourceLabel(source)</option>
+            }
+        </select>
+        @if (Model.AvailableReleases.Count > 0)
+        {
+            <select name="release" class="ts-input input ts-obs-select mono" aria-label="Filter by release">
+                <option value="" selected="@(Model.Filters.Release is null)">All releases</option>
+                @foreach (var rel in Model.AvailableReleases.Take(20))
+                {
+                    <option value="@rel" selected="@(string.Equals(rel, Model.Filters.Release, StringComparison.Ordinal))">@AppFormat.ShortVersion(rel)</option>
+                }
+            </select>
+        }
+        <input type="text"
+               name="assignee"
+               value="@Model.Filters.Assignee"
+               class="ts-input input ts-obs-select"
+               placeholder="Assignee or unassigned"
+               aria-label="Filter by assignee" />
+        <button type="submit" class="ts-btn ts-btn-secondary ts-btn-sm btn btn-secondary btn-sm">Apply</button>
+        @if (Model.Filters.HasActiveFilter)
+        {
+            <a class="ts-btn ts-btn-ghost ts-btn-sm btn btn-ghost btn-sm"
+               href="@AppIssuesRoutes.ListUrl(Model.ProjectId, Model.AppName, range: Model.Filters.Range)"
+               data-on:click="@DashboardNav.Page">Clear</a>
+        }
+    </form>
+
+    @if (Model.Filters.Tenant?.Id is not null)
+    {
+        <p class="muted">Issues match saved events for this tenant. Counts and trends include all tenants.</p>
+    }
+
+    @if (Model.Error is { } error)
+    {
+        <ErrorBanner Error="@error" RetryUrl="@Model.RetryUrl" />
+    }
+    else if (Model.Response is null)
+    {
+        <EmptyState Icon="AlertCircle"
+                    Flush="true"
+                    Title="Issues unavailable"
+                    Message="Could not load issues right now. Retry to query the servers again.">
+            <a class="ts-btn ts-btn-primary ts-btn-sm btn btn-primary btn-sm" href="@Model.RetryUrl" data-on:click="@DashboardNav.Page">Retry</a>
+        </EmptyState>
+    }
+    else
+    {
+        var response = Model.Response;
+
+        @if (Model.HasMissingServers)
+        {
+            <ErrorBanner Tone="@DashboardTones.Warn"
+                         Id="app-issues-coverage-warning"
+                         Title="Partial data — some servers did not answer">
+                <ul class="stack-xs" style="margin: 4px 0 0; padding-left: 18px">
+                    @foreach (var missing in response.Coverage.Missing)
+                    {
+                        <li>
+                            <span class="mono">@missing.Node</span>
+                            <span class="muted">(@missing.Region.ToUpperInvariant())</span>
+                            <span>@($" — {missing.Reason}")</span>
+                            @if (missing.Since is { } since)
+                            {
+                                <span class="muted">@(" · since ")<time datetime="@since.ToString("O")" title="@AppIssuesRoutes.ExactTime(since)">@AppFormat.RelativeTime(since, Model.Now)</time></span>
+                            }
+                        </li>
+                    }
+                </ul>
+            </ErrorBanner>
+        }
+
+        @if (response.Items.Count == 0)
+        {
+            <EmptyState Icon="CircleCheck"
+                        Flush="true"
+                        Title="@(Model.Filters.HasActiveFilter ? "No matching issues" : "No open issues in this range")"
+                        Message="@(Model.Filters.HasActiveFilter ? "Try clearing one or more filters or widening the time range." : "Errors from traps, timeouts, 5xx responses, background jobs, and reported events appear here automatically.")">
+                @if (Model.Filters.HasActiveFilter)
+                {
+                    <a class="ts-btn ts-btn-secondary btn btn-secondary"
+                       href="@AppIssuesRoutes.ListUrl(Model.ProjectId, Model.AppName, status: "all", range: "30d")"
+                       data-on:click="@DashboardNav.Page">Show all issues (30d)</a>
+                }
+            </EmptyState>
+        }
+        else
+        {
+            <form id="@AppIssuesRoutes.BulkFormId"
+                  method="post"
+                  action="@Model.BulkActionUrl"
+                  class="stack"
+                  data-on:submit__prevent="@ConsoleActions.Submit(Model.BulkActionUrl)">
+                <input type="hidden" name="app" value="@Model.AppName" />
+                <input type="hidden" name="section" value="issues" />
+                <input type="hidden" name="tenantId" value="@Model.Filters.Tenant?.Id" />
+                <input type="hidden" name="activeVersion" value="@Model.ActiveVersion" />
+
+                <div class="ts-obs-bulk-bar">
+                    <div class="ts-row" style="gap: 8px; flex-wrap: wrap">
+                        <span class="muted tabular-nums">
+                            Showing <strong class="mono">@DashboardFormat.Count(response.Items.Count)</strong> of <strong class="mono">@DashboardFormat.Count(response.Total)</strong>
+                        </span>
+                        @if (response.DistinctPrecision is { Length: > 0 })
+                        {
+                            <span class="muted ts-obs-sr-text">@AppIssuesRoutes.DistinctEstimateNote</span>
+                        }
+                    </div>
+                    @if (Model.CanManage)
+                    {
+                        <div class="ts-obs-bulk-actions">
+                            <button type="submit" name="bulkAction" value="resolve" class="ts-btn ts-btn-secondary ts-btn-sm btn btn-secondary btn-sm">
+                                @UiIcons.Svg("Check", 14) Resolve selected
+                            </button>
+                            <button type="submit" name="bulkAction" value="ignore-next" class="ts-btn ts-btn-secondary ts-btn-sm btn btn-secondary btn-sm">
+                                @UiIcons.Svg("EyeOff", 14) Ignore until next release
+                            </button>
+                            <button type="submit" name="bulkAction" value="ignore-24h" class="ts-btn ts-btn-ghost ts-btn-sm btn btn-ghost btn-sm">
+                                Ignore 24h
+                            </button>
+                            <button type="submit" name="bulkAction" value="ignore" class="ts-btn ts-btn-ghost ts-btn-sm btn btn-ghost btn-sm">
+                                Ignore
+                            </button>
+                            @if (Model.Filters.Status is "resolved" or "ignored" or "all")
+                            {
+                                <button type="submit" name="bulkAction" value="reopen" class="ts-btn ts-btn-ghost ts-btn-sm btn btn-ghost btn-sm">
+                                    Reopen
+                                </button>
+                            }
+                        </div>
+                    }
+                    else
+                    {
+                        <p class="ts-obs-disabled-note">Read-only · Admins can resolve, ignore, or assign issues.</p>
+                    }
+                </div>
+
+                <div class="table-wrap ts-table-wrap ts-table-wrap-flush ts-table-cards" role="region" tabindex="0" aria-label="App issues">
+                    <table class="table ts-table ts-table-compact">
+                        <caption class="sr-only">Issues for @Model.AppName</caption>
+                        <thead>
+                            <tr>
+                                @if (Model.CanManage)
+                                {
+                                    <th scope="col" class="ts-obs-check-cell">
+                                        <span class="sr-only">Select</span>
+                                    </th>
+                                }
+                                <th scope="col">Issue</th>
+                                <th scope="col">State</th>
+                                <th scope="col">Trend</th>
+                                <th scope="col" class="ts-grid-cell-num">Events</th>
+                                <th scope="col" class="ts-grid-cell-num">Users</th>
+                                <th scope="col">First / last seen</th>
+                                <th scope="col">Release</th>
+                            </tr>
+                        </thead>
+                        <tbody>
+                            @foreach (var issue in response.Items)
+                            {
+                                var detailUrl = Model.IssueUrl(issue.IssueId);
+                                var isWarn = string.Equals(issue.Level, "warn", StringComparison.OrdinalIgnoreCase)
+                                    || string.Equals(issue.Level, "warning", StringComparison.OrdinalIgnoreCase);
+                                <tr data-issue-id="@issue.IssueId">
+                                    @if (Model.CanManage)
+                                    {
+                                        <td class="ts-obs-check-cell" data-label="Select">
+                                            <input type="checkbox"
+                                                   name="issueIds"
+                                                   value="@issue.IssueId"
+                                                   class="ts-obs-checkbox"
+                                                   aria-label="@($"Select issue {issue.Type}: {issue.Title}")" />
+                                        </td>
+                                    }
+                                    <td data-label="Issue">
+                                        <div class="ts-obs-issue-cell">
+                                            <a class="ts-obs-issue-title" href="@detailUrl" data-on:click="@DashboardNav.Page">
+                                                <span class="@(isWarn ? "ts-obs-issue-type is-warn" : "ts-obs-issue-type")">@issue.Type</span>
+                                                <span>@issue.Title</span>
+                                            </a>
+                                            <div class="ts-obs-issue-meta">
+                                                @if (issue.Culprit is { Length: > 0 } culprit)
+                                                {
+                                                    <span class="mono">@culprit</span>
+                                                }
+                                                <Badge Tone="@AppIssuesRoutes.LevelTone(issue.Level)" Text="@AppIssuesRoutes.LevelLabel(issue.Level)" />
+                                                <Badge Tone="@DashboardTones.Muted" Text="@AppIssuesRoutes.SourceLabel(issue.Source)" />
+                                                @if (issue.RegressionCount > 0)
+                                                {
+                                                    <Badge Tone="@DashboardTones.Warn" Text="@($"Regression ({issue.RegressionCount})")" />
+                                                }
+                                                @if (issue.Assignee is { Length: > 0 } assignee)
+                                                {
+                                                    <span>Assigned to @assignee</span>
+                                                }
+                                                @if (issue.NoteCount > 0)
+                                                {
+                                                    <span class="tabular-nums">@issue.NoteCount @(issue.NoteCount == 1 ? "note" : "notes")</span>
+                                                }
+                                            </div>
+                                        </div>
+                                    </td>
+                                    <td class="ts-nowrap" data-label="State">
+                                        <StatusPill Label="@AppIssuesRoutes.StatusLabel(issue.Status)" Tone="@AppIssuesRoutes.StatusTone(issue.Status)" />
+                                        @if (string.Equals(issue.Status, "ignored", StringComparison.OrdinalIgnoreCase))
+                                        {
+                                            <div class="muted ts-obs-sr-text">@AppIssuesRoutes.IgnoreRuleSummary(issue.IgnoreRule, Model.Now)</div>
+                                        }
+                                    </td>
+                                    <td class="ts-nowrap" data-label="Trend">
+                                        <AppIssuesSparkline Points="@issue.Trend" Level="@issue.Level" />
+                                    </td>
+                                    <td class="ts-grid-cell-num mono tabular-nums ts-nowrap" data-label="Events">
+                                        <span>@DashboardFormat.Count(issue.Count)</span>
+                                        @if (issue.DroppedCount > 0)
+                                        {
+                                            <div class="muted ts-obs-sr-text" title="Total count is exact; excess samples were dropped during high volume.">
+                                                @DashboardFormat.Compact(issue.DroppedCount) unsampled
+                                            </div>
+                                        }
+                                    </td>
+                                    <td class="ts-grid-cell-num mono tabular-nums ts-nowrap" data-label="Users">
+                                        <span>@DashboardFormat.Count(issue.AffectedUsers)</span>
+                                        @if (issue.AffectedTenants > 0)
+                                        {
+                                            <div class="muted ts-obs-sr-text">@DashboardFormat.Count(issue.AffectedTenants) @(issue.AffectedTenants == 1 ? "tenant" : "tenants")</div>
+                                        }
+                                    </td>
+                                    <td class="ts-nowrap" data-label="Seen">
+                                        <div class="mono tabular-nums">
+                                            <time datetime="@issue.LastSeen.ToString("O")" title="@AppIssuesRoutes.ExactTime(issue.LastSeen)">@AppFormat.RelativeTime(issue.LastSeen, Model.Now)</time>
+                                        </div>
+                                        <div class="muted ts-obs-sr-text mono tabular-nums">
+                                            First <time datetime="@issue.FirstSeen.ToString("O")" title="@AppIssuesRoutes.ExactTime(issue.FirstSeen)">@AppFormat.RelativeTime(issue.FirstSeen, Model.Now)</time>
+                                        </div>
+                                    </td>
+                                    <td class="ts-nowrap" data-label="Release">
+                                        <div class="mono">@AppFormat.ShortVersion(issue.LastRelease)</div>
+                                        @if (!string.Equals(issue.FirstRelease, issue.LastRelease, StringComparison.Ordinal))
+                                        {
+                                            <div class="muted ts-obs-sr-text mono">from @AppFormat.ShortVersion(issue.FirstRelease)</div>
+                                        }
+                                    </td>
+                                </tr>
+                            }
+                        </tbody>
+                    </table>
+                </div>
+            </form>
+
+            <PaginationBar Id="app-issues-pagination"
+                           Summary="@($"{DashboardFormat.Count(response.Total)} total {(response.Total == 1 ? "issue" : "issues")}")"
+                           NextHref="@(response.NextCursor is { Length: > 0 } next ? Model.ListUrl(cursor: next) : null)"
+                           NextLabel="Next page"
+                           NextOnClick="@DashboardNav.Page" />
+        }
+    }
+</section>
+
+@code {
+    [Parameter, EditorRequired]
+    public AppIssuesListModel Model { get; set; } = default!;
+
+    private long? StatusCount(string status) => Model.Response?.CountsByStatus is { } c
+        ? status switch
+        {
+            "open" => c.Open,
+            "resolved" => c.Resolved,
+            "ignored" => c.Ignored,
+            "all" => c.Open + c.Resolved + c.Ignored,
+            _ => null,
+        }
+        : null;
+}

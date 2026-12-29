@@ -21,7 +21,7 @@ public sealed record AuthTabModel(
     public const string ConsoleTab = DashboardTabs.ConsoleSignInKey;
     public const int PreviewViewportWidth = 820;
 
-    public IReadOnlyList<HostedAppInfo> Apps { get; init; } = [];
+    public IReadOnlyList<HostedReleaseAppInfo> Apps { get; init; } = [];
 
     public bool Console { get; init; }
 
@@ -99,7 +99,7 @@ public sealed record AuthTabModel(
             ("privacyUrl", branding.PrivacyUrl));
     }
 
-    public static string SignInUrl(HostedAppInfo app)
+    public static string SignInUrl(HostedReleaseAppInfo app)
     {
         ArgumentNullException.ThrowIfNull(app);
         return app.Url.TrimEnd('/') + "/_auth/login";

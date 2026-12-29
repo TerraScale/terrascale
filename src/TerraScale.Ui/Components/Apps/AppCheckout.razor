@@ -8,51 +8,50 @@
     var amount = Currency.ToUpperInvariant() + " " + (pt ? major.Replace('.', ',') : major);
     var anyTest = options.Any(static option => option.IsTest);
     var titleAction = options.Count == 1 ? ActionLabel(options[0], pt) : (pt ? "Escolher forma de pagamento" : "Choose payment method");
+    var brand = Branding ?? AuthBranding.Customer;
+    var name = brand.NameOr(AppName);
 }
-<!DOCTYPE html>
-<html lang="@Language">
-<head>
-    <meta charset="utf-8" />
-    <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
-    <meta name="color-scheme" content="light dark" />
-    <title>@titleAction · @AppName</title>
-    <link rel="preload" href="/fonts/Geist-Variable.woff2" as="font" type="font/woff2" crossorigin="anonymous" />
-    <link rel="stylesheet" href="/apps.css" />
-    <link rel="stylesheet" href="/apps-workspace.css" />
-</head>
-<body class="ts-app ts-account" data-accent="@(Accent ?? "blue")">
-    <a class="ts-skip-link" href="#ts-content">@(pt ? "Pular para o conteúdo" : "Skip to content")</a>
-    <main id="ts-content" class="ts-content">
-        <header class="ts-header"><a class="ts-brand" href="@(Mount)/">@AppName</a></header>
-        <div class="ts-intro">
-            <h1>@(pt ? "Confira o pagamento" : "Review payment")</h1>
-            <p>@Title</p>
-        </div>
-        <div class="ts-card ts-tone-default">
-            @if (anyTest)
-            {
-                <p class="ts-notice ts-tone-warning">@(pt ? "Ambiente de teste. Nenhum valor será cobrado." : "Test checkout. You won’t be charged.")</p>
-            }
-            <dl class="ts-metric"><dt>Total</dt><dd>@amount</dd></dl>
-            @if (options.Count > 1)
-            {
-                <p class="ts-hint">@(pt ? "Escolha como prefere pagar:" : "Choose how you want to pay:")</p>
-            }
+<AuthLayout PageTitle="@($"{titleAction} · {name}")"
+            Heading="@(pt ? "Confira o pagamento" : "Review payment")"
+            Subtitle="@Title"
+            Branding="@brand"
+            Hosted="true"
+            Preview="false"
+            Lang="@Language"
+            HomeUrl="@($"{Mount}/")"
+            FallbackName="@AppName">
+    <HeaderAction>
+        <p class="auth-switch"><a href="@(Mount + PageUrl)">@(pt ? "Voltar ao pedido" : "Back to order")</a></p>
+    </HeaderAction>
+    <ChildContent>
+        @if (anyTest)
+        {
+            <div class="ts-callout ts-callout-warn alert alert-warn" role="status">@(pt ? "Ambiente de teste. Nenhum valor será cobrado." : "Test checkout. You won’t be charged.")</div>
+        }
+        <dl class="auth-facts">
+            <div>
+                <dt class="ts-label">Total</dt>
+                <dd class="auth-title">@amount</dd>
+            </div>
+        </dl>
+        @if (options.Count > 1)
+        {
+            <p class="auth-note">@(pt ? "Escolha como prefere pagar:" : "Choose how you want to pay:")</p>
+        }
+        <div class="ts-stack stack">
             @foreach (var (option, index) in options.Select(static (item, idx) => (item, idx)))
             {
-                <form class="ts-form" method="post" action="@($"{Mount}/_pay?page={Uri.EscapeDataString(PageUrl)}&ref={Reference}&version={Version}")">
+                <form method="post" action="@($"{Mount}/_pay?page={Uri.EscapeDataString(PageUrl)}&ref={Reference}&version={Version}")">
                     <input type="hidden" name="merchant" value="@option.Id" />
                     <input type="hidden" name="amount" value="@Amount" />
                     <input type="hidden" name="currency" value="@Currency" />
                     <input type="hidden" name="mode" value="@option.Mode" />
-                    <button class="@(index == 0 ? "ts-button ts-tone-primary" : "ts-button ts-tone-default")" type="submit" data-provider="@option.Provider" data-merchant="@option.Id">@ActionLabel(option, pt)</button>
+                    <button class="@(index == 0 ? "ts-btn ts-btn-primary ts-btn-lg btn btn-primary btn-lg btn-block" : "ts-btn ts-btn-secondary ts-btn-lg btn btn-secondary btn-lg btn-block")" type="submit" data-provider="@option.Provider" data-merchant="@option.Id">@ActionLabel(option, pt)</button>
                 </form>
             }
-            <a class="ts-link ts-tone-default" href="@(Mount + PageUrl)">@(pt ? "Voltar ao pedido" : "Back to order")</a>
         </div>
-    </main>
-</body>
-</html>
+    </ChildContent>
+</AuthLayout>
 
 @code {
     [Parameter] public string AppName { get; set; } = "";
@@ -66,6 +65,7 @@
     [Parameter] public string Mode { get; set; } = "";
     [Parameter] public int Amount { get; set; }
     [Parameter] public string? Accent { get; set; }
+    [Parameter] public AuthBranding? Branding { get; set; }
     [Parameter] public IReadOnlyList<AppCheckoutOption> Options { get; set; } = [];
 
     private static string ActionLabel(AppCheckoutOption option, bool pt) =>

@@ -1,0 +1,135 @@
+@using TerraScale.Dashboard.Pages.Apps.Models
+@using TerraScale.Dashboard.Pages.Apps.Views
+
+<div class="ts-stack" id="app-settings">
+    @if (Model.App.NeedsRedeploy)
+    {
+        <AppLegacyNotice Id="app-settings-legacy-notice" AppName="@Model.App.Name" />
+    }
+
+    <section class="ts-flat-section" aria-labelledby="app-settings-info-title">
+        <header class="ts-flat-head">
+            <h2 class="ts-flat-title" id="app-settings-info-title">App details</h2>
+        </header>
+        <KeyValueMetaRow AriaLabel="App details">
+            <div class="ts-kv-item">
+                <dt class="stat-label">App name</dt>
+                <dd class="mono">@Model.App.Name</dd>
+            </div>
+            <div class="ts-kv-item">
+                <dt class="stat-label">Address</dt>
+                <dd class="mono">@AppFormat.DisplayHost(Model.App.Url)</dd>
+            </div>
+            <div class="ts-kv-item">
+                <dt class="stat-label">Updated</dt>
+                <dd class="tabular-nums" title="@AppFormat.ExactTime(Model.App.UpdatedAt)">
+                    <time datetime="@Model.App.UpdatedAt.ToUniversalTime().ToString("O", CultureInfo.InvariantCulture)">@AppFormat.RelativeTime(Model.App.UpdatedAt, Model.Now)</time>
+                </dd>
+            </div>
+            <div class="ts-kv-item">
+                <dt class="stat-label">Releases</dt>
+                <dd class="mono tabular-nums">@DashboardFormat.Count(Model.App.Releases.Count)</dd>
+            </div>
+        </KeyValueMetaRow>
+    </section>
+
+    <section class="ts-flat-section" aria-labelledby="app-settings-guard-title">
+        <header class="ts-flat-head">
+            <div class="ts-row" style="gap: 10px">
+                <h2 class="ts-flat-title" id="app-settings-guard-title">Automatic rollback protection</h2>
+                @if (Model.RollbackGuard is { Status: var status })
+                {
+                    <StatusPill Label="@status" Tone="@(Model.RollbackGuard.TrippedAt is not null ? DashboardTones.Danger : DashboardTones.Ok)" />
+                }
+                else
+                {
+                    <StatusPill Label="Off" Tone="@DashboardTones.Muted" ShowDot="false" />
+                }
+            </div>
+        </header>
+        @if (Model.RollbackGuardError is { } guardError)
+        {
+            <ErrorBanner Error="@guardError" RetryUrl="@Model.PageUrl" />
+        }
+        else if (Model.CanManage)
+        {
+            var saveBusy = DashboardBusy.Signal(AppsRoutes.Tab, Model.ProjectId, Model.App.Name, "guard-save");
+            var disableBusy = DashboardBusy.Signal(AppsRoutes.Tab, Model.ProjectId, Model.App.Name, "guard-disable");
+            var windowVal = Model.RollbackGuard?.WindowSeconds ?? 120;
+            var minReqVal = Model.RollbackGuard?.MinRequests ?? 50;
+            var deltaVal = Model.RollbackGuard is { } g ? Math.Round(g.MaxErrorRateDelta * 100, 1) : 5.0;
+
+            <form method="post" action="@Model.AutoRollbackSetUrl" class="ts-row" style="gap: 12px; flex-wrap: wrap; align-items: flex-end" data-indicator="@saveBusy" data-on:submit__prevent="@ConsoleActions.Submit(Model.AutoRollbackSetUrl)">
+                <input type="hidden" name="app" value="@Model.App.Name" />
+                <input type="hidden" name="section" value="settings" />
+                <input type="hidden" name="expectedVersion" value="@Model.App.Version" />
+                <FormField Label="Window (seconds)" For="guard-window">
+                    <input class="ts-input input mono tabular-nums" id="guard-window" name="windowSeconds" type="number" min="30" max="3600" value="@windowVal" required style="width: 7rem" />
+                </FormField>
+                <FormField Label="Min requests" For="guard-min-requests">
+                    <input class="ts-input input mono tabular-nums" id="guard-min-requests" name="minRequests" type="number" min="1" max="100000" value="@minReqVal" required style="width: 7rem" />
+                </FormField>
+                <FormField Label="Max error rise (%)" For="guard-max-delta">
+                    <input class="ts-input input mono tabular-nums" id="guard-max-delta" name="maxErrorDeltaPercent" type="number" min="0.5" max="100" step="0.5" value="@deltaVal.ToString(CultureInfo.InvariantCulture)" required style="width: 7rem" />
+                </FormField>
+                <SubmitButton Busy="@saveBusy" Class="ts-btn ts-btn-secondary ts-btn-sm btn btn-secondary btn-sm">Enable or update</SubmitButton>
+            </form>
+            @if (Model.RollbackGuard is not null)
+            {
+                <form method="post" action="@Model.AutoRollbackDisableUrl" style="margin-top: 4px" data-indicator="@disableBusy" data-on:submit__prevent="@ConsoleActions.Submit(Model.AutoRollbackDisableUrl)">
+                    <input type="hidden" name="app" value="@Model.App.Name" />
+                    <input type="hidden" name="section" value="settings" />
+                    <SubmitButton Busy="@disableBusy" Class="ts-btn ts-btn-secondary ts-btn-sm btn btn-secondary btn-sm">Disable automatic rollback</SubmitButton>
+                </form>
+            }
+        }
+        else
+        {
+            <p class="ts-hint">Project owners and admins can configure automatic rollback protection.</p>
+        }
+    </section>
+
+    <section class="ts-flat-section" id="app-danger-zone" aria-labelledby="app-danger-title">
+        <header class="ts-flat-head">
+            <h2 class="ts-flat-title" id="app-danger-title">Delete app</h2>
+        </header>
+        <p class="muted">Permanently deletes <strong class="mono">@Model.App.Name</strong>, all releases, secrets, jobs, and active sessions. Its address stops answering immediately.</p>
+        @if (Model.CanManage)
+        {
+            <div class="ts-row">
+                <button type="button"
+                        class="ts-btn ts-btn-danger btn btn-danger"
+                        aria-haspopup="dialog"
+                        aria-controls="@Model.DeleteDialogId"
+                        aria-label="@($"Delete {Model.App.Name}")"
+                        data-dialog-open="@Model.DeleteDialogId">
+                    @UiIcons.Svg("Trash", 14)
+                    <span>Delete @Model.App.Name</span>
+                </button>
+                <ConfirmModal Id="@Model.DeleteDialogId"
+                              Title="@($"Delete {Model.App.Name}?")"
+                              Target="@Model.App.Name"
+                              TargetKind="App"
+                              Message="@Model.DeleteMessage"
+                              ConfirmLabel="Delete app"
+                              BusyLabel="Deleting app…"
+                              Danger="true"
+                              ConfirmText="@Model.App.Name"
+                              Action="@Model.DeleteUrl"
+                              SubmitExpression="@Model.DeleteSubmitExpression">
+                    <input type="hidden" name="app" value="@Model.App.Name" />
+                    <input type="hidden" name="section" value="settings" />
+                </ConfirmModal>
+            </div>
+        }
+        else
+        {
+            <p class="ts-hint">Only project owners and admins can delete an app.</p>
+        }
+    </section>
+</div>
+
+@code {
+    [Parameter, EditorRequired]
+    public AppSettingsModel Model { get; set; } = default!;
+}

@@ -1,0 +1,153 @@
+<section class="stack" id="app-assets-section" aria-label="Release assets and mounted bundles">
+    <header class="ts-flat-head" style="flex-wrap: wrap; gap: 10px">
+        <div class="ts-row" style="gap: 10px; flex-wrap: wrap">
+            <h2 class="ts-flat-title">Release files</h2>
+            @if (Model.Assets is { } list)
+            {
+                <Badge Tone="@DashboardTones.Muted" Mono="true" Text="@($"{DashboardFormat.Count(list.Total)} files")" />
+                <CopyPill Value="@list.Version" Display="@AppDisplayFormat.ShortVersion(list.Version)" Label="release version" />
+            }
+        </div>
+        <div class="ts-row" style="gap: 8px; flex-wrap: wrap">
+            <a class="ts-btn ts-btn-ghost ts-btn-sm btn btn-ghost btn-sm" href="@Model.BundlesPanelUrl" data-on:click="@DashboardNav.Page">
+                @UiIcons.Svg("Layers", 14) <span>Manage shared bundles</span>
+            </a>
+            <a class="ts-btn ts-btn-secondary ts-btn-sm btn btn-secondary btn-sm" href="@Model.RetryUrl" data-on:click="@DashboardNav.Page">
+                @UiIcons.Svg("RefreshCw", 14) <span>Refresh</span>
+            </a>
+        </div>
+    </header>
+
+    <form method="get" action="@Model.PageUrl" class="ts-row" style="gap: 8px; flex-wrap: wrap; align-items: end">
+        <input type="hidden" name="projectId" value="@Model.ProjectId" />
+        <input type="hidden" name="app" value="@Model.AppName" />
+        <input type="hidden" name="section" value="assets" />
+        @if (Model.SelectedVersion is { Length: > 0 } sv)
+        {
+            <input type="hidden" name="version" value="@sv" />
+        }
+        <label class="stack-xs" style="min-width: 220px">
+            <span class="stat-label">Filter by path prefix</span>
+            <input class="ts-input input mono" type="search" name="prefix" value="@Model.Prefix" placeholder="/assets/" autocomplete="off" spellcheck="false" />
+        </label>
+        <button type="submit" class="ts-btn ts-btn-secondary ts-btn-sm btn btn-secondary btn-sm">Filter</button>
+        @if (Model.Prefix is not null)
+        {
+            <a class="ts-btn ts-btn-ghost ts-btn-sm btn btn-ghost btn-sm" href="@Model.FilterUrl(Model.SelectedVersion, null)" data-on:click="@DashboardNav.Page">Clear</a>
+        }
+    </form>
+
+    @if (Model.Error is { } error)
+    {
+        <ErrorBanner Error="@error" RetryUrl="@Model.RetryUrl" />
+    }
+    else if (Model.Assets is null)
+    {
+        <EmptyState Icon="FolderOpen" Flush="true" Title="Assets unavailable" Message="Could not load static files for this release.">
+            <a class="ts-btn ts-btn-primary ts-btn-sm btn btn-primary btn-sm" href="@Model.RetryUrl" data-on:click="@DashboardNav.Page">Retry</a>
+        </EmptyState>
+    }
+    else
+    {
+        <DataTable TItem="AppAssetEntry"
+                   Items="@Model.Assets.Items"
+                   Id="app-release-assets"
+                   Caption="Static files in this release"
+                   Compact="true"
+                   Flush="true"
+                   Phone="TablePhoneLayout.Scroll"
+                   EmptyTitle="@(Model.Prefix is not null ? "No files match this prefix" : "No static files in this release")"
+                   EmptyMessage="@(Model.Prefix is not null ? "Clear the prefix filter to see every file in this release." : "Include static files in your next deploy to serve them alongside your app.")">
+            <EmptyActions>
+                @if (Model.Prefix is not null)
+                {
+                    <a class="ts-btn ts-btn-secondary ts-btn-sm btn btn-secondary btn-sm" href="@Model.FilterUrl(Model.SelectedVersion, null)" data-on:click="@DashboardNav.Page">Clear prefix</a>
+                }
+            </EmptyActions>
+            <Header>
+                <th scope="col">Path</th>
+                <th scope="col">Type</th>
+                <th scope="col" class="ts-grid-cell-num">Size</th>
+                <th scope="col">Digest</th>
+            </Header>
+            <Row Context="asset">
+                <tr>
+                    <td class="mono">@asset.Path</td>
+                    <td class="mono muted">@asset.ContentType</td>
+                    <td class="ts-grid-cell-num mono tabular-nums" title="@($"{DashboardFormat.Count(asset.Bytes)} bytes")">@DashboardFormat.Bytes(asset.Bytes)</td>
+                    <td><CopyPill Value="@asset.Sha256" Display="@AppDisplayFormat.ShortVersion(asset.Sha256)" Label="file digest" /></td>
+                </tr>
+            </Row>
+        </DataTable>
+
+        <PaginationBar Summary="@($"Showing {DashboardFormat.Count(Model.Assets.Items.Count)} of {DashboardFormat.Count(Model.Assets.Total)} · {DashboardFormat.Bytes(Model.PageBytes)} on this page")"
+                       PrevHref="@(Model.Cursor is not null ? Model.FilterUrl(Model.SelectedVersion, Model.Prefix, null) : null)"
+                       PrevLabel="First page"
+                       NextHref="@(Model.Assets.NextCursor is { Length: > 0 } next ? Model.FilterUrl(Model.SelectedVersion, Model.Prefix, next) : null)"
+                       NextLabel="Next page"
+                       PrevOnClick="@DashboardNav.Page"
+                       NextOnClick="@DashboardNav.Page" />
+    }
+
+    <section class="ts-flat-section stack-sm" id="app-mounted-bundles" aria-labelledby="app-mounted-bundles-title">
+        <header class="ts-flat-head">
+            <h2 class="ts-flat-title" id="app-mounted-bundles-title">Mounted shared bundles</h2>
+            <a class="ts-btn ts-btn-ghost ts-btn-sm btn btn-ghost btn-sm" href="@Model.BundlesPanelUrl" data-on:click="@DashboardNav.Page">All shared bundles</a>
+        </header>
+        @if (Model.BundlesError is { } bundlesError)
+        {
+            <ErrorBanner Error="@bundlesError" RetryUrl="@Model.RetryUrl" />
+        }
+        else
+        {
+            <DataTable TItem="AppMountedBundleRef"
+                       Items="@Model.MountedBundles"
+                       Caption="Shared asset bundles mounted by this release"
+                       Compact="true"
+                       Flush="true"
+                       Phone="TablePhoneLayout.Scroll"
+                       EmptyTitle="No shared bundles mounted"
+                       EmptyMessage="Declare sharedAssets in your app manifest to mount a project-level bundle at a shared path.">
+                <Header>
+                    <th scope="col">Bundle</th>
+                    <th scope="col">Mount path</th>
+                    <th scope="col">Active version</th>
+                    <th scope="col" class="ts-grid-cell-num">Versions kept</th>
+                    <th scope="col">Updated</th>
+                </Header>
+                <Row Context="item">
+                    <tr>
+                        <td><a class="mono" href="@Model.BundleDetailUrl(item.Bundle)" data-on:click="@DashboardNav.Page">@item.Bundle</a></td>
+                        <td class="mono">@item.Path</td>
+                        <td>
+                            @if (item.Info is { } info)
+                            {
+                                <CopyPill Value="@info.Version" Display="@info.ShortVersion" Label="bundle version" />
+                            }
+                            else
+                            {
+                                <Badge Tone="@DashboardTones.Warn" Text="Not deployed yet" />
+                            }
+                        </td>
+                        <td class="ts-grid-cell-num mono tabular-nums">@(item.Info is { } b ? DashboardFormat.Count(b.Versions.Count) : "0")</td>
+                        <td class="muted ts-nowrap">
+                            @if (item.Info is { } bi)
+                            {
+                                <time datetime="@bi.UpdatedAt.ToString("O")" title="@AppDisplayFormat.Exact(bi.UpdatedAt)">@AppDisplayFormat.Relative(bi.UpdatedAt, Model.Now)</time>
+                            }
+                            else
+                            {
+                                <span>—</span>
+                            }
+                        </td>
+                    </tr>
+                </Row>
+            </DataTable>
+        }
+    </section>
+</section>
+
+@code {
+    [Parameter, EditorRequired]
+    public AppAssetsModel Model { get; set; } = default!;
+}

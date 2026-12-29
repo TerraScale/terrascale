@@ -1,0 +1,485 @@
+<section class="stack" id="app-traffic-section" aria-label="Traffic and alerts" data-range="@Model.Range">
+    <div class="ts-flat-head" style="flex-wrap: wrap; gap: 12px">
+        <div class="ts-row" style="gap: 8px; flex-wrap: wrap">
+            <RangeSegmentedControl AriaLabel="Time range">
+                @foreach (var range in AppTrafficRoutes.Ranges)
+                {
+                    var active = string.Equals(range, Model.Range, StringComparison.Ordinal);
+                    <a class="@(active ? "ts-segmented-item is-active" : "ts-segmented-item")"
+                       aria-current="@(active ? "page" : null)"
+                       href="@Model.RangeUrl(range)"
+                       data-on:click="@DashboardNav.Page">@range</a>
+                }
+            </RangeSegmentedControl>
+            @if (Model.Metrics is { } metricsForStep)
+            {
+                <span class="muted mono ts-nowrap">@AppTrafficRoutes.StepLabel(metricsForStep.StepSeconds)</span>
+            }
+        </div>
+        <div class="ts-row" style="gap: 8px; flex-wrap: wrap">
+            @if (Model.Metrics is { ByRelease.Count: > 0 } relMetrics)
+            {
+                <nav class="ts-row" style="gap: 6px; flex-wrap: wrap" aria-label="Filter by release">
+                    <a class="@(Model.SelectedRelease is null ? "ts-btn ts-btn-secondary ts-btn-sm btn btn-secondary btn-sm is-active" : "ts-btn ts-btn-ghost ts-btn-sm btn btn-ghost btn-sm")"
+                       aria-current="@(Model.SelectedRelease is null ? "page" : null)"
+                       href="@Model.ReleaseUrl(null)"
+                       data-on:click="@DashboardNav.Page">All releases</a>
+                    @foreach (var release in relMetrics.ByRelease.Take(5))
+                    {
+                        var selected = string.Equals(Model.SelectedRelease, release.Version, StringComparison.Ordinal);
+                        var isActive = string.Equals(Model.ActiveVersion, release.Version, StringComparison.Ordinal);
+                        <a class="@(selected ? "ts-btn ts-btn-secondary ts-btn-sm btn btn-secondary btn-sm mono is-active" : "ts-btn ts-btn-ghost ts-btn-sm btn btn-ghost btn-sm mono")"
+                           aria-current="@(selected ? "page" : null)"
+                           title="@(isActive ? $"Active release {release.Version}" : release.Version)"
+                           href="@Model.ReleaseUrl(release.Version)"
+                           data-on:click="@DashboardNav.Page">@AppDisplayFormat.ShortVersion(release.Version)@(isActive ? " (active)" : null)</a>
+                    }
+                </nav>
+            }
+            <a class="ts-btn ts-btn-secondary ts-btn-sm btn btn-secondary btn-sm" href="@Model.RetryUrl" data-on:click="@DashboardNav.Page">
+                @UiIcons.Svg("RefreshCw", 14) <span>Refresh</span>
+            </a>
+        </div>
+    </div>
+
+    @if (Model.Error is { } error)
+    {
+        <ErrorBanner Error="@error" RetryUrl="@Model.RetryUrl" />
+    }
+    else if (Model.Metrics is null)
+    {
+        <EmptyState Icon="LineChart"
+                    Flush="true"
+                    Title="Traffic data unavailable"
+                    Message="Metrics could not be loaded for this window. Retry to query the servers again.">
+            <a class="ts-btn ts-btn-primary ts-btn-sm btn btn-primary btn-sm" href="@Model.RetryUrl" data-on:click="@DashboardNav.Page">Retry</a>
+        </EmptyState>
+    }
+    else
+    {
+        var metrics = Model.Metrics;
+        var totals = metrics.Totals;
+        var charts = AppTrafficCharts.Build(metrics);
+
+        @if (Model.HasMissingServers)
+        {
+            <ErrorBanner Tone="@DashboardTones.Warn"
+                         Id="app-traffic-coverage-warning"
+                         Title="Partial data — some servers did not answer">
+                <ul class="stack-xs" style="margin: 4px 0 0; padding-left: 18px">
+                    @foreach (var missing in metrics.Coverage.Missing)
+                    {
+                        <li>
+                            <span class="mono">@missing.Node</span>
+                            <span class="muted">(@missing.Region.ToUpperInvariant())</span>
+                            — @missing.Reason
+                            <span class="muted">since <time datetime="@missing.Since.ToString("O")" title="@AppDisplayFormat.Exact(missing.Since)">@AppDisplayFormat.Relative(missing.Since, Model.Now)</time></span>
+                        </li>
+                    }
+                </ul>
+            </ErrorBanner>
+        }
+
+        <div class="ts-row" style="gap: 8px; flex-wrap: wrap" id="app-traffic-servers">
+            <span class="muted">@UiIcons.Svg("Server", 14) Answered:</span>
+            @if (metrics.Coverage.Nodes.Count == 0)
+            {
+                <span class="muted">No servers responded for this request.</span>
+            }
+            else
+            {
+                @foreach (var node in metrics.Coverage.Nodes)
+                {
+                    <Badge Tone="@DashboardTones.Muted" Mono="true" Text="@($"{node.Node} ({node.Region.ToUpperInvariant()})")" />
+                }
+            }
+            <span class="muted ts-nowrap">
+                Window: <time datetime="@metrics.Start.ToString("O")" title="@AppDisplayFormat.Exact(metrics.Start)">@AppDisplayFormat.ShortClock(metrics.Start, metrics.Range)</time>
+                to <time datetime="@metrics.End.ToString("O")" title="@AppDisplayFormat.Exact(metrics.End)">@AppDisplayFormat.ShortClock(metrics.End, metrics.Range)</time> UTC
+            </span>
+        </div>
+
+        <MetricSummaryBar Id="app-traffic-kpis" AriaLabel="Traffic summary">
+            <div class="ts-metric-item">
+                <span class="stat-label ts-stat-label">@UiIcons.Svg("Activity", 14)<span>Requests</span></span>
+                <strong class="stat-value ts-stat-value tabular-nums">@DashboardFormat.Count(totals.Requests)</strong>
+                <span class="stat-sub ts-stat-sub tabular-nums">@(Model.SelectedRelease is { } sr ? $"Release {AppDisplayFormat.ShortVersion(sr)}" : $"{metrics.ByRelease.Count} {(metrics.ByRelease.Count == 1 ? "release" : "releases")}")</span>
+            </div>
+            <div class="ts-metric-item">
+                <span class="stat-label ts-stat-label">@UiIcons.Svg("AlertTriangle", 14)<span>Error rate</span></span>
+                <strong class="@($"stat-value ts-stat-value tabular-nums {(totals.Errors > 0 ? $"text-{Model.ErrorTone}" : string.Empty)}")">@(totals.Requests > 0 ? AppDisplayFormat.Percent(totals.ErrorRate) : "—")</strong>
+                <span class="stat-sub ts-stat-sub tabular-nums">@DashboardFormat.Count(totals.Errors) errors · @DashboardFormat.Count(totals.ErrorsByKind.Client) client · @DashboardFormat.Count(totals.ErrorsByKind.Server + totals.ErrorsByKind.Fault + totals.ErrorsByKind.Timeout) server/fault</span>
+            </div>
+            <div class="ts-metric-item">
+                <span class="stat-label ts-stat-label">@UiIcons.Svg("Gauge", 14)<span>Response time p95</span></span>
+                <strong class="stat-value ts-stat-value tabular-nums">@(Model.HasLatency ? AppDisplayFormat.Milliseconds(totals.DurationMs.P95) : "—")</strong>
+                <span class="stat-sub ts-stat-sub tabular-nums">@(Model.HasLatency ? $"p50 {AppDisplayFormat.Milliseconds(totals.DurationMs.P50)} · p99 {AppDisplayFormat.Milliseconds(totals.DurationMs.P99)}" : AppTrafficCharts.LatencyGapMessage(totals.DurationMs.Samples))</span>
+            </div>
+            <div class="ts-metric-item">
+                <span class="stat-label ts-stat-label">@UiIcons.Svg("Cpu", 14)<span>Processor time</span></span>
+                <strong class="stat-value ts-stat-value tabular-nums">@(totals.Requests > 0 ? AppDisplayFormat.Milliseconds(totals.ProcessorMs) : "—")</strong>
+                <span class="stat-sub ts-stat-sub tabular-nums">@(totals.Requests > 0 ? $"{AppDisplayFormat.Milliseconds(totals.ProcessorMs / totals.Requests)} avg/req" : "No requests")</span>
+            </div>
+            <div class="ts-metric-item">
+                <span class="stat-label ts-stat-label">@UiIcons.Svg("ArrowUpDown", 14)<span>Bytes</span></span>
+                <strong class="stat-value ts-stat-value tabular-nums">@DashboardFormat.Bytes(totals.BytesIn + totals.BytesOut)</strong>
+                <span class="stat-sub ts-stat-sub tabular-nums">In @DashboardFormat.Bytes(totals.BytesIn) · Out @DashboardFormat.Bytes(totals.BytesOut)</span>
+            </div>
+            <div class="ts-metric-item">
+                <span class="stat-label ts-stat-label">@UiIcons.Svg("RadioTower", 14)<span>Open streams &amp; sockets</span></span>
+                <strong class="stat-value ts-stat-value tabular-nums">@DashboardFormat.Count(totals.ActiveStreams) / @DashboardFormat.Count(totals.ActiveSockets)</strong>
+                <span class="stat-sub ts-stat-sub tabular-nums">Peak @DashboardFormat.Count(totals.PeakActiveStreams) streams · @DashboardFormat.Count(totals.PeakActiveSockets) sockets</span>
+            </div>
+            <div class="ts-metric-item">
+                <span class="stat-label ts-stat-label">@UiIcons.Svg("Clock", 14)<span>Background runs</span></span>
+                <strong class="stat-value ts-stat-value tabular-nums">@DashboardFormat.Count(totals.BackgroundRuns)</strong>
+                <span class="stat-sub ts-stat-sub tabular-nums">@DashboardFormat.Count(totals.BackgroundFailures) failed · @DashboardFormat.Count(totals.DeadLetters) dead letters</span>
+            </div>
+        </MetricSummaryBar>
+        <AppInstanceSummary LongLived="Model.LongLived" Nodes="metrics.InstanceNodes" ExpectedNodes="@(metrics.Coverage.Nodes.Count + metrics.Coverage.Missing.Count)" />
+
+        @if (!Model.HasAnyTraffic)
+        {
+            <EmptyState Icon="LineChart"
+                        Flush="true"
+                        Compact="true"
+                        Id="app-traffic-empty"
+                        Title="@($"No traffic recorded in {AppTrafficRoutes.RangeLabel(Model.Range).ToLowerInvariant()}")"
+                        Message="@(Model.SelectedRelease is not null ? "This release did not handle requests during this window. Try all releases or a wider time range." : "Send a request to your app or choose a wider time range to inspect older traffic.")">
+                @if (Model.SelectedRelease is not null)
+                {
+                    <a class="ts-btn ts-btn-secondary ts-btn-sm btn btn-secondary btn-sm" href="@Model.ReleaseUrl(null)" data-on:click="@DashboardNav.Page">All releases</a>
+                }
+                @foreach (var wider in AppTrafficRoutes.WiderRanges(Model.Range))
+                {
+                    <a class="ts-btn ts-btn-secondary ts-btn-sm btn btn-secondary btn-sm" href="@Model.RangeUrl(wider)" data-on:click="@DashboardNav.Page">@wider</a>
+                }
+            </EmptyState>
+        }
+
+        <ts-chart-group class="stack" id="app-traffic-charts">
+            <div class="ts-apps-chart-block">
+                <SvgChart Id="app-chart-requests"
+                          Title="Requests"
+                          Icon="Activity"
+                          Kind="@(new BarChart())"
+                          Height="180"
+                          Summary="@($"{DashboardFormat.Count(totals.Requests)} total")"
+                          Labels="@charts.Labels"
+                          Times="@charts.Times"
+                          Series="@charts.Requests"
+                          ZeroSeriesMessage="@($"No requests in the last {Model.Range}")">
+                    <HeaderMeta>
+                        @if (charts.PeakRequests > 0)
+                        {
+                            <Badge Tone="@DashboardTones.Info" Mono="true" Text="@($"Peak {DashboardFormat.Compact(charts.PeakRequests)} at {charts.PeakTime}")" />
+                        }
+                    </HeaderMeta>
+                </SvgChart>
+                <details class="ts-apps-table-disclosure">
+                    <summary>Data table: Requests (@metrics.Series.Count rows)</summary>
+                    <DataTable TItem="AppMetricsPoint" Items="@metrics.Series" Caption="Requests by time bucket" Compact="true" Flush="true" Phone="TablePhoneLayout.Scroll"
+                               EmptyTitle="No buckets" EmptyMessage="No time buckets returned.">
+                        <Header>
+                            <th scope="col">Time (UTC)</th>
+                            <th scope="col" class="ts-grid-cell-num">Requests</th>
+                            <th scope="col" class="ts-grid-cell-num">Errors</th>
+                            <th scope="col" class="ts-grid-cell-num">Error rate</th>
+                        </Header>
+                        <Row Context="pt">
+                            <tr>
+                                <td class="mono ts-nowrap">@AppDisplayFormat.Exact(pt.BucketStart)</td>
+                                <td class="ts-grid-cell-num mono tabular-nums">@DashboardFormat.Count(pt.Requests)</td>
+                                <td class="ts-grid-cell-num mono tabular-nums">@DashboardFormat.Count(pt.Errors)</td>
+                                <td class="ts-grid-cell-num mono tabular-nums">@(pt.Requests > 0 ? AppDisplayFormat.Percent(pt.ErrorRate) : "—")</td>
+                            </tr>
+                        </Row>
+                    </DataTable>
+                </details>
+            </div>
+
+            <div class="ts-apps-chart-block">
+                <SvgChart Id="app-chart-errors"
+                          Title="Errors by kind"
+                          Icon="AlertTriangle"
+                          Kind="@(new StackedBarChart())"
+                          Height="164"
+                          ShowLegendTotals="true"
+                          Summary="@($"{DashboardFormat.Count(totals.Errors)} total")"
+                          Labels="@charts.Labels"
+                          Times="@charts.Times"
+                          Series="@charts.ErrorsByKind"
+                          ZeroSeriesMessage="@($"No errors in the last {Model.Range}")" />
+                @if (charts.ErrorBreakdown.Count > 0)
+                {
+                    <BreakdownBarList Id="app-errors-breakdown" Items="@charts.ErrorBreakdown" EmptyMessage="No errors in this window." />
+                }
+                <details class="ts-apps-table-disclosure">
+                    <summary>Data table: Errors by kind (@metrics.Series.Count rows)</summary>
+                    <DataTable TItem="AppMetricsPoint" Items="@metrics.Series" Caption="Errors by kind per time bucket" Compact="true" Flush="true" Phone="TablePhoneLayout.Scroll"
+                               EmptyTitle="No buckets" EmptyMessage="No time buckets returned.">
+                        <Header>
+                            <th scope="col">Time (UTC)</th>
+                            <th scope="col" class="ts-grid-cell-num">Client</th>
+                            <th scope="col" class="ts-grid-cell-num">Server</th>
+                            <th scope="col" class="ts-grid-cell-num">Timeout</th>
+                            <th scope="col" class="ts-grid-cell-num">Limit</th>
+                            <th scope="col" class="ts-grid-cell-num">Fault</th>
+                            <th scope="col" class="ts-grid-cell-num">Other</th>
+                            <th scope="col" class="ts-grid-cell-num">Total</th>
+                        </Header>
+                        <Row Context="pt">
+                            <tr>
+                                <td class="mono ts-nowrap">@AppDisplayFormat.Exact(pt.BucketStart)</td>
+                                <td class="ts-grid-cell-num mono tabular-nums">@DashboardFormat.Count(pt.ErrorsByKind.Client)</td>
+                                <td class="ts-grid-cell-num mono tabular-nums">@DashboardFormat.Count(pt.ErrorsByKind.Server)</td>
+                                <td class="ts-grid-cell-num mono tabular-nums">@DashboardFormat.Count(pt.ErrorsByKind.Timeout)</td>
+                                <td class="ts-grid-cell-num mono tabular-nums">@DashboardFormat.Count(pt.ErrorsByKind.Limit)</td>
+                                <td class="ts-grid-cell-num mono tabular-nums">@DashboardFormat.Count(pt.ErrorsByKind.Fault)</td>
+                                <td class="ts-grid-cell-num mono tabular-nums">@DashboardFormat.Count(pt.ErrorsByKind.Other)</td>
+                                <td class="ts-grid-cell-num mono tabular-nums">@DashboardFormat.Count(pt.Errors)</td>
+                            </tr>
+                        </Row>
+                    </DataTable>
+                </details>
+            </div>
+
+            <div class="ts-apps-chart-block">
+                <SvgChart Id="app-chart-latency"
+                          Title="Response time (p50, p95, p99)"
+                          Icon="Gauge"
+                          Kind="@(new LineChart())"
+                          FillArea="false"
+                          Height="164"
+                          FormatValue="@AppDisplayFormat.Milliseconds"
+                          Summary="@(Model.HasLatency ? $"p50 {AppDisplayFormat.Milliseconds(totals.DurationMs.P50)} · p95 {AppDisplayFormat.Milliseconds(totals.DurationMs.P95)} · p99 {AppDisplayFormat.Milliseconds(totals.DurationMs.P99)}" : AppTrafficCharts.LatencyGapMessage(totals.DurationMs.Samples))"
+                          Labels="@charts.Labels"
+                          Times="@charts.Times"
+                          Series="@charts.Latency"
+                          ZeroSeriesMessage="@AppTrafficCharts.LatencyGapMessage(totals.DurationMs.Samples)" />
+                <p class="muted ts-analytics-footnote">Straight segments with no smoothing. Buckets with fewer than @AppTrafficRoutes.MinLatencySamples timed requests are left blank.</p>
+                <details class="ts-apps-table-disclosure">
+                    <summary>Data table: Response time (@metrics.Series.Count rows)</summary>
+                    <DataTable TItem="AppMetricsPoint" Items="@metrics.Series" Caption="Response time percentiles per time bucket" Compact="true" Flush="true" Phone="TablePhoneLayout.Scroll"
+                               EmptyTitle="No buckets" EmptyMessage="No time buckets returned.">
+                        <Header>
+                            <th scope="col">Time (UTC)</th>
+                            <th scope="col" class="ts-grid-cell-num">Samples</th>
+                            <th scope="col" class="ts-grid-cell-num">p50</th>
+                            <th scope="col" class="ts-grid-cell-num">p95</th>
+                            <th scope="col" class="ts-grid-cell-num">p99</th>
+                            <th scope="col" class="ts-grid-cell-num">Avg</th>
+                            <th scope="col" class="ts-grid-cell-num">Max</th>
+                        </Header>
+                        <Row Context="pt">
+                            <tr>
+                                <td class="mono ts-nowrap">@AppDisplayFormat.Exact(pt.BucketStart)</td>
+                                <td class="ts-grid-cell-num mono tabular-nums">@DashboardFormat.Count(pt.LatencySamples)</td>
+                                <td class="ts-grid-cell-num mono tabular-nums">@(pt.LatencySamples >= AppTrafficRoutes.MinLatencySamples ? AppDisplayFormat.Milliseconds(pt.P50Ms) : "—")</td>
+                                <td class="ts-grid-cell-num mono tabular-nums">@(pt.LatencySamples >= AppTrafficRoutes.MinLatencySamples ? AppDisplayFormat.Milliseconds(pt.P95Ms) : "—")</td>
+                                <td class="ts-grid-cell-num mono tabular-nums">@(pt.LatencySamples >= AppTrafficRoutes.MinLatencySamples ? AppDisplayFormat.Milliseconds(pt.P99Ms) : "—")</td>
+                                <td class="ts-grid-cell-num mono tabular-nums">@(pt.LatencySamples > 0 ? AppDisplayFormat.Milliseconds(pt.AvgMs) : "—")</td>
+                                <td class="ts-grid-cell-num mono tabular-nums">@(pt.LatencySamples > 0 ? AppDisplayFormat.Milliseconds(pt.MaxMs) : "—")</td>
+                            </tr>
+                        </Row>
+                    </DataTable>
+                </details>
+            </div>
+
+            <div class="ts-apps-chart-block">
+                <SvgChart Id="app-chart-cpu"
+                          Title="Processor time"
+                          Icon="Cpu"
+                          Kind="@(new LineChart())"
+                          FillArea="true"
+                          Height="148"
+                          FormatValue="@AppDisplayFormat.Milliseconds"
+                          Summary="@(totals.Requests > 0 ? AppDisplayFormat.Milliseconds(totals.ProcessorMs) : "0 ms")"
+                          Labels="@charts.Labels"
+                          Times="@charts.Times"
+                          Series="@charts.ProcessorTime"
+                          ZeroSeriesMessage="@($"No processor time recorded in the last {Model.Range}")" />
+                <details class="ts-apps-table-disclosure">
+                    <summary>Data table: Processor time (@metrics.Series.Count rows)</summary>
+                    <DataTable TItem="AppMetricsPoint" Items="@metrics.Series" Caption="Processor time per time bucket" Compact="true" Flush="true" Phone="TablePhoneLayout.Scroll"
+                               EmptyTitle="No buckets" EmptyMessage="No time buckets returned.">
+                        <Header>
+                            <th scope="col">Time (UTC)</th>
+                            <th scope="col" class="ts-grid-cell-num">Requests</th>
+                            <th scope="col" class="ts-grid-cell-num">Processor time</th>
+                        </Header>
+                        <Row Context="pt">
+                            <tr>
+                                <td class="mono ts-nowrap">@AppDisplayFormat.Exact(pt.BucketStart)</td>
+                                <td class="ts-grid-cell-num mono tabular-nums">@DashboardFormat.Count(pt.Requests)</td>
+                                <td class="ts-grid-cell-num mono tabular-nums">@(pt.Requests > 0 ? AppDisplayFormat.Milliseconds(pt.ProcessorMs) : "—")</td>
+                            </tr>
+                        </Row>
+                    </DataTable>
+                </details>
+            </div>
+
+            <div class="ts-apps-chart-block">
+                <SvgChart Id="app-chart-bytes"
+                          Title="Bytes transferred"
+                          Icon="ArrowUpDown"
+                          Kind="@(new LineChart())"
+                          FillArea="false"
+                          Height="148"
+                          FormatValue="@FormatBytes"
+                          Summary="@($"In {DashboardFormat.Bytes(totals.BytesIn)} · Out {DashboardFormat.Bytes(totals.BytesOut)}")"
+                          Labels="@charts.Labels"
+                          Times="@charts.Times"
+                          Series="@charts.Bytes"
+                          ZeroSeriesMessage="@($"No bytes transferred in the last {Model.Range}")" />
+                <details class="ts-apps-table-disclosure">
+                    <summary>Data table: Bytes transferred (@metrics.Series.Count rows)</summary>
+                    <DataTable TItem="AppMetricsPoint" Items="@metrics.Series" Caption="Bytes received and sent per time bucket" Compact="true" Flush="true" Phone="TablePhoneLayout.Scroll"
+                               EmptyTitle="No buckets" EmptyMessage="No time buckets returned.">
+                        <Header>
+                            <th scope="col">Time (UTC)</th>
+                            <th scope="col" class="ts-grid-cell-num">Received</th>
+                            <th scope="col" class="ts-grid-cell-num">Sent</th>
+                        </Header>
+                        <Row Context="pt">
+                            <tr>
+                                <td class="mono ts-nowrap">@AppDisplayFormat.Exact(pt.BucketStart)</td>
+                                <td class="ts-grid-cell-num mono tabular-nums">@(pt.Requests > 0 ? DashboardFormat.Bytes(pt.BytesIn) : "—")</td>
+                                <td class="ts-grid-cell-num mono tabular-nums">@(pt.Requests > 0 ? DashboardFormat.Bytes(pt.BytesOut) : "—")</td>
+                            </tr>
+                        </Row>
+                    </DataTable>
+                </details>
+            </div>
+
+            <div class="ts-apps-chart-block">
+                <SvgChart Id="app-chart-connections"
+                          Title="Open streams and sockets"
+                          Icon="RadioTower"
+                          Kind="@(new LineChart())"
+                          FillArea="false"
+                          Height="148"
+                          Summary="@($"Now {DashboardFormat.Count(totals.ActiveStreams)} streams · {DashboardFormat.Count(totals.ActiveSockets)} sockets")"
+                          Labels="@charts.Labels"
+                          Times="@charts.Times"
+                          Series="@charts.Connections"
+                          ZeroSeriesMessage="@($"No open streams or sockets in the last {Model.Range}")" />
+                <details class="ts-apps-table-disclosure">
+                    <summary>Data table: Open streams and sockets (@metrics.Series.Count rows)</summary>
+                    <DataTable TItem="AppMetricsPoint" Items="@metrics.Series" Caption="Peak open streams and sockets per time bucket" Compact="true" Flush="true" Phone="TablePhoneLayout.Scroll"
+                               EmptyTitle="No buckets" EmptyMessage="No time buckets returned.">
+                        <Header>
+                            <th scope="col">Time (UTC)</th>
+                            <th scope="col" class="ts-grid-cell-num">Peak streams</th>
+                            <th scope="col" class="ts-grid-cell-num">Peak sockets</th>
+                        </Header>
+                        <Row Context="pt">
+                            <tr>
+                                <td class="mono ts-nowrap">@AppDisplayFormat.Exact(pt.BucketStart)</td>
+                                <td class="ts-grid-cell-num mono tabular-nums">@DashboardFormat.Count(pt.PeakActiveStreams)</td>
+                                <td class="ts-grid-cell-num mono tabular-nums">@DashboardFormat.Count(pt.PeakActiveSockets)</td>
+                            </tr>
+                        </Row>
+                    </DataTable>
+                </details>
+            </div>
+
+            <div class="ts-apps-chart-block">
+                <SvgChart Id="app-chart-background"
+                          Title="Background runs"
+                          Icon="Clock"
+                          Kind="@(new StackedBarChart())"
+                          Height="148"
+                          ShowLegendTotals="true"
+                          Summary="@($"{DashboardFormat.Count(totals.BackgroundRuns)} runs · {DashboardFormat.Count(totals.DeadLetters)} dead letters")"
+                          Labels="@charts.Labels"
+                          Times="@charts.Times"
+                          Series="@charts.BackgroundRuns"
+                          ZeroSeriesMessage="@($"No background runs in the last {Model.Range}")" />
+                <details class="ts-apps-table-disclosure">
+                    <summary>Data table: Background runs (@metrics.Series.Count rows)</summary>
+                    <DataTable TItem="AppMetricsPoint" Items="@metrics.Series" Caption="Background runs and dead letters per time bucket" Compact="true" Flush="true" Phone="TablePhoneLayout.Scroll"
+                               EmptyTitle="No buckets" EmptyMessage="No time buckets returned.">
+                        <Header>
+                            <th scope="col">Time (UTC)</th>
+                            <th scope="col" class="ts-grid-cell-num">Runs</th>
+                            <th scope="col" class="ts-grid-cell-num">Failed</th>
+                            <th scope="col" class="ts-grid-cell-num">Dead letters</th>
+                        </Header>
+                        <Row Context="pt">
+                            <tr>
+                                <td class="mono ts-nowrap">@AppDisplayFormat.Exact(pt.BucketStart)</td>
+                                <td class="ts-grid-cell-num mono tabular-nums">@DashboardFormat.Count(pt.BackgroundRuns)</td>
+                                <td class="ts-grid-cell-num mono tabular-nums">@DashboardFormat.Count(pt.BackgroundFailures)</td>
+                                <td class="ts-grid-cell-num mono tabular-nums">@DashboardFormat.Count(pt.DeadLetters)</td>
+                            </tr>
+                        </Row>
+                    </DataTable>
+                </details>
+            </div>
+        </ts-chart-group>
+
+        <section class="ts-flat-section" id="app-release-compare" aria-labelledby="app-release-compare-title">
+            <header class="ts-flat-head">
+                <h2 class="ts-flat-title" id="app-release-compare-title">Compare by release</h2>
+                @if (Model.SelectedRelease is not null)
+                {
+                    <a class="ts-btn ts-btn-ghost ts-btn-sm btn btn-ghost btn-sm" href="@Model.ReleaseUrl(null)" data-on:click="@DashboardNav.Page">Clear release filter</a>
+                }
+            </header>
+            <DataTable TItem="AppReleaseMetrics"
+                       Items="@metrics.ByRelease"
+                       Caption="Metrics comparison by release"
+                       Compact="true"
+                       Flush="true"
+                       Phone="TablePhoneLayout.Scroll"
+                       EmptyTitle="No release traffic yet"
+                       EmptyMessage="Once requests arrive, each release appears here for side-by-side comparison.">
+                <Header>
+                    <th scope="col">Release</th>
+                    <th scope="col" class="ts-grid-cell-num">Requests</th>
+                    <th scope="col" class="ts-grid-cell-num">Error rate</th>
+                    <th scope="col" class="ts-grid-cell-num">p50</th>
+                    <th scope="col" class="ts-grid-cell-num">p95</th>
+                    <th scope="col" class="ts-grid-cell-num">p99</th>
+                    <th scope="col" class="ts-grid-cell-num">Processor</th>
+                    <th scope="col" class="ts-grid-cell-num">Bytes</th>
+                    <th scope="col" class="ts-grid-cell-num">Background</th>
+                </Header>
+                <Row Context="rel">
+                    @{
+                        var isSelected = string.Equals(Model.SelectedRelease, rel.Version, StringComparison.Ordinal);
+                        var isActive = string.Equals(Model.ActiveVersion, rel.Version, StringComparison.Ordinal);
+                        var relHasLatency = rel.Totals.DurationMs.Samples >= AppTrafficRoutes.MinLatencySamples;
+                    }
+                    <tr class="@(isSelected ? "selectable active" : null)">
+                        <td class="ts-nowrap">
+                            <a class="mono" href="@Model.ReleaseUrl(isSelected ? null : rel.Version)" data-on:click="@DashboardNav.Page" title="@rel.Version">@AppDisplayFormat.ShortVersion(rel.Version)</a>
+                            @if (isActive)
+                            {
+                                <StatusPill Label="Active" Tone="@DashboardTones.Ok" />
+                            }
+                        </td>
+                        <td class="ts-grid-cell-num mono tabular-nums">@DashboardFormat.Count(rel.Totals.Requests)</td>
+                        <td class="ts-grid-cell-num mono tabular-nums">@(rel.Totals.Requests > 0 ? AppDisplayFormat.Percent(rel.Totals.ErrorRate) : "—")</td>
+                        <td class="ts-grid-cell-num mono tabular-nums">@(relHasLatency ? AppDisplayFormat.Milliseconds(rel.Totals.DurationMs.P50) : "—")</td>
+                        <td class="ts-grid-cell-num mono tabular-nums">@(relHasLatency ? AppDisplayFormat.Milliseconds(rel.Totals.DurationMs.P95) : "—")</td>
+                        <td class="ts-grid-cell-num mono tabular-nums">@(relHasLatency ? AppDisplayFormat.Milliseconds(rel.Totals.DurationMs.P99) : "—")</td>
+                        <td class="ts-grid-cell-num mono tabular-nums">@(rel.Totals.Requests > 0 ? AppDisplayFormat.Milliseconds(rel.Totals.ProcessorMs) : "—")</td>
+                        <td class="ts-grid-cell-num mono tabular-nums">@DashboardFormat.Bytes(rel.Totals.BytesIn + rel.Totals.BytesOut)</td>
+                        <td class="ts-grid-cell-num mono tabular-nums">@DashboardFormat.Count(rel.Totals.BackgroundRuns) (@DashboardFormat.Count(rel.Totals.BackgroundFailures) fail)</td>
+                    </tr>
+                </Row>
+            </DataTable>
+        </section>
+    }
+
+    <AppAlertsView Model="@Model.Alerts" />
+</section>
+
+@code {
+    [Parameter, EditorRequired]
+    public AppTrafficModel Model { get; set; } = default!;
+
+    private static string FormatBytes(double value) => DashboardFormat.Bytes((long)Math.Max(0, Math.Round(value)));
+}

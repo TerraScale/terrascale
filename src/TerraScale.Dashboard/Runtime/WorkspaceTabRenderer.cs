@@ -81,8 +81,12 @@ public sealed class WorkspaceTabRenderer(
     SetupViewModel setupViewModel,
     TeamViewModel teamViewModel,
     UsageViewModel usageViewModel,
-    WebhooksViewModel webhooksViewModel)
+    WebhooksViewModel webhooksViewModel,
+    IEnumerable<IAppSectionProvider> appSectionProviders,
+    IEnumerable<IAppListPanelProvider> appListPanelProviders)
 {
+    private readonly IReadOnlyList<IAppSectionProvider> _appSectionProviders = [.. appSectionProviders];
+    private readonly IReadOnlyList<IAppListPanelProvider> _appListPanelProviders = [.. appListPanelProviders];
     public async ValueTask<InitialTabContent?> RenderAsync(
         DashboardUser user,
         TerraScaleClient client,
@@ -223,10 +227,15 @@ public sealed class WorkspaceTabRenderer(
 
             case AppsTabModel.Tab:
                 {
-                    var model = await AppsViewModel.LoadAsync(scope.Client, scope.RequireProjectId, scope.InitialProject, options.HostingEnabled && scope.User.Products.Apps, cancellationToken);
-                    var html = await razor.RenderAsync<AppsTab>(
-                        DashboardResponses.Parameters((nameof(AppsTab.Model), model)),
-                        cancellationToken);
+                    var html = await AppsViewModel.LoadPageAsync(scope, view, options.HostingEnabled && scope.User.Products.Apps, timeProvider, _appSectionProviders, _appListPanelProviders, cancellationToken) switch
+                    {
+                        AppsTabModel list => await razor.RenderAsync<AppsTab>(
+                            DashboardResponses.Parameters((nameof(AppsTab.Model), list)),
+                            cancellationToken),
+                        AppShellModel shell => await razor.RenderAsync<AppShell>(
+                            DashboardResponses.Parameters((nameof(AppShell.Model), shell)),
+                            cancellationToken),
+                    };
                     return (html, null);
                 }
 
