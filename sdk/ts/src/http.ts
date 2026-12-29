@@ -13,7 +13,7 @@ import { READ_TOKEN_HEADER, ReadTokenCache, resolveFilesBaseUrl } from './read-t
 import { isPinFallbackError, RegionHintCache, REGIONS_HEADER } from './region-hint.js';
 import type { CallSpec, JsonRequestOptions, PreparedRequest, RevalidationContext } from './request-types.js';
 import { createSdkError, fail, ok, withRetryInfo, type SdkError, type SdkResult } from './result.js';
-import { judge, pause, resolveAttempts, retryDelay } from './retry.js';
+import { isSocketReset, judge, pause, resolveAttempts, retryDelay } from './retry.js';
 import { TokenSource, type TokenProvider } from './token.js';
 
 export { isNewerBookmark, parseBookmark, type ParsedBookmark } from './bookmark.js';
@@ -662,7 +662,12 @@ export class Transport {
       if (!verdict.retry || attempt >= maxAttempts) {
         return annotated;
       }
-      const delay = fallback && error.retryAfterSeconds === undefined ? 0 : retryDelay(error, attempt);
+      const reset = attempt === 1 && idempotent && isSocketReset(error)
+        && (spec.method === 'GET' || spec.method === 'HEAD' || (spec.method === 'POST' && isReadOnlyPostPath(request.pathWithQuery)));
+      if (reset && typeof (globalThis as { readonly Bun?: unknown }).Bun !== 'undefined') {
+        request.init.keepalive = false;
+      }
+      const delay = (reset || fallback) && error.retryAfterSeconds === undefined ? 0 : retryDelay(error, attempt);
       if (delay === null || (limits.deadline !== null && Date.now() + delay >= limits.deadline)) {
         return annotated;
       }

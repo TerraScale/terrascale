@@ -308,18 +308,19 @@ export class DatabaseClient {
     return tx.commit(options);
   }
 
-  runTransaction(request: TransactionRequest, options?: RequestOptions): Promise<SdkResult<TransactionResponse>> {
+  async runTransaction(request: TransactionRequest, options?: RequestOptions): Promise<SdkResult<TransactionResponse>> {
     const limits = this.#transport.transactionLimits(options);
     if (limits && request.operations.length > 0 && request.operations.every(op => op.op === 'Upsert' && op.id !== undefined)) {
-      return this.#recoverableTransaction(request, limits, options);
+      return confirmTransaction(request, await this.#recoverableTransaction(request, limits, options));
     }
-    return this.#transport.json<TransactionResponse>({
+    const result = await this.#transport.json<TransactionResponse>({
       method: 'POST',
       path: this.#transactionsPath,
       atomicWrite: true,
       json: request,
       options,
     });
+    return confirmTransaction(request, result);
   }
 
   async #recoverableTransaction(
@@ -366,4 +367,20 @@ export class DatabaseClient {
   #path(...rest: readonly string[]): RequestPath {
     return scopedPath(this.projectId, 'databases', this.name, ...rest);
   }
+}
+
+function confirmTransaction(request: TransactionRequest, result: SdkResult<TransactionResponse>): SdkResult<TransactionResponse> {
+  if (!result.ok) return result;
+  const receipt = result.data;
+  const items = receipt?.results;
+  if (Array.isArray(items) && items.length === request.operations.length
+    && !('committed' in receipt && receipt.committed !== true)
+    && request.operations.every((operation, index) => {
+      const item = receipt.results[index];
+      return item?.op === operation.op && item.collection === operation.collection
+        && typeof item.id === 'string' && item.id.length > 0 && (operation.id === undefined || operation.id === item.id)
+        && (item.missing === undefined || item.missing === false
+          || (item.missing === true && operation.op === 'Delete' && operation.ifExists === true));
+    })) return result;
+  return fail(withRetryInfo(createSdkError('parse', 'invalid_response', 'Transaction receipt does not match the operations.'), false, true));
 }

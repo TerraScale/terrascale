@@ -112,3 +112,13 @@ function neverConnected(cause: unknown, depth: number): boolean {
   }
   return neverConnected(record.cause, depth + 1);
 }
+
+export function isSocketReset(error: SdkError): boolean {
+  if (error.kind !== 'network') return false;
+  let cause = error.cause;
+  for (let depth = 0; depth < 5 && typeof cause === 'object' && cause !== null; depth++) {
+    if ('code' in cause && (cause.code === 'ECONNRESET' || cause.code === 'UND_ERR_SOCKET')) return true;
+    cause = 'cause' in cause ? cause.cause : undefined;
+  }
+  return false;
+}
