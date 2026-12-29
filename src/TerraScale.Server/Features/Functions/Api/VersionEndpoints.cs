@@ -144,6 +144,33 @@ public sealed class GetVersionEndpoint(FunctionsAccess access, FunctionService f
     }
 }
 
+public sealed class DeleteVersionEndpoint(FunctionsAccess access, FunctionService functions) : FunctionsEndpoint(access)
+{
+    public override void Configure()
+    {
+        Delete("/projects/{projectId}/functions/{function}/versions/{version}");
+        Alias("/functions/{function}/versions/{version}");
+        Document("Delete a version", "Deletes an inactive version and its stored code, freeing project storage. Refuses with 409 conflict while the version is active or a rollout candidate in any environment. Requires Admin, or functions:deploy for API keys.");
+        Produces(StatusCodes.Status200OK);
+        Produces<ApiError>(StatusCodes.Status409Conflict);
+    }
+
+    protected override async ValueTask<IResult> RunAsync(FunctionCaller caller, CancellationToken cancellationToken)
+    {
+        var found = await FunctionAsync(functions, caller, false, cancellationToken);
+        if (found is not FunctionRecord function)
+        {
+            return Problem(FunctionProblem.Of(found));
+        }
+
+        return await functions.DeleteVersionAsync(function, RouteValue("version"), cancellationToken) switch
+        {
+            VersionRecord deleted => Json(new { id = deleted.Id, number = deleted.Number, deleted = true }),
+            FunctionProblem problem => Problem(problem),
+        };
+    }
+}
+
 public sealed class GetVersionSourceEndpoint(FunctionsAccess access, FunctionService functions) : FunctionsEndpoint(access)
 {
     public const int MaxFiles = 2000;

@@ -7,7 +7,9 @@ namespace TerraScale.Server.Features.Functions;
 public sealed class FunctionService(FunctionStore store, FunctionArtifacts artifacts, FunctionPreparation preparation, FunctionHistory history, TimeProvider time)
 {
     public static readonly TimeSpan RestoreWindow = TimeSpan.FromDays(7);
-    public const int RetainedVersions = 100;
+    public const int RetainedVersions = 20;
+    public const int MaxRetainedVersions = 100;
+    public const int MaxRejectedVersions = 10;
     public const int MaxHostLabel = 63;
     public static readonly TimeSpan RetainedAge = TimeSpan.FromDays(90);
 
@@ -357,9 +359,46 @@ public sealed class FunctionService(FunctionStore store, FunctionArtifacts artif
         _ = await store.DeleteAsync(FunctionStore.Functions, FunctionId(function.ProjectId, function.Name), cancellationToken);
     }
 
+    public async ValueTask<FunctionResult<VersionRecord>> DeleteVersionAsync(FunctionRecord function, string versionId, CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(function);
+        using var held = await LockAsync(function.ProjectId, function.Name, cancellationToken);
+        var found = await VersionAsync(function, versionId, cancellationToken);
+        if (found is not VersionRecord target)
+        {
+            return FunctionProblem.Of(found);
+        }
+
+        if (await store.ListAllAsync<DeploymentRecord>(FunctionStore.Deployments, new StoreKeys(function.ProjectId, function.Name), 100, cancellationToken) is not StorePage<DeploymentRecord> deployments)
+        {
+            return FunctionProblem.Storage(new StoreFailed("deployments could not be read"));
+        }
+
+        foreach (var deployment in deployments.Items)
+        {
+            if (deployment.ActiveVersionId == target.Id || deployment.Candidate?.VersionId == target.Id)
+            {
+                return FunctionProblem.Conflict("conflict", $"Version {target.Number} is in use in {deployment.Environment}; activate another version before deleting it.");
+            }
+        }
+
+        if (await artifacts.DeleteVersionAsync(function.ProjectId, function.Name, target.Id, cancellationToken) is StoreFailed failed)
+        {
+            return FunctionProblem.Storage(failed);
+        }
+
+        if (await store.DeleteAsync(FunctionStore.Versions, target.Id, cancellationToken) is StoreFailed deleteFailed)
+        {
+            return FunctionProblem.Storage(deleteFailed);
+        }
+
+        preparation.Forget(target.Id);
+        return target;
+    }
+
     private async ValueTask PruneAsync(FunctionRecord function, CancellationToken cancellationToken)
     {
-        if (await VersionsAsync(function, cancellationToken) is not IReadOnlyList<VersionRecord> versions || versions.Count <= RetainedVersions)
+        if (await VersionsAsync(function, cancellationToken) is not IReadOnlyList<VersionRecord> versions || versions.Count <= MaxRejectedVersions)
         {
             return;
         }
@@ -386,10 +425,31 @@ public sealed class FunctionService(FunctionStore store, FunctionArtifacts artif
         }
 
         var cutoff = time.GetUtcNow() - RetainedAge;
-        var removed = versions.Skip(RetainedVersions).Where(version => version.CreatedAt < cutoff && !pinned.Contains(version.Id)).ToList();
-        if (removed.Count == 0)
+        var rejectedKeep = 0;
+        var nonRejected = 0;
+        var removed = new List<VersionRecord>();
+        foreach (var version in versions)
         {
-            return;
+            if (pinned.Contains(version.Id))
+            {
+                continue;
+            }
+
+            if (version.State == "rejected")
+            {
+                if (++rejectedKeep > MaxRejectedVersions)
+                {
+                    removed.Add(version);
+                }
+
+                continue;
+            }
+
+            nonRejected++;
+            if (nonRejected > MaxRetainedVersions || (nonRejected > RetainedVersions && version.CreatedAt < cutoff))
+            {
+                removed.Add(version);
+            }
         }
 
         foreach (var old in removed)
@@ -397,6 +457,7 @@ public sealed class FunctionService(FunctionStore store, FunctionArtifacts artif
             if (await artifacts.DeleteVersionAsync(function.ProjectId, function.Name, old.Id, cancellationToken) is StoreWritten)
             {
                 _ = await store.DeleteAsync(FunctionStore.Versions, old.Id, cancellationToken);
+                preparation.Forget(old.Id);
             }
         }
     }

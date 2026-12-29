@@ -102,6 +102,17 @@ public sealed partial class FunctionHistory(
     private bool Admit(string projectId, string function, DateTimeOffset at)
     {
         var second = at.ToUnixTimeSeconds();
+        if (samples.Count > 512)
+        {
+            foreach (var pair in samples)
+            {
+                if (second - pair.Value.LastSecond > 10)
+                {
+                    _ = samples.TryRemove(pair.Key, out _);
+                }
+            }
+        }
+
         var window = samples.GetOrAdd((projectId, function), static _ => new SampleWindow());
         return window.Admit(second);
     }
@@ -406,13 +417,15 @@ public sealed partial class FunctionHistory(
         private long second;
         private int count;
 
+        public long LastSecond => Interlocked.Read(ref second);
+
         public bool Admit(long now)
         {
             lock (gate)
             {
                 if (now != second)
                 {
-                    second = now;
+                    Interlocked.Exchange(ref second, now);
                     count = 0;
                 }
 

@@ -8,11 +8,47 @@ public sealed class HistoryStore(ServerConfig server, TimeProvider time) : IAsyn
 {
     public const string FileName = "_functions_history.db";
     public const int MaxLogLinesPerRead = 500;
+    public const int MaxInvocationsPerProject = 10_000;
+    public const int MaxLogsPerProject = 50_000;
+    public const int MaxIssuesPerProject = 1_000;
+    public const long DefaultMaxDatabaseBytes = 256L * 1024 * 1024;
+    public const string MaxDatabaseMibVariable = "TS_FUNCTIONS_HISTORY_MAX_MIB";
+    private const int TrimEveryAppends = 50;
 
     private readonly SemaphoreSlim gate = new(1, 1);
+    private readonly long maxDatabaseBytes = ReadMaxDatabaseBytes();
     private SqliteConnection? connection;
+    private int appendsSinceTrim;
 
     public string DatabasePath => Path.Combine(server.DataDirectory, FileName);
+
+    public long MaxDatabaseBytes => maxDatabaseBytes;
+
+    public long DatabaseSizeBytes()
+    {
+        try
+        {
+            long total = 0;
+            foreach (var path in new[] { DatabasePath, DatabasePath + "-wal" })
+            {
+                if (File.Exists(path))
+                {
+                    total += new FileInfo(path).Length;
+                }
+            }
+
+            return total;
+        }
+        catch (IOException)
+        {
+            return 0;
+        }
+    }
+
+    private static long ReadMaxDatabaseBytes() =>
+        long.TryParse(Environment.GetEnvironmentVariable(MaxDatabaseMibVariable), NumberStyles.None, CultureInfo.InvariantCulture, out var mib) && mib >= 8
+            ? Math.Min(mib, 4096) * 1024L * 1024
+            : DefaultMaxDatabaseBytes;
 
     public async ValueTask AppendAsync(IReadOnlyList<HistoryEntry> entries, IReadOnlyList<HistoryEntry> countedOnly, CancellationToken cancellationToken)
     {
@@ -37,6 +73,11 @@ public sealed class HistoryStore(ServerConfig server, TimeProvider time) : IAsyn
             }
 
             await tx.CommitAsync(cancellationToken);
+            if (++appendsSinceTrim >= TrimEveryAppends || DatabaseSizeBytes() > maxDatabaseBytes)
+            {
+                appendsSinceTrim = 0;
+                await TrimLockedAsync(conn, cancellationToken);
+            }
         }
         finally
         {
@@ -439,6 +480,7 @@ public sealed class HistoryStore(ServerConfig server, TimeProvider time) : IAsyn
             }
 
             await command.ExecuteNonQueryAsync(cancellationToken);
+            await ReclaimSpaceAsync(conn, force: true, cancellationToken);
         }
         finally
         {
@@ -459,16 +501,93 @@ public sealed class HistoryStore(ServerConfig server, TimeProvider time) : IAsyn
                 DELETE FROM logs WHERE retain_until_ms <= @now;
                 DELETE FROM call_counts WHERE minute_ms < @counts;
                 DELETE FROM issues WHERE last_ms < @counts;
-                PRAGMA wal_checkpoint(PASSIVE);
                 """;
             command.Parameters.AddWithValue("@now", now.ToUnixTimeMilliseconds());
             command.Parameters.AddWithValue("@counts", (now - HistoryRetention.Counts).ToUnixTimeMilliseconds());
-            await command.ExecuteNonQueryAsync(cancellationToken);
+            var deleted = await command.ExecuteNonQueryAsync(cancellationToken);
+            var trimmed = await TrimLockedAsync(conn, cancellationToken);
+            await ReclaimSpaceAsync(conn, force: deleted > 0 || trimmed, cancellationToken);
         }
         finally
         {
             gate.Release();
         }
+    }
+
+    private async ValueTask<bool> TrimLockedAsync(SqliteConnection conn, CancellationToken cancellationToken)
+    {
+        var changed = false;
+        changed |= await TrimPerProjectAsync(conn, "invocations", MaxInvocationsPerProject, "SELECT id FROM invocations WHERE project_id = @project ORDER BY started_ms ASC, id ASC LIMIT @excess", "id", cancellationToken);
+        changed |= await TrimPerProjectAsync(conn, "logs", MaxLogsPerProject, "SELECT seq FROM logs WHERE project_id = @project ORDER BY seq ASC LIMIT @excess", "seq", cancellationToken);
+        changed |= await TrimPerProjectAsync(conn, "issues", MaxIssuesPerProject, "SELECT issue_key FROM issues WHERE project_id = @project ORDER BY last_ms ASC LIMIT @excess", "issue_key", cancellationToken);
+        var target = maxDatabaseBytes * 85 / 100;
+        for (var round = 0; round < 64 && DatabaseSizeBytes() > maxDatabaseBytes; round++)
+        {
+            await using var command = conn.CreateCommand();
+            command.CommandText = """
+                DELETE FROM logs WHERE seq IN (SELECT seq FROM logs ORDER BY seq ASC LIMIT 1000);
+                DELETE FROM invocations WHERE id IN (SELECT id FROM invocations ORDER BY started_ms ASC, id ASC LIMIT 500);
+                """;
+            var removed = await command.ExecuteNonQueryAsync(cancellationToken);
+            if (removed == 0)
+            {
+                break;
+            }
+
+            changed = true;
+            await ReclaimSpaceAsync(conn, force: true, cancellationToken);
+            if (DatabaseSizeBytes() <= target)
+            {
+                break;
+            }
+        }
+
+        if (changed)
+        {
+            await ReclaimSpaceAsync(conn, force: true, cancellationToken);
+        }
+
+        return changed;
+    }
+
+    private static async ValueTask<bool> TrimPerProjectAsync(SqliteConnection conn, string table, int limit, string pickSql, string keyColumn, CancellationToken cancellationToken)
+    {
+        var over = new List<(string Project, long Excess)>();
+        await using (var find = conn.CreateCommand())
+        {
+            find.CommandText = $"SELECT project_id, COUNT(*) FROM {table} GROUP BY project_id HAVING COUNT(*) > @limit;";
+            find.Parameters.AddWithValue("@limit", limit);
+            await using var reader = await find.ExecuteReaderAsync(cancellationToken);
+            while (await reader.ReadAsync(cancellationToken))
+            {
+                over.Add((reader.GetString(0), reader.GetInt64(1) - limit));
+            }
+        }
+
+        foreach (var (project, excess) in over)
+        {
+            await using var delete = conn.CreateCommand();
+            delete.CommandText = table == "issues"
+                ? $"DELETE FROM issues WHERE project_id = @project AND issue_key IN ({pickSql});"
+                : $"DELETE FROM {table} WHERE {keyColumn} IN ({pickSql});";
+            delete.Parameters.AddWithValue("@project", project);
+            delete.Parameters.AddWithValue("@excess", excess);
+            _ = await delete.ExecuteNonQueryAsync(cancellationToken);
+        }
+
+        return over.Count > 0;
+    }
+
+    private static async ValueTask ReclaimSpaceAsync(SqliteConnection conn, bool force, CancellationToken cancellationToken)
+    {
+        if (!force)
+        {
+            return;
+        }
+
+        await using var command = conn.CreateCommand();
+        command.CommandText = "PRAGMA incremental_vacuum; PRAGMA wal_checkpoint(TRUNCATE);";
+        _ = await command.ExecuteNonQueryAsync(cancellationToken);
     }
 
     private async ValueTask<T> ReadAsync<T>(Func<SqliteConnection, Task<T>> read, CancellationToken cancellationToken)
@@ -492,6 +611,7 @@ public sealed class HistoryStore(ServerConfig server, TimeProvider time) : IAsyn
         }
 
         Directory.CreateDirectory(server.DataDirectory);
+        var isNew = !File.Exists(DatabasePath) || new FileInfo(DatabasePath).Length == 0;
         var conn = new SqliteConnection(new SqliteConnectionStringBuilder
         {
             DataSource = DatabasePath,
@@ -503,6 +623,7 @@ public sealed class HistoryStore(ServerConfig server, TimeProvider time) : IAsyn
             await conn.OpenAsync(cancellationToken);
             await using var command = conn.CreateCommand();
             command.CommandText = """
+                PRAGMA auto_vacuum = INCREMENTAL;
                 PRAGMA journal_mode = WAL;
                 PRAGMA synchronous = NORMAL;
                 PRAGMA busy_timeout = 5000;
@@ -538,6 +659,18 @@ public sealed class HistoryStore(ServerConfig server, TimeProvider time) : IAsyn
                 ) WITHOUT ROWID;
                 """;
             await command.ExecuteNonQueryAsync(cancellationToken);
+            if (!isNew)
+            {
+                await using var check = conn.CreateCommand();
+                check.CommandText = "PRAGMA auto_vacuum;";
+                var mode = Convert.ToInt32(await check.ExecuteScalarAsync(cancellationToken) ?? 0, CultureInfo.InvariantCulture);
+                if (mode == 0 && File.Exists(DatabasePath) && new FileInfo(DatabasePath).Length <= 64L * 1024 * 1024)
+                {
+                    await using var migrate = conn.CreateCommand();
+                    migrate.CommandText = "PRAGMA auto_vacuum = INCREMENTAL; VACUUM;";
+                    _ = await migrate.ExecuteNonQueryAsync(cancellationToken);
+                }
+            }
         }
         catch
         {

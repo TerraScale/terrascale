@@ -54,6 +54,10 @@ public sealed class FunctionIdempotency(FunctionStore store, ServerConfig server
     public const int MaxKeyLength = 255;
     public const int MaxRetentionDays = 30;
     public const int MaxStoredBody = 1024 * 1024;
+    public const int MaxPerProject = 1_000;
+    public const int MaxPerServer = 5_000;
+    public const long MaxBytesPerProject = 32L * 1024 * 1024;
+    public const long MaxBytesPerServer = 128L * 1024 * 1024;
     public const string OutcomeUnknown = "function_outcome_unknown";
     public const string PeerPath = "internal/functions/idempotency";
     public const int Keepers = 2;
@@ -62,6 +66,11 @@ public sealed class FunctionIdempotency(FunctionStore store, ServerConfig server
 
     private readonly ConcurrentDictionary<string, RunningCall> inFlight = new(StringComparer.Ordinal);
     private readonly SemaphoreSlim[] gates = [.. Enumerable.Range(0, 64).Select(static _ => new SemaphoreSlim(1, 1))];
+    private readonly Lock countGate = new();
+    private readonly Dictionary<string, (int Count, long Bytes)> projectUsage = new(StringComparer.Ordinal);
+    private int totalCount;
+    private long totalBytes;
+    private bool usageLoaded;
 
     public static string Fingerprint(params string[] parts) =>
         Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(string.Join('\n', parts))));
@@ -129,6 +138,11 @@ public sealed class FunctionIdempotency(FunctionStore store, ServerConfig server
             && known.ExpiresAt > time.GetUtcNow())
         {
             return Answered(claim, known);
+        }
+
+        if (await CheckCapacityAsync(claim.Started.ProjectId, cancellationToken) is { } full)
+        {
+            return full;
         }
 
         string? lost = null;
@@ -263,8 +277,131 @@ public sealed class FunctionIdempotency(FunctionStore store, ServerConfig server
     private static FunctionProblem Unavailable() =>
         new(StatusCodes.Status503ServiceUnavailable, "functions_unavailable", $"The {KeyHeader} record could not be read or written right now; nothing was run.", TimeSpan.FromSeconds(2));
 
-    private async ValueTask<bool> PutAsync(IdempotencyRecordInfo record, CancellationToken cancellationToken) =>
-        await store.PutAsync(FunctionStore.Idempotency, FunctionStore.Id(record.ProjectId, record.Key), new StoreKeys(record.ProjectId, null, ExpiryTag(record.ExpiresAt)), record, cancellationToken) is StoreWritten;
+    private async ValueTask<bool> PutAsync(IdempotencyRecordInfo record, CancellationToken cancellationToken)
+    {
+        var wrote = await store.PutAsync(FunctionStore.Idempotency, FunctionStore.Id(record.ProjectId, record.Key), new StoreKeys(record.ProjectId, null, ExpiryTag(record.ExpiresAt)), record, cancellationToken) is StoreWritten;
+        if (wrote)
+        {
+            TrackStored(record);
+        }
+
+        return wrote;
+    }
+
+    private static long BodySize(IdempotencyRecordInfo record) => record.Body?.Length ?? 0;
+
+    private async ValueTask<FunctionProblem?> CheckCapacityAsync(string projectId, CancellationToken cancellationToken)
+    {
+        await EnsureUsageLoadedAsync(cancellationToken);
+        if (!AtCapacity(projectId))
+        {
+            return null;
+        }
+
+        await SweepAsync(cancellationToken);
+        return AtCapacity(projectId)
+            ? new FunctionProblem(StatusCodes.Status429TooManyRequests, "functions_idempotency_limit", "Too many stored idempotency answers; retry after older keys expire or call without Idempotency-Key.", TimeSpan.FromSeconds(60))
+            : null;
+    }
+
+    private bool AtCapacity(string projectId)
+    {
+        lock (countGate)
+        {
+            var project = projectUsage.GetValueOrDefault(projectId);
+            return totalCount >= MaxPerServer
+                || totalBytes >= MaxBytesPerServer
+                || project.Count >= MaxPerProject
+                || project.Bytes >= MaxBytesPerProject;
+        }
+    }
+
+    private void TrackStored(IdempotencyRecordInfo record)
+    {
+        var bytes = BodySize(record);
+        lock (countGate)
+        {
+            var current = projectUsage.GetValueOrDefault(record.ProjectId);
+            projectUsage[record.ProjectId] = (current.Count + 1, current.Bytes + bytes);
+            totalCount++;
+            totalBytes += bytes;
+        }
+    }
+
+    private async ValueTask EnsureUsageLoadedAsync(CancellationToken cancellationToken)
+    {
+        lock (countGate)
+        {
+            if (usageLoaded)
+            {
+                return;
+            }
+        }
+
+        await RebuildUsageAsync(cancellationToken);
+    }
+
+    private async ValueTask RebuildUsageAsync(CancellationToken cancellationToken)
+    {
+        var counts = new Dictionary<string, (int Count, long Bytes)>(StringComparer.Ordinal);
+        var allCount = 0;
+        var allBytes = 0L;
+        string? cursor = null;
+        do
+        {
+            if (await store.ListPageAsync<IdempotencyRecordInfo>(FunctionStore.Idempotency, 500, cursor, cancellationToken) is not StorePage<IdempotencyRecordInfo> page)
+            {
+                return;
+            }
+
+            foreach (var record in page.Items)
+            {
+                var bytes = BodySize(record);
+                var current = counts.GetValueOrDefault(record.ProjectId);
+                counts[record.ProjectId] = (current.Count + 1, current.Bytes + bytes);
+                allCount++;
+                allBytes += bytes;
+            }
+
+            cursor = page.NextCursor;
+        }
+        while (cursor is not null);
+
+        lock (countGate)
+        {
+            projectUsage.Clear();
+            foreach (var (key, value) in counts)
+            {
+                projectUsage[key] = value;
+            }
+
+            totalCount = allCount;
+            totalBytes = allBytes;
+            usageLoaded = true;
+        }
+    }
+
+    public async ValueTask PurgeProjectAsync(string projectId, CancellationToken cancellationToken)
+    {
+        if (await store.ListAllAsync<IdempotencyRecordInfo>(FunctionStore.Idempotency, new StoreKeys(projectId), MaxPerServer, cancellationToken) is not StorePage<IdempotencyRecordInfo> page)
+        {
+            return;
+        }
+
+        foreach (var record in page.Items)
+        {
+            _ = await store.DeleteAsync(FunctionStore.Idempotency, FunctionStore.Id(record.ProjectId, record.Key), cancellationToken);
+        }
+
+        lock (countGate)
+        {
+            if (projectUsage.Remove(projectId, out var removed))
+            {
+                totalCount = Math.Max(0, totalCount - removed.Count);
+                totalBytes = Math.Max(0, totalBytes - removed.Bytes);
+            }
+        }
+    }
 
     public async ValueTask AbandonAsync(IdempotencyClaim claim)
     {
@@ -282,28 +419,53 @@ public sealed class FunctionIdempotency(FunctionStore store, ServerConfig server
         var now = time.GetUtcNow();
         var expires = now.AddDays(claim.RetentionDays);
         var summary = JsonSerializer.Serialize(new { status = answer.Status, invocationId, completedAt = now }, ServerJson.Options);
+        var keepBody = answer.Body.Length <= MaxStoredBody && !BodyOverLimit(claim.Started.ProjectId, answer.Body.Length);
         var record = new IdempotencyRecordInfo(
             claim.Started.ProjectId, claim.Started.Key, claim.Started.Fingerprint, answer.Status,
-            answer.Body.Length <= MaxStoredBody ? Convert.ToBase64String(answer.Body.Span) : null,
+            keepBody ? Convert.ToBase64String(answer.Body.Span) : null,
             summary, new Dictionary<string, string>(answer.Headers) { ["content-type"] = answer.ContentType }, now, now + FullAnswerFor, expires);
         await Task.WhenAll(claim.Asked.Append(server.Node).Distinct(StringComparer.Ordinal).Select(node => AskAsync(node, "save", record, CancellationToken.None).AsTask()));
     }
 
+    private bool BodyOverLimit(string projectId, long bodyBytes)
+    {
+        var encoded = (bodyBytes + 2) / 3 * 4;
+        lock (countGate)
+        {
+            var project = projectUsage.GetValueOrDefault(projectId);
+            return project.Bytes + encoded > MaxBytesPerProject || totalBytes + encoded > MaxBytesPerServer;
+        }
+    }
+
     public async ValueTask SweepAsync(CancellationToken cancellationToken)
     {
-        var today = time.GetUtcNow();
-        for (var back = 1; back <= MaxRetentionDays + 1; back++)
+        var now = time.GetUtcNow();
+        string? cursor = null;
+        do
         {
-            if (await store.ListTaggedAsync<IdempotencyRecordInfo>(FunctionStore.Idempotency, ExpiryTag(today.AddDays(-back)), 1000, cancellationToken) is not StorePage<IdempotencyRecordInfo> page)
+            if (await store.ListPageAsync<IdempotencyRecordInfo>(FunctionStore.Idempotency, 500, cursor, cancellationToken) is not StorePage<IdempotencyRecordInfo> page)
             {
                 return;
             }
 
             foreach (var record in page.Items)
             {
-                await store.DeleteAsync(FunctionStore.Idempotency, FunctionStore.Id(record.ProjectId, record.Key), cancellationToken);
+                var id = FunctionStore.Id(record.ProjectId, record.Key);
+                if (record.ExpiresAt <= now)
+                {
+                    _ = await store.DeleteAsync(FunctionStore.Idempotency, id, cancellationToken);
+                }
+                else if (record.Body is not null && now >= record.BodyUntil)
+                {
+                    _ = await store.PutAsync(FunctionStore.Idempotency, id, new StoreKeys(record.ProjectId, null, ExpiryTag(record.ExpiresAt)), record with { Body = null }, cancellationToken);
+                }
             }
+
+            cursor = page.NextCursor;
         }
+        while (cursor is not null);
+
+        await RebuildUsageAsync(cancellationToken);
     }
 
     private static string ExpiryTag(DateTimeOffset at) => "exp" + at.UtcDateTime.ToString("yyyyMMdd", CultureInfo.InvariantCulture);

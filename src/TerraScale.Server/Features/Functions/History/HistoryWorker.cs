@@ -13,7 +13,7 @@ public sealed partial class HistoryWorker(
     TimeProvider time,
     ILogger<HistoryWorker> logger) : BackgroundService
 {
-    public static readonly TimeSpan SweepInterval = TimeSpan.FromHours(1);
+    public static readonly TimeSpan SweepInterval = TimeSpan.FromMinutes(15);
 
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
     {
@@ -110,6 +110,7 @@ public sealed partial class HistoryWorker(
                         break;
                     case SystemNotFound when await system.IsProjectMarkedDeletedAsync(projectId, cancellationToken):
                         await store.PurgeAsync(projectId, null, cancellationToken);
+                        await idempotency.PurgeProjectAsync(projectId, cancellationToken);
                         break;
                     case SystemNotFound or SystemStorageError:
                         break;
@@ -146,6 +147,7 @@ public sealed partial class HistoryWorker(
                 try
                 {
                     await store.PurgeAsync(deleted.ProjectId, null, CancellationToken.None);
+                    await idempotency.PurgeProjectAsync(deleted.ProjectId, CancellationToken.None);
                 }
                 catch (Exception error) when (error is not OutOfMemoryException)
                 {

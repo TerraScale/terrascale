@@ -169,6 +169,23 @@ public sealed class FunctionStore(DocumentEngine engine) : IServerInitializer
         };
     }
 
+    public async ValueTask<StoreListOutcome<T>> ListPageAsync<T>(string collection, int limit, string? cursor, CancellationToken cancellationToken)
+        where T : class
+    {
+        var query = new QueryRequest(
+            Sort: [new SortSpec("id", SortDirection.Asc)],
+            Limit: Math.Clamp(limit, 1, 1000),
+            Cursor: cursor,
+            IncludeTotal: false);
+        return await engine.QueryAsync(Database, collection, query, cancellationToken) switch
+        {
+            QueryResponse page => Page<T>(collection, page),
+            CollectionNotFound missing => new StoreFailed(missing.Name + " is missing"),
+            EngineValidationFailure invalid => new StoreFailed(invalid.Message),
+            StorageFailure failure => new StoreFailed(failure.Detail),
+        };
+    }
+
     public async ValueTask<StoreListOutcome<T>> ListAllAsync<T>(string collection, StoreKeys keys, int max, CancellationToken cancellationToken)
         where T : class
     {
