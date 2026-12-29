@@ -6,7 +6,7 @@ namespace TerraScale.Server.Infrastructure;
 
 public sealed partial class SystemStore
 {
-    public async ValueTask<ApiKeyUpdateOutcome> UpdateApiKeyAsync(string projectId, string keyId, UpdateApiKeyRequest request, bool limitsEnforceable, CancellationToken cancellationToken)
+    public async ValueTask<ApiKeyUpdateOutcome> UpdateApiKeyAsync(string projectId, string keyId, UpdateApiKeyRequest request, bool limitsEnforceable, bool functions, CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(request);
         if (request.Scopes is null && request.Tenants is null && request.ProjectDatabases is null)
@@ -29,17 +29,17 @@ public sealed partial class SystemStore
         return ledger switch
         {
             ApiKeyLedgerState { Revoked: true } => new SystemNotFound($"API key '{keyId}' not found."),
-            ApiKeyLedgerState state => await ApplyKeyUpdateAsync(doc, request, state.LastUsedAt, limitsEnforceable, cancellationToken),
+            ApiKeyLedgerState state => await ApplyKeyUpdateAsync(doc, request, state.LastUsedAt, limitsEnforceable, functions, cancellationToken),
             SystemStorageError failure => failure,
         };
     }
 
-    private async ValueTask<ApiKeyUpdateOutcome> ApplyKeyUpdateAsync(StoredDocument doc, UpdateApiKeyRequest request, DateTimeOffset? lastUsed, bool limitsEnforceable, CancellationToken cancellationToken)
+    private async ValueTask<ApiKeyUpdateOutcome> ApplyKeyUpdateAsync(StoredDocument doc, UpdateApiKeyRequest request, DateTimeOffset? lastUsed, bool limitsEnforceable, bool functions, CancellationToken cancellationToken)
     {
         var scopes = StoredScopes(doc);
         if (request.Scopes is { } requested)
         {
-            switch (ApiKeyScopePolicy.Parse(requested))
+            switch (ApiKeyScopePolicy.Parse(requested, functions))
             {
                 case ApiKeyScopesParsed parsed:
                     scopes = parsed.Scopes;

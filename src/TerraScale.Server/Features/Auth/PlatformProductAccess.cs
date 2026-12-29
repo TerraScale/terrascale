@@ -34,6 +34,33 @@ public sealed class PlatformProductAccess(FeatureGateStore features, SystemStore
         };
     }
 
+    public async ValueTask<PlatformFeatureOutcome> CheckFunctionsAsync(string projectId, CancellationToken cancellationToken) =>
+        !functions.Enabled
+            ? new PlatformFeatureDisabled()
+            : await store.GetProjectAsync(projectId, cancellationToken) switch
+            {
+                ProjectInfo project => await PlatformFeatures.CheckAsync(features, PlatformFeatures.Functions, project.OwnerId, cancellationToken),
+                SystemNotFound => new PlatformFeatureDisabled(),
+                SystemStorageError error => error,
+            };
+
+    public async ValueTask<bool> HasFunctionsAsync(string projectId, CancellationToken cancellationToken) =>
+        await CheckFunctionsAsync(projectId, cancellationToken) is PlatformFeatureEnabled;
+
+    public async ValueTask<ApiKeyInfo> ShownAsync(ApiKeyInfo key, CancellationToken cancellationToken) =>
+        (await ShownAsync(key.ProjectId, [key], cancellationToken))[0];
+
+    public async ValueTask<IReadOnlyList<ApiKeyInfo>> ShownAsync(string projectId, IReadOnlyList<ApiKeyInfo> keys, CancellationToken cancellationToken) =>
+        !keys.Any(static key => ApiKeyScopePolicy.NamesFunctions(key.Scopes)) || await HasFunctionsAsync(projectId, cancellationToken)
+            ? keys
+            : [.. keys.Select(static key => key with { Scopes = ApiKeyScopePolicy.WithoutFunctions(key.Scopes) })];
+
+    public async ValueTask<IReadOnlyList<string>> ShownScopesAsync(AuthenticatedApiKey key, CancellationToken cancellationToken) =>
+        ApiKeyScopePolicy.ToNames(
+            (key.Scopes & ApiKeyScopes.Functions) == ApiKeyScopes.None || await HasFunctionsAsync(key.ProjectId, cancellationToken)
+                ? key.Scopes
+                : key.Scopes & ~ApiKeyScopes.Functions);
+
     public async ValueTask<PlatformFeatureOutcome> CheckProjectAsync(string projectId, string key, CancellationToken cancellationToken) =>
         await store.GetProjectAsync(projectId, cancellationToken) switch
         {

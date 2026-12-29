@@ -47,7 +47,7 @@ async function sameKeyOnTwoServers(): Promise<void> {
     const fn = "marks";
     const owner = await signInByMail(a.http, a.mailDir, a.ownerEmail);
     const tenant = await createTenant(a.http, "fnpair", "main");
-    await allowFunctions(a.http, owner.token, str(expectJson(await a.http.get("/auth/me", { token: tenant.userToken }), 200, "me")["id"], "user id"));
+    await allowFunctions(a.http, owner.token, tenant);
     const p = `/projects/${tenant.projectId}`;
     const token = tenant.userToken;
     expectJson(await a.http.post(`${p}/databases/main/collections`, { name: "marks", mode: "Schemaless" }, { token }), 201, "create marks");
@@ -96,7 +96,7 @@ export async function functionsJavaScriptPhase(_ctx: Context, step: Step): Promi
     const fn = "orders";
     const owner = await signInByMail(http, fnNode.mailDir, fnNode.ownerEmail);
     const tenant = await createTenant(http, "fnjs", "main");
-    await allowFunctions(http, owner.token, str(expectJson(await http.get("/auth/me", { token: tenant.userToken }), 200, "me")["id"], "user id"));
+    await allowFunctions(http, owner.token, tenant);
     const p = `/projects/${tenant.projectId}`;
     const caller = (await createKey(http, tenant, "fnjs-caller", ["functions:invoke"])).secret;
     expectJson(await http.post(`${p}/databases/main/collections`, { name: "orders", mode: "Schemaless" }, { token: tenant.key }), 201, "create orders");

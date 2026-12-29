@@ -1,4 +1,5 @@
 using TerraScale.Endpoints;
+using TerraScale.Server.Features.Auth;
 using TerraScale.Server.Features.Projects.Audit;
 using TerraScale.Server.Features.Replication;
 using TerraScale.Server.Features.Tenancy;
@@ -10,7 +11,7 @@ public sealed record IssueTenantTokenRequest(string TenantId, IReadOnlyList<stri
 
 public sealed record TenantTokenResponse(string Token, string TenantId, IReadOnlyList<string> Scopes, DateTimeOffset ExpiresAt);
 
-public sealed class UpdateApiKeyEndpoint(RequestAuth auth, SystemStore systemStore, AuditStore audit, FleetKeyAccess fleet) : Endpoint<UpdateApiKeyRequest, IResult>
+public sealed class UpdateApiKeyEndpoint(RequestAuth auth, SystemStore systemStore, AuditStore audit, FleetKeyAccess fleet, PlatformProductAccess products) : Endpoint<UpdateApiKeyRequest, IResult>
 {
     public override void Configure()
     {
@@ -33,19 +34,9 @@ public sealed class UpdateApiKeyEndpoint(RequestAuth auth, SystemStore systemSto
         return access switch
         {
             AccessDenied denied => OwnerSessionAccess.Denied(denied),
-            OwnerSessionGranted => await systemStore.UpdateApiKeyAsync(projectId, keyId, request, fleet.TenantLimits, cancellationToken) switch
+            OwnerSessionGranted => await systemStore.UpdateApiKeyAsync(projectId, keyId, request, fleet.TenantLimits, await products.HasFunctionsAsync(projectId, cancellationToken), cancellationToken) switch
             {
-                ApiKeyInfo key => await audit.RecordedAsync(
-                    HttpContext,
-                    Results.Json(key, ServerJson.Options),
-                    projectId,
-                    AuditActions.ApiKeyUpdated,
-                    AuditTargets.ApiKey,
-                    key.Id,
-                    AuditStore.Details(
-                        ("scopes", string.Join(',', key.Scopes ?? [])),
-                        ("tenants", key.Tenants?.Mode ?? string.Empty),
-                        ("projectDatabases", key.ProjectDatabases ? "true" : "false"))),
+                ApiKeyInfo key => await UpdatedAsync(projectId, await products.ShownAsync(key, cancellationToken)),
                 SystemNotFound nf => RequestAuth.ErrorResult(StatusCodes.Status404NotFound, "key_not_found", nf.Message),
                 SystemValidation v => RequestAuth.ErrorResult(StatusCodes.Status400BadRequest, "validation_error", v.Message),
                 KeyLimitsUnavailable unavailable => RequestAuth.ErrorResult(StatusCodes.Status409Conflict, FleetKeyAccess.UnavailableCode, unavailable.Message),
@@ -53,6 +44,19 @@ public sealed class UpdateApiKeyEndpoint(RequestAuth auth, SystemStore systemSto
             },
         };
     }
+
+    private ValueTask<IResult> UpdatedAsync(string projectId, ApiKeyInfo key) =>
+        audit.RecordedAsync(
+            HttpContext,
+            Results.Json(key, ServerJson.Options),
+            projectId,
+            AuditActions.ApiKeyUpdated,
+            AuditTargets.ApiKey,
+            key.Id,
+            AuditStore.Details(
+                ("scopes", string.Join(',', key.Scopes ?? [])),
+                ("tenants", key.Tenants?.Mode ?? string.Empty),
+                ("projectDatabases", key.ProjectDatabases ? "true" : "false")));
 
     internal static string DatabaseAccessRoute(HttpContext context, string name) =>
         context.Request.RouteValues[name]?.ToString() ?? string.Empty;
@@ -148,7 +152,7 @@ public sealed record CurrentKeyResponse(
     string? TenantId,
     DateTimeOffset? ExpiresAt);
 
-public sealed class CurrentKeyEndpoint(RequestAuth auth, SystemStore systemStore) : EndpointWithoutRequest<IResult>
+public sealed class CurrentKeyEndpoint(RequestAuth auth, SystemStore systemStore, PlatformProductAccess products) : EndpointWithoutRequest<IResult>
 {
     public override void Configure()
     {
@@ -174,7 +178,7 @@ public sealed class CurrentKeyEndpoint(RequestAuth auth, SystemStore systemStore
                         key.KeyId,
                         key.ProjectId,
                         key.Name,
-                        ApiKeyScopePolicy.ToNames(key.Scopes),
+                        await products.ShownScopesAsync(key, cancellationToken),
                         key.VisibleTenantAccess.ToInfo(),
                         key.ReachesProjectDatabases,
                         !key.IsTenantToken && systemStore.CanIssueTenantTokens(key.KeyId),

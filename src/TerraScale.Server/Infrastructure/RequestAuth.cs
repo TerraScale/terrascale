@@ -378,6 +378,9 @@ public sealed partial class RequestAuth(SystemStore systemStore, ProjectTeamStor
     public static IResult ErrorResult(int statusCode, string code, string message) =>
         new ApiErrorResult(statusCode, code, message);
 
+    public static IResult UnknownRouteResult() =>
+        ErrorResult(StatusCodes.Status404NotFound, "not_found", "The requested resource was not found.");
+
     public static IResult StorageErrorResult(string detail) =>
         new ApiErrorResult(StatusCodes.Status500InternalServerError, "storage_error", detail);
 

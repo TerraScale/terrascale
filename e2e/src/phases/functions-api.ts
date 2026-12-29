@@ -4,6 +4,7 @@ import type { Context } from "../context.ts";
 import { expectJson, expectStatus, type HttpClient, type HttpResponse } from "../http.ts";
 import { linkToken, waitForMail } from "../mail.ts";
 import type { Step } from "../runner.ts";
+import { functionsHiddenSteps } from "./functions-hidden.ts";
 import { createKey, createTenant, type Tenant } from "../tenant.ts";
 import {
   activate, allowFunctions, call, deployReady, manifest, roundTripHandlers, settled, signInByMail, startFunctionsNode, until, uploadVersion, type FunctionsNode,
@@ -129,10 +130,12 @@ export async function functionsApiPhase(ctx: Context, step: Step): Promise<void>
       equal((await http.get(`${p}/functions`, { token: team.userToken })).status, 404, "functions are hidden before the owner enables them");
       equal((await http.get(`${p}/functions`, { token: team.key })).status, 404, "an API key sees the same 404");
       expectJson(await http.get(`/projects/${platformProjectId}/functions`, { token: owner.token }), 200, "the platform owner reaches functions without the feature");
-      await allowFunctions(http, owner.token, await userId(http, team.userToken));
-      await allowFunctions(http, owner.token, await userId(http, free.userToken));
+      await allowFunctions(http, owner.token, team);
+      await allowFunctions(http, owner.token, free);
       equal(arr(expectJson(await http.get(`${p}/functions`, { token: team.userToken }), 200, "list after enabling")["items"], "items"), [], "no functions yet");
     });
+
+    await functionsHiddenSteps(step, ctx.http, fnNode, owner.token, team, routes("orders", "ver_missing", "key_missing"));
 
     await step("functions api: a version is ready only after its check, and a mismatched version is rejected and cannot be activated", async () => {
       const created = expectJson(await http.post(`${p}/functions`, { name: fn, language: "javascript", description: "e2e" }, { token: team.userToken }), 201, "create the function");

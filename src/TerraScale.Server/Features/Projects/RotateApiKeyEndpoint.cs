@@ -1,11 +1,12 @@
 using TerraScale.Endpoints;
+using TerraScale.Server.Features.Auth;
 using TerraScale.Server.Features.Projects.Audit;
 using TerraScale.Server.Features.Projects.Members;
 using TerraScale.Server.Infrastructure;
 
 namespace TerraScale.Server.Features.Projects;
 
-public sealed class RotateApiKeyEndpoint(RequestAuth auth, SystemStore systemStore, AuditStore audit, CredentialAuthors authors) : EndpointWithoutRequest<IResult>
+public sealed class RotateApiKeyEndpoint(RequestAuth auth, SystemStore systemStore, AuditStore audit, CredentialAuthors authors, PlatformProductAccess products) : EndpointWithoutRequest<IResult>
 {
     public override void Configure()
     {
@@ -52,7 +53,7 @@ public sealed class RotateApiKeyEndpoint(RequestAuth auth, SystemStore systemSto
         {
             CreatedApiKeyResponse rotated => await audit.RecordedAsync(
                 HttpContext,
-                Results.Json(rotated, ServerJson.Options),
+                Results.Json(rotated with { Key = await products.ShownAsync(rotated.Key, cancellationToken) }, ServerJson.Options),
                 projectId,
                 AuditActions.ApiKeyRotated,
                 AuditTargets.ApiKey,

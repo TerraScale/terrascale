@@ -16,7 +16,8 @@ public sealed class TransferReviewBuilder(
     BillingStore billing,
     WebhookStore webhooks,
     AuthStore authStore,
-    TransferFit fit)
+    TransferFit fit,
+    PlatformProductAccess products)
 {
     public async ValueTask<TransferReviewOutcome> BuildAsync(ProjectTransfer transfer, string receiverId, CancellationToken cancellationToken)
     {
@@ -70,7 +71,7 @@ public sealed class TransferReviewBuilder(
         var keys = await systemStore.ListApiKeysAsync(project.Id, cancellationToken);
         return (members, invites, keys) switch
         {
-            (IReadOnlyList<ProjectMemberInfo> m, IReadOnlyList<ProjectInviteInfo> i, IReadOnlyList<ApiKeyInfo> k) => new TransferDetails(m, i, k),
+            (IReadOnlyList<ProjectMemberInfo> m, IReadOnlyList<ProjectInviteInfo> i, IReadOnlyList<ApiKeyInfo> k) => new TransferDetails(m, i, await products.ShownAsync(project.Id, k, cancellationToken)),
             (SystemStorageError, _, _) or (_, SystemStorageError, _) or (_, _, SystemStorageError) => null,
         };
     }

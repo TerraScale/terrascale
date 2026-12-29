@@ -158,7 +158,7 @@ public sealed partial class SystemStore
         var scopes = caller.Scopes & TenantTokens.AllowedScopes;
         if (requestedScopes is { Count: > 0 })
         {
-            var parsed = ApiKeyScopePolicy.Parse(requestedScopes);
+            var parsed = ApiKeyScopePolicy.Parse(requestedScopes, functions: false);
             if (parsed is not ApiKeyScopesParsed { Scopes: var wanted } || (wanted & ~TenantTokens.AllowedScopes) != ApiKeyScopes.None)
             {
                 return new TenantTokenRefused(StatusCodes.Status400BadRequest, "validation_error", "Tenant token scopes may only be db:read, db:write, db:admin and live:subscribe.");

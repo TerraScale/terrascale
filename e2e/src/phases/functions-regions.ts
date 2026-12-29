@@ -50,7 +50,7 @@ async function deploy(gru: FunctionsNode, fra: FunctionsNode, project: Project, 
 
 async function createProject(gru: FunctionsNode, fra: FunctionsNode, ownerToken: string, prefix: string): Promise<Project> {
   const tenant = await createTenant(gru.http, prefix, "main");
-  await allowFunctions(gru.http, ownerToken, str(expectJson(await gru.http.get("/auth/me", { token: tenant.userToken }), 200, "me")["id"], "user id"));
+  await allowFunctions(gru.http, ownerToken, tenant);
   const project = { tenant, path: `/projects/${tenant.projectId}` };
   expectJson(await gru.http.post(`${project.path}/databases/main/collections`, { name: "notes", mode: "Schemaless" }, { token: tenant.userToken }), 201, "create notes");
   equal(expectJson(await gru.http.get(`${project.path}/databases/main`, { token: tenant.userToken }), 200, "main")["regions"], ["gru"], "main is only in gru");
