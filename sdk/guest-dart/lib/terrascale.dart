@@ -95,6 +95,15 @@ String signInUrl([String page = '/']) =>
     '/_auth/login?page=${Uri.encodeComponent(page)}';
 String signOutUrl([String page = '/']) =>
     '/_auth/logout?page=${Uri.encodeComponent(page)}';
+String autoUpdateScript(Request request, {int? idle, int? every, String? nonce}) {
+  final mount = request.input.mount.replaceFirst(RegExp(r'/+$'), '');
+  var tag = '<script defer src="${escapeHtml(mount)}/_ts/u.js"';
+  if (idle != null) tag += ' data-idle="$idle"';
+  if (every != null) tag += ' data-every="$every"';
+  if (nonce != null) tag += ' nonce="${escapeHtml(nonce)}"';
+  return '$tag></script>';
+}
+
 String escapeHtml(String value) => const HtmlEscape().convert(value);
 
 final class Response {

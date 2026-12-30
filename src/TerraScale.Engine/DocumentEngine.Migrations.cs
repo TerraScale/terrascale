@@ -9,6 +9,8 @@ public sealed partial class DocumentEngine
 {
     private const string FtsRowidLinkedMetaKey = "fts_rowid_linked";
 
+    private const string SetNullRepairedMetaKey = "fts_set_null_repaired";
+
     private const long CurrentSchemaVersion = 2;
 
     private static readonly (string CountSql, string AlterSql)[] AddedColumns =
@@ -292,8 +294,7 @@ public sealed partial class DocumentEngine
 
     private static async ValueTask<StorageFailure?> RepairSetNullIndexesAsync(SqliteConnection conn, CancellationToken cancellationToken)
     {
-        const string markerKey = "fts_set_null_repaired";
-        var marker = await ReadMetaLongAsync(conn, null, markerKey, cancellationToken).ConfigureAwait(false);
+        var marker = await ReadMetaLongAsync(conn, null, SetNullRepairedMetaKey, cancellationToken).ConfigureAwait(false);
         if (marker is StorageFailure readFailure) { return readFailure; }
         if (marker is long value && value == 1) { return null; }
         if (!SqliteAdapter.TryBeginImmediate(conn, out var opened, out var refused)) { return refused; }
@@ -308,7 +309,7 @@ public sealed partial class DocumentEngine
         };
         if (failure is { } failed) { return failed; }
 
-        var stamped = await WriteMetaAsync(conn, tx, markerKey, "1", cancellationToken).ConfigureAwait(false);
+        var stamped = await WriteMetaAsync(conn, tx, SetNullRepairedMetaKey, "1", cancellationToken).ConfigureAwait(false);
         return MapReplicationWriteFailure(stamped) ?? MapReplicationWriteFailure(await SqliteAdapter.CommitAsync(tx, cancellationToken).ConfigureAwait(false));
     }
 

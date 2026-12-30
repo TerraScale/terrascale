@@ -196,8 +196,15 @@ public sealed partial class AuthStore(
         }
     }
 
+    internal UserInfo? WarmupUser { get => Volatile.Read(ref field); set => Volatile.Write(ref field, value); }
+
     public async ValueTask<AuthUserLookupOutcome> GetUserByIdAsync(string userId, CancellationToken cancellationToken)
     {
+        if (WarmupUser is { } warming && string.Equals(warming.Id, userId, StringComparison.Ordinal))
+        {
+            return warming;
+        }
+
         var found = await engine.GetDocumentAsync(AuthDb, UsersCol, userId, select: SystemStore.UserProfileFields, cancellationToken: cancellationToken);
         return found switch
         {

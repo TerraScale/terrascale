@@ -2,6 +2,7 @@
 <p>Upload content-addressed releases, serve static assets, map custom and wildcard domains, isolate tenants, roll back safely, inspect execution logs and automate CI deploys. This guide also covers app sign-in over OpenID Connect and one-time payments.</p>
 <nav class="docs-task-links" aria-label="Guide tasks">
     <a href="#deploy">Deploy</a>
+    <a href="#refresh">Refresh open pages</a>
     <a href="#assets">Assets</a>
     <a href="#routes">Routes &amp; domains</a>
     <a href="#tenants">Tenants</a>
@@ -28,6 +29,14 @@
     </div>
 </div>
 <CodeSnippet Title="Deploy and inspect status with the CLI" Language="Shell" Code="@AppsDeploySnippets.DeployCli" Id="apps-deploy-cli" />
+
+<DocsHeadingAnchor Level="2" Id="refresh" Text="Refresh open pages after a release" />
+<p>New web templates include the update script. To enable it in an existing app, insert the returned tag into the page HTML once.</p>
+<DocsCodeGroup Id="apps-refresh" AriaLabel="Update script by language" Tabs="@RefreshTabs" />
+<p>The script checks for a new release every 300 seconds. It reloads a visible page after 60 seconds without activity. A hidden page can refresh sooner. Set <code>every</code> and <code>idle</code> in seconds to change these times. The minimums are 30 and 5 seconds respectively.</p>
+<p>Unsaved input, open dialogs, playing media and selected text pause automatic refresh. Add <code>data-ts-saved</code> to a form whose fields save by themselves, so they do not count as unsaved. Add <code>data-ts-keep</code> to any element while your app has other work to protect. Remove the attribute when the work is saved.</p>
+<p>To show your own message, call <code>preventDefault()</code> on <code>ts:update</code>. Call <code>event.detail.apply()</code> when the visitor is ready to reload.</p>
+<CodeSnippet Title="Ask before reloading" Language="JavaScript" Code="@RefreshPrompt" Id="apps-refresh-prompt" />
 
 <DocsHeadingAnchor Level="2" Id="assets" Text="Static assets" />
 <p>Configure <code>assets.directory</code> and a non-root <code>assets.path</code> (for example <code>/assets</code>) in <code>terrascale.app.json</code>. Assets are uploaded as content-addressed blobs and served directly by the edge before invoking WebAssembly. Releases support up to 10,000 files and 128 MiB total. Never put credentials or private files in the assets directory: anyone can download them.</p>
@@ -101,4 +110,28 @@
 </div>
 
 @code {
+    private static readonly DocsCodeTab[] RefreshTabs =
+    [
+        new("Go", "Go", "ts.AutoUpdateScript(req)"),
+        new("TypeScript", "TypeScript", "autoUpdateScript(c.req)"),
+        new("Rust", "Rust", "auto_update_script(&request, Default::default())"),
+        new("Python", "Python", "auto_update_script(request)"),
+        new("Swift", "Swift", "autoUpdateScript(request)"),
+        new("C", "C", "ts_auto_update_script(request, (ts_auto_update_options){0})"),
+        new("C++", "C++", "ts_auto_update_script(request, ts_auto_update_options{})"),
+        new("Zig", "Zig", "try ctx.autoUpdateScript(request, .{})"),
+        new("Kotlin", "Kotlin", "autoUpdateScript(request)"),
+        new("Dart", "Dart", "autoUpdateScript(request)"),
+        new("C#", "C#", "request.AutoUpdateScript()"),
+        new("Blood", "Blood", "terrascale.auto_update_script(request, terrascale.AutoUpdateOptions{})")
+    ];
+
+    private const string RefreshPrompt = """
+        window.addEventListener("ts:update", event => {
+          event.preventDefault();
+          if (confirm("A new version is available. Reload now?")) {
+            event.detail.apply();
+          }
+        });
+        """;
 }

@@ -37,7 +37,7 @@ for(const [name,label] of rows){
  const row=document.createElement('div'),title=document.createElement('strong'),info=document.createElement('small'),value=document.createElement('output')
  title.textContent=name
  info.textContent=label
- value.textContent='—'
+ value.textContent='–'
  row.append(title,info,value)
  $('proofRows').append(row)
  fields.set(name,value)
@@ -206,7 +206,7 @@ $('tour').onclick=async()=>{
   }
   await run('proof')
   await run('open')
-  $('progress').textContent=[...fields.values()].filter(o=>o.textContent!=='—').length+' of '+rows.length+' results · see Print studio for downloads'
+  $('progress').textContent=[...fields.values()].filter(o=>o.textContent!=='–').length+' of '+rows.length+' results · see Print studio for downloads'
  }catch(e){$('progress').textContent=e.message}
  finally{busyTour=false;$('tour').disabled=false}
 }

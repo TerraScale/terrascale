@@ -26,6 +26,23 @@ public sealed partial class SystemStore
 
     private Action<UserInfo>? _sessionObservers;
 
+    internal ProjectInfo? WarmupProject { get => Volatile.Read(ref field); private set => Volatile.Write(ref field, value); }
+
+    internal void EndWarmup() => WarmupProject = null;
+
+    internal string BeginWarmup(UserInfo user, ProjectInfo project, TimeSpan lifetime)
+    {
+        WarmupProject = project;
+        authCache.RememberProject(project, authCache.Epoch);
+        var token = "ts_sess_" + Convert.ToHexStringLower(System.Security.Cryptography.RandomNumberGenerator.GetBytes(32));
+        var now = timeProvider.GetUtcNow();
+        authCache.RememberCredential(
+            crypto.HashToken(token),
+            new CachedSession(user.Id, user.Id, user.Email, user.Name, now + lifetime) { CreatedAt = now, EmailVerified = true },
+            authCache.Epoch);
+        return token;
+    }
+
     internal IDisposable ObserveIssuedSessions(Action<UserInfo> observer)
     {
         ArgumentNullException.ThrowIfNull(observer);

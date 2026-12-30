@@ -1,4 +1,4 @@
-use crate::model::{Event, Month, Sums};
+use crate::model::{Event, Region, Sums};
 use crate::station::{now, status};
 use serde::Deserialize;
 use terrascale_app::clients::{AggregateMetric, AggregateRequest, Filter};
@@ -27,7 +27,6 @@ struct Properties {
 #[derive(Deserialize)]
 struct Group {
     region: String,
-    month: i64,
     mag: f64,
     n: u64,
 }
@@ -61,7 +60,7 @@ pub fn calendar(timestamp: i64) -> (i64, i64) {
 fn summarize(year: i64) -> Result<()> {
     let request = AggregateRequest::new()
         .filter(Filter::eq("year", year))
-        .group_by(["month", "region", "mag"])
+        .group_by(["region", "mag"])
         .metric(AggregateMetric::count("n"));
     let rows = telemetry()
         .span("radar.group", || {
@@ -72,25 +71,28 @@ fn summarize(year: i64) -> Result<()> {
         .rows;
     let mut operations = Vec::new();
     for step in 45..=90 {
-        let mut bins = std::collections::BTreeMap::<(&str, i64), (u64, f64)>::new();
+        let mut bins = std::collections::BTreeMap::<&str, (u64, f64)>::new();
         for row in &rows {
             let mag = row.mag;
             if mag < step as f64 / 10. {
                 continue;
             }
-            let key = (row.region.as_str(), row.month);
-            let entry = bins.entry(key).or_default();
+            let entry = bins.entry(row.region.as_str()).or_default();
             entry.0 += row.n;
             entry.1 = entry.1.max(mag);
         }
-        let values = bins
+        let regions = bins
             .into_iter()
-            .map(|((region, month), (n, peak))| Month(region.to_owned(), month, n, peak))
+            .map(|(region, (n, peak))| Region(region.to_owned(), n, peak))
             .collect::<Vec<_>>();
         operations.push(TransactionOp::upsert(
             "sums",
             format!("y{year}m{step}"),
-            &Sums { year, bins: values },
+            &Sums {
+                year,
+                regions,
+                bins: Vec::new(),
+            },
         )?);
     }
     telemetry().span("radar.summary", || db_main().transaction(operations, false))?;
@@ -136,7 +138,6 @@ pub fn refresh(event: CronEvent) -> Result<()> {
     }
     let feed: Feed = response.json()?;
     let mut ops = Vec::new();
-    let mut years = std::collections::BTreeSet::new();
     for Feature {
         id,
         properties,
@@ -169,7 +170,6 @@ pub fn refresh(event: CronEvent) -> Result<()> {
             "Indian"
         };
         let (year, month) = calendar(ts);
-        years.insert(year);
         let event = Event {
             time: ts,
             year,
@@ -187,13 +187,14 @@ pub fn refresh(event: CronEvent) -> Result<()> {
             db_main().transaction(batch.to_vec(), false)
         })?;
     }
-    let n = years.len();
+    let years = 2021..=calendar(now() as i64 * 1000).0;
+    let n = years.clone().count();
     for year in years {
         summarize(year)?;
     }
     status(
         "transaction",
-        format!("{} events · {} monthly summaries", ops.len(), n * 46),
+        format!("{} events · {} regional summaries", ops.len(), n * 46),
     )?;
     let purge = realtime().purge_cache(&["radar"], &[])?;
     status(

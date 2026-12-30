@@ -1,4 +1,4 @@
-import { html, joinHtml, type JsonObject, type SafeHtml } from "@terrascale/guest";
+import { autoUpdateScript, type GuestRequest, html, joinHtml, type JsonObject, type SafeHtml } from "@terrascale/guest";
 
 export interface Bookmark extends JsonObject {
   readonly title: string;
@@ -12,11 +12,12 @@ export interface BookmarkView extends Bookmark {
   readonly host: string;
 }
 
-export function layout(appName: string, body: SafeHtml): SafeHtml {
-  return html`<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="color-scheme" content="light dark"><title>${appName} · Shelf</title><link rel="stylesheet" href="/assets/styles.css"></head><body><header class="top"><div class="wrap nav"><a class="brand" href="/"><span class="mark" aria-hidden="true"></span><span>${appName}</span></a><a class="link" href="/api/bookmarks">JSON API</a></div></header><main class="wrap">${body}</main><footer class="wrap foot"><span>Built on TerraScale · TypeScript WebAssembly</span><a class="link" href="/health">Health</a></footer></body></html>`;
+export function layout(request: GuestRequest, appName: string, body: SafeHtml): SafeHtml {
+  return html`<!doctype html><html lang="en"><head>${autoUpdateScript(request)}<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="color-scheme" content="light dark"><title>${appName} · Shelf</title><link rel="stylesheet" href="/assets/styles.css"></head><body><header class="top"><div class="wrap nav"><a class="brand" href="/"><span class="mark" aria-hidden="true"></span><span>${appName}</span></a><a class="link" href="/api/bookmarks">JSON API</a></div></header><main class="wrap">${body}</main><footer class="wrap foot"><span>Built on TerraScale · TypeScript WebAssembly</span><a class="link" href="/health">Health</a></footer></body></html>`;
 }
 
 export function renderShelf(
+  request: GuestRequest,
   appName: string,
   items: readonly BookmarkView[],
   query: string,
@@ -56,6 +57,7 @@ export function renderShelf(
       )}</div>`;
 
   return layout(
+    request,
     appName,
     html`${banner}
     <section class="intro">

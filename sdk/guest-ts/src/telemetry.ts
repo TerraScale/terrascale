@@ -321,6 +321,21 @@ function safeScriptSrc(src: string | undefined): string {
   return DEFAULT_SCRIPT_SRC;
 }
 
+export interface AutoUpdateOptions {
+  readonly idle?: number;
+  readonly every?: number;
+  readonly nonce?: string;
+}
+
+export function autoUpdateScript(request: { readonly mount: string }, options: AutoUpdateOptions = {}): SafeHtml {
+  const src = escapeHtml(request.mount.replace(/\/+$/, "") + "/_ts/u.js");
+  let tag = `<script defer src="${src}"`;
+  if (options.idle) tag += ` data-idle="${escapeHtml(String(options.idle))}"`;
+  if (options.every) tag += ` data-every="${escapeHtml(String(options.every))}"`;
+  if (options.nonce) tag += ` nonce="${escapeHtml(options.nonce)}"`;
+  return raw(tag + "></script>");
+}
+
 export function telemetryScript(options?: TelemetryScriptOptions): SafeHtml {
   const src = escapeHtml(safeScriptSrc(options?.src));
   const nonce = options?.nonce && options.nonce.trim().length > 0

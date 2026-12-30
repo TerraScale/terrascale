@@ -179,6 +179,25 @@ extern "C" {
     if (!ts_user(req))                                                         \
       return ts_plain(401, TS("unauthorized"));                                \
   } while (0)
+typedef struct {
+  uint32_t idle, every;
+  ts_str nonce;
+} ts_auto_update_options;
+
+static inline ts_str ts_auto_update_script(ts_request r, ts_auto_update_options o) {
+  ts_str mount = ts_text(ts_get(r.meta, TS("mount")));
+  while (mount.len && mount.ptr[mount.len - 1] == '/') mount.len--;
+  ts_str tag = ts_concat(TS("<script defer src=\""), ts_escape(mount));
+  tag = ts_concat(tag, TS("/_ts/u.js"));
+  if (o.idle)
+    tag = ts_concat(ts_concat(tag, TS("\" data-idle=\"")), ts_integer(o.idle));
+  if (o.every)
+    tag = ts_concat(ts_concat(tag, TS("\" data-every=\"")), ts_integer(o.every));
+  if (o.nonce.len)
+    tag = ts_concat(ts_concat(tag, TS("\" nonce=\"")), ts_escape(o.nonce));
+  return ts_concat(tag, TS("\"></script>"));
+}
+
 static inline ts_str ts_sign_in(ts_request r) {
   return ts_asset(r, TS(""), TS("_auth/login"));
 }

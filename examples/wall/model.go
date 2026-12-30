@@ -10,7 +10,6 @@ import (
 
 const (
 	count      = 128 * 80
-	budget     = 96
 	snapshotID = "00000000000000000000000001"
 )
 

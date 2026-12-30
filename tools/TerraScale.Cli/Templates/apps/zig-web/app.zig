@@ -21,7 +21,7 @@ fn app(ctx: *ts.Context) !void {
         const title = note.data.object.get("title") orelse continue;
         if (title == .string) body = try ctx.concat(&.{ body, "<li>", try ctx.escape(title.string), "</li>" });
     }
-    try ctx.respond(.{ .status = 200, .headers = .{.{ "content-type", "text/html; charset=utf-8" }} }, try ctx.concat(&.{ body, "</ul>" }));
+    try ctx.respond(.{ .status = 200, .headers = .{.{ "content-type", "text/html; charset=utf-8" }} }, try ctx.concat(&.{ body, "</ul>", try ctx.autoUpdateScript(req, .{}) }));
 }
 
 export fn handle() i32 {

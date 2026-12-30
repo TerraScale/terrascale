@@ -69,6 +69,16 @@ extension Response {
     }
 }
 
+func autoUpdateScript(_ request: Request, idle: UInt? = nil, every: UInt? = nil, nonce: String? = nil) -> String {
+    var mount = request.meta.mount
+    while mount.last == "/" { mount.removeLast() }
+    var tag = "<script defer src=\"\(escapeHTML(mount))/_ts/u.js\""
+    if let idle { tag += " data-idle=\"\(idle)\"" }
+    if let every { tag += " data-every=\"\(every)\"" }
+    if let nonce { tag += " nonce=\"\(escapeHTML(nonce))\"" }
+    return tag + "></script>"
+}
+
 func escapeHTML(_ text: String) -> String {
     var result = ""
     for c in text.unicodeScalars {

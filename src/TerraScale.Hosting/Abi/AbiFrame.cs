@@ -74,6 +74,36 @@ public static class AbiFrame
         };
     }
 
+    internal static byte[] WriteJsonAnswer(ReadOnlySpan<byte> result)
+    {
+        ReadOnlySpan<byte> prefix = "{\"ok\":true,\"result\":"u8;
+        if (result.Length > AppPlatformLimits.MaxMetaBytes - prefix.Length - 1)
+        {
+            throw new HostResponseTooLargeException();
+        }
+
+        var reader = new Utf8JsonReader(result, new JsonReaderOptions { MaxDepth = MaxDepth - 1 });
+        try
+        {
+            reader.Read();
+            reader.Skip();
+            reader.Read();
+        }
+        catch (JsonException)
+        {
+            throw new HostResponseTooLargeException();
+        }
+
+        var length = prefix.Length + result.Length + 1;
+        var frame = new byte[HeaderSize + length];
+        frame[0] = (byte)AbiFormat.Json;
+        BinaryPrimitives.WriteUInt32LittleEndian(frame.AsSpan(4), (uint)length);
+        prefix.CopyTo(frame.AsSpan(HeaderSize));
+        result.CopyTo(frame.AsSpan(HeaderSize + prefix.Length));
+        frame[^1] = (byte)'}';
+        return frame;
+    }
+
     public static byte[] Write(AbiFormat format, JsonElement meta, ReadOnlyMemory<byte> body = default)
     {
         if (format is not (AbiFormat.Json or AbiFormat.MessagePack))

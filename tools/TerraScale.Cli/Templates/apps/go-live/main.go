@@ -113,7 +113,7 @@ func buildRouter() *ts.Router {
 	r.Get("/", renderHome)
 
 	r.NotFound(func(req *ts.Request) *ts.Response {
-		return ts.HTML(404, layout(appLabel(req), "<section class=\"card empty\"><h1>Not found</h1><a class=\"btn\" href=\"/\">Back to board</a></section>"))
+		return ts.HTML(404, layout(req, appLabel(req), "<section class=\"card empty\"><h1>Not found</h1><a class=\"btn\" href=\"/\">Back to board</a></section>"))
 	})
 
 	return r
@@ -241,12 +241,12 @@ func renderHome(req *ts.Request) *ts.Response {
 	b.WriteString("<section class=\"grid\"><form class=\"card form\" id=\"pulse-form\" method=\"post\" action=\"/pulse\"><h2>Post a check-in</h2><label>Name<input name=\"author\" type=\"text\" required maxlength=\"40\" placeholder=\"Maya\"></label><label>Status<select name=\"status\"><option value=\"shipping\">Shipping</option><option value=\"focused\">Focused</option><option value=\"reviewing\">Reviewing</option><option value=\"blocked\">Blocked</option></select></label><label>Update<textarea name=\"message\" rows=\"3\" required minlength=\"2\" maxlength=\"220\" placeholder=\"Finishing the billing webhook retry test.\"></textarea></label><button class=\"btn primary\" type=\"submit\">Share live</button></form>")
 	b.WriteString(renderFeedHTML(entries))
 	b.WriteString("</section>")
-	return ts.HTML(200, layout(label, b.String()))
+	return ts.HTML(200, layout(req, label, b.String()))
 }
 
-func layout(title string, body string) string {
+func layout(req *ts.Request, title string, body string) string {
 	safe := html.EscapeString(title)
-	return "<!doctype html><html lang=\"en\"><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width,initial-scale=1\"><meta name=\"color-scheme\" content=\"light dark\"><title>" + safe + " · Live Pulse</title><link rel=\"stylesheet\" href=\"/assets/styles.css\"></head><body><header class=\"top\"><div class=\"wrap nav\"><a class=\"brand\" href=\"/\"><span class=\"mark\" aria-hidden=\"true\"></span><span>" + safe + "</span></a><a class=\"link\" href=\"/api/pulses\">JSON feed</a></div></header><main class=\"wrap\">" + body + "</main><footer class=\"wrap foot\"><span>Built on TerraScale · Go Live Directive</span><a class=\"link\" href=\"/health\">Health</a></footer><script src=\"/assets/app.js\" defer></script></body></html>"
+	return "<!doctype html><html lang=\"en\"><head>" + ts.AutoUpdateScript(req) + "<meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width,initial-scale=1\"><meta name=\"color-scheme\" content=\"light dark\"><title>" + safe + " · Live Pulse</title><link rel=\"stylesheet\" href=\"/assets/styles.css\"></head><body><header class=\"top\"><div class=\"wrap nav\"><a class=\"brand\" href=\"/\"><span class=\"mark\" aria-hidden=\"true\"></span><span>" + safe + "</span></a><a class=\"link\" href=\"/api/pulses\">JSON feed</a></div></header><main class=\"wrap\">" + body + "</main><footer class=\"wrap foot\"><span>Built on TerraScale · Go Live Directive</span><a class=\"link\" href=\"/health\">Health</a></footer><script src=\"/assets/app.js\" defer></script></body></html>"
 }
 
 //go:wasmexport handle

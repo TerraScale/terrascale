@@ -227,10 +227,10 @@ fn dispatch(req:terrascale.Request,diner:str) -> terrascale.Response needs {terr
  if req.matches("GET","/board") {return terrascale.json(query()?)}
  if req.matches("GET","/live") {
   let viewer=audience(req,diner)?
-  return terrascale.directive(terrascale.Live{room:.Some("rail-$diner"),share:if is_private(diner){.None}else{.Some("rail-$diner")},state:.Some(terrascale.value(viewer)?),html:.Some(board(query()?))})?
+  return terrascale.directive(terrascale.Live{room:.Some("rail-$diner"),share:if is_private(diner){.None}else{.Some("rail-$diner")},state:.Some(terrascale.value(viewer)?),html:.Some(board()?)})?
  }
  if req.matches("GET","/") {
-  let doc=page(board(query()?)).replace("@@DINER@@",diner_name(diner)).replace("@@MOUNT@@",terrascale.escape_html(req.mount))
+  let doc=page(board()?).replace("@@DINER@@",diner_name(diner)).replace("@@MOUNT@@",terrascale.escape_html(req.mount))
   let response=terrascale.html(doc)
   if req.cookie("diner").is_empty() {response.set_cookie(terrascale.Cookie{name:"diner",value:req.id.clone()})}
   return move response
@@ -249,6 +249,7 @@ fn select_diner(diner:str) needs {terrascale.Host} fails {terrascale.Error} {
  fail terrascale.invalid("Unknown diner")
 }
 fn route(req:terrascale.Request) -> terrascale.Response needs {terrascale.Host} fails {terrascale.Error} {
+ if req.matches("GET","/_ts/v") {return terrascale.text(404,"Not found")}
  let diner=if req.path=="/" {"transylvania"} else {req.path_value("/{diner}","diner")}
  if diner_name(diner).is_empty() {return terrascale.text(403,"Unknown diner")}
  select_diner(diner)?

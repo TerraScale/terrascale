@@ -219,10 +219,7 @@ public sealed class DbQuery
             writer.WriteEndArray();
         }
 
-        if (includeTotal)
-        {
-            writer.WriteBoolean("total", true);
-        }
+        writer.WriteBoolean("total", includeTotal);
     }
 }
 

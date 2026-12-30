@@ -7,17 +7,28 @@ pub struct Event {
     pub month: i64,
     pub mag: f64,
     pub place: String,
+    #[serde(default)]
     pub region: String,
     pub lon: f64,
     pub lat: f64,
 }
 
+impl Event {
+    pub const MAPPED: [&str; 7] = ["time", "year", "month", "mag", "place", "lon", "lat"];
+}
+
 #[derive(Deserialize, Serialize)]
-pub struct Month(pub String, pub i64, pub u64, pub f64);
+pub struct Region(pub String, pub u64, pub f64);
+
+#[derive(Deserialize)]
+pub struct Month(pub String, pub serde::de::IgnoredAny, pub u64, pub f64);
 
 #[derive(Deserialize, Serialize)]
 pub struct Sums {
     pub year: i64,
+    #[serde(default)]
+    pub regions: Vec<Region>,
+    #[serde(default, skip_serializing)]
     pub bins: Vec<Month>,
 }
 

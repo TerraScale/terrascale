@@ -48,7 +48,18 @@ fn lane(title: str, total: u64, html: str) -> str {
  let more = if total>4 { "<small>+${total-4} more</small>" } else { "" }
  "<section><h3>$title <b>$total</b></h3>$html$more</section>"
 }
-fn board(rows: terrascale.Page<Ticket>) -> str needs { terrascale.Host } {
+fn sample_us() -> u64 needs {terrascale.Host} {
+ let value = [0u64]
+ let err = terrascale.Host.clock(1,1000,mut value[0..1])
+ if err!=0 {return 0}
+ value[0]/1000
+}
+fn board() -> str needs { terrascale.Host } fails {terrascale.Error} {
+ let start = sample_us()
+ let rows = query()?
+ let loaded = sample_us()
+ let database = since(start,loaded)
+ let stove = ""
  let items = rows.items
  let clock = terrascale.now()
  let counts = [0u64,0,0,0,0,0]
@@ -59,6 +70,7 @@ fn board(rows: terrascale.Page<Ticket>) -> str needs { terrascale.Host } {
  while i<items.len() {
   let row = items[i]
   let ticket = row.data
+  if stove.is_empty() && ticket.begin>0 { stove = "${since(ticket.placed,ticket.begin)}" }
   starts = starts+ticket.attempt
   revivals = revivals+ticket.reborn
   let state = ticket.state
@@ -77,7 +89,8 @@ fn board(rows: terrascale.Page<Ticket>) -> str needs { terrascale.Host } {
  let waiting = counts[0]
  let stats = "<div class='totals'><div><b>$waiting</b>Waiting</div><div><b>${counts[1]}</b>Cooking</div><div><b>${counts[2]}</b>Served</div><div><b>${counts[4]}</b>Coffin</div></div>"
  let note = if items.len()==0 { "No tickets yet. The night is young." } else { "Latest tickets in each lane" }
- "<div id='board' data-clock='$clock' data-wait='$waiting' data-orders='${items.len()}' data-starts='$starts' data-burn='${counts[3]}' data-dead='${counts[4]}' data-revive='$revivals'>$stats<div class='rail'><h2>Ticket rail</h2><small>$note</small></div><div class='lanes'>$lanes</div></div>"
+ let render_us = since(loaded,sample_us())
+ "<div id='board' data-db='$database' data-app='$render_us' data-stove='$stove' data-clock='$clock' data-wait='$waiting' data-orders='${items.len()}' data-starts='$starts' data-burn='${counts[3]}' data-dead='${counts[4]}' data-revive='$revivals'>$stats<div class='rail'><h2>Ticket rail</h2><small>$note</small></div><div class='lanes'>$lanes</div></div>"
 }
 fn query() -> terrascale.Page<Ticket> needs {terrascale.Host} fails {terrascale.Error} {
  tickets().query().sort("placed",true).limit(500).run()?
@@ -90,7 +103,7 @@ pub fn render(event:terrascale.LiveEvent) -> terrascale.LiveOutput needs {terras
   let .Some(owner)=receipts().find("owner")? else {return terrascale.LiveOutput{}}
   if owner.data.group!=viewer.owner {return terrascale.LiveOutput{}}
  }
- terrascale.elements(board(query()?))
+ terrascale.elements(board()?)
 }
 fn refresh(diner:str) needs {terrascale.Host} fails {terrascale.Error} {
  let sent=terrascale.realtime_publish(terrascale.RealtimePublishRequest{room:"rail-$diner",event:"tickets"},[])?

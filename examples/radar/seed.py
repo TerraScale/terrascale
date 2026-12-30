@@ -29,21 +29,21 @@ def seed(client: TerraScaleClient, folder: Path):
     events.create(mode="schema", fields=fields)
     for i in range(0, len(data), 250):
         events.bulk_insert(data[i:i+250])
-    events.create_index("by_strength", ["mag"])
+    events.create_index("by_strength_year", ["mag", "year"])
     summaries = db.collection("sums")
     summaries.create()
     sums = []
     for year in sorted({d["year"] for d in data}):
         events = [d for d in data if d["year"] == year]
         for step in range(45, 91):
-            monthly = {}
+            totals = {}
             for event in events:
                 if event["mag"] < step / 10:
                     continue
-                group = monthly.setdefault((event["region"],event["month"]),[0,0])
+                group = totals.setdefault(event["region"],[0,0])
                 group[0] += 1
                 group[1] = max(group[1],event["mag"])
-            sums.append(dict(id=f"y{year}m{step}",year=year,bins=[[k[0],k[1],*v] for k,v in monthly.items()]))
+            sums.append(dict(id=f"y{year}m{step}",year=year,regions=[[k,*v] for k,v in totals.items()]))
     for i in range(0,len(sums),250):
         summaries.bulk_insert(sums[i:i+250])
     for collection in ("radar_status","radar_limits","radar_vectors","radar_watches"):
