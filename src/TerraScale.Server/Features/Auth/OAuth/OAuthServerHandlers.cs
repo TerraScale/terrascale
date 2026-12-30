@@ -39,7 +39,7 @@ public sealed class ExtractJsonOrFormRequest<TContext> : IOpenIddictServerHandle
         var request = context.Transaction.GetHttpRequest() ?? throw new InvalidOperationException("The ASP.NET Core request is not available.");
         if (!HttpMethods.IsPost(request.Method))
         {
-            context.Reject(Errors.InvalidRequest, "The specified HTTP method is not valid.");
+            context.Reject(OpenIddictConstants.Errors.InvalidRequest, "The specified HTTP method is not valid.");
             return;
         }
 
@@ -51,7 +51,7 @@ public sealed class ExtractJsonOrFormRequest<TContext> : IOpenIddictServerHandle
                 var form = await request.ReadFormAsync(context.CancellationToken);
                 if (form.Any(static parameter => parameter.Value.Count != 1))
                 {
-                    context.Reject(Errors.InvalidRequest, "Each parameter must appear only once.");
+                    context.Reject(OpenIddictConstants.Errors.InvalidRequest, "Each parameter must appear only once.");
                     return;
                 }
 
@@ -59,21 +59,21 @@ public sealed class ExtractJsonOrFormRequest<TContext> : IOpenIddictServerHandle
             }
             catch (Exception exception) when (exception is InvalidDataException or BadHttpRequestException)
             {
-                context.Reject(Errors.InvalidRequest, "The form body is invalid.");
+                context.Reject(OpenIddictConstants.Errors.InvalidRequest, "The form body is invalid.");
             }
 
             return;
         }
         if (!string.Equals(media, JsonContentType, StringComparison.OrdinalIgnoreCase))
         {
-            context.Reject(Errors.InvalidRequest, "The request body must be application/x-www-form-urlencoded or application/json.");
+            context.Reject(OpenIddictConstants.Errors.InvalidRequest, "The request body must be application/x-www-form-urlencoded or application/json.");
             return;
         }
 
         var parameters = await ReadJsonAsync(request, context.CancellationToken);
         if (parameters is null)
         {
-            context.Reject(Errors.InvalidRequest, "The request body must be a JSON object of string parameters.");
+            context.Reject(OpenIddictConstants.Errors.InvalidRequest, "The request body must be a JSON object of string parameters.");
             return;
         }
 
@@ -147,14 +147,14 @@ public sealed class ExtractConsentDecision(OAuthConsentTokens consentTokens) : I
         {
             if (isPost)
             {
-                context.Reject(Errors.InvalidRequest, "Authorization requests must use GET; POST is reserved for consent decisions.");
+                context.Reject(OpenIddictConstants.Errors.InvalidRequest, "Authorization requests must use GET; POST is reserved for consent decisions.");
             }
 
             return ValueTask.CompletedTask;
         }
         if (!isPost)
         {
-            context.Reject(Errors.InvalidRequest, "Consent decisions must be submitted with POST.");
+            context.Reject(OpenIddictConstants.Errors.InvalidRequest, "Consent decisions must be submitted with POST.");
             return ValueTask.CompletedTask;
         }
 
@@ -164,7 +164,7 @@ public sealed class ExtractConsentDecision(OAuthConsentTokens consentTokens) : I
                 context.Transaction.Request = FromConsent(payload, consent, request!);
                 break;
             case OAuthConsentInvalid invalid:
-                context.Reject(Errors.InvalidRequest, invalid.Reason);
+                context.Reject(OpenIddictConstants.Errors.InvalidRequest, invalid.Reason);
                 break;
         }
 
@@ -214,7 +214,7 @@ public sealed class AlignTokenIssuer(ServerConfig config, OAuthGrantStore grants
             var found = await grants.FindAuthorizationAsync(id, context.CancellationToken);
             if (found is not OAuthAuthorization { Status: Statuses.Valid } grant)
             {
-                context.Reject(found is SystemStorageError ? Errors.TemporarilyUnavailable : Errors.InvalidGrant);
+                context.Reject(found is SystemStorageError ? OpenIddictConstants.Errors.TemporarilyUnavailable : OpenIddictConstants.Errors.InvalidGrant);
                 return;
             }
 
@@ -252,7 +252,7 @@ public sealed class RevokeAuthorizationFamily(IOpenIddictTokenManager tokens, OA
         {
             if (await grants.RevokeFamilyAsync(authorizationId, subject, context.CancellationToken) is not null)
             {
-                context.Reject(Errors.TemporarilyUnavailable, "Token revocation is temporarily unavailable.");
+                context.Reject(OpenIddictConstants.Errors.TemporarilyUnavailable, "Token revocation is temporarily unavailable.");
                 return;
             }
 
@@ -283,7 +283,7 @@ public sealed class AttachRevokedFlag : IOpenIddictServerHandler<ApplyRevocation
         {
             context.Response.SetParameter("revoked", true);
         }
-        else if (context.Response.Error == Errors.TemporarilyUnavailable && context.Transaction.GetHttpRequest() is { } request)
+        else if (context.Response.Error == OpenIddictConstants.Errors.TemporarilyUnavailable && context.Transaction.GetHttpRequest() is { } request)
         {
             request.HttpContext.Response.StatusCode = StatusCodes.Status503ServiceUnavailable;
             context.Response.ErrorDescription = "Token revocation is temporarily unavailable.";

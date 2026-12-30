@@ -1,5 +1,6 @@
 using System.Globalization;
 using System.Text.Json;
+using TerraScale.Endpoints;
 using TerraScale.Server.Infrastructure;
 
 namespace TerraScale.Server.Features.Projects.Transfers;
@@ -77,7 +78,9 @@ public sealed class ProjectRouter(ProjectAuthority authority, ProjectAuthorityCl
 
         if (reply.Body is { ValueKind: JsonValueKind.Object } details)
         {
-            return Results.Json(new TransferApiError(reply.Code ?? "error", reply.Message ?? "Request failed.", context.TraceIdentifier, details), ServerJson.Options, statusCode: reply.Status);
+            var code = reply.Code ?? "error";
+            RequestErrorContext.SetCode(context, code);
+            return Results.Json(new TransferApiError(code, reply.Message ?? "Request failed.", context.TraceIdentifier, details), ServerJson.Options, statusCode: reply.Status);
         }
 
         return RequestAuth.ErrorResult(reply.Status, reply.Code ?? "error", reply.Message ?? "Request failed.");

@@ -211,6 +211,7 @@ internal static class ApiErrors
         IReadOnlyDictionary<string, string[]>? errors)
     {
         ArgumentNullException.ThrowIfNull(httpContext);
+        RequestErrorContext.SetCode(httpContext, code);
         httpContext.Response.StatusCode = statusCode;
         return httpContext.Response.WriteAsJsonAsync(
             new ApiErrorBody(code, message, httpContext.TraceIdentifier, errors),

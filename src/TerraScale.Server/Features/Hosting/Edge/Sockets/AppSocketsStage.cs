@@ -1,4 +1,5 @@
 using System.Net.WebSockets;
+using TerraScale.Endpoints;
 using TerraScale.Hosting;
 using TerraScale.Server.Features.Hosting.Observe.Errors;
 using TerraScale.Server.Features.Hosting.Rooms;
@@ -238,6 +239,7 @@ internal sealed class AppSocketsStage(
 
         http.Response.Headers.CacheControl = "no-store";
         http.Response.StatusCode = statusCode;
+        RequestErrorContext.SetCode(http, code);
         await http.Response.WriteAsJsonAsync(
             new ApiError(code, message, http.TraceIdentifier),
             ServerJson.Options,

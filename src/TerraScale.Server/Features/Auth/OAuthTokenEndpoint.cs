@@ -30,13 +30,13 @@ public sealed class OAuthTokenEndpoint(AuthStore authStore, OAuthGrantStore gran
         if (HttpContext.GetOpenIddictServerRequest() is not { } request
             || !(request.IsAuthorizationCodeGrantType() || request.IsRefreshTokenGrantType()))
         {
-            return Reject(Errors.UnsupportedGrantType, "grant_type must be 'authorization_code' or 'refresh_token'.");
+            return Reject(OpenIddictConstants.Errors.UnsupportedGrantType, "grant_type must be 'authorization_code' or 'refresh_token'.");
         }
 
         var authenticated = await HttpContext.AuthenticateAsync(OAuthServerSetup.Scheme);
         if (authenticated.Principal is not { } principal || principal.GetClaim(Claims.Subject) is not { Length: > 0 } subject)
         {
-            return Reject(Errors.InvalidGrant, "The grant is no longer valid.");
+            return Reject(OpenIddictConstants.Errors.InvalidGrant, "The grant is no longer valid.");
         }
 
         if (HttpContext.Items[typeof(LegacyGrant)] is LegacyGrant legacy)
@@ -44,23 +44,23 @@ public sealed class OAuthTokenEndpoint(AuthStore authStore, OAuthGrantStore gran
             var client = await authStore.GetOAuthClientByClientIdAsync(request.ClientId ?? string.Empty, cancellationToken);
             if (client is SystemStorageError)
             {
-                return Reject(Errors.TemporarilyUnavailable, "Client storage is unavailable.");
+                return Reject(OpenIddictConstants.Errors.TemporarilyUnavailable, "Client storage is unavailable.");
             }
 
             if (client is not OAuthClientRecord current || current.Info.ClientId != legacy.Authorization.ClientId)
             {
-                return Reject(Errors.InvalidGrant, "The client is no longer available.");
+                return Reject(OpenIddictConstants.Errors.InvalidGrant, "The client is no longer available.");
             }
 
             var migrated = await grants.MigrateAsync(legacy, current.Info.Id, cancellationToken);
             if (migrated is SystemStorageError)
             {
-                return Reject(Errors.TemporarilyUnavailable, "Grant storage is unavailable.");
+                return Reject(OpenIddictConstants.Errors.TemporarilyUnavailable, "Grant storage is unavailable.");
             }
 
             if (migrated is not OAuthTokenRedeemed redeemed)
             {
-                return Reject(Errors.InvalidGrant, "The grant is no longer valid.");
+                return Reject(OpenIddictConstants.Errors.InvalidGrant, "The grant is no longer valid.");
             }
 
             principal.SetAuthorizationId(redeemed.Id);
@@ -74,8 +74,8 @@ public sealed class OAuthTokenEndpoint(AuthStore authStore, OAuthGrantStore gran
                 new System.Security.Claims.ClaimsPrincipal(OAuthPrincipals.Refresh(principal, user, request.IsRefreshTokenGrantType() ? request.GetScopes() : [])),
                 properties: null,
                 authenticationScheme: OAuthServerSetup.Scheme),
-            UserNotFound => Reject(Errors.InvalidGrant, "The user for this grant no longer exists."),
-            SystemStorageError => AuthHttp.OAuthError(StatusCodes.Status503ServiceUnavailable, Errors.TemporarilyUnavailable, "Account storage is unavailable."),
+            UserNotFound => Reject(OpenIddictConstants.Errors.InvalidGrant, "The user for this grant no longer exists."),
+            SystemStorageError => AuthHttp.OAuthError(StatusCodes.Status503ServiceUnavailable, OpenIddictConstants.Errors.TemporarilyUnavailable, "Account storage is unavailable."),
         };
     }
 

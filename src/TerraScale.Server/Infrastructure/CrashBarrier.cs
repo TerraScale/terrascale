@@ -63,8 +63,10 @@ public sealed partial class CrashBarrier(RequestDelegate next, ILogger<CrashBarr
         {
             LogRejected(logger, context.Request.Method, context.Request.Path.Value ?? "/", rejected.StatusCode, rejected.Message, context.TraceIdentifier);
             ResetErrorResponse(context, rejected.StatusCode);
+            var rejectedCode = RejectedCode(rejected.StatusCode);
+            RequestErrorContext.SetCode(context, rejectedCode);
             return context.Response.WriteAsJsonAsync(
-                new ApiError(RejectedCode(rejected.StatusCode), RejectedMessage(rejected.StatusCode), context.TraceIdentifier),
+                new ApiError(rejectedCode, RejectedMessage(rejected.StatusCode), context.TraceIdentifier),
                 ServerJson.Options,
                 contentType: "application/json; charset=utf-8",
                 cancellationToken: CancellationToken.None);
@@ -75,6 +77,7 @@ public sealed partial class CrashBarrier(RequestDelegate next, ILogger<CrashBarr
             CaptureUnhandled(context, exception);
             LogUnhandled(logger, exception, context.Request.Method, context.Request.Path.Value ?? "/", context.TraceIdentifier);
             ResetErrorResponse(context, StatusCodes.Status500InternalServerError);
+            RequestErrorContext.SetCode(context, ErrorCode);
             return context.Response.WriteAsJsonAsync(
                 new ApiError(ErrorCode, ErrorMessage, context.TraceIdentifier),
                 ServerJson.Options,

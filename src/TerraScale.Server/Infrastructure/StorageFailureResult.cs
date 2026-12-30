@@ -1,4 +1,5 @@
 using System.Globalization;
+using TerraScale.Endpoints;
 using TerraScale.Engine;
 
 namespace TerraScale.Server.Infrastructure;
@@ -96,6 +97,7 @@ public sealed partial class StorageFailureResult(StorageFailure failure) : IResu
             LogStoppedStorage(logger, code, httpContext.TraceIdentifier, failure.Detail);
         }
 
+        RequestErrorContext.SetCode(httpContext, code);
         httpContext.Response.StatusCode = statusCode;
         if (retryAfterSeconds is int seconds)
         {

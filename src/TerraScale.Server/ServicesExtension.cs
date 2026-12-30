@@ -24,6 +24,7 @@ using TerraScale.Server.Features.DashboardPreferences;
 using TerraScale.Server.Features.Databases;
 using TerraScale.Server.Features.Databases.SchemaVersions;
 using TerraScale.Server.Features.Discovery;
+using TerraScale.Server.Features.Errors;
 using TerraScale.Server.Features.Files;
 using TerraScale.Server.Features.Files.Catalog;
 using TerraScale.Server.Features.Health;
@@ -130,6 +131,8 @@ public static partial class ServicesExtension
                 proxies.Apply(options);
             });
             ConfigureLogging(builder);
+            builder.Services.AddSingleton<ErrorRecorder>();
+            builder.Services.AddSingleton<ILoggerProvider, ErrorRecorderLoggerProvider>();
             if (telemetry.IsEnabled)
             {
                 var scrubber = new SentryEventScrubber(accessor: null, config: config);

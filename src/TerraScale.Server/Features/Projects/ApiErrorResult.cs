@@ -1,3 +1,5 @@
+using TerraScale.Endpoints;
+
 namespace TerraScale.Server.Infrastructure;
 
 public sealed partial class ApiErrorResult(int statusCode, string code, string message, ApiErrorOperation? operation = null, IReadOnlyList<string>? databases = null) : IResult, IStatusCodeHttpResult
@@ -16,6 +18,7 @@ public sealed partial class ApiErrorResult(int statusCode, string code, string m
     public Task ExecuteAsync(HttpContext httpContext)
     {
         ArgumentNullException.ThrowIfNull(httpContext);
+        RequestErrorContext.SetCode(httpContext, code);
         var publicMessage = message;
         if (statusCode == StatusCodes.Status500InternalServerError)
         {

@@ -1,4 +1,5 @@
 using System.Globalization;
+using TerraScale.Endpoints;
 using TerraScale.Engine;
 using TerraScale.Server.Features.Databases;
 
@@ -75,6 +76,7 @@ public static class LargeWrites
             httpContext.Response.StatusCode = StatusCodes.Status429TooManyRequests;
             httpContext.Response.Headers.RetryAfter = BusyRetryAfterSeconds.ToString(CultureInfo.InvariantCulture);
             httpContext.Response.Headers.CacheControl = "no-store";
+            RequestErrorContext.SetCode(httpContext, BusyCode);
             return httpContext.Response.WriteAsJsonAsync(
                 new ApiError(BusyCode, $"{reason} Nothing was written; repeat the same request after the Retry-After delay.", httpContext.TraceIdentifier),
                 ServerJson.Options,

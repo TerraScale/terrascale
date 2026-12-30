@@ -1,7 +1,9 @@
 using System.IO.Pipelines;
 using Microsoft.AspNetCore.Http.Features;
+using TerraScale.Endpoints;
 using TerraScale.Engine;
 using TerraScale.Server.Features.Billing;
+using TerraScale.Server.Features.Errors;
 using TerraScale.Server.Features.Replication;
 using TerraScale.Server.Infrastructure;
 using TerraScale.Ui.Runtime;
@@ -15,6 +17,7 @@ public sealed class RequestMetricsMiddleware(
     MetricsAggregator aggregator,
     TimeProvider timeProvider,
     EndpointNames names,
+    ErrorRecorder errorRecorder,
     DashboardOptions? dashboard = null)
 {
     [ThreadStatic]
@@ -191,8 +194,14 @@ public sealed class RequestMetricsMiddleware(
         }
 
         var status = completed ? context.Response.StatusCode : rejectedStatus ?? StatusCodes.Status500InternalServerError;
+        var projectId = AuthorizedProject(context, route);
+        if (projectId is not null && status >= StatusCodes.Status400BadRequest && status != StatusCodes.Status499ClientClosedRequest)
+        {
+            errorRecorder.RecordRequest(projectId, request.Method, RouteTemplate(context), status, RequestErrorContext.GetCode(context));
+        }
+
         if (status is not StatusCodes.Status401Unauthorized and not StatusCodes.Status402PaymentRequired and not StatusCodes.Status403Forbidden
-            && AuthorizedProject(context, route) is { } projectId)
+            && projectId is not null)
         {
             var bytesIn = request.ContentLength ?? countedBytesIn;
             if (bytesOut == 0)
@@ -282,6 +291,11 @@ public sealed class RequestMetricsMiddleware(
             || path.EndsWith("/aggregate", StringComparison.OrdinalIgnoreCase)
             || path.EndsWith("/live", StringComparison.OrdinalIgnoreCase);
     }
+
+    private static string RouteTemplate(HttpContext context) =>
+        context.GetEndpoint() is RouteEndpoint { RoutePattern.RawText: { Length: > 0 } route }
+            ? route
+            : "(unmatched)";
 
     private static string? AuthorizedProject(HttpContext context, ParsedDatabaseRouteFeature route)
     {

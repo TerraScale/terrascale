@@ -50,12 +50,12 @@ public sealed class OAuthAuthorizeEndpoint(
 
         if (request.State is { Length: > MaxParameterLength } || request.Nonce is { Length: > MaxParameterLength })
         {
-            return Reject(Errors.InvalidRequest, "state and nonce must be at most 512 characters.");
+            return Reject(OpenIddictConstants.Errors.InvalidRequest, "state and nonce must be at most 512 characters.");
         }
 
         if (request.CodeChallenge is not { } challenge || !CryptoService.IsValidS256Challenge(challenge))
         {
-            return Reject(Errors.InvalidRequest, "A valid S256 code challenge is required.");
+            return Reject(OpenIddictConstants.Errors.InvalidRequest, "A valid S256 code challenge is required.");
         }
 
         var caller = await auth.ResolveCallerAsync(HttpContext, cancellationToken);
@@ -88,7 +88,7 @@ public sealed class OAuthAuthorizeEndpoint(
     {
         if (request.HasPromptValue(PromptValues.None))
         {
-            return Reject(Errors.ConsentRequired, "Interactive consent is required.");
+            return Reject(OpenIddictConstants.Errors.ConsentRequired, "Interactive consent is required.");
         }
         var lookup = await authStore.GetOAuthClientByClientIdAsync(request.ClientId ?? string.Empty, cancellationToken);
         return lookup switch
@@ -105,7 +105,7 @@ public sealed class OAuthAuthorizeEndpoint(
         var requested = request.GetScopes() is { Length: > 0 } scopes ? [.. scopes] : allowed;
         if (requested.Length == 0 || !OAuthScopes.AreSupported(requested) || !OAuthScopes.IsSubset(requested, allowed))
         {
-            return Reject(Errors.InvalidScope, "Requested scope is not allowed for this client.");
+            return Reject(OpenIddictConstants.Errors.InvalidScope, "Requested scope is not allowed for this client.");
         }
 
         var parameters = new OAuthConsentRequestParameters(
@@ -123,7 +123,7 @@ public sealed class OAuthAuthorizeEndpoint(
     {
         if (request.HasPromptValue(PromptValues.None))
         {
-            return Reject(Errors.LoginRequired, "The user is not signed in.");
+            return Reject(OpenIddictConstants.Errors.LoginRequired, "The user is not signed in.");
         }
 
         var authorizeUrl = $"{HttpContext.Request.Path}{HttpContext.Request.QueryString}";
@@ -169,7 +169,7 @@ public sealed class OAuthAuthorizeEndpoint(
         var recorded = await RecordConsentAsync(payload, string.Empty, cancellationToken);
         return recorded switch
         {
-            SingleRedemption => Reject(Errors.AccessDenied, "The user denied the authorization request."),
+            SingleRedemption => Reject(OpenIddictConstants.Errors.AccessDenied, "The user denied the authorization request."),
             ReuseDetected => ReusedConsent(),
             SystemStorageError => StorageError(),
         };

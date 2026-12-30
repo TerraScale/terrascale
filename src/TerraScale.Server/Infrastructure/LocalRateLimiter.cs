@@ -1,6 +1,7 @@
 using System.Globalization;
 using System.Net;
 using System.Net.Sockets;
+using TerraScale.Endpoints;
 
 namespace TerraScale.Server.Infrastructure;
 
@@ -386,6 +387,7 @@ public sealed class LocalRateLimiter(SecurityConfig config, TimeProvider timePro
         context.Response.StatusCode = StatusCodes.Status429TooManyRequests;
         context.Response.Headers.RetryAfter = seconds.ToString(CultureInfo.InvariantCulture);
         context.Response.Headers.CacheControl = "no-store";
+        RequestErrorContext.SetCode(context, "rate_limited");
         await context.Response.WriteAsJsonAsync(
             new ApiError("rate_limited", $"Too many {subject} requests. Retry after {seconds} seconds.", context.TraceIdentifier),
             ServerJson.Options,

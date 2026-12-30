@@ -2,6 +2,7 @@ using System.Globalization;
 using System.Text.Json;
 using Microsoft.AspNetCore.Http.Features;
 using Microsoft.Net.Http.Headers;
+using TerraScale.Endpoints;
 using TerraScale.Hosting;
 using TerraScale.Server.Features.Billing;
 using TerraScale.Server.Features.Files;
@@ -410,6 +411,7 @@ internal sealed partial class AppEdgeUploads(
 
     private static Task WriteErrorAsync(HttpContext http, int status, string code, string message, CancellationToken cancellationToken)
     {
+        RequestErrorContext.SetCode(http, code);
         http.Response.StatusCode = status;
         http.Response.Headers.CacheControl = "no-store";
         return http.Response.WriteAsJsonAsync(

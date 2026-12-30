@@ -1,6 +1,7 @@
 using System.Globalization;
 using System.Text;
 using System.Text.Json;
+using TerraScale.Endpoints;
 using TerraScale.Functions.Hosting;
 using TerraScale.Functions.Runtime;
 using TerraScale.Server.Features.Auth;
@@ -385,7 +386,7 @@ public static class HttpTriggerEndpoints
     {
         ApplyStrictHeaders(response, attachment: false);
         var bytes = JsonSerializer.SerializeToUtf8Bytes(new ApiError(code, message), ServerJson.Options);
-        return new SafeHttpBodyResult(status, "application/json; charset=utf-8", bytes);
+        return new SafeHttpBodyResult(status, "application/json; charset=utf-8", bytes, code);
     }
 
     private sealed record AllowedCaller(string Label);
@@ -394,10 +395,15 @@ public static class HttpTriggerEndpoints
 
     private readonly union HttpAuthResult(AllowedCaller, UnauthorizedAccess);
 
-    private sealed class SafeHttpBodyResult(int status, string contentType, ReadOnlyMemory<byte> body) : IResult
+    private sealed class SafeHttpBodyResult(int status, string contentType, ReadOnlyMemory<byte> body, string? code = null) : IResult
     {
         public async Task ExecuteAsync(HttpContext httpContext)
         {
+            if (code is not null)
+            {
+                RequestErrorContext.SetCode(httpContext, code);
+            }
+
             httpContext.Response.StatusCode = status;
             httpContext.Response.ContentType = contentType;
             httpContext.Response.ContentLength = body.Length;

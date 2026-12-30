@@ -1,3 +1,4 @@
+using TerraScale.Endpoints;
 using TerraScale.Server.Features.Databases;
 using TerraScale.Server.Features.Replication;
 using TerraScale.Ui.Runtime;
@@ -178,6 +179,7 @@ public sealed class CookieCsrfMiddleware(RequestDelegate next, ServerConfig conf
         }
 
         context.Response.StatusCode = StatusCodes.Status403Forbidden;
+        RequestErrorContext.SetCode(context, "csrf_blocked");
         await context.Response.WriteAsJsonAsync(
             new ApiError("csrf_blocked", blocked.Reason, context.TraceIdentifier),
             ServerJson.Options,

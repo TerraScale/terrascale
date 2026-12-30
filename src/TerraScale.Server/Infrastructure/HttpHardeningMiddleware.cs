@@ -1,6 +1,7 @@
 using System.Globalization;
 using System.IO.Pipelines;
 using Microsoft.AspNetCore.Http.Features;
+using TerraScale.Endpoints;
 using TerraScale.Hosting;
 using TerraScale.Server.Features.Files;
 
@@ -588,6 +589,7 @@ public sealed class HttpHardeningMiddleware(RequestDelegate next, ServerConfig c
 
     private async Task RejectAsync(HttpContext context, int statusCode, string code, string message)
     {
+        RequestErrorContext.SetCode(context, code);
         context.Response.StatusCode = statusCode;
         context.Response.Headers.CacheControl = NoStore;
         context.Response.Headers.XFrameOptions = "DENY";

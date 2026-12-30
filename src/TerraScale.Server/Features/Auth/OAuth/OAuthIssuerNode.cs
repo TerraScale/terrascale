@@ -81,7 +81,7 @@ public sealed class FetchCodeFromIssuer(IOpenIddictTokenManager tokens, OAuthIss
             return;
         }
 
-        context.Reject(Errors.TemporarilyUnavailable, "The authorization code could not be checked with the server that issued it. Try again.");
+        context.Reject(OpenIddictConstants.Errors.TemporarilyUnavailable, "The authorization code could not be checked with the server that issued it. Try again.");
     }
 }
 
@@ -111,6 +111,6 @@ public sealed class FetchRefreshTokenFromIssuer(IOpenIddictTokenManager tokens, 
             return;
         }
 
-        context.Reject(Errors.TemporarilyUnavailable, "The refresh token could not be checked with the server that issued it. Try again.");
+        context.Reject(OpenIddictConstants.Errors.TemporarilyUnavailable, "The refresh token could not be checked with the server that issued it. Try again.");
     }
 }
