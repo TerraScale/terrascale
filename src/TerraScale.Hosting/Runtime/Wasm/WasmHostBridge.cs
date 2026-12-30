@@ -598,7 +598,13 @@ internal sealed unsafe class WasmHostBridge : IDisposable
         byte[] frame;
         try
         {
-            frame = EncodeAnswer(format, answer);
+            frame = format == AbiFormat.Json && !answer.ResultJson.IsEmpty && answer.Body.IsEmpty
+                ? AbiFrame.WriteJsonAnswer(answer.ResultJson.Span)
+                : EncodeAnswer(format, answer);
+        }
+        catch (HostResponseTooLargeException)
+        {
+            return EncodeFailure(format, HostResponseTooLargeException.Failure);
         }
         catch (ArgumentException ex) when (ex.ParamName == "meta")
         {
@@ -620,13 +626,14 @@ internal sealed unsafe class WasmHostBridge : IDisposable
             writer.WriteStartObject();
             writer.WriteBoolean("ok"u8, true);
             writer.WritePropertyName("result"u8);
-            if (answer.Result.ValueKind == JsonValueKind.Undefined)
+            var result = answer.Result;
+            if (result.ValueKind == JsonValueKind.Undefined)
             {
                 writer.WriteNullValue();
             }
             else
             {
-                answer.Result.WriteTo(writer);
+                result.WriteTo(writer);
             }
 
             writer.WriteEndObject();

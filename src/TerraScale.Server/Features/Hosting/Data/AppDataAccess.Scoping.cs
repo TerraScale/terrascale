@@ -387,7 +387,19 @@ public sealed partial class AppDataAccess : IDisposable
         return ToJsonElement<TransactionResponse>(new TransactionResponse(stripped), out bytesOut);
     }
 
-    internal static int SerializedLength(StoredDocument? document) => SerializeBounded(document).Length;
+    internal static AppDataReadResult? TryReadPageJson(QueryResponse page)
+    {
+        var buffer = new ResponseBuffer();
+        return QueryResponseJsonConverter.TryWriteDirect(buffer, page, includeTotal: page.Total >= 0)
+            ? new AppDataReadResult(HostAnswer.FromJson(buffer.Written), page.Items.Count, buffer.Written.Length)
+            : null;
+    }
+
+    internal static AppDataReadResult ReadJson<T>(T value, long rowsRead)
+    {
+        var json = SerializeBounded(value);
+        return new AppDataReadResult(HostAnswer.FromJson(json), rowsRead, json.Length);
+    }
 
     private static ReadOnlyMemory<byte> SerializeBounded<T>(T value)
     {
