@@ -198,7 +198,7 @@ step "file size check (<= $max_lines lines)"
 if ((${#size_roots[@]} > 0)); then
   oversized="$(
     find "${size_roots[@]}" \
-      \( -name node_modules -o -name bin -o -name obj -o -name dist -o -name target -o -name .cache \) -prune \
+      \( -name node_modules -o -name bin -o -name obj -o -name dist -o -name target -o -name .cache -o -name '*-bundle.css' \) -prune \
       -o -type f \( -name '*.cs' -o -name '*.razor' -o -name '*.css' -o -name '*.ts' -o -name '*.mjs' -o -name '*.go' -o -name '*.rs' \) \
       -exec awk -v max="$max_lines" '
         FNR == 1 && lines > max { print file ": " lines " lines" }

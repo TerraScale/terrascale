@@ -5,6 +5,28 @@ namespace TerraScale;
 
 public sealed partial class NativeQueueClient
 {
+    internal static QueueSendWire? ToWire(JsonElement body, QueueSendOptions? options, out ApiFailure? failure)
+    {
+        failure = ValidateSendOptions(options);
+        if (failure is not null)
+        {
+            return null;
+        }
+        if (body.ValueKind == JsonValueKind.Undefined)
+        {
+            failure = MessagingNames.Invalid("Queue message body must be a JSON value.");
+            return null;
+        }
+        return options is null
+            ? new QueueSendWire(body)
+            : new QueueSendWire(
+                body,
+                options.Delay is { } d ? CeilMs(d) : null,
+                options.DeliverAt?.ToUniversalTime(),
+                options.DeduplicationId,
+                options.Group);
+    }
+
     private static ApiFailure? ValidateSendOptions(QueueSendOptions? options)
     {
         if (options is null)
