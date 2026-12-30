@@ -275,4 +275,34 @@ async function runQueueCatchUp(root: string, ports: readonly number[], nodes: Cl
     await same("all servers equal once the copy is possible");
     equal(expectJson(await at(1).get("/ready"), 200, "ready")["stalledDatabases"], 0, "no database is stalled any more");
   });
+
+  await step("queue catch-up: an acknowledgement that arrives before its message, from another server, finishes the message", async () => {
+    const [near] = databases;
+    const databaseKey = path.basename(findDatabaseFile(node(0).spec.dataDir, `_${near}.db`), ".db");
+    const change = (originNode: string, version: number, at: number, body: Record<string, unknown>): string =>
+      JSON.stringify({
+        seq: 1,
+        opId: `early-${at}-${randomBytes(8).toString("hex")}`,
+        originNode,
+        hlc: `#${(BigInt(Date.now()) << 16n) + BigInt(at)}#`,
+        kind: "queue_change",
+        collection: "ts_queues",
+        payload: JSON.stringify({ settings: { name: "early", version, attempts: 5, visibility: 30, enqueued: 0, acknowledged: 0 }, timestamp: Date.now(), changes: [{ due: 0, ...body }] }),
+        createdAt: new Date().toISOString(),
+      }).replace(/"#(\d+)#"/, "$1");
+    const entries = [
+      change("fra-1", 1, 2, { id: "stays", insert: true, body: { n: "stays" } }),
+      change("fra-1", 2, 3, { id: "finished", remove: true, ack: true }),
+      change("sjc-1", 1, 1, { id: "finished", insert: true, body: { n: "finished" } }),
+    ];
+    for (const entry of entries) {
+      const pushed = await new HttpClient(`http://127.0.0.1:${port(10)}`).send("POST", "/internal/replication/push", {
+        headers: { "x-terrascale-peer-secret": shared.TS_PEER_SECRET, "x-terrascale-peer-node": "fra-1", "x-terrascale-platform-layout": "split" },
+        body: `{"sourceNode":"fra-1","databaseKey":"${databaseKey}","entries":[${entry}]}`,
+        contentType: "application/json",
+      });
+      equal(expectJson(pushed, 200, "a change of the queue")["applied"], 1, "the change is applied");
+    }
+    equal(rows(0, near, "SELECT id FROM _ts_jobs WHERE queue = 'early' ORDER BY id;"), "stays", "messages of the queue on gru-1");
+  });
 }

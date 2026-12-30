@@ -10,7 +10,9 @@ namespace TerraScale.Engine;
 
 internal readonly partial struct QueueStore
 {
-    internal void Apply(Delta delta)
+    internal void Apply(Delta delta) => Apply(delta, null);
+
+    private void Apply(Delta delta, List<string>? absent)
     {
         var s = delta.Settings;
         Span<byte> queueBuf = stackalloc byte[96];
@@ -75,11 +77,11 @@ internal readonly partial struct QueueStore
             return;
         }
 
-        ApplyMixedChanges(queueUtf8, delta.Timestamp, changes, hasAnyToken, ref meta);
+        ApplyMixedChanges(queueUtf8, delta.Timestamp, changes, hasAnyToken, absent, ref meta);
         ApplyDedupKeys(queueUtf8, delta.DedupKeys, delta.Timestamp);
     }
 
-    private void ApplyMixedChanges(ReadOnlySpan<byte> queueUtf8, long timestamp, IReadOnlyList<Change> changes, bool hasAnyToken, ref QueueMeta meta)
+    private void ApplyMixedChanges(ReadOnlySpan<byte> queueUtf8, long timestamp, IReadOnlyList<Change> changes, bool hasAnyToken, List<string>? absent, ref QueueMeta meta)
     {
         StmtLease removeLease = default, insertLease = default, updateLease = default, keyLease = default;
         bool removeRented = false, insertRented = false, updateRented = false, keyRented = false;
@@ -102,6 +104,10 @@ internal readonly partial struct QueueStore
                         jobsDelta--;
                         if (wasDead) { deadDelta--; }
                         else if (wasLeased) { leasedDelta--; }
+                    }
+                    else
+                    {
+                        absent?.Add(item.Id);
                     }
                     if (!removeRented) { Borrow(DeleteJobSql, out removeLease); removeRented = true; BindUtf8Static(removeLease.Stmt!, removeLease.StmtPtr, 1, queueUtf8); }
                     removeHealthy = removeReset = false;

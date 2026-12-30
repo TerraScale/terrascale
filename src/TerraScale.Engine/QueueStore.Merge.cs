@@ -181,9 +181,20 @@ internal readonly partial struct QueueStore
     internal void ApplySequentialTracked(Delta delta, long hlc, string origin, in QueueOriginState priorOrigin)
     {
         EnsureMergeSchema();
-        Apply(delta);
+        var absent = new List<string>();
+        Apply(delta, absent);
         Span<byte> queueBuf = stackalloc byte[96];
         var queueUtf8 = EncodeAscii(delta.Settings.Name, queueBuf);
+        foreach (var id in absent)
+        {
+            RecordTombstone(queueUtf8, id, hlc, origin, delta.Timestamp);
+        }
+
+        if (absent.Count > 0)
+        {
+            PruneOldTombstones(delta.Timestamp);
+        }
+
         var isConfigure = delta.Changes.Count == 0 && !delta.Settings.Deleted;
         var configHlc = isConfigure ? hlc : priorOrigin.ConfigHlc;
         var configOrigin = isConfigure ? origin : priorOrigin.ConfigOrigin;
