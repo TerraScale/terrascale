@@ -324,7 +324,7 @@ export async function authPhase(ctx: Context, step: Step): Promise<void> {
   });
 
   await step("asking for a sign-in link, a code or a reset takes the same time for an unknown address and for an unverified account with a key", async () => {
-    const accounts = 24;
+    const accounts = 72;
     const known = Array.from({ length: accounts }, () => `timed-${randomUUID()}@example.com`);
     const unknown = Array.from({ length: accounts }, () => `nobody-${randomUUID()}@example.com`);
     for (let i = 0; i < accounts; i += 4) {
@@ -335,20 +335,22 @@ export async function authPhase(ctx: Context, step: Step): Promise<void> {
       }));
     }
     const median = (times: readonly number[]): number => [...times].sort((a, b) => a - b)[Math.floor(times.length / 2)] ?? 0;
-    const taken = { known: [] as number[], unknown: [] as number[] };
     for (const route of ["/auth/login/magic", "/auth/login/code", "/auth/forgot-password"]) {
+      const ratios: number[] = [];
       for (let i = 0; i < accounts; i++) {
         const pair = [["known", known[i] ?? ""], ["unknown", unknown[i] ?? ""]] as const;
+        const taken = { known: 0, unknown: 0 };
         for (const [kind, email] of i % 2 === 0 ? pair : pair.toReversed()) {
           const started = performance.now();
           const answer = await http.post(route, { email }, { headers: { "x-forwarded-for": `198.51.100.${i + 101}` } });
-          taken[kind].push(performance.now() - started);
+          taken[kind] = performance.now() - started;
           expectStatus(answer, 202, `${route} ${kind}`);
         }
+        ratios.push(taken.known / taken.unknown);
       }
+      const middle = median(ratios);
+      ok(middle < 1.8, `${route}: in the middle of ${accounts} pairs an unverified account takes ${middle.toFixed(2)} times as long as an unknown address`);
     }
-    const [knownTime, unknownTime] = [median(taken.known), median(taken.unknown)];
-    ok(knownTime < unknownTime * 1.8, `an unverified account answers in ${knownTime.toFixed(2)} ms, an unknown address in ${unknownTime.toFixed(2)} ms`);
   });
 
   await step("email sign-in code, magic link, verified email change, MFA recovery rotation and passkeys", async () => {
