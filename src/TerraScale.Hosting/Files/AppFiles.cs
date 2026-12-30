@@ -39,7 +39,7 @@ public sealed record AppFiles(
 
     public static bool IsValid(AppFileScope scope) =>
         scope is not null && AppOrigins.IsValidName(scope.App.Name)
-        && IsId(scope.UserId) && (AppValidation.IsField(scope.Folder)
+        && IsId(scope.UserId) && (AppUrlRules.IsField(scope.Folder)
             || scope.Folder is not null && scope.Folder.StartsWith(UploadPrefix, StringComparison.Ordinal)
-                && AppValidation.IsField(scope.Folder[UploadPrefix.Length..]));
+                && AppUrlRules.IsField(scope.Folder[UploadPrefix.Length..]));
 }

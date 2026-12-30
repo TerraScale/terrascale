@@ -1,0 +1,21 @@
+[package]
+license = "MIT"
+publish = false
+name = "terrascale-guest-engine"
+version = "0.1.0"
+edition = "2021"
+
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+url = "2.5"
+sha2 = "0.10"
+base64 = "0.22"
+rquickjs = { version = "0.15", default-features = false, features = ["std", "array-buffer", "disable-assertions"] }
+
+[profile.release]
+opt-level = "z"
+lto = true
+codegen-units = 1
+strip = true

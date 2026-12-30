@@ -1,0 +1,18 @@
+{
+  "abi": 2,
+  "name": "{{APP_NAME}}",
+  "component": "dist/app.wasm",
+  "wire": "json",
+  "instances": "long-lived",
+  "limits": {
+    "memoryMb": 128,
+    "timeoutMs": 30000,
+    "concurrency": 4
+  },
+  "databases": {
+    "main": {
+      "name": "{{APP_DB_NAME}}",
+      "access": "write"
+    }
+  }
+}

@@ -1,0 +1,10 @@
+{
+  "name": "terrascale-guest-chat-example",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "build": "bun ../../scripts/ts-app-build.ts --entry src/index.ts --out dist/app.wasm",
+    "build:min": "bun ../../scripts/ts-app-build.ts --entry src/index.ts --out dist/app.wasm --minify"
+  }
+}

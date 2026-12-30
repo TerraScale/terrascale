@@ -1,9 +1,12 @@
 using System.Net;
 using System.Net.Sockets;
+using TerraScale.Server.Features.Functions;
+using TerraScale.Server.Features.Functions.Egress;
+using TerraScale.Server.Features.Replication;
 
 namespace TerraScale.Server.Features.Webhooks;
 
-public sealed class WebhookSsrfGuard(WebhookConfig config)
+public sealed class WebhookSsrfGuard(WebhookConfig config, PeerDiscovery? discovery = null, ReplicationConfig? replication = null)
 {
     public const int MaxUrlLength = 2048;
 
@@ -75,7 +78,7 @@ public sealed class WebhookSsrfGuard(WebhookConfig config)
         var bare = StripBrackets(host);
         if (IPAddress.TryParse(bare, out var literal))
         {
-            return Check([literal], bare);
+            return Check([literal]);
         }
 
         IPAddress[] addresses;
@@ -94,7 +97,7 @@ public sealed class WebhookSsrfGuard(WebhookConfig config)
 
         return addresses.Length == 0
             ? new SsrfBlocked($"Webhook host '{bare}' did not resolve to any address.")
-            : Check(addresses, bare);
+            : Check(addresses);
     }
 
     public SocketsHttpHandler CreateHandler() => new()
@@ -164,15 +167,18 @@ public sealed class WebhookSsrfGuard(WebhookConfig config)
         };
     }
 
-    private SsrfResolveOutcome Check(IPAddress[] addresses, string host)
+    private SsrfResolveOutcome Check(IPAddress[] addresses)
     {
+        var denied = discovery is null ? [] : FunctionsApiRegistration.PeerNetworks(discovery, replication?.PublicUrl);
         var unwrapped = new IPAddress[addresses.Length];
         for (var i = 0; i < addresses.Length; i++)
         {
             var ip = addresses[i].IsIPv4MappedToIPv6 ? addresses[i].MapToIPv4() : addresses[i];
-            if (!IsPublicAddress(ip, config.AllowLoopback))
+            if (!IsPublicAddress(ip, config.AllowLoopback)
+                || (!(config.AllowLoopback && IPAddress.IsLoopback(ip))
+                    && denied.Exists(network => EgressAddresses.InNetwork(ip, network.Network, network.Prefix))))
             {
-                return new SsrfBlocked($"Webhook host '{host}' resolves to non-public address {ip}.");
+                return new SsrfBlocked("Webhook destination is not allowed.");
             }
 
             unwrapped[i] = ip;

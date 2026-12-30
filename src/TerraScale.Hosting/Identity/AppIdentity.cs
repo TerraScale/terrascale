@@ -60,7 +60,7 @@ public sealed partial class AppIdentity(
     private readonly record struct NoAccount;
     private readonly union AccountResult(Account, NoAccount, HostingError);
 
-    public async ValueTask<AppLoginResult> LoginAsync(AppKey key, string email, string password, bool register, CancellationToken ct)
+    internal async ValueTask<AppLoginResult> LoginAsync(AppKey key, string email, string password, bool register, string? tenantId, CancellationToken ct)
     {
         ArgumentNullException.ThrowIfNull(key);
         if (!ValidKey(key))
@@ -83,7 +83,7 @@ public sealed partial class AppIdentity(
 
             return await hasher.HashAsync(password, ct) switch
             {
-                string hash => await RegisterAsync(key, id, normalized, hash, ct),
+                string hash => await RegisterAsync(key, id, normalized, hash, tenantId, ct),
                 HostingError error => error,
             };
         }
@@ -127,7 +127,7 @@ public sealed partial class AppIdentity(
             HostingError error => error,
         };
 
-    private async ValueTask<AppLoginResult> RegisterAsync(AppKey key, string id, string email, string hash, CancellationToken ct)
+    private async ValueTask<AppLoginResult> RegisterAsync(AppKey key, string id, string email, string hash, string? tenantId, CancellationToken ct)
     {
         var user = new AppUser(RandomNumberGenerator.GetHexString(32, lowercase: true), email);
         var login = Issue(id, user, time.GetUtcNow(), out var session);
@@ -137,6 +137,7 @@ public sealed partial class AppIdentity(
             app_id = key.Id,
             user_id = user.Id,
             email,
+            tenant_id = tenantId,
             password_hash = hash,
             sessions = new[] { session },
         }, HostingJson.Options);

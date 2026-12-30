@@ -215,7 +215,8 @@ internal readonly partial struct QueueStore
             ref readonly var entry = ref entries[i];
             if (!IsSafeJsonAscii(entry.Id)
                 || (entry.Lane is not null && !IsSafeJsonAscii(entry.Lane))
-                || (entry.Token is not null && !IsSafeJsonAscii(entry.Token)))
+                || (entry.Token is not null && !IsSafeJsonAscii(entry.Token))
+                || entry.Tenant is not null || entry.AttemptLimit is not null || entry.Traceparent is not null || entry.GuestKey is not null)
             {
                 return SerializeSendDeltaWriter(in meta, queueUtf8, timestamp, entries);
             }
@@ -266,6 +267,10 @@ internal readonly partial struct QueueStore
                 writer.WriteRawValue(entry.BodyUtf8Span(), skipInputValidation: true);
                 if (entry.Lane is not null) { writer.WriteString("lane"u8, entry.Lane); }
                 if (entry.Token is not null) { writer.WriteString("token"u8, entry.Token); }
+                if (entry.Tenant is not null) { writer.WriteString("tenant"u8, entry.Tenant); }
+                if (entry.AttemptLimit is { } limit) { writer.WriteNumber("attemptLimit"u8, limit); }
+                if (entry.Traceparent is not null) { writer.WriteString("traceparent"u8, entry.Traceparent); }
+                if (entry.GuestKey is not null) { writer.WriteString("guestKey"u8, entry.GuestKey); }
                 writer.WriteBoolean("insert"u8, true);
                 writer.WriteEndObject();
             }

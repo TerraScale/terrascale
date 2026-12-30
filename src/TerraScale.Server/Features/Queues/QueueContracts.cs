@@ -11,7 +11,8 @@ public sealed record QueueSendRequest(
     DateTimeOffset? DeliverAt = null,
     string? DeduplicationId = null,
     string? Group = null,
-    [property: System.Text.Json.Serialization.JsonIgnore] ReadOnlyMemory<byte> RawBodyUtf8 = default);
+    [property: System.Text.Json.Serialization.JsonIgnore] ReadOnlyMemory<byte> RawBodyUtf8 = default,
+    string? Tenant = null);
 
 public sealed record QueueBatchRequest(IReadOnlyList<QueueSendRequest> Messages);
 

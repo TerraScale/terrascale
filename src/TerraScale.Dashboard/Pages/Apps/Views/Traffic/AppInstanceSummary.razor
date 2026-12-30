@@ -1,0 +1,70 @@
+@if (!LongLived)
+{
+    <p class="muted">This app starts fresh on every call. <a href="/docs/apps#instances">Long-lived instances</a> can keep a cache between calls on the same server.</p>
+}
+else
+{
+    <section class="stack-xs" aria-labelledby="app-instances-title">
+        <div class="ts-flat-head" style="flex-wrap: wrap; gap: 8px">
+            <h2 class="ts-flat-title" id="app-instances-title">Instances</h2>
+            @if (Nodes.Count > 0)
+            {
+                <span class="muted">All releases · Counts since each server started</span>
+            }
+        </div>
+        @if (Nodes.Count == 0)
+        {
+            <p class="muted">No servers reported instance data.</p>
+        }
+        else
+        {
+            var calls = Nodes.Sum(static n => n.Calls);
+            var hits = Nodes.Sum(static n => n.Hits);
+            var closed = Closures();
+            <MetricSummaryBar Id="app-instance-kpis" AriaLabel="Instance summary">
+                <div class="ts-metric-item">
+                    <span class="stat-label ts-stat-label">Living now</span>
+                    <strong class="stat-value ts-stat-value tabular-nums">@DashboardFormat.Count(Nodes.Sum(static n => (long)n.InstancesNow))</strong>
+                    <span class="stat-sub ts-stat-sub">@Nodes.Count of @ExpectedNodes servers reporting</span>
+                </div>
+                <div class="ts-metric-item">
+                    <span class="stat-label ts-stat-label">Served by a living instance</span>
+                    <strong class="stat-value ts-stat-value tabular-nums">@(calls == 0 ? "—" : AppDisplayFormat.Percent((double)hits / calls))</strong>
+                    <span class="stat-sub ts-stat-sub">@DashboardFormat.Count(hits) of @DashboardFormat.Count(calls) calls</span>
+                </div>
+                <div class="ts-metric-item">
+                    <span class="stat-label ts-stat-label">Starts</span>
+                    <strong class="stat-value ts-stat-value tabular-nums">@DashboardFormat.Count(Nodes.Sum(static n => n.Starts))</strong>
+                    <span class="stat-sub ts-stat-sub">@DashboardFormat.Count(Nodes.Sum(static n => n.StartFailures)) failed attempts</span>
+                </div>
+                <div class="ts-metric-item">
+                    <span class="stat-label ts-stat-label">Closed</span>
+                    <strong class="stat-value ts-stat-value tabular-nums">@DashboardFormat.Count(closed.Sum(static item => item.Count))</strong>
+                    <span class="stat-sub ts-stat-sub" style="white-space: normal">@(closed.Length == 0 ? "No closures" : string.Join(" · ", closed.Select(static item => $"{DashboardFormat.Count(item.Count)} {item.Reason}")))</span>
+                </div>
+            </MetricSummaryBar>
+        }
+    </section>
+}
+
+@code {
+    [Parameter] public bool LongLived { get; set; }
+    [Parameter] public IReadOnlyList<AppInstanceNodeMetrics> Nodes { get; set; } = [];
+    [Parameter] public int ExpectedNodes { get; set; }
+
+    private (string Reason, long Count)[] Closures()
+    {
+        (string Reason, long Count)[] counts =
+        [
+            ("idle", Nodes.Sum(static n => n.EvictionsIdle)),
+            ("age limit", Nodes.Sum(static n => n.EvictionsAge)),
+            ("memory pressure", Nodes.Sum(static n => n.EvictionsMemory)),
+            ("memory limit", Nodes.Sum(static n => n.EvictionsMemoryLimit)),
+            ("deploy", Nodes.Sum(static n => n.EvictionsDeploy)),
+            ("shutdown", Nodes.Sum(static n => n.EvictionsShutdown)),
+            ("evicted", Nodes.Sum(static n => n.EvictionsEvicted)),
+            ("fault", Nodes.Sum(static n => n.EvictionsFault)),
+        ];
+        return counts.Where(static item => item.Count > 0).ToArray();
+    }
+}

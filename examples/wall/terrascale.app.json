@@ -1,0 +1,72 @@
+{
+  "abi": 2,
+  "name": "wall",
+  "component": "dist/app.wasm",
+  "wire": "json",
+  "instances": {
+    "mode": "long-lived",
+    "key": "room",
+    "max": 1
+  },
+  "databases": {
+    "main": {
+      "name": "wall",
+      "access": "write"
+    }
+  },
+  "routes": [
+    {
+      "host": "demo.terrascale.tech",
+      "path": "/wall",
+      "tenant": "none"
+    }
+  ],
+  "sockets": {
+    "origins": []
+  },
+  "crons": [
+    {
+      "name": "snapshot",
+      "schedule": "* * * * *",
+      "timezone": "UTC",
+      "export": "on_cron"
+    }
+  ],
+  "buckets": {
+    "files": {
+      "name": "wall",
+      "access": "write"
+    }
+  },
+  "uploads": [
+    {
+      "path": "/stencil",
+      "bucket": "files",
+      "prefix": "stencils/",
+      "maxBytes": 262144,
+      "access": "authorize"
+    }
+  ],
+  "queues": [
+    {
+      "name": "wallprint",
+      "database": "main",
+      "export": "on_queue_message",
+      "maxAttempts": 4,
+      "concurrency": 2
+    }
+  ],
+  "fetch": {
+    "allow": [
+      "earthquake.usgs.gov",
+      "stream.wikimedia.org"
+    ]
+  },
+  "exposes": [
+    "handle_tool"
+  ],
+  "assets": {
+    "directory": "public",
+    "path": "/assets"
+  }
+}

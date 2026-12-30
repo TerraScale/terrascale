@@ -110,6 +110,7 @@ public sealed record LocalServerOptions(int Port, string DataDirectory, bool Tem
         Environment.SetEnvironmentVariable(ServerConfig.LocalDevVariable, "true");
         Environment.SetEnvironmentVariable("TS_PORT", Port.ToString(CultureInfo.InvariantCulture));
         Environment.SetEnvironmentVariable("TS_DATA_DIR", DataDirectory);
+        Environment.SetEnvironmentVariable("TS_APPS_DOMAIN", "localhost");
         foreach (var (category, level) in QuietLogs)
         {
             var name = $"Logging__LogLevel__{category}";

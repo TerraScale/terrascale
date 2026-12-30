@@ -1,0 +1,115 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8"><link rel="icon" href="/radar/land.svg">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Earthquake radar · TerraScale</title>
+<script type="module" src="/radar/datastar.js"></script>
+<style>
+:root{color-scheme:light dark;--bg:#f5f5f4;--ink:#14161b;--muted:#536071;--line:#d5dae0;--blue:#2158e8;--sea:#e6ebf2;--land:#fff;--teal:#0d9488;--surface:white}
+@media(prefers-color-scheme:dark){:root{--bg:#090a0c;--ink:#f5f6f8;--muted:#98a0ad;--line:#292e37;--blue:#4a7dff;--sea:#0b0e14;--land:#1a2030;--teal:#14b8a6;--surface:#14161b}}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--ink);font:15px/1.4 Geist,system-ui,sans-serif;font-variant-numeric:tabular-nums}
+header{border-bottom:1px solid var(--line)}
+nav,main{max-width:1360px;margin:auto;padding:0 4vw}
+nav,footer{display:flex;align-items:center;gap:20px;flex-wrap:wrap;font-size:14px}
+nav{min-height:54px}nav span{margin-right:auto;color:var(--muted)}
+a{color:inherit;text-underline-offset:3px}nav a{text-decoration:none}a:hover{color:var(--blue)}
+h1,h2,th,strong{font-weight:600}h1,h2,p{margin:0}h1{font-size:clamp(27px,3vw,42px);letter-spacing:-.045em;margin-top:28px}
+p,small{color:var(--muted);font-size:14px}h2{font-size:24px;letter-spacing:-.035em}
+form,section{display:grid;gap:24px}
+form{grid-template-columns:1.2fr 1fr 1fr 1fr;align-items:center;margin:24px 0;padding:15px 0;border-block:1px solid var(--line)}
+label{font-size:14px;font-weight:500}output{float:right;color:var(--blue)}
+input{display:block;width:100%;height:36px;margin:3px 0 0;accent-color:var(--blue);cursor:pointer}
+input[type=search]{background:var(--surface);color:inherit;border:1px solid var(--line);border-radius:6px;padding:0 12px;font:inherit;cursor:text}
+:focus-visible{outline:2px solid var(--blue);outline-offset:3px}
+section{grid-template-columns:minmax(0,1fr) 315px}
+article{display:flex;flex-direction:column;justify-content:center;align-self:stretch;background:#08151f;color:#f5f6f8;overflow:hidden;border-radius:12px}
+.readout,.peak{display:flex;gap:14px;align-items:center;padding:15px 22px}
+.readout{justify-content:space-between}
+.readout p{color:#a4bbc8}
+.readout h2{font-size:clamp(20px,2.2vw,32px);line-height:1.2;margin-bottom:4px}
+.peak{color:#c3d7df;font-size:14px}
+.peak strong{color:#76f8d4;white-space:nowrap}
+svg{display:block;width:100%;background:linear-gradient(90deg,#35506555 1px,transparent 1px),linear-gradient(#35506555 1px,transparent 1px),radial-gradient(ellipse,#122d3d,#0a1926 76%);background-size:8.33333% 16.66667%,8.33333% 16.66667%,100% 100%}
+button{color:#82f5db;border:1px solid #357467;background:#103531;border-radius:6px;padding:10px 14px;font:500 14px Geist,system-ui;cursor:pointer;white-space:nowrap}
+button:hover{background:#205149}
+g{color:#58cbff}
+.m7,.m8,.m9{color:#5fffd1}
+circle{stroke:currentColor;fill:currentColor;fill-opacity:.14;stroke-width:1.6}
+circle+circle{fill-opacity:1;stroke:none}
+.m8 circle,.m9 circle,g:hover circle{filter:drop-shadow(0 0 5px currentColor)}
+g:hover{color:white}
+@media(prefers-reduced-motion:no-preference){g.found circle:first-of-type{animation:echo .7s ease-out}@keyframes echo{from{transform:scale(2.5);opacity:.2}}}
+@media(max-width:620px){.readout,.peak{padding:12px;gap:8px}.peak,.readout p,button{font-size:13px}.readout h2{font-size:18px}button{padding:8px;min-height:44px}}
+table{width:100%;border-collapse:collapse;font-size:14px;text-align:right}
+table+table{margin-top:20px}
+th,td{padding:5px 4px;border-bottom:1px solid var(--line)}
+th:first-child,td:first-child{text-align:left;width:50%}
+td:first-child{background:linear-gradient(90deg,color-mix(in srgb,var(--teal) 13%,transparent) var(--w),transparent var(--w))}
+footer{grid-column:1/-1;border-block:1px solid var(--line);padding:16px 0;gap:12px 24px}
+footer span{font:14px 'Geist Mono',monospace}
+small{display:block;margin:18px 0 32px;font-size:13px}
+@media(max-width:840px){section{grid-template-columns:1fr}aside{display:grid;grid-template-columns:1fr 1fr;align-items:start;gap:18px}table+table{margin:0}form{grid-template-columns:1fr 1fr;gap:10px 20px}input,nav a{min-height:44px}nav a{display:flex;align-items:center}nav{gap:0 12px}footer{grid-row:2}nav span{font-size:13px}}
+@media(max-width:620px){aside{grid-template-columns:1fr}nav span{flex-basis:48%;margin:0}nav{justify-content:space-between}h1{margin-top:18px}form{margin:15px 0}footer{display:grid;grid-template-columns:1fr 1fr}footer strong{grid-column:1/-1}footer span{font-size:13px;overflow-wrap:anywhere}}
+</style>
+</head>
+<body>
+<header><nav><a href="/"><strong>TerraScale</strong></a><strong>Radar</strong><span>Rust · RADARSIZE KB</span><a href="/regions">Regions</a><a href="/wall">Wall</a><a href="/kitchen">Kitchen</a></nav></header>
+<main>
+<h1>Earthquake radar</h1>
+<p>Drag to filter the catalogue, then play the strongest earthquakes month by month.</p>
+<form data-signals="{from:2021,to:LASTYEAR,mag:4.5,place:''}" data-on:submit__prevent="evt.preventDefault()" data-on:input__debounce.150ms="@get('/radar/filter')">
+<label>Search a place<input type="search" maxlength="60" data-bind:place placeholder="Try Japan or Alaska"></label>
+<label>From <output data-text="$from"></output><input type="range" min="2021" max="LASTYEAR" data-attr:max="$to" data-bind:from></label>
+<label>Through <output data-text="$to"></output><input type="range" min="2021" max="LASTYEAR" data-attr:min="$from" data-bind:to></label>
+<label>Minimum magnitude <output data-text="Number($mag).toFixed(1)"></output><input type="range" min="4.5" max="9" step=".1" data-bind:mag></label>
+</form>
+<p role="status" id="notice"></p>
+RESULTS
+<p><a href="/radar/lab">Under the hood</a></p>
+<small>Source <a href="https://earthquake.usgs.gov/earthquakes/search/">USGS earthquake catalogue</a> · M4.5+ since 2021 · <a href="https://www.naturalearthdata.com/about/terms-of-use/">Natural Earth</a> land outlines · Public domain<br>Regions split at the equator and 120°W, 30°W, 30°E and 120°E. Larger rings mark stronger earthquakes. Mint starts at M7. Counts use daily sums unless you search a place.</small>
+</main>
+<script>
+let timer
+function stop(){
+ clearInterval(timer)
+ document.querySelectorAll('g[data-date]').forEach(g=>{g.style.opacity='';g.classList.remove('found')})
+ const button=document.getElementById('play')
+ if(button){button.textContent='▶ Play timeline';button.setAttribute('aria-pressed','false')}
+}
+document.addEventListener('click',event=>{
+ const button=event.target.closest('#play')
+ if(!button)return
+ if(button.getAttribute('aria-pressed')==='true')return stop()
+ const dots=[...document.querySelectorAll('g[data-date]')]
+ const months=[...new Set(dots.map(g=>g.dataset.date))].sort()
+ const reduced=matchMedia('(prefers-reduced-motion: reduce)').matches
+ let i=0
+ button.setAttribute('aria-pressed','true')
+ function show(){
+  if(i===months.length)return stop()
+  const date=months[i++]
+  button.textContent='Ⅱ '+date.slice(4)+' / '+date.slice(0,4)
+  dots.forEach(g=>{
+   g.style.opacity=g.dataset.date>date?'0':g.dataset.date===date?'1':'.55'
+   g.classList.toggle('found',g.dataset.date===date)
+  })
+ }
+ show()
+ timer=setInterval(show,Math.max(reduced?700:220,6000/months.length))
+})
+document.querySelector('form').addEventListener('input',stop)
+function timing(){
+ const entries=performance.getEntriesByType('resource').filter(e=>e.name.includes('/radar/filter')&&e.responseEnd)
+ const entry=entries.at(-1)||performance.getEntriesByType('navigation')[0]
+ if(!entry?.responseEnd)return
+ const ms=entry.responseEnd-entry.requestStart
+ document.getElementById('network').textContent=ms.toFixed(ms>=10?0:2)+' ms round trip'
+}
+window.addEventListener('load',timing)
+new MutationObserver(()=>requestAnimationFrame(timing)).observe(document.querySelector('main'),{childList:true})
+document.addEventListener('datastar-fetch',e=>{const notice=document.getElementById('notice');if(e.detail.type==='started')notice.textContent='';if(e.detail.type.includes('error'))notice.textContent='Could not refresh. Showing the last result. Try again in a moment.';if(e.detail.type==='finished')requestAnimationFrame(timing)})
+</script>
+</body>
+</html>

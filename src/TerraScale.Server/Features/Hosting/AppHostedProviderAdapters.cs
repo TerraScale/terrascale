@@ -80,7 +80,7 @@ internal static class AppHostedProviderAdapters
             }
             var reference = metadata.GetValueOrDefault("ts_reference");
             if (session.Mode != "payment" || session.Status != "complete" || session.Livemode != (mode == "stripe")
-                || received.Livemode != session.Livemode || !AppValidation.IsField(reference)
+                || received.Livemode != session.Livemode || !AppUrlRules.IsField(reference)
                 || session.Id is not { Length: > 0 and <= 255 } || session.ClientReferenceId is not { Length: 32 }
                 || session.AmountTotal is not (>= 1 and <= 99999999) || session.Currency is not { Length: 3 })
             {
@@ -101,6 +101,7 @@ internal static class AppHostedProviderAdapters
         string handle,
         string? apiKey,
         string origin,
+        string webhookOrigin,
         AppKey key,
         string merchantId,
         CheckoutOrder order,
@@ -114,7 +115,7 @@ internal static class AppHostedProviderAdapters
         }
 
         var orderNsu = EncodeExternalToken(payment.Reference, payment.Receipt);
-        var webhookUrl = $"{origin}/_pay/webhook/{Uri.EscapeDataString(merchantId)}";
+        var webhookUrl = $"{webhookOrigin}/_pay/webhook/{Uri.EscapeDataString(merchantId)}";
         var client = httpFactory.CreateClient();
         return await InfinitePayClient.CreateLinkAsync(
             client,
@@ -204,6 +205,7 @@ internal static class AppHostedProviderAdapters
         string accessToken,
         bool sandbox,
         string origin,
+        string webhookOrigin,
         AppKey key,
         string merchantId,
         CheckoutOrder order,
@@ -212,7 +214,7 @@ internal static class AppHostedProviderAdapters
     {
         var payment = order.Payment;
         var externalRef = EncodeExternalToken(payment.Reference, payment.Receipt);
-        var webhookUrl = $"{origin}/_pay/webhook/{Uri.EscapeDataString(merchantId)}";
+        var webhookUrl = $"{webhookOrigin}/_pay/webhook/{Uri.EscapeDataString(merchantId)}";
         var client = httpFactory.CreateClient();
         return await MercadoPagoClient.CreatePreferenceAsync(
             client,
@@ -390,7 +392,7 @@ internal static class AppHostedProviderAdapters
         var checkoutId = ReadString(data, "checkout_id");
         var currency = ReadString(data, "currency")?.ToLowerInvariant();
         var amount = ReadInt64(data, "subtotal_amount") ?? ReadInt64(data, "total_amount");
-        if (!AppValidation.IsField(reference)
+        if (!AppUrlRules.IsField(reference)
             || receipt is not { Length: 32 }
             || checkoutId is not { Length: > 0 and <= 255 }
             || currency is not { Length: 3 }
@@ -416,7 +418,7 @@ internal static class AppHostedProviderAdapters
 
         reference = token[..dot];
         receipt = token[(dot + 1)..];
-        return AppValidation.IsField(reference) && receipt.Length == 32;
+        return AppUrlRules.IsField(reference) && receipt.Length == 32;
     }
 
     private static string? ReadString(JsonElement element, string name) =>

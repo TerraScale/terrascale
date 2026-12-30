@@ -2,7 +2,7 @@ using TerraScale.Dashboard.Runtime;
 
 namespace TerraScale.Dashboard.Pages.Auth.Models;
 
-public sealed record AppSignInApp(HostedAppInfo App, IReadOnlyList<AppAuthClientInfo> Clients, DashboardError? Error)
+public sealed record AppSignInApp(HostedReleaseAppInfo App, IReadOnlyList<AppAuthClientInfo> Clients, DashboardError? Error)
 {
     public string Issuer => Clients.Count > 0 ? Clients[0].Issuer : App.Url.TrimEnd('/') + "/_auth";
 }

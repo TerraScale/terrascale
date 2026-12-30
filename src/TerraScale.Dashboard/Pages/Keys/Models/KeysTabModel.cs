@@ -16,13 +16,31 @@ public sealed record KeysTabModel(
 
     public bool Functions { get; init; }
 
-    public IReadOnlyList<ScopeDomainGroup> ScopeDomains => Functions ? KeysRoutes.ScopeDomainsWithFunctions : KeysRoutes.ScopeDomains;
+    public bool AppScopes { get; init; }
+
+    public IReadOnlyList<ScopeDomainGroup> ScopeDomains => (AppScopes, Functions) switch
+    {
+        (true, true) => KeysRoutes.ScopeDomainsWithFunctions,
+        (true, false) => KeysRoutes.ScopeDomains,
+        (false, true) => KeysRoutes.LegacyDomainsWithFunctions,
+        (false, false) => KeysRoutes.LegacyDomains,
+    };
 
     public int ScopeCount => ScopeDomains.Sum(static domain => domain.Scopes.Count);
 
-    public string ScopesOf(ScopePreset preset) => Functions && string.Equals(preset.Scopes, KeysRoutes.FullAccessPresetScopes, StringComparison.Ordinal)
-        ? string.Join(' ', [preset.Scopes, .. KeysRoutes.FunctionsDomain.Scopes.Select(static scope => scope.Value)])
-        : preset.Scopes;
+    public string ScopesOf(ScopePreset preset)
+    {
+        ArgumentNullException.ThrowIfNull(preset);
+        if (!string.Equals(preset.Scopes, KeysRoutes.FullAccessPresetScopes, StringComparison.Ordinal))
+        {
+            return preset.Scopes;
+        }
+
+        var scopes = AppScopes ? preset.Scopes : KeysRoutes.LegacyAdminScopes;
+        return Functions
+            ? string.Join(' ', [scopes, .. KeysRoutes.FunctionsDomain.Scopes.Select(static scope => scope.Value)])
+            : scopes;
+    }
 
     public string UpdateKeyTenantsUrl => KeysRoutes.ActionUrl("api-keys/tenants", ProjectId);
 

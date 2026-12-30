@@ -1,0 +1,1 @@
+{"extends":"../chat/tsconfig.json","include":["src","../../src"]}

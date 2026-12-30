@@ -1,0 +1,52 @@
+@using TerraScale.Dashboard.Pages.Account.Models
+
+@if (User is { Info.EmailVerified: false } unverified)
+{
+    <div class="ts-callout ts-callout-warn" role="status" id="apps-verify-email">
+        <span class="ts-callout-icon" aria-hidden="true">@UiIcons.Svg("Mail", 18)</span>
+        <div class="ts-callout-body">
+            <span class="ts-callout-text">Verify your email address before deploying apps, creating previews, promoting releases, or adding custom app domains.</span>
+        </div>
+        <form class="ts-callout-actions" method="post" action="@ResendUrl(unverified)" data-indicator="@Busy(unverified)" data-on:submit__prevent="@ConsoleActions.Submit(ResendUrl(unverified))">
+            <SubmitButton Id="apps-verify-email-resend" Busy="@Busy(unverified)" BusyLabel="Sending…" Variant="secondary" Size="sm">Resend link</SubmitButton>
+        </form>
+    </div>
+}
+
+@if (SuspendedReason is { Length: > 0 } reason)
+{
+    <div class="ts-callout ts-callout-danger" role="alert">
+        <span class="ts-callout-icon" aria-hidden="true">@UiIcons.Svg("AlertTriangle", 18)</span>
+        <div class="ts-callout-body">
+            <strong class="ts-callout-title">@SuspendedTitle</strong>
+            <span class="ts-callout-text" style="overflow-wrap: anywhere">@reason</span>
+            <span class="ts-callout-text muted">Your app data, databases, files, and secrets are preserved.</span>
+        </div>
+    </div>
+}
+
+@code {
+    [Parameter]
+    public DashboardUser? User { get; set; }
+
+    [Parameter]
+    public string? ProjectId { get; set; }
+
+    [Parameter]
+    public string? SuspendedReason { get; set; }
+
+    [Parameter]
+    public string? SuspendedScope { get; set; }
+
+    [Parameter]
+    public string? SuspendedAppName { get; set; }
+
+    private string SuspendedTitle =>
+        string.Equals(SuspendedScope, "app", StringComparison.Ordinal) && SuspendedAppName is { Length: > 0 } app
+            ? $"App {app} is suspended"
+            : "All apps in this project are suspended";
+
+    private string ResendUrl(DashboardUser user) => AccountRoutes.ActionUrl(AccountRoutes.ResendVerificationAction, ProjectId);
+
+    private static string Busy(DashboardUser user) => AccountRoutes.Busy(user.Id, "verification-resend");
+}

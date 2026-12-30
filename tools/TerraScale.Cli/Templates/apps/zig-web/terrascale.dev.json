@@ -1,0 +1,8 @@
+{
+  "build": "bash vendor/guest-zig/build.sh app.zig dist/app.wasm",
+  "watch": [
+    "app.zig"
+  ],
+  "collections": ["notes"],
+  "port": 5080
+}

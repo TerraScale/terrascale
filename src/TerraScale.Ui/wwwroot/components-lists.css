@@ -49,6 +49,10 @@
   }
 
   @media (min-width: 641px) {
+    .ts-table :is(th, td).ts-num {
+      text-align: right;
+    }
+
     .ts-table-wrap[data-scroll] > table:has(> tbody > tr > td:last-child .ts-btn) {
       border-collapse: separate;
       border-spacing: 0;
@@ -150,6 +154,10 @@
       overflow-wrap: anywhere;
     }
 
+    .ts-table-cards > table > tbody > tr > :is(td, th).ts-num {
+      text-align: left;
+    }
+
     .ts-table-cards > table > tbody > tr > [data-label]::before {
       content: attr(data-label);
       position: absolute;
@@ -161,6 +169,7 @@
       font-size: var(--ts-t-label);
       font-weight: var(--ts-w-body);
       line-height: 22px;
+      text-align: left;
     }
 
     .ts-table-cards > table > tbody > tr > :has(.ts-switch, .ts-select, .ts-copy-pill)::before {

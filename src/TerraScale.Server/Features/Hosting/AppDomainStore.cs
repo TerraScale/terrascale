@@ -12,6 +12,7 @@ internal sealed class AppDomainStore(DocumentEngine engine, HostingDatabase data
 {
     internal const string Routes = "hosted_domains";
     internal const string Claims = "hosted_domain_claims";
+    internal const string TenantField = "tenant_id";
     private const int PageSize = 1000;
     private const int MaxLoaded = 50_000;
 
@@ -33,6 +34,7 @@ internal sealed class AppDomainStore(DocumentEngine engine, HostingDatabase data
                     new FieldDefinition("path", FieldType.Text, Required: true, MinLength: 1, MaxLength: 1024),
                     new FieldDefinition("app", FieldType.Text, Required: true, MinLength: 1, MaxLength: 32),
                     new FieldDefinition("token", FieldType.Text, Required: true, MinLength: 40, MaxLength: 40),
+                    new FieldDefinition(TenantField, FieldType.Text, MaxLength: 128),
                 ],
                 [
                     new IndexDefinition("hosted_domains_route", ["project_id", "host", "path"], Unique: true),
@@ -45,6 +47,7 @@ internal sealed class AppDomainStore(DocumentEngine engine, HostingDatabase data
                     project,
                     new FieldDefinition("host", FieldType.Text, Required: true, Unique: true, MinLength: 3, MaxLength: 255),
                     new FieldDefinition("token", FieldType.Text, Required: true, MinLength: 40, MaxLength: 40),
+                    new FieldDefinition(TenantField, FieldType.Text, MaxLength: 128),
                 ],
                 [new IndexDefinition("hosted_domain_claims_project", ["project_id"])]),
         ];
@@ -56,7 +59,39 @@ internal sealed class AppDomainStore(DocumentEngine engine, HostingDatabase data
                 return new StartupFailed("App domains", "Could not create the app domain collections.");
             }
         }
+        if (!await EnsureTenantFieldAsync(Routes, cancellationToken).ConfigureAwait(false)
+            || !await EnsureTenantFieldAsync(Claims, cancellationToken).ConfigureAwait(false))
+        {
+            return new StartupFailed("App domains", "Could not add tenant_id to the app domain collection.");
+        }
         return new StartupReady();
+    }
+
+    private async ValueTask<bool> EnsureTenantFieldAsync(string collection, CancellationToken cancellationToken)
+    {
+        var existing = await engine.GetCollectionAsync(database.DatabaseKey, collection, cancellationToken).ConfigureAwait(false);
+        var present = existing switch
+        {
+            CollectionDefinition definition => definition.Fields.Any(static f => string.Equals(f.Name, TenantField, StringComparison.Ordinal)),
+            CollectionNotFound or StorageFailure => (bool?)null,
+        };
+        if (present is null)
+        {
+            return false;
+        }
+        if (present.Value)
+        {
+            return true;
+        }
+        return await engine.AddFieldAsync(
+            database.DatabaseKey,
+            collection,
+            new FieldDefinition(TenantField, FieldType.Text, MaxLength: 128),
+            cancellationToken).ConfigureAwait(false) switch
+        {
+            CollectionDefinition => true,
+            CollectionNotFound or EngineValidationFailure or UniqueConstraintFailure or ForeignKeyFailure or StorageFailure => false,
+        };
     }
 
     internal async ValueTask<AppDomainSetOutcome> ListProjectAsync(string projectId, CancellationToken cancellationToken, bool includeClaims = true)
@@ -91,19 +126,22 @@ internal sealed class AppDomainStore(DocumentEngine engine, HostingDatabase data
     }
 
     internal async ValueTask<AppDomainRecordOutcome> InsertAsync(
-        string projectId, string host, string path, string app, string token, CancellationToken cancellationToken)
+        string projectId, string host, string path, string app, string token, string? tenantId, CancellationToken cancellationToken)
     {
         var id = AppDomainRules.RecordId(projectId, host, path);
-        var payload = JsonSerializer.SerializeToElement(
-            new Dictionary<string, string>(StringComparer.Ordinal)
-            {
-                ["project_id"] = projectId,
-                ["host"] = host,
-                ["path"] = path,
-                ["app"] = app,
-                ["token"] = token,
-            },
-            HostingJson.Options);
+        var fields = new Dictionary<string, object?>(StringComparer.Ordinal)
+        {
+            ["project_id"] = projectId,
+            ["host"] = host,
+            ["path"] = path,
+            ["app"] = app,
+            ["token"] = token,
+        };
+        if (tenantId is not null)
+        {
+            fields[TenantField] = tenantId;
+        }
+        var payload = JsonSerializer.SerializeToElement(fields, HostingJson.Options);
         return await engine.InsertDocumentAsync(database.DatabaseKey, Routes, payload, id, cancellationToken) switch
         {
             StoredDocument document when ReadRecord(document) is { } record => record,
@@ -111,6 +149,27 @@ internal sealed class AppDomainStore(DocumentEngine engine, HostingDatabase data
             UniqueConstraintFailure => AppDomainError.Exists(),
             ForeignKeyFailure => AppDomainError.Missing(),
             CollectionNotFound or DocumentNotFound or EngineValidationFailure or StorageFailure => AppDomainError.Storage(),
+        };
+    }
+
+    internal async ValueTask<AppDomainRecordOutcome> UpdateTenantAsync(
+        AppDomainRecord record, string? tenantId, CancellationToken cancellationToken)
+    {
+        var payload = JsonSerializer.SerializeToElement(
+            new Dictionary<string, object?>(StringComparer.Ordinal)
+            {
+                [TenantField] = tenantId,
+            },
+            HostingJson.Options);
+        return await engine.UpdateDocumentConditionalAsync(
+            database.DatabaseKey, Routes, record.Id, payload, partial: true, Stamp(record.UpdatedAt), cancellationToken) switch
+        {
+            StoredDocument document when ReadRecord(document) is { } updated => updated,
+            StoredDocument => AppDomainError.Storage(),
+            DocumentNotFound => AppDomainError.Missing(),
+            PreconditionFailed or UniqueConstraintFailure => AppDomainError.Changed(),
+            ForeignKeyFailure => AppDomainError.Missing(),
+            CollectionNotFound or EngineValidationFailure or StorageFailure => AppDomainError.Storage(),
         };
     }
 
@@ -235,7 +294,7 @@ internal sealed class AppDomainStore(DocumentEngine engine, HostingDatabase data
         && Text(document, "app") is { } app && AppOrigins.IsValidName(app)
         && Text(document, "token") is { } token && AppDomainRules.IsToken(token)
         && document.Id == AppDomainRules.RecordId(projectId, host, path)
-            ? new AppDomainRecord(document.Id, projectId, host, path, app, token, document.CreatedAt, document.UpdatedAt)
+            ? new AppDomainRecord(document.Id, projectId, host, path, app, token, document.CreatedAt, document.UpdatedAt, OptionalText(document, TenantField))
             : null;
 
     private static AppDomainClaim? ReadClaim(StoredDocument document) =>
@@ -247,4 +306,7 @@ internal sealed class AppDomainStore(DocumentEngine engine, HostingDatabase data
 
     private static string? Text(StoredDocument document, string field) =>
         document.Data.TryGetValue(field, out var value) && value.ValueKind == JsonValueKind.String ? value.GetString() : null;
+
+    private static string? OptionalText(StoredDocument document, string field) =>
+        Text(document, field) is { Length: > 0 } value ? value : null;
 }

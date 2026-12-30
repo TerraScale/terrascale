@@ -1,0 +1,96 @@
+namespace terrascale
+
+@derive(std.Json)
+pub struct CryptoSignXmlRequest {
+    pub op: str = "signXml"
+    pub certificate: str
+    @std.Json(rename: "referenceId") pub reference_id: str
+    pub algorithm: str
+}
+
+@derive(std.Json)
+pub struct CryptoSignXmlResult {
+    @std.Json(rename: "certificateNotAfter") pub certificate_not_after: str
+}
+
+pub fn crypto_sign_xml(request:CryptoSignXmlRequest, body:[u8]) -> Binary<CryptoSignXmlResult> needs { Host } fails { Error } {
+    call_bytes<CryptoSignXmlRequest,CryptoSignXmlResult>("ts_crypto",request,body)?
+}
+
+@derive(std.Json)
+pub struct CryptoSignRequest {
+    pub op: str = "sign"
+    @std.Json(rename: "key") pub key_: str
+    pub algorithm: str
+}
+
+pub fn crypto_sign(request:CryptoSignRequest, body:[u8]) -> Binary<std.json.Value> needs { Host } fails { Error } {
+    call_bytes<CryptoSignRequest,std.json.Value>("ts_crypto",request,body)?
+}
+
+@derive(std.Json)
+pub struct CryptoVerifyRequest {
+    pub op: str = "verify"
+    @std.Json(rename: "key") pub key_: str
+    pub algorithm: str
+    pub signature: str
+}
+
+@derive(std.Json)
+pub struct CryptoVerifyResult {
+    pub valid: bool
+}
+
+pub fn crypto_verify(request:CryptoVerifyRequest, body:[u8]) -> CryptoVerifyResult needs { Host } fails { Error } {
+    call_bytes<CryptoVerifyRequest,CryptoVerifyResult>("ts_crypto",request,body)?.result
+}
+
+@derive(std.Json)
+pub struct CryptoCertificateRequest {
+    pub op: str = "certificate"
+    pub certificate: str
+}
+
+@derive(std.Json)
+pub struct CryptoCertificateResult {
+    pub subject: str
+    pub issuer: str
+    @std.Json(rename: "serialNumber") pub serial_number: str
+    @std.Json(rename: "notBefore") pub not_before: str
+    @std.Json(rename: "notAfter") pub not_after: str
+}
+
+pub fn crypto_certificate(request:CryptoCertificateRequest) -> CryptoCertificateResult needs { Host } fails { Error } {
+    call<CryptoCertificateRequest,CryptoCertificateResult>("ts_crypto",request)?
+}
+
+@derive(std.Json)
+pub struct CryptoHashRequest {
+    pub op: str = "hash"
+    pub algorithm: str
+}
+
+pub fn crypto_hash(request:CryptoHashRequest, body:[u8]) -> Binary<std.json.Value> needs { Host } fails { Error } {
+    call_bytes<CryptoHashRequest,std.json.Value>("ts_crypto",request,body)?
+}
+
+@derive(std.Json)
+pub struct CryptoHmacRequest {
+    pub op: str = "hmac"
+    pub secret: str
+    pub algorithm: str
+}
+
+pub fn crypto_hmac(request:CryptoHmacRequest, body:[u8]) -> Binary<std.json.Value> needs { Host } fails { Error } {
+    call_bytes<CryptoHmacRequest,std.json.Value>("ts_crypto",request,body)?
+}
+
+@derive(std.Json)
+pub struct CryptoRandomRequest {
+    pub op: str = "random"
+    pub bytes: u64
+}
+
+pub fn crypto_random(request:CryptoRandomRequest) -> Binary<std.json.Value> needs { Host } fails { Error } {
+    call_bytes<CryptoRandomRequest,std.json.Value>("ts_crypto",request,[])?
+}

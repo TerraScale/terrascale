@@ -1,33 +1,15 @@
 @using TerraScale.Dashboard.Pages.Apps.Models
+@using TerraScale.Dashboard.Pages.Apps.Views
 
-@{
-    var createBusy = DashboardBusy.Signal(AppsTabModel.Tab, Model.ProjectId, "create-drawer");
-    var signalMap = new Dictionary<string, object?>(StringComparer.Ordinal)
-    {
-        [createBusy] = false,
-    };
-    foreach (var app in Model.Apps)
-    {
-        signalMap[DeployToggleSignal(app.Name)] = false;
-    }
-    var rootSignals = DashboardResponses.Signals(signalMap);
-    var createBusyListener = $"if (evt.detail.el?.closest('#{AppsTabModel.CreateDrawerId}')) {{ ${createBusy} = evt.detail.type === 'started'; }}";
-}
-
-<ConsolePage data-tab="@AppsTabModel.Tab"
-             data-project="@Model.ProjectId"
-             data-signals="@rootSignals"
-             data-on:datastar-fetch__window="@createBusyListener">
+<ConsolePage data-tab="@AppsRoutes.Tab" data-project="@Model.ProjectId" data-panel="@AppsRoutes.PanelKey(Model.Panel)" data-range="@(Fleet?.Range)">
     <PageHeader Eyebrow="Build"
                 Title="Apps"
+                ShowHeading="true"
                 Count="@AppsCount"
                 Noun="@AppNoun"
                 Id="apps-header">
         <Badges>
-            @if (AppsCount is { } appsCount)
-            {
-                <CountBadge Count="@appsCount" Noun="@AppNoun" Id="apps-header-count" />
-            }
+            <NewBadge Stage="@ReleaseStage.Alpha" />
             @if (Model.Error is null && !Model.CanManage)
             {
                 <StatusPill Label="Read-only" Tone="@DashboardTones.Muted" ShowDot="false" />
@@ -36,44 +18,34 @@
         <Actions>
             @if (Model.Error is null)
             {
-                <div class="ts-row" style="gap: 8px">
+                <div class="ts-row" style="gap: 8px; flex-wrap: wrap">
                     <button type="button" class="ts-btn ts-btn-secondary ts-btn-sm btn btn-secondary btn-sm" data-shortcut="R" aria-keyshortcuts="r" data-on:click="@ConsoleActions.Get(Model.RefreshUrl)">
                         @UiIcons.Svg("RefreshCw", 14) <span>Refresh</span> <kbd class="ts-btn-kbd" aria-hidden="true">R</kbd>
                     </button>
-                    @if (Model.CanManage && Model.Apps.Count < AppsTabModel.MaxAppsPerProject)
+                    @if (Model.CanManage && Model.Panel == AppsListPanel.Apps)
                     {
-                        <SlideOverForm Id="@AppsTabModel.CreateDrawerId"
-                                       Encoding="multipart/form-data"
-                                       FormId="@AppsTabModel.UploadId(null)"
-                                       Title="Deploy a new app"
-                                       Description="Upload the .wasm bundle from ts build. The app gets its own HTTPS address as soon as it is deployed."
-                                       Icon="Rocket"
-                                       TriggerLabel="Deploy app"
-                                       TriggerIcon="Plus"
-                                       TriggerShortcut="N"
-                                       TriggerClass="ts-btn ts-btn-primary ts-btn-sm btn btn-primary btn-sm"
-                                       Action="@Model.DeployUrl"
-                                       Size="DialogSize.Panel"
-                                       SubmitLabel="Deploy app"
-                                       SubmitIcon="Rocket"
-                                       BusyLabel="Deploying app…"
-                                       BusySignal="@createBusy"
-                                       SubmitExpression="@ConsoleActions.Submit(Model.DeployUrl)">
-                            <AppUpload Model="@Model" EmbeddedInSlideOver="true" BusySignalOverride="@createBusy" />
-                        </SlideOverForm>
+                        <a class="ts-btn ts-btn-primary ts-btn-sm btn btn-primary btn-sm" href="#apps-first-guide">
+                            @UiIcons.Svg("Terminal", 14) <span>Deploy with CLI</span>
+                        </a>
                     }
                 </div>
             }
         </Actions>
     </PageHeader>
+
+    @if (Model.Error is null && Model.Viewer is { } viewer)
+    {
+        <AppNotices Items="@Model.Suspensions" Viewer="@viewer" ProjectId="@Model.ProjectId" IsOwner="@Model.IsOwner" />
+    }
+
     @if (Model.Error is { Code: "hosting_disabled" })
     {
-        <EmptyState Icon="Globe" Flush="true" Title="App hosting is unavailable" Message="Run these commands to create and preview an app locally." />
-        <CodeSnippet Title="Local development" Language="bash" Code="@AppsTabModel.LocalDevQuickstart" />
+        <EmptyState Icon="Globe" Flush="true" Title="App hosting is unavailable" Message="Hosted apps are turned off on this server. You can still build and preview an app locally." />
+        <AppFirstGuide ProjectId="@Model.ProjectId" CanManage="false" Plain="true" />
     }
     else if (Model.Error is { StatusCode: StatusCodes.Status403Forbidden })
     {
-        <EmptyState Icon="ShieldCheck" Flush="true" Title="You don’t have access to these apps" Message="Ask a project owner for read access or choose another project." />
+        <EmptyState Icon="ShieldCheck" Flush="true" Title="You don't have access to these apps" Message="Ask a project owner for read access or choose another project." />
     }
     else if (Model.Error is { } error)
     {
@@ -81,265 +53,559 @@
     }
     else
     {
-        @if (Model.Apps.Count == 0)
+        <SubTabBar AriaLabel="Apps views" Id="apps-panels">
+            @foreach (var panel in AppsRoutes.ListPanels)
+            {
+                var active = panel == Model.Panel;
+                var key = AppsRoutes.PanelKey(panel);
+                <a class="@(active ? "ts-subtab is-active" : "ts-subtab")"
+                   id="@($"apps-panel-{key}")"
+                   href="@AppsRoutes.ListUrl(Model.ProjectId, panel)"
+                   aria-current="@(active ? "page" : null)"
+                   data-on:click="@DashboardNav.Page">
+                    <span>@AppsRoutes.PanelLabel(panel)</span>
+                </a>
+            }
+        </SubTabBar>
+
+        @if (Model.Panel != AppsListPanel.Apps)
         {
-            <div class="ts-overview-split">
-                <EmptyState Icon="Rocket"
+            @if (Model.PanelRender is { } render)
+            {
+                <DynamicComponent Type="@render.ComponentType" Parameters="@render.ToComponentParameters()" />
+            }
+            else
+            {
+                <EmptyState Icon="Layers"
                             Flush="true"
-                            Title="No apps deployed yet"
-                            Message="@(Model.CanManage ? "Run ts build, then upload the .wasm bundle to publish your app over HTTPS." : "A project owner or admin can deploy the first app. You can preview an app locally with the CLI.")">
-                    @if (Model.CanManage)
-                    {
-                        <button type="button" class="ts-btn ts-btn-primary btn btn-primary" data-slideover-open="@AppsTabModel.CreateDrawerId" aria-haspopup="dialog" aria-controls="@AppsTabModel.CreateDrawerId">
-                            @UiIcons.Svg("Plus", 15) Deploy app
-                        </button>
-                    }
+                            Title="@($"{AppsRoutes.PanelLabel(Model.Panel)} is not wired yet")"
+                            Message="This project view is not registered in this build.">
+                    <a class="ts-btn ts-btn-secondary btn btn-secondary" href="@AppsRoutes.ListUrl(Model.ProjectId)" data-on:click="@DashboardNav.Page">Back to apps</a>
                 </EmptyState>
-
-                @CliInstructions
-            </div>
-            @AppsQuota
+            }
         }
-        else
+        else if (Fleet is { } fleet)
         {
-            <div>
-                @foreach (var app in Model.Apps)
-                {
-                    var activeRelease = AppsTabModel.ActiveRelease(app);
-                    var deployToggle = DeployToggleSignal(app.Name);
-                    var deployPanelId = AppsTabModel.DeployPanelId(app.Name);
-                    var deleteDialogId = AppsTabModel.DeleteDialogId(app.Name);
+            @if (fleet.MetricsNotice is { Length: > 0 } notice)
+            {
+                <div class="ts-fleet-gap">
+                    <ErrorBanner Tone="@DashboardTones.Warn" Id="apps-metrics-notice" Title="Metrics unavailable" Message="@notice" RetryUrl="@Model.PageUrl" />
+                </div>
+            }
 
-                    <section class="ts-flat-section" id="@($"app-{app.Name}")" aria-labelledby="@($"app-title-{app.Name}")">
-                        <header class="ts-flat-head">
-                            <div class="ts-row" style="gap: 10px">
-                                <span class="muted" aria-hidden="true">@UiIcons.Svg("Globe", 16)</span>
-                                <h2 class="ts-flat-title mono" id="@($"app-title-{app.Name}")">@app.Name</h2>
-                                <StatusPill Label="Live" Tone="@DashboardTones.Ok" />
-                                <DomainBadgeLink Host="@AppsTabModel.DisplayHost(app.Url)"
-                                                 Href="@app.Url"
-                                                 StatusLabel="HTTPS active"
-                                                 StatusTone="@DashboardTones.Ok" />
-                            </div>
-                            @if (Model.CanManage)
-                            {
-                                <div class="ts-row" style="gap: 8px">
-                                    <button type="button"
-                                            class="ts-btn ts-btn-secondary ts-btn-sm btn btn-secondary btn-sm"
-                                            aria-controls="@deployPanelId"
-                                            aria-label="@($"Deploy release for {app.Name}")"
-                                            data-attr:aria-expanded="@($"${deployToggle} ? 'true' : 'false'")"
-                                            data-on:click="@($"${deployToggle} = !${deployToggle}")">
-                                        @UiIcons.Svg("Upload", 14)
-                                        <span>Deploy release</span>
-                                    </button>
-                                    <button type="button"
-                                            class="ts-btn ts-btn-ghost ts-btn-sm btn btn-ghost btn-sm"
-                                            aria-haspopup="dialog"
-                                            aria-controls="@deleteDialogId"
-                                            aria-label="@($"Delete {app.Name}")"
-                                            data-dialog-open="@deleteDialogId">
-                                        @UiIcons.Svg("Trash", 14)
-                                        <span>Delete</span>
-                                    </button>
-                                    <ConfirmModal Id="@deleteDialogId"
-                                                  Title="Delete this app?"
-                                                  Target="@app.Name"
-                                                  TargetKind="App"
-                                                  Message="@DeleteMessage(app)"
-                                                  ConfirmLabel="Delete app"
-                                                  BusyLabel="Deleting app…"
-                                                  Danger="true"
-                                                  ConfirmText="@app.Name"
-                                                  Action="@Model.DeleteUrl"
-                                                  SubmitExpression="@Model.DeleteSubmitExpression">
-                                        <input type="hidden" name="app" value="@app.Name" />
-                                    </ConfirmModal>
-                                </div>
-                            }
-                        </header>
-
-                        <KeyValueMetaRow AriaLabel="@($"App details for {app.Name}")">
-                            <div class="ts-kv-item">
-                                <dt class="stat-label">Active version</dt>
-                                <dd>
-                                    <CopyPill Value="@app.Version" Display="@AppsTabModel.ShortVersion(app.Version)" Label="active version" />
-                                </dd>
-                            </div>
-                            <div class="ts-kv-item">
-                                <dt class="stat-label">Last deployed</dt>
-                                <dd class="mono tabular-nums">@DashboardFormat.Date(app.UpdatedAt)</dd>
-                            </div>
-                            <div class="ts-kv-item">
-                                <dt class="stat-label">Database</dt>
-                                <dd>
-                                    @if (activeRelease?.Database is { } binding)
-                                    {
-                                        <span class="mono">@binding.Name</span>
-                                        <span class="muted"> · @(binding.ReadOnly ? "read only" : "read and write")</span>
-                                    }
-                                    else
-                                    {
-                                        <span class="muted">None</span>
-                                    }
-                                </dd>
-                            </div>
-                            <div class="ts-kv-item">
-                                <dt class="stat-label">Releases</dt>
-                                <dd class="mono tabular-nums">@DashboardFormat.Count(app.Releases.Count)</dd>
-                            </div>
-                        </KeyValueMetaRow>
-
-                        @if (Model.CanManage)
+            @if (fleet.HasMissingServers && fleet.Coverage is { } missingCoverage)
+            {
+                <div class="ts-fleet-gap">
+                    <ErrorBanner Tone="@DashboardTones.Warn"
+                                 Id="apps-coverage-warning"
+                                 Title="@MissingTitle(missingCoverage)">
+                        @if (missingCoverage.Missing.Count > 0)
                         {
-                            <section id="@deployPanelId"
-                                     class="ts-flat-section"
-                                     style="display: none"
-                                     data-show="@($"${deployToggle}")">
-                                <header class="ts-flat-head">
-                                    <h3 class="ts-flat-title">Deploy new release</h3>
-                                    <button type="button" class="ts-btn ts-btn-ghost ts-btn-sm btn btn-ghost btn-sm" data-on:click="@($"${deployToggle} = false")">
-                                        @UiIcons.Svg("X", 14)
-                                        <span>Close</span>
-                                    </button>
-                                </header>
-                                <AppUpload Model="@Model" Current="@app" />
-                            </section>
-                        }
-
-                        @if (app.Releases.Count == 0)
-                        {
-                            <EmptyState Flush="true" Compact="true" Title="No releases recorded" Message="Deploy a .wasm app bundle to publish a release." />
+                            <ul class="ts-fleet-missing-list">
+                                @foreach (var missing in missingCoverage.Missing)
+                                {
+                                    <li>
+                                        <span class="mono">@missing.Node</span>
+                                        <span class="muted">(@missing.Region.ToUpperInvariant())</span>
+                                        — @missing.Reason
+                                        <span class="muted">since <time datetime="@missing.Since.ToUniversalTime().ToString("O", CultureInfo.InvariantCulture)" title="@AppFormat.ExactTime(missing.Since)">@AppFormat.RelativeTime(missing.Since, Model.Now)</time></span>
+                                    </li>
+                                }
+                            </ul>
                         }
                         else
                         {
-                            <div class="table-wrap ts-table-wrap ts-table-wrap-flush ts-table-cards" role="region" tabindex="0" aria-label="@($"Release history for {app.Name}")">
-                                <table class="table ts-table ts-table-compact">
-                                    <caption class="sr-only">@($"Release history for {app.Name}")</caption>
-                                    <thead>
-                                        <tr>
-                                            <th scope="col">Version</th>
-                                            <th scope="col">Created</th>
-                                            <th scope="col">Size</th>
-                                            <th scope="col">Database</th>
-                                            <th scope="col">Deployment</th>
-                                        </tr>
-                                    </thead>
-                                    <tbody>
-                                        @foreach (var release in app.Releases)
-                                        {
-                                            var isActive = string.Equals(release.Version, app.Version, StringComparison.Ordinal);
-                                            <tr class="@(isActive ? "selectable active" : null)">
-                                                <td>
-                                                    <span class="ts-row" style="gap: 6px">
-                                                        <CopyPill Value="@release.Version" Display="@AppsTabModel.ShortVersion(release.Version)" Label="full version" />
-                                                    </span>
-                                                </td>
-                                                <td class="muted ts-nowrap">@DashboardFormat.Date(release.CreatedAt)</td>
-                                                <td class="mono ts-nowrap tabular-nums" title="@($"{DashboardFormat.Count(release.Bytes)} bytes")">@DashboardFormat.Bytes(release.Bytes)</td>
-                                                <td>
-                                                    @if (release.Database is { } access)
-                                                    {
-                                                        <span class="mono">@access.Name</span>
-                                                        <span class="muted"> · @(access.ReadOnly ? "read only" : "read and write")</span>
-                                                    }
-                                                    else
-                                                    {
-                                                        <span class="muted">None</span>
-                                                    }
-                                                </td>
-                                                <td class="ts-nowrap">
-                                                    @if (isActive)
-                                                    {
-                                                        <StatusPill Label="Active" Tone="@DashboardTones.Ok" />
-                                                    }
-                                                    else if (Model.CanManage)
-                                                    {
-                                                        var busy = DashboardBusy.Signal(AppsTabModel.Tab, Model.ProjectId, app.Name, release.Version);
-                                                        <form method="post" action="@Model.RollbackUrl" data-indicator="@busy" data-on:submit__prevent="@Model.ConfirmRollback(app, release)">
-                                                            <input type="hidden" name="app" value="@app.Name" />
-                                                            <input type="hidden" name="version" value="@release.Version" />
-                                                            <input type="hidden" name="expectedVersion" value="@app.Version" />
-                                                            <SubmitButton Busy="@busy" Class="ts-btn ts-btn-secondary ts-btn-sm btn btn-secondary btn-sm" AriaLabel="@($"Roll back {app.Name} to {AppsTabModel.ShortVersion(release.Version)}")">Roll back</SubmitButton>
-                                                        </form>
-                                                    }
-                                                    else
-                                                    {
-                                                        <StatusPill Label="Previous" Tone="@DashboardTones.Muted" ShowDot="false" />
-                                                    }
-                                                </td>
-                                            </tr>
-                                        }
-                                    </tbody>
-                                </table>
-                            </div>
+                            <span>Some servers did not respond for this window. Totals may be incomplete.</span>
                         }
-                    </section>
+                    </ErrorBanner>
+                </div>
+            }
+
+            @if (fleet.AllRows.Count == 0)
+            {
+                <div class="ts-overview-split ts-fleet-gap">
+                    <EmptyState Icon="Rocket"
+                                Flush="true"
+                                Title="No apps deployed yet"
+                                Message="@(Model.CanManage ? "Create an app from a starter and deploy it with the CLI. Apps are in alpha, so APIs can still change." : "A project owner or admin can deploy the first app. You can run a starter locally with the CLI.")" />
+                    <AppFirstGuide ProjectId="@Model.ProjectId" CanManage="@Model.CanManage" Plain="true" />
+                </div>
+                @QuotaLine(fleet)
+            }
+            else
+            {
+                <div class="ts-fleet-head">
+                    <div class="ts-fleet-head-left">
+                        <RangeSegmentedControl AriaLabel="Metrics time range" Id="apps-range">
+                            @foreach (var range in AppsFleetRoutes.Ranges)
+                            {
+                                var active = string.Equals(range, fleet.Range, StringComparison.Ordinal);
+                                <a class="@(active ? "ts-segmented-item is-active" : "ts-segmented-item")"
+                                   aria-current="@(active ? "page" : null)"
+                                   data-range-option="@range"
+                                   href="@fleet.Url(Model.ProjectId, range: range)"
+                                   data-on:click="@DashboardNav.Page">@range</a>
+                            }
+                        </RangeSegmentedControl>
+                        @if (fleet.StepSeconds > 0)
+                        {
+                            <span class="muted mono ts-nowrap ts-fleet-meta">@AppsFleetRoutes.StepLabel(fleet.StepSeconds)</span>
+                        }
+                    </div>
+                    <div class="ts-fleet-head-right">
+                        @if (fleet.Coverage is { } coverage)
+                        {
+                            <span class="ts-fleet-servers muted" id="apps-coverage-nodes">
+                                @UiIcons.Svg("Server", 13)
+                                @if (coverage.Nodes.Count == 0)
+                                {
+                                    <span>No servers responded</span>
+                                }
+                                else
+                                {
+                                    <span>Answered: @string.Join(", ", coverage.Nodes.Select(static n => $"{n.Node} ({n.Region.ToUpperInvariant()})"))</span>
+                                }
+                            </span>
+                        }
+                        @if (fleet.Start is { } start && fleet.End is { } end)
+                        {
+                            <span class="muted ts-nowrap ts-fleet-meta">
+                                <time datetime="@start.ToUniversalTime().ToString("O", CultureInfo.InvariantCulture)" title="@AppFormat.ExactTime(start)">@ShortUtc(start, fleet.Range)</time>
+                                –
+                                <time datetime="@end.ToUniversalTime().ToString("O", CultureInfo.InvariantCulture)" title="@AppFormat.ExactTime(end)">@ShortUtc(end, fleet.Range)</time>
+                                UTC
+                            </span>
+                        }
+                    </div>
+                </div>
+
+                <MetricSummaryBar Id="apps-totals" AriaLabel="@($"Project app totals for the {AppsFleetRoutes.RangeLabel(fleet.Range)}")">
+                    <div class="ts-metric-item" id="apps-total-requests">
+                        <span class="stat-label ts-stat-label">@UiIcons.Svg("Activity", 14)<span>Requests</span></span>
+                        <strong class="stat-value ts-stat-value tabular-nums">@RequestsTotalText(fleet)</strong>
+                        <span class="stat-sub ts-stat-sub tabular-nums">@RequestsTotalSub(fleet)</span>
+                    </div>
+                    <div class="ts-metric-item" id="apps-total-errors">
+                        <span class="stat-label ts-stat-label">@UiIcons.Svg("AlertTriangle", 14)<span>Error rate</span></span>
+                        <strong class="@ErrorTotalClass(fleet)">@ErrorRateTotalText(fleet)</strong>
+                        <span class="stat-sub ts-stat-sub tabular-nums">@ErrorRateTotalSub(fleet)</span>
+                    </div>
+                    <div class="ts-metric-item" id="apps-total-p95">
+                        <span class="stat-label ts-stat-label">@UiIcons.Svg("Gauge", 14)<span>Response time p95</span></span>
+                        <strong class="stat-value ts-stat-value tabular-nums">@P95TotalText(fleet)</strong>
+                        <span class="stat-sub ts-stat-sub tabular-nums">@P95TotalSub(fleet)</span>
+                    </div>
+                    <div class="ts-metric-item" id="apps-total-processor">
+                        <span class="stat-label ts-stat-label">@UiIcons.Svg("Cpu", 14)<span>Processor time</span></span>
+                        <strong class="stat-value ts-stat-value tabular-nums">@ProcessorTotalText(fleet)</strong>
+                        <span class="stat-sub ts-stat-sub tabular-nums">@ProcessorTotalSub(fleet)</span>
+                    </div>
+                </MetricSummaryBar>
+
+                @QuotaLine(fleet)
+
+                @if (Model.LegacyCount > 0)
+                {
+                    <div class="ts-fleet-gap">
+                        <AppLegacyNotice Id="apps-list-legacy-notice" Count="@Model.LegacyCount" />
+                    </div>
                 }
-            </div>
 
-            @AppsQuota
+                @if (fleet.AllQuiet)
+                {
+                    <div class="ts-callout ts-callout-info ts-fleet-gap" role="status" id="apps-quiet-notice">
+                        <span class="ts-callout-icon" aria-hidden="true">@UiIcons.Svg("Info", 18)</span>
+                        <div class="ts-callout-body ts-stack-xs">
+                            <strong class="ts-callout-title">No requests yet in the @AppsFleetRoutes.RangeLabel(fleet.Range)</strong>
+                            <span class="ts-callout-message">
+                                Metrics are already on for every app. Send the first request to see traffic, latency and errors here:
+                                <code class="mono">@AppsFleetAnalysis.FirstRequestHint(fleet.FirstLiveAppUrl)</code>
+                            </span>
+                        </div>
+                    </div>
+                }
 
-            @CliInstructions
+                <div class="ts-fleet-toolbar">
+                    <form method="get" action="/app/apps" class="ts-fleet-search-form" role="search" aria-label="Search and sort apps">
+                        <input type="hidden" name="projectId" value="@Model.ProjectId" />
+                        @if (fleet.Range != AppsFleetRoutes.DefaultRange)
+                        {
+                            <input type="hidden" name="range" value="@fleet.Range" />
+                        }
+                        <div class="ts-fleet-search-field">
+                            <span class="ts-fleet-search-icon" aria-hidden="true">@UiIcons.Svg("Search", 15)</span>
+                            <input type="search"
+                                   name="q"
+                                   id="apps-search-input"
+                                   value="@fleet.Query"
+                                   class="ts-input input ts-fleet-search-input"
+                                   placeholder="Search apps by name, host or state"
+                                   autocomplete="off"
+                                   spellcheck="false"
+                                   aria-label="Search apps"
+                                   data-signals__ifmissing="@SearchSignalInit(fleet.Query)"
+                                   data-bind="@SearchSignal"
+                                   data-on:keydown="@($"evt.key === 'Escape' && (${SearchSignal} = '')")" />
+                        </div>
+                        <select name="sort" class="ts-input input ts-fleet-sort-select" aria-label="Sort apps by">
+                            @foreach (var col in AppsFleetRoutes.SortColumns)
+                            {
+                                <option value="@col" selected="@(string.Equals(fleet.Sort, col, StringComparison.Ordinal))">@AppsFleetRoutes.SortLabel(col)</option>
+                            }
+                        </select>
+                        <select name="dir" class="ts-input input ts-fleet-dir-select" aria-label="Sort direction">
+                            <option value="desc" selected="@fleet.Descending">High to low</option>
+                            <option value="asc" selected="@(!fleet.Descending)">Low to high</option>
+                        </select>
+                        <button type="submit" class="ts-btn ts-btn-secondary ts-btn-sm btn btn-secondary btn-sm">Apply</button>
+                        @if (fleet.Query is { Length: > 0 })
+                        {
+                            <a class="ts-btn ts-btn-ghost ts-btn-sm btn btn-ghost btn-sm"
+                               href="@fleet.Url(Model.ProjectId, clearQuery: true)"
+                               data-on:click="@DashboardNav.Page">Clear</a>
+                        }
+                    </form>
+                </div>
+
+                @if (fleet.VisibleRows.Count == 0)
+                {
+                    <EmptyState Icon="Search"
+                                Flush="true"
+                                Id="apps-search-empty"
+                                Title="@($"No apps match \"{fleet.Query}\"")"
+                                Message="Try a different name, host or state filter.">
+                        <a class="ts-btn ts-btn-secondary ts-btn-sm btn btn-secondary btn-sm"
+                           href="@fleet.Url(Model.ProjectId, clearQuery: true)"
+                           data-on:click="@DashboardNav.Page">Clear search</a>
+                    </EmptyState>
+                }
+                else
+                {
+                    <div class="table-wrap ts-table-wrap ts-table-wrap-flush ts-table-cards" id="apps-list-table" role="region" tabindex="0" aria-label="Hosted apps">
+                        <table class="table ts-table ts-table-compact ts-fleet-table">
+                            <caption class="sr-only">Hosted apps sorted by @AppsFleetRoutes.SortLabel(fleet.Sort) @(fleet.Descending ? "descending" : "ascending")</caption>
+                            <thead>
+                                <tr>
+                                    @SortHeader(fleet, "app", "App", isNumeric: false)
+                                    @SortHeader(fleet, "state", "State", isNumeric: false)
+                                    @SortHeader(fleet, "requests", "Requests", isNumeric: true)
+                                    @SortHeader(fleet, "errorRate", "Error rate", isNumeric: true)
+                                    @SortHeader(fleet, "p95", "p95", isNumeric: true)
+                                    @SortHeader(fleet, "processor", "Processor", isNumeric: true)
+                                    <th scope="col">Trend</th>
+                                    @SortHeader(fleet, "lastDeploy", "Last deploy", isNumeric: false)
+                                    <th scope="col" class="ts-num">Actions</th>
+                                </tr>
+                            </thead>
+                            <tbody>
+                                @foreach (var row in fleet.VisibleRows)
+                                {
+                                    var safeUrl = AppFormat.SafeHttpUrl(row.Url);
+                                    var isLegacy = row.NeedsRedeploy;
+                                    <tr id="@($"app-row-{row.App}")"
+                                        class="@(row.Rising.IsRising ? "ts-fleet-row-rising" : null)"
+                                        data-filter-text="@row.FilterText"
+                                        data-show="@DashboardFilter.Show(SearchSignal)">
+                                        <td data-card="title" data-label="App">
+                                            <div class="ts-fleet-app-cell">
+                                                <div class="ts-fleet-app-head">
+                                                    <a class="mono ts-fleet-app-name" href="@AppsRoutes.AppUrl(Model.ProjectId, row.App)" data-on:click="@DashboardNav.Page">@row.App</a>
+                                                    @if (row.Rising.IsRising)
+                                                    {
+                                                        <span class="ts-fleet-rising-pill" title="@row.Rising.Summary">
+                                                            @UiIcons.Svg("AlertTriangle", 12)
+                                                            <span>Rising errors</span>
+                                                        </span>
+                                                    }
+                                                </div>
+                                                <div class="ts-fleet-app-meta">
+                                                    @if (safeUrl is not null)
+                                                    {
+                                                        <a class="mono muted ts-fleet-host" href="@safeUrl" target="_blank" rel="noopener noreferrer">@AppFormat.DisplayHost(row.Url)</a>
+                                                    }
+                                                    else
+                                                    {
+                                                        <span class="mono muted ts-fleet-host">@AppFormat.DisplayHost(row.Url)</span>
+                                                    }
+                                                    @if (isLegacy)
+                                                    {
+                                                        <span class="ts-fleet-legacy-note">Old C# format</span>
+                                                    }
+                                                </div>
+                                            </div>
+                                        </td>
+                                        <td data-label="State" class="ts-nowrap">
+                                            <StatusPill Label="@AppsFleetRoutes.StateLabel(row.State, row.RolloutPercent)"
+                                                        Tone="@AppsFleetRoutes.StateTone(row.State)"
+                                                        ShowDot="@(row.State is not ("idle" or "unknown"))" />
+                                        </td>
+                                        <td data-label="Requests" class="ts-num mono tabular-nums ts-nowrap">
+                                            @if (row.Metrics is not { } m)
+                                            {
+                                                <span class="muted" title="Metrics unavailable">—</span>
+                                            }
+                                            else if (m.Requests == 0)
+                                            {
+                                                <span class="muted" title="@($"Send your first request: {AppsFleetAnalysis.FirstRequestHint(row.Url)}")">0</span>
+                                            }
+                                            else
+                                            {
+                                                <span>@DashboardFormat.Count(m.Requests)</span>
+                                            }
+                                        </td>
+                                        <td data-label="Error rate" class="ts-num mono tabular-nums ts-nowrap">
+                                            @if (row.Metrics is not { } em || em.Requests == 0)
+                                            {
+                                                <span class="muted">—</span>
+                                            }
+                                            else
+                                            {
+                                                <span class="@RowErrorClass(em, row.Rising.IsRising)" title="@($"{DashboardFormat.Count(em.Errors)} errors of {DashboardFormat.Count(em.Requests)} requests")">
+                                                    @AppsFleetAnalysis.PercentOrDash(em.ErrorRate)
+                                                </span>
+                                                if (em.Errors > 0)
+                                                {
+                                                    <span class="ts-fleet-cell-sub muted">@DashboardFormat.Count(em.Errors) err</span>
+                                                }
+                                            }
+                                        </td>
+                                        <td data-label="p95" class="ts-num mono tabular-nums ts-nowrap">
+                                            @if (row.Metrics is not { } lm)
+                                            {
+                                                <span class="muted">—</span>
+                                            }
+                                            else if (!row.HasLatency)
+                                            {
+                                                <span class="muted" title="@(lm.LatencySamples == 0 ? "No timed requests yet" : $"Needs {AppsFleetRoutes.MinLatencySamples}+ timed requests ({DashboardFormat.Count(lm.LatencySamples)} recorded)")">—</span>
+                                            }
+                                            else
+                                            {
+                                                <span title="@($"p50 {AppsFleetAnalysis.DurationOrDash(lm.P50Ms)} · {DashboardFormat.Count(lm.LatencySamples)} timed requests")">@AppsFleetAnalysis.DurationOrDash(lm.P95Ms)</span>
+                                            }
+                                        </td>
+                                        <td data-label="Processor" class="ts-num mono tabular-nums ts-nowrap">
+                                            @if (row.Metrics is not { } pm || pm.Requests == 0)
+                                            {
+                                                <span class="muted">—</span>
+                                            }
+                                            else
+                                            {
+                                                <span>@AppsFleetAnalysis.DurationOrDash(pm.ProcessorMs)</span>
+                                            }
+                                        </td>
+                                        <td data-label="Trend" class="ts-fleet-trend-cell">
+                                            @if (row.Metrics is null)
+                                            {
+                                                <span class="muted">—</span>
+                                            }
+                                            else if (row.Metrics.Requests == 0)
+                                            {
+                                                <span class="ts-fleet-quiet-cell" title="@($"Send your first request: {AppsFleetAnalysis.FirstRequestHint(row.Url)}")">
+                                                    No requests yet · <code class="mono">@AppsFleetAnalysis.FirstRequestHint(row.Url)</code>
+                                                </span>
+                                            }
+                                            else
+                                            {
+                                                <AppsSparkline Points="@row.Metrics.Series" IsRising="@row.Rising.IsRising" />
+                                            }
+                                        </td>
+                                        <td data-label="Last deploy" class="muted ts-nowrap tabular-nums" title="@AppFormat.ExactTime(row.LastDeploy)">
+                                            <time datetime="@row.LastDeploy.ToUniversalTime().ToString("O", CultureInfo.InvariantCulture)">@AppFormat.RelativeTime(row.LastDeploy, Model.Now)</time>
+                                        </td>
+                                        <td data-card="actions" data-label="Actions" class="ts-num ts-nowrap">
+                                            <a class="ts-btn ts-btn-secondary ts-btn-sm btn btn-secondary btn-sm" href="@AppsRoutes.AppUrl(Model.ProjectId, row.App)" data-on:click="@DashboardNav.Page">Open</a>
+                                        </td>
+                                    </tr>
+                                }
+                            </tbody>
+                        </table>
+                        <p class="table-filter-empty muted ts-fleet-filter-empty" style="display: none" role="status" data-show="@DashboardFilter.NoMatches(SearchSignal, "apps-list-table")" data-text="@($"'No apps match ' + JSON.stringify(${SearchSignal}.trim())")">No apps match the search</p>
+                    </div>
+                }
+
+                <AppFirstGuide ProjectId="@Model.ProjectId" CanManage="@Model.CanManage" />
+            }
         }
     }
 </ConsolePage>
 
 @code {
-    private RenderFragment CliInstructions => @<section class="@(Model.Apps.Count == 0 ? "ts-flat-section ts-flat-section-plain" : "ts-flat-section")" id="apps-getting-started">
-        @if (Model.CanManage)
-        {
-            <header class="ts-flat-head">
-                <h2 class="ts-flat-title">Deploy with the TerraScale CLI</h2>
-                <CopyPill Value="@Model.ProjectId" Label="project ID" />
-            </header>
-            <CodeSnippet Title="CLI commands" Language="bash" Code="@Model.CliQuickstart" />
-        }
-        else
-        {
-            <CodeSnippet Title="Local development" Language="bash" Code="@AppsTabModel.LocalDevQuickstart" />
-        }
-    </section>;
-
+    private const string SearchSignal = "_appsSearch";
     private static readonly CountNoun AppNoun = new("app", "apps");
-
-    private CollectionCount? AppsCount => Model.Error switch
-    {
-        null => CollectionCounts.Of(Model.Apps.Count),
-        { Code: "hosting_disabled" } or { StatusCode: StatusCodes.Status403Forbidden } => null,
-        _ => CollectionCounts.Unknown,
-    };
-
-    private double AppQuotaRatio => (double)Model.Apps.Count / AppsTabModel.MaxAppsPerProject;
-
-    private string AppsQuotaMeta => Model.Apps.Count == 0
-        ? $"{DashboardFormat.Count(AppsTabModel.MaxAppsPerProject)} slots available"
-        : Model.LatestUpdatedAt is { } latest
-            ? $"{DashboardFormat.Count(Model.ActiveDeployments)} live · {DashboardFormat.Count(Model.TotalReleases)} {(Model.TotalReleases == 1 ? "release" : "releases")} · updated {DashboardFormat.Date(latest)}"
-            : $"{DashboardFormat.Count(Model.ActiveDeployments)} live · {DashboardFormat.Count(Model.TotalReleases)} {(Model.TotalReleases == 1 ? "release" : "releases")}";
-
-    private RenderFragment AppsQuota => @<UsageLine Id="apps-quota"
-                                                    Icon="Layers"
-                                                    Label="Apps"
-                                                    Value="@DashboardFormat.Count(Model.Apps.Count)"
-                                                    Limit="@DashboardFormat.Count(AppsTabModel.MaxAppsPerProject)"
-                                                    Ratio="@AppQuotaRatio"
-                                                    Meta="@AppsQuotaMeta"
-                                                    Flush="false" />;
-
-    private static string DeleteMessage(HostedAppInfo app)
-    {
-        var releases = app.Releases.Count switch
-        {
-            0 => "the app",
-            1 => "its only release",
-            var count => $"all {DashboardFormat.Count(count)} releases",
-        };
-        return $"This permanently deletes {releases} and the app’s stored data. {AppsTabModel.DisplayHost(app.Url)} stops answering right away. This cannot be undone.";
-    }
 
     [Parameter, EditorRequired]
     public AppsTabModel Model { get; set; } = default!;
 
-    private static string DeployToggleSignal(string appName) => $"_appDeployOpen_{AppsTabModel.SignalKey(appName)}";
+    private AppsFleetViewData? Fleet => Model.Fleet;
+
+    private CollectionCount? AppsCount => Model.Error switch
+    {
+        null when Model.Panel == AppsListPanel.Apps => CollectionCounts.Of(Fleet?.AllRows.Count ?? Model.Apps.Count),
+        null => null,
+        { Code: "hosting_disabled" } or { StatusCode: StatusCodes.Status403Forbidden } => null,
+        _ => CollectionCounts.Unknown,
+    };
+
+    private static string SearchSignalInit(string? query) =>
+        DashboardResponses.Signals(new Dictionary<string, object?>(StringComparer.Ordinal) { [SearchSignal] = query ?? string.Empty });
+
+    private RenderFragment SortHeader(AppsFleetViewData fleet, string column, string label, bool isNumeric) => @<th scope="col" class="@(isNumeric ? "ts-num" : null)" aria-sort="@fleet.AriaSort(column)">
+        <a class="@(string.Equals(fleet.Sort, column, StringComparison.Ordinal) ? "ts-fleet-sort-link is-active" : "ts-fleet-sort-link")"
+           href="@fleet.SortUrl(Model.ProjectId, column)"
+           data-on:click="@DashboardNav.Page">
+            <span>@label</span>
+            @if (string.Equals(fleet.Sort, column, StringComparison.Ordinal))
+            {
+                <span class="ts-fleet-sort-icon" aria-hidden="true">@UiIcons.Svg(fleet.Descending ? "ArrowDown" : "ArrowUp", 12)</span>
+            }
+            else
+            {
+                <span class="ts-fleet-sort-icon is-idle" aria-hidden="true">@UiIcons.Svg("ChevronsUpDown", 12)</span>
+            }
+        </a>
+    </th>;
+
+    private RenderFragment QuotaLine(AppsFleetViewData fleet) => @<div class="ts-usage-line" id="apps-quota">
+        <span class="ts-usage-line-main">
+            <span class="ts-usage-line-icon" aria-hidden="true">@UiIcons.Svg("Layers", 14)</span>
+            <span class="ts-usage-line-label">Plan usage</span>
+            <span class="ts-usage-line-value tabular-nums">@DashboardFormat.Count(fleet.AllRows.Count)</span>
+            <span class="ts-usage-line-limit tabular-nums">of @DashboardFormat.Count(fleet.PlanAppLimit) apps</span>
+            @if (fleet.PlanName is { Length: > 0 } planName)
+            {
+                <span class="ts-usage-line-meta">· @planName plan</span>
+            }
+        </span>
+        <span class="ts-usage-line-meter">
+            <span class="ts-usage-line-track" aria-hidden="true">
+                <span class="@($"ts-usage-line-fill is-{fleet.QuotaTone}")" style="@($"width: {Math.Min(fleet.QuotaPercent, 100)}%")"></span>
+            </span>
+            <span class="@($"ts-usage-line-pct is-{fleet.QuotaTone}")">@Math.Min(fleet.QuotaPercent, 999)%</span>
+        </span>
+        <span class="ts-usage-line-extra">
+            <span>@DashboardFormat.Count(Model.ActiveDeployments) @(fleet.HasServerData ? "live" : "deployed")</span>
+            @if (Model.LegacyCount > 0)
+            {
+                <span class="ts-usage-line-sep">·</span>
+                <span>@DashboardFormat.Count(Model.LegacyCount) needs redeploy</span>
+            }
+            @if (fleet.RisingCount > 0)
+            {
+                <span class="ts-usage-line-sep">·</span>
+                <span class="text-danger">@DashboardFormat.Count(fleet.RisingCount) rising errors</span>
+            }
+        </span>
+    </div>;
+
+    private static string MissingTitle(AppMetricsCoverage coverage) =>
+        coverage.Missing.Count switch
+        {
+            0 => "Partial data — some servers did not answer",
+            1 => $"Partial data — 1 server did not answer ({coverage.Missing[0].Node})",
+            var count => $"Partial data — {count} servers did not answer",
+        };
+
+    private static string ShortUtc(DateTimeOffset at, string range) => range switch
+    {
+        "1h" => at.ToUniversalTime().ToString("HH:mm", CultureInfo.InvariantCulture),
+        "24h" => at.ToUniversalTime().ToString("MM-dd HH:mm", CultureInfo.InvariantCulture),
+        _ => at.ToUniversalTime().ToString("MM-dd", CultureInfo.InvariantCulture),
+    };
+
+    private static string RequestsTotalText(AppsFleetViewData fleet) =>
+        fleet.HasServerData && fleet.Totals is { } totals ? DashboardFormat.Count(totals.Requests) : "—";
+
+    private static string RequestsTotalSub(AppsFleetViewData fleet)
+    {
+        if (!fleet.HasServerData || fleet.Totals is not { } totals)
+        {
+            return "No servers responded";
+        }
+
+        return totals.Requests == 0
+            ? $"No requests in {AppsFleetRoutes.RangeLabel(fleet.Range)}"
+            : $"{DashboardFormat.Count(totals.ActiveApps)} of {DashboardFormat.Count(totals.Apps)} active";
+    }
+
+    private static string ErrorRateTotalText(AppsFleetViewData fleet) =>
+        fleet.HasServerData && fleet.Totals is { Requests: > 0 } totals
+            ? AppsFleetAnalysis.PercentOrDash(totals.ErrorRate)
+            : "—";
+
+    private static string ErrorTotalClass(AppsFleetViewData fleet)
+    {
+        if (!fleet.HasServerData || fleet.Totals is not { Errors: > 0 } totals)
+        {
+            return "stat-value ts-stat-value tabular-nums";
+        }
+
+        var tone = totals.ErrorRate >= 0.05d || fleet.RisingCount > 0 ? "text-danger" : "text-warn";
+        return $"stat-value ts-stat-value tabular-nums {tone}";
+    }
+
+    private static string ErrorRateTotalSub(AppsFleetViewData fleet)
+    {
+        if (!fleet.HasServerData || fleet.Totals is not { } totals)
+        {
+            return "Metrics unavailable";
+        }
+
+        if (totals.Requests == 0)
+        {
+            return "No requests yet";
+        }
+
+        return fleet.RisingCount > 0
+            ? $"{DashboardFormat.Count(totals.Errors)} errors · {DashboardFormat.Count(fleet.RisingCount)} rising"
+            : $"{DashboardFormat.Count(totals.Errors)} errors";
+    }
+
+    private static string P95TotalText(AppsFleetViewData fleet) =>
+        fleet.HasTotalLatency && fleet.Totals is { } totals
+            ? AppsFleetAnalysis.DurationOrDash(totals.P95Ms)
+            : "—";
+
+    private static string P95TotalSub(AppsFleetViewData fleet)
+    {
+        if (!fleet.HasServerData || fleet.Totals is not { } totals)
+        {
+            return "Metrics unavailable";
+        }
+
+        if (totals.LatencySamples == 0)
+        {
+            return "No timed requests";
+        }
+
+        return totals.LatencySamples < AppsFleetRoutes.MinLatencySamples
+            ? $"Needs {AppsFleetRoutes.MinLatencySamples}+ timed requests"
+            : $"p50 {AppsFleetAnalysis.DurationOrDash(totals.P50Ms)}";
+    }
+
+    private static string ProcessorTotalText(AppsFleetViewData fleet) =>
+        fleet.HasServerData && fleet.Totals is { Requests: > 0 } totals
+            ? AppsFleetAnalysis.DurationOrDash(totals.ProcessorMs)
+            : "—";
+
+    private static string ProcessorTotalSub(AppsFleetViewData fleet)
+    {
+        if (!fleet.HasServerData || fleet.Totals is not { } totals)
+        {
+            return "Metrics unavailable";
+        }
+
+        return totals.Requests > 0
+            ? $"{AppsFleetAnalysis.DurationOrDash(totals.ProcessorMs / totals.Requests)} avg/req"
+            : "No requests yet";
+    }
+
+    private static string RowErrorClass(ProjectAppMetricsRow metrics, bool isRising)
+    {
+        if (metrics.Errors <= 0)
+        {
+            return string.Empty;
+        }
+
+        return isRising || metrics.ErrorRate >= 0.05d ? "text-danger" : "text-warn";
+    }
 }

@@ -679,7 +679,7 @@ public sealed partial class QueueMetricsRecorder
             return;
         }
 
-        if (settle.Action == "retry")
+        if (settle.Action is "retry" or "deadLetter")
         {
             if (_leases.TryRemove(settle.Lease, out _))
             {

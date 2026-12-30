@@ -1,0 +1,268 @@
+namespace kitchen
+@derive(std.Json)
+pub struct Ticket {
+ pub title:str=""
+ pub taste:Vec<f64> = []
+ pub dish:u64
+ pub placed:u64
+ pub state:str
+ pub origin:str=""
+ pub reborn:u64=0
+ pub replayed:u64=0
+ pub attempt:u64=0
+ pub begin:u64=0
+ pub expiry:u64=0
+ pub end:u64=0
+}
+@derive(std.Json)
+struct Counter {n:u64,placed:u64}
+@derive(std.Json)
+pub struct Task {
+ pub diner:str
+ pub receipt:str=""
+ pub delivery:str=""
+ pub wake:bool=false
+ pub id:str=""
+ pub mid:str=""
+ pub lease:str=""
+ pub attempt:u64=0
+}
+fn tickets() -> terrascale.Collection<Ticket> {terrascale.tenant_collection<Ticket>("tickets")}
+fn limits() -> terrascale.Collection<Counter> {terrascale.tenant_collection<Counter>("limits")}
+fn orders() -> terrascale.Queue<str> {terrascale.Queue<str>{name:"kitchen_orders",database:"tenant"}}
+fn bell(diner:str) needs {terrascale.Host} fails {terrascale.Error} {
+ let q=terrascale.Queue<str>{name:"kitchen_bell"}
+ let sent=q.send(diner,.None)?
+}
+pub fn on_queue_message(event:terrascale.QueueEvent<str>) -> terrascale.Done needs {terrascale.Host} fails {terrascale.Error} {
+ let diner=event.payload
+ select_diner(diner)?
+ let batch=orders().receive(4,30)?
+ for m in batch.messages {
+  let id=m.payload
+  let t=tickets().get(id)?.data
+  t.state="stove"
+  t.begin=terrascale.now()
+  let extended=orders().extend(m.id,m.lease,30)?
+  t.expiry=terrascale.stamp(extended.expires_at)
+  t.attempt=m.attempt
+  let saved=tickets().update(id,t,.None)?
+  let task=Task{diner:diner.clone(),id:id.clone(),mid:m.id.clone(),lease:extended.lease.clone(),attempt:m.attempt}
+  let scheduled=terrascale.schedule(task,3,"finish-$id-${m.attempt}")?
+ }
+ if !batch.messages.is_empty() {refresh(diner)?;record(diner,16,"Leased and extended ${batch.messages.len()} orders")?}
+ if batch.messages.len()==4 {
+  let wake=terrascale.schedule(Task{diner:diner.clone(),wake:true},1,"wake-${event.id}")?
+ }
+ terrascale.Done{}
+}
+fn finish(task:Task,diner:str) needs {terrascale.Host} fails {terrascale.Error} {
+ let t=tickets().get(task.id)?.data
+ if t.state!="stove" || t.attempt!=task.attempt {return}
+ let burn=t.reborn==0 && ((t.dish==1 && t.attempt==1) || t.dish==3)
+ if !burn {
+  let ack=orders().ack(task.mid,task.lease)?
+  t.state="served"
+ } else if t.attempt<2 {
+  let retry=orders().retry(task.mid,task.lease,2)?
+  t.state="burnt"
+ } else {
+  let dead=orders().dead_letter(task.mid,task.lease,"Burnt twice")?
+  t.state="bin"
+ }
+ t.end=terrascale.now()
+ let saved=tickets().update(task.id,t,.None)?
+ refresh(diner)?
+ if t.state=="burnt" {
+  let wake=terrascale.schedule(Task{diner:diner.clone(),wake:true},3,"burn-${task.id}")?
+ }
+}
+pub fn on_job(event:terrascale.JobEvent<Task>) -> terrascale.Done needs {terrascale.Host} fails {terrascale.Error} {
+ let p=event.payload
+ let diner=p.diner
+ select_diner(diner)?
+ if !p.receipt.is_empty() {
+  write_export(diner,p.receipt)?
+ } else if p.wake {bell(diner)?}
+ else if !p.delivery.is_empty() {
+  let t=tickets().get(p.delivery)?.data
+  if t.state=="scheduled" {
+   let sent=orders().send(p.delivery,.Some(p.delivery.clone()))?
+   t.state="waiting"
+   let saved=tickets().update(p.delivery,t,.None)?
+  }
+  bell(diner)?
+ } else {finish(p,diner)?}
+ terrascale.Done{}
+}
+pub fn on_cron(event:terrascale.CronEvent) -> terrascale.Done needs {terrascale.Host} fails {terrascale.Error} {
+ for diner in diners() {
+ select_diner(diner)?
+ cleanup(diner,terrascale.now()-900000)?
+ let older=terrascale.lt("placed",terrascale.now()-900000)?
+ let purged=tickets().bulk_delete(older)?
+ if purged>0 {refresh(diner)?}
+ let expired=limits().bulk_delete(older)?
+ bell(diner)?
+ }
+ terrascale.Done{}
+}
+fn reserve(key:str,count:u64,max:u64,time:u64) -> bool needs {terrascale.Host} fails {terrascale.Error} {
+ for attempt in 0..6 {
+  let saved=try {
+   if limits().find(key)? is .Some(row) {
+    if row.data.n+count>max {return false}
+    let updated=limits().update(key,Counter{n:row.data.n+count,placed:time},.Some(row.updated_at.clone()))?
+   } else {
+    let created=limits().insert(Counter{n:count,placed:time},.Some(key.clone()))?
+   }
+   true
+  } catch {
+   terrascale.Error{code,message,retryable} => {
+    if code!="conflict" && code!="precondition_failed" {fail terrascale.Error{code:move code,message:move message,retryable}}
+    false
+   }
+  }
+  if saved {return true}
+ }
+ false
+}
+fn admit(ids:Vec<str>,t:Ticket,diner:str) -> bool needs {terrascale.Host} fails {terrascale.Error} {
+ for attempt in 0..12 {
+  let tx=terrascale.Transaction{database:"tenant"}
+  let gate=Counter{n:ids.len(),placed:t.placed}
+  if limits().find("gate-$diner")? is .Some(row) {
+   tx.update(limits(),"gate-$diner",gate,row.updated_at)?
+  } else {tx.insert(limits(),"gate-$diner",gate)?}
+  if tickets().count()?+ids.len()>480 {return false}
+  for id in ids {tx.insert(tickets(),id,t)?}
+  let committed=try {
+   let result=tx.commit()?
+   true
+  } catch {
+   terrascale.Error{code,message,retryable} => {
+    if code!="conflict" && code!="precondition_failed" {fail terrascale.Error{code:move code,message:move message,retryable}}
+    false
+   }
+  }
+  if committed {return true}
+ }
+ false
+}
+fn order(body:str,request:str,diner:str,cookie:str) -> str needs {terrascale.Host} fails {terrascale.Error} {
+ if body.len()>160 {return "Invalid ticket"}
+ let parts=body.split(",")
+ if parts.len()!=5 || parts[3].len()>60 || parts[3].is_empty() || parts[4].len()>60 {return "Invalid ticket"}
+ let dish=std.num.parse_u64(parts[0]) ?? 99
+ let n=std.num.parse_u64(parts[1]) ?? 0
+ let delayed=parts[2]=="1"
+ let time=terrascale.now()
+ let minute=time/60000
+ let who=if cookie.is_empty(){parts[3].clone()}else{cookie.clone()}
+ let visitor=terrascale.hash("$diner-$who-$minute")?
+ let reborn=0u64
+ if !parts[4].is_empty() {
+  let .Some(old)=tickets().find(parts[4])? else {return "Invalid ticket"}
+  if old.data.state!="bin" || n!=1 || old.data.replayed!=0 {return "Already resurrected"}
+  dish=old.data.dish
+  reborn=1
+ }
+ if dish>3 || n<1 || n>50 {return "Choose 1 to 50 dishes"}
+ if !reserve(visitor[0..26],n,100,time)? || !reserve("floor-$diner-$minute",n,300,time)? {return "Order limit reached. Try next minute."}
+ if reborn==1 && !reserve("r-${parts[4]}",1,1,time)? {return "Already resurrected"}
+ let state=if delayed {"scheduled"} else {"waiting"}
+ let t=Ticket{dish,title:name(dish),taste:flavor(dish),placed:time,state:move state,reborn,origin:parts[4].clone()}
+ let ids=Vec.new<str>()
+ let batch=terrascale.hash(request)?
+ for i in 0..n {ids.push("${batch[0..24]}$i")}
+ if !admit(ids,t,diner)? {return "Full house. Try after cleanup."}
+ for id in ids {
+  if delayed {let scheduled=terrascale.schedule(Task{diner:diner.clone(),delivery:id.clone()},10,"deliver-$id")?}
+  else {let sent=orders().send(id,.Some(id.clone()))?}
+ }
+ if reborn==1 {
+  let original=tickets().get(parts[4])?.data
+  original.replayed=1
+  let updated=tickets().update(parts[4],original,.None)?
+ }
+ if !delayed {bell(diner)?}
+ refresh(diner)?
+ let list=std.text.join(ids," ")
+ "Accepted $n $list"
+}
+fn flavor(dish:u64) -> Vec<f64> {
+ if dish==0 {return [1.0,0.1,0.2]}
+ if dish==1 {return [0.8,0.4,0.1]}
+ if dish==2 {return [0.2,0.3,1.0]}
+ [0.2,1.0,0.5]
+}
+fn diner_name(external:str) -> str {
+ if is_private(external) {return "My diner"}
+ if external=="transylvania" {return "Transylvania"}
+ if external=="new-orleans" {return "New Orleans"}
+ if external=="sao-paulo" {return "São Paulo"}
+ ""
+}
+fn dispatch(req:terrascale.Request,diner:str) -> terrascale.Response needs {terrascale.Host} fails {terrascale.Error} {
+ if req.matches("POST","/upload") || req.matches("GET","/note") {return personal(req,diner)?}
+ if req.matches("GET","/panel") {return panel(req,diner)?}
+ if req.matches("GET","/menu") && is_private(diner) {return terrascale.text(200,"Private table · Rare steak · Black pudding · Bloody Mary · Beetroot heart")}
+ if req.matches("GET","/menu") {return terrascale.text(200,"${diner_name(diner)} · Rare steak · Black pudding · Bloody Mary · Beetroot heart").cache_public(60).cache_tag("menu-$diner")}
+ if req.matches("GET","/wire") || req.matches("POST","/news") || req.matches("POST","/radar") || req.matches("POST","/spill") {return action(req,diner)?}
+ if req.matches("POST","/order") {return terrascale.text(200,order(req.body,req.id,diner,req.cookie("diner"))?)}
+ if req.matches("POST","/find") {
+  if !allowed(req,diner)? {return terrascale.text(429,"Try next minute")}
+  let term=req.form_value("term")?
+  let dish=std.num.parse_u64(req.form_value("dish")?) ?? 0
+  return terrascale.text(200,report(diner,term,dish)?)
+ }
+ if req.matches("POST","/print") {
+  if !allowed(req,diner)? {return terrascale.text(429,"Try next minute")}
+  let now=terrascale.now()
+  if !reserve("prints-${now/60000}",1,3,now)? {return terrascale.text(429,"Printer cooling down")}
+  return terrascale.text(200,export_job(req,diner)?)
+ }
+ if req.matches("GET","/receipt") || req.matches("GET","/download") {return download(req,diner)?}
+ if req.matches("GET","/board") {return terrascale.json(query()?)}
+ if req.matches("GET","/live") {
+  let viewer=audience(req,diner)?
+  return terrascale.directive(terrascale.Live{room:.Some("rail-$diner"),share:if is_private(diner){.None}else{.Some("rail-$diner")},state:.Some(terrascale.value(viewer)?),html:.Some(board(query()?))})?
+ }
+ if req.matches("GET","/") {
+  let doc=page(board(query()?)).replace("@@DINER@@",diner_name(diner)).replace("@@MOUNT@@",terrascale.escape_html(req.mount))
+  let response=terrascale.html(doc)
+  if req.cookie("diner").is_empty() {response.set_cookie(terrascale.Cookie{name:"diner",value:req.id.clone()})}
+  return move response
+ }
+ terrascale.text(404,"Not found")
+}
+fn diners() -> Vec<str> {["transylvania","new-orleans","sao-paulo","private-1","private-2"]}
+fn select_diner(diner:str) needs {terrascale.Host} fails {terrascale.Error} {
+ for slug in diners() {
+  if diner==slug {
+   let selected=terrascale.select_tenant(diner)?
+   if selected.external_id!=diner {fail terrascale.invalid("Diner mismatch")}
+   return
+  }
+ }
+ fail terrascale.invalid("Unknown diner")
+}
+fn route(req:terrascale.Request) -> terrascale.Response needs {terrascale.Host} fails {terrascale.Error} {
+ let diner=if req.path=="/" {"transylvania"} else {req.path_value("/{diner}","diner")}
+ if diner_name(diner).is_empty() {return terrascale.text(403,"Unknown diner")}
+ select_diner(diner)?
+ if !access(req,diner)? {return terrascale.text(403,"Private diner unavailable")}
+ let r=req.clone()
+ let suffix="/$diner"
+ r.mount.push(suffix)
+ r.path=if req.path.len()<=suffix.len() {"/"} else {req.path[suffix.len()..req.path.len()].clone()}
+ if is_private(diner) && r.path=="/" && r.method=="POST" {
+  let res=terrascale.text(303,"Diner reserved")
+  res.meta.headers.push(["location",r.mount.clone()])
+  return move res
+ }
+ dispatch(r,diner)?
+}
+pub fn handle(req:terrascale.Request) -> terrascale.Response needs {terrascale.Host} fails {terrascale.Error} {
+ try {route(req)?} catch {terrascale.Error{code,message,..}=>terrascale.text(503,"Service unavailable ($code)")}
+}

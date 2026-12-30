@@ -1,0 +1,13 @@
+<main>
+    <div class="tools">
+        <div><h1>One board, four views</h1><p>Edit a note or move the slider to time its arrival in each region.</p></div>
+        <div><button class="race" @onclick="() => Program.SendAll()">Write in all four at once</button>
+        <output aria-live="polite">@Program.Result.Value</output></div>
+    </div>
+    <div class="grid">
+        @foreach (var p in Program.Panes) {
+            <Panel Data="@p" />
+        }
+    </div>
+    <footer>Elapsed time runs from your write to each live update. Public edits expire after 15 minutes.</footer>
+</main>

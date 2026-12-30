@@ -2,7 +2,7 @@ import { createHmac, randomBytes } from "node:crypto";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { arr, equal, ok, str } from "../assert.ts";
+import { arr, equal, obj, ok, str } from "../assert.ts";
 import { ClusterNode } from "../cluster.ts";
 import type { Context } from "../context.ts";
 import { expectJson, HttpClient, type HttpResponse } from "../http.ts";
@@ -10,6 +10,8 @@ import { linkToken, waitForMail } from "../mail.ts";
 import { Passkey } from "../passkey.ts";
 import type { Step } from "../runner.ts";
 import { reservePorts, resolveDotnetRoot, resolveServerBinary } from "../server.ts";
+import { buildWasmFixture, deployWasmRelease, parseJsonReply, sendToApp } from "../wasm-fixtures.ts";
+import { waitForRoute } from "./wasm-apps.ts";
 import { SocialProviders } from "../social-providers.ts";
 
 const password = "correct-horse-battery-staple";
@@ -61,6 +63,7 @@ async function runSignIns(root: string, nodes: ClusterNode[], providers: SocialP
     TS_PEER_SECRET: randomBytes(24).toString("hex"),
     TS_INTERNAL_BIND: "127.0.0.1",
     TS_PEERS_FILE: peersFile,
+    TS_APPS_DOMAIN: "localhost",
     TS_OIDC_ISSUER: "http://sign-in.test",
     TS_SMTP_CAPTURE_DIR: mailDir,
     TS_AUTH_RATE_LIMIT_PER_MINUTE: "6000",
@@ -182,5 +185,26 @@ async function runSignIns(root: string, nodes: ClusterNode[], providers: SocialP
       }],
       ["POST /auth/passkeys/login/verify", async () => h1.post("/auth/passkeys/login/verify", await answerPasskey(h1.post("/auth/passkeys/login/options", { email: keyEmail })))],
     ]);
+  });
+
+  await step("app registration on one node signs the visitor in on the other", async () => {
+    const owner = expectJson(await h1.post("/auth/login", { email: apiEmail, password }), 200, "sign in app owner");
+    const token = str(owner["token"], "app owner token");
+    const project = expectJson(await h1.post("/projects", { name: "app_bookmarks" }, { token }), 201, "create bookmark project");
+    const { bytes } = await buildWasmFixture("go");
+    const app = await deployWasmRelease(h1, token, str(project["id"], "project id"), "visitor", bytes, {
+      abi: 2, name: "visitor", wire: "json", instances: "long-lived",
+    });
+    await waitForRoute(h2.baseUrl, app.url, "/health", app.version);
+    const visitor = newEmail("visitor");
+    const registered = await sendToApp(h1.baseUrl, app.url, "POST", "/_auth/register", {
+      body: new URLSearchParams({ email: visitor, password }).toString(),
+      headers: { "Content-Type": "application/x-www-form-urlencoded" },
+    });
+    equal(registered.status, 303, "app registration redirects");
+    const pairs = (registered.headers["set-cookie"] ?? []).map(line => line.split(";")[0] ?? "");
+    ok(pairs.some(pair => pair.startsWith("ts-local-app-bookmark=")), "app registration sets a bookmark");
+    const page = await sendToApp(h2.baseUrl, app.url, "GET", "/", { headers: { Cookie: pairs.join("; ") } });
+    equal(obj(parseJsonReply(page, 200, "app landing page")["user"], "signed-in visitor")["email"], visitor, "app session reaches the second node");
   });
 }

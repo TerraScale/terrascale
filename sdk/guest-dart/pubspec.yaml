@@ -1,0 +1,5 @@
+name: terrascale_guest
+version: 0.1.0
+publish_to: none
+environment:
+  sdk: '>=3.14.0 <4.0.0'

@@ -427,6 +427,8 @@ public sealed partial class QueueAuthority : IHostedService, IDisposable
         }
     }
 
+    internal event Action? OwnerChanged;
+
     private void ApplyOwner(string dbKey, QueueOwnerPayload payload, ulong revision, string bucketId, bool fromNatsRead = false)
     {
         var activeBucket = Volatile.Read(ref _bucketId);
@@ -454,6 +456,7 @@ public sealed partial class QueueAuthority : IHostedService, IDisposable
                 return new CachedOwner(s.Payload, s.Revision, s.BucketId, Draining: false);
             },
             (Payload: payload, Revision: revision, BucketId: bucketId, FromNatsRead: fromNatsRead));
+        if (payload.Owner == _config.Node && QueueOwnerEncoding.IsServing(payload)) { OwnerChanged?.Invoke(); }
     }
 
     private async Task ProcessPendingDeletesAsync(CancellationToken ct)

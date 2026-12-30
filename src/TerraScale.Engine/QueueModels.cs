@@ -12,14 +12,25 @@ public sealed record SendQueueCommand(string Queue, IReadOnlyList<QueueSend> Mes
 }
 public sealed record ReceiveQueueCommand(string Queue, int Limit = 1, int? VisibilitySeconds = null)
 {
+    [System.Text.Json.Serialization.JsonIgnore] public string? Tenant { get; init; }
     public bool WaitOnly { get; init; }
     public bool RawBodyOnly { get; init; }
 }
-public sealed record SettleQueueCommand(string Queue, string Id, string Lease, string Action, int? DelayMs = null, int? VisibilitySeconds = null, string? Error = null);
+public sealed record SettleQueueCommand(string Queue, string Id, string Lease, string Action, int? DelayMs = null, int? VisibilitySeconds = null, string? Error = null)
+{
+    [System.Text.Json.Serialization.JsonIgnore] public string? Tenant { get; init; }
+    [System.Text.Json.Serialization.JsonIgnore] public string? Reason { get; init; }
+}
 public sealed record BrowseQueueMessagesCommand(string Queue, string State = "ready", int Limit = 50, string? Cursor = null);
 public sealed record GetQueueMessageCommand(string Queue, string Id);
-public sealed record ReplayQueueCommand(string Queue, string? Id = null, IReadOnlyList<string>? Ids = null, bool All = false, int Limit = 250, long? MaxSeq = null);
-public sealed record PurgeQueueCommand(string Queue, string State, int Limit = 250, long? MaxSeq = null);
+public sealed record ReplayQueueCommand(string Queue, string? Id = null, IReadOnlyList<string>? Ids = null, bool All = false, int Limit = 250, long? MaxSeq = null)
+{
+    [System.Text.Json.Serialization.JsonIgnore] public bool DeleteSelected { get; init; }
+}
+public sealed record PurgeQueueCommand(string Queue, string State, int Limit = 250, long? MaxSeq = null)
+{
+    [System.Text.Json.Serialization.JsonIgnore] public string? RemovedTenant { get; init; }
+}
 public readonly union QueueCommand(
     ListQueues,
     GetQueueCommand,
@@ -37,6 +48,10 @@ public sealed record QueueSend(JsonElement Body, int? DelayMs = null, DateTimeOf
     string? DeduplicationId = null, string? Group = null,
     [property: System.Text.Json.Serialization.JsonIgnore] ReadOnlyMemory<byte> RawBodyUtf8 = default)
 {
+    [System.Text.Json.Serialization.JsonIgnore] public string? Tenant { get; init; }
+    [System.Text.Json.Serialization.JsonIgnore] public int? AttemptLimit { get; init; }
+    [System.Text.Json.Serialization.JsonIgnore] public bool KeepKey { get; init; }
+    [System.Text.Json.Serialization.JsonIgnore] public string? Traceparent { get; init; }
     public bool HasBody => !RawBodyUtf8.IsEmpty || Body.ValueKind != JsonValueKind.Undefined;
 
     public ReadOnlySpan<byte> BodyUtf8Span() =>
@@ -58,11 +73,21 @@ public sealed record QueueStats(
     long Enqueued,
     long Acknowledged);
 
-public sealed record QueueReceipt(string Id, bool Duplicate);
+public sealed record QueueReceipt(string Id, bool Duplicate)
+{
+    [System.Text.Json.Serialization.JsonIgnore] public DateTimeOffset? VisibleAt { get; init; }
+}
 public sealed record QueueDelivery(string Id, JsonElement Body, string? Group, int Attempt, DateTimeOffset EnqueuedAt,
     string Lease, DateTimeOffset ExpiresAt,
     [property: System.Text.Json.Serialization.JsonIgnore] byte[]? RawBodyUtf8 = null,
-    [property: System.Text.Json.Serialization.JsonIgnore] long ReadyAtMs = 0);
+    [property: System.Text.Json.Serialization.JsonIgnore] long ReadyAtMs = 0)
+{
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)] public string? Tenant { get; init; }
+    [System.Text.Json.Serialization.JsonIgnore] public int MaxAttempts { get; init; }
+    [System.Text.Json.Serialization.JsonIgnore] public string? Traceparent { get; init; }
+    [System.Text.Json.Serialization.JsonIgnore] public string? LastError { get; init; }
+    [System.Text.Json.Serialization.JsonIgnore] public string? Key { get; init; }
+}
 public sealed record QueueMessageInfo(
     string Id,
     JsonElement Body,
@@ -73,7 +98,11 @@ public sealed record QueueMessageInfo(
     DateTimeOffset? DueAt,
     DateTimeOffset? ExpiresAt,
     string? LastError,
-    string? DeadReason);
+    string? DeadReason)
+{
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)] public string? Tenant { get; init; }
+    [System.Text.Json.Serialization.JsonIgnore] public int MaxAttempts { get; init; }
+}
 public sealed record QueueList(IReadOnlyList<QueueStats> Queues, string? NextCursor = null);
 public sealed record QueueSent(IReadOnlyList<QueueReceipt> Messages);
 public sealed record QueueReceived(IReadOnlyList<QueueDelivery> Messages, [property: System.Text.Json.Serialization.JsonIgnore] DateTimeOffset? NextDueAt = null, [property: System.Text.Json.Serialization.JsonIgnore] int DeadLettered = 0, [property: System.Text.Json.Serialization.JsonIgnore] int LeasesExpired = 0, [property: System.Text.Json.Serialization.JsonIgnore] bool MoreReady = false);
@@ -88,7 +117,12 @@ public readonly union QueueStatsSampleOutcome(QueueStatsSample, QueueFailure, St
 public sealed record QueueNamesPage(IReadOnlyList<string> Names, string? NextCursor);
 public readonly union QueueNamesPageOutcome(QueueNamesPage, QueueFailure, StorageFailure);
 public sealed record QueueMessagesPage(IReadOnlyList<QueueMessageInfo> Messages, string? NextCursor = null);
-public sealed record QueueMutation(string Id, DateTimeOffset? ExpiresAt = null, [property: System.Text.Json.Serialization.JsonIgnore] bool DeadLettered = false);
+public sealed record QueueMutation(string Id, DateTimeOffset? ExpiresAt = null, [property: System.Text.Json.Serialization.JsonIgnore] bool DeadLettered = false)
+{
+    [System.Text.Json.Serialization.JsonIgnore] public int Attempt { get; init; }
+    [System.Text.Json.Serialization.JsonIgnore] public DateTimeOffset? DueAt { get; init; }
+    [System.Text.Json.Serialization.JsonIgnore] public string? DeadReason { get; init; }
+}
 public sealed record QueueReplayed(
     long Replayed,
     IReadOnlyList<string> NotFound,

@@ -155,7 +155,8 @@ internal readonly partial struct QueueStore
             if (m.Attempts < 0) { return Invalid("Message attempts must be non-negative."); }
             var bodyUtf8 = m.BodyUtf8Span();
             if (bodyUtf8.Length > MaxBodyBytes) { return Invalid("Message body must be at most 256 KiB."); }
-            if (m.Group is { Length: > 256 }) { return Invalid("Message group must be at most 256 characters."); }
+            if (m.Group is { Length: > MaxScopedLength }) { return Invalid("Message group must be at most 257 characters."); }
+            if (!TryReadImportedLabels(m, out var labels)) { return Invalid("Message extra fields tenant, attempt_limit, traceparent or guest_key are invalid."); }
             if (m.ExtraFields is { Count: > 0 } extraFields
                 && extraFields.TryGetValue("tenant", out var tenantVal)
                 && tenantVal.ValueKind == JsonValueKind.String
@@ -178,6 +179,10 @@ internal readonly partial struct QueueStore
             if (availableExtraCols is not null && m.ExtraFields is { Count: > 0 } extraToWrite)
             {
                 WriteExtraJobColumns(qUtf8, m.Id, extraToWrite, availableExtraCols);
+                if (availableExtraCols.Contains("tenant"))
+                {
+                    SetLabels(qUtf8, m.Id, labels.Tenant, labels.AttemptLimit, labels.Traceparent, labels.GuestKey);
+                }
             }
             var prior = LoadMeta(qUtf8);
             var next = prior.Version == 0 || prior.Deleted
@@ -216,6 +221,7 @@ internal readonly partial struct QueueStore
                     var dueMs = m.DueAt.ToUnixTimeMilliseconds();
                     if (m.State == "waiting" && dueMs > _now) { dueMs = _now; }
                     var body = m.Body.ValueKind != JsonValueKind.Undefined ? m.Body : ParseBody(m.BodyUtf8Span());
+                    _ = TryReadImportedLabels(m, out var labels);
                     insertChanges.Add(new Change(
                         m.Id,
                         dueMs,
@@ -227,6 +233,10 @@ internal readonly partial struct QueueStore
                         Insert: true,
                         Error: m.LastError,
                         DeadReason: isDead ? (m.DeadReason ?? DeadReasonMaxAttempts) : null,
+                        Tenant: labels.Tenant,
+                        AttemptLimit: labels.AttemptLimit,
+                        Traceparent: labels.Traceparent,
+                        GuestKey: labels.GuestKey,
                         Created: m.EnqueuedAt.ToUnixTimeMilliseconds()));
                     if (m.Attempts > 0 || isDead)
                     {
@@ -273,7 +283,7 @@ internal readonly partial struct QueueStore
         {
             var k = batch.DedupKeys[i];
             if (!ValidName(k.Queue)) { return Invalid("Use a queue name of 1–96 letters, digits, underscores, colons or hyphens."); }
-            if (string.IsNullOrEmpty(k.Key) || k.Key.Length > 256) { return Invalid("Deduplication key must be 1–256 characters."); }
+            if (string.IsNullOrEmpty(k.Key) || k.Key.Length > MaxScopedLength) { return Invalid("Deduplication key must be 1–257 characters."); }
             if (!Identifiers.IsValidDocumentId(k.MessageId)) { return Invalid("Invalid message id."); }
             var expiresMs = k.ExpiresAt.ToUnixTimeMilliseconds();
             if (expiresMs <= _now)
@@ -323,6 +333,39 @@ internal readonly partial struct QueueStore
         return new QueueImportResult(queuesCount, messagesImported, messagesSkipped, dedupImported, dedupSkipped);
     }
 
+    private const int MaxScopedLength = 257;
+
+    private readonly record struct ImportedLabels(string? Tenant, int? AttemptLimit, string? Traceparent, string? GuestKey);
+
+    private static bool TryReadImportedLabels(QueueImportMessage message, out ImportedLabels labels)
+    {
+        labels = default;
+        if (message.ExtraFields is not { Count: > 0 } fields) { return true; }
+        if (!TryReadLabel(fields, "tenant", 128, out var tenant)
+            || !TryReadLabel(fields, "traceparent", 256, out var traceparent)
+            || !TryReadLabel(fields, "guest_key", MaxScopedLength, out var guestKey))
+        {
+            return false;
+        }
+        int? attemptLimit = null;
+        if (fields.TryGetValue("attempt_limit", out var value) && value.ValueKind is not (JsonValueKind.Null or JsonValueKind.Undefined))
+        {
+            if (value.ValueKind != JsonValueKind.Number || !value.TryGetInt32(out var limit) || limit < 1) { return false; }
+            attemptLimit = limit;
+        }
+        labels = new ImportedLabels(tenant, attemptLimit, traceparent, guestKey);
+        return true;
+    }
+
+    private static bool TryReadLabel(IReadOnlyDictionary<string, JsonElement> fields, string name, int maxLength, out string? text)
+    {
+        text = null;
+        if (!fields.TryGetValue(name, out var value) || value.ValueKind is JsonValueKind.Null or JsonValueKind.Undefined) { return true; }
+        if (value.ValueKind != JsonValueKind.String) { return false; }
+        text = value.GetString() is { Length: > 0 } present ? present : null;
+        return text is null || text.Length <= maxLength;
+    }
+
     private void WriteExtraJobColumns(
         ReadOnlySpan<byte> queueUtf8,
         string id,
@@ -333,7 +376,7 @@ internal readonly partial struct QueueStore
         List<JsonElement>? vals = null;
         foreach (var (key, value) in extraFields)
         {
-            if (!availableCols.Contains(key) || value.ValueKind is JsonValueKind.Null or JsonValueKind.Undefined)
+            if (!availableCols.Contains(key) || key is "tenant" or "attempt_limit" or "traceparent" or "guest_key" || value.ValueKind is JsonValueKind.Null or JsonValueKind.Undefined)
             {
                 continue;
             }

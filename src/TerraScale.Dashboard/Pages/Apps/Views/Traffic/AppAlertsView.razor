@@ -1,0 +1,327 @@
+<section class="ts-flat-section stack" id="app-alerts-section" aria-labelledby="app-alerts-title">
+    <header class="ts-flat-head">
+        <div class="ts-row" style="gap: 10px">
+            <span class="muted" aria-hidden="true">@UiIcons.Svg("Bell", 16)</span>
+            <h2 class="ts-flat-title" id="app-alerts-title">Alerts</h2>
+            <StatusPill Label="@Model.OverallStatusLabel" Tone="@Model.OverallStatusTone" ShowDot="@(Model.IsEnabled)" />
+        </div>
+        @if (Model.Rule is { UpdatedAt: { } updatedAt } rule)
+        {
+            <span class="muted" style="min-width: 0; overflow-wrap: anywhere">
+                Updated <time datetime="@updatedAt.ToString("O")" title="@AppDisplayFormat.Exact(updatedAt)">@AppDisplayFormat.Relative(updatedAt, Model.Now)</time>
+                @if (rule.UpdatedBy is { Length: > 0 } updatedBy)
+                {
+                    <span> by <span class="mono">@updatedBy</span></span>
+                }
+            </span>
+        }
+        else if (Model.Rule is not null)
+        {
+            <span class="muted">Default settings (not yet saved)</span>
+        }
+    </header>
+
+    @if (Model.Error is { } error)
+    {
+        <ErrorBanner Error="@error" RetryUrl="@Model.PageUrl" />
+    }
+    else if (Model.Rule is null)
+    {
+        <EmptyState Icon="Bell"
+                    Flush="true"
+                    Compact="true"
+                    Title="Alert settings unavailable"
+                    Message="Could not load alert settings for this app. Try again in a moment.">
+            <a class="ts-btn ts-btn-secondary ts-btn-sm btn btn-secondary btn-sm" href="@Model.PageUrl" data-on:click="@DashboardNav.Page">Retry</a>
+        </EmptyState>
+    }
+    else
+    {
+        <KeyValueMetaRow AriaLabel="Current alert state">
+            <div class="ts-kv-item">
+                <dt class="stat-label">Current state</dt>
+                <dd><StatusPill Label="@Model.OverallStatusLabel" Tone="@Model.OverallStatusTone" ShowDot="@(Model.IsEnabled)" /></dd>
+            </div>
+            <div class="ts-kv-item">
+                <dt class="stat-label">Last alert</dt>
+                <dd>
+                    @if (Model.LastAlertAt is { } lastAlert)
+                    {
+                        <time datetime="@lastAlert.ToString("O")" title="@AppDisplayFormat.Exact(lastAlert)">@AppDisplayFormat.Relative(lastAlert, Model.Now)</time>
+                    }
+                    else if (!Model.IsEnabled)
+                    {
+                        <span class="muted">None (alerts are off)</span>
+                    }
+                    else
+                    {
+                        <span class="muted">No alert has fired yet</span>
+                    }
+                </dd>
+            </div>
+            <div class="ts-kv-item">
+                <dt class="stat-label">Channels</dt>
+                <dd>
+                    @if (Model.EmailEnabled && Model.WebhookEnabled)
+                    {
+                        <span>E-mail and webhook</span>
+                    }
+                    else if (Model.EmailEnabled)
+                    {
+                        <span>E-mail only</span>
+                    }
+                    else if (Model.WebhookEnabled)
+                    {
+                        <span>Webhook only</span>
+                    }
+                    else
+                    {
+                        <span class="muted">None selected</span>
+                    }
+                </dd>
+            </div>
+        </KeyValueMetaRow>
+
+        @if (Model.States is { Count: > 0 } states)
+        {
+            <DataTable TItem="AppAlertStateSummary"
+                       Items="@states"
+                       Id="app-alert-states"
+                       Caption="Alert rule states"
+                       Compact="true"
+                       Flush="true"
+                       Phone="TablePhoneLayout.Scroll">
+                <Header>
+                    <th scope="col">Check</th>
+                    <th scope="col">State</th>
+                    <th scope="col">Since</th>
+                    <th scope="col">Last alert</th>
+                    <th scope="col">Last recovery</th>
+                    <th scope="col" class="ts-grid-cell-num">Value vs limit</th>
+                </Header>
+                <Row Context="state">
+                    <tr>
+                        <td>@state.Label</td>
+                        <td><StatusPill Label="@StateLabel(state.State)" Tone="@StateTone(state.State)" ShowDot="@(state.State is "firing" or "recovering")" /></td>
+                        <td class="muted ts-nowrap">
+                            @if (state.Since is { } since)
+                            {
+                                <time datetime="@since.ToString("O")" title="@AppDisplayFormat.Exact(since)">@AppDisplayFormat.Relative(since, Model.Now)</time>
+                            }
+                            else
+                            {
+                                <span>—</span>
+                            }
+                        </td>
+                        <td class="muted ts-nowrap">
+                            @if (state.LastStartedAt is { } started)
+                            {
+                                <time datetime="@started.ToString("O")" title="@AppDisplayFormat.Exact(started)">@AppDisplayFormat.Relative(started, Model.Now)</time>
+                            }
+                            else
+                            {
+                                <span>None yet</span>
+                            }
+                        </td>
+                        <td class="muted ts-nowrap">
+                            @if (state.LastRecoveredAt is { } recovered)
+                            {
+                                <time datetime="@recovered.ToString("O")" title="@AppDisplayFormat.Exact(recovered)">@AppDisplayFormat.Relative(recovered, Model.Now)</time>
+                            }
+                            else
+                            {
+                                <span>None yet</span>
+                            }
+                        </td>
+                        <td class="ts-grid-cell-num mono tabular-nums">@FormatComparison(state)</td>
+                    </tr>
+                </Row>
+            </DataTable>
+        }
+
+        @if (!Model.CanManage)
+        {
+            <AdminRoleNotice What="Changing alert settings" />
+        }
+
+        <form method="post"
+              action="@Model.SaveUrl"
+              id="@AppTrafficRoutes.AlertsFormId"
+              class="stack"
+              style="max-width: 760px"
+              data-indicator="@BusySignal"
+              data-on:submit__prevent="@ConsoleActions.Submit(Model.SaveUrl)">
+            <input type="hidden" name="app" value="@Model.AppName" />
+            <input type="hidden" name="section" value="traffic" />
+
+            <SwitchControl Name="enabled"
+                           Id="app-alerts-enabled"
+                           Label="Enable alerts for this app"
+                           Description="Off by default. Sends one message when a threshold is breached and one when it recovers."
+                           Checked="@Model.IsEnabled"
+                           Disabled="@(!Model.CanManage)" />
+
+            <div class="ts-apps-form-grid">
+                <FormField Label="Error rate limit (%)"
+                           For="app-alerts-error-rate"
+                           Hint="Trigger when errors exceed this share (0.1 to 100).">
+                    <input class="ts-input input mono tabular-nums"
+                           id="app-alerts-error-rate"
+                           name="errorRatePercent"
+                           type="number"
+                           step="0.1"
+                           min="0.1"
+                           max="100"
+                           required
+                           disabled="@(!Model.CanManage)"
+                           value="@Model.ErrorRatePercent.ToString("0.##", CultureInfo.InvariantCulture)" />
+                </FormField>
+
+                <FormField Label="Response time p95 limit (ms)"
+                           For="app-alerts-p95"
+                           Hint="Trigger when p95 exceeds this value (1 to 600,000 ms).">
+                    <input class="ts-input input mono tabular-nums"
+                           id="app-alerts-p95"
+                           name="p95DurationMsLimit"
+                           type="number"
+                           step="1"
+                           min="1"
+                           max="600000"
+                           required
+                           disabled="@(!Model.CanManage)"
+                           value="@Model.P95DurationMsLimit.ToString("0", CultureInfo.InvariantCulture)" />
+                </FormField>
+
+                <FormField Label="Minimum requests"
+                           For="app-alerts-min-requests"
+                           Hint="Avoid noisy alerts during low traffic (1 to 1,000,000).">
+                    <input class="ts-input input mono tabular-nums"
+                           id="app-alerts-min-requests"
+                           name="minRequests"
+                           type="number"
+                           step="1"
+                           min="1"
+                           max="1000000"
+                           required
+                           disabled="@(!Model.CanManage)"
+                           value="@Model.MinRequests.ToString(CultureInfo.InvariantCulture)" />
+                </FormField>
+
+                <FormField Label="Sustained minutes"
+                           For="app-alerts-sustained"
+                           Hint="Minutes above limit before alerting (1 to 60).">
+                    <input class="ts-input input mono tabular-nums"
+                           id="app-alerts-sustained"
+                           name="sustainedMinutes"
+                           type="number"
+                           step="1"
+                           min="1"
+                           max="60"
+                           required
+                           disabled="@(!Model.CanManage)"
+                           value="@Model.SustainedMinutes.ToString(CultureInfo.InvariantCulture)" />
+                </FormField>
+
+                <FormField Label="Recovery minutes"
+                           For="app-alerts-recovery"
+                           Hint="Healthy minutes before sending recovery (1 to 60).">
+                    <input class="ts-input input mono tabular-nums"
+                           id="app-alerts-recovery"
+                           name="recoveryMinutes"
+                           type="number"
+                           step="1"
+                           min="1"
+                           max="60"
+                           required
+                           disabled="@(!Model.CanManage)"
+                           value="@Model.RecoveryMinutes.ToString(CultureInfo.InvariantCulture)" />
+                </FormField>
+            </div>
+
+            <div class="stack-sm">
+                <SwitchControl Name="deadLetterEnabled"
+                               Id="app-alerts-dead-letter"
+                               Label="Alert on failed background messages"
+                               Description="Off by default. Alerts when a queue message exhausts all retries."
+                               Checked="@Model.DeadLetterEnabled"
+                               Disabled="@(!Model.CanManage)" />
+
+                <SwitchControl Name="emailEnabled"
+                               Id="app-alerts-email"
+                               Label="Send e-mail alerts"
+                               Description="Delivers to verified project owners."
+                               Checked="@Model.EmailEnabled"
+                               Disabled="@(!Model.CanManage)" />
+
+                <SwitchControl Name="webhookEnabled"
+                               Id="app-alerts-webhook"
+                               Label="Send webhook alerts"
+                               Description="Emits app.alert events to project webhooks subscribed to that event."
+                               Checked="@Model.WebhookEnabled"
+                               Disabled="@(!Model.CanManage)" />
+            </div>
+
+            @if (Model.CanManage)
+            {
+                <div class="ts-row" style="gap: 8px">
+                    <SubmitButton Busy="@BusySignal" Class="ts-btn ts-btn-primary ts-btn-sm btn btn-primary btn-sm">Save alert settings</SubmitButton>
+                    @if (!Model.IsConfigured)
+                    {
+                        <span class="muted">Defaults stay inactive until you turn alerts on and save.</span>
+                    }
+                </div>
+            }
+        </form>
+    }
+</section>
+
+@code {
+    [Parameter, EditorRequired]
+    public AppAlertsModel Model { get; set; } = default!;
+
+    private string BusySignal => DashboardBusy.Signal(AppsRoutes.Tab, Model.ProjectId, Model.AppName, "alerts");
+
+    private static string StateLabel(string status) => status switch
+    {
+        "firing" => "Firing",
+        "recovering" => "Recovering",
+        "ok" => "OK",
+        "unknown" => "Unknown",
+        _ => status,
+    };
+
+    private static string StateTone(string status) => status switch
+    {
+        "firing" => DashboardTones.Danger,
+        "recovering" => DashboardTones.Warn,
+        "ok" => DashboardTones.Ok,
+        _ => DashboardTones.Muted,
+    };
+
+    private static string FormatComparison(AppAlertStateSummary state)
+    {
+        if (state.LastValue is not { } value && state.TriggeredValue is not { } triggered)
+        {
+            return "No data yet";
+        }
+
+        var current = state.LastValue ?? state.TriggeredValue!.Value;
+        var currentText = FormatValue(state.Kind, current);
+        if (state.LastLimit is { } limit)
+        {
+            var limitText = FormatValue(state.Kind, limit);
+            return state.State == "firing" && state.TriggeredValue is { } firedAt && Math.Abs(firedAt - current) > 0.0001
+                ? $"{currentText} vs {limitText} (started at {FormatValue(state.Kind, firedAt)})"
+                : $"{currentText} vs {limitText}";
+        }
+
+        return currentText;
+    }
+
+    private static string FormatValue(string kind, double value) => kind switch
+    {
+        "error_rate" => AppDisplayFormat.Percent(value),
+        "p95_duration" => AppDisplayFormat.Milliseconds(value),
+        _ => DashboardFormat.Count((long)Math.Round(value)),
+    };
+}

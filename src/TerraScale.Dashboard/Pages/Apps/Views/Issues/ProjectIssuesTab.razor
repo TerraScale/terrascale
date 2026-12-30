@@ -1,0 +1,27 @@
+<ConsolePage data-tab="issues" data-project="@Model.ProjectId">
+    <PageHeader Eyebrow="Observe"
+                Title="New issues"
+                Count="@(Model.Error is null ? CollectionCounts.Of(Model.Items.Count) : CollectionCounts.Unknown)"
+                Noun="@IssueNoun"
+                Id="project-issues-header">
+        <Badges>
+            @if (Model.Error is null && !Model.CanManage)
+            {
+                <StatusPill Label="Read-only" Tone="@DashboardTones.Muted" ShowDot="false" />
+            }
+        </Badges>
+        <Actions>
+            <a class="ts-btn ts-btn-secondary ts-btn-sm btn btn-secondary btn-sm" href="@AppsRoutes.ListUrl(Model.ProjectId)" data-on:click="@DashboardNav.Page">
+                @UiIcons.Svg("Rocket", 14) <span>All apps</span>
+            </a>
+        </Actions>
+    </PageHeader>
+    <ProjectIssuesView Model="@Model" />
+</ConsolePage>
+
+@code {
+    private static readonly CountNoun IssueNoun = new("issue", "issues");
+
+    [Parameter, EditorRequired]
+    public ProjectIssuesModel Model { get; set; } = default!;
+}

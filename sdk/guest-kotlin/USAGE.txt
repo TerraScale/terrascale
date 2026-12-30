@@ -1,0 +1,25 @@
+TerraScale Kotlin guest
+
+Use JDK 21 and Kotlin/JS 2.3.20 with kotlinc-js on PATH. From sdk/guest-kotlin run
+
+bash build.sh example/Main.kt dist/app.wasm
+
+The Linux x64 launcher downloads and verifies Bun 1.3.5, then the build verifies the serialization and DOM libraries. With Bun installed directly, bun build.ts takes the same arguments. Keep guest-dart/scripts and guest-ts/scripts beside this SDK. Kotlin source is compiled with the serialization plugin and dead code elimination. Only the Wasm module is deployed. Keep index.js.map locally for diagnostics.
+
+Pass the names of extra exports after the output path. Register each one in app, for example onQueueMessage { event, _ -> logWrite(level = "info", message = "Received"); EventResult(ok = true) }. Use wire json. Timers are unsupported. Schedule a job for later work. Print and println go to the app log. Keep secrets and personal data out of messages. HostError has code, message and retryable. Only retry a write when its outcome and idempotency are known.
+
+Run bash build.sh Main.kt dist/app.wasm --watch for a resident Kotlin compiler. In the kotlin-web template run bash vendor/guest-kotlin/dev.sh Main.kt to keep it warm while ts app dev deploys changes. The devBuild command waits for a build matching the saved source. Normal deploys use a clean compiler. Entry files may import declarations from this SDK. The launcher compiles a single app source file.
+
+Use @Serializable data classes with collection<Note>("notes") to read and write typed documents. Filter.eq("title", "hello") can be combined with and or or. Pass page.nextCursor to the next query. For updates supply the original updatedAt to detect concurrent changes. The generated functions in src cover host operations and events. Binary results expose meta and body. Use Request.requireUser() for a 401 on anonymous access. Escape untrusted content with escapeHtml before composing HTML.
+
+Local conformance only
+
+Never deploy the conformance app to a public host. It includes a raw host operation probe. Build from this directory with
+
+bash build.sh conformance/Main.kt dist/app.wasm before_upload on_start on_stop handle_tool payment_quote payment_confirm on_queue_message on_job on_cron describe_manifest
+
+Use the local guest-spec/conformance/run.py runner with --full. Regenerate both languages with bun ../guest-dart/scripts/generate.ts and verify with --check.
+
+Background delivery example
+
+Build the background example with extra exports on_queue_message on_job on_cron. Give main write access to a database containing a notes collection. Bind queue inbox to on_queue_message and a cron named daily to on_cron. POST /enqueue with a short plain text marker to send a queue message and schedule a job. GET /deliveries shows the records persisted by each callback. Use only on a private local server.

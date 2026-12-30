@@ -64,7 +64,7 @@ internal static class AppMerchantPayments
                 || !AppOrigins.IsValidProjectId(binding.ProjectId)
                 || !string.Equals(binding.ProjectId, binding.ProjectId.ToUpperInvariant(), StringComparison.Ordinal)
                 || !AppOrigins.IsValidName(binding.App)
-                || !AppValidation.IsField(binding.Merchant))
+                || !AppUrlRules.IsField(binding.Merchant))
             {
                 throw new InvalidOperationException("Invalid app or merchant identifier in TS_APP_PAYMENTS_FILE.");
             }
@@ -175,7 +175,7 @@ internal static class AppMerchantPayments
             PaymentProviderIds.InfinitePayCheckoutHosts,
             (order, ct) => ReturnOrigin(origins, routes, key, order.Origin) is { } origin
                 ? AppHostedProviderAdapters.CreateInfinitePayAsync(
-                    httpFactory, apiBase, handle, apiKey, origin, key, binding.Merchant, order, allowLoopback, ct)
+                    httpFactory, apiBase, handle, apiKey, origin, origins.Url(key), key, binding.Merchant, order, allowLoopback, ct)
                 : ValueTask.FromResult<CheckoutCreated>(ProviderError),
             (request, lookup, ct) => AppHostedProviderAdapters.VerifyInfinitePayAsync(
                 httpFactory, apiBase, handle, apiKey, binding.Merchant, mode, request, lookup, ct),
@@ -207,7 +207,7 @@ internal static class AppMerchantPayments
             PaymentProviderIds.MercadoPagoCheckoutHosts,
             (order, ct) => ReturnOrigin(origins, routes, key, order.Origin) is { } origin
                 ? AppHostedProviderAdapters.CreateMercadoPagoAsync(
-                    httpFactory, apiBase, accessToken, sandbox, origin, key, binding.Merchant, order, allowLoopback, ct)
+                    httpFactory, apiBase, accessToken, sandbox, origin, origins.Url(key), key, binding.Merchant, order, allowLoopback, ct)
                 : ValueTask.FromResult<CheckoutCreated>(ProviderError),
             (request, lookup, ct) => AppHostedProviderAdapters.VerifyMercadoPagoAsync(
                 httpFactory, apiBase, accessToken, webhookSecret, timeProvider, binding.Merchant, mode, request, lookup, ct),

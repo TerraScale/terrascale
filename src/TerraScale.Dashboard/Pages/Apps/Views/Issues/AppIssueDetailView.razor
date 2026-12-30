@@ -1,0 +1,764 @@
+<section class="stack" id="app-issue-detail" aria-label="Issue details">
+    <div class="ts-obs-toolbar">
+        <div class="ts-obs-filters">
+            <a class="ts-btn ts-btn-secondary ts-btn-sm btn btn-secondary btn-sm" href="@Model.BackToListUrl" data-on:click="@DashboardNav.Page">
+                @UiIcons.Svg("ArrowLeft", 14) <span>All issues</span>
+            </a>
+            @if (Model.SafeTraceUrl is { } traceUrl)
+            {
+                <a class="ts-btn ts-btn-secondary ts-btn-sm btn btn-secondary btn-sm" href="@traceUrl" data-on:click="@DashboardNav.Page">
+                    @UiIcons.Svg("Activity", 14) <span>View trace</span>
+                </a>
+            }
+        </div>
+        <div class="ts-obs-filters">
+            <RangeSegmentedControl AriaLabel="Trend range">
+                @foreach (var range in AppIssuesRoutes.Ranges)
+                {
+                    var active = string.Equals(range, Model.Range, StringComparison.Ordinal);
+                    <a class="@(active ? "ts-segmented-item is-active" : "ts-segmented-item")"
+                       aria-current="@(active ? "page" : null)"
+                       href="@Model.RangeUrl(range)"
+                       data-on:click="@DashboardNav.Page">@range</a>
+                }
+            </RangeSegmentedControl>
+            <a class="ts-btn ts-btn-secondary ts-btn-sm btn btn-secondary btn-sm" href="@Model.RetryUrl" data-on:click="@DashboardNav.Page">
+                @UiIcons.Svg("RefreshCw", 14) <span>Refresh</span>
+            </a>
+        </div>
+    </div>
+
+    @if (Model.Error is { StatusCode: StatusCodes.Status404NotFound })
+    {
+        <EmptyState Icon="AlertCircle"
+                    Flush="true"
+                    Title="Issue not found"
+                    Message="This issue may have been deleted or expired after 30 days.">
+            <a class="ts-btn ts-btn-secondary btn btn-secondary" href="@Model.BackToListUrl" data-on:click="@DashboardNav.Page">Back to issues</a>
+        </EmptyState>
+    }
+    else if (Model.Error is { } error)
+    {
+        <ErrorBanner Error="@error" RetryUrl="@Model.RetryUrl" />
+    }
+    else if (Model.Detail is not { } detail)
+    {
+        <EmptyState Icon="AlertCircle"
+                    Flush="true"
+                    Title="Issue details unavailable"
+                    Message="Could not load this issue right now. Retry to query the servers again.">
+            <a class="ts-btn ts-btn-primary ts-btn-sm btn btn-primary btn-sm" href="@Model.RetryUrl" data-on:click="@DashboardNav.Page">Retry</a>
+        </EmptyState>
+    }
+    else
+    {
+        var issue = detail.Issue;
+        var selectedEvent = Model.SelectedEvent;
+
+        @if (Model.HasMissingServers)
+        {
+            <ErrorBanner Tone="@DashboardTones.Warn"
+                         Id="app-issue-coverage-warning"
+                         Title="Partial data — some servers did not answer">
+                <ul class="stack-xs" style="margin: 4px 0 0; padding-left: 18px">
+                    @foreach (var missing in detail.Coverage.Missing)
+                    {
+                        <li>
+                            <span class="mono">@missing.Node</span>
+                            <span class="muted">(@missing.Region.ToUpperInvariant())</span>
+                            — @missing.Reason
+                        </li>
+                    }
+                </ul>
+            </ErrorBanner>
+        }
+
+        <div class="stack-sm">
+            <div class="ts-obs-pill-row">
+                <StatusPill Label="@AppIssuesRoutes.StatusLabel(issue.Status)" Tone="@AppIssuesRoutes.StatusTone(issue.Status)" />
+                <Badge Tone="@AppIssuesRoutes.LevelTone(issue.Level)" Text="@AppIssuesRoutes.LevelLabel(issue.Level)" />
+                <Badge Tone="@DashboardTones.Muted" Text="@AppIssuesRoutes.SourceLabel(issue.Source)" />
+                @if (issue.RegressionCount > 0)
+                {
+                    <Badge Tone="@DashboardTones.Warn" Text="@($"Regressed {issue.RegressionCount} {(issue.RegressionCount == 1 ? "time" : "times")}")" />
+                }
+                @if (string.Equals(issue.Status, "ignored", StringComparison.OrdinalIgnoreCase))
+                {
+                    <Badge Tone="@DashboardTones.Muted" Text="@AppIssuesRoutes.IgnoreRuleSummary(issue.IgnoreRule, Model.Now)" />
+                }
+            </div>
+            <h2 class="ts-flat-title" style="margin: 0; overflow-wrap: anywhere">
+                <span class="@(string.Equals(issue.Level, "warn", StringComparison.OrdinalIgnoreCase) ? "ts-obs-issue-type is-warn" : "ts-obs-issue-type")">@issue.Type</span>
+                <span>@issue.Title</span>
+            </h2>
+            @if (issue.Culprit is { Length: > 0 } culprit)
+            {
+                <p class="muted mono" style="margin: 0; overflow-wrap: anywhere">@culprit</p>
+            }
+        </div>
+
+        <MetricSummaryBar Id="app-issue-kpis" AriaLabel="Issue summary metrics">
+            <div class="ts-metric-item">
+                <span class="stat-label ts-stat-label">Events</span>
+                <strong class="stat-value ts-stat-value tabular-nums">@DashboardFormat.Count(issue.Count)</strong>
+                <span class="stat-sub ts-stat-sub tabular-nums">@(issue.DroppedCount > 0 ? $"{DashboardFormat.Count(issue.DroppedCount)} unsampled during flood" : "All events recorded")</span>
+            </div>
+            <div class="ts-metric-item">
+                <span class="stat-label ts-stat-label">Affected users</span>
+                <strong class="stat-value ts-stat-value tabular-nums">@DashboardFormat.Count(issue.AffectedUsers)</strong>
+                <span class="stat-sub ts-stat-sub tabular-nums">@DashboardFormat.Count(issue.AffectedTenants) @(issue.AffectedTenants == 1 ? "tenant" : "tenants")</span>
+            </div>
+            <div class="ts-metric-item">
+                <span class="stat-label ts-stat-label">First seen</span>
+                <strong class="stat-value ts-stat-value mono tabular-nums">
+                    <time datetime="@issue.FirstSeen.ToString("O")" title="@AppIssuesRoutes.ExactTime(issue.FirstSeen)">@AppFormat.RelativeTime(issue.FirstSeen, Model.Now)</time>
+                </strong>
+                <span class="stat-sub ts-stat-sub mono">@AppFormat.ShortVersion(issue.FirstRelease)</span>
+            </div>
+            <div class="ts-metric-item">
+                <span class="stat-label ts-stat-label">Last seen</span>
+                <strong class="stat-value ts-stat-value mono tabular-nums">
+                    <time datetime="@issue.LastSeen.ToString("O")" title="@AppIssuesRoutes.ExactTime(issue.LastSeen)">@AppFormat.RelativeTime(issue.LastSeen, Model.Now)</time>
+                </strong>
+                <span class="stat-sub ts-stat-sub mono">@AppFormat.ShortVersion(issue.LastRelease)</span>
+            </div>
+        </MetricSummaryBar>
+
+        @if (detail.DistinctPrecision is { Length: > 0 })
+        {
+            <p class="muted ts-obs-sr-text" style="margin: 0">@AppIssuesRoutes.DistinctEstimateNote</p>
+        }
+
+        <div class="ts-obs-detail-grid">
+            <div class="ts-obs-detail-main">
+                <section class="stack-sm" aria-labelledby="issue-trend-heading">
+                    <h3 class="ts-flat-title" id="issue-trend-heading">Trend</h3>
+                    @if (detail.Trend.Count == 0)
+                    {
+                        <EmptyState Flush="true" Compact="true" Icon="LineChart" Title="No trend data" Message="No event counts recorded in this range." />
+                    }
+                    else
+                    {
+                        var labels = detail.Trend.Select(p => AppIssuesRoutes.BucketLabel(p.BucketStart, Model.Range)).ToArray();
+                        var times = detail.Trend.Select(p => AppIssuesRoutes.ExactTime(p.BucketStart)).ToArray();
+                        var values = detail.Trend.Select(p => (double)p.Count).ToArray();
+                        var series = new ChartSeries[] { new("Events", values, string.Equals(issue.Level, "warn", StringComparison.OrdinalIgnoreCase) ? DashboardTones.Warn : DashboardTones.Danger) };
+                        <SvgChart Id="app-issue-trend-chart"
+                                  Title="Errors over time"
+                                  Kind="@(new BarChart())"
+                                  Height="150"
+                                  Labels="@labels"
+                                  Times="@times"
+                                  Series="@series"
+                                  Summary="@($"{DashboardFormat.Count(detail.Trend.Sum(static p => p.Count))} in {Model.Range}")" />
+                        <details class="ts-obs-chart-table">
+                            <summary>View trend data as table</summary>
+                            <div class="table-wrap ts-table-wrap ts-table-wrap-flush" role="region" tabindex="0" aria-label="Issue trend data">
+                                <table class="table ts-table ts-table-compact">
+                                    <caption class="sr-only">Error counts over time</caption>
+                                    <thead>
+                                        <tr>
+                                            <th scope="col">Time (UTC)</th>
+                                            <th scope="col" class="ts-grid-cell-num">Events</th>
+                                        </tr>
+                                    </thead>
+                                    <tbody>
+                                        @foreach (var point in detail.Trend)
+                                        {
+                                            <tr>
+                                                <td class="mono ts-nowrap">@AppIssuesRoutes.ExactTime(point.BucketStart)</td>
+                                                <td class="ts-grid-cell-num mono tabular-nums">@DashboardFormat.Count(point.Count)</td>
+                                            </tr>
+                                        }
+                                    </tbody>
+                                </table>
+                            </div>
+                        </details>
+                    }
+                </section>
+
+                @if (detail.Events.Count > 0)
+                {
+                    <section class="stack-sm" aria-labelledby="issue-events-heading">
+                        <div class="ts-flat-head">
+                            <h3 class="ts-flat-title" id="issue-events-heading">Sampled events</h3>
+                            <span class="muted tabular-nums">@DashboardFormat.Count(detail.Events.Count) stored</span>
+                        </div>
+                        <nav class="ts-obs-event-strip" aria-label="Other events of this issue">
+                            @foreach (var ev in detail.Events)
+                            {
+                                var isCurrent = selectedEvent is not null && string.Equals(ev.EventId, selectedEvent.EventId, StringComparison.Ordinal);
+                                <a class="@(isCurrent ? "ts-obs-event-chip is-active" : "ts-obs-event-chip")"
+                                   aria-current="@(isCurrent ? "true" : null)"
+                                   href="@Model.EventUrl(ev.EventId)"
+                                   data-on:click="@DashboardNav.Page">
+                                    <time datetime="@ev.OccurredAt.ToString("O")" title="@AppIssuesRoutes.ExactTime(ev.OccurredAt)">@AppFormat.RelativeTime(ev.OccurredAt, Model.Now)</time>
+                                    <span class="mono muted">@AppFormat.ShortVersion(ev.Release)</span>
+                                    @if (ev.Status is { } st)
+                                    {
+                                        <span class="mono">@st</span>
+                                    }
+                                </a>
+                            }
+                        </nav>
+                    </section>
+                }
+
+                @if (selectedEvent is null)
+                {
+                    <EmptyState Flush="true" Compact="true" Icon="FileText" Title="No sampled events retained" Message="Counts are still exact, but full event samples are expired or were dropped during high volume." />
+                }
+                else
+                {
+                    <section class="stack-sm" aria-labelledby="issue-message-heading">
+                        <h3 class="ts-flat-title" id="issue-message-heading">Message</h3>
+                        <pre class="ts-obs-raw-stack">@selectedEvent.Message</pre>
+                    </section>
+
+                    <section class="stack-sm" aria-labelledby="issue-stack-heading">
+                        <div class="ts-flat-head">
+                            <h3 class="ts-flat-title" id="issue-stack-heading">Stack trace</h3>
+                            @if (selectedEvent.Frames.Count > 0)
+                            {
+                                <span class="muted tabular-nums">@selectedEvent.Frames.Count @(selectedEvent.Frames.Count == 1 ? "frame" : "frames")</span>
+                            }
+                        </div>
+                        @if (selectedEvent.Frames.Count > 0)
+                        {
+                            <ol class="ts-obs-stack-list">
+                                @foreach (var frame in selectedEvent.Frames)
+                                {
+                                    var hasContext = frame.Context is { Lines.Count: > 0 };
+                                    var hasRawOnly = frame.Raw is { Length: > 0 } && !hasContext && string.IsNullOrWhiteSpace(frame.File);
+                                    <li class="@(frame.InApp ? "ts-obs-frame is-in-app" : "ts-obs-frame")">
+                                        @if (hasContext || hasRawOnly)
+                                        {
+                                            <details class="ts-obs-frame-disclosure" open="@frame.InApp">
+                                                <summary class="ts-obs-frame-summary">
+                                                    <div class="ts-obs-frame-head">
+                                                        <span class="ts-obs-frame-fn">@(frame.Function is { Length: > 0 } fn ? fn : "(anonymous)")</span>
+                                                        <span class="ts-obs-pill-row">
+                                                            @if (frame.InApp)
+                                                            {
+                                                                <Badge Tone="@DashboardTones.Info" Text="App code" />
+                                                            }
+                                                            else
+                                                            {
+                                                                <Badge Tone="@DashboardTones.Muted" Text="Library" />
+                                                            }
+                                                            @if (frame.Language is { Length: > 0 } lang)
+                                                            {
+                                                                <Badge Tone="@DashboardTones.Muted" Text="@lang" />
+                                                            }
+                                                        </span>
+                                                    </div>
+                                                    <div class="ts-obs-frame-head" style="padding-top: 0">
+                                                        <span class="ts-obs-frame-loc">@FormatFrameLocation(frame)</span>
+                                                        @if (frame.Address is { Length: > 0 } addr)
+                                                        {
+                                                            <span class="ts-obs-frame-loc">@addr</span>
+                                                        }
+                                                    </div>
+                                                </summary>
+                                                @if (frame.Context is { Lines.Count: > 0 } ctx)
+                                                {
+                                                    <div class="ts-obs-source" role="region" aria-label="@($"Source lines around {FormatFrameLocation(frame)}")">
+                                                        @for (var i = 0; i < ctx.Lines.Count; i++)
+                                                        {
+                                                            var isHit = i == ctx.HighlightIndex;
+                                                            var lineNum = ctx.StartLine + i;
+                                                            <div class="@(isHit ? "ts-obs-source-line is-hit" : "ts-obs-source-line")" aria-current="@(isHit ? "true" : null)">
+                                                                <span class="ts-obs-source-num">
+                                                                    @if (isHit)
+                                                                    {
+                                                                        <span class="ts-obs-source-hit-mark" aria-hidden="true">&gt;</span><span class="sr-only">Failing line </span>
+                                                                    }
+                                                                    @lineNum
+                                                                </span>
+                                                                <span>@ctx.Lines[i]</span>
+                                                            </div>
+                                                        }
+                                                    </div>
+                                                }
+                                                else if (frame.Raw is { Length: > 0 } raw)
+                                                {
+                                                    <div class="ts-obs-source">
+                                                        <div class="ts-obs-source-line">
+                                                            <span class="ts-obs-source-num">raw</span>
+                                                            <span>@raw</span>
+                                                        </div>
+                                                    </div>
+                                                }
+                                            </details>
+                                        }
+                                        else
+                                        {
+                                            <div class="ts-obs-frame-head">
+                                                <span class="ts-obs-frame-fn">@(frame.Function is { Length: > 0 } fn ? fn : "(anonymous)")</span>
+                                                <span class="ts-obs-pill-row">
+                                                    @if (frame.InApp)
+                                                    {
+                                                        <Badge Tone="@DashboardTones.Info" Text="App code" />
+                                                    }
+                                                    else
+                                                    {
+                                                        <Badge Tone="@DashboardTones.Muted" Text="Library" />
+                                                    }
+                                                    @if (frame.Language is { Length: > 0 } lang)
+                                                    {
+                                                        <Badge Tone="@DashboardTones.Muted" Text="@lang" />
+                                                    }
+                                                </span>
+                                            </div>
+                                            <div class="ts-obs-frame-head" style="padding-top: 0">
+                                                <span class="ts-obs-frame-loc">@FormatFrameLocation(frame)</span>
+                                                @if (frame.Address is { Length: > 0 } addr)
+                                                {
+                                                    <span class="ts-obs-frame-loc">@addr</span>
+                                                }
+                                            </div>
+                                        }
+                                    </li>
+                                }
+                            </ol>
+                        }
+                        else if (selectedEvent.Stack is { Length: > 0 } stack)
+                        {
+                            <pre class="ts-obs-raw-stack">@stack</pre>
+                        }
+                        else
+                        {
+                            <EmptyState Flush="true" Compact="true" Icon="Code" Title="No stack trace attached" Message="Upload symbols with ts app deploy to see readable frames and source lines for future errors." />
+                        }
+                    </section>
+
+                    <section class="stack-sm" aria-labelledby="issue-logs-heading">
+                        <h3 class="ts-flat-title" id="issue-logs-heading">Logs before the error</h3>
+                        @if (selectedEvent.Logs.Count == 0)
+                        {
+                            <p class="muted" style="margin: 0">No app log lines were emitted before this error.</p>
+                        }
+                        else
+                        {
+                            <div class="table-wrap ts-table-wrap ts-table-wrap-flush ts-table-cards" role="region" tabindex="0" aria-label="Log lines before the error">
+                                <table class="table ts-table ts-table-compact">
+                                    <caption class="sr-only">App logs emitted before the error</caption>
+                                    <thead>
+                                        <tr>
+                                            <th scope="col">Time</th>
+                                            <th scope="col">Level</th>
+                                            <th scope="col">Message</th>
+                                        </tr>
+                                    </thead>
+                                    <tbody>
+                                        @foreach (var log in selectedEvent.Logs)
+                                        {
+                                            <tr>
+                                                <td class="mono ts-nowrap tabular-nums" data-label="Time">
+                                                    <time datetime="@log.Timestamp.ToString("O")" title="@AppIssuesRoutes.ExactTime(log.Timestamp)">@DashboardFormat.Time(log.Timestamp)</time>
+                                                </td>
+                                                <td class="ts-nowrap" data-label="Level">
+                                                    <Badge Tone="@AppIssuesRoutes.LevelTone(log.Level)" Text="@log.Level" />
+                                                </td>
+                                                <td data-label="Message">
+                                                    <div class="mono" style="overflow-wrap: anywhere">@log.Message</div>
+                                                    @if (log.Fields is { Count: > 0 } fields)
+                                                    {
+                                                        <div class="muted mono ts-obs-sr-text" style="overflow-wrap: anywhere">
+                                                            @string.Join(" · ", fields.Select(static kv => $"{kv.Key}={kv.Value}"))
+                                                        </div>
+                                                    }
+                                                </td>
+                                            </tr>
+                                        }
+                                    </tbody>
+                                </table>
+                            </div>
+                        }
+                    </section>
+
+                    <section class="stack-sm" aria-labelledby="issue-hostcalls-heading">
+                        <h3 class="ts-flat-title" id="issue-hostcalls-heading">Host calls before the error</h3>
+                        @if (selectedEvent.HostCalls.Count == 0)
+                        {
+                            <p class="muted" style="margin: 0">No host calls recorded for this invocation.</p>
+                        }
+                        else
+                        {
+                            <div class="table-wrap ts-table-wrap ts-table-wrap-flush ts-table-cards" role="region" tabindex="0" aria-label="Host calls before the error">
+                                <table class="table ts-table ts-table-compact">
+                                    <caption class="sr-only">Host calls made before the error (arguments are never stored)</caption>
+                                    <thead>
+                                        <tr>
+                                            <th scope="col">Service</th>
+                                            <th scope="col">Operation</th>
+                                            <th scope="col" class="ts-grid-cell-num">Offset</th>
+                                            <th scope="col" class="ts-grid-cell-num">Duration</th>
+                                            <th scope="col">Outcome</th>
+                                        </tr>
+                                    </thead>
+                                    <tbody>
+                                        @foreach (var call in selectedEvent.HostCalls)
+                                        {
+                                            <tr>
+                                                <td class="mono" data-label="Service">@call.Service</td>
+                                                <td class="mono" data-label="Operation">@call.Operation</td>
+                                                <td class="ts-grid-cell-num mono tabular-nums ts-nowrap" data-label="Offset">@AppFormat.Duration(call.StartMicroseconds / 1000d)</td>
+                                                <td class="ts-grid-cell-num mono tabular-nums ts-nowrap" data-label="Duration">@AppFormat.Duration(call.DurationMicroseconds / 1000d)</td>
+                                                <td class="ts-nowrap" data-label="Outcome">
+                                                    <StatusPill Label="@AppIssuesRoutes.OutcomeLabel(call.Outcome)" Tone="@AppIssuesRoutes.OutcomeTone(call.Outcome)" />
+                                                </td>
+                                            </tr>
+                                        }
+                                    </tbody>
+                                </table>
+                            </div>
+                        }
+                    </section>
+
+                    <section class="stack-sm" aria-labelledby="issue-notes-heading">
+                        <h3 class="ts-flat-title" id="issue-notes-heading">Notes</h3>
+                        @if (detail.Notes.Count == 0)
+                        {
+                            <p class="muted" style="margin: 0">No notes yet.</p>
+                        }
+                        else
+                        {
+                            <div>
+                                @foreach (var note in detail.Notes)
+                                {
+                                    <article class="ts-obs-note-item">
+                                        <div class="ts-obs-issue-meta">
+                                            <strong>@note.Author</strong>
+                                            <time class="mono tabular-nums" datetime="@note.CreatedAt.ToString("O")" title="@AppIssuesRoutes.ExactTime(note.CreatedAt)">@AppFormat.RelativeTime(note.CreatedAt, Model.Now)</time>
+                                        </div>
+                                        <p class="ts-obs-note-body">@note.Body</p>
+                                    </article>
+                                }
+                            </div>
+                        }
+
+                        @if (Model.CanManage)
+                        {
+                            <form id="@AppIssuesRoutes.NoteFormId"
+                                  method="post"
+                                  action="@Model.NoteActionUrl"
+                                  class="stack-sm"
+                                  data-on:submit__prevent="@ConsoleActions.Submit(Model.NoteActionUrl)">
+                                <input type="hidden" name="app" value="@Model.AppName" />
+                                <input type="hidden" name="section" value="issues" />
+                                <input type="hidden" name="issue" value="@Model.IssueId" />
+                                <input type="hidden" name="issueId" value="@Model.IssueId" />
+                                <FormField Label="Add a note" For="issue-note-body" Hint="Do not paste secrets, tokens, or personal data.">
+                                    <textarea id="issue-note-body" name="body" class="ts-input input" rows="3" maxlength="4000" required placeholder="Share what you found or what fixed it"></textarea>
+                                </FormField>
+                                <div>
+                                    <button type="submit" class="ts-btn ts-btn-primary ts-btn-sm btn btn-primary btn-sm">Add note</button>
+                                </div>
+                            </form>
+                        }
+                        else
+                        {
+                            <p class="ts-obs-disabled-note">Read-only · Admins can add notes.</p>
+                        }
+                    </section>
+                }
+            </div>
+
+            <aside class="ts-obs-detail-side" aria-label="Issue controls and metadata">
+                <section class="ts-obs-side-block">
+                    <h3 class="ts-obs-side-title">Actions</h3>
+                    @if (Model.CanManage)
+                    {
+                        <div class="ts-obs-action-group">
+                            @if (!string.Equals(issue.Status, "resolved", StringComparison.OrdinalIgnoreCase))
+                            {
+                                <form method="post" action="@Model.UpdateActionUrl" data-on:submit__prevent="@ConsoleActions.Submit(Model.UpdateActionUrl)">
+                                    <input type="hidden" name="app" value="@Model.AppName" />
+                                    <input type="hidden" name="section" value="issues" />
+                                    <input type="hidden" name="issue" value="@Model.IssueId" />
+                                    <input type="hidden" name="issueId" value="@Model.IssueId" />
+                                    <input type="hidden" name="activeVersion" value="@Model.ActiveVersion" />
+                                    <input type="hidden" name="intent" value="resolve-next" />
+                                    <button type="submit" class="ts-btn ts-btn-primary ts-btn-sm btn btn-primary btn-sm" style="width: 100%">
+                                        @UiIcons.Svg("CheckCircle", 14) Resolve in next release
+                                    </button>
+                                </form>
+                                @if (Model.ActiveVersion.Length > 0)
+                                {
+                                    <p class="muted ts-obs-sr-text" style="margin: 0">
+                                        Stays closed on <span class="mono">@AppFormat.ShortVersion(Model.ActiveVersion)</span> and older; reopens as a regression in a newer release.
+                                    </p>
+                                }
+                            }
+
+                            @if (!string.Equals(issue.Status, "open", StringComparison.OrdinalIgnoreCase))
+                            {
+                                <form method="post" action="@Model.UpdateActionUrl" data-on:submit__prevent="@ConsoleActions.Submit(Model.UpdateActionUrl)">
+                                    <input type="hidden" name="app" value="@Model.AppName" />
+                                    <input type="hidden" name="section" value="issues" />
+                                    <input type="hidden" name="issue" value="@Model.IssueId" />
+                                    <input type="hidden" name="issueId" value="@Model.IssueId" />
+                                    <input type="hidden" name="intent" value="reopen" />
+                                    <button type="submit" class="ts-btn ts-btn-secondary ts-btn-sm btn btn-secondary btn-sm" style="width: 100%">
+                                        Reopen issue
+                                    </button>
+                                </form>
+                            }
+
+                            @if (!string.Equals(issue.Status, "ignored", StringComparison.OrdinalIgnoreCase))
+                            {
+                                <div class="ts-obs-inline-form">
+                                    <form method="post" action="@Model.UpdateActionUrl" data-on:submit__prevent="@ConsoleActions.Submit(Model.UpdateActionUrl)">
+                                        <input type="hidden" name="app" value="@Model.AppName" />
+                                        <input type="hidden" name="section" value="issues" />
+                                        <input type="hidden" name="issue" value="@Model.IssueId" />
+                                        <input type="hidden" name="issueId" value="@Model.IssueId" />
+                                        <input type="hidden" name="intent" value="ignore-next" />
+                                        <button type="submit" class="ts-btn ts-btn-secondary ts-btn-sm btn btn-secondary btn-sm">Ignore until next release</button>
+                                    </form>
+                                    <form method="post" action="@Model.UpdateActionUrl" data-on:submit__prevent="@ConsoleActions.Submit(Model.UpdateActionUrl)">
+                                        <input type="hidden" name="app" value="@Model.AppName" />
+                                        <input type="hidden" name="section" value="issues" />
+                                        <input type="hidden" name="issue" value="@Model.IssueId" />
+                                        <input type="hidden" name="issueId" value="@Model.IssueId" />
+                                        <input type="hidden" name="intent" value="ignore-24h" />
+                                        <button type="submit" class="ts-btn ts-btn-ghost ts-btn-sm btn btn-ghost btn-sm">24h</button>
+                                    </form>
+                                    <form method="post" action="@Model.UpdateActionUrl" data-on:submit__prevent="@ConsoleActions.Submit(Model.UpdateActionUrl)">
+                                        <input type="hidden" name="app" value="@Model.AppName" />
+                                        <input type="hidden" name="section" value="issues" />
+                                        <input type="hidden" name="issue" value="@Model.IssueId" />
+                                        <input type="hidden" name="issueId" value="@Model.IssueId" />
+                                        <input type="hidden" name="intent" value="ignore-7d" />
+                                        <button type="submit" class="ts-btn ts-btn-ghost ts-btn-sm btn btn-ghost btn-sm">7d</button>
+                                    </form>
+                                    <form method="post" action="@Model.UpdateActionUrl" data-on:submit__prevent="@ConsoleActions.Submit(Model.UpdateActionUrl)">
+                                        <input type="hidden" name="app" value="@Model.AppName" />
+                                        <input type="hidden" name="section" value="issues" />
+                                        <input type="hidden" name="issue" value="@Model.IssueId" />
+                                        <input type="hidden" name="issueId" value="@Model.IssueId" />
+                                        <input type="hidden" name="intent" value="ignore-count" />
+                                        <input type="hidden" name="untilCount" value="100" />
+                                        <button type="submit" class="ts-btn ts-btn-ghost ts-btn-sm btn btn-ghost btn-sm">+100 events</button>
+                                    </form>
+                                    <form method="post" action="@Model.UpdateActionUrl" data-on:submit__prevent="@ConsoleActions.Submit(Model.UpdateActionUrl)">
+                                        <input type="hidden" name="app" value="@Model.AppName" />
+                                        <input type="hidden" name="section" value="issues" />
+                                        <input type="hidden" name="issue" value="@Model.IssueId" />
+                                        <input type="hidden" name="issueId" value="@Model.IssueId" />
+                                        <input type="hidden" name="intent" value="ignore-forever" />
+                                        <button type="submit" class="ts-btn ts-btn-ghost ts-btn-sm btn btn-ghost btn-sm">Indefinitely</button>
+                                    </form>
+                                </div>
+                            }
+
+                            <ConfirmModal Id="@($"delete-issue-{Model.IssueId}")"
+                                          Title="Delete this issue?"
+                                          Target="@issue.Type"
+                                          TargetKind="Issue"
+                                          Message="This deletes the issue and its stored events from this app. If the error happens again, a new issue will open."
+                                          ConfirmLabel="Delete issue"
+                                          BusyLabel="Deleting issue…"
+                                          Danger="true"
+                                          Action="@Model.DeleteActionUrl"
+                                          SubmitExpression="@ConsoleActions.Submit(Model.DeleteActionUrl)"
+                                          TriggerLabel="Delete issue"
+                                          TriggerIcon="Trash"
+                                          TriggerClass="ts-btn ts-btn-ghost ts-btn-sm btn btn-ghost btn-sm">
+                                <input type="hidden" name="app" value="@Model.AppName" />
+                                <input type="hidden" name="section" value="issues" />
+                                <input type="hidden" name="issue" value="@Model.IssueId" />
+                                <input type="hidden" name="issueId" value="@Model.IssueId" />
+                                <input type="hidden" name="range" value="@Model.Range" />
+                            </ConfirmModal>
+                        </div>
+                    }
+                    else
+                    {
+                        <p class="ts-obs-disabled-note">Read-only · Admins can change issue state or delete issues.</p>
+                    }
+                </section>
+
+                <section class="ts-obs-side-block">
+                    <h3 class="ts-obs-side-title">Assignee</h3>
+                    @if (Model.CanManage)
+                    {
+                        <form id="@AppIssuesRoutes.AssignFormId"
+                              method="post"
+                              action="@Model.UpdateActionUrl"
+                              class="ts-obs-inline-form"
+                              data-on:submit__prevent="@ConsoleActions.Submit(Model.UpdateActionUrl)">
+                            <input type="hidden" name="app" value="@Model.AppName" />
+                            <input type="hidden" name="section" value="issues" />
+                            <input type="hidden" name="issue" value="@Model.IssueId" />
+                            <input type="hidden" name="issueId" value="@Model.IssueId" />
+                            <input type="hidden" name="intent" value="assign" />
+                            <input type="text"
+                                   name="assignee"
+                                   value="@issue.Assignee"
+                                   class="ts-input input"
+                                   placeholder="Teammate name or ID"
+                                   aria-label="Assignee"
+                                   maxlength="128"
+                                   style="flex: 1 1 150px" />
+                            <button type="submit" class="ts-btn ts-btn-secondary ts-btn-sm btn btn-secondary btn-sm">Save</button>
+                        </form>
+                        @if (issue.Assignee is { Length: > 0 })
+                        {
+                            <form method="post" action="@Model.UpdateActionUrl" data-on:submit__prevent="@ConsoleActions.Submit(Model.UpdateActionUrl)">
+                                <input type="hidden" name="app" value="@Model.AppName" />
+                                <input type="hidden" name="section" value="issues" />
+                                <input type="hidden" name="issue" value="@Model.IssueId" />
+                                <input type="hidden" name="issueId" value="@Model.IssueId" />
+                                <input type="hidden" name="intent" value="unassign" />
+                                <button type="submit" class="ts-btn ts-btn-ghost ts-btn-sm btn btn-ghost btn-sm">Clear assignee</button>
+                            </form>
+                        }
+                    }
+                    else
+                    {
+                        <p style="margin: 0">@(issue.Assignee is { Length: > 0 } current ? current : "Unassigned")</p>
+                    }
+                </section>
+
+                <section class="ts-obs-side-block">
+                    <h3 class="ts-obs-side-title">Affected releases</h3>
+                    <dl class="ts-obs-kv-list">
+                        <dt>First</dt>
+                        <dd>@AppFormat.ShortVersion(issue.FirstRelease)</dd>
+                        <dt>Latest</dt>
+                        <dd>@AppFormat.ShortVersion(issue.LastRelease)</dd>
+                        @if (issue.ResolvedInRelease is { Length: > 0 } resolvedRel)
+                        {
+                            <dt>Resolved in</dt>
+                            <dd>@AppFormat.ShortVersion(resolvedRel)</dd>
+                        }
+                        @if (issue.LastRegressedInRelease is { Length: > 0 } regRel)
+                        {
+                            <dt>Regressed in</dt>
+                            <dd>@AppFormat.ShortVersion(regRel)</dd>
+                        }
+                    </dl>
+                    @if (issue.Releases.Count > 0)
+                    {
+                        <div class="ts-obs-pill-row">
+                            @foreach (var rel in issue.Releases.Take(12))
+                            {
+                                <Badge Tone="@DashboardTones.Muted" Mono="true" Text="@AppFormat.ShortVersion(rel)" Title="@rel" />
+                            }
+                        </div>
+                    }
+                </section>
+
+                @if (selectedEvent is not null)
+                {
+                    <section class="ts-obs-side-block">
+                        <h3 class="ts-obs-side-title">Request facts</h3>
+                        <dl class="ts-obs-kv-list">
+                            @if (selectedEvent.Method is { Length: > 0 } method)
+                            {
+                                <dt>Method</dt>
+                                <dd>@method</dd>
+                            }
+                            @if (selectedEvent.RoutePath is { Length: > 0 } route)
+                            {
+                                <dt>Route</dt>
+                                <dd>@route</dd>
+                            }
+                            @if (selectedEvent.Status is { } status)
+                            {
+                                <dt>Status</dt>
+                                <dd>@status</dd>
+                            }
+                            <dt>Trigger</dt>
+                            <dd>@selectedEvent.Trigger</dd>
+                            @if (selectedEvent.ErrorCode is { Length: > 0 } errCode)
+                            {
+                                <dt>Code</dt>
+                                <dd>@errCode</dd>
+                            }
+                            @if (selectedEvent.TenantId is { Length: > 0 } tenantId)
+                            {
+                                <dt>Tenant</dt>
+                                <dd>@tenantId</dd>
+                            }
+                            @if (selectedEvent.UserHash is { Length: > 0 } userHash)
+                            {
+                                <dt>User hash</dt>
+                                <dd>@userHash</dd>
+                            }
+                            @if (selectedEvent.RequestId is { Length: > 0 } requestId)
+                            {
+                                <dt>Request ID</dt>
+                                <dd>@requestId</dd>
+                            }
+                            @if (selectedEvent.TraceId is { Length: > 0 } traceId)
+                            {
+                                <dt>Trace ID</dt>
+                                <dd>
+                                    @if (Model.SafeTraceUrl is { } url)
+                                    {
+                                        <a href="@url" data-on:click="@DashboardNav.Page">@traceId</a>
+                                    }
+                                    else
+                                    {
+                                        @traceId
+                                    }
+                                </dd>
+                            }
+                            <dt>Server</dt>
+                            <dd>@selectedEvent.Node (@selectedEvent.Region.ToUpperInvariant())</dd>
+                            <dt>Occurred</dt>
+                            <dd><time datetime="@selectedEvent.OccurredAt.ToString("O")" title="@AppIssuesRoutes.ExactTime(selectedEvent.OccurredAt)">@AppIssuesRoutes.ExactTime(selectedEvent.OccurredAt)</time></dd>
+                        </dl>
+                    </section>
+
+                    @if (selectedEvent.Tags is { Count: > 0 } tags)
+                    {
+                        <section class="ts-obs-side-block">
+                            <h3 class="ts-obs-side-title">Tags</h3>
+                            <dl class="ts-obs-kv-list">
+                                @foreach (var tag in tags)
+                                {
+                                    <dt>@tag.Key</dt>
+                                    <dd>@tag.Value</dd>
+                                }
+                            </dl>
+                        </section>
+                    }
+
+                    @if (selectedEvent.Extra is { Count: > 0 } extra)
+                    {
+                        <section class="ts-obs-side-block">
+                            <h3 class="ts-obs-side-title">Extra</h3>
+                            <dl class="ts-obs-kv-list">
+                                @foreach (var item in extra)
+                                {
+                                    <dt>@item.Key</dt>
+                                    <dd>@item.Value.ToString()</dd>
+                                }
+                            </dl>
+                        </section>
+                    }
+                }
+            </aside>
+        </div>
+    }
+</section>
+
+@code {
+    [Parameter, EditorRequired]
+    public AppIssueDetailModel Model { get; set; } = default!;
+
+    private static string FormatFrameLocation(AppErrorStackFrame frame)
+    {
+        var file = frame.File is { Length: > 0 } f ? f : "(unknown file)";
+        return (frame.Line, frame.Column) switch
+        {
+            ({ } line, { } col) => $"{file}:{line}:{col}",
+            ({ } line, null) => $"{file}:{line}",
+            _ => file,
+        };
+    }
+}

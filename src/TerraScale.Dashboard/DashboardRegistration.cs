@@ -29,6 +29,18 @@ public static class DashboardRegistration
             services.AddSingleton<Pages.Team.ViewModels.TeamViewModel>();
             services.AddSingleton<Pages.Usage.ViewModels.UsageViewModel>();
             services.AddSingleton<Pages.Webhooks.ViewModels.WebhooksViewModel>();
+            services.AddSingleton<Pages.Apps.Models.IAppSectionProvider, Pages.Apps.Endpoints.AppRoutesSectionProvider>();
+            services.AddSingleton<Pages.Apps.Models.IAppSectionProvider, Pages.Apps.Endpoints.AppTriggersSectionProvider>();
+            services.AddSingleton<Pages.Apps.Models.IAppSectionProvider, Pages.Apps.Endpoints.AppSecretsSectionProvider>();
+            services.AddSingleton<Pages.Apps.Models.IAppSectionProvider, Pages.Apps.Views.Traffic.AppTrafficSectionProvider>();
+            services.AddSingleton<Pages.Apps.Models.IAppSectionProvider, Pages.Apps.Views.Logs.AppLogsSectionProvider>();
+            services.AddSingleton<Pages.Apps.Models.IAppSectionProvider, Pages.Apps.Views.Assets.AppAssetsSectionProvider>();
+            services.AddSingleton<Pages.Apps.Models.IAppSectionProvider, Pages.Apps.Views.Issues.AppIssuesSectionProvider>();
+            services.AddSingleton<Pages.Apps.Models.IAppSectionProvider, Pages.Apps.Views.Analytics.AppAnalyticsSectionProvider>();
+            services.AddSingleton<Pages.Apps.Models.IAppSectionProvider, Pages.Apps.Views.Traces.AppTracesSectionProvider>();
+            services.AddSingleton<Pages.Apps.Models.IAppListPanelProvider, Pages.Apps.Views.Issues.ProjectIssuesPanelProvider>();
+            services.AddSingleton<Pages.Apps.Models.IAppListPanelProvider, Pages.Apps.Views.Assets.SharedAssetBundlesPanelProvider>();
+            services.AddSingleton<Pages.Apps.Models.IAppListPanelProvider, Pages.Apps.Views.Traffic.AppRegistryPanelProvider>();
             services.AddSingleton<WorkspaceTabRenderer>();
             GeneratedEndpoints.AddTerraScaleEndpoints(services);
             services.AddFrame<Pages.Overview.Endpoints.OverviewTabEndpoint>(DashboardTabs.DefaultKey);

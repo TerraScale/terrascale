@@ -7,7 +7,7 @@ using TerraScale.Server.Features.Databases;
 
 namespace TerraScale.Server.Features.Queues;
 
-public sealed class SendQueueMessageEndpoint(DatabaseAccess dbAccess, QueueService queues) : Endpoint<QueueSendRequest, IResult>
+public sealed class SendQueueMessageEndpoint(DatabaseAccess dbAccess, QueueService queues, Replication.FleetKeyAccess fleet) : Endpoint<QueueSendRequest, IResult>
 {
     private const int MaxBufferedSendBytes = 512 * 1024;
     private PooledUtf8Body _pooledBody;
@@ -19,7 +19,7 @@ public sealed class SendQueueMessageEndpoint(DatabaseAccess dbAccess, QueueServi
         AuthenticateInHandler();
         Tags(QueueEndpointSupport.Tag);
         Summary("Send message");
-        Description("Adds one message to the queue, creating the queue on first use. body is any JSON value up to 256 KiB. Set delayMs or deliverAt to hold the message until later. Messages that share a group are delivered one at a time in order. A deduplicationId seen in the last 24 hours returns the original id with duplicate set to true. Requires the write scope for API keys.");
+        Description("Each message may include tenant, an internal tenant ID used as a label. A tenant database accepts only its own ID. Adds one message to the queue, creating the queue on first use. body is any JSON value up to 256 KiB. Set delayMs or deliverAt to hold the message until later. Messages that share a group are delivered one at a time in order. A deduplicationId seen in the last 24 hours returns the original id with duplicate set to true. Requires the write scope for API keys.");
         Produces<ApiError>(StatusCodes.Status403Forbidden);
         Produces<ApiError>(StatusCodes.Status503ServiceUnavailable);
         Produces<QueueReceipt>(StatusCodes.Status200OK);
@@ -96,6 +96,8 @@ public sealed class SendQueueMessageEndpoint(DatabaseAccess dbAccess, QueueServi
                 return access.Error!;
             }
 
+            if (QueueEndpointSupport.CheckLabel(db, request.Tenant, fleet) is { } denied) { return denied; }
+            if (request.Tenant is not null && await QueueEndpointSupport.CheckLabelsAsync(HttpContext, db, fleet) is { } blocked) { return blocked; }
             if (!QueueEndpointSupport.TryToSend(request, out var send, out var error))
             {
                 return QueueEndpointSupport.Invalid(error);

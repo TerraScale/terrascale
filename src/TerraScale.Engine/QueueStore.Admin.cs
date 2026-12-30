@@ -12,67 +12,67 @@ internal readonly partial struct QueueStore
     private const string DeleteJobChunkSql = "SELECT id,dead,lease IS NOT NULL FROM _ts_jobs WHERE queue=?1 LIMIT ?2";
 
     private const string BrowseReadySql = """
-        SELECT seq,id,body,lane,attempt,created,due,lease,dead,last_error,dead_reason FROM _ts_jobs
-        WHERE queue=?1 AND dead=0 AND due<=?2 AND (lease IS NULL OR attempt<?3)
+        SELECT seq,id,body,lane,attempt,created,due,lease,dead,last_error,dead_reason,attempt_limit,tenant FROM _ts_jobs
+        WHERE queue=?1 AND dead=0 AND due<=?2 AND (lease IS NULL OR attempt<COALESCE(attempt_limit,?3))
         ORDER BY due,seq LIMIT ?4
         """;
 
     private const string BrowseReadyPagedSql = """
-        SELECT seq,id,body,lane,attempt,created,due,lease,dead,last_error,dead_reason FROM _ts_jobs
-        WHERE queue=?1 AND dead=0 AND due<=?2 AND (lease IS NULL OR attempt<?3) AND (due>?5 OR (due=?5 AND seq>?6))
+        SELECT seq,id,body,lane,attempt,created,due,lease,dead,last_error,dead_reason,attempt_limit,tenant FROM _ts_jobs
+        WHERE queue=?1 AND dead=0 AND due<=?2 AND (lease IS NULL OR attempt<COALESCE(attempt_limit,?3)) AND (due>?5 OR (due=?5 AND seq>?6))
         ORDER BY due,seq LIMIT ?4
         """;
 
     private const string BrowseDelayedSql = """
-        SELECT seq,id,body,lane,attempt,created,due,lease,dead,last_error,dead_reason FROM _ts_jobs
+        SELECT seq,id,body,lane,attempt,created,due,lease,dead,last_error,dead_reason,attempt_limit,tenant FROM _ts_jobs
         WHERE queue=?1 AND dead=0 AND due>?2 AND lease IS NULL
         ORDER BY due,seq LIMIT ?4
         """;
 
     private const string BrowseDelayedPagedSql = """
-        SELECT seq,id,body,lane,attempt,created,due,lease,dead,last_error,dead_reason FROM _ts_jobs
+        SELECT seq,id,body,lane,attempt,created,due,lease,dead,last_error,dead_reason,attempt_limit,tenant FROM _ts_jobs
         WHERE queue=?1 AND dead=0 AND due>?2 AND lease IS NULL AND (due>?5 OR (due=?5 AND seq>?6))
         ORDER BY due,seq LIMIT ?4
         """;
 
     private const string BrowseInFlightSql = """
-        SELECT seq,id,body,lane,attempt,created,due,lease,dead,last_error,dead_reason FROM _ts_jobs
+        SELECT seq,id,body,lane,attempt,created,due,lease,dead,last_error,dead_reason,attempt_limit,tenant FROM _ts_jobs
         WHERE queue=?1 AND dead=0 AND due>?2 AND lease IS NOT NULL
         ORDER BY due,seq LIMIT ?4
         """;
 
     private const string BrowseInFlightPagedSql = """
-        SELECT seq,id,body,lane,attempt,created,due,lease,dead,last_error,dead_reason FROM _ts_jobs
+        SELECT seq,id,body,lane,attempt,created,due,lease,dead,last_error,dead_reason,attempt_limit,tenant FROM _ts_jobs
         WHERE queue=?1 AND dead=0 AND due>?2 AND lease IS NOT NULL AND (due>?5 OR (due=?5 AND seq>?6))
         ORDER BY due,seq LIMIT ?4
         """;
 
     private const string BrowseDeadSql = """
-        SELECT seq,id,body,lane,attempt,created,due,lease,dead,last_error,dead_reason FROM _ts_jobs
-        WHERE queue=?1 AND (dead=1 OR (lease IS NOT NULL AND attempt>=?3 AND due<=?2))
+        SELECT seq,id,body,lane,attempt,created,due,lease,dead,last_error,dead_reason,attempt_limit,tenant FROM _ts_jobs
+        WHERE queue=?1 AND (dead=1 OR (lease IS NOT NULL AND attempt>=COALESCE(attempt_limit,?3) AND due<=?2))
         ORDER BY due,seq LIMIT ?4
         """;
 
     private const string BrowseDeadPagedSql = """
-        SELECT seq,id,body,lane,attempt,created,due,lease,dead,last_error,dead_reason FROM _ts_jobs
-        WHERE queue=?1 AND (dead=1 OR (lease IS NOT NULL AND attempt>=?3 AND due<=?2)) AND (due>?5 OR (due=?5 AND seq>?6))
+        SELECT seq,id,body,lane,attempt,created,due,lease,dead,last_error,dead_reason,attempt_limit,tenant FROM _ts_jobs
+        WHERE queue=?1 AND (dead=1 OR (lease IS NOT NULL AND attempt>=COALESCE(attempt_limit,?3) AND due<=?2)) AND (due>?5 OR (due=?5 AND seq>?6))
         ORDER BY due,seq LIMIT ?4
         """;
 
     private const string GetMessageByIdSql = """
-        SELECT seq,id,body,lane,attempt,created,due,lease,dead,last_error,dead_reason FROM _ts_jobs
+        SELECT seq,id,body,lane,attempt,created,due,lease,dead,last_error,dead_reason,attempt_limit,tenant FROM _ts_jobs
         WHERE queue=?1 AND id=?2
         """;
 
     private const string ReplayAllSelectSql = """
         SELECT seq,id FROM _ts_jobs
-        WHERE queue=?1 AND seq<=?4 AND (dead=1 OR (lease IS NOT NULL AND due<=?2 AND attempt>=?3))
+        WHERE queue=?1 AND seq<=?4 AND (dead=1 OR (lease IS NOT NULL AND due<=?2 AND attempt>=COALESCE(attempt_limit,?3)))
         ORDER BY due,seq LIMIT ?5
         """;
 
     private const string PurgeReadySelectSql = """
         SELECT seq,id FROM _ts_jobs
-        WHERE queue=?1 AND seq<=?4 AND dead=0 AND due<=?2 AND (lease IS NULL OR attempt<?3)
+        WHERE queue=?1 AND seq<=?4 AND dead=0 AND due<=?2 AND (lease IS NULL OR attempt<COALESCE(attempt_limit,?3))
         ORDER BY due,seq LIMIT ?5
         """;
 
@@ -84,7 +84,7 @@ internal readonly partial struct QueueStore
 
     private const string PurgeDeadSelectSql = """
         SELECT seq,id FROM _ts_jobs
-        WHERE queue=?1 AND seq<=?4 AND (dead=1 OR (lease IS NOT NULL AND attempt>=?3 AND due<=?2))
+        WHERE queue=?1 AND seq<=?4 AND (dead=1 OR (lease IS NOT NULL AND attempt>=COALESCE(attempt_limit,?3) AND due<=?2))
         ORDER BY seq LIMIT ?5
         """;
 
@@ -152,7 +152,7 @@ internal readonly partial struct QueueStore
     {
         if (cmd.Limit is < 1 or > 100) { return Invalid("limit must be an integer between 1 and 100."); }
         var hasCursor = !string.IsNullOrEmpty(cmd.Cursor);
-        Borrow(hasCursor ? StatsPageSql : StatsAllSql, out var lease);
+        Borrow(ReadSql(hasCursor ? StatsPageSql : StatsAllSql), out var lease);
         var healthy = false;
         var wasReset = false;
         try
@@ -232,7 +232,7 @@ internal readonly partial struct QueueStore
             _ => BrowseReadySql,
         };
 
-        Borrow(sql, out var lease);
+        Borrow(ReadSql(sql), out var lease);
         var healthy = false;
         var wasReset = false;
         try
@@ -283,7 +283,7 @@ internal readonly partial struct QueueStore
         var meta = LoadMeta(queueUtf8);
         if (meta.Version == 0 || meta.Deleted) { return QueueNotFound(cmd.Queue); }
 
-        Borrow(GetMessageByIdSql, out var lease);
+        Borrow(ReadSql(GetMessageByIdSql), out var lease);
         var healthy = false;
         var wasReset = false;
         try
@@ -323,10 +323,12 @@ internal readonly partial struct QueueStore
         var dead = ColInt64(stmt, pStmt, 8) != 0;
         var lastError = ColType(stmt, pStmt, 9) == raw.SQLITE_NULL ? null : ColString(stmt, pStmt, 9);
         var deadReason = ColType(stmt, pStmt, 10) == raw.SQLITE_NULL ? null : ColString(stmt, pStmt, 10);
+        var tenant = ColString(stmt, pStmt, 12);
+        if (ColType(stmt, pStmt, 11) != raw.SQLITE_NULL) { maxAttempts = (int)ColInt64(stmt, pStmt, 11); }
         var state = ComputeMessageState(due, hasLease, attempt, dead, maxAttempts, _now);
         if (state == "dead" && deadReason is null) { deadReason = DeadReasonMaxAttempts; }
         DateTimeOffset? expiresAt = state == "in_flight" ? At(due) : null;
-        return new QueueMessageInfo(id, body, state, group, attempt, At(created), At(due), expiresAt, lastError, deadReason);
+        return new QueueMessageInfo(id, body, state, GroupName(tenant, group), attempt, At(created), At(due), expiresAt, lastError, deadReason) { Tenant = tenant.Length == 0 ? null : tenant, MaxAttempts = maxAttempts };
     }
 
     private QueueOutcome DeleteQueue(DeleteQueueCommand cmd, List<PendingOp>? pending, out bool mutated)
@@ -501,13 +503,21 @@ internal readonly partial struct QueueStore
             return new QueueReplayed(0, notFound);
         }
 
-        BumpQueueCountsNoRet(queueUtf8, 0, -foundDead, -foundLeased);
+        BumpQueueCountsNoRet(queueUtf8, cmd.DeleteSelected ? -foundIds.Count : 0, -foundDead, -foundLeased);
         meta = meta with
         {
             Version = meta.Version + 1,
             Dead = Math.Max(0, meta.Dead - foundDead),
             Leased = Math.Max(0, meta.Leased - foundLeased),
         };
+        if (cmd.DeleteSelected)
+        {
+            DeleteJobsByIds(queueUtf8, foundIds);
+            mutated = true;
+            pending?.Add(new PendingOp(OpLogKinds.Queue, "ts_queues", null, string.Empty, 0,
+                SerializeRemoveBatchDeltaWriter(in meta, queueUtf8, _now, foundIds)));
+            return new QueueReplayed(foundIds.Count, notFound);
+        }
         for (var i = 0; i < foundSeqs.Count; i++)
         {
             ReplaySingleJobBySeq(foundSeqs[i], _now);
@@ -539,7 +549,12 @@ internal readonly partial struct QueueStore
         if (maxSeq == 0) { return new QueuePurged(0, Done: true, MaxSeq: 0); }
 
         List<PurgeRow> selected;
-        if (cmd.State == "dead")
+        if (cmd.RemovedTenant is { Length: > 0 } tenant)
+        {
+            selected = QueryPurgeRows("SELECT seq,id,due,dead,lease IS NOT NULL FROM _ts_jobs WHERE queue=?1 AND tenant=?6 AND seq<=?4 LIMIT ?5",
+                queueUtf8, meta.Attempts, maxSeq, limit, tenant);
+        }
+        else if (cmd.State == "dead")
         {
             var deadRows = SelectDeadMerged(queueUtf8, meta.Attempts, maxSeq, limit);
             selected = new List<PurgeRow>(deadRows.Count);

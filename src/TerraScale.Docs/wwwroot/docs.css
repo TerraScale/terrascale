@@ -85,10 +85,7 @@
     min-width: 0;
   }
 
-  .docs-header-link {
-    display: inline-flex;
-    align-items: center;
-    min-height: 36px;
+  .docs-header-link { display: inline-flex; align-items: center; gap: 6px; min-height: 36px;
     padding: 0 10px;
     border-radius: var(--ts-r-md);
     color: var(--ts-muted);

@@ -4,10 +4,15 @@ using TerraScale.Server.Infrastructure;
 
 namespace TerraScale.Server.Features.Mcp;
 
-internal sealed class McpTools(McpCatalog catalog, McpPipeline pipeline, RequestAuth auth, ServerConfig config, SystemStore store, PlatformProductAccess products)
+internal sealed class McpTools(McpCatalog catalog, McpPipeline pipeline, RequestAuth auth, ServerConfig config, SystemStore store, PlatformProductAccess products, AppsMcpTools apps)
 {
     public async Task<McpResult> CallAsync(HttpContext context, string name, JsonElement args)
     {
+        if (AppsMcpDefinitions.IsAppTool(name))
+        {
+            return await apps.CallAsync(context, name, args);
+        }
+
         if (!McpDefinitions.Valid(name, args))
         {
             return new McpInvalid("Unknown tool or invalid arguments. Check tools/list for the input schema.");

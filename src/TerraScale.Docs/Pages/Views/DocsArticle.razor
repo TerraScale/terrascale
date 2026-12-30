@@ -29,6 +29,15 @@
         else
         {
             <article class="docs-prose">
+                @if (active.Slug == "apps" || active.Slug.StartsWith("apps-", StringComparison.Ordinal))
+                {
+                    <div class="ts-callout ts-callout-info docs-callout" role="note">
+                        <span class="docs-callout-icon" aria-hidden="true">@UiIcons.Svg("Info", 16)</span>
+                        <div class="docs-callout-body">
+                            <strong>Apps are in alpha.</strong> We turn them on one account at a time, and APIs and limits can still change. Email <a href="mailto:support@terrascale.tech?subject=Apps%20alpha">support@terrascale.tech</a> to ask for access. You can build and run apps on your own machine today.
+                        </div>
+                    </div>
+                }
                 @if (BodyHtml is { } cachedBody)
                 {
                     @cachedBody

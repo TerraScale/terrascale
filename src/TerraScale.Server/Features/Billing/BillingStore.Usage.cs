@@ -309,6 +309,7 @@ public sealed partial class BillingStore
         var apiKeysCount = 0;
         var objectBytes = 0L;
         var functionCodeBytes = 0L;
+        var appStorageBytes = 0L;
         var databaseBytes = 0L;
         var backupBytes = 0L;
         var stored = 0L;
@@ -328,6 +329,7 @@ public sealed partial class BillingStore
             apiKeysCount += item.ApiKeysCount;
             objectBytes += item.ObjectBytes;
             functionCodeBytes += item.FunctionCodeBytes;
+            appStorageBytes += item.AppStorageBytes;
             databaseBytes += item.DatabaseBytes;
             backupBytes += item.BackupBytes;
             stored += item.StorageBytes;
@@ -366,6 +368,7 @@ public sealed partial class BillingStore
             items)
         {
             FunctionCodeBytes = functionCodeBytes,
+            AppStorageBytes = appStorageBytes,
             MonthlyRowsRead = rowsRead,
             MonthlyRowsWritten = rowsWritten,
             MonthlyFrames = frames,
@@ -482,11 +485,12 @@ public sealed partial class BillingStore
                 limits,
                 status,
                 effectiveSlug,
-                project.Files.TotalBytes - project.Files.FunctionCodeBytes,
+                project.Files.TotalBytes - project.Files.FunctionCodeBytes - project.Files.AppStorageBytes,
                 project.Databases.DatabaseBytes,
                 project.Databases.BackupBytes)
             {
                 FunctionCodeBytes = project.Files.FunctionCodeBytes,
+                AppStorageBytes = project.Files.AppStorageBytes,
                 MonthlyRowsRead = usage.RowsRead,
                 MonthlyRowsWritten = usage.RowsWritten,
                 MonthlyFrames = usage.Frames,

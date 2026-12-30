@@ -1,162 +1,387 @@
-using System.Globalization;
+using TerraScale.Dashboard.Pages.Admin.Models;
+using System.Text;
 using TerraScale.Dashboard.Runtime;
 
 namespace TerraScale.Dashboard.Pages.Apps.Models;
 
-public sealed record AppsTabModel(
-    string ProjectId,
-    IReadOnlyList<HostedAppInfo> Apps,
-    bool CanManage,
-    DashboardError? Error = null,
-    IReadOnlyList<string>? Databases = null)
+public enum AppSection
+{
+    Overview,
+    Releases,
+    Traffic,
+    Issues,
+    Logs,
+    Traces,
+    Analytics,
+    Routes,
+    Triggers,
+    Secrets,
+    Assets,
+    Settings,
+}
+
+public sealed record AppSectionGroup(string Label, IReadOnlyList<AppSection> Sections);
+
+public enum AppsListPanel
+{
+    Apps,
+    Issues,
+    Bundles,
+    Registry,
+}
+
+public static class AppsRoutes
 {
     public const string Tab = "apps";
-    public const string Rollback = "rollback";
-    public const string Deploy = "deploy";
-    public const string Delete = "delete";
-    public const int MaxAppsPerProject = 10;
-    public const string CreateDrawerId = "create-app-drawer";
+    public const string AppQuery = "app";
+    public const string SectionQuery = "section";
+    public const string PanelQuery = "panel";
+    public const string VersionQuery = "version";
+    public const string TenantQuery = "tenant";
+    public const string RollbackAction = "rollback";
+    public const string DeleteAction = "delete";
+    public const string PreviewPromoteAction = "preview-promote";
+    public const string PreviewDeleteAction = "preview-delete";
+    public const string RolloutStartAction = "rollout-start";
+    public const string RolloutUpdateAction = "rollout-update";
+    public const string RolloutFinishAction = "rollout-finish";
+    public const string RolloutAbortAction = "rollout-abort";
+    public const string AutoRollbackSetAction = "auto-rollback-set";
+    public const string AutoRollbackDisableAction = "auto-rollback-disable";
+    public const string PinSetAction = "pin-set";
+    public const string PinDeleteAction = "pin-delete";
     public const string NamePattern = @"[a-z](?:[a-z0-9\-]{0,30}[a-z0-9])?";
     public const string NameRule = "Use 1–32 lowercase letters, digits or hyphens. Begin with a letter and end with a letter or digit.";
-    public const string DefaultBundleMeta = "No file chosen";
+    public const string LegacyDocsUrl = DashboardUrls.Docs + "/apps";
 
-    public static readonly string WasmChangeExpr =
-        "const input = evt.target; if (!input || !input.matches('input[type=\"file\"][data-wasm-bundle]')) return; "
-        + "evt.stopPropagation(); "
-        + "const root = input.closest('[data-wasm-upload]'); if (!root) return; "
-        + "const seq = Number(root.dataset.wasmSeq || 0) + 1; root.dataset.wasmSeq = String(seq); "
-        + "const meta = root.querySelector('[data-drop-meta]'); "
-        + "if (meta) { meta.removeAttribute('role'); meta.textContent = meta.dataset.defaultMeta || 'No file chosen'; } "
-        + "const panel = root.querySelector('[data-wasm-panel]'); "
-        + "const nameEl = root.querySelector('[data-wasm-name]'); "
-        + "const sizeEl = root.querySelector('[data-wasm-size]'); "
-        + "const barEl = root.querySelector('[data-wasm-bar]'); "
-        + "const fillEl = root.querySelector('[data-wasm-fill]'); "
-        + "const errEl = root.querySelector('[data-wasm-error]'); "
-        + "const hintEl = root.querySelector('[data-wasm-hint]'); "
-        + "const setState = (state, msg) => { "
-        + "if (panel) panel.style.display = state === 'idle' ? 'none' : ''; "
-        + "root.querySelectorAll('[data-wasm-pill]').forEach(p => { p.style.display = p.dataset.wasmPill === state ? '' : 'none'; }); "
-        + "if (fillEl) fillEl.style.background = state === 'error' ? 'var(--ts-fill-danger)' : state === 'warn' ? 'var(--ts-fill-warn)' : 'var(--ts-fill-ok)'; "
-        + "if (errEl) { errEl.style.display = state === 'error' ? '' : 'none'; errEl.textContent = state === 'error' ? msg : ''; } "
-        + "if (hintEl) { hintEl.style.display = state !== 'error' && state !== 'idle' ? '' : 'none'; hintEl.textContent = state !== 'error' && state !== 'idle' ? msg : ''; } "
-        + "}; "
-        + "const f = input.files && input.files[0]; "
-        + "if (!f) { input.setCustomValidity(''); if (nameEl) nameEl.textContent = ''; if (sizeEl) sizeEl.textContent = ''; if (barEl) barEl.setAttribute('aria-valuenow', '0'); if (fillEl) fillEl.style.width = '0%'; setState('idle', ''); return; } "
-        + string.Create(CultureInfo.InvariantCulture, $"const max = {DeployAppRequest.MaxComponentBytes}; ")
-        + "const fmt = n => n < 1024 ? n + ' B' : n < 1048576 ? (n / 1024).toFixed(1) + ' KiB' : (n / 1048576).toFixed(2) + ' MiB'; "
-        + "const pct = Math.min(100, Math.round((f.size / max) * 100)); "
-        + "if (nameEl) nameEl.textContent = f.name; "
-        + "if (sizeEl) sizeEl.textContent = fmt(f.size) + ' / 4 MiB'; "
-        + "if (barEl) barEl.setAttribute('aria-valuenow', String(pct)); "
-        + "if (fillEl) fillEl.style.width = pct + '%'; "
-        + "const fail = m => { setState('error', m); input.setCustomValidity(m); }; "
-        + "if (f.size < 8 || f.size > max) { fail(f.size > max ? 'Bundle exceeds the 4 MiB uncompressed limit.' : 'File is too small to be a Wasm app bundle. Run ts build and choose the generated .wasm file.'); return; } "
-        + "setState('checking', 'Checking Wasm bundle header...'); input.setCustomValidity('Checking Wasm bundle header...'); "
-        + "f.slice(0, 8).arrayBuffer().then(buf => { "
-        + "if (String(seq) !== root.dataset.wasmSeq || !input.files || input.files[0] !== f) return; "
-        + "const b = new Uint8Array(buf); "
-        + "const magic = b.length === 8 && b[0] === 0 && b[1] === 97 && b[2] === 115 && b[3] === 109; "
-        + "if (!magic) { fail('Not a Wasm file. Run ts build and choose the generated .wasm file.'); return; } "
-        + "if (!(b[4] === 13 && b[5] === 0 && b[6] === 1 && b[7] === 0)) { fail(b[4] === 1 && b[5] === 0 && b[6] === 0 && b[7] === 0 ? 'This is a plain Wasm module, not an app bundle. Run ts build and choose the generated .wasm file.' : 'Unsupported Wasm version. Run ts build and choose the generated .wasm file.'); return; } "
-        + "if (f.size === 8) { fail('This file has a Wasm header but no code. Run ts build and choose the generated .wasm file.'); return; } "
-        + "input.setCustomValidity(''); "
-        + "if (f.size > 2097152) { setState('warn', 'App bundle header recognized. Large file: the gzipped bundle must stay under 1 MiB. The full bundle is checked when you deploy.'); } "
-        + "else { setState('valid', 'App bundle header recognized. The full bundle is compiled and checked when you deploy.'); } "
-        + "}).catch(() => { if (String(seq) === root.dataset.wasmSeq && input.files && input.files[0] === f) fail('Could not read this file. Choose it again.'); });";
+    public static IReadOnlyList<AppSection> Sections { get; } =
+    [
+        AppSection.Overview,
+        AppSection.Releases,
+        AppSection.Traffic,
+        AppSection.Issues,
+        AppSection.Logs,
+        AppSection.Traces,
+        AppSection.Analytics,
+        AppSection.Routes,
+        AppSection.Triggers,
+        AppSection.Secrets,
+        AppSection.Assets,
+        AppSection.Settings,
+    ];
 
-    public static readonly string WasmResetExpr =
-        "const roots = evt.target?.querySelectorAll ? evt.target.querySelectorAll('[data-wasm-upload]') : []; "
-        + "roots.forEach(root => { "
-        + "root.dataset.wasmSeq = String(Number(root.dataset.wasmSeq || 0) + 1); "
-        + "const fi = root.querySelector('input[type=\"file\"][data-wasm-bundle]'); if (fi) fi.setCustomValidity(''); "
-        + "const m = root.querySelector('[data-drop-meta]'); if (m) { m.removeAttribute('role'); m.textContent = m.dataset.defaultMeta || 'No file chosen'; } "
-        + "const panel = root.querySelector('[data-wasm-panel]'); if (panel) panel.style.display = 'none'; "
-        + "root.querySelectorAll('[data-wasm-pill]').forEach(p => { p.style.display = 'none'; }); "
-        + "const nameEl = root.querySelector('[data-wasm-name]'); if (nameEl) nameEl.textContent = ''; "
-        + "const sizeEl = root.querySelector('[data-wasm-size]'); if (sizeEl) sizeEl.textContent = ''; "
-        + "const barEl = root.querySelector('[data-wasm-bar]'); if (barEl) barEl.setAttribute('aria-valuenow', '0'); "
-        + "const fillEl = root.querySelector('[data-wasm-fill]'); if (fillEl) fillEl.style.width = '0%'; "
-        + "const errEl = root.querySelector('[data-wasm-error]'); if (errEl) { errEl.style.display = 'none'; errEl.textContent = ''; } "
-        + "const hintEl = root.querySelector('[data-wasm-hint]'); if (hintEl) { hintEl.style.display = 'none'; hintEl.textContent = ''; } "
-        + "});";
+    public static IReadOnlyList<AppSectionGroup> SectionGroups { get; } =
+    [
+        new("App", [AppSection.Overview, AppSection.Releases]),
+        new("Observe", [AppSection.Traffic, AppSection.Issues, AppSection.Logs, AppSection.Traces, AppSection.Analytics]),
+        new("Configure", [AppSection.Routes, AppSection.Triggers, AppSection.Secrets, AppSection.Assets, AppSection.Settings]),
+    ];
 
-    public string PageUrl => DashboardTabs.PageUrl(Tab, ProjectId);
+    public static IReadOnlyList<AppsListPanel> ListPanels { get; } =
+    [
+        AppsListPanel.Apps,
+        AppsListPanel.Issues,
+        AppsListPanel.Bundles,
+        AppsListPanel.Registry,
+    ];
 
-    public string RefreshUrl => DashboardTabs.FragmentUrl(Tab, ProjectId);
+    public static string SectionKey(AppSection section) => section switch
+    {
+        AppSection.Overview => "overview",
+        AppSection.Releases => "releases",
+        AppSection.Traffic => "traffic",
+        AppSection.Issues => "issues",
+        AppSection.Logs => "logs",
+        AppSection.Traces => "traces",
+        AppSection.Analytics => "analytics",
+        AppSection.Routes => "routes",
+        AppSection.Triggers => "triggers",
+        AppSection.Secrets => "secrets",
+        AppSection.Assets => "assets",
+        AppSection.Settings => "settings",
+        _ => throw new ArgumentOutOfRangeException(nameof(section)),
+    };
 
-    public string RollbackUrl => DashboardTabs.ActionUrl(Tab, Rollback, ProjectId);
+    public static string SectionLabel(AppSection section) => section switch
+    {
+        AppSection.Overview => "Overview",
+        AppSection.Releases => "Releases",
+        AppSection.Traffic => "Traffic",
+        AppSection.Issues => "Issues",
+        AppSection.Logs => "Logs",
+        AppSection.Traces => "Traces",
+        AppSection.Analytics => "Analytics",
+        AppSection.Routes => "Routes",
+        AppSection.Triggers => "Triggers",
+        AppSection.Secrets => "Secrets",
+        AppSection.Assets => "Assets",
+        AppSection.Settings => "Settings",
+        _ => throw new ArgumentOutOfRangeException(nameof(section)),
+    };
 
-    public string DeployUrl => DashboardTabs.ActionUrl(Tab, Deploy, ProjectId);
+    public static string SectionIcon(AppSection section) => section switch
+    {
+        AppSection.Overview => "LayoutDashboard",
+        AppSection.Releases => "Layers",
+        AppSection.Traffic => "LineChart",
+        AppSection.Issues => "AlertCircle",
+        AppSection.Logs => "ScrollText",
+        AppSection.Traces => "Activity",
+        AppSection.Analytics => "LineChart",
+        AppSection.Routes => "Link",
+        AppSection.Triggers => "Zap",
+        AppSection.Secrets => "KeyRound",
+        AppSection.Assets => "FolderOpen",
+        AppSection.Settings => "Settings",
+        _ => throw new ArgumentOutOfRangeException(nameof(section)),
+    };
 
-    public string DeleteUrl => DashboardTabs.ActionUrl(Tab, Delete, ProjectId);
+    public static AppSection ParseSection(string? value)
+    {
+        foreach (var section in Sections)
+        {
+            if (string.Equals(SectionKey(section), value, StringComparison.OrdinalIgnoreCase))
+            {
+                return section;
+            }
+        }
 
-    public IReadOnlyList<string> DatabaseNames => Databases ?? [];
+        return AppSection.Overview;
+    }
 
-    public bool MoreDatabases { get; init; }
+    public static string PanelKey(AppsListPanel panel) => panel switch
+    {
+        AppsListPanel.Apps => "apps",
+        AppsListPanel.Issues => "issues",
+        AppsListPanel.Bundles => "bundles",
+        AppsListPanel.Registry => "registry",
+        _ => throw new ArgumentOutOfRangeException(nameof(panel)),
+    };
+
+    public static string PanelLabel(AppsListPanel panel) => panel switch
+    {
+        AppsListPanel.Apps => "Apps",
+        AppsListPanel.Issues => "New issues",
+        AppsListPanel.Bundles => "Shared assets",
+        AppsListPanel.Registry => "App registry",
+        _ => throw new ArgumentOutOfRangeException(nameof(panel)),
+    };
+
+    public static AppsListPanel ParsePanel(string? value)
+    {
+        foreach (var panel in ListPanels)
+        {
+            if (string.Equals(PanelKey(panel), value, StringComparison.OrdinalIgnoreCase))
+            {
+                return panel;
+            }
+        }
+
+        return AppsListPanel.Apps;
+    }
+
+    public static bool IsValidName(string? name) =>
+        name is { Length: >= 1 and <= 32 }
+        && char.IsAsciiLetterLower(name[0])
+        && name[^1] != '-'
+        && name.All(static c => char.IsAsciiLetterLower(c) || char.IsAsciiDigit(c) || c == '-');
+
+    public static bool IsValidVersion(string? version) =>
+        version is { Length: 64 }
+        && version.All(static c => char.IsAsciiDigit(c) || c is >= 'a' and <= 'f');
+
+    public static string ListUrl(string projectId, AppsListPanel panel = AppsListPanel.Apps)
+    {
+        var baseUrl = DashboardTabs.PageUrl(Tab, projectId);
+        return panel == AppsListPanel.Apps
+            ? baseUrl
+            : AppendQuery(baseUrl, PanelQuery, PanelKey(panel));
+    }
+
+    public static string ListFragmentUrl(string projectId, AppsListPanel panel = AppsListPanel.Apps)
+    {
+        var baseUrl = DashboardTabs.FragmentUrl(Tab, projectId);
+        return panel == AppsListPanel.Apps
+            ? baseUrl
+            : AppendQuery(baseUrl, PanelQuery, PanelKey(panel));
+    }
+
+    public static string AppUrl(
+        string projectId,
+        string app,
+        AppSection section = AppSection.Overview,
+        params ReadOnlySpan<(string Name, string? Value)> extra)
+    {
+        var url = new StringBuilder(DashboardTabs.PageUrl(Tab, projectId));
+        Append(url, AppQuery, app);
+        if (section != AppSection.Overview)
+        {
+            Append(url, SectionQuery, SectionKey(section));
+        }
+
+        foreach (var (name, value) in extra)
+        {
+            if (value is { Length: > 0 })
+            {
+                Append(url, name, value);
+            }
+        }
+
+        return url.ToString();
+    }
+
+    public static string FragmentUrl(
+        string projectId,
+        string? app,
+        AppSection section = AppSection.Overview,
+        AppsListPanel panel = AppsListPanel.Apps,
+        params ReadOnlySpan<(string Name, string? Value)> extra)
+    {
+        var url = new StringBuilder(DashboardTabs.FragmentUrl(Tab, projectId));
+        if (app is { Length: > 0 } && IsValidName(app))
+        {
+            Append(url, AppQuery, app);
+            if (section != AppSection.Overview)
+            {
+                Append(url, SectionQuery, SectionKey(section));
+            }
+        }
+        else if (panel != AppsListPanel.Apps)
+        {
+            Append(url, PanelQuery, PanelKey(panel));
+        }
+
+        foreach (var (name, value) in extra)
+        {
+            if (value is { Length: > 0 })
+            {
+                Append(url, name, value);
+            }
+        }
+
+        return url.ToString();
+    }
+
+    public static string ActionUrl(string projectId, string action) =>
+        DashboardTabs.ActionUrl(Tab, action, projectId);
+
+    private static string AppendQuery(string url, string name, string value)
+    {
+        var builder = new StringBuilder(url);
+        Append(builder, name, value);
+        return builder.ToString();
+    }
+
+    private static void Append(StringBuilder url, string name, string value) =>
+        url.Append(url.ToString().Contains('?', StringComparison.Ordinal) ? '&' : '?')
+            .Append(Uri.EscapeDataString(name))
+            .Append('=')
+            .Append(Uri.EscapeDataString(value));
+}
+
+public sealed record AppsTabModel(
+    string ProjectId,
+    IReadOnlyList<HostedReleaseAppInfo> Apps,
+    bool CanManage,
+    DateTimeOffset Now,
+    AppsListPanel Panel = AppsListPanel.Apps,
+    AppSectionRender? PanelRender = null,
+    DashboardError? Error = null,
+    bool HasPanelProvider = false,
+    AppsFleetViewData? Fleet = null)
+{
+    internal bool IsOwner { get; init; }
+
+    internal IReadOnlyList<AdminAppSuspension> Suspensions { get; init; } = [];
+
+    internal DashboardUser? Viewer { get; init; }
+
+    public const string Tab = AppsRoutes.Tab;
+
+    public string PageUrl => Fleet is { } fleet && Panel == AppsListPanel.Apps
+        ? AppsFleetRoutes.ListUrl(ProjectId, Panel, fleet.Range, fleet.Sort, fleet.Descending, fleet.Query)
+        : AppsRoutes.ListUrl(ProjectId, Panel);
+
+    public string RefreshUrl => Fleet is { } fleet && Panel == AppsListPanel.Apps
+        ? AppsFleetRoutes.FragmentUrl(ProjectId, Panel, fleet.Range, fleet.Sort, fleet.Descending, fleet.Query)
+        : AppsRoutes.ListFragmentUrl(ProjectId, Panel);
 
     public int TotalReleases => Apps.Sum(static app => app.Releases.Count);
 
-    public int ActiveDeployments => Apps.Count(static app => app.Version.Length > 0);
+    public int ActiveDeployments => Fleet is { } fleet
+        ? fleet.AllRows.Count(static row => !row.NeedsRedeploy && row.Version.Length > 0)
+        : Apps.Count(static app => !app.NeedsRedeploy && app.Version.Length > 0);
 
-    public DateTimeOffset? LatestUpdatedAt => Apps.Count > 0 ? Apps.Max(static app => app.UpdatedAt) : null;
+    public int LegacyCount => Fleet is { } fleet
+        ? fleet.AllRows.Count(static row => row.NeedsRedeploy)
+        : Apps.Count(static app => app.NeedsRedeploy);
 
-    public string DeleteSubmitExpression => ConsoleActions.Submit(DeleteUrl);
+    public DateTimeOffset? LatestUpdatedAt => Fleet is { AllRows.Count: > 0 } fleet
+        ? fleet.AllRows.Max(static row => row.LastDeploy)
+        : Apps.Count > 0 ? Apps.Max(static app => app.UpdatedAt) : null;
 
-    public static string LocalDevQuickstart =>
-        "ts new my-app\ncd my-app\nts dev";
-
-    public string CliQuickstart =>
-        $"ts new my-app\ncd my-app\nts deploy --project {ProjectId}";
-
-    public static string UploadId(string? app) => app is null ? "create-app" : "deploy-app-" + app;
-
-    public static string DeleteDialogId(string app) => "delete-app-" + app;
-
-    public static string DeployPanelId(string app) => "deploy-panel-" + app;
-
-    public static string SignalKey(string? app) => app is null ? "create" : "release_" + app.Replace('-', '_');
-
-    public static string ShortVersion(string version)
-    {
-        ArgumentNullException.ThrowIfNull(version);
-        return version[..Math.Min(version.Length, 12)];
-    }
-
-    public static AppRelease? ActiveRelease(HostedAppInfo app)
+    public static HostedReleaseInfo? ActiveRelease(HostedReleaseAppInfo app)
     {
         ArgumentNullException.ThrowIfNull(app);
         return app.Releases.FirstOrDefault(release => string.Equals(release.Version, app.Version, StringComparison.Ordinal));
     }
 
-    public static string DisplayHost(string address)
-    {
-        ArgumentNullException.ThrowIfNull(address);
-        if (!Uri.TryCreate(address, UriKind.Absolute, out var uri))
-        {
-            return address;
-        }
+    public static DocsCodeTab[] FirstAppTabs(string projectId) =>
+    [
+        new(
+            "Go",
+            "bash",
+            $"""
+            ts app new my-app --template go-web
+            cd my-app
+            ts app dev
+            TS_PROJECT_ID={projectId} ts app deploy
+            """),
+        new(
+            "TypeScript",
+            "bash",
+            $"""
+            ts app new my-app --template ts-web
+            cd my-app
+            ts app dev
+            TS_PROJECT_ID={projectId} ts app deploy
+            """),
+        new(
+            "Rust",
+            "bash",
+            $"""
+            ts app new my-app --template rust-api
+            cd my-app
+            ts app dev
+            TS_PROJECT_ID={projectId} ts app deploy
+            """),
+    ];
 
-        var authority = uri.IsDefaultPort ? uri.Host : string.Create(CultureInfo.InvariantCulture, $"{uri.Host}:{uri.Port}");
-        var path = uri.AbsolutePath.TrimEnd('/');
-        return path.Length > 0 ? $"{authority}{path}" : authority;
-    }
-
-    public string ConfirmRollback(HostedAppInfo app, AppRelease release)
-    {
-        ArgumentNullException.ThrowIfNull(app);
-        ArgumentNullException.ThrowIfNull(release);
-        var binding = release.Database is { } database
-            ? $"This release has {(database.ReadOnly ? "read-only" : "read and write")} access to {database.Name}."
-            : "This release has no project database access.";
-        return ConsoleActions.ConfirmSubmit(
-            RollbackUrl,
-            $"Version {ShortVersion(release.Version)} replaces version {ShortVersion(app.Version)} right away. {binding} The app keeps its data, and you can switch back from the release list.",
-            "Roll back this app?",
-            "Roll back",
-            danger: false,
-            target: app.Name,
-            targetKind: "App",
-            busyLabel: "Rolling back…");
-    }
+    public static DocsCodeTab[] LocalOnlyTabs() =>
+    [
+        new(
+            "Go",
+            "bash",
+            """
+            ts app new my-app --template go-web
+            cd my-app
+            ts app dev
+            """),
+        new(
+            "TypeScript",
+            "bash",
+            """
+            ts app new my-app --template ts-web
+            cd my-app
+            ts app dev
+            """),
+        new(
+            "Rust",
+            "bash",
+            """
+            ts app new my-app --template rust-api
+            cd my-app
+            ts app dev
+            """),
+    ];
 }

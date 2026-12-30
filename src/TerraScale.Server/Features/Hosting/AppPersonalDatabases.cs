@@ -37,7 +37,7 @@ internal sealed class AppPersonalDatabases(
 
     public async ValueTask<AppLocationResult> ResolveAsync(AppKey key, string userId, bool write, CancellationToken ct)
     {
-        if (PlatformIdentity.IsPlatformProject(key.ProjectId) || !AppFiles.IsId(userId))
+        if (PlatformIdentity.IsPlatformProject(key.ProjectId) || !AppUrlRules.IsId(userId))
         {
             return Unavailable;
         }

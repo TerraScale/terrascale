@@ -18,7 +18,7 @@ const places = [["gru-1", "gru"], ["fra-1", "fra"], ["sjc-1", "sjc"]] as const;
 const databases = ["qnear", "qaway"] as const;
 
 const queueRows = "SELECT name, version, attempts, visibility, enqueued, acknowledged, deleted, jobs, dead, leased FROM _ts_queues ORDER BY name;";
-const jobRows = "SELECT queue, id, body, created, due, COALESCE(lane,''), attempt, COALESCE(lease,''), dead, COALESCE(last_error,''), COALESCE(dead_reason,'') FROM _ts_jobs ORDER BY queue, seq;";
+const jobRows = "SELECT queue, id, body, created, due, COALESCE(lane,''), attempt, COALESCE(lease,''), dead, COALESCE(last_error,''), COALESCE(dead_reason,''), tenant, COALESCE(attempt_limit,'') FROM _ts_jobs ORDER BY queue, seq;";
 const keyRows = "SELECT queue, token, id, expires FROM _ts_job_keys ORDER BY queue, token;";
 const documentRows = "SELECT id FROM col_o ORDER BY id;";
 
@@ -153,6 +153,7 @@ async function runQueueCatchUp(root: string, ports: readonly number[], nodes: Cl
       await write(owner, database, "before");
       await post(owner, database, "/queues/q/send", { body: { n: "before-0" } });
       await post(owner, database, "/queues/q/send", { body: { n: "before-1" }, group: "g", deduplicationId: "before" });
+      await post(owner, database, "/queues/q/send", { body: { n: "labeled" }, tenant: "tenant-1", delayMs: 3_600_000 });
       await post(owner, database, "/queues/gone/send", { body: { n: "gone" } });
       const direct = await at(owner).get(`/databases/${database}/queues/q`, { token, headers: { "x-terrascale-queue-hop": "1" } });
       expectStatus(direct, 200, `${node(owner).spec.name} serves the queue of ${database}`);
@@ -190,6 +191,7 @@ async function runQueueCatchUp(root: string, ports: readonly number[], nodes: Cl
     await forgotten(databases[0]);
     await start(1);
     await same("all servers equal after the absence");
+    equal(rows(1, databases[0], "SELECT json_extract(body, '$.n') FROM _ts_jobs WHERE tenant = 'tenant-1';"), "labeled", "a copied queue keeps the tenant of its messages");
     for (const database of databases) {
       const documents = rows(1, database, documentRows).split("\n");
       for (const id of ["before", "own", "away-0", "later-0", "later-11"]) {

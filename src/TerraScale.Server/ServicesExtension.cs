@@ -106,7 +106,7 @@ public static partial class ServicesExtension
             }
 
             builder.Services.Configure<FormOptions>(options => options.MultipartBodyLengthLimit =
-                Math.Max(Hosting.HostingLimits.MaxComponentBytes, RequestBodyLimits.UploadBytes(security.MaxObjectBytes)));
+                Math.Max(Hosting.AppPlatformLimits.MaxAssetBundleBytes, RequestBodyLimits.UploadBytes(security.MaxObjectBytes)));
             builder.Services.Configure<HostOptions>(options => options.ShutdownTimeout = TimeSpan.FromSeconds(25));
             return builder;
         }
@@ -583,6 +583,7 @@ public static partial class ServicesExtension
             app.UseTerraScaleRequestIdentity(() => FastRequestId.NewString(timeProvider.GetUtcNow().ToUnixTimeMilliseconds()), null);
             app.UseMiddleware<CrashBarrier>();
             app.UseMiddleware<ShutdownDrainMiddleware>();
+            app.UseWebSockets();
             app.UseHostedApps();
             app.UseMiddleware<HttpHardeningMiddleware>();
             app.UseMiddleware<StaticAssetVersionMiddleware>();

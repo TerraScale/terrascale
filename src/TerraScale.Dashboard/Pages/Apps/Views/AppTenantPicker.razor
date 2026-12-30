@@ -1,0 +1,31 @@
+@using TerraScale.Dashboard.Pages.Apps.Models
+
+@if (Filter is { AllowId: true } directory)
+{
+    <input type="text" name="tenantId" list="app-tenant-options" class="ts-input input ts-obs-select" aria-label="Filter by tenant ID" placeholder="All tenants" maxlength="128" value="@directory.Id" />
+    <datalist id="app-tenant-options">
+        @foreach (var tenant in directory.Items)
+        {
+            <option value="@tenant.Id">@tenant.DisplayName</option>
+        }
+    </datalist>
+}
+else if (Filter is { } filter)
+{
+    <select name="tenantId" class="ts-input input ts-obs-select" aria-label="Filter by tenant">
+        <option value="" selected="@(filter.Id is null)">All tenants</option>
+        @foreach (var tenant in filter.Items)
+        {
+            <option value="@tenant.Id" selected="@(filter.Id == tenant.Id)">@(string.IsNullOrWhiteSpace(tenant.DisplayName) ? tenant.Id : tenant.DisplayName)</option>
+        }
+        @if (filter.Id is { } id && filter.Items.All(item => item.Id != id))
+        {
+            <option value="@id" selected>@id</option>
+        }
+    </select>
+}
+
+@code {
+    [Parameter]
+    public AppTenantFilter? Filter { get; set; }
+}

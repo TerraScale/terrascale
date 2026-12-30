@@ -1,0 +1,46 @@
+namespace terrascale
+
+@derive(std.Json)
+pub struct AppCallCallRequest {
+    pub op: str = "call"
+    pub app: str
+    @std.Json(rename: "export") pub export_: str
+    @std.Json(omit_empty: true) pub payload: Option<std.json.Value> = .None
+}
+
+@derive(std.Json)
+pub struct AppCallCallResult {
+    pub result: std.json.Value
+}
+
+pub fn app_call_call(request:AppCallCallRequest, body:[u8]) -> Binary<AppCallCallResult> needs { Host } fails { Error } {
+    call_bytes<AppCallCallRequest,AppCallCallResult>("ts_app_call",request,body)?
+}
+
+@derive(std.Json)
+pub struct AppCallRegistryRequest {
+    pub op: str = "registry"
+}
+
+@derive(std.Json)
+pub struct AppCallRegistryResultAppsItem {
+    pub app: str
+    pub mount: str
+    pub version: str
+    pub menu: Vec<std.json.Value>
+    pub permissions: Vec<std.json.Value>
+    pub tools: Vec<std.json.Value>
+    pub untrusted: bool
+}
+
+@derive(std.Json)
+pub struct AppCallRegistryResult {
+    pub apps: Vec<AppCallRegistryResultAppsItem>
+    pub untrusted: bool
+    @std.Json(rename: "permissionsNote") pub permissions_note: str
+    @std.Json(rename: "trustNote") pub trust_note: str
+}
+
+pub fn app_call_registry(request:AppCallRegistryRequest) -> AppCallRegistryResult needs { Host } fails { Error } {
+    call<AppCallRegistryRequest,AppCallRegistryResult>("ts_app_call",request)?
+}

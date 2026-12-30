@@ -30,13 +30,15 @@ public sealed partial class DocumentEngine
     private const string TakeQueueSql = """
         DELETE FROM main._ts_jobs WHERE queue = @queue;
         DELETE FROM main._ts_job_keys WHERE queue = @queue;
-        INSERT INTO main._ts_jobs (queue, id, body, created, due, lane, attempt, lease, dead, last_error, dead_reason)
-        SELECT queue, id, body, created, due, lane, attempt, lease, dead, last_error, dead_reason FROM copy._ts_jobs WHERE queue = @queue ORDER BY seq;
+        INSERT INTO main._ts_jobs (queue, id, body, created, due, lane, attempt, lease, dead, last_error, dead_reason, tenant, attempt_limit, traceparent, guest_key)
+        SELECT queue, id, body, created, due, lane, attempt, lease, dead, last_error, dead_reason, tenant, attempt_limit, traceparent, guest_key FROM copy._ts_jobs WHERE queue = @queue ORDER BY seq;
         INSERT INTO main._ts_job_keys (queue, token, id, expires)
         SELECT queue, token, id, expires FROM copy._ts_job_keys WHERE queue = @queue;
         INSERT OR REPLACE INTO main._ts_queues (name, version, attempts, visibility, enqueued, acknowledged, deleted, jobs, dead, leased)
         SELECT name, version, attempts, visibility, enqueued, acknowledged, deleted, jobs, dead, leased FROM copy._ts_queues WHERE name = @queue;
         """;
+
+    private const string TakenLabelSql = "SELECT 1 FROM main._ts_jobs WHERE queue = @queue AND tenant <> '' LIMIT 1;";
 
     private readonly record struct NewerQueue(string Name, bool Unseen);
 
@@ -208,6 +210,17 @@ public sealed partial class DocumentEngine
             if (MapReplicationWriteFailure(await SqliteAdapter.ExecuteAsync(conn, tx, TakeQueueSql, [("@queue", newer[i].Name)], cancellationToken).ConfigureAwait(false)) is { } failure)
             {
                 return failure;
+            }
+
+            var labeled = await SqliteAdapter.QueryAsync(conn, tx, TakenLabelSql, [("@queue", newer[i].Name)], static reader => reader.GetInt64(0), cancellationToken).ConfigureAwait(false);
+            if (labeled is not IReadOnlyList<long> labels)
+            {
+                return QueryFailure(labeled);
+            }
+
+            if (labels.Count > 0 && MapReplicationWriteFailure(await SqliteAdapter.ExecuteAsync(conn, tx, QueueStore.LabelIndexes, [], cancellationToken).ConfigureAwait(false)) is { } unindexed)
+            {
+                return unindexed;
             }
         }
 

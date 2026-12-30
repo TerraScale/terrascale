@@ -1,0 +1,182 @@
+<section class="stack" id="project-issues-section" aria-label="New issues across all apps">
+    <div class="ts-obs-toolbar">
+        <div class="ts-obs-filters">
+            <RangeSegmentedControl AriaLabel="Issue state">
+                @foreach (var status in AppIssuesRoutes.Statuses)
+                {
+                    var active = string.Equals(status, Model.Status, StringComparison.Ordinal);
+                    <a class="@(active ? "ts-segmented-item is-active" : "ts-segmented-item")"
+                       aria-current="@(active ? "page" : null)"
+                       href="@Model.FilterUrl(status: status)"
+                       data-on:click="@DashboardNav.Page">@AppIssuesRoutes.StatusLabel(status)</a>
+                }
+            </RangeSegmentedControl>
+        </div>
+
+        <div class="ts-obs-filters">
+            <RangeSegmentedControl AriaLabel="Time range">
+                @foreach (var range in AppIssuesRoutes.Ranges)
+                {
+                    var active = string.Equals(range, Model.Range, StringComparison.Ordinal);
+                    <a class="@(active ? "ts-segmented-item is-active" : "ts-segmented-item")"
+                       aria-current="@(active ? "page" : null)"
+                       href="@Model.FilterUrl(range: range)"
+                       data-on:click="@DashboardNav.Page">@range</a>
+                }
+            </RangeSegmentedControl>
+            <a class="ts-btn ts-btn-secondary ts-btn-sm btn btn-secondary btn-sm" href="@Model.RetryUrl" data-on:click="@DashboardNav.Page">
+                @UiIcons.Svg("RefreshCw", 14) <span>Refresh</span>
+            </a>
+        </div>
+    </div>
+
+    <form method="get" action="/app/apps" class="ts-obs-search-form" role="search" aria-label="Filter project issues">
+        <input type="hidden" name="projectId" value="@Model.ProjectId" />
+        <input type="hidden" name="panel" value="@AppIssuesRoutes.SectionKey" />
+        <input type="hidden" name="status" value="@Model.Status" />
+        <input type="hidden" name="range" value="@Model.Range" />
+        <input type="search"
+               name="q"
+               value="@Model.Query"
+               class="ts-input input ts-obs-search-input"
+               placeholder="Search new issues across all apps"
+               aria-label="Search issues" />
+        <select name="filterApp" class="ts-input input ts-obs-select mono" aria-label="Filter by app">
+            <option value="" selected="@(Model.AppFilter is null)">All apps</option>
+            @foreach (var appName in Model.AppNames)
+            {
+                <option value="@appName" selected="@(string.Equals(appName, Model.AppFilter, StringComparison.Ordinal))">@appName</option>
+            }
+        </select>
+        <button type="submit" class="ts-btn ts-btn-secondary ts-btn-sm btn btn-secondary btn-sm">Apply</button>
+        @if (Model.AppFilter is not null || Model.Query is not null)
+        {
+            <a class="ts-btn ts-btn-ghost ts-btn-sm btn btn-ghost btn-sm"
+               href="@Model.FilterUrl(clearApp: true, clearQuery: true)"
+               data-on:click="@DashboardNav.Page">Clear</a>
+        }
+    </form>
+
+    @if (Model.Error is { } error)
+    {
+        <ErrorBanner Error="@error" RetryUrl="@Model.RetryUrl" />
+    }
+    else
+    {
+        @if (Model.PartialFailures.Count > 0)
+        {
+            <ErrorBanner Tone="@DashboardTones.Warn"
+                         Id="project-issues-partial-warning"
+                         Title="Partial data — some apps could not be loaded">
+                <ul class="stack-xs" style="margin: 4px 0 0; padding-left: 18px">
+                    @foreach (var failed in Model.PartialFailures)
+                    {
+                        <li><span class="mono">@failed.AppName</span> — @failed.Error.Message</li>
+                    }
+                </ul>
+            </ErrorBanner>
+        }
+
+        <MetricSummaryBar Id="project-issues-kpis" AriaLabel="Project issue counts">
+            <div class="ts-metric-item">
+                <span class="stat-label ts-stat-label">Open</span>
+                <strong class="stat-value ts-stat-value tabular-nums">@DashboardFormat.Count(Model.OpenTotal)</strong>
+                <span class="stat-sub ts-stat-sub">Across @Model.AppNames.Count @(Model.AppNames.Count == 1 ? "app" : "apps")</span>
+            </div>
+            <div class="ts-metric-item">
+                <span class="stat-label ts-stat-label">Resolved</span>
+                <strong class="stat-value ts-stat-value tabular-nums">@DashboardFormat.Count(Model.ResolvedTotal)</strong>
+                <span class="stat-sub ts-stat-sub">In selected apps</span>
+            </div>
+            <div class="ts-metric-item">
+                <span class="stat-label ts-stat-label">Ignored</span>
+                <strong class="stat-value ts-stat-value tabular-nums">@DashboardFormat.Count(Model.IgnoredTotal)</strong>
+                <span class="stat-sub ts-stat-sub">Silenced rules</span>
+            </div>
+        </MetricSummaryBar>
+
+        @if (Model.DistinctPrecision is { Length: > 0 })
+        {
+            <p class="muted ts-obs-sr-text" style="margin: 0">@AppIssuesRoutes.DistinctEstimateNote</p>
+        }
+
+        @if (Model.Items.Count == 0)
+        {
+            <EmptyState Icon="CircleCheck"
+                        Flush="true"
+                        Title="No new issues across your apps"
+                        Message="@(Model.AppNames.Count == 0 ? "Deploy an app first. Issues captured across all apps in this project appear here." : "Try widening the time range or switching the state filter to All states.")" />
+        }
+        else
+        {
+            <div class="table-wrap ts-table-wrap ts-table-wrap-flush ts-table-cards" role="region" tabindex="0" aria-label="New issues across all apps">
+                <table class="table ts-table ts-table-compact">
+                    <caption class="sr-only">New issues across all apps in this project, newest first</caption>
+                    <thead>
+                        <tr>
+                            <th scope="col">App</th>
+                            <th scope="col">Issue</th>
+                            <th scope="col">State</th>
+                            <th scope="col">Trend</th>
+                            <th scope="col" class="ts-grid-cell-num">Events</th>
+                            <th scope="col" class="ts-grid-cell-num">Users</th>
+                            <th scope="col">First seen</th>
+                            <th scope="col">Last seen</th>
+                        </tr>
+                    </thead>
+                    <tbody>
+                        @foreach (var row in Model.Items)
+                        {
+                            var issue = row.Issue;
+                            var isWarn = string.Equals(issue.Level, "warn", StringComparison.OrdinalIgnoreCase)
+                                || string.Equals(issue.Level, "warning", StringComparison.OrdinalIgnoreCase);
+                            <tr>
+                                <td class="ts-nowrap" data-label="App">
+                                    <a class="mono" href="@Model.AppIssuesUrl(row.AppName)" data-on:click="@DashboardNav.Page">@row.AppName</a>
+                                </td>
+                                <td data-label="Issue">
+                                    <div class="ts-obs-issue-cell">
+                                        <a class="ts-obs-issue-title" href="@Model.IssueUrl(row.AppName, issue.IssueId)" data-on:click="@DashboardNav.Page">
+                                            <span class="@(isWarn ? "ts-obs-issue-type is-warn" : "ts-obs-issue-type")">@issue.Type</span>
+                                            <span>@issue.Title</span>
+                                        </a>
+                                        <div class="ts-obs-issue-meta">
+                                            @if (issue.Culprit is { Length: > 0 } culprit)
+                                            {
+                                                <span class="mono">@culprit</span>
+                                            }
+                                            <Badge Tone="@AppIssuesRoutes.LevelTone(issue.Level)" Text="@AppIssuesRoutes.LevelLabel(issue.Level)" />
+                                            @if (issue.RegressionCount > 0)
+                                            {
+                                                <Badge Tone="@DashboardTones.Warn" Text="@($"Regression ({issue.RegressionCount})")" />
+                                            }
+                                        </div>
+                                    </div>
+                                </td>
+                                <td class="ts-nowrap" data-label="State">
+                                    <StatusPill Label="@AppIssuesRoutes.StatusLabel(issue.Status)" Tone="@AppIssuesRoutes.StatusTone(issue.Status)" />
+                                </td>
+                                <td class="ts-nowrap" data-label="Trend">
+                                    <AppIssuesSparkline Points="@issue.Trend" Level="@issue.Level" />
+                                </td>
+                                <td class="ts-grid-cell-num mono tabular-nums ts-nowrap" data-label="Events">@DashboardFormat.Count(issue.Count)</td>
+                                <td class="ts-grid-cell-num mono tabular-nums ts-nowrap" data-label="Users">@DashboardFormat.Count(issue.AffectedUsers)</td>
+                                <td class="mono tabular-nums ts-nowrap" data-label="First seen">
+                                    <time datetime="@issue.FirstSeen.ToString("O")" title="@AppIssuesRoutes.ExactTime(issue.FirstSeen)">@AppFormat.RelativeTime(issue.FirstSeen, Model.Now)</time>
+                                </td>
+                                <td class="mono tabular-nums ts-nowrap" data-label="Last seen">
+                                    <time datetime="@issue.LastSeen.ToString("O")" title="@AppIssuesRoutes.ExactTime(issue.LastSeen)">@AppFormat.RelativeTime(issue.LastSeen, Model.Now)</time>
+                                </td>
+                            </tr>
+                        }
+                    </tbody>
+                </table>
+            </div>
+        }
+    }
+</section>
+
+@code {
+    [Parameter, EditorRequired]
+    public ProjectIssuesModel Model { get; set; } = default!;
+}

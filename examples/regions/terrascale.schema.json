@@ -1,0 +1,11 @@
+{
+  "name": "regions",
+  "version": 1,
+  "collections": [
+    {
+      "name": "archives",
+      "mode": "Hybrid",
+      "fields": [{"name": "text", "type": "Text", "searchable": true}]
+    }
+  ]
+}

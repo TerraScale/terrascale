@@ -17,7 +17,7 @@ internal static class AppSignInViewModel
 
         var apps = await sdk.Apps.ListAsync(projectId, cancellationToken) switch
         {
-            HostedAppList list => new AppsLoad(list.Items, null),
+            HostedReleaseAppList list => new AppsLoad(list.Items, null),
             ApiFailure failure => new AppsLoad([], DashboardErrorMapper.Map(failure)),
         };
         if (apps.Error is not null)
@@ -151,7 +151,7 @@ internal static class AppSignInViewModel
         };
     }
 
-    private static async Task<AppSignInApp> AppAsync(TerraScaleClient sdk, string projectId, HostedAppInfo app, CancellationToken cancellationToken) =>
+    private static async Task<AppSignInApp> AppAsync(TerraScaleClient sdk, string projectId, HostedReleaseAppInfo app, CancellationToken cancellationToken) =>
         await sdk.AppAuth(projectId, app.Name).ListClientsAsync(cancellationToken) switch
         {
             IReadOnlyList<AppAuthClientInfo> clients => new AppSignInApp(app, [.. clients.OrderByDescending(static client => client.CreatedAt)], null),
@@ -187,5 +187,5 @@ internal static class AppSignInViewModel
                 new SecretDetail("Issuer", credentials.Client.Issuer),
             ]);
 
-    private sealed record AppsLoad(IReadOnlyList<HostedAppInfo> Items, DashboardError? Error);
+    private sealed record AppsLoad(IReadOnlyList<HostedReleaseAppInfo> Items, DashboardError? Error);
 }

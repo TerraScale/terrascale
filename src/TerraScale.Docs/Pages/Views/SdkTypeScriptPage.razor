@@ -34,7 +34,7 @@
     <tr><td><code>terrascale/signals</code></td><td>Dependency-free reactive signals library turning Live handles into signals</td></tr>
     <tr><td><code>terrascale/react</code></td><td><code>TerraScaleProvider</code> and <a href="#react-and-nextjs">React hooks</a> (<code>useWatch</code>, <code>usePaginatedQuery</code>, <code>useLiveQuery</code>, <code>useLiveDoc</code>, <code>useLiveAggregate</code>, <code>useLiveSearch</code>, <code>useMutation</code>, <code>useQuery</code>, <code>useLive</code>, <code>useSignal</code>); requires React <span class="tabular-nums">18</span>+ only when imported</td></tr>
     <tr><td><code>terrascale/queues</code></td><td>Document-backed transactional queues (<code>createQueueClient</code>, <code>QueueHandle</code>)</td></tr>
-    <tr><td><code>terrascale/jobs</code></td><td>Scheduled jobs for a <DocsLink Href="/docs/apps#scheduled-jobs">worker on your backend</DocsLink> (source build)</td></tr>
+    <tr><td><code>terrascale/jobs</code></td><td>Scheduled jobs for a <DocsLink Href="/docs/apps-services#jobs">worker on your backend</DocsLink> (source build)</td></tr>
 </ApiParameterTable>
 <div class="ts-callout ts-callout-info" role="note">
     <div><strong>Next.js Server and Client boundaries:</strong> <code>terrascale</code> and <code>terrascale/signals</code> carry no <code>'use client'</code> directive and run in Server Components, Route Handlers, Server Actions, middleware and Edge runtimes. Only <code>terrascale/react</code> starts with <code>'use client'</code> — import it from client components only.</div>
@@ -194,7 +194,7 @@
 <p><code>getSchemaTemplate(template, version)</code> returns <code>SdkResult&lt;SchemaTemplateInfo&gt;</code> and <code>listSchemaTemplates({ limit, cursor })</code> pages through every published version.</p>
 
 <DocsHeadingAnchor Level="3" Id="tenant-types" Text="Tenant types" />
-<p>Tenancy is opt-in. Until <code>updateSettings</code> enables a type, <code>settings()</code> returns no types and tenants of that type fail with <code>validation_error</code>. Use the built-in keys <code>person</code> and <code>organization</code> or your own, with typed fields and default databases that are reserved whenever a tenant is ensured. Pinned templates must already exist. <code>personalDatabases: true</code> requires a <code>person</code> type and gives each person a <code>main</code> database unless you list others.</p>
+<p>Tenancy is opt-in. If <code>settings()</code> returns no types, creating a tenant fails with <code>tenancy_disabled</code>. Enable a type with <code>updateSettings</code> first. Use the built-in keys <code>person</code> and <code>organization</code> or your own, with typed fields and default databases that are reserved whenever a tenant is ensured. Pinned templates must already exist. <code>personalDatabases: true</code> requires a <code>person</code> type and gives each person a <code>main</code> database unless you list others.</p>
 <CodeSnippet Language="TypeScript" Title="Enable an organization tenant type" Code="@SdkTypeScriptSnippets.TenancyTypes" Id="sdk-typescript-code-tenancy-types" />
 
 <DocsHeadingAnchor Level="3" Id="provision-tenant-databases" Text="Provision tenant databases" />
@@ -518,13 +518,13 @@
 <CodeSnippet Language="TSX" Title="Cursor-paginated one-shot query" Code="@SdkTypeScriptSnippets.ReactUseQuery" Id="sdk-typescript-code-react-use-query" />
 
 <DocsHeadingAnchor Level="2" Id="queues" Text="Consume hosted app queues" />
-<p>Use the repository version of the SDK for this example. A worker can consume the same <code>queue_messages</code> records as a <DocsLink Href="/docs/apps#queues">hosted C# app</DocsLink>. Run <code>await queues.ensure()</code> during setup and check the result before starting workers. It prepares the collection and scan index.</p>
+<p>Use the repository version of the SDK for this example. A worker can consume the same <code>queue_messages</code> records as a <DocsLink Href="/docs/apps-services#queues">hosted app</DocsLink>. Run <code>await queues.ensure()</code> during setup and check the result before starting workers. It prepares the collection and scan index.</p>
 <p>Use the same tenant and queue name as the producer. Delivery is at least once, even within one region: two workers that reach different servers can lease the same message. Make <code>save</code> idempotent by message ID. See <DocsLink Href="/docs/consistency">Concurrent writes</DocsLink>. If saving fails, the message can be leased again after the timeout. The separate <code>jobs</code> API uses its own storage format. If the acknowledgement returns <code>lease_lost</code>, stop using that lease.</p>
 <CodeSnippet Language="TypeScript" Title="Process one order" Code="@SdkTypeScriptSnippets.ConsumeQueue" Id="sdk-typescript-consume-queue" />
 
 <DocsHeadingAnchor Level="2" Id="realtime" Text="Realtime" />
 <p>The SDK source includes <DocsLink Href="/docs/queues">queues</DocsLink>. For release 0.1.0 use the HTTP examples in that guide.</p>
-<p><code>db.queue(name)</code> sends work to the same native queue as the HTTP API and hosted workers. <code>createJobQueue</code> from <code>@@terrascale/sdk/jobs</code> stores jobs separately for a <DocsLink Href="/docs/apps#scheduled-jobs">backend worker</DocsLink>.</p>
+<p><code>db.queue(name)</code> sends work to the same native queue as the HTTP API and hosted workers. <code>createJobQueue</code> from <code>@@terrascale/sdk/jobs</code> stores jobs separately for a <DocsLink Href="/docs/apps-services#jobs">backend worker</DocsLink>.</p>
 <CodeSnippet Language="TypeScript" Title="Queue a job" Code="@MessagingSnippets.TypeScript" Id="sdk-typescript-messaging" />
 <p>For raw insert, update and delete feeds, <code>subscribe()</code> opens a <DocsLink Href="/docs/realtime#raw-change-streams">raw change stream</DocsLink> at three scopes with automatic <code>Last-Event-ID</code> resume:</p>
 <ApiParameterTable Caption="Change stream scopes" Headers="@StreamScopeHeaders">

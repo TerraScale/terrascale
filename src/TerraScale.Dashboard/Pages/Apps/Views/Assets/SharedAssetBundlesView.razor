@@ -1,0 +1,195 @@
+<section class="stack" id="shared-bundles-section" aria-labelledby="shared-bundles-title">
+    <header class="ts-flat-head" style="flex-wrap: wrap; gap: 10px">
+        <div class="ts-row" style="gap: 10px">
+            <span class="muted" aria-hidden="true">@UiIcons.Svg("Layers", 16)</span>
+            <h2 class="ts-flat-title" id="shared-bundles-title">Shared asset bundles</h2>
+            <Badge Tone="@DashboardTones.Muted" Mono="true" Text="@($"{DashboardFormat.Count(Model.Bundles.Count)} {(Model.Bundles.Count == 1 ? "bundle" : "bundles")}")" />
+        </div>
+        <a class="ts-btn ts-btn-secondary ts-btn-sm btn btn-secondary btn-sm" href="@Model.BundleUrl(Model.SelectedBundleName, Model.SelectedVersion)" data-on:click="@DashboardNav.Page">
+            @UiIcons.Svg("RefreshCw", 14) <span>Refresh</span>
+        </a>
+    </header>
+
+    @if (!Model.CanManage)
+    {
+        <AdminRoleNotice What="Rolling back shared asset bundles" />
+    }
+
+    @if (Model.Error is { } error)
+    {
+        <ErrorBanner Error="@error" RetryUrl="@Model.BundleUrl(Model.SelectedBundleName)" />
+    }
+    else if (Model.Bundles.Count == 0)
+    {
+        <EmptyState Icon="Layers"
+                    Flush="true"
+                    Title="No shared asset bundles yet"
+                    Message="Deploy shared stylesheets, fonts, or scripts once at the project level, then mount them in any app manifest with sharedAssets." />
+    }
+    else
+    {
+        <DataTable TItem="SharedAssetBundleInfo"
+                   Items="@Model.Bundles"
+                   Caption="Shared asset bundles in this project"
+                   Compact="true"
+                   Flush="true"
+                   Phone="TablePhoneLayout.Scroll"
+                   EmptyTitle="No shared bundles"
+                   EmptyMessage="Deploy a shared asset bundle to share static files across apps.">
+            <Header>
+                <th scope="col">Bundle</th>
+                <th scope="col">Active version</th>
+                <th scope="col">Mounted by</th>
+                <th scope="col" class="ts-grid-cell-num">Versions</th>
+                <th scope="col">Updated</th>
+            </Header>
+            <Row Context="bundle">
+                @{ var active = Model.SelectedBundle?.Name == bundle.Name; }
+                <tr class="@(active ? "selectable active" : null)">
+                    <td>
+                        <a class="mono" href="@Model.BundleUrl(bundle.Name)" aria-current="@(active ? "page" : null)" data-on:click="@DashboardNav.Page">@bundle.Name</a>
+                    </td>
+                    <td><CopyPill Value="@bundle.Version" Display="@bundle.ShortVersion" Label="bundle version" /></td>
+                    <td>
+                        @if (bundle.MountedBy.Count == 0)
+                        {
+                            <span class="muted">Not mounted</span>
+                        }
+                        else
+                        {
+                            <div class="ts-row" style="gap: 6px; flex-wrap: wrap">
+                                @foreach (var appName in bundle.MountedBy)
+                                {
+                                    <a class="badge badge-muted mono" href="@AppsRoutes.AppUrl(Model.ProjectId, appName, AppSection.Assets)" data-on:click="@DashboardNav.Page">@appName</a>
+                                }
+                            </div>
+                        }
+                    </td>
+                    <td class="ts-grid-cell-num mono tabular-nums">@DashboardFormat.Count(bundle.Versions.Count)</td>
+                    <td class="muted ts-nowrap">
+                        <time datetime="@bundle.UpdatedAt.ToString("O")" title="@AppDisplayFormat.Exact(bundle.UpdatedAt)">@AppDisplayFormat.Relative(bundle.UpdatedAt, Model.Now)</time>
+                    </td>
+                </tr>
+            </Row>
+        </DataTable>
+
+        @if (Model.SelectedBundle is { } selected)
+        {
+            <section class="ts-flat-section stack" id="@($"bundle-detail-{selected.Name}")" aria-labelledby="@($"bundle-detail-title-{selected.Name}")">
+                <header class="ts-flat-head" style="flex-wrap: wrap; gap: 10px">
+                    <div class="ts-row" style="gap: 10px">
+                        <h3 class="ts-flat-title mono" id="@($"bundle-detail-title-{selected.Name}")">@selected.Name</h3>
+                        <StatusPill Label="Active" Tone="@DashboardTones.Ok" />
+                        <CopyPill Value="@selected.Version" Display="@selected.ShortVersion" Label="active version" />
+                    </div>
+                    <span class="muted">Up to 10 recent versions remain reachable at immutable paths.</span>
+                </header>
+
+                <div>
+                    <h4 class="stat-label" style="margin: 0 0 8px">Version history</h4>
+                    <DataTable TItem="SharedAssetBundleVersion"
+                               Items="@selected.Versions"
+                               Caption="@($"Version history for {selected.Name}")"
+                               Compact="true"
+                               Flush="true"
+                               Phone="TablePhoneLayout.Scroll"
+                               EmptyTitle="No versions recorded"
+                               EmptyMessage="Deploy a version to populate this bundle.">
+                        <Header>
+                            <th scope="col">Version</th>
+                            <th scope="col">Created</th>
+                            <th scope="col" class="ts-grid-cell-num">Files</th>
+                            <th scope="col" class="ts-grid-cell-num">Size</th>
+                            <th scope="col">State</th>
+                        </Header>
+                        <Row Context="ver">
+                            @{ var isActive = string.Equals(ver.Version, selected.Version, StringComparison.Ordinal); }
+                            <tr class="@(isActive ? "selectable active" : null)">
+                                <td>
+                                    <a class="mono" href="@Model.BundleUrl(selected.Name, ver.Version)" data-on:click="@DashboardNav.Page">@ver.ShortVersion</a>
+                                </td>
+                                <td class="muted ts-nowrap">
+                                    <time datetime="@ver.CreatedAt.ToString("O")" title="@AppDisplayFormat.Exact(ver.CreatedAt)">@AppDisplayFormat.Relative(ver.CreatedAt, Model.Now)</time>
+                                </td>
+                                <td class="ts-grid-cell-num mono tabular-nums">@DashboardFormat.Count(ver.AssetCount)</td>
+                                <td class="ts-grid-cell-num mono tabular-nums" title="@($"{DashboardFormat.Count(ver.AssetBytes)} bytes")">@DashboardFormat.Bytes(ver.AssetBytes)</td>
+                                <td class="ts-nowrap">
+                                    @if (isActive)
+                                    {
+                                        <StatusPill Label="Active" Tone="@DashboardTones.Ok" />
+                                    }
+                                    else if (Model.CanManage)
+                                    {
+                                        var busy = DashboardBusy.Signal(AppsRoutes.Tab, Model.ProjectId, "bundle", selected.Name, ver.ShortVersion);
+                                        <form method="post"
+                                              action="@Model.RollbackUrl"
+                                              data-indicator="@busy"
+                                              data-on:submit__prevent="@Model.ConfirmRollback(selected, ver)">
+                                            <input type="hidden" name="panel" value="bundles" />
+                                            <input type="hidden" name="bundle" value="@selected.Name" />
+                                            <input type="hidden" name="version" value="@ver.Version" />
+                                            <input type="hidden" name="expectedVersion" value="@selected.Version" />
+                                            <SubmitButton Busy="@busy" Class="ts-btn ts-btn-secondary ts-btn-sm btn btn-secondary btn-sm" AriaLabel="@($"Roll back bundle {selected.Name} to {ver.ShortVersion}")">Roll back</SubmitButton>
+                                        </form>
+                                    }
+                                    else
+                                    {
+                                        <StatusPill Label="Previous" Tone="@DashboardTones.Muted" ShowDot="false" />
+                                    }
+                                </td>
+                            </tr>
+                        </Row>
+                    </DataTable>
+                </div>
+
+                <div>
+                    <h4 class="stat-label" style="margin: 0 0 8px">
+                        Files in @(Model.SelectedAssets?.ShortVersion ?? selected.ShortVersion)
+                    </h4>
+                    @if (Model.AssetsError is { } assetsError)
+                    {
+                        <ErrorBanner Error="@assetsError" RetryUrl="@Model.BundleUrl(selected.Name, Model.SelectedVersion)" />
+                    }
+                    else if (Model.SelectedAssets is { } assets)
+                    {
+                        <DataTable TItem="AppAssetEntry"
+                                   Items="@assets.Items"
+                                   Caption="@($"Files in {selected.Name}")"
+                                   Compact="true"
+                                   Flush="true"
+                                   Phone="TablePhoneLayout.Scroll"
+                                   EmptyTitle="No files in this version"
+                                   EmptyMessage="This bundle version does not contain any files.">
+                            <Header>
+                                <th scope="col">Path</th>
+                                <th scope="col">Type</th>
+                                <th scope="col" class="ts-grid-cell-num">Size</th>
+                                <th scope="col">Digest</th>
+                            </Header>
+                            <Row Context="file">
+                                <tr>
+                                    <td class="mono">@file.Path</td>
+                                    <td class="mono muted">@file.ContentType</td>
+                                    <td class="ts-grid-cell-num mono tabular-nums" title="@($"{DashboardFormat.Count(file.Bytes)} bytes")">@DashboardFormat.Bytes(file.Bytes)</td>
+                                    <td><CopyPill Value="@file.Sha256" Display="@AppDisplayFormat.ShortVersion(file.Sha256)" Label="file digest" /></td>
+                                </tr>
+                            </Row>
+                        </DataTable>
+                        @if (assets.NextCursor is { Length: > 0 } next)
+                        {
+                            <PaginationBar Summary="@($"Showing {DashboardFormat.Count(assets.Items.Count)} of {DashboardFormat.Count(assets.Total)}")"
+                                           NextHref="@Model.BundleUrl(selected.Name, Model.SelectedVersion, next)"
+                                           NextLabel="Next page"
+                                           NextOnClick="@DashboardNav.Page" />
+                        }
+                    }
+                </div>
+            </section>
+        }
+    }
+</section>
+
+@code {
+    [Parameter, EditorRequired]
+    public SharedAssetBundlesModel Model { get; set; } = default!;
+}

@@ -1,0 +1,113 @@
+<h1>Deploy &amp; operate apps</h1>
+<p>Upload content-addressed releases, serve static assets, map custom and wildcard domains, isolate tenants, roll back safely, inspect execution logs and automate CI deploys. This guide also covers container releases, app sign-in over OpenID Connect and one-time payments.</p>
+<nav class="docs-task-links" aria-label="Guide tasks">
+    <a href="#deploy">Deploy</a>
+    <a href="#assets">Assets</a>
+    <a href="#routes">Routes &amp; domains</a>
+    <a href="#tenants">Tenants</a>
+    <a href="#previews">Previews</a>
+    <a href="#rollback">Rollback</a>
+    <a href="#logs">Logs</a>
+    <a href="#ci">CI</a>
+    <a href="#container-releases">Containers</a>
+    <a href="#app-sign-in">App sign-in</a>
+    <a href="#payments">Payments</a>
+</nav>
+
+<DocsHeadingAnchor Level="2" Id="deploy" Text="Deploy releases" />
+<p>Release versions are deterministic lowercase SHA-256 digests computed over the canonical JSON of the module digest, manifest and sorted asset index. Deploys use a three-step blob protocol so unchanged modules and assets are never uploaded twice:</p>
+<ol>
+    <li><code>POST /projects/{projectId}/apps/{app}/blobs/missing</code> checks which SHA-256 digests the server still needs.</li>
+    <li><code>PUT /projects/{projectId}/apps/{app}/blobs/{sha256}</code> uploads missing raw bytes (gzip encoding allowed; digest is verified over decoded bytes).</li>
+    <li><code>POST /projects/{projectId}/apps/{app}/releases</code> validates the manifest, core WebAssembly header and asset index, runs preflight, and atomically activates the release. Pass <code>expectedVersion</code> for optimistic concurrency or <code>createOnly: true</code> for first-time deploys.</li>
+</ol>
+<p>Use an API key with the <code>apps:deploy</code> scope (or an Admin session). Keep secret management on a separate <code>apps:secrets</code> key so CI deploys cannot read, rotate or delete secrets.</p>
+<div class="ts-callout ts-callout-warn">
+    <div class="ts-stack-xs">
+        <strong>Keep deploy keys and owner tokens out of apps</strong>
+        <p>Keep <code>TS_API_KEY</code> and <code>TS_OWNER_TOKEN</code> in your CLI or CI environment only. Never bundle credentials into the WebAssembly module, static assets or request payloads.</p>
+    </div>
+</div>
+<CodeSnippet Title="Deploy and inspect status with the CLI" Language="Shell" Code="@AppsDeploySnippets.DeployCli" Id="apps-deploy-cli" />
+
+<DocsHeadingAnchor Level="2" Id="assets" Text="Static assets" />
+<p>Configure <code>assets.directory</code> and a non-root <code>assets.path</code> (for example <code>/assets</code>) in <code>terrascale.app.json</code>. Assets are uploaded as content-addressed blobs and served directly by the edge before invoking WebAssembly. Releases support up to 10,000 files and 128 MiB total. Never put credentials or private files in the assets directory: anyone can download them.</p>
+
+<DocsHeadingAnchor Level="2" Id="routes" Text="Routes and custom domains" />
+<p>Declare routes in <code>terrascale.app.json</code> and bind custom hosts to your project with an owner session (<code>TS_OWNER_TOKEN</code>). API keys are not accepted for domain ownership routes.</p>
+<CodeSnippet Title="Add and verify a custom domain" Language="Shell" Code="@AppsDeploySnippets.DomainCli" Id="apps-domain-cli" />
+<p>Publish the returned <code>_terrascale-challenge</code> TXT record and run verification once DNS propagates. To route a custom domain directly to one tenant, link its <code>tenantId</code> with <code>PATCH /projects/{projectId}/app-domains/{id}</code> using an owner session (<code>TS_OWNER_TOKEN</code>). On self-hosted clusters, operators can also provide an atomic JSON file via <code>TS_APP_ROUTES_FILE</code> (reloaded every second when modified; invalid replacements keep the previous routes active).</p>
+<CodeSnippet Title="Example operator route file" Language="JSON" Code="@AppsDeploySnippets.RoutesJson" Id="apps-routes-json" />
+<ul>
+    <li>Exact hostnames win over wildcards. <code>*.club.example</code> matches one label down (for example <code>east.club.example</code>); register the apex separately.</li>
+    <li>The longest complete, case-sensitive path prefix wins. At <code>club.example/team/api/goal</code>, the app receives <code>host: "club.example"</code>, <code>mount: "/team"</code> and <code>path: "/api/goal"</code>.</li>
+    <li>Apps mounted at different paths on the same hostname share a browser origin. Put separately trusted apps on separate domains.</li>
+</ul>
+<div class="ts-callout ts-callout-warn" id="domains">
+    <div class="ts-stack-xs">
+        <strong>Wildcard domains need a certificate</strong>
+        <p>DNS ownership verification proves control of the domain; it does not provision HTTPS by itself. For wildcard routes such as <code>*.example.app</code>, ensure your edge, proxy or managed hostname integration terminates TLS with a wildcard certificate covering <code>*.example.app</code> and forwards the original <code>Host</code> header and full path. Check the <code>https</code> field on the domain response before sending traffic.</p>
+    </div>
+</div>
+
+<DocsHeadingAnchor Level="2" Id="tenants" Text="Multi-tenancy" />
+<p>Set <code>tenant: "subdomain"</code> on a wildcard route (such as <code>*.example.app</code>) to extract the tenant slug automatically from the hostname. List labels such as <code>"www"</code>, <code>"api"</code> or <code>"admin"</code> in <code>reserved</code> so they cannot be treated as tenant slugs.</p>
+<div class="ts-callout ts-callout-warn">
+    <div class="ts-stack-xs">
+        <strong>Check tenant membership when the host does not name one</strong>
+        <p>When a request arrives on a subdomain route, the host locks <code>ts_db</code> tenant selection to that tenant and refuses attempts to switch. When the host does not name a tenant (for example an exact hostname with <code>tenant: "none"</code>), app code decides which tenant to select — verify that the signed-in user belongs to that tenant before calling the database <code>tenant</code> operation.</p>
+    </div>
+</div>
+
+<DocsHeadingAnchor Level="2" Id="previews" Text="Previews, tenant pins and staged verification" />
+<p>Use <code>ts app dev</code> to run the app locally with hot rebuilds configured by <code>terrascale.dev.json</code> (<code>build</code>, <code>watch</code> and <code>port</code>). For remote verification without touching production traffic, deploy an isolated preview release (using a narrow <code>apps:preview</code> API key that cannot promote releases, run rollouts or read secrets), optionally override database or bucket bindings, then promote with automatic rollback enabled or pin one tenant to a specific version:</p>
+<CodeSnippet Title="Create previews, promote and pin tenants" Language="Shell" Code="@AppsDeploySnippets.PreviewPinCli" Id="apps-preview-pin-cli" />
+<p>Release selection checks preview host, tenant pin, gradual rollout, then active release. Pinned releases are preserved from cleanup.</p>
+
+<DocsHeadingAnchor Level="2" Id="rollback" Text="Roll back a release" />
+<p>Each app retains up to 20 releases. Rolling back switches the active code while keeping current accounts, files, secrets and database data intact. Pass <code>--expected-version</code> with the full 64-character SHA-256 digest to guard against concurrent deploys.</p>
+<CodeSnippet Title="Roll back to a retained release" Language="Shell" Code="@AppsDeploySnippets.RollbackCli" Id="apps-rollback-cli" />
+
+<DocsHeadingAnchor Level="2" Id="release-updates" Text="Open pages and concurrent writes" />
+<ul>
+    <li><strong>Open streams follow deploys.</strong> Live streams call the newest active release on their next event.</li>
+    <li><strong>Stale submissions.</strong> A form or request carrying an older release version returns <code>409 app_conflict</code> before running the new handler. Keep unsent drafts on screen and prompt the user to reload.</li>
+    <li><strong>Data conflicts.</strong> Conditional writes based on an outdated version or duplicate IDs return <code>409 app_data_conflict</code> / <code>precondition_failed</code>. Two concurrent writes arriving at different servers follow last write wins; see <DocsLink Href="/docs/consistency">Concurrent writes</DocsLink>.</li>
+</ul>
+
+<DocsHeadingAnchor Level="2" Id="logs" Text="Execution and guest logs" />
+<p>Inspect recent requests and structured guest log lines written through <code>ts_log</code>. Guest code can write up to 200 lines per invocation, and fields whose names look secret are automatically redacted.</p>
+<div class="ts-callout ts-callout-warn">
+    <div class="ts-stack-xs">
+        <strong>Logs are kept in memory per server</strong>
+        <p>Each server keeps an in-memory ring buffer holding up to 1,000 entries (1 MiB) per app and 20,000 entries (32 MiB) across all apps, dropping the oldest first. Logs are lost when a server restarts, and one server does not display entries recorded on another server. Use them for immediate troubleshooting rather than long-term audit or compliance storage.</p>
+    </div>
+</div>
+<CodeSnippet Title="Inspect recent app logs" Language="Shell" Code="@AppsDeploySnippets.LogsCli" Id="apps-logs-cli" />
+
+<DocsHeadingAnchor Level="2" Id="ci" Text="Continuous deployment (CI)" />
+<p>Mint a dedicated API key scoped to <code>apps:deploy</code> only, store it in your CI secret store as <code>TS_APPS_DEPLOY_KEY</code>, and pass <code>--expected-version</code> or rely on content-addressed blob deduplication on every push. Run <code>ts app ci github</code> to generate a workflow with a separate <code>apps:preview</code> key for pull-request previews.</p>
+<CodeSnippet Title="GitHub Actions deploy step" Language="YAML" Code="@AppsDeploySnippets.CiWorkflow" Id="apps-ci-workflow" />
+
+<DocsHeadingAnchor Level="2" Id="container-releases" Text="Container releases and usage" />
+<p>Containers and the private registry have separate access controls. In the dashboard, select your project and open <strong>Build → Containers</strong>. Project owners can review each approved service's region, repository and release history. Compare the requested image with the active image before switching traffic. A rollback creates a new request. The usage totals cover the selected project across its services.</p>
+<p>When the operator enables the private registry for a service, the project owner can push a single-platform OCI layout. The CLI checks each layer by digest and skips any already in the repository. Reusing a tag points it at the new image, while the previous image remains available by digest.</p>
+<CodeSnippet Title="Upload a worker image and inspect its tags" Language="Shell" Code="@AppsDeploySnippets.RegistryCli" Id="apps-registry-cli" />
+<p>On servers with container management enabled, request a new image for an approved service by setting <code>WORKER_IMAGE</code> to the approved repository followed by <code>@@sha256:</code> and the 64-character digest. Read <code>VERSION</code> from the service list before each change.</p>
+<CodeSnippet Title="Request an image and check rollout progress" Language="Shell" Code="@AppsDeploySnippets.ContainerCli" Id="apps-container-cli" />
+<p>A pending request needs the operator's reconciler. Use <code>ts container rollback worker --expected-version NUMBER --to PREVIOUS</code> to request an older image. An app rollback leaves containers and persistent volumes alone.</p>
+
+<DocsHeadingAnchor Level="2" Id="app-sign-in" Text="App sign-in with OpenID Connect" />
+<p>Every hosted app includes an isolated user directory separate from TerraScale dashboard accounts. The host handles <code>/_auth/register</code>, <code>/_auth/login</code> and <code>/_auth/logout</code>, never passes the session cookie to guest code, and supplies the signed-in caller in request metadata (and via <code>ts_auth.session</code>). Register a client to let your own servers sign people in with these accounts over <DocsLink Href="/docs/auth-and-billing#app-sign-in">OpenID Connect</DocsLink>.</p>
+
+<DocsHeadingAnchor Level="2" Id="payments" Text="Accept a one-time payment" />
+<p>Hosted apps support multiple configured payment providers simultaneously on <code>/_pay</code>: <strong>Stripe</strong>, <strong>InfinitePay Pix</strong> (BRL), <strong>Mercado Pago</strong> Checkout Pro and <strong>Polar</strong>, with provider-scoped webhook routes at <code>/_pay/webhook/{merchant}</code> (and <code>/_pay/webhook</code> for single-merchant setups). Persist a unique reference per order using the server-stored price.</p>
+<div class="ts-callout ts-callout-warn">
+    <div class="ts-stack-xs">
+        <strong>Verify payment receipts server-side</strong>
+        <p>Never fulfill a real order for a simulated or test receipt, and never treat a browser redirect as confirmation. Always check reference, user, amount, currency and mode against the saved order, and keep payment credentials out of app code, state and browser responses. Make fulfillment idempotent so a repeated receipt returns success without granting benefits again.</p>
+    </div>
+</div>
+
+@code {
+}

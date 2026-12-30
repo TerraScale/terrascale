@@ -1,0 +1,7 @@
+{
+  "build": "cargo build --release --target wasm32-wasip1 && mkdir -p dist && cp target/wasm32-wasip1/release/app.wasm dist/app.wasm",
+  "devBuild": "cargo build --profile dev-wasm --target wasm32-wasip1 && mkdir -p dist && cp target/wasm32-wasip1/dev-wasm/app.wasm dist/app.wasm",
+  "watch": ["src/**/*.rs", "Cargo.toml"],
+  "collections": ["items"],
+  "port": 5080
+}

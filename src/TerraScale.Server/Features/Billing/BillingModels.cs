@@ -1,4 +1,5 @@
 using System.Text.Json;
+using TerraScale.Hosting;
 using TerraScale.Server.Features.Billing.Providers;
 
 namespace TerraScale.Server.Features.Billing;
@@ -10,14 +11,89 @@ public sealed record PlanLimits(
     long MaxStorageBytes,
     long MaxMonthlyRequests)
 {
+    public const int DefaultMaxAppsPerProject = 50;
+    public const int DefaultAppMemoryMb = 128;
+    public const int DefaultAppTimeoutMs = 30_000;
+    public const int DefaultAppConcurrency = 16;
+    public const long DefaultAppMaxUploadBytes = TerraScale.Hosting.AppPlanLimits.DefaultUploadBytes;
+
+    public const int PlatformMaxAppsPerProject = 10_000;
+    public const int PlatformAppMemoryMb = 1024;
+    public const int PlatformAppTimeoutMs = 300_000;
+    public const int PlatformAppConcurrency = 256;
+    public const long PlatformAppMaxUploadBytes = 1024L * 1024 * 1024;
+
     public int? MaxRegionsPerDatabase { get; init; }
+    public int MaxAppsPerProject { get; init; } = DefaultMaxAppsPerProject;
+    public int MaxAppMemoryMb { get; init; } = DefaultAppMemoryMb;
+    public int MaxAppTimeoutMs { get; init; } = DefaultAppTimeoutMs;
+    public int MaxAppConcurrency { get; init; } = DefaultAppConcurrency;
+    public long MaxAppUploadBytes { get; init; } = DefaultAppMaxUploadBytes;
+
+    internal static readonly AppPlanLimits DefaultAppLimits = new(
+        DefaultMaxAppsPerProject,
+        DefaultAppMemoryMb,
+        TimeSpan.FromMilliseconds(DefaultAppTimeoutMs),
+        DefaultAppConcurrency,
+        DefaultAppMaxUploadBytes);
+
+    internal static readonly AppPlanLimits PlatformAppLimits = new(
+        PlatformMaxAppsPerProject,
+        PlatformAppMemoryMb,
+        TimeSpan.FromMilliseconds(PlatformAppTimeoutMs),
+        PlatformAppConcurrency,
+        PlatformAppMaxUploadBytes);
 
     internal PlanLimits ForPlan(string slug) => this with
     {
         MaxRegionsPerDatabase = RegionsFor(slug),
+        MaxAppsPerProject = MaxAppsFor(slug),
+        MaxAppMemoryMb = AppMemoryMbFor(slug),
+        MaxAppTimeoutMs = AppTimeoutMsFor(slug),
+        MaxAppConcurrency = AppConcurrencyFor(slug),
+        MaxAppUploadBytes = AppUploadBytesFor(slug),
     };
 
+    internal AppPlanLimits ToAppPlanLimits() => new(
+        MaxAppsPerProject,
+        MaxAppMemoryMb,
+        TimeSpan.FromMilliseconds(MaxAppTimeoutMs),
+        MaxAppConcurrency,
+        MaxAppUploadBytes);
+
     internal static int? RegionsFor(string slug) => slug switch { "free" or "hobby" => 1, "pro" => 3, _ => null };
+
+    internal static int MaxAppsFor(string slug) => slug switch
+    {
+        "platform" => PlatformMaxAppsPerProject,
+        _ => DefaultMaxAppsPerProject,
+    };
+
+    internal static int AppMemoryMbFor(string slug) => slug switch
+    {
+        "platform" => PlatformAppMemoryMb,
+        _ => DefaultAppMemoryMb,
+    };
+
+    internal static int AppTimeoutMsFor(string slug) => slug switch
+    {
+        "platform" => PlatformAppTimeoutMs,
+        _ => DefaultAppTimeoutMs,
+    };
+
+    internal static int AppConcurrencyFor(string slug) => slug switch
+    {
+        "platform" => PlatformAppConcurrency,
+        "scale" or "enterprise" => 64,
+        "pro" => 32,
+        _ => DefaultAppConcurrency,
+    };
+
+    internal static long AppUploadBytesFor(string slug) => slug switch
+    {
+        "platform" => PlatformAppMaxUploadBytes,
+        _ => DefaultAppMaxUploadBytes,
+    };
 }
 
 public sealed record FreeReadCdnPolicy(int MaxAgeSeconds, int StaleWhileRevalidateSeconds, int ReadTokenTtlSeconds);
@@ -162,6 +238,7 @@ public sealed record ProjectUsageResponse(
     public int? RequestAlertPercent { get; init; }
     public int? StorageAlertPercent { get; init; }
     public long FunctionCodeBytes { get; init; }
+    public long AppStorageBytes { get; init; }
 }
 
 public sealed record SetProjectPlanRequest(string PlanSlug, string? Note = null);
@@ -199,6 +276,7 @@ public sealed record AccountUsageResponse(
     IReadOnlyList<ProjectUsageResponse> Items)
 {
     public long FunctionCodeBytes { get; init; }
+    public long AppStorageBytes { get; init; }
     public long MonthlyRowsRead { get; init; }
     public long MonthlyRowsWritten { get; init; }
     public long MonthlyFrames { get; init; }

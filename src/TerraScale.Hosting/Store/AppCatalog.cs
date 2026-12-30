@@ -22,20 +22,6 @@ public sealed class AppCatalog(DocumentEngine engine, HostingDatabase database)
         };
     }
 
-    public async ValueTask<AppPageResult> ListAllAsync(string? cursor, CancellationToken cancellationToken)
-    {
-        var query = new QueryRequest(Sort: [new SortSpec("id")], Limit: 100, Cursor: cursor, IncludeTotal: false);
-        return await engine.QueryAsync(database.DatabaseKey, HostingSchema.Apps, query, cancellationToken) switch
-        {
-            QueryResponse page => new AppRecordPage(page.Items
-                .Select(document => document.Data.TryGetValue("project_id", out var project) && project.ValueKind == JsonValueKind.String
-                    ? Read(document, project.GetString()!) : null)
-                .OfType<AppRecord>()
-                .ToArray(), page.NextCursor),
-            CollectionNotFound or EngineValidationFailure or StorageFailure => HostingError.Storage(),
-        };
-    }
-
     public async ValueTask<AppRecordResult> GetAsync(AppKey key, CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(key);
@@ -171,7 +157,6 @@ public sealed class AppCatalog(DocumentEngine engine, HostingDatabase database)
                 || release.CreatedAt == default || release.Bytes is < 1 or > HostingLimits.MaxComponentBytes
                 || release.Database is { } db && !AppPersonalDatabase.IsBinding(db)
                     && (!Identifiers.IsValidName(db.Name) || !Identifiers.IsValidDocumentId(db.Id))
-                || !AppQueues.IsValid(release.Queues, release.Database)
                 || !versions.Add(release.Version))
             {
                 return false;

@@ -1,0 +1,66 @@
+namespace terrascale
+
+@derive(std.Json)
+pub struct JobsScheduleRequest {
+    pub op: str = "schedule"
+    @std.Json(rename: "export") pub export_: str
+    @std.Json(omit_empty: true) pub payload: Option<std.json.Value> = .None
+    @std.Json(rename: "runAt", omit_empty: true) pub run_at: Option<std.json.Value> = .None
+    @std.Json(rename: "delaySeconds", omit_empty: true) pub delay_seconds: Option<f64> = .None
+    @std.Json(rename: "maxAttempts", omit_empty: true) pub max_attempts: Option<u64> = .None
+    @std.Json(rename: "dedupeKey", omit_empty: true) pub dedupe_key: Option<str> = .None
+}
+
+@derive(std.Json)
+pub struct JobsScheduleResult {
+    pub id: str
+    @std.Json(rename: "dueAt") pub due_at: str
+    pub deduplicated: bool
+}
+
+pub fn jobs_schedule(request:JobsScheduleRequest) -> JobsScheduleResult needs { Host } fails { Error } {
+    call<JobsScheduleRequest,JobsScheduleResult>("ts_jobs",request)?
+}
+
+@derive(std.Json)
+pub struct JobsCancelRequest {
+    pub op: str = "cancel"
+    pub id: str
+}
+
+@derive(std.Json)
+pub struct JobsCancelResult {
+    pub id: str
+    pub cancelled: bool
+    @std.Json(rename: "alreadyCancelled") pub already_cancelled: bool
+}
+
+pub fn jobs_cancel(request:JobsCancelRequest) -> JobsCancelResult needs { Host } fails { Error } {
+    call<JobsCancelRequest,JobsCancelResult>("ts_jobs",request)?
+}
+
+@derive(std.Json)
+pub struct JobsGetRequest {
+    pub op: str = "get"
+    pub id: str
+}
+
+@derive(std.Json)
+pub struct JobsGetResult {
+    pub id: str
+    @std.Json(rename: "export") pub export_: str
+    pub payload: std.json.Value
+    @std.Json(rename: "dueAt") pub due_at: str
+    pub state: str
+    pub attempts: u64
+    @std.Json(rename: "maxAttempts") pub max_attempts: u64
+    @std.Json(rename: "createdAt") pub created_at: str
+    @std.Json(rename: "updatedAt") pub updated_at: str
+    @std.Json(rename: "dedupeKey", omit_empty: true) pub dedupe_key: Option<str> = .None
+    @std.Json(rename: "lastError", omit_empty: true) pub last_error: Option<str> = .None
+    @std.Json(rename: "finishedAt", omit_empty: true) pub finished_at: Option<str> = .None
+}
+
+pub fn jobs_get(request:JobsGetRequest) -> JobsGetResult needs { Host } fails { Error } {
+    call<JobsGetRequest,JobsGetResult>("ts_jobs",request)?
+}

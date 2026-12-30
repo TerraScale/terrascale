@@ -1,0 +1,67 @@
+{
+  "abi": 2,
+  "name": "regions",
+  "component": "dist/regions.wasm",
+  "wire": "json",
+  "instances": "long-lived",
+  "limits": {
+    "memoryMb": 128,
+    "timeoutMs": 30000,
+    "concurrency": 16
+  },
+  "assets": {
+    "directory": "public",
+    "path": "/atlas"
+  },
+  "fetch": {
+    "allow": [
+      "terrascale.tech", "stream.wikimedia.org"
+    ]
+  },
+  "databases": {
+    "main": {
+      "name": "regions",
+      "access": "write"
+    }
+  },
+  "crons": [
+    {
+      "name": "prune",
+      "schedule": "* * * * *",
+      "timezone": "UTC",
+      "export": "on_cron"
+    }
+  ],
+  "buckets": {
+    "files": {
+      "name": "regions_files",
+      "access": "write"
+    }
+  },
+  "uploads": [
+    {
+      "path": "/regions/upload",
+      "bucket": "files",
+      "prefix": "private/",
+      "maxBytes": 262144,
+      "access": "authorize"
+    }
+  ],
+  "queues": [
+    {
+      "name": "regions_exports",
+      "database": "main",
+      "export": "on_queue_message",
+      "maxAttempts": 4,
+      "concurrency": 2
+    }
+  ],
+  "sockets": {
+    "origins": [
+      "https://demo.terrascale.tech"
+    ]
+  },
+  "exposes": [
+    "handle_tool"
+  ]
+}

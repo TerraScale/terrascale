@@ -9,7 +9,8 @@ namespace TerraScale.Hosting;
 
 public sealed record AppPayment(string Reference, string Receipt, int Amount, string Currency, string Mode);
 public sealed record CheckoutOrder(AppPayment Payment, string UserId, string Page, string Merchant, DateTimeOffset Created,
-    string Session = "", bool Confirmed = false, bool Applied = false, CheckoutReturn? Origin = null);
+    string Session = "", bool Confirmed = false, bool Applied = false, CheckoutReturn? Origin = null,
+    string? TenantId = null, string? AuthApp = null, string? AttentionReason = null, DateTimeOffset? ClaimUntil = null);
 public sealed record SavedOrder(CheckoutOrder Order, DateTimeOffset UpdatedAt);
 public readonly record struct MissingOrder;
 public readonly union PaymentLookup(SavedOrder, MissingOrder, HostingError);
@@ -42,7 +43,7 @@ public sealed class PaymentStore(DocumentEngine engine, HostingDatabase database
         {
             var order = payload.Deserialize<CheckoutOrder>(HostingJson.Options);
             return order is { Payment.Receipt.Length: 32, UserId.Length: 32, Merchant.Length: > 0 }
-                && order.Payment.Reference == reference && AppValidation.IsPageUrl(order.Page)
+                && order.Payment.Reference == reference && AppUrlRules.IsPageUrl(order.Page)
                 ? new SavedOrder(order, document.UpdatedAt)
                 : HostingError.Storage();
         }

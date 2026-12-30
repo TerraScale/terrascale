@@ -4,23 +4,23 @@ using System.Text.Json;
 
 namespace TerraScale;
 
-public sealed class AppsClient
+public sealed partial class AppsClient
 {
     private readonly SdkTransport _transport;
 
     internal AppsClient(SdkTransport transport) => _transport = transport;
 
     public Task<ListAppsOutcome> ListAsync(string projectId, CancellationToken cancellationToken = default) =>
-        _transport.GetAsync<HostedAppList, ListAppsOutcome>(
+        _transport.GetAsync<HostedReleaseAppList, ListAppsOutcome>(
             AppsPath(projectId),
-            SdkWireJsonContext.Default.HostedAppList,
+            SdkWireJsonContext.Default.HostedReleaseAppList,
             static body => body,
             cancellationToken);
 
     public Task<GetAppOutcome> GetAsync(string projectId, string app, CancellationToken cancellationToken = default) =>
-        _transport.GetAsync<HostedAppInfo, GetAppOutcome>(
+        _transport.GetAsync<HostedReleaseAppInfo, GetAppOutcome>(
             AppPath(projectId, app),
-            SdkWireJsonContext.Default.HostedAppInfo,
+            SdkWireJsonContext.Default.HostedReleaseAppInfo,
             static body => body,
             cancellationToken);
 
@@ -48,12 +48,12 @@ public sealed class AppsClient
         CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(request);
-        return _transport.SendBodyAsync<RollbackAppRequest, HostedAppInfo, RollbackAppOutcome>(
+        return _transport.SendBodyAsync<RollbackAppRequest, HostedReleaseAppInfo, RollbackAppOutcome>(
             HttpMethod.Post,
             $"{AppPath(projectId, app)}/rollback",
             request,
             SdkWireJsonContext.Default.RollbackAppRequest,
-            SdkWireJsonContext.Default.HostedAppInfo,
+            SdkWireJsonContext.Default.HostedReleaseAppInfo,
             static body => body,
             cancellationToken);
     }
@@ -75,51 +75,83 @@ public sealed class AppsClient
             cancellationToken);
     }
 
+    public Task<InvokeHostedAppOutcome> InvokeAsync(
+        string projectId,
+        string app,
+        InvokeHostedAppRequest request,
+        CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(request);
+        return _transport.SendBodyAsync<InvokeHostedAppRequest, InvokeHostedAppResponse, InvokeHostedAppOutcome>(
+            HttpMethod.Post,
+            $"{AppPath(projectId, app)}/invoke",
+            request,
+            SdkWireJsonContext.Default.InvokeHostedAppRequest,
+            SdkWireJsonContext.Default.InvokeHostedAppResponse,
+            static body => body,
+            cancellationToken);
+    }
+
     public Task<DeleteAppOutcome> DeleteAsync(string projectId, string app, CancellationToken cancellationToken = default) =>
-        _transport.DeleteAsync<DeletedResponse, DeleteAppOutcome>(
+        _transport.DeleteAsync<DeletedAppResponse, DeleteAppOutcome>(
             AppPath(projectId, app),
-            SdkWireJsonContext.Default.DeletedResponse,
+            SdkWireJsonContext.Default.DeletedAppResponse,
             static body => body,
             cancellationToken);
 
-    public Task<AppManagementOutcome> ListDomainsAsync(string projectId, CancellationToken cancellationToken = default) =>
-        _transport.GetAsync<JsonElement, AppManagementOutcome>(
+    public Task<AppDomainListOutcome> ListDomainsAsync(string projectId, CancellationToken cancellationToken = default) =>
+        _transport.GetAsync<AppDomainList, AppDomainListOutcome>(
             DomainsPath(projectId),
-            SdkWireJsonContext.Default.JsonElement,
+            SdkWireJsonContext.Default.AppDomainList,
             static body => body,
             cancellationToken);
 
-    public Task<AppManagementOutcome> AddDomainAsync(
+    public Task<AppDomainOutcome> AddDomainAsync(
         string projectId,
         string host,
         string path,
         string app,
+        string? tenantId = null,
         CancellationToken cancellationToken = default)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(host);
         ArgumentException.ThrowIfNullOrWhiteSpace(path);
         ArgumentException.ThrowIfNullOrWhiteSpace(app);
-        return _transport.SendBodyAsync<AddAppDomainRequest, JsonElement, AppManagementOutcome>(
+        return _transport.SendBodyAsync<AddAppDomainRequest, AppDomainInfo, AppDomainOutcome>(
             HttpMethod.Post,
             DomainsPath(projectId),
-            new AddAppDomainRequest(host, path, app),
+            new AddAppDomainRequest(host, path, app, tenantId),
             SdkWireJsonContext.Default.AddAppDomainRequest,
-            SdkWireJsonContext.Default.JsonElement,
+            SdkWireJsonContext.Default.AppDomainInfo,
             static body => body,
             cancellationToken);
     }
 
-    public Task<AppManagementOutcome> VerifyDomainAsync(string projectId, string id, CancellationToken cancellationToken = default) =>
-        _transport.PostEmptyAsync<JsonElement, AppManagementOutcome>(
-            $"{DomainPath(projectId, id)}/verify",
-            SdkWireJsonContext.Default.JsonElement,
+    public Task<AppDomainOutcome> UpdateDomainAsync(
+        string projectId,
+        string id,
+        string? tenantId,
+        CancellationToken cancellationToken = default) =>
+        _transport.SendBodyAsync<UpdateAppDomainRequest, AppDomainInfo, AppDomainOutcome>(
+            HttpMethod.Patch,
+            DomainPath(projectId, id),
+            new UpdateAppDomainRequest(tenantId),
+            SdkWireJsonContext.Default.UpdateAppDomainRequest,
+            SdkWireJsonContext.Default.AppDomainInfo,
             static body => body,
             cancellationToken);
 
-    public Task<AppManagementOutcome> DeleteDomainAsync(string projectId, string id, CancellationToken cancellationToken = default) =>
-        _transport.DeleteAsync<JsonElement, AppManagementOutcome>(
+    public Task<AppDomainOutcome> VerifyDomainAsync(string projectId, string id, CancellationToken cancellationToken = default) =>
+        _transport.PostEmptyAsync<AppDomainInfo, AppDomainOutcome>(
+            $"{DomainPath(projectId, id)}/verify",
+            SdkWireJsonContext.Default.AppDomainInfo,
+            static body => body,
+            cancellationToken);
+
+    public Task<DeletedAppDomainOutcome> DeleteDomainAsync(string projectId, string id, CancellationToken cancellationToken = default) =>
+        _transport.DeleteAsync<DeletedAppDomainResponse, DeletedAppDomainOutcome>(
             DomainPath(projectId, id),
-            SdkWireJsonContext.Default.JsonElement,
+            SdkWireJsonContext.Default.DeletedAppDomainResponse,
             static body => body,
             cancellationToken);
 

@@ -221,6 +221,15 @@ jobs:
               path: ${{ runner.temp }}/compile
               key: ${{ steps.keys.outputs.compile-key }}
               restore-keys: ${{ steps.keys.outputs.compile-prefix }}
+      - name: Install the independent checker of XML signatures
+        if: matrix.part == 'apps'
+        run: sudo apt-get update -qq && sudo apt-get install -y -qq --no-install-recommends xmlsec1
+      - name: Set up Rust for the WebAssembly apps
+        if: matrix.part == 'apps'
+        uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc
+        with:
+          toolchain: 1.99.1
+          targets: wasm32-wasip1
       - name: Restore the app compiler
         id: compiler
         if: matrix.part == 'apps'
@@ -255,6 +264,13 @@ jobs:
           dotnet build e2e.slnf -c Release -warnaserror "${options[@]}" -p:RunAnalyzers=false -p:CustomAfterMicrosoftCommonTargets="$PWD/.github/scripts/CompileCache.targets"
           wait "$sdk_pid"
           wait "$e2e_pid"
+      - if: inputs.verify_only && matrix.part == 'apps'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: guest-server
+          path: src/TerraScale.Server/bin/Release/net11.0/
+          retention-days: 1
+          if-no-files-found: error
       - name: Drop the package archives that a restore never reads
         if: steps.packages.outputs.cache-hit != 'true' && matrix.part == 'apps'
         run: find ~/.nuget/packages -name '*.nupkg' -delete
@@ -300,7 +316,7 @@ jobs:
         env:
           PART: ${{ matrix.part }}
           NUGET_PACKAGES: ${{ runner.temp }}/app-packages
-          APPS: apps,app_payments
+          APPS: apps,app_payments,wasm_apps,wasm_apps_realtime,wasm_verticals
           REPLICATION: replication,retirement,tiering_backups
           ALERTS: usage_alerts,response_sizes,slow_uploads
           QUEUES: queue_replication,queue_catch_up,queue_owner,strong_consistency,regional_consistency,queues_realtime
@@ -374,13 +390,14 @@ jobs:
           - name: Set up Go
             uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5
             with:
-              go-version: '1.24'
+              go-version: '1.26'
               cache: true
               cache-dependency-path: sdk/go/go.mod
           - name: Set up Rust
             uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc
             with:
               toolchain: 1.99.1
+              targets: wasm32-wasip1
               components: clippy
           - name: Restore Cargo
             id: cargo
@@ -391,9 +408,16 @@ jobs:
                 ~/.cargo/registry/cache/
                 ~/.cargo/git/db/
                 sdk/rust/target/
-              key: cargo-${{ runner.os }}-${{ runner.arch }}-1.99.1-${{ hashFiles('sdk/rust/Cargo.toml', 'sdk/rust/Cargo.lock', 'sdk/rust/.cargo/config.toml') }}
+                sdk/guest-rust/target/
+              key: cargo-${{ runner.os }}-${{ runner.arch }}-1.99.1-${{ hashFiles('sdk/rust/Cargo.toml', 'sdk/rust/Cargo.lock', 'sdk/rust/.cargo/config.toml', 'sdk/guest-rust/Cargo.toml', 'sdk/guest-rust/Cargo.lock') }}
               restore-keys: |
                 cargo-${{ runner.os }}-${{ runner.arch }}-1.99.1-
+
+      - name: Rebuild the bundled QuickJS engine and verify its digest
+        run: |
+          docker run --rm -v "$PWD/sdk/guest-ts:/source:ro" \
+            docker.io/library/rust@sha256:7c4ae649a84014c467d79319bbf17ce2632ae8b8be123ac2fb2ea5be46823f31 \
+            bash /source/engine/rebuild.sh
 
       - name: Verify TypeScript, Go and Rust SDKs
         run: bash scripts/verify.sh --only-sdks
@@ -408,7 +432,64 @@ jobs:
             ~/.cargo/registry/cache/
             ~/.cargo/git/db/
             sdk/rust/target/
+            sdk/guest-rust/target/
           key: ${{ steps.cargo.outputs.cache-primary-key }}
+
+  guest-conformance:
+    if: inputs.verify_only
+    needs: e2e
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        guest: [go, ts, rust, python, swift, c, cpp, zig, kotlin, dart]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+      - uses: ./.github/actions/compile-cache
+        with: {packages: e2e, compile: e2e}
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with: {name: guest-server, path: server}
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6
+        with: {bun-version: '1.4.5'}
+      - if: matrix.guest == 'go'
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5
+        with: {go-version: '1.26', cache-dependency-path: sdk/guest-go/go.mod}
+      - if: matrix.guest == 'rust'
+        uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc
+        with: {toolchain: '1.99.1', targets: wasm32-wasip1}
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+        with:
+          path: |
+            ~/.cache/tsx/toolchains
+            ~/.cache/terrascale
+            ~/.cargo/registry
+            sdk/guest-rust/examples/conformance/target
+          key: guests-${{ matrix.guest }}-${{ hashFiles('sdk/guest-*/toolchain.sh', 'sdk/guest-*/build.sh', 'sdk/guest-dart/scripts/run.sh', 'sdk/guest-rust/examples/conformance/Cargo.lock') }}
+      - name: Build and run against the local server
+        working-directory: sdk
+        env:
+          GUEST: ${{ matrix.guest }}
+        run: |
+          set -euo pipefail
+          chmod +x ../server/TerraScale.Server
+          python3 -m venv "$RUNNER_TEMP/guest-env"
+          export PATH="$RUNNER_TEMP/guest-env/bin:$PATH"
+          python3 -m pip install jsonschema==4.25.1
+          out="$RUNNER_TEMP/app.wasm"
+          exports=(before_upload on_start on_stop handle_tool payment_quote payment_confirm on_queue_message on_job on_cron describe_manifest)
+          case "$GUEST" in
+            go) (cd guest-go && GOOS=wasip1 GOARCH=wasm go build -buildmode=c-shared -o "$out" ./examples/conformance) ;;
+            ts) (cd guest-ts && bun scripts/ts-app-build.ts --entry examples/conformance/index.ts --out "$out" --all-hosts --exposes handle_tool) ;;
+            rust) (cd guest-rust/examples/conformance && cargo build --locked --target wasm32-wasip1 --release && cp target/wasm32-wasip1/release/guest_conformance.wasm "$out") ;;
+            python) (cd guest-python/examples/conformance && PYTHONPATH=../.. python3 -B -m terrascale_guest --vendor fixtures --output "$out") ;;
+            swift) sudo apt-get update && sudo apt-get install -y lld; bash guest-swift/conformance/build.sh "$out" ;;
+            c|cpp) bash guest-c/build.sh "guest-c/conformance.$GUEST" "$out" ;;
+            zig) bash guest-zig/build.sh guest-zig/conformance.zig "$out" ;;
+            kotlin) export PATH="$JAVA_HOME_21_X64/bin:$PATH"; bash guest-kotlin/build.sh guest-kotlin/conformance/Main.kt "$out" "${exports[@]}" ;;
+            dart) bash guest-dart/build.sh guest-dart/conformance/main.dart "$out" "${exports[@]}" ;;
+          esac
+          python3 -B guest-spec/conformance/run.py --server ../server/TerraScale.Server --full "$GUEST=$out"
 
   image:
     name: image (${{ matrix.arch }})
@@ -557,6 +638,13 @@ jobs:
         env:
           IMAGE: ${{ steps.build.outputs.image }}
         run: bash .github/scripts/prove-functions.sh "$IMAGE"
+
+      - name: Prove that a WebAssembly app runs in the image, as on the arm64 servers
+        if: matrix.arch == 'arm64'
+        timeout-minutes: 3
+        env:
+          IMAGE: ${{ steps.build.outputs.image }}
+        run: bash .github/scripts/prove-apps.sh "$IMAGE"
 
       - name: Wait for ORAS and the registry login
         wait: [oras, login]

@@ -1,0 +1,5 @@
+Package {
+ name: "kitchen"
+ deps: [Dep { name: "terrascale", source: .Workspace, allow_ffi: true }]
+ ffi: Ffi { symbols: ["handle","on_*","render","before_upload","payment_*","describe_manifest","handle_tool","transform"] }
+}

@@ -41,6 +41,7 @@ internal readonly partial struct QueueStore
         if (!ValidName(queue)) { return Invalid("Use a queue name of 1–96 letters, digits, underscores, colons or hyphens."); }
         if (items.Count == 0) { return new ReceiveQueueBatchOutcome([]); }
         var totalLimit = 0;
+        var rawBodyOnly = true;
         for (var i = 0; i < items.Count; i++)
         {
             var item = items[i];
@@ -49,6 +50,7 @@ internal readonly partial struct QueueStore
                 return Invalid("Use a limit of 1–100 and visibility of 1–3600 seconds.");
             }
             totalLimit += item.Limit;
+            rawBodyOnly &= item.RawBodyOnly;
         }
         if (totalLimit > MaxBatchMessages) { totalLimit = MaxBatchMessages; }
 
@@ -92,13 +94,13 @@ internal readonly partial struct QueueStore
                 updates.Clear();
                 var fetchLimit = totalLimit - assigned;
                 if (fetchLimit <= 0) { break; }
-                var candidates = ReadReceiveCandidates(queueUtf8, fetchLimit, out var roundHasLanes);
+                var candidates = ReadReceiveCandidates(queueUtf8, fetchLimit, out var roundHasLanes, rawBodyOnly: rawBodyOnly);
                 lastHasLanes = roundHasLanes;
                 long newlyLeased = 0, roundDead = 0;
                 for (var i = 0; i < candidates.Count; i++)
                 {
                     var c = candidates[i];
-                    if (c.HadLease && c.Attempt >= meta.Attempts)
+                    if (c.HadLease && c.Attempt >= (c.AttemptLimit ?? meta.Attempts))
                     {
                         updates.Add(new UpdateEntry(c.Seq, c.Id, _now, c.Attempt, null, true));
                         deadLettered++;
@@ -132,7 +134,7 @@ internal readonly partial struct QueueStore
                     var body = item.RawBodyOnly ? EngineJson.NullElement : ParseBody(c.BodyUtf8);
                     var rawBody = item.RawBodyOnly ? c.BodyUtf8 : null;
                     (deliveries[callerIdx] ??= new List<QueueDelivery>(item.Limit)).Add(
-                        new QueueDelivery(c.Id, body, c.Lane, c.Attempt + 1, At(c.Created), leaseToken, callerExpiresAt[callerIdx], rawBody, c.Due));
+                        new QueueDelivery(c.Id, body, GroupName(c.Tenant, c.Lane), c.Attempt + 1, At(c.Created), leaseToken, callerExpiresAt[callerIdx], rawBody, c.Due) { Tenant = c.Tenant, MaxAttempts = c.AttemptLimit ?? meta.Attempts, Traceparent = c.Traceparent, Key = c.Key, LastError = c.LastError });
                     assigned++;
                 }
 

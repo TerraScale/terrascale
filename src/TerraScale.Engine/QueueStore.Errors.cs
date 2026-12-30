@@ -5,8 +5,8 @@ namespace TerraScale.Engine;
 internal readonly partial struct QueueStore
 {
     private const string BrowseNewestDeadSql = """
-        SELECT seq,id,body,lane,attempt,created,due,lease,dead,last_error,dead_reason FROM _ts_jobs
-        WHERE queue=?1 AND (dead=1 OR (lease IS NOT NULL AND attempt>=?3 AND due<=?2))
+        SELECT seq,id,body,lane,attempt,created,due,lease,dead,last_error,dead_reason,attempt_limit,tenant FROM _ts_jobs
+        WHERE queue=?1 AND (dead=1 OR (lease IS NOT NULL AND attempt>=COALESCE(attempt_limit,?3) AND due<=?2))
         ORDER BY due DESC,seq DESC LIMIT ?4
         """;
 
@@ -20,7 +20,7 @@ internal readonly partial struct QueueStore
         if (meta.Version == 0 || meta.Deleted) { return QueueNotFound(queue); }
         var clamped = Math.Clamp(limit, 1, 1000);
         var messages = new List<QueueMessageInfo>(Math.Min(clamped, 100));
-        Borrow(BrowseNewestDeadSql, out var lease);
+        Borrow(ReadSql(BrowseNewestDeadSql), out var lease);
         var healthy = false;
         var wasReset = false;
         try

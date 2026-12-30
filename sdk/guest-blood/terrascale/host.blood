@@ -1,0 +1,136 @@
+namespace terrascale
+pub extern service Host {
+ fn marker() -> u64 = "guest_marker_get";
+ fn set_marker(id:u64) = "guest_marker_set";
+ fn error(data: [u8]) = "error_write";
+ fn secrets(data: [u8]) -> u32 = "ts_secrets";
+ fn http_fetch(data: [u8]) -> u32 = "ts_http_fetch";
+ fn app_call(data: [u8]) -> u32 = "ts_app_call";
+ fn log(data: [u8]) -> u32 = "ts_log";
+ fn telemetry(data: [u8]) -> u32 = "ts_telemetry";
+
+ fn clock(id: u32, precision: u64, @ptr mut data: [u64]) -> u32 = "clock_time_get";
+ fn size() -> u32 = "input_len";
+ fn input(@ptr mut data: [u8]) = "input_read";
+ fn read(@ptr mut data: [u8]) = "response_read";
+ fn write(data: [u8]) = "output_write";
+ fn files(data: [u8]) -> u32 = "ts_files";
+ fn jobs(data: [u8]) -> u32 = "ts_jobs";
+ fn queues(data: [u8]) -> u32 = "ts_queues";
+ fn auth(data: [u8]) -> u32 = "ts_auth";
+ fn crypto(data: [u8]) -> u32 = "ts_crypto";
+ fn realtime(data: [u8]) -> u32 = "ts_realtime";
+ fn db(data: [u8]) -> u32 = "ts_db";
+}
+fn frame(meta: str, body: [u8]) -> std.bytes.Bytes {
+ let b = std.bytes.Bytes.new()
+ b.push_u32_le(1)
+ b.push_u32_le(meta.len().to_u32())
+ b.push_str(meta)
+ b.push_bytes(body)
+ b
+}
+pub struct Frame { pub meta: std.json.Value, pub body: str, pub raw: Vec<u8> }
+fn unpack(size: u32, input: bool) -> Frame needs { Host } fails { Error } {
+ let n = size.to_u64()
+ let b = std.bytes.Bytes.new()
+ b.resize(n,0)
+ if input { Host.input(mut b.slice_mut(0,n)) } else { Host.read(mut b.slice_mut(0,n)) }
+ if n<8 { fail invalid("Short host frame") }
+ let v = b.view_of()
+ let k = 8u64 + v[4].to_u64() + 256*v[5].to_u64() + 65536*v[6].to_u64() + 16777216*v[7].to_u64()
+ if k>n || v[0]!=1 { fail invalid("Invalid JSON frame") }
+ let meta = try { std.json.Value.parse_bytes(v[8..k])? } catch { std.json.Bad { .. } => fail invalid("Invalid frame metadata") }
+ let body = std.text.from_utf8_slice(v[k..n]) ?? ""
+ let raw = Vec.new<u8>()
+ for x in v[k..n] { raw.push(x) }
+ Frame { meta: move meta, body: move body, raw: move raw }
+}
+pub fn field(v: std.json.Value, key: str) -> std.json.Value { v.get(key) ?? .Null }
+pub fn string(v: std.json.Value, key: str) -> str { field(v,key).as_str() ?? "" }
+pub fn hex(v: [u8]) -> str {
+ let s = ""
+ let digits = "0123456789abcdef"
+ for x in v {
+  let a = x.to_u64() / 16
+  let b = x.to_u64() % 16
+  s.push(digits[a..a+1])
+  s.push(digits[b..b+1])
+ }
+ s
+}
+pub fn now() -> u64 needs { Host } {
+ let t = [0u64]
+ let err = Host.clock(0,1000000,mut t[0..1])
+ if err != 0 { return 0 }
+ t[0]/1000000
+}
+pub fn stamp(s: str) -> u64 {
+ let t = std.time.parse_rfc3339(s) ?? std.time.Timestamp { ns: 0 }
+ t.ns.to_u64()/1000000
+}
+pub struct Error { pub code: str, pub message: str, pub retryable: bool = false }
+pub fn invalid(message: str) -> Error { Error { code:"invalid_request",message:message.clone() } }
+pub fn decode<T:std.Json>(s:str) -> T fails { Error } {
+ try { std.json.decode<T>(s)? } catch { std.json.Bad { .. } => fail invalid("Unexpected document shape") }
+}
+pub fn value<T:std.Json>(data:T) -> std.json.Value fails { Error } {
+ decode<std.json.Value>(std.json.encode(data))?
+}
+pub fn input() -> Frame needs { Host } fails { Error } { unpack(Host.size(),true)? }
+pub fn output<T:std.Json>(meta:T, body:[u8]) -> i32 needs { Host } {
+ let b = frame(std.json.encode(meta),body)
+ Host.write(b.view_of())
+ 0
+}
+pub fn failed(code:str, message:str) -> i32 needs { Host } {
+ let b = std.bytes.of_str("$code $message")
+ Host.error(b.view_of())
+ 1
+}
+pub fn call_host_raw(service:str, meta:std.json.Value, body:[u8]) -> Frame needs {Host} fails {Error} {
+ if service!="ts_db" {return invoke(service,meta,body)?}
+ let start=now()
+ let reply=try {invoke(service,meta,body)?} catch {
+  Error{code,message,retryable} => {
+   let recorded=span("db.failure",start,true)?
+   fail Error{code:move code,message:move message,retryable}
+  }
+ }
+ let op=string(meta,"op")
+ let recorded=span("db.$op",start,false)?
+ move reply
+}
+fn invoke(service:str, meta:std.json.Value, body:[u8]) -> Frame needs { Host } fails { Error } {
+ let b = frame(meta.encode(),body)
+ let v = b.view_of()
+ let n = if service=="ts_db" { Host.db(v) }
+ else if service=="ts_queues" { Host.queues(v) }
+ else if service=="ts_jobs" { Host.jobs(v) }
+ else if service=="ts_files" { Host.files(v) }
+ else if service=="ts_crypto" { Host.crypto(v) }
+ else if service=="ts_auth" { Host.auth(v) }
+ else if service=="ts_app_call" { Host.app_call(v) }
+ else if service=="ts_http_fetch" { Host.http_fetch(v) }
+ else if service=="ts_telemetry" { Host.telemetry(v) }
+ else if service=="ts_log" { Host.log(v) }
+ else if service=="ts_secrets" { Host.secrets(v) }
+ else if service=="ts_realtime" { Host.realtime(v) }
+ else { fail invalid("Unsupported host service") }
+ let r = unpack(n,false)?
+ if !(field(r.meta,"ok").as_bool() ?? false) {
+  let e = field(r.meta,"error")
+  fail Error { code:string(e,"code"),message:string(e,"message"),retryable:field(e,"retryable").as_bool() ?? false }
+ }
+ let result = field(r.meta,"result")
+ Frame { meta:move result,body:r.body.clone(),raw:r.raw.slice(0,r.raw.len()) }
+}
+pub struct Binary<T> { pub result:T, pub bytes:Vec<u8> }
+pub fn call<I:std.Json,O:std.Json>(service:str, request:I) -> O needs { Host } fails { Error } {
+ let reply = call_host_raw(service,value(request)?,[])?
+ decode<O>(reply.meta.encode())?
+}
+pub fn call_bytes<I:std.Json,O:std.Json>(service:str, request:I, body:[u8]) -> Binary<O> needs { Host } fails { Error } {
+ let reply = call_host_raw(service,value(request)?,body)?
+ Binary { result:decode<O>(reply.meta.encode())?, bytes:reply.raw.slice(0,reply.raw.len()) }
+}

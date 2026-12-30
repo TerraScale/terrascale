@@ -1,0 +1,30 @@
+@using TerraScale.Dashboard.Pages.Admin.Models
+
+@if (IsOwner)
+{
+    <AppAbuseNotice User="@Viewer" ProjectId="@ProjectId" />
+}
+@foreach (var item in Items)
+{
+    @if (AppName is null || item.AppName is null || item.AppName == AppName)
+    {
+        <AppAbuseNotice SuspendedReason="@item.Reason" SuspendedScope="@item.Scope" SuspendedAppName="@item.AppName" />
+    }
+}
+
+@code {
+    [Parameter, EditorRequired]
+    public DashboardUser Viewer { get; set; } = default!;
+
+    [Parameter, EditorRequired]
+    public string ProjectId { get; set; } = string.Empty;
+
+    [Parameter]
+    public bool IsOwner { get; set; }
+
+    [Parameter]
+    public string? AppName { get; set; }
+
+    [Parameter]
+    public IReadOnlyList<AdminAppSuspension> Items { get; set; } = [];
+}

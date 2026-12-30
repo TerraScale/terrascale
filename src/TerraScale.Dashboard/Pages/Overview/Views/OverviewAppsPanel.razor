@@ -1,0 +1,261 @@
+@using TerraScale.Dashboard.Pages.Apps.Models
+
+<section class="ts-section-flat ts-overview-apps" id="overview-apps-panel" aria-labelledby="overview-apps-heading">
+    <header class="ts-overview-section-head">
+        <div class="ts-row" style="gap: 8px; flex-wrap: wrap">
+            <h2 class="ts-overview-block-title" id="overview-apps-heading">Apps</h2>
+            <span class="muted ts-fleet-meta">@AppsFleetRoutes.RangeLabel(Apps.Range)</span>
+            @if (Apps.Totals is not null && Apps.Error is null)
+            {
+                <Badge Tone="@DashboardTones.Muted" Mono="true" Text="@($"{DashboardFormat.Count(Apps.AppCount)} of {DashboardFormat.Count(Apps.PlanAppLimit)}")" />
+            }
+        </div>
+        <a class="ts-btn ts-btn-ghost ts-btn-sm btn btn-ghost btn-sm" id="overview-apps-link" href="@Apps.AppsUrl" data-on:click="@DashboardNav.Page">Open apps @UiIcons.Svg("ArrowRight", 13)</a>
+    </header>
+
+    @if (Apps.Error is { } error)
+    {
+        <ErrorBanner Error="@error" RetryUrl="@Apps.AppsUrl" Id="overview-apps-error" />
+    }
+    else if (Apps.HasMissingServers && Apps.Coverage is { } coverage)
+    {
+        <ErrorBanner Tone="@DashboardTones.Warn"
+                     Id="overview-apps-coverage-warning"
+                     Title="@MissingTitle(coverage)">
+            @if (coverage.Missing.Count > 0)
+            {
+                <ul class="ts-fleet-missing-list">
+                    @foreach (var missing in coverage.Missing)
+                    {
+                        <li>
+                            <span class="mono">@missing.Node</span>
+                            <span class="muted">(@missing.Region.ToUpperInvariant())</span>
+                            — @missing.Reason
+                        </li>
+                    }
+                </ul>
+            }
+        </ErrorBanner>
+    }
+
+    @if (Apps.Error is null)
+    {
+        if (Apps.AppCount == 0 && Apps.Totals is not null)
+        {
+            <div class="ts-overview-apps-empty">
+                <p class="muted">No apps deployed yet. Deploy one with the CLI and its metrics turn on automatically. Apps are in alpha.</p>
+                <a class="ts-btn ts-btn-secondary ts-btn-sm btn btn-secondary btn-sm" href="@($"{Apps.AppsUrl}#apps-first-guide")" data-on:click="@DashboardNav.Page">Deploy your first app</a>
+            </div>
+        }
+        else if (Apps.Totals is { } totals)
+        {
+            <MetricSummaryBar Id="overview-apps-metrics" AriaLabel="Apps summary metrics">
+                <div class="ts-metric-item">
+                    <span class="stat-label ts-stat-label">@UiIcons.Svg("Activity", 14)<span>Requests</span></span>
+                    <strong class="stat-value ts-stat-value tabular-nums">@(Apps.HasServerData ? DashboardFormat.Count(totals.Requests) : "—")</strong>
+                    <span class="stat-sub ts-stat-sub tabular-nums">@RequestsSub(totals)</span>
+                </div>
+                <div class="ts-metric-item">
+                    <span class="stat-label ts-stat-label">@UiIcons.Svg("AlertTriangle", 14)<span>Error rate</span></span>
+                    <strong class="@ErrorClass(totals)">@(Apps.HasServerData && totals.Requests > 0 ? AppsFleetAnalysis.PercentOrDash(totals.ErrorRate) : "—")</strong>
+                    <span class="stat-sub ts-stat-sub tabular-nums">@ErrorsSub(totals)</span>
+                </div>
+                <div class="ts-metric-item">
+                    <span class="stat-label ts-stat-label">@UiIcons.Svg("Gauge", 14)<span>Response time p95</span></span>
+                    <strong class="stat-value ts-stat-value tabular-nums">@(Apps.HasTotalLatency ? AppsFleetAnalysis.DurationOrDash(totals.P95Ms) : "—")</strong>
+                    <span class="stat-sub ts-stat-sub tabular-nums">@P95Sub(totals)</span>
+                </div>
+                <div class="ts-metric-item">
+                    <span class="stat-label ts-stat-label">@UiIcons.Svg("Cpu", 14)<span>Processor time</span></span>
+                    <strong class="stat-value ts-stat-value tabular-nums">@(Apps.HasServerData && totals.Requests > 0 ? AppsFleetAnalysis.DurationOrDash(totals.ProcessorMs) : "—")</strong>
+                    <span class="stat-sub ts-stat-sub tabular-nums">@(Apps.HasServerData && totals.Requests > 0 ? $"{AppsFleetAnalysis.DurationOrDash(totals.ProcessorMs / totals.Requests)} avg/req" : (Apps.MetricsAvailable ? "No requests yet" : "Metrics unavailable"))</span>
+                </div>
+            </MetricSummaryBar>
+
+            @if (Apps.NeedsRedeployCount > 0)
+            {
+                <div class="ts-overview-apps-note">
+                    <StatusPill Label="@(Apps.NeedsRedeployCount == 1 ? "1 old C# app" : $"{DashboardFormat.Count(Apps.NeedsRedeployCount)} old C# apps")" Tone="@DashboardTones.Warn" />
+                    <span class="muted">Stay visible in your list. Rebuild with the current CLI to use new releases and rollouts.</span>
+                    <a href="@Apps.AppsUrl" data-on:click="@DashboardNav.Page">Review apps</a>
+                </div>
+            }
+
+            <div class="ts-overview-apps-grid">
+                <a class="ts-overview-apps-tile" id="overview-apps-busiest" href="@(Apps.BusiestApp?.Href ?? Apps.AppsUrl)" data-on:click="@DashboardNav.Page">
+                    <div class="ts-overview-apps-tile-head">
+                        <span class="stat-label">Busiest app</span>
+                        @UiIcons.Svg("Activity", 14)
+                    </div>
+                    @if (Apps.BusiestApp is { } busiest)
+                    {
+                        <strong class="mono ts-overview-apps-tile-value">@busiest.App</strong>
+                        <span class="stat-sub tabular-nums">
+                            @DashboardFormat.Count(busiest.Requests) requests · @(busiest.LatencySamples >= AppsFleetRoutes.MinLatencySamples ? $"p95 {AppsFleetAnalysis.DurationOrDash(busiest.P95Ms)}" : "p95 —")
+                        </span>
+                    }
+                    else if (!Apps.HasServerData)
+                    {
+                        <strong class="ts-overview-apps-tile-value muted">—</strong>
+                        <span class="stat-sub">Metrics unavailable</span>
+                    }
+                    else
+                    {
+                        <strong class="ts-overview-apps-tile-value muted">No requests yet</strong>
+                        <span class="stat-sub mono">@AppsFleetAnalysis.FirstRequestHint(Apps.FirstLiveAppUrl)</span>
+                    }
+                </a>
+
+                <a class="ts-overview-apps-tile" id="overview-apps-failing" href="@(Apps.MostFailingApp?.Href ?? Apps.AppsUrl)" data-on:click="@DashboardNav.Page">
+                    <div class="ts-overview-apps-tile-head">
+                        <span class="stat-label">Most failing app</span>
+                        @UiIcons.Svg("AlertCircle", 14)
+                    </div>
+                    @if (Apps.MostFailingApp is { } failing)
+                    {
+                        <div class="ts-row" style="gap: 8px; flex-wrap: wrap">
+                            <strong class="mono ts-overview-apps-tile-value text-danger">@failing.App</strong>
+                            @if (failing.IsRising)
+                            {
+                                <span class="ts-fleet-rising-pill" title="@failing.RisingSummary">Rising errors</span>
+                            }
+                        </div>
+                        <span class="stat-sub tabular-nums">@AppsFleetAnalysis.PercentOrDash(failing.ErrorRate) · @DashboardFormat.Count(failing.Errors) errors</span>
+                    }
+                    else if (!Apps.HasServerData)
+                    {
+                        <strong class="ts-overview-apps-tile-value muted">—</strong>
+                        <span class="stat-sub">Metrics unavailable</span>
+                    }
+                    else if (Apps.HasMissingServers)
+                    {
+                        <strong class="ts-overview-apps-tile-value muted">—</strong>
+                        <span class="stat-sub">No errors from answering servers</span>
+                    }
+                    else
+                    {
+                        <strong class="ts-overview-apps-tile-value is-ok">None</strong>
+                        <span class="stat-sub">No errors in the @AppsFleetRoutes.RangeLabel(Apps.Range)</span>
+                    }
+                </a>
+
+                <a class="ts-overview-apps-tile" id="overview-apps-issues" href="@Apps.IssuesUrl" data-on:click="@DashboardNav.Page">
+                    <div class="ts-overview-apps-tile-head">
+                        <span class="stat-label">New issues</span>
+                        @UiIcons.Svg("AlertTriangle", 14)
+                    </div>
+                    <strong class="ts-overview-apps-tile-value tabular-nums">@(Apps.NewIssuesCount is { } ic ? DashboardFormat.Count(ic) : "—")</strong>
+                    <span class="stat-sub">@(Apps.NewIssuesCount is not null ? "Open issues across all apps" : "View open issues across all apps")</span>
+                </a>
+
+                <a class="ts-overview-apps-tile" id="overview-apps-alerts" href="@Apps.AlertsUrl" data-on:click="@DashboardNav.Page">
+                    <div class="ts-overview-apps-tile-head">
+                        <span class="stat-label">Firing alerts</span>
+                        @UiIcons.Svg("Bell", 14)
+                    </div>
+                    @if (Apps.FiringAlertsCount is { } ac)
+                    {
+                        <strong class="@(ac > 0 ? "ts-overview-apps-tile-value tabular-nums text-danger" : "ts-overview-apps-tile-value tabular-nums")">@DashboardFormat.Count(ac)</strong>
+                        <span class="stat-sub">@(ac > 0 ? "Open alert rules" : "No alerts firing")</span>
+                    }
+                    else if (Apps.HasServerData && (Apps.DegradedCount > 0 || totals.DeadLetters > 0))
+                    {
+                        <strong class="ts-overview-apps-tile-value tabular-nums text-danger">—</strong>
+                        <span class="stat-sub">@DegradedAlertSub(totals)</span>
+                    }
+                    else
+                    {
+                        <strong class="ts-overview-apps-tile-value tabular-nums muted">—</strong>
+                        <span class="stat-sub">Open alerts in app traffic</span>
+                    }
+                </a>
+            </div>
+        }
+    }
+</section>
+
+@code {
+    [Parameter, EditorRequired]
+    public OverviewAppsSummary Apps { get; set; } = default!;
+
+    private static string MissingTitle(AppMetricsCoverage coverage) =>
+        coverage.Missing.Count switch
+        {
+            0 => "Partial app data — some servers did not answer",
+            1 => $"Partial app data — {coverage.Missing[0].Node} did not answer",
+            var count => $"Partial app data — {count} servers did not answer",
+        };
+
+    private string RequestsSub(ProjectAppsMetricsTotals totals)
+    {
+        if (!Apps.HasServerData)
+        {
+            return Apps.MetricsAvailable ? "No servers responded" : "Metrics unavailable";
+        }
+
+        return totals.Requests == 0
+            ? "No requests yet"
+            : $"{DashboardFormat.Count(totals.ActiveApps)} of {DashboardFormat.Count(totals.Apps)} active";
+    }
+
+    private string ErrorsSub(ProjectAppsMetricsTotals totals)
+    {
+        if (!Apps.HasServerData)
+        {
+            return "Metrics unavailable";
+        }
+
+        if (totals.Requests == 0)
+        {
+            return "No requests yet";
+        }
+
+        return Apps.RisingCount > 0
+            ? $"{DashboardFormat.Count(totals.Errors)} errors · {DashboardFormat.Count(Apps.RisingCount)} rising"
+            : $"{DashboardFormat.Count(totals.Errors)} errors";
+    }
+
+    private string P95Sub(ProjectAppsMetricsTotals totals)
+    {
+        if (!Apps.HasServerData)
+        {
+            return "Metrics unavailable";
+        }
+
+        if (totals.LatencySamples == 0)
+        {
+            return "No timed requests";
+        }
+
+        return totals.LatencySamples < AppsFleetRoutes.MinLatencySamples
+            ? $"Needs {AppsFleetRoutes.MinLatencySamples}+ timed requests"
+            : $"p50 {AppsFleetAnalysis.DurationOrDash(totals.P50Ms)}";
+    }
+
+    private string ErrorClass(ProjectAppsMetricsTotals totals)
+    {
+        if (!Apps.HasServerData || totals.Errors <= 0)
+        {
+            return "stat-value ts-stat-value tabular-nums";
+        }
+
+        var tone = totals.ErrorRate >= 0.05d || Apps.RisingCount > 0 ? "text-danger" : "text-warn";
+        return $"stat-value ts-stat-value tabular-nums {tone}";
+    }
+
+    private string DegradedAlertSub(ProjectAppsMetricsTotals totals)
+    {
+        var parts = new List<string>(2);
+        if (Apps.DegradedCount > 0)
+        {
+            parts.Add($"{DashboardFormat.Count(Apps.DegradedCount)} degraded");
+        }
+
+        if (totals.DeadLetters > 0)
+        {
+            parts.Add($"{DashboardFormat.Count(totals.DeadLetters)} dead letters");
+        }
+
+        return string.Join(" · ", parts) + " · open alerts";
+    }
+}

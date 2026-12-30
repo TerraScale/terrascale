@@ -29,6 +29,11 @@
         {
             <link rel="stylesheet" href="@StaticAssets["functions.css"]" />
         }
+        @if (User.Products.Apps)
+        {
+            <link rel="stylesheet" href="@StaticAssets["apps-observability.css"]" />
+            <link rel="stylesheet" href="@StaticAssets["apps-observe.css"]" />
+        }
         <script src="@StaticAssets["console-shell.js"]" defer></script>
         <script src="@StaticAssets["console-navigation.js"]" defer></script>
         <script src="@StaticAssets["assets/passkeys.js"]" defer></script>
@@ -45,6 +50,10 @@
         @if (User.Products.Functions)
         {
             <script type="module" src="@StaticAssets["functions-editor.js"]"></script>
+        }
+        @if (User.Products.Apps)
+        {
+            <script src="@StaticAssets["apps-logs.js"]" defer></script>
         }
         <script src="@StaticAssets["billing-usage.js"]" defer></script>
     </HeadContent>

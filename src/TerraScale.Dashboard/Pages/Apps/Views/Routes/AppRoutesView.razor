@@ -1,0 +1,508 @@
+@using TerraScale.Dashboard.Pages.Apps.Models
+
+@{
+    var refreshBusy = DashboardBusy.Signal(AppsRoutes.Tab, Model.ProjectId, "routes-refresh");
+    var addBusy = DashboardBusy.Signal(AppsRoutes.Tab, Model.ProjectId, "domain-add");
+    var rootSignals = DashboardResponses.Signals(new Dictionary<string, object?>(StringComparer.Ordinal)
+    {
+        [refreshBusy] = false,
+        [addBusy] = false,
+    });
+    var defaultApp = Model.AppName ?? (Model.ProjectApps.Count > 0 ? Model.ProjectApps[0] : string.Empty);
+}
+
+<section class="ts-stack" id="@AppRoutesViewModelData.SectionId" aria-label="Routes and custom domains" data-signals="@rootSignals">
+    <style>
+        .ts-routes-table { table-layout: fixed; width: 100%; }
+        .ts-routes-host-row > td { background: var(--ts-bg-alt); border-top: 1px solid var(--ts-line); padding: 10px 12px; }
+        @@media (max-width: 640px) {
+            .ts-routes-table { table-layout: auto; }
+            .ts-table-cards > table > tbody > tr.ts-routes-host-row { padding: 10px 0 6px; border-bottom: 0; }
+            .ts-table-cards > table > tbody > tr.ts-routes-host-row > td { padding: 8px 10px; border-radius: var(--ts-r-sm); }
+        }
+    </style>
+
+    <div class="ts-row-between" style="gap: 12px; flex-wrap: wrap">
+        <div class="ts-stack-xs">
+            <h2 class="ts-flat-title">Routes &amp; domains</h2>
+            <p class="muted" style="margin: 0">How hosts and paths map to apps across this project.</p>
+        </div>
+        <div class="ts-row" style="gap: 8px">
+            <button type="button"
+                    class="ts-btn ts-btn-secondary ts-btn-sm btn btn-secondary btn-sm"
+                    data-indicator="@refreshBusy"
+                    data-on:click="@ConsoleActions.Get(Model.RefreshUrl)">
+                @UiIcons.Svg("RefreshCw", 14)
+                <span>Refresh</span>
+            </button>
+            @if (Model.CanManageDomains && Model.ProjectApps.Count > 0)
+            {
+                <SlideOverForm Id="@AppRoutesViewModelData.AddDomainDialogId"
+                               FormId="@AppRoutesViewModelData.AddDomainFormId"
+                               Title="Add custom domain"
+                               Description="Point a hostname you control to an app in this project. You can optionally link it to one tenant."
+                               Icon="Globe"
+                               TriggerLabel="Add domain"
+                               TriggerIcon="Plus"
+                               TriggerClass="ts-btn ts-btn-primary ts-btn-sm btn btn-primary btn-sm"
+                               Action="@Model.AddDomainUrl"
+                               Size="DialogSize.Panel"
+                               SubmitLabel="Add domain"
+                               BusyLabel="Adding domain…"
+                               BusySignal="@addBusy"
+                               SubmitExpression="@ConsoleActions.Submit(Model.AddDomainUrl)">
+                    <div class="ts-stack">
+                        <input type="hidden" name="contextApp" value="@Model.AppName" />
+                        <FormField Label="Hostname"
+                                   For="apps-domain-host"
+                                   Required="true"
+                                   Hint="Enter a hostname like app.example.com, or a single-label wildcard like *.example.com. A wildcard domain needs its own certificate.">
+                            <input class="ts-input input mono"
+                                   id="apps-domain-host"
+                                   name="host"
+                                   type="text"
+                                   placeholder="app.example.com"
+                                   required
+                                   maxlength="253"
+                                   autocomplete="off"
+                                   spellcheck="false" />
+                        </FormField>
+                        <div class="form-grid-2">
+                            <FormField Label="Path"
+                                       For="apps-domain-path"
+                                       Hint="Use / for the whole host, or a prefix like /shop.">
+                                <input class="ts-input input mono"
+                                       id="apps-domain-path"
+                                       name="path"
+                                       type="text"
+                                       value="/"
+                                       placeholder="/"
+                                       maxlength="200"
+                                       autocomplete="off"
+                                       spellcheck="false" />
+                            </FormField>
+                            <FormField Label="App"
+                                       For="apps-domain-app"
+                                       Required="true">
+                                <select class="ts-select select mono" id="apps-domain-app" name="app" required>
+                                <input type="hidden" name="section" value="routes" />
+                                    @foreach (var projectApp in Model.ProjectApps)
+                                    {
+                                        <option value="@projectApp" selected="@string.Equals(projectApp, defaultApp, StringComparison.Ordinal)">@projectApp</option>
+                                    }
+                                </select>
+                            </FormField>
+                        </div>
+                        <FormField Label="Linked tenant (optional)"
+                                   For="apps-domain-tenant"
+                                   Hint="When linked, every request on this domain is locked to that tenant. Leave blank for shared or subdomain-based apps.">
+                            @if (Model.TenantsAvailable && Model.Tenants.Count > 0)
+                            {
+                                <select class="ts-select select" id="apps-domain-tenant" name="tenantId">
+                                    <option value="">No tenant linked</option>
+                                    @foreach (var tenant in Model.Tenants)
+                                    {
+                                        var label = tenant.DisplayName.Length > 0 ? $"{tenant.DisplayName} ({tenant.ExternalId})" : tenant.ExternalId;
+                                        <option value="@tenant.Id">@label</option>
+                                    }
+                                </select>
+                            }
+                            else
+                            {
+                                <input class="ts-input input mono"
+                                       id="apps-domain-tenant"
+                                       name="tenantId"
+                                       type="text"
+                                       placeholder="Optional tenant ID"
+                                       maxlength="128"
+                                       autocomplete="off"
+                                       spellcheck="false" />
+                            }
+                        </FormField>
+                        <div class="ts-callout ts-callout-warn" role="note">
+                            <span class="ts-callout-icon" aria-hidden="true">@UiIcons.Svg("AlertTriangle", 16)</span>
+                            <div class="ts-callout-body">
+                                <strong class="ts-callout-title">Wildcard domains need their own certificate</strong>
+                                <span class="ts-callout-message">If you add a wildcard host like <code>*.example.com</code>, it requires its own wildcard certificate. A certificate for <code>example.com</code> or a single subdomain does not cover it.</span>
+                            </div>
+                        </div>
+                    </div>
+                </SlideOverForm>
+            }
+            else if (!Model.CanManageDomains)
+            {
+                <StatusPill Label="Owner required for domains" Tone="@DashboardTones.Muted" ShowDot="false" Title="Only the project owner can add, verify, link or remove custom domains." />
+            }
+        </div>
+    </div>
+
+    @if (Model.IsLoading)
+    {
+        <div class="ts-callout ts-callout-info" role="status" aria-live="polite">
+            <span class="ts-callout-icon" aria-hidden="true">@UiIcons.Svg("Clock", 16)</span>
+            <div class="ts-callout-body">
+                <strong class="ts-callout-title">Loading routes…</strong>
+                <span class="ts-callout-message">Checking app manifests and custom domains for this project.</span>
+            </div>
+        </div>
+    }
+    else if (Model.Error is { Code: "hosting_disabled" })
+    {
+        <EmptyState Icon="Globe" Flush="true" Title="App hosting is unavailable" Message="Enable app hosting on this server to inspect routes and custom domains." />
+    }
+    else if (Model.Error is { } error)
+    {
+        <ErrorBanner Error="@error" RetryUrl="@Model.PageUrl" />
+    }
+    else
+    {
+        <div class="ts-callout ts-callout-info" role="note">
+            <span class="ts-callout-icon" aria-hidden="true">@UiIcons.Svg("Info", 16)</span>
+            <div class="ts-callout-body">
+                <span class="ts-callout-message">Routes in the map below come from each app’s active manifest and cannot be edited here. Update the manifest and deploy a new release to change them.</span>
+            </div>
+        </div>
+
+        @if (Model.HasWildcardDomain)
+        {
+            <div class="ts-callout ts-callout-warn" role="note">
+                <span class="ts-callout-icon" aria-hidden="true">@UiIcons.Svg("AlertTriangle", 16)</span>
+                <div class="ts-callout-body">
+                    <strong class="ts-callout-title">Wildcard certificate required</strong>
+                    <span class="ts-callout-message">One or more routes use a wildcard domain (<code>*.</code>). A wildcard domain needs its own certificate — a certificate for the root domain or another subdomain will not cover it.</span>
+                </div>
+            </div>
+        }
+
+        <section class="ts-flat-section" id="app-routes-map" aria-labelledby="app-routes-map-title">
+            <header class="ts-flat-head">
+                <div class="ts-row" style="gap: 8px">
+                    <h3 class="ts-flat-title" id="app-routes-map-title">Project route map</h3>
+                    <CountBadge Count="@CollectionCounts.Of(Model.TotalRoutes)" Noun="@RouteNoun" />
+                </div>
+                <span class="muted tabular-nums">@Model.HostGroups.Count @(Model.HostGroups.Count == 1 ? "host" : "hosts")</span>
+            </header>
+
+            @if (Model.HostGroups.Count == 0)
+            {
+                <EmptyState Icon="Globe"
+                            Flush="true"
+                            Title="No routes configured yet"
+                            Message="Deploy an app to receive its default HTTPS address, or add a routes block in your app manifest and deploy a new release." />
+            }
+            else
+            {
+                <div class="table-wrap ts-table-wrap ts-table-wrap-flush ts-table-cards" role="region" tabindex="0" aria-label="Project route map">
+                    <table class="table ts-table ts-table-compact ts-routes-table">
+                        <caption class="sr-only">Project route map grouped by host</caption>
+                        <colgroup>
+                            <col style="width: 11%" />
+                            <col style="width: 11%" />
+                            <col style="width: 17%" />
+                            <col style="width: 13%" />
+                            <col style="width: 19%" />
+                            <col style="width: 29%" />
+                        </colgroup>
+                        <thead>
+                            <tr>
+                                <th scope="col">Path</th>
+                                <th scope="col">App</th>
+                                <th scope="col">Tenant</th>
+                                <th scope="col">Source</th>
+                                <th scope="col">State</th>
+                                <th scope="col">Details</th>
+                            </tr>
+                        </thead>
+                        <tbody>
+                            @foreach (var group in Model.HostGroups)
+                            {
+                                var appCount = group.Routes.Select(static r => r.App).Distinct(StringComparer.Ordinal).Count();
+                                <tr class="ts-routes-host-row">
+                                    <td colspan="6">
+                                        <div class="ts-row-between" style="gap: 8px; flex-wrap: wrap">
+                                            <div class="ts-row" style="gap: 8px; flex-wrap: wrap">
+                                                <span class="mono" style="font-weight: var(--ts-w-semibold)">@group.Host</span>
+                                                @if (group.HasSharedHost)
+                                                {
+                                                    <Badge Tone="@DashboardTones.Info" Text="@($"Shared host · {appCount} apps")" />
+                                                }
+                                                @if (group.IsWildcard)
+                                                {
+                                                    <Badge Tone="@DashboardTones.Warn" Text="Wildcard · own cert needed" />
+                                                }
+                                            </div>
+                                            <span class="muted tabular-nums">@group.Routes.Count @(group.Routes.Count == 1 ? "route" : "routes")</span>
+                                        </div>
+                                    </td>
+                                </tr>
+                                @foreach (var route in group.Routes)
+                                {
+                                    var (stateLabel, stateTone) = AppRoutesViewModelData.RouteStateBadge(route.State);
+                                    var isCurrentApp = Model.AppName is { Length: > 0 } current && string.Equals(route.App, current, StringComparison.Ordinal);
+                                    <tr class="@(isCurrentApp ? "selectable active" : null)">
+                                        <td class="mono" data-card="title" style="white-space: nowrap; overflow: hidden; text-overflow: ellipsis" title="@route.Path">@route.Path</td>
+                                        <td class="mono" data-label="App" style="white-space: nowrap; overflow: hidden; text-overflow: ellipsis">
+                                            @if (isCurrentApp)
+                                            {
+                                                <strong>@route.App</strong>
+                                            }
+                                            else
+                                            {
+                                                <a href="@Model.AppSectionUrl(route.App)" style="color: var(--ts-accent)">@route.App</a>
+                                            }
+                                        </td>
+                                        <td data-label="Tenant">
+                                            @if (route.LinkedTenantLabel is { Length: > 0 } linked)
+                                            {
+                                                <span>@linked</span>
+                                            }
+                                            else if (route.TenantMode == "subdomain")
+                                            {
+                                                <span>From subdomain</span>
+                                                @if (route.Reserved.Count > 0)
+                                                {
+                                                    <div class="muted" style="font-size: 13px">Reserved: @string.Join(", ", route.Reserved)</div>
+                                                }
+                                            }
+                                            else
+                                            {
+                                                <span class="muted">None</span>
+                                            }
+                                        </td>
+                                        <td class="muted" data-label="Source" style="white-space: nowrap">@(route.IsGenerated ? "Default address" : AppRoutesViewModelData.SourceLabel(route.Source))</td>
+                                        <td data-label="State" style="white-space: nowrap">
+                                            <StatusPill Label="@stateLabel" Tone="@stateTone" />
+                                        </td>
+                                        <td data-label="Details">
+                                            @if (route.State == "overridden")
+                                            {
+                                                <div class="ts-stack-xs">
+                                                    @if (route.Reason is { Length: > 0 } reason)
+                                                    {
+                                                        <span>@reason</span>
+                                                    }
+                                                    @if (route.ConflictApp is { Length: > 0 } conflict)
+                                                    {
+                                                        <span class="muted">Served by <code class="mono">@conflict</code></span>
+                                                    }
+                                                </div>
+                                            }
+                                            else if (route.State == "waiting_verification")
+                                            {
+                                                <div class="ts-stack-xs">
+                                                    @if (route.VerificationRecord is { } dns)
+                                                    {
+                                                        <div class="ts-row" style="gap: 6px; flex-wrap: wrap">
+                                                            <Badge Tone="@DashboardTones.Warn" Mono="true" Text="@dns.Type" />
+                                                            <CopyPill Value="@dns.Name" Display="@dns.Name" Label="DNS record name" />
+                                                            <CopyPill Value="@dns.Value" Display="@dns.Value" Label="DNS record value" />
+                                                            <span class="muted tabular-nums">TTL @dns.Ttl</span>
+                                                        </div>
+                                                    }
+                                                    else
+                                                    {
+                                                        <span class="muted">@(route.Reason ?? "Add this hostname under Custom domains below to get its verification DNS record.")</span>
+                                                    }
+                                                </div>
+                                            }
+                                            else if (route.VerifiedAt is { } verifiedAt)
+                                            {
+                                                <span class="muted">Verified <time datetime="@AppOperationsFormat.IsoTime(verifiedAt)" title="@AppOperationsFormat.ExactTime(verifiedAt)" class="mono tabular-nums">@AppOperationsFormat.RelativeTime(verifiedAt, Model.Now)</time></span>
+                                            }
+                                            else
+                                            {
+                                                <span class="muted">Ready</span>
+                                            }
+                                        </td>
+                                    </tr>
+                                }
+                            }
+                        </tbody>
+                    </table>
+                </div>
+            }
+        </section>
+
+        <section class="ts-flat-section" id="app-custom-domains" aria-labelledby="app-custom-domains-title">
+            <header class="ts-flat-head">
+                <div class="ts-row" style="gap: 8px">
+                    <h3 class="ts-flat-title" id="app-custom-domains-title">Custom domains</h3>
+                    <CountBadge Count="@CollectionCounts.Of(Model.Domains.Count)" Noun="@DomainNoun" />
+                </div>
+                @if (!Model.CanManageDomains)
+                {
+                    <span class="muted">Read-only · project owner manages custom domains</span>
+                }
+            </header>
+
+            @if (Model.DomainsError is { } domainsError)
+            {
+                <ErrorBanner Error="@domainsError" RetryUrl="@Model.PageUrl" />
+            }
+            else if (Model.Domains.Count == 0)
+            {
+                <EmptyState Icon="Link"
+                            Flush="true"
+                            Title="No custom domains yet"
+                            Message="@(Model.CanManageDomains ? "Add a custom domain to serve an app from your own hostname, optionally linked to a single tenant." : "The project owner can add custom domains and link them to tenants.")" />
+            }
+            else
+            {
+                <div class="ts-stack">
+                    @foreach (var domain in Model.Domains)
+                    {
+                        var (domainLabel, domainTone) = AppRoutesViewModelData.DomainStatusBadge(domain.Status);
+                        var (httpsLabel, httpsTone) = AppRoutesViewModelData.HttpsStatusBadge(domain.Https.Status);
+                        var tenantLabel = Model.ResolveTenantLabel(domain.TenantId);
+                        var tenantDialogId = AppRoutesViewModelData.TenantDialogId(domain.Id);
+                        var tenantFormId = AppRoutesViewModelData.TenantFormId(domain.Id);
+                        var verifyBusy = DashboardBusy.Signal(AppsRoutes.Tab, Model.ProjectId, "verify", domain.Id);
+                        var deleteBusy = DashboardBusy.Signal(AppsRoutes.Tab, Model.ProjectId, "delete-domain", domain.Id);
+
+                        <div class="ts-stack-sm" style="padding: 14px 0; border-bottom: 1px solid var(--ts-line)">
+                            <div class="ts-row-between" style="gap: 10px; flex-wrap: wrap">
+                                <div class="ts-row" style="gap: 8px; flex-wrap: wrap">
+                                    <span class="mono" style="font-weight: var(--ts-w-semibold)">@(domain.Path == "/" ? domain.Host : $"{domain.Host}{domain.Path}")</span>
+                                    <span class="muted">→</span>
+                                    <a href="@Model.AppSectionUrl(domain.App)" class="mono" style="color: var(--ts-accent)">@domain.App</a>
+                                    <StatusPill Label="@domainLabel" Tone="@domainTone" />
+                                    @if (!(domain.Status == "pending_verification" && domain.Https.Status == "awaiting_verification"))
+                                    {
+                                        <StatusPill Label="@httpsLabel" Tone="@httpsTone" ShowDot="false" />
+                                    }
+                                    @if (AppOperationsFormat.IsWildcardHost(domain.Host))
+                                    {
+                                        <Badge Tone="@DashboardTones.Warn" Text="Wildcard" />
+                                    }
+                                </div>
+
+                                @if (Model.CanManageDomains)
+                                {
+                                    <div class="ts-row" style="gap: 8px; flex-wrap: wrap">
+                                        @if (domain.Status == "pending_verification")
+                                        {
+                                            <form method="post"
+                                                  action="@Model.VerifyDomainUrl"
+                                                  data-indicator="@verifyBusy"
+                                                  data-on:submit__prevent="@ConsoleActions.Submit(Model.VerifyDomainUrl)">
+                                                <input type="hidden" name="domainId" value="@domain.Id" />
+                                                <input type="hidden" name="contextApp" value="@Model.AppName" />
+                                                <SubmitButton Variant="primary" Size="sm" Icon="CheckCircle" Busy="@verifyBusy" BusyLabel="Checking…">Verify domain</SubmitButton>
+                                            </form>
+                                        }
+                                        <SlideOverForm Id="@tenantDialogId"
+                                                       FormId="@tenantFormId"
+                                                       Title="Link domain to tenant"
+                                                       Description="@($"Choose a single tenant for {domain.Host}, or leave blank to share this domain across tenants.")"
+                                                       TriggerLabel="@(tenantLabel is null ? "Link tenant" : "Change tenant")"
+                                                       TriggerIcon="Users"
+                                                       TriggerClass="ts-btn ts-btn-secondary ts-btn-sm btn btn-secondary btn-sm"
+                                                       Action="@Model.UpdateDomainTenantUrl"
+                                                       Size="DialogSize.Compact"
+                                                       SubmitLabel="Save tenant link"
+                                                       BusyLabel="Saving…"
+                                                       SubmitExpression="@ConsoleActions.Submit(Model.UpdateDomainTenantUrl)">
+                                            <div class="ts-stack-sm">
+                                                <input type="hidden" name="domainId" value="@domain.Id" />
+                                                <input type="hidden" name="contextApp" value="@Model.AppName" />
+                                                <FormField Label="Tenant"
+                                                           For="@($"{tenantFormId}-tenant")"
+                                                           Hint="Requests on this domain are locked to the selected tenant. Choose No tenant linked to clear.">
+                                                    @if (Model.TenantsAvailable && Model.Tenants.Count > 0)
+                                                    {
+                                                        <select class="ts-select select" id="@($"{tenantFormId}-tenant")" name="tenantId">
+                                                            <option value="" selected="@(domain.TenantId is not { Length: > 0 })">No tenant linked</option>
+                                                            @foreach (var tenant in Model.Tenants)
+                                                            {
+                                                                var label = tenant.DisplayName.Length > 0 ? $"{tenant.DisplayName} ({tenant.ExternalId})" : tenant.ExternalId;
+                                                                <option value="@tenant.Id" selected="@string.Equals(tenant.Id, domain.TenantId, StringComparison.Ordinal)">@label</option>
+                                                            }
+                                                        </select>
+                                                    }
+                                                    else
+                                                    {
+                                                        <input class="ts-input input mono"
+                                                               id="@($"{tenantFormId}-tenant")"
+                                                               name="tenantId"
+                                                               type="text"
+                                                               value="@domain.TenantId"
+                                                               placeholder="Leave blank to unlink"
+                                                               maxlength="128"
+                                                               autocomplete="off"
+                                                               spellcheck="false" />
+                                                    }
+                                                </FormField>
+                                            </div>
+                                        </SlideOverForm>
+                                        <form method="post"
+                                              action="@Model.DeleteDomainUrl"
+                                              data-indicator="@deleteBusy"
+                                              data-on:submit__prevent="@Model.ConfirmDeleteDomain(domain)">
+                                            <input type="hidden" name="domainId" value="@domain.Id" />
+                                            <input type="hidden" name="contextApp" value="@Model.AppName" />
+                                            <SubmitButton Variant="danger" Size="sm" Icon="Trash2" Busy="@deleteBusy" AriaLabel="@($"Remove custom domain {domain.Host}")">Remove</SubmitButton>
+                                        </form>
+                                    </div>
+                                }
+                            </div>
+
+                            <div class="ts-row muted" style="gap: 16px; flex-wrap: wrap; font-size: 13px">
+                                <span>Tenant: @(tenantLabel is null ? "Not linked" : tenantLabel)</span>
+                                <span>Added <time datetime="@AppOperationsFormat.IsoTime(domain.CreatedAt)" title="@AppOperationsFormat.ExactTime(domain.CreatedAt)" class="mono tabular-nums">@AppOperationsFormat.RelativeTime(domain.CreatedAt, Model.Now)</time></span>
+                                @if (domain.VerifiedAt is { } verifiedAt)
+                                {
+                                    <span>Verified <time datetime="@AppOperationsFormat.IsoTime(verifiedAt)" title="@AppOperationsFormat.ExactTime(verifiedAt)" class="mono tabular-nums">@AppOperationsFormat.RelativeTime(verifiedAt, Model.Now)</time></span>
+                                }
+                            </div>
+
+                            @if (domain.Status == "pending_verification")
+                            {
+                                <div class="ts-stack-xs" style="padding: 10px 12px; border: 1px solid var(--ts-line); border-radius: var(--ts-r-md); background: var(--ts-surface)">
+                                    <span class="ts-label">Add this DNS record to verify ownership</span>
+                                    <div class="ts-row" style="gap: 8px; flex-wrap: wrap">
+                                        <Badge Tone="@DashboardTones.Warn" Mono="true" Text="@domain.Verification.Type" />
+                                        <CopyPill Prefix="Name" Value="@domain.Verification.Name" Display="@domain.Verification.Name" Label="DNS record name" />
+                                        <CopyPill Prefix="Value" Value="@domain.Verification.Value" Display="@domain.Verification.Value" Label="DNS record value" />
+                                        <span class="muted mono tabular-nums">TTL @domain.Verification.Ttl</span>
+                                    </div>
+                                    @if (domain.Message.Length > 0)
+                                    {
+                                        <span class="muted" style="font-size: 13px">@domain.Message</span>
+                                    }
+                                </div>
+                            }
+
+                            @if (domain.Https.Records is { Count: > 0 } httpsRecords)
+                            {
+                                <div class="ts-stack-xs" style="padding: 10px 12px; border: 1px solid var(--ts-line); border-radius: var(--ts-r-md); background: var(--ts-surface)">
+                                    <span class="ts-label">HTTPS certificate DNS records</span>
+                                    @foreach (var record in httpsRecords)
+                                    {
+                                        <div class="ts-row" style="gap: 8px; flex-wrap: wrap">
+                                            <Badge Tone="@DashboardTones.Info" Mono="true" Text="@record.Type" />
+                                            <CopyPill Prefix="Name" Value="@record.Name" Display="@record.Name" Label="HTTPS DNS record name" />
+                                            <CopyPill Prefix="Value" Value="@record.Value" Display="@record.Value" Label="HTTPS DNS record value" />
+                                            <span class="muted mono tabular-nums">TTL @record.Ttl</span>
+                                        </div>
+                                    }
+                                </div>
+                            }
+                            else if (domain.Https.Status is "not_managed" or "failed" && domain.Https.Message.Length > 0)
+                            {
+                                <p class="ts-hint" style="margin: 0">@domain.Https.Message</p>
+                            }
+                        </div>
+                    }
+                </div>
+            }
+        </section>
+    }
+</section>
+
+@code {
+    private static readonly CountNoun RouteNoun = new("route", "routes");
+    private static readonly CountNoun DomainNoun = new("domain", "domains");
+
+    [Parameter, EditorRequired]
+    public AppRoutesViewModelData Model { get; set; } = default!;
+}

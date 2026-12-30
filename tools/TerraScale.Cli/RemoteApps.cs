@@ -60,7 +60,6 @@ internal static class RemoteApps
         string? database,
         bool readOnly,
         bool createOnly,
-        IReadOnlyList<string>? queues,
         bool json,
         CancellationToken ct)
     {
@@ -72,7 +71,7 @@ internal static class RemoteApps
             {
                 return await apps.ListAsync(projectId, ct) switch
                 {
-                    HostedAppList list => List(list, json),
+                    HostedReleaseAppList list => List(list, json),
                     ApiFailure failure => Error(failure, command, json),
                 };
             }
@@ -81,7 +80,7 @@ internal static class RemoteApps
             {
                 return await apps.GetAsync(projectId, appName, ct) switch
                 {
-                    HostedAppInfo app => Show(app, "App", json, history: true),
+                    HostedReleaseAppInfo app => ShowReleaseApp(app, "App", json, history: true),
                     ApiFailure failure => Error(failure, command, json),
                 };
             }
@@ -93,7 +92,7 @@ internal static class RemoteApps
                     return Error($"Deploy requires a WebAssembly component of 1 to {HostingLimits.MaxComponentBytes} bytes.", json);
                 }
 
-                var request = new DeployAppRequest(component, expectedVersion, database, readOnly, createOnly, queues).Compressed();
+                var request = new DeployAppRequest(component, expectedVersion, database, readOnly, createOnly).Compressed();
                 if (request.Component.Length > DeployAppRequest.MaxPackageBytes)
                 {
                     return Error($"Compressed app is {request.Component.Length} bytes. Reduce it to 1 MiB or less.", json);
@@ -113,7 +112,7 @@ internal static class RemoteApps
                 var request = new RollbackAppRequest(version, expectedVersion);
                 return await apps.RollbackAsync(projectId, appName, request, ct) switch
                 {
-                    HostedAppInfo app => Show(app, "Rolled back", json),
+                    HostedReleaseAppInfo app => ShowReleaseApp(app, "Rolled back", json),
                     ApiFailure failure => Error(failure, command, json),
                 };
             }
@@ -122,7 +121,7 @@ internal static class RemoteApps
             {
                 return await apps.DeleteAsync(projectId, appName, ct) switch
                 {
-                    DeletedResponse deleted => Write(json ? JsonSerializer.Serialize(deleted, HostingJson.Options) : $"Deleted {deleted.Id}"),
+                    DeletedAppResponse deleted => Write(json ? JsonSerializer.Serialize(deleted, HostingJson.Options) : $"Deleted {deleted.Id}"),
                     ApiFailure failure => Error(failure, command, json),
                 };
             }
@@ -135,7 +134,7 @@ internal static class RemoteApps
         }
     }
 
-    private static int List(HostedAppList list, bool json)
+    private static int List(HostedReleaseAppList list, bool json)
     {
         if (json)
         {
@@ -156,6 +155,29 @@ internal static class RemoteApps
         return 0;
     }
 
+    private static int ShowReleaseApp(HostedReleaseAppInfo app, string label, bool json, bool history = false)
+    {
+        if (json)
+        {
+            return Write(JsonSerializer.Serialize(app, HostingJson.Options));
+        }
+
+        Console.WriteLine($"{label} {app.Name}");
+        Console.WriteLine($"URL  {app.Url}");
+        Console.WriteLine($"Active version  {app.Version}");
+        if (history)
+        {
+            Console.WriteLine("Release history");
+            foreach (var release in app.Releases)
+            {
+                var active = release.Version == app.Version ? " (active)" : "";
+                Console.WriteLine($"  {release.Version}  {release.CreatedAt:u}  {release.ModuleBytes} bytes{active}");
+            }
+        }
+
+        return 0;
+    }
+
     private static int Show(HostedAppInfo app, string label, bool json, bool history = false)
     {
         if (json)
@@ -171,10 +193,6 @@ internal static class RemoteApps
         if (activeRelease?.Database is { } database)
         {
             Console.WriteLine($"Database  {database.Name} ({(database.ReadOnly ? "read-only" : "read/write")})");
-        }
-        if (app.Releases[0].Queues is { Count: > 0 } queues)
-        {
-            Console.WriteLine($"Queue workers  {string.Join(", ", queues)}");
         }
         if (history)
         {
@@ -214,7 +232,6 @@ internal static class RemoteApps
             Conflict { Code: "app_already_exists" } => "That app already exists. Choose a new name or update its active release.",
             Conflict { Code: "app_limit" } => "This project has reached its app limit.",
             Conflict { Code: "database_binding_changed" } => "Restore the release’s original database permissions or build a new version.",
-            Conflict { Code: "queue_binding_changed" } => "Specify the release’s original queues or build a new version.",
             Conflict c => Detail("The app changed. Run ts status and check the active version before retrying.", c.Message),
             PayloadTooLarge when command == "invoke" => "The function request is too large.",
             PayloadTooLarge => $"Reduce the component size to 1 MiB compressed ({HostingLimits.MaxComponentBytes} bytes uncompressed) or less.",

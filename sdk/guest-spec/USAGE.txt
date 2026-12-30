@@ -1,0 +1,48 @@
+Guest wire types
+
+Run bun generate.ts from this directory after editing host.json or exports.json. Run bun generate.ts --check in verification to fail on stale output. The generated files are standalone transport types. Keep the public client responsible for retries, result envelopes, body bytes, optional fields and language-specific convenience methods. Do not send a generated struct as a raw HTTP request.
+
+Each host entry names an import in the terrascale module and its op discriminator. input describes the metadata map. output describes the result inside a successful response. The raw binary body follows the metadata when x-body is bytes. A failed call has ok false and an error with code, message and retryable. errors lists the shared vocabulary. limits counts bytes and calls for one invocation. example supplies the static part of the local probe. The probe adds op, job IDs, queue IDs and leases while running. expectedError identifies an intentionally denied local request.
+
+Each export names a zero-argument function returning i32. A zero result indicates success. Metadata travels through input_read and output_write. The render, transform, on_cron, on_job, on_queue_message and handle_tool names stand for application-selected exports where allowed by the manifest or directive. Instance memory is a disposable per-server cache. Keep durable data in the database.
+
+Adding a language
+
+Add the file suffix to Language and targets in generate.ts. The six target entries are the preamble, string, integer, floating-point number, boolean and arbitrary JSON type. Add array, optional and field syntax to render, a record prefix and top-level aliases for array and nullable results. Preserve the exact serialized field names. Distinguish omitted optional values from false and zero. Add a target-specific branch for unions if the language has one. Regenerate, compile every generated file together, then run --check. Files are split into groups of sixteen entries. Rust files can be declared as sibling modules, Go files share package wire, and C# files share namespace TerraScale.Guest.Wire.
+
+Local checks
+
+Build each example from its SDK directory. Set OUT to an absolute temporary directory and CARGO_TARGET_DIR outside the repository.
+Go     GOOS=wasip1 GOARCH=wasm go build -buildmode=c-shared -o "$OUT/go.wasm" ./examples/conformance
+TS     bun scripts/ts-app-build.ts --entry examples/conformance/index.ts --out "$OUT/ts.wasm" --all-hosts --exposes handle_tool
+Rust   cargo build --manifest-path examples/conformance/Cargo.toml --target wasm32-wasip1 --release
+
+From guest-spec run
+python3 conformance/run.py --full Go="$OUT/go.wasm" TypeScript="$OUT/ts.wasm" Rust="$CARGO_TARGET_DIR/wasm32-wasip1/release/guest_conformance.wasm"
+
+The runner starts a disposable loopback server and creates a separate database, notes collection and files bucket per app. Override --server with the local executable and --port with a free port. The four default routes test response handling, path parameters, anonymous access and hashing. --services adds session, filtered query, byte range, queue delivery, room publish and cache purge. --probe Rust needs Python jsonschema and OpenSSL. It provisions temporary test secrets and a second app and checks the outcomes against the host schemas. Never deploy the probe on a public server.
+
+The full 82-case suite includes the first ten checks, 22 feature checks, an integer round trip and 49 individual host calls. Install Python jsonschema and OpenSSL. The runner provisions a shared theme, a static asset, temporary test credentials and an echo app, then deploys each guest with a separate database and bucket. Each host route accepts a JSON metadata map and the optional UTF-8 X-Probe-Body header. The runner checks inputs and successful results against the schemas. The tenant and outbound HTTP cases expect denials. Success on those paths needs separate tenant and network fixtures.
+
+The live, WebSocket and AI cases inspect directives. The callback cases use synthetic handler inputs. They do not connect a socket, send a payment, wait for a cron tick or open an upstream stream. The upload is a real multipart request, and the instance check requires the startup hook. Timing checks read the waterfall for successful and failed guest spans. Use metric with kind distribution for aggregate timing instead.
+
+Request spans
+
+Submit one ts_telemetry call when the block finishes, including on an error return. Measure elapsed microseconds with a monotonic clock. startAgoUs is how many microseconds before the call the step began. For a step ending now, set both times to the elapsed duration. For example
+{"op":"span","name":"notes.read","startAgoUs":350,"durationUs":350,"parent":"notes.list","attributes":{"cache":"hit"}}
+
+The waterfall places the step under its closest enclosing guest step, or the enclosing step named by parent, falling back to guest_run. Only the current invocation participates. Set the attribute "error" to the string "true" to mark a failed step. The block helpers set it for thrown errors, rejected promises, failed futures and Rust Result::Err. Rust span now expects a Result. In Go defer ts.Telemetry.SpanWithError("notes.read", &err)() where err is the returned error. Use ts_span_fail(&step) in C, step.fail() in C++ and errdefer step.fail() after defer step.end() on a mutable Zig step. The C++ guard also detects an unwinding exception when enabled. Supply fixed operation labels and non-sensitive attributes. Names and keys start with an ASCII letter and allow ASCII letters, digits and _ . : -. Names allow 64 characters and keys allow 32. Up to eight string attributes of 64 UTF-8 bytes each are scrubbed. The duration must be between zero and startAgoUs, with a maximum lookback of 30 minutes. A full trace, an exceeded limit or an unavailable trace returns {"accepted":false}. Up to 32 steps per invocation are accepted before normal trace sampling. Older hosts return invalid_request for the unsupported operation. Helpers ignore telemetry failures and preserve the block result or error. A Wasm trap can prevent cleanup and leaves no open span on the host.
+
+Examples
+Go          defer ts.Telemetry.Span("notes.read")()
+TypeScript  startSpan("notes.read", () => readNotes())
+Rust        telemetry().span("notes.read", || read_notes())
+Python      with span("notes.read"): read_notes()
+Swift       try Telemetry.span("notes.read") { try readNotes() }
+Kotlin      span("notes.read") { readNotes() }
+Dart        await span('notes.read', () => readNotes())
+C           TS_SPAN(step, TS("notes.read"));
+C++         terra::Span step(TS("notes.read"));
+Zig         const step = ctx.span("notes.read"); defer step.end();
+
+These conformance apps deliberately expose raw host calls to the local test runner. Never publish them or bind real credentials. Use them only on an isolated local server with the temporary resources created by run.py.

@@ -1,5 +1,3 @@
-using System.Text.Json;
-
 namespace TerraScale.Hosting;
 
 public sealed record AppReservation(IDisposable? Lease);
@@ -24,10 +22,6 @@ public sealed class AppQuota(ReserveAppStorage? reserve = null)
             HostingError error => error,
         };
     }
-
-    internal static long Growth(AppSnapshot snapshot, IReadOnlyDictionary<string, string> state) =>
-        JsonSerializer.SerializeToUtf8Bytes(state, HostingJson.Options).Length -
-        (snapshot.UpdatedAt is null ? 0 : JsonSerializer.SerializeToUtf8Bytes(snapshot.State, HostingJson.Options).Length);
 
     private static async ValueTask<HostingResult> CommitAsync(
         AppReservation reservation, Func<CancellationToken, ValueTask<HostingResult>> write, CancellationToken ct)

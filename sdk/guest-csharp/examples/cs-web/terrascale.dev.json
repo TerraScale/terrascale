@@ -1,0 +1,5 @@
+{
+  "build": "dotnet publish cs-web.csproj -c Release -o dist",
+  "watch": ["*.cs", "*.csproj", "*.wit", "public/**"],
+  "port": 5080
+}

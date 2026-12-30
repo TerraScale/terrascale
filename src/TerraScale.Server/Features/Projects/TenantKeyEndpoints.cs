@@ -34,6 +34,8 @@ public sealed class UpdateApiKeyEndpoint(RequestAuth auth, SystemStore systemSto
         return access switch
         {
             AccessDenied denied => OwnerSessionAccess.Denied(denied),
+            OwnerSessionGranted when ApiKeyScopePolicy.RequestsAppUpgrade(request.Scopes)
+                && await fleet.CheckAppUpgradeAsync(HttpContext) is { } blocked => blocked,
             OwnerSessionGranted => await systemStore.UpdateApiKeyAsync(projectId, keyId, request, fleet.TenantLimits, await products.HasFunctionsAsync(projectId, cancellationToken), cancellationToken) switch
             {
                 ApiKeyInfo key => await UpdatedAsync(projectId, await products.ShownAsync(key, cancellationToken)),

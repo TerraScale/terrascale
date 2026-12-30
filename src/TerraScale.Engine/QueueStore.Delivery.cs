@@ -9,8 +9,15 @@ internal readonly partial struct QueueStore
     private const int LeaseEntropyBytes = 256;
 
     private const string ReceiveSelectSql = $"""
-        SELECT j.seq,j.id,j.body,j.lane,j.attempt,j.created,j.lease,j.due FROM _ts_jobs j
-        WHERE j.queue=?1 AND j.dead=0 AND j.due<=?2 AND {Head}
+        SELECT j.seq,j.id,j.body,j.lane,j.attempt,j.created,j.lease,j.due,j.tenant,j.attempt_limit,j.traceparent,j.guest_key,j.last_error FROM _ts_jobs j
+        WHERE j.queue=?1 AND j.dead=0 AND j.due<=?2 AND j.tenant<>'' AND j.tenant=?4 AND {Head}
+        ORDER BY j.due,j.seq LIMIT ?3
+        """;
+
+    private const string ReceiveMixedSql = $"""
+        SELECT j.seq,j.id,j.body,j.lane,j.attempt,j.created,j.lease,j.due,j.tenant,j.attempt_limit,j.traceparent,j.guest_key,j.last_error
+        FROM _ts_jobs j INDEXED BY _ts_jobs_unlabeled
+        WHERE j.queue=?1 AND j.dead=0 AND j.due<=?2 AND j.tenant='' AND {Head}
         ORDER BY j.due,j.seq LIMIT ?3
         """;
 
@@ -24,12 +31,12 @@ internal readonly partial struct QueueStore
 
     private const string AckDeleteSql = "DELETE FROM _ts_jobs WHERE queue=?1 AND id=?2 AND lease=?3 AND due>?4 AND dead=0 RETURNING 1";
     private const string ExtendUpdateSql = "UPDATE _ts_jobs SET due=?5 WHERE queue=?1 AND id=?2 AND lease=?3 AND due>?4 AND dead=0 RETURNING attempt";
-    private const string SettleFindSql = "SELECT seq,attempt FROM _ts_jobs WHERE queue=?1 AND id=?2 AND lease=?3 AND due>?4 AND dead=0";
+    private const string SettleFindSql = "SELECT seq,attempt,tenant,attempt_limit FROM _ts_jobs WHERE queue=?1 AND id=?2 AND lease=?3 AND due>?4 AND dead=0";
 
     private const string ReplayFindSql = """
         SELECT seq FROM _ts_jobs WHERE queue=?1 AND id=?2
             AND (lease IS NOT NULL OR dead=1)
-            AND (dead=1 OR (lease IS NOT NULL AND due<=?3 AND attempt>=?4))
+            AND (dead=1 OR (lease IS NOT NULL AND due<=?3 AND attempt>=COALESCE(attempt_limit,?4)))
         """;
 
     [ThreadStatic]
@@ -97,13 +104,13 @@ internal readonly partial struct QueueStore
             while (true)
             {
                 updates.Clear();
-                var candidates = ReadReceiveCandidates(queueUtf8, cmd.Limit, out var roundHasLanes);
+                var candidates = ReadReceiveCandidates(queueUtf8, cmd.Limit, out var roundHasLanes, cmd.Tenant, cmd.RawBodyOnly);
                 lastHasLanes = roundHasLanes;
                 long newlyLeased = 0, roundDead = 0;
                 for (var i = 0; i < candidates.Count; i++)
                 {
                     var c = candidates[i];
-                    if (c.HadLease && c.Attempt >= meta.Attempts)
+                    if (c.HadLease && c.Attempt >= (c.AttemptLimit ?? meta.Attempts))
                     {
                         updates.Add(new UpdateEntry(c.Seq, c.Id, _now, c.Attempt, null, true));
                         deadLettered++;
@@ -119,7 +126,7 @@ internal readonly partial struct QueueStore
                     updates.Add(new UpdateEntry(c.Seq, c.Id, expires, c.Attempt + 1, leaseToken, false));
                     var body = cmd.RawBodyOnly ? EngineJson.NullElement : ParseBody(c.BodyUtf8);
                     var rawBody = cmd.RawBodyOnly ? c.BodyUtf8 : null;
-                    (messages ??= new List<QueueDelivery>(cmd.Limit)).Add(new QueueDelivery(c.Id, body, c.Lane, c.Attempt + 1, At(c.Created), leaseToken, expiresAt, rawBody, c.Due));
+                    (messages ??= new List<QueueDelivery>(cmd.Limit)).Add(new QueueDelivery(c.Id, body, GroupName(c.Tenant, c.Lane), c.Attempt + 1, At(c.Created), leaseToken, expiresAt, rawBody, c.Due) { Tenant = c.Tenant, MaxAttempts = c.AttemptLimit ?? meta.Attempts, Traceparent = c.Traceparent, Key = c.Key, LastError = c.LastError });
                 }
 
                 if (updates.Count == 0) { break; }
@@ -253,7 +260,7 @@ internal readonly partial struct QueueStore
     private QueueOutcome Settle(SettleQueueCommand cmd, List<PendingOp>? pending, out bool mutated)
     {
         mutated = false;
-        if (cmd.Action is not ("retry" or "ack" or "extend") || cmd.DelayMs is < 0 or > MaxDelayMs || cmd.VisibilitySeconds is < 1 or > 3600
+        if (cmd.Action is not ("retry" or "ack" or "extend" or "deadLetter") || cmd.DelayMs is < 0 or > MaxDelayMs || cmd.VisibilitySeconds is < 1 or > 3600
             || string.IsNullOrEmpty(cmd.Id) || string.IsNullOrEmpty(cmd.Lease))
         {
             return Invalid("Supply a message ID and lease, a retry delay up to 7 days and visibility of 1–3600 seconds.");
@@ -262,6 +269,11 @@ internal readonly partial struct QueueStore
         Span<byte> queueBuf = stackalloc byte[96];
         var queueUtf8 = EncodeAscii(cmd.Queue, queueBuf);
 
+        if (cmd.Tenant is not null && cmd.Action is "ack" or "extend"
+            && !TryFindActiveLease(queueUtf8, cmd.Id, cmd.Lease, cmd.Tenant, out _, out _, out _))
+        {
+            return new QueueFailure(409, "lease_lost", "The message lease is no longer active.");
+        }
         if (cmd.Action == "ack")
         {
             if (!TryDeleteAcked(queueUtf8, cmd.Id, cmd.Lease)) { return new QueueFailure(409, "lease_lost", "The message lease is no longer active."); }
@@ -300,13 +312,13 @@ internal readonly partial struct QueueStore
         }
 
         var retryMeta = LoadMeta(queueUtf8);
-        if (!TryFindActiveLease(queueUtf8, cmd.Id, cmd.Lease, out var seq, out var attempt)) { return new QueueFailure(409, "lease_lost", "The message lease is no longer active."); }
-        var exhausted = attempt >= retryMeta.Attempts;
+        if (!TryFindActiveLease(queueUtf8, cmd.Id, cmd.Lease, cmd.Tenant, out var seq, out var attempt, out var attemptLimit)) { return new QueueFailure(409, "lease_lost", "The message lease is no longer active."); }
+        var exhausted = cmd.Action == "deadLetter" || attempt >= (attemptLimit ?? retryMeta.Attempts);
         var cap = Math.Min(300000, 1000 << Math.Min(9, attempt - 1));
         var delay = exhausted ? 0 : cmd.DelayMs ?? Random.Shared.Next(cap / 2, cap + 1);
         var due = _now + delay;
         var error = TruncateError(cmd.Error);
-        var deadReason = exhausted ? DeadReasonMaxAttempts : null;
+        var deadReason = cmd.Action == "deadLetter" ? TruncateError(cmd.Reason) ?? "rejected" : exhausted ? DeadReasonMaxAttempts : null;
         BumpQueueCountsNoRet(queueUtf8, 0, exhausted ? 1 : 0, -1);
         retryMeta = retryMeta with { Version = retryMeta.Version + 1, Dead = Math.Max(0, retryMeta.Dead + (exhausted ? 1 : 0)), Leased = Math.Max(0, retryMeta.Leased - 1) };
         UpdateRetryJobBySeq(seq, due, attempt, exhausted, error, deadReason);
@@ -319,7 +331,7 @@ internal readonly partial struct QueueStore
                 : SerializeSingleUpdateDeltaFast(in retryMeta, queueUtf8, _now, cmd.Id, due, attempt, lease: null, dead: exhausted);
             pending.Add(new PendingOp(OpLogKinds.Queue, "ts_queues", null, string.Empty, 0, payload));
         }
-        return new QueueMutation(cmd.Id, DeadLettered: exhausted);
+        return new QueueMutation(cmd.Id, DeadLettered: exhausted) { Attempt = attempt, DueAt = At(due), DeadReason = deadReason };
     }
 
     private bool TryDeleteAcked(ReadOnlySpan<byte> queueUtf8, string id, string leaseToken)
@@ -389,7 +401,7 @@ internal readonly partial struct QueueStore
         finally { lease.Return(healthy, alreadyReset: wasReset); }
     }
 
-    private bool TryFindActiveLease(ReadOnlySpan<byte> queueUtf8, string id, string leaseToken, out long seq, out int attempt)
+    private bool TryFindActiveLease(ReadOnlySpan<byte> queueUtf8, string id, string leaseToken, string? tenant, out long seq, out int attempt, out int? attemptLimit)
     {
         Borrow(SettleFindSql, out var lease);
         var healthy = false;
@@ -408,7 +420,14 @@ internal readonly partial struct QueueStore
             seq = 0;
             attempt = 0;
             var found = false;
-            if (rc == raw.SQLITE_ROW) { seq = ColInt64(stmt, pStmt, 0); attempt = (int)ColInt64(stmt, pStmt, 1); found = true; }
+            attemptLimit = null;
+            if (rc == raw.SQLITE_ROW)
+            {
+                seq = ColInt64(stmt, pStmt, 0);
+                attempt = (int)ColInt64(stmt, pStmt, 1);
+                found = tenant is null || string.Equals(tenant, ColString(stmt, pStmt, 2), StringComparison.Ordinal);
+                if (ColType(stmt, pStmt, 3) != raw.SQLITE_NULL) { attemptLimit = (int)ColInt64(stmt, pStmt, 3); }
+            }
             else if (rc != raw.SQLITE_DONE) { ThrowSqliteError(rc); }
             var resetRc = Reset(stmt, pStmt);
             if (resetRc != raw.SQLITE_OK) { ThrowSqliteError(resetRc); }
@@ -472,7 +491,7 @@ internal readonly partial struct QueueStore
 
     private QueueList Stats(string? queue)
     {
-        Borrow(queue is null ? StatsAllSql : StatsOneSql, out var lease);
+        Borrow(ReadSql(queue is null ? StatsAllSql : StatsOneSql), out var lease);
         var healthy = false;
         var wasReset = false;
         Span<byte> queueBuf = stackalloc byte[96];

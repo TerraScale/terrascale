@@ -5,8 +5,12 @@ namespace TerraScale.Server.Features.Files.Catalog;
 public sealed partial class FileCatalogStore
 {
     public const char InternalBucketMark = '_';
+    public const string HostedAppsBucketName = "hosted_apps";
 
     public static bool IsInternalBucket(string? name) => name is { Length: > 0 } && name[0] == InternalBucketMark;
+
+    public static bool IsManagedBucket(string? name) =>
+        IsInternalBucket(name) || string.Equals(name, HostedAppsBucketName, StringComparison.Ordinal);
 
     public async ValueTask<CatalogBucketCreateOutcome> CreateInternalBucketAsync(
         string projectId,

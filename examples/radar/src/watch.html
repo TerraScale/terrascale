@@ -1,0 +1,11 @@
+<h2>Private watch</h2>
+<p>SAVED</p>
+<form action="/radar/watch" method="post">
+<input name="place" maxlength="60" aria-label="Place" placeholder="Japan">
+<button name="action" value="save">Save place</button>
+<button name="action" value="remove">Remove watch</button>
+</form>
+<form class="actions" action="/radar/import" method="post" enctype="multipart/form-data">
+<input type="file" name="watch" required accept=".txt,text/plain" aria-label="Import one place from a text file">
+<button>Import a place</button>
+</form>

@@ -1,0 +1,138 @@
+namespace conformance
+@derive(std.Json)
+struct Note {title:str}
+@derive(std.Json)
+struct Redacted {value:str="[redacted]"}
+@derive(std.Json)
+struct Probe {result:std.json.Value,bytes:u64}
+@derive(std.Json)
+struct Failure {code:str}
+@derive(std.Json)
+struct Schema {@std.Json(rename:"type") kind:str="object"}
+pub fn on_start(e:terrascale.StartEvent) -> terrascale.Done needs {terrascale.Host} fails {terrascale.Error} {
+ terrascale.remember_instance(e.instance.id)
+ terrascale.Done{}
+}
+pub fn on_stop(e:terrascale.StopEvent) -> terrascale.Done needs {terrascale.Host} fails {terrascale.Error} {
+ terrascale.clear_instance()
+ terrascale.Done{}
+}
+pub fn before_upload(req:terrascale.Request) -> terrascale.Response needs {terrascale.Host} fails {terrascale.Error} {
+ terrascale.text(200,"ok")
+}
+pub fn handle_tool(e:terrascale.ToolInput<std.json.Value>) -> terrascale.ToolOutput<std.json.Value> needs {terrascale.Host} fails {terrascale.Error} {
+ terrascale.ToolOutput<std.json.Value>{result:e.payload.clone()}
+}
+pub fn describe_manifest(e:terrascale.Empty) -> terrascale.Description needs {terrascale.Host} fails {terrascale.Error} {
+ let label=terrascale.Label{en:"Notes",pt:"Notas"}
+ terrascale.Description{menu:[terrascale.MenuItem{id:"notes",path:"/notes",label:label.clone()}],permissions:[terrascale.Permission{id:"read",label:terrascale.Label{en:"Read",pt:"Ler"}}],tools:[terrascale.Tool{name:"lookup",description:move label,input:terrascale.value(Schema{})?}]}
+}
+pub fn payment_quote(e:terrascale.QuoteRequest) -> terrascale.Quote needs {terrascale.Host} fails {terrascale.Error} {
+ terrascale.Quote{reference:e.reference.clone(),amount:125,currency:"usd",title:"Note"}
+}
+pub fn payment_confirm(e:terrascale.Confirmation) -> terrascale.ConfirmationResult needs {terrascale.Host} fails {terrascale.Error} {
+ terrascale.ConfirmationResult{status:if e.receipt.is_empty(){400u64}else{200u64}}
+}
+fn consume(e:terrascale.QueueEvent<str>) -> str {e.payload.clone()}
+fn run_job(e:terrascale.JobEvent<str>) -> str {e.payload.clone()}
+fn cron(e:terrascale.CronEvent) -> str {e.name.clone()}
+pub fn on_queue_message(e:terrascale.QueueEvent<str>) -> terrascale.Done needs {terrascale.Host} fails {terrascale.Error} {terrascale.Done{ok:!consume(e).is_empty()}}
+pub fn on_job(e:terrascale.JobEvent<str>) -> terrascale.Done needs {terrascale.Host} fails {terrascale.Error} {terrascale.Done{ok:!run_job(e).is_empty()}}
+pub fn on_cron(e:terrascale.CronEvent) -> terrascale.Done needs {terrascale.Host} fails {terrascale.Error} {terrascale.Done{ok:!cron(e).is_empty()}}
+fn probe(req:terrascale.Request) -> terrascale.Response needs {terrascale.Host} fails {terrascale.Error} {
+ let pattern="/host/{module}/{op}"
+ let service=req.path_value(pattern,"module")
+ let data=terrascale.decode<std.json.Value>(req.body)?
+ if terrascale.string(data,"op")!=req.path_value(pattern,"op") {return terrascale.text(400,"Invalid operation")}
+ let body=std.bytes.of_str(req.header("X-Probe-Body"))
+ try {
+  let reply=terrascale.call_host_raw(service,data,body.view_of())?
+  let result=if service=="ts_secrets" {terrascale.value(Redacted{})?} else {reply.meta.clone()}
+  terrascale.json(Probe{result:move result,bytes:reply.raw.len()})
+ } catch {terrascale.Error{code,..}=>terrascale.json(Failure{code:move code})}
+}
+fn ok(s:str) -> terrascale.Response {terrascale.text(200,s)}
+fn fail_step() fails {terrascale.Error} {fail terrascale.invalid("probe")}
+pub fn handle(req:terrascale.Request) -> terrascale.Response needs {terrascale.Host} fails {terrascale.Error} {
+ let p=req.path
+ if req.matches("POST","/host/{module}/{op}") {return probe(req)?}
+ if p=="/" || p=="/ping" {return ok("pong")}
+ if req.matches("GET","/hello/{name}") {
+  let name=req.path_value("/hello/{name}","name")
+  return ok("Hello $name")
+ }
+ if p=="/auth" {
+  return try {let user=req.require_user()?;ok(user.id)} catch {terrascale.Error{code,..}=>terrascale.text(401,code)}
+ }
+ if p=="/hash" {return ok(terrascale.hash("abc")?)}
+ if p=="/session" {
+  let session=terrascale.auth_session(terrascale.AuthSessionRequest{})?
+  return ok(if session.user.is_none() {"anonymous"} else {"signed in"})
+ }
+ let notes=terrascale.collection<Note>("notes")
+ if p=="/notes" {
+  let saved=notes.insert(Note{title:"hello"},.None)?
+  return ok(notes.get(saved.id)?.data.title)
+ }
+ if p=="/files" {
+  let put=terrascale.files_put(terrascale.FilesPutRequest{bucket:"files",key_:"note.txt"},std.bytes.of_str("abc").view_of())?
+  let file=terrascale.files_get(terrascale.FilesGetRequest{bucket:"files",key_:put.key_.clone(),offset:.Some(1),length:.Some(2)})?
+  return ok(std.text.from_utf8(file.bytes) ?? "")
+ }
+ if p=="/queue" {
+  let q=terrascale.Queue<str>{name:"inbox"}
+  let sent=q.send("hello",.None)?
+  let batch=q.receive(1,30)?
+  if batch.messages.is_empty() {fail terrascale.invalid("Queue empty")}
+  let m=batch.messages[0]
+  let ack=q.ack(m.id,m.lease)?
+  return ok(m.payload)
+ }
+ if p=="/room" {return ok(terrascale.realtime_publish(terrascale.RealtimePublishRequest{room:"notes",event:"ready"},[])?.delivered)}
+ if p=="/purge" {return ok(terrascale.realtime_purge_cache(terrascale.RealtimePurgeCacheRequest{tags:.Some(["notes"])})?.delivered)}
+ if p=="/cookie" {return ok(req.cookie("theme"))}
+ if p=="/form" {return ok(req.form_value("title")?)}
+ if p=="/escape" {return ok(terrascale.escape_html(req.body))}
+ if p=="/shared" {return ok(req.shared_asset("theme","theme.css"))}
+ if p=="/links" {let a=terrascale.sign_in_url("/notes");let b=terrascale.sign_out_url("/notes");return ok("$a $b")}
+ if p=="/cache" {return ok("cached").cache_public(60)}
+ if p=="/instance" {
+  if req.instance is .Some(inst) {if terrascale.instance_started(inst.id){return ok("started")}}
+  return ok("missing")
+ }
+ if p=="/cursor" {
+  for i in 0..2 {let row=notes.insert(Note{title:"cursor"},.None)?}
+  let q=notes.query().filter(terrascale.eq("title","cursor")?)?.limit(1)
+  let total=0u64
+  loop {
+   let page=q.run()?
+   total=total+page.items.len()
+   let .Some(cursor)=page.next_cursor else {break}
+   if cursor.is_empty() {break}
+   q.request.cursor = .Some(cursor.clone())
+  }
+  return ok("$total")
+ }
+ if p=="/conflict" {
+  let first=notes.insert(Note{title:"first"},.None)?
+  let second=notes.update(first.id,Note{title:"second"},.None)?
+  return try {let third=notes.update(first.id,Note{title:"third"},.Some(first.updated_at.clone()))?;ok(third.id)} catch {terrascale.Error{code,..}=>ok(code)}
+ }
+ if p=="/upload" && !req.uploads.is_empty() {return ok(req.uploads[0].filename)}
+ if p=="/live" {let d=terrascale.Live{room:.Some("notes")};let room=d.room ?? "";return ok("${d.kind}:$room")}
+ if p=="/socket" {let d=terrascale.Socket{room:["notes"]};return ok("${d.kind}:${d.room[0]}")}
+ if p=="/proxy" {let d=terrascale.Proxy{url:"https://example.invalid",transform:.Some("transform")};let tr=d.transform ?? "";return ok("${d.kind}:$tr")}
+ if p=="/manifest" {let d=describe_manifest(terrascale.Empty{})?;return ok("${d.menu[0].id}:${d.menu[0].path}:${d.permissions[0].id}:${d.tools[0].name}")}
+ if p=="/quote" {let q=payment_quote(terrascale.QuoteRequest{reference:req.body.clone()})?;return ok("${q.reference}:${q.amount}:${q.currency}")}
+ if p=="/confirm" {let r=payment_confirm(terrascale.Confirmation{receipt:req.body.clone()})?;return ok("${r.status}")}
+ if p=="/consumer" {return ok(consume(terrascale.QueueEvent<str>{payload:req.body.clone()}))}
+ if p=="/job" {return ok(run_job(terrascale.JobEvent<str>{payload:req.body.clone()}))}
+ if p=="/cron" {return ok(cron(terrascale.CronEvent{name:req.body.clone()}))}
+ if p=="/timing" || p=="/timing-error" {
+  let start=terrascale.now()
+  let failed=try {if p=="/timing-error" {fail_step()?};false} catch {terrascale.Error{code,..}=>code=="invalid_request"}
+  let span=terrascale.span("timing",start,failed)?
+  return ok(if failed {"caught"} else {"timed"})
+ }
+ terrascale.text(404,"Not found")
+}

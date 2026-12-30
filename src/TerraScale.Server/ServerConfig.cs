@@ -4,6 +4,7 @@ using System.Net.Sockets;
 using System.Security.Cryptography;
 using System.Text;
 using TerraScale.Engine;
+using TerraScale.Server.Features.Hosting.Outbound;
 using TerraScale.Server.Features.Local;
 using TerraScale.Server.Features.Replication;
 using TerraScale.Server.Features.Webhooks;
@@ -687,6 +688,11 @@ public static class ProductionConfigValidator
         if (WebhookConfig.ReadAllowLoopback())
         {
             problems.Add($"{WebhookConfig.AllowLoopbackVariable} is not allowed in production; webhooks must not reach loopback addresses outside local development.");
+        }
+
+        if (AppEgressPolicy.ReadTestOverrides())
+        {
+            problems.Add($"{OutboundGuard.TestHostsVariable} and {OutboundGuard.TestEndpointsVariable} are not allowed in production; hosted app egress must not override DNS or allow loopback endpoints outside local development.");
         }
 
         if (!config.CloudflarePurgeApiBaseUrl.StartsWith("https://", StringComparison.OrdinalIgnoreCase))

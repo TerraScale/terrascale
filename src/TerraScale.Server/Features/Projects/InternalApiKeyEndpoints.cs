@@ -67,6 +67,11 @@ public sealed class InternalCreateApiKeyEndpoint(InternalProjectHelper helper, S
         }
 
         var author = InternalOAuthHelper.Operator(HttpContext);
+        if (ApiKeyScopePolicy.RequestsAppUpgrade(request.Scopes) && await fleet.CheckAppUpgradeAsync(HttpContext) is { } blocked)
+        {
+            return blocked;
+        }
+
         var res = await systemStore.CreateApiKeyAsync(project.Id, request, author, fleet.TenantLimits, await products.HasFunctionsAsync(project.Id, cancellationToken), cancellationToken);
         return res switch
         {

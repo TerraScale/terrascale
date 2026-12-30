@@ -8,7 +8,7 @@ namespace TerraScale.Server.Features.Mcp;
 internal static class McpExtensions
 {
     public static IServiceCollection AddTerraScaleMcp(this IServiceCollection services) =>
-        services.AddSingleton<McpPipeline>().AddSingleton<McpCatalog>().AddSingleton<McpTools>();
+        services.AddSingleton<McpPipeline>().AddSingleton<McpCatalog>().AddSingleton<AppsMcpDispatch>().AddSingleton<AppsMcpTools>().AddSingleton<McpTools>();
 
     public static void UseTerraScaleMcp(this WebApplication app) =>
         app.Use(static (context, next) =>
@@ -46,11 +46,11 @@ internal static class McpExtensions
     private const string Instructions = "Send your bearer token and optional X-TerraScale-Project and X-TerraScale-Database on each request. Start with me or guide. Find operations with search_tools, check describe_tool, then execute.";
     private static readonly string[] Versions = ["2026-07-28", "2025-11-25", "2025-06-18", "2025-03-26"];
     private static readonly object ServerInfo = new { name = "terrascale", version = "2.0.0" };
-    private static readonly object Capabilities = new { tools = new { listChanged = false } };
+    private static readonly object Capabilities = new { tools = new { listChanged = false }, resources = new { subscribe = false, listChanged = false } };
 
     private static readonly McpPayload Discovery = McpPayload.Create(new { protocolVersions = Versions, serverInfo = ServerInfo, capabilities = Capabilities, instructions = Instructions });
     private static readonly McpPayload Ping = new("{}"u8.ToArray());
-    private static readonly McpPayload ToolList = McpPayload.Create(new { tools = McpDefinitions.All });
+    private static readonly McpPayload ToolList = McpPayload.Create(new { tools = McpDefinitions.All.Concat(AppsMcpDefinitions.All).ToArray() });
     private static readonly FrozenDictionary<string, McpPayload> Initialize = Versions.ToFrozenDictionary(
         version => version,
         version => McpPayload.Create(new { protocolVersion = version, capabilities = Capabilities, serverInfo = ServerInfo, instructions = Instructions }),
@@ -175,6 +175,8 @@ internal static class McpExtensions
             "initialize" => Initialize[version],
             "ping" => Ping,
             "tools/list" => ToolList,
+            "resources/list" => AppsMcpResources.List,
+            "resources/read" => AppsMcpResources.Read(args),
             "tools/call" when name is not null && args.Field("arguments").ValueKind is JsonValueKind.Object or JsonValueKind.Undefined
                 => await tools.CallAsync(context, name, args.Field("arguments")),
             "tools/call" => new McpInvalid("Invalid params"),

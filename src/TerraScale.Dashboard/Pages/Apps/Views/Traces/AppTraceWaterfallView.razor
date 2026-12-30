@@ -1,0 +1,261 @@
+<section class="stack" id="app-trace-waterfall" aria-label="Trace waterfall">
+    <div class="ts-obs-toolbar">
+        <div class="ts-obs-filters">
+            <a class="ts-btn ts-btn-secondary ts-btn-sm btn btn-secondary btn-sm" href="@Model.BackToListUrl" data-on:click="@DashboardNav.Page">
+                @UiIcons.Svg("ArrowLeft", 14) <span>All traces</span>
+            </a>
+            <CopyPill Value="@Model.TraceId" Display="@Model.TraceId[..Math.Min(Model.TraceId.Length, 16)]" Label="trace ID" />
+        </div>
+        <div class="ts-obs-filters">
+            <a class="ts-btn ts-btn-secondary ts-btn-sm btn btn-secondary btn-sm" href="@Model.RetryUrl" data-on:click="@DashboardNav.Page">
+                @UiIcons.Svg("RefreshCw", 14) <span>Refresh</span>
+            </a>
+        </div>
+    </div>
+
+    @if (Model.Error is { StatusCode: StatusCodes.Status404NotFound })
+    {
+        <EmptyState Icon="Activity"
+                    Flush="true"
+                    Title="Trace not found"
+                    Message="This trace may have expired after 7 days or was not sampled.">
+            <a class="ts-btn ts-btn-secondary btn btn-secondary" href="@Model.BackToListUrl" data-on:click="@DashboardNav.Page">Back to traces</a>
+        </EmptyState>
+    }
+    else if (Model.Error is { } error)
+    {
+        <ErrorBanner Error="@error" RetryUrl="@Model.RetryUrl" />
+    }
+    else if (Model.Waterfall is not { } trace)
+    {
+        <EmptyState Icon="Activity"
+                    Flush="true"
+                    Title="Trace unavailable"
+                    Message="Could not load this trace right now. Retry to query the servers again.">
+            <a class="ts-btn ts-btn-primary ts-btn-sm btn btn-primary btn-sm" href="@Model.RetryUrl" data-on:click="@DashboardNav.Page">Retry</a>
+        </EmptyState>
+    }
+    else
+    {
+        var totalDuration = Math.Max(0.01d, trace.DurationMs);
+
+        @if (Model.HasMissingServers)
+        {
+            <ErrorBanner Tone="@DashboardTones.Warn"
+                         Id="app-trace-coverage-warning"
+                         Title="Partial trace — some servers did not answer">
+                <ul class="stack-xs" style="margin: 4px 0 0; padding-left: 18px">
+                    @foreach (var missing in trace.Coverage.Missing)
+                    {
+                        <li>
+                            <span class="mono">@missing.Node</span>
+                            <span class="muted">(@missing.Region.ToUpperInvariant())</span>
+                            — @missing.Reason
+                        </li>
+                    }
+                </ul>
+            </ErrorBanner>
+        }
+
+        <MetricSummaryBar Id="app-trace-kpis" AriaLabel="Trace summary">
+            <div class="ts-metric-item">
+                <span class="stat-label ts-stat-label">Total duration</span>
+                <strong class="stat-value ts-stat-value mono tabular-nums">@AppFormat.Duration(trace.DurationMs)</strong>
+                <span class="stat-sub ts-stat-sub">
+                    <StatusPill Label="@AppTracesRoutes.SampleReasonLabel(trace.SampleReason)" Tone="@AppTracesRoutes.SampleReasonTone(trace.SampleReason)" />
+                </span>
+            </div>
+            <div class="ts-metric-item">
+                <span class="stat-label ts-stat-label">Status</span>
+                <strong class="stat-value ts-stat-value mono">@(trace.Status is { } st ? st.ToString(CultureInfo.InvariantCulture) : (trace.ErrorCode is { Length: > 0 } ? "Error" : "OK"))</strong>
+                <span class="stat-sub ts-stat-sub mono">@(trace.ErrorCode is { Length: > 0 } code ? code : "No error code")</span>
+            </div>
+            <div class="ts-metric-item">
+                <span class="stat-label ts-stat-label">Spans</span>
+                <strong class="stat-value ts-stat-value tabular-nums">@DashboardFormat.Count(trace.SpanCount)</strong>
+                <span class="stat-sub ts-stat-sub tabular-nums">@(trace.DroppedSpans > 0 ? $"{DashboardFormat.Count(trace.DroppedSpans)} dropped at cap" : $"{trace.Segments.Count} {(trace.Segments.Count == 1 ? "app call" : "app calls")}")</span>
+            </div>
+            <div class="ts-metric-item">
+                <span class="stat-label ts-stat-label">Started</span>
+                <strong class="stat-value ts-stat-value mono tabular-nums">
+                    <time datetime="@trace.StartedAt.ToString("O")" title="@AppTracesRoutes.ExactTime(trace.StartedAt)">@AppFormat.RelativeTime(trace.StartedAt, Model.Now)</time>
+                </strong>
+                <span class="stat-sub ts-stat-sub mono">@AppTracesRoutes.ExactTime(trace.StartedAt)</span>
+            </div>
+        </MetricSummaryBar>
+
+        <section class="stack-sm" aria-labelledby="trace-waterfall-heading">
+            <div class="ts-flat-head">
+                <h3 class="ts-flat-title" id="trace-waterfall-heading">Request waterfall</h3>
+                <span class="muted mono tabular-nums">0 ms — @AppFormat.Duration(totalDuration)</span>
+            </div>
+
+            @if (trace.Waterfall.Count == 0 || trace.SpanCount == 0)
+            {
+                <EmptyState Flush="true" Compact="true" Icon="Activity" Title="No spans recorded" Message="This trace has no recorded app steps or host calls." />
+            }
+            else
+            {
+                <div class="ts-obs-wf-wrap" role="region" tabindex="0" aria-label="Trace waterfall timeline">
+                    <div class="ts-obs-wf-row ts-obs-wf-head">
+                        <span>Call / span</span>
+                        <span class="ts-obs-wf-bar-col">Timeline (0 ms to @AppFormat.Duration(totalDuration))</span>
+                        <span class="ts-obs-wf-num ts-obs-wf-offset-col">Offset</span>
+                        <span class="ts-obs-wf-num">Duration</span>
+                    </div>
+                    @foreach (var entry in trace.Waterfall)
+                    {
+                        var isInvocation = string.Equals(entry.Kind, "invocation", StringComparison.OrdinalIgnoreCase);
+                        var leftPct = Math.Clamp(entry.OffsetMs / totalDuration * 100d, 0d, 99.5d).ToString("0.##", CultureInfo.InvariantCulture);
+                        var widthPct = Math.Clamp(entry.DurationMs / totalDuration * 100d, 0.5d, 100d).ToString("0.##", CultureInfo.InvariantCulture);
+                        var barClass = isInvocation
+                            ? "ts-obs-wf-bar is-invocation"
+                            : entry.Outcome.ToLowerInvariant() switch
+                            {
+                                "ok" or "hit" or "start" => "ts-obs-wf-bar is-ok",
+                                "timeout" => "ts-obs-wf-bar is-slow",
+                                _ => "ts-obs-wf-bar is-error",
+                            };
+                        var name = isInvocation
+                            ? $"{entry.App} ({entry.Trigger})"
+                            : $"{entry.Service}.{entry.Operation}";
+                        @if (entry.Service == "guest" && !isInvocation)
+                        {
+                            <details name="trace-step" style="border-bottom: 1px solid var(--ts-line)">
+                                <summary class="ts-obs-wf-row" style="@($"--wf-depth: {Math.Min(entry.Depth, 4)}; min-height: 44px; cursor: pointer; border: 0")">
+                                    <span class="ts-obs-wf-label">
+                                        @UiIcons.Svg("ChevronDown", 14)
+                                        <Badge Text="App step" />
+                                        <span class="mono" style="min-width: 0; overflow-wrap: anywhere">@entry.Operation</span>
+                                        <Badge Tone="@AppTracesRoutes.OutcomeTone(entry.Outcome)" Text="@AppTracesRoutes.OutcomeLabel(entry.Outcome)" />
+                                    </span>
+                                    <span class="ts-obs-wf-track ts-obs-wf-bar-col" aria-hidden="true">
+                                        <span class="@barClass" style="@($"left: {leftPct}%; width: {widthPct}%")"></span>
+                                    </span>
+                                    <span class="ts-obs-wf-num ts-obs-wf-offset-col muted">+@AppFormat.Duration(entry.OffsetMs)</span>
+                                    <span class="ts-obs-wf-num">@AppFormat.Duration(entry.DurationMs)</span>
+                                </summary>
+                                <div class="stack-sm" style="padding: 12px 14px 16px; background: var(--ts-surface-raised); overflow-wrap: anywhere">
+                                    <div class="ts-flat-head">
+                                        <span class="ts-flat-title">Attributes</span>
+                                        <span class="mono muted">+@AppFormat.Duration(entry.OffsetMs)</span>
+                                    </div>
+                                    @if (entry.Attributes is { Count: > 0 } attributes)
+                                    {
+                                        <KeyValueMetaRow AriaLabel="Step attributes">
+                                            @foreach (var pair in attributes)
+                                            {
+                                                <div class="ts-kv-item" style="flex: 1 1 280px">
+                                                    <dt class="muted">@pair.Key</dt>
+                                                    <dd class="mono" style="margin: 0; white-space: pre-wrap">@pair.Value</dd>
+                                                </div>
+                                            }
+                                        </KeyValueMetaRow>
+                                    }
+                                    else
+                                    {
+                                        <span class="muted">No attributes recorded</span>
+                                    }
+                                </div>
+                            </details>
+                            continue;
+                        }
+                        <div class="@(isInvocation ? "ts-obs-wf-row is-invocation" : "ts-obs-wf-row")" style="@($"--wf-depth: {Math.Min(entry.Depth, 8)}")">
+                            <span class="ts-obs-wf-label">
+                                <span class="mono">@name</span>
+                                <Badge Tone="@AppTracesRoutes.OutcomeTone(entry.Outcome)" Text="@AppTracesRoutes.OutcomeLabel(entry.Outcome)" />
+                            </span>
+                            <div class="ts-obs-wf-track ts-obs-wf-bar-col" aria-hidden="true">
+                                <div class="@barClass" style="@($"left: {leftPct}%; width: {widthPct}%")"></div>
+                            </div>
+                            <span class="ts-obs-wf-num ts-obs-wf-offset-col muted">+@AppFormat.Duration(entry.OffsetMs)</span>
+                            <span class="ts-obs-wf-num">@AppFormat.Duration(entry.DurationMs)</span>
+                        </div>
+                    }
+                </div>
+
+                <details class="ts-obs-chart-table">
+                    <summary>View waterfall data as table</summary>
+                    <div class="table-wrap ts-table-wrap ts-table-wrap-flush" role="region" tabindex="0" aria-label="Trace waterfall data table">
+                        <table class="table ts-table ts-table-compact">
+                            <caption class="sr-only">Trace spans and nested app calls for @Model.TraceId</caption>
+                            <thead>
+                                <tr>
+                                    <th scope="col">Depth</th>
+                                    <th scope="col">Kind</th>
+                                    <th scope="col">App</th>
+                                    <th scope="col">Call</th>
+                                    <th scope="col">Outcome</th>
+                                    <th scope="col" class="ts-grid-cell-num">Offset</th>
+                                    <th scope="col" class="ts-grid-cell-num">Duration</th>
+                                    <th scope="col">Server</th>
+                                </tr>
+                            </thead>
+                            <tbody>
+                                @foreach (var entry in trace.Waterfall)
+                                {
+                                    var isInvocation = string.Equals(entry.Kind, "invocation", StringComparison.OrdinalIgnoreCase);
+                                    <tr>
+                                        <td class="mono tabular-nums">@entry.Depth</td>
+                                        <td>@(isInvocation ? "App call" : entry.Service == "guest" ? "App step" : "Host call")</td>
+                                        <td class="mono">@entry.App</td>
+                                        <td class="mono">@(isInvocation ? entry.Trigger : $"{entry.Service}.{entry.Operation}")</td>
+                                        <td><StatusPill Label="@AppTracesRoutes.OutcomeLabel(entry.Outcome)" Tone="@AppTracesRoutes.OutcomeTone(entry.Outcome)" /></td>
+                                        <td class="ts-grid-cell-num mono tabular-nums">+@AppFormat.Duration(entry.OffsetMs)</td>
+                                        <td class="ts-grid-cell-num mono tabular-nums">@AppFormat.Duration(entry.DurationMs)</td>
+                                        <td class="mono">@entry.Node (@entry.Region.ToUpperInvariant())</td>
+                                    </tr>
+                                }
+                            </tbody>
+                        </table>
+                    </div>
+                </details>
+            }
+        </section>
+
+        @if (trace.Segments.Count > 1)
+        {
+            <section class="stack-sm" aria-labelledby="trace-segments-heading">
+                <h3 class="ts-flat-title" id="trace-segments-heading">App call segments</h3>
+                <div class="table-wrap ts-table-wrap ts-table-wrap-flush ts-table-cards" role="region" tabindex="0" aria-label="App call segments">
+                    <table class="table ts-table ts-table-compact">
+                        <caption class="sr-only">Nested app calls inside trace @Model.TraceId</caption>
+                        <thead>
+                            <tr>
+                                <th scope="col">App</th>
+                                <th scope="col">Route / trigger</th>
+                                <th scope="col">Status</th>
+                                <th scope="col" class="ts-grid-cell-num">Offset</th>
+                                <th scope="col" class="ts-grid-cell-num">Duration</th>
+                                <th scope="col" class="ts-grid-cell-num">Spans</th>
+                                <th scope="col">Release / server</th>
+                            </tr>
+                        </thead>
+                        <tbody>
+                            @foreach (var seg in trace.Segments)
+                            {
+                                <tr>
+                                    <td class="mono" data-label="App">@seg.App</td>
+                                    <td class="mono" style="overflow-wrap: anywhere" data-label="Route">@(seg.Route is { Length: > 0 } r ? $"{seg.Method ?? seg.Trigger} {r}" : seg.Trigger)</td>
+                                    <td class="ts-nowrap" data-label="Status">
+                                        <StatusPill Label="@(seg.Status is { } st ? st.ToString(CultureInfo.InvariantCulture) : (seg.ErrorCode is { Length: > 0 } ? "Error" : "OK"))"
+                                                    Tone="@AppTracesRoutes.StatusTone(seg.Status, seg.ErrorCode)" />
+                                    </td>
+                                    <td class="ts-grid-cell-num mono tabular-nums" data-label="Offset">+@AppFormat.Duration(seg.OffsetMs)</td>
+                                    <td class="ts-grid-cell-num mono tabular-nums" data-label="Duration">@AppFormat.Duration(seg.DurationMs)</td>
+                                    <td class="ts-grid-cell-num mono tabular-nums" data-label="Spans">@DashboardFormat.Count(seg.Spans.Count)</td>
+                                    <td class="ts-nowrap mono" data-label="Server">@AppFormat.ShortVersion(seg.Version) · @seg.Node (@seg.Region.ToUpperInvariant())</td>
+                                </tr>
+                            }
+                        </tbody>
+                    </table>
+                </div>
+            </section>
+        }
+    }
+</section>
+
+@code {
+    [Parameter, EditorRequired]
+    public AppTraceWaterfallModel Model { get; set; } = default!;
+}

@@ -5,7 +5,7 @@ import { text } from "node:stream/consumers";
 import { arr, equal, num, obj, ok, str, type JsonObject } from "../assert.ts";
 import type { Context } from "../context.ts";
 import { expectJson, expectStatus, type HttpClient } from "../http.ts";
-import { allowPlatformFeature, restorePlatformFeature } from "../platform-gates.ts";
+import { deployWasmRelease } from "../wasm-fixtures.ts";
 
 type Reply = { status: number; headers: IncomingMessage["headers"]; body: string };
 
@@ -125,19 +125,25 @@ function flow(clientId: string, extra: Record<string, string> = {}): Flow {
 
 export async function appAuthStep(ctx: Context, starter: Promise<PromiseSettledResult<Buffer>>): Promise<void> {
   const { http } = ctx;
-  const { token, userId } = await ctx.ensureSession();
-  const { a } = await ctx.ensureProjects();
-  const owner = await ctx.ensurePlatformOwner();
+  const { token } = await ctx.ensurePlatformOwner();
+  const a = expectJson(await http.post("/projects", { name: "app_auth" }, { token }), 201, "create app auth project");
+  const projectId = str(a["id"], "app auth project id");
   const result = await starter;
   if (result.status === "rejected") {
     throw result.reason;
   }
-  const component = result.value.toString("base64");
-  const apps = ["idp", "idp-other"].map((name) => `/projects/${a.id}/apps/${name}`);
-  await allowPlatformFeature(http, owner.token, userId, "apps");
+  const appNames = ["idp", "idp-other"] as const;
+  const apps = appNames.map((name) => `/projects/${projectId}/apps/${name}`);
   try {
-    const [one, two] = await Promise.all(apps.map(async (app) =>
-      new Directory(http, new URL(str(expectJson(await http.post(`${app}/deploy`, { component }, { token }), 200, `deploy ${app}`)["url"], "app url")))));
+    const [one, two] = await Promise.all(appNames.map(async (appName) => {
+      const deployed = await deployWasmRelease(http, token, projectId, appName, result.value, {
+        abi: 2,
+        name: appName,
+        wire: "json",
+        instances: "long-lived",
+      });
+      return new Directory(http, deployed.url);
+    }));
     const idp = one!;
     const other = two!;
     const [app, otherApp] = apps as [string, string];
@@ -151,7 +157,7 @@ export async function appAuthStep(ctx: Context, starter: Promise<PromiseSettledR
     equal(client["scopes"], ["openid", "profile", "email"], "default scopes");
     const listed = arr(expectJson(await http.get(`${app}/auth/clients`, { token }), 200, "list clients")["items"], "clients");
     ok(listed.length === 1 && JSON.stringify(listed).indexOf(secret) < 0, "listing never reveals secrets");
-    const consoleTab = await http.get(`/app/_/tabs/auth?projectId=${a.id}&section=app-sign-in`, { headers: { cookie: `ts_session=${token}`, "datastar-request": "true" } });
+    const consoleTab = await http.get(`/app/_/tabs/auth?projectId=${projectId}&section=app-sign-in`, { headers: { cookie: `ts_session=${token}`, "datastar-request": "true" } });
     expectStatus(consoleTab, 200, "console app sign-in section");
     ok(consoleTab.text.includes(`app-auth-client-idp-${clientId}`) && consoleTab.text.includes(idp.issuer) && !consoleTab.text.includes(secret), "console Auth lists the client and issuer without the secret");
     const otherClient = expectJson(await http.post(`${otherApp}/auth/clients`, { name: "Other", redirectUris: [callback] }, { token }), 201, "other app client");
@@ -431,7 +437,7 @@ export async function appAuthStep(ctx: Context, starter: Promise<PromiseSettledR
     expiry.catch(() => undefined);
 
     const keyOf = async (scopes: string[]): Promise<string> =>
-      str(expectJson(await http.post(`/projects/${a.id}/keys`, { name: `idp-${scopes.join("-").replaceAll(":", "_")}`, scopes }, { token }), 201, `create ${scopes.join(" ")} key`)["secret"], "key secret");
+      str(expectJson(await http.post(`/projects/${projectId}/keys`, { name: `idp-${scopes.join("-").replaceAll(":", "_")}`, scopes }, { token }), 201, `create ${scopes.join(" ")} key`)["secret"], "key secret");
     const usersWriter = await keyOf(["auth:users:write"]);
     const usersReader = await keyOf(["auth:users:read"]);
     const clientManager = await keyOf(["auth:clients:manage"]);
@@ -442,14 +448,14 @@ export async function appAuthStep(ctx: Context, starter: Promise<PromiseSettledR
     expectJson(await http.post(`${app}/users/${subject}/revoke-sessions`, {}, { token: usersWriter }), 200, "users:write revokes sessions");
     expectJson(await http.post(`${app}/users/${subject}/disable`, {}, { token: usersWriter }), 200, "users:write disables");
     expectJson(await http.post(`${app}/users/${subject}/enable`, {}, { token: usersWriter }), 200, "users:write enables");
-    await denied(403, "users:write cannot deploy", http.post(`${app}/deploy`, { component: "AA==" }, { token: usersWriter }));
+    await denied(403, "users:write cannot deploy", http.post(`${app}/releases`, { manifest: { abi: 2, name: "idp" }, module: "0".repeat(64) }, { token: usersWriter }));
     await denied(403, "users:write cannot manage clients", http.get(`${app}/auth/clients`, { token: usersWriter }));
     await denied(403, "users:write cannot create clients", http.post(`${app}/auth/clients`, { name: "Sneaky", redirectUris: [callback] }, { token: usersWriter }));
     expectJson(await http.get(`${app}/users/${subject}`, { token: usersReader }), 200, "users:read reads a user");
     await denied(403, "users:read cannot disable", http.post(`${app}/users/${subject}/disable`, {}, { token: usersReader }));
     expectJson(await http.get(`${app}/auth/clients`, { token: clientManager }), 200, "clients:manage lists clients");
     await denied(403, "clients:manage cannot read users", http.get(`${app}/users`, { token: clientManager }));
-    await denied(403, "clients:manage cannot deploy", http.post(`${app}/deploy`, { component: "AA==" }, { token: clientManager }));
+    await denied(403, "clients:manage cannot deploy", http.post(`${app}/releases`, { manifest: { abi: 2, name: "idp" }, module: "0".repeat(64) }, { token: clientManager }));
     expectJson(await http.get(`${app}/users`, { token: deployer }), 200, "fn:deploy keeps user access");
     expectJson(await http.get(`${app}/auth/clients`, { token: deployer }), 200, "fn:deploy keeps client access");
 
@@ -561,6 +567,5 @@ export async function appAuthStep(ctx: Context, starter: Promise<PromiseSettledR
     for (const app of apps) {
       await http.delete(app, { token }).catch(() => undefined);
     }
-    await restorePlatformFeature(http, owner.token, userId, "apps").catch(() => undefined);
   }
 }

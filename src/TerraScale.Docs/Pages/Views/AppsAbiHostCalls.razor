@@ -1,0 +1,135 @@
+<DocsHeadingAnchor Level="2" Id="host-calls" Text="Host calls" />
+<p>Import each service from <code>terrascale</code> with signature <code>(i32 ptr, i32 len) → i32</code>. Allocate space for the returned byte count and call <code>response_read(ptr)</code> before the next service call. Check the answer’s <code>ok</code> field for service errors. The host never calls a guest allocator.</p>
+<p>Guests never send a project ID, engine key, bucket ID or storage key. The host binds project and app identity from the active invocation.</p>
+
+<CodeSnippet Title="Host call request frame meta" Language="JSON" Code="@AppsAbiSnippets.HostCallRequest" Id="abi-host-req" />
+<CodeSnippet Title="Host call success and error meta" Language="JSON" Code="@AppsAbiSnippets.HostCallAnswer" Id="abi-host-ok" />
+<CodeSnippet Title="Host call error meta" Language="JSON" Code="@AppsAbiSnippets.HostCallError" Id="abi-host-err" />
+
+<DocsHeadingAnchor Level="3" Id="error-codes" Text="Error codes" />
+<p>Host calls never trap for expected failures. After the invocation deadline, every host call answers with <code>timeout</code>.</p>
+<ApiParameterTable Caption="Host call error codes" Headers="@ErrorHeaders">
+    <tr><td><code>invalid_request</code></td><td><code>false</code></td><td>Bad frame, missing <code>op</code>, unknown operation or invalid argument.</td></tr>
+    <tr><td><code>not_found</code></td><td><code>false</code></td><td>Document, bucket, object, secret or job does not exist.</td></tr>
+    <tr><td><code>conflict</code></td><td><code>true</code></td><td>Unique constraint, foreign key or state conflict.</td></tr>
+    <tr><td><code>precondition_failed</code></td><td><code>false</code></td><td><code>expectedUpdatedAt</code>, <code>ifNoneMatch</code>, lease or certificate date check failed.</td></tr>
+    <tr><td><code>forbidden</code></td><td><code>false</code></td><td>Missing binding, read-only binding, disallowed secret kind or restricted project.</td></tr>
+    <tr><td><code>limit_exceeded</code></td><td><code>false</code></td><td>Call count, frame size, batch size, header size or rate cap reached.</td></tr>
+    <tr><td><code>quota_exceeded</code></td><td><code>false</code></td><td>Project plan quota reached.</td></tr>
+    <tr><td><code>unavailable</code></td><td><code>true</code></td><td>Backing store, relay or capability is temporarily unavailable.</td></tr>
+    <tr><td><code>wrong_region</code></td><td><code>false</code></td><td>Target database is not writable in this server region.</td></tr>
+    <tr><td><code>timeout</code></td><td><code>false</code></td><td>Call did not finish before the deadline.</td></tr>
+    <tr><td><code>blocked_address</code></td><td><code>false</code></td><td>URL host is not allowed or resolved to a private address.</td></tr>
+    <tr><td><code>upstream_failed</code></td><td><code>true</code></td><td>Outbound TLS, connection or response stream failed.</td></tr>
+    <tr><td><code>internal</code></td><td><code>false</code></td><td>Unexpected host failure. Internal names and stack traces are withheld.</td></tr>
+</ApiParameterTable>
+
+<DocsHeadingAnchor Level="3" Id="ts-db" Text="ts_db" />
+<p>Common meta fields: <code>database</code> (manifest binding name, default <code>main</code>) and <code>collection</code>. Document shape is <code>{id, createdAt, updatedAt, data}</code>. Filter, sort, aggregate, search and vector shapes match the public HTTP API bodies.</p>
+<ApiParameterTable Caption="ts_db operations" Headers="@OpHeaders">
+    <tr><td><code>get</code></td><td><code>id</code>, <code>select?</code>, <code>include?</code> (array or comma-separated string)</td><td>Document object or <code>null</code>.</td></tr>
+    <tr><td><code>getMany</code></td><td><code>ids</code> (up to 500), <code>select?</code>, <code>include?</code></td><td>Array of document or <code>null</code>, preserving input order.</td></tr>
+    <tr><td><code>query</code></td><td><code>where?</code>, <code>sort?</code>, <code>limit?</code>, <code>cursor?</code>, <code>select?</code>, <code>include?</code>, <code>includeTotal?</code> (or <code>total?</code>)</td><td><code>{items, limit, offset, nextCursor?, total?}</code>.</td></tr>
+    <tr><td><code>insert</code></td><td><code>data</code> (object), <code>id?</code></td><td>Inserted document.</td></tr>
+    <tr><td><code>update</code></td><td><code>id</code>, <code>data</code>, <code>replace?</code> (default <code>false</code>), <code>expectedUpdatedAt?</code></td><td>Updated document.</td></tr>
+    <tr><td><code>upsert</code></td><td><code>id</code>, <code>data</code>, <code>expectedUpdatedAt?</code></td><td>Written document.</td></tr>
+    <tr><td><code>delete</code></td><td><code>id</code>, <code>expectedUpdatedAt?</code></td><td><code>{deleted: true}</code>.</td></tr>
+    <tr><td><code>bulkInsert</code></td><td><code>items</code> (1 to 10,000 objects)</td><td><code>{count, ids}</code>.</td></tr>
+    <tr><td><code>bulkUpdate</code></td><td><code>where</code> (required), <code>data</code></td><td><code>{count}</code>.</td></tr>
+    <tr><td><code>bulkDelete</code></td><td><code>where</code> (required)</td><td><code>{count}</code>.</td></tr>
+    <tr><td><code>transaction</code></td><td><code>operations</code> (1 to 10,000 of <code>{op, collection, id?, data?, ifExists?, expectedUpdatedAt?|ifUpdatedAt?}</code>), <code>returnDocuments?</code> (default <code>true</code>)</td><td><code>{results}</code>. <code>create</code> is accepted as an alias for <code>insert</code>. Operations cannot override <code>database</code>.</td></tr>
+    <tr><td><code>aggregate</code></td><td>HTTP aggregate body</td><td>Aggregate response object.</td></tr>
+    <tr><td><code>search</code></td><td>HTTP search body, <code>includeTotal?</code> (or <code>total?</code>)</td><td><code>{items, limit, offset, nextCursor?, total?}</code>.</td></tr>
+    <tr><td><code>vectorSearch</code></td><td>HTTP vector search body</td><td>Vector search response object.</td></tr>
+    <tr><td><code>tenant</code></td><td><code>externalId?</code></td><td><code>{tenantId, externalId, database}</code>. Pass <code>database: "tenant"</code> in later calls.</td></tr>
+</ApiParameterTable>
+
+<DocsHeadingAnchor Level="3" Id="ts-files" Text="ts_files" />
+<p>Common meta field: <code>bucket</code> (manifest binding name). Object metadata shape is <code>{key, sizeBytes, sha256, contentType, etag, updatedAt}</code>. Maximum frame payload is 32 MiB. The internal <code>hosted_apps</code> bucket is always forbidden.</p>
+<ApiParameterTable Caption="ts_files operations" Headers="@OpHeaders">
+    <tr><td><code>put</code></td><td><code>key</code>, <code>contentType?</code>, <code>ifNoneMatch?</code> (<code>true</code> means <code>"*"</code>, or ETag string), frame body = bytes</td><td>Object metadata.</td></tr>
+    <tr><td><code>get</code></td><td><code>key</code>, <code>offset?</code>, <code>length?</code></td><td>Object metadata + raw bytes in frame body.</td></tr>
+    <tr><td><code>head</code></td><td><code>key</code></td><td>Object metadata or <code>null</code>.</td></tr>
+    <tr><td><code>list</code></td><td><code>prefix?</code>, <code>limit?</code> (default 100), <code>cursor?</code></td><td><code>{items, nextCursor}</code>.</td></tr>
+    <tr><td><code>delete</code></td><td><code>key</code></td><td><code>{deleted: true|false}</code>. Missing keys return <code>false</code>.</td></tr>
+</ApiParameterTable>
+
+<DocsHeadingAnchor Level="3" Id="ts-queues" Text="ts_queues" />
+<p>Apps use the native queues of the bound project database. The database owner handles each operation. A different server forwards the operation once or returns a retryable error. If <code>queue</code> matches a manifest entry, <code>database</code> defaults to that binding; otherwise pass a write-enabled <code>database</code> binding. Lease defaults to 30 s (1..3,600 s). Delay is 0..604,800 s. Use 1–96 ASCII letters, digits, underscores, hyphens or colons for a queue name. A JSON payload can use up to 256 KiB and a deduplication key can have 1–128 characters. Batch <code>max</code> is 1..100 (default 1).</p>
+<ApiParameterTable Caption="ts_queues operations" Headers="@OpHeaders">
+    <tr><td><code>send</code></td><td><code>queue</code>, <code>payload</code>, <code>delaySeconds?</code>, <code>dedupeKey?</code></td><td><code>{id, visibleAt, deduplicated: false}</code> or <code>{id, deduplicated: true}</code>.</td></tr>
+    <tr><td><code>receive</code></td><td><code>queue</code>, <code>max?</code>, <code>leaseSeconds?</code></td><td><code>{messages: [{id, queue, payload, attempt, maxAttempts, enqueuedAt, expiresAt, lease, key?, lastError?}]}</code>.</td></tr>
+    <tr><td><code>ack</code></td><td><code>queue</code>, <code>id</code>, <code>lease</code></td><td><code>{id, acked: true}</code>.</td></tr>
+    <tr><td><code>retry</code></td><td><code>queue</code>, <code>id</code>, <code>lease</code>, <code>delaySeconds?</code>, <code>error?</code></td><td><code>{id, retried: true, attempt, visibleAt}</code> or <code>{id, retried: false, deadLettered: true, reason, attempts}</code>.</td></tr>
+    <tr><td><code>deadLetter</code></td><td><code>queue</code>, <code>id</code>, <code>lease</code>, <code>reason?</code></td><td><code>{id, deadLettered: true, reason, attempts}</code>.</td></tr>
+    <tr><td><code>extend</code></td><td><code>queue</code>, <code>id</code>, <code>lease</code>, <code>leaseSeconds</code></td><td><code>{id, lease, expiresAt}</code>.</td></tr>
+</ApiParameterTable>
+
+<DocsHeadingAnchor Level="3" Id="ts-jobs" Text="ts_jobs" />
+<ApiParameterTable Caption="ts_jobs operations" Headers="@OpHeaders">
+    <tr><td><code>schedule</code></td><td><code>export</code>, <code>payload</code>, <code>runAt</code> (ISO-8601 or Unix ms) or <code>delaySeconds</code>, <code>dedupeKey?</code>, <code>maxAttempts?</code>. Omitting both times schedules for now.</td><td><code>{id, dueAt, deduplicated}</code>.</td></tr>
+    <tr><td><code>cancel</code></td><td><code>id</code></td><td><code>{id, cancelled: true, alreadyCancelled}</code>.</td></tr>
+    <tr><td><code>get</code></td><td><code>id</code></td><td><code>{id, export, payload, dueAt, state, attempts, maxAttempts, createdAt, updatedAt, dedupeKey?, lastError?, finishedAt?}</code>.</td></tr>
+</ApiParameterTable>
+
+<DocsHeadingAnchor Level="3" Id="ts-auth-secrets" Text="ts_auth and ts_secrets" />
+<ApiParameterTable Caption="ts_auth and ts_secrets operations" Headers="@AuthOpHeaders">
+    <tr><td><code>ts_auth</code></td><td><code>session</code></td><td><code>{}</code></td><td><code>{user: {id, email?} | null, tenant: {id, externalId, slug?} | null}</code>.</td></tr>
+    <tr><td><code>ts_auth</code></td><td><code>feature</code></td><td><code>{key}</code></td><td><code>{enabled}</code>. Platform projects return <code>forbidden</code>.</td></tr>
+    <tr><td><code>ts_secrets</code></td><td><code>get</code></td><td><code>{name}</code> (<code>^[A-Z_][A-Z0-9_]{0,63}$</code>)</td><td><code>{value}</code> for <code>text</code> secrets only. <code>pkcs12</code> and <code>pem</code> return <code>forbidden</code>.</td></tr>
+</ApiParameterTable>
+
+<DocsHeadingAnchor Level="3" Id="ts-http-fetch" Text="ts_http_fetch" />
+<p>Operation <code>fetch</code> takes <code>{url, method?, headers?, secretHeaders?, timeoutMs?, clientCertificate?}</code> and an optional raw request body (max 8 MiB). It returns <code>{status, headers}</code> with the response body (max 16 MiB).</p>
+<ul>
+    <li>Allowed methods: <code>GET</code>, <code>HEAD</code>, <code>POST</code>, <code>PUT</code>, <code>PATCH</code>, <code>DELETE</code>, <code>OPTIONS</code>.</li>
+    <li>HTTPS only. Host must match manifest <code>fetch.allow</code>. Private IP addresses are refused after DNS resolution and the resolved address is pinned. Redirects are returned, not followed.</li>
+    <li><code>headers</code> and <code>secretHeaders</code> are arrays of <code>[name, value]</code> pairs. Combined limit: 64 headers, 128 B name, 8 KiB value, 64 KiB total. URL max: 2,048 characters.</li>
+    <li><code>secretHeaders</code> expands <code>{{NAME}}</code> placeholders on the host so secrets stay out of guest memory.</li>
+    <li>Hop-by-hop headers, <code>host</code> and <code>content-length</code> are stripped.</li>
+</ul>
+
+<DocsHeadingAnchor Level="3" Id="ts-crypto" Text="ts_crypto" />
+<p>Signing and certificate operations open secrets on the host and zero the key buffer afterwards. Raw binary outputs are placed in the frame body with <code>{}</code> meta unless noted.</p>
+<ApiParameterTable Caption="ts_crypto operations" Headers="@OpHeaders">
+    <tr><td><code>signXml</code></td><td><code>certificate</code> (<code>pkcs12</code> only), <code>referenceId</code>, <code>algorithm</code> (<code>rsa-sha1</code> or <code>rsa-sha256</code>), body = XML</td><td><code>{certificateNotAfter}</code> + signed XML body.</td></tr>
+    <tr><td><code>sign</code></td><td><code>key</code> (<code>pem</code> or <code>pkcs12</code>), <code>algorithm</code> (<code>rsa-pkcs1-sha256</code>, <code>rsa-pss-sha256</code>, <code>ecdsa-p256-sha256</code>, <code>ed25519</code>), body = data</td><td><code>{}</code> + raw signature body. ECDSA uses DER encoding. Ed25519 signing requires <code>pem</code>.</td></tr>
+    <tr><td><code>verify</code></td><td><code>key</code>, <code>algorithm</code>, <code>signature</code> (base64 string), body = data</td><td><code>{valid}</code>.</td></tr>
+    <tr><td><code>certificate</code></td><td><code>certificate</code> (<code>pkcs12</code> or <code>pem</code>)</td><td><code>{subject, issuer, serialNumber, notBefore, notAfter}</code>.</td></tr>
+    <tr><td><code>hash</code></td><td><code>algorithm</code> (<code>sha256</code>, <code>sha384</code>, <code>sha512</code>, <code>sha1</code>, <code>md5</code>), body = data</td><td><code>{}</code> + raw digest body.</td></tr>
+    <tr><td><code>hmac</code></td><td><code>secret</code> (<code>text</code> only), <code>algorithm</code> (<code>sha1</code>, <code>sha256</code>, <code>sha512</code>), body = data</td><td><code>{}</code> + raw MAC body.</td></tr>
+    <tr><td><code>random</code></td><td><code>bytes</code> (1..65,536)</td><td><code>{}</code> + random bytes body.</td></tr>
+</ApiParameterTable>
+
+<DocsHeadingAnchor Level="3" Id="ts-realtime-log" Text="ts_realtime and ts_log" />
+<ApiParameterTable Caption="ts_realtime and ts_log operations" Headers="@AuthOpHeaders">
+    <tr><td><code>ts_realtime</code></td><td><code>publish</code></td><td><code>{room, event, data?}</code> + optional body (max 64 KiB total)</td><td><code>{delivered: "accepted"}</code>. Delivery is best-effort across servers. Room names match <code>[A-Za-z0-9_.:-]{1,128}</code>.</td></tr>
+    <tr><td><code>ts_realtime</code></td><td><code>purgeCache</code></td><td><code>{tags?: [..], paths?: [..]}</code> (exact or <code>/*</code>)</td><td><code>{delivered: "accepted", purged}</code>. Scoped to the app and, when tenancy is required, the invoking tenant.</td></tr>
+    <tr><td><code>ts_log</code></td><td><code>write</code></td><td><code>{level, message, fields?}</code> (level: <code>debug</code>, <code>info</code>, <code>warn</code>, <code>error</code>, case-insensitive)</td><td><code>{accepted, truncated}</code>. Secret-like field names are replaced with <code>[redacted]</code>. Max 200 lines per call.</td></tr>
+</ApiParameterTable>
+<p>Note: in-memory app logs are per server and lost on restart.</p>
+
+<DocsHeadingAnchor Level="3" Id="ts-telemetry" Text="ts_telemetry" />
+<p>Use <code>captureError</code> to report a handled error or <code>event</code> to record an analytics event. See <DocsLink Href="/docs/apps-observability">app observability</DocsLink> for SDK examples and data limits.</p>
+
+<DocsHeadingAnchor Level="3" Id="ts-app-call" Text="ts_app_call" />
+<p>Calls another app in the same project or lists apps enabled for the active tenant.</p>
+<ApiParameterTable Caption="ts_app_call operations" Headers="@OpHeaders">
+    <tr><td><code>call</code></td><td><code>app</code>, <code>export</code>, <code>payload?</code>, optional raw body</td><td><code>{result}</code> + optional raw body.</td></tr>
+    <tr><td><code>registry</code></td><td><code>{}</code></td><td><code>{apps: [{app, mount, version, menu, permissions, tools}]}</code> (only apps enabled for the active tenant).</td></tr>
+</ApiParameterTable>
+<ul>
+    <li><strong>Exposure rules.</strong> The target app must list the export name in manifest <code>exposes</code> (empty by default). <code>handle</code>, <code>render</code>, <code>on_*</code> and <code>payment_*</code> can never be exposed.</li>
+    <li><strong>Isolation and context.</strong> Same project only. The callee receives <code>{payload, caller: {app}, user, tenant}</code> and runs with its own bindings, secrets and limits.</li>
+    <li><strong>Deadlines and budgets.</strong> The callee gets the smaller remaining deadline. Host calls made by the callee also count toward the caller's host call budget.</li>
+    <li><strong>Nesting and threading.</strong> Maximum depth is <code>4</code> (<code>MaxCallDepth</code>). Nested calls execute inline on the caller's Wasm thread in another instance, so a full thread pool cannot deadlock.</li>
+</ul>
+<CodeSnippet Title="ts_app_call request meta" Language="JSON" Code="@AppsAbiSnippets.AppCallRequest" Id="abi-appcall-req" />
+<CodeSnippet Title="ts_app_call call answer" Language="JSON" Code="@AppsAbiSnippets.AppCallAnswer" Id="abi-appcall-ok" />
+<CodeSnippet Title="ts_app_call registry answer" Language="JSON" Code="@AppsAbiSnippets.AppRegistryAnswer" Id="abi-appcall-reg" />
+
+@code {
+    private static readonly string[] ErrorHeaders = ["Code", "Retryable", "Meaning"];
+    private static readonly string[] OpHeaders = ["Op", "Request meta / body", "Result meta / body"];
+    private static readonly string[] AuthOpHeaders = ["Module", "Op", "Request meta", "Result meta"];
+}

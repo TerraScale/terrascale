@@ -1,0 +1,28 @@
+[package]
+name = "terrascale-app"
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.88"
+license = "MIT"
+description = "Guest SDK for TerraScale hosted WebAssembly applications (ABI v2)"
+homepage = "https://terrascale.tech"
+documentation = "https://terrascale.tech/docs"
+repository = "https://github.com/TerraScale/terrascale"
+include = ["src/**", "Cargo.toml", "clippy.toml"]
+
+[lib]
+doctest = false
+
+[dependencies]
+base64 = "0.22"
+rmp-serde = "1"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+
+[lints.rust]
+unsafe_code = "deny"
+
+[lints.clippy]
+unwrap_used = "deny"
+expect_used = "deny"
+panic = "deny"

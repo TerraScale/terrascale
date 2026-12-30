@@ -354,6 +354,7 @@ public sealed partial class SystemStore
             SystemDb,
             new TransactionRequest(
             [
+                AppRemoval(projectId),
                 new TransactionOperation(TransactionOpKind.Delete, ProjectsCol, projectId),
                 new TransactionOperation(TransactionOpKind.Create, ProjectFilePurgesCol,
                     Data: BuildJson(new Dictionary<string, object?> { ["project_id"] = projectId })),

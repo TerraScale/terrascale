@@ -40,9 +40,10 @@ jobs:
           status=0
           for layers in "" "--without landlock" "--without seccomp"; do
             echo "::group::runtime ${layers:-all layers}"
+            read -r -a options <<< "$layers"
             docker run --rm --cap-drop ALL --security-opt no-new-privileges:true --init --user 1654:1654 \
               -v "$PWD/out/probe:/probe:ro" \
-              --entrypoint /usr/bin/dotnet "$base" /probe/TerraScale.Sandbox.Probe.dll $layers runtime \
+              --entrypoint /usr/bin/dotnet "$base" /probe/TerraScale.Sandbox.Probe.dll "${options[@]}" runtime \
               | tee "out/runtime-${layers// /}.json" || { [ -n "$layers" ] || status=1; }
             echo "::endgroup::"
           done

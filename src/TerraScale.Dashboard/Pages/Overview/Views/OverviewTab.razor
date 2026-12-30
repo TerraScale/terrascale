@@ -68,6 +68,11 @@
             <OverviewTrafficPanel Traffic="@Model.Traffic" />
         }
 
+        @if (Model.Apps is { } apps)
+        {
+            <OverviewAppsPanel Apps="@apps" />
+        }
+
         <section class="ts-section-flat" id="overview-resources" aria-labelledby="overview-resources-heading">
             <header class="ts-overview-section-head">
                 <h2 class="ts-overview-block-title" id="overview-resources-heading">Resources</h2>

@@ -1,0 +1,24 @@
+{
+  "abi": 2,
+  "name": "conformance",
+  "component": "dist/app.wasm",
+  "wire": "json",
+  "instances": "long-lived",
+  "limits": {
+    "memoryMb": 128,
+    "timeoutMs": 30000,
+    "concurrency": 4
+  },
+  "databases": {
+    "main": {
+      "name": "conformance",
+      "access": "write"
+    }
+  },
+  "buckets": {
+    "files": {
+      "name": "conformance",
+      "access": "write"
+    }
+  }
+}

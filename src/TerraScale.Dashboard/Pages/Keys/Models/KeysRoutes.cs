@@ -53,7 +53,8 @@ public static partial class KeysRoutes
     public const string EdgeFunctionsPresetScopes = "fn:read fn:invoke fn:logs db:read db:write";
     public const string CiDeployPresetScopes = "fn:deploy fn:logs db:admin tenancy:manage";
     public const string ReadOnlyPresetScopes = "read";
-    public const string FullAccessPresetScopes = "read write admin";
+    public const string LegacyAdminScopes = "read write admin";
+    public const string FullAccessPresetScopes = LegacyAdminScopes + " apps:secrets apps:preview";
 
     private const string ScopeExpandMap =
         "{read:['db:read','fn:read','files:read','live:subscribe','metrics:read'],"
@@ -71,6 +72,8 @@ public static partial class KeysRoutes
         ApiKeyScopes.FnInvoke,
         ApiKeyScopes.FnDeploy,
         ApiKeyScopes.FnLogs,
+        ApiKeyScopes.AppsSecrets,
+        ApiKeyScopes.AppsPreview,
         ApiKeyScopes.FilesRead,
         ApiKeyScopes.FilesWrite,
         ApiKeyScopes.FilesAdmin,
@@ -122,6 +125,8 @@ public static partial class KeysRoutes
                 new(ApiKeyScopes.FnInvoke, "Invoke", "cobalt", "Runs functions."),
                 new(ApiKeyScopes.FnDeploy, "Deploy", "amber", "Publishes new versions of functions and apps.", Danger: true),
                 new(ApiKeyScopes.FnLogs, "Logs", "cobalt", "Reads what functions and apps write to their logs."),
+                new(ApiKeyScopes.AppsPreview, "Previews", "cobalt", "Uploads blobs and creates or removes app preview deployments."),
+                new(ApiKeyScopes.AppsSecrets, "Secrets", "amber", "Lists, sets and deletes encrypted app secrets.", Danger: true),
             ]),
         new(
             "files",
@@ -174,6 +179,16 @@ public static partial class KeysRoutes
 
     public static readonly IReadOnlyList<ScopeDomainGroup> ScopeDomainsWithFunctions = [.. ScopeDomains, FunctionsDomain];
 
+    internal static readonly IReadOnlyList<ScopeDomainGroup> LegacyDomains =
+    [
+        .. ScopeDomains.Select(static group => group with
+        {
+            Scopes = [.. group.Scopes.Where(static scope => scope.Value is not (ApiKeyScopes.AppsSecrets or ApiKeyScopes.AppsPreview))],
+        }),
+    ];
+
+    internal static readonly IReadOnlyList<ScopeDomainGroup> LegacyDomainsWithFunctions = [.. LegacyDomains, FunctionsDomain];
+
     public static readonly IReadOnlyList<ScopePillOption> ApiKeyScopePillOptions =
     [
         .. ScopeDomains.SelectMany(static domain => domain.Scopes.Select(
@@ -221,7 +236,7 @@ public static partial class KeysRoutes
             "Can do everything in this project, including deleting data. Give it to no one else.",
             "Shield",
             "amber",
-            [ApiKeyScopes.Read, ApiKeyScopes.Write, ApiKeyScopes.Admin]),
+            [ApiKeyScopes.Read, ApiKeyScopes.Write, ApiKeyScopes.Admin, ApiKeyScopes.AppsSecrets, ApiKeyScopes.AppsPreview]),
     ];
 
     public static readonly IReadOnlyList<ScopePreset> EmptyStateStarters =
@@ -406,6 +421,7 @@ public static partial class KeysRoutes
             ApiKeyScopes.DbAdmin,
             ApiKeyScopes.BackupsManage,
             ApiKeyScopes.FnDeploy,
+            ApiKeyScopes.AppsSecrets,
             ApiKeyScopes.FilesAdmin,
             ApiKeyScopes.WebhooksManage,
             ApiKeyScopes.TenancyManage,
@@ -424,6 +440,7 @@ public static partial class KeysRoutes
             ApiKeyScopes.FilesWrite,
             ApiKeyScopes.FnInvoke,
             ApiKeyScopes.FnLogs,
+            ApiKeyScopes.AppsPreview,
         ],
         StringComparer.OrdinalIgnoreCase);
 
@@ -509,7 +526,7 @@ public static partial class KeysRoutes
     {
         if (scopes is not { Count: > 0 })
         {
-            return new HashSet<string>(GranularApiKeyScopes, StringComparer.OrdinalIgnoreCase);
+            scopes = [ApiKeyScopes.Read, ApiKeyScopes.Write, ApiKeyScopes.Admin];
         }
 
         var expanded = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
@@ -595,7 +612,7 @@ public static partial class KeysRoutes
         ArgumentNullException.ThrowIfNull(key);
         return key.Scopes is { Count: > 0 } scopes
             ? string.Join(", ", ExpandScopes(scopes).OrderBy(static scope => scope, StringComparer.Ordinal))
-            : "Full access";
+            : "read, write, admin";
     }
 
     public static string FilterSearchText(ApiKeyInfo key, KeyAccessSummary access)

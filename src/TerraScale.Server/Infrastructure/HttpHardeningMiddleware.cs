@@ -74,6 +74,18 @@ public static class RequestBodyLimits
             return 2L * 1024 * 1024;
         }
 
+        if (HttpMethods.IsPut(method) && path.StartsWith("/projects/", StringComparison.OrdinalIgnoreCase) && (path.Contains("/apps/", StringComparison.OrdinalIgnoreCase) || path.Contains("/asset-bundles/", StringComparison.OrdinalIgnoreCase)) && path.Contains("/blobs/", StringComparison.OrdinalIgnoreCase))
+        {
+            return AppPlatformLimits.MaxAssetBundleBytes;
+        }
+
+        if (HttpMethods.IsPost(method) && path.StartsWith("/projects/", StringComparison.OrdinalIgnoreCase)
+            && ((path.Contains("/apps/", StringComparison.OrdinalIgnoreCase) && (path.EndsWith("/releases", StringComparison.OrdinalIgnoreCase) || path.EndsWith("/previews", StringComparison.OrdinalIgnoreCase) || path.EndsWith("/rollout", StringComparison.OrdinalIgnoreCase)))
+                || (path.Contains("/asset-bundles/", StringComparison.OrdinalIgnoreCase) && path.EndsWith("/versions", StringComparison.OrdinalIgnoreCase))))
+        {
+            return AppReleaseLimits.MaxAssetIndexBytes;
+        }
+
         if (path.Equals("/app/_/apps/deploy", StringComparison.OrdinalIgnoreCase))
         {
             return HostingLimits.MaxComponentBytes + 64L * 1024;

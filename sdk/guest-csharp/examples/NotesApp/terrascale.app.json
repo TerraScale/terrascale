@@ -1,0 +1,41 @@
+{
+  "abi": 2,
+  "name": "notes",
+  "component": "dist/NotesApp.wasm",
+  "wire": "json",
+  "instances": "long-lived",
+  "limits": {
+    "memoryMb": 128,
+    "timeoutMs": 30000,
+    "concurrency": 16
+  },
+  "databases": {
+    "main": {
+      "name": "notes",
+      "access": "write"
+    }
+  },
+  "buckets": {
+    "attachments": {
+      "name": "attachments",
+      "access": "write"
+    }
+  },
+  "crons": [
+    {
+      "name": "prune",
+      "schedule": "0 3 * * *",
+      "timezone": "UTC",
+      "export": "on_cron"
+    }
+  ],
+  "queues": [
+    {
+      "name": "note_events",
+      "database": "main",
+      "export": "on_queue_message",
+      "maxAttempts": 5,
+      "concurrency": 2
+    }
+  ]
+}

@@ -1,0 +1,10 @@
+{
+  "abi": 2,
+  "name": "lists",
+  "component": "dist/cs-web.wasm",
+  "wire": "json",
+  "instances": { "mode": "long-lived", "key": "tenant" },
+  "tenancy": { "required": true },
+  "databases": { "main": { "name": "lists", "access": "write", "scope": "tenant" } },
+  "assets": { "directory": "public", "path": "/assets" }
+}

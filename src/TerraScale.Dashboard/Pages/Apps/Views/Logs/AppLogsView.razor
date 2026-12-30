@@ -1,0 +1,280 @@
+<section class="stack" id="app-logs-section" aria-label="App logs">
+    <ErrorBanner Tone="@DashboardTones.Warn"
+                 Id="app-logs-memory-notice"
+                 Title="Logs are kept in memory and vanish on restart"
+                 Message="Each server keeps a recent in-memory ring buffer. Download or copy anything you need to keep." />
+
+    @if (!Model.CanManage)
+    {
+        <EmptyState Icon="ShieldCheck"
+                    Flush="true"
+                    Title="Logs require admin access"
+                    Message="Reading app logs needs the Admin or Owner role on this project (or an API key with apps:logs)." />
+    }
+    else
+    {
+        @if (Model.Tenant is not null)
+        {
+            <form method="get" action="/app/apps" class="ts-obs-search-form" aria-label="Filter logs">
+                <input type="hidden" name="projectId" value="@Model.ProjectId" />
+                <input type="hidden" name="app" value="@Model.AppName" />
+                <input type="hidden" name="section" value="logs" />
+                <input type="hidden" name="level" value="@AppLogsRoutes.LevelKey(Model.Level)" />
+                <input type="hidden" name="kind" value="@AppLogsRoutes.KindKey(Model.Kind)" />
+                <AppTenantPicker Filter="@Model.Tenant" />
+                <button type="submit" class="ts-btn ts-btn-secondary ts-btn-sm">Apply</button>
+            </form>
+        }
+        <div class="ts-flat-head" style="flex-wrap: wrap; gap: 10px">
+            <div class="ts-row" style="gap: 8px; flex-wrap: wrap">
+                <RangeSegmentedControl AriaLabel="Filter by kind">
+                    @foreach (var kind in AppLogsRoutes.Kinds)
+                    {
+                        var parsed = AppLogsRoutes.ParseKind(kind.Value);
+                        var active = parsed == Model.Kind;
+                        <a class="@(active ? "ts-segmented-item is-active" : "ts-segmented-item")"
+                           aria-current="@(active ? "page" : null)"
+                           href="@Model.FilterUrl(Model.Level, parsed)"
+                           data-on:click="@DashboardNav.Page">@kind.Label</a>
+                    }
+                </RangeSegmentedControl>
+                <RangeSegmentedControl AriaLabel="Filter by level">
+                    @foreach (var level in AppLogsRoutes.Levels)
+                    {
+                        var parsed = AppLogsRoutes.ParseLevel(level.Value);
+                        var active = parsed == Model.Level;
+                        <a class="@(active ? "ts-segmented-item is-active" : "ts-segmented-item")"
+                           aria-current="@(active ? "page" : null)"
+                           href="@Model.FilterUrl(parsed, Model.Kind)"
+                           data-on:click="@DashboardNav.Page">@level.Label</a>
+                    }
+                </RangeSegmentedControl>
+            </div>
+            <div class="ts-row" style="gap: 8px; flex-wrap: wrap">
+                <button type="button"
+                        class="ts-btn ts-btn-secondary ts-btn-sm btn btn-secondary btn-sm"
+                        data-log-toggle
+                        aria-pressed="false">
+                    @UiIcons.Svg("Pause", 14)
+                    <span data-log-toggle-label>Pause tail</span>
+                </button>
+                <button type="button"
+                        class="ts-btn ts-btn-secondary ts-btn-sm btn btn-secondary btn-sm"
+                        data-log-copy-visible
+                        data-copy="@Model.AllVisibleText()"
+                        aria-label="Copy loaded log lines">
+                    @UiIcons.Svg("Copy", 14)
+                    <span>Copy loaded</span>
+                </button>
+                <a class="ts-btn ts-btn-secondary ts-btn-sm btn btn-secondary btn-sm" href="@Model.RetryUrl" data-on:click="@DashboardNav.Page">
+                    @UiIcons.Svg("RefreshCw", 14) <span>Refresh</span>
+                </a>
+            </div>
+        </div>
+
+        <div class="ts-row" style="gap: 8px; flex-wrap: wrap" id="app-logs-servers">
+            <span class="muted">@UiIcons.Svg("Server", 14) Answered:</span>
+            <span class="ts-row" style="gap: 6px; flex-wrap: wrap" data-log-servers>
+                @if (Model.Servers.Count == 0)
+                {
+                    <span class="muted">No servers answered.</span>
+                }
+                else
+                {
+                    @foreach (var server in Model.Servers)
+                    {
+                        <Badge Tone="@DashboardTones.Muted" Mono="true" Text="@server" />
+                    }
+                }
+            </span>
+            <span class="muted tabular-nums" data-log-count>@DashboardFormat.Count(Model.Items.Count) loaded (cap @DashboardFormat.Count(AppLogsRoutes.MaxLoadedLines))</span>
+            <span class="muted" data-log-status role="status" aria-live="polite">Snapshot loaded</span>
+        </div>
+
+        @if (Model.UnavailableServers.Count > 0)
+        {
+            <ErrorBanner Tone="@DashboardTones.Warn"
+                         Id="app-logs-unavailable-servers"
+                         Title="Some servers did not answer">
+                <ul class="stack-xs" style="margin: 4px 0 0; padding-left: 18px">
+                    @foreach (var server in Model.UnavailableServers)
+                    {
+                        <li>
+                            <span class="mono">@server.Node</span>
+                            <span class="muted">(@server.Region.ToUpperInvariant())</span>
+                            — @server.Reason
+                        </li>
+                    }
+                </ul>
+            </ErrorBanner>
+        }
+
+        @if (Model.Gap)
+        {
+            <ErrorBanner Tone="@DashboardTones.Warn"
+                         Id="app-logs-gap"
+                         Title="Older lines were skipped"
+                         Message="@($"{DashboardFormat.Count(Model.Missed)} log entries were dropped from memory before this page loaded.")" />
+        }
+
+        @if (Model.Error is { } error)
+        {
+            <ErrorBanner Error="@error" RetryUrl="@Model.RetryUrl" />
+        }
+
+        @if (Model.SelectedRow is { } selected)
+        {
+            <section class="ts-flat-section stack-sm" id="app-log-detail" aria-labelledby="app-log-detail-title">
+                <header class="ts-flat-head" style="flex-wrap: wrap; gap: 8px">
+                    <div class="ts-row" style="gap: 8px; flex-wrap: wrap">
+                        <h2 class="ts-flat-title" id="app-log-detail-title">Selected @(selected.Kind == "request" ? "request" : "log entry")</h2>
+                        <Badge Tone="@selected.Tone" Mono="true" Text="@selected.LevelLabel" />
+                        <CopyPill Value="@selected.Id" Label="entry ID" />
+                    </div>
+                    <div class="ts-row" style="gap: 8px">
+                        <CopyPill Value="@Model.FilterUrl(Model.Level, Model.Kind, Model.Cursor, selected.Id)" Display="Copy link" Label="link to this entry" />
+                        <CopyPill Value="@selected.CopyLine()" Display="Copy line" Label="log line" />
+                        <a class="ts-btn ts-btn-ghost ts-btn-sm btn btn-ghost btn-sm" href="@Model.FilterUrl(Model.Level, Model.Kind, Model.Cursor)" data-on:click="@DashboardNav.Page">Close</a>
+                    </div>
+                </header>
+                <KeyValueMetaRow AriaLabel="Log entry metadata">
+                    <div class="ts-kv-item">
+                        <dt class="stat-label">Time</dt>
+                        <dd class="mono tabular-nums">
+                            <time datetime="@selected.At.ToString("O")" title="@AppDisplayFormat.Exact(selected.At)">@AppDisplayFormat.Exact(selected.At)</time>
+                            <span class="muted"> (@AppDisplayFormat.Relative(selected.At, Model.Now))</span>
+                        </dd>
+                    </div>
+                    <div class="ts-kv-item">
+                        <dt class="stat-label">Server</dt>
+                        <dd class="mono">@selected.Node</dd>
+                    </div>
+                    <div class="ts-kv-item">
+                        <dt class="stat-label">Version</dt>
+                        <dd><CopyPill Value="@selected.Version" Display="@AppDisplayFormat.ShortVersion(selected.Version)" Label="version" /></dd>
+                    </div>
+                    @if (selected.Kind == "request")
+                    {
+                        <div class="ts-kv-item">
+                            <dt class="stat-label">Status</dt>
+                            <dd class="mono tabular-nums">@selected.Status · @selected.DurationMs ms</dd>
+                        </div>
+                        <div class="ts-kv-item">
+                            <dt class="stat-label">Trigger</dt>
+                            <dd class="mono">@selected.Trigger</dd>
+                        </div>
+                    }
+                    else if (selected.InvocationId is { Length: > 0 } inv)
+                    {
+                        <div class="ts-kv-item">
+                            <dt class="stat-label">Invocation</dt>
+                            <dd><CopyPill Value="@inv" Label="invocation ID" /></dd>
+                        </div>
+                    }
+                </KeyValueMetaRow>
+                <pre class="mono ts-apps-json-pre">@selected.Summary</pre>
+                @if (selected.ErrorCode is { Length: > 0 } errCode)
+                {
+                    <p class="muted">Error code: <code class="mono">@errCode</code></p>
+                }
+                @if (selected.FieldsJson() is { } fieldsJson)
+                {
+                    <details open>
+                        <summary>Fields</summary>
+                        <pre class="mono ts-apps-json-pre">@fieldsJson</pre>
+                    </details>
+                }
+            </section>
+        }
+
+        <div class="ts-log-shell"
+             data-log-tail
+             data-stream-url="@Model.StreamUrl"
+             data-page-base="@Model.FilterUrl(Model.Level, Model.Kind, Model.Cursor)"
+             data-max-lines="@AppLogsRoutes.MaxLoadedLines"
+             data-row-height="28">
+            <div class="ts-log-toolbar" style="margin-bottom: 8px">
+                <div class="ts-log-search-field">
+                    <span class="ts-table-filter-icon" aria-hidden="true">@UiIcons.Svg("Search", 15)</span>
+                    <input class="ts-input input ts-table-filter-input"
+                           type="search"
+                           data-log-search
+                           placeholder="Search in loaded lines…"
+                           autocomplete="off"
+                           spellcheck="false"
+                           aria-label="Search in loaded log lines" />
+                </div>
+                <button type="button" class="ts-btn ts-btn-ghost ts-btn-sm btn btn-ghost btn-sm" data-log-clear>Clear view</button>
+            </div>
+
+            @if (Model.Items.Count == 0 && Model.Error is null)
+            {
+                <EmptyState Icon="ScrollText"
+                            Flush="true"
+                            Compact="true"
+                            Id="app-logs-empty"
+                            Title="No matching log entries"
+                            Message="@(Model.Level is not null || Model.Kind is not null || Model.Tenant?.Id is not null ? "No entries matched these filters in memory. Clear filters or wait for new requests." : "Send a request to this app. New requests and app log lines appear here while servers remain up.")">
+                    @if (Model.Level is not null || Model.Kind is not null || Model.Tenant?.Id is not null)
+                    {
+                        <a class="ts-btn ts-btn-secondary ts-btn-sm btn btn-secondary btn-sm" href="@Model.PageUrl" data-on:click="@DashboardNav.Page">Clear filters</a>
+                    }
+                </EmptyState>
+            }
+
+            <div class="ts-log-viewport"
+                 data-log-viewport
+                 role="region"
+                 tabindex="0"
+                 aria-label="Log stream"
+                 style="@(Model.Items.Count == 0 ? "display: none" : null)">
+                <div class="ts-log-spacer" data-log-spacer>
+                    <ol class="ts-log-list" data-log-list>
+                        @foreach (var row in Model.Items)
+                        {
+                            var isSelected = Model.SelectedRequestId is { Length: > 0 } sid
+                                && (string.Equals(row.Id, sid, StringComparison.Ordinal) || string.Equals(row.InvocationId, sid, StringComparison.Ordinal));
+                            <li class="@($"ts-log-row{(isSelected ? " is-selected" : string.Empty)}")"
+                                data-log-id="@row.Id"
+                                data-log-kind="@row.Kind"
+                                data-log-level="@row.Level"
+                                data-log-node="@row.Node"
+                                data-log-at="@row.At.ToString("O")"
+                                data-log-version="@row.Version"
+                                data-log-text="@row.CopyLine()">
+                                <a class="ts-log-time mono tabular-nums"
+                                   href="@Model.FilterUrl(Model.Level, Model.Kind, Model.Cursor, row.Id)"
+                                   title="@($"Open entry {row.Id} ({AppDisplayFormat.Exact(row.At)})")"
+                                   data-on:click="@DashboardNav.Page">@AppDisplayFormat.Relative(row.At, Model.Now)</a>
+                                <span class="@($"ts-log-level badge badge-{row.Tone} mono")">@row.LevelLabel</span>
+                                <span class="ts-log-node mono muted">@row.Node</span>
+                                <span class="ts-log-msg mono">@row.Summary</span>
+                                <button type="button"
+                                        class="ts-log-copy ts-copy-btn copy-btn"
+                                        data-copy="@row.CopyLine()"
+                                        data-copy-value="@row.CopyLine()"
+                                        aria-label="@($"Copy log line {row.Id}")"
+                                        title="Copy line">
+                                    @UiIcons.Svg("Copy", 13)
+                                </button>
+                            </li>
+                        }
+                    </ol>
+                </div>
+            </div>
+        </div>
+
+        <PaginationBar Summary="@(Model.HasMore ? "Older entries remain in memory" : "Reached oldest entry in memory")"
+                       PrevHref="@(Model.Cursor is not null ? Model.FilterUrl(Model.Level, Model.Kind, null) : null)"
+                       PrevLabel="Latest"
+                       NextHref="@(Model.HasMore && Model.NextCursor is { Length: > 0 } next ? Model.FilterUrl(Model.Level, Model.Kind, next) : null)"
+                       NextLabel="Load older"
+                       PrevOnClick="@DashboardNav.Page"
+                       NextOnClick="@DashboardNav.Page" />
+    }
+</section>
+
+@code {
+    [Parameter, EditorRequired]
+    public AppLogsModel Model { get; set; } = default!;
+}

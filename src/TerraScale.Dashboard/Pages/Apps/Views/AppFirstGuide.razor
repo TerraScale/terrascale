@@ -1,0 +1,47 @@
+@using TerraScale.Dashboard.Pages.Apps.Models
+
+<section class="@SectionClass" id="apps-first-guide" aria-labelledby="apps-first-guide-title">
+    <header class="ts-flat-head">
+        <div class="ts-stack-xs">
+            <h2 class="ts-flat-title" id="apps-first-guide-title">@Title</h2>
+            <p class="muted">@Subtitle</p>
+        </div>
+        @if (CanManage)
+        {
+            <CopyPill Value="@ProjectId" Label="project ID" />
+        }
+    </header>
+    <DocsCodeGroup Id="apps-first-guide-cli" Tabs="@Tabs" AriaLabel="@Title" />
+    <p class="ts-hint">
+        @if (CanManage)
+        {
+            <span>Run <code class="mono">ts app preview</code> to test a branch on its own address, or <code class="mono">ts app ci github</code> to add automated deploys.</span>
+        }
+        else
+        {
+            <span>Ask a project owner or admin to deploy to this project. You can build and preview apps locally with <code class="mono">ts app dev</code>.</span>
+        }
+        @(" ")<a href="@AppsRoutes.LegacyDocsUrl">Read the app guide</a>.
+    </p>
+</section>
+
+@code {
+    [Parameter, EditorRequired]
+    public string ProjectId { get; set; } = string.Empty;
+
+    [Parameter]
+    public bool CanManage { get; set; }
+
+    [Parameter]
+    public bool Plain { get; set; }
+
+    private string SectionClass => Plain ? "ts-flat-section ts-flat-section-plain" : "ts-flat-section";
+
+    private string Title => CanManage ? (Plain ? "Create and deploy your first app" : "Deploy another app") : "Try an app locally";
+
+    private string Subtitle => CanManage
+        ? "Choose a language. The CLI builds your folder and uploads only changed files."
+        : "Project owners and admins deploy apps. You can run any starter on your machine.";
+
+    private DocsCodeTab[] Tabs => CanManage ? AppsTabModel.FirstAppTabs(ProjectId) : AppsTabModel.LocalOnlyTabs();
+}

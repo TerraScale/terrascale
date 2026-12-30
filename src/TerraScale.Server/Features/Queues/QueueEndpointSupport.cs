@@ -195,6 +195,26 @@ internal static class QueueEndpointSupport
     public static IResult Unexpected() =>
         RequestAuth.ErrorResult(StatusCodes.Status500InternalServerError, "internal_error", "The queue returned an unexpected result.");
 
+    public static async ValueTask<IResult?> CheckLabelsAsync(HttpContext context, AuthorizedDatabase db, Replication.FleetKeyAccess fleet)
+    {
+        if (fleet.Level < Replication.KeyAccessLevels.QueueLabels) { return QueueAuthority.Unavailable(); }
+        return await fleet.CheckAppUpgradeAsync(context, db.Project.OwnerId).ConfigureAwait(false);
+    }
+
+    public static IResult? CheckLabel(AuthorizedDatabase db, string? tenant, Replication.FleetKeyAccess fleet)
+    {
+        if (tenant is null) { return null; }
+        if (!Identifiers.IsValidDocumentId(tenant) || !Hosting.Queues.AppQueueFormat.IsValidTenant(tenant))
+        {
+            return Invalid("Supply an internal tenant ID of 1 to 128 characters.");
+        }
+        if (db.Database.Tenant is { } binding && !string.Equals(binding.TenantId, tenant, StringComparison.Ordinal))
+        {
+            return RequestAuth.ErrorResult(403, "forbidden", "The tenant label must match the database tenant.");
+        }
+        return fleet.Level >= Replication.KeyAccessLevels.QueueLabels ? null : QueueAuthority.Unavailable();
+    }
+
     public static bool TryToSend(QueueSendRequest? request, out QueueSend send, out string error)
     {
         if (request is null || (request.RawBodyUtf8.IsEmpty && request.Body.ValueKind == System.Text.Json.JsonValueKind.Undefined))
@@ -204,7 +224,7 @@ internal static class QueueEndpointSupport
             return false;
         }
 
-        send = new QueueSend(request.Body, request.DelayMs, request.DeliverAt, request.DeduplicationId, request.Group, request.RawBodyUtf8);
+        send = new QueueSend(request.Body, request.DelayMs, request.DeliverAt, request.DeduplicationId, request.Group, request.RawBodyUtf8) { Tenant = request.Tenant };
         error = string.Empty;
         return true;
     }

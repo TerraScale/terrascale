@@ -2,7 +2,8 @@ import { parseArgs } from "node:util";
 import { Context } from "./src/context.ts";
 import { HttpClient } from "./src/http.ts";
 import { apiSurfacePhase } from "./src/phases/api-surface.ts";
-import { appPaymentsPhase, appsPhase, prepareStarter } from "./src/phases/apps.ts";
+import { customHostnamesStep } from "./src/phases/custom-hostnames.ts";
+import { appAuthPhase, appPaymentsPhase, appsPhase, prepareStarter } from "./src/phases/apps.ts";
 import { authSecurityPhase } from "./src/phases/auth-security.ts";
 import { authPhase } from "./src/phases/auth.ts";
 import { backupCoveragePhase } from "./src/phases/backup-coverage.ts";
@@ -47,8 +48,14 @@ import { usageAlertsPhase } from "./src/phases/usage-alerts.ts";
 import { signInBookmarksPhase } from "./src/phases/sign-in-bookmarks.ts";
 import { schemaExchangePhase } from "./src/phases/schema-exchange.ts";
 import { slowUploadsPhase } from "./src/phases/slow-uploads.ts";
+import { wasmAppsRealtimePhase } from "./src/phases/wasm-apps-realtime.ts";
+import { wasmInstancesPhase } from "./src/phases/wasm-instances.ts";
+import { wasmAppsPhase } from "./src/phases/wasm-apps.ts";
+import { prepareVerticalFixtures } from "./src/phases/wasm-verticals-fixtures.ts";
+import { wasmVerticalsPhase } from "./src/phases/wasm-verticals.ts";
 import { Runner, type Step } from "./src/runner.ts";
 import { resolveServerBinary, ServerProcess, startLimitMs } from "./src/server.ts";
+import { prepareWasmFixtures } from "./src/wasm-fixtures.ts";
 
 const phases = {
   auth: authPhase,
@@ -73,6 +80,12 @@ const phases = {
   tiering_backups: tieringBackupsPhase,
   tenant_isolation: tenantIsolationPhase,
   apps: appsPhase,
+  app_auth: appAuthPhase,
+  custom_hostnames: (_ctx: Context, step: Step) => customHostnamesStep(step),
+  wasm_apps: wasmAppsPhase,
+  wasm_instances: wasmInstancesPhase,
+  wasm_apps_realtime: wasmAppsRealtimePhase,
+  wasm_verticals: wasmVerticalsPhase,
   containers: containersPhase,
   functions_runtime: functionsRuntimePhase,
   functions_runtime_calls: functionsRuntimeCallsPhase,
@@ -109,7 +122,7 @@ const isPhase = (name: string): name is PhaseName => Object.hasOwn(phases, name)
 
 const isolatedLanes: readonly (readonly PhaseName[])[] = [
   ["replication", "bookmark_race", "sign_in_bookmarks", "database_lifecycle", "project_deletion", "usage_alerts", "rolling_upgrade", "cache_purges"],
-  ["retirement", "upload_budget", "slow_uploads", "backup_coverage", "app_payments", "hot_rows", "local_server", "large_transactions", "tenant_delete", "schema_exchange", "memory_guard"],
+  ["retirement", "upload_budget", "slow_uploads", "backup_coverage", "app_payments", "hot_rows", "local_server", "large_transactions", "tenant_delete", "schema_exchange", "memory_guard", "custom_hostnames", "wasm_apps", "wasm_apps_realtime", "wasm_verticals"],
   ["queue_replication", "queue_catch_up"],
   ["queue_owner", "strong_consistency", "regional_consistency"],
 ];
@@ -150,13 +163,24 @@ async function main(): Promise<number> {
   const selected = selectPhases();
   const binary = resolveServerBinary();
   const server = await ServerProcess.create(binary);
-  const starter = selected.includes("apps") || selected.includes("app_payments") ? prepareStarter() : undefined;
+  const starter = selected.includes("apps") || selected.includes("app_auth") || selected.includes("app_payments") ? prepareStarter() : undefined;
+  const wasmFixtures = selected.includes("wasm_apps") || selected.includes("wasm_apps_realtime") ? prepareWasmFixtures() : undefined;
+  const verticalFixtures = selected.includes("wasm_verticals") ? prepareVerticalFixtures() : undefined;
+  const runPhase = (name: PhaseName, ctx: Context, step: Step): Promise<void> => {
+    if (name === "wasm_apps") return wasmAppsPhase(ctx, step, wasmFixtures);
+    if (name === "wasm_apps_realtime") return wasmAppsRealtimePhase(ctx, step, wasmFixtures);
+    if (name === "wasm_verticals") return wasmVerticalsPhase(ctx, step, verticalFixtures);
+    if (name === "app_auth") return appAuthPhase(ctx, step, starter);
+    if (name === "apps") return appsPhase(ctx, step, starter);
+    if (name === "app_payments") return appPaymentsPhase(ctx, step, starter);
+    return phases[name](ctx, step);
+  };
   let isolatedChecks: Promise<unknown> | undefined;
   const shutdown = (signal: NodeJS.Signals): void => {
     console.log(`\nreceived ${signal}, stopping server`);
     void server.stop().finally(async () => {
       try {
-        await Promise.all([isolatedChecks, starter]);
+        await Promise.all([isolatedChecks, starter, wasmFixtures, verticalFixtures]);
       } finally {
         process.exit(130);
       }
@@ -174,7 +198,7 @@ async function main(): Promise<number> {
     isolatedChecks = Promise.all(isolatedLanes.map(async (lane) => {
       for (const name of lane) {
         if (selected.includes(name)) {
-          await runner.phase(name, (step) => phases[name](ctx, step, starter));
+          await runner.phase(name, (step) => runPhase(name, ctx, step));
         }
       }
     }));
@@ -186,7 +210,7 @@ async function main(): Promise<number> {
     }
     for (const name of selected) {
       if (!isIsolated(name)) {
-        await runner.phase(name, (step) => phases[name](ctx, step, starter));
+        await runner.phase(name, (step) => runPhase(name, ctx, step));
       }
     }
     await isolatedChecks;
@@ -201,7 +225,7 @@ async function main(): Promise<number> {
     console.log(`\nall ${runner.passed} steps passed across ${selected.length} phases in ${seconds}s`);
     return 0;
   } finally {
-    await Promise.all([server.stop(), isolatedChecks, starter]);
+    await Promise.all([server.stop(), isolatedChecks, starter, wasmFixtures, verticalFixtures]);
     console.log(`server stopped, removed ${server.dataDir}, ${server.s3Dir} and ${server.mailDir}`);
   }
 }

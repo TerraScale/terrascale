@@ -1,0 +1,6 @@
+{
+  "build": "mkdir -p dist && GOOS=wasip1 GOARCH=wasm go build -buildmode=c-shared -ldflags=\"-s -w\" -o dist/app.wasm .",
+  "watch": ["*.go", "go.mod", "public/**"],
+  "collections": ["pulses"],
+  "port": 5080
+}

@@ -1,0 +1,113 @@
+namespace terrascale
+
+@derive(std.Json)
+pub struct FilesPutRequest {
+    pub op: str = "put"
+    pub bucket: str
+    @std.Json(rename: "key") pub key_: str
+    @std.Json(rename: "contentType", omit_empty: true) pub content_type: Option<str> = .None
+    @std.Json(rename: "ifNoneMatch", omit_empty: true) pub if_none_match: Option<std.json.Value> = .None
+}
+
+@derive(std.Json)
+pub struct FilesPutResult {
+    @std.Json(rename: "key") pub key_: str
+    @std.Json(rename: "sizeBytes") pub size_bytes: u64
+    pub sha256: str
+    @std.Json(rename: "contentType") pub content_type: str
+    pub etag: str
+    @std.Json(rename: "updatedAt") pub updated_at: str
+}
+
+pub fn files_put(request:FilesPutRequest, body:[u8]) -> FilesPutResult needs { Host } fails { Error } {
+    call_bytes<FilesPutRequest,FilesPutResult>("ts_files",request,body)?.result
+}
+
+@derive(std.Json)
+pub struct FilesGetRequest {
+    pub op: str = "get"
+    pub bucket: str
+    @std.Json(rename: "key") pub key_: str
+    @std.Json(omit_empty: true) pub offset: Option<u64> = .None
+    @std.Json(omit_empty: true) pub length: Option<u64> = .None
+}
+
+@derive(std.Json)
+pub struct FilesGetResult {
+    @std.Json(rename: "key") pub key_: str
+    @std.Json(rename: "sizeBytes") pub size_bytes: u64
+    pub sha256: str
+    @std.Json(rename: "contentType") pub content_type: str
+    pub etag: str
+    @std.Json(rename: "updatedAt") pub updated_at: str
+}
+
+pub fn files_get(request:FilesGetRequest) -> Binary<FilesGetResult> needs { Host } fails { Error } {
+    call_bytes<FilesGetRequest,FilesGetResult>("ts_files",request,[])?
+}
+
+@derive(std.Json)
+pub struct FilesHeadRequest {
+    pub op: str = "head"
+    pub bucket: str
+    @std.Json(rename: "key") pub key_: str
+}
+
+@derive(std.Json)
+pub struct FilesHeadResult {
+    @std.Json(rename: "key") pub key_: str
+    @std.Json(rename: "sizeBytes") pub size_bytes: u64
+    pub sha256: str
+    @std.Json(rename: "contentType") pub content_type: str
+    pub etag: str
+    @std.Json(rename: "updatedAt") pub updated_at: str
+}
+
+pub fn files_head(request:FilesHeadRequest) -> Option<FilesHeadResult> needs { Host } fails { Error } {
+    call<FilesHeadRequest,Option<FilesHeadResult>>("ts_files",request)?
+}
+
+@derive(std.Json)
+pub struct FilesListRequest {
+    pub op: str = "list"
+    pub bucket: str
+    @std.Json(omit_empty: true) pub prefix: Option<str> = .None
+    @std.Json(omit_empty: true) pub limit: Option<u64> = .None
+    @std.Json(omit_empty: true) pub cursor: Option<str> = .None
+}
+
+@derive(std.Json)
+pub struct FilesListResultItemsItem {
+    @std.Json(rename: "key") pub key_: str
+    @std.Json(rename: "sizeBytes") pub size_bytes: u64
+    pub sha256: str
+    @std.Json(rename: "contentType") pub content_type: str
+    pub etag: str
+    @std.Json(rename: "updatedAt") pub updated_at: str
+}
+
+@derive(std.Json)
+pub struct FilesListResult {
+    pub items: Vec<FilesListResultItemsItem>
+    @std.Json(rename: "nextCursor", omit_empty: true) pub next_cursor: Option<str> = .None
+}
+
+pub fn files_list(request:FilesListRequest) -> FilesListResult needs { Host } fails { Error } {
+    call<FilesListRequest,FilesListResult>("ts_files",request)?
+}
+
+@derive(std.Json)
+pub struct FilesDeleteRequest {
+    pub op: str = "delete"
+    pub bucket: str
+    @std.Json(rename: "key") pub key_: str
+}
+
+@derive(std.Json)
+pub struct FilesDeleteResult {
+    pub deleted: bool
+}
+
+pub fn files_delete(request:FilesDeleteRequest) -> FilesDeleteResult needs { Host } fails { Error } {
+    call<FilesDeleteRequest,FilesDeleteResult>("ts_files",request)?
+}

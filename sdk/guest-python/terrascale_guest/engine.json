@@ -1,0 +1,22 @@
+{
+  "address": 14451216,
+  "sha256": "65fba457dd37159c15d48c08fe65db2b9ce4eb40dcafd28c781dfc3c94427782",
+  "exports": [
+    "handle",
+    "before_upload",
+    "on_ws_connect",
+    "on_ws_message",
+    "on_ws_close",
+    "render",
+    "transform",
+    "on_queue_message",
+    "on_job",
+    "on_cron",
+    "on_start",
+    "on_stop",
+    "payment_quote",
+    "payment_confirm",
+    "describe_manifest",
+    "handle_tool"
+  ]
+}

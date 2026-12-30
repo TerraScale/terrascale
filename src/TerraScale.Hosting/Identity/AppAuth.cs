@@ -183,7 +183,7 @@ public sealed partial class AppAuth(
     {
         var marked = request.Normalized + "&ts_login=" + now.ToString(CultureInfo.InvariantCulture);
         var page = AuthorizePath + "?" + marked + "&ts_sig=" + Base64Url.EncodeToString(keys.Mac(key, "login", marked));
-        if (!AppValidation.IsPageUrl(page))
+        if (!AppUrlRules.IsPageUrl(page))
         {
             return Fail(key, new AuthorizeError(request.RedirectUri, request.State, "invalid_request", "The authorization request is too long."));
         }

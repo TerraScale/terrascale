@@ -106,7 +106,9 @@
                                         var isDefault = string.Equals(preset.Id, KeysRoutes.DefaultPresetId, StringComparison.Ordinal);
                                         <button type="button" class="@($"ts-keys-preset is-{preset.Accent}")" data-preserve-attr="aria-pressed" data-scopes="@Model.ScopesOf(preset)" data-label="@preset.Label" aria-pressed="@(isDefault ? "true" : "false")" data-on:click="@KeysRoutes.ApplyPresetScript">
                                             <strong>@preset.Label</strong>
-                                            <span>@preset.Summary</span>
+                                            <span>@(!Model.AppScopes && preset.Scopes == KeysRoutes.FullAccessPresetScopes
+                                                ? "Full access excludes app secrets and previews until all servers finish upgrading."
+                                                : preset.Summary)</span>
                                         </button>
                                     }
                                 </div>

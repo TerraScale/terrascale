@@ -35,6 +35,11 @@ public sealed class CreateBucketEndpoint(RequestAuth auth, FileCatalogStore cata
 
     private async ValueTask<IResult> CheckQuotaAsync(ProjectInfo project, string name, CancellationToken cancellationToken)
     {
+        if (FileCatalogStore.IsManagedBucket(name.Trim()))
+        {
+            return RequestAuth.ErrorResult(StatusCodes.Status400BadRequest, "validation_error", "This bucket name is reserved.");
+        }
+
         using var gate = await billingStore.AcquireOwnerQuotaGateAsync(project.OwnerId, cancellationToken);
         var quota = await billingStore.CheckBucketQuotaAsync(project.OwnerId, project.Id, cancellationToken);
         return quota switch

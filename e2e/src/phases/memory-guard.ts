@@ -190,7 +190,7 @@ async function run(root: string, nodes: ClusterNode[], step: Step): Promise<void
     const calm = obj(expectJson(await peek.get("/internal/metrics", { headers: { "x-terrascale-peer-secret": peerSecret } }), 200, "metrics")["process"], "process");
     const usedMegabytes = num(calm["anonymousBytes"], "anonymousBytes") / 1_048_576;
     await server.stop();
-    server = await alone(String(Math.round((usedMegabytes * 0.95) / 0.55)));
+    server = await alone(String(Math.round((usedMegabytes * 0.88) / 0.55)));
 
     expectJson(await call(1, "send", { body: { name: "long job" } }), 200, "send a long job");
     const [job] = await receive(1, 0, 600);

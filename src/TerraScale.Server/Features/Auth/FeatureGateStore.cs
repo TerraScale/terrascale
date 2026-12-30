@@ -85,7 +85,9 @@ public sealed class FeatureGateStore(DocumentEngine engine, SystemStore systemSt
 
     private static ProductGrants ResolveProducts(IReadOnlyList<StoredDocument> rows)
     {
-        bool Granted(string key) => rows.FirstOrDefault(row => SystemDocuments.ReadRequiredString(row, Key) == key) is { } row && IsEnabled(row);
+        bool Granted(string key) => rows.FirstOrDefault(row => SystemDocuments.ReadRequiredString(row, Key) == key) is { } row
+            ? IsEnabled(row)
+            : !PlatformFeatures.Restricted(key);
 
         var containers = Granted(PlatformFeatures.Containers);
         return new ProductGrants(Granted(PlatformFeatures.Apps), containers, containers && Granted(PlatformFeatures.Registry));
@@ -239,7 +241,7 @@ public sealed class FeatureGateStore(DocumentEngine engine, SystemStore systemSt
 
         if (PlatformIdentity.IsPlatformProject(projectId))
         {
-            if (!PlatformFeatures.Restricted(key) && key is not (PlatformFeatures.Functions or PlatformFeatures.Signups or PlatformFeatures.Checkout or PlatformFeatures.Projects or PlatformFeatures.Databases or PlatformFeatures.Webhooks))
+            if (!PlatformFeatures.Restricted(key) && key is not (PlatformFeatures.Apps or PlatformFeatures.Functions or PlatformFeatures.Signups or PlatformFeatures.Checkout or PlatformFeatures.Projects or PlatformFeatures.Databases or PlatformFeatures.Webhooks))
             {
                 return new SystemValidation("Choose a built-in platform feature.");
             }

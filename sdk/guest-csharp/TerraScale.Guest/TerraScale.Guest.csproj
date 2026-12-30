@@ -1,0 +1,13 @@
+<Project Sdk="NetWasm.Sdk/0.16.1">
+  <PropertyGroup>
+    <TargetFrameworks>net10.0;net11.0-netwasm</TargetFrameworks>
+    <OutputType>Library</OutputType>
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
+    <AssemblyName>TerraScale.Guest</AssemblyName>
+    <RootNamespace>TerraScale.Guest</RootNamespace>
+    <NoWarn>$(NoWarn);CA1819;CA1822;CA1054;CA1056;CA1716;CA1720;CA1034;CA1051;CA2225;CA1859;CA1861;CA1308</NoWarn>
+  </PropertyGroup>
+  <ItemGroup>
+    <Compile Include="../../guest-spec/generated/cs/*.cs" Link="Wire/%(Filename)%(Extension)" />
+  </ItemGroup>
+</Project>

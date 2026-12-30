@@ -1,0 +1,624 @@
+@using TerraScale.Dashboard.Pages.Apps.Models
+
+@{
+    var refreshBusy = DashboardBusy.Signal(AppsRoutes.Tab, Model.ProjectId, "triggers-refresh", Model.AppName);
+    var retryDeadBusy = DashboardBusy.Signal(AppsRoutes.Tab, Model.ProjectId, "dead-retry", Model.AppName);
+    var deleteDeadBusy = DashboardBusy.Signal(AppsRoutes.Tab, Model.ProjectId, "dead-delete", Model.AppName);
+    var rootSignals = DashboardResponses.Signals(new Dictionary<string, object?>(StringComparer.Ordinal)
+    {
+        [refreshBusy] = false,
+        [retryDeadBusy] = false,
+        [deleteDeadBusy] = false,
+    });
+}
+
+<section class="ts-stack" id="@AppTriggersViewModelData.SectionId" aria-label="Triggers and background jobs" data-signals="@rootSignals">
+    <style>
+        .ts-app-num { text-align: right; white-space: nowrap; font-variant-numeric: tabular-nums; }
+        @@media (max-width: 640px) {
+            .ts-table-cards > table > tbody > tr > .ts-app-num { text-align: left; }
+        }
+    </style>
+
+    <div class="ts-row-between" style="gap: 12px; flex-wrap: wrap">
+        <div class="ts-stack-xs">
+            <h2 class="ts-flat-title">Triggers</h2>
+            <p class="muted" style="margin: 0">Scheduled crons, queues, and background jobs for <span class="mono">@Model.AppName</span>.</p>
+        </div>
+        <div class="ts-row" style="gap: 8px">
+            @if (!Model.CanManage)
+            {
+                <StatusPill Label="Read-only" Tone="@DashboardTones.Muted" ShowDot="false" Title="Ask a project admin or owner to run crons, retry queue messages, or cancel jobs." />
+            }
+            <button type="button"
+                    class="ts-btn ts-btn-secondary ts-btn-sm btn btn-secondary btn-sm"
+                    data-indicator="@refreshBusy"
+                    data-on:click="@ConsoleActions.Get(Model.RefreshUrl)">
+                @UiIcons.Svg("RefreshCw", 14)
+                <span>Refresh</span>
+            </button>
+        </div>
+    </div>
+
+    @if (Model.IsLoading)
+    {
+        <div class="ts-callout ts-callout-info" role="status" aria-live="polite">
+            <span class="ts-callout-icon" aria-hidden="true">@UiIcons.Svg("Clock", 16)</span>
+            <div class="ts-callout-body">
+                <strong class="ts-callout-title">Loading triggers…</strong>
+                <span class="ts-callout-message">Checking cron schedules, queues, and recent jobs for @Model.AppName.</span>
+            </div>
+        </div>
+    }
+    else if (Model.Error is { Code: "hosting_disabled" })
+    {
+        <EmptyState Icon="Clock" Flush="true" Title="App hosting is unavailable" Message="Enable app hosting on this server to inspect crons, queues, and jobs." />
+    }
+    else if (Model.Error is { } error)
+    {
+        <ErrorBanner Error="@error" RetryUrl="@Model.PageUrl" />
+    }
+    else
+    {
+        <div class="ts-callout ts-callout-info" role="note">
+            <span class="ts-callout-icon" aria-hidden="true">@UiIcons.Svg("Info", 16)</span>
+            <div class="ts-callout-body">
+                <strong class="ts-callout-title">Work can run twice</strong>
+                <span class="ts-callout-message">A cron, queue message, or job may run more than once if a handler runs past its lease, a server restarts before marking it done, two regions race before replication catches up, clocks drift slightly, or cleanup finishes late. Make handlers safe to repeat by keying writes on the cron time slot or message ID.</span>
+            </div>
+        </div>
+
+        <section class="ts-flat-section" id="app-triggers-crons" aria-labelledby="app-triggers-crons-title">
+            <header class="ts-flat-head">
+                <div class="ts-row" style="gap: 8px">
+                    <h3 class="ts-flat-title" id="app-triggers-crons-title">Crons</h3>
+                    <CountBadge Count="@CollectionCounts.Of(Model.Crons.Count)" Noun="@CronNoun" />
+                </div>
+            </header>
+
+            @if (Model.Crons.Count == 0)
+            {
+                <EmptyState Icon="Clock"
+                            Flush="true"
+                            Compact="true"
+                            Title="No crons configured"
+                            Message="Add a crons entry to this app’s manifest and deploy a release to run scheduled work." />
+            }
+            else
+            {
+                <div class="table-wrap ts-table-wrap ts-table-wrap-flush ts-table-cards" role="region" tabindex="0" aria-label="@($"Crons for {Model.AppName}")">
+                    <table class="table ts-table ts-table-compact">
+                        <caption class="sr-only">@($"Crons for {Model.AppName}")</caption>
+                        <thead>
+                            <tr>
+                                <th scope="col">Name</th>
+                                <th scope="col">Schedule</th>
+                                <th scope="col">Time zone</th>
+                                <th scope="col">Last run</th>
+                                <th scope="col">Next run</th>
+                                <th scope="col">Action</th>
+                            </tr>
+                        </thead>
+                        <tbody>
+                            @foreach (var cron in Model.Crons)
+                            {
+                                var cronBusy = DashboardBusy.Signal(AppsRoutes.Tab, Model.ProjectId, "cron", Model.AppName, cron.Name);
+                                <tr>
+                                    <td data-card="title">
+                                        <div class="ts-stack-xs">
+                                            <span class="mono" style="font-weight: var(--ts-w-medium)">@cron.Name</span>
+                                            <span class="muted mono" style="font-size: 13px">@cron.Export</span>
+                                        </div>
+                                    </td>
+                                    <td data-label="Schedule">
+                                        <div class="ts-stack-xs">
+                                            <span>@AppOperationsFormat.DescribeCron(cron.Schedule)</span>
+                                            <code class="muted mono" style="font-size: 13px">@cron.Schedule</code>
+                                        </div>
+                                    </td>
+                                    <td class="mono" data-label="Time zone" style="white-space: nowrap">@cron.Timezone</td>
+                                    <td data-label="Last run">
+                                        @if (cron.LastRun is { } lastRun)
+                                        {
+                                            var (runLabel, runTone) = AppTriggersViewModelData.CronRunBadge(lastRun.State);
+                                            <div class="ts-stack-xs">
+                                                <div class="ts-row" style="gap: 6px; flex-wrap: nowrap; align-items: center">
+                                                    <StatusPill Label="@runLabel" Tone="@runTone" />
+                                                    <time datetime="@AppOperationsFormat.IsoTime(lastRun.SlotAt)" title="@AppOperationsFormat.ExactTime(lastRun.SlotAt)" class="mono tabular-nums" style="white-space: nowrap">@AppOperationsFormat.RelativeTime(lastRun.SlotAt, Model.Now)</time>
+                                                </div>
+                                                @if (lastRun.Attempts > 1)
+                                                {
+                                                    <span class="muted tabular-nums" style="font-size: 13px">@lastRun.Attempts @(lastRun.Attempts == 1 ? "attempt" : "attempts")</span>
+                                                }
+                                                @if (lastRun.LastError is { Length: > 0 } lastError)
+                                                {
+                                                    <span class="text-danger" style="font-size: 13px; overflow-wrap: anywhere">@lastError</span>
+                                                }
+                                            </div>
+                                        }
+                                        else
+                                        {
+                                            <span class="muted">Never run</span>
+                                        }
+                                    </td>
+                                    <td data-label="Next run" style="white-space: nowrap">
+                                        @if (cron.NextRunAt is { } nextRun)
+                                        {
+                                            <time datetime="@AppOperationsFormat.IsoTime(nextRun)" title="@AppOperationsFormat.ExactTime(nextRun)" class="mono tabular-nums">@AppOperationsFormat.RelativeTime(nextRun, Model.Now)</time>
+                                        }
+                                        else
+                                        {
+                                            <span class="muted">—</span>
+                                        }
+                                    </td>
+                                    <td data-card="actions" style="white-space: nowrap">
+                                        @if (Model.CanManage)
+                                        {
+                                            <form method="post"
+                                                  action="@Model.RunCronUrl"
+                                                  data-indicator="@cronBusy"
+                                                  data-on:submit__prevent="@Model.ConfirmRunCron(cron)">
+                                                <input type="hidden" name="app" value="@Model.AppName" />
+                                                <input type="hidden" name="section" value="triggers" />
+                                                <input type="hidden" name="cron" value="@cron.Name" />
+                                                <input type="hidden" name="state" value="@Model.JobStateFilter" />
+                                                <input type="hidden" name="cursor" value="@Model.JobsCursor" />
+                                                <input type="hidden" name="queue" value="@Model.SelectedQueue" />
+                                                <SubmitButton Variant="secondary" Size="sm" Icon="Play" Busy="@cronBusy" BusyLabel="Running…" AriaLabel="@($"Run cron {cron.Name} now")">Run now</SubmitButton>
+                                            </form>
+                                        }
+                                        else
+                                        {
+                                            <button type="button" class="ts-btn ts-btn-secondary ts-btn-sm btn btn-secondary btn-sm" disabled title="Only project admins or owners can run crons.">Run now</button>
+                                        }
+                                    </td>
+                                </tr>
+                            }
+                        </tbody>
+                    </table>
+                </div>
+            }
+        </section>
+
+        <section class="ts-flat-section" id="app-triggers-queues" aria-labelledby="app-triggers-queues-title">
+            <header class="ts-flat-head">
+                <div class="ts-row" style="gap: 8px">
+                    <h3 class="ts-flat-title" id="app-triggers-queues-title">Queues</h3>
+                    <CountBadge Count="@CollectionCounts.Of(Model.Queues.Count)" Noun="@QueueNoun" />
+                </div>
+            </header>
+
+            @if (Model.Queues.Count == 0)
+            {
+                <EmptyState Icon="Layers"
+                            Flush="true"
+                            Compact="true"
+                            Title="No queues configured"
+                            Message="Declare a queues entry in this app’s manifest and deploy a release to process background messages." />
+            }
+            else
+            {
+                <div class="table-wrap ts-table-wrap ts-table-wrap-flush ts-table-cards" role="region" tabindex="0" aria-label="@($"Queues for {Model.AppName}")">
+                    <table class="table ts-table ts-table-compact">
+                        <caption class="sr-only">@($"Queues for {Model.AppName}")</caption>
+                        <thead>
+                            <tr>
+                                <th scope="col">Queue</th>
+                                <th scope="col">Database</th>
+                                <th scope="col" class="ts-app-num">Waiting</th>
+                                <th scope="col" class="ts-app-num">Running</th>
+                                <th scope="col" class="ts-app-num">Failed</th>
+                                <th scope="col">Action</th>
+                            </tr>
+                        </thead>
+                        <tbody>
+                            @foreach (var queue in Model.Queues)
+                            {
+                                var isSelected = string.Equals(Model.SelectedQueue, queue.Name, StringComparison.Ordinal);
+                                <tr class="@(isSelected ? "selectable active" : null)">
+                                    <td data-card="title">
+                                        <div class="ts-stack-xs">
+                                            <span class="mono" style="font-weight: var(--ts-w-medium)">@queue.Name</span>
+                                            <span class="muted" style="font-size: 13px">Up to @queue.MaxAttempts @(queue.MaxAttempts == 1 ? "attempt" : "attempts") · @queue.Concurrency at once</span>
+                                        </div>
+                                    </td>
+                                    <td data-label="Database">
+                                        <div class="ts-stack-xs">
+                                            <div class="ts-row" style="gap: 6px; flex-wrap: nowrap; align-items: center">
+                                                <span class="mono">@queue.Database</span>
+                                                @if (!queue.DatabaseAvailable)
+                                                {
+                                                    <StatusPill Label="Unavailable" Tone="@DashboardTones.Warn" ShowDot="false" />
+                                                }
+                                            </div>
+                                            @if (!queue.DatabaseAvailable)
+                                            {
+                                                <span class="muted" style="font-size: 13px">Not available in this region</span>
+                                            }
+                                        </div>
+                                    </td>
+                                    <td class="mono ts-app-num" data-label="Waiting">@DashboardFormat.Count(queue.Waiting)</td>
+                                    <td class="mono ts-app-num" data-label="Running">@DashboardFormat.Count(queue.Running)</td>
+                                    <td class="@(queue.Dead > 0 ? "mono ts-app-num text-danger" : "mono ts-app-num muted")" data-label="Failed">@DashboardFormat.Count(queue.Dead)</td>
+                                    <td data-card="actions" style="white-space: nowrap">
+                                        @if (queue.Dead > 0)
+                                        {
+                                            <a class="@(isSelected ? "ts-btn ts-btn-primary ts-btn-sm btn btn-primary btn-sm" : "ts-btn ts-btn-secondary ts-btn-sm btn btn-secondary btn-sm")"
+                                               href="@Model.DeadQueuePageUrl(isSelected ? null : queue.Name)"
+                                               data-on:click="@DashboardNav.InTab(Model.DeadQueueFragmentUrl(isSelected ? null : queue.Name))">
+                                                @UiIcons.Svg(isSelected ? "X" : "AlertTriangle", 14)
+                                                <span>@(isSelected ? "Hide failed" : $"View failed ({DashboardFormat.Count(queue.Dead)})")</span>
+                                            </a>
+                                        }
+                                        else
+                                        {
+                                            <span class="muted">—</span>
+                                        }
+                                    </td>
+                                </tr>
+                            }
+                        </tbody>
+                    </table>
+                </div>
+            }
+
+            @if (Model.SelectedQueue is { Length: > 0 } selectedQueue && Model.DeadMessages is { } deadPage)
+            {
+                <div class="ts-stack" id="app-triggers-dead-messages" style="padding-top: 16px; border-top: 1px solid var(--ts-line)">
+                    <div class="ts-row-between" style="gap: 10px; flex-wrap: wrap">
+                        <div class="ts-row" style="gap: 8px; flex-wrap: wrap">
+                            <h4 class="ts-flat-title" style="font-size: 15px">Failed messages in <span class="mono">@selectedQueue</span></h4>
+                            <CountBadge Count="@CollectionCounts.Of(deadPage.Items.Count)" Noun="@MessageNoun" />
+                        </div>
+                        <a class="ts-btn ts-btn-ghost ts-btn-sm btn btn-ghost btn-sm"
+                           href="@Model.DeadQueuePageUrl(null)"
+                           data-on:click="@DashboardNav.InTab(Model.DeadQueueFragmentUrl(null))">
+                            @UiIcons.Svg("X", 14)
+                            <span>Close</span>
+                        </a>
+                    </div>
+
+                    @if (deadPage.Error is { } deadError)
+                    {
+                        <ErrorBanner Error="@deadError" RetryUrl="@Model.DeadQueuePageUrl(selectedQueue)" />
+                    }
+                    else if (deadPage.Items.Count == 0)
+                    {
+                        <EmptyState Icon="CheckCircle"
+                                    Flush="true"
+                                    Compact="true"
+                                    Title="No failed messages"
+                                    Message="@($"Queue '{selectedQueue}' has no failed messages right now.")" />
+                    }
+                    else
+                    {
+                        <form id="app-dead-batch-form"
+                              method="post"
+                              action="@Model.RetryDeadBatchUrl"
+                              class="ts-stack-sm"
+                              data-indicator="@retryDeadBusy"
+                              data-on:submit__prevent="@ConsoleActions.Submit(Model.RetryDeadBatchUrl)">
+                            <input type="hidden" name="app" value="@Model.AppName" />
+                            <input type="hidden" name="section" value="triggers" />
+                            <input type="hidden" name="queue" value="@selectedQueue" />
+                            <input type="hidden" name="state" value="@Model.JobStateFilter" />
+                            <input type="hidden" name="cursor" value="@Model.JobsCursor" />
+
+                            @if (Model.CanManage)
+                            {
+                                <div class="ts-row" style="gap: 8px; flex-wrap: wrap">
+                                    <SubmitButton Variant="primary" Size="sm" Icon="RefreshCw" Busy="@retryDeadBusy" BusyLabel="Retrying…">Retry selected</SubmitButton>
+                                    <button type="submit"
+                                            class="ts-btn ts-btn-danger ts-btn-sm btn btn-danger btn-sm"
+                                            formaction="@Model.DeleteDeadBatchUrl"
+                                            data-on:click__prevent="@($"const f = el.form; if (!f) return; const checked = Array.from(f.querySelectorAll('input[name=ids]:checked')).map(i => i.value); if (!checked.length) return; const m = document.getElementById('app-dead-delete-modal'); const box = document.getElementById('app-dead-delete-ids'); if (!m || !box) return; box.replaceChildren(); checked.forEach(id => {{ const h = document.createElement('input'); h.type = 'hidden'; h.name = 'ids'; h.value = id; box.appendChild(h); }}); const msg = m.querySelector('.confirm-message'); if (msg) msg.textContent = 'Permanently remove ' + checked.length + (checked.length === 1 ? ' failed message' : ' failed messages') + ' from queue ' + {DashboardJson.JsString(selectedQueue)} + '. This cannot be undone.'; if (window.tsDialogs) window.tsDialogs.open(m); else m.showModal();")">
+                                        @UiIcons.Svg("Trash2", 14)
+                                        <span>Remove selected</span>
+                                    </button>
+                                </div>
+                            }
+
+                            <div class="table-wrap ts-table-wrap ts-table-wrap-flush ts-table-cards" role="region" tabindex="0" aria-label="@($"Failed messages in queue {selectedQueue}")">
+                                <table class="table ts-table ts-table-compact">
+                                    <caption class="sr-only">@($"Failed messages in queue {selectedQueue}")</caption>
+                                    <thead>
+                                        <tr>
+                                            @if (Model.CanManage)
+                                            {
+                                                <th scope="col" style="width: 36px"><span class="sr-only">Select</span></th>
+                                            }
+                                            <th scope="col">Message</th>
+                                            <th scope="col">Reason</th>
+                                            <th scope="col" class="ts-app-num">Attempts</th>
+                                            <th scope="col">Failed</th>
+                                            <th scope="col">Tenant</th>
+                                            <th scope="col" class="ts-app-num">Size</th>
+                                            <th scope="col">Payload</th>
+                                        </tr>
+                                    </thead>
+                                    <tbody>
+                                        @foreach (var msg in deadPage.Items)
+                                        {
+                                            var showingPayload = string.Equals(Model.SelectedPayloadId, msg.Id, StringComparison.Ordinal);
+                                            <tr>
+                                                @if (Model.CanManage)
+                                                {
+                                                    <td data-label="Select">
+                                                        <input type="checkbox"
+                                                               name="ids"
+                                                               value="@msg.Id"
+                                                               aria-label="@($"Select failed message {AppOperationsFormat.ShortDigest(msg.Id)}")" />
+                                                    </td>
+                                                }
+                                                <td data-card="title">
+                                                    <CopyPill Value="@msg.Id" Display="@AppOperationsFormat.ShortDigest(msg.Id)" Label="message ID" />
+                                                </td>
+                                                <td data-label="Reason">
+                                                    <div class="ts-stack-xs">
+                                                        <span>@AppTriggersViewModelData.DeadReasonLabel(msg.Reason)</span>
+                                                        @if (msg.LastError is { Length: > 0 } err)
+                                                        {
+                                                            <span class="text-danger" style="font-size: 13px; overflow-wrap: anywhere">@err</span>
+                                                        }
+                                                    </div>
+                                                </td>
+                                                <td class="mono ts-app-num" data-label="Attempts">@msg.Attempts / @msg.MaxAttempts</td>
+                                                <td data-label="Failed" style="white-space: nowrap">
+                                                    @if (msg.FailedAt is { } failedAt)
+                                                    {
+                                                        <time datetime="@AppOperationsFormat.IsoTime(failedAt)" title="@AppOperationsFormat.ExactTime(failedAt)" class="mono tabular-nums">@AppOperationsFormat.RelativeTime(failedAt, Model.Now)</time>
+                                                    }
+                                                    else
+                                                    {
+                                                        <span class="muted">—</span>
+                                                    }
+                                                </td>
+                                                <td data-label="Tenant">
+                                                    @if (msg.TenantLabel is { Length: > 0 } tenantLabel)
+                                                    {
+                                                        <span title="@msg.TenantId">@tenantLabel</span>
+                                                    }
+                                                    else if (msg.TenantId is { Length: > 0 } tenantId)
+                                                    {
+                                                        <span class="mono muted">@AppOperationsFormat.ShortDigest(tenantId)</span>
+                                                    }
+                                                    else
+                                                    {
+                                                        <span class="muted">—</span>
+                                                    }
+                                                </td>
+                                                <td class="mono ts-app-num muted" data-label="Size">@DashboardFormat.Bytes(msg.SizeBytes)</td>
+                                                <td data-card="actions" style="white-space: nowrap">
+                                                    @if (Model.CanManage)
+                                                    {
+                                                        <a class="ts-btn ts-btn-ghost ts-btn-sm btn btn-ghost btn-sm"
+                                                           href="@Model.DeadQueuePageUrl(selectedQueue, payloadId: showingPayload ? null : msg.Id)"
+                                                           data-on:click="@DashboardNav.InTab(Model.DeadQueueFragmentUrl(selectedQueue, payloadId: showingPayload ? null : msg.Id))">
+                                                            @UiIcons.Svg(showingPayload ? "EyeOff" : "Eye", 14)
+                                                            <span>@(showingPayload ? "Hide" : "Show payload")</span>
+                                                        </a>
+                                                    }
+                                                    else
+                                                    {
+                                                        <span class="muted" title="Admin access is required to inspect message payloads.">Admin only</span>
+                                                    }
+                                                </td>
+                                            </tr>
+                                            @if (showingPayload && Model.CanManage)
+                                            {
+                                                <tr>
+                                                    <td colspan="8" data-card="full">
+                                                        <div class="ts-stack-xs" style="padding: 10px 12px; border: 1px solid var(--ts-line); border-radius: var(--ts-r-md); background: var(--ts-surface)">
+                                                            <div class="ts-row-between" style="gap: 8px; flex-wrap: wrap">
+                                                                <div class="ts-row" style="gap: 8px">
+                                                                    <span class="ts-label">Message payload</span>
+                                                                    <Badge Tone="@DashboardTones.Warn" Text="Untrusted data" />
+                                                                    @if (msg.PayloadTruncated)
+                                                                    {
+                                                                        <Badge Tone="@DashboardTones.Muted" Text="Truncated to 4 KiB" />
+                                                                    }
+                                                                </div>
+                                                            </div>
+                                                            <pre class="mono" style="margin: 0; font-size: 13px; overflow-x: auto; white-space: pre-wrap; word-break: break-word">@(msg.Payload ?? "No payload returned.")</pre>
+                                                        </div>
+                                                    </td>
+                                                </tr>
+                                            }
+                                        }
+                                    </tbody>
+                                </table>
+                            </div>
+                        </form>
+                        @if (Model.DeadCursor is { Length: > 0 } || deadPage.NextCursor is { Length: > 0 })
+                        {
+                            <nav class="ts-row-between" aria-label="Failed messages pagination">
+                                <div>
+                                    @if (Model.DeadCursor is { Length: > 0 })
+                                    {
+                                        <a class="ts-btn ts-btn-secondary ts-btn-sm btn btn-secondary btn-sm"
+                                           href="@Model.DeadQueuePageUrl(selectedQueue)"
+                                           data-on:click="@DashboardNav.InTab(Model.DeadQueueFragmentUrl(selectedQueue))">First page</a>
+                                    }
+                                </div>
+                                <div>
+                                    @if (deadPage.NextCursor is { Length: > 0 } nextDeadCursor)
+                                    {
+                                        <a class="ts-btn ts-btn-secondary ts-btn-sm btn btn-secondary btn-sm"
+                                           href="@Model.DeadQueuePageUrl(selectedQueue, nextDeadCursor)"
+                                           data-on:click="@DashboardNav.InTab(Model.DeadQueueFragmentUrl(selectedQueue, nextDeadCursor))">Next page</a>
+                                    }
+                                </div>
+                            </nav>
+                        }
+                        @if (Model.CanManage)
+                        {
+                            <ConfirmModal Id="app-dead-delete-modal"
+                                          Title="Remove failed messages?"
+                                          Target="@selectedQueue"
+                                          TargetKind="Queue"
+                                          Message="@($"Permanently remove the selected failed messages from queue '{selectedQueue}'. This cannot be undone.")"
+                                          ConfirmLabel="Remove selected"
+                                          BusyLabel="Removing…"
+                                          Danger="true"
+                                          Action="@Model.DeleteDeadBatchUrl"
+                                          SubmitExpression="@ConsoleActions.Submit(Model.DeleteDeadBatchUrl)">
+                                <input type="hidden" name="app" value="@Model.AppName" />
+                                <input type="hidden" name="section" value="triggers" />
+                                <input type="hidden" name="queue" value="@selectedQueue" />
+                                <input type="hidden" name="state" value="@Model.JobStateFilter" />
+                                <input type="hidden" name="cursor" value="@Model.JobsCursor" />
+                                <div id="app-dead-delete-ids"></div>
+                            </ConfirmModal>
+                        }
+                    }
+                </div>
+            }
+        </section>
+
+        <section class="ts-flat-section" id="app-triggers-jobs" aria-labelledby="app-triggers-jobs-title">
+            <header class="ts-flat-head">
+                <div class="ts-row" style="gap: 8px">
+                    <h3 class="ts-flat-title" id="app-triggers-jobs-title">Jobs</h3>
+                    <CountBadge Count="@CollectionCounts.Of(Model.Jobs.Count)" Noun="@JobNoun" />
+                </div>
+            </header>
+
+            <SubTabBar AriaLabel="Filter jobs by state">
+                @foreach (var (key, label) in AppTriggersViewModelData.JobStates)
+                {
+                    var isActive = string.Equals(Model.JobStateFilter ?? string.Empty, key, StringComparison.Ordinal);
+                    <a class="@(isActive ? "ts-subtab is-active" : "ts-subtab")"
+                       href="@Model.JobsPageUrl(key.Length == 0 ? null : key)"
+                       aria-current="@(isActive ? "true" : null)"
+                       data-on:click="@DashboardNav.InTab(Model.JobsFragmentUrl(key.Length == 0 ? null : key))">
+                        @label
+                    </a>
+                }
+            </SubTabBar>
+
+            @if (Model.JobsError is { } jobsError)
+            {
+                <ErrorBanner Error="@jobsError" RetryUrl="@Model.JobsPageUrl(Model.JobStateFilter, Model.JobsCursor)" />
+            }
+            else if (Model.Jobs.Count == 0)
+            {
+                <EmptyState Icon="Activity"
+                            Flush="true"
+                            Compact="true"
+                            Title="@(Model.JobStateFilter is { Length: > 0 } ? $"No {Model.JobStateFilter} jobs" : "No jobs yet")"
+                            Message="@(Model.JobStateFilter is { Length: > 0 } ? "Try another state filter or refresh to check for new jobs." : "Jobs scheduled by your app appear here with their status, due time, and cancel controls.")" />
+            }
+            else
+            {
+                <div class="table-wrap ts-table-wrap ts-table-wrap-flush ts-table-cards" role="region" tabindex="0" aria-label="@($"Jobs for {Model.AppName}")">
+                    <table class="table ts-table ts-table-compact">
+                        <caption class="sr-only">@($"Jobs for {Model.AppName}")</caption>
+                        <thead>
+                            <tr>
+                                <th scope="col">Job</th>
+                                <th scope="col">Handler</th>
+                                <th scope="col">State</th>
+                                <th scope="col" class="ts-app-num">Attempts</th>
+                                <th scope="col">Due / Finished</th>
+                                <th scope="col">Action</th>
+                            </tr>
+                        </thead>
+                        <tbody>
+                            @foreach (var job in Model.Jobs)
+                            {
+                                var (stateLabel, stateTone) = AppTriggersViewModelData.JobStateBadge(job.State);
+                                var cancelBusy = DashboardBusy.Signal(AppsRoutes.Tab, Model.ProjectId, "cancel-job", Model.AppName, job.Id);
+                                <tr>
+                                    <td data-card="title">
+                                        <div class="ts-stack-xs">
+                                            <CopyPill Value="@job.Id" Display="@AppOperationsFormat.ShortDigest(job.Id)" Label="job ID" />
+                                            @if (job.LastError is { Length: > 0 } lastError)
+                                            {
+                                                <span class="text-danger" style="font-size: 13px; overflow-wrap: anywhere">@lastError</span>
+                                            }
+                                        </div>
+                                    </td>
+                                    <td class="mono" data-label="Handler" style="white-space: nowrap">@job.Export</td>
+                                    <td data-label="State" style="white-space: nowrap">
+                                        <StatusPill Label="@stateLabel" Tone="@stateTone" />
+                                    </td>
+                                    <td class="mono ts-app-num" data-label="Attempts">@job.Attempts / @job.MaxAttempts</td>
+                                    <td data-label="Due / Finished" style="white-space: nowrap">
+                                        @if (job.FinishedAt is { } finishedAt)
+                                        {
+                                            <time datetime="@AppOperationsFormat.IsoTime(finishedAt)" title="@AppOperationsFormat.ExactTime(finishedAt)" class="mono tabular-nums">@AppOperationsFormat.RelativeTime(finishedAt, Model.Now)</time>
+                                        }
+                                        else
+                                        {
+                                            <time datetime="@AppOperationsFormat.IsoTime(job.DueAt)" title="@AppOperationsFormat.ExactTime(job.DueAt)" class="mono tabular-nums">@AppOperationsFormat.RelativeTime(job.DueAt, Model.Now)</time>
+                                        }
+                                    </td>
+                                    <td data-card="actions" style="white-space: nowrap">
+                                        @if (AppTriggersViewModelData.CanCancel(job))
+                                        {
+                                            @if (Model.CanManage)
+                                            {
+                                                <form method="post"
+                                                      action="@Model.CancelJobUrl"
+                                                      data-indicator="@cancelBusy"
+                                                      data-on:submit__prevent="@Model.ConfirmCancelJob(job)">
+                                                    <input type="hidden" name="app" value="@Model.AppName" />
+                                                    <input type="hidden" name="section" value="triggers" />
+                                                    <input type="hidden" name="jobId" value="@job.Id" />
+                                                    <input type="hidden" name="state" value="@Model.JobStateFilter" />
+                                                    <input type="hidden" name="cursor" value="@Model.JobsCursor" />
+                                                    <input type="hidden" name="queue" value="@Model.SelectedQueue" />
+                                                    <SubmitButton Variant="danger" Size="sm" Icon="XCircle" Busy="@cancelBusy" BusyLabel="Cancelling…" AriaLabel="@($"Cancel job {AppOperationsFormat.ShortDigest(job.Id)}")">Cancel</SubmitButton>
+                                                </form>
+                                            }
+                                            else
+                                            {
+                                                <button type="button" class="ts-btn ts-btn-danger ts-btn-sm btn btn-danger btn-sm" disabled title="Only project admins or owners can cancel jobs.">Cancel</button>
+                                            }
+                                        }
+                                        else
+                                        {
+                                            <span class="muted">—</span>
+                                        }
+                                    </td>
+                                </tr>
+                            }
+                        </tbody>
+                    </table>
+                </div>
+
+                @if (Model.JobsCursor is { Length: > 0 } || Model.JobsNextCursor is { Length: > 0 })
+                {
+                    <nav class="ts-row-between" aria-label="Jobs pagination">
+                        <div>
+                            @if (Model.JobsCursor is { Length: > 0 })
+                            {
+                                <a class="ts-btn ts-btn-secondary ts-btn-sm btn btn-secondary btn-sm"
+                                   href="@Model.JobsPageUrl(Model.JobStateFilter)"
+                                   data-on:click="@DashboardNav.InTab(Model.JobsFragmentUrl(Model.JobStateFilter))">First page</a>
+                            }
+                        </div>
+                        <div>
+                            @if (Model.JobsNextCursor is { Length: > 0 } nextCursor)
+                            {
+                                <a class="ts-btn ts-btn-secondary ts-btn-sm btn btn-secondary btn-sm"
+                                   href="@Model.JobsPageUrl(Model.JobStateFilter, nextCursor)"
+                                   data-on:click="@DashboardNav.InTab(Model.JobsFragmentUrl(Model.JobStateFilter, nextCursor))">Next page</a>
+                            }
+                        </div>
+                    </nav>
+                }
+            }
+        </section>
+    }
+</section>
+
+@code {
+    private static readonly CountNoun CronNoun = new("cron", "crons");
+    private static readonly CountNoun QueueNoun = new("queue", "queues");
+    private static readonly CountNoun JobNoun = new("job", "jobs");
+    private static readonly CountNoun MessageNoun = new("message", "messages");
+
+    [Parameter, EditorRequired]
+    public AppTriggersViewModelData Model { get; set; } = default!;
+}

@@ -225,7 +225,8 @@ export async function platformDogfoodPhase(ctx: Context, step: Step): Promise<vo
     expectStatus(home, 200, "owner console");
     ok(home.text.includes(`data-project="${projectId}"`) && !home.text.includes('data-tab="setup"'), "select the internal project on first load");
     const navItem = (key: string) => new RegExp(`data-tab="${key}"[^]*?</a>`).exec(home.text)?.[0] ?? "";
-    ok(["apps", "containers"].every(key => navItem(key).includes('class="ts-badge-new ts-badge-alpha"') && navItem(key).includes(">Alpha<")), "mark Apps and Containers as Alpha in the console navigation");
+    ok(navItem("containers").includes('class="ts-badge-new ts-badge-alpha"') && navItem("containers").includes(">Alpha<"), "mark Containers as Alpha in the console navigation");
+    ok(navItem("apps").includes('class="ts-badge-new ts-badge-alpha"') && navItem("apps").includes(">Alpha<"), "mark Apps as Alpha in the console navigation");
     const tab = async (name: string, query = "") => {
       const response = await http.get(`/app/_/tabs/${name}?projectId=${projectId}${query}`, { headers });
       expectStatus(response, 200, name);
@@ -255,20 +256,20 @@ export async function platformDogfoodPhase(ctx: Context, step: Step): Promise<vo
     const action = "/app/_/admin/gates/change?gate=apps";
     const change = (operation: string, extra = {}) => http.form(action, { operation, key: "apps", ...extra }, { headers: { ...headers, origin: http.baseUrl } });
     const apps = () => http.get(`/projects/${a.id}/apps`, { token: customer.token });
-    expectStatus(await apps(), 403, "ordinary owner cannot use Apps");
-    expectStatus(await change("override", { tenantId: customer.userId, enabled: "true" }), 200, "add owner override through Admin");
-    expectStatus(await apps(), 200, "Admin grants this user Apps");
+    expectStatus(await apps(), 200, "every owner can use Apps");
+    expectStatus(await change("override", { tenantId: customer.userId, enabled: "false" }), 200, "switch Apps off for one owner through Admin");
+    expectStatus(await apps(), 403, "Admin takes Apps from this user");
     const lookup = await http.get(`/app/admin?gate=apps&owner=${customer.userId}`, { headers: { cookie: headers.cookie } });
     expectStatus(lookup, 200, "open Apps detail");
     ok(lookup.text.includes(customer.userId) && lookup.text.includes("admin-lookup-table"), "owner can inspect an override");
     expectStatus(await change("inherit", { tenantId: customer.userId }), 200, "remove one override");
-    expectStatus(await apps(), 403, "customer inherits the disabled default again");
-    expectStatus(await change("default", { enabled: "true" }), 200, "enable Apps by default");
-    expectStatus(await apps(), 200, "customer inherits the new default");
-    expectStatus(await change("override", { tenantId: customer.userId, enabled: "false" }), 200, "override an enabled default");
-    expectStatus(await apps(), 403, "the negative override wins");
+    expectStatus(await apps(), 200, "customer inherits the enabled default again");
+    expectStatus(await change("default", { enabled: "false" }), 200, "switch Apps off for everybody");
+    expectStatus(await apps(), 403, "customer inherits the new default");
+    expectStatus(await change("override", { tenantId: customer.userId, enabled: "true" }), 200, "override a disabled default");
+    expectStatus(await apps(), 200, "the positive override wins");
     expectStatus(await change("reset"), 200, "reset Apps through Admin");
-    expectStatus(await apps(), 403, "reset removes the override and restores the restricted default");
+    expectStatus(await apps(), 200, "reset removes the override and restores the enabled default");
   });
 
   await step("platform owner has unrestricted access without billing and assigns per-project plan limits", async () => {
@@ -381,7 +382,8 @@ export async function platformDogfoodPhase(ctx: Context, step: Step): Promise<vo
     expectStatus(await http.get(`/app/projects?projectId=${projectId}`, { headers }), 404, "outsider direct link");
     const admin = await http.get("/app/admin", { headers: { cookie: outsiderCookie }, redirect: "manual" });
     ok(admin.status !== 200 && !admin.text.includes('data-tab="admin"'), `outsiders cannot open /app/admin: got ${admin.status}`);
-    for (const name of ["apps", "containers", "admin"]) {
+    ok(home.text.includes("/app/apps"), "outsider navigation offers Apps");
+    for (const name of ["containers", "admin"]) {
       ok(!home.text.includes(`/app/${name}`), `outsider navigation hides ${name}`);
       expectStatus(await http.get(`/app/_/tabs/${name}`, { headers }), 404, `outsider cannot fetch the ${name} tab`);
     }

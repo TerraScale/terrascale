@@ -33,6 +33,29 @@
     font-size: var(--ts-t-label);
   }
 
+  .ts-domain-badge-link {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    min-width: 0;
+    max-width: 100%;
+    white-space: nowrap;
+  }
+
+  .ts-domain-badge-icon,
+  .ts-domain-badge-ext {
+    display: inline-flex;
+    align-items: center;
+    flex: 0 0 auto;
+  }
+
+  .ts-domain-badge-host {
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
   .ts-schema-row {
     display: flex;
     align-items: center;

@@ -6,7 +6,11 @@ namespace TerraScale.Server.Features.Hosting;
 public sealed record CreateAppDomainRequest(
     [property: Description("Hostname you control, such as app.example.com, or a one-label wildcard such as *.example.com.")] string? Host,
     [property: Description("Mount path on the host. Use / for the whole host or a prefix such as /docs.")] string? Path,
-    [property: Description("Name of the project's hosted app that serves this route.")] string? App);
+    [property: Description("Name of the project's hosted app that serves this route.")] string? App,
+    [property: Description("Optional ID of a tenant in this project to bind this domain route to.")] string? TenantId = null);
+
+public sealed record UpdateAppDomainRequest(
+    [property: Description("ID of a tenant in this project to bind this domain route to, or null to unlink.")] string? TenantId = null);
 
 public sealed record AppDomainDnsRecord(string Type, string Name, string Value, int Ttl);
 
@@ -23,7 +27,8 @@ public sealed record AppDomainInfo(
     IReadOnlyList<string> Instructions,
     AppDomainHttps Https,
     DateTimeOffset CreatedAt,
-    DateTimeOffset? VerifiedAt);
+    DateTimeOffset? VerifiedAt,
+    string? TenantId = null);
 
 public sealed record AppDomainList(IReadOnlyList<AppDomainInfo> Items);
 
@@ -54,7 +59,8 @@ internal sealed record AppDomainRecord(
     string App,
     string Token,
     DateTimeOffset CreatedAt,
-    DateTimeOffset UpdatedAt);
+    DateTimeOffset UpdatedAt,
+    string? TenantId = null);
 
 internal sealed record AppDomainClaim(
     string Id,

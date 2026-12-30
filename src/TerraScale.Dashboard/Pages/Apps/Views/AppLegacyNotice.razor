@@ -1,0 +1,31 @@
+@using TerraScale.Dashboard.Pages.Apps.Models
+
+<div class="ts-callout ts-callout-warn" role="status" id="@Id" style="flex-wrap: wrap; gap: 12px">
+    <span class="ts-callout-icon" aria-hidden="true">@UiIcons.Svg("AlertTriangle", 18)</span>
+    <div class="ts-callout-body ts-stack-xs" style="min-width: 14rem; flex: 1">
+        <strong class="ts-callout-title">@Title</strong>
+        <span class="ts-callout-message">@Message</span>
+    </div>
+    <a class="ts-btn ts-btn-secondary ts-btn-sm btn btn-secondary btn-sm" href="@AppsRoutes.LegacyDocsUrl">Read migration guide</a>
+</div>
+
+@code {
+    [Parameter]
+    public string Id { get; set; } = "apps-legacy-notice";
+
+    [Parameter]
+    public string? AppName { get; set; }
+
+    [Parameter]
+    public int Count { get; set; }
+
+    private string Title => AppName is { Length: > 0 } name
+        ? $"{name} must be rebuilt in the new app format"
+        : Count == 1
+            ? "1 app uses the earlier C# format"
+            : $"{DashboardFormat.Count(Count)} apps use the earlier C# format";
+
+    private string Message => AppName is { Length: > 0 }
+        ? "This app was deployed with the earlier C# format. It stays visible here so nothing is hidden, and you should rebuild and redeploy it with the current CLI."
+        : "Apps deployed in the earlier C# format stay visible in your list. Rebuild and redeploy them with the current CLI to use releases, previews and gradual rollouts.";
+}

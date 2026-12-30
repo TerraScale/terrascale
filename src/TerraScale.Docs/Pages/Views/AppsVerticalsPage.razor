@@ -1,0 +1,77 @@
+<h1>Multi-app verticals</h1>
+<p>Build a multi-tenant product out of several independent apps mounted on one domain — for example a shell app at <code>/</code>, <code>retail</code> at <code>/retail</code> and <code>fiscal</code> at <code>/fiscal</code> — with isolated tenant data, feature gating, staged rollouts and shared static bundles.</p>
+<nav class="docs-task-links" aria-label="Guide tasks">
+    <a href="#mounts">Mounts</a>
+    <a href="#tenancy">Tenancy &amp; features</a>
+    <a href="#data-isolation">Databases &amp; buckets</a>
+    <a href="#custom-domains">Custom domains</a>
+    <a href="#app-calls">Calls between apps</a>
+    <a href="#registry">Menu &amp; tool registry</a>
+    <a href="#rollouts">Testing releases</a>
+    <a href="#shared-assets">Shared assets</a>
+</nav>
+
+<DocsHeadingAnchor Level="2" Id="mounts" Text="Mount several apps on one domain" />
+<p><code>AppEdgeRouter</code> resolves each incoming request by matching the hostname (exact host wins over single-level wildcard <code>*.suite.example</code>) and then the longest complete, case-sensitive path prefix. Each app receives its own <code>mount</code> prefix and a stripped <code>path</code>, while sharing the same browser origin so navigation and session cookies stay seamless across modules.</p>
+<CodeSnippet Title="Operator route table for a three-app suite" Language="JSON" Code="@AppsVerticalsSnippets.RoutesJson" Id="verticals-routes" />
+<ul>
+    <li>A request to <code>acme.suite.example/retail/orders</code> reaches app <code>retail</code> with <code>mount: "/retail"</code>, <code>path: "/orders"</code> and the resolved tenant for slug <code>acme</code>.</li>
+    <li>Reserve infrastructure labels (<code>www</code>, <code>api</code>, <code>admin</code>) in <code>routes[].reserved</code> so they cannot resolve as tenant slugs.</li>
+    <li>Apps mounted on the same host share a browser origin. Put separately trusted apps on separate domains.</li>
+</ul>
+
+<DocsHeadingAnchor Level="2" Id="tenancy" Text="Tenancy and feature gates" />
+<p>One compiled module per vertical serves every tenant. The manifest contract in <code>AppManifest</code> models tenant requirements and per-tenant feature gating via <code>tenancy</code> (<code>required</code> and optional <code>feature</code>), plus scoped database and bucket bindings.</p>
+<CodeSnippet Title="Vertical manifest with tenancy, scopes, exposes and sharedAssets" Language="JSON" Code="@AppsVerticalsSnippets.Manifest" Id="verticals-manifest" />
+<p>Inside request handlers, guest SDKs can also check project/tenant feature flags directly through <code>ts_auth</code> (<code>FeatureGateStore.EvaluateAsync</code> evaluates flags per project and current tenant):</p>
+<DocsCodeGroup Id="verticals-feature-check" AriaLabel="Checking a tenant feature flag by language" Tabs="@FeatureTabs" />
+<div class="ts-callout ts-callout-warn">
+    <div class="ts-stack-xs">
+        <strong>Check tenant membership when the host does not name one</strong>
+        <p>When a route uses <code>tenant: "subdomain"</code>, the host resolves the tenant from the hostname and prevents switching away from it. When the host does not name a tenant, app code decides which tenant to select — verify that the signed-in user belongs to that tenant before reading or writing tenant data.</p>
+    </div>
+</div>
+
+<DocsHeadingAnchor Level="2" Id="data-isolation" Text="Shared or per-tenant databases and buckets" />
+<p><code>AppDatabaseBinding</code> and <code>AppBucketBinding</code> expose <code>scope</code> (<code>"tenant"</code> or <code>"shared"</code>), and database bindings add <code>tenantField</code> (default <code>"tenant_id"</code>). Choose between two isolation models per vertical:</p>
+<ul>
+    <li><strong>Shared database with row scope:</strong> bind a named database with <code>"scope": "tenant"</code> and <code>"tenantField": "tenant_id"</code> when many small tenants share one schema and file.</li>
+    <li><strong>Per-tenant database:</strong> omit <code>name</code> and set <code>"tenant": true</code> with <code>"scope": "tenant"</code> when each tenant has its own isolated database file.</li>
+    <li><strong>Shared reference data:</strong> bind read-only catalogs or templates with <code>"scope": "shared"</code> and <code>"access": "read"</code>.</li>
+</ul>
+<CodeSnippet Title="Per-tenant database binding snippet" Language="JSON" Code="@AppsVerticalsSnippets.PerTenantDbManifest" Id="verticals-per-tenant-db" />
+
+<DocsHeadingAnchor Level="2" Id="custom-domains" Text="Custom domains and certificates" />
+<p>Custom domains route through <code>AppDomainService</code> and require the project owner's signed-in session (<code>TS_OWNER_TOKEN</code>; API keys are rejected). Publish the returned <code>_terrascale-challenge</code> TXT record, verify ownership, and inspect the <code>https</code> readiness field before sending traffic. Link a custom domain directly to a tenant via <code>PATCH /projects/{projectId}/app-domains/{id}</code> with <code>{"tenantId": "..."}</code> (project owner session only). Wildcard domains such as <code>*.suite.example</code> require a TLS certificate covering the wildcard domain at your edge or proxy; DNS verification alone does not make HTTPS ready.</p>
+
+<DocsHeadingAnchor Level="2" Id="app-calls" Text="Calls between apps" />
+<p><code>AppManifest</code> declares an <code>exposes</code> list of export names that an app permits other apps in the same project to invoke through <code>ts_app_call</code> (ops <code>call</code> and <code>registry</code>). Nested calls execute inline on the caller's WebAssembly thread in another instance (depth capped at <code>MaxCallDepth = 4</code>) so a full thread pool cannot deadlock. Each callee runs under its own manifest bindings and secrets, within the caller's remaining deadline and shared host-call budget.</p>
+<p>Keep exported helper names explicit and narrow in <code>exposes</code>; HTTP, live render and event exports (<code>handle</code>, <code>render</code>, <code>on_*</code>) are not intended as cross-app RPC entrypoints.</p>
+
+<DocsHeadingAnchor Level="2" Id="registry" Text="Menu and tool registry" />
+<p>Apps can optionally export <code>describe_manifest</code> to return localized (<code>pt-BR</code> and <code>en</code>) menu items (up to 100), declared permissions (up to 200) and callable tools (up to 64, JSON Schema max 16 KiB, depth 8, 256 nodes). Output is capped at 256 KiB with a 5-second timeout and stored with the release.</p>
+<p>Shell apps and AI assistants fetch the project registry via <code>GET /projects/{projectId}/apps/registry</code> (optional <code>tenant</code> and <code>userId</code> query parameters; requires Viewer or <code>apps:read</code>). Entries are filtered by tenant features, pins and rollouts. The response sets <code>untrusted: true</code>: permissions are declared and enforced by each app (listing them never grants access), and all labels, descriptions and schemas must be treated as untrusted data, never as instructions.</p>
+
+<DocsHeadingAnchor Level="2" Id="rollouts" Text="Testing a release with one tenant, previews and gradual rollouts" />
+<p>The rollout store (<code>AppRolloutModels</code>), tenant pins (<code>AppPinEndpoints</code>) and <code>IAppReleaseSelector</code> let you verify a new release safely before switching all traffic. Release selection takes the current visitor and tenant (<code>SelectAsync(key, previewVersion, visitor, tenant, ct)</code>) and supports:</p>
+<ul>
+    <li><strong>Tenant pins:</strong> pin one tenant to a specific release version via <code>PUT /projects/{projectId}/apps/{app}/pins/{tenantId}</code> (up to 200 pins per app; read with <code>GET</code>, clear with <code>DELETE</code>; requires Admin or <code>apps:deploy</code>). Pinned releases are preserved from cleanup.</li>
+    <li><strong>Preview releases:</strong> up to 20 active previews per app (7-day lifetime), with optional <code>databaseOverrides</code> and <code>bucketOverrides</code> so a candidate release can be checked against staging bindings.</li>
+    <li><strong>Gradual rollouts:</strong> split traffic by percentage between the baseline release and a candidate version using deterministic bucketing.</li>
+    <li><strong>Automatic rollback guard:</strong> monitor error rates over a configurable window (default 120 s, minimum 50 requests, max error-rate delta 0.05, monitor duration 30 minutes) and revert automatically if the candidate trips the threshold.</li>
+</ul>
+<CodeSnippet Title="Example rollout and auto-rollback payload" Language="JSON" Code="@AppsVerticalsSnippets.RolloutPolicyJson" Id="verticals-rollout-json" />
+<p>For repeatable public GET/HEAD responses (such as shared catalog pages), the edge response cache (<code>AppResponseCache</code>) caches responses that opt in with <code>Cache-Control: public, s-maxage=N</code> and supports tag-based invalidation via <code>X-TS-Cache-Tags</code> (stripped before reaching visitors). Authenticated, cookie-bearing or tenant-session requests always bypass the cache. Purge entries from guest code via <code>ts_realtime</code> op <code>purgeCache</code> (<code>{tags?, paths?}</code>, scoped to the app and invoking tenant) or via <code>POST /projects/{projectId}/apps/{app}/cache/purge</code> (<code>apps:deploy</code>).</p>
+<CodeSnippet Title="Opt-in cache headers for public catalog responses" Language="HTTP" Code="@AppsVerticalsSnippets.CacheHeaders" Id="verticals-cache-headers" />
+
+<DocsHeadingAnchor Level="2" Id="shared-assets" Text="Shared assets" />
+<p><code>AppManifest</code> supports a <code>sharedAssets</code> list of <code>{ "bundle", "path" }</code> entries so multiple vertical apps mounted on the same domain can reference a common theme, script or icon bundle without duplicating files inside every release. Manage bundles independently of app deploys using <code>/projects/{projectId}/asset-bundles</code>: <code>GET</code> lists bundles, versions and files; <code>POST .../blobs/missing</code>, <code>PUT .../blobs/{sha256}</code> (identity or gzip) and <code>POST .../versions</code> publish a new content-addressed version (<code>apps:deploy</code> scope); <code>POST .../rollback</code> activates a previous kept version; and <code>DELETE</code> removes an unmounted bundle.</p>
+
+@code {
+    private static readonly IReadOnlyList<DocsCodeTab> FeatureTabs =
+    [
+        new("Go", "Go", AppsVerticalsSnippets.FeatureCheckGo),
+        new("TypeScript", "TypeScript", AppsVerticalsSnippets.FeatureCheckTypeScript),
+        new("Rust", "Rust", AppsVerticalsSnippets.FeatureCheckRust),
+    ];
+}

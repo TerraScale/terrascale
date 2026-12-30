@@ -1,0 +1,192 @@
+namespace terrascale
+@derive(std.Json)
+pub struct Tenant {
+ pub id:str
+ @std.Json(rename:"externalId") pub external_id:str=""
+ pub slug:Option<str> = .None
+}
+@derive(std.Json)
+pub struct User {pub id:str}
+@derive(std.Json)
+pub struct Instance {pub id:str="",pub calls:u64=0}
+@derive(std.Json)
+pub struct Upload {
+ pub field:str
+ @std.Json(rename:"fileName") pub filename:str
+ @std.Json(rename:"key") pub key_:str
+ @std.Json(rename:"contentType") pub content_type:str
+ @std.Json(rename:"sizeBytes") pub size:u64
+ pub bucket:str
+}
+@derive(std.Json)
+pub struct Request {
+ pub id:str
+ pub method:str
+ pub path:str
+ pub query:str=""
+ pub mount:str=""
+ pub headers:Vec<Vec<str>> = []
+ pub cookies:std.json.Value = .Null
+ pub fields:std.json.Value = .Null
+ @std.Json(rename:"sharedAssets") pub assets:std.json.Value = .Null
+ pub uploads:Vec<Upload> = []
+ pub tenant:Option<Tenant> = .None
+ pub user:Option<User> = .None
+ pub instance:Option<Instance> = .None
+ pub body:str=""
+ pub bytes:Vec<u8> = []
+}
+pub fn request() -> Request needs {Host} fails {Error} {
+ let f=input()?
+ let r=decode<Request>(f.meta.encode())?
+ r.body=f.body.clone()
+ r.bytes=f.raw.slice(0,f.raw.len())
+ r
+}
+pub fn event<T:std.Json>() -> T needs {Host} fails {Error} { decode<T>(input()?.meta.encode())? }
+pub fn Request.require_tenant(r:Request) -> Tenant fails {Error} {
+ let .Some(t)=r.tenant else { fail Error{code:"forbidden",message:"Tenant required"} }
+ t.clone()
+}
+pub fn Request.require_user(r:Request) -> User fails {Error} {
+ let .Some(u)=r.user else { fail Error{code:"unauthorized",message:"Sign in required"} }
+ u.clone()
+}
+pub fn Request.header(r:Request,name:str) -> str {
+ for h in r.headers { if h.len()==2 && std.text.eq_ignore_ascii_case(h[0],name) { return h[1].clone() } }
+ ""
+}
+pub fn Request.cookie(r:Request,name:str) -> str { string(r.cookies,name) }
+pub fn Request.shared_asset(r:Request,bundle:str,path:str) -> str { "${string(r.assets,bundle)}/$path" }
+pub fn Request.matches(r:Request,method:str,pattern:str) -> bool {
+ if method!=r.method {return false}
+ if r.path==pattern {return true}
+ let route=pattern.split("/")
+ let pieces=r.path.split("/")
+ if pieces.len()!=route.len() {return false}
+ for i in 0..route.len() {
+  if route[i].starts_with("{") && route[i].ends_with("}") && !pieces[i].is_empty() {continue}
+  if route[i]!=pieces[i] {return false}
+ }
+ true
+}
+pub fn Request.path_value(r:Request,pattern:str,key:str) -> str {
+ let route=pattern.split("/")
+ let pieces=r.path.split("/")
+ for i in 0..route.len() {if route[i]=="{$key}" && i<pieces.len() {return pieces[i].clone()}}
+ ""
+}
+pub fn escape_html(s:str) -> str {
+ s.replace("&","&amp;").replace("<","&lt;").replace(">","&gt;").replace("\"","&quot;").replace("'","&#39;")
+}
+@derive(std.Json)
+pub struct Cookie {
+ pub name:str
+ pub value:str
+ pub path:str=""
+ @std.Json(rename:"httpOnly") pub http_only:bool=true
+ pub secure:bool=true
+ @std.Json(rename:"sameSite") pub same_site:str="Lax"
+}
+@derive(std.Json)
+pub struct ResponseMeta {
+ pub status:u64=200
+ pub headers:Vec<Vec<str>> = []
+ pub cookies:Vec<Cookie> = []
+ @std.Json(omit_empty:true) pub directive:Option<std.json.Value> = .None
+}
+pub struct Response {pub meta:ResponseMeta,pub body:Vec<u8> = []}
+pub fn response(status:u64,mime:str,body:str) -> Response {
+ Response{meta:ResponseMeta{status,headers:[["content-type",mime.clone()],["cache-control","no-store"]]},body:std.bytes.of_str(body)}
+}
+pub fn text(status:u64,s:str) -> Response {response(status,"text/plain; charset=utf-8",s)}
+pub fn html(s:str) -> Response {response(200,"text/html; charset=utf-8",s)}
+pub fn json<T:std.Json>(data:T) -> Response {response(200,"application/json",std.json.encode(data))}
+pub fn Response.cache_public(move r:Response,seconds:u64) -> Response {
+ r.meta.headers[1][1]="public, s-maxage=$seconds"
+ move r
+}
+pub fn Response.set_cookie(mut r:Response,cookie:Cookie) {r.meta.cookies.push(cookie.clone())}
+pub fn send(r:Response) -> i32 needs {Host} {output(r.meta,r.body.view_of())}
+pub fn directive<T:std.Json>(d:T) -> Response fails {Error} {Response{meta:ResponseMeta{directive:.Some(value(d)?)}}}
+@derive(std.Json)
+pub struct Watch {pub database:str="main",pub collection:str}
+@derive(std.Json)
+pub struct Live {
+ pub kind:str="live"
+ pub render:str="render"
+ pub watch:Vec<Watch> = []
+ @std.Json(omit_empty:true) pub room:Option<str> = .None
+ @std.Json(omit_empty:true) pub share:Option<str> = .None
+ @std.Json(omit_empty:true) pub html:Option<str> = .None
+ @std.Json(omit_empty:true) pub state:Option<std.json.Value> = .None
+}
+@derive(std.Json)
+pub struct Patch {
+ @std.Json(rename:"type") pub kind:str="elements"
+ @std.Json(omit_empty:true) pub html:Option<str> = .None
+ @std.Json(omit_empty:true) pub signals:Option<std.json.Value> = .None
+}
+@derive(std.Json)
+pub struct LiveOutput {pub events:Vec<Patch> = []}
+pub fn elements(html:str) -> LiveOutput {LiveOutput{events:[Patch{html:.Some(html.clone())}]}}
+@derive(std.Json)
+pub struct LiveEvent {pub event:str,pub state:std.json.Value = .Null,pub tenant:Option<Tenant> = .None}
+@derive(std.Json)
+pub struct QueueEvent<T> {pub id:str="",pub queue:str="",pub attempt:u64=0,pub payload:T,pub tenant:Option<Tenant> = .None}
+@derive(std.Json)
+pub struct JobEvent<T> {pub id:str="",pub attempt:u64=0,pub payload:T,pub tenant:Option<Tenant> = .None}
+@derive(std.Json)
+pub struct CronEvent {pub name:str,pub tenant:Option<Tenant> = .None}
+@derive(std.Json)
+pub struct Done {pub ok:bool=true}
+pub fn hash(s:str) -> str needs {Host} fails {Error} {
+ let data=std.bytes.of_str(s)
+ let r=crypto_hash(CryptoHashRequest{algorithm:"sha256"},data.view_of())?
+ hex(r.bytes.view_of())
+}
+fn nibble(c:u8) -> u8 fails {Error} {
+ if c>=48 && c<=57 {return c-48}
+ let lower=std.text.ascii_lower(c)
+ if lower>=97 && lower<=102 {return lower-87}
+ fail invalid("Bad percent escape")
+}
+pub fn unescape(s:str) -> str fails {Error} {
+ let b=std.bytes.Bytes.new()
+ let i=0u64
+ while i<s.len() {
+  let c=s.byte(i)
+  if c==37 {
+   if i+2>=s.len() {fail invalid("Truncated percent escape")}
+   b.push_byte(16*nibble(s.byte(i+1))?+nibble(s.byte(i+2))?)
+   i=i+3
+  } else {
+   b.push_byte(if c==43 {32u8} else {c})
+   i=i+1
+  }
+ }
+ try {b.to_str()?} catch {std.Malformed{..}=>fail invalid("Invalid UTF-8")}
+}
+pub fn parameter(s:str,key:str) -> str fails {Error} {
+ for pair in s.split("&") {
+  let index=pair.find("=") ?? pair.len()
+  if index<pair.len() && unescape(pair[0..index])?==key {return unescape(pair[index+1..pair.len()])?}
+ }
+ ""
+}
+pub fn Request.form_value(r:Request,key:str) -> str fails {Error} {
+ if field(r.fields,key).as_str() is .Some(s) {return s.clone()}
+ parameter(r.body,key)?
+}
+pub fn encode_component(s:str) -> str {
+ let b=std.bytes.Bytes.new()
+ let digits="0123456789ABCDEF"
+ for i in 0..s.len() {
+  let c=s.byte(i)
+  if std.text.is_ascii_alnum(c) || c==45 || c==46 || c==95 || c==126 {b.push_byte(c)}
+  else {b.push_byte(37);b.push_byte(digits.byte(c.to_u64()/16));b.push_byte(digits.byte(c.to_u64()%16))}
+ }
+ b.to_str() ?? ""
+}
+pub fn sign_in_url(path:str) -> str {"/_auth/login?page=${encode_component(path)}"}
+pub fn sign_out_url(path:str) -> str {"/_auth/logout?page=${encode_component(path)}"}

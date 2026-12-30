@@ -1,0 +1,4 @@
+dist/
+node_modules/
+.terrascale-data/
+.DS_Store

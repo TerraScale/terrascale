@@ -1,0 +1,8 @@
+{
+  "build": "bash vendor/guest-dart/build.sh main.dart dist/app.wasm",
+  "watch": [
+    "main.dart"
+  ],
+  "collections": ["notes"],
+  "port": 5080
+}

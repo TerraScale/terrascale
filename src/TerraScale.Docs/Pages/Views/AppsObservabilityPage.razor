@@ -1,0 +1,235 @@
+<h1>App observability</h1>
+<p>TerraScale includes built-in error tracking, cookieless product analytics, request traces, custom metrics and alerts for hosted WebAssembly apps — without sending telemetry to external services.</p>
+
+<nav class="docs-task-links" aria-label="Observability sections">
+    <a href="#automatic">Automatic capture</a>
+    <a href="#never-recorded">What is never recorded</a>
+    <a href="#custom">Add your own</a>
+    <a href="#trace-steps">Trace steps</a>
+    <a href="#stacks">Readable stacks</a>
+    <a href="#alerts">Alerts</a>
+    <a href="#retention">Retention</a>
+    <a href="#privacy">Privacy facts</a>
+    <a href="#limits">Limits</a>
+</nav>
+
+<DocsHeadingAnchor Level="2" Id="automatic" Text="What is recorded automatically" />
+<p>Error tracking is enabled by default. Browser error capture and product analytics are off until you opt in through your app manifest.</p>
+<CodeSnippet Title="Manifest observability settings" Language="JSON" Code="@ManifestSnippet" Id="obs-manifest" />
+<ul>
+    <li><strong>Errors (<code>errors: true</code> by default):</strong> guest traps, reported guest errors, out-of-memory faults, timeouts, HTTP responses with status 500 or above, and failed cron, queue, job, live render and WebSocket calls.</li>
+    <li><strong>Issue context:</strong> app name, release version, trigger kind, HTTP method, normalized route path (query stripped and ID-like segments replaced with <code>:id</code>), status code, stack trace, last 20 app log lines, last 20 host calls (service, operation, timing and outcome only), tenant ID, a keyed hash of the user ID, request ID and trace ID.</li>
+    <li><strong>Issue grouping and states:</strong> events group by custom fingerprint or by error type plus top normalized in-app frames (without line numbers so line shifts stay in one issue). States are <code>open</code>, <code>resolved</code> (reopens as a regression only in a strictly newer release) and <code>ignored</code> (until a date, count or next release).</li>
+    <li><strong>Request metrics:</strong> per-app and per-release request counts, error rates by kind, p50/p95/p99/avg/max latency, processor time, bytes in/out, active streams/sockets, background runs/failures and dead letters.</li>
+    <li><strong>Traces:</strong> host-call spans (service, operation, timing and outcome) kept for all errors, all requests taking 1 second or longer, and a 1% deterministic sample (HMAC-SHA256 over trace ID). W3C <code>traceparent</code> headers are accepted and forwarded on <code>ts_http_fetch</code> and nested <code>ts_app_call</code> calls, but never force storage or grant access.</li>
+    <li><strong>Browser script (<code>/_ts/o.js</code>):</strong> served only when <code>browser</code> or <code>analytics</code> is <code>true</code>. First-party, no <code>eval</code>, no cookies, no Web Storage, CSP-friendly (<code>default-src 'none'; script-src 'self'; connect-src 'self'</code>). Captures browser errors and unhandled rejections when <code>browser</code> is <code>true</code>, and page views, visible time on page, Web Vitals (LCP, INP, CLS) and <code>window.tsTrack</code> events when <code>analytics</code> is <code>true</code>.</li>
+</ul>
+
+<DocsHeadingAnchor Level="2" Id="never-recorded" Text="What is never recorded" />
+<ul>
+    <li>Request or response bodies, HTTP headers or cookies.</li>
+    <li>Query string values (only whitelisted <code>utm_source</code>, <code>utm_medium</code>, <code>utm_campaign</code>, <code>utm_term</code> and <code>utm_content</code> campaign names are aggregated when analytics is on).</li>
+    <li>Raw IP addresses (IPv4 or IPv6), raw User-Agent strings, email addresses or raw user IDs.</li>
+    <li>Secrets, tokens, JWTs, PEM blocks, passwords, payment card numbers or national IDs — all text passes <code>AppLogScrubber</code> and <code>ErrorScrubber</code> before storage.</li>
+    <li>Host-call arguments or payloads in traces or error breadcrumbs.</li>
+    <li>App tenants never see observability data; only project members with <code>metrics:read</code> or <code>apps:read</code> (and Admin / <code>apps:deploy</code> to change issue state or alert rules) can access it.</li>
+</ul>
+
+<DocsHeadingAnchor Level="2" Id="custom" Text="Add your own errors, events and metrics" />
+<p>Each guest SDK exposes the <code>ts_telemetry</code> host function with helpers that never throw, drop silently past per-invocation caps, attach request-scoped tags, capture language error types with cause chains and stacks, and render the browser script tag. When an unhandled error or panic occurs, the SDK captures the original stack or location while returning a clean 500 error page to the visitor.</p>
+<DocsCodeGroup Id="obs-sdk-examples" AriaLabel="Telemetry usage by guest language" Tabs="@SdkTabs" />
+<p>Server-side events (<code>event</code>) work without enabling the browser script. Metric kinds are <code>count</code> (non-negative finite numbers), <code>gauge</code> and <code>distribution</code> (mergeable sparse log-linear histograms with up to 3.125% relative error). Tag names passed to <code>captureError</code> and <code>metric</code> use request-scoped tags merged with per-call overrides.</p>
+<p>In the console and .NET SDK (<code>AppsClient.Observe.cs</code>), query issues, error alerts, analytics, funnels, traces and custom metrics via:</p>
+<ApiParameterTable Caption="Observability API endpoints" Headers="@EndpointHeaders">
+    <tr><td><code>GET /projects/{p}/apps/{a}/issues</code></td><td>List and filter issues (<code>status</code>, <code>q</code>, <code>release</code>, <code>level</code>, <code>source</code>, <code>assignee</code>, <code>sort</code>, <code>range</code>).</td></tr>
+    <tr><td><code>GET / PATCH / DELETE .../issues/{id}</code></td><td>Inspect issue events and stack frames, update state/assignee/ignore rule, or delete an issue.</td></tr>
+    <tr><td><code>POST .../issues/{id}/notes</code> &amp; <code>.../issues/bulk</code></td><td>Add team notes or update/delete up to 100 issues at once.</td></tr>
+    <tr><td><code>GET / PUT .../error-alerts</code></td><td>Read or configure new-issue, regression and spike alerts.</td></tr>
+    <tr><td><code>GET .../analytics</code> &amp; <code>.../analytics/funnel</code></td><td>Read daily aggregates, top pages, referrers, campaigns, Web Vitals, custom events and same-day 1–6 step funnels.</td></tr>
+    <tr><td><code>GET .../traces</code> &amp; <code>.../traces/{traceId}</code></td><td>List sampled traces and view cross-app waterfalls.</td></tr>
+    <tr><td><code>GET .../custom-metrics</code></td><td>Read count, gauge and distribution series with p50/p95/p99 and tag filters.</td></tr>
+</ApiParameterTable>
+
+<DocsHeadingAnchor Level="2" Id="trace-steps" Text="Add your own steps to a trace" />
+<p>In the <DocsLink Href="/docs/apps#first-app">first app</DocsLink>, replace the file read in <code>GET /file</code> with this code. Open a saved trace to see <code>file.read</code> under the enclosing step in the waterfall.</p>
+<div class="ts-stack-sm" data-signals="{traceguest: 'Go'}">
+    <label for="trace-language">Language</label>
+    <select class="ts-select select" id="trace-language" data-bind="traceguest">
+        @foreach (var tab in TraceTabs)
+        {
+            <option value="@tab.Language">@tab.Label</option>
+        }
+    </select>
+    @foreach (var tab in TraceTabs)
+    {
+        <div class="ts-stack-sm" data-show="@($"$traceguest === '{tab.Language}'")" style="@(tab.Language == "Go" ? null : "display: none")">
+            @if (tab.Language == "TypeScript")
+            {
+                <p>Add <code>startSpan</code> to the imports from <code>@@terrascale/guest</code>.</p>
+            }
+            @if (tab.Language == "Python")
+            {
+                <p>Add <code>span</code> to the imports from <code>terrascale_guest</code>.</p>
+            }
+            @if (tab.Language == "Dart")
+            {
+                <p>Mark the route callback <code>async</code> before its opening brace.</p>
+            }
+            <CodeSnippet Title="GET /file" Language="@tab.Language" Code="@tab.Code" />
+        </div>
+    }
+</div>
+<p>The SDK sends each completed step through <code>ts_telemetry.span</code>. The helpers ignore unsupported-operation errors from older servers. A telemetry failure leaves the result or error of your code unchanged.</p>
+<p>The waterfall marks a step as failed when the block throws, a TypeScript promise rejects, a Dart future fails, or a Rust closure returns <code>Err</code>. Returning an ordinary value, including an HTTP error response, completes the step normally. A trap can prevent the helper from sending the step.</p>
+<p>In Go, defer <code>SpanWithError</code> with a pointer to the error the operation sets. For explicit failures, use <code>ts_span_fail(&amp;step)</code> in C or <code>step.fail()</code> in C++ and Zig. C++ also detects exception unwinding when exceptions are enabled.</p>
+<p>Each request can record up to 32 custom steps before sampling. Use fixed names of up to 64 characters. Each step can have up to eight attributes. Keys allow 32 characters and string values allow 64 UTF-8 bytes each.</p>
+<p>Start names and keys with an ASCII letter. Use only ASCII letters, digits and <code>_.:-</code>. Never include secrets, tokens or personal data.</p>
+
+<DocsHeadingAnchor Level="2" Id="stacks" Text="Get readable stacks" />
+<p>Release deploys automatically separate debug symbols from shipped binaries so runtime artifacts stay small while error events stay readable:</p>
+<ul>
+    <li><strong>Go, TinyGo and Rust (Wasm):</strong> the CLI extracts the <code>name</code> section and kept DWARF sections into a private <code>.wasm.sym</code> sidecar with a <code>terrascale:code_base</code> offset record, stripping debug data from the uploaded <code>.wasm</code> without shifting code offsets. Inlined Rust and TinyGo frames are expanded innermost first.</li>
+    <li><strong>TypeScript.</strong> Keep the source map from the same build as the deployed module to trace bundled JavaScript locations back to source.</li>
+    <li><strong>Browser JavaScript:</strong> browser <code>*.map</code> files are uploaded privately via <code>PUT /projects/{p}/apps/{a}/releases/{v}/symbols</code> and are never served to visitors. When <code>sourcesContent</code> is present, up to 5 lines of source context are shown around the highlighted line.</li>
+    <li><strong>Missing symbols:</strong> raw frames are preserved verbatim with an actionable hint instead of failing symbolication.</li>
+</ul>
+
+<DocsHeadingAnchor Level="2" Id="alerts" Text="Alerts" />
+<p>All alert rules start <strong>disabled</strong> (<code>enabled: false</code>) until configured by a project admin (<code>apps:deploy</code>). Alerts reuse one notifier (email outbox and <code>app.alert</code> webhook) and run on one rendezvous owner node per app so failover does not duplicate notifications.</p>
+<ul>
+    <li><strong>Request alerts (<code>PUT .../alerts</code>):</strong> error-rate threshold, p95 latency threshold and dead-letter notifications, with minimum request count, sustained minutes and recovery window.</li>
+    <li><strong>Error alerts (<code>PUT .../error-alerts</code>):</strong> <code>error_new_issue</code> (once per new issue), <code>error_regression</code> (once per regression in a strictly newer release) and <code>error_spike</code> (threshold and baseline multiplier with cooldown).</li>
+</ul>
+
+<DocsHeadingAnchor Level="2" Id="retention" Text="Retention and deletion" />
+<ApiParameterTable Caption="Storage retention by data type" Headers="@RetentionHeaders">
+    <tr><td>Error issues and sampled events</td><td>30 days (minute trend buckets 24 hours, hour buckets 30 days).</td></tr>
+    <tr><td>Traces and host-call spans</td><td>7 days, oldest-first eviction.</td></tr>
+    <tr><td>Custom metrics</td><td>1-minute buckets for 24 hours; 1-hour rollups for 90 days.</td></tr>
+    <tr><td>Product analytics</td><td>13 months (396 days) of daily aggregates, HyperLogLog registers and vital histograms.</td></tr>
+    <tr><td>App logs</td><td>In-memory ring per server; lost on restart and scoped to each server.</td></tr>
+</ApiParameterTable>
+<p>Deleting an app or project deletes its replicated metadata and purges local observability databases (<code>_app_errors.db</code>, <code>_app_traces.db</code>, <code>_app_custom_metrics.db</code> and <code>_app_analytics.db</code>).</p>
+
+<DocsHeadingAnchor Level="2" Id="privacy" Text="Privacy facts for your privacy policy" />
+<div class="ts-callout ts-callout-warn">
+    <div class="ts-stack-xs">
+        <strong>This is not legal advice</strong>
+        <p>The facts below describe how TerraScale processes observability data so your team and legal counsel can evaluate disclosure obligations under laws such as LGPD, GDPR or CCPA. Verify your own app code and any third-party scripts you add.</p>
+    </div>
+</div>
+<ul>
+    <li><strong>No cookies or browser storage for analytics:</strong> <code>/_ts/o.js</code> does not set cookies or write to <code>localStorage</code>, <code>sessionStorage</code> or <code>IndexedDB</code>.</li>
+    <li><strong>Daily visitor counting:</strong> visitors are counted per UTC day only and cannot be linked across days. The server computes an 8-byte truncated <code>HMAC-SHA256</code> using a random 32-byte daily key, project ID, app name, tenant ID, client IP address and User-Agent string. The IP address and User-Agent are transient inputs and are never stored, logged or returned. Raw visitor hashes stay in memory for the current UTC day (for 30-minute visit/bounce tracking and same-day 1–6 step funnels) and are wiped at UTC day rollover. If all servers restart on the same day, or lose contact with each other for a while, a new key can be used and some visitors of that day are counted twice.</li>
+    <li><strong>The daily key:</strong> it exists only in the memory of the servers and is shared between them over their authenticated internal channel. It is never written to a database, a change log or a backup, and it is erased when the UTC day ends. What is stored is totals and statistical sketches, from which a single visitor cannot be read back.</li>
+    <li><strong>Do Not Track and Global Privacy Control:</strong> when <code>DNT: 1</code> or <code>Sec-GPC: 1</code> is sent (or set on <code>navigator</code>), nothing is recorded for that visitor. The browser script exits immediately without registering listeners or sending beacons, and the server answers <code>204 No Content</code> without touching state.</li>
+    <li><strong>Bot filtering:</strong> requests with an empty User-Agent or a User-Agent matching a fixed compiled list of crawlers, link checkers, AI scrapers, HTTP clients and automation tools (including <code>HeadlessChrome</code>) are dropped silently and counted only in a per-node diagnostic counter.</li>
+    <li><strong>Error tracking user hash:</strong> signed-in user IDs in error events are replaced with a 24-hex-character keyed HMAC-SHA256 digest (<code>projectId + app + userId</code>). Distinct affected user and tenant counts are exact up to 32 and HyperLogLog (<code>p=8</code>, ~6.5% relative standard error) above 32.</li>
+</ul>
+
+<DocsHeadingAnchor Level="2" Id="limits" Text="Limits" />
+<ApiParameterTable Caption="Observability limits" Headers="@LimitHeaders">
+    <tr><td>Host telemetry per invocation</td><td>50 <code>captureError</code>, 50 <code>event</code> and 50 <code>metric</code> calls. Excess is counted and dropped without failing the app.</td></tr>
+    <tr><td><code>captureError</code> fields</td><td>Type 1–128 chars, message 1–4,096 chars, stack 16,384 chars, up to 16 fingerprint items (128 chars each), 20 tags (key &le; 32, value &le; 64) and 20 extra entries.</td></tr>
+    <tr><td><code>event</code> fields</td><td>Name 1–64 chars, up to 20 flat scalar properties.</td></tr>
+    <tr><td><code>metric</code> fields and cardinality</td><td>Name 1–64 lowercase chars, up to 8 tags per metric, 100 metric names per app, 200 series per metric and 1,000 series per app. New combinations past a cap are dropped silently and logged once at Warn level.</td></tr>
+    <tr><td>Browser ingest (<code>POST /_ts/o</code>)</td><td>8,192-byte body cap, max JSON depth 4, max 16 events per batch, same-origin enforced, 120 beacons/min per (project, app, IP) and 600 beacons/min per IP.</td></tr>
+    <tr><td>Analytics cardinality (per day/app/server)</td><td>256 top pages, 256 referrers, 128 campaigns, 128 countries, 8 device classes, 128 custom events (10 keys &times; 20 values each), 50,000 in-memory active visitors/day/app, 65,536-event burst queue.</td></tr>
+    <tr><td>Error sampling and storage</td><td>All events are counted; full payloads are sampled per issue (queue 4,096 items, up to 50 events/issue, 2,000 events or 16 MiB/app, 256 MiB/server).</td></tr>
+    <tr><td>Traces</td><td>Up to 200 spans per invocation, 5,000 traces/app, 50,000 traces or 256 MiB/server.</td></tr>
+    <tr><td>Debug symbols</td><td>32 MiB decoded per file, 64 MiB per release, 64 symbol files per release, 1.5 s parse time cap, 64 input / 128 output frames.</td></tr>
+</ApiParameterTable>
+
+@code {
+    private static readonly DocsCodeTab[] TraceTabs =
+    [
+        new("Go", "Go", AppsTraceExamples.Go),
+        new("TypeScript", "TypeScript", AppsTraceExamples.TypeScript),
+        new("Rust", "Rust", AppsTraceExamples.Rust),
+        new("Python (Preview)", "Python", AppsTraceExamples.Python),
+        new("Swift (Preview)", "Swift", AppsTraceExamples.Swift),
+        new("C (Preview)", "C", AppsTraceExamples.C),
+        new("C++ (Preview)", "C++", AppsTraceExamples.Cpp),
+        new("Zig (Preview)", "Zig", AppsTraceExamples.Zig),
+        new("Kotlin (Preview)", "Kotlin", AppsTraceExamples.Kotlin),
+        new("Dart (Preview)", "Dart", AppsTraceExamples.Dart),
+    ];
+
+    private static readonly string[] EndpointHeaders = ["Endpoint", "Purpose"];
+    private static readonly string[] RetentionHeaders = ["Data", "Retention"];
+    private static readonly string[] LimitHeaders = ["Area", "Limit"];
+
+    private const string ManifestSnippet = """
+        {
+          "observability": {
+            "errors": true,
+            "browser": true,
+            "analytics": true
+          }
+        }
+        """;
+
+    private const string TsSnippet = """
+        import { createApp, html, telemetryScript, setTelemetryTags } from "@terrascale/guest";
+
+        const app = createApp();
+
+        app.get("/checkout", (c) => {
+          setTelemetryTags({ tenant: c.req.tenant?.id ?? "none", flow: "checkout" });
+          c.env.telemetry.event("checkout.opened", { items: 2 });
+          c.env.telemetry.count("orders.attempts", 1);
+          c.env.telemetry.gauge("cart.items", 2);
+          c.env.telemetry.distribution("pricing.ms", 14.2);
+
+          try {
+            chargeCard();
+          } catch (err) {
+            c.env.telemetry.captureError(err, { level: "error", tags: { step: "charge" } });
+          }
+
+          return c.html(html`<html><head>${telemetryScript()}</head><body>OK</body></html>`);
+        });
+        """;
+
+    private const string RustSnippet = """
+        use serde_json::json;
+        use terrascale_app::clients::telemetry::{script_tag, set_tag, Telemetry};
+
+        fn handler(req: Request) -> Result<Response> {
+            let t = Telemetry;
+            set_tag("flow", "checkout");
+            t.event("checkout.opened", Some(&json!({ "items": 2 })));
+            t.count("orders.attempts", 1.0, None);
+            t.gauge("cart.items", 2.0, None);
+            t.distribution("pricing.ms", 14.2, None);
+            if let Err(err) = charge_card() {
+                t.capture_error(&err);
+            }
+            Ok(Response::html(200, format!("<html><head>{}</head><body>OK</body></html>", script_tag())))
+        }
+        """;
+
+    private const string GoSnippet = """
+        import ts "github.com/TerraScale/terrascale/sdk/guest-go"
+
+        router.Use(ts.TelemetryRecoverMiddleware)
+        router.Get("/checkout", func(req *ts.Request) *ts.Response {
+            ts.SetTelemetryTag("flow", "checkout")
+            ts.Event("checkout.opened", map[string]any{"items": 2})
+            ts.Telemetry.Count("orders.attempts", 1, nil)
+            ts.Telemetry.Gauge("cart.items", 2, nil)
+            ts.Telemetry.Distribution("pricing.ms", 14.2, nil)
+            if err := chargeCard(); err != nil {
+                ts.CaptureError(err)
+            }
+            return ts.HTML(200, "<html><head>"+ts.TelemetryScript()+"</head><body>OK</body></html>")
+        })
+        """;
+
+    private static readonly IReadOnlyList<DocsCodeTab> SdkTabs =
+    [
+        new("TypeScript", "TypeScript", TsSnippet),
+        new("Rust", "Rust", RustSnippet),
+        new("Go", "Go", GoSnippet),
+    ];
+}

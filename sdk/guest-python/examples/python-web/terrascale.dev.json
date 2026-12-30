@@ -1,0 +1,5 @@
+{
+  "build": "python3 -m terrascale_guest",
+  "watch": ["app.py", "terrascale_guest/**"],
+  "port": 5080
+}

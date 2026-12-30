@@ -1,0 +1,143 @@
+namespace terrascale
+
+@derive(std.Json)
+pub struct QueuesSendRequest {
+    pub op: str = "send"
+    @std.Json(omit_empty: true) pub database: Option<str> = .None
+    pub queue: str
+    @std.Json(omit_empty: true) pub payload: Option<std.json.Value> = .None
+    @std.Json(rename: "delaySeconds", omit_empty: true) pub delay_seconds: Option<f64> = .None
+    @std.Json(rename: "dedupeKey", omit_empty: true) pub dedupe_key: Option<str> = .None
+}
+
+@derive(std.Json)
+pub struct QueuesSendResult {
+    pub id: str
+    @std.Json(rename: "visibleAt", omit_empty: true) pub visible_at: Option<str> = .None
+    pub deduplicated: bool
+    @std.Json(omit_empty: true) pub state: Option<str> = .None
+}
+
+pub fn queues_send(request:QueuesSendRequest) -> QueuesSendResult needs { Host } fails { Error } {
+    call<QueuesSendRequest,QueuesSendResult>("ts_queues",request)?
+}
+
+@derive(std.Json)
+pub struct QueuesReceiveRequest {
+    pub op: str = "receive"
+    @std.Json(omit_empty: true) pub database: Option<str> = .None
+    pub queue: str
+    @std.Json(omit_empty: true) pub max: Option<u64> = .None
+    @std.Json(rename: "leaseSeconds", omit_empty: true) pub lease_seconds: Option<f64> = .None
+}
+
+@derive(std.Json)
+pub struct QueuesReceiveResultMessagesItem {
+    pub id: str
+    pub queue: str
+    pub payload: std.json.Value
+    pub attempt: u64
+    @std.Json(rename: "maxAttempts") pub max_attempts: u64
+    @std.Json(rename: "enqueuedAt") pub enqueued_at: str
+    @std.Json(rename: "expiresAt") pub expires_at: str
+    pub lease: str
+    @std.Json(rename: "key", omit_empty: true) pub key_: Option<str> = .None
+    @std.Json(rename: "lastError", omit_empty: true) pub last_error: Option<str> = .None
+}
+
+@derive(std.Json)
+pub struct QueuesReceiveResult {
+    pub messages: Vec<QueuesReceiveResultMessagesItem>
+}
+
+pub fn queues_receive(request:QueuesReceiveRequest) -> QueuesReceiveResult needs { Host } fails { Error } {
+    call<QueuesReceiveRequest,QueuesReceiveResult>("ts_queues",request)?
+}
+
+@derive(std.Json)
+pub struct QueuesAckRequest {
+    pub op: str = "ack"
+    @std.Json(omit_empty: true) pub database: Option<str> = .None
+    pub queue: str
+    pub id: str
+    pub lease: str
+}
+
+@derive(std.Json)
+pub struct QueuesAckResult {
+    pub id: str
+    pub acked: bool
+}
+
+pub fn queues_ack(request:QueuesAckRequest) -> QueuesAckResult needs { Host } fails { Error } {
+    call<QueuesAckRequest,QueuesAckResult>("ts_queues",request)?
+}
+
+@derive(std.Json)
+pub struct QueuesRetryRequest {
+    pub op: str = "retry"
+    @std.Json(omit_empty: true) pub database: Option<str> = .None
+    pub queue: str
+    pub id: str
+    pub lease: str
+    @std.Json(rename: "delaySeconds", omit_empty: true) pub delay_seconds: Option<f64> = .None
+    @std.Json(omit_empty: true) pub error: Option<str> = .None
+}
+
+@derive(std.Json)
+pub struct QueuesRetryResult {
+    pub id: str
+    pub retried: bool
+    @std.Json(omit_empty: true) pub attempt: Option<u64> = .None
+    @std.Json(rename: "visibleAt", omit_empty: true) pub visible_at: Option<str> = .None
+    @std.Json(rename: "deadLettered", omit_empty: true) pub dead_lettered: Option<bool> = .None
+    @std.Json(omit_empty: true) pub reason: Option<str> = .None
+    @std.Json(omit_empty: true) pub attempts: Option<u64> = .None
+}
+
+pub fn queues_retry(request:QueuesRetryRequest) -> QueuesRetryResult needs { Host } fails { Error } {
+    call<QueuesRetryRequest,QueuesRetryResult>("ts_queues",request)?
+}
+
+@derive(std.Json)
+pub struct QueuesDeadLetterRequest {
+    pub op: str = "deadLetter"
+    @std.Json(omit_empty: true) pub database: Option<str> = .None
+    pub queue: str
+    pub id: str
+    pub lease: str
+    @std.Json(omit_empty: true) pub reason: Option<str> = .None
+}
+
+@derive(std.Json)
+pub struct QueuesDeadLetterResult {
+    pub id: str
+    @std.Json(rename: "deadLettered") pub dead_lettered: bool
+    pub reason: str
+    pub attempts: u64
+}
+
+pub fn queues_dead_letter(request:QueuesDeadLetterRequest) -> QueuesDeadLetterResult needs { Host } fails { Error } {
+    call<QueuesDeadLetterRequest,QueuesDeadLetterResult>("ts_queues",request)?
+}
+
+@derive(std.Json)
+pub struct QueuesExtendRequest {
+    pub op: str = "extend"
+    @std.Json(omit_empty: true) pub database: Option<str> = .None
+    pub queue: str
+    pub id: str
+    pub lease: str
+    @std.Json(rename: "leaseSeconds") pub lease_seconds: f64
+}
+
+@derive(std.Json)
+pub struct QueuesExtendResult {
+    pub id: str
+    pub lease: str
+    @std.Json(rename: "expiresAt") pub expires_at: str
+}
+
+pub fn queues_extend(request:QueuesExtendRequest) -> QueuesExtendResult needs { Host } fails { Error } {
+    call<QueuesExtendRequest,QueuesExtendResult>("ts_queues",request)?
+}
