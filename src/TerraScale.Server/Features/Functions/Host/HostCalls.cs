@@ -118,7 +118,7 @@ public sealed partial class FunctionHost
         }
 
         var watch = Stopwatch.StartNew();
-        var owner = await services.QueueAuthority.OwnerAsync(db.Info, cancellationToken);
+        var owner = await services.QueueAuthority.OwnerAfterHandoverAsync(db.Info, cancellationToken);
         if (owner is null)
         {
             return HostAnswers.Unavailable("The database queue owner is unavailable. Retry shortly.");

@@ -214,7 +214,7 @@ public sealed partial class QueueAuthority
 
     private void RefuseNewCalls(string dbKey)
     {
-        while (_dbOwners.TryGetValue(dbKey, out var cur) && !cur.Draining && !_dbOwners.TryUpdate(dbKey, cur with { Draining = true }, cur)) { }
+        while (_dbOwners.TryGetValue(dbKey, out var cur) && !cur.Draining && !_dbOwners.TryUpdate(dbKey, WithTimes(cur, cur with { Draining = true }), cur)) { }
     }
 
     private async ValueTask<bool> WaitForRunningCallsAsync(string dbKey, CancellationToken ct)

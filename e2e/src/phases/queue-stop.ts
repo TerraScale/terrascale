@@ -34,6 +34,8 @@ export async function queueStopPhase(_ctx: Context, step: Step): Promise<void> {
     await step("a server that stops gives its queue lease back, so two servers can restart one after the other and the queues go on", () => restartInTurn(cluster));
     await step("a server that stops answers the new owner of a queue until that owner has every message", () => stopWhileBehind(cluster));
     await step("a slow call at a stop holds up neither the queues of other databases nor, for long, its own", () => stopWithSlowCall(cluster));
+    await step("a queue call waits while its queue moves, also when another server passed it on, and only so many calls of a project wait", () => holdWhileMoving(cluster));
+    await step("a queue call does not wait for an owner that is dead", () => refuseAtOnceWithoutOwner(cluster));
   } finally {
     await Promise.all(nodes.map((node) => node.stop()));
     await Promise.all(brokers.map((broker) => stopProcess(broker)));
@@ -221,4 +223,54 @@ async function stopWithSlowCall(cluster: StopCluster): Promise<void> {
   for (const seq of ["slow", "moved"]) ok(seen.has(seq), `the message ${seq} is on the new owner`);
   stopping.start();
   await stopping.waitReady(startLimitMs);
+}
+
+async function holdWhileMoving(cluster: StopCluster): Promise<void> {
+  await delay(1_500);
+  const from = await waitFor("one owner", 20_000, () => queueOwner(cluster, "work"));
+  const to = 1 - from;
+  const stopping = cluster.nodes[from];
+  ok(stopping !== undefined, "the owner");
+  cluster.replication.push = false;
+  cluster.replication.pull = false;
+  await delay(500);
+  equal(await send(cluster, from, "work", { seq: "last" }), 200, "a send that the other server does not have");
+  const stopped = gracefulStop(stopping);
+  await delay(500);
+  const passedOn = fetch(`${stopping.url}${cluster.databases}/work/queues/jobs/send`, {
+    method: "POST",
+    headers: { authorization: `Bearer ${cluster.token}`, "content-type": "application/json", "x-terrascale-queue-hop": "1" },
+    body: JSON.stringify({ body: { seq: "passed-on" } }),
+  });
+  await delay(100);
+  const answers: number[] = [];
+  const calls = Array.from({ length: 220 }, async (_, i) => { answers.push(await send(cluster, to, "work", { seq: `held-${i}` })); });
+  await delay(900);
+  const refusedEarly = answers.length;
+  cluster.replication.pull = true;
+  try {
+    await Promise.all(calls);
+    equal((await passedOn).status, 200, "the call that another server had passed on");
+  } finally {
+    cluster.replication.push = true;
+    await stopped;
+  }
+  equal([refusedEarly, answers.filter((status) => status === 503).length, answers.filter((status) => status === 200).length], [20, 20, 200], "the calls over the limit are refused at once, the others wait and are saved");
+  const client = cluster.clients[to];
+  ok(client !== undefined, "the new owner");
+  const seen = await drainQueue(client, `${cluster.databases}/work`, "jobs", cluster.token);
+  equal([...seen].filter((seq) => seq.startsWith("held-")).length, 200, "every held call is saved once");
+  ok(seen.has("last") && seen.has("passed-on"), "the messages from before and from the other server");
+  stopping.start();
+  await stopping.waitReady(startLimitMs);
+}
+
+async function refuseAtOnceWithoutOwner(cluster: StopCluster): Promise<void> {
+  await delay(1_500);
+  const from = await waitFor("one owner", 20_000, () => queueOwner(cluster, "work"));
+  await cluster.nodes[from]?.kill();
+  const started = Date.now();
+  equal(await send(cluster, 1 - from, "work", { seq: "dead" }), 503, "a send without an owner");
+  const took = Date.now() - started;
+  ok(took < 1_500, `the answer came after ${took} ms`);
 }

@@ -310,7 +310,7 @@ public sealed partial class FunctionHost
             return await ExecuteCommitLocalAsync(services, tx, context.OwnerId, context.ProjectId, cancellationToken);
         }
 
-        var owner = await services.QueueAuthority.OwnerAsync(tx.Database.Info, cancellationToken);
+        var owner = await services.QueueAuthority.OwnerAfterHandoverAsync(tx.Database.Info, cancellationToken);
         if (owner is null)
         {
             return HostAnswers.Unavailable("The database queue owner is unavailable. Retry shortly.");
