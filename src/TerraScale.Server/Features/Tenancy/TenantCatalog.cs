@@ -307,7 +307,7 @@ public sealed class TenantCatalog(
         return reserved switch
         {
             Reserved { Databases: [var database] } when spec.Consistency is { } wanted && !string.Equals(wanted, database.Consistency, StringComparison.Ordinal) => new SystemConflict(
-                $"Tenant database '{spec.Environment}/{spec.Service}/{spec.Name}' already exists as '{database.Name}' with consistency '{database.Consistency}', which is fixed when a database is created."),
+                $"Tenant database '{spec.Environment}/{spec.Service}/{spec.Name}' already exists as '{database.Name}' with consistency '{database.Consistency}'. Change the consistency of that database with PATCH /databases/{database.Name}."),
             Reserved { Databases: [var database] } when MatchesPin(database, spec) => database,
             Reserved { Databases: [var database] } => new SystemConflict(
                 $"Tenant database '{spec.Environment}/{spec.Service}/{spec.Name}' already exists as '{database.Name}' with a different template pin."),
@@ -489,7 +489,7 @@ public sealed class TenantCatalog(
                         switch (planned)
                         {
                             case RegionPlan plan when specs[index].IsRegional
-                                && await strong.WhyNotOfferedAsync(plan.Regions, DatabaseConsistency.Regional, cancellationToken) is { } reason:
+                                && await strong.WhyNotOfferedAsync(plan.Regions, cancellationToken) is { } reason:
                                 return new SystemConflict(reason, StrongAuthority.NotOfferedCode);
                             case RegionPlan plan:
                                 reservations.Add(Reservation(project.Id, tenantId, specs[index], plan.Regions));

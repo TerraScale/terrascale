@@ -25,6 +25,10 @@ public sealed record DatabaseDetail(
 
     public bool Browsable => !Cold && CollectionsError is null;
 
+    public string? Consistency { get; init; }
+
+    public bool IsTenant { get; init; }
+
     public string? EvictHint => Storage switch
     {
         null => "Storage status is unavailable.",

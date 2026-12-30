@@ -234,6 +234,14 @@ func createDatabaseBody(name string, opts []CreateDatabaseOptions) map[string]an
 	return body
 }
 
+func (p *ProjectsClient) SetDatabaseConsistency(ctx context.Context, projectID, database string, consistency DatabaseConsistency) (*DatabaseInfo, error) {
+	path, err := pathOf("projects", projectID, "databases", database)
+	if err != nil {
+		return nil, err
+	}
+	return fetchJSON[DatabaseInfo](ctx, p.t, &call{method: http.MethodPatch, path: path, json: map[string]any{"consistency": consistency}, idem: true})
+}
+
 func (p *ProjectsClient) DeleteDatabase(ctx context.Context, projectID, database string) (*DeletedResponse, error) {
 	path, err := pathOf("projects", projectID, "databases", database)
 	if err != nil {

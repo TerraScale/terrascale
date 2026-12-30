@@ -351,6 +351,7 @@ namespace TerraScale;
 [JsonSerializable(typeof(OAuthRevokeResponse))]
 [JsonSerializable(typeof(OidcUserInfo))]
 [JsonSerializable(typeof(CreateDatabaseRequest))]
+[JsonSerializable(typeof(UpdateDatabaseRequest))]
 [JsonSerializable(typeof(DatabaseInfo))]
 [JsonSerializable(typeof(DatabaseDetails))]
 [JsonSerializable(typeof(TenantFieldDefinition))]

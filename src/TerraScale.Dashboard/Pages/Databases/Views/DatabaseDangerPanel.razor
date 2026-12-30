@@ -1,6 +1,35 @@
 <div id="database-danger" data-database="@Detail.Name">
     <section class="ts-flat-section">
         <div class="ts-settings-list">
+            <SettingsSectionRow Title="When two writes conflict"
+                                Description="Change this whenever you want. Writes wait for a moment while the servers catch up with each other, and all data stays."
+                                Id="database-consistency">
+                @if (!Model.CanAdminister)
+                {
+                    <span class="muted">Only project owners and admins can change this.</span>
+                }
+                else if (Detail.Consistency is not { } current)
+                {
+                    <span class="muted">The current setting could not be loaded. Reload the page.</span>
+                }
+                else
+                {
+                    <form class="ts-stack-sm" action="@Model.ActionUrl("consistency")" method="post" data-indicator="@Model.Busy("consistency", Detail.Name)" data-on:submit__prevent="@ConsoleActions.Submit(Model.ActionUrl("consistency"))">
+                        <input type="hidden" name="db" value="@Detail.Name" />
+                        <input type="hidden" name="@DatabasesRoutes.CollectionField" value="@Detail.Selected?.Name" />
+                        <select class="ts-select select" name="consistency" aria-label="When two writes conflict">
+                            <option value="@DatabaseConsistency.Eventual" selected="@(current == DatabaseConsistency.Eventual)">Last write wins everywhere (fastest)</option>
+                            <option value="@DatabaseConsistency.Regional" selected="@(current == DatabaseConsistency.Regional)">One wins inside a region, last write wins between regions</option>
+                            @if (!Detail.IsTenant)
+                            {
+                                <option value="@DatabaseConsistency.Strong" selected="@(current == DatabaseConsistency.Strong)">One wins everywhere (stock, balances, document numbers)</option>
+                            }
+                        </select>
+                        <SubmitButton Busy="@Model.Busy("consistency", Detail.Name)" Class="btn btn-secondary btn-sm">Save</SubmitButton>
+                    </form>
+                    <p class="ts-hint"><a href="/docs/consistency#strong">Compare the options</a></p>
+                }
+            </SettingsSectionRow>
             <SettingsSectionRow Title="Move database to cold storage"
                                 Description="Frees hot storage while nothing is using it. The next request loads it back automatically."
                                 Id="database-danger-evict">

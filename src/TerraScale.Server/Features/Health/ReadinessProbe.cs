@@ -40,7 +40,8 @@ public sealed partial class ReadinessProbe(
     PlatformBootstrap platformBootstrap,
     PlanSeedWorker planSeeds,
     ObjectStoreHealthProbe? objectStorage = null,
-    ReplicationCoordinator? replication = null)
+    ReplicationCoordinator? replication = null,
+    Consistency.StrongAuthority? strong = null)
 {
     public const long MinFreeBytes = 50L * 1024 * 1024;
 
@@ -75,7 +76,7 @@ public sealed partial class ReadinessProbe(
             return new ReadyInitialSync();
         }
 
-        if (!warmup.Complete || !platformBootstrap.Complete || !planSeeds.Complete)
+        if (!warmup.Complete || !platformBootstrap.Complete || !planSeeds.Complete || strong is { HasCopies: false })
         {
             return new ReadyWarming();
         }

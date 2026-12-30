@@ -81,6 +81,16 @@ public sealed partial class ProjectsClient
             cancellationToken);
     }
 
+    public Task<UpdateDatabaseOutcome> SetDatabaseConsistencyAsync(string projectId, string database, string consistency, CancellationToken cancellationToken = default) =>
+        _transport.SendBodyAsync<UpdateDatabaseRequest, DatabaseInfo, UpdateDatabaseOutcome>(
+            HttpMethod.Patch,
+            $"{ProjectPath(projectId)}/databases/{SdkPath.Segment(database)}",
+            new UpdateDatabaseRequest(consistency),
+            SdkWireJsonContext.Default.UpdateDatabaseRequest,
+            SdkWireJsonContext.Default.DatabaseInfo,
+            static body => body,
+            cancellationToken);
+
     public Task<DeleteDatabaseOutcome> DeleteDatabaseAsync(string projectId, string database, CancellationToken cancellationToken = default) =>
         _transport.DeleteAsync<DeletedResponse, DeleteDatabaseOutcome>(
             $"{ProjectPath(projectId)}/databases/{SdkPath.Segment(database)}",

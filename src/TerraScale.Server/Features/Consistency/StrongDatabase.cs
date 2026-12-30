@@ -2,7 +2,7 @@ using TerraScale.Server.Infrastructure;
 
 namespace TerraScale.Server.Features.Consistency;
 
-internal sealed class StrongDatabase(string key, string engineKey, string projectId, string databaseId, string name, string? region, bool deliversQueues, long startedAt) : IDisposable
+internal sealed class StrongDatabase(string key, string engineKey, string projectId, string databaseId, string name, string? region, long epoch, bool deliversQueues, long startedAt) : IDisposable
 {
     public readonly SemaphoreSlim Turn = new(1, 1);
     public readonly SemaphoreSlim LogTurn = new(1, 1);
@@ -19,6 +19,7 @@ internal sealed class StrongDatabase(string key, string engineKey, string projec
     public string DatabaseId { get; } = databaseId;
     public string Name { get; } = name;
     public string? Region { get; } = region;
+    public long Epoch { get; } = epoch;
     public bool DeliversQueues { get; set; } = deliversQueues;
 
     public IReadOnlyList<string>? Regions;
@@ -46,9 +47,8 @@ internal sealed class StrongDatabase(string key, string engineKey, string projec
     public bool BackupLost;
     public bool CannotStage;
 
-    public volatile TaskCompletionSource Wanted = NotWanted();
-
-    public static TaskCompletionSource NotWanted() => new(TaskCreationOptions.RunContinuationsAsynchronously);
+    public bool SeeksCopy;
+    public long SeeksSince;
     public bool Leased;
     public bool Proven;
     public int Ticking;
@@ -61,9 +61,10 @@ internal sealed class StrongDatabase(string key, string engineKey, string projec
 
     public bool BackupSuspect { get => _backupSuspect; set => _backupSuspect = value; }
 
-    public bool CanCommit => _serving && !_backupSuspect && _entry?.Backup is not null;
+    public bool HasBackup => !_backupSuspect && _entry?.Backup is not null;
 
-    public bool Matches(DatabaseInfo database) => string.Equals(DatabaseId, database.Id, StringComparison.Ordinal);
+    public bool Matches(DatabaseInfo database) =>
+        string.Equals(DatabaseId, database.Id, StringComparison.Ordinal) && database.IsStrong && Epoch == database.ConsistencyEpoch;
 
     public void Dispose()
     {

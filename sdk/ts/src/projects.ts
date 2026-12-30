@@ -233,6 +233,15 @@ export class ProjectsClient {
     });
   }
 
+  setDatabaseConsistency(projectId: string, database: string, consistency: DatabaseConsistency, options?: RequestOptions): Promise<SdkResult<DatabaseInfo>> {
+    return this.#transport.json<DatabaseInfo>({
+      method: 'PATCH', idempotent: true,
+      path: pathOf('projects', projectId, 'databases', database),
+      json: { consistency },
+      options,
+    });
+  }
+
   deleteDatabase(projectId: string, database: string, options?: RequestOptions): Promise<SdkResult<DeletedResponse>> {
     return this.#transport.json<DeletedResponse>({
       method: 'DELETE', idempotent: true,

@@ -125,6 +125,11 @@ public readonly union CreateDatabaseOutcome(DatabaseInfo, ApiFailure) : ISdkOutc
     static CreateDatabaseOutcome ISdkOutcome<CreateDatabaseOutcome>.FromFailure(ApiFailure failure) => failure;
 }
 
+public readonly union UpdateDatabaseOutcome(DatabaseInfo, ApiFailure) : ISdkOutcome<UpdateDatabaseOutcome>
+{
+    static UpdateDatabaseOutcome ISdkOutcome<UpdateDatabaseOutcome>.FromFailure(ApiFailure failure) => failure;
+}
+
 public readonly union DeleteDatabaseOutcome(DeletedResponse, ApiFailure) : ISdkOutcome<DeleteDatabaseOutcome>
 {
     static DeleteDatabaseOutcome ISdkOutcome<DeleteDatabaseOutcome>.FromFailure(ApiFailure failure) => failure;

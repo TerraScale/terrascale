@@ -83,7 +83,7 @@ public sealed class UserPoolMiddleware(
 
         if (route.OnOwner)
         {
-            switch (await strong.RouteAsync(context, database, cancellationToken, route.Reads))
+            switch (await strong.RouteAsync(context, database, cancellationToken))
             {
                 case StrongForwarded:
                     return;
@@ -179,7 +179,7 @@ public sealed class UserPoolMiddleware(
             return new PoolLookup(RequestAuth.ErrorResult(StatusCodes.Status409Conflict, "too_many_user_pools", $"A project has at most {MaxPools} user pools."));
         }
 
-        if (await strong.WhyNotOfferedAsync(regions, DatabaseConsistency.Strong, cancellationToken) is { } reason)
+        if (await strong.WhyNotOfferedAsync(regions, cancellationToken) is { } reason)
         {
             return new PoolLookup(RequestAuth.ErrorResult(StatusCodes.Status409Conflict, StrongAuthority.NotOfferedCode, reason));
         }

@@ -167,7 +167,7 @@ public sealed partial class RequestAuth
             return TenantDatabaseHidden(database.Name, requestId);
         }
 
-        if (HttpMethods.IsDelete(context.Request.Method)
+        if ((HttpMethods.IsDelete(context.Request.Method) || HttpMethods.IsPatch(context.Request.Method))
             && ProjectAccessPolicy.For(context).Route == "/databases/{database}"
             && (key.Scopes & ApiKeyScopes.TenancyManage) != ApiKeyScopes.TenancyManage)
         {

@@ -10,10 +10,7 @@ public sealed partial class StrongAuthority
 
     private const int RetryAfterSeconds = 1;
 
-    private static readonly TimeSpan BackupWait = TimeSpan.FromSeconds(4);
-    private static readonly TimeSpan BackupPoll = TimeSpan.FromMilliseconds(20);
-
-    internal async ValueTask<StrongRoute> RouteAsync(HttpContext context, DatabaseInfo database, CancellationToken cancellationToken, bool reads = false, bool atHome = false)
+    internal async ValueTask<StrongRoute> RouteAsync(HttpContext context, DatabaseInfo database, CancellationToken cancellationToken, bool atHome = false)
     {
         Note(database);
         context.Response.OnStarting(static state =>
@@ -26,10 +23,25 @@ public sealed partial class StrongAuthority
             return new StrongServedHere();
         }
 
+        if (IsOutdated(database))
+        {
+            if (await _systemStore.GetDatabaseByNameAsync(database.ProjectId, database.Name, cancellationToken).ConfigureAwait(false) is DatabaseInfo latest && IsOutdated(latest))
+            {
+                RepairLater(latest);
+            }
+
+            return new StrongNotServed(Unavailable(context));
+        }
+
+        if (IsChanging(SystemStore.ResolveEngineKey(database.ProjectId, database.Name)))
+        {
+            return new StrongNotServed(Unavailable(context));
+        }
+
         var state = atHome ? QueueStateFor(database) : StateFor(database);
         if (await CanReadAsync(state, cancellationToken).ConfigureAwait(false))
         {
-            return await ServeHereAsync(context, state, reads, cancellationToken).ConfigureAwait(false);
+            return await ServeHereAsync(context, state, cancellationToken).ConfigureAwait(false);
         }
 
         if (state.Entry is null && await FindOwnerAsync(state, cancellationToken).ConfigureAwait(false) is null)
@@ -39,7 +51,7 @@ public sealed partial class StrongAuthority
 
         if (state.Serving && await CanReadAsync(state, cancellationToken).ConfigureAwait(false))
         {
-            return await ServeHereAsync(context, state, reads, cancellationToken).ConfigureAwait(false);
+            return await ServeHereAsync(context, state, cancellationToken).ConfigureAwait(false);
         }
 
         if (context.Request.Headers.ContainsKey(HopHeader))
@@ -72,33 +84,25 @@ public sealed partial class StrongAuthority
 
             if (await CanReadAsync(state, cancellationToken).ConfigureAwait(false))
             {
-                return await ServeHereAsync(context, state, reads, cancellationToken).ConfigureAwait(false);
+                return await ServeHereAsync(context, state, cancellationToken).ConfigureAwait(false);
             }
         }
 
         return new StrongNotServed(Unavailable(context));
     }
 
-    private async ValueTask<StrongRoute> ServeHereAsync(HttpContext context, StrongDatabase state, bool reads, CancellationToken cancellationToken)
+    private async ValueTask<StrongRoute> ServeHereAsync(HttpContext context, StrongDatabase state, CancellationToken cancellationToken)
     {
-        if (state.CanCommit || reads || !MayWrite(context))
+        if (Volatile.Read(ref state.SeeksCopy) && !IsSafeToRepeat(context.Request))
         {
-            return new StrongServedHere();
-        }
-
-        state.Wanted.TrySetResult();
-        Kick(state);
-        var startedAt = _time.GetTimestamp();
-        while (state.Serving && _time.GetElapsedTime(startedAt) < BackupWait)
-        {
-            await Task.Delay(BackupPoll, _time, cancellationToken).ConfigureAwait(false);
-            if (state.CanCommit)
+            await WaitForCopyAsync(state, cancellationToken).ConfigureAwait(false);
+            if (!state.Serving)
             {
-                return new StrongServedHere();
+                return new StrongNotServed(Unavailable(context));
             }
         }
 
-        return new StrongNotServed(Unavailable(context));
+        return new StrongServedHere();
     }
 
     internal async ValueTask<bool> CanWriteSchemaHereAsync(DatabaseInfo database, CancellationToken cancellationToken)
@@ -114,23 +118,12 @@ public sealed partial class StrongAuthority
         }
 
         var state = QueueStateFor(database);
-        state.Wanted.TrySetResult();
-        var startedAt = _time.GetTimestamp();
-        while (state.Serving && !state.CanCommit && _time.GetElapsedTime(startedAt) < BackupWait)
-        {
-            Kick(state);
-            await Task.Delay(BackupPoll, _time, cancellationToken).ConfigureAwait(false);
-        }
-
-        return state.CanCommit;
+        await WaitForCopyAsync(state, cancellationToken).ConfigureAwait(false);
+        return state.Serving;
     }
 
     private StrongDatabase QueueStateFor(DatabaseInfo database) =>
         database.IsRegional ? StateFor(database, HomeRegion(database)) : StateFor(database);
-
-    private static bool MayWrite(HttpContext context) =>
-        !IsSafeToRepeat(context.Request)
-        && ParsedDatabaseRouteFeature.GetOrParse(context) is not ({ IsReadOnlyPostPath: true } or { IsCountEndpoint: true });
 
     private async ValueTask<StrongOwner?> FindOwnerAsync(StrongDatabase state, CancellationToken cancellationToken) =>
         await RefreshAsync(state, cancellationToken).ConfigureAwait(false) switch
@@ -219,6 +212,8 @@ public sealed partial class StrongAuthority
 
     private static bool IsSafeToRepeat(HttpRequest request) => HttpMethods.IsGet(request.Method) || HttpMethods.IsHead(request.Method);
 
+    internal static void ForgetHop(HttpContext context) => context.Request.Headers.Remove(HopHeader);
+
     internal static IResult Unavailable(HttpContext context)
     {
         context.Response.Headers.RetryAfter = RetryAfterSeconds.ToString(System.Globalization.CultureInfo.InvariantCulture);
@@ -245,7 +240,7 @@ public sealed partial class StrongAuthority
         return owner is null || string.Equals(owner.Owner, _config.Node, StringComparison.Ordinal) ? null : owner.Owner;
     }
 
-    internal async ValueTask<string?> WhyNotOfferedAsync(IReadOnlyList<string> regions, string consistency, CancellationToken cancellationToken)
+    internal async ValueTask<string?> WhyNotOfferedAsync(IReadOnlyList<string> regions, CancellationToken cancellationToken)
     {
         if (Alone)
         {
@@ -254,34 +249,19 @@ public sealed partial class StrongAuthority
 
         if (_owners is null)
         {
-            return "Strong consistency needs the message broker, which this server does not have.";
+            return "This consistency needs the message broker, which this server does not have.";
         }
 
-        var peers = _discovery.GetPeers().Where(peer => DatabaseRegions.AllowsRegion(regions, peer.Region)).ToArray();
-        var servers = peers.Select(static peer => peer.Region).ToList();
-        if (DatabaseRegions.AllowsRegion(regions, _config.Region))
-        {
-            servers.Add(_config.Region);
-        }
-
-        if (consistency is DatabaseConsistency.Regional)
-        {
-            var tooFew = regions.Where(region => servers.Count(server => string.Equals(server, region, StringComparison.OrdinalIgnoreCase)) < 2).ToArray();
-            if (tooFew.Length > 0 || regions.Count == 0)
-            {
-                return $"A regionally consistent database needs at least two servers in each of its regions, and {string.Join(", ", tooFew)} has fewer. Choose other regions, or consistency 'strong', which needs two servers in all regions together.";
-            }
-        }
-        else if (servers.Count < 2)
-        {
-            return $"A strongly consistent database needs at least two servers in its regions, and {string.Join(", ", regions)} has {servers.Count}. Add another region.";
-        }
-
+        var peers = PeersOf(regions);
         var answers = await Task.WhenAll(peers.Select(peer => _peers.PingAsync(peer, cancellationToken).AsTask())).ConfigureAwait(false);
-        return Array.TrueForAll(answers, static answer => answer is not null)
+        var silent = Array.FindIndex(answers, static answer => answer is null);
+        return silent < 0
             ? null
-            : "Every server in the database's regions must be reachable to create a strongly consistent database. Retry shortly.";
+            : $"A server of the database in {peers[silent].Region} cannot be reached. The first use of this consistency needs every server once. Retry shortly.";
     }
+
+    private PeerDescriptor[] PeersOf(IReadOnlyList<string> regions) =>
+        [.. _discovery.GetPeers().Where(peer => DatabaseRegions.AllowsRegion(regions, peer.Region))];
 
     internal async ValueTask<(int Status, StrongPeerAnswer Answer)> OperatorMoveAsync(DatabaseInfo database, string toNode, CancellationToken cancellationToken)
     {

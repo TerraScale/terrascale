@@ -67,12 +67,6 @@ public sealed partial class BackupService
             return new BackupConflict($"Database '{info.DatabaseName}' no longer exists.");
         }
 
-        if (_system is not null
-            && await _system.GetDatabaseByNameAsync(info.ProjectId, info.DatabaseName, cancellationToken) is DatabaseInfo { IsStrong: true })
-        {
-            return new BackupConflict("A strongly consistent database cannot be replaced by a restore. Export the data and import it into a new database.");
-        }
-
         if (!await _snapshotSlot.WaitAsync(0, cancellationToken))
         {
             return new BackupConflict("A backup or restore is already running on this node.");
@@ -84,7 +78,7 @@ public sealed partial class BackupService
             var materialized = await MaterializeBackupToPathAsync(info, rawPath, cancellationToken);
             return materialized switch
             {
-                DecompressedSnapshotInfo raw => await ApplyAsync(info, raw, expectedDatabaseId, cancellationToken),
+                DecompressedSnapshotInfo raw => await ApplyInModeAsync(info, raw, expectedDatabaseId, cancellationToken),
                 BackupCorrupt corrupt => corrupt,
                 BackupTooLarge tooLarge => tooLarge,
                 BackupStorageFailure failure => failure,
@@ -95,6 +89,29 @@ public sealed partial class BackupService
             _snapshotSlot.Release();
             StorageStreams.DeleteQuietly(rawPath);
         }
+    }
+
+    private async ValueTask<BackupRestoreOutcome> ApplyInModeAsync(BackupInfo info, DecompressedSnapshotInfo raw, string? expectedDatabaseId, CancellationToken cancellationToken)
+    {
+        if (_strong is null || _system is null
+            || await _system.GetDatabaseByNameAsync(info.ProjectId, info.DatabaseName, cancellationToken) is not DatabaseInfo { IsStrong: true } database)
+        {
+            return await ApplyAsync(info, raw, expectedDatabaseId, cancellationToken);
+        }
+
+        BackupRestoreOutcome? restored = null;
+        var changed = await _strong.ReplaceContentAsync(database, async token =>
+        {
+            restored = await ApplyAsync(info, raw, expectedDatabaseId, token);
+            return restored is RestoreBackupResponse;
+        });
+        return changed switch
+        {
+            Consistency.StrongChanged when restored is { } done => done,
+            Consistency.StrongChanged => new BackupStorageFailure("The restore gave no result."),
+            Consistency.StrongNotChanged when restored is { } failed and not RestoreBackupResponse => failed,
+            Consistency.StrongNotChanged refused => new BackupConflict(refused.Reason),
+        };
     }
 
     private async ValueTask<BackupRestoreOutcome> ApplyAsync(BackupInfo info, DecompressedSnapshotInfo raw, string? expectedDatabaseId, CancellationToken cancellationToken)

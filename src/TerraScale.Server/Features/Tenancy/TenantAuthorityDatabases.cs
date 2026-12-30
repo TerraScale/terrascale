@@ -124,7 +124,7 @@ public sealed class TenantAuthorityDatabases(
         TenantAuditActor actor,
         CancellationToken cancellationToken)
     {
-        if (consistency is not DatabaseConsistency.Eventual && await strong.WhyNotOfferedAsync(regions, consistency, cancellationToken) is { } reason)
+        if (consistency is not DatabaseConsistency.Eventual && await strong.WhyNotOfferedAsync(regions, cancellationToken) is { } reason)
         {
             return new SystemConflict(reason, StrongAuthority.NotOfferedCode);
         }

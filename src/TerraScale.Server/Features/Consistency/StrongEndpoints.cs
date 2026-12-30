@@ -88,6 +88,34 @@ public sealed class StrongMoveEndpoint(PeerAuth peerAuth, PeerDiscovery discover
             : ValueTask.FromResult(new StrongPeerAnswer(false, "This server does not serve the database."));
 }
 
+public sealed class StrongLookEndpoint(PeerAuth peerAuth, PeerDiscovery discovery, StrongAuthority authority)
+    : StrongPeerEndpoint<StrongChangeRequest>(peerAuth, discovery, "look")
+{
+    private protected override ValueTask<StrongPeerAnswer> AnswerAsync(StrongChangeRequest request, CancellationToken cancellationToken) =>
+        authority.AcceptLookAsync(request, cancellationToken);
+}
+
+public sealed class StrongPauseEndpoint(PeerAuth peerAuth, PeerDiscovery discovery, StrongAuthority authority)
+    : StrongPeerEndpoint<StrongChangeRequest>(peerAuth, discovery, "pause")
+{
+    private protected override ValueTask<StrongPeerAnswer> AnswerAsync(StrongChangeRequest request, CancellationToken cancellationToken) =>
+        authority.AcceptPauseAsync(request, cancellationToken);
+}
+
+public sealed class StrongLevelEndpoint(PeerAuth peerAuth, PeerDiscovery discovery, StrongAuthority authority)
+    : StrongPeerEndpoint<StrongChangeRequest>(peerAuth, discovery, "level")
+{
+    private protected override ValueTask<StrongPeerAnswer> AnswerAsync(StrongChangeRequest request, CancellationToken cancellationToken) =>
+        authority.AcceptLevelAsync(request, cancellationToken);
+}
+
+public sealed class StrongFinishEndpoint(PeerAuth peerAuth, PeerDiscovery discovery, StrongAuthority authority)
+    : StrongPeerEndpoint<StrongChangeRequest>(peerAuth, discovery, "finish")
+{
+    private protected override ValueTask<StrongPeerAnswer> AnswerAsync(StrongChangeRequest request, CancellationToken cancellationToken) =>
+        authority.AcceptFinishAsync(request, cancellationToken);
+}
+
 public sealed class StrongPingEndpoint(PeerAuth peerAuth, PeerDiscovery discovery, StrongAuthority authority) : EndpointWithoutRequest<IResult>
 {
     public override void Configure()
@@ -99,8 +127,8 @@ public sealed class StrongPingEndpoint(PeerAuth peerAuth, PeerDiscovery discover
     }
 
     public override ValueTask<IResult> HandleAsync(CancellationToken cancellationToken) =>
-        ValueTask.FromResult(QueuePeerGate.Check(HttpContext, peerAuth, discovery)
-            ?? Results.Json(new StrongPing(authority.Incarnation, authority.AcceptsRoles), ServerJson.Options));
+        ValueTask.FromResult(QueuePeerGate.Check(HttpContext, peerAuth, discovery, out var node)
+            ?? Results.Json(new StrongPing(authority.Incarnation, authority.AcceptsRoles, authority.CountWaitingFor(node)), ServerJson.Options));
 }
 
 public sealed class StrongKnownEndpoint(PeerAuth peerAuth, PeerDiscovery discovery, StrongAuthority authority) : EndpointWithoutRequest<IResult>

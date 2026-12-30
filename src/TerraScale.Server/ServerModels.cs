@@ -95,6 +95,8 @@ public sealed record ApiKeyListResponse(IReadOnlyList<ApiKeyInfo> Items, string?
 
 public sealed record CreateDatabaseRequest(string Name, IReadOnlyList<string>? Regions = null, string? Consistency = null);
 
+public sealed record UpdateDatabaseRequest(string? Consistency = null);
+
 public sealed record DatabaseInfo(string Id, string ProjectId, string Name, DateTimeOffset CreatedAt)
 {
     [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
@@ -108,6 +110,12 @@ public sealed record DatabaseInfo(string Id, string ProjectId, string Name, Date
 
     [System.Text.Json.Serialization.JsonIgnore]
     public string? Use { get; init; }
+
+    [System.Text.Json.Serialization.JsonIgnore]
+    public long ConsistencyEpoch { get; init; }
+
+    [System.Text.Json.Serialization.JsonIgnore]
+    public bool IsUserPool { get; init; }
 
     [System.Text.Json.Serialization.JsonIgnore]
     public bool IsStrong => Consistency is Features.Consistency.DatabaseConsistency.Strong or Features.Consistency.DatabaseConsistency.Regional;

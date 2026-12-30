@@ -35,7 +35,7 @@ export async function regionalConsistencyPhase(_ctx: Context, step: Step): Promi
   };
   const same = (values: readonly unknown[]): boolean => values.every((value) => value === values[0]);
   try {
-    await step("regional: a database needs two servers in each of its regions, and every region gets an owner of its own", async () => {
+    await step("regional: every region gets an owner of its own", async () => {
       const created = expectJson(await clients[0]!.post("/databases", { name: "shop", regions: ["gru", "sjc"], consistency: "regional" }, { token }), 201, "create shop");
       equal(created["consistency"], "regional", "the mode is reported");
       await settle("items", gru[0]!, "POST", "/collections", { name: "items", mode: "Schema", fields: [{ name: "winner", type: "Text" }] });
@@ -99,7 +99,7 @@ export async function regionalConsistencyPhase(_ctx: Context, step: Step): Promi
       const company = str((await eventually("tenant", sjc[0]!, "POST", `/projects/${tenant.projectId}/tenants`, { type: "company", externalId: "c1", displayName: "C1" }))["id"], "tenant id");
       const main = await eventually("the database of the type", gru[1]!, "POST", `/projects/${tenant.projectId}/tenants/${company}/databases`, spec);
       equal(main["consistency"], "regional", "the type's database has the mode");
-      equal((await call(gru[0]!, "POST", `/projects/${tenant.projectId}/tenants/${company}/databases`, { ...spec, consistency: "eventual" })).status, 409, "the mode of a database is fixed");
+      equal((await call(gru[0]!, "POST", `/projects/${tenant.projectId}/tenants/${company}/databases`, { ...spec, consistency: "eventual" })).status, 409, "asking for a tenant database again does not change its mode");
       equal((await eventually("a default database", gru[0]!, "POST", `/projects/${tenant.projectId}/tenants/${company}/databases`, { name: "notes", regions: ["gru"] }))["consistency"], "eventual", "the default stays");
       equal((await eventually("a normal database", gru[1]!, "POST", "/databases", { name: "catalog", regions: ["gru"], consistency: "regional" }))["consistency"], "regional", "a normal database of a project with tenants");
 
@@ -271,12 +271,13 @@ export async function regionalConsistencyPhase(_ctx: Context, step: Step): Promi
       });
       console.log(`      sjc reads again ${Date.now() - killedAt} ms after its owner was lost, with ${confirmed.length} confirmed writes`);
       for (const id of confirmed) equal((await send(sjc[1]!, "GET", `/collections/slots/documents/${id}`)).status, 200, `confirmed ${id} is still there`);
-      const alone = await send(sjc[1]!, "POST", "/collections/slots/documents", { slot: "alone" });
-      equal(code(alone), "strong_owner_unavailable", "one server left in the region cannot confirm a write");
+      for (let i = 0; i < 10; i++) await settle("one server left in the region confirms writes", sjc[1]!, "PUT", `/collections/slots/documents/alone-${i}`, { slot: `alone-${i}` });
       nodes[victim]!.start();
       await nodes[victim]!.waitReady(startLimitMs);
       await settle("sjc writes again", sjc[0]!, "PATCH", "/collections/items/documents/item-3", { winner: "back" });
       await everywhere("both regions agree at the end", "item-3", (values) => values.every((value) => value === "back"));
+      equal(await cluster.move("shop", "sjc-1"), 200, "the returned server takes over");
+      for (let i = 0; i < 10; i++) equal((await send(sjc[0]!, "GET", `/collections/slots/documents/alone-${i}`)).status, 200, `alone-${i} on the returned server`);
       for (const id of confirmed.slice(-5)) await settle(`gru has ${id}`, gru[1]!, "GET", `/collections/slots/documents/${id}`);
     });
   } catch (error) {

@@ -27,7 +27,7 @@
             }
         </select>
     </FormField>
-    <FormField Label="When two writes conflict" For="@($"{SlideOverId}-consistency")" Hint="You cannot change this later. The second option needs two servers in each region you choose.">
+    <FormField Label="When two writes conflict" For="@($"{SlideOverId}-consistency")" Hint="You can change this later in the settings of the database.">
         <select class="ts-select select" id="@($"{SlideOverId}-consistency")" name="consistency">
             <option value="@DatabaseConsistency.Eventual" selected>Last write wins everywhere (default, fastest)</option>
             <option value="@DatabaseConsistency.Regional">One wins inside a region, last write wins between regions</option>

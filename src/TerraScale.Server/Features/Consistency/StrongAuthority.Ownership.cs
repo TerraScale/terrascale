@@ -52,7 +52,7 @@ public sealed partial class StrongAuthority
 
     private async ValueTask<StrongOwner?> CreateOwnerAsync(StrongDatabase state, CancellationToken cancellationToken)
     {
-        if (_owners is null || !AllowsHere(state) || !AcceptsRoles)
+        if (_owners is null || !AllowsHere(state) || !AcceptsRoles || IsChanging(state.EngineKey))
         {
             return null;
         }
@@ -72,7 +72,12 @@ public sealed partial class StrongAuthority
             }
 
             var first = recovery.Known is null;
-            var next = recovery.Known ?? new StrongOwner(1, _config.Node, _incarnation, null, state.ProjectId, state.DatabaseId, state.Name, Region: state.Region);
+            if (first && await _replication.ReadRestoreEpochViewAsync(state.EngineKey, cancellationToken).ConfigureAwait(false) is not RestoreEpochView { AwaitingAdoption: false })
+            {
+                return null;
+            }
+
+            var next = recovery.Known ?? new StrongOwner(1, _config.Node, _incarnation, null, state.ProjectId, state.DatabaseId, state.Name, Region: state.Region, Epoch: state.Epoch);
             if (first)
             {
                 await state.LogTurn.WaitAsync(cancellationToken).ConfigureAwait(false);
@@ -101,6 +106,11 @@ public sealed partial class StrongAuthority
                 }
             }
 
+            if (await _engine.GetRestoreEpochAsync(state.EngineKey, cancellationToken).ConfigureAwait(false) is not long restoreEpoch)
+            {
+                return null;
+            }
+
             var written = await _owners.SwapAsync(state.Key, next, missing.TombstoneRevision, CancellationToken.None).ConfigureAwait(false);
             if (written.Seen is not { } found)
             {
@@ -111,7 +121,7 @@ public sealed partial class StrongAuthority
             state.Revision = found.Revision;
             if (first && found.Entry == next)
             {
-                Serve(state, 0);
+                Serve(state, restoreEpoch);
             }
 
             return found.Entry;
@@ -164,7 +174,7 @@ public sealed partial class StrongAuthority
 
     internal async ValueTask<bool> TakeOverAsync(StrongDatabase state, StrongTakeOverRequest? release, CancellationToken cancellationToken)
     {
-        if (_owners is null || !AcceptsRoles || !AllowsHere(state) || !await state.Turn.WaitAsync(TurnTimeout, cancellationToken).ConfigureAwait(false))
+        if (_owners is null || !AcceptsRoles || IsChanging(state.EngineKey) || !AllowsHere(state) || !await state.Turn.WaitAsync(TurnTimeout, cancellationToken).ConfigureAwait(false))
         {
             return false;
         }
@@ -419,6 +429,8 @@ public sealed partial class StrongAuthority
         state.Adoption = null;
         Volatile.Write(ref state.AdoptingSince, 0);
         state.LastRebalanceAt = _time.GetTimestamp();
+        state.SeeksSince = _time.GetTimestamp();
+        Volatile.Write(ref state.SeeksCopy, state.Entry?.Backup is null);
         state.Serving = true;
         LogServing(_logger, state.EngineKey, state.Entry?.Term ?? 0, state.Entry?.Backup ?? "none");
     }
@@ -434,6 +446,7 @@ public sealed partial class StrongAuthority
             .Where(accepts)
             .OrderByDescending(peer => string.Equals(peer.Region, _config.Region, StringComparison.OrdinalIgnoreCase))
             .ToArray();
+        var reached = false;
         foreach (var peer in candidates)
         {
             if (!state.Serving)
@@ -446,11 +459,18 @@ public sealed partial class StrongAuthority
                 continue;
             }
 
+            reached = true;
             if (await PrepareBackupAsync(state, peer, cancellationToken).ConfigureAwait(false)
                 && await AdoptBackupAsync(state, peer, cancellationToken).ConfigureAwait(false))
             {
+                Volatile.Write(ref state.SeeksCopy, false);
                 return true;
             }
+        }
+
+        if (!reached)
+        {
+            Volatile.Write(ref state.SeeksCopy, false);
         }
 
         return false;
@@ -598,9 +618,12 @@ public sealed partial class StrongAuthority
             StorageFailure => null,
         };
 
-    private async ValueTask<bool> HandOffAsync(StrongDatabase state, CancellationToken cancellationToken)
+    private ValueTask<bool> HandOffAsync(StrongDatabase state, CancellationToken cancellationToken) =>
+        state.Entry?.Backup is { } backup ? HandOffAsync(state, backup, cancellationToken) : ValueTask.FromResult(false);
+
+    private async ValueTask<bool> HandOffAsync(StrongDatabase state, string backup, CancellationToken cancellationToken)
     {
-        if (state.Entry is not { Backup: { } backup } || _discovery.Find(backup) is not { } peer)
+        if (_discovery.Find(backup) is not { } peer)
         {
             return false;
         }
@@ -651,7 +674,15 @@ public sealed partial class StrongAuthority
             await Parallel.ForEachAsync(
                 _databases.Values.Where(static state => state.Serving),
                 new ParallelOptions { MaxDegreeOfParallelism = 16, CancellationToken = limit.Token },
-                async (state, ct) => await HandOffAsync(state, ct).ConfigureAwait(false)).ConfigureAwait(false);
+                async (state, ct) =>
+                {
+                    if (!state.HasBackup)
+                    {
+                        await RecruitAsync(state, static _ => true, ct).ConfigureAwait(false);
+                    }
+
+                    await HandOffAsync(state, ct).ConfigureAwait(false);
+                }).ConfigureAwait(false);
         }
         catch (OperationCanceledException)
         {
@@ -671,14 +702,18 @@ public sealed partial class StrongAuthority
             return new StrongPeerAnswer(true, Entry: state.Entry);
         }
 
-        if (!string.Equals(state.Entry?.Backup, toNode, StringComparison.Ordinal)
-            && !await RecruitAsync(state, peer => string.Equals(peer.Node, toNode, StringComparison.Ordinal), cancellationToken).ConfigureAwait(false))
+        var isCopy = false;
+        for (var attempt = 0; attempt < 3 && state.Serving; attempt++)
         {
-            return new StrongPeerAnswer(false, $"Server '{toNode}' cannot take a copy of this database now.", Entry: state.Entry);
+            isCopy = string.Equals(state.Entry?.Backup, toNode, StringComparison.Ordinal)
+                || await RecruitAsync(state, peer => string.Equals(peer.Node, toNode, StringComparison.Ordinal), cancellationToken).ConfigureAwait(false);
+            if (isCopy && await HandOffAsync(state, toNode, cancellationToken).ConfigureAwait(false))
+            {
+                return new StrongPeerAnswer(true, Entry: state.Entry);
+            }
         }
 
-        return await HandOffAsync(state, cancellationToken).ConfigureAwait(false)
-            ? new StrongPeerAnswer(true, Entry: state.Entry)
-            : new StrongPeerAnswer(false, "The handover did not finish; the owner is decided again within seconds.", Entry: state.Entry);
+        return new StrongPeerAnswer(
+            false, isCopy ? "The handover did not finish; the owner is decided again within seconds." : $"Server '{toNode}' cannot take a copy of this database now.", Entry: state.Entry);
     }
 }

@@ -1,4 +1,4 @@
-import type { FilterNode, JsonObject, StorageTier } from './types.js';
+import type { DatabaseConsistency, FilterNode, JsonObject, StorageTier } from './types.js';
 import type { TenantDatabaseBinding } from './types-tenancy.js';
 
 export interface DatabaseDetails {
@@ -15,6 +15,7 @@ export interface DatabaseDetails {
   readonly maxHlc: number;
   readonly restoreEpoch: number;
   readonly regions?: readonly string[];
+  readonly consistency?: DatabaseConsistency;
 }
 
 export interface HydrateDatabaseResponse {

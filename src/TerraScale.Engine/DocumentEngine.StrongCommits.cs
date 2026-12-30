@@ -32,8 +32,6 @@ public sealed partial class DocumentEngine
     public const string StrongUndecidedDetail =
         "The strongly consistent database could not confirm this write in time. It may or may not be saved: read the data before you send it again.";
 
-    private const string StrongFastPathDetail = "A strongly consistent database cannot commit on the synchronous write path.";
-
     private IStrongCommits? _strongCommits;
 
     public void UseStrongCommits(IStrongCommits strongCommits)

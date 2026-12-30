@@ -44,6 +44,7 @@ public sealed partial class BackupService : IDisposable, IServerInitializer
     private readonly ILogger<BackupService> _logger;
     private readonly TieredStorageService? _tiering;
     private readonly SystemStore? _system;
+    private readonly Consistency.StrongAuthority? _strong;
     private readonly CleanupTracker _cleanup = new();
     private readonly Lock _subscriptionLock = new();
     private IDisposable? _subscription;
@@ -59,7 +60,8 @@ public sealed partial class BackupService : IDisposable, IServerInitializer
         TimeProvider timeProvider,
         ILogger<BackupService> logger,
         TieredStorageService? tiering = null,
-        SystemStore? system = null)
+        SystemStore? system = null,
+        Consistency.StrongAuthority? strong = null)
     {
         _config = config;
         _store = store;
@@ -71,6 +73,7 @@ public sealed partial class BackupService : IDisposable, IServerInitializer
         _logger = logger;
         _tiering = tiering;
         _system = system;
+        _strong = strong;
         _restoreApplier = DefaultApplyAsync;
     }
 

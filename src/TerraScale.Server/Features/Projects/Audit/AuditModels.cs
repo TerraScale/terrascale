@@ -89,6 +89,7 @@ public static class AuditActions
     public const string AppPinSet = "app_pin.set";
     public const string AppPinDeleted = "app_pin.deleted";
     public const string DatabaseCreated = "database.created";
+    public const string DatabaseUpdated = "database.updated";
     public const string DatabaseDeleted = "database.deleted";
     public const string DatabaseEvicted = "database.evicted";
     public const string DatabaseHydrated = "database.hydrated";

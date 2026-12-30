@@ -123,6 +123,19 @@ public sealed class DatabasesDeleteEndpoint(DashboardTabScopes scopes, Databases
         DatabasesViewModel.DeleteAsync(scope.Client, projectId, form[DatabasesRoutes.DatabaseField], form[DashboardConfirm.NameField], cancellationToken);
 }
 
+public sealed class DatabasesConsistencyEndpoint(DashboardTabScopes scopes, DatabasesViewModel viewModel) : DatabaseActionEndpoint(scopes, viewModel)
+{
+    protected override string ActionPath => "consistency";
+
+    protected override ValueTask<DatabaseCommandOutcome> RunAsync(
+        DashboardTabScope scope,
+        string projectId,
+        DashboardForm form,
+        WorkspaceView view,
+        CancellationToken cancellationToken) =>
+        DatabasesViewModel.ChangeConsistencyAsync(scope.Client, projectId, form[DatabasesRoutes.DatabaseField], form["consistency"], cancellationToken);
+}
+
 public sealed class DatabasesEvictEndpoint(DashboardTabScopes scopes, DatabasesViewModel viewModel) : DatabaseActionEndpoint(scopes, viewModel)
 {
     protected override string ActionPath => "evict";

@@ -256,6 +256,8 @@ public sealed record CreateDatabaseRequest(string Name)
     public string? Consistency { get; init; }
 }
 
+public sealed record UpdateDatabaseRequest(string Consistency);
+
 public sealed record DatabaseInfo(string Id, string ProjectId, string Name, DateTimeOffset CreatedAt)
 {
     [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]

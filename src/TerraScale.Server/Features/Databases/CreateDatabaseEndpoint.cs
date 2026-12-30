@@ -141,7 +141,7 @@ public sealed class CreateDatabaseEndpoint(
         string consistency,
         CancellationToken cancellationToken)
     {
-        if (consistency is not DatabaseConsistency.Eventual && await strong.WhyNotOfferedAsync(regions, consistency, cancellationToken) is { } reason)
+        if (consistency is not DatabaseConsistency.Eventual && await strong.WhyNotOfferedAsync(regions, cancellationToken) is { } reason)
         {
             return RequestAuth.ErrorResult(StatusCodes.Status409Conflict, StrongAuthority.NotOfferedCode, reason);
         }

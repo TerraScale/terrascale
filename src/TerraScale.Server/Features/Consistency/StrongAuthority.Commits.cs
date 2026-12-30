@@ -17,7 +17,7 @@ public sealed partial class StrongAuthority
             return new StrongCommitGranted(null);
         }
 
-        if (!_byEngineKey.TryGetValue(databaseKey, out var state) || !state.Serving || state.BackupSuspect || state.Entry?.Backup is null)
+        if (!_byEngineKey.TryGetValue(databaseKey, out var state) || !state.Serving || IsChanging(databaseKey))
         {
             return new StrongCommitRefused();
         }
@@ -64,17 +64,27 @@ public sealed partial class StrongAuthority
 
     private async ValueTask<StrongCommitVerdict> ReplicateInTurnAsync(StrongDatabase state, IReadOnlyList<OpLogEntry> entries, long previousSeq)
     {
-        if (!state.Serving || state.BackupSuspect || state.Entry is not { Backup: { } backup } entry || _discovery.Find(backup) is not { } peer)
+        if (!state.Serving || IsChanging(state.EngineKey) || !await HasCopyOrStandsAloneAsync(state).ConfigureAwait(false) || state.Entry is not { } entry)
         {
             return new StrongCommitRefused();
         }
 
         var record = new StrongRecord(entry.Term, state.Index + 1, ++state.Attempt, _config.Node, state.RestoreEpoch, entries, previousSeq == state.LastOwnSeq ? 0 : previousSeq);
         state.PendingOwnSeq = entries[^1].Seq;
+        if (entry.Backup is not { } backup || _discovery.Find(backup) is not { } peer)
+        {
+            return await StageAsync(state, record).ConfigureAwait(false) ? GrantAlone(state, record.Index) : GiveUp(state);
+        }
+
         var sentAt = _time.GetTimestamp();
         var staging = Task.Run(() => StageAsync(state, record));
         var outcome = await _peers.AppendAsync(peer, new StrongAppendRequest(state.Key, record), _stop.Token).ConfigureAwait(false);
         var staged = await staging.ConfigureAwait(false);
+        if (staged && NeedsToStandAlone(outcome) && await StandAloneAsync(state).ConfigureAwait(false))
+        {
+            return GrantAlone(state, record.Index);
+        }
+
         return outcome switch
         {
             StrongAppendAccepted when staged => Grant(state, record.Index, sentAt),
@@ -104,6 +114,12 @@ public sealed partial class StrongAuthority
         state.Leased = true;
         state.Index = index;
         state.BehindSince = 0;
+        return new StrongCommitGranted(state);
+    }
+
+    private static StrongCommitVerdict GrantAlone(StrongDatabase state, long index)
+    {
+        state.Index = index;
         return new StrongCommitGranted(state);
     }
 
@@ -207,7 +223,7 @@ public sealed partial class StrongAuthority
     private async ValueTask<bool> CanReadAsync(StrongDatabase state, CancellationToken cancellationToken)
     {
         var askedAt = _time.GetTimestamp();
-        if (!state.Serving)
+        if (!state.Serving || IsChanging(state.EngineKey))
         {
             return false;
         }
@@ -217,7 +233,7 @@ public sealed partial class StrongAuthority
             return false;
         }
 
-        if (HasLease(state) || state.Entry is { Backup: null, Former: null })
+        if (HasLease(state) || IsAlone(state.Entry))
         {
             return state.Serving;
         }

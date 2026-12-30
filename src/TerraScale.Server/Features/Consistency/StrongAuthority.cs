@@ -40,7 +40,7 @@ public sealed partial class StrongAuthority : IStrongCommits, IServerInitializer
     private readonly ConcurrentDictionary<string, StrongDatabase> _databases = new(StringComparer.Ordinal);
     private readonly ConcurrentDictionary<string, StrongDatabase> _byEngineKey = new(StringComparer.Ordinal);
     private readonly ConcurrentDictionary<string, StrongDatabase> _local = new(StringComparer.Ordinal);
-    private readonly ConcurrentDictionary<string, bool> _modes = new(StringComparer.Ordinal);
+    private readonly ConcurrentDictionary<string, KnownMode> _modes = new(StringComparer.Ordinal);
     private readonly CancellationTokenSource _stop = new();
     private readonly IDisposable _deleted;
     private readonly CancellationTokenRegistration _stopping;
@@ -73,6 +73,7 @@ public sealed partial class StrongAuthority : IStrongCommits, IServerInitializer
         _pins = pins;
         _logger = logger;
         _time = time;
+        _startedAt = time.GetTimestamp();
         _peers = new StrongPeerClient(replicationConfig, time);
         _owners = nats is null
             ? null
@@ -110,7 +111,7 @@ public sealed partial class StrongAuthority : IStrongCommits, IServerInitializer
                 }
 
                 var key = Path.GetFileNameWithoutExtension(path);
-                var state = new StrongDatabase(key, SystemStore.ResolveEngineKey(entry.ProjectId, entry.DatabaseName), entry.ProjectId, entry.DatabaseId, entry.DatabaseName, entry.Region, entry.Region is null, _time.GetTimestamp())
+                var state = new StrongDatabase(key, SystemStore.ResolveEngineKey(entry.ProjectId, entry.DatabaseName), entry.ProjectId, entry.DatabaseId, entry.DatabaseName, entry.Region, entry.Epoch, entry.Region is null, _time.GetTimestamp())
                 {
                     Log = log,
                     Entry = entry,
@@ -124,7 +125,7 @@ public sealed partial class StrongAuthority : IStrongCommits, IServerInitializer
                 _databases[key] = state;
                 _byEngineKey[state.EngineKey] = state;
                 _local[KeyOf(entry.ProjectId, entry.DatabaseId, null)] = state;
-                _modes[state.EngineKey] = true;
+                _modes[state.EngineKey] = new KnownMode(true, entry.Epoch, entry.DatabaseId);
                 _pins.Hold(state.EngineKey);
                 if (!clean && _engine.DatabaseExists(state.EngineKey))
                 {
@@ -140,6 +141,7 @@ public sealed partial class StrongAuthority : IStrongCommits, IServerInitializer
                 }
             }
 
+            LoadChanges();
             return new StartupReady();
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or InvalidDataException)
@@ -186,7 +188,7 @@ public sealed partial class StrongAuthority : IStrongCommits, IServerInitializer
 
         try
         {
-            foreach (var engineKey in _modes.Where(static mode => mode.Value).Select(static mode => mode.Key).Union(_databases.Values.Select(static state => state.EngineKey)))
+            foreach (var engineKey in _modes.Where(static mode => mode.Value.IsStrong).Select(static mode => mode.Key).Union(_databases.Values.Select(static state => state.EngineKey)))
             {
                 _engine.FlushDatabaseToDisk(engineKey);
             }
@@ -211,20 +213,26 @@ public sealed partial class StrongAuthority : IStrongCommits, IServerInitializer
         _stop.Cancel();
         _stop.Dispose();
         _peers.Dispose();
-        _unwantedRecruits.Dispose();
+        _recruits.Dispose();
         foreach (var state in _databases.Values)
         {
             state.Dispose();
         }
     }
 
-    public bool IsKnownEventual(string databaseKey) => _modes.TryGetValue(databaseKey, out var strong) && !strong;
+    public bool IsKnownEventual(string databaseKey) =>
+        _modes.TryGetValue(databaseKey, out var known) && !known.IsStrong && !IsChanging(databaseKey);
 
     public async ValueTask<bool?> IsStrongAsync(string databaseKey, CancellationToken cancellationToken)
     {
+        if (IsChanging(databaseKey))
+        {
+            return true;
+        }
+
         if (_modes.TryGetValue(databaseKey, out var known))
         {
-            return known;
+            return known.IsStrong;
         }
 
         if (SplitEngineKey(databaseKey) is not { } split)
@@ -244,16 +252,30 @@ public sealed partial class StrongAuthority : IStrongCommits, IServerInitializer
     internal bool Note(DatabaseInfo database)
     {
         var engineKey = SystemStore.ResolveEngineKey(database.ProjectId, database.Name);
-        if (!_modes.TryGetValue(engineKey, out var known) || known != database.IsStrong)
+        if (_modes.TryGetValue(engineKey, out var known) && string.Equals(known.DatabaseId, database.Id, StringComparison.Ordinal))
         {
-            _modes[engineKey] = database.IsStrong;
+            if (known.Epoch > database.ConsistencyEpoch || (known.Epoch == database.ConsistencyEpoch && known.IsStrong == database.IsStrong))
+            {
+                return known.IsStrong;
+            }
         }
 
+        _modes[engineKey] = new KnownMode(database.IsStrong, database.ConsistencyEpoch, database.Id);
         return database.IsStrong;
     }
 
-    internal static string KeyOf(string projectId, string databaseId, string? region) =>
-        Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(region is null ? $"{projectId}:{databaseId}" : $"{projectId}:{databaseId}:{region}")));
+    private bool IsOutdated(DatabaseInfo database) =>
+        _modes.TryGetValue(SystemStore.ResolveEngineKey(database.ProjectId, database.Name), out var known)
+        && known.Epoch > database.ConsistencyEpoch
+        && string.Equals(known.DatabaseId, database.Id, StringComparison.Ordinal);
+
+    private readonly record struct KnownMode(bool IsStrong, long Epoch, string DatabaseId);
+
+    internal static string KeyOf(string projectId, string databaseId, string? region, long epoch = 0)
+    {
+        var name = region is null ? $"{projectId}:{databaseId}" : $"{projectId}:{databaseId}:{region}";
+        return Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(epoch == 0 ? name : string.Create(System.Globalization.CultureInfo.InvariantCulture, $"{name}#{epoch}"))));
+    }
 
     internal static string HomeRegion(DatabaseInfo database) =>
         database.Regions.Count == 0 ? string.Empty : database.Regions.Min(StringComparer.Ordinal)!.ToLowerInvariant();
@@ -269,7 +291,7 @@ public sealed partial class StrongAuthority : IStrongCommits, IServerInitializer
 
     private StrongDatabase StateFor(DatabaseInfo database, string? region)
     {
-        var key = KeyOf(database.ProjectId, database.Id, region);
+        var key = KeyOf(database.ProjectId, database.Id, region, database.ConsistencyEpoch);
         IReadOnlyList<string> regions = region is null ? database.Regions : [region];
         if (_databases.TryGetValue(key, out var known))
         {
@@ -280,10 +302,10 @@ public sealed partial class StrongAuthority : IStrongCommits, IServerInitializer
 
         var state = _databases.GetOrAdd(key, static (k, arg) => new StrongDatabase(
             k, SystemStore.ResolveEngineKey(arg.Database.ProjectId, arg.Database.Name), arg.Database.ProjectId, arg.Database.Id, arg.Database.Name,
-            arg.Region, IsHome(arg.Database, arg.Region), arg.Now),
+            arg.Region, arg.Database.ConsistencyEpoch, IsHome(arg.Database, arg.Region), arg.Now),
             (Database: database, Region: region, Now: _time.GetTimestamp()));
         state.Regions = regions;
-        if (string.Equals(region, ScopeOf(database), StringComparison.Ordinal))
+        if (string.Equals(region, ScopeOf(database), StringComparison.Ordinal) && !IsOutdated(database))
         {
             _byEngineKey[state.EngineKey] = state;
             _local[KeyOf(database.ProjectId, database.Id, null)] = state;

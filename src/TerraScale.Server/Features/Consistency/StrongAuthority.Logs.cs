@@ -25,9 +25,9 @@ public sealed partial class StrongAuthority
         {
             await NoteEveryDatabaseAsync(cancellationToken).ConfigureAwait(false);
             var logs = new List<StrongLogLife>();
-            foreach (var (engineKey, isStrong) in _modes)
+            foreach (var (engineKey, mode) in _modes)
             {
-                if (isStrong && _engine.DatabaseExists(engineKey) && await _engine.ReadLogLifeAsync(engineKey, cancellationToken: cancellationToken).ConfigureAwait(false) is long life)
+                if (mode.IsStrong && _engine.DatabaseExists(engineKey) && await _engine.ReadLogLifeAsync(engineKey, cancellationToken: cancellationToken).ConfigureAwait(false) is long life)
                 {
                     logs.Add(new StrongLogLife(engineKey, life));
                 }

@@ -40,7 +40,7 @@
 
 <DocsHeadingAnchor Level="2" Id="create-a-pool" Text="Create a pool" />
 <CodeSnippet Title="Create or change a pool" Language="bash" Code="@UserPoolsSnippets.Create" Id="user-pools-create" />
-<p>Send only what you want to change. Add <code>?regions=gru,fra</code> when you create a pool to choose its regions; they cannot change later. A pool needs at least two servers in its regions. With two regions, sign-ups and sign-ins go on while one server restarts.</p>
+<p>Send only what you want to change. Add <code>?regions=gru,fra</code> when you create a pool to choose its regions; they cannot change later. Sign-ups and sign-ins go on while one server restarts, as long as another server of the pool is online.</p>
 <p>Give your web server a key with only <code>auth:sign-in</code>. It can sign people in, but it cannot list or export users. Keep <code>auth:users:write</code> and <code>auth:pools:manage</code> for your admin tools. Never put a project key in a browser or an app.</p>
 
 <DocsHeadingAnchor Level="2" Id="sign-in" Text="Sign in" />

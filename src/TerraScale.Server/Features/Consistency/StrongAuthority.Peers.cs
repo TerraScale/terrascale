@@ -228,7 +228,7 @@ public sealed partial class StrongAuthority
             return new StrongPeerAnswer(false, StrongReasons.NotSynced);
         }
 
-        if (!await HasNothingOpenAsync(state, request, cancellationToken).ConfigureAwait(false))
+        if (!await HasNothingOpenAsync(state.EngineKey, state.Region, request.RestoreEpoch, cancellationToken).ConfigureAwait(false))
         {
             LogTakeOverFailed(_logger, state.EngineKey, "operations of this group still wait here, so this server cannot be the second copy yet");
             return new StrongPeerAnswer(false, StrongReasons.NotSynced);
@@ -258,12 +258,12 @@ public sealed partial class StrongAuthority
         }
     }
 
-    private async ValueTask<bool> HasNothingOpenAsync(StrongDatabase state, StrongSyncRequest request, CancellationToken cancellationToken)
+    private async ValueTask<bool> HasNothingOpenAsync(string engineKey, string? region, long restoreEpoch, CancellationToken cancellationToken)
     {
-        string[] elsewhere = state.Region is null
+        string[] elsewhere = region is null
             ? []
-            : [.. _discovery.GetPeers().Where(peer => !DatabaseRegions.AllowsRegion([state.Region], peer.Region)).Select(static peer => peer.Node)];
-        if (await _engine.ReadOpenOperationsAsync(state.EngineKey, elsewhere, cancellationToken).ConfigureAwait(false) is not { } open)
+            : [.. _discovery.GetPeers().Where(peer => !DatabaseRegions.AllowsRegion([region], peer.Region)).Select(static peer => peer.Node)];
+        if (await _engine.ReadOpenOperationsAsync(engineKey, elsewhere, cancellationToken).ConfigureAwait(false) is not { } open)
         {
             return false;
         }
@@ -275,10 +275,10 @@ public sealed partial class StrongAuthority
 
         foreach (var operation in open)
         {
-            await _engine.ApplyWithoutDroppedFieldsAsync(state.EngineKey, [operation], request.RestoreEpoch, null, oneOrder: state.Region is null, cancellationToken).ConfigureAwait(false);
+            await _engine.ApplyWithoutDroppedFieldsAsync(engineKey, [operation], restoreEpoch, null, oneOrder: region is null, cancellationToken).ConfigureAwait(false);
         }
 
-        return await _engine.ReadOpenOperationsAsync(state.EngineKey, elsewhere, cancellationToken).ConfigureAwait(false) is { Count: 0 };
+        return await _engine.ReadOpenOperationsAsync(engineKey, elsewhere, cancellationToken).ConfigureAwait(false) is { Count: 0 };
     }
 
     private async ValueTask<StrongPeerAnswer> JoinAsync(StrongDatabase state, StrongSyncRequest request, CancellationToken cancellationToken)
@@ -330,7 +330,7 @@ public sealed partial class StrongAuthority
     {
         var found = await _systemStore.GetDatabaseByNameAsync(entry.ProjectId, entry.DatabaseName, cancellationToken).ConfigureAwait(false);
         return found is DatabaseInfo { IsStrong: true } database && string.Equals(database.Id, entry.DatabaseId, StringComparison.Ordinal) && Note(database)
-            && string.Equals(entry.Region, ScopeOf(database), StringComparison.OrdinalIgnoreCase)
+            && entry.Epoch == database.ConsistencyEpoch && string.Equals(entry.Region, ScopeOf(database), StringComparison.OrdinalIgnoreCase)
             ? StateFor(database)
             : null;
     }

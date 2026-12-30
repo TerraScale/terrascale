@@ -190,6 +190,27 @@ public sealed partial class DatabasesViewModel(TimeProvider timeProvider, Dashbo
         };
     }
 
+    public static async ValueTask<DatabaseCommandOutcome> ChangeConsistencyAsync(
+        TerraScaleClient sdk,
+        string projectId,
+        string database,
+        string consistency,
+        CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(sdk);
+        ArgumentNullException.ThrowIfNull(database);
+        if (database.Length == 0 || consistency is not (DatabaseConsistency.Eventual or DatabaseConsistency.Regional or DatabaseConsistency.Strong))
+        {
+            return new DatabaseValidationFailed("Choose what happens when two writes conflict.");
+        }
+
+        return await sdk.Projects.SetDatabaseConsistencyAsync(projectId, database, consistency, cancellationToken) switch
+        {
+            DatabaseInfo => new DatabaseMutated(database, "Setting saved", $"{database} uses the new setting on every server."),
+            ApiFailure failure => new DatabaseApiFailed(database, failure),
+        };
+    }
+
     public static async ValueTask<DatabaseCommandOutcome> EvictAsync(
         TerraScaleClient sdk,
         string projectId,
@@ -324,6 +345,7 @@ public sealed partial class DatabasesViewModel(TimeProvider timeProvider, Dashbo
         CancellationToken cancellationToken)
     {
         var db = sdk.Database(projectId, database);
+        var infoTask = sdk.Projects.GetDatabaseAsync(projectId, database, cancellationToken);
         var backupsTask = db.GetBackupListAsync(cancellationToken);
         var analyticsTask = sdk.Analytics.GetAnalyticsAsync(projectId, new AnalyticsRange(range), database, cancellationToken);
         var channelsTask = options.ChannelsEnabled ? ChannelsAsync(db, cancellationToken) : Task.FromResult(ChannelOverview.Cold);
@@ -364,6 +386,8 @@ public sealed partial class DatabasesViewModel(TimeProvider timeProvider, Dashbo
             Analytics = analytics,
             AnalyticsError = analyticsError,
             Channels = await channelsTask,
+            Consistency = await infoTask is DatabaseDetails info ? info.Consistency : null,
+            IsTenant = await infoTask is DatabaseDetails { Tenant: not null },
         };
     }
 

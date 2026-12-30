@@ -214,7 +214,7 @@ public sealed partial class DocumentEngine
         if (NeedsStrongPath(databaseKey))
         {
             SqliteRaw.RollbackQuietlyRaw(db, state);
-            return new SqliteStorageFailure(StrongFastPathDetail);
+            return new SqliteBusy(StrongUnavailableDetail);
         }
 
         List<OpLogEntry>? entries = null;
@@ -273,7 +273,7 @@ public sealed partial class DocumentEngine
         if (NeedsStrongPath(databaseKey))
         {
             SqliteRaw.RollbackQuietlyRaw(db, state);
-            return new SqliteStorageFailure(StrongFastPathDetail);
+            return new SqliteBusy(StrongUnavailableDetail);
         }
 
         List<OpLogEntry>? entries = null;

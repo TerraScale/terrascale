@@ -51,25 +51,33 @@
 <p>TerraScale does not tell you when a write has reached a second server. For records you must not lose, such as payments, keep the source, for example your payment provider's records, and write it again with the same id after a failure (<a href="#pattern-1">pattern 1</a>).</p>
 
 <DocsHeadingAnchor Level="2" Id="strong" Text="Strong consistency for a database" />
-<p>Choose how a database settles conflicting writes when you create it. You cannot change it later.</p>
+<p>Choose how a database settles conflicting writes when you create it, and <a href="#change-mode">change it whenever you want</a>.</p>
 <ApiParameterTable Caption="Consistency options of a database" Headers="@ModeHeaders">
-    <tr><td><code>eventual</code> (default)</td><td>Last write wins.</td><td>Last write wins.</td><td>Any number of servers. Fastest.</td></tr>
-    <tr><td><code>regional</code></td><td>Exactly one conflicting write succeeds.</td><td>Last write wins.</td><td>Two servers in each of its regions. Writes never wait for another region.</td></tr>
-    <tr><td><code>strong</code></td><td>Exactly one conflicting write succeeds.</td><td>Exactly one conflicting write succeeds.</td><td>Two servers in all of its regions together. Requests from other regions travel to the owner.</td></tr>
+    <tr><td><code>eventual</code> (default)</td><td>Last write wins.</td><td>Last write wins.</td><td>Fastest.</td></tr>
+    <tr><td><code>regional</code></td><td>Exactly one conflicting write succeeds.</td><td>Last write wins.</td><td>Writes never wait for another region.</td></tr>
+    <tr><td><code>strong</code></td><td>Exactly one conflicting write succeeds.</td><td>Exactly one conflicting write succeeds.</td><td>Requests from other regions travel to the owner.</td></tr>
 </ApiParameterTable>
 <p>Use <code>strong</code> for stock, balances, bookings and document numbers that several regions change. Use <code>regional</code> when each record is changed in one region only, such as the stock of one store.</p>
 <CodeSnippet Language="Bash" Title="Create a strongly consistent database" Code="@CreateStrong" Id="consistency-code-create-strong" />
+<DocsHeadingAnchor Level="3" Id="change-mode" Text="Change it later" />
+<p>Send the new option. The answer arrives when every server uses it.</p>
+<CodeSnippet Language="Bash" Title="Change the option of a database" Code="@ChangeMode" Id="consistency-code-change-mode" />
+<ul>
+    <li><strong>No data is moved or lost.</strong> New writes wait while the servers catch up with each other, usually for less than a second, and then go on with the new option.</li>
+    <li><strong>All servers of the database must be online.</strong> If one is not, the change answers <code>409 strong_consistency_unavailable</code> and nothing changes. Try again when it is back.</li>
+    <li><strong>In the console,</strong> open the settings of the database.</li>
+</ul>
 <DocsHeadingAnchor Level="3" Id="strong-guarantees" Text="What it guarantees" />
 <ul>
     <li><strong>One server decides every write.</strong> Each strong database has one owning server at a time. Every other server and region forwards requests to it. Of two conflicting requests, exactly one succeeds and the other gets <code>412</code> or <code>409</code>. This covers <code>If-Match</code>, <code>expectedUpdatedAt</code>, unique fields, creates with your own id, and transactions.</li>
-    <li><strong>A success answer survives the loss of any one server.</strong> The owner answers only after a second server has the write on its disk.</li>
+    <li><strong>A success answer survives the loss of any one server</strong> while two servers are online and caught up: the owner answers only after a second one has the write on its disk. With one server left, <a href="#strong-limits">writes go on there</a>.</li>
     <li><strong>An old owner cannot save anything.</strong> After another server takes over, the old one can no longer confirm a write.</li>
     <li><strong>Reads see every write confirmed before them,</strong> on every server and region, without a bookmark. They are never cached at the edge.</li>
     <li><strong>Queue messages belong to the transaction.</strong> <code>Enqueue</code> and <code>Ack</code> operations are saved together with the documents, or not at all.</li>
-    <li><strong>It never falls back to last write wins.</strong> If no owner or no second server can be reached, the request fails.</li>
+    <li><strong>It never falls back to last write wins.</strong> If the owner cannot be reached, the request fails.</li>
 </ul>
 <DocsHeadingAnchor Level="3" Id="regional" Text="How regional differs" />
-<p>With <code>regional</code>, everything above holds inside each region: each region has its own owner and its own second server, and a region keeps working when another one fails. Between regions the rules of the default mode apply:</p>
+<p>With <code>regional</code>, everything above holds inside each region: each region has its own owner and, with two or more servers, its own second copy, and a region keeps working when another one fails. Between regions the rules of the default mode apply:</p>
 <ul>
     <li>Two regions can both accept a write to the same version, the same unique value or the same id. The later write then wins on every copy, and a losing document with a unique value is removed.</li>
     <li>A write made in another region appears after the usual delay between regions. If a server fails, it can disappear for a moment until it arrives again.</li>
@@ -80,7 +88,7 @@
 <ApiParameterTable Caption="Errors of strongly consistent databases" Headers="@StrongErrorHeaders">
     <tr><td><code>503 strong_owner_unavailable</code></td><td>Nothing was written.</td><td>Retry after <code>Retry-After</code>. The SDKs do this for you, also for creates.</td></tr>
     <tr><td><code>503 strong_outcome_unknown</code></td><td>The write may or may not be saved.</td><td>Read the data first. Use your own ids, so that a repeated create answers <code>409</code> instead of making a second document.</td></tr>
-    <tr><td><code>409 strong_consistency_unavailable</code></td><td>The database was not created.</td><td>Choose regions with enough servers for the option.</td></tr>
+    <tr><td><code>409 strong_consistency_unavailable</code></td><td>The database was not created or changed, because one of its servers is offline.</td><td>Try again when it is back.</td></tr>
 </ApiParameterTable>
 <p>A lost connection or a client timeout also leaves the result unknown. Queue requests can answer <code>503 queue_owner_unavailable</code> as well; the message may then be stored.</p>
 <DocsHeadingAnchor Level="3" Id="strong-cost" Text="What it costs" />
@@ -91,12 +99,14 @@
 </ul>
 <DocsHeadingAnchor Level="3" Id="strong-limits" Text="Limits and failures" />
 <ul>
-    <li><strong>It needs two running servers in the database's regions,</strong> or in each region with <code>regional</code>. With one left, reads continue and writes answer <code>503</code> until a second one is back. A region with two servers pauses writes while one of them restarts, for example during an update. In a test with 1,000 <code>regional</code> databases on two small servers, databases in use took writes again after about 35 seconds. Retry for longer than that, or keep the work in a queue on the device. A third server in the region, or a <code>strong</code> database in two regions, avoids most of the pause.</li>
+    <li><strong>Writes go on when only one server is online.</strong> When it comes back, the other server first copies everything it missed, and only then takes part again. The first write after a server is lost can take a few seconds; retry <code>503</code> answers.</li>
+    <li><strong>A write saved while one server is alone has one copy</strong> until the other one has caught up. If the lone server stops before that, the database waits for it instead of continuing with old data. If its disk is lost, restore a backup.</li>
     <li><strong>If the owner fails,</strong> another server takes over after about 5 seconds. A planned move takes less than a second.</li>
-    <li><strong>If the owner and the second server are both lost for good,</strong> their last writes can be lost. The database then stays closed instead of continuing with old data.</li>
+    <li><strong>If every server with the newest data is lost for good,</strong> the last writes are lost. The database stays closed until you restore a backup.</li>
     <li>Live queries and event streams follow the server they are connected to. Read the document again before you decide something from an event.</li>
-    <li>A strong or regional database cannot be replaced by a backup restore, and functions and hosted apps cannot use it yet.</li>
-    <li><strong>Tenant databases can be <code>regional</code>, not <code>strong</code>.</strong> Set <code>consistency</code> to <code>regional</code> in the database spec, in the tenant type or when you ensure the database, and name regions that have two servers. Like for every database, the mode is fixed at creation: asking for the same database with another mode answers <code>409</code>.</li>
+    <li><strong>Backups work the same with every option.</strong> During a restore, writes wait or answer <code>503</code> until the restored data is on the servers.</li>
+    <li>Functions and hosted apps cannot use a strong or regional database yet. Before you change a database that one of them uses, move that work to the HTTP API or an SDK.</li>
+    <li><strong>Tenant databases can be <code>regional</code>, not <code>strong</code>.</strong> Set <code>consistency</code> in the database spec, in the tenant type or when you ensure the database. Asking for an existing database with another option answers <code>409</code>; change it as shown <a href="#change-mode">above</a>.</li>
 </ul>
 
 <DocsHeadingAnchor Level="2" Id="your-data" Text="What this means for your data" />
@@ -155,7 +165,7 @@
 </ul>
 
 @code {
-    private static readonly string[] ModeHeaders = ["Option", "Inside a region", "Between regions", "Needs"];
+    private static readonly string[] ModeHeaders = ["Option", "Inside a region", "Between regions", "Speed"];
 
     private static readonly string[] StrongErrorHeaders = ["Answer", "Meaning", "What to do"];
 
@@ -165,6 +175,14 @@
           -H "Authorization: Bearer $TERRASCALE_API_KEY" \
           -H "Content-Type: application/json" \
           -d '{"name": "ledger", "regions": ["gru", "sjc"], "consistency": "strong"}'
+        """;
+
+    private const string ChangeMode =
+        """
+        curl -X PATCH https://terrascale.tech/databases/ledger \
+          -H "Authorization: Bearer $TERRASCALE_API_KEY" \
+          -H "Content-Type: application/json" \
+          -d '{"consistency": "regional"}'
         """;
 
     private static readonly string[] GuaranteeHeaders = ["Check", "Catches", "Misses"];

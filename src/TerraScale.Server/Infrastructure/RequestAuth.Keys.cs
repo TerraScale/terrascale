@@ -9,6 +9,7 @@ public sealed partial class RequestAuth
     private static readonly FrozenSet<string> TenantTokenBlockedRoutes = new[]
     {
         "DELETE " + DatabaseRoute,
+        "PATCH " + DatabaseRoute,
         "POST " + DatabaseRoute + "/evict",
         "POST " + DatabaseRoute + "/hydrate",
     }.ToFrozenSet(StringComparer.Ordinal);

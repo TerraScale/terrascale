@@ -3,7 +3,7 @@ import { pathOf, unwrapItems, type RequestOptions, type Transport } from './http
 import { pageQuery, unwrapPage, type PageOptions } from './pagination.js';
 import { createDatabaseBody, type CreateDatabaseOptions } from './projects.js';
 import type { SdkResult } from './result.js';
-import type { DatabaseInfo, DeletedResponse } from './types.js';
+import type { DatabaseConsistency, DatabaseInfo, DeletedResponse } from './types.js';
 import type { Page } from './types-account.js';
 import type { DatabaseDetails } from './types-data.js';
 
@@ -37,6 +37,10 @@ export class DatabasesClient {
 
   get(name: string, options?: RequestOptions): Promise<SdkResult<DatabaseDetails>> {
     return this.#transport.json<DatabaseDetails>({ method: 'GET', path: pathOf('databases', name), options });
+  }
+
+  setConsistency(name: string, consistency: DatabaseConsistency, options?: RequestOptions): Promise<SdkResult<DatabaseInfo>> {
+    return this.#transport.json<DatabaseInfo>({ method: 'PATCH', idempotent: true, path: pathOf('databases', name), json: { consistency }, options });
   }
 
   delete(name: string, options?: RequestOptions): Promise<SdkResult<DeletedResponse>> {

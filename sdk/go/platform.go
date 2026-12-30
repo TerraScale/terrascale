@@ -107,6 +107,14 @@ func (d *DatabasesClient) Create(ctx context.Context, name string, opts ...Creat
 	return fetchJSON[DatabaseInfo](ctx, d.t, &call{method: http.MethodPost, path: "/databases", json: createDatabaseBody(name, opts)})
 }
 
+func (d *DatabasesClient) SetConsistency(ctx context.Context, name string, consistency DatabaseConsistency) (*DatabaseInfo, error) {
+	path, err := pathOf("databases", name)
+	if err != nil {
+		return nil, err
+	}
+	return fetchJSON[DatabaseInfo](ctx, d.t, &call{method: http.MethodPatch, path: path, json: map[string]any{"consistency": consistency}, idem: true})
+}
+
 func (d *DatabasesClient) Get(ctx context.Context, name string) (*DatabaseDetails, error) {
 	path, err := pathOf("databases", name)
 	if err != nil {

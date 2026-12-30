@@ -22,7 +22,8 @@ public sealed record StrongOwner(
     string? Former = null,
     long FormerTerm = 0,
     string? FormerNeeds = null,
-    string? Region = null)
+    string? Region = null,
+    long Epoch = 0)
 {
     public bool Includes(string node) =>
         string.Equals(Owner, node, StringComparison.Ordinal)
@@ -49,13 +50,41 @@ public sealed record StrongTakeOverRequest(string Key, StrongOwner Current, ulon
 
 public sealed record StrongMoveRequest(string Key, string ToNode);
 
-public sealed record StrongPeerAnswer(bool Ok, string Reason = "", long Cursor = 0, StrongOwner? Entry = null, long LogLife = 0);
+public sealed record StrongPeerAnswer(bool Ok, string Reason = "", long Cursor = 0, StrongOwner? Entry = null, long LogLife = 0, long RestoreEpoch = 0, IReadOnlyList<string>? Serves = null);
+
+public static class StrongChangeStates
+{
+    public const string Preparing = "preparing";
+    public const string Committed = "committed";
+    public const string Aborted = "aborted";
+}
+
+public sealed record StrongChange(long Epoch, string State, string Mode, string Node, long Beat, long CommittedEpoch, string CommittedMode, string Incarnation = "");
+
+public sealed record StrongChangeRequest(
+    string ProjectId,
+    string DatabaseId,
+    string DatabaseName,
+    long Epoch,
+    bool Committed = false,
+    long RestoreEpoch = 0,
+    IReadOnlyList<StrongCopy>? Copies = null);
+
+public sealed record StrongCopy(string Node, long LastSeq, long LogLife);
+
+public readonly record struct StrongChanged(DatabaseInfo Database);
+
+public readonly record struct StrongNotChanged(string Reason);
+
+public readonly union StrongChangeOutcome(StrongChanged, StrongNotChanged);
+
+public readonly record struct StrongChangeSeen(StrongChange? Change, ulong? Revision);
 
 public sealed record StrongLogLife(string EngineKey, long Life);
 
 public sealed record StrongLogLivesRequest(string Node, IReadOnlyList<StrongLogLife> Logs);
 
-public sealed record StrongPing(string Incarnation, bool Accepts);
+public sealed record StrongPing(string Incarnation, bool Accepts, int Waiting = 0);
 
 public sealed record StrongKnown(StrongOwner? Entry, StrongOwner? Candidate);
 

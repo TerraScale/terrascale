@@ -75,6 +75,11 @@ public sealed class DatabaseRegionProxyMiddleware(
             var lookup = dbTask.Result;
             if (lookup is DatabaseInfo cachedDb)
             {
+                if (strong.IsChanging(cachedDb) && WaitsForChange(context, cachedDb))
+                {
+                    return InvokeAfterChangeAsync(context, projectId, cachedDb, cancellationToken);
+                }
+
                 if (IsStrongRequest(context, cachedDb))
                 {
                     return RouteStrongAsync(context, projectId, cachedDb, cancellationToken);
@@ -155,6 +160,12 @@ public sealed class DatabaseRegionProxyMiddleware(
             return;
         }
 
+        if (strong.IsChanging(db) && WaitsForChange(context, db))
+        {
+            await InvokeAfterChangeAsync(context, projectId, db, cancellationToken);
+            return;
+        }
+
         if (IsStrongRequest(context, db))
         {
             await RouteStrongAsync(context, projectId, db, cancellationToken);
@@ -178,7 +189,37 @@ public sealed class DatabaseRegionProxyMiddleware(
     }
 
     private static bool IsStrongRequest(HttpContext context, DatabaseInfo db) =>
-        db.IsStrong && ParsedDatabaseRouteFeature.GetOrParse(context) is { HasSegmentAfterDatabase: true };
+        db.IsStrong && ParsedDatabaseRouteFeature.GetOrParse(context) is { HasSegmentAfterDatabase: true } && !IsRestore(context);
+
+    private static bool IsRestore(HttpContext context) =>
+        HttpMethods.IsPost(context.Request.Method)
+        && string.Equals(ProjectAccessPolicy.For(context).Route, "/databases/{database}/backups/{backupId}/restore", StringComparison.Ordinal);
+
+    private static bool WaitsForChange(HttpContext context, DatabaseInfo db) =>
+        ParsedDatabaseRouteFeature.GetOrParse(context) is { HasSegmentAfterDatabase: true } route
+        && !IsRestore(context)
+        && (db.IsStrong || (!HttpMethods.IsGet(context.Request.Method) && !HttpMethods.IsHead(context.Request.Method) && !route.IsReadOnlyPostPath && !route.IsCountEndpoint));
+
+    private async Task InvokeAfterChangeAsync(HttpContext context, string projectId, DatabaseInfo db, CancellationToken cancellationToken)
+    {
+        if (await routeAccess.DenialAsync(context, projectId, db.Name, db, cancellationToken) is { } denied)
+        {
+            ReadCacheHeaders.ApplyNoStore(context.Response);
+            await RequestAuth.ErrorResult(denied.StatusCode, denied.Error.Code, denied.Error.Message).ExecuteAsync(context);
+            return;
+        }
+
+        if (await strong.WaitForChangeAsync(db, cancellationToken))
+        {
+            StrongAuthority.ForgetHop(context);
+            await ContinueAfterProjectId(context, projectId, db.Name, cancellationToken);
+            return;
+        }
+
+        ReadCacheHeaders.ApplyNoStore(context.Response);
+        ClearLocalBillingState(context);
+        await StrongAuthority.Unavailable(context).ExecuteAsync(context);
+    }
 
     private async Task RouteStrongAsync(HttpContext context, string projectId, DatabaseInfo db, CancellationToken cancellationToken)
     {

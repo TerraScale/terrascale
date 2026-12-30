@@ -583,6 +583,7 @@ pub struct DatabaseDetails {
     pub last_seq: i64,
     pub max_hlc: Value,
     pub restore_epoch: i64,
+    pub consistency: DatabaseConsistency,
     pub regions: Vec<String>,
 }
 

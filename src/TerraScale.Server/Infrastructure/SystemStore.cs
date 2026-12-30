@@ -88,6 +88,7 @@ public sealed partial class SystemStore(
     internal static IReadOnlyList<string> UserProfileFields { get; } = ["email", "name", EmailVerifiedField];
     private const string RegionsField = "regions";
     private const string ConsistencyField = "consistency";
+    private const string ConsistencyEpochField = "consistency_epoch";
     private const string KindField = "kind";
 
     public const int MaxPasswordLength = 256;
@@ -561,6 +562,7 @@ public sealed partial class SystemStore(
         new("tenant_state", FieldType.Text),
         new(FirstDatabaseField, FieldType.Text),
         new(ConsistencyField, FieldType.Text),
+        new(ConsistencyEpochField, FieldType.Whole),
         new(KindField, FieldType.Text),
         new(UseField, FieldType.Text),
     ];
@@ -737,6 +739,8 @@ public sealed partial class SystemStore(
             Consistency = GetOptionalString(doc, ConsistencyField) is { } consistency && Features.Consistency.DatabaseConsistency.IsKnown(consistency)
                 ? consistency
                 : Features.Consistency.DatabaseConsistency.Eventual,
+            ConsistencyEpoch = doc.Data.TryGetValue(ConsistencyEpochField, out var changed) && changed.ValueKind == JsonValueKind.Number && changed.TryGetInt64(out var epoch) ? epoch : 0,
+            IsUserPool = string.Equals(GetOptionalString(doc, KindField), Features.UserPools.PoolNames.Kind, StringComparison.Ordinal),
             Tenant = GetOptionalString(doc, "tenant_id") is { Length: > 0 } tenantId
                 ? new TenantDatabaseBinding(
                     tenantId,

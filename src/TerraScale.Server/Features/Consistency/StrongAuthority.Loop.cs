@@ -25,6 +25,8 @@ public sealed partial class StrongAuthority
             try
             {
                 await ProbeNodesAsync(cancellationToken).ConfigureAwait(false);
+                await CheckCopiesAsync(cancellationToken).ConfigureAwait(false);
+                KickChanges();
                 foreach (var state in _databases.Values)
                 {
                     Kick(state);
@@ -196,7 +198,7 @@ public sealed partial class StrongAuthority
 
     private async ValueTask TickOwnerAsync(StrongDatabase state, CancellationToken cancellationToken)
     {
-        if (_replication.Retirement.Sealed || (state.CannotStage && state.CanCommit))
+        if (state.HasBackup && (_replication.Retirement.Sealed || state.CannotStage))
         {
             await HandOffAsync(state, cancellationToken).ConfigureAwait(false);
             return;
@@ -249,6 +251,7 @@ public sealed partial class StrongAuthority
         var found = await _systemStore.GetDatabaseByNameAsync(state.ProjectId, state.Name, cancellationToken).ConfigureAwait(false);
         return found switch
         {
+            DatabaseInfo database when IsOutdated(database) => RepairLater(database),
             DatabaseInfo database when state.Matches(database) => await KeepAsync(state, database, cancellationToken).ConfigureAwait(false),
             DatabaseInfo or SystemNotFound => await ForgetAsync(state, cancellationToken).ConfigureAwait(false),
             SystemStorageError => state.Regions is not null,
@@ -275,7 +278,7 @@ public sealed partial class StrongAuthority
             return false;
         }
 
-        StepDown(state, "the database was deleted");
+        StepDown(state, "the database was deleted or changed its consistency");
         if (_owners is not null && (state.Log?.Entry ?? state.Entry)?.Includes(_config.Node) == true
             && !await _owners.RemoveAsync(state.Key, cancellationToken).ConfigureAwait(false))
         {

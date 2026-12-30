@@ -5,7 +5,7 @@ use serde_json::{json, Map, Value};
 use crate::database::Database;
 use crate::enums::AnalyticsRange;
 use crate::error::SdkResult;
-use crate::models::{DatabaseDetails, DatabaseInfo, DeletedResponse, ItemsEnvelope, Page};
+use crate::models::{DatabaseConsistency, DatabaseDetails, DatabaseInfo, DeletedResponse, ItemsEnvelope, Page};
 use crate::models_account::{
     AccountUsage, BillingPlan, BillingPortalSession, BillingSubscription, CheckoutSession, CreatedOAuthClientResponse,
     DiscoveryResponse, HealthResponse, JsonWebKeySet, MetricsSummary, OAuthClientInfo, OAuthRevokeResponse,
@@ -149,7 +149,15 @@ impl Databases {
         if let Some(regions) = &options.regions {
             body.insert(String::from("regions"), json!(regions));
         }
+        if let Some(consistency) = options.consistency {
+            body.insert(String::from("consistency"), json!(consistency));
+        }
         let call = Call::post(String::from("/databases"), Some(&options.request)).json(&body)?;
+        self.transport.json(call).await
+    }
+
+    pub async fn set_consistency(&self, name: &str, consistency: DatabaseConsistency, options: Option<&RequestOptions>) -> SdkResult<DatabaseInfo> {
+        let call = Call::patch(path_of(&["databases", name])?, options).idempotent(true).json(&json!({ "consistency": consistency }))?;
         self.transport.json(call).await
     }
 

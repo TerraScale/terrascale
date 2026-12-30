@@ -319,7 +319,7 @@ jobs:
           APPS: apps,app_payments,wasm_apps,wasm_apps_realtime,wasm_verticals
           REPLICATION: replication,retirement,tiering_backups
           ALERTS: usage_alerts,response_sizes,slow_uploads
-          QUEUES: queue_replication,queue_catch_up,queue_stop,queue_follow,queue_features,queue_owner,strong_consistency,regional_consistency,consistency_model,user_pools,queues_realtime
+          QUEUES: queue_replication,queue_catch_up,queue_stop,queue_follow,queue_features,queue_owner,strong_consistency,regional_consistency,consistency_changes,consistency_model,user_pools,queues_realtime
           FUNCTIONS: functions_runtime,functions_runtime_calls,functions_api,functions_javascript,functions_regions,functions_capacity
           UPGRADE: beside_live
           LIVE_SERVER: ${{ matrix.part == 'upgrade' && format('{0}/live-server/TerraScale.Server', runner.temp) || '' }}

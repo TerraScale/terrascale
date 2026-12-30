@@ -14,7 +14,7 @@ internal sealed class StrongPeerClient(ReplicationConfig config, TimeProvider ti
 
     private const long BytesPerSecondFloor = 1024 * 1024;
     private static readonly TimeSpan AppendAttempt = TimeSpan.FromMilliseconds(1500);
-    private static readonly TimeSpan AppendBudget = TimeSpan.FromSeconds(3);
+    private static readonly TimeSpan AppendBudget = TimeSpan.FromSeconds(1);
 
     private readonly HttpClient _http = InternalPeerHttpFactory.CreateClient(connectTimeout: TimeSpan.FromSeconds(1));
 

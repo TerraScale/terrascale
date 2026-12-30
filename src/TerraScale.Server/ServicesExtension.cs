@@ -266,7 +266,8 @@ public static partial class ServicesExtension
                 sp.GetRequiredService<PlatformBootstrap>(),
                 sp.GetRequiredService<PlanSeedWorker>(),
                 sp.GetService<ObjectStoreHealthProbe>(),
-                sp.GetService<ReplicationCoordinator>()));
+                sp.GetService<ReplicationCoordinator>(),
+                sp.GetService<Features.Consistency.StrongAuthority>()));
             services.AddFunctionCapacity();
             return services;
         }

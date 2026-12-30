@@ -44,6 +44,16 @@ public sealed class DatabasesClient
     public Task<GetDatabaseOutcome> GetAsync(string database, CancellationToken cancellationToken = default) =>
         _transport.GetAsync<DatabaseDetails, GetDatabaseOutcome>(DatabasePath(database), SdkWireJsonContext.Default.DatabaseDetails, static body => body, cancellationToken);
 
+    public Task<UpdateDatabaseOutcome> SetConsistencyAsync(string database, string consistency, CancellationToken cancellationToken = default) =>
+        _transport.SendBodyAsync<UpdateDatabaseRequest, DatabaseInfo, UpdateDatabaseOutcome>(
+            HttpMethod.Patch,
+            DatabasePath(database),
+            new UpdateDatabaseRequest(consistency),
+            SdkWireJsonContext.Default.UpdateDatabaseRequest,
+            SdkWireJsonContext.Default.DatabaseInfo,
+            static body => body,
+            cancellationToken);
+
     public Task<DeleteDatabaseOutcome> DeleteAsync(string database, CancellationToken cancellationToken = default) =>
         _transport.DeleteAsync<DeletedResponse, DeleteDatabaseOutcome>(DatabasePath(database), SdkWireJsonContext.Default.DeletedResponse, static body => body, cancellationToken);
 

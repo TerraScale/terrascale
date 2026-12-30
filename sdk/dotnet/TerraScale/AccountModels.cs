@@ -201,6 +201,8 @@ public sealed record DatabaseDetails(
 {
     public IReadOnlyList<string> Regions { get; init; } = [];
 
+    public string Consistency { get; init; } = DatabaseConsistency.Eventual;
+
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public TenantDatabaseBinding? Tenant { get; init; }
 }

@@ -10,6 +10,7 @@ namespace TerraScale.Server.Features.Consistency;
 internal sealed class StrongOwners(INatsConnection nats, int replicas, TimeProvider time)
 {
     private const string BucketName = "TS_STRONG_OWNERS";
+    private const string ChangePrefix = "change.";
     private static readonly TimeSpan CallTimeout = TimeSpan.FromSeconds(4);
 
     private INatsKVStore? _store;
@@ -84,6 +85,54 @@ internal sealed class StrongOwners(INatsConnection nats, int replicas, TimeProvi
             Volatile.Write(ref _store, null);
             return false;
         }
+    }
+
+    public async ValueTask<StrongChangeSeen?> GetChangeAsync(string key, CancellationToken cancellationToken)
+    {
+        using var timer = new CancellationTokenSource(CallTimeout, time);
+        using var linked = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, timer.Token);
+        try
+        {
+            var store = await StoreAsync(linked.Token).ConfigureAwait(false);
+            var read = await store.TryGetEntryAsync<byte[]>(ChangePrefix + key, cancellationToken: linked.Token).ConfigureAwait(false);
+            if (!read.Success)
+            {
+                return read.Error is NatsKVKeyNotFoundException or NatsKVKeyDeletedException ? new StrongChangeSeen(null, null) : null;
+            }
+
+            return read.Value is { Operation: NatsKVOperation.Put, Value: { Length: > 0 } bytes }
+                ? new StrongChangeSeen(JsonSerializer.Deserialize<StrongChange>(bytes, ServerJson.Options), read.Value.Revision)
+                : new StrongChangeSeen(null, read.Value.Revision);
+        }
+        catch (Exception ex) when (!cancellationToken.IsCancellationRequested && IsBrokerFault(ex))
+        {
+            Volatile.Write(ref _store, null);
+            return null;
+        }
+    }
+
+    public async ValueTask<StrongChangeSeen?> SwapChangeAsync(string key, StrongChange next, ulong? expectedRevision, CancellationToken cancellationToken)
+    {
+        using var timer = new CancellationTokenSource(CallTimeout, time);
+        using var linked = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, timer.Token);
+        var payload = JsonSerializer.SerializeToUtf8Bytes(next, ServerJson.Options);
+        try
+        {
+            var store = await StoreAsync(linked.Token).ConfigureAwait(false);
+            var written = expectedRevision is { } revision
+                ? await store.TryUpdateAsync(ChangePrefix + key, payload, revision, cancellationToken: linked.Token).ConfigureAwait(false)
+                : await store.TryCreateAsync(ChangePrefix + key, payload, cancellationToken: linked.Token).ConfigureAwait(false);
+            if (written.Success)
+            {
+                return new StrongChangeSeen(next, written.Value);
+            }
+        }
+        catch (Exception ex) when (!cancellationToken.IsCancellationRequested && IsBrokerFault(ex))
+        {
+            Volatile.Write(ref _store, null);
+        }
+
+        return await GetChangeAsync(key, cancellationToken).ConfigureAwait(false);
     }
 
     private async ValueTask<INatsKVStore> StoreAsync(CancellationToken cancellationToken)

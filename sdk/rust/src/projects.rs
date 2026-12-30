@@ -191,6 +191,11 @@ impl Projects {
         self.transport.json(call).await
     }
 
+    pub async fn set_database_consistency(&self, project_id: &str, database: &str, consistency: DatabaseConsistency, options: Option<&RequestOptions>) -> SdkResult<DatabaseInfo> {
+        let call = Call::patch(path_of(&["projects", project_id, "databases", database])?, options).idempotent(true).json(&json!({ "consistency": consistency }))?;
+        self.transport.json(call).await
+    }
+
     pub async fn delete_database(&self, project_id: &str, database: &str, options: Option<&RequestOptions>) -> SdkResult<DeletedResponse> {
         self.transport.json(Call::delete(path_of(&["projects", project_id, "databases", database])?, options)).await
     }

@@ -36,6 +36,7 @@ import { queueReplicationPhase } from "./src/phases/queue-replication.ts";
 import { queueOwnerPhase } from "./src/phases/queue-owner.ts";
 import { queueStopPhase } from "./src/phases/queue-stop.ts";
 import { strongConsistencyPhase } from "./src/phases/strong-consistency.ts";
+import { consistencyChangesPhase } from "./src/phases/consistency-changes.ts";
 import { regionalConsistencyPhase } from "./src/phases/regional-consistency.ts";
 import { consistencyModelPhase } from "./src/phases/consistency-model.ts";
 import { userPoolsPhase } from "./src/phases/user-pools.ts";
@@ -85,6 +86,7 @@ const phases = {
   queue_stop: queueStopPhase,
   strong_consistency: strongConsistencyPhase,
   regional_consistency: regionalConsistencyPhase,
+  consistency_changes: consistencyChangesPhase,
   consistency_model: consistencyModelPhase,
   user_pools: userPoolsPhase,
   files_billing: filesBillingPhase,
@@ -142,7 +144,7 @@ const isolatedLanes: readonly (readonly PhaseName[])[] = [
   ["replication", "bookmark_race", "sign_in_bookmarks", "clean_stop", "busy_servers", "database_lifecycle", "new_server", "project_deletion", "usage_alerts", "rolling_upgrade", "cache_purges"],
   ["retirement", "retired_backups", "upload_budget", "slow_uploads", "backup_coverage", "app_payments", "hot_rows", "local_server", "large_transactions", "tenant_delete", "schema_exchange", "memory_guard", "custom_hostnames", "wasm_apps", "wasm_apps_realtime", "wasm_verticals", "start_after_kill"],
   ["queue_replication", "queue_catch_up", "queue_stop", "queue_follow", "queue_features"],
-  ["queue_owner", "strong_consistency", "regional_consistency", "consistency_model", "user_pools"],
+  ["queue_owner", "strong_consistency", "regional_consistency", "consistency_changes", "consistency_model", "user_pools"],
 ];
 
 const phasesBesideTheLiveServer: readonly PhaseName[] = ["rolling_upgrade", "cache_purges"];

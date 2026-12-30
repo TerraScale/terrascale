@@ -136,12 +136,16 @@ export async function strongConsistencyPhase(_ctx: Context, step: Step): Promise
   const token = tenant.key;
   const index = (name: string): number => nodes.findIndex((n) => n.spec.name === name);
   try {
-    await step("strong: a database chooses it at creation, and only where two servers can hold it", async () => {
-      const refused = await clients[0]!.post("/databases", { name: "lonely", regions: ["sjc"], consistency: "strong" }, { token });
-      equal(refused.status, 409, "one server is not enough");
-      equal(code(refused), "strong_consistency_unavailable", "refusal code");
-      const thin = await clients[0]!.post("/databases", { name: "thin", regions: ["gru", "sjc"], consistency: "regional" }, { token });
-      equal(code(thin), "strong_consistency_unavailable", "regional needs two servers in each region");
+    await step("strong: a database can have it from its creation, in one region or in several", async () => {
+      for (const [name, regions, consistency] of [["lonely", ["sjc"], "strong"], ["thin", ["gru", "sjc"], "regional"]] as const) {
+        expectJson(await clients[0]!.post("/databases", { name, regions, consistency }, { token }), 201, `create ${name}`);
+        for (const c of [clients[0]!, clients[2]!]) await waitFor(`${name} takes a write`, 30_000, async () => {
+          const res = await c.post(`/databases/${name}/collections/notes/documents`, { text: "a" }, { token });
+          if (res.status !== 201 && res.status !== 404) throw new Error(`${res.status} ${res.text}`);
+          if (res.status === 404) await c.post(`/databases/${name}/collections`, { name: "notes", mode: "Schemaless" }, { token });
+          if (res.status === 404) throw new Error("collection first");
+        });
+      }
       equal((await clients[0]!.post("/databases", { name: "odd", consistency: "linearizable" }, { token })).status, 400, "unknown mode");
       const created = expectJson(await clients[0]!.post("/databases", { name: "ledger", regions: ["gru", "sjc"], consistency: "strong" }, { token }), 201, "create ledger");
       equal(created["consistency"], "strong", "consistency is reported");
@@ -305,18 +309,20 @@ export async function strongConsistencyPhase(_ctx: Context, step: Step): Promise
       }
     });
 
-    await step("strong: without a second server writes are refused, and every message of a committed transaction arrives", async () => {
+    await step("strong: a lone server goes on writing, the others catch up, and every message of a committed transaction arrives", async () => {
       const owner = index(await cluster.ownerOf("ledger"));
       const rest = [0, 1, 2].filter((i) => i !== owner);
-      await Promise.all(rest.map((i) => nodes[i]!.kill()));
-      const refusals = [];
-      for (let i = 0; i < 3; i++) refusals.push(await clients[owner]!.post(`${base}/collections/slots/documents`, { slot: `alone-${i}` }, { token, timeoutMs: 20_000 }));
-      for (const res of refusals) equal(res.status, 503, `a lone server answered ${res.text}`);
-      equal(code(refusals[2]!), "strong_owner_unavailable", "the refusal says nothing was written");
-      expectJson(await clients[owner]!.get(`${base}/collections/counters/documents/fiscal`, { token }), 200, "a lone owner still proves its reads through the brokers");
+      const one = rest.find((i) => i !== 2) ?? rest[0]!;
+      await nodes[one]!.kill();
+      const start = performance.now();
+      for (let i = 0; i < 20; i++) expectJson(await clients[owner]!.post(`${base}/collections/slots/documents`, { id: `alone-${i}`, slot: `alone-${i}` }, { token, timeoutMs: 20_000 }), 201, "a write without the second server");
+      console.log(`      20 writes right after the second server was killed took ${(performance.now() - start).toFixed(0)} ms`);
+      await nodes[rest.find((i) => i !== one)!]!.kill();
       for (const i of rest) nodes[i]!.start();
       await Promise.all(rest.map((i) => nodes[i]!.waitReady(startLimitMs)));
       await ledger.write("/collections/slots/documents", { slot: "together" });
+      await cluster.move("ledger", nodes[one]!.spec.name);
+      for (let i = 0; i < 20; i++) await ledger.read(`/collections/slots/documents/alone-${i}`);
       const numbers = new Set<number>();
       await waitFor("every issued message", 40_000, async () => {
         const got = arr((await ledger.write("/queues/issued/receive", { limit: 100, visibilitySeconds: 120 }))["messages"], "messages");
