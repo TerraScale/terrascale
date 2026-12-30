@@ -370,16 +370,22 @@ internal readonly partial struct QueueStore
         }
     }
 
-    internal void MarkRolledBack()
+    internal bool MarkRolledBack()
     {
+        var lost = SchemaUnsaved;
         _handleState.CreatedInRawTx = false;
+        _handleState.CreatedInTx = null;
+        return lost;
     }
+
+    private bool SchemaUnsaved => _transaction is null
+        ? _handleState.CreatedInRawTx
+        : _handleState.CreatedInTx is { } created && created.TryGetTarget(out var tx) && ReferenceEquals(tx, _transaction);
 
     internal bool EnsureSchema()
     {
         if (_handleState.Verified) { return false; }
-        if (_transaction is not null && _handleState.CreatedInTx is { } txRef && txRef.TryGetTarget(out var createdTx) && ReferenceEquals(createdTx, _transaction)) { return false; }
-        if (_transaction is null && _handleState.CreatedInRawTx) { return false; }
+        if (SchemaUnsaved) { return false; }
         var sql = Schema;
         if (HasSchemaReadOnly())
         {
@@ -426,7 +432,7 @@ internal readonly partial struct QueueStore
     {
         if (_handleState.BaseSchemaVerified || _handleState.Verified) { return true; }
         if (!CheckSchemaQuery(SchemaCheckSql)) { return false; }
-        _handleState.BaseSchemaVerified = true;
+        _handleState.BaseSchemaVerified = !SchemaUnsaved;
         return true;
     }
 
@@ -434,7 +440,7 @@ internal readonly partial struct QueueStore
     {
         if (_handleState.Verified || _handleState.MetaDeletedColumnVerified) { return true; }
         if (!HasSchemaReadOnly() || !CheckSchemaQuery(MetaDeletedCheckSql)) { return false; }
-        _handleState.MetaDeletedColumnVerified = true;
+        _handleState.MetaDeletedColumnVerified = !SchemaUnsaved;
         return true;
     }
 
@@ -442,7 +448,7 @@ internal readonly partial struct QueueStore
     {
         if (_handleState.Verified || _handleState.MetaCountsColumnsVerified) { return true; }
         if (!HasSchemaReadOnly() || !CheckSchemaQuery(MetaCountsCheckSql)) { return false; }
-        _handleState.MetaCountsColumnsVerified = true;
+        _handleState.MetaCountsColumnsVerified = !SchemaUnsaved;
         return true;
     }
 
@@ -450,7 +456,7 @@ internal readonly partial struct QueueStore
     {
         if (_handleState.Verified || _handleState.MessageMetaColumnsVerified) { return true; }
         if (!HasSchemaReadOnly() || !CheckSchemaQuery(MessageMetaCheckSql)) { return false; }
-        _handleState.MessageMetaColumnsVerified = true;
+        _handleState.MessageMetaColumnsVerified = !SchemaUnsaved;
         return true;
     }
 

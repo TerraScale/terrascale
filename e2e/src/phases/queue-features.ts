@@ -9,6 +9,7 @@ import type { HttpResponse } from "../http.ts";
 import type { Step } from "../runner.ts";
 import { type Cluster, start } from "./queue-follow.ts";
 import { delay, stopProcess, waitFor } from "./queue-owner.ts";
+import { findDatabaseFile, sqliteQuery } from "./queue-replication.ts";
 
 type Call = (method: string, route: string, json?: object) => Promise<HttpResponse>;
 
@@ -26,6 +27,7 @@ export async function queueFeaturesPhase(_ctx: Context, step: Step): Promise<voi
     await step("priority, expiry, pause, cancelling and both limits decide what a worker gets", () => deliver(call));
     await step("a receive acknowledges the messages before it and leases up to 250 new ones in one call", () => exchange(call));
     await step("released messages are ready again and use up no attempt", () => release(call));
+    await step("the first receive upgrades the queue tables of an older server for good, also when it finds nothing", () => upgradeTables(cluster, on(cluster.gru1, "older")));
     await step("an export takes topics, settings, priorities and expiry to another database", () => exportAndImport(cluster, call, on(cluster.gru1, "copy")));
     await step("another server takes over topics, settings, priorities and expiry", () => takeOver(cluster, call, on(cluster.gru2)));
   } finally {
@@ -178,6 +180,27 @@ async function release(call: Call): Promise<void> {
   }
   const stats = await done(call("GET", "queues/given"), "stats");
   equal([stats["ready"], stats["inFlight"], stats["dead"]], [2, 0, 0], "ready again at once");
+}
+
+const olderTables = `PRAGMA busy_timeout = 5000;
+CREATE TABLE _ts_queues (name TEXT PRIMARY KEY, version INTEGER NOT NULL, attempts INTEGER NOT NULL, visibility INTEGER NOT NULL, enqueued INTEGER NOT NULL, acknowledged INTEGER NOT NULL, deleted INTEGER NOT NULL DEFAULT 0, jobs INTEGER NOT NULL DEFAULT 0, dead INTEGER NOT NULL DEFAULT 0, leased INTEGER NOT NULL DEFAULT 0) WITHOUT ROWID;
+CREATE TABLE _ts_jobs (seq INTEGER PRIMARY KEY AUTOINCREMENT, queue TEXT NOT NULL, id TEXT NOT NULL, body TEXT NOT NULL, created INTEGER NOT NULL, due INTEGER NOT NULL, lane TEXT, attempt INTEGER NOT NULL, lease TEXT, dead INTEGER NOT NULL, last_error TEXT, dead_reason TEXT, tenant TEXT NOT NULL DEFAULT '', attempt_limit INTEGER, traceparent TEXT, guest_key TEXT);
+CREATE TABLE _ts_job_keys (queue TEXT NOT NULL, token TEXT NOT NULL, id TEXT NOT NULL, expires INTEGER NOT NULL, PRIMARY KEY(queue,token)) WITHOUT ROWID;
+INSERT INTO _ts_queues(name, version, attempts, visibility, enqueued, acknowledged) VALUES ('calm', 3, 5, 30, 1, 1);`;
+
+async function upgradeTables(cluster: Cluster, call: Call): Promise<void> {
+  await done(cluster.gru1.http.post(cluster.databases, { name: "older" }, { token: cluster.token }), "a database", 201);
+  const file = findDatabaseFile(cluster.gru1.node.spec.dataDir, "_older.db");
+  sqliteQuery(file, olderTables);
+  const version = (): string => sqliteQuery(file, "PRAGMA schema_version;");
+  const older = version();
+  equal(await numbers(call, "calm"), [], "nothing to receive");
+  const upgraded = version();
+  ok(upgraded !== older, `the tables stayed at version ${older}`);
+  for (let round = 0; round < 5; round++) { equal(await numbers(call, "calm", { waitMs: 50 }), [], "still nothing"); }
+  equal(version(), upgraded, "table version after more receives");
+  await send(call, "calm", { body: { n: 1 }, priority: 3, expiresInMs: 60_000 });
+  equal(await numbers(call, "calm"), [1], "the message");
 }
 
 async function exportAndImport(cluster: Cluster, call: Call, copy: Call): Promise<void> {

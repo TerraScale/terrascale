@@ -50,7 +50,7 @@ internal readonly partial struct QueueStore
     {
         if (_handleState.Verified || _handleState.OptionsVerified) { return true; }
         if (!CheckSchemaQuery(OptionsCheckSql)) { return false; }
-        _handleState.OptionsVerified = true;
+        _handleState.OptionsVerified = !SchemaUnsaved;
         return true;
     }
 

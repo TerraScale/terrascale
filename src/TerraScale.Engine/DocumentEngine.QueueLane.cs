@@ -1,4 +1,6 @@
 using System.Collections.Concurrent;
+using Microsoft.Data.Sqlite;
+using SQLitePCL;
 using TerraScale.Engine.Query;
 using TerraScale.Engine.Replication;
 using TerraScale.Engine.Storage;
@@ -333,10 +335,43 @@ public sealed partial class DocumentEngine
                 if (!committed)
                 {
                     SqliteRaw.RollbackQuietlyRaw(db, state);
-                    store.MarkRolledBack();
+                    if (store.MarkRolledBack()) { KeepQueueSchema(db, state, databaseKey); }
                 }
             }
         }
+    }
+
+    private void KeepQueueSchema(sqlite3 db, RawHandleState? state, string databaseKey)
+    {
+        if (_pendingRemoteDeletes.ContainsKey(databaseKey) || !SqliteRaw.TryBeginImmediateRaw(db, state, out _)) { return; }
+        var store = new QueueStore(db, state, timeProvider.GetUtcNow().ToUnixTimeMilliseconds());
+        var kept = false;
+        try
+        {
+            store.EnsureSchema();
+            kept = SqliteRaw.CommitRaw(db, state) is int;
+        }
+        catch (SqliteException) { }
+        finally
+        {
+            if (kept)
+            {
+                store.MarkCommitted();
+                BumpDatabaseWriteEpoch(databaseKey);
+            }
+            else
+            {
+                SqliteRaw.RollbackQuietlyRaw(db, state);
+                store.MarkRolledBack();
+            }
+        }
+    }
+
+    private void KeepQueueSchema(SqliteConnection conn, in QueueStore store, string databaseKey)
+    {
+        if (!store.MarkRolledBack()) { return; }
+        var db = SqliteRaw.GetHandle(conn);
+        KeepQueueSchema(db, SqliteAdapter.GetPooledHandleState(db), databaseKey);
     }
 
     private bool AllMayCommit(string databaseKey, List<QueueLaneWork> round, int done)

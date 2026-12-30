@@ -235,7 +235,7 @@ public sealed partial class DocumentEngine
                 if (!committed)
                 {
                     SqliteRaw.RollbackQuietlyRaw(db, state);
-                    store.MarkRolledBack();
+                    if (store.MarkRolledBack()) { KeepQueueSchema(db, state, databaseKey); }
                 }
             }
         }
@@ -270,6 +270,7 @@ public sealed partial class DocumentEngine
             if (result is StorageFailure or QueueFailure || !mutated)
             {
                 await SqliteAdapter.RollbackQuietlyAsync(tx).ConfigureAwait(false);
+                KeepQueueSchema(conn, new QueueStore(conn, tx, 0), databaseKey);
                 return result;
             }
             if (!recordOps || pending!.Count == 0)

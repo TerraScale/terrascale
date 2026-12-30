@@ -282,7 +282,7 @@ public sealed partial class DocumentEngine
             finally
             {
                 if (pending is not null) { ReturnQueuePendingOps(pending); }
-                if (!committed) { SqliteRaw.RollbackQuietlyRaw(db, state); store.MarkRolledBack(); }
+                if (!committed) { SqliteRaw.RollbackQuietlyRaw(db, state); if (store.MarkRolledBack()) { KeepQueueSchema(db, state, databaseKey); } }
             }
         }
     }
@@ -341,6 +341,7 @@ public sealed partial class DocumentEngine
             if (isFailure(result) || !mutated)
             {
                 await SqliteAdapter.RollbackQuietlyAsync(tx).ConfigureAwait(false);
+                KeepQueueSchema(conn, in store, databaseKey);
                 return result;
             }
             if (!recordOps || pending!.Count == 0)
