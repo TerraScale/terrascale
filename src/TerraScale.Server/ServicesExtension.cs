@@ -274,7 +274,7 @@ public static partial class ServicesExtension
                 options.SerializerOptions.TypeInfoResolver = new DefaultJsonTypeInfoResolver();
                 options.SerializerOptions.DefaultIgnoreCondition = JsonIgnoreCondition.WhenWritingNull;
             });
-            services.AddTerraScaleCors(config);
+            services.AddTerraScaleCors();
             services.AddTerraScaleEndpoints(options =>
             {
                 options.Title = "TerraScale";
@@ -426,20 +426,10 @@ public static partial class ServicesExtension
             return services;
         }
 
-        public IServiceCollection AddTerraScaleCors(ServerConfig config)
+        public IServiceCollection AddTerraScaleCors()
         {
-            ArgumentNullException.ThrowIfNull(config);
-            if (config.AllowedOrigins.Count == 0)
-            {
-                return services;
-            }
-
-            services.AddCors(options => options.AddPolicy(HttpHardeningMiddleware.CorsPolicyName, policy => policy
-                .WithOrigins([.. config.AllowedOrigins])
-                .AllowAnyHeader()
-                .AllowAnyMethod()
-                .WithExposedHeaders(HttpHardeningMiddleware.ExposedHeaders)
-                .SetPreflightMaxAge(TimeSpan.FromMinutes(10))));
+            services.AddCors();
+            services.AddSingleton<Microsoft.AspNetCore.Cors.Infrastructure.ICorsPolicyProvider, DataCorsPolicyProvider>();
             return services;
         }
 
@@ -590,10 +580,7 @@ public static partial class ServicesExtension
             app.UseMiddleware<HttpHardeningMiddleware>().UseMiddleware<FileLinkCorsMiddleware>();
             app.UseMiddleware<StaticAssetVersionMiddleware>();
             app.UseRouting().UseMcpOperationGuard();
-            if (config.AllowedOrigins.Count > 0)
-            {
-                app.UseCors(HttpHardeningMiddleware.CorsPolicyName);
-            }
+            app.UseCors(HttpHardeningMiddleware.CorsPolicyName);
 
             app.UseMiddleware<RequestMetricsMiddleware>();
             app.UseMiddleware<LocalRateLimiterMiddleware>();

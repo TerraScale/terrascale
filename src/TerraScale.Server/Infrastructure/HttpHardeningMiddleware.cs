@@ -186,6 +186,7 @@ public sealed class HttpHardeningMiddleware(RequestDelegate next, ServerConfig c
         "X-TerraScale-Regions",
         ReadCacheHeaders.ReadTokenHeader,
         "X-Request-ID",
+        "Retry-After",
         "X-TerraScale-Sha256",
         "Content-Disposition",
         "ETag",

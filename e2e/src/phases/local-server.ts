@@ -8,7 +8,7 @@ import { equal, field, ok } from "../assert.ts";
 import type { Context } from "../context.ts";
 import { expectJson, expectStatus, HttpClient } from "../http.ts";
 import { changedIds, nextFrame } from "../live-wire.ts";
-import { checkFileLinks, checkSearchOptions } from "./search-and-links.ts";
+import { checkBrowserAccess, checkFileLinks, checkSearchOptions } from "./search-and-links.ts";
 import type { Step } from "../runner.ts";
 import { reservePorts, resolveDotnetRoot, resolveServerBinary, startLimitMs } from "../server.ts";
 import { SseStream } from "../sse.ts";
@@ -241,6 +241,9 @@ export async function localServerPhase(_ctx: Context, step: Step): Promise<void>
     await step("local server: search for any word, word forms, ids only and with a vector", async () => {
       await start([]);
       await checkSearchOptions(http, token, "/databases");
+    });
+    await step("local server: pages of other websites reach data, queues and channels with a token, and nothing else", async () => {
+      await checkBrowserAccess(http, token, "/databases");
     });
     await step("local server: signed links for browsers, copies on the server and If-Match", async () => {
       await checkFileLinks(http, token);
