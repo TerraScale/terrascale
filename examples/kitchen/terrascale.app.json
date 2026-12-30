@@ -1,7 +1,91 @@
 {
- "abi":2,"name":"kitchen","component":"dist/app.wasm","instances":"long-lived",
- "routes":[{"host":"demo.terrascale.tech","path":"/kitchen","tenant":"none"}],
- "databases":{"main":{"name":"kitchen","access":"write"}},
- "queues":[{"name":"bell","database":"main","export":"on_queue_message","maxAttempts":4,"concurrency":3}],
- "crons":[{"name":"dawn","schedule":"* * * * *","timezone":"UTC","export":"on_cron"}]
+  "abi": 2,
+  "name": "kitchen",
+  "component": "dist/app.wasm",
+  "instances": "long-lived",
+  "routes": [
+    {
+      "host": "demo.terrascale.tech",
+      "path": "/kitchen",
+      "tenant": "none"
+    }
+  ],
+  "databases": {
+    "main": {
+      "name": "kitchen",
+      "access": "write"
+    },
+    "tenant": {
+      "tenant": true,
+      "access": "write"
+    }
+  },
+  "buckets": {
+    "files": {
+      "name": "kitchen",
+      "access": "write"
+    }
+  },
+  "queues": [
+    {
+      "name": "kitchen_bell",
+      "database": "main",
+      "export": "on_queue_message",
+      "maxAttempts": 4,
+      "concurrency": 3
+    }
+  ],
+  "crons": [
+    {
+      "name": "dawn",
+      "schedule": "* * * * *",
+      "timezone": "UTC",
+      "export": "on_cron"
+    }
+  ],
+  "exposes": [
+    "handle_tool"
+  ],
+  "sockets": {
+    "origins": []
+  },
+  "fetch": {
+    "allow": [
+      "earthquake.usgs.gov",
+      "stream.wikimedia.org"
+    ]
+  },
+  "observability": {
+    "errors": true,
+    "analytics": true,
+    "browser": false
+  },
+  "uploads": [
+    {
+      "path": "/transylvania/upload",
+      "bucket": "files",
+      "prefix": "transylvania/personal/",
+      "maxBytes": 262144,
+      "access": "authorize"
+    },
+    {
+      "path": "/sao-paulo/upload",
+      "bucket": "files",
+      "prefix": "sao-paulo/personal/",
+      "maxBytes": 262144,
+      "access": "authorize"
+    },
+    {
+      "path": "/new-orleans/upload",
+      "bucket": "files",
+      "prefix": "new-orleans/personal/",
+      "maxBytes": 262144,
+      "access": "authorize"
+    }
+  ],
+  "limits": {
+    "memoryMb": 64,
+    "timeoutMs": 30000,
+    "concurrency": 16
+  }
 }

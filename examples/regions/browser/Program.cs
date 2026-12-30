@@ -1,3 +1,4 @@
+using System.Text.Json;
 using NetWasm.UI.Reactive;
 using System.Runtime.InteropServices.JavaScript;
 using NetWasm.UI;
@@ -7,6 +8,7 @@ namespace Atlas;
 
 public static class Web
 {
+    [JSImport("socket","platform")] public static extern JSObject Socket(string url);
     [JSImport("request","platform")] public static extern Task<JSObject> Request(string url,string body);
     [JSImport("header","platform")] public static extern string Header(JSObject response,string name);
     [JSImport("status","platform")] public static extern int Status(JSObject response);
@@ -26,6 +28,7 @@ public static class Program
     public static string Visitor = "";
     public static string Id() => Web.Uuid().Replace("-", "");
 
+    static JSObject? notifications;
     public static string Template = "";
     public static string Origin = "";
 
@@ -37,6 +40,7 @@ public static class Program
         Visitor = Id();
         NetWasmApp.CreateBuilder().Build().Mount<Board>("#app");
         foreach (var p in Panes) _ = p.Connect();
+        notifications = Web.Socket("/regions/notifications");
     }
 
     public static void SendAll()
@@ -140,11 +144,11 @@ public sealed class Pane(int index,string name,string code)
                         {
                             var line = buffer[..end];
                             buffer = buffer[(end+1)..];
-                            const string prefix = "data: signals {\"board\":\"";
+                            const string prefix = "data: signals ";
                             if (!line.StartsWith(prefix,StringComparison.Ordinal)) continue;
                             Region.Value = region.ToUpperInvariant();
                             Online.Value = true;
-                            Apply(line[prefix.Length..].Split('"')[0]);
+                            Apply(JsonSerializer.Deserialize(line[prefix.Length..], BoardJson.Default.Snapshot)!.Board);
                         }
                     }
                 }
@@ -157,39 +161,37 @@ public sealed class Pane(int index,string name,string code)
         }
     }
 
-    string latest = "";
-    void Apply(string board, bool restore = false)
+    BoardNote[] latest = [];
+    void Apply(BoardNote[] board, bool restore = false)
     {
         latest = board;
         var seen = new bool[5];
-        foreach (var row in board.Split(';'))
+        foreach (var row in board)
         {
-            if (row == "") continue;
-            var parts = row.Split(',');
-            var i = int.Parse(parts[1]);
+            var i = row.Index;
             seen[i] = true;
-            if (!restore && (i == 4 ? SliderToken : Notes[i].Token) == parts[0]) continue;
-            if (!restore && (i == 4 ? sliderBusy : Notes[i].Busy) || Program.Writes.TryGetValue(parts[0],out var own) && own.Source == Index && parts[0] != (i == 4 ? SliderLast : Notes[i].Last))
+            if (!restore && (i == 4 ? SliderToken : Notes[i].Token) == row.Token) continue;
+            if (!restore && (i == 4 ? sliderBusy : Notes[i].Busy) || Program.Writes.TryGetValue(row.Token,out var own) && own.Source == Index && row.Token != (i == 4 ? SliderLast : Notes[i].Last))
             {
-                Time(parts[0]);
+                Time(row.Token);
                 continue;
             }
             if (i == 4)
             {
-                SliderToken = parts[0];
-                Level.Value = int.Parse(parts[2]);
+                SliderToken = row.Token;
+                Level.Value = row.X;
             }
             else
             {
                 var n = Notes[i];
-                n.Token = parts[0];
-                n.X.Value = int.Parse(parts[2]);
-                n.Y.Value = int.Parse(parts[3]);
-                n.Color.Value = int.Parse(parts[4]);
-                n.Text.Value = Uri.UnescapeDataString(parts[5]);
+                n.Token = row.Token;
+                n.X.Value = row.X;
+                n.Y.Value = row.Y;
+                n.Color.Value = row.Color;
+                n.Text.Value = row.Text;
             }
             if (restore) continue;
-            Time(parts[0]);
+            Time(row.Token);
         }
         for (int i=0;i<4;i++) if (!seen[i] && (restore || !Notes[i].Busy && Notes[i].Token != ""))
         {
@@ -262,7 +264,7 @@ public sealed class Pane(int index,string name,string code)
         if (attempt == 0) Program.Writes[token] = (Web.Now(),Index);
         try
         {
-            using var r = await Web.Request(Host+"/regions/write",$"{Program.Visitor},{token},{i},{x},{y},{color},{Uri.EscapeDataString(text)}");
+            using var r = await Web.Request(Host+"/regions/write",JsonSerializer.Serialize(new Edit(Program.Visitor,token,i,x,y,color,text), BoardJson.Default.Edit));
             var region = Web.Header(r,Header);
             if (Web.Status(r) == 503 && attempt < 4)
             {

@@ -14,18 +14,18 @@ fn elapsed(ms: u64) -> str {
  let d = (ms+50)/100
  "${d/10}.${d%10} s"
 }
-fn card(row: std.json.Value, clock: u64) -> str {
- let t = field(row,"data")
- let state = string(t,"state")
- let dish = name(num(t,"dish"))
- let id = string(row,"id")
+fn card(row: terrascale.Document<Ticket>, clock: u64) -> str {
+ let t = row.data
+ let state = t.state
+ let dish = name(t.dish)
+ let id = row.id
  let k = id.len()
  if k<5 { return "" }
  let code = id[k-5..k]
- let begin = num(t,"begin")
- let end = num(t,"end")
- let placed = num(t,"placed")
- let attempt = num(t,"attempt")
+ let begin = t.begin
+ let end = t.end
+ let placed = t.placed
+ let attempt = t.attempt
  let extra = ""
  let text = "<time data-from='$placed'>${elapsed(since(placed,clock))}</time> elapsed"
  if begin>0 {
@@ -33,13 +33,13 @@ fn card(row: std.json.Value, clock: u64) -> str {
   let duration = since(begin,end)
   text = "Attempt $attempt<br>${elapsed(wait)} to stove<br>${elapsed(duration)} cooking"
   if state=="stove" {
-   let expires = num(t,"expiry")
+   let expires = t.expiry
    text = "Attempt $attempt<br>${elapsed(wait)} to stove<br><time data-from='$begin'>${elapsed(since(begin,clock))}</time> cooking"
    extra = "<span class='wine' data-until='$expires'><i></i><span>${elapsed(since(clock,expires))} lease left</span></span>"
   }
  }
  if state=="bin" {
-  extra = if num(t,"replayed")==1 { "<small>Resurrected</small>" } else { "<button data-replay='$id'>Resurrect</button>" }
+  extra = if t.replayed==1 { "<small>Resurrected</small>" } else { "<button data-replay='$id'>Resurrect</button>" }
  }
  if state=="scheduled" { text.push(" · delayed") }
  "<article id='t$id' class='$state'><small>#$code</small><strong>$dish</strong><div>$text</div>$extra</article>"
@@ -48,20 +48,20 @@ fn lane(title: str, total: u64, html: str) -> str {
  let more = if total>4 { "<small>+${total-4} more</small>" } else { "" }
  "<section><h3>$title <b>$total</b></h3>$html$more</section>"
 }
-fn board(rows: std.json.Value) -> str needs { Host } {
- let items = field(rows,"items")
- let clock = now()
+fn board(rows: terrascale.Page<Ticket>) -> str needs { terrascale.Host } {
+ let items = rows.items
+ let clock = terrascale.now()
  let counts = [0u64,0,0,0,0,0]
  let cards = ["","","","","",""]
  let starts = 0u64
  let revivals = 0u64
  let i = 0u64
  while i<items.len() {
-  let row = at(items,i)
-  let ticket = field(row,"data")
-  starts = starts+num(ticket,"attempt")
-  revivals = revivals+num(ticket,"reborn")
-  let state = string(ticket,"state")
+  let row = items[i]
+  let ticket = row.data
+  starts = starts+ticket.attempt
+  revivals = revivals+ticket.reborn
+  let state = ticket.state
   let j = if state=="waiting" { 0u64 } else if state=="stove" { 1u64 } else if state=="served" { 2u64 } else if state=="burnt" { 3u64 } else if state=="bin" { 4u64 } else { 5u64 }
   counts[j] = counts[j]+1
   if counts[j]<=4 { cards[j].push(card(row,clock)) }
@@ -76,19 +76,22 @@ fn board(rows: std.json.Value) -> str needs { Host } {
  }
  let waiting = counts[0]
  let stats = "<div class='totals'><div><b>$waiting</b>Waiting</div><div><b>${counts[1]}</b>Cooking</div><div><b>${counts[2]}</b>Served</div><div><b>${counts[4]}</b>Coffin</div></div>"
- let note = if !items.is_array() { "Board unavailable" } else if items.len()==0 { "No tickets yet. The night is young." } else { "Latest tickets in each lane" }
+ let note = if items.len()==0 { "No tickets yet. The night is young." } else { "Latest tickets in each lane" }
  "<div id='board' data-clock='$clock' data-wait='$waiting' data-orders='${items.len()}' data-starts='$starts' data-burn='${counts[3]}' data-dead='${counts[4]}' data-revive='$revivals'>$stats<div class='rail'><h2>Ticket rail</h2><small>$note</small></div><div class='lanes'>$lanes</div></div>"
 }
-fn query() -> std.json.Value needs { Host } {
- db("query",r#""limit":500,"sort":[{"field":"placed","direction":"Desc"}]"#)
+fn query() -> terrascale.Page<Ticket> needs {terrascale.Host} fails {terrascale.Error} {
+ tickets().query().sort("placed",true).limit(500).run()?
 }
-fn output(meta: str) -> i32 needs { Host } {
- let b = frame(meta,"")
- Host.write(b.view_of())
- 0
+pub fn render(event:terrascale.LiveEvent) -> terrascale.LiveOutput needs {terrascale.Host} fails {terrascale.Error} {
+ let viewer=terrascale.decode<Audience>(event.state.encode())?
+ let diner=viewer.diner
+ select_diner(diner)?
+ if is_private(diner) {
+  let .Some(owner)=receipts().find("owner")? else {return terrascale.LiveOutput{}}
+  if owner.data.group!=viewer.owner {return terrascale.LiveOutput{}}
+ }
+ terrascale.elements(board(query()?))
 }
-@export("render")
-pub fn render() -> i32 needs { Host } {
- let html = quote(board(query()))
- output("{\"events\":[{\"type\":\"elements\",\"html\":$html}]}")
+fn refresh(diner:str) needs {terrascale.Host} fails {terrascale.Error} {
+ let sent=terrascale.realtime_publish(terrascale.RealtimePublishRequest{room:"rail-$diner",event:"tickets"},[])?
 }

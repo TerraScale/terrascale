@@ -1,23 +1,23 @@
 <Project Sdk="Microsoft.NET.Sdk">
-<PropertyGroup>
-<TargetFramework>net10.0</TargetFramework>
-<OutputType>Library</OutputType>
-<AllowUnsafeBlocks>true</AllowUnsafeBlocks>
-<PublishTrimmed>true</PublishTrimmed>
-<SelfContained>true</SelfContained>
-<MSBuildEnableWorkloadResolver>false</MSBuildEnableWorkloadResolver>
-<InvariantGlobalization>true</InvariantGlobalization>
-<DebugType>none</DebugType>
-<ImplicitUsings>enable</ImplicitUsings>
-<Nullable>enable</Nullable>
-<LangVersion>preview</LangVersion>
-<NuGetAudit>false</NuGetAudit>
-</PropertyGroup>
-<ItemGroup>
-<Compile Include="obj/Size.cs"/>
-<Compile Include="obj/sdk/*.cs"/>
-<PackageReference Include="Microsoft.DotNet.ILCompiler.LLVM" Version="10.0.0-rc.1.26357.1"/>
-<PackageReference Include="runtime.linux-x64.Microsoft.DotNet.ILCompiler.LLVM" Version="10.0.0-rc.1.26357.1"/>
-<DirectPInvoke Include="terrascale"/>
-</ItemGroup>
+  <Import Project="../../../sdk/guest-csharp/TerraScale.Guest/build/TerraScale.Native.targets"/>
+  <ItemGroup>
+    <ProjectReference Include="../../../sdk/guest-csharp/TerraScale.Guest/TerraScale.Guest.csproj"/>
+    <Compile Include="../BoardData.cs;obj/Size.cs"/>
+    <TerraScaleExport Include="handle" Handler="App.Handle"/>
+    <TerraScaleExport Include="render_board" Handler="App.Render"/>
+    <TerraScaleExport Include="on_cron" Handler="App.Prune"/>
+    <TerraScaleExport Include="on_start" Handler="App.Start"/>
+    <TerraScaleExport Include="on_stop" Handler="App.Stop"/>
+    <TerraScaleExport Include="on_ws_connect" Handler="App.Connect"/>
+    <TerraScaleExport Include="on_ws_message" Handler="App.Message"/>
+    <TerraScaleExport Include="on_ws_close" Handler="App.Disconnect"/>
+    <TerraScaleExport Include="on_job" Handler="App.Export"/>
+    <TerraScaleExport Include="on_queue_message" Handler="App.Consume"/>
+    <TerraScaleExport Include="before_upload" Handler="App.BeforeUpload"/>
+    <TerraScaleExport Include="handle_tool" Handler="App.Tool"/>
+    <TerraScaleExport Include="describe_manifest" Handler="App.Describe"/>
+    <TerraScaleExport Include="payment_quote" Handler="App.Quote"/>
+    <TerraScaleExport Include="payment_confirm" Handler="App.Confirm"/>
+    <TerraScaleExport Include="transform" Handler="App.Transform"/>
+  </ItemGroup>
 </Project>

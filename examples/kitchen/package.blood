@@ -1,1 +1,5 @@
-Package { name: "kitchen", ffi: Ffi { symbols: ["*"], common: Link { ld_flags: ["--allow-undefined"] } } }
+Package {
+ name: "kitchen"
+ deps: [Dep { name: "terrascale", source: .Workspace, allow_ffi: true }]
+ ffi: Ffi { symbols: ["handle","on_*","render","before_upload","payment_*","describe_manifest","handle_tool","transform"] }
+}

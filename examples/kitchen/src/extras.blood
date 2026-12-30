@@ -1,0 +1,126 @@
+namespace kitchen
+@derive(std.Json)
+pub struct Dish {pub dish:u64}
+@derive(std.Json)
+pub struct Ordered {pub status:str}
+@derive(std.Json)
+struct Peak {magnitude:f64,place:str}
+@derive(std.Json)
+struct Integer {@std.Json(rename:"type") kind:str="integer",minimum:u64=0,maximum:u64=3}
+@derive(std.Json)
+struct Properties {dish:Integer=Integer{}}
+@derive(std.Json)
+struct Schema {@std.Json(rename:"type") kind:str="object",properties:Properties=Properties{},required:Vec<str> = ["dish"]}
+pub fn on_start(e:terrascale.StartEvent) -> terrascale.Done needs {terrascale.Host} fails {terrascale.Error} {
+ terrascale.remember_instance(e.instance.id)
+ terrascale.Done{}
+}
+pub fn on_stop(e:terrascale.StopEvent) -> terrascale.Done needs {terrascale.Host} fails {terrascale.Error} {
+ let logged=terrascale.log_write(terrascale.LogWriteRequest{level:"info",message:"Kitchen closed: ${e.reason}"})?
+ terrascale.clear_instance()
+ terrascale.Done{}
+}
+pub fn handle_tool(e:terrascale.ToolInput<Dish>) -> terrascale.ToolOutput<Ordered> needs {terrascale.Host} fails {terrascale.Error} {
+ select_diner("transylvania")?
+ let random=terrascale.crypto_random(terrascale.CryptoRandomRequest{bytes:12})?
+ let status=order("${e.payload.dish},1,0,concierge,",terrascale.hex(random.bytes.view_of()),"transylvania","concierge")?
+ terrascale.ToolOutput<Ordered>{result:Ordered{status:move status}}
+}
+pub fn describe_manifest(e:terrascale.Empty) -> terrascale.Description needs {terrascale.Host} fails {terrascale.Error} {
+ let label=terrascale.Label{en:"Order a dish",pt:"Pedir um prato"}
+ terrascale.Description{menu:[terrascale.MenuItem{id:"kitchen",path:"/",label:terrascale.Label{en:"Night kitchen",pt:"Cozinha noturna"}}],permissions:[terrascale.Permission{id:"order",label:label.clone()}],tools:[terrascale.Tool{name:"order",description:move label,input:terrascale.value(Schema{})?}]}
+}
+pub fn payment_quote(e:terrascale.QuoteRequest) -> terrascale.Quote needs {terrascale.Host} fails {terrascale.Error} {
+ terrascale.Quote{reference:e.reference.clone(),amount:125,currency:"usd",title:"Tip the cook"}
+}
+pub fn payment_confirm(e:terrascale.Confirmation) -> terrascale.ConfirmationResult needs {terrascale.Host} fails {terrascale.Error} {
+ terrascale.ConfirmationResult{status:if e.reference.is_empty() || e.receipt.is_empty() || e.amount!=125 || e.currency!="usd" {400u64}else{200u64}}
+}
+pub fn on_ws_connect(req:terrascale.Request) -> terrascale.Response needs {terrascale.Host} fails {terrascale.Error} {
+ let diner=req.path_value("/{diner}/bar","diner")
+ if !req.matches("GET","/{diner}/bar") || is_private(diner) || diner_name(diner).is_empty() {return terrascale.text(403,"Closed")}
+ select_diner(diner)?
+ if !allowed(req,diner)? {return terrascale.text(429,"Bar full")}
+ terrascale.directive(terrascale.Socket{room:["bar-$diner"]})?
+}
+pub fn on_ws_message(e:terrascale.SocketEvent) -> terrascale.SocketOutput needs {terrascale.Host} fails {terrascale.Error} {
+ terrascale.socket_text("Listening for receipts")
+}
+pub fn on_ws_close(e:terrascale.SocketEvent) -> terrascale.SocketOutput needs {terrascale.Host} fails {terrascale.Error} {
+ terrascale.SocketOutput{}
+}
+pub fn transform(e:terrascale.StreamEvent) -> terrascale.StreamOutput needs {terrascale.Host} fails {terrascale.Error} {
+ terrascale.StreamOutput{events:[terrascale.StreamEvent{event:"message",data:"Night wire · ${e.data.len()} bytes transformed"}],done:true}
+}
+fn radar() -> str needs {terrascale.Host} fails {terrascale.Error} {
+ let apps=terrascale.app_call_registry(terrascale.AppCallRegistryRequest{})?
+ let result=try {
+  let peak:Peak=terrascale.call_app("radar",terrascale.Empty{})?
+  "Strongest quake · M${peak.magnitude} ${peak.place}"
+ } catch {terrascale.Error{code,..}=>"Radar unavailable ($code)"}
+ "${apps.apps.len()} apps · $result"
+}
+fn news() -> str needs {terrascale.Host} fails {terrascale.Error} {
+ let key=terrascale.secrets_get(terrascale.SecretsGetRequest{name:"KITCHEN_AGENT"})?
+ if key.value.is_empty() {fail terrascale.invalid("Empty key")}
+ let feed=terrascale.http_fetch_fetch(terrascale.HttpFetchFetchRequest{url:"https://earthquake.usgs.gov/earthquakes/feed/v1.0/summary/significant_hour.geojson",timeout_ms:.Some(4500),client_certificate:.Some("KITCHEN_CERT"),secret_headers:.Some([["User-Agent","{{KITCHEN_AGENT}}"]])},[])?
+ "Agent loaded · USGS ${feed.result.status} · ${feed.bytes.len()} bytes"
+}
+fn spill() -> str needs {terrascale.Host} fails {terrascale.Error} {
+ let result=try {
+  let row=tickets().get("missing-glass")?
+  "Glass intact"
+ } catch {terrascale.Error{code,..}=>{
+  let caught=terrascale.telemetry_capture_error(terrascale.TelemetryCaptureErrorRequest{message:"Glass missing",type_:code.clone()})?
+  let event=terrascale.telemetry_event(terrascale.TelemetryEventRequest{name:"glass.spilled"})?
+  let metric=terrascale.telemetry_metric(terrascale.TelemetryMetricRequest{name:"kitchen.spills",kind:"count",value:1.0})?
+  let log=terrascale.log_write(terrascale.LogWriteRequest{level:"info",message:"Spill contained"})?
+  "Caught $code · logged ${log.accepted} · ${caught.id}"
+ }}
+ result
+}
+fn action(req:terrascale.Request,diner:str) -> terrascale.Response needs {terrascale.Host} fails {terrascale.Error} {
+ if !allowed(req,diner)? {return terrascale.text(429,"Try next minute")}
+ if req.path=="/wire" {
+  record(diner,20,"Requested Wikimedia recent changes")?
+  return terrascale.directive(terrascale.Proxy{url:"https://stream.wikimedia.org/v2/stream/recentchange",headers:[["Accept","text/event-stream"]],secret_headers:.Some([["User-Agent","{{KITCHEN_AGENT}}"]]),transform:.Some("transform")})?
+ }
+ let slot=if req.path=="/news"{19u64}else if req.path=="/radar"{25u64}else{28u64}
+ let result=try {
+  if slot==19 {news()?} else if slot==25 {radar()?} else {spill()?}
+ } catch {terrascale.Error{code,..}=>"Unavailable ($code)"}
+ record(diner,slot,result)?
+ terrascale.text(200,result)
+}
+pub fn before_upload(req:terrascale.Request) -> terrascale.Response needs {terrascale.Host} fails {terrascale.Error} {
+ if req.user.is_none() {return terrascale.text(401,"Sign in to upload")}
+ let diner=req.path_value("/{diner}/upload","diner")
+ if diner_name(diner).is_empty() {return terrascale.text(403,"Unknown diner")}
+ select_diner(diner)?
+ if !allowed(req,diner)? {return terrascale.text(429,"Try next minute")}
+ let now=terrascale.now()
+ if !reserve("uploads-${now/60000}",1,5,now)? {return terrascale.text(429,"Try next minute")}
+ terrascale.text(200,"OK")
+}
+fn personal(req:terrascale.Request,diner:str) -> terrascale.Response needs {terrascale.Host} fails {terrascale.Error} {
+ if req.user.is_none() {return terrascale.text(401,"Sign in first")}
+ let user=req.require_user()?
+ let id=terrascale.hash(user.id)?
+ let key="note-${id[0..24]}"
+ if req.method=="GET" {
+  let .Some(row)=receipts().find(key)? else {return terrascale.text(404,"No private note")}
+  if row.data.placed+900000<terrascale.now() {return terrascale.text(410,"Expired")}
+  let data=files().get(row.data.key)?
+  return terrascale.text(200,std.text.from_utf8_slice(data.bytes.view_of()) ?? "")
+ }
+ if req.uploads.len()!=1 {return terrascale.text(400,"One text file only")}
+ let file=req.uploads[0]
+ let data=files().get(file.key_)?
+ let content=std.text.from_utf8_slice(data.bytes.view_of()) ?? ""
+ if file.size>262144 || file.content_type!="text/plain" || content.is_empty() || content.contains("\0") {
+  let removed=files().delete(file.key_)?
+  return terrascale.text(415,"Choose a plain UTF-8 text file")
+ }
+ let saved=receipts().upsert(key,Entry{placed:terrascale.now(),group:"personal",key:file.key_.clone()})?
+ terrascale.text(200,"Private note saved for 15 minutes")
+}

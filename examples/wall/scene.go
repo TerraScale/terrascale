@@ -1,44 +1,14 @@
 package main
 
-import (
-	"strings"
-)
-
-const snapshotID = "00000000000000000000000001"
-
-func initial() (Board, error) {
-	d, e := snapshots.Query().First()
-	if e != nil {
-		return Board{}, e
-	}
-	if d != nil {
-		return d.Data, nil
-	}
-	b := blank()
-	prior, e := strokes.Query().First()
-	if prior != nil || e != nil {
-		return b, e
-	}
-	b.Scene = key(now())
-	landscape(b.Colors)
-	if _, e = snapshots.InsertWithID(snapshotID, b); e != nil {
-		d, e := snapshots.Get(snapshotID, nil)
-		if e != nil || d == nil {
-			return Board{}, e
-		}
-		return d.Data, nil
-	}
-	return b, nil
-}
-
 func abs(n int) int {
 	if n < 0 {
 		return -n
 	}
 	return n
 }
-func landscape(p []byte) {
-	dot := func(x, y int, c byte) { p[y*128+x] = c }
+
+func landscape(pixels []byte) {
+	dot := func(x, y int, c byte) { pixels[y*128+x] = c }
 	for y := 9; y <= 70; y++ {
 		for x := 22; x <= 106; x++ {
 			u, v := x-64, y-39
@@ -142,24 +112,4 @@ func landscape(p []byte) {
 		}
 		dot(x, y, 5)
 	}
-}
-
-func strokeKey(id string, t int64) string {
-	if len(id) != 26 {
-		return ""
-	}
-	var ms int64
-	for i := 0; i < len(id); i++ {
-		v := strings.IndexByte("0123456789ABCDEFGHJKMNPQRSTVWXYZ", id[i])
-		if v < 0 {
-			return ""
-		}
-		if i < 10 {
-			ms = ms*32 + int64(v)
-		}
-	}
-	if ms < t-86400000 || ms > t+5000 {
-		return ""
-	}
-	return key(ms) + id[10:]
 }

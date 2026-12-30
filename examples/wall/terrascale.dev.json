@@ -1,0 +1,4 @@
+{
+  "build": "./build.sh",
+  "collections": ["strokes", "snapshots", "actions", "areas", "prints", "bookmarks", "maintenance"]
+}

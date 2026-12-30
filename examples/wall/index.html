@@ -2,9 +2,10 @@
 <html lang="en">
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
-<link rel="icon" href="data:,">
+<link rel="icon" href="/wall/assets/pixel.svg">
 <title>Pixel wall · TerraScale</title>
 <style>
+[hidden]{display:none!important}
 :root{color-scheme:light dark;--bg:light-dark(#f5f5f4,#090a0c);--ink:light-dark(#121418,#f5f6f8);--muted:light-dark(#565d6a,#98a0ad);--line:light-dark(#12141822,#f5f6f832);--blue:light-dark(#2158e8,#4a7dff);font:15px Geist,system-ui,sans-serif;color:var(--ink);background:var(--bg);accent-color:var(--blue)}
 *{box-sizing:border-box}
 body{margin:0}
@@ -48,6 +49,20 @@ button{height:44px;min-width:44px}
 #paper{min-width:100%}
 input{height:44px}
 }
+details{border-top:1px solid var(--line);margin-top:18px;padding:15px 0}
+summary{cursor:pointer;font-weight:600;line-height:2}
+details section{margin:12px 0}
+details a{color:var(--blue)}
+details input{font:inherit;background:transparent;color:inherit;border:1px solid var(--line);border-radius:6px;padding:8px;max-width:250px}
+details button{padding:0 12px}
+#tiles{display:flex;gap:12px;overflow:auto}
+#tiles button{min-width:130px;height:auto;padding:6px;font-size:13px}
+#tiles canvas{margin-bottom:6px;cursor:pointer}
+#proofRows div{display:grid;grid-template-columns:1fr 1.25fr 1.1fr;gap:10px;padding:10px 0;border-bottom:1px solid var(--line);align-items:baseline;font-size:14px}
+#proofRows output{overflow-wrap:anywhere;color:var(--ink)}
+#proofRows [data-ready]{border-left:3px solid var(--blue);padding-left:10px}
+#studioNote{color:var(--muted)}
+@media(max-width:650px){#proofRows div{grid-template-columns:1fr 1fr}#proofRows output{grid-column:1/-1}}
 </style>
 <header><a href="/"><strong>TerraScale</strong></a> / Pixel wall <small>Go · <span id="size"></span></small><nav><a href="/regions">Regions</a><a href="/wall" aria-current="page">Wall</a><a href="/radar">Radar</a><a href="/kitchen">Kitchen</a></nav></header>
 <main>
@@ -58,6 +73,24 @@ input{height:44px}
 <div id="view"><div id="paper"><canvas id="wall" width="128" height="80" tabindex="0" aria-label="Pixel wall. Move with arrows and paint with space."></canvas><div id="markers"></div></div></div>
 <section><label id="stamp" for="time"></label><input id="time" type="range" min="-600" max="0" value="0"><button id="play">Play</button><button id="live">Live</button></section>
 <footer><span id="name"></span><span>Arrow keys to move · Space to paint</span><span>96 cells per second</span></footer>
+<details id="studio">
+<summary>Print studio</summary>
+<p>Pick a tile from the wall to find similar colours or make a signed print.</p>
+<section><button id="sample">Use latest brush position</button><output id="picked"></output><a id="account"></a><button id="save" hidden>Save privately</button></section>
+<section><button data-action="index">Index three views</button><input id="query" aria-label="Tile title" maxlength="60" value="Lake"><button data-action="search">Find tiles</button><span id="gallery"></span></section>
+<div id="tiles"></div>
+<section><button data-action="export">Make SVG print</button><button data-action="check" disabled>Check print</button><button data-action="proof">Review proof</button><button data-action="reject">Reject proof</button><button data-action="delete" disabled>Delete print</button></section>
+<section id="downloads"></section>
+<section id="private" hidden><label for="stencil">Private stencil · 160 zeros and ones</label><input type="file" accept="text/plain" id="stencil"></section>
+<section><button data-action="tools">Check radar</button><button data-action="fetch">Get a colour from live edits</button><button data-action="break">Test broken link</button></section>
+<small role="status" id="studioNote"></small>
+</details>
+<details id="hood">
+<summary>Under the hood</summary>
+<p>Run the studio actions to see the latest results. Prints and saved tiles expire in 15 minutes.</p>
+<section><button id="tour">Run studio walkthrough</button><output id="progress" aria-live="polite"></output></section>
+<div id="proofRows"></div>
+</details>
 </main>
 <script>
 const $=id=>document.getElementById(id)
@@ -293,17 +326,19 @@ function connect(){
  socket=new WebSocket((location.protocol==='https:'?'wss://':'ws://')+location.host+root+'/paint')
  socket.onopen=()=>{send({N:-1,X:pos,C:selected});sync()}
  socket.onmessage=e=>{
-  const m=JSON.parse(e.data)
+  let m=JSON.parse(e.data)
+  if(m.event==="stamp"&&m.data)m=m.data
   if(m.error){waiting.delete(m.key);return warn(m.error)}
   if(m.retry)return warn('Saving delayed. Retrying…')
   if(m.you){
    preview=Uint8Array.from(atob(m.preview),v=>v.charCodeAt(0));render()
+   currentInstance=m.instance
    me=m.you;offset=m.now-Date.now();flush()
    $('name').textContent='Painting as '+animal(me)
    return
   }
   if(m.left)visitors.delete(m.left)
-  if(m.id){
+  if(m.id&&m.id!=="app"){
    const last=visitors.get(m.id),seen=Date.now()
    visitors.set(m.id,m.x===-1&&last?{...last,seen}:{seen,moved:seen,x:m.x??m.stroke.P.at(-1),c:m.c??m.stroke.C})
   }
@@ -341,7 +376,9 @@ setInterval(()=>{
 },1000)
 setInterval(()=>send({N:1}),5000)
 setInterval(sync,15000+Math.random()*5000)
+let currentInstance
 connect()
 render()
 </script>
+<script src="/wall/assets/studio.js" defer></script>
 </html>

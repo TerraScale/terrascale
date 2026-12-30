@@ -1,0 +1,28 @@
+namespace kitchen
+@derive(std.Json)
+struct Audience {diner:str,owner:str=""}
+fn is_private(diner:str) -> bool {diner=="private-1" || diner=="private-2"}
+fn owner_id(req:terrascale.Request) -> str needs {terrascale.Host} fails {terrascale.Error} {
+ let user=req.require_user()?
+ terrascale.hash("private-${user.id}")?
+}
+fn access(req:terrascale.Request,diner:str) -> bool needs {terrascale.Host} fails {terrascale.Error} {
+ if !is_private(diner) {return true}
+ if req.user.is_none() {return false}
+ let hash=owner_id(req)?
+ let now=terrascale.now()
+ if receipts().find("owner")? is .Some(old) {
+  if old.data.group!=hash {return false}
+  if req.method=="POST" || req.path=="/$diner" {
+   let renewed=receipts().update("owner",Entry{placed:now,group:hash.clone()},.Some(old.updated_at.clone()))?
+  }
+  return true
+ }
+ if req.path!="/$diner" || req.method!="POST" || tickets().count()?>0 {return false}
+ let saved=receipts().insert(Entry{placed:now,group:move hash},.Some("owner"))?
+ true
+}
+fn audience(req:terrascale.Request,diner:str) -> Audience needs {terrascale.Host} fails {terrascale.Error} {
+ let owner=if is_private(diner) {owner_id(req)?} else {""}
+ Audience{diner:diner.clone(),owner:move owner}
+}

@@ -89,6 +89,7 @@ main{display:flex;flex-direction:column}
 @media(max-width:700px){.totals div{flex-direction:column;align-items:center;gap:5px;font-size:13px}.totals b{font-size:36px}.totals{padding-top:8px;margin-bottom:12px}.hero{padding-bottom:14px}.hero p{font-size:14px}.stain{width:140px;height:110px}}
 
 @media(prefers-reduced-motion:reduce){*,:before,:after{animation:none!important;transition:none!important;}}
+.diners{order:-1;display:flex;align-items:center;gap:12px;margin-bottom:16px}.diners span{color:var(--muted)}select{font:inherit;min-height:44px;border:1px solid var(--line);background:var(--bg);color:var(--ink);padding:0 8px}details{border-top:1px solid var(--line);padding:16px 0}summary{cursor:pointer;font:italic 26px Georgia;color:var(--paper)}.reading,.workshop{display:flex;align-items:center;gap:12px;flex-wrap:wrap;padding:12px 0;border-bottom:1px solid var(--line)}.reading b{width:210px}.reading span{color:var(--muted)}.reading output{margin-left:auto;overflow-wrap:anywhere}.workshop button,.workshop input,.workshop a{border:1px solid var(--line);padding:10px 12px;border-radius:6px;background:#271519;color:var(--paper);font:inherit;min-height:44px;max-width:100%}.workshop button:hover,.workshop a:hover{border-color:var(--red)}#result{overflow-wrap:anywhere;color:var(--paper)}#readings a{text-decoration:underline}.diners{flex-wrap:wrap}
 </style>
 <header><a href="/"><strong>TerraScale</strong></a> / Kitchen <small>Blood · SIZEHERE KB</small><nav><a href="/regions">Regions</a><a href="/wall">Wall</a><a href="/radar">Radar</a></nav></header>
 <svg class="drips" viewBox="0 0 1200 64" preserveAspectRatio="none" aria-hidden="true"><path d="M0 0H1200V18Q1160 6 1155 22C1150 64 1138 72 1136 23Q1134 15 1120 16Q1100 22 1098 12Q1000 6 925 12C907 15 920 40 907 40S909 9 884 10Q800 15 740 9T500 9Q440 13 400 10C368 6 396 34 378 34S390 5 338 10L175 16C144 15 157 44 145 44S147 13 125 16Q80 5 70 24C62 70 52 70 51 24Q48 10 0 22Z"/></svg>
@@ -109,6 +110,7 @@ main{display:flex;flex-direction:column}
 <circle cx="77" cy="78" r="6" fill="#180c0c"/><path fill="#b51128" stroke="none" d="M63 127Q49 166 63 166T63 127M138 143Q125 181 139 181T138 143"/>
 </g></svg>
 </div>
+<div class="diners"><label>Diner <select id="diner"><option value="transylvania">Transylvania</option><option value="new-orleans">New Orleans</option><option value="sao-paulo">São Paulo</option></select></label> <span>@@DINER@@ · <b id="localtotal"></b> tickets</span></div>
 <form id="orders">
 <div class="menu">
 <label><input type="radio" name="dish" value="0" checked><svg viewBox="0 0 80 70"><path d="M8 35C15 12 41 8 54 16S80 44 68 53 43 49 35 55 3 63 8 35Z"/><path fill="none" d="M12 31Q7 53 34 46T68 44M25 22L35 37M36 18L46 34M47 18L56 30"/><ellipse cx="23" cy="37" rx="6" ry="4" fill="currentColor"/></svg><span><strong>Rare steak</strong><small>Barely meets the pan.</small></span></label>
@@ -119,13 +121,73 @@ main{display:flex;flex-direction:column}
 <div class="send"><label>Orders <input id="count" type="range" min="1" max="50" value="1"><output id="qty" for="count">1</output></label><label><input type="checkbox" id="delay">Delay 10 s</label><button>Send to kitchen</button></div>
 <span id="notice" role="status"></span>
 </form>
-<div id="watch" data-init="@get('/kitchen/live')">@@BOARD@@</div>
+<div id="watch" data-init="@get('@@MOUNT@@/live')">@@BOARD@@</div>
 <footer><span>Blood rises with waiting orders. Glasses show remaining lease time.</span><span>Dawn cleanup · tickets expire after 15 min</span></footer>
+<details id="cellar"><summary>After hours</summary>
+<div class="workshop">
+<input id="term" aria-label="Dish title" value="steak" maxlength="60"><button data-do="find">Search &amp; match taste</button>
+<a href="@@MOUNT@@/menu" target="_blank">Cached menu</a><button data-do="print">Print receipt</button><a href="@@MOUNT@@/receipt" target="_blank">Open receipt</a>
+<button data-do="radar">Ask Radar</button><button data-do="news">Check USGS</button><button id="wire">Night wire</button><button data-do="spill">Break a glass</button>
+</div><div class="workshop" id="private" style="display:none"><input type="file" id="note" accept="text/plain" aria-label="Private text note"><button data-do="upload">Save private note</button><a href="@@MOUNT@@/note" target="_blank">Read mine</a></div>
+<p id="result" role="status"></p><p id="bar"></p><div id="account"></div></details>
+<details id="hood"><summary>Under the hood</summary><div class="workshop"><button id="refresh">Refresh results</button></div><div id="readings"></div></details>
 </main>
 <script type="module">@@STAR@@</script>
 <script type="module">
 const $=s=>document.querySelector(s)
 const form=$('#orders')
+const diner=$('#diner')
+if(rootDiner()==='My diner')diner.add(new Option('My diner','mine'))
+function rootDiner(){return '@@DINER@@'}
+for(const item of diner.options)item.selected=item.textContent==='@@DINER@@'
+diner.onchange=()=>{const slug=diner.value;location.href=location.hostname.endsWith('.diner.example')?'https://'+slug+'.diner.example/kitchen':'/kitchen/'+slug}
+document.addEventListener('click',e=>{
+ const slug=e.target.dataset.lease
+ if(!slug)return
+ const lease=document.createElement('form')
+ lease.action='/kitchen/'+slug
+ lease.method='POST'
+ document.body.append(lease)
+ lease.submit()
+})
+const root='@@MOUNT@@'
+function recount(){$('#localtotal').textContent=$('#board').dataset.orders}
+new MutationObserver(recount).observe($('#watch'),{childList:true,subtree:true,attributes:true,attributeFilter:['data-orders']})
+recount()
+async function readings(){
+ const res=await fetch(root+'/panel')
+ if(!res.ok){$('#readings').textContent='Readings unavailable';return}
+ $('#readings').innerHTML=await res.text()
+ if(wireStatus)document.querySelectorAll('.reading output')[20].textContent=wireStatus
+ $('#account').replaceChildren(...Array.from($('#readings').querySelectorAll('p'),node=>node.cloneNode(true)))
+ $('#private').style.display=!root.includes('private-')&&$('#account').textContent.includes('Signed in')?'flex':'none'
+}
+$('#refresh').onclick=readings
+$('#hood').ontoggle=()=>{if($('#hood').open)readings()}
+let socket,wireStatus=''
+$('#cellar').ontoggle=()=>{
+ if(!$('#cellar').open){socket?.close();return}
+ readings()
+ if(root.includes('private-'))return
+ socket=new WebSocket('wss://'+location.host+root+'/bar')
+ socket.onopen=()=>socket.send('bell')
+ socket.onmessage=e=>{$('#bar').textContent=e.data==='Listening for receipts'?e.data:'Receipt bell · ready';readings()}
+ socket.onerror=()=>$('#bar').textContent='Bar closed'
+}
+for(const button of document.querySelectorAll('[data-do]'))button.onclick=async()=>{
+ let action=button.dataset.do
+ let body=new URLSearchParams({term:$('#term').value,dish:new FormData(form).get('dish')})
+ if(action==='upload'){body=new FormData();body.append('note',$('#note').files[0])}
+ button.disabled=true
+ try{const r=await fetch(root+'/'+action,{method:'POST',body});$('#result').textContent=await r.text();await readings()}
+ catch{$('#result').textContent='Service unavailable'}
+ finally{button.disabled=false}
+}
+$('#wire').onclick=()=>{
+ const feed=new EventSource(root+'/wire')
+ feed.onmessage=e=>{$('#result').textContent=wireStatus=e.data;feed.close();readings()}
+ feed.onerror=()=>{feed.close();$('#result').textContent=wireStatus='Wire unavailable';readings()}
+}
 const visitor=localStorage.dinerId ||= crypto.randomUUID()
 $('#count').oninput=e=>$('#qty').value=e.target.value
 async function submit(id=''){
@@ -135,7 +197,7 @@ async function submit(id=''){
  button.disabled=true
  $('#notice').textContent='Sending…'
  try{
- const response=await fetch('/kitchen/order',{method:'POST',body})
+ const response=await fetch('@@MOUNT@@/order',{method:'POST',body})
  const text=await response.text()
  if(!response.ok)throw Error()
  if(text.startsWith('Accepted ')){

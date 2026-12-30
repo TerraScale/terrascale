@@ -1,0 +1,136 @@
+namespace kitchen
+@derive(std.Json)
+struct Observation {slot:u64,label:str,placed:u64}
+@derive(std.Json)
+struct Entry {placed:u64,group:str,key:str="",status:str=""}
+@derive(std.Json)
+struct Totals {orders:u64}
+@derive(std.Json)
+struct Counted {status:str}
+fn files() -> terrascale.Files {terrascale.Files{bucket:"files"}}
+fn events() -> terrascale.Collection<Observation> {terrascale.tenant_collection<Observation>("results")}
+fn receipts() -> terrascale.Collection<Entry> {terrascale.tenant_collection<Entry>("receipts")}
+fn record(diner:str,slot:u64,label:str) needs {terrascale.Host} fails {terrascale.Error} {
+ let value=Observation{slot,label:label.clone(),placed:terrascale.now()}
+ let saved=events().upsert("$diner-$slot",value)?
+}
+fn allowed(req:terrascale.Request,diner:str) -> bool needs {terrascale.Host} fails {terrascale.Error} {
+ let now=terrascale.now()
+ let window=now/60000
+ let visitor=req.visitor_key(window)?
+ reserve("v-$diner-$visitor",1,20,now)? && reserve("a-$diner-$window",1,160,now)?
+}
+fn report(diner:str,term:str,dish:u64) -> str needs {terrascale.Host} fails {terrascale.Error} {
+ if term.len()>60 || dish>3 {return "Choose a dish and use up to 60 characters."}
+ let t0=terrascale.now()
+ let page=tickets().query().sort("placed",true).limit(3).run()?
+ let pages=1u64
+ let seen=page.items.len()
+ if page.next_cursor is .Some(cursor) {
+  if !cursor.is_empty() {
+   let second=tickets().query().sort("placed",true).limit(3).cursor(cursor).run()?
+   pages=pages+1
+   seen=seen+second.items.len()
+  }
+ }
+ let filtered=tickets().query().filter(terrascale.eq("dish",dish)?)?.limit(10).run()?
+ record(diner,4,"$pages pages · $seen tickets · ${filtered.items.len()} dish matches")?
+ let metric=terrascale.DbAggregateRequestMetricsItem{as_:"orders",function:"Count"}
+ let count:terrascale.Aggregate<Totals> = tickets().aggregate([metric])?
+ let total=if count.rows.is_empty(){0u64}else{count.rows[0].orders}
+ let found=tickets().search(term,10)?
+ let similar=tickets().vector_search("taste",flavor(dish),4)?
+ let ids=Vec.new<str>()
+ for item in similar.items {ids.push(item.id.clone())}
+ let names=Vec.new<str>()
+ if !ids.is_empty() {
+  let rows=tickets().get_many(ids)?
+  for row in rows {if row is .Some(doc) {names.push(name(doc.data.dish))}}
+ }
+ let list=std.text.join(names,", ")
+ let label="$total orders · ${found.items.len()} text hits · ${similar.items.len()} similar"
+ record(diner,9,label)?
+ let measured=terrascale.span("kitchen.report",t0,false)?
+ record(diner,30,"Report span accepted: ${measured.accepted}")?
+ let codes=Vec.new<str>()
+ for row in found.items {codes.push(row.id.clone())}
+ let matches=std.text.join(codes,", ")
+ "$label. Closest tastes: $list. Matching tickets: $matches"
+}
+fn write_export(diner:str,group:str) needs {terrascale.Host} fails {terrascale.Error} {
+ let page=query()?
+ let now=terrascale.now()
+ let csv="diner,ticket,dish,attempt,state\n"
+ let entries=Vec.new<Entry>()
+ for row in page.items {
+  csv.push("$diner,${row.id},${name(row.data.dish)},${row.data.attempt},${row.data.state}\n")
+  if entries.len()<50 {entries.push(Entry{placed:now,group:group.clone(),key:row.id.clone(),status:"drawing"})}
+ }
+ let hash=terrascale.hash("$group-$csv")?
+ let key="$diner/receipts/${hash[0..28]}.csv"
+ let bytes=std.bytes.of_str(csv)
+ let created=files().put(key,"text/csv",bytes.view_of())?
+ if !entries.is_empty() {
+  let inserted=receipts().bulk_insert(entries)?
+  let changed=receipts().bulk_update(terrascale.eq("group",group)?,Counted{status:"printed"})?
+  let deleted=receipts().bulk_delete(terrascale.eq("group",group)?)?
+  record(diner,7,"${inserted.count} receipt lines · $changed printed · $deleted cleared")?
+ }
+ let sig=terrascale.crypto_sign(terrascale.CryptoSignRequest{key_:"KITCHEN_CERT",algorithm:"rsa-pkcs1-sha256"},bytes.view_of())?
+ let verify=terrascale.crypto_verify(terrascale.CryptoVerifyRequest{key_:"KITCHEN_CERT",algorithm:"rsa-pkcs1-sha256",signature:std.enc.base64_str(sig.bytes.view_of(),.Standard)},bytes.view_of())?
+ if !verify.valid {fail terrascale.invalid("Receipt signature rejected")}
+ let xml=std.bytes.of_str("<diner><receipt Id='order'>$hash</receipt></diner>")
+ let signed=terrascale.crypto_sign_xml(terrascale.CryptoSignXmlRequest{certificate:"KITCHEN_CERT",reference_id:"order",algorithm:"rsa-sha256"},xml.view_of())?
+ let cert=terrascale.crypto_certificate(terrascale.CryptoCertificateRequest{certificate:"KITCHEN_CERT"})?
+ let xml_file=files().put("$diner/receipts/${hash[0..28]}.xml","application/xml",signed.bytes.view_of())?
+ let saved=receipts().upsert("latest-$diner",Entry{placed:now,group:group.clone(),key:key.clone(),status:"signed"})?
+ record(diner,21,"Verified · ${xml_file.size_bytes} XML bytes · cert to ${cert.not_after}")?
+ let signal=terrascale.realtime_publish(terrascale.RealtimePublishRequest{room:"bar-$diner",event:"receipt",data:.Some(terrascale.value(created.size_bytes)?)},[])?
+ let purge=terrascale.realtime_purge_cache(terrascale.RealtimePurgeCacheRequest{tags:.Some(["menu-$diner"])})?
+ record(diner,24,"Receipt ready · ${purge.purged} cache entries purged")?
+ record(diner,23,"Receipt broadcast ${signal.delivered}")?
+ record(diner,13,"${created.size_bytes} bytes · ${page.items.len()} tickets")?
+}
+fn export_job(req:terrascale.Request,diner:str) -> str needs {terrascale.Host} fails {terrascale.Error} {
+ let random=terrascale.crypto_random(terrascale.CryptoRandomRequest{bytes:12})?
+ let group=terrascale.hex(random.bytes.view_of())
+ let scheduled=terrascale.schedule(Task{diner:diner.clone(),receipt:group.clone()},1,"csv-$group")?
+ let job=terrascale.jobs_get(terrascale.JobsGetRequest{id:scheduled.id.clone()})?
+ let backup=terrascale.schedule(Task{diner:diner.clone(),receipt:group.clone()},120,"backup-$group")?
+ let cancelled=terrascale.jobs_cancel(terrascale.JobsCancelRequest{id:backup.id.clone()})?
+ record(diner,17,"CSV ${job.state} · backup cancelled ${cancelled.cancelled}")?
+ "Printing the latest tickets. Open the receipt when ready."
+}
+fn download(req:terrascale.Request,diner:str) -> terrascale.Response needs {terrascale.Host} fails {terrascale.Error} {
+ let .Some(row)=receipts().find("latest-$diner")? else {return terrascale.text(404,"No receipt yet")}
+ let key=row.data.key
+ let token=terrascale.signed_link("$diner-$key","KITCHEN_LINK")?
+ if req.path=="/receipt" {
+  let .Some(info)=files().head(key)? else {return terrascale.text(404,"Receipt expired")}
+  let preview=files().get_range(key,0,std.num.min(info.size_bytes,32u64))?
+  let index=files().list("$diner/receipts/")?
+  let label="${index.items.len()} files · ${info.size_bytes} bytes · ${preview.bytes.len()} preview bytes"
+  record(diner,13,label)?
+  let path=req.route("/download")
+  return terrascale.html("<a href='$path?sig=$token'>Download CSV</a> · $label")
+ }
+ if !terrascale.valid_signature(terrascale.parameter(req.query,"sig")?,token) {return terrascale.text(403,"Invalid or outdated link")}
+ let file=files().get(key)?
+ let r=terrascale.response(200,"text/csv; charset=utf-8","")
+ r.body=file.bytes.clone()
+ r.meta.headers.push(["content-disposition","attachment; filename=diner.csv"])
+ move r
+}
+fn cleanup(diner:str,cutoff:u64) needs {terrascale.Host} fails {terrascale.Error} {
+ let old=terrascale.lt("placed",cutoff)?
+ let count=receipts().bulk_delete(old)?
+ let removed=events().bulk_delete(old)?
+ let deleted=0u64
+ for prefix in ["$diner/receipts/","$diner/personal/"] {
+  let index=files().list(prefix)?
+  for item in index.items {
+   if terrascale.stamp(item.updated_at)<cutoff && files().delete(item.key_)? {deleted=deleted+1}
+  }
+ }
+ record(diner,18,"Dawn cleared $count entries · $removed readings · $deleted files")?
+}

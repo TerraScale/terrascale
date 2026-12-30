@@ -1,5 +1,6 @@
 import {open} from "./browser/Atlas.mjs"
 const platform = {
+  socket: url => new WebSocket(url),
   request: (url, body) => fetch(url, body ? {method:"POST",body,signal:AbortSignal.timeout(10000)} : {}),
   header: (r, name) => r.headers.get(name) ?? "",
   status: r => r.status,

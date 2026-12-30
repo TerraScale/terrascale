@@ -1,0 +1,49 @@
+namespace kitchen
+fn titles() -> Vec<str> {["HTTP routes", "Cookies and forms", "HTML and assets", "Read", "Filter and cursor", "Write", "Optimistic concurrency", "Bulk", "Transactions", "Analytics and search", "Tenancy", "Auth", "Account links", "Files", "Uploads", "Queue", "Queue consumer", "Jobs", "Cron", "Secrets and fetch", "AI streaming", "Crypto", "Live and Datastar", "Rooms and sockets", "Page cache", "App calls and discovery", "Menu, permissions and tools", "Payments", "Log and telemetry", "Instances", "Custom trace spans"]}
+fn tips() -> Vec<str> {["Diner route", "Visitor limits", "Inline art and Datastar", "Ticket count", "Browse recent dishes", "Ticket records", "Versioned admissions", "Receipt lines", "Reserve tickets together", "Text, taste and totals", "Isolated database", "Session and special", "Keep your own diner", "Signed CSV", "Private text note", "Kitchen orders", "Cook and extend leases", "Print and cancel backup", "Dawn sweep", "Key and earthquake feed", "Transform a public stream", "Sign and verify receipt", "Live ticket rail", "Bar receipt bell", "Menu tag", "Ask Radar", "Order a dish", "Tip the cook", "Break a glass", "Warm worker", "Time the report"]}
+fn panel(req:terrascale.Request,diner:str) -> terrascale.Response needs {terrascale.Host} fails {terrascale.Error} {
+ let session=terrascale.auth_session(terrascale.AuthSessionRequest{})?
+ let flag=terrascale.auth_feature(terrascale.AuthFeatureRequest{key_:"kitchen_special"})?
+ let account=if session.user.is_none() {"Guest"}else{"Signed in"}
+ let link=if session.user.is_none() {terrascale.sign_in_url(req.mount)}else{terrascale.sign_out_url(req.mount)}
+ let names=titles()
+ let hints=tips()
+ let readings=Vec.new<str>()
+ for hint in hints {readings.push("Ready · $hint")}
+ let recent=events().query().limit(64).run()?
+ let now=terrascale.now()
+ for item in recent.items {
+  let obs=item.data
+  if obs.slot<readings.len() && obs.placed<=now {readings[obs.slot]="${obs.label} · ${(now-obs.placed)/1000}s ago"}
+ }
+ let n=tickets().count()?
+ let gates=limits().count()?
+ let menu=describe_manifest(terrascale.Empty{})?
+ readings[0]="GET ${req.mount}/panel"
+ readings[1]="Visitor cookie · ${!req.cookie("diner").is_empty()}"
+ readings[2]="${page("").len()} template bytes"
+ readings[3]="$n tickets"
+ readings[5]="$n saved"
+ readings[6]="$gates rate and admission records"
+ readings[8]="$n tickets committed"
+ readings[10]="Tenant database · $diner"
+ readings[11]="$account · special ${flag.enabled}"
+ readings[12]=link.clone()
+ readings[15]="${orders().name} · $n tickets"
+ readings[22]="Room rail-$diner · $n tickets"
+ readings[26]="${menu.menu.len()} menu · ${menu.permissions.len()} permission · ${menu.tools[0].name}"
+ readings[27]="off, no payment account connected"
+ if req.instance is .Some(i) {readings[29]="Warm ${terrascale.instance_started(i.id)} · ${i.calls} calls"}
+ let html="<p><a href='$link'>$account · Manage session</a></p>"
+ if flag.enabled {html.push("<p>Tonight’s special · Black pudding, twice cooked</p>")}
+ if session.user.is_some() {
+  html.push("<p>Two private diners · released after 15 minutes of inactivity <button data-lease='private-1'>First</button> <button data-lease='private-2'>Second</button></p>")
+  let user=req.require_user()?
+  let id=terrascale.hash(user.id)?
+  if receipts().find("note-${id[0..24]}")? is .Some(note) {readings[14]="Saved ${(now-note.data.placed)/1000}s ago"}
+ } else {readings[14]="Sign in to keep a note"}
+ for j in 0..names.len() {
+  html.push("<div class='reading'><b>${names[j]}</b><span>${hints[j]}</span><output>${terrascale.escape_html(readings[j])}</output></div>")
+ }
+ terrascale.html(html)
+}

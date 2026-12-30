@@ -11,14 +11,15 @@ public static partial class App
             try
             {
                 using var data = JsonDocument.Parse(result.Body);
+                if (data.RootElement.ValueKind != JsonValueKind.Array) return AppResponse.Text(fallback).Cache(60);
                 var regions = new List<string>();
                 foreach (var row in data.RootElement.EnumerateArray())
-                    if (row.TryGetProperty("region", out var value) && value.GetString() is string code &&
+                    if (row.ValueKind == JsonValueKind.Object && row.TryGetProperty("region", out var value) && value.ValueKind == JsonValueKind.String && value.GetString() is string code &&
                         code.Length is >= 3 and <= 12 && code.All(char.IsAsciiLetterOrDigit))
                         regions.Add(code);
                 return AppResponse.Text(string.Join(',', regions)).Cache(60);
             }
-            catch (Exception) {}
+            catch (JsonException) { Host.Log.Info("Region directory returned invalid JSON"); }
         }
         return AppResponse.Text(fallback).Cache(60);
     }
