@@ -185,7 +185,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        part: [main, functions, apps, replication, alerts, queues]
+        part: [main, functions, apps, replication, alerts, queues, consistency]
     runs-on: ubuntu-24.04
     env:
       TS_SINGLE_FILE_ANALYSIS: 'false'
@@ -309,7 +309,7 @@ jobs:
           cd "$RUNNER_TEMP/main"
           env -u TS_COMPILE_CACHE dotnet build src/TerraScale.Server/TerraScale.Server.csproj -c Release -m:1 -p:RunAnalyzers=false -o "$RUNNER_TEMP/live-server"
       - name: Install the NATS version of production
-        if: matrix.part == 'queues'
+        if: matrix.part == 'queues' || matrix.part == 'consistency'
         run: bash .github/scripts/install-nats.sh
       - name: Run critical E2E
         working-directory: e2e
@@ -319,7 +319,8 @@ jobs:
           APPS: apps,app_payments,wasm_apps,wasm_apps_realtime,wasm_verticals
           REPLICATION: replication,retirement,tiering_backups
           ALERTS: usage_alerts,response_sizes,slow_uploads
-          QUEUES: queue_replication,queue_catch_up,queue_stop,queue_follow,queue_features,queue_owner,strong_consistency,regional_consistency,consistency_changes,consistency_model,user_pools,queues_realtime
+          QUEUES: queue_replication,queue_catch_up,queue_stop,queue_follow,queue_features,queue_owner,strong_consistency,regional_consistency,user_pools,queues_realtime
+          CONSISTENCY: consistency_changes,consistency_model
           FUNCTIONS: functions_runtime,functions_runtime_calls,functions_api,functions_javascript,functions_regions,functions_capacity
           UPGRADE: beside_live
           LIVE_SERVER: ${{ matrix.part == 'upgrade' && format('{0}/live-server/TerraScale.Server', runner.temp) || '' }}
@@ -330,12 +331,13 @@ jobs:
           fi
           [[ -z $LIVE_SERVER ]] || export TS_PREVIOUS_SERVER_BIN=$LIVE_SERVER
           case "$PART" in
-            main) bun run e2e --except "$APPS,$REPLICATION,$ALERTS,$QUEUES,$FUNCTIONS,$UPGRADE" ;;
+            main) bun run e2e --except "$APPS,$REPLICATION,$ALERTS,$QUEUES,$CONSISTENCY,$FUNCTIONS,$UPGRADE" ;;
             functions) bun run e2e --filter "$FUNCTIONS" ;;
             apps) bun run e2e --filter "$APPS" ;;
             replication) bun run e2e --filter "$REPLICATION" ;;
             alerts) bun run e2e --filter "$ALERTS" ;;
             queues) bun run e2e --filter "$QUEUES" ;;
+            consistency) bun run e2e --filter "$CONSISTENCY" ;;
             upgrade) bun run e2e --filter "$UPGRADE" ;;
             *) exit 2 ;;
           esac
