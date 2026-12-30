@@ -119,7 +119,7 @@ function handleAsk(c: Context, wantsJson: boolean) {
     if (wantsJson) {
       return c.json({ error: notice }, result.status);
     }
-    return c.html(renderWorkspace(c.req.app || "{{APP_NAME}}", loadMessages(c), notice));
+    return c.html(renderWorkspace(c.req, c.req.app || "{{APP_NAME}}", loadMessages(c), notice));
   }
 
   const savedAssistant = messages.insert({ role: "assistant", content: result.reply, createdAt: new Date().toISOString() });
@@ -156,13 +156,13 @@ app.get("/", (c) => {
     : err === "save"
       ? "Could not save your message. Try again."
       : null;
-  return c.html(renderWorkspace(c.req.app || "{{APP_NAME}}", loadMessages(c), notice));
+  return c.html(renderWorkspace(c.req, c.req.app || "{{APP_NAME}}", loadMessages(c), notice));
 });
 
 app.notFound((c) => {
   const appName = c.req.app || "{{APP_NAME}}";
   return c.html(
-    layout(appName, html`<section class="welcome"><h1>Page not found</h1><a class="btn" href="/">Back to chat</a></section>`),
+    layout(c.req, appName, html`<section class="welcome"><h1>Page not found</h1><a class="btn" href="/">Back to chat</a></section>`),
     404,
   );
 });

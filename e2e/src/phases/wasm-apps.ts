@@ -414,6 +414,7 @@ export async function wasmAppsPhase(_ctx: Context, step: Step, fixturePromise = 
       });
       ok(v2.version !== version, "second release produces a new version hash");
       equal(parseJsonReply(await sendToApp(http.baseUrl, origin, "GET", "/"), 200, "v2 active")["version"], v2.version, "v2 serves traffic");
+      equal((await sendToApp(http.baseUrl, origin, "GET", "/_ts/v")).body, v2.version, "an open page learns the new release");
 
       const rolled = expectJson(
         await http.post(`${appPath}/rollback`, { version, expectedVersion: v2.version }, { token: owner.token }),
@@ -422,6 +423,8 @@ export async function wasmAppsPhase(_ctx: Context, step: Step, fixturePromise = 
       );
       equal(rolled["version"], version, "rollback activates v1");
       equal(parseJsonReply(await sendToApp(http.baseUrl, origin, "GET", "/"), 200, "v1 active after rollback")["version"], version, "v1 serves traffic after rollback");
+      equal((await sendToApp(http.baseUrl, origin, "GET", "/_ts/v")).body, version, "an open page learns the rollback");
+      equal((await sendToApp(http.baseUrl, origin, "GET", "/_ts/u.js")).status, 200, "the page script is served");
 
       const probe = parseJsonReply(await sendToApp(http.baseUrl, origin, "GET", "/isolation/probe"), 200, "guest isolation probe");
       ok(probe["db"] !== null && probe["db"] !== undefined, "unbound database binding is refused");

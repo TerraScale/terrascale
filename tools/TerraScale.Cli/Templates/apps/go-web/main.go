@@ -143,7 +143,7 @@ func buildRouter() *ts.Router {
 	r.Get("/", renderHome)
 
 	r.NotFound(func(req *ts.Request) *ts.Response {
-		return ts.HTML(404, layout(appLabel(req), "<section class=\"card empty\"><h1>Page not found</h1><p class=\"muted\">The route you requested does not exist.</p><a class=\"btn\" href=\"/\">Back home</a></section>"))
+		return ts.HTML(404, layout(req, appLabel(req), "<section class=\"card empty\"><h1>Page not found</h1><p class=\"muted\">The route you requested does not exist.</p><a class=\"btn\" href=\"/\">Back home</a></section>"))
 	})
 
 	return r
@@ -272,12 +272,12 @@ func renderHome(req *ts.Request) *ts.Response {
 	b.WriteString("<div class=\"board-grid\"><div class=\"card list\">")
 	b.WriteString(rows.String())
 	b.WriteString("</div><form class=\"card form\" method=\"post\" action=\"/feedback\"><h2>Suggest a feature</h2><label><span>Title</span><input name=\"title\" type=\"text\" required minlength=\"3\" maxlength=\"100\" placeholder=\"Webhooks for signups\"></label><label><span>Details <span class=\"opt\">Optional</span></span><textarea name=\"detail\" rows=\"3\" maxlength=\"500\" placeholder=\"Why would this help your team?\"></textarea></label><button class=\"btn\" type=\"submit\">Post request</button></form></div></section>")
-	return ts.HTML(200, layout(label, b.String()))
+	return ts.HTML(200, layout(req, label, b.String()))
 }
 
-func layout(title string, body string) string {
+func layout(req *ts.Request, title string, body string) string {
 	safe := html.EscapeString(title)
-	return "<!doctype html><html lang=\"en\"><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width,initial-scale=1\"><meta name=\"color-scheme\" content=\"light dark\"><title>" + safe + "</title><link rel=\"stylesheet\" href=\"/assets/styles.css\"></head><body><header class=\"top\"><div class=\"wrap nav\"><a class=\"brand\" href=\"/\"><span class=\"mark\" aria-hidden=\"true\"></span><span>" + safe + "</span></a><a class=\"link\" href=\"/health\">Health</a></div></header><main class=\"wrap\">" + body + "</main><footer class=\"wrap foot\"><span>Built on TerraScale · Go WebAssembly</span><a class=\"link\" href=\"/api/stats\">API</a></footer></body></html>"
+	return "<!doctype html><html lang=\"en\"><head>" + ts.AutoUpdateScript(req) + "<meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width,initial-scale=1\"><meta name=\"color-scheme\" content=\"light dark\"><title>" + safe + "</title><link rel=\"stylesheet\" href=\"/assets/styles.css\"></head><body><header class=\"top\"><div class=\"wrap nav\"><a class=\"brand\" href=\"/\"><span class=\"mark\" aria-hidden=\"true\"></span><span>" + safe + "</span></a><a class=\"link\" href=\"/health\">Health</a></div></header><main class=\"wrap\">" + body + "</main><footer class=\"wrap foot\"><span>Built on TerraScale · Go WebAssembly</span><a class=\"link\" href=\"/api/stats\">API</a></footer></body></html>"
 }
 
 //go:wasmexport handle

@@ -1,4 +1,4 @@
-import { html, joinHtml, raw, type JsonObject, type SafeHtml } from "@terrascale/guest";
+import { autoUpdateScript, type GuestRequest, html, joinHtml, raw, type JsonObject, type SafeHtml } from "@terrascale/guest";
 
 export interface ChatMessage extends JsonObject {
   readonly role: "user" | "assistant";
@@ -6,11 +6,12 @@ export interface ChatMessage extends JsonObject {
   readonly createdAt: string;
 }
 
-export function layout(appName: string, body: SafeHtml): SafeHtml {
-  return html`<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="color-scheme" content="light dark"><title>${appName} · AI Workspace</title><link rel="stylesheet" href="/assets/styles.css"></head><body><header class="top"><div class="wrap nav"><a class="brand" href="/"><span class="mark" aria-hidden="true"></span><span>${appName}</span></a><form method="post" action="/clear"><button class="link-btn" type="submit">Clear chat</button></form></div></header><main class="wrap shell">${body}</main><footer class="wrap foot"><span>Private workspace</span><a class="link" href="/health">Health</a></footer><script src="/assets/app.js" defer></script></body></html>`;
+export function layout(request: GuestRequest, appName: string, body: SafeHtml): SafeHtml {
+  return html`<!doctype html><html lang="en"><head>${autoUpdateScript(request)}<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="color-scheme" content="light dark"><title>${appName} · AI Workspace</title><link rel="stylesheet" href="/assets/styles.css"></head><body><header class="top"><div class="wrap nav"><a class="brand" href="/"><span class="mark" aria-hidden="true"></span><span>${appName}</span></a><form method="post" action="/clear"><button class="link-btn" type="submit">Clear chat</button></form></div></header><main class="wrap shell">${body}</main><footer class="wrap foot"><span>Private workspace</span><a class="link" href="/health">Health</a></footer><script src="/assets/app.js" defer></script></body></html>`;
 }
 
 export function renderWorkspace(
+  request: GuestRequest,
   appName: string,
   messages: readonly ChatMessage[],
   notice: string | null,
@@ -42,6 +43,7 @@ export function renderWorkspace(
       </section>`;
 
   return layout(
+    request,
     appName,
     html`${banner}${thread}
     <form class="composer card" id="ask-form" method="post" action="/ask">

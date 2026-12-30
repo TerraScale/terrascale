@@ -2,6 +2,9 @@ using System.Globalization;
 using System.Net;
 using System.Net.Http.Headers;
 using System.Text;
+using TerraScale.Engine.Storage;
+using TerraScale.Server.Features.Auth;
+using TerraScale.Server.Infrastructure;
 
 namespace TerraScale.Server.Features.Health;
 
@@ -10,6 +13,8 @@ public sealed partial class StartupWarmup(
     ServerConfig config,
     IHostApplicationLifetime lifetime,
     TimeProvider timeProvider,
+    SystemStore systemStore,
+    AuthStore authStore,
     ILogger<StartupWarmup> logger) : BackgroundService
 {
     public static readonly IReadOnlyList<string> Routes =
@@ -25,6 +30,21 @@ public sealed partial class StartupWarmup(
         "/privacy",
         "/security",
     ];
+
+    private static readonly IReadOnlyList<string> ConsoleRoutes =
+    [
+        "/app/overview",
+        "/app/databases",
+        "/app/queues",
+        "/app/apps",
+        "/app/metrics",
+        "/app/keys",
+        "/app/projects",
+    ];
+
+    private static readonly TimeSpan ConsoleSessionLifetime = TimeSpan.FromMinutes(1);
+
+    private const int ConsolePasses = 2;
 
     private const string UnknownKey = "ts_key_startup_warmup";
 
@@ -63,6 +83,10 @@ public sealed partial class StartupWarmup(
             new ParallelOptions { MaxDegreeOfParallelism = 4, CancellationToken = stoppingToken },
             async (route, token) => await WarmAsync(client, new Uri(origin, route), route, token));
 
+        var consoleStartedAt = timeProvider.GetTimestamp();
+        await WarmConsoleAsync(client, origin, stoppingToken);
+        var consoleMs = (long)timeProvider.GetElapsedTime(consoleStartedAt).TotalMilliseconds;
+
         var databaseStartedAt = timeProvider.GetTimestamp();
         foreach (var (method, route) in RefusedRoutes)
         {
@@ -77,7 +101,40 @@ public sealed partial class StartupWarmup(
         var elapsedMs = (long)timeProvider.GetElapsedTime(startedAt).TotalMilliseconds;
         var databaseMs = (long)timeProvider.GetElapsedTime(databaseStartedAt).TotalMilliseconds;
         _complete = true;
-        LogWarmed(logger, Routes.Count, elapsedMs, databaseMs);
+        LogWarmed(logger, Routes.Count, elapsedMs, databaseMs, consoleMs);
+    }
+
+    private async Task WarmConsoleAsync(HttpClient client, Uri origin, CancellationToken stoppingToken)
+    {
+        var user = new UserInfo("warmup-" + Guid.NewGuid().ToString("N"), "warmup@invalid", "Warm-up", timeProvider.GetUtcNow(), EmailVerified: true);
+        authStore.WarmupUser = user;
+        var project = new ProjectInfo(FastUlid.NewRequestId(user.CreatedAt.ToUnixTimeMilliseconds()), "warmup", user.Id, user.CreatedAt, "owner");
+        var token = systemStore.BeginWarmup(user, project, ConsoleSessionLifetime);
+        try
+        {
+            for (var pass = 0; pass < ConsolePasses; pass++)
+            {
+                foreach (var route in ConsoleRoutes)
+                {
+                    await SendAsync(
+                        client,
+                        () =>
+                        {
+                            var request = new HttpRequestMessage(HttpMethod.Get, new Uri(origin, $"{route}?projectId={project.Id}"));
+                            request.Headers.Add("Cookie", $"{RequestAuth.SessionCookieName}={token}");
+                            return request;
+                        },
+                        static status => (int)status is >= 200 and <= 299,
+                        route,
+                        stoppingToken);
+                }
+            }
+        }
+        finally
+        {
+            authStore.WarmupUser = null;
+            systemStore.EndWarmup();
+        }
     }
 
     private Task WarmAsync(HttpClient client, Uri uri, string route, CancellationToken stoppingToken) =>
@@ -124,8 +181,8 @@ public sealed partial class StartupWarmup(
         }
     }
 
-    [LoggerMessage(EventId = 7902, Level = LogLevel.Information, Message = "Startup warm-up rendered {Routes} routes and exercised the database API in {ElapsedMs} ms, {DatabaseMs} ms of it for the database API; readiness is open")]
-    private static partial void LogWarmed(ILogger logger, int routes, long elapsedMs, long databaseMs);
+    [LoggerMessage(EventId = 7902, Level = LogLevel.Information, Message = "Startup warm-up rendered {Routes} routes and exercised the database API in {ElapsedMs} ms, {DatabaseMs} ms of it for the database API and {ConsoleMs} ms for signed-in console pages; readiness is open")]
+    private static partial void LogWarmed(ILogger logger, int routes, long elapsedMs, long databaseMs, long consoleMs);
 
     [LoggerMessage(EventId = 7903, Level = LogLevel.Warning, Message = "Startup warm-up of {Route} failed: {Reason}")]
     private static partial void LogRouteFailed(ILogger logger, string route, string reason);
