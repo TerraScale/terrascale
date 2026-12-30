@@ -385,7 +385,14 @@ public sealed partial class DocumentEngine
         {
             try
             {
-                var backlog = await DrainRetryBacklogAsync(conn, databaseKey, tally, tombstoneHlc, HoldRetryOps, cancellationToken).ConfigureAwait(false);
+                var recorded = await RecordForgottenDeleteAsync(conn, databaseKey, tombstoneHlc, cancellationToken).ConfigureAwait(false);
+                if (recorded is StorageFailure unrecorded)
+                {
+                    return unrecorded;
+                }
+
+                var border = recorded is long hlc ? hlc : tombstoneHlc;
+                var backlog = await DrainRetryBacklogAsync(conn, databaseKey, tally, border, HoldRetryOps, cancellationToken).ConfigureAwait(false);
                 var finalized = await FinalizeBatchAsync(conn, tally, null, 0, cancellationToken).ConfigureAwait(false);
                 RecordStaleIncarnations(databaseKey, tally, finalized);
                 await RefreshDatabaseBacklogAsync(conn, databaseKey, tally, backlog, cancellationToken).ConfigureAwait(false);

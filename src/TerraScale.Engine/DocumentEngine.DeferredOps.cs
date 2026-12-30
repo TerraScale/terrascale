@@ -181,16 +181,52 @@ public sealed partial class DocumentEngine
         return MapReplicationWriteFailure(raised);
     }
 
-    private async ValueTask<StorageFailure?> ReleaseForgottenDeleteAsync(SqliteConnection conn, CancellationToken cancellationToken)
+    private async ValueTask<PeerCursorOutcome> RecordForgottenDeleteAsync(SqliteConnection conn, string databaseKey, long tombstoneHlc, CancellationToken cancellationToken)
     {
-        var read = await SqliteAdapter.QueryAsync(conn, null, OpLogApplier.ForgottenDeleteSql, [], static reader => reader.GetInt64(0), cancellationToken).ConfigureAwait(false);
-        return read switch
+        if (IsPlatformDatabaseKey(databaseKey))
         {
-            IReadOnlyList<long> rows when rows.Count > 0 && rows[0] > 0 => await RaiseEpochFloorAsync(conn, rows[0], cancellationToken).ConfigureAwait(false),
-            IReadOnlyList<long> => null,
-            SqliteBusy b => new StorageFailure(b.Detail),
-            SqliteStorageFailure f => new StorageFailure(f.Detail),
-        };
+            return tombstoneHlc;
+        }
+
+        var read = await SqliteAdapter.QueryAsync(
+            conn,
+            null,
+            OpLogApplier.ForgottenDeleteSql,
+            [],
+            static reader => new CollectionEpoch(reader.GetInt64(0), reader.GetString(1)),
+            cancellationToken).ConfigureAwait(false);
+        if (read is not IReadOnlyList<CollectionEpoch> found)
+        {
+            return read switch
+            {
+                SqliteBusy b => new StorageFailure(b.Detail),
+                SqliteStorageFailure f => new StorageFailure(f.Detail),
+                IReadOnlyList<CollectionEpoch> => tombstoneHlc,
+            };
+        }
+
+        if (found.Count == 0 || found[0].Hlc <= tombstoneHlc)
+        {
+            return tombstoneHlc;
+        }
+
+        var forgotten = found[0];
+        var recorded = await WithSystemConnectionAsync(
+            async system => MapReplicationWriteFailure(await SqliteAdapter.ExecuteAsync(
+                system,
+                transaction: null,
+                ReplicationSchema.UpsertTombstoneSql,
+                [("@key", databaseKey), ("@hlc", forgotten.Hlc), ("@origin", forgotten.OriginNode), ("@at", QueryCompiler.FormatTimestamp(timeProvider.GetUtcNow()))],
+                cancellationToken).ConfigureAwait(false)),
+            cancellationToken).ConfigureAwait(false);
+        if (recorded is { } failure)
+        {
+            return failure;
+        }
+
+        _hot.Peek(SystemDatabaseKey)?.UpsertTombstone(databaseKey, forgotten.Hlc, forgotten.OriginNode);
+        BumpTombstoneEpoch(databaseKey);
+        return forgotten.Hlc;
     }
 
     private async ValueTask<RetryBacklog> DrainRetryBacklogAsync(
@@ -230,11 +266,6 @@ public sealed partial class DocumentEngine
             RetryBacklog found => found,
             StorageFailure => new RetryBacklog(false, false, false),
         };
-        if (backlog.Waiting && await ReleaseForgottenDeleteAsync(conn, cancellationToken).ConfigureAwait(false) is { } releaseFailure)
-        {
-            tally.NoteRetryFailure(releaseFailure);
-        }
-
         tally.Waiters = backlog.Waiting;
         var redriven = backlog.InvalidLetters
             ? await RedriveInvalidLettersAsync(conn, databaseKey, tally, tombstoneHlc, cancellationToken).ConfigureAwait(false)

@@ -42,7 +42,10 @@ public sealed partial class DocumentEngine
 
     private const string DeleteOpSql = "DELETE FROM _ts_oplog WHERE seq = @seq;";
 
-    private readonly record struct PrunableDelete(long Seq, string Key, long Hlc);
+    private readonly record struct PrunableDelete(long Seq, string Key, long Hlc)
+    {
+        public bool Remade { get; init; }
+    }
 
     private readonly record struct PruneRound(IReadOnlyList<PrunableDelete> Databases, IReadOnlyList<PrunableDelete> Records);
 
@@ -104,7 +107,10 @@ public sealed partial class DocumentEngine
         {
             for (var i = 0; i < databases.Count; i++)
             {
-                slot.RemoveTombstone(databases[i].Key, databases[i].Hlc);
+                if (!databases[i].Remade)
+                {
+                    slot.RemoveTombstone(databases[i].Key, databases[i].Hlc);
+                }
             }
         }
 
@@ -124,10 +130,12 @@ public sealed partial class DocumentEngine
         List<(string Name, object? Value)> window = [("@horizon", Math.Min(held, found[0])), ("@cutoff", cutoff), ("@limit", PruneDeletedBatch), ("@collection", collection)];
         var databaseRows = await SqliteAdapter.QueryAsync(conn, tx, PrunableDatabaseDeletesSql, window, ReadPrunable, cancellationToken).ConfigureAwait(false);
         var recordRows = await SqliteAdapter.QueryAsync(conn, tx, PrunableRecordDeletesSql, window, ReadPrunable, cancellationToken).ConfigureAwait(false);
-        if (databaseRows is not IReadOnlyList<PrunableDelete> databases)
+        if (databaseRows is not IReadOnlyList<PrunableDelete> deletes)
         {
             return await StopPruneAsync(tx, QueryFailure(databaseRows)).ConfigureAwait(false);
         }
+
+        IReadOnlyList<PrunableDelete> databases = [.. deletes.Select(row => row with { Remade = DatabaseExists(row.Key) })];
 
         if (recordRows is not IReadOnlyList<PrunableDelete> records)
         {
@@ -167,7 +175,9 @@ public sealed partial class DocumentEngine
     {
         for (var i = 0; i < rows.Count; i++)
         {
-            var failure = MapReplicationWriteFailure(await SqliteAdapter.ExecuteAsync(conn, tx, sql, [("@key", rows[i].Key), ("@hlc", rows[i].Hlc), ("@collection", collection)], cancellationToken).ConfigureAwait(false))
+            var failure = (rows[i].Remade
+                    ? null
+                    : MapReplicationWriteFailure(await SqliteAdapter.ExecuteAsync(conn, tx, sql, [("@key", rows[i].Key), ("@hlc", rows[i].Hlc), ("@collection", collection)], cancellationToken).ConfigureAwait(false)))
                 ?? MapReplicationWriteFailure(await SqliteAdapter.ExecuteAsync(conn, tx, DeleteOpSql, [("@seq", rows[i].Seq)], cancellationToken).ConfigureAwait(false));
             if (failure is not null)
             {

@@ -20,13 +20,14 @@ internal static partial class OpLogApplier
         """;
 
     internal const string ForgottenDeleteSql = $"""
-        SELECT COALESCE(MAX(w.epoch_hlc), 0)
+        SELECT w.epoch_hlc, w.epoch_origin
         FROM _ts_deferred_ops w
         JOIN _ts_peer_cursors c ON c.peer_node = w.source_peer AND c.last_seq >= w.source_seq
         WHERE w.wait_key LIKE 'drop:%' AND w.source_seq > 0 AND w.epoch_hlc > {EpochFloorSql}
           AND NOT EXISTS (SELECT 1 FROM _ts_oplog o WHERE o.hlc <= w.epoch_hlc AND o.superseded = 0)
           AND NOT EXISTS (SELECT 1 FROM _ts_deferred_ops p WHERE p.kind = '{OpLogKinds.CollectionDrop}' AND p.hlc = w.epoch_hlc AND p.origin_node = w.epoch_origin)
-          AND NOT EXISTS (SELECT 1 FROM _ts_dead_letters l WHERE l.kind = '{OpLogKinds.CollectionDrop}' AND l.hlc = w.epoch_hlc AND l.origin_node = w.epoch_origin);
+          AND NOT EXISTS (SELECT 1 FROM _ts_dead_letters l WHERE l.kind = '{OpLogKinds.CollectionDrop}' AND l.hlc = w.epoch_hlc AND l.origin_node = w.epoch_origin)
+        ORDER BY w.epoch_hlc DESC, w.epoch_origin DESC LIMIT 1;
         """;
 
     internal const string EpochedMarker = "\"epoched\":true";
