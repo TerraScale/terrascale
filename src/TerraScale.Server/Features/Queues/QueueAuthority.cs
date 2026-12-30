@@ -319,13 +319,12 @@ public sealed partial class QueueAuthority : IHostedLifecycleService, IDisposabl
     {
         if (database.IsStrong) { return await ServeStrongAsync(context, database, cancellationToken).ConfigureAwait(false); }
         var dbKey = GetDbKey(database.ProjectId, database.Id);
-        var arrived = _time.GetTimestamp();
-        var owner = await OwnerAfterHandoverAsync(database, cancellationToken).ConfigureAwait(false);
+        var (owner, waited) = await ResolveOwnerAsync(database, cancellationToken).ConfigureAwait(false);
         if (string.Equals(owner, _config.Node, StringComparison.Ordinal) && DatabaseRegions.AllowsRegion(database.Regions, _config.Region))
         {
             if (_nats is not null && !IsDbOwnedWithActiveLease(dbKey, out var activeGen, out var term, requireNotDraining: true))
             {
-                return NothingStored(context, database, arrived);
+                return NothingStored(context, database, waited);
             }
             var (curTerm, curGen) = _nats is not null && _dbOwners.TryGetValue(dbKey, out var cur) ? (cur.Payload.Term, cur.LocalLeaseGeneration) : (0L, 0L);
             context.Features.Set(new LocalQueueOwner(database.ProjectId, database.Id, dbKey, curTerm, curGen));
@@ -337,7 +336,7 @@ public sealed partial class QueueAuthority : IHostedLifecycleService, IDisposabl
             || !DatabaseRegions.AllowsRegion(database.Regions, peer.Region)
             || !MayPassOn(hop, dbKey))
         {
-            return NothingStored(context, database, arrived);
+            return NothingStored(context, database, waited);
         }
         var request = context.Request;
         var body = request.Body;
@@ -356,7 +355,7 @@ public sealed partial class QueueAuthority : IHostedLifecycleService, IDisposabl
             return result switch
             {
                 RegionProxied => Results.Empty,
-                RegionProxyTransportFailed { Connected: false } => NothingStored(context, database, arrived),
+                RegionProxyTransportFailed { Connected: false } => NothingStored(context, database, waited),
                 RegionProxyTransportFailed or RegionProxyTimedOut => UnavailableWithRetry(context, database),
             };
         }

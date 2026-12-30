@@ -19,11 +19,14 @@ public sealed partial class QueueAuthority
     private readonly Lock _holdGate = new();
     private int _held;
 
-    internal async ValueTask<string?> OwnerAfterHandoverAsync(DatabaseInfo database, CancellationToken cancellationToken)
+    internal async ValueTask<string?> OwnerAfterHandoverAsync(DatabaseInfo database, CancellationToken cancellationToken) =>
+        (await ResolveOwnerAsync(database, cancellationToken).ConfigureAwait(false)).Owner;
+
+    private async ValueTask<(string? Owner, bool Waited)> ResolveOwnerAsync(DatabaseInfo database, CancellationToken cancellationToken)
     {
         if (_nats is null || database.IsStrong || database.IsPlatform || IsSingleServerDatabase(database))
         {
-            return await OwnerAsync(database, cancellationToken).ConfigureAwait(false);
+            return (await OwnerAsync(database, cancellationToken).ConfigureAwait(false), false);
         }
         var dbKey = GetDbKey(database.ProjectId, database.Id);
         if (!IsHandoverUnderWay(dbKey))
@@ -31,24 +34,24 @@ public sealed partial class QueueAuthority
             var owner = await OwnerAsync(database, cancellationToken).ConfigureAwait(false);
             var usable = owner is not null
                 && (!string.Equals(owner, _config.Node, StringComparison.Ordinal) || IsDbOwnedWithActiveLease(dbKey, out _, out _, requireNotDraining: true));
-            if (usable || !IsHandoverUnderWay(dbKey)) { return owner; }
+            if (usable || !IsHandoverUnderWay(dbKey)) { return (owner, false); }
         }
         EnqueueDrive(dbKey);
-        if (!TryHold(database.ProjectId)) { return null; }
+        if (!TryHold(database.ProjectId)) { return (null, false); }
         try
         {
             var settled = _settled.GetOrAdd(dbKey, static _ => new(TaskCreationOptions.RunContinuationsAsynchronously));
             if (IsHandoverUnderWay(dbKey)) { await settled.Task.WaitAsync(HoldLimit, _time, cancellationToken).ConfigureAwait(false); }
         }
-        catch (TimeoutException) { return null; }
+        catch (TimeoutException) { return (null, true); }
         finally { EndHold(database.ProjectId); }
-        return await OwnerAsync(database, cancellationToken).ConfigureAwait(false);
+        return (await OwnerAsync(database, cancellationToken).ConfigureAwait(false), true);
     }
 
-    private IResult NothingStored(HttpContext context, DatabaseInfo database, long arrived)
+    private IResult NothingStored(HttpContext context, DatabaseInfo database, bool waited)
     {
         if (IsSingleServerDatabase(database)) { return UnavailableWithRetry(context, database); }
-        context.Response.Headers.RetryAfter = _time.GetElapsedTime(arrived) >= HoldLimit ? "1" : "2";
+        context.Response.Headers.RetryAfter = waited ? "1" : "2";
         return RequestAuth.ErrorResult(StatusCodes.Status503ServiceUnavailable, MovingCode, "The queues of this database are moving to another server. Nothing was stored or delivered; send the request again.");
     }
 
