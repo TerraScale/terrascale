@@ -48,7 +48,7 @@ public sealed class ReadCacheDependencies(DocumentEngine engine, ServerConfig co
         IReadOnlyList<IncludeSpec>? include = null,
         string? id = null)
     {
-        if (!db.EdgeCacheable || db.Database.Tenant is not null)
+        if (!db.EdgeCacheable || EdgeCacheRules.NeverCached(db.Database))
         {
             return null;
         }
@@ -91,7 +91,8 @@ public sealed class ReadCacheDependencies(DocumentEngine engine, ServerConfig co
     {
         handouts.NoteChange(deleted.DatabaseKey);
         _catalogs.Invalidate(deleted.DatabaseKey);
-        if (TieredStorageService.TryParseDatabaseKey(deleted.DatabaseKey, out var projectId, out var database))
+        if (TieredStorageService.TryParseDatabaseKey(deleted.DatabaseKey, out var projectId, out var database)
+            && (!deleted.Remote || handouts.HandedOutWithin(handouts.CacheLifetimeMs, ReadCacheHeaders.DatabaseTag(projectId, database))))
         {
             purgeQueue.EnqueueDatabase(projectId, database);
         }
@@ -119,7 +120,8 @@ public sealed class ReadCacheDependencies(DocumentEngine engine, ServerConfig co
         var database = string.Empty;
         var canPurge = false;
         if (config.CloudflarePurgeEnabled
-            && TieredStorageService.TryParseDatabaseKey(batch.DatabaseKey, out var parsedProject, out var parsedDatabase))
+            && TieredStorageService.TryParseDatabaseKey(batch.DatabaseKey, out var parsedProject, out var parsedDatabase)
+            && !purgeQueue.NeverCached(parsedProject, parsedDatabase))
         {
             projectId = parsedProject;
             database = parsedDatabase;
@@ -156,10 +158,10 @@ public sealed class ReadCacheDependencies(DocumentEngine engine, ServerConfig co
                 continue;
             }
 
-            purgeQueue.EnqueueDocument(projectId, database, collection, documentId, remote);
+            purgeQueue.EnqueueDocument(projectId, database, collection, documentId);
             if (deleteTag is not null)
             {
-                purgeQueue.EnqueueTag(deleteTag, remote);
+                purgeQueue.EnqueueTag(deleteTag);
             }
         }
     }

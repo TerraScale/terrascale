@@ -69,7 +69,11 @@ public sealed partial class SystemStore
 
     private DatabaseDeleteOutcome AnnounceDatabaseRemoval(DatabaseInfo info)
     {
-        purgeQueue.EnqueueDatabase(info.ProjectId, info.Name);
+        if (!EdgeCacheRules.NeverCached(info))
+        {
+            purgeQueue.EnqueueDatabase(info.ProjectId, info.Name);
+        }
+
         events.Publish(new DatabaseDeletedEvent(info.ProjectId, info.Name, timeProvider.GetUtcNow()));
         return true;
     }
