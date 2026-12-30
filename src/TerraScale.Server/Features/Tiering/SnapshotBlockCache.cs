@@ -33,7 +33,7 @@ internal sealed class SnapshotBlockCache
     private static bool ShouldPack(int length, int compressed) =>
         length >= 32 * 1024 && length <= SnapshotRanges.FrameSize && compressed > 0 && compressed <= length * 2 / 3;
 
-    internal bool TryGet(string key, int rawLength, bool decode, SnapshotReadBuffers? buffers, out ReadOnlyMemory<byte> data)
+    internal bool TryGet(string key, int rawLength, bool decode, out ReadOnlyMemory<byte> data)
     {
         if (_recent.TryGet(key, out var recent) && recent.Length == rawLength)
         {
@@ -51,7 +51,7 @@ internal sealed class SnapshotBlockCache
 
             if (decode)
             {
-                if (DecodePacked(key, block.Bytes, rawLength, buffers) is { } decoded)
+                if (DecodePacked(key, block.Bytes, rawLength, null) is { } decoded)
                 {
                     data = decoded;
                     return true;

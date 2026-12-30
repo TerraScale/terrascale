@@ -10,9 +10,9 @@ public sealed partial class AuthCache
         private readonly ConcurrentDictionary<TKey, LinkedListNode<Slot>> _items = new(comparer);
         private readonly LinkedList<Slot> _order = new();
 
-        public bool TryGet(TKey key, long now, TimeProvider timeProvider, out TValue value)
+        public bool TryGet(TKey key, long now, long maxAgeTimestamps, out TValue value)
         {
-            if (_items.TryGetValue(key, out var node) && timeProvider.GetElapsedTime(node.Value.Stamp, now) < MaxEntryAge)
+            if (_items.TryGetValue(key, out var node) && now - node.Value.Stamp < maxAgeTimestamps)
             {
                 value = node.Value.Value;
                 return true;

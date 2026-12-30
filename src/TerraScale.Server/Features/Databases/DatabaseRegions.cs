@@ -102,14 +102,15 @@ public static class DatabaseRegions
             return true;
         }
 
-        if (NormalizeRegion(region) is not { } normalized)
+        var normalized = region.AsSpan().Trim();
+        if (normalized.IsEmpty)
         {
             return false;
         }
 
         for (var i = 0; i < databaseRegions.Count; i++)
         {
-            if (string.Equals(databaseRegions[i], normalized, StringComparison.OrdinalIgnoreCase))
+            if (normalized.Equals(databaseRegions[i], StringComparison.OrdinalIgnoreCase))
             {
                 return true;
             }

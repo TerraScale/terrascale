@@ -147,6 +147,17 @@ impl Database {
         TransactionBuilder::bound(self.clone())
     }
 
+    pub async fn run_transaction_without_documents(&self, request: &TransactionRequest, options: Option<&RequestOptions>) -> SdkResult<TransactionResponse> {
+        #[derive(serde::Serialize)]
+        #[serde(rename_all = "camelCase")]
+        struct CompactTransaction<'a> {
+            operations: &'a [crate::models::TransactionOperation],
+            return_documents: bool,
+        }
+        let body = CompactTransaction { operations: &request.operations, return_documents: false };
+        self.transport.json(Call::post(self.path(&["transactions"])?, options).json(&body)?).await
+    }
+
     pub async fn run_transaction(&self, request: &TransactionRequest, options: Option<&RequestOptions>) -> SdkResult<TransactionResponse> {
         if request.operations.iter().any(|operation| operation.op == TransactionOpKind::Unknown) {
             return Err(SdkError::validation_error(

@@ -35,7 +35,7 @@ public sealed class ThresholdCompressionMiddleware(RequestDelegate next)
         var route = context.Features.Get<ParsedDatabaseRouteFeature>();
         var read = IsDocumentRead(context.Request, route);
         if (route is { IsJsonDocumentEndpoint: true }
-            && (HttpMethods.IsGet(context.Request.Method) || (!read && context.Request.Headers.ContainsKey("CF-Ray"))))
+            && HttpMethods.IsGet(context.Request.Method))
         {
             return next(context);
         }
@@ -78,7 +78,9 @@ public sealed class ThresholdCompressionMiddleware(RequestDelegate next)
         && (HttpMethods.IsGet(request.Method) || (HttpMethods.IsPost(request.Method) && route.IsReadOnlyPostPath));
 
     internal static int ResolveMinimumBytes(HttpContext context) =>
-        context.Request.Headers.ContainsKey("CF-Ray") && IsCloudflareApiPath(context.Request.Path)
+        context.Request.Headers.ContainsKey("CF-Ray")
+            && context.Features.Get<ParsedDatabaseRouteFeature>() is not { IsJsonDocumentEndpoint: true }
+            && IsCloudflareApiPath(context.Request.Path)
             ? CloudflareApiMinimumBytes
             : MinimumBytes;
 

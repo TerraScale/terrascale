@@ -249,7 +249,7 @@ public sealed partial class PeerHttpClient
 
         message.Content = content;
         var response = await _http.SendAsync(message, HttpCompletionOption.ResponseHeadersRead, cancellationToken);
-        _metrics.RecordSent(wireKind, encoded.RawJson.Length, payload.Length);
+        _metrics.RecordSent(wireKind, encoded.RawLength, payload.Length);
         return response;
     }
 

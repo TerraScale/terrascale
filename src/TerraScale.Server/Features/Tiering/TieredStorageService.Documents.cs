@@ -27,6 +27,14 @@ public sealed partial class TieredStorageService
     private readonly BoundedLruCache<ReadIndex> _indexedSnapshots = new(1024);
     private readonly KeyedGatePool _fetchGates = new();
 
+    private static bool MatchesDigest(ReadOnlySpan<byte> data, string expected)
+    {
+        Span<byte> digest = stackalloc byte[SHA256.HashSizeInBytes];
+        Span<char> hex = stackalloc char[SHA256.HashSizeInBytes * 2];
+        SHA256.HashData(data, digest);
+        return Convert.TryToHexStringLower(digest, hex, out _) && hex.SequenceEqual(expected);
+    }
+
     private static string BlockCacheKey(string key, SnapshotBlock block) => $"{key}:{block.Offset}:{block.Sha256}";
 
     internal async ValueTask<bool> HasIndependentDeletesAsync(string databaseKey, CancellationToken token) =>
@@ -345,24 +353,24 @@ public sealed partial class TieredStorageService
         }
 
         var cacheKey = BlockCacheKey(key, block);
-        if (_blocks.TryGet(cacheKey, block.RawLength, decode: false, buffers, out var cached))
+        if (_blocks.TryGet(cacheKey, block.RawLength, decode: false, out var cached))
         {
             return cached;
         }
 
         using var fetch = await _fetchGates.AcquireAsync(cacheKey, token);
-        if (_blocks.TryGet(cacheKey, block.RawLength, decode: true, buffers, out cached))
+        if (_blocks.TryGet(cacheKey, block.RawLength, decode: true, out cached))
         {
             return cached;
         }
 
         if (kind == BlockKind.Directory && await _metadata.ReadDirectoryAsync(block, token) is { } local
-            && local.Length == block.Length && Convert.ToHexStringLower(SHA256.HashData(local)) == block.Sha256)
+            && local.Length == block.Length && MatchesDigest(local, block.Sha256))
         {
             var decoded = GC.AllocateUninitializedArray<byte>(block.RawLength);
             if (SnapshotStreamCodec.TryDecodeBlock(local, decoded))
             {
-                _blocks.SetVerified(cacheKey, decoded);
+                _blocks.SetVerified(cacheKey, decoded, local);
                 return decoded;
             }
         }
@@ -388,7 +396,7 @@ public sealed partial class TieredStorageService
             if (kind == BlockKind.WholeSnapshot)
             {
                 var bytes = GC.AllocateUninitializedArray<byte>(block.RawLength);
-                if (!SnapshotStreamCodec.TryDecodeBlock(data, bytes) || Convert.ToHexStringLower(SHA256.HashData(bytes)) != block.Sha256)
+                if (!SnapshotStreamCodec.TryDecodeBlock(data, bytes) || !MatchesDigest(bytes, block.Sha256))
                 {
                     return null;
                 }
@@ -397,7 +405,7 @@ public sealed partial class TieredStorageService
                 return bytes;
             }
 
-            if (Convert.ToHexStringLower(SHA256.HashData(data)) != block.Sha256
+            if (!MatchesDigest(data, block.Sha256)
                 || _blocks.DecodeAndStore(cacheKey, data, block.RawLength, buffers) is not { } decoded)
             {
                 return null;

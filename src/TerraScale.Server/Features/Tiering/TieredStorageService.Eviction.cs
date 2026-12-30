@@ -163,6 +163,11 @@ public sealed partial class TieredStorageService
         var scanned = candidates.Count;
         candidates.RemoveAll(candidate => candidate.IdleFor < _config.IdleAfter
             && (hotBefore <= _config.HotMaxBytes || candidate.IdleFor < MinimumHotResidency));
+        if (candidates.Count == 0)
+        {
+            return new TierEvictionPassResult(scanned, 0, 0, hotBefore, hotBefore, []);
+        }
+
         if (hotBefore > _config.HotMaxBytes)
         {
             candidates.Sort(static (a, b) => EvictionPriority(b).CompareTo(EvictionPriority(a)));

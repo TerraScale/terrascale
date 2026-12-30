@@ -8,6 +8,49 @@ public sealed partial class ReplicationCoordinator
     {
         private readonly Lock _encodeLock = new();
         private EncodedReplicationPayload? _encoded;
+        private WeakReference<SharedBatch>? _batch;
+
+        private sealed record SharedBatch(ReplicationPushRequest[] Requests, EncodedReplicationPayload Payload)
+        {
+            public bool Matches(List<QueuedPush> items)
+            {
+                if (Requests.Length != items.Count) { return false; }
+                for (var i = 0; i < Requests.Length; i++)
+                {
+                    if (!ReferenceEquals(Requests[i], items[i].Request)) { return false; }
+                }
+
+                return true;
+            }
+        }
+
+        public EncodedReplicationPayload GetOrEncodeBatch(string sourceNode, List<QueuedPush> items)
+        {
+            lock (_encodeLock)
+            {
+                if (_batch is not null && _batch.TryGetTarget(out var cached) && cached.Matches(items))
+                {
+                    return cached.Payload;
+                }
+
+                var requests = new ReplicationPushRequest[items.Count];
+                var batch = new ReplicationPushBatchItem[items.Count];
+                for (var i = 0; i < items.Count; i++)
+                {
+                    var item = items[i].Request;
+                    requests[i] = item;
+                    batch[i] = new ReplicationPushBatchItem(item.DatabaseKey, item.Entries)
+                    {
+                        RestoreEpoch = item.RestoreEpoch,
+                        Skipped = item.Skipped,
+                    };
+                }
+
+                var payload = ReplicationCompression.EncodeJson(new ReplicationPushBatchRequest(sourceNode, batch));
+                _batch = new WeakReference<SharedBatch>(new SharedBatch(requests, payload));
+                return payload;
+            }
+        }
 
         public ReplicationPushRequest Request { get; } = request;
 
@@ -15,15 +58,17 @@ public sealed partial class ReplicationCoordinator
 
         public EncodedReplicationPayload GetOrEncodeSingle()
         {
-            if (_encoded is { } cached)
+            if (Volatile.Read(ref _encoded) is { } cached)
             {
                 return cached;
             }
 
             lock (_encodeLock)
             {
-                _encoded ??= ReplicationCompression.EncodeJson(Request);
-                return _encoded.Value;
+                if (_encoded is { } existing) { return existing; }
+                var payload = ReplicationCompression.EncodeJson(Request);
+                Volatile.Write(ref _encoded, payload);
+                return payload;
             }
         }
     }

@@ -21,6 +21,19 @@ final class DatabaseClient {
 
   bool get projectInferred => projectId == null || projectId!.isEmpty;
 
+  Future<JsonMap> runTransaction(
+    List<JsonMap> operations, {
+    bool returnDocuments = true,
+    RequestOptions? options,
+  }) =>
+      _transport.requestJsonObject(
+        method: 'POST',
+        path: buildScopedPath(projectId, <String>['databases', name, 'transactions']),
+        jsonBody: <String, dynamic>{'operations': operations, if (!returnDocuments) 'returnDocuments': false},
+        idempotent: false,
+        options: options,
+      );
+
   CollectionHandle<JsonMap> collection(String collectionName) {
     return CollectionHandle<JsonMap>(
       transport: _transport,

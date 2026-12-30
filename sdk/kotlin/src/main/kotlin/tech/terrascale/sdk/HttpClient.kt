@@ -11,6 +11,7 @@ import okhttp3.Request
 import okhttp3.RequestBody
 import okhttp3.RequestBody.Companion.toRequestBody
 import okhttp3.Response
+import okhttp3.brotli.BrotliInterceptor
 import okio.BufferedSink
 import okio.BufferedSource
 import java.net.InetAddress
@@ -62,6 +63,10 @@ internal fun defaultOkHttpClient(): OkHttpClient {
     }
     return OkHttpClient.Builder()
         .dispatcher(dispatcher)
+        .addInterceptor { chain ->
+            if (chain.request().header("Range") == null) BrotliInterceptor.intercept(chain)
+            else chain.proceed(chain.request())
+        }
         .socketFactory(NoDelaySocketFactory)
         .connectionPool(ConnectionPool(64, 5, TimeUnit.MINUTES))
         .build()

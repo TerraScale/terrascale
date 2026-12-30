@@ -22,7 +22,25 @@ public readonly union PushBatchBodyOutcome(ReplicationPushBatchRequest, Replicat
 
 public readonly union PullBatchBodyOutcome(ReplicationPullBatchRequest, ReplicationBodyInvalid, ReplicationBodyTooLarge, ReplicationEncodingUnsupported);
 
-public readonly record struct EncodedReplicationPayload(byte[] RawJson, byte[] WirePayload, bool Compressed);
+public sealed class EncodedReplicationPayload(byte[] wirePayload, int rawLength)
+{
+    private byte[]? _fallback;
+
+    public byte[] WirePayload { get; } = wirePayload;
+    public int RawLength { get; } = rawLength;
+    public bool Compressed => WirePayload.Length < RawLength;
+
+    public byte[] RawJson
+    {
+        get
+        {
+            if (!Compressed) { return WirePayload; }
+            if (Volatile.Read(ref _fallback) is { } cached) { return cached; }
+            var raw = ReplicationCompression.ExpandLocalPayload(WirePayload, RawLength);
+            return Interlocked.CompareExchange(ref _fallback, raw, null) ?? raw;
+        }
+    }
+}
 
 public readonly record struct DecodedPayload(ReadOnlyMemory<byte> Body, long WireBytes);
 
@@ -221,7 +239,26 @@ public static class ReplicationCompression
         _ => "application/octet-stream",
     };
 
-    public static EncodedReplicationPayload EncodeJson<T>(T value)
+    internal static byte[] ExpandLocalPayload(byte[] wire, int rawLength)
+    {
+        var raw = GC.AllocateUninitializedArray<byte>(rawLength);
+        var decoder = Decompressors.Rent();
+        try
+        {
+            if (!decoder.TryUnwrap(wire, raw, out var written) || written != rawLength)
+            {
+                throw new InvalidDataException("Invalid locally encoded replication payload.");
+            }
+
+            return raw;
+        }
+        finally
+        {
+            Decompressors.Return(decoder);
+        }
+    }
+
+    public static EncodedReplicationPayload EncodeJson<T>(T value, bool compress = true)
     {
         var buffer = BufferWriters.Rent();
         try
@@ -232,13 +269,8 @@ public static class ReplicationCompression
             }
 
             var span = buffer.WrittenSpan;
-            var raw = span.ToArray();
-            if (TryCompressSmaller(span, out var wire))
-            {
-                return new EncodedReplicationPayload(raw, wire, Compressed: true);
-            }
-
-            return new EncodedReplicationPayload(raw, raw, Compressed: false);
+            return new EncodedReplicationPayload(
+                compress && TryCompressSmaller(span, out var wire) ? wire : span.ToArray(), span.Length);
         }
         finally
         {

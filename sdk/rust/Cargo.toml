@@ -14,7 +14,7 @@ include = ["src/**", "Cargo.toml", "Cargo.lock"]
 doctest = false
 
 [dependencies]
-reqwest = { version = "0.12", default-features = false, features = ["rustls-tls", "http2", "charset", "stream", "gzip"] }
+reqwest = { version = "0.12", default-features = false, features = ["rustls-tls", "http2", "charset", "stream", "gzip", "brotli"] }
 tokio = { version = "1", features = ["rt", "time", "sync", "io-util"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["raw_value"] }

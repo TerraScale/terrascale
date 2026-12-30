@@ -146,6 +146,7 @@ public static partial class IncrementalSnapshotCodec
                 rawSha,
                 changedIndices,
                 maxCompressedBytes,
+                maxTargetCompressedBytes,
                 cancellationToken).ConfigureAwait(false);
             if (compressedBytes < 0)
             {
@@ -387,11 +388,12 @@ public static partial class IncrementalSnapshotCodec
         string targetRawSha256,
         List<int> changedIndices,
         long maxCompressedBytes,
+        long? maxTargetCompressedBytes,
         CancellationToken cancellationToken)
     {
         var header = BuildDeltaHeader(blockSize, targetRawBytes, parentRawBytes, parentRawSha256, targetRawSha256, changedIndices.Count);
-        var blockBuffer = ArrayPool<byte>.Shared.Rent(blockSize);
-        var recHeader = new byte[8];
+        const int recordPrefix = 8;
+        var blockBuffer = ArrayPool<byte>.Shared.Rent(blockSize + recordPrefix);
         try
         {
             using var sourceHandle = File.OpenHandle(rawPath, FileMode.Open, FileAccess.Read, FileShare.Read, FileOptions.RandomAccess);
@@ -413,7 +415,7 @@ public static partial class IncrementalSnapshotCodec
                     var totalRead = 0;
                     while (totalRead < expectedLen)
                     {
-                        var read = RandomAccess.Read(sourceHandle, blockBuffer.AsSpan(totalRead, expectedLen - totalRead), offset + totalRead);
+                        var read = RandomAccess.Read(sourceHandle, blockBuffer.AsSpan(recordPrefix + totalRead, expectedLen - totalRead), offset + totalRead);
                         if (read == 0)
                         {
                             throw new IOException("Snapshot source ended unexpectedly while building delta.");
@@ -422,13 +424,18 @@ public static partial class IncrementalSnapshotCodec
                         totalRead += read;
                     }
 
-                    BinaryPrimitives.WriteInt32LittleEndian(recHeader.AsSpan(0, 4), blockIndex);
-                    BinaryPrimitives.WriteInt32LittleEndian(recHeader.AsSpan(4, 4), expectedLen);
-                    await compressor.WriteAsync(recHeader, cancellationToken).ConfigureAwait(false);
-                    await compressor.WriteAsync(blockBuffer.AsMemory(0, expectedLen), cancellationToken).ConfigureAwait(false);
-                    if (output.Length > maxCompressedBytes)
+                    BinaryPrimitives.WriteInt32LittleEndian(blockBuffer.AsSpan(0, 4), blockIndex);
+                    BinaryPrimitives.WriteInt32LittleEndian(blockBuffer.AsSpan(4, 4), expectedLen);
+                    await compressor.WriteAsync(blockBuffer.AsMemory(0, recordPrefix + expectedLen), cancellationToken).ConfigureAwait(false);
+                    var written = output.Position;
+                    if (written > maxCompressedBytes)
                     {
                         return -1;
+                    }
+
+                    if (maxTargetCompressedBytes is { } target && written >= target)
+                    {
+                        return written;
                     }
                 }
             }

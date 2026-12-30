@@ -138,7 +138,11 @@ public static class ReadCacheHeaders
     {
         Span<byte> digest = stackalloc byte[SHA256.HashSizeInBytes];
         SHA256.HashData(payload, digest);
-        return $"W/\"{Convert.ToHexStringLower(digest[..EtagDigestBytes])}\"";
+        Span<char> tag = stackalloc char[4 + 2 * EtagDigestBytes];
+        "W/\"".CopyTo(tag);
+        Convert.TryToHexStringLower(digest[..EtagDigestBytes], tag[3..^1], out _);
+        tag[^1] = '"';
+        return new string(tag);
     }
 
     public static bool MatchesIfNoneMatch(HttpRequest request, string etag)

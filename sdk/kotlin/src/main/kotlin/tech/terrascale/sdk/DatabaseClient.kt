@@ -1,7 +1,10 @@
 package tech.terrascale.sdk
 
 import kotlinx.serialization.KSerializer
+import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.serializer
 
 class DatabaseClient internal constructor(
@@ -11,6 +14,25 @@ class DatabaseClient internal constructor(
 ) {
     val projectInferred: Boolean
         get() = projectId.isNullOrEmpty()
+
+    suspend fun runTransaction(
+        operations: List<JsonObject>,
+        returnDocuments: Boolean = true,
+        options: RequestOptions? = null,
+    ): JsonObject {
+        val body = buildJsonObject {
+            put("operations", JsonArray(operations))
+            if (!returnDocuments) put("returnDocuments", JsonPrimitive(false))
+        }
+        return transport.sendJson(
+            method = "POST",
+            path = buildScopedPath(projectId, "databases", name, "transactions"),
+            bodyText = body.toString(),
+            idempotent = false,
+            options = options,
+            deserializer = JsonObject.serializer(),
+        )
+    }
 
     fun collection(collectionName: String): CollectionHandle<JsonObject> {
         return CollectionHandle(

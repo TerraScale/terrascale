@@ -155,19 +155,8 @@ public sealed partial class ReplicationCoordinator
                     return;
                 }
 
-                var batchItems = new List<ReplicationPushBatchItem>(remaining.Count);
-                for (var i = 0; i < remaining.Count; i++)
-                {
-                    var req = remaining[i].Request;
-                    batchItems.Add(new ReplicationPushBatchItem(req.DatabaseKey, req.Entries)
-                    {
-                        RestoreEpoch = req.RestoreEpoch,
-                        Skipped = req.Skipped,
-                    });
-                }
-
-                var batchRequest = new ReplicationPushBatchRequest(_owner._config.NodeId, batchItems);
-                var outcome = await _owner._client.PushBatchAsync(peer, batchRequest, cancellationToken);
+                var payload = remaining[0].GetOrEncodeBatch(_owner._config.NodeId, remaining);
+                var outcome = await _owner._client.PushBatchEncodedAsync(peer, payload, remaining.Count, cancellationToken);
                 switch (outcome)
                 {
                     case ReplicationPushBatchResponse response:

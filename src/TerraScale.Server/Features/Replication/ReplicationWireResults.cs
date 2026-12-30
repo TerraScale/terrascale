@@ -1,11 +1,7 @@
-using System.Text.Json;
-using TerraScale.Server.Infrastructure;
-
 namespace TerraScale.Server.Features.Replication;
 
 public sealed class ReplicationPayloadResult(
-    byte[] json,
-    bool acceptsZstd,
+    EncodedReplicationPayload payload,
     ReplicationWireKind kind,
     ReplicationWireMetrics metrics) : IResult
 {
@@ -15,8 +11,7 @@ public sealed class ReplicationPayloadResult(
         ReplicationWireKind kind,
         ReplicationWireMetrics metrics) =>
         new(
-            JsonSerializer.SerializeToUtf8Bytes(value, ServerJson.Options),
-            ReplicationCompression.AcceptsZstd(context.Request.Headers.AcceptEncoding),
+            ReplicationCompression.EncodeJson(value, ReplicationCompression.AcceptsZstd(context.Request.Headers.AcceptEncoding)),
             kind,
             metrics);
 
@@ -27,19 +22,14 @@ public sealed class ReplicationPayloadResult(
         response.ContentType = "application/json; charset=utf-8";
         response.Headers.Vary = "Accept-Encoding";
         response.Headers[ReplicationCompression.SupportedEncodingsHeader] = ReplicationCompression.SupportedEncodingsValue;
-        var body = json;
-        if (acceptsZstd && ReplicationCompression.TryCompressSmaller(json, out var compressed))
-        {
-            body = compressed;
-        }
-
-        if (!ReferenceEquals(body, json))
+        var body = payload.WirePayload;
+        if (payload.Compressed)
         {
             response.Headers.ContentEncoding = ReplicationCompression.Encoding;
         }
 
         response.ContentLength = body.Length;
-        metrics.RecordSent(kind, json.Length, body.Length);
+        metrics.RecordSent(kind, payload.RawLength, body.Length);
         await response.Body.WriteAsync(body, httpContext.RequestAborted);
     }
 }

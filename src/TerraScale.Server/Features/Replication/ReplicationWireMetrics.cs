@@ -14,6 +14,8 @@ public sealed record ReplicationCompressionSummary(
     double SentReductionPercent,
     double ReceivedReductionPercent)
 {
+    public IReadOnlyList<ReplicationTransfer> Transfers { get; init; } = [];
+
     public long BatchPushRequests { get; init; }
 
     public long BatchPullRequests { get; init; }
@@ -22,6 +24,8 @@ public sealed record ReplicationCompressionSummary(
 
     public long BatchedPullItems { get; init; }
 }
+
+public sealed record ReplicationTransfer(string Kind, long Requests, long RawBytes, long WireBytes);
 
 public enum ReplicationWireKind
 {
@@ -35,8 +39,8 @@ public enum ReplicationWireKind
 public sealed class ReplicationWireMetrics
 {
     private readonly long[] _requests = new long[Enum.GetValues<ReplicationWireKind>().Length];
-    private long _uncompressedBytesSent;
-    private long _wireBytesSent;
+    private readonly long[] _rawByKind = new long[Enum.GetValues<ReplicationWireKind>().Length];
+    private readonly long[] _wireByKind = new long[Enum.GetValues<ReplicationWireKind>().Length];
     private long _uncompressedBytesReceived;
     private long _wireBytesReceived;
     private long _batchPushRequests;
@@ -47,8 +51,8 @@ public sealed class ReplicationWireMetrics
     public void RecordSent(ReplicationWireKind kind, long uncompressedBytes, long wireBytes)
     {
         Interlocked.Increment(ref _requests[(int)kind]);
-        Interlocked.Add(ref _uncompressedBytesSent, uncompressedBytes);
-        Interlocked.Add(ref _wireBytesSent, wireBytes);
+        Interlocked.Add(ref _rawByKind[(int)kind], uncompressedBytes);
+        Interlocked.Add(ref _wireByKind[(int)kind], wireBytes);
     }
 
     public void RecordReceived(long uncompressedBytes, long wireBytes)
@@ -71,17 +75,27 @@ public sealed class ReplicationWireMetrics
 
     public ReplicationCompressionSummary Summarize()
     {
-        var uncompressedSent = Interlocked.Read(ref _uncompressedBytesSent);
-        var wireSent = Interlocked.Read(ref _wireBytesSent);
+        var transfers = new ReplicationTransfer[_requests.Length];
+        long uncompressedSent = 0;
+        long wireSent = 0;
+        for (var i = 0; i < transfers.Length; i++)
+        {
+            var raw = Interlocked.Read(ref _rawByKind[i]);
+            var wire = Interlocked.Read(ref _wireByKind[i]);
+            transfers[i] = new ReplicationTransfer(((ReplicationWireKind)i).ToString(), Interlocked.Read(ref _requests[i]), raw, wire);
+            uncompressedSent += raw;
+            wireSent += wire;
+        }
+
         var uncompressedReceived = Interlocked.Read(ref _uncompressedBytesReceived);
         var wireReceived = Interlocked.Read(ref _wireBytesReceived);
         return new ReplicationCompressionSummary(
             ReplicationCompression.CodecName,
             ReplicationCompression.ThresholdBytes,
-            Interlocked.Read(ref _requests[(int)ReplicationWireKind.Push]),
-            Interlocked.Read(ref _requests[(int)ReplicationWireKind.Pull]),
-            Interlocked.Read(ref _requests[(int)ReplicationWireKind.Snapshot]),
-            Interlocked.Read(ref _requests[(int)ReplicationWireKind.Blob]),
+            transfers[(int)ReplicationWireKind.Push].Requests,
+            transfers[(int)ReplicationWireKind.Pull].Requests,
+            transfers[(int)ReplicationWireKind.Snapshot].Requests,
+            transfers[(int)ReplicationWireKind.Blob].Requests,
             uncompressedSent,
             wireSent,
             uncompressedReceived,
@@ -89,6 +103,7 @@ public sealed class ReplicationWireMetrics
             Reduction(uncompressedSent, wireSent),
             Reduction(uncompressedReceived, wireReceived))
         {
+            Transfers = transfers,
             BatchPushRequests = Interlocked.Read(ref _batchPushRequests),
             BatchPullRequests = Interlocked.Read(ref _batchPullRequests),
             BatchedPushItems = Interlocked.Read(ref _batchedPushItems),

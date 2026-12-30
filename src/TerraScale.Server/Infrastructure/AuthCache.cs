@@ -188,6 +188,7 @@ public sealed partial class AuthCache : IDisposable
     private readonly record struct FastCredentialEntry(KnownCredential Credential, long Stamp, long Generation, long SessionGeneration);
 
     private readonly TimeProvider _timeProvider;
+    private readonly long _maxAgeTimestamps;
     private readonly Lock _gate = new();
     private readonly Dictionary<string, string> _sessionHashes = new(StringComparer.Ordinal);
     private readonly Dictionary<string, HashSet<string>> _userSessionHashes = new(StringComparer.Ordinal);
@@ -219,6 +220,7 @@ public sealed partial class AuthCache : IDisposable
         ArgumentNullException.ThrowIfNull(engine);
         ArgumentNullException.ThrowIfNull(timeProvider);
         _timeProvider = timeProvider;
+        _maxAgeTimestamps = checked(timeProvider.TimestampFrequency * (MaxEntryAge.Ticks / TimeSpan.TicksPerSecond));
         _credentials = new(MaxCredentials, StringComparer.Ordinal, OnCredentialEvicted);
         _subscriptions =
         [
@@ -245,7 +247,7 @@ public sealed partial class AuthCache : IDisposable
         if (_fastCredentials.TryGetValue(digest, out var entry)
             && entry.Generation == Volatile.Read(ref _generation)
             && (entry.Credential is not CachedSession || entry.SessionGeneration == Volatile.Read(ref _sessionGeneration))
-            && _timeProvider.GetElapsedTime(entry.Stamp, _timeProvider.GetTimestamp()) < MaxEntryAge)
+            && _timeProvider.GetTimestamp() - entry.Stamp < _maxAgeTimestamps)
         {
             return entry.Credential switch
             {
@@ -281,7 +283,7 @@ public sealed partial class AuthCache : IDisposable
     public CredentialProbe FindCredential(string tokenHash)
     {
         var now = _timeProvider.GetTimestamp();
-        if (_credentials.TryGet(tokenHash, now, _timeProvider, out var known))
+        if (_credentials.TryGet(tokenHash, now, _maxAgeTimestamps, out var known))
         {
             return known switch
             {
@@ -290,12 +292,12 @@ public sealed partial class AuthCache : IDisposable
             };
         }
 
-        if (_unknownKeys.TryGet(tokenHash, now, _timeProvider, out var unknownKey))
+        if (_unknownKeys.TryGet(tokenHash, now, _maxAgeTimestamps, out var unknownKey))
         {
             return unknownKey;
         }
 
-        return _unknownSessions.TryGet(tokenHash, now, _timeProvider, out var unknownSession)
+        return _unknownSessions.TryGet(tokenHash, now, _maxAgeTimestamps, out var unknownSession)
             ? unknownSession
             : new CredentialNotCached();
     }
@@ -372,7 +374,7 @@ public sealed partial class AuthCache : IDisposable
     public ProjectInfo? FindProject(string projectId)
     {
         var now = _timeProvider.GetTimestamp();
-        return _projects.TryGet(projectId, now, _timeProvider, out var project) ? project : null;
+        return _projects.TryGet(projectId, now, _maxAgeTimestamps, out var project) ? project : null;
     }
 
     public ProjectInfo RememberProject(ProjectInfo project, AuthCacheEpoch epoch)
@@ -385,7 +387,7 @@ public sealed partial class AuthCache : IDisposable
     public DatabaseInfo? FindDatabase(string projectId, string name)
     {
         var now = _timeProvider.GetTimestamp();
-        return _databases.TryGet((projectId, name), now, _timeProvider, out var database) ? database : null;
+        return _databases.TryGet((projectId, name), now, _maxAgeTimestamps, out var database) ? database : null;
     }
 
     public DatabaseInfo RememberDatabase(DatabaseInfo database, AuthCacheEpoch epoch)
@@ -398,7 +400,7 @@ public sealed partial class AuthCache : IDisposable
     public ProjectMembership? FindMembership(string projectId, string userId)
     {
         var now = _timeProvider.GetTimestamp();
-        return _memberships.TryGet((projectId, userId), now, _timeProvider, out var membership) ? membership : null;
+        return _memberships.TryGet((projectId, userId), now, _maxAgeTimestamps, out var membership) ? membership : null;
     }
 
     public ProjectMembership RememberMembership(ProjectMembership membership, AuthCacheEpoch epoch)
@@ -411,7 +413,7 @@ public sealed partial class AuthCache : IDisposable
     public TenantInfo? FindTenant(string projectId, string tenantId)
     {
         var now = _timeProvider.GetTimestamp();
-        return _tenants.TryGet(tenantId, now, _timeProvider, out var tenant)
+        return _tenants.TryGet(tenantId, now, _maxAgeTimestamps, out var tenant)
             && string.Equals(tenant.ProjectId, projectId, StringComparison.Ordinal)
                 ? tenant
                 : null;
@@ -435,7 +437,7 @@ public sealed partial class AuthCache : IDisposable
     public UserInfo? FindUser(string userId)
     {
         var now = _timeProvider.GetTimestamp();
-        return _users.TryGet(userId, now, _timeProvider, out var user) ? user : null;
+        return _users.TryGet(userId, now, _maxAgeTimestamps, out var user) ? user : null;
     }
 
     public UserInfo RememberUser(UserInfo user, AuthCacheEpoch epoch)
@@ -456,19 +458,19 @@ public sealed partial class AuthCache : IDisposable
     public CachedReadKey? FindReadKey(string keyId)
     {
         var now = _timeProvider.GetTimestamp();
-        return _readKeys.TryGet(keyId, now, _timeProvider, out var state) ? state : null;
+        return _readKeys.TryGet(keyId, now, _maxAgeTimestamps, out var state) ? state : null;
     }
 
     public TokenSigner? FindTokenSigner(string keyId)
     {
         var now = _timeProvider.GetTimestamp();
-        return _tokenSigners.TryGet(keyId, now, _timeProvider, out var signer) ? signer : null;
+        return _tokenSigners.TryGet(keyId, now, _maxAgeTimestamps, out var signer) ? signer : null;
     }
 
     public TenantTokenCutoff? FindTenantCutoff(string tenantId)
     {
         var now = _timeProvider.GetTimestamp();
-        return _tenantCutoffs.TryGet(tenantId, now, _timeProvider, out var cutoff) ? cutoff : null;
+        return _tenantCutoffs.TryGet(tenantId, now, _maxAgeTimestamps, out var cutoff) ? cutoff : null;
     }
 
     public TenantTokenCutoff RememberTenantCutoff(string tenantId, TenantTokenCutoff cutoff, AuthCacheEpoch epoch)

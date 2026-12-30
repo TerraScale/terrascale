@@ -1,3 +1,4 @@
+import { transactionCosts } from "./lib/transaction-cost.ts";
 import { randomBytes } from "node:crypto";
 import fs from "node:fs";
 import os from "node:os";
@@ -191,6 +192,11 @@ async function round(label: string, binary: string, seedDirectory: string): Prom
     console.log(`  ${label.padEnd(10)} ${result.name.padEnd(30)} p50 ${result.p50Ms.toFixed(3).padStart(9)}ms  p99 ${result.p99Ms.toFixed(3).padStart(9)}ms  ${result.instructions.toFixed(0).padStart(12)} instr  ${result.cpuUs.toFixed(0).padStart(8)}us cpu  ${(result.allocated / 1_024).toFixed(1).padStart(9)}KB  gc ${result.pauseMsPerSecond.toFixed(1)}ms/s  jit ${result.jitted}  ${result.responseBytes === undefined ? "" : `${result.responseBytes.toFixed(0)} response B  `}${result.digest}`);
   };
   try {
+    if (only.some(key => key === "transaction_cost" || key.startsWith("transaction_cost_"))) {
+      for (const load of transactionCosts(seed, scale)) {
+        if (wants(load.name)) report(await measure(node.url, current.nodes, load));
+      }
+    }
     if (originRun || cdnRun) {
       for (const load of await readCosts(node.url, seed, cdnRun, scale)) {
         if (wants(load.name)) report(await measure(node.url, current.nodes, load));

@@ -15,6 +15,23 @@ public struct DatabaseClient: Sendable {
         projectId == nil || projectId?.isEmpty == true
     }
 
+    public func runTransaction(
+        _ operations: [[String: JSONValue]],
+        returnDocuments: Bool = true,
+        options: RequestOptions? = nil
+    ) async throws -> [String: JSONValue] {
+        var body: [String: JSONValue] = ["operations": .array(operations.map(JSONValue.object))]
+        if !returnDocuments { body["returnDocuments"] = .bool(false) }
+        return try await transport.sendJSON(
+            method: "POST",
+            path: try buildScopedPath(projectId: projectId, segments: ["databases", name, "transactions"]),
+            bodyData: try JSONEncoder().encode(body),
+            idempotent: false,
+            options: options,
+            as: [String: JSONValue].self
+        )
+    }
+
     public func collection(_ name: String) -> CollectionHandle<[String: JSONValue]> {
         CollectionHandle<[String: JSONValue]>(
             transport: transport,
