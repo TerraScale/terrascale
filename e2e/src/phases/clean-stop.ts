@@ -14,6 +14,11 @@ import { buildWasmFixture, deployWasmRelease, parseJsonReply, sendToApp } from "
 import { upgradeToPro } from "./files-billing.ts";
 import { waitForRoute } from "./wasm-apps.ts";
 
+const waitedForDisk = (): number => {
+  const pressure = "/proc/pressure/io";
+  return fs.existsSync(pressure) ? Number(/^some .*total=(\d+)/.exec(fs.readFileSync(pressure, "utf8"))?.[1] ?? "0") / 1_000 : 0;
+};
+
 const delay = (ms: number): Promise<void> => new Promise((resolve) => setTimeout(resolve, ms));
 
 export async function cleanStopPhase(_ctx: Context, step: Step): Promise<void> {
@@ -171,6 +176,7 @@ async function runStops(root: string, nodes: ClusterNode[], step: Step): Promise
       await Promise.all(Array.from({ length: 8 }, async (_, j) => expectStatus(await h1.post(`${base}/collections/large/documents`, { n: i + j, text }, { token }), 201, "document")));
     }
     const broken: string[] = [];
+    let cut = { at: 0, disk: 0 };
     const sockets = await Promise.all([0, 1].map(() => new Promise<net.Socket>((resolve, reject) => {
       const socket = net.connect(p1, "127.0.0.1", () => socket.write(`GET ${base}/collections/large/export HTTP/1.1\r\nhost: 127.0.0.1:${p1}\r\nauthorization: Bearer ${token}\r\n\r\n`));
       socket.once("data", (head: Buffer) => {
@@ -178,13 +184,19 @@ async function runStops(root: string, nodes: ClusterNode[], step: Step): Promise
         if (head.toString("latin1").startsWith("HTTP/1.1 200")) resolve(socket);
         else reject(new Error(head.toString("latin1").slice(0, 200)));
       });
-      socket.on("error", (error: NodeJS.ErrnoException) => broken.push(error.code ?? error.message));
+      socket.on("error", (error: NodeJS.ErrnoException) => {
+        broken.push(error.code ?? error.message);
+        cut = { at: performance.now(), disk: waitedForDisk() };
+      });
     })));
     try {
+      const started = performance.now();
       const took = await stop(n1);
-      ok(took < 11_000, `the stop took ${Math.round(took)} ms`);
+      const disk = waitedForDisk() - cut.disk;
       ok(stoppedCleanly(n1), "the stop was clean");
       equal(broken, ["ECONNRESET", "ECONNRESET"], "the callers see a broken download, not a complete one");
+      ok(cut.at - started < 9_500, `the callers were cut after ${Math.round(cut.at - started)} ms`);
+      ok(took - disk < 11_000, `the stop took ${Math.round(took)} ms, ${Math.round(disk)} ms of them with work waiting for the disk after the callers were cut`);
     } finally {
       for (const socket of sockets) socket.destroy();
     }
