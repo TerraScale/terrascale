@@ -128,7 +128,11 @@ internal static partial class QueuesSnippets
               "maxAttempts": 5,
               "visibilitySeconds": 30,
               "enqueued": 4210,
-              "acknowledged": 4184
+              "acknowledged": 4184,
+              "paused": false,
+              "deduplicationSeconds": 86400,
+              "contentDeduplication": false,
+              "topics": [{ "topic": "orders" }]
             }
           ]
         }

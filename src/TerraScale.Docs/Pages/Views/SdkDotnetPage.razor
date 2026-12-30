@@ -496,6 +496,7 @@
 <DocsHeadingAnchor Level="2" Id="queues" Text="Queues" />
 <p>Use <code>db.Queue(name)</code> for a <DocsLink Href="/docs/queues">native queue</DocsLink> and its <code>NativeQueueClient</code>. It shares deliveries with the HTTP API and hosted workers. The collection-backed client below uses separate storage, even when the queue names match.</p>
 <p><code>db.Queues(options)</code> returns a <code>QueueClient</code> that stores messages as documents in a schemaless collection, <code>queue_messages</code> by default. To try the queue client from source, use the <code>ProjectReference</code> install option. Call <code>EnsureAsync</code> once to create the collection and its scan index, then lease, settle and retry messages from your workers:</p>
+<p><code>db.Topic(name)</code> sends one message to every queue that follows the <DocsLink Href="/docs/queues#topics">topic</DocsLink>. It is in the source and comes with the first release after <span class="tabular-nums">0.6.0</span>.</p>
 <CodeSnippet Language="C#" Title="Enqueue, lease and acknowledge a message" Code="@SdkDotnetSnippets.Queues" Id="sdk-dotnet-code-queues" />
 <p>Delivery is at least once. A lease hides a message for <code>VisibilityTimeout</code> (<span class="tabular-nums">30</span> seconds by default); renew it with <code>ExtendLeaseAsync</code>. Every settle call returns <code>QueueLeaseLost</code> when the lease expired and another worker may have taken the message, so make the work idempotent.</p>
 <ApiParameterTable Caption="QueueHandle methods" Headers="@MemberEffectHeaders">

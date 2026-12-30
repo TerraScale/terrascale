@@ -12,6 +12,7 @@ aggregate=$models/AggregateSdkSnippets.cs
 queues=$models/QueuesSnippets.Sdk.cs
 functions=$models/FunctionsSnippets.cs
 checks=$models/TransactionCheckSnippets.cs
+topics=$models/QueuesSnippets.Topics.cs
 
 snippet() {
   awk -v opening="$2" -v nth="${3:-1}" '
@@ -57,6 +58,16 @@ check_file() {
   [[ $name != Kotlin ]] || printf 'package docs\n\n'
   { grep -E '^import ' <<< "$body" || true; printf '%s\n' "$client_import"; } | sort -u
   printf '%s\n' "${acktx_header/ackInTransactionExample/checkInTransactionExample}"
+  sed '/^import /d' <<< "$body"
+  printf '}\n'
+}
+
+topic_file() {
+  local body
+  body="$(snippet "$topics" "new(\"$name\", \"$name\", \"\"\"")"
+  [[ $name != Kotlin ]] || printf 'package docs\n\n'
+  { grep -E '^import ' <<< "$body" || true; printf '%s\n' "$client_import"; } | sort -u
+  printf '%s\n' "${acktx_header/ackInTransactionExample/topicExample}"
   sed '/^import /d' <<< "$body"
   printf '}\n'
 }
@@ -145,7 +156,7 @@ Future<void> functionExample(String projectId) async {"
     ;;
 esac
 
-unknown="$(grep -rlE "\"$name\", \"$name\"" src/TerraScale.Docs --include='*.cs' --include='*.razor' | grep -vxF -e "$vector" -e "$realtime" -e "$install" -e "$aggregate" -e "$queues" -e "$functions" -e "$checks" || true)"
+unknown="$(grep -rlE "\"$name\", \"$name\"" src/TerraScale.Docs --include='*.cs' --include='*.razor' | grep -vxF -e "$vector" -e "$realtime" -e "$install" -e "$aggregate" -e "$queues" -e "$functions" -e "$checks" -e "$topics" || true)"
 if [[ -n "$unknown" ]]; then
   echo "mobile-snippets: $unknown has $name snippets that are not compiled; add the file here and to the paths of mobile-sdks.yml" >&2
   exit 1
@@ -161,4 +172,5 @@ snippet "$aggregate" "const string $name = \"\"\"" > "$out/Aggregate.$extension"
 queue_file > "$out/Queues.$extension"
 function_file > "$out/Functions.$extension"
 check_file > "$out/TransactionCheck.$extension"
+topic_file > "$out/Topics.$extension"
 wc -l "$out"/*

@@ -31,6 +31,7 @@ internal static partial class QueuesSnippets
         new(".NET", "C#", """
             using TerraScale;
 
+            [TerraScaleDocument]
             public sealed record EmailJob(string To, string Template);
 
             using var client = new TerraScaleClient(new TerraScaleClientOptions
