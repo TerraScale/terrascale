@@ -53,7 +53,7 @@ func TestCanonicalQueryDefaultElision(t *testing.T) {
 		Limit:        Int(20),
 		Offset:       Int(0),
 		IncludeTotal: Bool(true),
-	})
+	}, false)
 	if err != nil || !ok {
 		t.Fatalf("unexpected error=%v ok=%v", err, ok)
 	}
@@ -66,7 +66,7 @@ func TestCanonicalQueryDefaultElision(t *testing.T) {
 		Limit:        Int(5),
 		Offset:       Int(2),
 		IncludeTotal: Bool(false),
-	})
+	}, false)
 	if err != nil || !ok {
 		t.Fatalf("unexpected error=%v ok=%v", err, ok)
 	}

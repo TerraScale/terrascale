@@ -60,6 +60,9 @@ internal sealed class RawStatement : IDisposable
     public long Int64(int column) =>
         _ptr != 0 ? NativeSqlite.ColumnInt64(_ptr, column) : raw.sqlite3_column_int64(_lease.Stmt!, column);
 
+    public double Double(int column) =>
+        _ptr != 0 ? NativeSqlite.ColumnDouble(_ptr, column) : raw.sqlite3_column_double(_lease.Stmt!, column);
+
     public bool IsNull(int column) =>
         (_ptr != 0 ? NativeSqlite.ColumnType(_ptr, column) : raw.sqlite3_column_type(_lease.Stmt!, column)) == raw.SQLITE_NULL;
 

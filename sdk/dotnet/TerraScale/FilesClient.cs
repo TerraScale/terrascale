@@ -125,7 +125,11 @@ public sealed class FilesClient
         CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(options);
-        var headers = new List<KeyValuePair<string, string>>(2);
+        var headers = new List<KeyValuePair<string, string>>(3);
+        if (options.IfMatch is { Length: > 0 } expected)
+        {
+            headers.Add(new(ObjectHeaders.IfMatch, expected));
+        }
         if (options.IfNoneMatch is { Length: > 0 } etag)
         {
             headers.Add(new(ObjectHeaders.IfNoneMatch, etag));
@@ -148,11 +152,50 @@ public sealed class FilesClient
         string bucket,
         string key,
         string? ifNoneMatch = null,
-        CancellationToken cancellationToken = default)
+        CancellationToken cancellationToken = default) =>
+        HeadAsync(bucket, key, ifNoneMatch is { Length: > 0 } etag ? [new(ObjectHeaders.IfNoneMatch, etag)] : NoHeaders, cancellationToken);
+
+    public Task<HeadObjectOutcome> HeadObjectIfMatchAsync(string bucket, string key, string etag, CancellationToken cancellationToken = default)
     {
-        IReadOnlyList<KeyValuePair<string, string>> headers = ifNoneMatch is { Length: > 0 } etag
-            ? [new(ObjectHeaders.IfNoneMatch, etag)]
-            : NoHeaders;
+        ArgumentException.ThrowIfNullOrEmpty(etag);
+        return HeadAsync(bucket, key, [new(ObjectHeaders.IfMatch, etag)], cancellationToken);
+    }
+
+    public Task<CreateFileLinkOutcome> CreateDownloadLinkAsync(string bucket, string key, TimeSpan? expiresIn = null, CancellationToken cancellationToken = default) =>
+        CreateLinkAsync(bucket, new CreateFileLinkRequest("GET", key, Seconds(expiresIn)), cancellationToken);
+
+    public Task<CreateFileLinkOutcome> CreateUploadLinkAsync(string bucket, string key, UploadLinkOptions? options = null, CancellationToken cancellationToken = default) =>
+        CreateLinkAsync(
+            bucket,
+            new CreateFileLinkRequest("PUT", key, Seconds(options?.ExpiresIn), options?.ContentType, options?.MaxBytes, options?.CreateOnly),
+            cancellationToken);
+
+    public Task<UploadObjectOutcome> CopyAsync(string bucket, string sourceKey, string key, CopyObjectOptions? options = null, CancellationToken cancellationToken = default) =>
+        _transport.SendBodyAsync<CopyObjectRequest, ObjectInfo, UploadObjectOutcome>(
+            HttpMethod.Post,
+            $"{BucketPath(bucket)}/copy",
+            new CopyObjectRequest(
+                sourceKey, key, options?.SourceBucket, options?.IfMatch, options?.CreateOnly is true ? ObjectHeaders.AnyETag : null, options?.TargetIfMatch),
+            SdkWireJsonContext.Default.CopyObjectRequest,
+            SdkWireJsonContext.Default.ObjectInfo,
+            static body => body,
+            cancellationToken);
+
+    private Task<CreateFileLinkOutcome> CreateLinkAsync(string bucket, CreateFileLinkRequest request, CancellationToken cancellationToken) =>
+        _transport.SendBodyAsync<CreateFileLinkRequest, FileLink, CreateFileLinkOutcome>(
+            HttpMethod.Post,
+            $"{BucketPath(bucket)}/links",
+            request,
+            SdkWireJsonContext.Default.CreateFileLinkRequest,
+            SdkWireJsonContext.Default.FileLink,
+            static body => body,
+            cancellationToken);
+
+    private static int? Seconds(TimeSpan? lifetime) => lifetime is { } value ? (int)Math.Ceiling(value.TotalSeconds) : null;
+
+    private Task<HeadObjectOutcome> HeadAsync(
+        string bucket, string key, IReadOnlyList<KeyValuePair<string, string>> headers, CancellationToken cancellationToken)
+    {
         return _transport.SendHeadAsync<HeadObjectOutcome>(
             ObjectPath(bucket, key),
             headers,
@@ -197,7 +240,9 @@ public sealed class FilesClient
     }
 
     private static IReadOnlyList<KeyValuePair<string, string>> UploadHeaders(UploadOptions options) =>
-        options.CreateOnly ? [new(ObjectHeaders.IfNoneMatch, ObjectHeaders.AnyETag)] : NoHeaders;
+        options.CreateOnly ? [new(ObjectHeaders.IfNoneMatch, ObjectHeaders.AnyETag)]
+        : options.IfMatch is { Length: > 0 } etag ? [new(ObjectHeaders.IfMatch, etag)]
+        : NoHeaders;
 
     private string BucketPath(string bucket) => $"{_bucketsPath}/{SdkPath.Segment(bucket)}";
 

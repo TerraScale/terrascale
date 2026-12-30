@@ -46,6 +46,8 @@
     <tr><td><code>/buckets/{bucket}</code></td><td><code>/projects/{projectId}/buckets/{bucket}</code></td></tr>
     <tr><td><code>/buckets/{bucket}/objects</code></td><td><code>/projects/{projectId}/buckets/{bucket}/objects</code></td></tr>
     <tr><td><code>/buckets/{bucket}/objects/{key}</code></td><td><code>/projects/{projectId}/buckets/{bucket}/objects/{key}</code></td></tr>
+    <tr><td><code>/buckets/{bucket}/copy</code></td><td><code>/projects/{projectId}/buckets/{bucket}/copy</code></td></tr>
+    <tr><td><code>/buckets/{bucket}/links</code></td><td><code>/projects/{projectId}/buckets/{bucket}/links</code> (API key only)</td></tr>
 </ApiParameterTable>
 <p>The tables and examples below use the short form.</p>
 
@@ -94,6 +96,8 @@
     <tr><td><Badge Tone="@DashboardTones.Info" Mono="true" Text="HEAD" /></td><td><code>/buckets/{bucket}/objects/{key}</code></td><td>Headers only, <code>200</code> or <code>304</code></td></tr>
     <tr><td><Badge Tone="@DashboardTones.Info" Mono="true" Text="GET" /></td><td><code>/buckets/{bucket}/objects?prefix=users/&amp;limit=&amp;cursor=</code></td><td><code>{ "items": ObjectInfo[], "nextCursor": "..." }</code></td></tr>
     <tr><td><Badge Tone="@DashboardTones.Danger" Mono="true" Text="DELETE" /></td><td><code>/buckets/{bucket}/objects/{key}</code></td><td><code>{ "id": "...", "deleted": true }</code></td></tr>
+    <tr><td><Badge Tone="@DashboardTones.Ok" Mono="true" Text="POST" /></td><td><code>/buckets/{bucket}/copy</code></td><td><code>ObjectInfo</code></td></tr>
+    <tr><td><Badge Tone="@DashboardTones.Ok" Mono="true" Text="POST" /></td><td><code>/buckets/{bucket}/links</code></td><td><code>{ "url", "method", "headers", "expiresAt" }</code></td></tr>
 </ApiParameterTable>
 <p><code>{key}</code> may contain slashes, so <code>users/ada/avatar.png</code> is one key.</p>
 
@@ -128,6 +132,7 @@
 
 <DocsHeadingAnchor Level="4" Id="conditional-requests" Text="Conditional requests" />
 <p>Send the <code>ETag</code> back in <code>If-None-Match</code> to revalidate a cached copy. When it still matches, <code>GET</code> and <code>HEAD</code> return <code>304 Not Modified</code> with no body. <code>If-None-Match: *</code> matches any existing object.</p>
+<p>Send the <code>ETag</code> in <code>If-Match</code> to act only on the version you know. <code>GET</code>, <code>HEAD</code>, <code>PUT</code> and <code>DELETE</code> answer <code>412</code> when the object has changed.</p>
 <CodeSnippet Title="Conditional GET with If-None-Match" Language="Shell" Code="@FilesSnippets.S06" Id="files-code-06" />
 
 <DocsHeadingAnchor Level="4" Id="range-requests" Text="Range requests" />
@@ -145,6 +150,25 @@
 <p>Deleting an object requires <code>write</code> access.</p>
 <CodeSnippet Title="Conditional DELETE with If-Match ETag" Language="Shell" Code="@FilesSnippets.S09" Id="files-code-09" />
 <p>If deletion returns <code>500 storage_error</code>, check whether the file is still listed before trying again.</p>
+
+<DocsHeadingAnchor Level="3" Id="copy" Text="Copy" />
+<p>Copy an object inside your project without downloading it. The copy keeps the content type and counts as its own storage. The key needs <code>read</code> and <code>write</code> access.</p>
+<CodeSnippet Title="Copy only the version you read" Language="Shell" Code="@FilesSnippets.Copy" Id="files-code-copy" />
+<p><code>sourceBucket</code> names another bucket to copy from. <code>ifMatch</code> checks the source, <code>ifNoneMatch: "*"</code> never replaces an object, and <code>targetIfMatch</code> replaces only the version you know. A failed condition returns <code>412 precondition_failed</code>.</p>
+
+<DocsHeadingAnchor Level="2" Id="signed-links" Text="Signed links for browsers" />
+<p>Let a browser upload or download one object directly, without your API key. Your server creates the link, and the page uses it with <code>fetch</code> from any origin.</p>
+<CodeSnippet Title="Create an upload link on your server" Language="Shell" Code="@FilesSnippets.UploadLink" Id="files-code-upload-link" />
+<CodeSnippet Title="Use it in the browser" Language="JavaScript" Code="@FilesSnippets.UseLink" Id="files-code-use-link" />
+<ApiParameterTable Caption="Signed link options" Headers="@LinkOptionHeaders">
+    <tr><td><code>method</code></td><td><code>GET</code> to download (also allows <code>HEAD</code>) or <code>PUT</code> to upload</td></tr>
+    <tr><td><code>key</code></td><td>The one object the link works for</td></tr>
+    <tr><td><code>expiresIn</code></td><td>1 to 3,600 seconds, default 300. A transfer that started in time may finish later</td></tr>
+    <tr><td><code>contentType</code></td><td>Upload only. Another <code>Content-Type</code> gets <code>400 link_content_type</code></td></tr>
+    <tr><td><code>maxBytes</code></td><td>Upload only. A larger body gets <code>413 object_too_large</code></td></tr>
+    <tr><td><code>createOnly</code></td><td>Upload only. An existing object gets <code>412 precondition_failed</code></td></tr>
+</ApiParameterTable>
+<p>Anyone who has the link can use it until it expires, more than once, so keep the time short and set <code>createOnly</code> for new files. All its links stop working when you revoke, rotate or change the API key that made them. A bad link gets <code>401</code> with <code>link_invalid</code>, <code>link_expired</code>, <code>link_mismatch</code> or <code>link_revoked</code>. Add <code>&amp;disposition=inline</code> to a download link to show safe media.</p>
 
 <DocsHeadingAnchor Level="2" Id="sha-256-verification" Text="SHA-256 verification" />
 <p>The server hashes the bytes while streaming them to disk and returns the digest as <code>sha256</code>. Writes go to a temporary file first and are moved into place only when complete, so readers never see a partial object. Compare the digest with your local hash to confirm an upload end to end:</p>
@@ -184,8 +208,8 @@
 
 <DocsHeadingAnchor Level="2" Id="errors" Text="Errors" />
 <ApiParameterTable Caption="Files error codes" Headers="@ErrorHeaders">
-    <tr><td><code>400</code></td><td><code>invalid_key</code>, <code>validation_error</code></td></tr>
-    <tr><td><code>401</code></td><td><code>unauthorized</code></td></tr>
+    <tr><td><code>400</code></td><td><code>invalid_key</code>, <code>validation_error</code>, <code>link_content_type</code></td></tr>
+    <tr><td><code>401</code></td><td><code>unauthorized</code>, <code>link_invalid</code>, <code>link_expired</code>, <code>link_mismatch</code>, <code>link_revoked</code></td></tr>
     <tr><td><code>402</code></td><td><code>plan_limit_exceeded</code></td></tr>
     <tr><td><code>403</code></td><td><code>forbidden</code>, <code>insufficient_scope</code>, <code>api_key_required</code></td></tr>
     <tr><td><code>404</code></td><td><code>project_not_found</code>, <code>bucket_not_found</code>, <code>object_not_found</code></td></tr>
@@ -194,7 +218,7 @@
     <tr><td><code>413</code></td><td><code>object_too_large</code></td></tr>
     <tr><td><code>416</code></td><td>Range not satisfiable</td></tr>
     <tr><td><code>500</code></td><td><code>storage_error</code></td></tr>
-    <tr><td><code>503</code></td><td><code>object_storage_unavailable</code>, <code>files_importing</code>, <code>files_catalog_syncing</code></td></tr>
+    <tr><td><code>503</code></td><td><code>object_storage_unavailable</code>, <code>link_check_unavailable</code>, <code>files_importing</code>, <code>files_catalog_syncing</code></td></tr>
 </ApiParameterTable>
 
 @code {
@@ -208,6 +232,7 @@
     private static readonly string[] RouteTwinHeaders = ["Short route (API key)", "Project-scoped twin"];
     private static readonly string[] BucketRouteHeaders = ["Method", "Route", "Body", "Response"];
     private static readonly string[] ObjectRouteHeaders = ["Method", "Route", "Response"];
+    private static readonly string[] LinkOptionHeaders = ["Option", "Meaning"];
     private static readonly string[] HeaderValueHeaders = ["Header", "Value"];
     private static readonly string[] ErrorHeaders = ["Status", "Error code"];
 

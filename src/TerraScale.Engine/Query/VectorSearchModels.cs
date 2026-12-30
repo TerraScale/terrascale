@@ -3,7 +3,7 @@ namespace TerraScale.Engine.Query;
 public static class VectorSearchLimits
 {
     public const int DefaultLimit = 10;
-    public const int MaxLimit = 100;
+    public const int MaxLimit = 1000;
     public const int MaxDimensions = 4096;
     public const int MaxCandidates = 20_000;
     public const long MaxScannedBytes = 64L * 1024 * 1024;

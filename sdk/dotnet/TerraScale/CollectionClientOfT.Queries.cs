@@ -63,6 +63,9 @@ public sealed partial class CollectionClient<T>
             cancellationToken);
     }
 
+    public Task<SearchIdsOutcome> SearchIdsAsync(SearchRequest request, CancellationToken cancellationToken = default) =>
+        Untyped.SearchIdsAsync(request, cancellationToken);
+
     internal TypedDocument<T>? TryConvert(StoredDocument document, out string? error)
     {
         ArgumentNullException.ThrowIfNull(document);
@@ -87,6 +90,6 @@ public sealed partial class CollectionClient<T>
             return null;
         }
         error = null;
-        return new TypedDocument<T>(document.Id, document.CreatedAt, document.UpdatedAt, value, document.Data);
+        return new TypedDocument<T>(document.Id, document.CreatedAt, document.UpdatedAt, value, document.Data) { Score = document.Score };
     }
 }

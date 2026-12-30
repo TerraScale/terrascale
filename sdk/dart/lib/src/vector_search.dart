@@ -2,7 +2,7 @@ import 'errors.dart';
 import 'filter.dart';
 import 'models.dart';
 
-const int maxVectorSearchLimit = 100;
+const int maxVectorSearchLimit = 1000;
 
 final class VectorSearchOptions {
   const VectorSearchOptions({

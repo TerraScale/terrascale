@@ -19,7 +19,7 @@ public sealed class SearchDocumentsEndpoint(
         AuthenticateInHandler();
         Tags("Documents");
         Summary("Search documents (body)");
-        Description("Full-text search with a JSON body: query, optional where filter, include, select and limit/offset. Results are ranked by relevance. Requires the read scope for API keys.");
+        Description("Full-text search with a JSON body: query, optional where filter, include, select and limit/offset. Results are ranked by relevance. match any also finds documents with only some of the words, languages also matches plurals and other word forms in pt and en, idsOnly returns ids and scores only (limit up to 1000), and vector joins a vector ranking with the same filter. Requires the read scope for API keys.");
         Accepts<SearchRequest>("application/json");
         Produces<QueryResponse>(StatusCodes.Status200OK);
     }

@@ -23,6 +23,10 @@ type SearchBuilder[T any] struct {
 	hasOff   bool
 	hasTotal bool
 	total    bool
+	match    SearchMatch
+	langs    []SearchLanguage
+	scores   bool
+	vector   *SearchVector
 }
 
 func NewSearchBuilder[T any](query string, exec SearchExecutor[T]) *SearchBuilder[T] {
@@ -180,10 +184,40 @@ func (b *SearchBuilder[T]) IncludeTotal(v bool) *SearchBuilder[T] {
 	return nb
 }
 
+func (b *SearchBuilder[T]) Match(match SearchMatch) *SearchBuilder[T] {
+	nb := b.clone()
+	nb.match = match
+	return nb
+}
+
+func (b *SearchBuilder[T]) Languages(languages ...SearchLanguage) *SearchBuilder[T] {
+	nb := b.clone()
+	nb.langs = slices.Clone(languages)
+	return nb
+}
+
+func (b *SearchBuilder[T]) Scores(v bool) *SearchBuilder[T] {
+	nb := b.clone()
+	nb.scores = v
+	return nb
+}
+
+func (b *SearchBuilder[T]) Vector(field string, vector []float64) *SearchBuilder[T] {
+	nb := b.clone()
+	nb.vector = &SearchVector{Field: field, Vector: slices.Clone(vector)}
+	return nb
+}
+
 func (b *SearchBuilder[T]) ToRequest() SearchRequest {
 	req := SearchRequest{
-		Query: b.query,
-		Where: b.where.materialize(),
+		Query:     b.query,
+		Where:     b.where.materialize(),
+		Match:     b.match,
+		Languages: slices.Clone(b.langs),
+		Scores:    b.scores,
+	}
+	if b.vector != nil {
+		req.Vector = &SearchVector{Field: b.vector.Field, Vector: slices.Clone(b.vector.Vector)}
 	}
 	if b.hasLimit {
 		req.Limit = Int(b.limit)
@@ -227,6 +261,10 @@ func (b *SearchBuilder[T]) Run(ctx context.Context) (*QueryResponse[T], error) {
 		Include:      req.Include,
 		Select:       req.Select,
 		IncludeTotal: req.IncludeTotal,
+		Match:        req.Match,
+		Languages:    req.Languages,
+		Scores:       req.Scores,
+		Vector:       req.Vector,
 	}
 	return b.exec(ctx, req.Query, opts)
 }

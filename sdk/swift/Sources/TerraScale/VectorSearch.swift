@@ -1,6 +1,6 @@
 import Foundation
 
-public let terraScaleMaxVectorSearchLimit = 100
+public let terraScaleMaxVectorSearchLimit = 1000
 
 public struct VectorSearchOptions: Sendable, Equatable {
     public let `where`: FilterNode?

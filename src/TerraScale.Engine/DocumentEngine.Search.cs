@@ -10,7 +10,6 @@ namespace TerraScale.Engine;
 
 public sealed partial class DocumentEngine
 {
-    private const int MaxSearchLimit = 200;
     private const int MaxSelectFields = 256;
 
     private static readonly string SearchTokensExceededMessage = $"Search query may contain at most {QueryLimits.MaxSearchTokens} terms.";
@@ -22,6 +21,13 @@ public sealed partial class DocumentEngine
     {
         if (request is null) { return ValueTask.FromResult<QueryDocumentsOutcome>(new EngineValidationFailure("Search query cannot be empty.")); }
         if (ValidateSearchRequest(collectionName, request) is { } invalid) { return ValueTask.FromResult<QueryDocumentsOutcome>(new EngineValidationFailure(invalid)); }
+        if (request.IsScored)
+        {
+            var scored = BuildSafeFtsQuery(request.Query);
+            return scored.Tokens > QueryLimits.MaxSearchTokens
+                ? ValueTask.FromResult<QueryDocumentsOutcome>(new EngineValidationFailure(SearchTokensExceededMessage))
+                : ScoredSearchAsync(databaseKey, collectionName, request, scored.Expression, cancellationToken);
+        }
 
         var singleStatement = request.Include is not { Count: > 0 } && !request.IncludeTotal;
         if (request.Include is not { Count: > 0 } && !cancellationToken.IsCancellationRequested
@@ -87,7 +93,7 @@ public sealed partial class DocumentEngine
             if (singleStatement && TryRentHotConnection(databaseKey, out var hot)) { return SearchWithHotAsync(hot, databaseKey, collectionName, request, ftsQuery.Expression, cancellationToken); }
         }
 
-        return SearchSlowAsync(databaseKey, collectionName, request, ftsQuery.Expression, singleStatement, cancellationToken);
+        return SearchSlowAsync(databaseKey, collectionName, request, ftsQuery.Expression, singleStatement, vectorHits: null, cancellationToken);
     }
 
     private ValueTask<DirectJsonReadOutcome> WriteSearchJsonCoreAsync(
@@ -95,6 +101,7 @@ public sealed partial class DocumentEngine
     {
         if (request is null) { return ValueTask.FromResult<DirectJsonReadOutcome>(new EngineValidationFailure("Search query cannot be empty.")); }
         if (ValidateSearchRequest(collectionName, request) is { } invalid) { return ValueTask.FromResult<DirectJsonReadOutcome>(new EngineValidationFailure(invalid)); }
+        if (request.IsScored) { return WriteSearchJsonFallbackAsync(databaseKey, collectionName, request, destination, cancellationToken); }
 
         Span<byte> ftsStack = stackalloc byte[1024];
         if (TryBuildSafeFtsQueryUtf8(request.Query, ftsStack, out var ftsLen, out var ftsTokens))
@@ -360,22 +367,22 @@ public sealed partial class DocumentEngine
         {
             return await WithinDeadlineAsync<QueryDocumentsOutcome>(
                 hot.Connection, SqliteAdapter.ReadCommandTimeout,
-                token => LoadAndSearchAsync(databaseKey, new ReadScope(hot.Connection, null, token), collectionName, request, ftsQuery, token),
+                token => LoadAndSearchAsync(databaseKey, new ReadScope(hot.Connection, null, token), collectionName, request, ftsQuery, vectorHits: null, token),
                 static budget => StorageFailure.TimedOut(budget), cancellationToken).ConfigureAwait(false);
         }
     }
 
     private async ValueTask<QueryDocumentsOutcome> SearchSlowAsync(
-        string databaseKey, string collectionName, SearchRequest request, string ftsQuery, bool singleStatement, CancellationToken cancellationToken)
+        string databaseKey, string collectionName, SearchRequest request, string ftsQuery, bool singleStatement, IReadOnlyList<VectorSearchHit>? vectorHits, CancellationToken cancellationToken)
     {
         var openOutcome = await OpenHotExistingAsync(databaseKey, cancellationToken).ConfigureAwait(false);
         return openOutcome switch
         {
             HotConnectionScope connScope when singleStatement => await RunSingleReadAsync<QueryDocumentsOutcome>(
-                connScope, scope => LoadAndSearchAsync(databaseKey, scope, collectionName, request, ftsQuery, scope.Token), static failure => failure, useDeadline: true, cancellationToken).ConfigureAwait(false),
+                connScope, scope => LoadAndSearchAsync(databaseKey, scope, collectionName, request, ftsQuery, vectorHits, scope.Token), static failure => failure, useDeadline: true, cancellationToken).ConfigureAwait(false),
             HotConnectionScope connScope => await RunReadAsync<QueryDocumentsOutcome>(
-                connScope, scope => LoadAndSearchAsync(databaseKey, scope, collectionName, request, ftsQuery, scope.Token), static failure => failure, cancellationToken).ConfigureAwait(false),
-            DatabaseAbsent => new QueryResponse([], request.IncludeTotal ? 0 : -1, request.Limit, request.Offset),
+                connScope, scope => LoadAndSearchAsync(databaseKey, scope, collectionName, request, ftsQuery, vectorHits, scope.Token), static failure => failure, cancellationToken).ConfigureAwait(false),
+            DatabaseAbsent => new QueryResponse([], request.IncludeTotal && request.Vector is null ? 0 : -1, request.Limit, request.Offset),
             SqliteBusy b => StorageFailure.Busy(b.Detail),
             SqliteStorageFailure f => new StorageFailure(f.Detail),
         };
@@ -505,40 +512,43 @@ public sealed partial class DocumentEngine
     {
         if (string.IsNullOrWhiteSpace(request.Query)) { return "Search query cannot be empty."; }
         if (request.Query.Length > QueryLimits.MaxSearchQueryLength) { return $"Search query may be at most {QueryLimits.MaxSearchQueryLength} characters."; }
-        if (request.Limit is < 1 or > MaxSearchLimit) { return $"Search limit must be between 1 and {MaxSearchLimit}."; }
+        var maxLimit = request.IdsOnly ? SearchLimits.MaxIdsLimit : SearchLimits.MaxLimit;
+        if (request.Limit < 1 || request.Limit > maxLimit) { return $"Search limit must be between 1 and {maxLimit}."; }
         if (request.Offset < 0) { return "Search offset must be non-negative."; }
         if (string.IsNullOrWhiteSpace(collectionName)) { return "Collection name is required."; }
-        return ValidateSelect(request.Select) ?? ValidateIncludes(request.Include);
+        return ValidateSelect(request.Select) ?? ValidateIncludes(request.Include) ?? ValidateScoredSearch(request);
     }
 
     private async ValueTask<QueryDocumentsOutcome> LoadAndSearchAsync(
-        string databaseKey, ReadScope scope, string collectionName, SearchRequest request, string ftsQuery, CancellationToken cancellationToken)
+        string databaseKey, ReadScope scope, string collectionName, SearchRequest request, string ftsQuery, IReadOnlyList<VectorSearchHit>? vectorHits, CancellationToken cancellationToken)
     {
         var loaded = await LoadCatalogAsync(databaseKey, scope.Conn, scope.Tx, cancellationToken).ConfigureAwait(false);
         return loaded switch
         {
             StorageFailure f => f,
-            CompiledSchemaCatalog catalog => await ExecuteSearchCatalogAsync(scope, collectionName, request, ftsQuery, catalog, cancellationToken).ConfigureAwait(false),
+            CompiledSchemaCatalog catalog => await ExecuteSearchCatalogAsync(scope, collectionName, request, ftsQuery, catalog, vectorHits, cancellationToken).ConfigureAwait(false),
         };
     }
 
     private static ValueTask<QueryDocumentsOutcome> ExecuteSearchCatalogAsync(
-        ReadScope scope, string collectionName, SearchRequest request, string ftsQuery, CompiledSchemaCatalog catalog, CancellationToken cancellationToken) =>
+        ReadScope scope, string collectionName, SearchRequest request, string ftsQuery, CompiledSchemaCatalog catalog, IReadOnlyList<VectorSearchHit>? vectorHits, CancellationToken cancellationToken) =>
         !catalog.TryGetCollection(collectionName, out var compiled)
             ? ValueTask.FromResult<QueryDocumentsOutcome>(new CollectionNotFound(collectionName))
-            : ExecuteSearchCoreAsync(scope, collectionName, request, ftsQuery, catalog.Schemas, compiled, catalog, cancellationToken);
+            : ExecuteSearchCoreAsync(scope, collectionName, request, ftsQuery, catalog.Schemas, compiled, catalog, vectorHits, cancellationToken);
 
     private static ValueTask<QueryDocumentsOutcome> ExecuteSearchAsync(
         ReadScope scope, string collectionName, SearchRequest request, string ftsQuery, Dictionary<string, CollectionDefinition> schemas, CancellationToken cancellationToken) =>
-        ExecuteSearchCoreAsync(scope, collectionName, request, ftsQuery, schemas, compiled: null, catalog: null, cancellationToken);
+        ExecuteSearchCoreAsync(scope, collectionName, request, ftsQuery, schemas, compiled: null, catalog: null, vectorHits: null, cancellationToken);
 
     private static async ValueTask<QueryDocumentsOutcome> ExecuteSearchCoreAsync(
         ReadScope scope, string collectionName, SearchRequest request, string ftsQuery,
-        Dictionary<string, CollectionDefinition> schemas, CompiledCollection? compiled, CompiledSchemaCatalog? catalog, CancellationToken cancellationToken)
+        Dictionary<string, CollectionDefinition> schemas, CompiledCollection? compiled, CompiledSchemaCatalog? catalog, IReadOnlyList<VectorSearchHit>? vectorHits, CancellationToken cancellationToken)
     {
         CollectionDefinition schema;
         if (compiled is not null) { schema = compiled.Schema; }
         else if (!schemas.TryGetValue(collectionName, out schema!)) { return new CollectionNotFound(collectionName); }
+
+        if (request.IsScored) { return await ExecuteScoredSearchAsync(scope, request, schemas, schema, compiled, catalog, vectorHits, cancellationToken).ConfigureAwait(false); }
 
         if (ftsQuery.Length == 0) { return new QueryResponse([], request.IncludeTotal ? 0 : -1, request.Limit, request.Offset); }
 
