@@ -53,14 +53,6 @@
             </fieldset>
         </details>
     }
-    <FormField Label="When two writes conflict" For="db-create-consistency" Hint="You cannot change this later.">
-        <select class="ts-select select" id="db-create-consistency" name="consistency">
-            <option value="@DatabaseConsistency.Eventual" selected>Last write wins everywhere (default, fastest)</option>
-            <option value="@DatabaseConsistency.Regional">One wins inside a region, last write wins between regions</option>
-            <option value="@DatabaseConsistency.Strong">One wins everywhere (stock, balances, document numbers)</option>
-        </select>
-    </FormField>
-    <p class="ts-hint">The second option needs two servers in each region, the third two servers in all regions together. <a href="/docs/consistency#strong">Compare the options</a></p>
     @if (Summary is { Length: > 0 } summary)
     {
         <p class="@(Model.Capacity.DatabaseRatio is >= 0.8 ? "ts-hint ts-db-capacity is-warn" : "ts-hint")" id="databases-create-capacity" role="status">@summary</p>

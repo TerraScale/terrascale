@@ -70,6 +70,11 @@ public sealed class CreateDatabaseEndpoint(
         }
 
         var wantsStrong = consistency is not DatabaseConsistency.Eventual;
+        if (wantsStrong && !string.Equals(Environment.GetEnvironmentVariable("TS_STRONG_DATABASES"), "true", StringComparison.Ordinal))
+        {
+            return RequestAuth.ErrorResult(StatusCodes.Status409Conflict, StrongAuthority.NotOfferedCode, "Regional and strong consistency are not available for new databases yet. Create the database without consistency, or with 'eventual'.");
+        }
+
         var knownRegions = DatabaseRegions.KnownRegions(config, discovery);
         var resolved = DatabaseRegions.ResolveRequested(request.Regions, knownRegions);
         return resolved switch
