@@ -18,16 +18,21 @@ public sealed partial class UserPools
     private static readonly PoolError PasskeysOff = new(409, "passkeys_not_configured", "Set the passkeys settings of this user pool first.");
     private static readonly PoolError PasskeyRefused = new(401, "invalid_passkey", "The passkey could not be verified.");
 
+    private static readonly PoolError PasskeyMissing = new(404, "passkey_not_found", "This user has no passkey with this ID.");
+
     private static readonly PoolError TooManyPasskeys = new(409, "too_many_passkeys", $"A user has at most {MaxPasskeys} passkeys.");
 
-    private sealed record PoolChallenge(string Challenge);
+    private sealed record PoolChallenge(string Challenge, string? RpId = null);
 
-    public ValueTask<PoolResult<PoolPasskeyStart>> StartPasskeyAsync(PoolContext pool, string accessToken, CancellationToken cancellationToken) =>
-        WithAccessAsync<PoolPasskeyStart>(pool, accessToken, fresh: true, async (state, access) =>
+    public ValueTask<PoolResult<PoolPasskeyStart>> StartPasskeyAsync(PoolContext pool, PoolPasskeyStartRequest request, CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(request);
+        return WithAccessAsync<PoolPasskeyStart>(pool, request.AccessToken, fresh: true, async (state, access) =>
         {
-            if (state.Settings.Passkeys is not { } setup)
+            var chosen = await PasskeySetupAsync(state, request.RpId, cancellationToken);
+            if (chosen is not PoolPasskeySettings setup)
             {
-                return PasskeysOff;
+                return Fail(chosen);
             }
 
             if (LimitCeremonies(pool, "passkey", access.User.Id) is { } limited)
@@ -48,7 +53,7 @@ public sealed partial class UserPools
 
             var challenge = CryptoService.Base64UrlEncode(RandomNumberGenerator.GetBytes(32));
             var name = access.User.Text("email") ?? access.User.Text("username") ?? access.User.Id;
-            return await StartCeremonyAsync(pool, PasskeyRegisterKind, access.User.Id, challenge, new
+            return await StartCeremonyAsync(pool, PasskeyRegisterKind, access.User.Id, new PoolChallenge(challenge, setup.RpId), new
             {
                 challenge,
                 rp = new { id = setup.RpId, name = setup.RpName },
@@ -60,21 +65,23 @@ public sealed partial class UserPools
                 attestation = "none",
             });
         }, cancellationToken);
+    }
 
     public ValueTask<PoolResult<PoolPasskey>> FinishPasskeyAsync(PoolContext pool, PoolPasskeyRegisterRequest request, CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(request);
         return WithAccessAsync<PoolPasskey>(pool, request.AccessToken, fresh: true, async (state, access) =>
         {
-            if (state.Settings.Passkeys is not { } setup)
-            {
-                return PasskeysOff;
-            }
-
             var opened = await OpenTokenAsync(pool, PasskeyRegisterKind, request.ChallengeToken, cancellationToken);
             if (opened is not StoredDocument token || token.Text("subject") != access.User.Id || token.Read<PoolChallenge>("data") is not { } challenge)
             {
                 return Fail(opened, InvalidToken) is { Status: >= 500 } unread ? unread : InvalidToken;
+            }
+
+            var chosen = await PasskeySetupAsync(state, challenge.RpId, cancellationToken);
+            if (chosen is not PoolPasskeySettings setup)
+            {
+                return Fail(chosen);
             }
 
             var origin = Origin(setup, request.ClientDataJson);
@@ -101,11 +108,11 @@ public sealed partial class UserPools
             var writes = new PoolWrites()
                 .Delete(PoolSchema.Tokens, token)
                 .Update(PoolSchema.Users, access.User, new() { ["password_legacy"] = access.User.Flag("password_legacy") })
-                .Create(PoolSchema.Passkeys, id, PasskeyData(access.User.Id, verified, cose, name, Now()));
+                .Create(PoolSchema.Passkeys, id, PasskeyData(access.User.Id, verified, cose, name, Now(), setup.RpId));
             Record(writes, "passkey.added", access.User.Id, access.Session.Id);
             return await _storage.CommitAsync(pool.Key, writes) switch
             {
-                PoolDone => new PoolPasskey(id, name, time.GetUtcNow(), null),
+                PoolDone => new PoolPasskey(id, name, time.GetUtcNow(), null, setup.RpId),
                 PoolError { Code: PoolStorage.DuplicateCode } => new PoolError(409, "passkey_exists", "This passkey is already registered in this user pool."),
                 PoolError { Code: PoolStorage.ConflictCode } => InvalidToken,
                 PoolError error => error,
@@ -127,13 +134,14 @@ public sealed partial class UserPools
             return Fail(loaded);
         }
 
-        if (state.Settings.Passkeys is not { } setup)
+        var chosen = await PasskeySetupAsync(state, request.RpId, cancellationToken);
+        if (chosen is not PoolPasskeySettings setup)
         {
-            return PasskeysOff;
+            return Fail(chosen);
         }
 
         var challenge = CryptoService.Base64UrlEncode(RandomNumberGenerator.GetBytes(32));
-        return await StartCeremonyAsync(pool, PasskeySignInKind, "-", challenge, new
+        return await StartCeremonyAsync(pool, PasskeySignInKind, "-", new PoolChallenge(challenge, setup.RpId), new
         {
             challenge,
             rpId = setup.RpId,
@@ -153,15 +161,16 @@ public sealed partial class UserPools
             return Fail(loaded);
         }
 
-        if (state.Settings.Passkeys is not { } setup)
-        {
-            return PasskeysOff;
-        }
-
         var opened = await OpenTokenAsync(pool, PasskeySignInKind, request.ChallengeToken, cancellationToken);
         if (opened is not StoredDocument token || token.Read<PoolChallenge>("data") is not { } challenge)
         {
             return Fail(opened, InvalidToken);
+        }
+
+        var chosen = await PasskeySetupAsync(state, challenge.RpId, cancellationToken);
+        if (chosen is not PoolPasskeySettings setup)
+        {
+            return Fail(chosen);
         }
 
         var found = await _storage.FindAsync(pool.Key, PoolSchema.Passkeys, cancellationToken, ("credential_id", request.CredentialId ?? string.Empty));
@@ -207,8 +216,7 @@ public sealed partial class UserPools
 
         return await PasskeysOfAsync(pool, userId, cancellationToken) switch
         {
-            QueryResponse page => new PoolPasskeyList([.. page.Items.Select(static item =>
-                new PoolPasskey(item.Id, item.Text("name") ?? string.Empty, item.Time("added_at") ?? item.CreatedAt, item.Time("used_at")))]),
+            QueryResponse page => new PoolPasskeyList([.. page.Items.Select(ToPasskey)]),
             PoolError error => error,
         };
     }
@@ -216,11 +224,10 @@ public sealed partial class UserPools
     public ValueTask<PoolResult<PoolDone>> DeletePasskeyAsync(PoolContext pool, string userId, string passkeyId, CancellationToken cancellationToken) =>
         RetryAsync<PoolDone>(async () =>
         {
-            var missing = new PoolError(404, "passkey_not_found", "This user has no passkey with this ID.");
             var found = await _storage.GetAsync(pool.Key, PoolSchema.Passkeys, passkeyId, cancellationToken);
             if (found is not StoredDocument passkey || passkey.Text("user_id") != userId)
             {
-                return found is PoolError error ? error : missing;
+                return found is PoolError error ? error : PasskeyMissing;
             }
 
             var writes = new PoolWrites().Delete(PoolSchema.Passkeys, passkey);
@@ -231,10 +238,10 @@ public sealed partial class UserPools
     private ValueTask<PoolResult<QueryResponse>> PasskeysOfAsync(PoolContext pool, string userId, CancellationToken cancellationToken) =>
         _storage.QueryAsync(pool.Key, PoolSchema.Passkeys, new QueryRequest(PoolStorage.Eq("user_id", userId), [new SortSpec("added_at")], Limit: 100, IncludeTotal: false), cancellationToken);
 
-    private async ValueTask<PoolResult<PoolPasskeyStart>> StartCeremonyAsync(PoolContext pool, string kind, string subject, string challenge, object options)
+    private async ValueTask<PoolResult<PoolPasskeyStart>> StartCeremonyAsync(PoolContext pool, string kind, string subject, PoolChallenge challenge, object options)
     {
         var writes = new PoolWrites();
-        var token = AddToken(writes, kind, subject, new PoolChallenge(challenge), PasskeyLifetime);
+        var token = AddToken(writes, kind, subject, challenge, PasskeyLifetime);
         return await _storage.CommitAsync(pool.Key, writes) switch
         {
             PoolDone => new PoolPasskeyStart(token, JsonSerializer.SerializeToElement(options, ServerJson.Options), time.GetUtcNow() + PasskeyLifetime),
@@ -242,7 +249,7 @@ public sealed partial class UserPools
         };
     }
 
-    private static Dictionary<string, object?> PasskeyData(string userId, VerifiedAttestation verified, string cose, string name, long at) => new(StringComparer.Ordinal)
+    private static Dictionary<string, object?> PasskeyData(string userId, VerifiedAttestation verified, string cose, string name, long at, string? rpId) => new(StringComparer.Ordinal)
     {
         ["user_id"] = userId,
         ["credential_id"] = verified.CredentialId,
@@ -252,7 +259,11 @@ public sealed partial class UserPools
         ["sign_count"] = verified.SignCount,
         ["name"] = name,
         ["added_at"] = at,
+        ["rp_id"] = rpId,
     };
+
+    private static PoolPasskey ToPasskey(StoredDocument item) =>
+        new(item.Id, item.Text("name") ?? string.Empty, item.Time("added_at") ?? item.CreatedAt, item.Time("used_at"), item.Text("rp_id"));
 
     private static string? Origin(PoolPasskeySettings setup, string? clientDataJson)
     {

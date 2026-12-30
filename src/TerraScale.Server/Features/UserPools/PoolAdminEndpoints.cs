@@ -217,7 +217,7 @@ public sealed class ExportPoolUsersWithSecretsEndpoint(UserPools pools) : PoolEn
     public override void Configure()
     {
         Get(Root + "/export/secrets");
-        About("Export users with secrets", "Like the export, with password hashes, authenticator secrets and passkeys, so that the users can move to another pool. Recovery codes are not included. Needs the scopes auth:pools:manage and auth:users:read.");
+        About("Export users with secrets", "Like the export, with password hashes, authenticator secrets, recovery code hashes and passkeys, so that the users can move to another pool. Needs the scopes auth:pools:manage and auth:users:read.");
     }
 
     protected override ValueTask<PoolResult<PoolExportResponse>> RunAsync(PoolContext pool, PoolPageQuery request, CancellationToken cancellationToken) =>

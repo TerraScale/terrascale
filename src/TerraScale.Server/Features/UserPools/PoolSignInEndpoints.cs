@@ -161,7 +161,7 @@ public sealed class PoolDisableTotpEndpoint(UserPools pools) : PoolEndpoint<Pool
     public override void Configure()
     {
         Post(Root + "/totp/disable");
-        About("Turn off the authenticator app", "Needs a code of the app or a recovery code." + SignInScope);
+        About("Turn off the authenticator app", "Needs a code of the app or a recovery code, and a sign-in within the last 15 minutes." + SignInScope);
     }
 
     protected override ValueTask<PoolResult<PoolUser>> RunAsync(PoolContext pool, PoolCodeRequest request, CancellationToken cancellationToken) =>
@@ -173,23 +173,23 @@ public sealed class PoolRenewRecoveryCodesEndpoint(UserPools pools) : PoolEndpoi
     public override void Configure()
     {
         Post(Root + "/totp/recovery-codes");
-        About("Replace the recovery codes", "Returns 8 new recovery codes once. The earlier ones stop working." + SignInScope);
+        About("Replace the recovery codes", "Returns 8 new recovery codes once. The earlier ones stop working. Needs a code and a sign-in within the last 15 minutes." + SignInScope);
     }
 
     protected override ValueTask<PoolResult<PoolRecoveryCodes>> RunAsync(PoolContext pool, PoolCodeRequest request, CancellationToken cancellationToken) =>
         pools.RenewRecoveryCodesAsync(pool, request, cancellationToken);
 }
 
-public sealed class PoolStartPasskeyEndpoint(UserPools pools) : PoolEndpoint<PoolAccessRequest, PoolPasskeyStart>
+public sealed class PoolStartPasskeyEndpoint(UserPools pools) : PoolEndpoint<PoolPasskeyStartRequest, PoolPasskeyStart>
 {
     public override void Configure()
     {
         Post(Root + "/passkeys/start");
-        About("Start to add a passkey", "Returns the publicKey options for navigator.credentials.create. Needs a sign-in within the last 15 minutes." + SignInScope);
+        About("Start to add a passkey", "Returns the publicKey options for navigator.credentials.create. Send rpId for a passkey domain other than the one in the settings. Needs a sign-in within the last 15 minutes." + SignInScope);
     }
 
-    protected override ValueTask<PoolResult<PoolPasskeyStart>> RunAsync(PoolContext pool, PoolAccessRequest request, CancellationToken cancellationToken) =>
-        pools.StartPasskeyAsync(pool, request.AccessToken, cancellationToken);
+    protected override ValueTask<PoolResult<PoolPasskeyStart>> RunAsync(PoolContext pool, PoolPasskeyStartRequest request, CancellationToken cancellationToken) =>
+        pools.StartPasskeyAsync(pool, request, cancellationToken);
 }
 
 public sealed class PoolFinishPasskeyEndpoint(UserPools pools) : PoolEndpoint<PoolPasskeyRegisterRequest, PoolPasskey>
@@ -197,7 +197,7 @@ public sealed class PoolFinishPasskeyEndpoint(UserPools pools) : PoolEndpoint<Po
     public override void Configure()
     {
         Post(Root + "/passkeys/finish");
-        About("Add a passkey", "Verifies the answer of the browser for the rpId and the origins of this pool." + SignInScope);
+        About("Add a passkey", "Verifies the answer of the browser for the rpId of the start and its origins." + SignInScope);
     }
 
     protected override ValueTask<PoolResult<PoolPasskey>> RunAsync(PoolContext pool, PoolPasskeyRegisterRequest request, CancellationToken cancellationToken) =>
@@ -209,7 +209,7 @@ public sealed class PoolStartPasskeySignInEndpoint(UserPools pools) : PoolEndpoi
     public override void Configure()
     {
         Post(Root + "/passkeys/sign-in/start");
-        About("Start a passkey sign-in", "Returns the publicKey options for navigator.credentials.get. It names no user, so it reveals nothing." + SignInScope);
+        About("Start a passkey sign-in", "Returns the publicKey options for navigator.credentials.get. It names no user, so it reveals nothing. Send rpId for a passkey domain other than the one in the settings." + SignInScope);
     }
 
     protected override ValueTask<PoolResult<PoolPasskeyStart>> RunAsync(PoolContext pool, PoolStartRequest request, CancellationToken cancellationToken) =>

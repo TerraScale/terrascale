@@ -11,6 +11,7 @@ public sealed partial class UserPools
     private const int CodesPerChallenge = 5;
     private const string OwnRecovery = "own:";
     private const string ImportedRecovery = "sha256:";
+    private const string ExportedRecovery = "terrascale:";
 
     private static readonly TimeSpan MfaLifetime = TimeSpan.FromMinutes(5);
     private static readonly PoolError WrongCode = new(401, "invalid_code", "The code is wrong or was already used.");
@@ -108,7 +109,7 @@ public sealed partial class UserPools
     public ValueTask<PoolResult<PoolRecoveryCodes>> ConfirmTotpAsync(PoolContext pool, PoolCodeRequest request, CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(request);
-        return WithCodeAsync<PoolRecoveryCodes>(pool, request.AccessToken, async access =>
+        return WithCodeAsync<PoolRecoveryCodes>(pool, request.AccessToken, fresh: false, async access =>
         {
             if (access.User.Text("mfa_pending") is not { } pending || crypto.DecryptSecret(pending) is not string secret
                 || !TotpCodec.TryBase32Decode(secret, out var bytes))
@@ -146,7 +147,7 @@ public sealed partial class UserPools
     public ValueTask<PoolResult<PoolRecoveryCodes>> RenewRecoveryCodesAsync(PoolContext pool, PoolCodeRequest request, CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(request);
-        return WithCodeAsync<PoolRecoveryCodes>(pool, request.AccessToken, async access =>
+        return WithCodeAsync<PoolRecoveryCodes>(pool, request.AccessToken, fresh: true, async access =>
         {
             if (access.User.Text("mfa_secret") is null)
             {
@@ -173,7 +174,7 @@ public sealed partial class UserPools
     public ValueTask<PoolResult<PoolUser>> DisableTotpAsync(PoolContext pool, PoolCodeRequest request, CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(request);
-        return WithCodeAsync<PoolUser>(pool, request.AccessToken, async access =>
+        return WithCodeAsync<PoolUser>(pool, request.AccessToken, fresh: true, async access =>
         {
             if (access.User.Text("mfa_secret") is null)
             {
@@ -228,9 +229,9 @@ public sealed partial class UserPools
         });
 
     private ValueTask<PoolResult<T>> WithCodeAsync<T>(
-        PoolContext pool, string accessToken, Func<PoolAccess, ValueTask<PoolResult<T>>> action, CancellationToken cancellationToken)
+        PoolContext pool, string accessToken, bool fresh, Func<PoolAccess, ValueTask<PoolResult<T>>> action, CancellationToken cancellationToken)
         where T : notnull =>
-        WithAccessAsync<T>(pool, accessToken, fresh: false, async (_, access) =>
+        WithAccessAsync<T>(pool, accessToken, fresh, async (_, access) =>
         {
             var keys = FailureKeys("mfa", access.User.Id, null);
             using var turn = await _gates.AcquireAsync($"mfa:{pool.Key}:{access.User.Id}", cancellationToken);
@@ -289,6 +290,16 @@ public sealed partial class UserPools
         }
 
         return used < 0 ? null : new PoolFactor(new(StringComparer.Ordinal) { ["mfa_recovery"] = stored.Where((_, index) => index != used).ToArray() }, "recovery_code");
+    }
+
+    private static string ExportRecovery(string stored) =>
+        stored.StartsWith(ImportedRecovery, StringComparison.Ordinal) ? stored[ImportedRecovery.Length..] : ExportedRecovery + stored[OwnRecovery.Length..];
+
+    private static string? ReadRecovery(string? given)
+    {
+        var own = given?.StartsWith(ExportedRecovery, StringComparison.Ordinal) == true;
+        var hash = own ? given![ExportedRecovery.Length..] : given;
+        return hash is { Length: 64 } && hash.All(char.IsAsciiHexDigit) ? (own ? OwnRecovery : ImportedRecovery) + hash.ToLowerInvariant() : null;
     }
 
     private string HashRecovery(string code) => OwnRecovery + crypto.HashToken(code);

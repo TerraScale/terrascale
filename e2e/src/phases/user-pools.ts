@@ -14,6 +14,7 @@ import { serverFeatures } from "../server.ts";
 import { SocialProviders } from "../social-providers.ts";
 import { delay, startStrongCluster, waitFor } from "../strong-cluster.ts";
 import { createTenant } from "../tenant.ts";
+import { accountSteps } from "./user-pools-account.ts";
 
 const identityHashes = [
   ["sha256", "correct horse battery", "AQAAAAEAACcQAAAAEGa3yV2RWyGdjWeqbf7UCnQmRDZxSu4mahesXcUgH2uS2uv1E3lZAKQ2Y4aksiA89w=="],
@@ -169,7 +170,7 @@ export async function userPoolsPhase(_: Context, step: Step): Promise<void> {
       await signUp("shop", "scopes@example.com");
       const expected: [string, string, string, unknown, number][] = [
         [signInKey, "POST", "/shop/sign-in", { identifier: "scopes@example.com", password }, 200], [signInKey, "GET", "/shop/users", undefined, 403], [signInKey, "GET", "/shop/export", undefined, 403],
-        [signInKey, "PUT", "/shop", {}, 403], [signInKey, "POST", "/shop/import", { users: [] }, 403], [readKey, "GET", "/shop/users", undefined, 200], [readKey, "POST", "/shop/users", { email: "x@example.com" }, 403],
+        [signInKey, "PUT", "/shop", {}, 403], [signInKey, "PUT", "/shop/passkey-domains/x.example.com", { rpName: "X", origins: ["https://x.example.com"] }, 403], [readKey, "POST", "/shop/account/sessions", { accessToken: "x" }, 403], [signInKey, "POST", "/shop/import", { users: [] }, 403], [readKey, "GET", "/shop/users", undefined, 200], [readKey, "POST", "/shop/users", { email: "x@example.com" }, 403],
         [readKey, "GET", "/shop/export/secrets", undefined, 403], [readKey, "POST", "/shop/sign-in", { identifier: "a", password }, 403], [databaseKey, "GET", "/shop/users", undefined, 403], [databaseKey, "GET", "", undefined, 403],
         [tenantKey, "GET", "/shop/users", undefined, 404], [stranger.key, "GET", "/shop/users", undefined, 403], [stranger.key, "POST", "/shop/sign-in", { identifier: "scopes@example.com", password }, 403],
       ];
@@ -502,6 +503,8 @@ export async function userPoolsPhase(_: Context, step: Step): Promise<void> {
       equal(arr((await good(0, "GET", "/shop/users/ended-1/passkeys"))["items"], "items"), [], "a repeated import does not bring a removed passkey back");
       equal((await good(0, "GET", "/shop/users/ended-1"))["mfaEnabled"], false, "nor a removed authenticator app");
     });
+
+    await accountSteps({ step, clients, tenant, secrets, call, good, sessionOf, signUp, signIn, userId, refused, oneWinner, totp, code, answer, password, origin, totpSecret });
 
     await step("user pools: a provider sign-in uses the pool's own credentials, an allowed URL and a state that works once", async () => {
       await refused(0, "/other/social/google/start", { redirectUri: `${origin}/back` }, 404, "provider_not_configured", "another pool has no credentials");

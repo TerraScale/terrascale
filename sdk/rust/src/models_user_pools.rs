@@ -20,6 +20,7 @@ pub struct UserPoolSettings {
     pub display_name: Option<String>,
     pub sign_up_enabled: bool,
     pub require_verified_email: bool,
+    pub email_sign_in_enabled: bool,
     pub min_password_length: i64,
     pub access_token_seconds: i64,
     pub session_idle_seconds: i64,
@@ -50,6 +51,8 @@ pub struct SaveUserPoolOptions {
     pub sign_up_enabled: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub require_verified_email: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub email_sign_in_enabled: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub min_password_length: Option<i64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -115,6 +118,8 @@ pub struct PoolUser {
     pub last_sign_in_at: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub pending_email: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub recovery_codes_left: Option<i64>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
@@ -332,6 +337,8 @@ pub struct PoolPasskey {
     pub created_at: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub last_used_at: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rp_id: Option<String>,
 }
 
 #[derive(Clone, Default, PartialEq, Serialize, Deserialize)]
@@ -371,6 +378,76 @@ pub struct PoolPasskeyAssertion {
 }
 
 redacted_debug!(PoolPasskeyAssertion { credential_id, client_data_json, authenticator_data, client } secret { challenge_token, signature });
+
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PoolEmailSignIn {
+    pub identifier: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sign_up: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub client: Option<PoolClientInfo>,
+}
+
+#[derive(Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PoolEmailSignInDelivery {
+    pub to: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub user_id: Option<String>,
+    pub token: String,
+    pub code: String,
+    pub expires_at: String,
+}
+
+redacted_debug!(PoolEmailSignInDelivery { to, user_id, expires_at } secret { token, code });
+
+#[derive(Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PoolEmailSignInStart {
+    pub challenge_token: String,
+    pub expires_at: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub delivery: Option<PoolEmailSignInDelivery>,
+}
+
+redacted_debug!(PoolEmailSignInStart { expires_at, delivery } secret { challenge_token });
+
+#[derive(Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PoolEmailSignInFinish {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub token: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub challenge_token: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub code: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub client: Option<PoolClientInfo>,
+}
+
+redacted_debug!(PoolEmailSignInFinish { client } secret { token, challenge_token, code });
+
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PoolPasskeyDomainPage {
+    pub items: Vec<UserPoolPasskeySettings>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub next_cursor: Option<String>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PoolAccountExport {
+    pub user: PoolUser,
+    pub sessions: Vec<PoolSession>,
+    pub passkeys: Vec<PoolPasskey>,
+    pub identities: Vec<PoolImportIdentity>,
+    pub tenants: Vec<PoolTenantLink>,
+    pub events: Vec<PoolEvent>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub next_events_cursor: Option<String>,
+}
 
 #[derive(Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -465,6 +542,8 @@ pub struct PoolImportPasskey {
     pub name: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub created_at: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rp_id: Option<String>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
@@ -595,6 +674,13 @@ pub struct PoolRecoveryCodes {
 }
 
 redacted_debug!(PoolRecoveryCodes {  } secret { recovery_codes });
+
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PoolPasskeyDomain {
+    pub rp_name: String,
+    pub origins: Vec<String>,
+}
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
