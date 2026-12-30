@@ -51,6 +51,7 @@ export async function appsPhase(ctx: Context, step: Step, starter = prepareStart
       "register brand-new account",
     );
     const token = str(registered["token"], "new account token");
+    const ownerId = str(obj(registered["user"], "new account")["id"], "new account id");
     const project = expectJson(await http.post("/projects", { name: "apps_default_proj" }, { token }), 201, "create project for new account");
     const projectId = str(project["id"], "new project id");
     expectStatus(await http.post(`/projects/${projectId}/databases`, { name: "appdb" }, { token }), 201, "create appdb");
