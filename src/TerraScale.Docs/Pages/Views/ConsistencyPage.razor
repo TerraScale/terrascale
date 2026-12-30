@@ -51,6 +51,7 @@
 <p>TerraScale does not tell you when a write has reached a second server. For records you must not lose, such as payments, keep the source, for example your payment provider's records, and write it again with the same id after a failure (<a href="#pattern-1">pattern 1</a>).</p>
 
 <DocsHeadingAnchor Level="2" Id="strong" Text="Strong consistency for a database" />
+<div class="docs-note"><strong>Not available yet.</strong> New databases use <code>eventual</code>. The API answers <code>409 strong_consistency_unavailable</code> to <code>regional</code> and <code>strong</code> until we open them.</div>
 <p>Choose how a database settles conflicting writes when you create it. You cannot change it later.</p>
 <ApiParameterTable Caption="Consistency options of a database" Headers="@ModeHeaders">
     <tr><td><code>eventual</code> (default)</td><td>Last write wins.</td><td>Last write wins.</td><td>Any number of servers. Fastest.</td></tr>

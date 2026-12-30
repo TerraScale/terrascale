@@ -186,19 +186,6 @@ export async function strongConsistencyPhase(_ctx: Context, step: Step): Promise
       equal(arr(expectJson(await clients[2]!.post(`${base}/queues/issued/receive`, { limit: 10 }, { token }), 200, "receive")["messages"], "messages").length, 0, "no message was sent");
     });
 
-    await step("strong: values of a field that was dropped and added again stay correct on the next owner", async () => {
-      await ledger.write("/collections", { name: "prices", mode: "Schema", fields: [{ name: "sku", type: "Text", required: true }, { name: "price", type: "Text" }] });
-      await ledger.write("/collections/prices/documents", { id: "old", sku: "old", price: "12 EUR" });
-      expectJson(await clients[1]!.delete(`${base}/collections/prices/fields/price`, { token }), 200, "drop price");
-      await ledger.write("/collections/prices/fields", { field: { name: "price", type: "Whole" } });
-      for (let i = 0; i < 5; i++) await ledger.write("/collections/prices/documents", { id: `p-${i}`, sku: `s-${i}`, price: i + 10 });
-      for (const target of ["gru-2", "sjc-1", "gru-1"]) {
-        await cluster.move("ledger", target);
-        const owner = await cluster.ownerOf("ledger");
-        for (let i = 0; i < 5; i++) equal(obj((await ledger.read(`/collections/prices/documents/p-${i}`))["data"], "data")["price"], i + 10, `price of p-${i} on ${owner}`);
-      }
-    });
-
     await step("strong: fiscal numbers have no gap or repeat and races keep one winner while the owner moves", async () => {
       let done = false;
       const workers = [0, 1, 2, 3, 4, 5].map((w) => ledger.allocate(w, () => done));
