@@ -376,8 +376,8 @@ public sealed partial class StrongAuthority
         for (var offset = 0; offset < record.Entries.Count; offset += ApplyChunk)
         {
             var chunk = record.Entries.Skip(offset).Take(ApplyChunk).ToArray();
-            var applied = state.Region is not null && source is not null
-                ? await _engine.ApplyWithoutDroppedFieldsAsync(state.EngineKey, chunk, record.RestoreEpoch, source, CancellationToken.None).ConfigureAwait(false)
+            var applied = source is not null
+                ? await _engine.ApplyWithoutDroppedFieldsAsync(state.EngineKey, chunk, record.RestoreEpoch, source, oneOrder: state.Region is null, CancellationToken.None).ConfigureAwait(false)
                 : await _engine.ApplyRemoteBatchAsync(state.EngineKey, chunk, record.RestoreEpoch, source, cancellationToken: CancellationToken.None).ConfigureAwait(false);
             var problem = applied switch
             {
@@ -451,6 +451,7 @@ public sealed partial class StrongAuthority
 
     private async ValueTask<bool> PrepareBackupAsync(StrongDatabase state, PeerDescriptor peer, CancellationToken cancellationToken)
     {
+        var reread = false;
         for (var attempt = 0; attempt < 3; attempt++)
         {
             if (state.Entry is not { } entry || await LastSeqAsync(state, cancellationToken).ConfigureAwait(false) is not { } lastSeq)
@@ -459,7 +460,7 @@ public sealed partial class StrongAuthority
             }
 
             var answer = await _peers.PostAsync(
-                peer, "sync", new StrongSyncRequest(state.Key, entry, lastSeq, state.SequenceFloor, state.RestoreEpoch, 0, Join: false), StrongPeerClient.SyncTimeout, cancellationToken).ConfigureAwait(false);
+                peer, "sync", new StrongSyncRequest(state.Key, entry, lastSeq, state.SequenceFloor, state.RestoreEpoch, 0, Join: false, reread), StrongPeerClient.SyncTimeout, cancellationToken).ConfigureAwait(false);
             if (answer is { Ok: true })
             {
                 return true;
@@ -478,6 +479,7 @@ public sealed partial class StrongAuthority
             }
 
             state.SequenceFloor = ahead.Cursor;
+            reread = true;
         }
 
         return false;

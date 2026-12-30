@@ -43,7 +43,7 @@ public sealed record StrongAppendRequest(string Key, StrongRecord Record);
 
 public sealed record StrongRenewRequest(string Key, long Term);
 
-public sealed record StrongSyncRequest(string Key, StrongOwner Next, long LastSeq, long SequenceFloor, long RestoreEpoch, long Index, bool Join);
+public sealed record StrongSyncRequest(string Key, StrongOwner Next, long LastSeq, long SequenceFloor, long RestoreEpoch, long Index, bool Join, bool Reread = false);
 
 public sealed record StrongTakeOverRequest(string Key, StrongOwner Current, ulong Revision, long Index, bool GivenUp = false);
 

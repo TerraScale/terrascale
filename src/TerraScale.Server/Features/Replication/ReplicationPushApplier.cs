@@ -10,6 +10,8 @@ public readonly union PushApplyOutcome(ReplicationPushResponse, PushApplyError);
 
 internal static partial class ReplicationPushApplier
 {
+    private static readonly TimeSpan PullWithinPush = TimeSpan.FromMilliseconds(200);
+
     public static async ValueTask<PushApplyOutcome> ApplyItemAsync(
         ReplicationCoordinator coordinator,
         DocumentEngine engine,
@@ -172,7 +174,19 @@ internal static partial class ReplicationPushApplier
         long restoreEpoch,
         CancellationToken cancellationToken)
     {
-        if (!await coordinator.SyncQueueFromPeerAsync(sourceNode, databaseKey, throughSeq, restoreEpoch, cancellationToken))
+        using var limit = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+        limit.CancelAfter(PullWithinPush);
+        var caughtUp = false;
+        try
+        {
+            caughtUp = await coordinator.SyncQueueFromPeerAsync(sourceNode, databaseKey, throughSeq, restoreEpoch, limit.Token);
+        }
+        catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
+        {
+            caughtUp = false;
+        }
+
+        if (!caughtUp)
         {
             coordinator.RequestCatchUp(databaseKey);
         }

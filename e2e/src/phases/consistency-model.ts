@@ -1,7 +1,9 @@
-import { equal, obj } from "../assert.ts";
+import fs from "node:fs";
+import { equal, obj, ok } from "../assert.ts";
 import type { Context } from "../context.ts";
-import type { HttpResponse } from "../http.ts";
+import type { HttpClient, HttpResponse } from "../http.ts";
 import type { Step } from "../runner.ts";
+import { containerAllowlistFile, containerLedgerFile, startLimitMs } from "../server.ts";
 import { startStrongCluster, waitFor } from "../strong-cluster.ts";
 
 type Values = Record<string, unknown>;
@@ -11,19 +13,48 @@ const pick = <T>(items: readonly T[]): T => items[Math.floor(Math.random() * ite
 const shown = (values: Values | undefined): string => JSON.stringify(Object.entries(values ?? {}).filter(([, v]) => v !== null && v !== undefined).sort());
 
 async function compareWithModel(mode: "strong" | "regional", regions: readonly string[]): Promise<string> {
-  const cluster = await startStrongCluster(regions, () => 0.5);
+  const cluster = await startStrongCluster(regions, (from, to) => (from === to ? 0.5 : 40));
   const token = cluster.tenant.key;
   const model = new Map<string, Values>();
   const types = new Map<string, string>([["k", "Text"]]);
   let count = 0;
   let moves = 0;
-  const send = (method: string, path: string, json?: unknown): Promise<HttpResponse> => waitFor(`${method} ${path}`, 60_000, async () => {
-    const res = await pick(cluster.clients).send(method, base + path, { token, ...(json === undefined ? {} : { json }) });
-    if (res.status === 503) throw new Error(res.text);
-    return res;
-  }, 15);
+  let kills = 0;
+  let uncertain = false;
+  const trace = process.env["TS_E2E_MODEL_TRACE"] !== undefined;
+  let slowest = { ms: 0, what: "" };
+  const timed = async <T>(what: string, work: () => Promise<T>): Promise<T> => {
+    const start = performance.now();
+    try {
+      return await work();
+    } finally {
+      const ms = performance.now() - start;
+      if (ms > slowest.ms) slowest = { ms, what };
+      if (trace && ms > 3_000) console.log(`[${mode}] ${what} took ${(ms / 1_000).toFixed(1)} s (moves ${moves}, kills ${kills})`);
+    }
+  };
+  const away = mode === "regional" ? "sjc" : "";
+  const serversOf = (region: string): HttpClient[] => cluster.clients.filter((_, i) => cluster.nodes[i]!.pid !== undefined && (mode !== "regional" || cluster.nodes[i]!.spec.region === region));
+  const sendFrom = async (region: string, method: string, path: string, json?: unknown): Promise<HttpResponse> => {
+    uncertain = false;
+    return timed(`${method} ${path}`, () => waitFor(`${method} ${path}`, 90_000, async () => {
+      const servers = serversOf(region);
+      if (servers.length === 0) throw new Error("no server runs");
+      const res = await pick(servers).send(method, base + path, { token, ...(json === undefined ? {} : { json }), timeoutMs: 8_000 }).catch((error: unknown) => {
+        uncertain = true;
+        throw error;
+      });
+      if (res.status === 503) {
+        uncertain ||= !res.text.includes("strong_owner_unavailable");
+        throw new Error(res.text);
+      }
+      return res;
+    }, 15));
+  };
+  const send = (method: string, path: string, json?: unknown): Promise<HttpResponse> => sendFrom("gru", method, path, json);
   const must = async (allowed: readonly number[], method: string, path: string, json?: unknown): Promise<void> => {
     const res = await send(method, path, json);
+    if (uncertain && [400, 404, 409].includes(res.status) && path.includes("/fields")) return;
     if (!allowed.includes(res.status)) throw new Error(`operation ${count} ${method} ${path}: ${res.status} ${res.text}`);
   };
   const valueOf = (type: string, i: number): unknown => (type === "Whole" ? i : type === "Bool" ? i % 2 === 0 : type === "Ref" ? pick(["p0", "p1", "p2"]) : `v${i}`);
@@ -78,17 +109,58 @@ async function compareWithModel(mode: "strong" | "regional", regions: readonly s
     for (const parent of ["p0", "p1", "p2"]) await must([201], "POST", "/collections/parents/documents", { id: parent, t: "x" });
     await must([201], "POST", "/collections", { name: "c", mode: "Schema", fields: [{ name: "k", type: "Text", required: true }] });
     cluster.losePushes(0.3);
+    let nextKill = Date.now() + 4_000;
+    let busy = away !== "";
+    const elsewhere = new Map<string, string>();
+    const neighbour = (async () => {
+      for (let n = 0; busy; n++) {
+        const target = `away-${Math.floor(Math.random() * 40)}`;
+        const names = [...types.keys()].filter((name) => name !== "k");
+        const extra = names.length > 0 && Math.random() < 0.7 ? pick(names) : undefined;
+        const servers = serversOf(away);
+        if (servers.length === 0) return;
+        const res = await pick(servers).send("PUT", `${base}/collections/c/documents/${target}`, { token, json: { k: `n${n}`, ...(extra === undefined ? {} : { [extra]: valueOf(types.get(extra) ?? "Text", n) }) }, timeoutMs: 8_000 }).catch(() => undefined);
+        if (res !== undefined && res.status < 300) elsewhere.set(target, `n${n}`);
+        else if (res === undefined || (res.status === 503 && !res.text.includes("strong_owner_unavailable"))) elsewhere.delete(target);
+        await new Promise((resolve) => setTimeout(resolve, 5));
+      }
+    })();
     const end = Date.now() + seconds * 1_000;
-    while (Date.now() < end || moves < 3) {
+    while (Date.now() < end || moves < 3 || kills < 2) {
       for (let n = 0; n < 30; n++) await step();
-      if (await cluster.move("model", pick(cluster.nodes).spec.name) === 200) moves++;
+      const living = cluster.nodes.filter((node) => node.pid !== undefined);
+      if (Date.now() >= nextKill && moves > kills && living.length === cluster.nodes.length) {
+        const victim = pick(cluster.nodes.filter((node) => node.spec.region === "gru"));
+        const wipe = kills++ % 3 === 1;
+        await victim.kill();
+        if (wipe) {
+          fs.rmSync(victim.spec.dataDir, { recursive: true, force: true });
+          fs.mkdirSync(victim.spec.dataDir, { recursive: true });
+          containerAllowlistFile(victim.spec.dataDir);
+          containerLedgerFile(victim.spec.dataDir);
+        }
+        for (let n = 0; n < 5; n++) await step();
+        victim.start();
+        await timed(`restart of ${victim.spec.name}${wipe ? " without its disk" : ""}`, () => victim.waitReady(startLimitMs));
+        nextKill = Date.now() + 9_000;
+      } else if (await timed("move", () => cluster.move("model", pick(living).spec.name)) === 200) moves++;
+      for (const [target, asked] of [...elsewhere]) {
+        const res = await sendFrom(away, "GET", `/collections/c/documents/${target}`);
+        if (!elsewhere.has(target)) continue;
+        equal(res.status, 200, `${mode}: ${target}, confirmed in the other region, after ${moves} moves and ${kills} kills`);
+        const seen = Number(String(obj(obj(res.body, "document")["data"], "data")["k"]).slice(1));
+        ok(seen >= Number(asked.slice(1)), `${mode}: ${target} in the other region went back to n${seen} from ${asked}`);
+      }
       for (const [target, values] of model) {
         const res = await send("GET", `/collections/c/documents/${target}`);
         const got = res.status === 200 ? shown(obj(obj(res.body, "document")["data"], "data")) : String(res.status);
         equal(got, shown(values), `${mode}: ${target} after ${count} operations and ${moves} moves`);
       }
     }
-    return `${mode}: ${count} operations, ${moves} moves, ${model.size} documents equal to what was confirmed`;
+    busy = false;
+    await neighbour;
+    ok(kills > 0, `${mode}: no server was killed`);
+    return `${mode}: ${count} operations, ${moves} moves, ${kills} kills, ${model.size} documents equal to what was confirmed, ${elsewhere.size} kept in the other region`;
   } finally {
     await cluster.stop();
   }
@@ -96,7 +168,7 @@ async function compareWithModel(mode: "strong" | "regional", regions: readonly s
 
 export async function consistencyModelPhase(_ctx: Context, step: Step): Promise<void> {
   await step("consistency: with lost pushes, schema changes and owner moves every document equals what was confirmed", async () => {
-    const results = await Promise.all([compareWithModel("strong", ["gru", "gru", "sjc"]), compareWithModel("regional", ["gru", "gru", "gru"])]);
+    const results = await Promise.all([compareWithModel("strong", ["gru", "gru", "sjc"]), compareWithModel("regional", ["gru", "gru", "gru", "sjc", "sjc"])]);
     for (const result of results) console.log(`      ${result}`);
   });
 }

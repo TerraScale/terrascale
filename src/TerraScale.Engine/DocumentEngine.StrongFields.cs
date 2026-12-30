@@ -9,7 +9,7 @@ namespace TerraScale.Engine;
 
 public sealed partial class DocumentEngine
 {
-    private const string DroppedFieldsSql = "SELECT payload FROM _ts_oplog WHERE collection = @collection AND kind = 'col_drop_field';";
+    private const string DroppedFieldsSql = "SELECT payload, hlc FROM _ts_oplog WHERE collection = @collection AND kind = 'col_drop_field';";
 
     private const string UnappliedSql = """
         SELECT EXISTS (
@@ -28,11 +28,11 @@ public sealed partial class DocumentEngine
         SELECT op_id, source_seq, origin_node, hlc, kind, collection, doc_id, payload, created_at, epoch_hlc, epoch_origin FROM waiting w
         WHERE NOT EXISTS (SELECT 1 FROM _ts_oplog o WHERE o.op_id = w.op_id)
           AND NOT EXISTS (SELECT 1 FROM _ts_doc_versions v WHERE v.collection = w.collection AND v.doc_id = w.doc_id AND v.hlc >= w.hlc)
-          AND w.origin_node IN (SELECT value FROM json_each(@origins))
+          AND w.origin_node NOT IN (SELECT value FROM json_each(@elsewhere))
         ORDER BY hlc, op_id;
         """;
 
-    public async ValueTask<IReadOnlyList<OpLogEntry>?> ReadOpenOperationsAsync(string databaseKey, IReadOnlyList<string> origins, CancellationToken cancellationToken = default)
+    public async ValueTask<IReadOnlyList<OpLogEntry>?> ReadOpenOperationsAsync(string databaseKey, IReadOnlyList<string> elsewhere, CancellationToken cancellationToken = default)
     {
         if (await OpenLocalAsync(databaseKey, cancellationToken).ConfigureAwait(false) is not SqliteConnection conn)
         {
@@ -45,7 +45,7 @@ public sealed partial class DocumentEngine
                 conn,
                 transaction: null,
                 OpenOperationsSql,
-                [("@origins", JsonSerializer.Serialize(origins, EngineJson.Options))],
+                [("@elsewhere", JsonSerializer.Serialize(elsewhere, EngineJson.Options))],
                 static reader => new OpLogEntry(
                     reader.GetInt64(1), reader.GetString(0), reader.GetString(2), reader.GetInt64(3), reader.GetString(4), reader.GetString(5),
                     reader.IsDBNull(6) ? null : reader.GetString(6), reader.GetString(7), reader.GetString(8))
@@ -58,7 +58,7 @@ public sealed partial class DocumentEngine
     }
 
     public async ValueTask<ApplyRemoteBatchOutcome> ApplyWithoutDroppedFieldsAsync(
-        string databaseKey, IReadOnlyList<OpLogEntry> entries, long sourceRestoreEpoch, string? sourcePeerNode, CancellationToken cancellationToken = default)
+        string databaseKey, IReadOnlyList<OpLogEntry> entries, long sourceRestoreEpoch, string? sourcePeerNode, bool oneOrder, CancellationToken cancellationToken = default)
     {
         var outcome = await ApplyRemoteBatchAsync(databaseKey, entries, sourceRestoreEpoch, sourcePeerNode, cancellationToken: cancellationToken).ConfigureAwait(false);
         if (outcome is not ApplyRemoteBatchResult { DeferredCount: 0 } first || first.ParkedCount + first.InvalidCount == 0)
@@ -66,7 +66,7 @@ public sealed partial class DocumentEngine
             return outcome;
         }
 
-        var fitted = await FitDroppedFieldsAsync(databaseKey, entries, cancellationToken).ConfigureAwait(false);
+        var fitted = await FitDroppedFieldsAsync(databaseKey, entries, oneOrder, cancellationToken).ConfigureAwait(false);
         var changed = fitted.Where((entry, i) => !ReferenceEquals(entry, entries[i])).ToArray();
         if (changed.Length == 0)
         {
@@ -84,6 +84,26 @@ public sealed partial class DocumentEngine
             : first with { ParkedCount = 0, InvalidCount = 0, AppliedCount = entries.Count };
     }
 
+    public async ValueTask<StorageFailure?> RereadPeerAsync(string databaseKey, string peerNode, CancellationToken cancellationToken = default)
+    {
+        await using var gate = await _gates.AcquireAsync(databaseKey, cancellationToken).ConfigureAwait(false);
+        return await OpenHotLockedAsync(databaseKey, cancellationToken).ConfigureAwait(false) switch
+        {
+            HotConnectionScope scope => await RereadPeerAsync(scope, peerNode, cancellationToken).ConfigureAwait(false),
+            SqliteBusy busy => StorageFailure.Busy(busy.Detail),
+            SqliteStorageFailure failure => new StorageFailure(failure.Detail),
+        };
+    }
+
+    private static async ValueTask<StorageFailure?> RereadPeerAsync(HotConnectionScope scope, string peerNode, CancellationToken cancellationToken)
+    {
+        using (scope)
+        {
+            return MapReplicationWriteFailure(await SqliteAdapter.ExecuteAsync(
+                scope.Connection, transaction: null, "UPDATE _ts_peer_cursors SET last_seq = 0 WHERE peer_node = @peer;", [("@peer", peerNode)], cancellationToken).ConfigureAwait(false));
+        }
+    }
+
     public async ValueTask<bool> HasUnappliedAsync(string databaseKey, IReadOnlyList<string> opIds, CancellationToken cancellationToken = default)
     {
         if (await OpenLocalAsync(databaseKey, cancellationToken).ConfigureAwait(false) is not SqliteConnection conn)
@@ -99,9 +119,9 @@ public sealed partial class DocumentEngine
         }
     }
 
-    private async ValueTask<IReadOnlyList<OpLogEntry>> FitDroppedFieldsAsync(string databaseKey, IReadOnlyList<OpLogEntry> entries, CancellationToken cancellationToken)
+    private async ValueTask<IReadOnlyList<OpLogEntry>> FitDroppedFieldsAsync(string databaseKey, IReadOnlyList<OpLogEntry> entries, bool oneOrder, CancellationToken cancellationToken)
     {
-        Dictionary<string, HashSet<string>>? drops = null;
+        Dictionary<string, Dictionary<string, long>>? drops = null;
         OpLogEntry[]? fitted = null;
         for (var i = 0; i < entries.Count; i++)
         {
@@ -110,7 +130,7 @@ public sealed partial class DocumentEngine
                 continue;
             }
 
-            drops ??= new Dictionary<string, HashSet<string>>(StringComparer.Ordinal);
+            drops ??= new Dictionary<string, Dictionary<string, long>>(StringComparer.Ordinal);
             if (!drops.TryGetValue(entry.Collection, out var dropped))
             {
                 dropped = await ReadDroppedFieldsAsync(databaseKey, entry.Collection, cancellationToken).ConfigureAwait(false);
@@ -122,7 +142,7 @@ public sealed partial class DocumentEngine
                 continue;
             }
 
-            var next = await FitEntryAsync(databaseKey, entry, schema, dropped, cancellationToken).ConfigureAwait(false);
+            var next = await FitEntryAsync(databaseKey, entry, schema, dropped, oneOrder, cancellationToken).ConfigureAwait(false);
             if (!ReferenceEquals(next, entry))
             {
                 fitted ??= [.. entries];
@@ -133,9 +153,9 @@ public sealed partial class DocumentEngine
         return fitted ?? entries;
     }
 
-    private async ValueTask<HashSet<string>> ReadDroppedFieldsAsync(string databaseKey, string collection, CancellationToken cancellationToken)
+    private async ValueTask<Dictionary<string, long>> ReadDroppedFieldsAsync(string databaseKey, string collection, CancellationToken cancellationToken)
     {
-        var names = new HashSet<string>(StringComparer.Ordinal);
+        var names = new Dictionary<string, long>(StringComparer.Ordinal);
         if (await OpenLocalAsync(databaseKey, cancellationToken).ConfigureAwait(false) is not SqliteConnection conn)
         {
             return names;
@@ -144,14 +164,14 @@ public sealed partial class DocumentEngine
         await using (conn)
         {
             var rows = await SqliteAdapter.QueryAsync(
-                conn, transaction: null, DroppedFieldsSql, [("@collection", collection)], static reader => reader.GetString(0), cancellationToken).ConfigureAwait(false);
-            if (rows is IReadOnlyList<string> payloads)
+                conn, transaction: null, DroppedFieldsSql, [("@collection", collection)], static reader => (Payload: reader.GetString(0), Hlc: reader.GetInt64(1)), cancellationToken).ConfigureAwait(false);
+            if (rows is IReadOnlyList<(string Payload, long Hlc)> found)
             {
-                foreach (var payload in payloads)
+                foreach (var (payload, hlc) in found)
                 {
                     if (EngineJson.ParseCollectionDropField(payload) is CollectionDropFieldPayload drop)
                     {
-                        names.Add(drop.FieldName);
+                        names[drop.FieldName] = Math.Max(hlc, names.GetValueOrDefault(drop.FieldName));
                     }
                 }
             }
@@ -161,7 +181,7 @@ public sealed partial class DocumentEngine
     }
 
     private async ValueTask<OpLogEntry> FitEntryAsync(
-        string databaseKey, OpLogEntry entry, CollectionDefinition schema, HashSet<string> dropped, CancellationToken cancellationToken)
+        string databaseKey, OpLogEntry entry, CollectionDefinition schema, Dictionary<string, long> dropped, bool oneOrder, CancellationToken cancellationToken)
     {
         if (JsonNode.Parse(entry.Payload) is not JsonObject snapshot || snapshot["data"] is not JsonObject data)
         {
@@ -171,7 +191,7 @@ public sealed partial class DocumentEngine
         List<string>? stale = null;
         foreach (var (name, value) in data)
         {
-            if (dropped.Contains(name) && !await FitsAsync(databaseKey, schema, name, value, cancellationToken).ConfigureAwait(false))
+            if (dropped.TryGetValue(name, out var droppedAt) && (!oneOrder || droppedAt > entry.Hlc) && !await FitsAsync(databaseKey, schema, name, value, cancellationToken).ConfigureAwait(false))
             {
                 (stale ??= []).Add(name);
             }
