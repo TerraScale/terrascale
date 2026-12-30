@@ -70,7 +70,7 @@ public sealed partial class DocumentEngine
     {
         for (var i = 0; i < entries.Count; i++)
         {
-            if (string.Equals(entries[i].Kind, OpLogKinds.CollectionDrop, StringComparison.Ordinal))
+            if (entries[i].Kind is not (OpLogKinds.DocumentInsert or OpLogKinds.DocumentUpdate or OpLogKinds.DocumentUpsert or OpLogKinds.DocumentDelete or OpLogKinds.Queue or OpLogKinds.DatabaseDelete or OpLogKinds.DatabaseDeleteCollection))
             {
                 RequestParkedDrain(databaseKey);
                 break;

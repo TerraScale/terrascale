@@ -57,9 +57,14 @@ public sealed class BulkCreateCollectionsEndpoint(DatabaseAccess dbAccess, Docum
 
     private async ValueTask<IResult> CreatedAsync(AuthorizedDatabase db, CollectionsCreated done)
     {
-        foreach (var collection in done.Created)
+        if (done.Created.Count > 0)
         {
-            await audit.RecordAsync(HttpContext, db.Project.Id, AuditActions.CollectionCreated, AuditTargets.Collection, $"{db.Database.Name}/{collection.Name}");
+            await audit.RecordManyAsync(
+                HttpContext,
+                db.Project.Id,
+                AuditActions.CollectionCreated,
+                AuditTargets.Collection,
+                [.. done.Created.Select(collection => $"{db.Database.Name}/{collection.Name}")]);
         }
 
         return Results.Json(new BulkCreateCollectionsResponse(done.Created, done.Existing), ServerJson.Options, statusCode: StatusCodes.Status201Created);

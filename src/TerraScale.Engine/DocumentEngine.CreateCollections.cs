@@ -266,19 +266,27 @@ public sealed partial class DocumentEngine
         for (var i = 0; i < plan.Created.Count; i++)
         {
             var schema = plan.Created[i];
-            var ddl = await ApplyCreateCollectionDdlAsync(conn, tx, schema, now, plan.Ops[i].Hlc, nodeId, cancellationToken).ConfigureAwait(false);
-            if (MapCreateCollectionError(ddl) is { } failed)
+            var table = await ApplyCreateCollectionTableAsync(conn, tx, schema, now, plan.Ops[i].Hlc, nodeId, cancellationToken).ConfigureAwait(false);
+            if (MapCreateCollectionError(table) is { } failedTable)
             {
                 await SqliteAdapter.RollbackQuietlyAsync(tx).ConfigureAwait(false);
-                return failed;
+                return failedTable;
             }
 
             if (indexed)
             {
                 indexes.AddRange(DefaultIndexes.For(schema));
             }
+        }
 
-            await Task.Yield();
+        for (var i = 0; i < plan.Created.Count; i++)
+        {
+            var declared = await ApplyCreateCollectionIndexesAsync(conn, tx, plan.Created[i], cancellationToken).ConfigureAwait(false);
+            if (MapCreateCollectionError(declared) is { } failedDeclared)
+            {
+                await SqliteAdapter.RollbackQuietlyAsync(tx).ConfigureAwait(false);
+                return failedDeclared;
+            }
         }
 
         var written = FromWrite(await WriteDefaultIndexesAsync(conn, tx, indexes, rebuild: false, cancellationToken).ConfigureAwait(false));
@@ -286,6 +294,16 @@ public sealed partial class DocumentEngine
         {
             await SqliteAdapter.RollbackQuietlyAsync(tx).ConfigureAwait(false);
             return unindexed;
+        }
+
+        for (var i = 0; i < plan.Created.Count; i++)
+        {
+            var fts = await ApplyCreateCollectionFtsAsync(conn, tx, plan.Created[i].Name, cancellationToken).ConfigureAwait(false);
+            if (MapCreateCollectionError(fts) is { } failedFts)
+            {
+                await SqliteAdapter.RollbackQuietlyAsync(tx).ConfigureAwait(false);
+                return failedFts;
+            }
         }
 
         var created = new CollectionsCreated(plan.Created, plan.Existing);

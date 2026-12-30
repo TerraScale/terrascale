@@ -711,6 +711,34 @@ internal static class OpLogWriter
     private static async ValueTask<OpLogAppendOutcome> WakeDropWaitersAsync(
         SqliteConnection conn, SqliteTransaction tx, OpLogEntry recorded, string now, CancellationToken cancellationToken)
     {
+        if (recorded.Kind is not (OpLogKinds.DocumentInsert or OpLogKinds.DocumentUpdate or OpLogKinds.DocumentUpsert or OpLogKinds.DocumentDelete or OpLogKinds.Queue or OpLogKinds.DatabaseDelete or OpLogKinds.DatabaseDeleteCollection))
+        {
+            var wokeSchema = await SqliteAdapter.ExecuteAsync(
+                conn, tx,
+                """
+                UPDATE _ts_deferred_ops SET wait_key = '', next_attempt_at = @now
+                WHERE wait_key IN (@ddl, @collection)
+                  AND (wait_key <> '' OR next_attempt_at > @now);
+                """,
+                [("@now", now), ("@ddl", "ddl"), ("@collection", $"col:{recorded.Collection}")],
+                cancellationToken).ConfigureAwait(false);
+            switch (wokeSchema)
+            {
+                case int:
+                    break;
+                case SqliteUniqueViolation u:
+                    return u;
+                case SqliteForeignKeyViolation fk:
+                    return fk;
+                case SqliteConstraintViolation c:
+                    return c;
+                case SqliteBusy b:
+                    return b;
+                case SqliteStorageFailure f:
+                    return f;
+            }
+        }
+
         if (!string.Equals(recorded.Kind, OpLogKinds.CollectionDrop, StringComparison.Ordinal))
         {
             return await UpdateWatermarkAsync(conn, tx, recorded, now, cancellationToken).ConfigureAwait(false);

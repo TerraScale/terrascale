@@ -53,6 +53,44 @@ public sealed partial class AuditStore(DocumentEngine engine, RequestAuth auth, 
         await InsertAsync(context, projectId, action, targetType, targetId, metadata, actorType, actorId, actorLabel);
     }
 
+    public async ValueTask RecordManyAsync(
+        HttpContext context,
+        string projectId,
+        string action,
+        string targetType,
+        IReadOnlyList<string> targetIds)
+    {
+        if (targetIds.Count == 0)
+        {
+            return;
+        }
+
+        var (actorType, actorId, actorLabel) = await ActorAsync(context);
+        var payloads = new List<ReadOnlyMemory<byte>>(targetIds.Count);
+        for (var i = 0; i < targetIds.Count; i++)
+        {
+            payloads.Add(JsonSerializer.SerializeToUtf8Bytes(
+                BuildEntry(context, projectId, action, targetType, targetIds[i], metadata: null, actorType, actorId, actorLabel),
+                ServerJson.Options));
+        }
+
+        var inserted = await engine.InsertBatchUtf8Async(SystemStore.SystemDb, Collection, payloads, cancellationToken: CancellationToken.None);
+        var failure = inserted switch
+        {
+            TransactionResponse => null,
+            CollectionNotFound nf => $"collection '{nf.Name}' is missing",
+            DocumentNotFound dnf => $"document '{dnf.Id}' vanished",
+            EngineValidationFailure v => v.Message,
+            UniqueConstraintFailure u => u.Detail,
+            ForeignKeyFailure fk => fk.Detail,
+            StorageFailure s => s.Detail,
+        };
+        if (failure is not null)
+        {
+            LogRecordFailed(logger, action, projectId, failure);
+        }
+    }
+
     public async ValueTask<JsonElement> EntryAsync(HttpContext context, string projectId, string action, string targetType, string targetId)
     {
         var (actorType, actorId, actorLabel) = await ActorAsync(context);

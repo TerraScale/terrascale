@@ -91,6 +91,68 @@ public sealed partial class DocumentEngine
         };
     }
 
+    internal static async ValueTask<SchemaDdlOutcome> ApplyCreateCollectionTableAsync(
+        SqliteConnection conn,
+        SqliteTransaction tx,
+        CollectionDefinition schema,
+        string now,
+        long hlc,
+        string origin,
+        CancellationToken cancellationToken)
+    {
+        var statements = new List<string>(1);
+        var tableError = SchemaCompiler.BuildCreateTableSql(schema) switch
+        {
+            DdlSql ddl => AddStatement(statements, ddl.Sql),
+            SchemaValidationError err => err,
+        };
+        if (tableError is { } failedTable)
+        {
+            return failedTable;
+        }
+
+        return FromWrite(await RunWriteStepsAsync(
+            [
+                () => SqliteAdapter.ExecuteAsync(conn, tx, statements[0], [], cancellationToken),
+                () => SqliteAdapter.ExecuteAsync(
+                    conn,
+                    tx,
+                    "INSERT INTO _ts_collections (name, definition, created_at, updated_at, hlc, origin_node) VALUES (@name, @def, @now, @now, @hlc, @origin);",
+                    [("@name", schema.Name), ("@def", EngineJson.SerializeSchema(schema)), ("@now", now), ("@hlc", hlc), ("@origin", origin)],
+                    cancellationToken),
+            ],
+            0).ConfigureAwait(false));
+    }
+
+    internal static async ValueTask<SchemaDdlOutcome> ApplyCreateCollectionIndexesAsync(
+        SqliteConnection conn,
+        SqliteTransaction tx,
+        CollectionDefinition schema,
+        CancellationToken cancellationToken)
+    {
+        var statements = new List<string>(schema.Indexes.Count);
+        if (AddIndexStatements(statements, schema, schema.Indexes) is { } failedIndex)
+        {
+            return failedIndex;
+        }
+
+        if (statements.Count == 0)
+        {
+            return 0;
+        }
+
+        return FromWrite(await RunWriteStepsAsync(
+            [.. statements.Select(sql => (Func<ValueTask<SqliteWriteOutcome>>)(() => SqliteAdapter.ExecuteAsync(conn, tx, sql, [], cancellationToken)))],
+            0).ConfigureAwait(false));
+    }
+
+    internal static async ValueTask<SchemaDdlOutcome> ApplyCreateCollectionFtsAsync(
+        SqliteConnection conn,
+        SqliteTransaction tx,
+        string collectionName,
+        CancellationToken cancellationToken) =>
+        FromWrite(await SqliteAdapter.ExecuteAsync(conn, tx, SchemaCompiler.BuildCreateFtsSql(collectionName), [], cancellationToken).ConfigureAwait(false));
+
     internal static async ValueTask<SchemaDdlOutcome> ApplyAddFieldDdlAsync(
         SqliteConnection conn,
         SqliteTransaction tx,
