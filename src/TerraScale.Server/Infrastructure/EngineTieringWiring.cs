@@ -37,14 +37,25 @@ public static class EngineTieringWiring
             (hydrated, ct) => tiering.MarkHydratedHotAsync(hydrated.DatabaseKey, ct));
         engine.SetColdReader((key, request, ct) => tiering.ReadColdAsync(coordinator, key, request, ct));
         engine.AddRemoteApplyListener(batch => SyncRemoteSystemState(backupStore, tiering, coordinator, batch, stopping));
+        engine.AddLocalCommitListener(batch => RecordFirstWrite(systemStore, batch, stopping));
         coordinator.SetColdDatabaseChecker((databaseKey, ct) => CheckLocalColdAsync(tiering, databaseKey, ct));
         coordinator.SetDatabaseRecordChecker((databaseKey, ct) => CheckRecordedAsync(systemStore, databaseKey, ct));
+        coordinator.SetUnusedChecker((databaseKey, ct) => DatabaseTraces.CheckUnusedAsync(databaseKey, systemStore, backupStore, tiering, ct));
+        engine.SetNewFileGuard(coordinator.CheckMayMakeFileAsync);
         coordinator.SetRestoreEpochChecker((databaseKey, ct) => ReadAuthoritativeEpochAsync(backupStore, databaseKey, ct));
         coordinator.SetRestoreAdoptedListener((databaseKey, ct) => tiering.MarkHydratedHotAsync(databaseKey, ct));
         coordinator.SetColdLister((after, ct) => ListLocalColdAsync(tiering, after, ct));
         tiering.SetEvictedListener(coordinator.NoteEvicted);
         tiering.SetPeerCatchUpChecker(coordinator.ConfirmPeersHoldAsync);
         tiering.SetClusterCopies(coordinator);
+    }
+
+    private static void RecordFirstWrite(SystemStore systemStore, CommittedOpBatch batch, CancellationToken stopping)
+    {
+        if (SystemStore.IsFirstWrite(batch) && TieredStorageService.TryParseDatabaseKey(batch.DatabaseKey, out var projectId, out var databaseName))
+        {
+            _ = systemStore.RecordFirstWriteAsync(projectId, databaseName, stopping);
+        }
     }
 
     private static async ValueTask<ColdListOutcome> ListLocalColdAsync(TieredStorageService tiering, string? afterDatabaseKey, CancellationToken cancellationToken)
@@ -142,7 +153,7 @@ public static class EngineTieringWiring
         var lookup = await systemStore.GetDatabaseByNameAsync(projectId, databaseName, cancellationToken);
         return lookup switch
         {
-            DatabaseInfo info => new DatabaseRecorded(databaseKey, info.Id, info.Regions, Features.Databases.SchemaVersions.SchemaRolloutService.IsCatalogPending(info)),
+            DatabaseInfo info => new DatabaseRecorded(databaseKey, info.Id, info.Regions, Features.Databases.SchemaVersions.SchemaRolloutService.IsCatalogPending(info) && info.Use is not DatabaseUse.Used),
             SystemNotFound => new DatabaseUnrecorded(databaseKey),
             SystemStorageError failure => new StorageFailure(failure.Message),
         };

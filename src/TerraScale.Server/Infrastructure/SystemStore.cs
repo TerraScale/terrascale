@@ -562,6 +562,7 @@ public sealed partial class SystemStore(
         new(FirstDatabaseField, FieldType.Text),
         new(ConsistencyField, FieldType.Text),
         new(KindField, FieldType.Text),
+        new(UseField, FieldType.Text),
     ];
 
     internal const string FirstDatabaseField = "first_of_project";
@@ -732,6 +733,7 @@ public sealed partial class SystemStore(
         {
             IsPlatform = PlatformIdentity.IsProtectedDatabase(projectId, name),
             Regions = GetStringArray(doc, RegionsField),
+            Use = GetOptionalString(doc, UseField),
             Consistency = GetOptionalString(doc, ConsistencyField) is { } consistency && Features.Consistency.DatabaseConsistency.IsKnown(consistency)
                 ? consistency
                 : Features.Consistency.DatabaseConsistency.Eventual,

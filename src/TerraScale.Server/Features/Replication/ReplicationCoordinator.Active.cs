@@ -184,6 +184,7 @@ public sealed partial class ReplicationCoordinator
         NoteFetchDeleted(deleted.DatabaseKey);
         _refusedPushes.TryRemove(deleted.DatabaseKey, out _);
         _queueCopyFailures.TryRemove(deleted.DatabaseKey, out _);
+        _missing.TryRemove(deleted.DatabaseKey, out _);
         ForgetDatabase(deleted.DatabaseKey);
         _index.Remove(deleted.DatabaseKey);
         OpLogHolds.Forget(deleted.DatabaseKey);

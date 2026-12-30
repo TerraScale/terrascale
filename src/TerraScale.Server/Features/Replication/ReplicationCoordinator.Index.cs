@@ -82,7 +82,7 @@ public sealed partial class ReplicationCoordinator
             return KeyAnswer(null);
         }
 
-        if (_index.Ready && _index.Get(databaseKey) is { } indexed)
+        if (_index.Ready && !LostFile(databaseKey) && _index.Get(databaseKey) is { } indexed)
         {
             return HasPendingTie(databaseKey, indexed.RestoreEpoch) ? PendingTie(databaseKey) : KeyAnswer(indexed);
         }

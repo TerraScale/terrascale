@@ -289,12 +289,18 @@ public sealed partial class ReplicationCoordinator
             return run.Unanswer(holds.Peer.Node);
         }
 
+        if (LostFile(databaseKey))
+        {
+            _index.Remove(databaseKey, run.ChangesSeen);
+        }
+
         if (!await CatchUpRowAsync(holds.Peer, databaseKey, holds.Row, cancellationToken))
         {
             return run.Unanswer(holds.Peer.Node);
         }
 
         _index.RemoveBehind(databaseKey, holds.Peer.Node);
+        run.HolderIsEmpty = holds.Row.LastSeq == 0;
         return holds.Peer;
     }
 
@@ -536,6 +542,11 @@ public sealed partial class ReplicationCoordinator
                 return await ForgetUnrecordedAsync(databaseKey, run.ChangesSeen, cancellationToken);
             }
 
+            if (await RefuseSecondFileAsync(run, cancellationToken) is { } refused)
+            {
+                return refused;
+            }
+
             var created = await _engine.CreateEmptyDatabaseAsync(databaseKey, deletesSeen, cancellationToken);
             ReadGateOutcome? stopped = created switch
             {
@@ -626,6 +637,8 @@ public sealed partial class ReplicationCoordinator
         public int Holders { get; set; }
 
         public PeerDescriptor? CompletedFrom { get; set; }
+
+        public bool HolderIsEmpty { get; set; }
 
         public List<PeerHolds> LateHolders { get; } = [];
 

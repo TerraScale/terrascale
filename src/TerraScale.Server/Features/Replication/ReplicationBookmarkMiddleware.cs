@@ -21,6 +21,7 @@ public sealed class ReplicationBookmarkMiddleware(
     public const string BookmarkStatusHeader = "X-TerraScale-Bookmark-Status";
     public const string CatchingUpCode = "replication_catching_up";
     public const string UnavailableCode = "replication_unavailable";
+    public const string DataMissingCode = "database_data_missing";
     public const string ReplicationStatusHeader = "X-TerraScale-Replication-Status";
 
     private static readonly PathString InternalPrefix = new("/internal/replication");
@@ -131,6 +132,7 @@ public sealed class ReplicationBookmarkMiddleware(
                     break;
                 case GateCatchingUp:
                 case GateUnavailable:
+                case GateMissing:
                     return InvokeSlowAfterTargetAsync(context, shortDatabase, targetDatabase, default, hasBookmarkHeader, waitForBookmark: false);
             }
         }
@@ -250,6 +252,7 @@ public sealed class ReplicationBookmarkMiddleware(
             GateCatchingUp => CatchUpIfAuthorizedAsync(context, databaseKey, shortDatabase, isReadOnly, cancellationToken),
             GateStale => ValueTask.FromResult(MarkBehindIfRead(context, isReadOnly)),
             GateUnavailable => RefuseIfAuthorizedAsync(context, new GateUnavailable(databaseKey), shortDatabase, isReadOnly, cancellationToken),
+            GateMissing => RefuseIfAuthorizedAsync(context, new GateMissing(databaseKey), shortDatabase, isReadOnly, cancellationToken),
         };
 
     private async ValueTask<bool> CatchUpIfAuthorizedAsync(HttpContext context, string databaseKey, string? shortDatabase, bool isReadOnly, CancellationToken cancellationToken) =>
@@ -259,14 +262,37 @@ public sealed class ReplicationBookmarkMiddleware(
     private async ValueTask<bool> RefuseIfAuthorizedAsync(HttpContext context, ReadGateOutcome gate, string? shortDatabase, bool isReadOnly, CancellationToken cancellationToken) =>
         await MayTriggerFirstAccessAsync(context, shortDatabase, cancellationToken) && await ApplyGateAsync(context, gate, isReadOnly);
 
-    private static ValueTask<bool> ApplyGateAsync(HttpContext context, ReadGateOutcome gate, bool isReadOnly) =>
+    private ValueTask<bool> ApplyGateAsync(HttpContext context, ReadGateOutcome gate, bool isReadOnly) =>
         gate switch
         {
+            GateUnavailable or GateMissing when ReachesBackups(context, gate) => ValueTask.FromResult(false),
             GateOpen => ValueTask.FromResult(false),
             GateStale => ValueTask.FromResult(MarkBehindIfRead(context, isReadOnly)),
             GateCatchingUp => RefuseAsync(context, CatchingUpCode, "This node is still catching up on this database from its peers; retry shortly."),
             GateUnavailable => RefuseAsync(context, UnavailableCode, "This node holds no copy of this database yet and has not heard from every peer whether one exists; retry shortly."),
+            GateMissing => RefuseMissingAsync(context),
         };
+
+    private bool ReachesBackups(HttpContext context, ReadGateOutcome gate)
+    {
+        var rest = ParsedDatabaseRouteFeature.GetOrParse(context) is { } route ? route.AfterDatabase.Trim('/') : [];
+        return rest.Equals("backups", StringComparison.OrdinalIgnoreCase)
+            ? HttpMethods.IsGet(context.Request.Method)
+            : rest.StartsWith("backups/", StringComparison.OrdinalIgnoreCase)
+                && gate switch
+                {
+                    GateUnavailable { DatabaseKey: var databaseKey } => !coordinator.IsUnfinished(databaseKey) && coordinator.StartupFailure is null,
+                    GateMissing => true,
+                    GateOpen or GateStale or GateCatchingUp => false,
+                };
+    }
+
+    private static async ValueTask<bool> RefuseMissingAsync(HttpContext context)
+    {
+        ReadCacheHeaders.ApplyNoStore(context.Response);
+        await RequestAuth.ErrorResult(StatusCodes.Status503ServiceUnavailable, DataMissingCode, ReplicationCoordinator.DataMissingMessage).ExecuteAsync(context);
+        return true;
+    }
 
     private static bool MarkBehindIfRead(HttpContext context, bool isReadOnly)
     {

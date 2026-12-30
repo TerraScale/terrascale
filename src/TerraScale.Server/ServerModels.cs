@@ -107,6 +107,9 @@ public sealed record DatabaseInfo(string Id, string ProjectId, string Name, Date
     public string Consistency { get; init; } = Features.Consistency.DatabaseConsistency.Eventual;
 
     [System.Text.Json.Serialization.JsonIgnore]
+    public string? Use { get; init; }
+
+    [System.Text.Json.Serialization.JsonIgnore]
     public bool IsStrong => Consistency is Features.Consistency.DatabaseConsistency.Strong or Features.Consistency.DatabaseConsistency.Regional;
 
     [System.Text.Json.Serialization.JsonIgnore]

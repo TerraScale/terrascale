@@ -352,6 +352,7 @@ public sealed partial class SystemStore
             ["tenant_template"] = database.Spec.Template,
             ["tenant_version"] = database.Spec.Version,
             ["tenant_state"] = database.State,
+            [UseField] = DatabaseUse.Unused,
         });
 
     internal static string TenantSearchKey(string value) => value.Trim().ToLowerInvariant();

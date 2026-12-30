@@ -162,7 +162,7 @@ public sealed partial class DocumentEngine
                 (applied, changing) => RaiseRemoteApplied(databaseKey, applied, changing),
                 timeProvider,
                 IsPlatformDatabaseKey(databaseKey) ? TimeSpan.Zero : RemoteAnnounceInterval);
-            var openOutcome = await OpenAndBootstrapLockedAsync(databaseKey, cancellationToken).ConfigureAwait(false);
+            var openOutcome = await OpenAndBootstrapLockedAsync(databaseKey, cancellationToken, copying: true).ConfigureAwait(false);
             return openOutcome switch
             {
                 SqliteConnection conn => await ApplyAtRestoreEpochAsync(conn, tally, databaseKey, entries, sourceRestoreEpoch, sourcePeerNode, cursorAdvance, skipped, tombstoneHlc, cancellationToken).ConfigureAwait(false),

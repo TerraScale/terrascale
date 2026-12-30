@@ -307,6 +307,7 @@ internal sealed class AppLiveDirective(
         GateOpen or GateStale => null,
         GateCatchingUp => HostFailure.Unavailable("This server is still catching up on this database. Retry shortly."),
         GateUnavailable => HostFailure.Unavailable("This database is temporarily unavailable on this server. Retry shortly."),
+        GateMissing => HostFailure.Unavailable(ReplicationCoordinator.DataMissingMessage),
     };
 
     private static (AppScopedFilter? Filter, HostFailure? Failure) UnwrapScopedFilter(AppScopedFilterResult outcome) => outcome switch

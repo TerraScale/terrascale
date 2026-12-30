@@ -20,6 +20,20 @@ public readonly union DiscardLocalCopyOutcome(LocalCopyDiscarded, LocalCopyKept,
 
 public sealed partial class DocumentEngine
 {
+    private Func<string, CancellationToken, ValueTask<StorageFailure?>>? _newFileGuard;
+
+    public void SetNewFileGuard(Func<string, CancellationToken, ValueTask<StorageFailure?>> guard) => Volatile.Write(ref _newFileGuard, guard);
+
+    private async ValueTask<SqliteOpenOutcome?> RefuseNewFileAsync(string databaseKey, CancellationToken cancellationToken) =>
+        IsPlatformDatabaseKey(databaseKey) || Volatile.Read(ref _newFileGuard) is not { } guard
+            ? null
+            : await guard(databaseKey, cancellationToken).ConfigureAwait(false) switch
+            {
+                null => null,
+                { Kind: StorageContended } busy => new SqliteBusy(busy.Detail),
+                { } refused => new SqliteStorageFailure(refused.Detail),
+            };
+
     public ValueTask<CreateEmptyDatabaseOutcome> CreateEmptyDatabaseAsync(string databaseKey, CancellationToken cancellationToken = default) =>
         CreateEmptyDatabaseAsync(databaseKey, deletesSeen: null, cancellationToken);
 

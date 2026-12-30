@@ -11,7 +11,9 @@ public readonly record struct GateStale(string DatabaseKey);
 
 public readonly record struct GateUnavailable(string DatabaseKey);
 
-public readonly union ReadGateOutcome(GateOpen, GateCatchingUp, GateStale, GateUnavailable);
+public readonly record struct GateMissing(string DatabaseKey);
+
+public readonly union ReadGateOutcome(GateOpen, GateCatchingUp, GateStale, GateUnavailable, GateMissing);
 
 public sealed partial class ReplicationCoordinator
 {
@@ -76,6 +78,11 @@ public sealed partial class ReplicationCoordinator
             return new GateCatchingUp(databaseKey);
         }
 
+        if (FoundMissing(databaseKey))
+        {
+            return new GateMissing(databaseKey);
+        }
+
         var outcome = await PassCatalogGateAsync(databaseKey, cancellationToken);
         return outcome switch
         {
@@ -84,6 +91,7 @@ public sealed partial class ReplicationCoordinator
             GateCatchingUp catchingUp => catchingUp,
             GateStale stale => stale,
             GateUnavailable unavailable => unavailable,
+            GateMissing missing => missing,
         };
     }
 
@@ -252,7 +260,7 @@ public sealed partial class ReplicationCoordinator
     private bool HoldsCopy(string databaseKey) => HoldsCopy(_index.Peek(databaseKey), databaseKey);
 
     private bool HoldsCopy(ChangeIndexView view, string databaseKey) =>
-        !_unfinished.Contains(databaseKey) && (view.Held || _engine.DatabaseExists(databaseKey));
+        !_unfinished.Contains(databaseKey) && ((view.Held && view.Cold) || _engine.DatabaseExists(databaseKey));
 
     private Task<ReadGateOutcome> SharedCatchUp(string databaseKey)
     {

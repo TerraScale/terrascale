@@ -350,6 +350,7 @@ public sealed partial class SystemStore
         {
             ["project_id"] = projectId,
             ["name"] = trimmed,
+            [UseField] = DatabaseUse.Unused,
         };
         if (regions is { Count: > 0 })
         {

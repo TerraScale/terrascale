@@ -68,6 +68,7 @@ public sealed partial class FunctionHost
             {
                 GateOpen or GateStale => database,
                 GateCatchingUp or GateUnavailable => new HostCallRefusal(HostAnswers.Unavailable($"This server is still copying the database {database.Name}. Call the function again shortly.")),
+                GateMissing => new HostCallRefusal(HostAnswers.Unavailable(ReplicationCoordinator.DataMissingMessage)),
             };
 
     private static bool CollectionName(JsonElement request, out string collection)

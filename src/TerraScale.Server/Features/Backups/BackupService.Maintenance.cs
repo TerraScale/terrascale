@@ -2,7 +2,6 @@ using System.Text.Json;
 using TerraScale.Engine;
 using TerraScale.Engine.Query;
 using TerraScale.Server.Features.Databases;
-using TerraScale.Server.Features.Databases.SchemaVersions;
 using TerraScale.Server.Features.Tiering;
 using TerraScale.Server.Infrastructure;
 using TerraScale.Storage;
@@ -86,7 +85,12 @@ public sealed partial class BackupService
                 var completed = outcome switch
                 {
                     BackupInfo => true,
-                    BackupConflict { EmptyDatabase: true } => await FindTraceOfDataAsync(target, latest, cancellationToken) is { } trace ? DataMissing(trace) : Skipped(),
+                    BackupConflict { EmptyDatabase: true } => await FindTraceOfDataAsync(target, latest, cancellationToken) switch
+                    {
+                        DataTrace trace => DataMissing(trace.Detail),
+                        UseUnrecorded => UseUnknown(),
+                        NeverUsed => Skipped(),
+                    },
                     BackupConflict conflict => CreationFailed(conflict.Message),
                     BackupInvalid invalid => CreationFailed(invalid.Message),
                     BackupTooLarge tooLarge => CreationFailed(tooLarge.Message),
@@ -112,6 +116,16 @@ public sealed partial class BackupService
             {
                 skipped++;
                 return false;
+            }
+
+            bool UseUnknown()
+            {
+                if (now.DayOfWeek == DayOfWeek.Monday || _config.ScheduleInterval >= TimeSpan.FromDays(7))
+                {
+                    LogUseUnknown(_logger, target.ProjectId, target.DatabaseName);
+                }
+
+                return Skipped();
             }
 
             bool DataMissing(string trace)
@@ -145,42 +159,30 @@ public sealed partial class BackupService
         return new BackupScheduleResult(created, skipped, failed, pruned) { UploadsRefused = uploadsRefused };
     }
 
-    private async ValueTask<string?> FindTraceOfDataAsync(ScheduledBackupTarget target, BackupInfo? latest, CancellationToken cancellationToken)
+    private readonly record struct DataTrace(string Detail);
+
+    private readonly record struct UseUnrecorded;
+
+    private readonly record struct NeverUsed;
+
+    private readonly union DataTraceOutcome(DataTrace, UseUnrecorded, NeverUsed);
+
+    private async ValueTask<DataTraceOutcome> FindTraceOfDataAsync(ScheduledBackupTarget target, BackupInfo? latest, CancellationToken cancellationToken)
     {
         if (_system is null)
         {
-            return "its record cannot be read on this server";
+            return new DataTrace("its record cannot be read on this server");
         }
 
         var lookup = await _system.GetDatabaseByNameAsync(target.ProjectId, target.DatabaseName, cancellationToken);
         return lookup switch
         {
-            DatabaseInfo found when latest is not null && latest.CreatedAt >= found.CreatedAt => $"backup {latest.Id} was made of it before",
-            DatabaseInfo found when !SchemaRolloutService.IsCatalogPending(found) => "its record does not show that it was never used",
-            DatabaseInfo => await FindStoredTraceAsync(SystemStore.ResolveEngineKey(target.ProjectId, target.DatabaseName), cancellationToken),
-            SystemNotFound => null,
-            SystemStorageError failure => $"its record cannot be read: {failure.Message}",
-        };
-    }
-
-    private async ValueTask<string?> FindStoredTraceAsync(string databaseKey, CancellationToken cancellationToken)
-    {
-        var epoch = await _store.GetAuthoritativeEpochAsync(databaseKey, cancellationToken);
-        var restored = epoch switch
-        {
-            long value => value > 0 ? "it was restored from a backup before" : null,
-            BackupStorageFailure failure => $"its restore record cannot be read: {failure.Message}",
-        };
-        if (restored is not null || _tiering is null)
-        {
-            return restored;
-        }
-
-        return await _tiering.GetStateAsync(databaseKey, cancellationToken) switch
-        {
-            DatabaseStorageState => "it has a storage tier record",
-            TierStateMissing => null,
-            TierStorageFailure failure => $"its storage tier record cannot be read: {failure.Message}",
+            DatabaseInfo found when await DatabaseTraces.FindAsync(found, latest, _store, _tiering, cancellationToken) is { } trace => new DataTrace(trace),
+            DatabaseInfo found when DatabaseTraces.SaysNeverUsed(found) => new NeverUsed(),
+            DatabaseInfo { Tenant.Template: null or "" } => new UseUnrecorded(),
+            DatabaseInfo => new DataTrace("its record does not show that it was never used"),
+            SystemNotFound => new NeverUsed(),
+            SystemStorageError failure => new DataTrace($"its record cannot be read: {failure.Message}"),
         };
     }
 
@@ -613,6 +615,9 @@ public sealed partial class BackupService
 
     [LoggerMessage(EventId = 7532, Level = LogLevel.Error, Message = "Data missing: no server has a copy of {ProjectId}/{DatabaseName}, so it cannot be backed up, and it is not known to be empty: {Trace}")]
     private static partial void LogDataMissing(ILogger logger, string projectId, string databaseName, string trace);
+
+    [LoggerMessage(EventId = 7533, Level = LogLevel.Information, Message = "No server has a copy of {ProjectId}/{DatabaseName}: it was reserved before use was recorded and nothing shows that it ever had data, so it was most likely never used; this is said once a week")]
+    private static partial void LogUseUnknown(ILogger logger, string projectId, string databaseName);
 
     [LoggerMessage(EventId = 7522, Level = LogLevel.Information, Message = "Reconciled {Count} restore epoch(s) at startup")]
     private static partial void LogReconciled(ILogger logger, int count);

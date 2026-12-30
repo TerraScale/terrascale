@@ -277,6 +277,29 @@ public sealed partial class BackupStore(DocumentEngine engine) : IDisposable
 
     internal readonly union BackupPageOutcome(BackupPage, BackupStorageFailure);
 
+    internal async ValueTask<BackupLookupOutcome> FindLatestCompletedAsync(string projectId, string databaseName, CancellationToken cancellationToken)
+    {
+        string? cursor = null;
+        do
+        {
+            switch (await ListPageAsync(projectId, databaseName, cursor, cancellationToken))
+            {
+                case BackupStorageFailure failure:
+                    return failure;
+                case BackupPage page:
+                    if (page.Items.FirstOrDefault(static item => item.Status == BackupStatus.Completed) is { } latest)
+                    {
+                        return latest;
+                    }
+
+                    cursor = page.NextCursor;
+                    break;
+            }
+        }
+        while (cursor is not null);
+        return new BackupNotFound(databaseName);
+    }
+
     internal async ValueTask<BackupPageOutcome> ListPageAsync(string projectId, string databaseName, string? cursor, CancellationToken cancellationToken)
     {
         var filter = new FilterNode(

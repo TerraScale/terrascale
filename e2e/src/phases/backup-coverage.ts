@@ -19,6 +19,7 @@ const places = ["fra-1", "gru-1", "sjc-1"] as const;
 
 class Gateway {
   readonly blocked = new Set<string>();
+  readonly held = new Set<string>();
   readonly #server: http.Server;
 
   private constructor(server: http.Server) {
@@ -35,12 +36,19 @@ class Gateway {
         response.writeHead(409).end();
         return;
       }
-      const forwarded = http.request({ host: "127.0.0.1", port: target, method: request.method, path: url, headers: request.headers }, (answer) => {
-        response.writeHead(answer.statusCode ?? 502, answer.headers);
-        answer.pipe(response);
-      });
-      forwarded.on("error", () => response.destroy());
-      request.pipe(forwarded);
+      const forward = (): void => {
+        if (!url.includes("/index") && [...gateway.held].some((name) => url.includes(name))) {
+          setTimeout(forward, 100);
+          return;
+        }
+        const forwarded = http.request({ host: "127.0.0.1", port: target, method: request.method, path: url, headers: request.headers }, (answer) => {
+          response.writeHead(answer.statusCode ?? 502, answer.headers);
+          answer.pipe(response);
+        });
+        forwarded.on("error", () => response.destroy());
+        request.pipe(forwarded);
+      };
+      forward();
     });
     const gateway = new Gateway(server);
     await new Promise<void>((resolve) => { server.listen(0, "127.0.0.1", resolve); });
@@ -106,6 +114,8 @@ async function runBackupCoverage(root: string, nodes: ClusterNode[], gateways: G
   let token = "";
   let base = "";
   let unused = "";
+  let untouched = "";
+  let kept = "";
 
   const filesOf = (node: ClusterNode, name: string): string[] =>
     fs.readdirSync(path.join(node.spec.dataDir, "dbs"), { recursive: true, encoding: "utf8" })
@@ -160,7 +170,7 @@ async function runBackupCoverage(root: string, nodes: ClusterNode[], gateways: G
     return `${await saved(name)} saved, ${said}`;
   };
   const expectReports = async (expected: Readonly<Record<string, string>>): Promise<void> => {
-    const seen = Object.fromEntries(await Promise.all(Object.keys(expected).map(async (name) => [name, await report(name === "unused" ? unused : name)] as const)));
+    const seen = Object.fromEntries(await Promise.all(Object.keys(expected).map(async (name) => [name, await report(name === "unused" ? unused : name === "untouched" ? untouched : name)] as const)));
     if (JSON.stringify(seen) !== JSON.stringify(expected)) {
       console.log(owner.logs.dump().split("\n").filter((line) => /"LogLevel":"(Warning|Error)"|backup/i.test(line)).join("\n"));
     }
@@ -179,27 +189,43 @@ async function runBackupCoverage(root: string, nodes: ClusterNode[], gateways: G
     await until("the key reaches every server", async () => (await atOther.get(`${base}/databases`, { token })).status === 200 && (await atThird.get(`${base}/databases`, { token })).status === 200);
     const template = { name: "tasks", version: 1, collections: [{ name: "notes", mode: "Schema", fields: [{ name: "n", type: "Text" }] }] };
     expectJson(await atOwner.post(`${base}/schema-templates`, template, { token }), 200, "publish template");
-    const types = [{ key: "club", label: "Club", databases: [{ name: "main", template: "tasks", version: 1 }] }];
+    const types = [
+      { key: "club", label: "Club", databases: [{ name: "main", template: "tasks", version: 1 }] },
+      { key: "team", label: "Team", databases: [{ name: "main" }] },
+    ];
     expectJson(await atOwner.send("PUT", `${base}/tenancy`, { token, json: { personalDatabases: false, types } }), 200, "configure tenants");
     const tenant = str(expectJson(await atOwner.post(`${base}/tenants`, { type: "club", externalId: "club", displayName: "Club" }, { token }), 200, "create tenant")["id"], "tenant id");
     unused = str((await directoryOf(atOwner, project, tenant, token))[0]?.["name"], "tenant database");
-    for (const name of ["healthy", "elsewhere", "behind", "lost", "onlydown"]) await fill(atOwner, name);
-    for (const name of ["healthy", "elsewhere", "behind", "lost", "onlydown"]) await until(`${name} reaches every server`, async () => (await has(atOther, name, "first")) && (await has(atThird, name, "first")));
-    equal(nodes.flatMap((node) => filesOf(node, unused)).length, 0, "the unused database has no file");
+    const team = str(expectJson(await atOwner.post(`${base}/tenants`, { type: "team", externalId: "team", displayName: "Team" }, { token }), 200, "create a tenant without a template")["id"], "tenant id");
+    untouched = str((await directoryOf(atOwner, project, team, token))[0]?.["name"], "tenant database without a template");
+    const filled = ["healthy", "elsewhere", "behind", "lost", "gone", "onlydown"];
+    for (const name of filled) await fill(atOwner, name);
+    for (const name of filled) await until(`${name} reaches every server`, async () => (await has(atOther, name, "first")) && (await has(atThird, name, "first")));
+    equal(nodes.flatMap((node) => [...filesOf(node, unused), ...filesOf(node, untouched)]).length, 0, "the unused databases have no file");
+    expectJson(await atThird.post(`${base}/databases`, { name: "fresh" }, { token }), 201, "create fresh");
+    expectJson(await atThird.post(`${base}/databases/fresh/backups`, {}, { token }), 201, "back up fresh");
+    kept = str(expectJson(await atOwner.post(`${base}/databases/gone/backups`, {}, { token }), 201, "back up gone")["id"], "backup id");
   });
 
   await step("each database is saved, named as missing, or passed over in silence when it was never used", async () => {
     await Promise.all(nodes.map((node) => node.stop()));
     loseFile(owner, "elsewhere");
-    nodes.forEach((node) => loseFile(node, "lost"));
+    nodes.forEach((node) => ["lost", "gone"].forEach((name) => loseFile(node, name)));
+    nodes.flatMap((node) => filesOf(node, "fresh")).forEach((file) => fs.rmSync(file));
     other.start();
     third.start();
     await Promise.all([other.waitReady(startLimitMs), third.waitReady(startLimitMs)]);
     expectJson(await atOther.post(`${base}/databases`, { name: "newcomer" }, { token }), 201, "create newcomer");
     await add(atOther, "behind", "second");
-    gateways.forEach((gateway) => gateway.blocked.add("behind"));
-    await runBackups();
-    await expectReports({ unused: "0 saved, quiet", healthy: "1 saved, quiet", elsewhere: "1 saved, quiet", newcomer: "1 saved, quiet", behind: "0 saved, warning", lost: "0 saved, error" });
+    gateways.forEach((gateway) => {
+      gateway.blocked.add("behind");
+      gateway.held.add("elsewhere");
+    });
+    const running = runBackups();
+    await Promise.race([running, until("the databases that are here are saved", () => owner.logs.dump().includes("_newcomer completed"), 60_000 + startLimitMs)]);
+    gateways.forEach((gateway) => gateway.held.clear());
+    await running;
+    await expectReports({ unused: "0 saved, quiet", untouched: "0 saved, quiet", fresh: "1 saved, quiet", healthy: "1 saved, quiet", elsewhere: "1 saved, quiet", newcomer: "1 saved, quiet", behind: "0 saved, warning", lost: "0 saved, error" });
     const order = ["newcomer", "elsewhere"].map((name) => owner.logs.dump().indexOf(`_${name} completed`));
     ok((order[0] ?? 0) < (order[1] ?? 0), "databases that are here are saved before one that has to be copied first");
     ok(await has(atOwner, "elsewhere", "first"), "the copy fetched for the backup holds the data");
@@ -214,5 +240,32 @@ async function runBackupCoverage(root: string, nodes: ClusterNode[], gateways: G
     await runBackups();
     await expectReports({ behind: "1 saved, warning", onlydown: "1 saved, warning" });
     equal(linesAbout(unused).length, before + 1, "an unused database is reported while a server cannot be asked");
+  });
+
+  await step("a database whose file is lost is copied from another server, never made anew as an empty one, and comes back from its backup", async () => {
+    if (owner.pid !== undefined) process.kill(owner.pid, "SIGTERM");
+    ok((await owner.waitExit(30_000)) !== undefined, "the owner stops");
+    loseFile(owner, "healthy");
+    await Promise.all([owner, other, third].map(async (node) => {
+      node.start();
+      await node.waitReady(startLimitMs);
+    }));
+    equal((await retried(() => atOwner.get(`${base}/databases/healthy/collections/notes/documents/first`, { token }))).status, 200, "the lost file is copied from another server for the reader");
+    for (const client of [atOwner, atOther]) {
+      for (const name of ["lost", "gone"]) {
+        const route = `${base}/databases/${name}/collections`;
+        const answers = [
+          await retried(() => client.get(`${route}/notes/documents/first`, { token })),
+          await client.post(route, { name: "notes", mode: "Schemaless" }, { token }),
+        ];
+        for (const answer of answers) equal([answer.status, answer.text.includes("database_data_missing")], [503, true], `${name} is reported as missing: ${answer.text}`);
+      }
+    }
+    equal(nodes.flatMap((node) => [...filesOf(node, "lost"), ...filesOf(node, "gone")]).length, 0, "no empty file takes the place of a lost one");
+    expectJson(await retried(() => atOther.get(`${base}/databases/fresh/collections`, { token })), 200, "a database without data whose server is gone is made again");
+    expectJson(await retried(() => atOther.post(`${base}/databases/${untouched}/collections`, { name: "notes", mode: "Schemaless" }, { token })), 201, "a database that was never used is made on its first write");
+    equal(await saved("gone"), 1, "the earlier backup is kept");
+    expectJson(await atOwner.post(`${base}/databases/gone/backups/${kept}/restore`, {}, { token }), 200, "restore gone");
+    await until("the restored data reaches every server", async () => (await has(atOwner, "gone", "first")) && (await has(atOther, "gone", "first")) && (await has(atThird, "gone", "first")));
   });
 }

@@ -182,7 +182,7 @@ public sealed partial class DocumentEngine
         return await OpenAndBootstrapLockedAsync(databaseKey, cancellationToken).ConfigureAwait(false);
     }
 
-    private async ValueTask<SqliteOpenOutcome> OpenAndBootstrapLockedAsync(string databaseKey, CancellationToken cancellationToken, bool hydratedHint = false)
+    private async ValueTask<SqliteOpenOutcome> OpenAndBootstrapLockedAsync(string databaseKey, CancellationToken cancellationToken, bool hydratedHint = false, bool copying = false)
     {
         if (!Identifiers.IsValidDatabaseKey(databaseKey))
         {
@@ -219,12 +219,17 @@ public sealed partial class DocumentEngine
             };
         }
 
+        var fresh = !File.Exists(path);
+        if (fresh && !copying && await RefuseNewFileAsync(databaseKey, cancellationToken).ConfigureAwait(false) is { } refused)
+        {
+            return refused;
+        }
+
         if (EnsureParentDirectory(path) is { } directoryFailure)
         {
             return directoryFailure;
         }
 
-        var fresh = !File.Exists(path);
         var hydratedBeforeBootstrap = hydrated ? TryReadSqliteHeaderStamp(path) : null;
         var openOutcome = await SqliteAdapter.OpenAsync(path, cancellationToken).ConfigureAwait(false);
         var admitted = openOutcome switch

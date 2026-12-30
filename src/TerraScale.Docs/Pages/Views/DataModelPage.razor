@@ -324,9 +324,10 @@
     <tr><td><code>409</code></td><td><code>collection_exists</code>, <code>unique_violation</code>, <code>foreign_key_violation</code>, <code>database_busy</code></td></tr>
     <tr><td><code>412</code></td><td><code>precondition_failed</code></td></tr>
     <tr><td><code>500</code></td><td><code>storage_error</code></td></tr>
-    <tr><td><code>503</code></td><td><code>server_memory_low</code></td></tr>
+    <tr><td><code>503</code></td><td><code>server_memory_low</code>, <code>database_data_missing</code></td></tr>
 </ApiParameterTable>
 <p><code>server_memory_low</code> means that the server is short of memory and does not open another database right now. Nothing was read or written. Wait as long as <code>Retry-After</code> says and send the request again.</p>
+<p><code>database_data_missing</code> means that the database had data, but its file is lost and no server has a copy. Nothing was read or written, no empty database takes its place, and its backups are kept. Listing and restoring its backups still works: restore the last one to use the database again.</p>
 
 @code {
     private static readonly string[] RouteFormHeaders = ["Form", "Example", "Credential", "Project"];

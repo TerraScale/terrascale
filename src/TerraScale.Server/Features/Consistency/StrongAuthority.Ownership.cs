@@ -87,6 +87,13 @@ public sealed partial class StrongAuthority
                 }
 
                 if (!_engine.DatabaseExists(state.EngineKey)
+                    && await _replication.CheckMayMakeFileAsync(state.EngineKey, cancellationToken).ConfigureAwait(false) is { } refused)
+                {
+                    LogTakeOverFailed(_logger, state.EngineKey, refused.Detail);
+                    return null;
+                }
+
+                if (!_engine.DatabaseExists(state.EngineKey)
                     && await _engine.CreateEmptyDatabaseAsync(state.EngineKey, cancellationToken).ConfigureAwait(false) is StorageFailure failed)
                 {
                     LogTakeOverFailed(_logger, state.EngineKey, failed.Detail);
