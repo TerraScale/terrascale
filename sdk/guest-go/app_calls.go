@@ -77,3 +77,13 @@ func HandleAppCall[T any, R any](fn func(*AppCallInput[T]) (R, error)) int32 {
 func HandleTool[T any, R any](fn func(*AppCallInput[T]) (R, error)) int32 {
 	return HandleAppCall(fn)
 }
+
+func CallApp[R any](app, export string, payload any) (R, error) {
+	var result R
+	data, _, err := CallAppRaw(app, export, payload, nil)
+	if err != nil {
+		return result, err
+	}
+	err = json.Unmarshal(data, &result)
+	return result, err
+}

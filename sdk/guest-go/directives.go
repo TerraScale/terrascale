@@ -392,3 +392,29 @@ func (o *SocketOutput) WithState(state any) *SocketOutput {
 	o.State = state
 	return o
 }
+
+func (m *SocketMessage) JSON(dst any) error {
+	if m == nil || m.Binary {
+		return &Error{Code: CodeInvalidRequest, Message: "expected a text message"}
+	}
+	if err := json.Unmarshal(m.Body, dst); err != nil {
+		return &Error{Code: CodeInvalidRequest, Message: err.Error()}
+	}
+	return nil
+}
+
+func (o *SocketOutput) SendJSON(connection string, value any) (*SocketOutput, error) {
+	data, err := json.Marshal(value)
+	if err != nil {
+		return nil, err
+	}
+	return o.Send(connection, string(data)), nil
+}
+
+func (o *SocketOutput) BroadcastJSON(room string, value any, exceptSelf bool) (*SocketOutput, error) {
+	data, err := json.Marshal(value)
+	if err != nil {
+		return nil, err
+	}
+	return o.Broadcast(room, string(data), exceptSelf), nil
+}

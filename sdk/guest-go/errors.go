@@ -124,6 +124,11 @@ type hostEnvelope struct {
 }
 
 func callHostRaw(module string, meta any, body []byte) (json.RawMessage, []byte, error) {
+	if module == ModuleDB && traceDatabase.Load() {
+		fields, _ := meta.(map[string]any)
+		op, _ := fields["op"].(string)
+		defer Telemetry.Span("db." + op)()
+	}
 	format := WireFormat()
 	reqFrame, err := EncodeFrame(format, meta, body)
 	if err != nil {

@@ -8,6 +8,7 @@ import (
 	"runtime/debug"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 )
 
@@ -515,3 +516,7 @@ func (t TelemetryClient) SpanWithError(name string, err *error) func() {
 		_, _, _ = callHostRaw(ModuleTelemetry, meta, nil)
 	}
 }
+
+var traceDatabase atomic.Bool
+
+func (TelemetryClient) TraceDatabase(enabled bool) { traceDatabase.Store(enabled) }

@@ -447,16 +447,14 @@ func (c *Collection[T]) Aggregate(req AggregateRequest) (*AggregateResult, error
 
 func (c *Collection[T]) Search(query string, where *Filter, limit int, includeTotal bool) (*Page[T], error) {
 	fields := c.baseFields()
-	fields["q"] = query
+	fields["query"] = query
 	if where != nil {
 		fields["where"] = where
 	}
 	if limit > 0 {
 		fields["limit"] = limit
 	}
-	if includeTotal {
-		fields["total"] = true
-	}
+	fields["includeTotal"] = includeTotal
 	res, _, err := callHost[Page[T]](ModuleDB, withOp("search", fields), nil)
 	if err != nil {
 		return nil, err
@@ -608,4 +606,22 @@ func (q QueryBuilder[T]) Pages() iter.Seq2[*Page[T], error] {
 			q = q.Cursor(page.NextCursor)
 		}
 	}
+}
+
+func (c *Collection[T]) DeleteOp(id string) TransactionOp {
+	return TransactionOp{Op: TxDelete, Collection: c.Name(), ID: id}
+}
+
+func (c *Collection[T]) UpsertOp(id string, data T) TransactionOp {
+	return TransactionOp{Op: TxUpsert, Collection: c.Name(), ID: id, Data: data}
+}
+
+type AggregateMetric struct {
+	Function string `json:"function"`
+	As       string `json:"as"`
+	Field    string `json:"field,omitempty"`
+}
+
+func CountMetric(alias string) AggregateMetric {
+	return AggregateMetric{Function: "Count", As: alias}
 }
