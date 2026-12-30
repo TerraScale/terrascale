@@ -13,7 +13,8 @@ public sealed partial class QueueAuthority
     private const int MaxHandoverConcurrency = 256;
     private static readonly TimeSpan HandoverDeadline = TimeSpan.FromSeconds(10);
     private static readonly TimeSpan HandoverOpenPortsBudget = TimeSpan.FromSeconds(7);
-    private static readonly TimeSpan HandoverSwapBudget = TimeSpan.FromSeconds(6);
+    private static readonly TimeSpan HandoverCallsMaySaveBudget = TimeSpan.FromSeconds(6);
+    private static readonly TimeSpan HandoverSwapBudget = TimeSpan.FromSeconds(9);
     private static readonly TimeSpan HandoverConfirmBudget = TimeSpan.FromSeconds(8);
 
     private readonly Lock _handoverLock = new();
@@ -103,6 +104,8 @@ public sealed partial class QueueAuthority
         {
             using var swapCts = new CancellationTokenSource(swapBudgetLeft, _time);
             using var swapLinked = CancellationTokenSource.CreateLinkedTokenSource(ct, swapCts.Token);
+            var saveBudgetLeft = HandoverCallsMaySaveBudget - _time.GetElapsedTime(started);
+            using var maySave = new CancellationTokenSource(saveBudgetLeft > TimeSpan.Zero ? saveBudgetLeft : TimeSpan.Zero, _time);
             var options = new ParallelOptions { MaxDegreeOfParallelism = MaxHandoverConcurrency, CancellationToken = swapLinked.Token };
             try
             {
@@ -126,9 +129,9 @@ public sealed partial class QueueAuthority
                         return;
                     }
                     RefuseNewCalls(item.DbKey);
-                    var ended = await WaitForRunningCallsAsync(item.DbKey, token).ConfigureAwait(false);
+                    await WaitForRunningCallsAsync(item.DbKey, maySave.Token).ConfigureAwait(false);
                     MarkDraining(item.DbKey);
-                    if (!ended)
+                    if (!await WaitForRunningCallsAsync(item.DbKey, token).ConfigureAwait(false))
                     {
                         Interlocked.Increment(ref skipped);
                         return;

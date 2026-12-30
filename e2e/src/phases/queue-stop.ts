@@ -34,6 +34,7 @@ export async function queueStopPhase(_ctx: Context, step: Step): Promise<void> {
     await step("a server that stops gives its queue lease back, so two servers can restart one after the other and the queues go on", () => restartInTurn(cluster));
     await step("a server that stops answers the new owner of a queue until that owner has every message", () => stopWhileBehind(cluster));
     await step("a slow call at a stop holds up neither the queues of other databases nor, for long, its own", () => stopWithSlowCall(cluster));
+    await step("calls that wait longer than a stop allows are refused, and their queues still move before the server is gone", () => stopWithStuckCalls(cluster));
     await step("a queue call waits while its queue moves, also when another server passed it on, and only so many calls of a project wait", () => holdWhileMoving(cluster));
     await step("a queue call does not wait for an owner that is dead", () => refuseAtOnceWithoutOwner(cluster));
   } finally {
@@ -198,7 +199,7 @@ async function stopWithSlowCall(cluster: StopCluster): Promise<void> {
   const file = new DatabaseSync(findDatabaseFile(stopping.spec.dataDir, "work.db"));
   let locked = true;
   const release = (): void => { if (locked) { locked = false; file.exec("ROLLBACK"); file.close(); } };
-  file.exec("BEGIN IMMEDIATE");
+  file.exec("PRAGMA busy_timeout = 10000; BEGIN IMMEDIATE");
   try {
     const slow = send(cluster, from, "work", { seq: "slow" });
     await delay(200);
@@ -273,4 +274,43 @@ async function refuseAtOnceWithoutOwner(cluster: StopCluster): Promise<void> {
   equal(await send(cluster, 1 - from, "work", { seq: "dead" }), 503, "a send without an owner");
   const took = Date.now() - started;
   ok(took < 1_500, `the answer came after ${took} ms`);
+}
+
+async function stopWithStuckCalls(cluster: StopCluster): Promise<void> {
+  await delay(1_500);
+  const from = await waitFor("one owner", 20_000, () => queueOwner(cluster, "work"));
+  const to = 1 - from;
+  const stopping = cluster.nodes[from];
+  ok(stopping !== undefined, "the owner");
+  const file = new DatabaseSync(findDatabaseFile(stopping.spec.dataDir, "work.db"));
+  file.exec("PRAGMA busy_timeout = 10000; BEGIN IMMEDIATE");
+  const answers: string[] = [];
+  const queue = `${cluster.databases}/work/queues/jobs`;
+  const calls: [string, string, unknown][] = [["POST", "/send", { body: { seq: "stuck" } }], ["POST", "/receive", { limit: 1 }], ["PATCH", "", { visibilitySeconds: 30 }]];
+  let stuck: Promise<void>[] = [];
+  const started = Date.now();
+  let stopped = Promise.resolve();
+  try {
+    stuck = calls.map(async ([method, path, json], i) => {
+      await delay(i * 100);
+      const answer = await cluster.clients[from]!.send(method, `${queue}${path}`, { token: cluster.token, json });
+      answers.push(`${method}${path} ${answer.status} after ${Date.now() - started} ms`);
+    });
+    await delay(400);
+    stopped = gracefulStop(stopping);
+    await delay(6_800);
+  } finally {
+    file.exec("ROLLBACK");
+    file.close();
+  }
+  await Promise.all(stuck);
+  const own = await waitFor("the queue on the new owner", 30_000, async () => { equal(await send(cluster, to, "work", { seq: "after-stuck" }), 200, "send"); return Date.now() - started; }, 50);
+  await stopped;
+  ok(own < 11_000, `the queue went on after ${own} ms: ${answers.join(", ")}`);
+  const client = cluster.clients[to];
+  ok(client !== undefined, "the new owner");
+  const seen = await drainQueue(client, `${cluster.databases}/work`, "jobs", cluster.token);
+  equal(seen.has("stuck"), answers.some((answer) => answer.startsWith("POST/send 200")), `the stuck message is saved only when its call was answered well: ${answers.join(", ")}`);
+  stopping.start();
+  await stopping.waitReady(startLimitMs);
 }
