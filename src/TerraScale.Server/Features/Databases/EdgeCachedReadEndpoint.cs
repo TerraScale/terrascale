@@ -266,7 +266,7 @@ public abstract class EdgeCachedReadEndpoint<TRequest, TQuery>(
 
     private bool HandOut(in EdgeCachedRead<TRequest, TQuery> read, string[] tags)
     {
-        if (handouts.TryHandOut(read.Db.EngineKey, read.ChangesBefore, tags))
+        if (handouts.TryHandOut(read.Db.Database, read.Db.EngineKey, read.ChangesBefore, tags))
         {
             return true;
         }

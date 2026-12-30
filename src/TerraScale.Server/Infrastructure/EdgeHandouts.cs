@@ -30,9 +30,14 @@ public sealed class EdgeHandouts(ServerConfig config, TimeProvider timeProvider)
 
     public void NoteChange(string databaseKey) => Interlocked.Increment(ref _changes[Slot(databaseKey, DatabaseSlots)]);
 
-    public bool TryHandOut(string databaseKey, long changesBeforeRead, string[] tags)
+    public bool TryHandOut(DatabaseInfo database, string databaseKey, long changesBeforeRead, string[] tags)
     {
         ArgumentNullException.ThrowIfNull(tags);
+        if (EdgeCacheRules.NeverCached(database))
+        {
+            return false;
+        }
+
         if (!config.CloudflarePurgeEnabled)
         {
             return true;

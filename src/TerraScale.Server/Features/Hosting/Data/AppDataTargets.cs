@@ -435,17 +435,37 @@ public sealed class AppDataTargets(
     {
         var defaultSpec = new TenantDatabaseSpec(DefaultTenantDatabaseName, TenancyRules.DefaultEnvironment, TenancyRules.DefaultService);
         var defaultHandle = TenantIdentity.DatabaseName(TenantIdentity.DatabaseId(project.Id, tenantId, defaultSpec));
-        var direct = await catchUp.FindDatabaseAsync(project.Id, defaultHandle, cancellationToken).ConfigureAwait(false);
-        switch (direct)
+        switch (await systemStore.GetDatabaseByNameAsync(project.Id, defaultHandle, cancellationToken).ConfigureAwait(false))
         {
             case DatabaseInfo db:
                 return VerifyTenantDatabase(project, tenantId, bindingName, binding.Access, binding.Scope, db);
-            case SystemStorageError or PeersUndecided:
+            case SystemStorageError:
                 return HostFailure.Unavailable("The database catalog is temporarily unavailable.");
             case SystemNotFound:
                 break;
         }
 
+        var listed = await FindListedTenantDatabaseAsync(project, tenantId, bindingName, binding, cancellationToken).ConfigureAwait(false);
+        if (listed is not HostFailure { Code: "not_found" })
+        {
+            return listed;
+        }
+
+        return await catchUp.FindDatabaseAsync(project.Id, defaultHandle, cancellationToken).ConfigureAwait(false) switch
+        {
+            DatabaseInfo db => VerifyTenantDatabase(project, tenantId, bindingName, binding.Access, binding.Scope, db),
+            SystemStorageError or PeersUndecided => HostFailure.Unavailable("The database catalog is temporarily unavailable."),
+            SystemNotFound => await FindListedTenantDatabaseAsync(project, tenantId, bindingName, binding, cancellationToken).ConfigureAwait(false),
+        };
+    }
+
+    private async ValueTask<AppDataTargetResult> FindListedTenantDatabaseAsync(
+        ProjectInfo project,
+        string tenantId,
+        string bindingName,
+        AppDatabaseBinding binding,
+        CancellationToken cancellationToken)
+    {
         var directory = await systemStore.QueryDatabaseDirectoryAsync(
             project.Id,
             new DatabaseDirectorySpec(new TenantDirectoryMode(tenantId, null, null), null, 10, null, IncludeSystem: false),

@@ -18,6 +18,7 @@ public sealed class SharedAssetBlobs(
     FileObjectService files,
     PeerDiscovery discovery,
     ReplicatedBlobSync blobSync,
+    ReplicationCoordinator coordinator,
     TimeProvider timeProvider)
 {
     public const string BucketName = AppBlobs.BucketName;
@@ -36,7 +37,10 @@ public sealed class SharedAssetBlobs(
         && Identifiers.IsValidDocumentId(key.ProjectId)
         && AppOrigins.IsValidName(key.Name);
 
-    public async ValueTask<AppBlobMissingResult> MissingAsync(
+    public ValueTask<AppBlobMissingResult> MissingAsync(SharedAssetBundleKey key, IReadOnlyList<string> digests, CancellationToken cancellationToken) =>
+        AppBlobLookup.AcrossServersAsync(coordinator, digests, (asked, token) => MissingHereAsync(key, asked, token), cancellationToken);
+
+    private async ValueTask<AppBlobMissingResult> MissingHereAsync(
         SharedAssetBundleKey key,
         IReadOnlyList<string> digests,
         CancellationToken cancellationToken)

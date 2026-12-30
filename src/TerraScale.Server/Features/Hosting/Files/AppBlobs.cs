@@ -17,6 +17,7 @@ public sealed class AppBlobs(
     FileObjectService files,
     PeerDiscovery discovery,
     ReplicatedBlobSync blobSync,
+    ReplicationCoordinator coordinator,
     TimeProvider timeProvider) : IAppBlobs
 {
     public const string BucketName = "hosted_apps";
@@ -63,7 +64,10 @@ public sealed class AppBlobs(
         };
     }
 
-    public async ValueTask<AppBlobMissingResult> MissingAsync(
+    public ValueTask<AppBlobMissingResult> MissingAsync(AppKey key, IReadOnlyList<string> digests, CancellationToken cancellationToken) =>
+        AppBlobLookup.AcrossServersAsync(coordinator, digests, (asked, token) => MissingHereAsync(key, asked, token), cancellationToken);
+
+    private async ValueTask<AppBlobMissingResult> MissingHereAsync(
         AppKey key,
         IReadOnlyList<string> digests,
         CancellationToken cancellationToken)

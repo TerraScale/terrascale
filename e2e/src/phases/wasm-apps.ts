@@ -67,7 +67,7 @@ async function setupProjectResources(http: HttpClient, token: string, projectId:
   expectStatus(await http.post(`/projects/${projectId}/buckets`, { name: "uploads" }, { token }), 201, `create uploads bucket in project ${projectId}`);
 }
 
-async function configureTenantDatabases(http: HttpClient, token: string, projectId: string): Promise<void> {
+export async function configureTenantDatabases(http: HttpClient, token: string, projectId: string, database = "main"): Promise<void> {
   const notes = { name: "notes", mode: "Schema", fields: [{ name: "title", type: "Text", required: true }] };
   expectJson(
     await http.post(`/projects/${projectId}/schema-templates`, { name: "tenant_notes", version: 1, collections: [notes] }, { token }),
@@ -78,7 +78,7 @@ async function configureTenantDatabases(http: HttpClient, token: string, project
     await http.send("PUT", `/projects/${projectId}/tenancy`, {
       token,
       json: {
-        types: [{ key: "org", label: "Organization", fields: [], databases: [{ name: "main", template: "tenant_notes", version: 1 }] }],
+        types: [{ key: "org", label: "Organization", fields: [], databases: [{ name: database, template: "tenant_notes", version: 1 }] }],
       },
     }),
     200,
@@ -99,18 +99,18 @@ export async function writeRouteFile(dataDir: string, routes: readonly object[])
   await rename(`${file}.new`, file);
 }
 
-export async function waitForRoute(baseUrl: string, host: URL, route: string, expectedVersion: string): Promise<void> {
-  const deadline = Date.now() + 6_000;
+export async function waitForRoute(baseUrl: string, host: URL, route: string, expectedVersion: string, limitMs = 6_000): Promise<void> {
+  const deadline = Date.now() + limitMs;
   let lastStatus = 0;
   while (Date.now() < deadline) {
-    const reply = await sendToApp(baseUrl, host, "GET", route);
+    const reply = await sendToApp(baseUrl, host, "GET", route, { timeoutMs: Math.max(limitMs, 20_000) });
     lastStatus = reply.status;
     if (reply.status === 200 && parseJsonReply(reply, 200, "route ready")["version"] === expectedVersion) {
       return;
     }
     await new Promise((resolve) => setTimeout(resolve, 100));
   }
-  throw new Error(`route ${host.hostname}${route} did not serve version ${expectedVersion} within 6000ms (last status ${lastStatus})`);
+  throw new Error(`route ${host.hostname}${route} did not serve version ${expectedVersion} within ${limitMs}ms (last status ${lastStatus})`);
 }
 
 async function requireFixtures(pending: Promise<PromiseSettledResult<WasmFixtures>>): Promise<WasmFixtures> {

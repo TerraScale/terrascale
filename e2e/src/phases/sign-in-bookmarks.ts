@@ -11,7 +11,7 @@ import { Passkey } from "../passkey.ts";
 import type { Step } from "../runner.ts";
 import { reservePorts, resolveDotnetRoot, resolveServerBinary } from "../server.ts";
 import { buildWasmFixture, deployWasmRelease, parseJsonReply, sendToApp } from "../wasm-fixtures.ts";
-import { waitForRoute } from "./wasm-apps.ts";
+import { configureTenantDatabases, waitForRoute, writeRouteFile } from "./wasm-apps.ts";
 import { SocialProviders } from "../social-providers.ts";
 
 const password = "correct-horse-battery-staple";
@@ -55,6 +55,7 @@ async function runSignIns(root: string, nodes: ClusterNode[], providers: SocialP
     { nodeId: "gru-1", region: "gru", host: "127.0.0.1", internalHttpPort: i1 },
     { nodeId: "gru-2", region: "gru", host: "127.0.0.1", internalHttpPort: i2 },
   ]));
+  await writeRouteFile(root, []);
   const mailDir = path.join(root, "mail");
   fs.mkdirSync(mailDir);
   const env = {
@@ -64,6 +65,7 @@ async function runSignIns(root: string, nodes: ClusterNode[], providers: SocialP
     TS_INTERNAL_BIND: "127.0.0.1",
     TS_PEERS_FILE: peersFile,
     TS_APPS_DOMAIN: "localhost",
+    TS_APP_ROUTES_FILE: path.join(root, "app-routes.json"),
     TS_OIDC_ISSUER: "http://sign-in.test",
     TS_SMTP_CAPTURE_DIR: mailDir,
     TS_AUTH_RATE_LIMIT_PER_MINUTE: "6000",
@@ -187,24 +189,54 @@ async function runSignIns(root: string, nodes: ClusterNode[], providers: SocialP
     ]);
   });
 
-  await step("app registration on one node signs the visitor in on the other", async () => {
+  let app: { readonly token: string; readonly projectId: string; readonly bytes: Buffer } | undefined;
+  await step("an app uploaded to one node is released on the other at once, and registration on one node signs the visitor in on the other", async () => {
     const owner = expectJson(await h1.post("/auth/login", { email: apiEmail, password }), 200, "sign in app owner");
     const token = str(owner["token"], "app owner token");
     const project = expectJson(await h1.post("/projects", { name: "app_bookmarks" }, { token }), 201, "create bookmark project");
+    const projectId = str(project["id"], "project id");
     const { bytes } = await buildWasmFixture("go");
-    const app = await deployWasmRelease(h1, token, str(project["id"], "project id"), "visitor", bytes, {
+    app = { token, projectId, bytes };
+    const deployed = await deployWasmRelease(h1, token, projectId, "visitor", bytes, {
       abi: 2, name: "visitor", wire: "json", instances: "long-lived",
-    });
-    await waitForRoute(h2.baseUrl, app.url, "/health", app.version);
+    }, { releaseOn: h2 });
+    await Promise.all([h1, h2].map((http) => waitForRoute(http.baseUrl, deployed.url, "/health", deployed.version, 90_000)));
     const visitor = newEmail("visitor");
-    const registered = await sendToApp(h1.baseUrl, app.url, "POST", "/_auth/register", {
+    const registered = await sendToApp(h1.baseUrl, deployed.url, "POST", "/_auth/register", {
       body: new URLSearchParams({ email: visitor, password }).toString(),
       headers: { "Content-Type": "application/x-www-form-urlencoded" },
     });
     equal(registered.status, 303, "app registration redirects");
     const pairs = (registered.headers["set-cookie"] ?? []).map(line => line.split(";")[0] ?? "");
     ok(pairs.some(pair => pair.startsWith("ts-local-app-bookmark=")), "app registration sets a bookmark");
-    const page = await sendToApp(h2.baseUrl, app.url, "GET", "/", { headers: { Cookie: pairs.join("; ") } });
+    const page = await sendToApp(h2.baseUrl, deployed.url, "GET", "/", { headers: { Cookie: pairs.join("; ") } });
     equal(obj(parseJsonReply(page, 200, "app landing page")["user"], "signed-in visitor")["email"], visitor, "app session reaches the second node");
+  });
+
+  await step("an app reads the only database of a tenant, whatever its name, while the other node is down", async () => {
+    ok(app !== undefined, "the app of the step before");
+    const { token, projectId, bytes } = app;
+    await configureTenantDatabases(h1, token, projectId, "orders");
+    const { version } = await deployWasmRelease(h1, token, projectId, "tenants", bytes, {
+      abi: 2, name: "tenants", wire: "json", instances: "long-lived",
+      databases: { tenant: { tenant: true, access: "write" } },
+      routes: [{ host: "*.club.example", path: "/", tenant: "subdomain" }],
+    });
+    await writeRouteFile(root, [{ host: "*.club.example", projectId, app: "tenants", tenant: "subdomain" }]);
+    const alpha = new URL("http://alpha.club.example");
+    await waitForRoute(h1.baseUrl, alpha, "/health", version, 90_000);
+    parseJsonReply(await sendToApp(h1.baseUrl, alpha, "POST", "/tenant", {
+      body: JSON.stringify({ id: "first", data: { title: "first order" } }),
+      headers: { "Content-Type": "application/json" },
+    }), 200, "tenant write with both nodes up");
+    await nodes[1]?.stop();
+    let answer = await sendToApp(h1.baseUrl, alpha, "GET", "/tenant");
+    for (const deadline = Date.now() + 15_000; answer.status !== 200 && Date.now() < deadline;) {
+      await new Promise((resolve) => setTimeout(resolve, 250));
+      answer = await sendToApp(h1.baseUrl, alpha, "GET", "/tenant");
+    }
+    const page = parseJsonReply(answer, 200, "tenant page with one node down");
+    equal(obj(page["tenant"], "tenant")["externalId"], "alpha", "tenant of the subdomain");
+    equal(arr(obj(page["page"], "notes")["items"], "notes").length, 1, "the tenant database answers");
   });
 }

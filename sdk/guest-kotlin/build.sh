@@ -2,8 +2,9 @@
 set -euo pipefail
 root="$(cd "$(dirname "$0")" && pwd)"
 command -v javac >/dev/null || { echo "Install JDK 21 with sudo apt-get install openjdk-21-jdk" >&2; exit 1; }
-if ! command -v kotlinc-js >/dev/null; then
-  [[ $(uname -sm) == "Linux x86_64" ]] || { echo "Install kotlinc-js on PATH and use bun build.ts" >&2; exit 1; }
+installed="$(command -v kotlinc-js || true)"
+if [[ -z "$installed" ]] || ! grep -q '^2\.3\.20-' "$(dirname "$(realpath "$installed")")/../build.txt" 2>/dev/null; then
+  [[ $(uname -sm) == "Linux x86_64" ]] || { echo "Install kotlinc-js 2.3.20 on PATH and use bun build.ts" >&2; exit 1; }
   cache="${XDG_CACHE_HOME:-$HOME/.cache}/terrascale/kotlin/2.3.20"
   if [[ ! -x "$cache/kotlinc/bin/kotlinc-js" ]]; then
     command -v unzip >/dev/null || { echo "Install unzip with sudo apt-get install unzip" >&2; exit 1; }
