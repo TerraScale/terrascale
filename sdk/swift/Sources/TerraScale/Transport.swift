@@ -143,7 +143,7 @@ final class TerraScaleTransport: Sendable {
     }
 
     func close() async {
-        await queueBatchers.close()
+        queueBatchers.close()
     }
 
     func resolveBatchCredential() async throws -> BatchCredential {

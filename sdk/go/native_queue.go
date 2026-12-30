@@ -485,13 +485,8 @@ func (q *NativeQueue) AckBatch(ctx context.Context, messages []AckMessage) (*Ack
 			return nil, err
 		}
 	}
-	if len(messages) == 0 || len(messages) > MaxQueueBatchMessages {
-		return nil, validationError("An ack batch must contain 1 to " + strconv.Itoa(MaxQueueBatchMessages) + " messages.")
-	}
-	for i := range messages {
-		if messages[i].ID == "" || messages[i].Lease == "" {
-			return nil, validationError("Message id and lease are required.")
-		}
+	if err := checkLeases(messages); err != nil {
+		return nil, err
 	}
 	buf := getBuffer()
 	defer putBuffer(buf)

@@ -394,6 +394,7 @@ export type {
   ProjectQueueSort,
   ProjectQueuesResponse,
   QueueAckBatchResponse,
+  QueueReleaseResponse,
   QueueBatchMessage,
   QueueBatchSent,
   QueueConfiguration,

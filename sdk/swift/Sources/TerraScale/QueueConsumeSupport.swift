@@ -7,9 +7,10 @@ private let queueConsumeExtendRetrySeconds: TimeInterval = 1.0
 private let queueConsumeMinExtendDelaySeconds: TimeInterval = 0.5
 private let queueConsumeAckMaxInFlight = 10
 private let queueConsumeAckBatchThreshold = 100
+let queueConsumeStopGraceNanos: UInt64 = 2_000_000_000
 let queueConsumeMaxReceivers = 12
-private let queueConsumeMaxAhead = 4_000
-private let queueConsumeAheadTimeNanos: Int64 = 500_000_000
+let queueConsumeMaxAhead = 4_000
+let queueConsumeAheadTimeNanos: Int64 = 500_000_000
 
 private func defaultRetryDelayMs(attempt: Int) -> Int64 {
     let shift = min(max(attempt - 1, 0), 16)
@@ -41,6 +42,16 @@ private func computeNextExtendDate(expiresAt: String, fallbackVisibilitySeconds:
         remaining = TimeInterval(fallbackVisibilitySeconds)
     }
     return now.addingTimeInterval(max(queueConsumeMinExtendDelaySeconds, remaining / 2.0))
+}
+
+struct QueueStateLock: @unchecked Sendable {
+    private let lock = NSLock()
+
+    func run<R>(_ body: () throws -> R) rethrows -> R {
+        lock.lock()
+        defer { lock.unlock() }
+        return try body()
+    }
 }
 
 final class ActiveQueueLease: @unchecked Sendable {
@@ -107,7 +118,8 @@ final class ActiveQueueLease: @unchecked Sendable {
     }
 }
 
-actor QueueLeaseExtender<T: Codable & Sendable> {
+final class QueueLeaseExtender<T: Codable & Sendable>: @unchecked Sendable {
+    private let state = QueueStateLock()
     private let queue: QueueHandle<T>
     private let visibilitySeconds: Int?
     private let fallbackVisibility: Int
@@ -134,7 +146,7 @@ actor QueueLeaseExtender<T: Codable & Sendable> {
         self.onError = onError
     }
 
-    private func wake() {
+    private func wakeLocked() {
         sleepGeneration &+= 1
         sleepWakeAt = nil
         sleeperTask?.cancel()
@@ -145,55 +157,76 @@ actor QueueLeaseExtender<T: Codable & Sendable> {
         }
     }
 
-    private func wakeIfGeneration(_ gen: UInt64) {
-        if sleepGeneration == gen {
-            wake()
-        }
-    }
-
-    private func wakeIfEarlier(than date: Date) {
+    private func wakeLocked(ifEarlierThan date: Date) {
         if let wakeAt = sleepWakeAt, date < wakeAt {
-            wake()
+            wakeLocked()
         }
     }
 
-    func register(id: String, lease: String, expiresAt: String) -> ActiveQueueLease {
-        let nextAt = computeNextExtendDate(expiresAt: expiresAt, fallbackVisibilitySeconds: fallbackVisibility)
-        let active = ActiveQueueLease(
-            id: id,
-            lease: lease,
-            nextExtendAt: nextAt
-        )
-        leases[id] = active
-        wakeIfEarlier(than: nextAt)
-        return active
+    private func wakeIfGeneration(_ gen: UInt64) {
+        state.run {
+            if sleepGeneration == gen {
+                wakeLocked()
+            }
+        }
+    }
+
+    func register(_ messages: [QueueMessage<T>]) -> [QueuedConsumeItem<T>] {
+        var expiresAt = ""
+        var nextAt = Date.distantFuture
+        var earliest = Date.distantFuture
+        let items = messages.map { message -> QueuedConsumeItem<T> in
+            if message.expiresAt != expiresAt || expiresAt.isEmpty {
+                expiresAt = message.expiresAt
+                nextAt = computeNextExtendDate(expiresAt: expiresAt, fallbackVisibilitySeconds: fallbackVisibility)
+                earliest = min(earliest, nextAt)
+            }
+            return QueuedConsumeItem(
+                message: message,
+                lease: ActiveQueueLease(id: message.id, lease: message.lease, nextExtendAt: nextAt)
+            )
+        }
+        state.run {
+            for item in items {
+                leases[item.message.id] = item.lease
+            }
+            wakeLocked(ifEarlierThan: earliest)
+        }
+        return items
     }
 
     func unregister(_ active: ActiveQueueLease) {
         active.markDone()
-        leases.removeValue(forKey: active.id)
+        state.run { _ = leases.removeValue(forKey: active.id) }
     }
 
     func stop() {
-        stopped = true
-        leases.removeAll()
-        wake()
+        state.run {
+            stopped = true
+            leases.removeAll()
+            wakeLocked()
+        }
     }
 
     func run() async {
-        while !stopped && !Task.isCancelled {
+        while true {
             let now = Date()
             var due: [ActiveQueueLease] = []
             var earliest: Date?
-            for active in leases.values {
-                if let result = active.claimIfDue(now: now) {
-                    if result == now {
-                        due.append(active)
-                    } else if earliest == nil || result < earliest! {
-                        earliest = result
+            let gen: UInt64? = state.run {
+                if stopped || Task.isCancelled { return nil }
+                for active in leases.values {
+                    if let result = active.claimIfDue(now: now) {
+                        if result == now {
+                            due.append(active)
+                        } else if earliest == nil || result < earliest! {
+                            earliest = result
+                        }
                     }
                 }
+                return sleepGeneration
             }
+            guard let gen else { break }
             for active in due {
                 Task { [weak self] in
                     await self?.extendOne(active)
@@ -205,30 +238,35 @@ actor QueueLeaseExtender<T: Codable & Sendable> {
             } else {
                 sleepSeconds = 1.0
             }
-            let gen = sleepGeneration
-            sleepWakeAt = now.addingTimeInterval(sleepSeconds)
             await withCheckedContinuation { cont in
-                if stopped || Task.isCancelled || sleepGeneration != gen {
-                    sleepWakeAt = nil
-                    cont.resume()
-                    return
-                }
-                sleepWaiter = cont
-                sleeperTask = Task { [weak self] in
-                    do {
-                        try await Task.sleep(nanoseconds: UInt64(sleepSeconds * 1_000_000_000.0))
-                    } catch {
+                state.run {
+                    if stopped || Task.isCancelled || sleepGeneration != gen {
+                        cont.resume()
                         return
                     }
-                    await self?.wakeIfGeneration(gen)
+                    sleepWakeAt = now.addingTimeInterval(sleepSeconds)
+                    sleepWaiter = cont
+                    sleeperTask = Task { [weak self] in
+                        do {
+                            try await Task.sleep(nanoseconds: UInt64(sleepSeconds * 1_000_000_000.0))
+                        } catch {
+                            return
+                        }
+                        self?.wakeIfGeneration(gen)
+                    }
                 }
             }
         }
-        wake()
+        state.run { wakeLocked() }
+    }
+
+    private func finish(_ active: ActiveQueueLease, nextDate: Date) {
+        active.finishExtend(nextDate: nextDate)
+        state.run { wakeLocked(ifEarlierThan: nextDate) }
     }
 
     private func extendOne(_ active: ActiveQueueLease) async {
-        if stopped {
+        if state.run({ stopped }) {
             active.finishExtend(nextDate: nil)
             return
         }
@@ -240,41 +278,35 @@ actor QueueLeaseExtender<T: Codable & Sendable> {
             )
             let nextStr = extended.expiresAt
                 ?? formatISO8601(Date().addingTimeInterval(TimeInterval(fallbackVisibility)))
-            let nextDate = computeNextExtendDate(expiresAt: nextStr, fallbackVisibilitySeconds: fallbackVisibility)
-            active.finishExtend(nextDate: nextDate)
-            wakeIfEarlier(than: nextDate)
+            finish(active, nextDate: computeNextExtendDate(expiresAt: nextStr, fallbackVisibilitySeconds: fallbackVisibility))
         } catch let error as TerraScaleError {
             if error.code == terraScaleQueueCodeLeaseLost {
                 active.finishExtend(nextDate: nil)
                 if active.markLostIfNotDone() {
-                    await coordinator.incrementLeaseLost(1)
+                    coordinator.incrementLeaseLost(1)
                 }
-                leases.removeValue(forKey: active.id)
+                state.run { _ = leases.removeValue(forKey: active.id) }
             } else {
-                if !stopped {
+                if !state.run({ stopped }) {
                     onError?(error)
                 }
-                let retryAt = Date().addingTimeInterval(queueConsumeExtendRetrySeconds)
-                active.finishExtend(nextDate: retryAt)
-                wakeIfEarlier(than: retryAt)
+                finish(active, nextDate: Date().addingTimeInterval(queueConsumeExtendRetrySeconds))
             }
         } catch {
-            let retryAt = Date().addingTimeInterval(queueConsumeExtendRetrySeconds)
-            active.finishExtend(nextDate: retryAt)
-            wakeIfEarlier(than: retryAt)
+            finish(active, nextDate: Date().addingTimeInterval(queueConsumeExtendRetrySeconds))
         }
     }
 }
 
-actor QueueAckBatcher<T: Codable & Sendable> {
+final class QueueAckBatcher<T: Codable & Sendable>: @unchecked Sendable {
+    private let state = QueueStateLock()
     private let queue: QueueHandle<T>
     private let coordinator: QueueConsumeCoordinator<T>
     private let onError: (@Sendable (TerraScaleError) -> Void)?
     private var pending: [QueueLeaseRef] = []
-    private var pendingStart = 0
     private var inFlight = 0
     private var closing = false
-    private var idleWaiters: [CheckedContinuation<Void, Never>] = []
+    private var idleWaiter: CheckedContinuation<Void, Never>?
 
     init(
         queue: QueueHandle<T>,
@@ -286,38 +318,68 @@ actor QueueAckBatcher<T: Codable & Sendable> {
         self.onError = onError
     }
 
-    private var pendingCount: Int { pending.count - pendingStart }
-
     func enqueue(_ ref: QueueLeaseRef) {
-        pending.append(ref)
-        pump()
+        let batch: [QueueLeaseRef]? = state.run {
+            pending.append(ref)
+            return takeLocked()
+        }
+        if let batch {
+            start(batch)
+        }
     }
 
     func flushAndClose() async {
-        closing = true
-        pump()
-        while inFlight > 0 || pendingCount > 0 {
-            await withCheckedContinuation { cont in
-                idleWaiters.append(cont)
+        while let batch = state.run({ () -> [QueueLeaseRef]? in
+            closing = true
+            return takeLocked()
+        }) {
+            start(batch)
+        }
+        await withCheckedContinuation { cont in
+            state.run {
+                if inFlight == 0 && pending.isEmpty {
+                    cont.resume()
+                } else {
+                    idleWaiter = cont
+                }
             }
         }
     }
 
-    private func pump() {
-        while pendingCount > 0 && (inFlight == 0 || (inFlight < queueConsumeAckMaxInFlight && (closing || pendingCount >= queueConsumeAckBatchThreshold))) {
-            let count = min(pendingCount, terraScaleMaxQueueBatch)
-            let batch = Array(pending[pendingStart..<(pendingStart + count)])
-            pendingStart += count
-            if pendingStart == pending.count {
-                pending.removeAll(keepingCapacity: true)
-                pendingStart = 0
-            } else if pendingStart > 64 && pendingStart * 2 >= pending.count {
-                pending.removeFirst(pendingStart)
-                pendingStart = 0
-            }
-            inFlight += 1
-            Task { [weak self] in
-                await self?.sendBatch(batch)
+    private func takeLocked() -> [QueueLeaseRef]? {
+        guard !pending.isEmpty,
+              inFlight == 0 || (inFlight < queueConsumeAckMaxInFlight && (closing || pending.count >= queueConsumeAckBatchThreshold))
+        else {
+            return nil
+        }
+        inFlight += 1
+        if pending.count <= terraScaleMaxQueueBatch {
+            let batch = pending
+            pending = []
+            pending.reserveCapacity(terraScaleMaxQueueBatch)
+            return batch
+        }
+        let batch = Array(pending.prefix(terraScaleMaxQueueBatch))
+        pending.removeFirst(terraScaleMaxQueueBatch)
+        return batch
+    }
+
+    private func start(_ first: [QueueLeaseRef]) {
+        Task {
+            var next: [QueueLeaseRef]? = first
+            while let batch = next {
+                await sendBatch(batch)
+                next = state.run {
+                    inFlight -= 1
+                    if let batch = takeLocked() {
+                        return batch
+                    }
+                    if inFlight == 0 && pending.isEmpty, let waiter = idleWaiter {
+                        idleWaiter = nil
+                        waiter.resume()
+                    }
+                    return nil
+                }
             }
         }
     }
@@ -325,26 +387,17 @@ actor QueueAckBatcher<T: Codable & Sendable> {
     private func sendBatch(_ batch: [QueueLeaseRef]) async {
         do {
             let response = try await queue.ackBatch(batch)
-            await coordinator.incrementAcknowledged(Int64(response.acknowledged))
+            coordinator.incrementAcknowledged(Int64(response.acknowledged))
             if !response.lost.isEmpty {
-                await coordinator.incrementLeaseLost(Int64(response.lost.count))
+                coordinator.incrementLeaseLost(Int64(response.lost.count))
             }
         } catch let error as TerraScaleError {
             if error.code == terraScaleQueueCodeLeaseLost {
-                await coordinator.incrementLeaseLost(Int64(batch.count))
+                coordinator.incrementLeaseLost(Int64(batch.count))
             } else {
                 onError?(error)
             }
         } catch {
-        }
-        inFlight -= 1
-        pump()
-        if inFlight == 0 && pendingCount == 0 {
-            let waiters = idleWaiters
-            idleWaiters.removeAll()
-            for w in waiters {
-                w.resume()
-            }
         }
     }
 }
@@ -352,270 +405,4 @@ actor QueueAckBatcher<T: Codable & Sendable> {
 struct QueuedConsumeItem<T: Codable & Sendable>: Sendable {
     let message: QueueMessage<T>
     let lease: ActiveQueueLease?
-}
-
-actor QueueConsumeCoordinator<T: Codable & Sendable> {
-    let concurrency: Int
-    let maxMessages: Int64
-    let base: Int
-    let ceiling: Int
-
-    var received: Int64 = 0
-    var acknowledged: Int64 = 0
-    var retried: Int64 = 0
-    var failed: Int64 = 0
-    var leaseLost: Int64 = 0
-    var inFlight = 0
-    var requested = 0
-    var stopFetching = false
-    var cancelled = false
-    var backlog = false
-    var handlerNanos: Int64 = 0
-    var fatalError: TerraScaleError?
-
-    var readyBuffer: [QueuedConsumeItem<T>] = []
-    var readyStart = 0
-    var mainWake: CheckedContinuation<Void, Never>?
-    var extraWake: [CheckedContinuation<Void, Never>] = []
-    var workWaiters: [CheckedContinuation<QueuedConsumeItem<T>?, Never>] = []
-
-    init(concurrency: Int, maxMessages: Int64) {
-        self.concurrency = concurrency
-        self.maxMessages = maxMessages
-        self.base = concurrency + min(concurrency, terraScaleMaxQueueReceive)
-        self.ceiling = max(self.base, queueConsumeMaxAhead)
-    }
-
-    private var readyCount: Int { readyBuffer.count - readyStart }
-
-    private func capacity() -> Int {
-        if handlerNanos <= 0 || ceiling == base {
-            return base
-        }
-        let ahead = (Int64(concurrency) * queueConsumeAheadTimeNanos) / handlerNanos
-        return Int(min(max(ahead, Int64(base)), Int64(ceiling)))
-    }
-
-    func observeHandler(nanos: Int64) {
-        let sample = max(nanos, 1)
-        if handlerNanos <= 0 {
-            handlerNanos = sample
-        } else if sample < handlerNanos {
-            handlerNanos = max(handlerNanos - (handlerNanos - sample) / 8, 1)
-        } else {
-            handlerNanos = handlerNanos + (sample - handlerNanos + 1) / 2
-        }
-    }
-
-    func incrementAcknowledged(_ n: Int64) { acknowledged += n }
-    func incrementRetried() { retried += 1 }
-    func incrementFailed() { failed += 1 }
-    func incrementLeaseLost(_ n: Int64) { leaseLost += n }
-
-    func reserveSlots(extra: Bool) -> (limit: Int, shouldExit: Bool) {
-        if stopFetching || cancelled {
-            return (0, true)
-        }
-        if received >= maxMessages {
-            stopFetching = true
-            wakeAll()
-            closeWorkWaiters()
-            return (0, true)
-        }
-        if extra && !backlog {
-            return (0, false)
-        }
-        let held = requested + readyCount + inFlight
-        let cap = capacity()
-        var take = min(terraScaleMaxQueueReceive, cap - held)
-        if maxMessages != Int64.max {
-            let remaining = maxMessages - (received + Int64(requested))
-            if remaining < Int64(take) {
-                take = Int(remaining)
-            }
-        }
-        if take <= 0 {
-            return (0, false)
-        }
-        let threshold = min(terraScaleMaxQueueReceive, (cap + 1) / 2)
-        if held > 0 && take < threshold {
-            if maxMessages == Int64.max {
-                return (0, false)
-            }
-            let remaining = maxMessages - (received + Int64(requested))
-            if remaining >= Int64(threshold) {
-                return (0, false)
-            }
-        }
-        requested += take
-        return (take, false)
-    }
-
-    func waitForReceive(extra: Bool) async {
-        if stopFetching || cancelled || Task.isCancelled { return }
-        await withCheckedContinuation { cont in
-            if stopFetching || cancelled || Task.isCancelled {
-                cont.resume()
-            } else if extra {
-                extraWake.append(cont)
-            } else {
-                if let prev = mainWake {
-                    prev.resume()
-                }
-                mainWake = cont
-            }
-        }
-    }
-
-    func wakeReceivers() {
-        if let w = mainWake {
-            mainWake = nil
-            w.resume()
-        }
-        if backlog && !extraWake.isEmpty {
-            let w = extraWake.removeFirst()
-            w.resume()
-        }
-    }
-
-    func wakeAll() {
-        if let w = mainWake {
-            mainWake = nil
-            w.resume()
-        }
-        let extras = extraWake
-        extraWake.removeAll()
-        for w in extras {
-            w.resume()
-        }
-    }
-
-    func releaseRequested(_ n: Int) {
-        requested -= n
-        wakeReceivers()
-    }
-
-    func onReceiveSuccess(requestedCount: Int, items: [QueuedConsumeItem<T>], full: Bool) -> [QueuedConsumeItem<T>] {
-        requested -= requestedCount
-        backlog = full
-        if cancelled {
-            wakeAll()
-            closeWorkWaiters()
-            return items
-        }
-        if !items.isEmpty {
-            received += Int64(items.count)
-            for item in items {
-                if !workWaiters.isEmpty {
-                    let waiter = workWaiters.removeFirst()
-                    inFlight += 1
-                    waiter.resume(returning: item)
-                } else {
-                    readyBuffer.append(item)
-                }
-            }
-            if received >= maxMessages {
-                stopFetching = true
-                wakeAll()
-                closeWorkWaiters()
-                return []
-            }
-        }
-        wakeReceivers()
-        return []
-    }
-
-    func onFatalError(_ error: TerraScaleError, requestedCount: Int) {
-        requested -= requestedCount
-        if fatalError == nil {
-            fatalError = error
-        }
-        stopFetching = true
-        cancelled = true
-        wakeAll()
-        closeWorkWaiters()
-    }
-
-    func finishFetching() {
-        stopFetching = true
-        wakeAll()
-        closeWorkWaiters()
-    }
-
-    func requestCancel() {
-        stopFetching = true
-        cancelled = true
-        wakeAll()
-        closeWorkWaiters()
-    }
-
-    func markCancelled() -> [QueuedConsumeItem<T>] {
-        stopFetching = true
-        cancelled = true
-        wakeAll()
-        closeWorkWaiters()
-        guard readyStart < readyBuffer.count else { return [] }
-        let leftover = Array(readyBuffer[readyStart...])
-        readyBuffer.removeAll(keepingCapacity: false)
-        readyStart = 0
-        return leftover
-    }
-
-    func nextWork() async -> QueuedConsumeItem<T>? {
-        if cancelled {
-            return nil
-        }
-        if readyCount > 0 {
-            let item = readyBuffer[readyStart]
-            readyStart += 1
-            if readyStart == readyBuffer.count {
-                readyBuffer.removeAll(keepingCapacity: true)
-                readyStart = 0
-            } else if readyStart > 64 && readyStart * 2 >= readyBuffer.count {
-                readyBuffer.removeFirst(readyStart)
-                readyStart = 0
-            }
-            inFlight += 1
-            return item
-        }
-        if stopFetching {
-            return nil
-        }
-        return await withCheckedContinuation { cont in
-            if cancelled || stopFetching {
-                cont.resume(returning: nil)
-            } else {
-                workWaiters.append(cont)
-            }
-        }
-    }
-
-    func finishWork() {
-        inFlight -= 1
-        wakeReceivers()
-    }
-
-    private func closeWorkWaiters() {
-        if readyCount > 0 && !cancelled {
-            return
-        }
-        let waiters = workWaiters
-        workWaiters.removeAll()
-        for w in waiters {
-            w.resume(returning: nil)
-        }
-    }
-
-    func summary() -> (QueueConsumeSummary, TerraScaleError?) {
-        (
-            QueueConsumeSummary(
-                received: received,
-                acknowledged: acknowledged,
-                retried: retried,
-                failed: failed,
-                leaseLost: leaseLost
-            ),
-            fatalError
-        )
-    }
 }

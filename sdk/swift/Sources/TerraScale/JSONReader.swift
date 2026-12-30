@@ -52,6 +52,41 @@ struct JSONReader {
         }
     }
 
+    mutating func skipValue() throws -> ArraySlice<UInt8> {
+        _ = try peek()
+        let start = index
+        var nested = 0
+        while index < bytes.count {
+            let byte = bytes[index]
+            switch byte {
+            case 0x22:
+                index += 1
+                while index < bytes.count, bytes[index] != 0x22 {
+                    index += bytes[index] == 0x5C ? 2 : 1
+                }
+                index += 1
+            case 0x7B, 0x5B:
+                nested += 1
+                index += 1
+                continue
+            case 0x7D, 0x5D:
+                guard nested > 0 else { return bytes[start..<index] }
+                nested -= 1
+                index += 1
+            case 0x2C where nested == 0:
+                return bytes[start..<index]
+            default:
+                index += 1
+                continue
+            }
+            if nested == 0 {
+                guard index <= bytes.count else { break }
+                return bytes[start..<index]
+            }
+        }
+        throw JSONReaderRefusal()
+    }
+
     mutating func null() throws -> Bool {
         guard try peek() == 0x6E else {
             return false

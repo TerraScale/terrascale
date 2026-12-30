@@ -37,6 +37,7 @@ from .queue_models import (
     QUEUE_METRICS_RANGES,
     QUEUE_PURGE_STATES,
     QueueAckBatchResult,
+    QueueReleaseResult,
     QueueConsumeSummary,
     QueueDeletedResult,
     QueueMessageInfo,
@@ -290,6 +291,12 @@ class QueueHandle:
         payload = _encode_ack_batch_body(messages)
         raw = self._transport.fast_post(self._ack_batch_path, self._scope, self._db_key, payload, idempotent=False, options=options)
         return QueueAckBatchResult.from_dict(raw)
+
+    def release(self, messages: Sequence[LeaseInput], *, options: RequestOptions | None = None) -> QueueReleaseResult:
+        payload = _encode_ack_batch_body(messages)
+        path = append_static(self._base_path, "/release")
+        raw = self._transport.fast_post(path, self._scope, self._db_key, payload, idempotent=False, options=options)
+        return QueueReleaseResult.from_dict(raw)
 
     def retry(
         self,
@@ -606,6 +613,12 @@ class AsyncQueueHandle:
         payload = _encode_ack_batch_body(messages)
         raw = await self._transport.fast_post(self._ack_batch_path, self._scope, self._db_key, payload, idempotent=False, options=options)
         return QueueAckBatchResult.from_dict(raw)
+
+    async def release(self, messages: Sequence[LeaseInput], *, options: RequestOptions | None = None) -> QueueReleaseResult:
+        payload = _encode_ack_batch_body(messages)
+        path = append_static(self._base_path, "/release")
+        raw = await self._transport.fast_post(path, self._scope, self._db_key, payload, idempotent=False, options=options)
+        return QueueReleaseResult.from_dict(raw)
 
     async def retry(
         self,

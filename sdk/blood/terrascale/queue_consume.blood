@@ -56,9 +56,7 @@ struct ConsumeShape {
 
 struct LeaseEntry {
     priv id: str
-    priv lease: str
     priv next_ns: u64
-    priv done: bool
     priv lost: bool
 }
 
@@ -83,7 +81,8 @@ struct ConsumerState {
     priv stop_extender: bool = false
     priv ack_in_flight: u64 = 0
     priv failure: Option<Error> = .None
-    priv leases: Vec<LeaseEntry> = []
+    priv leases: Map<str, LeaseEntry> = Map.new()
+    priv unstarted: Vec<QueueLeaseRef> = []
 }
 
 fn default_retry_delay_ms(attempt: u64) -> u64 {
@@ -345,25 +344,27 @@ fn collect_due(state: view std.sync.Mutex<ConsumerState>, now: u64) -> Option<Du
         if s.stop_extender { return .None }
         let ids: Vec<str> = []
         let leases: Vec<str> = []
-        let keep: Vec<LeaseEntry> = []
-        while (try s.leases.pop()).ok() is .Some(item) {
-            if !item.done && !item.lost {
-                if item.next_ns <= now {
-                    ids.push(item.id.clone())
-                    leases.push(item.lease.clone())
-                }
-                keep.push(move item)
+        s.leases.for_each(|lease, item| {
+            if !item.lost && item.next_ns <= now {
+                ids.push(item.id.clone())
+                leases.push(lease.clone())
             }
-        }
-        while (try keep.pop()).ok() is .Some(item) {
-            s.leases.push(move item)
-        }
+        })
         if ids.len() == 0 { .None } else { .Some(DueLeases { ids, leases }) }
     }
 }
 
 fn is_extender_stopped(state: view std.sync.Mutex<ConsumerState>) -> bool {
     state.with { s => s.stop_extender }
+}
+
+fn change_lease(state: view std.sync.Mutex<ConsumerState>, lease: str, next_ns: Option<u64>) {
+    state.with { mut s =>
+        if s.leases.remove(lease) is .Some(entry) {
+            let changed = LeaseEntry { id: entry.id.clone(), next_ns: next_ns ?? entry.next_ns, lost: next_ns is .None }
+            s.leases.insert(lease.clone(), move changed)
+        }
+    }
 }
 
 fn extend_one<T>(
@@ -379,33 +380,17 @@ fn extend_one<T>(
         .Ok(res) => {
             let interval_ms = extend_interval_ms(res.expires_at ?? "", std.sys.Clock.wall().ns, fallback_s)
             let next_ns = std.sys.Clock.now() + interval_ms * 1_000_000
-            state.with { mut s =>
-                for j in 0..s.leases.len() {
-                    if !s.leases[j].done && s.leases[j].id == id && s.leases[j].lease == lease {
-                        s.leases[j].next_ns = next_ns
-                    }
-                }
-            }
+            change_lease(state, lease, .Some(next_ns))
         }
         .Err(err) => {
             if err.code == CODE_LEASE_LOST {
                 state.with { mut s =>
                     s.lease_lost = s.lease_lost + 1
-                    for j in 0..s.leases.len() {
-                        if s.leases[j].id == id && s.leases[j].lease == lease {
-                            s.leases[j].lost = true
-                        }
-                    }
                 }
+                change_lease(state, lease, .None)
             } else {
                 let retry_ns = std.sys.Clock.now() + EXTEND_RETRY_MS * 1_000_000
-                state.with { mut s =>
-                    for j in 0..s.leases.len() {
-                        if !s.leases[j].done && s.leases[j].id == id && s.leases[j].lease == lease {
-                            s.leases[j].next_ns = retry_ns
-                        }
-                    }
-                }
+                change_lease(state, lease, .Some(retry_ns))
             }
         }
     }
@@ -436,17 +421,8 @@ fn run_extender<T>(
     }
 }
 
-fn mark_entry_done(state: view std.sync.Mutex<ConsumerState>, id: str, lease: str) -> bool {
-    state.with { mut s =>
-        let was_lost = false
-        for i in 0..s.leases.len() {
-            if s.leases[i].id == id && s.leases[i].lease == lease {
-                s.leases[i].done = true
-                if s.leases[i].lost { was_lost = true }
-            }
-        }
-        was_lost
-    }
+fn mark_entry_done(state: view std.sync.Mutex<ConsumerState>, lease: str) -> bool {
+    state.with { mut s => if s.leases.remove(lease) is .Some(entry) { entry.lost } else { false } }
 }
 
 fn settle_retry<T>(
@@ -474,23 +450,14 @@ fn register_lease(
     let interval_ms = extend_interval_ms(expires_at, std.sys.Clock.wall().ns, fallback_s)
     let entry = LeaseEntry {
         id: id.clone()
-        lease: lease.clone()
         next_ns: std.sys.Clock.now() + interval_ms * 1_000_000
-        done: false
         lost: false
     }
-    state.with { mut s => s.leases.push(entry.clone()) }
+    state.with { mut s => s.leases.insert(lease.clone(), entry.clone()) }
 }
 
-fn is_entry_lost(state: view std.sync.Mutex<ConsumerState>, id: str, lease: str) -> bool {
-    state.with { s =>
-        for i in 0..s.leases.len() {
-            if s.leases[i].id == id && s.leases[i].lease == lease {
-                return s.leases[i].lost
-            }
-        }
-        false
-    }
+fn is_entry_lost(state: view std.sync.Mutex<ConsumerState>, lease: str) -> bool {
+    state.with { s => if s.leases.get_view(lease) is .Some(entry) { entry.lost } else { false } }
 }
 
 fn handle_delivery<T: std.Json>(
@@ -506,15 +473,15 @@ fn handle_delivery<T: std.Json>(
     let id = msg.id.clone()
     let lease = msg.lease.clone()
     let attempt = msg.attempt
-    if options.auto_extend && is_entry_lost(state, id, lease) {
-        let _ = mark_entry_done(state, id, lease)
+    if options.auto_extend && is_entry_lost(state, lease) {
+        let _ = mark_entry_done(state, lease)
         done_one(state, wake_main, wake_extra)
         return
     }
     let started = std.sys.Clock.now()
     let outcome = handler(msg)
     observe_handler(state, std.sys.Clock.now() - started)
-    let lease_expired = if options.auto_extend { mark_entry_done(state, id, lease) } else { false }
+    let lease_expired = if options.auto_extend { mark_entry_done(state, lease) } else { false }
     done_one(state, wake_main, wake_extra)
     if lease_expired {
         if outcome is .Err { add_failed(state) }
@@ -536,6 +503,23 @@ fn handle_delivery<T: std.Json>(
             let ref_item = QueueLeaseRef { id: id.clone(), lease: lease.clone() }
             let _ = ack_ch.send(move ref_item)
         }
+    }
+}
+
+fn leave(state: view std.sync.Mutex<ConsumerState>, message: QueueLeaseRef) {
+    state.with { mut s => s.unstarted.push(message.clone()) }
+}
+
+fn hand_back<T>(q: Queue<T>, messages: Vec<QueueLeaseRef>) needs { Api } {
+    loop (from: u64 = 0) {
+        if from >= messages.len() { break }
+        let to = std.num.min(from + MAX_QUEUE_ACK_BATCH, messages.len())
+        let part = messages.slice(from, to)
+        let answer = try q.release(part)
+        if answer is .Err(e) && (e.status == .Some(404) || e.status == .Some(405)) {
+            for i in 0..part.len() { let _ = try q.retry(part[i].id, part[i].lease, .Some(0)) }
+        }
+        continue(to)
     }
 }
 
@@ -625,6 +609,7 @@ fn run_receiver<T: std.Json>(
                 while (try msgs.pop()).ok() is .Some(item) { reversed.push(move item) }
                 if tok.is_cancelled() || is_stopped(stop, state) {
                     state.with { mut s => if s.received >= got { s.received = s.received - got } else { s.received = 0 } }
+                    for i in 0..reversed.len() { leave(state, reversed[i].lease_ref()) }
                     release_slots(state, got, got, wake_main, wake_extra)
                     close_receivers(state, wake_main, wake_extra, true)
                     break
@@ -715,6 +700,12 @@ fn spawn_workers_and_recv<T: std.Json + std.Portable>(
             while true {
                 let next_msg = try work_ch.recv()
                 let .Ok(msg) = move next_msg else { break }
+                if is_stopped(stop, state) {
+                    let _ = mark_entry_done(state, msg.lease)
+                    leave(state, msg.lease_ref())
+                    done_one(state, wake_main, wake_extra)
+                    continue
+                }
                 handle_delivery(q, move msg, options, handler, ack_ch, wake_main, wake_extra, state)
             }
         }
@@ -765,6 +756,7 @@ pub fn Queue.consume_until<T: std.Json + std.Portable>(
     std.sync.Channel.release(move wake_main)
     std.sync.Channel.release(move wake_extra)
     let done = std.sync.Mutex.into_inner(move state)
+    hand_back(q, done.unstarted)
     let summary = ConsumeSummary {
         received: done.received
         acknowledged: done.acknowledged

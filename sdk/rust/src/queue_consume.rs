@@ -15,6 +15,7 @@ use std::time::{Duration, Instant};
 use tokio::sync::{mpsc, oneshot, watch, Notify};
 
 use crate::error::{ErrorKind, SdkError, SdkResult};
+use crate::queue_settle::run_acker;
 use crate::queue::{
     visibility_seconds, AckMessage, Queue, QueueDelivery, ReceiveOptions, RetryOptions,
     DEFAULT_QUEUE_VISIBILITY, LEASE_LOST, MAX_QUEUE_BATCH_MESSAGES, MAX_QUEUE_ERROR_LENGTH,
@@ -24,11 +25,9 @@ use crate::queue::{
 pub const DEFAULT_CONSUME_BATCH: u32 = 10;
 pub const DEFAULT_CONSUME_WAIT: Duration = Duration::from_secs(20);
 pub const HANDLER_FAILED: &str = "handler_failed";
-const MAX_ACK_IN_FLIGHT: usize = 10;
 const MAX_CONSUME_RECEIVERS: usize = 12;
 const MAX_CONSUME_AHEAD: usize = 4_000;
 const CONSUME_AHEAD_TIME_NANOS: i64 = 500_000_000;
-const CONSUME_ACK_BATCH_THRESHOLD: usize = 100;
 
 pub type ConsumeErrorHook = Arc<dyn Fn(&SdkError) + Send + Sync>;
 pub type RetryDelayHook = Arc<dyn Fn(&QueueDelivery<Value>, &SdkError) -> Option<Duration> + Send + Sync>;
@@ -89,7 +88,7 @@ impl Settings {
     }
 }
 
-fn report_hook(hook: Option<&ConsumeErrorHook>, error: &SdkError) {
+pub(crate) fn report_hook(hook: Option<&ConsumeErrorHook>, error: &SdkError) {
     if let Some(hook) = hook {
         let _ = std::panic::catch_unwind(AssertUnwindSafe(|| hook(error)));
     }
@@ -270,6 +269,8 @@ impl LeaseTracker {
     }
 }
 
+const STOP_GRACE: Duration = Duration::from_secs(2);
+
 struct QueuedItem {
     delivery: QueueDelivery<Box<RawValue>>,
     lease: Option<LeaseHandle>,
@@ -398,70 +399,6 @@ impl AdaptiveWindow {
     }
 }
 
-async fn run_acker(
-    queue: Queue,
-    mut ack_rx: mpsc::Receiver<AckMessage>,
-    on_error: Option<ConsumeErrorHook>,
-) {
-    let mut in_flight = FuturesUnordered::new();
-    let mut batch: Vec<AckMessage> = Vec::with_capacity(MAX_QUEUE_BATCH_MESSAGES);
-    let mut closed = false;
-    while !closed || !batch.is_empty() || !in_flight.is_empty() {
-        while !closed && batch.len() < MAX_QUEUE_BATCH_MESSAGES {
-            match ack_rx.try_recv() {
-                Ok(next) => batch.push(next),
-                Err(mpsc::error::TryRecvError::Empty) => break,
-                Err(mpsc::error::TryRecvError::Disconnected) => {
-                    closed = true;
-                    break;
-                }
-            }
-        }
-        let can_launch = !batch.is_empty()
-            && (in_flight.is_empty()
-                || (in_flight.len() < MAX_ACK_IN_FLIGHT && (batch.len() >= CONSUME_ACK_BATCH_THRESHOLD || closed)));
-        if can_launch {
-            let mut outgoing = std::mem::replace(&mut batch, Vec::with_capacity(MAX_QUEUE_BATCH_MESSAGES));
-            let q = queue.clone();
-            let err_hook = on_error.clone();
-            in_flight.push(async move {
-                flush_acks(&q, &mut outgoing, err_hook.as_ref()).await;
-            });
-            continue;
-        }
-        if in_flight.is_empty() {
-            match ack_rx.recv().await {
-                Some(msg) => batch.push(msg),
-                None => closed = true,
-            }
-        } else if closed || batch.len() >= MAX_QUEUE_BATCH_MESSAGES {
-            let _ = in_flight.next().await;
-        } else {
-            match select(pin!(ack_rx.recv()), pin!(in_flight.next())).await {
-                Either::Left((Some(msg), _)) => batch.push(msg),
-                Either::Left((None, _)) => closed = true,
-                Either::Right((_, _)) => {}
-            }
-        }
-    }
-}
-
-async fn flush_acks(queue: &Queue, batch: &mut Vec<AckMessage>, on_error: Option<&ConsumeErrorHook>) {
-    if batch.is_empty() {
-        return;
-    }
-    match queue.ack_batch(batch, None).await {
-        Ok(res) => {
-            for id in res.lost {
-                let err = SdkError::new(ErrorKind::Http, LEASE_LOST, format!("Lease lost for message {id}."), Some(409));
-                report_hook(on_error, &err);
-            }
-        }
-        Err(error) => report_hook(on_error, &error),
-    }
-    batch.clear();
-}
-
 fn is_transient_receive_error(error: &SdkError) -> bool {
     error.is_retryable()
         || matches!(error.status, Some(502..=504))
@@ -486,7 +423,7 @@ async fn run_receiver(
     stop_tx: watch::Sender<bool>,
     mut stop_rx: watch::Receiver<bool>,
     tracker: Option<Arc<LeaseTracker>>,
-) -> SdkResult<()> {
+) -> SdkResult<Vec<AckMessage>> {
     let mut failures: u32 = 0;
     let wait = if extra { Duration::ZERO } else { settings.wait };
     while !*stop_rx.borrow() {
@@ -498,25 +435,32 @@ async fn run_receiver(
         if limit == 0 {
             if extra {
                 match select(pin!(wait_stop(&mut stop_rx)), pin!(window.wake_extra.acquire())).await {
-                    Either::Left(_) => return Ok(()),
+                    Either::Left(_) => return Ok(Vec::new()),
                     Either::Right((Ok(permit), _)) => {
                         permit.forget();
                         continue;
                     }
-                    Either::Right((Err(_), _)) => return Ok(()),
+                    Either::Right((Err(_), _)) => return Ok(Vec::new()),
                 }
             }
             match select(pin!(wait_stop(&mut stop_rx)), pin!(window.wake_main.notified())).await {
-                Either::Left(_) => return Ok(()),
+                Either::Left(_) => return Ok(Vec::new()),
                 Either::Right(_) => continue,
             }
         }
         let request = ReceiveOptions { limit: Some(limit), wait: Some(wait), visibility: settings.visibility };
-        let received = match select(pin!(queue.receive::<Box<RawValue>>(&request, None)), pin!(wait_stop(&mut stop_rx))).await {
+        let mut call = pin!(queue.receive::<Box<RawValue>>(&request, None));
+        let received = match select(call.as_mut(), pin!(wait_stop(&mut stop_rx))).await {
             Either::Left((result, _)) => result,
             Either::Right(_) => {
                 window.release_slots(i64::from(limit));
-                return Ok(());
+                if !extra && !window.backlog.load(Ordering::Acquire) {
+                    return Ok(Vec::new());
+                }
+                return Ok(match tokio::time::timeout(STOP_GRACE, call).await {
+                    Ok(Ok(late)) => late.into_iter().map(|d| AckMessage::new(d.id, d.lease)).collect(),
+                    _ => Vec::new(),
+                });
             }
         };
         let deliveries = match received {
@@ -530,7 +474,7 @@ async fn run_receiver(
                 failures = failures.saturating_add(1);
                 let delay = backoff(failures, &error);
                 match select(pin!(wait_stop(&mut stop_rx)), pin!(tokio::time::sleep(delay))).await {
-                    Either::Left(_) => return Ok(()),
+                    Either::Left(_) => return Ok(Vec::new()),
                     Either::Right(_) => continue,
                 }
             }
@@ -550,20 +494,19 @@ async fn run_receiver(
         }
         let mut iter = deliveries.into_iter();
         while let Some(delivery) = iter.next() {
-            let lease = tracker.as_ref().map(|t| t.track(&delivery.id, &delivery.lease));
-            let item = QueuedItem { delivery, lease };
-            match select(pin!(job_tx.send(item)), pin!(wait_stop(&mut stop_rx))).await {
-                Either::Left((Ok(()), _)) => {}
+            let permit = match select(pin!(job_tx.reserve()), pin!(wait_stop(&mut stop_rx))).await {
+                Either::Left((Ok(permit), _)) => permit,
                 Either::Left((Err(_), _)) | Either::Right(_) => {
-                    window.done_one();
-                    let rem = i64::try_from(iter.count()).unwrap_or(0);
-                    window.release_slots(rem);
-                    return Ok(());
+                    let left: Vec<_> = std::iter::once(delivery).chain(iter).map(|d| AckMessage::new(d.id, d.lease)).collect();
+                    window.release_slots(i64::try_from(left.len()).unwrap_or(0));
+                    return Ok(left);
                 }
-            }
+            };
+            let lease = tracker.as_ref().map(|t| t.track(&delivery.id, &delivery.lease));
+            permit.send(QueuedItem { delivery, lease });
         }
     }
-    Ok(())
+    Ok(Vec::new())
 }
 
 impl Queue {
@@ -657,20 +600,21 @@ impl Queue {
         }
 
         let _ = stop_tx.send(true);
+        let mut left = Vec::new();
         for task in recv_tasks {
-            if let Ok(Err(err)) = task.await {
-                if recv_result.is_ok() {
-                    recv_result = Err(err);
-                }
+            match task.await {
+                Ok(Ok(unsent)) => left.extend(unsent),
+                Ok(Err(err)) if recv_result.is_ok() => recv_result = Err(err),
+                _ => {}
             }
         }
-        while let Ok(item) = job_rx.try_recv() {
-            if let Some(l) = &item.lease {
-                l.tracker.untrack(l.key);
+        while let Ok(QueuedItem { delivery, lease }) = job_rx.try_recv() {
+            if !lease.is_some_and(|l| l.tracker.untrack(l.key)) {
+                left.push(AckMessage::new(delivery.id, delivery.lease));
             }
         }
         drop(job_rx);
-        while in_flight.next().await.is_some() {}
+        futures_util::future::join(self.hand_back(&left), async { while in_flight.next().await.is_some() {} }).await;
         drop(in_flight);
         drop(ack_tx);
         let _ = ack_task.await;

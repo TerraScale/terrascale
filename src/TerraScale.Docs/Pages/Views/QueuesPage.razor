@@ -117,6 +117,7 @@
     <tr><td><code>ack</code></td><td><code>id</code>, <code>lease</code></td><td>Removes the message for good</td></tr>
     <tr><td><code>ack/batch</code></td><td><code>messages</code>: array of 1–250 <code>{ id, lease }</code></td><td>Acknowledges many messages in one request and returns <code>acknowledged</code> and <code>lost</code></td></tr>
     <tr><td><code>retry</code></td><td><code>id</code>, <code>lease</code>, optional <code>delayMs</code>, optional <code>error</code></td><td>Releases the message for another attempt. Without <code>delayMs</code>, backoff grows exponentially with jitter up to 5 minutes</td></tr>
+    <tr><td><code>release</code></td><td><code>messages</code>: array of 1–250 <code>{ id, lease }</code></td><td>Gives back messages that you did not work on. They are ready again at once and the delivery does not count as an attempt. Returns <code>released</code> and <code>lost</code></td></tr>
     <tr><td><code>extend</code></td><td><code>id</code>, <code>lease</code>, optional <code>visibilitySeconds</code></td><td>Extends the lease and returns the new <code>expiresAt</code></td></tr>
 </ApiParameterTable>
 
@@ -130,6 +131,7 @@
     <li><strong>Key side effects on the message ID.</strong> Record <code>message.id</code> inside the same transaction as your document write, or use an idempotency key with downstream providers. If the record already exists, acknowledge the repeat and stop.</li>
     <li><strong>Stop when a lease is lost.</strong> If <code>ack</code>, <code>retry</code>, or <code>extend</code> returns <code>409 lease_lost</code>, another worker may already own the message. Cancel any remaining work for it and do not retry the settle call.</li>
     <li><strong>Extend long jobs.</strong> For work that can outlast <code>visibilitySeconds</code>, call <code>extend</code> before expiry. The SDK <code>consume</code> loops extend active leases automatically.</li>
+    <li><strong>Give back what you did not start.</strong> A worker that shuts down with received messages left should <code>release</code> them. The SDK <code>consume</code> loops do this when you stop them: running handlers finish, and the rest is ready for the next worker without using up an attempt.</li>
     <li><strong>Never acknowledge failures.</strong> Catch handler errors and call <code>retry</code> with short diagnostic text (truncated to 2,000 characters) so it appears in <code>lastError</code> if the message reaches <code>maxAttempts</code>.</li>
 </ol>
 <CodeSnippet Title="Idempotent handler keyed on message.id" Language="TypeScript" Code="@QueuesSnippets.IdempotentHandler" Id="queues-code-idempotent" />
@@ -181,6 +183,7 @@
     <tr><td><code style="white-space:nowrap;overflow-wrap:normal">POST</code></td><td><code>.../queues/{queue}/ack</code></td><td>Acknowledge one delivery</td><td><code>write</code></td></tr>
     <tr><td><code style="white-space:nowrap;overflow-wrap:normal">POST</code></td><td><code>.../queues/{queue}/ack/batch</code></td><td>Acknowledge up to 250 deliveries; returns <code>{ acknowledged, lost }</code></td><td><code>write</code></td></tr>
     <tr><td><code style="white-space:nowrap;overflow-wrap:normal">POST</code></td><td><code>.../queues/{queue}/retry</code></td><td>Release a lease for another attempt with optional <code>delayMs</code> and <code>error</code></td><td><code>write</code></td></tr>
+    <tr><td><code style="white-space:nowrap;overflow-wrap:normal">POST</code></td><td><code>.../queues/{queue}/release</code></td><td>Give back up to 250 deliveries without using up an attempt; returns <code>{ released, lost }</code></td><td><code>write</code></td></tr>
     <tr><td><code style="white-space:nowrap;overflow-wrap:normal">POST</code></td><td><code>.../queues/{queue}/extend</code></td><td>Extend a lease and return the new <code>expiresAt</code></td><td><code>write</code></td></tr>
     <tr><td><code style="white-space:nowrap;overflow-wrap:normal">GET</code></td><td><code>.../queues/{queue}/messages</code></td><td>Browse messages by <code>state</code> (<code>ready</code>, <code>delayed</code>, <code>in_flight</code>, <code>dead</code>), <code>limit</code> 1–100, <code>cursor</code></td><td><code>read</code></td></tr>
     <tr><td><code style="white-space:nowrap;overflow-wrap:normal">GET</code></td><td><code>.../queues/{queue}/messages/{id}</code></td><td>Inspect one message without leasing or exposing its lease token</td><td><code>read</code></td></tr>
@@ -208,7 +211,7 @@
     <tr><td>Message body</td><td>256 KiB (any JSON value, including <code>null</code>)</td></tr>
     <tr><td>Single send request body</td><td>512 KiB max HTTP body</td></tr>
     <tr><td>Batch send</td><td>1 to 250 messages, 2 MiB max HTTP body</td></tr>
-    <tr><td>Batch acknowledge</td><td>1 to 250 entries</td></tr>
+    <tr><td>Batch acknowledge and release</td><td>1 to 250 entries</td></tr>
     <tr><td>Receive limit</td><td>1 to 250 messages (default 1)</td></tr>
     <tr><td>Long poll (<code>waitMs</code>)</td><td>0 to 30,000 ms (30 seconds)</td></tr>
     <tr><td>Delay (<code>delayMs</code> / <code>deliverAt</code>)</td><td>Up to 7 days (604,800,000 ms)</td></tr>

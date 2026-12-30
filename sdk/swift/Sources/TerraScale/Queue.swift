@@ -49,22 +49,6 @@ public struct QueueMessage<T: Codable & Sendable>: Sendable {
     }
 }
 
-private struct RawQueueDelivery<T: Codable & Sendable>: Codable, Sendable {
-    let id: String
-    let body: T
-    let group: String?
-    let attempt: Int
-    let enqueuedAt: String
-    let lease: String
-    let expiresAt: String
-}
-
-private struct RawQueueReceiveResponse<T: Codable & Sendable>: Codable, Sendable {
-    let messages: [RawQueueDelivery<T>]
-    let acknowledged: Int?
-    let lost: [String]?
-}
-
 public struct QueueExchange<T: Codable & Sendable>: Sendable {
     public let messages: [QueueMessage<T>]
     public let acknowledged: Int
@@ -87,7 +71,7 @@ private struct QueuePurgePayload: Encodable {
     let state: String
 }
 
-struct PrebuiltQueuePaths: Sendable {
+final class PrebuiltQueuePaths: Sendable {
     let base: String
     let send: String
     let batch: String
@@ -311,21 +295,26 @@ public struct QueueHandle<T: Codable & Sendable>: Sendable {
     }
 
     public func ackBatch(_ messages: [QueueLeaseRef], options: RequestOptions? = nil) async throws -> QueueAckBatchResponse {
+        try await settleMany(try paths().ackBatch, messages, options)
+    }
+
+    public func release(_ messages: [QueueLeaseRef], options: RequestOptions? = nil) async throws -> QueueReleaseResponse {
+        try await settleMany("\(try paths().base)/release", messages, options)
+    }
+
+    private func settleMany<R: Decodable & Sendable>(
+        _ path: String,
+        _ messages: [QueueLeaseRef],
+        _ options: RequestOptions?
+    ) async throws -> R {
         guard !messages.isEmpty, messages.count <= terraScaleMaxQueueBatch else {
-            throw queueInvalid("ackBatch holds 1 to \(terraScaleMaxQueueBatch) messages.")
+            throw queueInvalid("One call takes 1 to \(terraScaleMaxQueueBatch) messages.")
         }
-        let p = try paths()
         var data = Data("{\"messages\":".utf8)
         data.reserveCapacity(messages.count * 80 + 16)
         try appendLeases(&data, messages)
         data.append(0x7D)
-        return try await transport.sendJSON(
-            method: "POST",
-            path: p.ackBatch,
-            bodyData: data,
-            options: options,
-            as: QueueAckBatchResponse.self
-        )
+        return try await transport.sendJSON(method: "POST", path: path, bodyData: data, options: options, as: R.self)
     }
 
     public func retry(_ message: QueueLeaseRef, options: QueueRetryOptions? = nil) async throws -> QueueMutation {

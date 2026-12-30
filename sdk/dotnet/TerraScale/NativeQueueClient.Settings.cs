@@ -81,4 +81,44 @@ public sealed partial class NativeQueueClient
         }
         return null;
     }
+
+    public Task<QueueReleaseOutcome> ReleaseAsync(IReadOnlyList<QueueLeaseRef> messages, CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(messages);
+        if (_invalidName is { } invalidName)
+        {
+            return Task.FromResult<QueueReleaseOutcome>(invalidName);
+        }
+        if (messages.Count is 0 or > MaxBatchMessages)
+        {
+            return Task.FromResult<QueueReleaseOutcome>(MessagingNames.Invalid($"One release holds 1 to {MaxBatchMessages} messages."));
+        }
+        if (LeaseError(messages) is { } leaseError)
+        {
+            return Task.FromResult<QueueReleaseOutcome>(leaseError);
+        }
+        return Transport.SendBodyAsync<QueueReleaseRequest, QueueReleaseResponse, QueueReleaseOutcome>(
+            HttpMethod.Post,
+            $"{_path}/release",
+            new QueueReleaseRequest(messages),
+            SdkWireJsonContext.Default.QueueReleaseRequest,
+            SdkWireJsonContext.Default.QueueReleaseResponse,
+            static value => value,
+            cancellationToken);
+    }
+
+    private async Task HandBackAsync(List<QueueLeaseRef> messages)
+    {
+        for (var from = 0; from < messages.Count; from += MaxBatchMessages)
+        {
+            var part = messages.GetRange(from, Math.Min(MaxBatchMessages, messages.Count - from));
+            if (await ReleaseAsync(part, CancellationToken.None).ConfigureAwait(false) is ApiFailure { StatusCode: 404 or 405 })
+            {
+                await Parallel.ForEachAsync(part, new ParallelOptions { MaxDegreeOfParallelism = 16 }, async (message, _) =>
+                    await RetryAsync(message.Id, message.Lease, TimeSpan.Zero, null, CancellationToken.None).ConfigureAwait(false)).ConfigureAwait(false);
+            }
+        }
+    }
 }
+
+internal sealed record QueueReleaseRequest(IReadOnlyList<QueueLeaseRef> Messages);

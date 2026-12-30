@@ -259,6 +259,11 @@ public struct QueueLeaseRef: Codable, Sendable, Equatable {
     }
 }
 
+public struct QueueReleaseResponse: Codable, Sendable, Equatable {
+    public let released: Int
+    public let lost: [String]
+}
+
 public struct QueueAckBatchResponse: Codable, Sendable, Equatable {
     public let acknowledged: Int
     public let lost: [String]

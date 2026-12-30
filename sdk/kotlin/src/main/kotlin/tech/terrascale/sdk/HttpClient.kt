@@ -13,10 +13,14 @@ import okhttp3.RequestBody.Companion.toRequestBody
 import okhttp3.Response
 import okio.BufferedSink
 import okio.BufferedSource
+import java.net.InetAddress
+import java.net.InetSocketAddress
+import java.net.Socket
 import java.io.Closeable
 import java.io.EOFException
 import java.io.IOException
 import java.util.concurrent.TimeUnit
+import javax.net.SocketFactory
 import kotlin.coroutines.resume
 import kotlin.coroutines.resumeWithException
 
@@ -29,6 +33,28 @@ private val EMPTY_SENT_ONCE = object : RequestBody() {
     override fun writeTo(sink: BufferedSink) {}
 }
 
+private object NoDelaySocketFactory : SocketFactory() {
+    override fun createSocket(): Socket = Socket().apply { tcpNoDelay = true }
+
+    override fun createSocket(host: String, port: Int): Socket =
+        createSocket().apply { connect(InetSocketAddress(host, port)) }
+
+    override fun createSocket(host: String, port: Int, localHost: InetAddress, localPort: Int): Socket =
+        createSocket().apply {
+            bind(InetSocketAddress(localHost, localPort))
+            connect(InetSocketAddress(host, port))
+        }
+
+    override fun createSocket(host: InetAddress, port: Int): Socket =
+        createSocket().apply { connect(InetSocketAddress(host, port)) }
+
+    override fun createSocket(address: InetAddress, port: Int, localAddress: InetAddress, localPort: Int): Socket =
+        createSocket().apply {
+            bind(InetSocketAddress(localAddress, localPort))
+            connect(InetSocketAddress(address, port))
+        }
+}
+
 internal fun defaultOkHttpClient(): OkHttpClient {
     val dispatcher = Dispatcher().apply {
         maxRequests = 512
@@ -36,6 +62,7 @@ internal fun defaultOkHttpClient(): OkHttpClient {
     }
     return OkHttpClient.Builder()
         .dispatcher(dispatcher)
+        .socketFactory(NoDelaySocketFactory)
         .connectionPool(ConnectionPool(64, 5, TimeUnit.MINUTES))
         .build()
 }

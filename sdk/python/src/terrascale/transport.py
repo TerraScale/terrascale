@@ -37,6 +37,7 @@ from .errors import (
 from .models import ReadCacheInfo
 from .paths import append_query
 from .transport_helpers import (
+    classify_transport_exception as _classify_transport_exception,
     DEFAULT_MAX_ATTEMPTS,
     DEFAULT_TIMEOUT_SECONDS,
     STREAM_READ_TIMEOUT_SECONDS,
@@ -423,18 +424,7 @@ class TransportState:
             self.region_hints.evict(call.db_key, pinned)
         return error
 
-    def classify_transport_exception(self, exc: httpx.HTTPError, timeout: float | None) -> tuple[TerraScaleError, bool]:
-        if isinstance(exc, httpx.ConnectTimeout):
-            err = TerraScaleError("timeout", "timeout", f"Connection timed out after {timeout or 0}s.")
-            return err, True
-        if isinstance(exc, httpx.TimeoutException):
-            err = TerraScaleError("timeout", "timeout", f"Request timed out after {timeout or 0}s.")
-            return err, False
-        if isinstance(exc, httpx.ConnectError):
-            err = TerraScaleError("network", "network_error", f"Network connection failed: {exc}")
-            return err, True
-        err = TerraScaleError("network", "network_error", f"Network request failed: {exc}")
-        return err, False
+    classify_transport_exception = staticmethod(_classify_transport_exception)
 
 
 class SyncTransport:
@@ -442,11 +432,14 @@ class SyncTransport:
         self.state = TransportState(config)
         self._owns_client = http_client is None
         self._client = http_client or httpx.Client(follow_redirects=False, limits=httpx.Limits(max_connections=256, max_keepalive_connections=128))
-        self._request: Any = DirectRequests(self._client).request if http_client is None else self._client.request
+        self._direct = DirectRequests(self._client) if http_client is None else None
+        self._request: Any = self._client.request if self._direct is None else self._direct.request
 
     def close(self) -> None:
         from .queue_batcher import close_sync_queue_batchers
         close_sync_queue_batchers(self)
+        if self._direct is not None:
+            self._direct.close()
         if self._owns_client:
             self._client.close()
 
@@ -509,7 +502,7 @@ class SyncTransport:
                 url = self.state.cached_url(f"{self.state.root}{path}")
                 delay: float | None = None
                 try:
-                    response = self._client.post(url, headers=fast, content=body_bytes, timeout=self.state.timeout, follow_redirects=False)
+                    response = self._request("POST", url, headers=fast, content=body_bytes, timeout=self.state.timeout, follow_redirects=False)
                 except httpx.HTTPError as exc:
                     delay = _fast_post_exception(self.state, exc, idempotent=idempotent, judge_retry_fn=judge_retry)
                 else:
@@ -614,11 +607,14 @@ class AsyncTransport:
         self.state = TransportState(config)
         self._owns_client = http_client is None
         self._client = http_client or httpx.AsyncClient(follow_redirects=False, limits=httpx.Limits(max_connections=256, max_keepalive_connections=128))
-        self._request: Any = DirectRequests(self._client).request if http_client is None else self._client.request
+        self._direct = DirectRequests(self._client) if http_client is None else None
+        self._request: Any = self._client.request if self._direct is None else self._direct.request
 
     async def aclose(self) -> None:
         from .queue_batcher_async import close_async_queue_batchers
         await close_async_queue_batchers(self)
+        if self._direct is not None:
+            self._direct.close()
         if self._owns_client:
             await self._client.aclose()
 
@@ -682,7 +678,7 @@ class AsyncTransport:
                 url = self.state.cached_url(f"{self.state.root}{path}")
                 delay: float | None = None
                 try:
-                    response = await self._client.post(url, headers=fast, content=body_bytes, timeout=self.state.timeout, follow_redirects=False)
+                    response = await self._request("POST", url, headers=fast, content=body_bytes, timeout=self.state.timeout, follow_redirects=False)
                 except httpx.HTTPError as exc:
                     delay = _fast_post_exception(self.state, exc, idempotent=idempotent, judge_retry_fn=judge_retry)
                 else:

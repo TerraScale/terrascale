@@ -287,7 +287,8 @@ private final class BatchLane {
     }
 }
 
-actor QueueAutoBatcherRegistry {
+final class QueueAutoBatcherRegistry: @unchecked Sendable {
+    private let state = QueueStateLock()
     private let maxInFlight: Int
     private var lanes: [LaneKey: BatchLane] = [:]
     private var closed = false
@@ -297,24 +298,21 @@ actor QueueAutoBatcherRegistry {
     }
 
     func close() {
-        if closed { return }
-        closed = true
-        var drained: [PendingEntry] = []
-        var emptyKeys: [LaneKey] = []
-        for (key, lane) in lanes {
-            lane.drainPending(into: &drained)
-            if lane.inFlight == 0 {
-                emptyKeys.append(key)
+        let drained: [PendingEntry] = state.run {
+            if closed { return [] }
+            closed = true
+            var drained: [PendingEntry] = []
+            for (key, lane) in lanes {
+                lane.drainPending(into: &drained)
+                if lane.inFlight == 0 {
+                    lanes.removeValue(forKey: key)
+                }
             }
+            return drained
         }
-        for key in emptyKeys {
-            lanes.removeValue(forKey: key)
-        }
-        if !drained.isEmpty {
-            let error = clientClosedError()
-            for entry in drained {
-                entry.fail(error)
-            }
+        let error = clientClosedError()
+        for entry in drained {
+            entry.fail(error)
         }
     }
 
@@ -352,7 +350,7 @@ actor QueueAutoBatcherRegistry {
                 throw error
             }
         }
-        if closed {
+        if state.run({ closed }) {
             throw clientClosedError()
         }
         let waiter = SendWaiter(payloadBytes: payloadBytes)
@@ -403,7 +401,7 @@ actor QueueAutoBatcherRegistry {
                 throw error
             }
         }
-        if closed {
+        if state.run({ closed }) {
             throw clientClosedError()
         }
         let waiter = AckWaiter(id: id, lease: lease, payloadBytes: payloadBytes)
@@ -420,49 +418,67 @@ actor QueueAutoBatcherRegistry {
     }
 
     private func tryAcquireDirectSlot(key: LaneKey, transport: TerraScaleTransport) -> Bool {
-        if closed {
-            return false
-        }
-        if let lane = lanes[key] {
-            if lane.inFlight < maxInFlight && lane.pendingCount == 0 {
-                lane.inFlight += 1
-                return true
+        state.run {
+            if closed {
+                return false
             }
-            return false
+            if let lane = lanes[key] {
+                if lane.inFlight < maxInFlight && lane.pendingCount == 0 {
+                    lane.inFlight += 1
+                    return true
+                }
+                return false
+            }
+            let lane = BatchLane(key: key, transport: transport)
+            lane.inFlight = 1
+            lanes[key] = lane
+            return true
         }
-        let lane = BatchLane(key: key, transport: transport)
-        lane.inFlight = 1
-        lanes[key] = lane
-        return true
     }
 
     private func enqueueEntry(key: LaneKey, transport: TerraScaleTransport, entry: PendingEntry) {
-        if closed {
-            entry.fail(clientClosedError())
-            return
-        }
-        let lane: BatchLane
-        if let existing = lanes[key] {
-            lane = existing
-        } else {
-            lane = BatchLane(key: key, transport: transport)
-            lanes[key] = lane
-        }
-        lane.pending.append(entry)
-        if lane.inFlight < maxInFlight, let batch = popBatch(lane) {
+        var refused = false
+        let batch: [PendingEntry]? = state.run {
+            if closed {
+                refused = true
+                return nil
+            }
+            let lane: BatchLane
+            if let existing = lanes[key] {
+                lane = existing
+            } else {
+                lane = BatchLane(key: key, transport: transport)
+                lanes[key] = lane
+            }
+            lane.pending.append(entry)
+            guard lane.inFlight < maxInFlight, let batch = popBatch(lane) else {
+                return nil
+            }
             lane.inFlight += 1
+            return batch
+        }
+        if refused {
+            entry.fail(clientClosedError())
+        } else if let batch {
             spawnBatch(key: key, transport: transport, items: batch)
         }
     }
 
     private func finishSlot(key: LaneKey) {
-        guard let lane = lanes[key] else { return }
-        lane.inFlight -= 1
-        if !closed, let batch = popBatch(lane) {
-            lane.inFlight += 1
-            spawnBatch(key: key, transport: lane.transport, items: batch)
-        } else if lane.inFlight == 0 && lane.pendingCount == 0 {
-            lanes.removeValue(forKey: key)
+        let next: (TerraScaleTransport, [PendingEntry])? = state.run {
+            guard let lane = lanes[key] else { return nil }
+            lane.inFlight -= 1
+            if !closed, let batch = popBatch(lane) {
+                lane.inFlight += 1
+                return (lane.transport, batch)
+            }
+            if lane.inFlight == 0 && lane.pendingCount == 0 {
+                lanes.removeValue(forKey: key)
+            }
+            return nil
+        }
+        if let (transport, batch) = next {
+            spawnBatch(key: key, transport: transport, items: batch)
         }
     }
 

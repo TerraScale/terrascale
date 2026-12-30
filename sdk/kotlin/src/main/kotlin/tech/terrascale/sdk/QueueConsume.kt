@@ -1,5 +1,10 @@
 package tech.terrascale.sdk
 
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.sync.withPermit
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
@@ -48,6 +53,7 @@ data class QueueConsumeSummary(
 )
 
 private const val CONSUME_MIN_BACKOFF_MS: Long = 100L
+private const val CONSUME_STOP_GRACE_MS: Long = 2_000L
 private const val CONSUME_MAX_BACKOFF_MS: Long = 5_000L
 private const val CONSUME_MAX_RETRY_DELAY_MS: Long = 300_000L
 private const val CONSUME_EXTEND_RETRY_MS: Long = 1_000L
@@ -420,18 +426,14 @@ internal suspend fun <T> consumeQueue(
         return take
     }
 
+    val receiveScope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
     val releaseJobs = ConcurrentHashMap.newKeySet<Job>()
 
     fun releaseMessages(messages: List<QueueMessage<T>>) {
         if (messages.isEmpty()) return
-        for (msg in messages) {
+        for (part in messages.chunked(MAX_QUEUE_BATCH)) {
             val rJob = workerScope.launch(start = CoroutineStart.LAZY) {
-                try {
-                    withContext(NonCancellable) {
-                        queue.retry(msg.id, msg.lease, QueueRetryOptions(delayMs = 0L))
-                    }
-                } catch (_: Throwable) {
-                }
+                withContext(NonCancellable) { handBack(queue, part) }
             }
             rJob.invokeOnCompletion { releaseJobs.remove(rJob) }
             releaseJobs.add(rJob)
@@ -572,7 +574,7 @@ internal suspend fun <T> consumeQueue(
                         continue
                     }
 
-                    val messages = try {
+                    val call = receiveScope.async {
                         queue.receive(
                             QueueReceiveOptions(
                                 limit = reqLimit,
@@ -580,7 +582,17 @@ internal suspend fun <T> consumeQueue(
                                 visibilitySeconds = options.visibilitySeconds,
                             ),
                         )
+                    }
+                    val messages = try {
+                        call.await()
                     } catch (_: CancellationException) {
+                        withContext(NonCancellable) {
+                            if (extra || backlog.get()) {
+                                val late = withTimeoutOrNull(CONSUME_STOP_GRACE_MS) { runCatching { call.await() }.getOrNull() }
+                                if (late != null) releaseMessages(late)
+                            }
+                            call.cancel()
+                        }
                         synchronized(stateLock) {
                             requested -= reqLimit
                         }
@@ -702,6 +714,7 @@ internal suspend fun <T> consumeQueue(
             extenderJob?.join()
             ackBatcher.flushAndClose()
             workerScope.cancel()
+            receiveScope.cancel()
             wakeMain.close()
             wakeExtra.close()
             drainDone.close()
@@ -717,4 +730,22 @@ internal suspend fun <T> consumeQueue(
         failed = failedCount.get(),
         leaseLost = leaseLostCount.get(),
     )
+}
+
+private suspend fun <T> handBack(queue: QueueHandle<T>, messages: List<QueueMessage<T>>) {
+    try {
+        queue.release(messages.map { it.ref })
+    } catch (error: TerraScaleError) {
+        if (error.status != 404 && error.status != 405) return
+        val slots = Semaphore(16)
+        coroutineScope {
+            for (message in messages) {
+                launch {
+                    slots.withPermit {
+                        runCatching { queue.retry(message.id, message.lease, QueueRetryOptions(delayMs = 0L)) }
+                    }
+                }
+            }
+        }
+    }
 }

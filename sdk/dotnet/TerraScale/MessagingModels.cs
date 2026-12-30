@@ -122,6 +122,8 @@ public sealed record QueueMutation(string Id, DateTimeOffset? ExpiresAt = null);
 
 public sealed record QueueAckBatchResponse(long Acknowledged, IReadOnlyList<string> Lost);
 
+public sealed record QueueReleaseResponse(long Released, IReadOnlyList<string> Lost);
+
 public sealed record QueueBrowseOptions(string State = QueueMessageStates.Ready, int? Limit = null, string? Cursor = null);
 
 public sealed record QueueMessageInfo(
@@ -231,6 +233,11 @@ public readonly union ReceiveQueueOutcome(QueueReceiveResponse, ApiFailure) : IS
 public readonly union QueueMutationOutcome(QueueMutation, ApiFailure) : ISdkOutcome<QueueMutationOutcome>
 {
     static QueueMutationOutcome ISdkOutcome<QueueMutationOutcome>.FromFailure(ApiFailure failure) => failure;
+}
+
+public readonly union QueueReleaseOutcome(QueueReleaseResponse, ApiFailure) : ISdkOutcome<QueueReleaseOutcome>
+{
+    static QueueReleaseOutcome ISdkOutcome<QueueReleaseOutcome>.FromFailure(ApiFailure failure) => failure;
 }
 
 public readonly union QueueAckBatchOutcome(QueueAckBatchResponse, ApiFailure) : ISdkOutcome<QueueAckBatchOutcome>

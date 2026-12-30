@@ -377,6 +377,9 @@ fn topics(db: terrascale.Database) needs { terrascale.Api, std.tasks.Tasks, std.
     check(got.len() == 1 && got[0].body.n == 1, "priority first")?
     let next = all.ack_and_receive([got[0].lease_ref()], terrascale.QueueReceiveOptions { limit: .Some(250) })?
     check(next.acknowledged == 1 && next.lost.len() == 0 && next.messages.len() == 3, "queue ack_and_receive")?
+    let left = next.messages[0].lease_ref()
+    let freed = all.release([left, terrascale.QueueLeaseRef { id: "missing-id", lease: "bad" }])?
+    check(freed.released == 1 && freed.lost.len() == 1, "queue release")?
     let once = some.send(Job { kind: "late", n: 5 }, terrascale.QueueSendOptions { deduplication_id: .Some("x"), delay_ms: .Some(60_000) })?
     let again = some.send(Job { kind: "late", n: 6 }, terrascale.QueueSendOptions { deduplication_id: .Some("x"), delay_ms: .Some(60_000), replace_duplicate: true })?
     check(again.replaced == .Some(once.id.clone()), "queue replace duplicate")?

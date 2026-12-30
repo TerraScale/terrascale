@@ -360,7 +360,7 @@ class _AsyncQueuePathBatcher:
             self._flush_sends()
         else:
             self._schedule_send()
-        return await asyncio.shield(fut)
+        return await fut
 
     async def ack(self, msg_id: str, lease: str, payload: bytes) -> QueueMutation:
         if self._closed:
@@ -385,7 +385,7 @@ class _AsyncQueuePathBatcher:
             self._flush_acks()
         else:
             self._schedule_ack()
-        return await asyncio.shield(fut)
+        return await fut
 
     async def aclose(self) -> None:
         self._closed = True

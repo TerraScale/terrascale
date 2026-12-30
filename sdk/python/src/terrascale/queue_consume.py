@@ -4,6 +4,7 @@ import math
 import threading
 import time
 from collections import deque
+from concurrent.futures import ThreadPoolExecutor
 from collections.abc import Callable
 from dataclasses import dataclass
 from queue import Empty, SimpleQueue
@@ -399,6 +400,23 @@ def _handle_sync_with_entry(
     return spent
 
 
+def _hand_back(queue: QueueHandle, messages: list[QueueMessage]) -> None:
+    def retry_one(message: QueueMessage) -> None:
+        try:
+            queue.retry(message.id, message.lease, delay_ms=0)
+        except TerraScaleError:
+            pass
+
+    for start in range(0, len(messages), MAX_QUEUE_ACK_BATCH):
+        part = messages[start : start + MAX_QUEUE_ACK_BATCH]
+        try:
+            queue.release(part)
+        except TerraScaleError as exc:
+            if exc.status in (404, 405):
+                with ThreadPoolExecutor(max_workers=16) as pool:
+                    list(pool.map(retry_one, part))
+
+
 def consume_queue(
     queue: QueueHandle,
     handler: QueueHandler,
@@ -609,11 +627,7 @@ def consume_queue(
         if extender is not None:
             extender.close()
         acker.flush_and_close()
-        for msg in unstarted:
-            try:
-                queue.retry(msg.id, msg.lease, delay_ms=0)
-            except TerraScaleError:
-                pass
+        _hand_back(queue, unstarted)
     if failure is not None:
         raise failure
     return counters.snapshot()

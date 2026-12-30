@@ -305,6 +305,20 @@ final class QueueLeaseRef {
   final String lease;
 }
 
+final class QueueReleaseResponse {
+  QueueReleaseResponse({required this.released, required List<String> lost}) : lost = List<String>.unmodifiable(lost);
+
+  factory QueueReleaseResponse.fromJson(JsonMap json) => QueueReleaseResponse(
+        released: (json['released'] as num?)?.toInt() ?? 0,
+        lost: <String>[
+          for (final id in (json['lost'] as List<Object?>?) ?? const <Object?>[]) id.toString(),
+        ],
+      );
+
+  final int released;
+  final List<String> lost;
+}
+
 final class QueueAckBatchResponse {
   QueueAckBatchResponse({
     required this.acknowledged,

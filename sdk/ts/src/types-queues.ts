@@ -147,6 +147,11 @@ export interface QueueMutation {
   readonly expiresAt?: string | null;
 }
 
+export interface QueueReleaseResponse {
+  readonly released: number;
+  readonly lost: readonly string[];
+}
+
 export interface QueueAckBatchResponse {
   readonly acknowledged: number;
   readonly lost: readonly string[];

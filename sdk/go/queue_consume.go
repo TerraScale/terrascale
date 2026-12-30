@@ -21,6 +21,8 @@ const (
 	minConsumeRenewInterval = 500 * time.Millisecond
 )
 
+const consumeStopGrace = 2 * time.Second
+
 type QueueHandler func(ctx context.Context, delivery *QueueDelivery) error
 
 type ConsumeOptions struct {
@@ -343,6 +345,8 @@ func (lt *leaseTracker) run(baseCtx context.Context) {
 }
 
 type consumer struct {
+	leftMu       sync.Mutex
+	left         []AckMessage
 	q            *NativeQueue
 	handler      QueueHandler
 	batch        int
@@ -379,7 +383,7 @@ func (q *NativeQueue) Consume(ctx context.Context, handler QueueHandler, opts *C
 	fixed := false
 	if opts != nil {
 		if opts.Batch < 0 || opts.Batch > MaxQueueReceiveLimit {
-			return validationError("Batch must be between 1 and 100.")
+			return validationError("Batch must be between 1 and 250.")
 		}
 		if opts.Batch > 0 {
 			c.batch = opts.Batch
@@ -450,6 +454,9 @@ func (q *NativeQueue) Consume(ctx context.Context, handler QueueHandler, opts *C
 	close(c.jobs)
 	c.workerWG.Wait()
 	close(c.acks)
+	settle, done := context.WithTimeout(context.WithoutCancel(ctx), DefaultTimeout)
+	q.handBack(settle, c.left)
+	done()
 	c.ackWG.Wait()
 	return recvErr
 }
@@ -504,6 +511,15 @@ func (c *consumer) runReceiver(ctx context.Context, extra bool) error {
 	if extra {
 		wait, wake = 0, c.wakeExtra
 	}
+	call, end := context.WithCancel(context.WithoutCancel(ctx))
+	defer end()
+	defer context.AfterFunc(ctx, func() {
+		if extra || c.backlog.Load() {
+			time.AfterFunc(consumeStopGrace, end)
+		} else {
+			end()
+		}
+	})()
 	for {
 		if ctx.Err() != nil {
 			return nil
@@ -521,7 +537,7 @@ func (c *consumer) runReceiver(ctx context.Context, extra bool) error {
 			continue
 		}
 		gen := c.backlogGen.Load()
-		deliveries, err := c.q.Receive(ctx, &ReceiveOptions{Limit: &reqLimit, Wait: wait, Visibility: c.vis})
+		deliveries, err := c.q.Receive(call, &ReceiveOptions{Limit: &reqLimit, Wait: wait, Visibility: c.vis})
 		if err != nil {
 			if c.backlogGen.Load() == gen {
 				c.backlog.Store(false)
@@ -556,9 +572,8 @@ func (c *consumer) runReceiver(ctx context.Context, extra bool) error {
 		}
 		for i := range deliveries {
 			if ctx.Err() != nil {
-				if rem := len(deliveries) - i; rem > 0 {
-					c.releaseSlots(rem)
-				}
+				c.leave(deliveries[i:])
+				c.releaseSlots(len(deliveries) - i)
 				return nil
 			}
 			d := deliveries[i]
@@ -574,6 +589,7 @@ func (c *consumer) runReceiver(ctx context.Context, extra bool) error {
 				if c.tracker != nil {
 					c.tracker.untrack(entry)
 				}
+				c.leave(deliveries[i:])
 				if rem := len(deliveries) - i - 1; rem > 0 {
 					c.releaseSlots(rem)
 				}
@@ -588,8 +604,8 @@ func (c *consumer) runWorker(ctx context.Context) {
 	for item := range c.jobs {
 		if ctx.Err() != nil {
 			c.doneOne()
-			if c.tracker != nil {
-				c.tracker.untrack(item.lease)
+			if c.tracker == nil || !c.tracker.untrack(item.lease) {
+				c.leave([]QueueDelivery{item.delivery})
 			}
 			continue
 		}
@@ -665,77 +681,6 @@ func (c *consumer) process(ctx context.Context, item *queuedDelivery) {
 	if retryErr != nil {
 		c.report(retryErr)
 	}
-}
-
-func (c *consumer) runAcker(baseCtx context.Context) {
-	defer c.ackWG.Done()
-	sem := make(chan struct{}, maxConsumeAckInFlight)
-	settled := make(chan struct{}, 1)
-	var fwg sync.WaitGroup
-	flush := func(items []AckMessage) {
-		if len(items) == 0 {
-			return
-		}
-		cp := make([]AckMessage, len(items))
-		copy(cp, items)
-		sem <- struct{}{}
-		fwg.Add(1)
-		go func() {
-			defer func() {
-				<-sem
-				select {
-				case settled <- struct{}{}:
-				default:
-				}
-				fwg.Done()
-			}()
-			settle, done := context.WithTimeout(baseCtx, DefaultTimeout)
-			res, err := c.q.AckBatch(settle, cp)
-			done()
-			if err != nil {
-				c.report(err)
-			} else if res != nil && len(res.Lost) > 0 {
-				for _, id := range res.Lost {
-					c.report(NewSdkError(KindHTTP, CodeLeaseLost, "Lease lost for message "+id+".", 409, nil))
-				}
-			}
-		}()
-	}
-	batch := make([]AckMessage, 0, MaxQueueBatchMessages)
-	open := true
-	for open || len(batch) > 0 {
-		var in <-chan AckMessage
-		if open && len(batch) < MaxQueueBatchMessages {
-			in = c.acks
-		}
-		if in != nil {
-			select {
-			case next, ok := <-in:
-				if !ok {
-					open = false
-				} else {
-					batch = append(batch, next)
-				}
-				continue
-			default:
-			}
-		}
-		if len(batch) > 0 && (len(sem) == 0 || (len(batch) >= consumeAckBatch && len(sem) < cap(sem))) {
-			flush(batch)
-			batch = batch[:0]
-			continue
-		}
-		select {
-		case next, ok := <-in:
-			if !ok {
-				open = false
-			} else {
-				batch = append(batch, next)
-			}
-		case <-settled:
-		}
-	}
-	fwg.Wait()
 }
 
 func (c *consumer) invoke(ctx context.Context, delivery *QueueDelivery) (err error) {

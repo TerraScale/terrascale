@@ -87,3 +87,36 @@ func (q *NativeQueue) receive(ctx context.Context, acks []AckMessage, opts *Rece
 		return decode(data, status, hint)
 	})
 }
+
+type ReleaseResult struct {
+	Released int      `json:"released"`
+	Lost     []string `json:"lost"`
+}
+
+func checkLeases(messages []AckMessage) error {
+	if len(messages) == 0 || len(messages) > MaxQueueBatchMessages {
+		return validationError("One call takes 1 to " + strconv.Itoa(MaxQueueBatchMessages) + " messages.")
+	}
+	for i := range messages {
+		if messages[i].ID == "" || messages[i].Lease == "" {
+			return validationError("Message id and lease are required.")
+		}
+	}
+	return nil
+}
+
+func (q *NativeQueue) Release(ctx context.Context, messages []AckMessage) (*ReleaseResult, error) {
+	path, err := q.path("release")
+	if err != nil {
+		return nil, err
+	}
+	if err := checkLeases(messages); err != nil {
+		return nil, err
+	}
+	var out ReleaseResult
+	raw := appendQueueAckBatch(nil, messages)
+	if err := q.db.t.do(ctx, &call{method: http.MethodPost, path: path, rawJSON: raw}, &out); err != nil {
+		return nil, err
+	}
+	return &out, nil
+}

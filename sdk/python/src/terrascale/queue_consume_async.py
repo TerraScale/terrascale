@@ -2,10 +2,11 @@ from __future__ import annotations
 
 import asyncio
 import math
+import sys
 import time
 from collections import deque
-from collections.abc import Callable
-from typing import TYPE_CHECKING
+from collections.abc import Callable, Coroutine
+from typing import TYPE_CHECKING, Any
 
 from .errors import TerraScaleError
 from .queue_consume import (
@@ -42,6 +43,16 @@ from .queue_models import (
 
 if TYPE_CHECKING:
     from .queue import AsyncQueueHandle, AsyncQueueMessage
+
+
+_MAX_STARTS_PER_TURN = 100
+_STOP_GRACE_SECONDS = 2.0
+
+
+def _start(loop: asyncio.AbstractEventLoop, work: Coroutine[Any, Any, None]) -> asyncio.Task[None]:
+    if sys.version_info >= (3, 12):
+        return asyncio.Task(work, loop=loop, eager_start=True)
+    return loop.create_task(work)
 
 
 class _AsyncLeaseExtender:
@@ -222,12 +233,32 @@ async def _retry_async(
         counters.retried += 1
 
 
+async def _hand_back(queue: AsyncQueueHandle, messages: list[AsyncQueueMessage]) -> None:
+    slots = asyncio.Semaphore(16)
+
+    async def retry_one(message: AsyncQueueMessage) -> None:
+        async with slots:
+            try:
+                await queue.retry(message.id, message.lease, delay_ms=0)
+            except TerraScaleError:
+                pass
+
+    for start in range(0, len(messages), MAX_QUEUE_ACK_BATCH):
+        part = messages[start : start + MAX_QUEUE_ACK_BATCH]
+        try:
+            await queue.release(part)
+        except TerraScaleError as exc:
+            if exc.status in (404, 405):
+                await asyncio.gather(*(retry_one(message) for message in part))
+
+
 async def _receive_with_stop(
     queue: AsyncQueueHandle,
     room: int,
     wait_ms: int,
     visibility_seconds: int | None,
     stop_event: asyncio.Event | None,
+    linger: Callable[[], bool],
 ) -> list[AsyncQueueMessage] | None:
     if stop_event is None or wait_ms == 0:
         if stop_event is not None and stop_event.is_set():
@@ -239,6 +270,10 @@ async def _receive_with_stop(
     stop_task = asyncio.create_task(stop_event.wait())
     try:
         done, pending = await asyncio.wait({recv_task, stop_task}, return_when=asyncio.FIRST_COMPLETED)
+        if recv_task not in done and linger():
+            await asyncio.wait({recv_task}, timeout=_STOP_GRACE_SECONDS)
+            if recv_task.done():
+                return recv_task.result()
         for task in pending:
             task.cancel()
         if pending:
@@ -355,17 +390,32 @@ async def consume_queue_async(
             dispatch()
             wake_receivers()
 
+    dispatching = False
+    loop = asyncio.get_running_loop()
+
     def dispatch() -> None:
-        nonlocal held, in_handlers
-        while not cancelled and (stop_event is None or not stop_event.is_set()) and failure is None and in_handlers < concurrency and jobs:
-            msg, entry = jobs.popleft()
-            if entry is not None and entry.lost:
-                held -= 1
-                continue
-            in_handlers += 1
-            task = asyncio.create_task(handle_one(msg, entry))
-            running.add(task)
-            task.add_done_callback(running.discard)
+        nonlocal held, in_handlers, dispatching
+        if dispatching:
+            return
+        dispatching = True
+        started = 0
+        try:
+            while not cancelled and (stop_event is None or not stop_event.is_set()) and failure is None and in_handlers < concurrency and jobs:
+                if started >= _MAX_STARTS_PER_TURN:
+                    loop.call_soon(dispatch)
+                    return
+                msg, entry = jobs.popleft()
+                if entry is not None and entry.lost:
+                    held -= 1
+                    continue
+                in_handlers += 1
+                started += 1
+                task = _start(loop, handle_one(msg, entry))
+                if not task.done():
+                    running.add(task)
+                    task.add_done_callback(running.discard)
+        finally:
+            dispatching = False
 
     async def receiver_loop(extra: bool) -> None:
         nonlocal backlog, backoff, failure, recv_stopping, held, reserved
@@ -388,7 +438,7 @@ async def consume_queue_async(
                 await ev.wait()
                 continue
             try:
-                messages = await _receive_with_stop(queue, room, req_wait, visibility_seconds, stop_event)
+                messages = await _receive_with_stop(queue, room, req_wait, visibility_seconds, stop_event, lambda: backlog)
             except TerraScaleError as exc:
                 held -= room
                 reserved -= room
@@ -436,6 +486,8 @@ async def consume_queue_async(
                 jobs.append((msg, entry))
             dispatch()
             wake_receivers()
+        recv_stopping = True
+        wake_receivers()
 
     recv_tasks = [asyncio.create_task(receiver_loop(i > 0)) for i in range(_MAX_CONSUME_RECEIVERS)]
     try:
@@ -474,11 +526,7 @@ async def consume_queue_async(
             await acker.flush_remaining_quietly()
         else:
             await acker.flush_and_close()
-        for msg in unstarted:
-            try:
-                await queue.retry(msg.id, msg.lease, delay_ms=0)
-            except BaseException:
-                pass
+        await _hand_back(queue, unstarted)
     if failure is not None:
         raise failure
     return counters.snapshot()

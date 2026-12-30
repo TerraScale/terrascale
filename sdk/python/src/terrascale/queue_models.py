@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import json
 import re
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from typing import Any
@@ -76,10 +76,31 @@ def _format_deliver_at(value: str | datetime) -> str:
     raise _invalid("deliver_at must be a valid ISO-8601 timestamp.")
 
 
+def _compact_encoder() -> Callable[[Any], str]:
+    encoder = json.JSONEncoder(separators=(",", ":"), ensure_ascii=False, allow_nan=False)
+    make = getattr(json.encoder, "c_make_encoder", None)
+    if make is None:
+        return encoder.encode
+    try:
+        chunks = make(None, encoder.default, json.encoder.encode_basestring, None, ":", ",", False, False, False)
+        if "".join(chunks({"a": [1, None, "b"]}, 0)) != '{"a":[1,null,"b"]}':
+            return encoder.encode
+    except (TypeError, ValueError):
+        return encoder.encode
+
+    def encode(value: Any) -> str:
+        return "".join(chunks(value, 0)) if type(value) is dict else encoder.encode(value)
+
+    return encode
+
+
+_encode_compact = _compact_encoder()
+
+
 def encode_json_bytes(value: Any, label: str = "Queue message body") -> bytes:
     try:
-        return json.dumps(value, separators=(",", ":"), ensure_ascii=False, allow_nan=False).encode("utf-8")
-    except (TypeError, ValueError) as exc:
+        return _encode_compact(value).encode("utf-8")
+    except (TypeError, ValueError, RecursionError) as exc:
         raise _invalid(f"{label} must be JSON-serializable: {exc}", "invalid_document") from exc
 
 
@@ -144,6 +165,11 @@ def encode_send_payload_bytes(
             f"Queue message body is {len(body_bytes)} bytes; the limit is {MAX_QUEUE_BODY_BYTES}.",
             "payload_too_large",
         )
+    if (
+        deduplication_id is None and group is None and delay_ms is None and priority is None
+        and deliver_at is None and expires_in_ms is None and on_duplicate is None
+    ):
+        return b'{"body":' + body_bytes + b"}"
     extras = validate_send_options(
         delay_ms=delay_ms,
         deliver_at=deliver_at,
@@ -211,6 +237,8 @@ def extract_send_item(item: QueueSendItem | Mapping[str, Any]) -> bytes:
     if isinstance(item, Mapping):
         if "body" not in item:
             raise _invalid("Each queue batch message must include a 'body' field.")
+        if len(item) == 1:
+            return encode_send_payload_bytes(item["body"])
         return encode_send_payload_bytes(
             item["body"],
             delay_ms=_first_present(item, "delay_ms", "delayMs"),
@@ -553,6 +581,17 @@ class QueueMutation:
         if self.expires_at is not None:
             out["expiresAt"] = self.expires_at
         return out
+
+
+@dataclass(frozen=True, slots=True)
+class QueueReleaseResult:
+    released: int
+    lost: list[str]
+
+    @classmethod
+    def from_dict(cls, raw: Mapping[str, Any]) -> QueueReleaseResult:
+        lost = raw.get("lost")
+        return cls(released=int(raw.get("released", 0)), lost=[str(item) for item in lost] if isinstance(lost, list) else [])
 
 
 @dataclass(frozen=True, slots=True)

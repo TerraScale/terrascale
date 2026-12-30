@@ -153,6 +153,12 @@ data class QueueLeaseRef(
 )
 
 @Serializable
+data class QueueReleaseResponse(
+    val released: Int,
+    val lost: List<String> = emptyList(),
+)
+
+@Serializable
 data class QueueAckBatchResponse(
     val acknowledged: Int,
     val lost: List<String> = emptyList(),

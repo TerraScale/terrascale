@@ -73,6 +73,16 @@ String encodeQueueReceiveBody(
   return buffer.toString();
 }
 
+String jsonString(String text) {
+  for (var i = 0; i < text.length; i++) {
+    final code = text.codeUnitAt(i);
+    if (code < 0x20 || code > 0x7E || code == 0x22 || code == 0x5C) {
+      return jsonEncode(text);
+    }
+  }
+  return '"$text"';
+}
+
 void writeQueueLeases(StringBuffer buffer, List<QueueLeaseRef> messages) {
   buffer.write('[');
   for (var i = 0; i < messages.length; i++) {
@@ -83,9 +93,9 @@ void writeQueueLeases(StringBuffer buffer, List<QueueLeaseRef> messages) {
     requireQueueLease(message.id, message.lease);
     buffer
       ..write('{"id":')
-      ..write(jsonEncode(message.id))
+      ..write(jsonString(message.id))
       ..write(',"lease":')
-      ..write(jsonEncode(message.lease))
+      ..write(jsonString(message.lease))
       ..write('}');
   }
   buffer.write(']');
@@ -108,7 +118,7 @@ void writeQueueSendPayload(
   } catch (cause) {
     throw queueInvalid('Queue message body must be JSON-serializable.', code: 'invalid_document', cause: cause);
   }
-  final size = _utf8Length(encoded);
+  final size = encoded.length * 3 <= maxQueueBodyBytes ? encoded.length : _utf8Length(encoded);
   if (size > maxQueueBodyBytes) {
     throw TerraScaleError(
       kind: TerraScaleErrorKind.invalid,

@@ -577,6 +577,8 @@ namespace TerraScale;
 [JsonSerializable(typeof(QueueReceiveResponse))]
 [JsonSerializable(typeof(QueueMutation))]
 [JsonSerializable(typeof(QueueAckBatchResponse))]
+[JsonSerializable(typeof(QueueReleaseResponse))]
+[JsonSerializable(typeof(QueueReleaseRequest))]
 [JsonSerializable(typeof(QueueMessageInfo))]
 [JsonSerializable(typeof(QueueMessagesResponse))]
 [JsonSerializable(typeof(QueueReplayResponse))]

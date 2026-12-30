@@ -24,6 +24,7 @@ import { consumeQueue, type QueueConsumeOptions, type QueueConsumeSummary, type 
 import { fail, ok, type SdkResult } from './result.js';
 import type {
   QueueAckBatchResponse,
+  QueueReleaseResponse,
   QueueBatchMessage,
   QueueConfiguration,
   QueueDeletedResponse,
@@ -159,6 +160,7 @@ export class NativeQueueHandle<T = unknown> {
   readonly #receivePath: RequestPath;
   readonly #ackPath: RequestPath;
   readonly #ackBatchPath: RequestPath;
+  readonly #releasePath: RequestPath;
   readonly #retryPath: RequestPath;
   readonly #extendPath: RequestPath;
   readonly #autoBatch: boolean;
@@ -174,6 +176,7 @@ export class NativeQueueHandle<T = unknown> {
     this.#receivePath = withSuffix(base, '/receive');
     this.#ackPath = withSuffix(base, '/ack');
     this.#ackBatchPath = withSuffix(base, '/ack/batch');
+    this.#releasePath = withSuffix(base, '/release');
     this.#retryPath = withSuffix(base, '/retry');
     this.#extendPath = withSuffix(base, '/extend');
   }
@@ -333,15 +336,21 @@ export class NativeQueueHandle<T = unknown> {
   }
 
   ackBatch(messages: readonly QueueLeaseRef[], options?: RequestOptions): Promise<SdkResult<QueueAckBatchResponse>> {
-    const count = messages.length;
-    if (count === 0 || count > MAX_QUEUE_BATCH) {
-      return Promise.resolve(fail(invalid(`A queue ack batch holds 1 to ${MAX_QUEUE_BATCH} messages.`)));
+    return this.#settleMany<QueueAckBatchResponse>(this.#ackBatchPath, messages, options);
+  }
+
+  release(messages: readonly QueueLeaseRef[], options?: RequestOptions): Promise<SdkResult<QueueReleaseResponse>> {
+    return this.#settleMany<QueueReleaseResponse>(this.#releasePath, messages, options);
+  }
+
+  #settleMany<R>(path: RequestPath, messages: readonly QueueLeaseRef[], options?: RequestOptions): Promise<SdkResult<R>> {
+    if (messages.length === 0 || messages.length > MAX_QUEUE_BATCH) {
+      return Promise.resolve(fail(invalid(`One call takes 1 to ${MAX_QUEUE_BATCH} messages.`)));
     }
     const json = leaseRefsJson(messages);
-    if (json === null) {
-      return Promise.resolve(fail(invalid('A queue message id and lease are required.')));
-    }
-    return this.#transport.fastPostJson<QueueAckBatchResponse>(this.#ackBatchPath, `{"messages":${json}}`, false, options);
+    return json === null
+      ? Promise.resolve(fail(invalid('A queue message id and lease are required.')))
+      : this.#transport.fastPostJson<R>(path, `{"messages":${json}}`, false, options);
   }
 
   retry(message: QueueLeaseRef, options?: QueueRetryOptions): Promise<SdkResult<QueueMutation>> {

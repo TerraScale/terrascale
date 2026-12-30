@@ -261,9 +261,20 @@ class QueueHandle<T> internal constructor(
         )
     }
 
-    suspend fun ackBatch(messages: List<QueueLeaseRef>, options: RequestOptions? = null): QueueAckBatchResponse {
+    suspend fun ackBatch(messages: List<QueueLeaseRef>, options: RequestOptions? = null): QueueAckBatchResponse =
+        settleMany(ackBatchPath, messages, options, QueueAckBatchResponse.serializer())
+
+    suspend fun release(messages: List<QueueLeaseRef>, options: RequestOptions? = null): QueueReleaseResponse =
+        settleMany("$basePath/release", messages, options, QueueReleaseResponse.serializer())
+
+    private suspend fun <R> settleMany(
+        path: String,
+        messages: List<QueueLeaseRef>,
+        options: RequestOptions?,
+        deserializer: KSerializer<R>,
+    ): R {
         if (messages.isEmpty() || messages.size > MAX_QUEUE_BATCH) {
-            throw queueInvalid("ackBatch holds 1 to $MAX_QUEUE_BATCH messages.")
+            throw queueInvalid("One call takes 1 to $MAX_QUEUE_BATCH messages.")
         }
         val sb = StringBuilder(messages.size * 80 + 16)
         sb.append("{\"messages\":")
@@ -271,10 +282,10 @@ class QueueHandle<T> internal constructor(
         sb.append('}')
         return transport.sendJsonBytes(
             method = "POST",
-            path = ackBatchPath,
+            path = path,
             bodyBytes = sb.toString().toByteArray(StandardCharsets.UTF_8),
             options = options,
-            deserializer = QueueAckBatchResponse.serializer(),
+            deserializer = deserializer,
         )
     }
 

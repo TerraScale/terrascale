@@ -143,6 +143,41 @@ describe('native queue client', () => {
     }
   });
 
+  test('a stopped worker gives back what it did not start, one by one to an older server', async () => {
+    for (const older of [false, true]) {
+      const back: string[] = [];
+      const calls: string[] = [];
+      let handed = 0;
+      const stop = new AbortController();
+      const fetchFn: FetchLike = async (url, init) => {
+        const body = JSON.parse(String(init?.body ?? '{}')) as { id?: string; limit?: number; messages?: { id: string }[] };
+        const action = new URL(url).pathname.split('/queues/jobs/')[1]!;
+        calls.push(action);
+        if (action === 'receive') {
+          await new Promise((resolve) => setTimeout(resolve, 5));
+          return jsonResponse({ messages: Array.from({ length: body.limit ?? 1 }, () => delivery(`m${handed++}`, { n: 1 })) });
+        }
+        if (action === 'release' && older) {
+          return jsonResponse({ code: 'not_found', message: 'x' }, 404);
+        }
+        if (action === 'release' || action === 'retry') {
+          back.push(...(body.messages?.map(({ id }) => id) ?? [body.id!]));
+          return jsonResponse({ id: body.id, released: body.messages?.length, lost: [] });
+        }
+        return jsonResponse({ acknowledged: body.messages?.length ?? 1, lost: [], id: body.id });
+      };
+      const queue = createClient({ url: 'http://127.0.0.1:9', apiKey: 'k', fetch: fetchFn }).db('d').queue<{ n: number }>('jobs');
+      let handled = 0;
+      const outcome = await queue.consume(async () => {
+        if (++handled === 20) stop.abort();
+      }, { concurrency: 4, signal: stop.signal });
+      expect(outcome.ok).toBe(true);
+      expect(new Set(back).size).toBe(back.length);
+      expect(back.length + handled).toBe(handed);
+      expect(calls.includes('retry')).toBe(older);
+    }
+  });
+
   test('ackBatch posts id+lease refs and parses lost ids', async () => {
     let sentUrl = '';
     let sentBody = '';

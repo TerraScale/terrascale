@@ -52,6 +52,7 @@ public sealed partial class NativeQueueClient
 {
     private const int MaxConsumeConcurrency = 1000;
     private const int MaxAckInFlight = 10;
+    private static readonly TimeSpan StopGrace = TimeSpan.FromSeconds(2);
     private static readonly TimeSpan MinBackoff = TimeSpan.FromMilliseconds(250);
     private static readonly TimeSpan MaxBackoff = TimeSpan.FromSeconds(30);
     private static readonly TimeSpan MaxRetryDelay = TimeSpan.FromMinutes(5);
@@ -158,6 +159,7 @@ public sealed partial class NativeQueueClient
         using var window = new AdaptiveWindow(concurrency, receiveLimit, baseCap, ceiling, limit);
         using var sweeper = options.AutoExtend ? new LeaseSweeper(this, options) : null;
         var acker = new AckBatcher(this, options.MaxAckBatch, counters, options.OnError);
+        List<QueueLeaseRef> handback = [];
         using var receiveCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
 
         var channel = Channel.CreateBounded<(TItem Item, HeldLease? Held)>(new BoundedChannelOptions(Math.Max(1, ceiling))
@@ -193,12 +195,18 @@ public sealed partial class NativeQueueClient
             {
                 await sweeper.StopAsync().ConfigureAwait(false);
             }
-            await acker.DrainAsync().ConfigureAwait(false);
+            await Task.WhenAll(acker.DrainAsync(), HandBackAsync(handback)).ConfigureAwait(false);
         }
         return fatal is { } error ? error : counters.Snapshot();
 
         async Task RunReceiverAsync(bool extra, CancellationToken recvToken)
         {
+            using var call = new CancellationTokenSource();
+            using var ending = recvToken.Register(() =>
+            {
+                if (extra || window.HasBacklog) { call.CancelAfter(StopGrace); }
+                else { call.Cancel(); }
+            });
             var wait = extra ? TimeSpan.Zero : options.Wait;
             var backoff = MinBackoff;
             while (!recvToken.IsCancellationRequested && Interlocked.Read(ref counters.Received) < limit)
@@ -234,7 +242,7 @@ public sealed partial class NativeQueueClient
                 ReceiveListOutcome<TItem> outcome;
                 try
                 {
-                    outcome = await receiveBatch(reqLimit, wait, options.Visibility, recvToken).ConfigureAwait(false);
+                    outcome = await receiveBatch(reqLimit, wait, options.Visibility, call.Token).ConfigureAwait(false);
                 }
                 catch (OperationCanceledException)
                 {
@@ -290,6 +298,7 @@ public sealed partial class NativeQueueClient
                     if (recvToken.IsCancellationRequested)
                     {
                         window.ReleaseUnused(receivedCount - i);
+                        LeaveFrom(messages, i);
                         return;
                     }
                     var item = messages[i];
@@ -305,6 +314,7 @@ public sealed partial class NativeQueueClient
                         if (i + 1 < receivedCount)
                         {
                             window.ReleaseUnused(receivedCount - i - 1);
+                            LeaveFrom(messages, i + 1);
                         }
                         await receiveCts.CancelAsync().ConfigureAwait(false);
                         return;
@@ -313,9 +323,20 @@ public sealed partial class NativeQueueClient
             }
         }
 
+        void LeaveFrom(IReadOnlyList<TItem> messages, int from)
+        {
+            lock (handback)
+            {
+                for (var i = from; i < messages.Count; i++)
+                {
+                    var (id, lease, _) = leaseOf(messages[i]);
+                    handback.Add(new QueueLeaseRef(id, lease));
+                }
+            }
+        }
+
         async Task RunWorkerAsync(ChannelReader<(TItem Item, HeldLease? Held)> reader)
         {
-            List<(string Id, string Lease)>? handback = null;
             while (await reader.WaitToReadAsync(CancellationToken.None).ConfigureAwait(false))
             {
                 while (reader.TryRead(out var entry))
@@ -327,12 +348,8 @@ public sealed partial class NativeQueueClient
                             sweeper?.Release(skipped);
                         }
                         window.DoneOne();
-                        if (cancellationToken.IsCancellationRequested)
-                        {
-                            var (sid, slease, _) = leaseOf(entry.Item);
-                            handback ??= [];
-                            handback.Add((sid, slease));
-                        }
+                        var (sid, slease, _) = leaseOf(entry.Item);
+                        lock (handback) { handback.Add(new QueueLeaseRef(sid, slease)); }
                         continue;
                     }
                     if (entry.Held is { } check && Volatile.Read(ref check.Lost) != 0)
@@ -389,19 +406,6 @@ public sealed partial class NativeQueueClient
                             sweeper?.Release(done);
                         }
                         window.DoneOne();
-                    }
-                }
-            }
-            if (handback is not null)
-            {
-                for (var i = 0; i < handback.Count; i++)
-                {
-                    try
-                    {
-                        _ = await RetryAsync(handback[i].Id, handback[i].Lease, TimeSpan.Zero, null, CancellationToken.None).ConfigureAwait(false);
-                    }
-                    catch
-                    {
                     }
                 }
             }

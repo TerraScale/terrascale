@@ -217,6 +217,12 @@ struct QueueAckBatchBody {
 }
 
 @derive(std.Json, Eq, Show)
+pub struct QueueReleaseResult {
+    pub released: u64 = 0
+    pub lost: Vec<str> = []
+}
+
+@derive(std.Json, Eq, Show)
 pub struct QueueAckBatchResult {
     pub acknowledged: u64 = 0
     pub lost: Vec<str> = []
@@ -599,6 +605,20 @@ pub fn Queue.ack_batch<T>(q: Queue<T>, messages: Vec<QueueLeaseRef>) -> QueueAck
     fetch<QueueAckBatchResult>(Call {
         method: .Post
         path: q.action_path("ack/batch")?
+        scope: q.database.scope()
+        body: .Some(std.json.encode(QueueAckBatchBody { messages: messages.clone() }))
+    })?
+}
+
+pub fn Queue.release<T>(q: Queue<T>, messages: Vec<QueueLeaseRef>) -> QueueReleaseResult needs { Api } fails { Error } {
+    let count = messages.len()
+    if count == 0 || count > MAX_QUEUE_ACK_BATCH {
+        fail invalid("validation_error", "A release holds 1 to $MAX_QUEUE_ACK_BATCH messages.")
+    }
+    checked_leases(messages)?
+    fetch<QueueReleaseResult>(Call {
+        method: .Post
+        path: q.action_path("release")?
         scope: q.database.scope()
         body: .Some(std.json.encode(QueueAckBatchBody { messages: messages.clone() }))
     })?

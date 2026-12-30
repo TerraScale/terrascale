@@ -68,16 +68,52 @@ private func releaseMessages<T: Codable & Sendable>(
     queue: QueueHandle<T>,
     messages: [QueueMessage<T>]
 ) async {
-    guard !messages.isEmpty else { return }
-    let workers = min(4, messages.count)
+    let refs = messages.map(\.ref)
+    let parts = stride(from: 0, to: refs.count, by: terraScaleMaxQueueBatch).map {
+        Array(refs[$0..<min($0 + terraScaleMaxQueueBatch, refs.count)])
+    }
+    let work = Task {
+        await inParallel(parts, width: 4) { part in
+            do {
+                _ = try await queue.release(part)
+            } catch let error as TerraScaleError where error.status == 404 || error.status == 405 {
+                await inParallel(part, width: 16) { ref in
+                    _ = try? await queue.retry(ref, options: QueueRetryOptions(delayMs: 0))
+                }
+            } catch {
+            }
+        }
+    }
+    await work.value
+}
+
+private func receiveUntilStopped<T: Codable & Sendable>(
+    _ queue: QueueHandle<T>,
+    _ options: QueueReceiveOptions,
+    linger: @escaping @Sendable () -> Bool
+) async throws -> [QueueMessage<T>] {
+    let call = Task { try await queue.receive(options: options) }
+    return try await withTaskCancellationHandler {
+        try await call.value
+    } onCancel: {
+        guard linger() else {
+            call.cancel()
+            return
+        }
+        Task {
+            try? await Task.sleep(nanoseconds: queueConsumeStopGraceNanos)
+            call.cancel()
+        }
+    }
+}
+
+private func inParallel<E: Sendable>(_ items: [E], width: Int, _ run: @escaping @Sendable (E) async -> Void) async {
+    let workers = min(width, items.count)
     await withTaskGroup(of: Void.self) { group in
         for start in 0..<workers {
             group.addTask {
-                var i = start
-                while i < messages.count {
-                    let msg = messages[i]
-                    _ = try? await queue.retry(id: msg.id, lease: msg.lease, options: QueueRetryOptions(delayMs: 0))
-                    i += workers
+                for index in stride(from: start, to: items.count, by: workers) {
+                    await run(items[index])
                 }
             }
         }
@@ -129,8 +165,8 @@ func consumeQueue<T: Codable & Sendable>(
                 let message = item.message
                 let activeLease = item.lease
                 if let activeLease, activeLease.isLost {
-                    await leaseExtender?.unregister(activeLease)
-                    await coordinator.finishWork()
+                    leaseExtender?.unregister(activeLease)
+                    coordinator.finishWork()
                     continue
                 }
                 let startNs = DispatchTime.now().uptimeNanoseconds
@@ -142,14 +178,13 @@ func consumeQueue<T: Codable & Sendable>(
                     thrown = error
                 }
                 let elapsedNs = Int64(DispatchTime.now().uptimeNanoseconds &- startNs)
-                await coordinator.observeHandler(nanos: elapsedNs)
                 if let activeLease {
-                    await leaseExtender?.unregister(activeLease)
+                    leaseExtender?.unregister(activeLease)
                 }
 
                 if activeLease?.isLost != true {
                     if let thrown {
-                        await coordinator.incrementFailed()
+                        coordinator.incrementFailed()
                         options.onHandlerError?(thrown, message.id)
                         let delayMs = queueConsumeRetryDelayFor(options: options, attempt: message.attempt, error: thrown)
                         do {
@@ -161,11 +196,11 @@ func consumeQueue<T: Codable & Sendable>(
                                     error: queueConsumeTruncateErrorText(thrown)
                                 )
                             )
-                            await coordinator.incrementRetried()
+                            coordinator.incrementRetried()
                         } catch let error as TerraScaleError {
                             if error.code == terraScaleQueueCodeLeaseLost {
                                 if activeLease == nil || activeLease!.markLost() {
-                                    await coordinator.incrementLeaseLost(1)
+                                    coordinator.incrementLeaseLost(1)
                                 }
                             } else {
                                 options.onError?(error)
@@ -179,11 +214,11 @@ func consumeQueue<T: Codable & Sendable>(
                                 lease: message.lease,
                                 options: QueueRetryOptions(delayMs: delayMs > 0 ? delayMs : nil)
                             )
-                            await coordinator.incrementRetried()
+                            coordinator.incrementRetried()
                         } catch let error as TerraScaleError {
                             if error.code == terraScaleQueueCodeLeaseLost {
                                 if activeLease == nil || activeLease!.markLost() {
-                                    await coordinator.incrementLeaseLost(1)
+                                    coordinator.incrementLeaseLost(1)
                                 }
                             } else {
                                 options.onError?(error)
@@ -191,10 +226,10 @@ func consumeQueue<T: Codable & Sendable>(
                         } catch {
                         }
                     } else {
-                        await ackBatcher.enqueue(message.ref)
+                        ackBatcher.enqueue(message.ref)
                     }
                 }
-                await coordinator.finishWork()
+                coordinator.finishWork(nanos: elapsedNs)
             }
         }
     }
@@ -207,7 +242,7 @@ func consumeQueue<T: Codable & Sendable>(
                 group.addTask {
                     var failures = 0
                     while !Task.isCancelled {
-                        let slot = await coordinator.reserveSlots(extra: extra)
+                        let slot = coordinator.reserveSlots(extra: extra)
                         if slot.shouldExit {
                             return
                         }
@@ -217,28 +252,30 @@ func consumeQueue<T: Codable & Sendable>(
                         }
                         let messages: [QueueMessage<T>]
                         do {
-                            messages = try await queue.receive(
-                                options: QueueReceiveOptions(
+                            messages = try await receiveUntilStopped(
+                                queue,
+                                QueueReceiveOptions(
                                     limit: slot.limit,
                                     waitMs: recvWait,
                                     visibilitySeconds: options.visibilitySeconds
-                                )
+                                ),
+                                linger: { extra || coordinator.hasBacklog }
                             )
                         } catch is CancellationError {
-                            await coordinator.releaseRequested(slot.limit)
-                            await coordinator.requestCancel()
+                            coordinator.releaseRequested(slot.limit)
+                            coordinator.requestCancel()
                             return
                         } catch let error as TerraScaleError {
                             if error.kind == .aborted || Task.isCancelled {
-                                await coordinator.releaseRequested(slot.limit)
-                                await coordinator.requestCancel()
+                                coordinator.releaseRequested(slot.limit)
+                                coordinator.requestCancel()
                                 return
                             }
                             if !isTransientReceiveError(error) {
-                                await coordinator.onFatalError(error, requestedCount: slot.limit)
+                                coordinator.onFatalError(error, requestedCount: slot.limit)
                                 return
                             }
-                            await coordinator.releaseRequested(slot.limit)
+                            coordinator.releaseRequested(slot.limit)
                             options.onError?(error)
                             failures += 1
                             let backoff = min(queueConsumeMaxBackoffMs, queueConsumeMinBackoffMs << min(failures, 6))
@@ -246,23 +283,19 @@ func consumeQueue<T: Codable & Sendable>(
                             do {
                                 try await Task.sleep(nanoseconds: UInt64(wait) * 1_000_000)
                             } catch {
-                                await coordinator.requestCancel()
+                                coordinator.requestCancel()
                                 return
                             }
                             continue
                         } catch {
-                            await coordinator.releaseRequested(slot.limit)
-                            await coordinator.requestCancel()
+                            coordinator.releaseRequested(slot.limit)
+                            coordinator.requestCancel()
                             return
                         }
                         failures = 0
-                        var items: [QueuedConsumeItem<T>] = []
-                        items.reserveCapacity(messages.count)
-                        for msg in messages {
-                            let active = await leaseExtender?.register(id: msg.id, lease: msg.lease, expiresAt: msg.expiresAt)
-                            items.append(QueuedConsumeItem(message: msg, lease: active))
-                        }
-                        let toRelease = await coordinator.onReceiveSuccess(
+                        let items = leaseExtender?.register(messages)
+                            ?? messages.map { QueuedConsumeItem(message: $0, lease: nil) }
+                        let toRelease = coordinator.onReceiveSuccess(
                             requestedCount: slot.limit,
                             items: items,
                             full: messages.count == slot.limit
@@ -270,46 +303,46 @@ func consumeQueue<T: Codable & Sendable>(
                         if !toRelease.isEmpty {
                             for item in toRelease {
                                 if let lease = item.lease {
-                                    await leaseExtender?.unregister(lease)
+                                    leaseExtender?.unregister(lease)
                                 }
                             }
                             await releaseMessages(queue: queue, messages: toRelease.map { $0.message })
                             return
                         }
                     }
-                    await coordinator.requestCancel()
+                    coordinator.requestCancel()
                 }
             }
         }
     } onCancel: {
         Task {
-            await coordinator.requestCancel()
+            coordinator.requestCancel()
         }
     }
 
     if Task.isCancelled {
-        let leftover = await coordinator.markCancelled()
+        let leftover = coordinator.markCancelled()
         if !leftover.isEmpty {
             for item in leftover {
                 if let lease = item.lease {
-                    await leaseExtender?.unregister(lease)
+                    leaseExtender?.unregister(lease)
                 }
             }
             await releaseMessages(queue: queue, messages: leftover.map { $0.message })
         }
     } else {
-        await coordinator.finishFetching()
+        coordinator.finishFetching()
     }
 
     for wt in workerTasks {
         await wt.value
     }
-    await leaseExtender?.stop()
+    leaseExtender?.stop()
     extenderTask?.cancel()
     await extenderTask?.value
     await ackBatcher.flushAndClose()
 
-    let (summary, fatalError) = await coordinator.summary()
+    let (summary, fatalError) = coordinator.summary()
     if let fatalError {
         throw fatalError
     }

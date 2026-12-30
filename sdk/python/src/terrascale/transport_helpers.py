@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import asyncio
 import json
 import random
 import re
@@ -11,6 +12,7 @@ from urllib.parse import urlparse
 import httpx
 
 from .cache import DEFAULT_BOOKMARK_TTL_SECONDS
+from .direct_http import AsyncConnections, SyncConnections, encode_request, open_connections
 from .errors import MAX_RETRY_AFTER_SECONDS, TerraScaleError
 from .paths import trim_trailing_slashes
 
@@ -106,31 +108,75 @@ class PreparedCall:
 
 
 class DirectRequests:
-    __slots__ = ("_client", "_defaults", "_timeout_extension")
+    __slots__ = ("_client", "_defaults", "_timeout_extension", "_connections", "_asynchronous")
 
     def __init__(self, client: httpx.Client | httpx.AsyncClient) -> None:
         self._client = client
         self._defaults = client.headers.multi_items()
         self._timeout_extension: tuple[float | None, dict[str, Any]] = (None, {"timeout": httpx.Timeout(None).as_dict()})
+        self._connections: dict[bytes, AsyncConnections | SyncConnections | None] = {}
+        self._asynchronous = isinstance(client, httpx.AsyncClient)
 
-    def request(self, method: str, url: httpx.URL, *, follow_redirects: Any, **parts: Any) -> Any:
-        return self._client.send(self.build(method, url, **parts), follow_redirects=follow_redirects)
+    def request(
+        self,
+        method: str,
+        url: httpx.URL,
+        *,
+        headers: Mapping[str, str],
+        content: bytes | None,
+        timeout: float | None,
+        follow_redirects: Any,
+    ) -> Any:
+        if not self._is_special(headers):
+            connections = self._connections_for(url)
+            if connections is not None:
+                return connections.request(method, encode_request(method, url.raw_path, self._items(method, url, headers, content), content), timeout)
+        request = self.build(method, url, headers=headers, content=content, timeout=timeout)
+        return self._client.send(request, follow_redirects=follow_redirects)
 
     def build(self, method: str, url: httpx.URL, *, headers: Mapping[str, str], content: bytes | None, timeout: float | None) -> httpx.Request:
-        if self._client.cookies or not _MANAGED_HEADERS.isdisjoint(headers):
+        if self._is_special(headers):
             return self._client.build_request(method, url, headers=headers, content=content, timeout=timeout)
+        known, extensions = self._timeout_extension
+        if timeout != known:
+            extensions = {"timeout": httpx.Timeout(timeout).as_dict()}
+            self._timeout_extension = (timeout, extensions)
+        items = self._items(method, url, headers, content)
+        request = httpx.Request(method, url, headers=items, stream=httpx.ByteStream(content or b""), extensions=extensions)
+        request.read()
+        return request
+
+    def _is_special(self, headers: Mapping[str, str]) -> bool:
+        return bool(self._client.cookies) or not _MANAGED_HEADERS.isdisjoint(headers)
+
+    def _items(self, method: str, url: httpx.URL, headers: Mapping[str, str], content: bytes | None) -> list[tuple[str, str]]:
         items = [pair for pair in self._defaults if pair[0] not in headers]
         items.extend(headers.items())
         items.append(("host", url.netloc.decode("ascii")))
         if content or method in _BODY_METHODS:
             items.append(("content-length", str(len(content) if content else 0)))
-        known, extensions = self._timeout_extension
-        if timeout != known:
-            extensions = {"timeout": httpx.Timeout(timeout).as_dict()}
-            self._timeout_extension = (timeout, extensions)
-        request = httpx.Request(method, url, headers=items, stream=httpx.ByteStream(content or b""), extensions=extensions)
-        request.read()
-        return request
+        return items
+
+    def _connections_for(self, url: httpx.URL) -> AsyncConnections | SyncConnections | None:
+        if self._asynchronous and not _in_asyncio():
+            return None
+        key = url.raw_scheme + url.netloc
+        if key not in self._connections:
+            self._connections[key] = open_connections(self._client, url)
+        return self._connections[key]
+
+    def close(self) -> None:
+        for connections in self._connections.values():
+            if connections is not None:
+                connections.close()
+
+
+def _in_asyncio() -> bool:
+    try:
+        asyncio.get_running_loop()
+    except RuntimeError:
+        return False
+    return True
 
 
 def validate_base_url(base_url: str) -> str:
@@ -181,6 +227,20 @@ def read_headers(response: httpx.Response) -> dict[str, str]:
     for name, value in response.headers.multi_items():
         out[name] = f"{out[name]}, {value}" if name in out else value
     return out
+
+
+def classify_transport_exception(exc: httpx.HTTPError, timeout: float | None) -> tuple[TerraScaleError, bool]:
+    if isinstance(exc, httpx.ConnectTimeout):
+        err = TerraScaleError("timeout", "timeout", f"Connection timed out after {timeout or 0}s.")
+        return err, True
+    if isinstance(exc, httpx.TimeoutException):
+        err = TerraScaleError("timeout", "timeout", f"Request timed out after {timeout or 0}s.")
+        return err, False
+    if isinstance(exc, httpx.ConnectError):
+        err = TerraScaleError("network", "network_error", f"Network connection failed: {exc}")
+        return err, True
+    err = TerraScaleError("network", "network_error", f"Network request failed: {exc}")
+    return err, False
 
 
 def retry_delay_seconds(error: TerraScaleError, attempt: int) -> float | None:

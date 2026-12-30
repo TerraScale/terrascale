@@ -1,5 +1,4 @@
 import 'dart:convert';
-import 'dart:typed_data';
 
 import 'models.dart';
 import 'path.dart';
@@ -199,7 +198,7 @@ final class QueueHandle<T> {
       priority: options?.priority,
       expiresInMs: options?.expiresInMs,
     );
-    final payloadBytes = Uint8List.fromList(utf8.encode(buffer.toString()));
+    final payloadBytes = utf8.encode(buffer.toString());
     final idempotent = options?.deduplicationId != null && !options!.replaceDuplicate;
     final reqOpts = options?.request;
     if (_useAutoBatch && !_hasCustomRequestOptions(reqOpts) && payloadBytes.length <= maxAutoBatchBytes) {
@@ -342,9 +341,7 @@ final class QueueHandle<T> {
     Future<void>? cancelSignal,
   }) async {
     requireQueueLease(id, lease);
-    final payloadBytes = Uint8List.fromList(
-      utf8.encode('{"id":${jsonEncode(id)},"lease":${jsonEncode(lease)}}'),
-    );
+    final payloadBytes = utf8.encode('{"id":${jsonString(id)},"lease":${jsonString(lease)}}');
     if (_useAutoBatch && !_hasCustomRequestOptions(options) && payloadBytes.length <= maxAutoBatchBytes) {
       final credential = await _transport.resolveBatchCredential();
       return _transport.queueBatchers.enqueueAck(
@@ -369,24 +366,28 @@ final class QueueHandle<T> {
     return QueueMutation.fromJson(json);
   }
 
-  Future<QueueAckBatchResponse> ackBatch(
-    List<QueueLeaseRef> messages, {
-    RequestOptions? options,
-  }) async {
+  Future<QueueAckBatchResponse> ackBatch(List<QueueLeaseRef> messages, {RequestOptions? options}) async {
+    return QueueAckBatchResponse.fromJson(await _settleMany(_ackBatchPath, _ackBatchUri, messages, options));
+  }
+
+  Future<QueueReleaseResponse> release(List<QueueLeaseRef> messages, {RequestOptions? options}) async {
+    return QueueReleaseResponse.fromJson(await _settleMany('$_basePath/release', null, messages, options));
+  }
+
+  Future<JsonMap> _settleMany(String path, Uri? uri, List<QueueLeaseRef> messages, RequestOptions? options) {
     if (messages.isEmpty || messages.length > maxQueueBatch) {
-      throw queueInvalid('ackBatch holds 1 to $maxQueueBatch messages.');
+      throw queueInvalid('One call takes 1 to $maxQueueBatch messages.');
     }
     final buffer = StringBuffer('{"messages":');
     writeQueueLeases(buffer, messages);
     buffer.write('}');
-    final json = await _transport.requestJsonObjectBytes(
+    return _transport.requestJsonObjectBytes(
       method: 'POST',
-      path: _ackBatchPath,
-      prebuiltUri: _ackBatchUri,
+      path: path,
+      prebuiltUri: uri,
       bodyBytes: utf8.encode(buffer.toString()),
       options: options,
     );
-    return QueueAckBatchResponse.fromJson(json);
   }
 
   Future<QueueMutation> retryRef(

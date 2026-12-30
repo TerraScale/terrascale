@@ -243,6 +243,13 @@ pub struct AckBatchResult {
     pub lost: Vec<String>,
 }
 
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct ReleaseResult {
+    pub released: u64,
+    pub lost: Vec<String>,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ReplayRequest {
     Id(String),
@@ -579,11 +586,17 @@ impl Queue {
     }
 
     pub async fn ack_batch(&self, messages: &[AckMessage], options: Option<&RequestOptions>) -> SdkResult<AckBatchResult> {
-        let path = self.path("ack/batch")?;
+        self.settle_many("ack/batch", messages, options).await
+    }
+
+    pub async fn release(&self, messages: &[AckMessage], options: Option<&RequestOptions>) -> SdkResult<ReleaseResult> {
+        self.settle_many("release", messages, options).await
+    }
+
+    async fn settle_many<R: DeserializeOwned>(&self, action: &str, messages: &[AckMessage], options: Option<&RequestOptions>) -> SdkResult<R> {
+        let path = self.path(action)?;
         if messages.is_empty() || messages.len() > MAX_QUEUE_BATCH_MESSAGES {
-            return Err(SdkError::validation_error(format!(
-                "An ack batch must contain 1 to {MAX_QUEUE_BATCH_MESSAGES} messages."
-            )));
+            return Err(SdkError::validation_error(format!("One call takes 1 to {MAX_QUEUE_BATCH_MESSAGES} messages.")));
         }
         let mut encoded = Vec::with_capacity(messages.len().saturating_mul(84).saturating_add(16));
         encoded.extend_from_slice(br#"{"messages":["#);

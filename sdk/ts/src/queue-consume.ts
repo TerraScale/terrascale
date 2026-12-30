@@ -33,6 +33,7 @@ export interface QueueConsumeSummary {
 const DEFAULT_WAIT_MS = 20_000;
 const MIN_BACKOFF_MS = 250;
 const MAX_BACKOFF_MS = 30_000;
+const STOP_GRACE_MS = 2_000;
 const MAX_RETRY_DELAY_MS = 300_000;
 const MAX_CONSUME_RECEIVERS = 12;
 const MAX_CONSUME_AHEAD = 4_000;
@@ -371,26 +372,45 @@ export async function consumeQueue<T>(
   };
 
   const releaseMessages = async (messages: readonly QueueMessage<T>[]): Promise<void> => {
-    if (messages.length === 0) {
-      return;
-    }
     let next = 0;
-    const width = Math.min(8, messages.length);
-    const tasks: Promise<void>[] = [];
-    for (let i = 0; i < width; i++) {
-      tasks.push(
-        (async () => {
-          while (next < messages.length) {
-            const msg = messages[next++]!;
-            await msg.retry({ delayMs: 0 }).catch(() => undefined);
-          }
-        })(),
-      );
+    const each = (width: number, step: () => Promise<void>): Promise<unknown> =>
+      Promise.all(Array.from({ length: width }, async () => {
+        while (next < messages.length) {
+          await step();
+        }
+      }));
+    let single = false;
+    await each(4, async () => {
+      const from = next;
+      const refs = messages.slice(from, (next += MAX_QUEUE_BATCH)).map(({ id, lease }) => ({ id, lease }));
+      const freed = await queue.release(refs);
+      if (!freed.ok && (freed.error.status === 404 || freed.error.status === 405)) {
+        single = true;
+      }
+    });
+    if (single) {
+      next = 0;
+      await each(16, async () => {
+        await messages[next++]!.retry({ delayMs: 0 });
+      });
     }
-    await Promise.all(tasks);
   };
 
   const receiveOptsVis = options.visibilitySeconds;
+  const mainReceive = new AbortController();
+  const extraReceive = new AbortController();
+  const endReceives = (): void => {
+    if (!backlog) {
+      mainReceive.abort();
+    }
+    const timer = setTimeout(() => {
+      mainReceive.abort();
+      extraReceive.abort();
+    }, STOP_GRACE_MS);
+    stopTimer = timer;
+  };
+  let stopTimer: ReturnType<typeof setTimeout> | undefined;
+  signal?.addEventListener('abort', endReceives, { once: true });
   const runOneReceive = (room: number, extra: boolean): Promise<void> => {
     if (extra) {
       extraInFlight++;
@@ -403,7 +423,7 @@ export async function consumeQueue<T>(
       limit: room,
       waitMs: extra ? 0 : waitMs,
       ...(receiveOptsVis === undefined ? {} : { visibilitySeconds: receiveOptsVis }),
-      ...(signal === undefined ? {} : { signal }),
+      signal: extra ? extraReceive.signal : mainReceive.signal,
     }).then(
       (received) => {
         if (extra) {
@@ -562,6 +582,8 @@ export async function consumeQueue<T>(
     }
     await Promise.all([acker.drain(), releaseMessages(released)]);
   } finally {
+    signal?.removeEventListener('abort', endReceives);
+    clearTimeout(stopTimer);
     tracker?.stop();
   }
   return failure === null ? ok({ ...counters }) : fail(failure);
