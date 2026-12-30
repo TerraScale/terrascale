@@ -188,11 +188,11 @@ export async function apiSurfacePhase(ctx: Context, step: Step): Promise<void> {
     const [shell, health] = await Promise.all([http.get("/app", { redirect: "manual" }), http.get("/health")]);
     equal(shell.headers.get("x-ts-assets"), version, "console responses carry the same asset set as the page");
     equal(health.headers.get("x-ts-assets"), null, "API answers do not carry the asset set");
-    const sheet = /href="\/(components-dialog\.[a-z0-9]{10}\.css)"/.exec(login.text)?.[1];
+    const sheet = /href="\/(core-bundle\.[a-z0-9]{10}\.css)"/.exec(login.text)?.[1];
     ok(sheet !== undefined, "the login page links a fingerprinted stylesheet");
     const [current, other, missing] = await Promise.all([
       http.get(`/${sheet ?? ""}`),
-      http.get("/components-dialog.zzzzzzzzzz.css"),
+      http.get("/core-bundle.zzzzzzzzzz.css"),
       http.get("/assets/missing-file.zzzzzzzzzz.js"),
     ]);
     expectStatus(current, 200, "GET the current stylesheet");

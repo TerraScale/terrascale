@@ -1,5 +1,6 @@
 using TerraScale.Hosting;
 using TerraScale.Server.Features.Replication;
+using TerraScale.Ui.Runtime;
 
 namespace TerraScale.Server.Features.Hosting.Observe.Errors;
 
@@ -19,21 +20,21 @@ internal sealed class AppErrorCluster(
     public void Dispose() => _fanOut.Dispose();
 
     public ValueTask<AppErrorIssueListOutcome> ListIssuesAsync(
-        AppKey key, AppErrorListQuery query, CancellationToken cancellationToken)
+        AppKey key, AppErrorListQuery query, bool askPeers, CancellationToken cancellationToken)
     {
         var resolved = ErrorTrendWindow.Resolve(query.Range, timeProvider.GetUtcNow());
         return resolved is ErrorTrendWindow window
-            ? ListIssuesInWindowAsync(key, window, query, cancellationToken)
+            ? ListIssuesInWindowAsync(key, window, query, askPeers, cancellationToken)
             : ValueTask.FromResult<AppErrorIssueListOutcome>(resolved is AppErrorInvalidRequest invalid
                 ? invalid
                 : new AppErrorInvalidRequest("invalid_range", "Invalid time range."));
     }
 
     private async ValueTask<AppErrorIssueListOutcome> ListIssuesInWindowAsync(
-        AppKey key, ErrorTrendWindow window, AppErrorListQuery query, CancellationToken cancellationToken)
+        AppKey key, ErrorTrendWindow window, AppErrorListQuery query, bool askPeers, CancellationToken cancellationToken)
     {
         var replicated = await issueStore.ListByAppAsync(key, cancellationToken).ConfigureAwait(false);
-        var (partials, coverage, failure) = await FanOutSummaryAsync(key, window, query.TenantId, cancellationToken).ConfigureAwait(false);
+        var (partials, coverage, failure) = await FanOutSummaryAsync(key, window, query.TenantId, askPeers, cancellationToken).ConfigureAwait(false);
         if (failure is { } err)
         {
             return err;
@@ -228,12 +229,12 @@ internal sealed class AppErrorCluster(
     }
 
     private async ValueTask<(List<AppErrorPartialResponse> Partials, AppErrorCoverage Coverage, AppErrorStorageFailure? Failure)> FanOutSummaryAsync(
-        AppKey key, ErrorTrendWindow window, string? tenantId, CancellationToken cancellationToken)
+        AppKey key, ErrorTrendWindow window, string? tenantId, bool askPeers, CancellationToken cancellationToken)
     {
         var listed = discovery.GetPeers();
         var started = timeProvider.GetTimestamp();
-        var immediate = listed.Count > 0 && _fanOut.Wait(0, CancellationToken.None);
-        var fanOut = immediate || (listed.Count > 0 && await _fanOut.WaitAsync(AppErrorConfig.PeerTimeout, cancellationToken).ConfigureAwait(false));
+        var immediate = askPeers && listed.Count > 0 && _fanOut.Wait(0, CancellationToken.None);
+        var fanOut = immediate || (askPeers && listed.Count > 0 && await _fanOut.WaitAsync(AppErrorConfig.PeerTimeout, cancellationToken).ConfigureAwait(false));
         var budget = immediate
             ? AppErrorConfig.PeerTimeout
             : AppErrorConfig.PeerTimeout - timeProvider.GetElapsedTime(started);
@@ -252,7 +253,7 @@ internal sealed class AppErrorCluster(
                     ? FetchSummaryShareAsync(peer, key, window, budget, tenantId, cancellationToken)
                     : Task.FromResult(new PeerSummaryShare(
                         peer.Node, peer.Region, null,
-                        new AppErrorMissingNode(peer.Node, peer.Region, DateTimeOffset.FromUnixTimeSeconds(window.StartEpoch), "read fan-out limit reached"))));
+                        new AppErrorMissingNode(peer.Node, peer.Region, DateTimeOffset.FromUnixTimeSeconds(window.StartEpoch), askPeers ? "read fan-out limit reached" : FirstPaint.PendingReason))));
             }
 
             localOutcome = await localStore.ReadLocalSummaryAsync(key, window, tenantId, cancellationToken).ConfigureAwait(false);

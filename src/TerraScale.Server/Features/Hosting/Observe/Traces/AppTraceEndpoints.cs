@@ -13,6 +13,7 @@ namespace TerraScale.Server.Features.Hosting.Observe.Traces;
 
 internal sealed class ListAppTracesEndpoint(
     RequestAuth auth,
+    FirstPaintReads reads,
     TimeProvider timeProvider,
     AppReleaseStore? releases = null,
     AppTraceCluster? cluster = null) : EndpointWithoutRequest<IResult>
@@ -87,7 +88,11 @@ internal sealed class ListAppTracesEndpoint(
             return AppEndpointSupport.Error(error);
         }
 
-        return await traceCluster.ListAsync(key, query.Query, cancellationToken).ConfigureAwait(false) switch
+        return await reads.ReadAsync(
+            HttpContext,
+            (askPeers, token) => traceCluster.ListAsync(key, query.Query, askPeers, token),
+            static outcome => outcome is AppTraceListResponse,
+            cancellationToken).ConfigureAwait(false) switch
         {
             AppTraceListResponse response => Results.Json(response, ServerJson.Options),
             AppTraceInvalidQuery invalid => RequestAuth.ErrorResult(StatusCodes.Status400BadRequest, invalid.Code, invalid.Message),

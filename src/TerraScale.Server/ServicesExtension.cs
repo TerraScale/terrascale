@@ -28,6 +28,7 @@ using TerraScale.Server.Features.Files;
 using TerraScale.Server.Features.Files.Catalog;
 using TerraScale.Server.Features.Health;
 using TerraScale.Server.Features.Hosting;
+using TerraScale.Server.Features.Hosting.Observe;
 using TerraScale.Server.Features.Live;
 using TerraScale.Server.Features.Local;
 using TerraScale.Server.Features.Mcp;
@@ -547,6 +548,7 @@ public static partial class ServicesExtension
             services.AddSingleton<DashboardBookmarkTarget>(ReplicationBookmarkMiddleware.ResolveTargetDatabase);
             services.AddTerraScaleUi(options);
             services.AddTerraScaleDashboard(options);
+            services.AddSingleton<FirstPaintReads>();
             services.AddTerraScaleDocs();
             services.AddTerraScaleLanding();
             services.AddSingleton<IDashboardLiveSource, ServerDashboardLiveSource>();

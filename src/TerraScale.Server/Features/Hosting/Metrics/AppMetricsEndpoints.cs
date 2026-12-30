@@ -8,11 +8,13 @@ using TerraScale.Hosting;
 using TerraScale.Server.Features.Databases;
 using TerraScale.Server.Features.Replication;
 using TerraScale.Server.Infrastructure;
+using TerraScale.Server.Features.Hosting.Observe;
 
 namespace TerraScale.Server.Features.Hosting.Metrics;
 
 internal sealed class GetAppMetricsEndpoint(
     RequestAuth auth,
+    FirstPaintReads reads,
     AppReleaseStore? releases = null,
     AppMetricsCluster? cluster = null) : EndpointWithoutRequest<IResult>
 {
@@ -86,7 +88,11 @@ internal sealed class GetAppMetricsEndpoint(
             return AppEndpointSupport.Error(error);
         }
 
-        return await metricsCluster.QueryAsync(key, range, release, cancellationToken).ConfigureAwait(false) switch
+        return await reads.ReadAsync(
+            HttpContext,
+            (askPeers, token) => metricsCluster.QueryAsync(key, range, release, askPeers, token),
+            static outcome => outcome is AppMetricsResponse,
+            cancellationToken).ConfigureAwait(false) switch
         {
             AppMetricsResponse response => Results.Json(response, ServerJson.Options),
             AppMetricsInvalidRange invalid => RequestAuth.ErrorResult(StatusCodes.Status400BadRequest, "invalid_range", invalid.Message),

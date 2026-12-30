@@ -281,12 +281,12 @@ export async function appAuthStep(ctx: Context, starter: Promise<PromiseSettledR
       equal(reply.status, 200, `${label} is served on the app host`);
       return reply.body;
     };
-    const [base, aliases, accents, browserLight] = await Promise.all(["tokens", "app", "components-auth", "browser-light"].map(sheet));
+    const [core, browserLight] = await Promise.all(["core-bundle", "browser-light"].map(sheet));
     const colors = (css: string, theme: string): string[] =>
       [...css.matchAll(new RegExp(`data-theme="?${theme}"?\\]\\s*(body\\[[^{]*?)?\\s*\\{([^}]*)\\}`, "g"))]
         .flatMap(([, accent, body]) => str(body, "colors").split(";").map((line) => line.trim()).filter((line) => line.length > 0).map((line) => `${accent ?? ""} ${line}`)).sort();
     ok(refused.body.includes('media="(prefers-color-scheme: light)"') && refused.body.includes('data-theme="system"'), "the sign-in page of an app without its own look follows the browser");
-    equal(colors(str(browserLight, "browser colors"), "system"), colors(`${base}${aliases}${accents}`, "light"), "the light look of the browser setting has the same colors as the light theme");
+    equal(colors(str(browserLight, "browser colors"), "system"), colors(str(core, "core styles"), "light"), "the light look of the browser setting has the same colors as the light theme");
     expectJson(await http.post(`${app}/users/${subject}/enable`, {}, { token }), 200, "enable user");
     session = (await idp.account("login", email)).cookie;
     const afterEnable = str((await tokens(flow(clientId)))["access_token"], "post-enable access");
