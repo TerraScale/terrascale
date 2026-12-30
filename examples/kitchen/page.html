@@ -193,9 +193,9 @@ $('#count').oninput=e=>$('#qty').value=e.target.value
 async function submit(id=''){
  const data=new FormData(form)
  const body=[data.get('dish'),id?1:$('#count').value,!id&&$('#delay').checked?1:0,visitor,id].join(',')
- const button=form.querySelector('button')
- button.disabled=true
- $('#notice').textContent='Sending…'
+ const amount=id?1:Number($('#count').value),later=!id&&$('#delay').checked
+ $('#notice').textContent=id?'Resurrecting…':amount+' on the way'
+ const ghosts=later?[]:announce(form.querySelector('[name=dish]:checked').closest('label').querySelector('strong').textContent,id?0:amount)
  try{
  const response=await fetch('@@MOUNT@@/order',{method:'POST',body})
  const text=await response.text()
@@ -203,10 +203,25 @@ async function submit(id=''){
  if(text.startsWith('Accepted ')){
  const [,n,first]=text.split(' ')
  $('#notice').textContent=(id?'Resurrected':n+' sent')+' · #'+first.slice(-5)+(n>1?' and '+(n-1)+' more':'')
- }else $('#notice').textContent=text.slice(0,60)
- }catch{$('#notice').textContent='The kitchen is offline. Try again.'}
- finally{button.disabled=false}
+ }else{$('#notice').textContent=text.slice(0,60);recall(ghosts)}
+ }catch{$('#notice').textContent='The kitchen is offline. Try again.';recall(ghosts)}
 }
+function announce(dish,amount){
+ const lane=$('.lanes section')
+ const room=Math.max(0,Math.min(amount,4-lane.querySelectorAll('article').length))
+ lane.querySelector('b').textContent=Number(lane.querySelector('b').textContent)+amount
+ const ghosts=[]
+ for(let i=0;i<room;i++){
+  const card=document.createElement('article')
+  card.className='waiting'
+  card.innerHTML='<small>new</small><strong></strong><div>0 ms elapsed</div>'
+  card.querySelector('strong').textContent=dish
+  lane.querySelector('h3').after(card)
+  ghosts.push(card)
+ }
+ return ghosts
+}
+function recall(ghosts){for(const card of ghosts)card.remove()}
 form.onsubmit=e=>{e.preventDefault();submit()}
 document.addEventListener('click',e=>{if(e.target.dataset.replay)submit(e.target.dataset.replay)})
 const calm=matchMedia('(prefers-reduced-motion: reduce)')

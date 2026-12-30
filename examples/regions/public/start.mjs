@@ -10,6 +10,6 @@ const platform = {
   now: () => performance.now(),
   uuid: () => crypto.randomUUID(),
 }
-const config = await (await fetch("/atlas/hosts.json")).json()
-const app = await open({modules:{platform}})
+const [config,app] = await Promise.all([fetch("/atlas/hosts.json").then(r => r.json()),open({modules:{platform}})])
 app.start(config.regional,config.closest || location.origin)
+document.getElementById("paint").remove()

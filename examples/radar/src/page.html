@@ -59,7 +59,7 @@ small{display:block;margin:18px 0 32px;font-size:13px}
 <main>
 <h1>Earthquake radar</h1>
 <p>Drag to filter the catalogue, then play the strongest earthquakes month by month.</p>
-<form data-signals="{from:2021,to:LASTYEAR,mag:4.5,place:''}" data-on:submit__prevent="evt.preventDefault()" data-on:input__debounce.150ms="@get('/radar/filter')">
+<form data-signals="{from:2021,to:LASTYEAR,mag:4.5,place:''}" data-on:submit__prevent="evt.preventDefault()" data-on:input__throttle.60ms.trailing="@get('/radar/filter')">
 <label>Search a place<input type="search" maxlength="60" data-bind:place placeholder="Try Japan or Alaska"></label>
 <label>From <output data-text="$from"></output><input type="range" min="2021" max="LASTYEAR" data-attr:max="$to" data-bind:from></label>
 <label>Through <output data-text="$to"></output><input type="range" min="2021" max="LASTYEAR" data-attr:min="$from" data-bind:to></label>
