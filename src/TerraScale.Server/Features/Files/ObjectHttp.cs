@@ -30,10 +30,15 @@ public static class ObjectHttp
 
     public static void SetSecurityHeaders(HttpResponse response, ObjectInfo info, string contentType, HttpRequest request)
     {
+        ArgumentNullException.ThrowIfNull(request);
+        SetSecurityHeaders(response, info, contentType, WantsInline(request));
+    }
+
+    public static void SetSecurityHeaders(HttpResponse response, ObjectInfo info, string contentType, bool allowInline)
+    {
         ArgumentNullException.ThrowIfNull(response);
         ArgumentNullException.ThrowIfNull(info);
         ArgumentNullException.ThrowIfNull(contentType);
-        ArgumentNullException.ThrowIfNull(request);
         var headers = response.Headers;
         headers.XContentTypeOptions = "nosniff";
         var html = contentType.StartsWith("text/html", StringComparison.OrdinalIgnoreCase);
@@ -44,7 +49,7 @@ public static class ObjectHttp
         }
 
         headers[Sha256Header] = info.Sha256;
-        var kind = WantsInline(request) && IsInlineSafe(contentType) ? InlineDisposition : "attachment";
+        var kind = allowInline && IsInlineSafe(contentType) ? InlineDisposition : "attachment";
         headers.ContentDisposition = $"{kind}; filename=\"{GetObjectEndpoint.SafeFileName(info.Key)}\"";
     }
 

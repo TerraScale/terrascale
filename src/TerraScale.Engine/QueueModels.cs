@@ -1,6 +1,16 @@
+using System.Buffers;
 using System.Text.Json;
 
 namespace TerraScale.Engine;
+
+public static class QueueNames
+{
+    public const int MaxLength = 96;
+    private static readonly SearchValues<char> NameChars = SearchValues.Create("0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz_:-");
+
+    public static bool IsValid(string? name) =>
+        name is { Length: > 0 and <= MaxLength } && !name.AsSpan().ContainsAnyExcept(NameChars);
+}
 
 public sealed record ListQueues(int Limit = 100, string? Cursor = null);
 public sealed record GetQueueCommand(string Queue);

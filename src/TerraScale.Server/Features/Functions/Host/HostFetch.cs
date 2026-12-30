@@ -6,6 +6,8 @@ namespace TerraScale.Server.Features.Functions.Host;
 
 public sealed partial class FunctionHost
 {
+    public const long MaxRunnerFetchBytes = 4L * 1024 * 1024;
+
     private async ValueTask<HostCallResult> FetchAsync(JsonElement request, CancellationToken cancellationToken)
     {
         if (!context.TakeFetch())
@@ -46,13 +48,19 @@ public sealed partial class FunctionHost
             }
         }
 
+        if (body.Length > MaxRunnerFetchBytes)
+        {
+            return Blocked("request_too_large", $"the request body is larger than {MaxRunnerFetchBytes} bytes");
+        }
+
         var redirect = Text(request, "redirect") is "manual" or "error" ? Text(request, "redirect")! : "follow";
         TimeSpan? timeout = Long(request, "timeoutMs") is { } ms and > 0 ? TimeSpan.FromMilliseconds(Math.Min(ms, 30_000)) : null;
         var added = new List<KeyValuePair<string, string>>
         {
             new("X-TerraScale-Function", $"{context.Function.Name}; invocation={context.InvocationId}"),
         };
-        var reserved = await services.Egress.ReserveAsync(context.ProjectId, context.Plan, body.Length, services.Fetch.Policy.MaxResponseBytes, cancellationToken);
+        var maxResponseBytes = Math.Min(services.Fetch.Policy.MaxResponseBytes, MaxRunnerFetchBytes);
+        var reserved = await services.Egress.ReserveAsync(context.ProjectId, context.Plan, body.Length, maxResponseBytes, cancellationToken);
         if (reserved is not EgressReservation reservation)
         {
             return reserved switch

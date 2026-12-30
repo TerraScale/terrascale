@@ -143,7 +143,6 @@ internal readonly partial struct QueueStore
     private const string ListNamesSql = "SELECT name FROM _ts_queues WHERE deleted=0 ORDER BY name LIMIT ?1";
     private const string ListNamesPageSql = "SELECT name FROM _ts_queues WHERE deleted=0 AND name>?2 ORDER BY name LIMIT ?1";
 
-    private static readonly SearchValues<char> NameChars = SearchValues.Create("0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz_:-");
     private static readonly int[] ChunkSizes = [100, 50, 25, 10, 5, 1];
     private static readonly string[] InsertSimpleSqls = BuildInsertSqls(simple: true);
     private static readonly string[] InsertGeneralSqls = BuildInsertSqls(simple: false);
@@ -253,8 +252,7 @@ internal readonly partial struct QueueStore
         }
     }
 
-    public static bool ValidName(string? name) =>
-        name is { Length: > 0 and <= 96 } && !name.AsSpan().ContainsAnyExcept(NameChars);
+    public static bool ValidName(string? name) => QueueNames.IsValid(name);
 
     private static QueueFailure Invalid(string message) => new(400, "validation_error", message);
     private static DateTimeOffset At(long ms) => DateTimeOffset.FromUnixTimeMilliseconds(ms);

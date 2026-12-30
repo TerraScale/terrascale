@@ -1,6 +1,7 @@
 using System.Collections.Concurrent;
 using System.Text;
 using System.Text.Json;
+using TerraScale.Functions.Protocol;
 using TerraScale.Functions.Runtime;
 
 namespace TerraScale.Functions.Host;
@@ -12,12 +13,12 @@ public sealed class FunctionHostGate : IFunctionHost, IDisposable
     private static readonly HashSet<string> Operations =
     [
         "db.get", "db.query", "db.search", "db.vector", "db.aggregate", "db.write",
-        "tx.begin", "tx.get", "tx.query", "tx.write", "tx.commit", "tx.abort",
+        "tx.begin", "tx.get", "tx.query", "tx.write", "tx.enqueue", "tx.commit", "tx.abort",
         "files.get", "files.put", "files.delete", "files.list", "files.signed-url",
         "fetch", "functions.call", "functions.run-after", "queue.enqueue", "secrets.get", "batch",
     ];
 
-    private static readonly HashSet<string> SynchronousOperations = ["secrets.get", "tx.write", "tx.abort"];
+    private static readonly HashSet<string> SynchronousOperations = ["secrets.get", "tx.write", "tx.enqueue", "tx.abort"];
 
     private static readonly HashSet<string> BatchableOperations =
     [
@@ -62,7 +63,7 @@ public sealed class FunctionHostGate : IFunctionHost, IDisposable
             return new HostCallRefused(false, "not_synchronous", $"the operation {op} must be awaited");
         }
 
-        if (requestJson.Length > budget.MaxResponseBytes + (64 * 1024))
+        if (requestJson.Length > FrameLimits.MaxMessageBytes)
         {
             return new HostCallRefused(false, "request_too_large", $"the request of {requestJson.Length} bytes is too large");
         }

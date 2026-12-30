@@ -372,6 +372,7 @@ public static partial class ServicesExtension
             services.AddMeteredObjectStore();
             services.AddSingleton<SnapshotStreamCodec>();
             services.AddSingleton<ObjectStoreHealthProbe>();
+            services.TryAddSingleton<SignedFileUrls>();
             return services;
         }
 
