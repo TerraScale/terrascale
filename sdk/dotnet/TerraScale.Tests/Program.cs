@@ -110,6 +110,7 @@ using (var keeping = new StandIn(_ => $"HTTP/1.1 409 Conflict\r\nContent-Type: a
 }
 
 failures += await QueueTests.RunAsync().ConfigureAwait(false);
+failures += await RetryTests.RunAsync().ConfigureAwait(false);
 const string made = """{"created":[{"name":"shelf","mode":"Schemaless","fields":[],"indexes":[],"relations":[]}],"existing":[]}""";
 using (var making = new StandIn(_ => $"HTTP/1.1 201 Created\r\nContent-Type: application/json\r\nContent-Length: {made.Length}\r\n\r\n{made}"))
 {
