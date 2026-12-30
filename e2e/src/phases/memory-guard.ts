@@ -5,7 +5,7 @@ import path from "node:path";
 import { arr, equal, num, obj, ok, str, type JsonObject } from "../assert.ts";
 import { ClusterNode } from "../cluster.ts";
 import type { Context } from "../context.ts";
-import { expectJson, expectStatus, HttpClient } from "../http.ts";
+import { expectJson, expectStatus, HttpClient, type HttpResponse } from "../http.ts";
 import { linkedCollections } from "../linked-schema.ts";
 import type { Step } from "../runner.ts";
 import { reservePorts, resolveDotnetRoot, resolveServerBinary, serverLimits, startLimitMs } from "../server.ts";
@@ -185,8 +185,17 @@ async function run(root: string, nodes: ClusterNode[], step: Step): Promise<void
     const key = str(expectJson(await http.post("/auth/register", { email: `queues-${randomBytes(4).toString("hex")}@example.com`, password, name: "Queues" }), 201, "register")["token"], "token");
     const base = `/projects/${str(expectJson(await http.post("/projects", { name: "queues" }, { token: key }), 201, "project")["id"], "project id")}/databases`;
     const call = (index: number, action: string, json: object) => http.send("POST", `${base}/jobs${index}/queues/work/${action}`, { token: key, json, timeoutMs: 40_000 });
+    const patient = async (index: number, action: string, json: object): Promise<{ readonly answer: HttpResponse; readonly sentAt: number }> => {
+      for (const until = Date.now() + 30_000; ; ) {
+        const sentAt = Date.now();
+        const answer = await call(index, action, json);
+        const refused = answer.status === 503 && obj(answer.body, "refusal")["code"] === "server_memory_low";
+        if (!refused || Date.now() > until) return { answer, sentAt };
+        await delay(1_000 * Math.max(1, Number(answer.headers.get("retry-after") ?? "1")));
+      }
+    };
     const receive = async (index: number, waitMs: number, visibilitySeconds: number): Promise<Delivery[]> =>
-      arr(expectJson(await call(index, "receive", { limit: 10, waitMs, visibilitySeconds }), 200, `receive from jobs${index}`)["messages"], "messages").map((item) => {
+      arr(expectJson((await patient(index, "receive", { limit: 10, waitMs, visibilitySeconds })).answer, 200, `receive from jobs${index}`)["messages"], "messages").map((item) => {
         const message = obj(item, "message");
         return { id: str(message["id"], "message id"), lease: str(message["lease"], "lease"), name: str(obj(message["body"], "body")["name"], "name") };
       });
@@ -201,13 +210,13 @@ async function run(root: string, nodes: ClusterNode[], step: Step): Promise<void
     await server.stop();
     server = await alone(String(Math.round((usedMegabytes * 0.88) / 0.55)));
 
-    expectJson(await call(1, "send", { body: { name: "long job" } }), 200, "send a long job");
+    expectJson((await patient(1, "send", { body: { name: "long job" } })).answer, 200, "send a long job");
     const [job] = await receive(1, 0, 600);
     ok(job !== undefined, "the long job is leased");
     const closedBefore = num((await report()).memory["closed"], "closed");
     const delayMs = 20_000;
-    const sentAt = Date.now();
-    expectJson(await call(0, "send", { body: { name: "later" }, delayMs }), 200, "send a delayed message");
+    const { answer: later, sentAt } = await patient(0, "send", { body: { name: "later" }, delayMs });
+    expectJson(later, 200, "send a delayed message");
     const waiting = Promise.all([receive(0, 30_000, 600), receive(0, 30_000, 600)].map(async (pending) => ({ messages: await pending, at: Date.now() - sentAt })));
     await delay(4_000);
     await reaches("the databases with a waiting worker and a running lease are closed", async () => {
