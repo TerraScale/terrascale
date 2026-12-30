@@ -216,6 +216,17 @@ export async function queueReplicationPhase(_ctx: Context, step: Step): Promise<
       expectJson(await c0.delete(`${base}/queues/purgeq?force=true`, { token }), 200, "purgeq force delete");
       expectJson(await post("/queues/purgeq/send", { body: { p: 5 } }), 200, "purgeq recreate");
 
+      const labels = { tenant: "customer-1", attempt_limit: 9, traceparent: "00-0af7651916cd43dd8448eb211c80319c-b7ad6b7169203331-01", guest_key: "order-1" };
+      const importedAt = new Date().toISOString();
+      const imported = [
+        { id: "0199e0a0b7c070008000000000000001", state: "waiting", attempts: 0, group: `${"customer-1".padEnd(128, " ")}|${"g".repeat(128)}` },
+        { id: "0199e0a0b7c070008000000000000002", state: "dead", attempts: 9, deadReason: "max_attempts" },
+      ].map((m) => JSON.stringify({ type: "queueMessage", queue: "importq", body: { i: m.id }, enqueuedAt: importedAt, dueAt: importedAt, extra: labels, ...m })).join("\n");
+      const importAnswer = await fetch(`${nodes[0]!.url}${base}/queues/import`, { method: "POST", headers: { authorization: `Bearer ${token}`, "content-type": "application/x-ndjson" }, body: imported });
+      const importText = await importAnswer.text();
+      equal(importAnswer.status, 200, `import with labels: ${importText}`);
+      equal(sqliteQuery(findDatabaseFile(nodes[0]!.spec.dataDir, "qrdb.db"), "SELECT COUNT(*) FROM _ts_jobs WHERE queue='importq' AND tenant='customer-1' AND attempt_limit=9 AND guest_key='order-1' AND traceparent IS NOT NULL;"), "2", "imported labels are stored");
+
       await waitFor("all 3 servers converge with zero dead letters", 20_000, async () => {
         const snapshots: { name: string; queues: string; jobs: string; deadLetters: number }[] = [];
         for (const n of nodes) {
@@ -223,7 +234,7 @@ export async function queueReplicationPhase(_ctx: Context, step: Step): Promise<
           const hasDl = sqliteQuery(dbFile, "SELECT 1 FROM sqlite_schema WHERE type='table' AND name='_ts_dead_letters';") === "1";
           const dl = hasDl ? Number(sqliteQuery(dbFile, "SELECT COUNT(*) FROM _ts_dead_letters;")) : 0;
           const queues = sqliteQuery(dbFile, "SELECT name, version, attempts, visibility, enqueued, acknowledged, deleted FROM _ts_queues ORDER BY name;");
-          const jobs = sqliteQuery(dbFile, "SELECT queue, id, body, COALESCE(lane,''), attempt, dead, COALESCE(last_error,''), COALESCE(dead_reason,'') FROM _ts_jobs ORDER BY queue, id;");
+          const jobs = sqliteQuery(dbFile, "SELECT queue, id, body, COALESCE(lane,''), attempt, dead, COALESCE(last_error,''), COALESCE(dead_reason,''), tenant, COALESCE(attempt_limit,''), COALESCE(traceparent,''), COALESCE(guest_key,''), (SELECT COUNT(*) FROM sqlite_schema WHERE name='_ts_jobs_tenant') FROM _ts_jobs ORDER BY queue, id;");
           snapshots.push({ name: n.spec.name, queues, jobs, deadLetters: dl });
         }
         for (const s of snapshots) {

@@ -457,6 +457,10 @@ internal readonly partial struct QueueStore
                 if (c.Insert) { writer.WriteBoolean("insert"u8, true); }
                 if (c.Error is not null) { writer.WriteString("error"u8, c.Error); }
                 if (c.DeadReason is not null) { writer.WriteString("deadReason"u8, c.DeadReason); }
+                if (c.Tenant is not null) { writer.WriteString("tenant"u8, c.Tenant); }
+                if (c.AttemptLimit is { } limit) { writer.WriteNumber("attemptLimit"u8, limit); }
+                if (c.Traceparent is not null) { writer.WriteString("traceparent"u8, c.Traceparent); }
+                if (c.GuestKey is not null) { writer.WriteString("guestKey"u8, c.GuestKey); }
                 if (c.Created is { } created) { writer.WriteNumber("created"u8, created); }
                 writer.WriteEndObject();
             }
