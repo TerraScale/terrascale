@@ -2,38 +2,8 @@
 @inject DashboardOptions Options
 <DocumentShell FollowSystem="true" Title="@DashboardTabs.Title(Tab)" BodyClass="app-page">
     <HeadContent>
-        <link rel="stylesheet" href="@StaticAssets["console.css"]" />
-        <link rel="stylesheet" href="@StaticAssets["console-pages.css"]" />
-        <link rel="stylesheet" href="@StaticAssets["console-shell.css"]" />
-        <link rel="stylesheet" href="@StaticAssets["console-variants.css"]" />
-        <link rel="stylesheet" href="@StaticAssets["directory.css"]" />
-        <link rel="stylesheet" href="@StaticAssets["directory-regions-search.css"]" />
-        <link rel="stylesheet" href="@StaticAssets["explorer.css"]" />
-        <link rel="stylesheet" href="@StaticAssets["setup.css"]" />
-        <link rel="stylesheet" href="@StaticAssets["files-redesign.css"]" />
-        <link rel="stylesheet" href="@StaticAssets["files-inspector-upload.css"]" />
-        <link rel="stylesheet" href="@StaticAssets["keys-redesign.css"]" />
-        <link rel="stylesheet" href="@StaticAssets["keys-creation.css"]" />
-        <link rel="stylesheet" href="@StaticAssets["team-audit-redesign.css"]" />
-        <link rel="stylesheet" href="@StaticAssets["roles-audit-timeline.css"]" />
-        <link rel="stylesheet" href="@StaticAssets["charts-redesign.css"]" />
-        <link rel="stylesheet" href="@StaticAssets["charts-motion-responsive.css"]" />
-        <link rel="stylesheet" href="@StaticAssets["billing-usage.css"]" />
-        <link rel="stylesheet" href="@StaticAssets["usage-metrics.css"]" />
-        <link rel="stylesheet" href="@StaticAssets["billing-usage-responsive.css"]" />
+        <link rel="stylesheet" href="@StaticAssets[DashboardAssets.ConsoleBundle]" />
         <script src="@StaticAssets["assets/asset-version.js"]" defer></script>
-        <link rel="stylesheet" href="@StaticAssets["schema-editor.css"]" />
-        <link rel="stylesheet" href="@StaticAssets["schema-editor-review.css"]" />
-        <link rel="stylesheet" href="@StaticAssets["queues.css"]" />
-        @if (User.Products.Functions)
-        {
-            <link rel="stylesheet" href="@StaticAssets["functions.css"]" />
-        }
-        @if (User.Products.Apps)
-        {
-            <link rel="stylesheet" href="@StaticAssets["apps-observability.css"]" />
-            <link rel="stylesheet" href="@StaticAssets["apps-observe.css"]" />
-        }
         <script src="@StaticAssets["console-shell.js"]" defer></script>
         <script src="@StaticAssets["console-navigation.js"]" defer></script>
         <script src="@StaticAssets["assets/passkeys.js"]" defer></script>

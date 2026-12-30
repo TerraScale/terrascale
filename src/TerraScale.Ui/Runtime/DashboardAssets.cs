@@ -9,13 +9,10 @@ namespace TerraScale.Ui.Runtime;
 
 public sealed partial class DashboardAssets(IServiceProvider services)
 {
-    public static IReadOnlyList<string> CoreStylesheets { get; } = Array.AsReadOnly<string>(
-    [
-        "tokens.css", "core.css", "app.css", "components.css", "components-navigation.css",
-        "components-settings.css", "components-metrics.css", "components-auth.css", "components-feedback.css",
-        "components-dialog.css", "components-lists.css", "components-touch.css",
-    ]);
+    public static IReadOnlyList<string> CoreStylesheets { get; } = Array.AsReadOnly<string>([CoreBundle]);
 
+    public const string CoreBundle = "core-bundle.css";
+    public const string ConsoleBundle = "console-bundle.css";
     public const string Datastar = "vendor/datastar/datastar.js";
     public const string BrowserLight = "browser-light.css";
     public const string FaviconIco = "favicon.ico";
