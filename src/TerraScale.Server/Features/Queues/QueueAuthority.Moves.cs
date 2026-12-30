@@ -12,7 +12,7 @@ namespace TerraScale.Server.Features.Queues;
 
 public sealed partial class QueueAuthority
 {
-    private async ValueTask<string?> ResolveFromBrokerAsync(string dbKey, DatabaseInfo database, bool localAllowed)
+    private async ValueTask<OwnerLookup> ResolveFromBrokerAsync(string dbKey, DatabaseInfo database, bool localAllowed, bool allowAbsent)
     {
         using var deadline = new CancellationTokenSource(LookupTimeout, _time);
         try
@@ -22,35 +22,35 @@ public sealed partial class QueueAuthority
             if (!existing.Success)
             {
                 if (existing.Error is not (NatsKVKeyNotFoundException or NatsKVKeyDeletedException)) { throw existing.Error; }
-                return await CreateInitialOwnerAsync(store, dbKey, bucketId, database, localAllowed, tombstoneRev: null, deadline.Token).ConfigureAwait(false);
+                return await CreateInitialOwnerAsync(store, dbKey, bucketId, database, localAllowed, tombstoneRev: null, allowAbsent, deadline.Token).ConfigureAwait(false);
             }
             var entry = existing.Value;
             var parsed = entry.Value is { } bytes ? QueueOwnerEncoding.ParseOwner(bytes, ResolveNodeRegion) : null;
             if (entry.Operation is NatsKVOperation.Del or NatsKVOperation.Purge || parsed is null)
             {
-                return await CreateInitialOwnerAsync(store, dbKey, bucketId, database, localAllowed, tombstoneRev: entry.Revision, deadline.Token).ConfigureAwait(false);
+                return await CreateInitialOwnerAsync(store, dbKey, bucketId, database, localAllowed, tombstoneRev: entry.Revision, allowAbsent, deadline.Token).ConfigureAwait(false);
             }
             var normalized = parsed with { BucketId = string.IsNullOrEmpty(parsed.BucketId) ? bucketId : parsed.BucketId };
             ApplyOwner(dbKey, normalized, entry.Revision, normalized.BucketId, fromNatsDirect: true);
             if (string.Equals(normalized.State, QueueOwnerStates.Moving, StringComparison.Ordinal))
             {
                 if (string.Equals(normalized.Owner, _config.Node, StringComparison.Ordinal)) { EnqueueDrive(dbKey); }
-                return null;
+                return new OwnerLookup(null, false);
             }
             if (string.Equals(normalized.State, QueueOwnerStates.Released, StringComparison.Ordinal))
             {
-                if (!string.Equals(normalized.ToNode, _config.Node, StringComparison.Ordinal)) { return null; }
+                if (!string.Equals(normalized.ToNode, _config.Node, StringComparison.Ordinal)) { return new OwnerLookup(null, false); }
                 var driven = await DriveStateAsync(dbKey, deadline.Token).ConfigureAwait(false);
-                return driven is { } resolved && QueueOwnerEncoding.IsServing(resolved) ? resolved.Owner : null;
+                return new OwnerLookup(driven is { } resolved && QueueOwnerEncoding.IsServing(resolved) ? resolved.Owner : null, false);
             }
             if (!DatabaseRegions.AllowsRegion(database.Regions, ResolveOwnerRegion(normalized)))
             {
                 var moved = await MoveDatabaseAsync(database, requestedToNode: null, dryRun: false, expectedOwner: normalized.Owner, deadline.Token).ConfigureAwait(false);
-                return string.Equals(moved.Status, "moved", StringComparison.Ordinal) ? moved.ToNode : null;
+                return new OwnerLookup(string.Equals(moved.Status, "moved", StringComparison.Ordinal) ? moved.ToNode : null, false);
             }
             if (string.Equals(normalized.Owner, _config.Node, StringComparison.Ordinal))
             {
-                if (!HasCommitLease(out _)) { return null; }
+                if (!HasCommitLease(out _)) { return new OwnerLookup(null, false); }
                 if (normalized.LeaseVersion < CurrentLeaseVersion || !string.Equals(normalized.LeaseId, _leaseId, StringComparison.Ordinal))
                 {
                     await RewriteOwnedEntryAsync(store, dbKey, normalized.BucketId, deadline.Token).ConfigureAwait(false);
@@ -62,32 +62,32 @@ public sealed partial class QueueAuthority
                         || !HasCommitLease(out var activeGen)
                         || stamped.LocalLeaseGeneration != activeGen)
                     {
-                        return _dbOwners.TryGetValue(dbKey, out var movedAway)
+                        return new OwnerLookup(_dbOwners.TryGetValue(dbKey, out var movedAway)
                             && QueueOwnerEncoding.IsServing(movedAway.Payload)
                             && !string.Equals(movedAway.Payload.Owner, _config.Node, StringComparison.Ordinal)
                                 ? movedAway.Payload.Owner
-                                : null;
+                                : null, false);
                     }
                 }
             }
-            return normalized.Owner;
+            return new OwnerLookup(normalized.Owner, false);
         }
         catch (Exception ex) when (ex is NatsException or TimeoutException or IOException or OperationCanceledException)
         {
             Volatile.Write(ref _owners, null);
             LogUnavailable(_logger, ex.GetType().Name);
-            return null;
+            return new OwnerLookup(null, false);
         }
     }
 
-    private async Task<string?> CreateInitialOwnerAsync(
-        INatsKVStore store, string dbKey, string bucketId, DatabaseInfo database, bool localAllowed, ulong? tombstoneRev, CancellationToken ct)
+    private async Task<OwnerLookup> CreateInitialOwnerAsync(
+        INatsKVStore store, string dbKey, string bucketId, DatabaseInfo database, bool localAllowed, ulong? tombstoneRev, bool allowAbsent, CancellationToken ct)
     {
         QueueOwnerPayload? known = null;
         if (!IsBucketSettled(bucketId))
         {
             var answers = await AskPeersAsync(dbKey, ct).ConfigureAwait(false);
-            if (answers.Any(static answer => answer is null)) { return null; }
+            if (answers.Any(static answer => answer is null)) { return new OwnerLookup(null, false); }
             known = answers
                 .Select(static answer => answer!.Entry)
                 .Where(static entry => entry is not null)
@@ -95,6 +95,7 @@ public sealed partial class QueueAuthority
                 .ThenByDescending(static entry => QueueOwnerEncoding.StateRank(entry!.State))
                 .FirstOrDefault();
         }
+        if (known is null && allowAbsent) { return new OwnerLookup(null, true); }
         QueueOwnerPayload payload;
         if (known is not null)
         {
@@ -104,10 +105,10 @@ public sealed partial class QueueAuthority
         {
             var engineKey = SystemStore.ResolveEngineKey(database.ProjectId, database.Name);
             var chosen = await ChooseQueueOwnerAsync(engineKey, database.Regions, localAllowed, excludeNode: null, ct).ConfigureAwait(false);
-            if (chosen.Node is null) { return null; }
+            if (chosen.Node is null) { return new OwnerLookup(null, false); }
             var isSelf = string.Equals(chosen.Node, _config.Node, StringComparison.Ordinal);
             var hasLease = isSelf && HasCommitLease(out _);
-            if (isSelf && !hasLease) { return null; }
+            if (isSelf && !hasLease) { return new OwnerLookup(null, false); }
             payload = new QueueOwnerPayload(
                 QueueOwnerStates.Serving,
                 chosen.Node,
@@ -127,11 +128,11 @@ public sealed partial class QueueAuthority
         if (write.Success)
         {
             ApplyOwner(dbKey, payload, write.Value, bucketId, fromNatsDirect: true);
-            if (!QueueOwnerEncoding.IsServing(payload)) { EnqueueDrive(dbKey); return null; }
-            return payload.Owner;
+            if (!QueueOwnerEncoding.IsServing(payload)) { EnqueueDrive(dbKey); return new OwnerLookup(null, false); }
+            return new OwnerLookup(payload.Owner, false);
         }
         var reread = await RefreshFromBrokerAsync(dbKey, ct).ConfigureAwait(false);
-        return reread is { } winner && QueueOwnerEncoding.IsServing(winner.Payload) ? winner.Payload.Owner : null;
+        return new OwnerLookup(reread is { } winner && QueueOwnerEncoding.IsServing(winner.Payload) ? winner.Payload.Owner : null, false);
     }
 
     private async Task<(string? Node, string Region)> ChooseQueueOwnerAsync(

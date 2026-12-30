@@ -99,6 +99,7 @@ internal sealed partial class BackgroundHostedService : BackgroundService
         try
         {
             await LoadAllAppsAsync(stoppingToken).ConfigureAwait(false);
+            await _authority.WaitReadyAsync(stoppingToken).ConfigureAwait(false);
             await Task.WhenAll(
                 _cronRunner.RunAsync(stoppingToken),
                 _queueRunner.RunAsync(stoppingToken),

@@ -56,6 +56,7 @@ public sealed partial class QueueAuthority
         {
             Volatile.Write(ref _watchSyncedAt, _time.GetTimestamp());
         }
+        TrySignalReady();
     }
 
     private void RecordPeerLeaseVersion(string peerNode, int leaseVersion)
@@ -152,6 +153,7 @@ public sealed partial class QueueAuthority
             RecordNodeLease(new NodeLeasePayload(_config.Node, _config.Region, activeLeaseId, seq, QueueLeaseStates.Active, CurrentLeaseVersion), revision, sendStamp);
         }
         _ = becameActive;
+        TrySignalReady();
     }
 
     private void ExpireLease(long expectedGeneration)
@@ -288,7 +290,10 @@ public sealed partial class QueueAuthority
             catch (Exception ex) when (ex is NatsException or TimeoutException or IOException or OperationCanceledException or InvalidOperationException)
             {
                 if (ex is NatsJSApiException { Error.Code: 404 }) { Volatile.Write(ref _owners, null); }
-                LogRenewFailed(_logger, ex.GetType().Name);
+                if (hasHeld && Volatile.Read(ref _stopping) == 0 && !_lifetime.ApplicationStopping.IsCancellationRequested)
+                {
+                    LogRenewFailed(_logger, ex.GetType().Name);
+                }
             }
 
             if (!renewed && !ct.IsCancellationRequested && Volatile.Read(ref _stopping) == 0)

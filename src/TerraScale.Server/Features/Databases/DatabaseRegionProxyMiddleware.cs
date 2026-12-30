@@ -259,7 +259,8 @@ public sealed class DatabaseRegionProxyMiddleware(
             await RequestAuth.ErrorResult(denied.StatusCode, denied.Error.Code, denied.Error.Message).ExecuteAsync(context);
             return;
         }
-        if (await authority.ForwardAsync(context, db, null, cancellationToken) is { } result)
+        var readOnly = HttpMethods.IsGet(context.Request.Method) || HttpMethods.IsHead(context.Request.Method);
+        if (await authority.ForwardAsync(context, db, null, cancellationToken, readOnly) is { } result)
         {
             await result.ExecuteAsync(context);
             return;

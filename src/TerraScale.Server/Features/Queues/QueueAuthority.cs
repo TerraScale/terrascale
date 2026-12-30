@@ -52,7 +52,7 @@ public sealed partial class QueueAuthority : IHostedLifecycleService, IDisposabl
     private readonly ConcurrentQueue<string> _driveQueue = new();
     private readonly ConcurrentDictionary<string, byte> _driveQueued = new(StringComparer.Ordinal);
     private readonly ConcurrentQueue<string> _pendingDeletes = new();
-    private readonly SingleFlightCache<string, string?> _ownerLookups;
+    private readonly SingleFlightCache<string, OwnerLookup> _ownerLookups;
     private readonly AsyncLocal<string?> _currentDbKey = new();
     private readonly CancellationTokenSource _stopCts = new();
     private readonly IDisposable _deletedSub;
@@ -240,12 +240,15 @@ public sealed partial class QueueAuthority : IHostedLifecycleService, IDisposabl
         DatabaseRegions.AllowsRegion(database.Regions, _config.Region)
         && string.Equals(await OwnerAsync(database, cancellationToken).ConfigureAwait(false), _config.Node, StringComparison.Ordinal);
 
-    internal async ValueTask<string?> OwnerAsync(DatabaseInfo database, CancellationToken cancellationToken)
+    internal async ValueTask<string?> OwnerAsync(DatabaseInfo database, CancellationToken cancellationToken) =>
+        (await OwnerResolutionAsync(database, allowAbsent: false, cancellationToken).ConfigureAwait(false)).Owner;
+
+    private async ValueTask<OwnerLookup> OwnerResolutionAsync(DatabaseInfo database, bool allowAbsent, CancellationToken cancellationToken)
     {
-        if (database.IsPlatform || PlatformIdentity.IsProtectedDatabase(database.ProjectId, database.Name)) { return null; }
-        if (database.IsStrong) { return await _strong.QueueOwnerNodeAsync(database, cancellationToken).ConfigureAwait(false); }
+        if (database.IsPlatform || PlatformIdentity.IsProtectedDatabase(database.ProjectId, database.Name)) { return new OwnerLookup(null, false); }
+        if (database.IsStrong) { return new OwnerLookup(await _strong.QueueOwnerNodeAsync(database, cancellationToken).ConfigureAwait(false), false); }
         var localAllowed = DatabaseRegions.AllowsRegion(database.Regions, _config.Region);
-        if (_nats is null) { return !_discovery.IsConfigured && localAllowed && Volatile.Read(ref _stopping) == 0 ? _config.Node : null; }
+        if (_nats is null) { return new OwnerLookup(!_discovery.IsConfigured && localAllowed && Volatile.Read(ref _stopping) == 0 ? _config.Node : null, false); }
 
         cancellationToken.ThrowIfCancellationRequested();
         var dbKey = GetDbKey(database.ProjectId, database.Id);
@@ -254,47 +257,49 @@ public sealed partial class QueueAuthority : IHostedLifecycleService, IDisposabl
             if (cached.Draining || string.Equals(cached.Payload.State, QueueOwnerStates.Moving, StringComparison.Ordinal))
             {
                 if (cached.Draining || string.Equals(cached.Payload.Owner, _config.Node, StringComparison.Ordinal)) { EnqueueDrive(dbKey); }
-                return null;
+                return new OwnerLookup(null, false);
             }
             if (string.Equals(cached.Payload.State, QueueOwnerStates.Released, StringComparison.Ordinal))
             {
-                if (!string.Equals(cached.Payload.ToNode, _config.Node, StringComparison.Ordinal)) { return null; }
+                if (!string.Equals(cached.Payload.ToNode, _config.Node, StringComparison.Ordinal)) { return new OwnerLookup(null, false); }
                 var driven = await DriveStateAsync(dbKey, cancellationToken).ConfigureAwait(false);
-                return driven is { } resolved && QueueOwnerEncoding.IsServing(resolved) ? resolved.Owner : null;
+                return new OwnerLookup(driven is { } drivenOwner && QueueOwnerEncoding.IsServing(drivenOwner) ? drivenOwner.Owner : null, false);
             }
             if (!DatabaseRegions.AllowsRegion(database.Regions, ResolveOwnerRegion(cached.Payload)))
             {
                 var moved = await MoveDatabaseAsync(database, requestedToNode: null, dryRun: false, expectedOwner: cached.Payload.Owner, cancellationToken).ConfigureAwait(false);
-                return string.Equals(moved.Status, "moved", StringComparison.Ordinal) ? moved.ToNode : null;
+                return new OwnerLookup(string.Equals(moved.Status, "moved", StringComparison.Ordinal) ? moved.ToNode : null, false);
             }
             if (string.Equals(cached.Payload.Owner, _config.Node, StringComparison.Ordinal))
             {
                 if (HasCommitLease(out var activeGen) && cached.LocalLeaseGeneration == activeGen && Volatile.Read(ref _stopping) == 0)
                 {
-                    return _config.Node;
+                    return new OwnerLookup(_config.Node, false);
                 }
             }
             else if (_discovery.Find(cached.Payload.Owner) is not null && (!IsNodeLeaseExpired(cached.Payload.Owner, TakeoverWait) || HasActiveHttpGrant(cached.Payload.Owner)))
             {
-                return cached.Payload.Owner;
+                return new OwnerLookup(cached.Payload.Owner, false);
             }
         }
 
         if (Volatile.Read(ref _stopping) != 0)
         {
-            return _dbOwners.TryGetValue(dbKey, out var exiting)
+            return new OwnerLookup(_dbOwners.TryGetValue(dbKey, out var exiting)
                 && QueueOwnerEncoding.IsServing(exiting.Payload)
                 && !string.Equals(exiting.Payload.Owner, _config.Node, StringComparison.Ordinal)
                 && _discovery.Find(exiting.Payload.Owner) is not null
                     ? exiting.Payload.Owner
-                    : null;
+                    : null, false);
         }
 
         var lookup = _ownerLookups.GetOrStart(
-            dbKey,
-            (Authority: this, Database: database, LocalAllowed: localAllowed),
-            static (state, key) => state.Authority.ResolveFromBrokerAsync(key, state.Database, state.LocalAllowed));
-        var owner = await lookup.WaitAsync(cancellationToken).ConfigureAwait(false);
+            allowAbsent ? dbKey + "\nread" : dbKey,
+            (Authority: this, DbKey: dbKey, Database: database, LocalAllowed: localAllowed, AllowAbsent: allowAbsent),
+            static (state, _) => state.Authority.ResolveFromBrokerAsync(state.DbKey, state.Database, state.LocalAllowed, state.AllowAbsent));
+        var broker = await lookup.WaitAsync(cancellationToken).ConfigureAwait(false);
+        if (broker.Absent) { return broker; }
+        var owner = broker.Owner;
         if (owner is null && _dbOwners.TryGetValue(dbKey, out var fallback)
             && !fallback.Draining
             && QueueOwnerEncoding.IsServing(fallback.Payload)
@@ -304,23 +309,30 @@ public sealed partial class QueueAuthority : IHostedLifecycleService, IDisposabl
             {
                 if (HasCommitLease(out var gen) && fallback.LocalLeaseGeneration == gen && Volatile.Read(ref _stopping) == 0)
                 {
-                    return _config.Node;
+                    return new OwnerLookup(_config.Node, false);
                 }
             }
             else if (_discovery.Find(fallback.Payload.Owner) is not null)
             {
-                return fallback.Payload.Owner;
+                return new OwnerLookup(fallback.Payload.Owner, false);
             }
         }
-        return owner;
+        return new OwnerLookup(owner, false);
     }
 
-    internal async ValueTask<IResult?> ForwardAsync(HttpContext context, DatabaseInfo database, TransactionRequest? transaction, CancellationToken cancellationToken)
+    internal async ValueTask<IResult?> ForwardAsync(HttpContext context, DatabaseInfo database, TransactionRequest? transaction, CancellationToken cancellationToken, bool readOnlyQueue = false)
     {
         if (database.IsStrong) { return await ServeStrongAsync(context, database, cancellationToken).ConfigureAwait(false); }
         var dbKey = GetDbKey(database.ProjectId, database.Id);
         var changes = !HttpMethods.IsGet(context.Request.Method) && !HttpMethods.IsHead(context.Request.Method);
-        var (owner, waited) = await ResolveOwnerAsync(database, changes, cancellationToken).ConfigureAwait(false);
+        var (lookup, waited) = await ResolveOwnerAsync(database, changes, readOnlyQueue, cancellationToken).ConfigureAwait(false);
+        var owner = lookup.Owner;
+        if (lookup.Absent && readOnlyQueue)
+        {
+            ReadCacheHeaders.ApplyNoStore(context.Response);
+            context.Features.Set(new LocalQueueOwner(database.ProjectId, database.Id, dbKey));
+            return null;
+        }
         if (string.Equals(owner, _config.Node, StringComparison.Ordinal) && DatabaseRegions.AllowsRegion(database.Regions, _config.Region))
         {
             if (_nats is not null && !IsDbOwnedWithActiveLease(dbKey, out var activeGen, out var term, requireNotDraining: true))
@@ -432,12 +444,17 @@ public sealed partial class QueueAuthority : IHostedLifecycleService, IDisposabl
 
     public Task StartAsync(CancellationToken cancellationToken)
     {
-        if (_nats is null) { return Task.CompletedTask; }
+        if (_nats is null)
+        {
+            TrySignalReady();
+            return Task.CompletedTask;
+        }
         _stoppingReg = _lifetime.ApplicationStopping.Register(static state => ((QueueAuthority)state!).StartPlannedHandover(), this);
         _watchTask = Task.Run(() => RunWatchLoopAsync(_stopCts.Token), CancellationToken.None);
         _workerTask = Task.Run(() => RunBackgroundLoopAsync(_stopCts.Token), CancellationToken.None);
         _leaseTask = Task.Run(() => RunLeaseLoopAsync(_stopCts.Token), CancellationToken.None);
         if (_followWindow > TimeSpan.Zero) { _followTask = Task.Run(() => RunFollowLoopAsync(_stopCts.Token), CancellationToken.None); }
+        TrySignalReady();
         return Task.CompletedTask;
     }
 
@@ -572,6 +589,7 @@ public sealed partial class QueueAuthority : IHostedLifecycleService, IDisposabl
         var lastCheck = _time.GetTimestamp();
         while (!ct.IsCancellationRequested)
         {
+            TrySignalReady();
             try
             {
                 HandOverWhenRetiring();

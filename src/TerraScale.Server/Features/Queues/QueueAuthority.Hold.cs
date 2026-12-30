@@ -21,25 +21,28 @@ public sealed partial class QueueAuthority
     private int _held;
 
     internal async ValueTask<string?> OwnerAfterHandoverAsync(DatabaseInfo database, CancellationToken cancellationToken) =>
-        (await ResolveOwnerAsync(database, changes: true, cancellationToken).ConfigureAwait(false)).Owner;
+        (await ResolveOwnerAsync(database, changes: true, readOnlyQueue: false, cancellationToken).ConfigureAwait(false)).Owner.Owner;
 
-    private async ValueTask<(string? Owner, bool Waited)> ResolveOwnerAsync(DatabaseInfo database, bool changes, CancellationToken cancellationToken)
+    private async ValueTask<(OwnerLookup Owner, bool Waited)> ResolveOwnerAsync(DatabaseInfo database, bool changes, bool readOnlyQueue, CancellationToken cancellationToken)
     {
+        var allowAbsent = readOnlyQueue && !changes;
         if (_nats is null || database.IsStrong || database.IsPlatform || IsSingleServerDatabase(database))
         {
-            return (await OwnerAsync(database, cancellationToken).ConfigureAwait(false), false);
+            return (await OwnerResolutionAsync(database, allowAbsent, cancellationToken).ConfigureAwait(false), false);
         }
         var dbKey = GetDbKey(database.ProjectId, database.Id);
         if (!IsHandoverUnderWay(dbKey))
         {
-            var owner = await OwnerAsync(database, cancellationToken).ConfigureAwait(false);
-            var here = string.Equals(owner, _config.Node, StringComparison.Ordinal);
+            var owner = await OwnerResolutionAsync(database, allowAbsent, cancellationToken).ConfigureAwait(false);
+            if (owner.Absent) { return (owner, false); }
+            var node = owner.Owner;
+            var here = string.Equals(node, _config.Node, StringComparison.Ordinal);
             var retiring = here && changes && !TakesQueues;
-            if (!retiring && owner is not null && (!here || IsDbOwnedWithActiveLease(dbKey, out _, out _, requireNotDraining: true))) { return (owner, false); }
-            if (!IsHandoverUnderWay(dbKey) && !(retiring && RetirementIsRecent)) { return (retiring ? null : owner, false); }
+            if (!retiring && node is not null && (!here || IsDbOwnedWithActiveLease(dbKey, out _, out _, requireNotDraining: true))) { return (owner, false); }
+            if (!IsHandoverUnderWay(dbKey) && !(retiring && RetirementIsRecent)) { return (retiring ? new OwnerLookup(null, false) : owner, false); }
         }
         EnqueueDrive(dbKey);
-        if (!TryHold(database.ProjectId)) { return (null, false); }
+        if (!TryHold(database.ProjectId)) { return (new OwnerLookup(null, false), false); }
         try
         {
             var settled = _settled.GetOrAdd(dbKey, static _ => new(TaskCreationOptions.RunContinuationsAsynchronously));
@@ -48,10 +51,10 @@ public sealed partial class QueueAuthority
                 await settled.Task.WaitAsync(HoldLimit, _time, cancellationToken).ConfigureAwait(false);
             }
         }
-        catch (TimeoutException) { return (null, true); }
+        catch (TimeoutException) { return (new OwnerLookup(null, false), true); }
         finally { EndHold(database.ProjectId); }
-        var next = await OwnerAsync(database, cancellationToken).ConfigureAwait(false);
-        return (changes && !TakesQueues && string.Equals(next, _config.Node, StringComparison.Ordinal) ? null : next, true);
+        var next = await OwnerResolutionAsync(database, allowAbsent: false, cancellationToken).ConfigureAwait(false);
+        return (changes && !TakesQueues && string.Equals(next.Owner, _config.Node, StringComparison.Ordinal) ? new OwnerLookup(null, false) : next, true);
     }
 
     private bool IsOwnedHere(string dbKey) =>
