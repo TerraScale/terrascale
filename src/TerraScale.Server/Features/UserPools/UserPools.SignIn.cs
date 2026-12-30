@@ -8,13 +8,15 @@ public sealed partial class UserPools
     private const int FailuresPerClient = 10;
     private const int FailuresPerIdentifier = 50;
     private const int SignInsPerAddress = 60;
-    private const int MailsPerIdentifier = 5;
+    private const int MailsPerClient = 5;
+    private const int MailsPerIdentifier = 20;
 
     private const string VerifyEmailKind = "verify_email";
     private const string ResetPasswordKind = "reset_password";
     private const string DecoyKind = "decoy";
     private const string UnknownUserEvent = "unknown_user.attempt";
     private const string MfaKind = "mfa";
+    private const string FactorsRemovedEvent = "user.unverified_factors_removed";
 
     private static readonly TimeSpan FailureWindow = TimeSpan.FromMinutes(15);
     private static readonly TimeSpan VerifyEmailLifetime = TimeSpan.FromDays(1);
@@ -178,7 +180,7 @@ public sealed partial class UserPools
 
         var (field, identifier) = Identify(request.Identifier);
         var kind = reset ? ResetPasswordKind : VerifyEmailKind;
-        var throttled = _limiter.Refuse(pool.Key, $"mail:{kind}:{identifier}", MailsPerIdentifier, FailureWindow) is not null;
+        var throttled = MailLimited(pool, kind, identifier, Clean(request.Client));
         var found = await _storage.FindAsync(pool.Key, PoolSchema.Users, cancellationToken, (field, identifier));
         if (found is PoolError unread)
         {
@@ -235,7 +237,7 @@ public sealed partial class UserPools
 
             var writes = new PoolWrites().Delete(PoolSchema.Tokens, mail.Token);
             if ((await RevokeSessionsAsync(pool, writes, mail.User.Id, "password_reset", null, cancellationToken)
-                ?? await DropTokensAsync(pool, writes, mail.User.Id, cancellationToken, mail.Token.Id)) is { } unread)
+                ?? await DropTokensAsync(pool, writes, mail.User, cancellationToken, mail.Token.Id)) is { } unread)
             {
                 return unread;
             }
@@ -333,7 +335,7 @@ public sealed partial class UserPools
             changes["email_pending"] = null;
             Record(writes, "password.changed", user.Id, access.Session.Id);
             var unread = await RevokeSessionsAsync(pool, writes, user.Id, "password_changed", null, cancellationToken)
-                ?? await DropTokensAsync(pool, writes, user.Id, cancellationToken);
+                ?? await DropTokensAsync(pool, writes, current, cancellationToken);
             return unread ?? (writes.Revoked.Exists(revoked => revoked.SessionId == access.Session.Id) ? null : InvalidSession);
         }, cancellationToken);
     }
@@ -393,14 +395,19 @@ public sealed partial class UserPools
         return new PoolDelivery(email, userId, token, time.GetUtcNow() + lifetime);
     }
 
-    private ValueTask<PoolError?> DropTokensAsync(PoolContext pool, PoolWrites writes, string userId, CancellationToken cancellationToken, params string[] except) =>
-        ForEachOfAsync(pool, PoolSchema.Tokens, "subject", userId, token =>
+    private async ValueTask<PoolError?> DropTokensAsync(PoolContext pool, PoolWrites writes, StoredDocument user, CancellationToken cancellationToken, params string[] except)
+    {
+        void Drop(StoredDocument token)
         {
             if (!except.Contains(token.Id) && token.Number("expires_at") > Now())
             {
                 writes.Clear(PoolSchema.Tokens, token.Id);
             }
-        }, cancellationToken);
+        }
+
+        return await ForEachOfAsync(pool, PoolSchema.Tokens, "subject", user.Id, Drop, cancellationToken)
+            ?? (user.Text("email") is { } email ? await ForEachOfAsync(pool, PoolSchema.Tokens, "subject", SignUpSubject(email), Drop, cancellationToken) : null);
+    }
 
     private async ValueTask<PoolError?> DropFactorsAsync(
         PoolContext pool, PoolWrites writes, Dictionary<string, object?> changes, string userId, CancellationToken cancellationToken)
@@ -410,7 +417,7 @@ public sealed partial class UserPools
             changes[field] = null;
         }
 
-        Record(writes, "user.unverified_factors_removed", userId);
+        Record(writes, FactorsRemovedEvent, userId);
         return await ForEachOfAsync(pool, PoolSchema.Passkeys, "user_id", userId, passkey => writes.Clear(PoolSchema.Passkeys, passkey.Id), cancellationToken)
             ?? await ForEachOfAsync(pool, PoolSchema.Identities, "user_id", userId, identity => writes.Clear(PoolSchema.Identities, identity.Id), cancellationToken);
     }
@@ -496,6 +503,10 @@ public sealed partial class UserPools
         Network(client) is { } network && _limiter.Refuse(pool.Key, $"address:{network}", SignInsPerAddress, TimeSpan.FromMinutes(1)) is { } wait
             ? new PoolError(429, "rate_limited", "Too many attempts from this address. Try again later.", wait)
             : null;
+
+    private bool MailLimited(PoolContext pool, string kind, string identifier, PoolClient? client) =>
+        _limiter.Refuse(pool.Key, $"mail:{kind}:{identifier}:{Network(client)}", MailsPerClient, FailureWindow) is not null
+        || _limiter.Refuse(pool.Key, $"mail:{kind}:{identifier}", MailsPerIdentifier, FailureWindow) is not null;
 
     private string[] FailureKeys(string purpose, string identifier, PoolClient? client) =>
         Network(client) is { } network

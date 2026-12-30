@@ -220,7 +220,7 @@ public sealed partial class UserPools
 
             if (request.Password is not null || emailAfter != user.Text("email"))
             {
-                if (await DropTokensAsync(pool, writes, userId, cancellationToken) is { } unread)
+                if (await DropTokensAsync(pool, writes, user, cancellationToken) is { } unread)
                 {
                     return unread;
                 }
@@ -254,7 +254,7 @@ public sealed partial class UserPools
                 ? new() { ["disabled_at"] = Now(), ["sessions_ended_at"] = Now(), ["email_pending"] = null }
                 : new() { ["disabled_at"] = null });
             if (disabled && (await RevokeSessionsAsync(pool, writes, userId, "user_disabled", null, cancellationToken)
-                ?? await DropTokensAsync(pool, writes, userId, cancellationToken)) is { } unread)
+                ?? await DropTokensAsync(pool, writes, user, cancellationToken)) is { } unread)
             {
                 return unread;
             }
@@ -283,7 +283,7 @@ public sealed partial class UserPools
 
             var writes = new PoolWrites();
             if ((await RevokeSessionsAsync(pool, writes, userId, "user_deleted", null, cancellationToken)
-                ?? await DropTokensAsync(pool, writes, userId, cancellationToken)) is { } unread)
+                ?? await DropTokensAsync(pool, writes, user, cancellationToken)) is { } unread)
             {
                 return unread;
             }
@@ -450,7 +450,7 @@ public sealed partial class UserPools
 
     private async ValueTask<PoolResult<bool>> HasMethodsAsync(PoolContext pool, StoredDocument user, CancellationToken cancellationToken)
     {
-        if (user.Text("password_hash") is not null || user.Text("mfa_secret") is not null)
+        if (user.Flag("email_verified") || user.Text("password_hash") is not null || user.Text("mfa_secret") is not null)
         {
             return true;
         }

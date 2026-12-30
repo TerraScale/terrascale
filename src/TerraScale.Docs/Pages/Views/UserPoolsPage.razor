@@ -53,14 +53,14 @@
 <p>Set <code>emailSignInEnabled</code> first. The start returns a challenge for this browser and, when an email may be sent, an 8-digit code and a token for a link. Put either or both in your email. They last 10 minutes, and using one ends the other. An unknown address gets the same answer without <code>delivery</code>. With <code>signUp</code> it gets an email too, and the user is created when the code or link is used.</p>
 <ul>
     <li><strong>Let your page send the link's token with a button.</strong> Some mail programs open links by themselves and would use up the token.</li>
-    <li><strong>Wrong codes</strong>: five end a challenge. Ten within 15 minutes from one <code>client.ip</code>, or 50 in total, lock codes for that address for 15 minutes. The link still works then.</li>
+    <li><strong>Wrong codes</strong>: five end a challenge. Ten within 15 minutes from one <code>client.ip</code>, or 50 in total, lock codes for that address for 15 minutes. The link still works then. Put the link in your email too, so that a stranger who asks for many codes cannot keep your user out.</li>
     <li><strong>The second factor stays.</strong> A user with an authenticator app gets <code>mfa_required</code> after the email.</li>
     <li><strong>An unverified account starts clean.</strong> If nobody had verified the email yet, a stranger may have made the account. Its password, passkeys, authenticator app, provider links and sessions are removed, also when it was the owner who set them.</li>
 </ul>
 
 <DocsHeadingAnchor Level="2" Id="own-account" Text="Account pages for your users" />
 <CodeSnippet Title="Sessions, name, passkeys and data of the signed-in user" Language="go" Code="@UserPoolsSnippets.Account" Id="user-pools-own-account" />
-<p>These calls need only <code>auth:sign-in</code> and the access token of the user, and they reach only that user. Your web server therefore needs no key that can change other users. Removing a passkey, exporting the data, turning off the authenticator app and replacing recovery codes need a sign-in within the last 15 minutes; otherwise the answer is <code>403 reauthentication_required</code>. The export holds the profile, live sessions, passkeys, provider links, tenant links and audit events, but no secret. <code>recoveryCodesLeft</code> of a user tells you when to offer new recovery codes.</p>
+<p>These calls need only <code>auth:sign-in</code> and the access token of the user, and they reach only that user. Your web server therefore needs no key that can change other users. Removing a passkey, exporting the data, turning off the authenticator app and replacing recovery codes need a sign-in within the last 15 minutes; otherwise the answer is <code>403 reauthentication_required</code>. The export holds the profile, live sessions, passkeys, provider links, tenant links and audit events, but no secret. An event without a session of the user shows no address, because someone else may have caused it. <code>recoveryCodesLeft</code> of a user tells you when to offer new recovery codes.</p>
 
 <DocsHeadingAnchor Level="2" Id="passkey-domains" Text="Passkeys on several domains" />
 <CodeSnippet Title="A tenant with its own domain" Language="go" Code="@UserPoolsSnippets.PasskeyDomains" Id="user-pools-passkey-domains" />
@@ -78,7 +78,7 @@
 <DocsHeadingAnchor Level="2" Id="verify-emails" Text="Verify an email address" />
 <CodeSnippet Title="Verify an email" Language="go" Code="@UserPoolsSnippets.VerifyEmail" Id="user-pools-verify-email" />
 <p>A verification needs two proofs: the token from the email, and either a session of the account or its password. Without the second, the answer is <code>403 account_proof_required</code> and the token stays valid, so your page can ask for the password. This stops a stranger who signs up with someone else's address and waits for that person to click the link. Whoever does not know the password resets it instead.</p>
-<p>A changed email of a user who can already sign in stays in <code>pendingEmail</code> until it is verified. Until then the earlier address signs in and gets the resets. Start the verification with the earlier email or the username; the token goes to the new address. A password change or reset, and the end of all sessions, forget the pending address. After a theft, end all sessions of the user, not only one. Ask for a recent sign-in before you change an address. To change it at once, send <code>email</code> with <code>emailVerified: true</code>, which says that you checked both proofs yourself.</p>
+<p>A changed email of a user who can already sign in, or whose email is verified, stays in <code>pendingEmail</code> until it is verified. Until then the earlier address signs in and gets the resets. Start the verification with the earlier email or the username; the token goes to the new address. A password change or reset, and the end of all sessions, forget the pending address. After a theft, end all sessions of the user, not only one. Ask for a recent sign-in before you change an address. To change it at once, send <code>email</code> with <code>emailVerified: true</code>, which says that you checked both proofs yourself.</p>
 <p>Turn on <code>requireVerifiedEmail</code> unless you have another proof of the address. Otherwise someone can use an account with an address that is not theirs.</p>
 
 <DocsHeadingAnchor Level="2" Id="social-sign-in" Text="Google and GitHub" />
@@ -148,7 +148,7 @@
     <tr><td><code>403</code></td><td><code>reauthentication_required</code></td><td>Changing passkeys, the authenticator app or recovery codes, and exporting your own data, need a sign-in within 15 minutes</td><td>Ask for the sign-in again</td></tr>
     <tr><td><code>403</code></td><td><code>email_sign_in_disabled</code></td><td>The pool does not allow sign-in by email</td><td>Set <code>emailSignInEnabled</code></td></tr>
     <tr><td><code>404</code></td><td><code>passkey_domain_not_found</code></td><td>The <code>rpId</code> is not in the settings or the passkey domains</td><td>Add the domain first</td></tr>
-    <tr><td><code>409</code></td><td><code>last_sign_in_method</code></td><td>The passkey is the only way this user can sign in</td><td>Ask for a password, another passkey or an email first</td></tr>
+    <tr><td><code>409</code></td><td><code>last_sign_in_method</code></td><td>No other way to sign in is left without this passkey</td><td>Ask for a password, another passkey or an email first</td></tr>
     <tr><td><code>409</code></td><td><code>email_taken</code></td><td>Another user of the pool has this email</td><td>Do not show it at sign-up; send an email to the address instead</td></tr>
     <tr><td><code>429</code></td><td><code>sign_in_locked</code></td><td>Too many failures</td><td>Wait for <code>Retry-After</code></td></tr>
     <tr><td><code>503</code></td><td><code>strong_owner_unavailable</code></td><td>No second server can confirm the write; nothing was saved</td><td>Retry after <code>Retry-After</code></td></tr>
@@ -160,7 +160,7 @@
     <li>100 pools in a project. A pool counts as one database of your plan, and its data counts as storage. Calls to a pool are not counted as operations.</li>
     <li>Up to 1,000 passkey domains for each pool. Up to 100 sessions, 20 passkeys and 16 KiB of metadata for each user. 100 users for each list or export page, and 500 for each import call.</li>
     <li>Access tokens last from 1 minute to 1 hour. By default a session ends after 30 days without use, or 90 days after the sign-in.</li>
-    <li>60 sign-ups, sign-ins and starts each minute from one <code>client.ip</code>, 5 emails for one address within 15 minutes, and 30 passkey starts or second-factor sign-ins for one user within 5 minutes.</li>
+    <li>60 sign-ups, sign-ins and starts each minute from one <code>client.ip</code>, 5 emails for one address within 15 minutes from one <code>client.ip</code> and 20 in total, and 30 passkey starts or second-factor sign-ins for one user within 5 minutes.</li>
     <li>Audit events are kept for 90 days and hold no password, token or code. They hold the <code>client.ip</code> you send, which is removed when you delete the user.</li>
     <li>A backup cannot replace a pool in place. To keep your own copy, or to move users, use the export with secrets and the import. Recovery codes keep working after an import into another pool on TerraScale, because the export has their hashes.</li>
 </ul>

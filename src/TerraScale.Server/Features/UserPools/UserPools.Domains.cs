@@ -36,6 +36,17 @@ public sealed partial class UserPools
                 return Invalid("A passkey domain needs " + PoolRules.PasskeySetupRule);
             }
 
+            var loaded = await LoadAsync(pool, cancellationToken);
+            if (loaded is not PoolState state)
+            {
+                return Fail(loaded);
+            }
+
+            if (state.Settings.Passkeys?.RpId == rpId)
+            {
+                return new PoolError(409, "main_passkey_domain", "This is the passkey domain in the settings of the user pool. Change its origins there.");
+            }
+
             var writes = new PoolWrites();
             var data = new Dictionary<string, object?>(StringComparer.Ordinal) { ["rp_id"] = rpId, ["rp_name"] = domain.RpName, ["origins"] = domain.Origins };
             using var gate = await _gates.AcquireAsync("passkey-domains:" + pool.Key, cancellationToken);

@@ -161,7 +161,7 @@ public sealed partial class UserPools
     {
         var writes = new PoolWrites().Update(PoolSchema.Users, user, new() { ["sessions_ended_at"] = Now(), ["email_pending"] = null });
         if ((await RevokeSessionsAsync(pool, writes, user.Id, reason, except, cancellationToken)
-            ?? await DropTokensAsync(pool, writes, user.Id, cancellationToken)) is { } unread)
+            ?? await DropTokensAsync(pool, writes, user, cancellationToken)) is { } unread)
         {
             return unread;
         }

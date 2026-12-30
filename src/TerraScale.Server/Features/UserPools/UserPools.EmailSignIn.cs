@@ -16,7 +16,7 @@ public sealed partial class UserPools
 
     private static readonly PoolError EmailSignInOff = new(403, "email_sign_in_disabled", "Turn on emailSignInEnabled in the settings of this user pool first.");
 
-    private sealed record PoolEmailTicket(string Email, string? Code, string Other, bool SignUp)
+    private sealed record PoolEmailTicket(string Email, string Typed, string? Code, string Other, bool SignUp)
     {
         public override string ToString() => nameof(PoolEmailTicket);
     }
@@ -59,18 +59,18 @@ public sealed partial class UserPools
 
         var user = found is StoredDocument document ? document : null;
         var email = user is not null ? user.Text("email") : request.SignUp ? identifier : null;
-        var throttled = _limiter.Refuse(pool.Key, $"mail:{EmailCodeKind}:{email ?? identifier}", MailsPerIdentifier, FailureWindow) is not null;
+        var throttled = MailLimited(pool, EmailCodeKind, email ?? identifier, Clean(request.Client));
         var sent = !throttled && email is not null && user?.Number("disabled_at") is null;
         var ticket = NewToken();
         var link = NewToken();
         var code = RandomNumberGenerator.GetInt32(0, 100_000_000).ToString("D8", CultureInfo.InvariantCulture);
-        var subject = sent ? user?.Id ?? NoUser : NoUser;
         var signUp = sent && user is null;
+        var subject = signUp ? SignUpSubject(email!) : sent ? user!.Id : NoUser;
         var writes = new PoolWrites();
         StoreToken(writes, ticket, EmailCodeKind, subject,
-            new PoolEmailTicket(sent ? email! : identifier, sent ? HashCode(ticket, code) : null, crypto.HashToken(link), signUp), EmailSignInLifetime);
+            new PoolEmailTicket(sent ? email! : identifier, identifier, sent ? HashCode(ticket, code) : null, crypto.HashToken(link), signUp), EmailSignInLifetime);
         StoreToken(writes, link, sent ? EmailLinkKind : DecoyKind, subject,
-            new PoolEmailTicket(sent ? email! : identifier, null, crypto.HashToken(ticket), signUp), EmailSignInLifetime);
+            new PoolEmailTicket(sent ? email! : identifier, identifier, null, crypto.HashToken(ticket), signUp), EmailSignInLifetime);
         Record(writes, user is null ? UnknownUserEvent : "sign_in.email_requested", user?.Id, client: Clean(request.Client), detail: sent ? null : "not_sent");
         var expires = time.GetUtcNow() + EmailSignInLifetime;
         return await _storage.CommitAsync(pool.Key, writes) switch
@@ -115,8 +115,8 @@ public sealed partial class UserPools
             return Fail(opened, InvalidToken);
         }
 
-        var keys = FailureKeys("email-code", ticket.Email, client);
-        using var turn = await _gates.AcquireAsync($"email-code:{pool.Key}:{ticket.Email}", cancellationToken);
+        var keys = FailureKeys("email-code", ticket.Typed, client);
+        using var turn = await _gates.AcquireAsync($"email-code:{pool.Key}:{ticket.Typed}", cancellationToken);
         if (!byLink && await CheckCodeAsync(pool, request, ticket, keys, client, cancellationToken) is { } refused)
         {
             return refused;
@@ -149,7 +149,7 @@ public sealed partial class UserPools
             return null;
         }
 
-        var user = token.Text("subject") is { } subject and not NoUser ? subject : null;
+        var user = !ticket.SignUp && token.Text("subject") is { } subject and not NoUser ? subject : null;
         return await SpendAttemptAsync(pool, token) ?? await FailAsync(pool, keys, "sign_in.email_code_failed", user, client, WrongCode, cancellationToken);
     }
 
@@ -178,7 +178,7 @@ public sealed partial class UserPools
             case StoredDocument user:
                 resolved = new PoolResolvedUser(user.Id, false);
                 var changes = new Dictionary<string, object?>(StringComparer.Ordinal) { ["email_verified"] = true };
-                if (!user.Flag("email_verified") && await ReclaimAsync(pool, writes, changes, user.Id, [token.Id, ticket.Other], cancellationToken) is { } unread)
+                if (!user.Flag("email_verified") && await ReclaimAsync(pool, writes, changes, user, [token.Id, ticket.Other], cancellationToken) is { } unread)
                 {
                     return unread;
                 }
@@ -213,15 +213,17 @@ public sealed partial class UserPools
     }
 
     private async ValueTask<PoolError?> ReclaimAsync(
-        PoolContext pool, PoolWrites writes, Dictionary<string, object?> changes, string userId, string[] kept, CancellationToken cancellationToken)
+        PoolContext pool, PoolWrites writes, Dictionary<string, object?> changes, StoredDocument user, string[] kept, CancellationToken cancellationToken)
     {
         changes["password_hash"] = null;
         changes["password_legacy"] = false;
         changes["email_pending"] = null;
-        return await RevokeSessionsAsync(pool, writes, userId, "email_proven", null, cancellationToken)
-            ?? await DropTokensAsync(pool, writes, userId, cancellationToken, kept)
-            ?? await DropFactorsAsync(pool, writes, changes, userId, cancellationToken);
+        return await RevokeSessionsAsync(pool, writes, user.Id, "email_proven", null, cancellationToken)
+            ?? await DropTokensAsync(pool, writes, user, cancellationToken, kept)
+            ?? await DropFactorsAsync(pool, writes, changes, user.Id, cancellationToken);
     }
+
+    private string SignUpSubject(string email) => crypto.HashToken("sign-up:" + email);
 
     private string HashCode(string ticket, string code) => crypto.HashToken($"{ticket}:{code}");
 }

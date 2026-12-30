@@ -355,7 +355,7 @@ public sealed partial class UserPools
         var writes = new PoolWrites();
         if ((await ForgetAddressesAsync(pool, existing.Id, cancellationToken)
             ?? await RevokeSessionsAsync(pool, writes, existing.Id, "account_replaced", null, cancellationToken)
-            ?? await DropTokensAsync(pool, writes, existing.Id, cancellationToken)) is { } unread)
+            ?? await DropTokensAsync(pool, writes, existing, cancellationToken)) is { } unread)
         {
             return unread;
         }

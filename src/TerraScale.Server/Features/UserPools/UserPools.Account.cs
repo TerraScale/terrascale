@@ -56,7 +56,7 @@ public sealed partial class UserPools
     public ValueTask<PoolResult<PoolDone>> DeleteOwnPasskeyAsync(PoolContext pool, PoolDeletePasskeyRequest request, CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(request);
-        return WithAccessAsync<PoolDone>(pool, request.AccessToken, fresh: true, async (_, access) =>
+        return WithAccessAsync<PoolDone>(pool, request.AccessToken, fresh: true, async (state, access) =>
         {
             var user = access.User;
             var listed = await PasskeysOfAsync(pool, user.Id, cancellationToken);
@@ -70,12 +70,18 @@ public sealed partial class UserPools
                 return PasskeyMissing;
             }
 
-            if (page.Items.Count == 1 && user.Text("password_hash") is null && user.Text("email") is null)
+            if (user.Text("password_hash") is null && user.Text("email") is null)
             {
                 switch (await _storage.FindAsync(pool.Key, PoolSchema.Identities, cancellationToken, ("user_id", user.Id)))
                 {
                     case PoolMissing:
-                        return LastMethod;
+                        var others = await UsableAsync(state, page.Items.Where(item => item.Id != passkey.Id), cancellationToken);
+                        if (others is not true)
+                        {
+                            return others is PoolError unread ? unread : LastMethod;
+                        }
+
+                        break;
                     case PoolError error:
                         return error;
                     case StoredDocument:
@@ -132,14 +138,43 @@ public sealed partial class UserPools
                 return Fail(identities);
             }
 
+            var reclaimed = await _storage.QueryAsync(
+                pool.Key,
+                PoolSchema.Events,
+                new QueryRequest(PoolStorage.All(("user_id", id), ("type", FactorsRemovedEvent)), [new SortSpec("at", SortDirection.Desc)], Limit: 1, IncludeTotal: false),
+                cancellationToken);
+            if (reclaimed is not QueryResponse reclaims)
+            {
+                return Fail(reclaimed);
+            }
+
+            var ownSince = reclaims.Items is [var last, ..] ? last.Time("at") : null;
             return await EventsAsync(pool, id, MaxPage, request.EventsCursor, cancellationToken) switch
             {
                 PoolEventList events => new PoolAccountExport(
                     ToUser(access.User), live.Items, keys.Items,
                     [.. linked.Items.Select(static item => new PoolImportIdentity(item.Text("provider") ?? string.Empty, item.Text("subject") ?? string.Empty))],
-                    tenants.Items, events.Items, events.NextCursor),
+                    tenants.Items, [.. events.Items.Select(item => item.SessionId is null || item.At < ownSince ? item with { Ip = null } : item)], events.NextCursor),
                 PoolError error => error,
             };
         }, cancellationToken);
+    }
+
+    private async ValueTask<PoolResult<bool>> UsableAsync(PoolState state, IEnumerable<StoredDocument> passkeys, CancellationToken cancellationToken)
+    {
+        foreach (var rpId in passkeys.Select(static item => item.Text("rp_id")).Distinct(StringComparer.Ordinal))
+        {
+            switch (await PasskeySetupAsync(state, rpId, cancellationToken))
+            {
+                case PoolPasskeySettings:
+                    return true;
+                case PoolError { Status: >= 500 } error:
+                    return error;
+                case PoolError:
+                    break;
+            }
+        }
+
+        return false;
     }
 }

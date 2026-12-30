@@ -90,6 +90,7 @@ public sealed partial class UserPools(
 
     private async ValueTask<PoolError?> AddMissingFieldsAsync(PoolContext pool, CancellationToken cancellationToken)
     {
+        using var gate = await _gates.AcquireAsync("prepare:" + pool.Key, cancellationToken);
         switch (await engine.GetCollectionAsync(pool.Key, PoolSchema.Passkeys, cancellationToken))
         {
             case CollectionDefinition passkeys when passkeys.Fields.Any(static field => field.Name == PoolSchema.PasskeyRpId.Name):
