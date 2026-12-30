@@ -18,6 +18,8 @@ const alwaysAboveCloseMark = "300";
 const alwaysAboveRefuseMark = "40";
 const plenty = "8192";
 const fillers = 3;
+const betweenCloseAndRefuse = 0.62;
+const settleMs = 5_000;
 const crowd = 36;
 const smallDatabases = 120;
 const liveLimit = "2048";
@@ -205,10 +207,18 @@ async function run(root: string, nodes: ClusterNode[], step: Step): Promise<void
     }
     await server.stop();
     server = await alone(plenty);
-    const calm = obj(expectJson(await peek.get("/internal/metrics", { headers: { "x-terrascale-peer-secret": peerSecret } }), 200, "metrics")["process"], "process");
-    const usedMegabytes = num(calm["anonymousBytes"], "anonymousBytes") / 1_048_576;
+    for (let i = 0; i < 2 + fillers; i++) {
+      expectJson(await call(i, "send", { body: { name: "warm up" } }), 200, `send to jobs${i}`);
+      const [message] = await receive(i, 0, 600);
+      ok(message !== undefined, `a message of jobs${i}`);
+      expectJson(await call(i, "ack", { id: message.id, lease: message.lease }), 200, `acknowledge in jobs${i}`);
+      expectStatus(await http.post(`${base}/jobs${i}/collections/part_000/query`, { limit: 1 }, { token: key }), 200, `query of jobs${i}`);
+    }
+    await delay(settleMs);
+    const busy = obj(expectJson(await peek.get("/internal/metrics", { headers: { "x-terrascale-peer-secret": peerSecret } }), 200, "metrics")["process"], "process");
+    const usedMegabytes = num(busy["anonymousBytes"], "anonymousBytes") / 1_048_576;
     await server.stop();
-    server = await alone(String(Math.round((usedMegabytes * 0.88) / 0.55)));
+    server = await alone(String(Math.round(usedMegabytes / betweenCloseAndRefuse)));
 
     expectJson((await patient(1, "send", { body: { name: "long job" } })).answer, 200, "send a long job");
     const [job] = await receive(1, 0, 600);
