@@ -54,6 +54,7 @@ public sealed partial class QueueService : IDisposable
             _metrics?.RemoveDatabase(restored.DatabaseKey);
             NotifyDatabase(restored.DatabaseKey);
         });
+        if (authority is not null) { authority.OwnerLost += WakeAfterLoss; }
         _stopping = lifetime.ApplicationStopping.Register(static state => ((QueueService)state!).Stop(), this);
     }
 
@@ -387,6 +388,7 @@ public sealed partial class QueueService : IDisposable
     {
         _deleted.Dispose();
         _restored.Dispose();
+        if (_authority is not null) { _authority.OwnerLost -= WakeAfterLoss; }
         _stopping.Dispose();
         Stop();
     }
@@ -455,6 +457,7 @@ public sealed partial class QueueService : IDisposable
         var budget = TimeSpan.FromMilliseconds(waitMs);
         var key = (databaseKey, receive.Queue);
         var signal = Acquire(key);
+        QueueReceived? waited = null;
         try
         {
             while (true)
@@ -462,6 +465,7 @@ public sealed partial class QueueService : IDisposable
                 var generation = signal.Generation;
                 var deletedGeneration = signal.DeletedGeneration;
                 var outcome = await ReceiveGroupedAsync(databaseKey, receive, cancellationToken).ConfigureAwait(false);
+                if (waited is not null && outcome is QueueFailure { Code: "queue_owner_unavailable" }) { return waited; }
                 if (outcome is not QueueReceived { Messages.Count: 0 } empty || _stopped || signal.DeletedGeneration != deletedGeneration)
                 {
                     return outcome;
@@ -497,6 +501,7 @@ public sealed partial class QueueService : IDisposable
                     return empty;
                 }
                 _ = woken;
+                waited = empty;
             }
         }
         finally
@@ -525,6 +530,8 @@ public sealed partial class QueueService : IDisposable
             _signals.TryRemove(new KeyValuePair<(string DatabaseKey, string Queue), QueueSignal>(key, signal));
         }
     }
+
+    private void WakeAfterLoss(string databaseKey) => NotifyDatabase(databaseKey);
 
     private void NotifyDatabase(string databaseKey, bool deleted = false)
     {

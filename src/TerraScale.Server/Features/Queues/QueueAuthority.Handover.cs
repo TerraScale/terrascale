@@ -234,15 +234,20 @@ public sealed partial class QueueAuthority
     {
         var count = reachablePeers.Count;
         var start = Interlocked.Increment(ref roundRobin);
+        PeerDescriptor? live = null;
         PeerDescriptor? fallback = null;
         for (var i = 0; i < count; i++)
         {
             var peer = reachablePeers[(start + i) % count];
             if (!DatabaseRegions.AllowsRegion(regions, peer.Region)) { continue; }
-            if (IsNodeLeaseLive(peer.Node)) { return peer; }
+            if (IsNodeLeaseLive(peer.Node))
+            {
+                if (string.Equals(peer.Region, _config.Region, StringComparison.OrdinalIgnoreCase)) { return peer; }
+                live ??= peer;
+            }
             fallback ??= peer;
         }
-        return fallback;
+        return live ?? fallback;
     }
 
     private async Task NotifyHandoverTargetAsync(string targetNode, List<string> keys, CancellationToken ct)
