@@ -144,6 +144,14 @@ internal class TerraScaleTransport private constructor(
         )
     }
 
+    internal fun webSocketClient(pingIntervalMs: Long): okhttp3.OkHttpClient {
+        val base = okHttpClient?.client ?: defaultOkHttpClient()
+        return base.newBuilder()
+            .readTimeout(0, java.util.concurrent.TimeUnit.MILLISECONDS)
+            .pingInterval(pingIntervalMs.coerceAtLeast(1_000L), java.util.concurrent.TimeUnit.MILLISECONDS)
+            .build()
+    }
+
     suspend fun <R> sendJson(
         method: String,
         path: String,

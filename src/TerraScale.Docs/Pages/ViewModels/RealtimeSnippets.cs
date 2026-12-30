@@ -400,6 +400,59 @@ internal static class RealtimeSnippets
                 println!("{:?}", ev);
             }
             """),
+        new("Python", "Python", """
+            socket = db.connect_channels()
+            room = socket.join("room:lobby")
+            room.track({"name": "alice"})
+            room.broadcast("chat", {"text": "hello"})
+            while (ev := room.recv(timeout=10.0)) is not None:
+                print(ev.op, ev.event, ev.data)
+            room.leave()
+            socket.close()
+            """),
+        new("Dart", "Dart", """
+            final socket = await db.connectChannels();
+            final room = await socket.join('room:lobby');
+            room.track({'name': 'alice'});
+            room.broadcast('chat', {'text': 'hello'});
+            await for (final ev in room.events) {
+              print('${ev.op} ${ev.event} ${ev.data}');
+            }
+            await room.leave();
+            await socket.close();
+            """),
+        new("Kotlin", "Kotlin", """
+            val socket = db.connectChannels()
+            val room = socket.join("room:lobby")
+            room.track(buildJsonObject { put("name", "alice") })
+            room.broadcast("chat", buildJsonObject { put("text", "hello") })
+            room.events.collect { ev ->
+                println("${ev.op} ${ev.event} ${ev.data}")
+            }
+            room.leave()
+            socket.close()
+            """),
+        new("Swift", "Swift", """
+            let socket = try await db.connectChannels()
+            let room = try await socket.join("room:lobby")
+            try await room.track(.object(["name": .string("alice")]))
+            try await room.broadcast("chat", data: .object(["text": .string("hello")]))
+            for await ev in room.events {
+                print(ev.op, ev.event ?? "", ev.data ?? .null)
+            }
+            await room.leave()
+            await socket.close()
+            """),
+        new("Blood", "Blood", """
+            let ch = terrascale.ChannelConn.connect(url, db, api_key, terrascale.ChannelOptions.new())?
+            defer ch.close(1000)
+            ch.subscribe("room:lobby", deadline)?
+            ch.track("room:lobby", "{\"name\":\"alice\"}", deadline)?
+            ch.broadcast("room:lobby", "chat", "{\"text\":\"hello\"}", deadline)?
+            if ch.next(deadline)? is .Some(frame) {
+                let _ = try std.sys.Stdio.write_out("${frame}\n")
+            }
+            """),
         new("HTTP", "Shell", """
             curl -sS -X POST "$TS_URL/databases/main/channels/room:lobby/broadcast" \
               -H "Authorization: Bearer $TS_KEY" \

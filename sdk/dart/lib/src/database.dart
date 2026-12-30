@@ -1,3 +1,4 @@
+import 'channels.dart';
 import 'collection.dart';
 import 'models.dart';
 import 'queue.dart';
@@ -75,6 +76,15 @@ final class DatabaseClient {
 
   Future<QueueListResponse> listQueues({QueueListOptions? options}) {
     return listQueuesRequest(
+      transport: _transport,
+      projectId: projectId,
+      database: name,
+      options: options,
+    );
+  }
+
+  Future<ChannelSocket> connectChannels({ChannelSocketOptions options = const ChannelSocketOptions()}) {
+    return ChannelSocket.connect(
       transport: _transport,
       projectId: projectId,
       database: name,

@@ -1,5 +1,16 @@
 library terrascale;
 
+export 'src/channels.dart'
+    show
+        Channel,
+        ChannelEvent,
+        ChannelEventOp,
+        ChannelSocket,
+        ChannelSocketOptions,
+        ChannelSocketStatus,
+        PresenceMember,
+        fatalChannelCloseReasons,
+        maxChannelFrameBytes;
 export 'src/client.dart' show TerraScaleClient;
 export 'src/collection.dart' show CollectionHandle, maxGetManyIds, mergeUnsetPatch;
 export 'src/database.dart' show DatabaseClient;

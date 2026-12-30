@@ -3,6 +3,8 @@ from __future__ import annotations
 from collections.abc import Mapping, Sequence
 from typing import Any
 
+from .channels import ChannelSocket, ChannelSocketOptions
+from .channels_async import AsyncChannelSocket
 from .collection import AsyncCollectionHandle, CollectionHandle
 from .errors import TerraScaleError
 from .filter import COLLECTION_MODE_TO_WIRE
@@ -75,6 +77,9 @@ class DatabaseClient:
 
     def queue(self, name: str, *, auto_batch: bool | None = None) -> QueueHandle:
         return QueueHandle(self._transport, self._queues_path, name, auto_batch=auto_batch)
+
+    def connect_channels(self, options: ChannelSocketOptions | None = None) -> ChannelSocket:
+        return ChannelSocket(self._transport, append_static(self._base_path, "/channels/socket"), options)
 
     def list_queues(
         self,
@@ -160,6 +165,9 @@ class AsyncDatabaseClient:
 
     def queue(self, name: str, *, auto_batch: bool | None = None) -> AsyncQueueHandle:
         return AsyncQueueHandle(self._transport, self._queues_path, name, auto_batch=auto_batch)
+
+    async def connect_channels(self, options: ChannelSocketOptions | None = None) -> AsyncChannelSocket:
+        return await AsyncChannelSocket.connect(self._transport, append_static(self._base_path, "/channels/socket"), options)
 
     async def list_queues(
         self,

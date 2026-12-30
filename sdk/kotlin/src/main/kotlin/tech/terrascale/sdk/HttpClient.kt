@@ -171,7 +171,7 @@ private fun lowercaseHeaders(response: Response): Map<String, String> {
 }
 
 class OkHttpTerraScaleClient(
-    private val client: OkHttpClient = defaultOkHttpClient(),
+    internal val client: OkHttpClient = defaultOkHttpClient(),
     private val ownsClient: Boolean = false,
 ) : TerraScaleStreamingHttpClient {
     @Volatile

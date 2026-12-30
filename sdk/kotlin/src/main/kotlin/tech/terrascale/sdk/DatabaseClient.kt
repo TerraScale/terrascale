@@ -66,6 +66,10 @@ class DatabaseClient internal constructor(
         return listQueuesRequest(transport, projectId, name, options)
     }
 
+    suspend fun connectChannels(options: ChannelSocketOptions = ChannelSocketOptions()): ChannelSocket {
+        return ChannelSocket.connect(transport, projectId, name, options)
+    }
+
     suspend fun transaction(
         operations: List<TransactionOperation>,
         returnDocuments: Boolean = true,

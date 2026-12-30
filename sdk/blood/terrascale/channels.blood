@@ -1,0 +1,293 @@
+namespace terrascale
+
+const MAX_CHANNEL_FRAME_BYTES: u64 = 65_536
+
+pub struct ChannelOptions {
+    pub reconnect: bool = true
+    pub min_reconnect_delay_ms: u64 = 500
+    pub max_reconnect_delay_ms: u64 = 30_000
+    pub max_reconnect_attempts: u64 = 0
+    pub allow_insecure: bool = false
+    pub allow_private_ips: bool = false
+    pub connect_timeout_ms: u64 = 10_000
+}
+
+pub fn ChannelOptions.new() -> ChannelOptions { ChannelOptions {} }
+
+pub fn ChannelOptions.with_reconnect(move o: ChannelOptions, reconnect: bool) -> ChannelOptions {
+    ChannelOptions { reconnect, ..o }
+}
+
+pub fn ChannelOptions.with_insecure(move o: ChannelOptions, allow: bool) -> ChannelOptions {
+    ChannelOptions { allow_insecure: allow, allow_private_ips: allow, ..o }
+}
+
+@derive(std.Eq, std.Show)
+pub struct ChannelFrame {
+    pub op: str
+    pub channel: str
+    pub event: Option<str> = .None
+    pub data: str = ""
+    pub code: Option<str> = .None
+    pub message: Option<str> = .None
+    pub retry_after_ms: Option<u64> = .None
+}
+
+@derive(std.Json)
+struct ChannelFrameWire {
+    priv op: str
+    priv channel: str
+    priv event: Option<str> = .None
+    priv data: Option<str> = .None
+    priv code: Option<str> = .None
+    priv message: Option<str> = .None
+    priv retryAfterMs: Option<u64> = .None
+}
+
+pub fn is_fatal_channel_close(code: str) -> bool {
+    code == "api_key_revoked"
+        || code == "session_revoked"
+        || code == "unauthorized"
+        || code == "forbidden"
+        || code == "insufficient_scope"
+        || code == "insufficient_role"
+        || code == "project_deleted"
+        || code == "database_deleted"
+        || code == "quota_exceeded"
+}
+
+pub fn channel_backoff_ms(attempt: u64, min_ms: u64, max_ms: u64, retry_after_ms: Option<u64>, rand_unit: u64) -> u64 {
+    if retry_after_ms is .Some(hint) {
+        if hint > 0 {
+            if hint > 60_000 { return 60_000 }
+            return hint
+        }
+    }
+    let cap = min_ms
+    let i: u64 = 0
+    while i < attempt && i < 10 && cap < max_ms {
+        cap = cap * 2
+        if cap > max_ms { cap = max_ms }
+        i = i + 1
+    }
+    let floor = cap / 4
+    let span = cap - floor
+    if span == 0 { return floor }
+    floor + (rand_unit % (span + 1))
+}
+
+pub fn channel_socket_url(base_url: str, db_path: str) -> str {
+    let bytes: [u8] = base_url
+    let end = bytes.len
+    while end > 0 && bytes[end - 1] == '/' {
+        end = end - 1
+    }
+    let out = std.bytes.Bytes.with_capacity(end + db_path.len() + 24)
+    if end >= 8 && bytes[0] == 'h' && bytes[1] == 't' && bytes[2] == 't' && bytes[3] == 'p' && bytes[4] == 's' && bytes[5] == ':' && bytes[6] == '/' && bytes[7] == '/' {
+        out.push_str("wss://")
+        out.push_bytes(bytes[8..end])
+    } else if end >= 7 && bytes[0] == 'h' && bytes[1] == 't' && bytes[2] == 't' && bytes[3] == 'p' && bytes[4] == ':' && bytes[5] == '/' && bytes[6] == '/' {
+        out.push_str("ws://")
+        out.push_bytes(bytes[7..end])
+    } else {
+        out.push_bytes(bytes[0..end])
+    }
+    out.push_str(db_path)
+    out.push_str("/channels/socket")
+    out.into_str() ?? "$base_url$db_path/channels/socket"
+}
+
+pub fn parse_channel_event(raw: str) -> Option<ChannelFrame> {
+    let cursor = std.json.Cursor.new(raw)
+    let parsed = try cursor.decode<ChannelFrameWire>()
+    match move parsed {
+        .Ok(w) => .Some(ChannelFrame {
+            op: w.op
+            channel: w.channel
+            event: w.event
+            data: w.data ?? ""
+            code: w.code
+            message: w.message
+            retry_after_ms: w.retryAfterMs
+        })
+        .Err(_) => .None
+    }
+}
+
+pub fn encode_subscribe(channel: str) -> str {
+    "{\"op\":\"subscribe\",\"channel\":\"${channel}\"}"
+}
+
+pub fn encode_unsubscribe(channel: str) -> str {
+    "{\"op\":\"unsubscribe\",\"channel\":\"${channel}\"}"
+}
+
+pub fn encode_untrack(channel: str) -> str {
+    "{\"op\":\"untrack\",\"channel\":\"${channel}\"}"
+}
+
+pub fn encode_track(channel: str, data_json: str) -> str {
+    "{\"op\":\"track\",\"channel\":\"${channel}\",\"data\":${data_json}}"
+}
+
+pub fn encode_broadcast(channel: str, event: str, data_json: str) -> str {
+    "{\"op\":\"broadcast\",\"channel\":\"${channel}\",\"event\":\"${event}\",\"data\":${data_json}}"
+}
+
+pub struct ChannelConn {
+    priv conn: http.WsConn
+    priv fatal_reason: Option<str>
+    priv retry_after_ms: Option<u64>
+}
+
+pub fn Database.channel_path(db: Database) -> str fails { Error } {
+    if db.path_err is .Some(err) { fail err.clone() }
+    db.base.clone()
+}
+
+pub fn ChannelConn.connect(
+    base_url: str,
+    db: Database,
+    credential: str,
+    options: ChannelOptions,
+) -> ChannelConn
+    needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, http.HostLookup }
+    fails { Error }
+{
+    let db_path = db.channel_path()?
+    let url = channel_socket_url(base_url, db_path)
+    let auth = "Bearer $credential"
+    let headers: [(str, str)] = [("authorization", auth)]
+    let cfg = http.WsDialConfig {
+        allow_insecure: options.allow_insecure
+        allow_private_ips: options.allow_private_ips
+        connect_timeout_ms: options.connect_timeout_ms
+        client: http.WsClientConfig { max_frame_bytes: MAX_CHANNEL_FRAME_BYTES, max_message_bytes: MAX_CHANNEL_FRAME_BYTES }
+    }
+    let conn = try http.WsConn.connect(url, headers, .None, cfg)
+    match move conn {
+        .Ok(c) => ChannelConn { conn: c, fatal_reason: .None, retry_after_ms: .None }
+        .Err(err) => fail Error { kind: .Network, code: "socket_closed", message: "$err" }
+    }
+}
+
+pub fn ChannelConn.subscribe(mut c: ChannelConn, channel: str, deadline: u64)
+    needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random }
+    fails { Error }
+{
+    let text = encode_subscribe(channel)
+    let res = try c.conn.send_text(text, deadline)
+    match move res {
+        .Ok(_) => ()
+        .Err(err) => fail Error { kind: .Network, code: "socket_closed", message: "$err" }
+    }
+}
+
+pub fn ChannelConn.unsubscribe(mut c: ChannelConn, channel: str, deadline: u64)
+    needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random }
+    fails { Error }
+{
+    let text = encode_unsubscribe(channel)
+    let res = try c.conn.send_text(text, deadline)
+    match move res {
+        .Ok(_) => ()
+        .Err(err) => fail Error { kind: .Network, code: "socket_closed", message: "$err" }
+    }
+}
+
+pub fn ChannelConn.track(mut c: ChannelConn, channel: str, data_json: str, deadline: u64)
+    needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random }
+    fails { Error }
+{
+    let text = encode_track(channel, data_json)
+    if text.len() > MAX_CHANNEL_FRAME_BYTES {
+        fail invalid("frame_too_large", "Channel frames are limited to 64 KiB.")
+    }
+    let res = try c.conn.send_text(text, deadline)
+    match move res {
+        .Ok(_) => ()
+        .Err(err) => fail Error { kind: .Network, code: "socket_closed", message: "$err" }
+    }
+}
+
+pub fn ChannelConn.untrack(mut c: ChannelConn, channel: str, deadline: u64)
+    needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random }
+    fails { Error }
+{
+    let text = encode_untrack(channel)
+    let res = try c.conn.send_text(text, deadline)
+    match move res {
+        .Ok(_) => ()
+        .Err(err) => fail Error { kind: .Network, code: "socket_closed", message: "$err" }
+    }
+}
+
+pub fn ChannelConn.broadcast(mut c: ChannelConn, channel: str, event: str, data_json: str, deadline: u64)
+    needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random }
+    fails { Error }
+{
+    if event.len() == 0 {
+        fail invalid("invalid_event", "Channel event name must not be empty.")
+    }
+    let text = encode_broadcast(channel, event, data_json)
+    if text.len() > MAX_CHANNEL_FRAME_BYTES {
+        fail invalid("frame_too_large", "Channel frames are limited to 64 KiB.")
+    }
+    let res = try c.conn.send_text(text, deadline)
+    match move res {
+        .Ok(_) => ()
+        .Err(err) => fail Error { kind: .Network, code: "socket_closed", message: "$err" }
+    }
+}
+
+pub fn ChannelConn.next(mut c: ChannelConn, deadline: u64) -> Option<str>
+    needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random }
+    fails { Error }
+{
+    loop {
+        let ev = try c.conn.next_event(deadline)
+        match move ev {
+            .Ok(.Some(http.WsEvent.Message(http.WsMessage.Text(text)))) => {
+                if text.contains("\"retryAfterMs\"") {
+                    if parse_channel_event(text) is .Some(frame) {
+                        if frame.retry_after_ms is .Some(ms) {
+                            c.retry_after_ms = .Some(ms)
+                        }
+                        if frame.op == "error" && frame.channel.len() == 0 {
+                            if frame.code is .Some(code) {
+                                if is_fatal_channel_close(code) {
+                                    c.fatal_reason = .Some(code)
+                                }
+                            }
+                        }
+                    }
+                }
+                return .Some(text)
+            }
+            .Ok(.Some(http.WsEvent.Closed(http.WsClosed.Clean(http.WsClose.Status { reason, .. })))) => {
+                if is_fatal_channel_close(reason) {
+                    c.fatal_reason = .Some(reason)
+                }
+                return .None
+            }
+            .Ok(.Some(http.WsEvent.Closed(_))) => return .None
+            .Ok(.Some(_)) => continue
+            .Ok(.None) => return .None
+            .Err(err) => fail Error { kind: .Network, code: "socket_closed", message: "$err" }
+        }
+    }
+}
+
+pub fn ChannelConn.fatal_code(c: ChannelConn) -> Option<str> {
+    c.fatal_reason.clone()
+}
+
+pub fn ChannelConn.retry_hint_ms(c: ChannelConn) -> Option<u64> {
+    c.retry_after_ms
+}
+
+pub fn ChannelConn.close(move c: ChannelConn, timeout_ms: u64)
+    needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random }
+{
+    c.conn.close(http.WsClose.normal(), timeout_ms)
+}

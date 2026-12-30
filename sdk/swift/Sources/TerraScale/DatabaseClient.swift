@@ -62,6 +62,15 @@ public struct DatabaseClient: Sendable {
         )
     }
 
+    public func connectChannels(options: ChannelSocketOptions = ChannelSocketOptions()) async throws -> ChannelSocket {
+        try await ChannelSocket.connect(
+            transport: transport,
+            projectId: projectId,
+            database: self.name,
+            options: options
+        )
+    }
+
     public func transaction(
         _ operations: [TransactionOperation],
         returnDocuments: Bool = true,

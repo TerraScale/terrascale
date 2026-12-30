@@ -16,6 +16,16 @@ from .canonical import (
     try_query_get_params,
     try_search_get_params,
 )
+from .channels import (
+    FATAL_CLOSE_REASONS,
+    MAX_CHANNEL_FRAME_BYTES,
+    Channel,
+    ChannelEvent,
+    ChannelSocket,
+    ChannelSocketOptions,
+    PresenceMember,
+)
+from .channels_async import AsyncChannel, AsyncChannelSocket
 from .client import AsyncTerraScaleClient, TerraScaleClient
 from .collection import (
     MAX_BULK_DOCUMENTS,
@@ -117,7 +127,16 @@ __all__ = [
     "DEFAULT_QUEUE_VISIBILITY_SECONDS",
     "DEFAULT_TIMEOUT_SECONDS",
     "EDGE_READ_TOKEN_REFRESH_MARGIN_SECONDS",
+    "FATAL_CLOSE_REASONS",
     "MAX_BULK_DOCUMENTS",
+    "MAX_CHANNEL_FRAME_BYTES",
+    "AsyncChannel",
+    "AsyncChannelSocket",
+    "Channel",
+    "ChannelEvent",
+    "ChannelSocket",
+    "ChannelSocketOptions",
+    "PresenceMember",
     "MAX_GET_MANY_IDS",
     "MAX_GET_QUERY_LENGTH",
     "MAX_QUEUE_ACK_BATCH",
