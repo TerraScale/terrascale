@@ -242,7 +242,7 @@ export async function platformDogfoodPhase(ctx: Context, step: Step): Promise<vo
     const database = await tab("databases", "&db=system&col=users");
     ok(database.includes("TerraScale manages the schema for <strong>users</strong>") && !database.includes("database-danger-delete") && !database.includes("collections/drop"), "open the protected system database");
     ok((await tab("keys")).includes("API keys are disabled") && !(await tab("team")).includes("Invite member"), "platform access cannot be delegated");
-    ok((await tab("explorer", "&db=system&col=users")).includes(PLATFORM_OWNER_EMAIL), "owner can browse system users");
+    ok((await tab("explorer", `&db=system&col=users&field=email&op=eq&value=${encodeURIComponent(PLATFORM_OWNER_EMAIL)}`)).includes(`>${PLATFORM_OWNER_EMAIL}</td>`), "owner can browse system users");
     ok((await tab("auth", "&section=login-page")).includes('name="console" value="1"'), "project Auth edits the console login page");
     const admin = await http.get("/app/admin", { headers: { cookie: headers.cookie } });
     expectStatus(admin, 200, "owner opens /app/admin");
