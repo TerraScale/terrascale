@@ -227,6 +227,11 @@ public static class HttpTriggerEndpoints
             return new AllowedCaller("public");
         }
 
+        if (RequestAuth.ExtractBearerToken(context) is null)
+        {
+            return new UnauthorizedAccess(StatusCodes.Status401Unauthorized, "unauthorized", "Send an API key or a user token in the Authorization header.");
+        }
+
         var caller = await auth.ResolveCallerAsync(context, ct).ConfigureAwait(false);
         switch (caller)
         {

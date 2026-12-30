@@ -118,8 +118,21 @@ public sealed class FunctionScheduleClaimService(
 
         var key = Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes($"{bindingId}:{minuteUtc}")))[..40];
         var payload = Encoding.UTF8.GetBytes(server.Node);
-        var created = await kv.TryCreateAsync(key, payload, cancellationToken: cancellationToken).ConfigureAwait(false);
-        return created.Success;
+        try
+        {
+            var created = await kv.TryCreateAsync(key, payload, cancellationToken: cancellationToken).ConfigureAwait(false);
+            if (!created.Success && created.Error is not NatsKVCreateException)
+            {
+                Volatile.Write(ref bucket, null);
+            }
+
+            return created.Success;
+        }
+        catch (Exception error) when (error is not OperationCanceledException and not OutOfMemoryException)
+        {
+            Volatile.Write(ref bucket, null);
+            throw;
+        }
     }
 
     private async ValueTask<INatsKVStore?> EnsureBucketAsync(CancellationToken cancellationToken)

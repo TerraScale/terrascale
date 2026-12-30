@@ -30,6 +30,7 @@ public sealed record SettleQueueCommand(string Queue, string Id, string Lease, s
 {
     [System.Text.Json.Serialization.JsonIgnore] public string? Tenant { get; init; }
     [System.Text.Json.Serialization.JsonIgnore] public string? Reason { get; init; }
+    [System.Text.Json.Serialization.JsonIgnore] public bool KeepAttempt { get; init; }
 }
 public sealed record BrowseQueueMessagesCommand(string Queue, string State = "ready", int Limit = 50, string? Cursor = null);
 public sealed record GetQueueMessageCommand(string Queue, string Id);

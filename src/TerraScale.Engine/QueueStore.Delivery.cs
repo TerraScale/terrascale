@@ -313,8 +313,9 @@ internal readonly partial struct QueueStore
 
         var retryMeta = LoadMeta(queueUtf8);
         if (!TryFindActiveLease(queueUtf8, cmd.Id, cmd.Lease, cmd.Tenant, out var seq, out var attempt, out var attemptLimit)) { return new QueueFailure(409, "lease_lost", "The message lease is no longer active."); }
-        var exhausted = cmd.Action == "deadLetter" || attempt >= (attemptLimit ?? retryMeta.Attempts);
-        var cap = Math.Min(300000, 1000 << Math.Min(9, attempt - 1));
+        if (cmd.KeepAttempt) { attempt = Math.Max(0, attempt - 1); }
+        var exhausted = cmd.Action == "deadLetter" || (!cmd.KeepAttempt && attempt >= (attemptLimit ?? retryMeta.Attempts));
+        var cap = Math.Min(300000, 1000 << Math.Clamp(attempt - 1, 0, 9));
         var delay = exhausted ? 0 : cmd.DelayMs ?? Random.Shared.Next(cap / 2, cap + 1);
         var due = _now + delay;
         var error = TruncateError(cmd.Error);

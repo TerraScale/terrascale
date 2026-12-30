@@ -31,7 +31,8 @@ public sealed partial class FunctionQueueWorker(
 {
     private const int WaitMs = 5_000;
     private const int MaxBackoffMs = 300_000;
-    private const int LeaseExtendSeconds = 30;
+    private const int LeaseExtendSeconds = 45;
+    private const int ReleaseDelayMs = 5_000;
     private static readonly TimeSpan TickInterval = TimeSpan.FromSeconds(1);
     private static readonly TimeSpan ReconcileInterval = TimeSpan.FromSeconds(5);
     private static readonly TimeSpan IdlePause = TimeSpan.FromSeconds(5);
@@ -364,7 +365,7 @@ public sealed partial class FunctionQueueWorker(
             QueueReceived? received;
             using (authority.EnterScope(binding.Database.ProjectId, binding.Database.Id))
             {
-                received = await queues.ExecuteAsync(binding.EngineKey, new ReceiveQueueCommand(binding.QueueName, binding.BatchSize), 0, ct).ConfigureAwait(false) switch
+                received = await queues.ExecuteAsync(binding.EngineKey, new ReceiveQueueCommand(binding.QueueName, binding.BatchSize, LeaseExtendSeconds), 0, ct).ConfigureAwait(false) switch
                 {
                     QueueReceived messages => messages,
                     QueueList or QueueStats or QueueSent or QueueMessageInfo or QueueMessagesPage or QueueMutation or QueueReplayed or QueuePurged or QueueDeleted or QueueFailure or StorageFailure => null,
@@ -516,7 +517,7 @@ public sealed partial class FunctionQueueWorker(
         {
             foreach (var msg in messages)
             {
-                _ = await queues.ExecuteAsync(binding.EngineKey, new SettleQueueCommand(binding.QueueName, msg.Id, msg.Lease, "extend", VisibilitySeconds: 1), 0, CancellationToken.None).ConfigureAwait(false);
+                _ = await queues.ExecuteAsync(binding.EngineKey, new SettleQueueCommand(binding.QueueName, msg.Id, msg.Lease, "retry", DelayMs: ReleaseDelayMs) { KeepAttempt = true }, 0, CancellationToken.None).ConfigureAwait(false);
             }
         }
     }
