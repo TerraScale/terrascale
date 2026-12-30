@@ -1,0 +1,20 @@
+<Project>
+  <PropertyGroup>
+    <TargetFramework Condition="'$(TargetFramework)' == ''">net11.0-netwasm</TargetFramework>
+    <OutputType>CoreModule</OutputType>
+    <LangVersion Condition="'$(LangVersion)' == ''">preview</LangVersion>
+    <ImplicitUsings Condition="'$(ImplicitUsings)' == ''">enable</ImplicitUsings>
+    <Nullable Condition="'$(Nullable)' == ''">enable</Nullable>
+    <NetWasmTypeNames>true</NetWasmTypeNames>
+    <NetWasmGarbageCollector>NetWasmGen</NetWasmGarbageCollector>
+    <NetWasmWorld>app</NetWasmWorld>
+    <NetWasmWitPath>$(MSBuildThisFileDirectory)app.wit</NetWasmWitPath>
+    <NetWasmWitPath Condition="Exists('$(MSBuildProjectDirectory)/app.wit')">$(MSBuildProjectDirectory)/app.wit</NetWasmWitPath>
+  </PropertyGroup>
+  <ItemGroup>
+    <NetWasmWit Include="$(NetWasmWitPath)" Namespace="TerraScale.Guest.Abi" />
+  </ItemGroup>
+  <Target Name="TerraScaleLink" AfterTargets="NetWasmSdkComponentize" BeforeTargets="NetWasmSdkPublishCoreModule" Condition="'$(DesignTimeBuild)' != 'true' AND Exists('$(NetWasmOutputPath)')">
+    <Exec Command="bun &quot;$(MSBuildThisFileDirectory)link.ts&quot; &quot;$(NetWasmNativeWasmToolsPath)&quot; &quot;$(NetWasmOutputPath)&quot;" />
+  </Target>
+</Project>

@@ -303,6 +303,15 @@ public sealed class AppResponse
     public IReadOnlyList<ResponseCookie> Cookies => cookies;
     internal Action<Utf8JsonWriter>? Directive { get; private set; }
 
+    public AppResponse Cors(string origin, string methods, string allowHeaders, string exposeHeaders)
+    {
+        if (origin != "*") WithHeader("Vary", "Origin");
+        return WithHeader("Access-Control-Allow-Origin", origin)
+            .WithHeader("Access-Control-Allow-Methods", methods)
+            .WithHeader("Access-Control-Allow-Headers", allowHeaders)
+            .WithHeader("Access-Control-Expose-Headers", exposeHeaders);
+    }
+
     public AppResponse Cache(int seconds, params string[] tags)
     {
         WithHeader("Cache-Control", $"public, s-maxage={seconds}");
@@ -377,7 +386,7 @@ public sealed class AppResponse
     public static AppResponse Socket(SocketBuilder builder) =>
         new() { Status = 200, Directive = builder.WriteDirective };
 
-    internal byte[] EncodeFrame() =>
+    public byte[] EncodeFrame() =>
         AbiFrame.Encode(WriteMeta, Body.Span);
 
     private void WriteMeta(Utf8JsonWriter writer)

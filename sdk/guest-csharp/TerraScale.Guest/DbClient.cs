@@ -230,6 +230,15 @@ public sealed class DbTransactionBuilder
 {
     private readonly List<Action<Utf8JsonWriter>> ops = [];
 
+    public DbTransactionBuilder Insert<T>(string collection, T value, JsonTypeInfo<T> type, string? id = null) =>
+        Insert(collection, w => JsonSerializer.Serialize(w, value, type), id);
+
+    public DbTransactionBuilder Update<T>(string collection, string id, T value, JsonTypeInfo<T> type, string? expectedUpdatedAt = null) =>
+        Update(collection, id, w => JsonSerializer.Serialize(w, value, type), expectedUpdatedAt);
+
+    public DbTransactionBuilder Upsert<T>(string collection, string id, T value, JsonTypeInfo<T> type) =>
+        Upsert(collection, id, w => JsonSerializer.Serialize(w, value, type));
+
     public DbTransactionBuilder Insert(string collection, Action<Utf8JsonWriter> writeData, string? id = null)
     {
         ops.Add(w =>
@@ -314,9 +323,21 @@ public sealed class DbTransactionBuilder
     }
 }
 
-public sealed class DbClient
+public sealed partial class DbClient
 {
     private readonly string database;
+
+    public bool TraceOperations { get; set; }
+    public int RecordedSpans { get; private set; }
+
+    private HostRawResult Call(Action<Utf8JsonWriter> write, [System.Runtime.CompilerServices.CallerMemberName] string operation = "")
+    {
+        if (!TraceOperations) return GuestAbi.Call(HostModule.Db, write);
+        var start = System.Diagnostics.Stopwatch.GetTimestamp();
+        var result = GuestAbi.Call(HostModule.Db, write);
+        if (Telemetry.RecordSpan("db." + operation, start, result is HostError) is HostRawOk) RecordedSpans++;
+        return result;
+    }
 
     public DbClient(string database = "main")
     {
@@ -328,7 +349,7 @@ public sealed class DbClient
 
     public OptionalDocumentResult Get(string collection, string id, string[]? select = null, string[]? include = null)
     {
-        return GuestAbi.Call(HostModule.Db, w =>
+        return Call(w =>
         {
             w.WriteStartObject();
             w.WriteString("op", "get");
@@ -349,7 +370,7 @@ public sealed class DbClient
 
     public DocumentListResult GetMany(string collection, IReadOnlyList<string> ids, string[]? select = null, string[]? include = null)
     {
-        return GuestAbi.Call(HostModule.Db, w =>
+        return Call(w =>
         {
             w.WriteStartObject();
             w.WriteString("op", "getMany");
@@ -374,7 +395,7 @@ public sealed class DbClient
 
     public QueryResult Query(string collection, DbQuery? query = null)
     {
-        return GuestAbi.Call(HostModule.Db, w =>
+        return Call(w =>
         {
             w.WriteStartObject();
             w.WriteString("op", "query");
@@ -391,7 +412,7 @@ public sealed class DbClient
 
     public DocumentResult Insert(string collection, Action<Utf8JsonWriter> writeData, string? id = null)
     {
-        return GuestAbi.Call(HostModule.Db, w =>
+        return Call(w =>
         {
             w.WriteStartObject();
             w.WriteString("op", "insert");
@@ -422,7 +443,7 @@ public sealed class DbClient
         bool replace = false,
         string? expectedUpdatedAt = null)
     {
-        return GuestAbi.Call(HostModule.Db, w =>
+        return Call(w =>
         {
             w.WriteStartObject();
             w.WriteString("op", "update");
@@ -460,7 +481,7 @@ public sealed class DbClient
 
     public DocumentResult Upsert(string collection, string id, Action<Utf8JsonWriter> writeData)
     {
-        return GuestAbi.Call(HostModule.Db, w =>
+        return Call(w =>
         {
             w.WriteStartObject();
             w.WriteString("op", "upsert");
@@ -482,7 +503,7 @@ public sealed class DbClient
 
     public DeleteResult Delete(string collection, string id, string? expectedUpdatedAt = null)
     {
-        return GuestAbi.Call(HostModule.Db, w =>
+        return Call(w =>
         {
             w.WriteStartObject();
             w.WriteString("op", "delete");
@@ -504,7 +525,7 @@ public sealed class DbClient
 
     public BulkInsertResult BulkInsert(string collection, Action<Utf8JsonWriter> writeItemsArray)
     {
-        return GuestAbi.Call(HostModule.Db, w =>
+        return Call(w =>
         {
             w.WriteStartObject();
             w.WriteString("op", "bulkInsert");
@@ -522,7 +543,7 @@ public sealed class DbClient
 
     public BulkCountResult BulkUpdate(string collection, DbFilter where, Action<Utf8JsonWriter> writeData)
     {
-        return GuestAbi.Call(HostModule.Db, w =>
+        return Call(w =>
         {
             w.WriteStartObject();
             w.WriteString("op", "bulkUpdate");
@@ -542,7 +563,7 @@ public sealed class DbClient
 
     public BulkCountResult BulkDelete(string collection, DbFilter where)
     {
-        return GuestAbi.Call(HostModule.Db, w =>
+        return Call(w =>
         {
             w.WriteStartObject();
             w.WriteString("op", "bulkDelete");
@@ -560,7 +581,7 @@ public sealed class DbClient
 
     public TransactionResult Transaction(DbTransactionBuilder builder)
     {
-        return GuestAbi.Call(HostModule.Db, w =>
+        return Call(w =>
         {
             w.WriteStartObject();
             w.WriteString("op", "transaction");
@@ -585,7 +606,7 @@ public sealed class DbClient
 
     public TenantResult Tenant(string? externalId = null)
     {
-        return GuestAbi.Call(HostModule.Db, w =>
+        return Call(w =>
         {
             w.WriteStartObject();
             w.WriteString("op", "tenant");
@@ -607,7 +628,7 @@ public sealed class DbClient
 
     private JsonResult RawCollectionOp(string op, string collection, Action<Utf8JsonWriter> writeBodyProperties)
     {
-        return GuestAbi.Call(HostModule.Db, w =>
+        return Call(w =>
         {
             w.WriteStartObject();
             w.WriteString("op", op);

@@ -89,7 +89,7 @@ public static partial class AppRuntime
     }
 }
 
-public static class Apps
+public static partial class Apps
 {
     public static HostRawResult Registry() => GuestAbi.Call(HostModule.AppCall, w =>
     {
@@ -132,6 +132,42 @@ public static class Apps
 
 public static class Telemetry
 {
+    public static T Span<T>(string name, Func<T> operation)
+    {
+        var start = System.Diagnostics.Stopwatch.GetTimestamp();
+        var failed = true;
+        try
+        {
+            var result = operation();
+            failed = false;
+            return result;
+        }
+        finally
+        {
+            RecordSpan(name, start, failed);
+        }
+    }
+
+    internal static HostRawResult RecordSpan(string name, long start, bool failed)
+    {
+        var elapsed = (long)System.Diagnostics.Stopwatch.GetElapsedTime(start).TotalMicroseconds;
+        return GuestAbi.Call(HostModule.Telemetry, w =>
+        {
+            w.WriteStartObject();
+            w.WriteString("op", "span");
+            w.WriteString("name", name);
+            w.WriteNumber("startAgoUs", elapsed);
+            w.WriteNumber("durationUs", elapsed);
+            if (failed)
+            {
+                w.WriteStartObject("attributes");
+                w.WriteString("error", "true");
+                w.WriteEndObject();
+            }
+            w.WriteEndObject();
+        });
+    }
+
     private static string ExceptionType(Exception exception) => exception switch
     {
         PlatformNotSupportedException => nameof(PlatformNotSupportedException),

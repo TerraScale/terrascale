@@ -1,3 +1,4 @@
+using System.Text.Json.Serialization.Metadata;
 using System.Text.Json;
 
 namespace TerraScale.Guest;
@@ -53,6 +54,9 @@ public sealed class LiveBuilder
         shareKey = key;
         return this;
     }
+
+    public LiveBuilder Signals<T>(T value, JsonTypeInfo<T> type) =>
+        Signals(w => JsonSerializer.Serialize(w, value, type));
 
     public LiveBuilder Signals(Action<Utf8JsonWriter> writeSignals)
     {
@@ -224,6 +228,9 @@ public sealed class LiveRenderResponse
         });
         return this;
     }
+
+    public LiveRenderResponse Signals<T>(T value, JsonTypeInfo<T> type) =>
+        Signals(w => JsonSerializer.Serialize(w, value, type));
 
     public LiveRenderResponse Signals(Action<Utf8JsonWriter> writeSignals)
     {

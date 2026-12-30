@@ -118,6 +118,22 @@ public sealed class CryptoClient
         };
     }
 
+    public bool VerifyHmacHex(string secret, string algorithm, ReadOnlySpan<byte> data, string signature)
+    {
+        return Hmac(secret, algorithm, data) is BytePayload mac &&
+            FixedTimeEquals(Convert.ToHexStringLower(mac.Bytes), signature);
+    }
+
+    [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining |
+        System.Runtime.CompilerServices.MethodImplOptions.NoOptimization)]
+    private static bool FixedTimeEquals(string expected, string supplied)
+    {
+        if (expected.Length != supplied.Length) return false;
+        var difference = 0;
+        for (var i = 0; i < expected.Length; i++) difference |= expected[i] ^ supplied[i];
+        return difference == 0;
+    }
+
     public BytesResult Random(int bytes)
     {
         return GuestAbi.Call(HostModule.Crypto, w =>

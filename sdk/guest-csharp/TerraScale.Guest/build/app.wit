@@ -1,0 +1,23 @@
+package terrascale:guest;
+world app {
+    import terrascale: interface {
+        input-len: func() -> s32;
+        input-read: func(ptr: s32);
+        output-write: func(ptr: s32, length: s32);
+        error-write: func(ptr: s32, length: s32);
+        response-read: func(ptr: s32);
+        ts-db: func(ptr: s32, length: s32) -> s32;
+        ts-files: func(ptr: s32, length: s32) -> s32;
+        ts-queues: func(ptr: s32, length: s32) -> s32;
+        ts-jobs: func(ptr: s32, length: s32) -> s32;
+        ts-auth: func(ptr: s32, length: s32) -> s32;
+        ts-secrets: func(ptr: s32, length: s32) -> s32;
+        ts-http-fetch: func(ptr: s32, length: s32) -> s32;
+        ts-crypto: func(ptr: s32, length: s32) -> s32;
+        ts-realtime: func(ptr: s32, length: s32) -> s32;
+        ts-log: func(ptr: s32, length: s32) -> s32;
+        ts-app-call: func(ptr: s32, length: s32) -> s32;
+        ts-telemetry: func(ptr: s32, length: s32) -> s32;
+    }
+    export handle: func() -> s32;
+}

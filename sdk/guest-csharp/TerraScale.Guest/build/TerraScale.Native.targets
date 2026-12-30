@@ -1,0 +1,39 @@
+<Project InitialTargets="TerraScaleWasi">
+  <PropertyGroup>
+    <TargetFramework>net10.0</TargetFramework>
+    <OutputType>Library</OutputType>
+    <RuntimeIdentifier>wasi-wasm</RuntimeIdentifier>
+    <PublishTrimmed>true</PublishTrimmed>
+    <SelfContained>true</SelfContained>
+    <InvariantGlobalization>true</InvariantGlobalization>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+    <LangVersion>preview</LangVersion>
+    <DebugType>none</DebugType>
+    <IlcLlvmExceptionHandlingModel>emulated</IlcLlvmExceptionHandlingModel>
+    <LinkerFlavor>lld</LinkerFlavor>
+    <TerraScaleCompilerVersion>10.0.0-rc.1.26357.1</TerraScaleCompilerVersion>
+  </PropertyGroup>
+  <ItemGroup>
+    <PackageReference Include="Microsoft.DotNet.ILCompiler.LLVM" Version="$(TerraScaleCompilerVersion)" PrivateAssets="all"/>
+    <PackageReference Include="runtime.linux-x64.Microsoft.DotNet.ILCompiler.LLVM" Version="$(TerraScaleCompilerVersion)" PrivateAssets="all"/>
+    <DirectPInvoke Include="terrascale"/>
+  </ItemGroup>
+  <Target Name="TerraScaleWasi">
+    <PropertyGroup>
+      <IlcLlvmTarget>wasm32-unknown-wasip1</IlcLlvmTarget>
+    </PropertyGroup>
+  </Target>
+  <Target Name="TerraScaleNativeExports" BeforeTargets="CoreCompile" Condition="'@(TerraScaleExport)' != ''">
+    <PropertyGroup>
+      <_ExportFile>$(IntermediateOutputPath)TerraScaleExports.g.cs</_ExportFile>
+    </PropertyGroup>
+    <ItemGroup>
+      <Compile Include="$(_ExportFile)"/>
+      <_ExportLine Include="internal static class TerraScaleExports {"/>
+      <_ExportLine Include="@(TerraScaleExport->'[System.Runtime.InteropServices.UnmanagedCallersOnly(EntryPoint = &quot;%(Identity)&quot;)] public static int %(Identity)() => %(Handler)()%3B')"/>
+      <_ExportLine Include="}"/>
+    </ItemGroup>
+    <WriteLinesToFile File="$(_ExportFile)" Lines="@(_ExportLine)" Overwrite="true" WriteOnlyWhenDifferent="true"/>
+  </Target>
+</Project>
