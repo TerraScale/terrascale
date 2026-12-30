@@ -44,20 +44,9 @@ public sealed partial class AuditStore(DocumentEngine engine, RequestAuth auth, 
 
     private async ValueTask<AuditStoreInitOutcome> EnsureActionIndexAsync(CancellationToken cancellationToken)
     {
-        var existing = await engine.GetCollectionAsync(SystemStore.SystemDb, Collection, cancellationToken);
-        switch (existing)
+        if (await HasActionIndexAsync(cancellationToken))
         {
-            case CollectionDefinition definition:
-                if (definition.Indexes.Any(static index => string.Equals(index.Name, ActionIndex, StringComparison.Ordinal)))
-                {
-                    return new AuditStoreReady(Collection);
-                }
-
-                break;
-            case CollectionNotFound nf:
-                return new SystemStorageError($"Collection '{nf.Name}' is missing; call InitializeAsync first.");
-            case StorageFailure failure:
-                return new SystemStorageError(failure.Detail);
+            return new AuditStoreReady(Collection);
         }
 
         var created = await engine.CreateIndexAsync(
@@ -65,25 +54,29 @@ public sealed partial class AuditStore(DocumentEngine engine, RequestAuth auth, 
             Collection,
             new CreateIndexRequest(ActionIndex, ["project_id", "action", "created_at"]),
             cancellationToken);
-        return created switch
+        var failure = created switch
         {
-            CollectionDefinition => new AuditStoreReady(Collection),
-            CollectionNotFound nf => new SystemStorageError($"Collection '{nf.Name}' is missing; call InitializeAsync first."),
-            EngineValidationFailure v => await ActionIndexPresenceAsync(new SystemStorageError(v.Message), cancellationToken),
-            UniqueConstraintFailure u => await ActionIndexPresenceAsync(new SystemStorageError(u.Detail), cancellationToken),
-            ForeignKeyFailure fk => new SystemStorageError(fk.Detail),
-            StorageFailure failure => new SystemStorageError(failure.Detail),
+            CollectionDefinition => null,
+            CollectionNotFound nf => $"collection '{nf.Name}' is missing",
+            EngineValidationFailure v => v.Message,
+            UniqueConstraintFailure u => u.Detail,
+            ForeignKeyFailure fk => fk.Detail,
+            StorageFailure s => s.Detail,
         };
+        if (failure is not null && !await HasActionIndexAsync(cancellationToken))
+        {
+            LogActionIndexNotBuilt(logger, failure);
+        }
+
+        return new AuditStoreReady(Collection);
     }
 
-    private async ValueTask<AuditStoreInitOutcome> ActionIndexPresenceAsync(SystemStorageError failure, CancellationToken cancellationToken) =>
+    private async ValueTask<bool> HasActionIndexAsync(CancellationToken cancellationToken) =>
         await engine.GetCollectionAsync(SystemStore.SystemDb, Collection, cancellationToken) switch
         {
-            CollectionDefinition definition when definition.Indexes.Any(static index => string.Equals(index.Name, ActionIndex, StringComparison.Ordinal)) =>
-                new AuditStoreReady(Collection),
-            CollectionDefinition => failure,
-            CollectionNotFound => failure,
-            StorageFailure => failure,
+            CollectionDefinition definition => definition.Indexes.Any(static index => string.Equals(index.Name, ActionIndex, StringComparison.Ordinal)),
+            CollectionNotFound => false,
+            StorageFailure => false,
         };
 
     public async ValueTask RecordAsync(
@@ -596,6 +589,9 @@ public sealed partial class AuditStore(DocumentEngine engine, RequestAuth auth, 
             new IndexDefinition("audit_project_created", ["project_id", "created_at"]),
             new IndexDefinition(ActionIndex, ["project_id", "action", "created_at"]),
         ]);
+
+    [LoggerMessage(EventId = 8109, Level = LogLevel.Warning, Message = "The audit index by action could not be built; lists filtered by action stay slow until the next start: {Detail}")]
+    private static partial void LogActionIndexNotBuilt(ILogger logger, string detail);
 
     [LoggerMessage(EventId = 8100, Level = LogLevel.Warning, Message = "Audit record {Action} for project {ProjectId} was not stored: {Detail}")]
     private static partial void LogRecordFailed(ILogger logger, string action, string projectId, string detail);
