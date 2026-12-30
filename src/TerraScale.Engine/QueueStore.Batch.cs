@@ -378,7 +378,7 @@ internal readonly partial struct QueueStore
                 }
                 finally { metaLease.Return(metaHealthy, alreadyReset: metaReset); }
                 pending.Add(new PendingOp(OpLogKinds.Queue, "ts_queues", null, string.Empty, 0,
-                    SerializeRemoveBatchDeltaFast(in next, queueUtf8, _now, removedIds!)));
+                    SerializeRemoveBatchDeltaFast(in next, queueUtf8, _now, removedIds!, ack: true)));
             }
             else
             {

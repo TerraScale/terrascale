@@ -72,6 +72,12 @@ public sealed partial class DocumentEngine
                         $"Database '{databaseKey}' was deleted on another node (HLC {deletedAt}); the delete is still being applied here, so new writes are refused.");
                 }
 
+                if (!IsQueueCommitAllowed(databaseKey))
+                {
+                    await SqliteAdapter.RollbackQuietlyAsync(tx).ConfigureAwait(false);
+                    return StorageFailure.Busy(QueueOwnerUnavailableDetail);
+                }
+
                 var directCommit = await SqliteAdapter.CommitAsync(tx, cancellationToken).ConfigureAwait(false);
                 if (directCommit is int)
                 {

@@ -210,7 +210,7 @@ public sealed class ListAppDeadMessagesEndpoint(
                     Math.Min(100, limit - items.Count), cursor), 0, cancellationToken).ConfigureAwait(false);
                 if (result is QueueFailure { Status: 404 }) { cursor = null; break; }
                 if (result is QueueFailure { Status: 400 }) { return AppManagementSupport.BadRequest("Invalid dead-letter query or cursor."); }
-                if (result is not QueueMessagesPage page) { return QueueAuthority.UnavailableWithRetry(HttpContext); }
+                if (result is not QueueMessagesPage page) { return authority.UnavailableWithRetry(HttpContext, db); }
                 items.AddRange(page.Messages);
                 cursor = page.NextCursor;
             }
@@ -334,7 +334,7 @@ public sealed class RetryAppDeadMessagesEndpoint(
             var command = new ReplayQueueCommand(queueName, Ids: ids) { DeleteSelected = false };
             var result = await queues.ExecuteAsync(SystemStore.ResolveEngineKey(key.ProjectId, db.Name), command, 0, cancellationToken).ConfigureAwait(false);
             if (result is QueueFailure { Status: 404 }) { result = new QueueReplayed(0, ids); }
-            if (result is not QueueReplayed changed) { return QueueAuthority.UnavailableWithRetry(HttpContext); }
+            if (result is not QueueReplayed changed) { return authority.UnavailableWithRetry(HttpContext, db); }
             var retried = ids.Except(changed.NotFound, StringComparer.Ordinal).ToList();
             var skipped = changed.NotFound.Select(id => new AppDeadMessageSkipped(id, "not_found")).ToList();
             var response = new RetryAppDeadMessagesResponse(queueName, retried, skipped);
@@ -403,7 +403,7 @@ public sealed class DeleteAppDeadMessagesEndpoint(
             var command = new ReplayQueueCommand(queueName, Ids: ids) { DeleteSelected = true };
             var result = await queues.ExecuteAsync(SystemStore.ResolveEngineKey(key.ProjectId, db.Name), command, 0, cancellationToken).ConfigureAwait(false);
             if (result is QueueFailure { Status: 404 }) { result = new QueueReplayed(0, ids); }
-            if (result is not QueueReplayed changed) { return QueueAuthority.UnavailableWithRetry(HttpContext); }
+            if (result is not QueueReplayed changed) { return authority.UnavailableWithRetry(HttpContext, db); }
             var deleted = ids.Except(changed.NotFound, StringComparer.Ordinal).ToList();
             var skipped = changed.NotFound.Select(id => new AppDeadMessageSkipped(id, "not_found")).ToList();
             var response = new DeleteAppDeadMessagesResponse(queueName, deleted, skipped);

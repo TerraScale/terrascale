@@ -189,7 +189,7 @@ internal readonly partial struct QueueStore
     internal sealed record DedupKeyEntry(string Token, string Id, long Expires);
     internal sealed record Change(string Id, long Due, int Attempt = 0, string? Lease = null, bool Dead = false,
         JsonElement? Body = null, string? Lane = null, string? Token = null, bool Remove = false, bool Insert = false,
-        string? Error = null, string? DeadReason = null, string? Tenant = null, int? AttemptLimit = null, string? Traceparent = null, string? GuestKey = null, long? Created = null);
+        string? Error = null, string? DeadReason = null, string? Tenant = null, int? AttemptLimit = null, string? Traceparent = null, string? GuestKey = null, long? Created = null, bool Ack = false);
     internal sealed record Delta(Settings Settings, long Timestamp, IReadOnlyList<Change> Changes, IReadOnlyList<DedupKeyEntry>? DedupKeys = null);
 
     private readonly record struct QueueMeta(long Version, int Attempts, int Visibility, long Enqueued, long Acknowledged, bool Deleted = false, long Jobs = 0, long Dead = 0, long Leased = 0);
@@ -260,6 +260,8 @@ internal readonly partial struct QueueStore
     private static DateTimeOffset At(long ms) => DateTimeOffset.FromUnixTimeMilliseconds(ms);
     private static JsonElement ParseBody(ReadOnlySpan<byte> utf8) => JsonElement.Parse(utf8);
 
+    internal const string JobInsertColumns = "queue,id,body,created,due,lane,attempt,lease,dead";
+
     private static string[] BuildInsertSqls(bool simple)
     {
         var sqls = new string[ChunkSizes.Length];
@@ -268,7 +270,7 @@ internal readonly partial struct QueueStore
         {
             var n = ChunkSizes[c];
             sb.Clear();
-            sb.Append("INSERT INTO _ts_jobs(queue,id,body,created,due,lane,attempt,lease,dead) VALUES ");
+            sb.Append($"INSERT INTO _ts_jobs({JobInsertColumns}) VALUES ");
             var p = 3;
             for (var i = 0; i < n; i++)
             {

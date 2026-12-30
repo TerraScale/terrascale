@@ -292,6 +292,19 @@ private class ConsumeAckBatcher<T>(
     }
 }
 
+private fun isTransientReceiveError(error: TerraScaleError): Boolean {
+    if (error.isRetryable) {
+        return true
+    }
+    if (NON_RETRYABLE_ERROR_CODES.contains(error.code)) {
+        return false
+    }
+    return error.kind == TerraScaleErrorKind.NETWORK ||
+        error.kind == TerraScaleErrorKind.TIMEOUT ||
+        (error.kind == TerraScaleErrorKind.HTTP &&
+            (error.status == 429 || error.status == 502 || error.status == 503 || error.status == 504))
+}
+
 internal suspend fun <T> consumeQueue(
     queue: QueueHandle<T>,
     options: QueueConsumeOptions,
@@ -581,7 +594,7 @@ internal suspend fun <T> consumeQueue(
                             wakeAll()
                             return@launch
                         }
-                        if (!error.isRetryable) {
+                        if (!isTransientReceiveError(error)) {
                             fatalErrorRef.compareAndSet(null, error)
                             synchronized(stateLock) {
                                 stopFetching = true

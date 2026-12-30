@@ -31,7 +31,7 @@ public sealed partial class QueueAuthority
                 return await CreateInitialOwnerAsync(store, dbKey, bucketId, database, localAllowed, tombstoneRev: entry.Revision, deadline.Token).ConfigureAwait(false);
             }
             var normalized = parsed with { BucketId = string.IsNullOrEmpty(parsed.BucketId) ? bucketId : parsed.BucketId };
-            ApplyOwner(dbKey, normalized, entry.Revision, normalized.BucketId, fromNatsRead: true);
+            ApplyOwner(dbKey, normalized, entry.Revision, normalized.BucketId, fromNatsDirect: true);
             if (string.Equals(normalized.State, QueueOwnerStates.Moving, StringComparison.Ordinal))
             {
                 if (string.Equals(normalized.Owner, _config.Node, StringComparison.Ordinal)) { EnqueueDrive(dbKey); }
@@ -47,6 +47,28 @@ public sealed partial class QueueAuthority
             {
                 var moved = await MoveDatabaseAsync(database, requestedToNode: null, dryRun: false, expectedOwner: normalized.Owner, deadline.Token).ConfigureAwait(false);
                 return string.Equals(moved.Status, "moved", StringComparison.Ordinal) ? moved.ToNode : null;
+            }
+            if (string.Equals(normalized.Owner, _config.Node, StringComparison.Ordinal))
+            {
+                if (!HasCommitLease(out _)) { return null; }
+                if (normalized.LeaseVersion < CurrentLeaseVersion || !string.Equals(normalized.LeaseId, _leaseId, StringComparison.Ordinal))
+                {
+                    await RewriteOwnedEntryAsync(store, dbKey, normalized.BucketId, deadline.Token).ConfigureAwait(false);
+                    if (!_dbOwners.TryGetValue(dbKey, out var stamped)
+                        || stamped.Draining
+                        || !QueueOwnerEncoding.IsServing(stamped.Payload)
+                        || !string.Equals(stamped.Payload.Owner, _config.Node, StringComparison.Ordinal)
+                        || !string.Equals(stamped.Payload.LeaseId, _leaseId, StringComparison.Ordinal)
+                        || !HasCommitLease(out var activeGen)
+                        || stamped.LocalLeaseGeneration != activeGen)
+                    {
+                        return _dbOwners.TryGetValue(dbKey, out var movedAway)
+                            && QueueOwnerEncoding.IsServing(movedAway.Payload)
+                            && !string.Equals(movedAway.Payload.Owner, _config.Node, StringComparison.Ordinal)
+                                ? movedAway.Payload.Owner
+                                : null;
+                    }
+                }
             }
             return normalized.Owner;
         }
@@ -83,7 +105,20 @@ public sealed partial class QueueAuthority
             var engineKey = SystemStore.ResolveEngineKey(database.ProjectId, database.Name);
             var chosen = await ChooseQueueOwnerAsync(engineKey, database.Regions, localAllowed, excludeNode: null, ct).ConfigureAwait(false);
             if (chosen.Node is null) { return null; }
-            payload = new QueueOwnerPayload(QueueOwnerStates.Serving, chosen.Node, chosen.Region, 1, bucketId, database.ProjectId, database.Id, database.Name);
+            var isSelf = string.Equals(chosen.Node, _config.Node, StringComparison.Ordinal);
+            var hasLease = isSelf && HasCommitLease(out _);
+            if (isSelf && !hasLease) { return null; }
+            payload = new QueueOwnerPayload(
+                QueueOwnerStates.Serving,
+                chosen.Node,
+                chosen.Region,
+                1,
+                bucketId,
+                database.ProjectId,
+                database.Id,
+                database.Name,
+                LeaseVersion: isSelf ? CurrentLeaseVersion : 0,
+                LeaseId: isSelf ? _leaseId : null);
         }
         var bytes = QueueOwnerEncoding.Serialize(payload);
         var write = tombstoneRev is { } rev
@@ -91,7 +126,7 @@ public sealed partial class QueueAuthority
             : await store.TryCreateAsync(dbKey, bytes, cancellationToken: ct).ConfigureAwait(false);
         if (write.Success)
         {
-            ApplyOwner(dbKey, payload, write.Value, bucketId, fromNatsRead: true);
+            ApplyOwner(dbKey, payload, write.Value, bucketId, fromNatsDirect: true);
             if (!QueueOwnerEncoding.IsServing(payload)) { EnqueueDrive(dbKey); return null; }
             return payload.Owner;
         }
@@ -102,7 +137,7 @@ public sealed partial class QueueAuthority
     private async Task<(string? Node, string Region)> ChooseQueueOwnerAsync(
         string engineKey, IReadOnlyList<string> regions, bool localAllowed, string? excludeNode, CancellationToken ct)
     {
-        if (localAllowed && !string.Equals(_config.Node, excludeNode, StringComparison.Ordinal) && _replication.IsQueueNodeReady)
+        if (localAllowed && !string.Equals(_config.Node, excludeNode, StringComparison.Ordinal) && _replication.IsQueueNodeReady && HasCommitLease(out _))
         {
             return (_config.Node, _config.Region);
         }
@@ -123,7 +158,7 @@ public sealed partial class QueueAuthority
             catch (OperationCanceledException) when (!ct.IsCancellationRequested) { }
         }
         if (fallbackNode is not null) { return (fallbackNode, fallbackRegion); }
-        return localAllowed && !string.Equals(_config.Node, excludeNode, StringComparison.Ordinal) ? (_config.Node, _config.Region) : (null, string.Empty);
+        return localAllowed && !string.Equals(_config.Node, excludeNode, StringComparison.Ordinal) && HasCommitLease(out _) ? (_config.Node, _config.Region) : (null, string.Empty);
     }
 
     private async Task<CachedOwner?> RefreshFromBrokerAsync(string dbKey, CancellationToken ct)
@@ -148,8 +183,8 @@ public sealed partial class QueueAuthority
         }
         var entryBucket = string.IsNullOrEmpty(parsed.BucketId) ? bucketId : parsed.BucketId;
         var normalized = parsed with { BucketId = entryBucket };
-        ApplyOwner(dbKey, normalized, entry.Revision, entryBucket, fromNatsRead: true);
-        return _dbOwners.TryGetValue(dbKey, out var cached) ? cached : new CachedOwner(normalized, entry.Revision, entryBucket, Draining: false);
+        ApplyOwner(dbKey, normalized, entry.Revision, entryBucket, fromNatsDirect: true);
+        return _dbOwners.TryGetValue(dbKey, out var cached) ? cached : new CachedOwner(normalized, entry.Revision, entryBucket, Draining: false, LocalLeaseGeneration: 0);
     }
 
     private async Task<RefCountedGate> AcquireMoveGateAsync(string dbKey, CancellationToken ct)
@@ -183,8 +218,9 @@ public sealed partial class QueueAuthority
             var swap = await store.TryUpdateAsync(dbKey, QueueOwnerEncoding.Serialize(next), expectedRev, cancellationToken: linked.Token).ConfigureAwait(false);
             if (swap.Success)
             {
-                ApplyOwner(dbKey, next, swap.Value, bucketId, fromNatsRead: true);
-                return new CachedOwner(next, swap.Value, bucketId, Draining: false);
+                ApplyOwner(dbKey, next, swap.Value, bucketId, fromNatsDirect: true);
+                var stamped = _dbOwners.TryGetValue(dbKey, out var cur) ? cur.LocalLeaseGeneration : 0L;
+                return new CachedOwner(next, swap.Value, bucketId, Draining: false, LocalLeaseGeneration: stamped);
             }
         }
         catch (Exception ex) when (ex is NatsException or TimeoutException or IOException or OperationCanceledException)
@@ -252,18 +288,32 @@ public sealed partial class QueueAuthority
         return confirmed?.Payload;
     }
 
-    private Task<CachedOwner?> CancelMovingAsync(string dbKey, CachedOwner current) =>
-        SwapAndConfirmAsync(
+    private Task<CachedOwner?> CancelMovingAsync(string dbKey, CachedOwner current)
+    {
+        var isSelf = string.Equals(current.Payload.Owner, _config.Node, StringComparison.Ordinal) && HasCommitLease(out _);
+        return SwapAndConfirmAsync(
             dbKey,
-            new QueueOwnerPayload(QueueOwnerStates.Serving, current.Payload.Owner, current.Payload.Region, current.Payload.Term, current.BucketId, current.Payload.ProjectId, current.Payload.DatabaseId, current.Payload.DatabaseName),
+            new QueueOwnerPayload(
+                QueueOwnerStates.Serving,
+                current.Payload.Owner,
+                current.Payload.Region,
+                current.Payload.Term,
+                current.BucketId,
+                current.Payload.ProjectId,
+                current.Payload.DatabaseId,
+                current.Payload.DatabaseName,
+                LeaseVersion: isSelf ? CurrentLeaseVersion : current.Payload.LeaseVersion,
+                LeaseId: isSelf ? _leaseId : current.Payload.LeaseId),
             current.Revision,
             current.BucketId,
             keepDrainingOnError: true);
+    }
 
     private async Task<QueueOwnerPayload?> DriveReleasedAsNewOwnerAsync(string dbKey, CachedOwner current)
     {
         var payload = current.Payload;
         if (payload.ProjectId is not { Length: > 0 } pid || payload.DatabaseName is not { Length: > 0 } dbName) { return payload; }
+        if (!HasCommitLease(out _)) { return payload; }
         using (var syncCts = new CancellationTokenSource(SyncTimeout, _time))
         using (var linked = CancellationTokenSource.CreateLinkedTokenSource(_stopCts.Token, syncCts.Token))
         {
@@ -272,7 +322,18 @@ public sealed partial class QueueAuthority
                 return payload;
             }
         }
-        var next = new QueueOwnerPayload(QueueOwnerStates.Serving, _config.Node, _config.Region, payload.Term + 1, current.BucketId, payload.ProjectId, payload.DatabaseId, payload.DatabaseName);
+        if (!HasCommitLease(out _)) { return payload; }
+        var next = new QueueOwnerPayload(
+            QueueOwnerStates.Serving,
+            _config.Node,
+            _config.Region,
+            payload.Term + 1,
+            current.BucketId,
+            payload.ProjectId,
+            payload.DatabaseId,
+            payload.DatabaseName,
+            LeaseVersion: CurrentLeaseVersion,
+            LeaseId: _leaseId);
         return (await SwapAndConfirmAsync(dbKey, next, current.Revision, current.BucketId, keepDrainingOnError: false).ConfigureAwait(false))?.Payload;
     }
 
@@ -333,7 +394,7 @@ public sealed partial class QueueAuthority
         {
             await foreach (var key in store.GetKeysAsync(cancellationToken: ct).ConfigureAwait(false))
             {
-                if (string.Equals(key, QueueOwnerEncoding.BucketMetaKey, StringComparison.Ordinal)) { continue; }
+                if (string.Equals(key, QueueOwnerEncoding.BucketMetaKey, StringComparison.Ordinal) || QueueOwnerEncoding.IsLeaseKey(key)) { continue; }
                 if (afterCursor is { Length: > 0 } after && string.CompareOrdinal(key, after) <= 0) { continue; }
                 var er = await store.TryGetEntryAsync<byte[]>(key, cancellationToken: ct).ConfigureAwait(false);
                 if (!er.Success || er.Value.Operation is NatsKVOperation.Del or NatsKVOperation.Purge || er.Value.Value is not { } bytes) { continue; }
@@ -342,7 +403,7 @@ public sealed partial class QueueAuthority
                 if (await _systemStore.GetDatabaseByNameAsync(pid, name, ct).ConfigureAwait(false) is DatabaseInfo db && string.Equals(db.Id, owner.DatabaseId, StringComparison.Ordinal))
                 {
                     var eb = string.IsNullOrEmpty(owner.BucketId) ? bucketId : owner.BucketId;
-                    ApplyOwner(key, owner with { BucketId = eb }, er.Value.Revision, eb, fromNatsRead: true);
+                    ApplyOwner(key, owner with { BucketId = eb }, er.Value.Revision, eb, fromNatsDirect: true);
                     matching.Add((key, db));
                 }
             }

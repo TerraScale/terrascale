@@ -105,7 +105,7 @@ public sealed class SendQueueMessageEndpoint(DatabaseAccess dbAccess, QueueServi
 
             var command = new SendQueueCommand(QueueEndpointSupport.Queue(HttpContext), [send]);
             var outcome = await queues.ExecuteAsync(db.EngineKey, command, 0, cancellationToken);
-            return QueueEndpointSupport.Result(outcome, result => result is QueueSent { Messages: [var receipt] } ? Sent(receipt) : null);
+            return QueueEndpointSupport.Result(outcome, result => result is QueueSent { Messages: [var receipt] } ? Sent(receipt) : null, HttpContext);
         }
         finally
         {

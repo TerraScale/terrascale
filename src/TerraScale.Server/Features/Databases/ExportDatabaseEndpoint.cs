@@ -115,10 +115,10 @@ public sealed partial class DatabaseExportResult(
         ArgumentNullException.ThrowIfNull(httpContext);
         var response = httpContext.Response;
         using var scope = authority is not null ? authority.EnterScope(projectId, databaseId) : default;
-        using var queueOp = authority is not null ? authority.EnterOperation() : new QueueOpHandle(null, string.Empty, Allowed: true);
+        using var queueOp = authority is not null ? authority.EnterOperation() : new QueueOpHandle(null, string.Empty, 0, 0, Allowed: true);
         if (authority is not null && !queueOp.Allowed)
         {
-            await QueueAuthority.UnavailableWithRetry(httpContext).ExecuteAsync(httpContext);
+            await authority.UnavailableWithRetry(httpContext).ExecuteAsync(httpContext);
             return;
         }
 

@@ -9,6 +9,7 @@ import { ClusterNode } from "../cluster.ts";
 import type { Context } from "../context.ts";
 import { signInByMail } from "../functions.ts";
 import { expectJson, HttpClient } from "../http.ts";
+import { runQueueOwnerFailoverCases, runQueueOwnerWipeAndRegion, type FailoverClusterEnv } from "../queue-owner-failover.ts";
 import type { Step } from "../runner.ts";
 import { containerAllowlistFile, containerLedgerFile, PLATFORM_OWNER_EMAIL, reservePorts, resolveDotnetRoot, resolveServerBinary, serverLimits, startLimitMs } from "../server.ts";
 import { createTenant } from "../tenant.ts";
@@ -150,8 +151,10 @@ export type BrokerSpec = {
   readonly conf: string;
 };
 
+const natsBinary = process.env["TS_NATS_BIN"] ?? "/usr/sbin/nats-server";
+
 export function spawnBroker(spec: BrokerSpec): ChildProcess {
-  return spawn("/usr/sbin/nats-server", ["-c", spec.conf], { stdio: "ignore" });
+  return spawn(natsBinary, ["-c", spec.conf], { stdio: "ignore" });
 }
 
 export async function waitNatsQuorum(specs: readonly BrokerSpec[]): Promise<void> {
@@ -229,6 +232,21 @@ async function readKvEntry(port: number, key: string): Promise<{ data: Record<st
   };
 }
 
+async function readKvEntryRetry(specs: readonly BrokerSpec[], key: string, timeoutMs = 10_000): Promise<{ data: Record<string, unknown>; seq: number }> {
+  return await waitFor(`readKv ${key}`, timeoutMs, async () => {
+    let last: unknown;
+    for (const s of specs) {
+      try {
+        const entry = await readKvEntry(s.client, key);
+        if (entry !== null) return entry;
+      } catch (err) {
+        last = err;
+      }
+    }
+    throw new Error(String(last ?? "missing entry"));
+  }, 200);
+}
+
 async function putKvRaw(port: number, key: string, payload: Record<string, unknown>): Promise<void> {
   const inbox = `_INBOX.${randomBytes(6).toString("hex")}`;
   const raw = JSON.stringify(payload);
@@ -267,8 +285,8 @@ function ownerKeyHash(projectId: string, dbId: string): string {
   return createHash("sha256").update(`${projectId}:${dbId}`).digest("hex");
 }
 
-async function assertSingleOwner(nodes: readonly ClusterNode[], base: string, queue: string, token: string): Promise<string> {
-  return await waitFor(`single owner for ${queue}`, 10_000, async () => {
+async function assertSingleOwner(nodes: readonly ClusterNode[], base: string, queue: string, token: string, timeoutMs = 30_000): Promise<string> {
+  return await waitFor(`single owner for ${queue}`, timeoutMs, async () => {
     const results = await Promise.all(nodes.map(async (n) => {
       if (n.exited !== undefined) return { node: n.spec.name, status: -1 };
       try {
@@ -307,112 +325,159 @@ async function drainQueue(client: HttpClient, base: string, queue: string, token
   return seen;
 }
 
+async function gracefulStop(node: ClusterNode, timeoutMs = 20_000): Promise<void> {
+  const pid = node.pid;
+  if (pid === undefined) return;
+  process.kill(pid, "SIGTERM");
+  const exited = await node.waitExit(timeoutMs);
+  ok(exited !== undefined && (exited.code === 0 || exited.signal === "SIGTERM"), `${node.spec.name} exited cleanly on SIGTERM within ${timeoutMs}ms (got ${JSON.stringify(exited)})`);
+}
+
+async function waitDirectStatus(node: ClusterNode, base: string, queue: string, token: string, wanted: number, timeoutMs = 15_000): Promise<void> {
+  await waitFor(`${node.spec.name} direct status ${wanted}`, timeoutMs, async () => {
+    const res = await fetch(`${node.url}${base}/queues/${queue}`, {
+      headers: { authorization: `Bearer ${token}`, "x-terrascale-queue-hop": "1" },
+      signal: AbortSignal.timeout(1_500),
+    });
+    if (res.status !== wanted) throw new Error(`status ${res.status}`);
+  }, 150);
+}
+
+type QueueOwnerClusterHandle = FailoverClusterEnv & {
+  readonly armDropAll: (needle: string) => void;
+  readonly totalDrops: () => number;
+};
+
+async function withQueueOwnerCluster(label: string, run: (env: QueueOwnerClusterHandle) => Promise<void>): Promise<void> {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), `terrascale-qowner-${label}-`));
+  const reservation = await reservePorts(21);
+  const p = reservation.ports;
+  const brokerSpecs: BrokerSpec[] = [
+    { name: "n1", client: p[0]!, proxy: p[1]!, route: p[2]!, http: p[3]!, conf: path.join(root, "nats-n1.conf") },
+    { name: "n2", client: p[4]!, proxy: p[5]!, route: p[6]!, http: p[7]!, conf: path.join(root, "nats-n2.conf") },
+    { name: "n3", client: p[8]!, proxy: p[9]!, route: p[10]!, http: p[11]!, conf: path.join(root, "nats-n3.conf") },
+  ];
+  for (const s of brokerSpecs) {
+    const dir = path.join(root, `nats-${s.name}`);
+    fs.mkdirSync(dir, { recursive: true });
+    const routes = brokerSpecs.filter((o) => o.route !== s.route).map((o) => `    "nats-route://127.0.0.1:${o.route}"`).join("\n");
+    fs.writeFileSync(s.conf, [
+      `server_name: ${s.name}`, `host: 127.0.0.1`, `port: ${s.client}`, `http: 127.0.0.1:${s.http}`,
+      `jetstream { store_dir: "${dir}" }`,
+      `cluster { name: ts_qowner_${label}, listen: 127.0.0.1:${s.route}, no_advertise: true, routes [`, routes, `] }`,
+    ].join("\n"));
+  }
+
+  const nodeSpecs = [
+    { name: "gru-1", region: "gru", port: p[12]!, internalPort: p[13]!, peerProxyPort: p[14]! },
+    { name: "fra-1", region: "fra", port: p[15]!, internalPort: p[16]!, peerProxyPort: p[17]! },
+    { name: "sjc-1", region: "sjc", port: p[18]!, internalPort: p[19]!, peerProxyPort: p[20]! },
+  ];
+  const natsForwarders = brokerSpecs.map((s) => new TcpForwarder(s.proxy, s.client));
+  const peerForwarders = nodeSpecs.map((s) => new TcpForwarder(s.peerProxyPort, s.internalPort));
+  const brokers: ChildProcess[] = [];
+  const nodes: ClusterNode[] = [];
+  try {
+    for (const f of natsForwarders) await f.start();
+    for (const f of peerForwarders) await f.start();
+    for (const s of brokerSpecs) brokers.push(spawnBroker(s));
+    await waitNatsQuorum(brokerSpecs);
+
+    const secretsDir = path.join(root, "secrets");
+    fs.mkdirSync(secretsDir, { recursive: true });
+    const peerSecret = `qowner-peer-${randomBytes(24).toString("hex")}`;
+    const writeSecret = (name: string, value: string): string => {
+      const file = path.join(secretsDir, name);
+      fs.writeFileSync(file, `${value}\n`, { mode: 0o600 });
+      return file;
+    };
+    const peersFile = path.join(root, "peers.json");
+    fs.writeFileSync(peersFile, JSON.stringify(nodeSpecs.map((s) => ({
+      nodeId: s.name, region: s.region, host: "127.0.0.1", internalHttpPort: s.peerProxyPort,
+    }))));
+    const mailDir = path.join(root, "mail");
+    fs.mkdirSync(mailDir, { recursive: true });
+    const sharedEnv = {
+      TS_STRIPE_WEBHOOK_SECRET: serverLimits.stripeWebhookSecret,
+      TS_STRIPE_PRICE_PRO: serverLimits.stripeProPriceId,
+      TS_MASTER_KEY_FILE: writeSecret("master_key", `qowner-master-${randomBytes(24).toString("hex")}`),
+      TS_PEER_SECRET_FILE: writeSecret("peer_secret", peerSecret),
+      TS_REPLICATION_INTERVAL_MS: "100",
+      TS_REGION_PROXY_READ_LIMIT_MS: "4000",
+      TS_INTERNAL_BIND: "127.0.0.1",
+      TS_PEERS_FILE: peersFile,
+      TS_OIDC_ISSUER: "http://qowner-cluster.test",
+      TS_PLATFORM_OWNER_EMAIL: PLATFORM_OWNER_EMAIL,
+      TS_SMTP_CAPTURE_DIR: mailDir,
+      TS_AUTH_RATE_LIMIT_PER_MINUTE: "6000",
+      TS_NATS_REPLICAS: "3",
+      TS_PLATFORM_SPLIT: "true",
+      TS_TENANCY_AUTHORITY_NODE: "gru-1",
+      TS_CONTAINERS_AUTHORITY_NODE: "gru-1",
+    };
+    const natsMap = JSON.stringify({
+      gru: `nats://127.0.0.1:${brokerSpecs[0]!.proxy}`,
+      fra: `nats://127.0.0.1:${brokerSpecs[1]!.proxy}`,
+      sjc: `nats://127.0.0.1:${brokerSpecs[2]!.proxy}`,
+    });
+    for (const spec of nodeSpecs) {
+      const dataDir = path.join(root, `${spec.name}-data`);
+      fs.mkdirSync(dataDir, { recursive: true });
+      const node = new ClusterNode(resolveServerBinary(), resolveDotnetRoot(), {
+        name: spec.name, region: spec.region, port: spec.port, internalPort: spec.internalPort, dataDir,
+        env: {
+          ...sharedEnv,
+          TS_INTERNAL_PORT: String(spec.internalPort),
+          TS_NATS_URL: natsMap,
+          TS_CONTAINERS_ALLOWLIST: containerAllowlistFile(dataDir),
+          TS_CONTAINERS_LEDGER: containerLedgerFile(dataDir),
+        },
+      });
+      nodes.push(node);
+      node.start();
+    }
+    await Promise.all(nodes.map((n) => n.waitReady(startLimitMs)));
+    const clients = nodes.map((n) => new HttpClient(n.url));
+    const tenant = await createTenant(clients[0]!, `qowner${label}`, "qodb", true);
+    const token = tenant.key;
+    const base = "/databases/qodb";
+    const platform = await signInByMail(clients[0]!, mailDir, PLATFORM_OWNER_EMAIL);
+    const sysDb0 = findDatabaseFile(nodes[0]!.spec.dataDir, "_system.db");
+    const [dbId, projectId] = sqliteQuery(sysDb0, "SELECT id, f_project_id FROM col_databases WHERE f_name = 'qodb' LIMIT 1;").split("|");
+    ok(Boolean(dbId) && Boolean(projectId), "missing qodb row");
+    const dbHash = ownerKeyHash(projectId!, dbId!);
+    const t0 = Date.now();
+    const mark = (msg: string): void => console.log(`[qowner-${label} +${((Date.now() - t0) / 1000).toFixed(1)}s] ${msg}`);
+    for (let i = 0; i < clients.length; i++) {
+      expectJson(await clients[i]!.post(`${base}/queues/q1/send`, { body: { seq: `w-${i}` } }, { token }), 200, `warmup ${i}`);
+    }
+    equal(await assertSingleOwner(nodes, base, "q1", token), "gru-1", "initial single owner");
+    mark("warmup ok");
+
+    await run({
+      nodeSpecs, brokerSpecs, brokers, natsForwarders, nodes, clients,
+      tenantUserToken: tenant.userToken, token, peerSecret, platformToken: platform.token,
+      projectId: projectId!, dbId: dbId!, dbHash, base, sysDb0, mark,
+      delay, waitFor, findDatabaseFile, sqliteQuery, sqliteExec, ownerKeyHash,
+      deleteOwnerBucket, readKvEntry, readKvEntryRetry, putKvRaw, spawnBroker,
+      waitNatsQuorum, stopProcess, assertSingleOwner, drainQueue, gracefulStop, waitDirectStatus,
+      armDropAll: (needle: string) => { for (const f of natsForwarders) f.armDropReplyOnce(needle, () => { for (const o of natsForwarders) o.clearDrop(); }); },
+      totalDrops: () => natsForwarders.reduce((sum, f) => sum + f.droppedCount, 0),
+    });
+  } finally {
+    await Promise.all(nodes.map((n) => n.stop()));
+    await Promise.all(brokers.map((b) => stopProcess(b, "SIGTERM")));
+    await Promise.all(natsForwarders.map((f) => f.stop()));
+    await Promise.all(peerForwarders.map((f) => f.stop()));
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+}
+
 export async function queueOwnerPhase(_ctx: Context, step: Step): Promise<void> {
   await step("queue owner: state machine moves, lost swap replies, kills, wipe with mixed terms, region move, delete/recreate", async () => {
-    const root = fs.mkdtempSync(path.join(os.tmpdir(), "terrascale-qowner-"));
-    const reservation = await reservePorts(21);
-    const p = reservation.ports;
-    const brokerSpecs: BrokerSpec[] = [
-      { name: "n1", client: p[0]!, proxy: p[1]!, route: p[2]!, http: p[3]!, conf: path.join(root, "nats-n1.conf") },
-      { name: "n2", client: p[4]!, proxy: p[5]!, route: p[6]!, http: p[7]!, conf: path.join(root, "nats-n2.conf") },
-      { name: "n3", client: p[8]!, proxy: p[9]!, route: p[10]!, http: p[11]!, conf: path.join(root, "nats-n3.conf") },
-    ];
-    for (const s of brokerSpecs) {
-      const dir = path.join(root, `nats-${s.name}`);
-      fs.mkdirSync(dir, { recursive: true });
-      const routes = brokerSpecs.filter((o) => o.route !== s.route).map((o) => `    "nats-route://127.0.0.1:${o.route}"`).join("\n");
-      fs.writeFileSync(s.conf, [
-        `server_name: ${s.name}`, `host: 127.0.0.1`, `port: ${s.client}`, `http: 127.0.0.1:${s.http}`,
-        `jetstream { store_dir: "${dir}" }`,
-        `cluster { name: ts_qowner, listen: 127.0.0.1:${s.route}, no_advertise: true, routes [`, routes, `] }`,
-      ].join("\n"));
-    }
-
-    const nodeSpecs = [
-      { name: "gru-1", region: "gru", port: p[12]!, internalPort: p[13]!, peerProxyPort: p[14]! },
-      { name: "fra-1", region: "fra", port: p[15]!, internalPort: p[16]!, peerProxyPort: p[17]! },
-      { name: "sjc-1", region: "sjc", port: p[18]!, internalPort: p[19]!, peerProxyPort: p[20]! },
-    ];
-    const natsForwarders = brokerSpecs.map((s) => new TcpForwarder(s.proxy, s.client));
-    const peerForwarders = nodeSpecs.map((s) => new TcpForwarder(s.peerProxyPort, s.internalPort));
-    const brokers: ChildProcess[] = [];
-    const nodes: ClusterNode[] = [];
-    try {
-      for (const f of natsForwarders) await f.start();
-      for (const f of peerForwarders) await f.start();
-      for (const s of brokerSpecs) brokers.push(spawnBroker(s));
-      await waitNatsQuorum(brokerSpecs);
-
-      const secretsDir = path.join(root, "secrets");
-      fs.mkdirSync(secretsDir, { recursive: true });
-      const peerSecret = `qowner-peer-${randomBytes(24).toString("hex")}`;
-      const writeSecret = (name: string, value: string): string => {
-        const file = path.join(secretsDir, name);
-        fs.writeFileSync(file, `${value}\n`, { mode: 0o600 });
-        return file;
-      };
-      const peersFile = path.join(root, "peers.json");
-      fs.writeFileSync(peersFile, JSON.stringify(nodeSpecs.map((s) => ({
-        nodeId: s.name, region: s.region, host: "127.0.0.1", internalHttpPort: s.peerProxyPort,
-      }))));
-      const mailDir = path.join(root, "mail");
-      fs.mkdirSync(mailDir, { recursive: true });
-      const sharedEnv = {
-        TS_STRIPE_WEBHOOK_SECRET: serverLimits.stripeWebhookSecret,
-        TS_STRIPE_PRICE_PRO: serverLimits.stripeProPriceId,
-        TS_MASTER_KEY_FILE: writeSecret("master_key", `qowner-master-${randomBytes(24).toString("hex")}`),
-        TS_PEER_SECRET_FILE: writeSecret("peer_secret", peerSecret),
-        TS_REPLICATION_INTERVAL_MS: "100",
-        TS_REGION_PROXY_READ_LIMIT_MS: "4000",
-        TS_INTERNAL_BIND: "127.0.0.1",
-        TS_PEERS_FILE: peersFile,
-        TS_OIDC_ISSUER: "http://qowner-cluster.test",
-        TS_PLATFORM_OWNER_EMAIL: PLATFORM_OWNER_EMAIL,
-        TS_SMTP_CAPTURE_DIR: mailDir,
-        TS_AUTH_RATE_LIMIT_PER_MINUTE: "6000",
-        TS_NATS_REPLICAS: "3",
-        TS_PLATFORM_SPLIT: "true",
-        TS_TENANCY_AUTHORITY_NODE: "gru-1",
-        TS_CONTAINERS_AUTHORITY_NODE: "gru-1",
-      };
-      const natsMap = JSON.stringify({
-        gru: `nats://127.0.0.1:${brokerSpecs[0]!.proxy}`,
-        fra: `nats://127.0.0.1:${brokerSpecs[1]!.proxy}`,
-        sjc: `nats://127.0.0.1:${brokerSpecs[2]!.proxy}`,
-      });
-      for (const spec of nodeSpecs) {
-        const dataDir = path.join(root, `${spec.name}-data`);
-        fs.mkdirSync(dataDir, { recursive: true });
-        const node = new ClusterNode(resolveServerBinary(), resolveDotnetRoot(), {
-          name: spec.name, region: spec.region, port: spec.port, internalPort: spec.internalPort, dataDir,
-          env: {
-            ...sharedEnv,
-            TS_INTERNAL_PORT: String(spec.internalPort),
-            TS_NATS_URL: natsMap,
-            TS_CONTAINERS_ALLOWLIST: containerAllowlistFile(dataDir),
-            TS_CONTAINERS_LEDGER: containerLedgerFile(dataDir),
-          },
-        });
-        nodes.push(node);
-        node.start();
-      }
-      await Promise.all(nodes.map((n) => n.waitReady(startLimitMs)));
-      const clients = nodes.map((n) => new HttpClient(n.url));
-      const tenant = await createTenant(clients[0]!, "qowner", "qodb", true);
-      const token = tenant.key;
-      const base = "/databases/qodb";
-      const platform = await signInByMail(clients[0]!, mailDir, PLATFORM_OWNER_EMAIL);
-      const sysDb0 = findDatabaseFile(nodes[0]!.spec.dataDir, "_system.db");
-      const [dbId, projectId] = sqliteQuery(sysDb0, "SELECT id, f_project_id FROM col_databases WHERE f_name = 'qodb' LIMIT 1;").split("|");
-      ok(Boolean(dbId) && Boolean(projectId), "missing qodb row");
-      const dbHash = ownerKeyHash(projectId!, dbId!);
-
-      const mark = (label: string): void => console.log(`[qowner +${((Date.now() - t0) / 1000).toFixed(1)}s] ${label}`);
-      const t0 = Date.now();
-      for (let i = 0; i < clients.length; i++) {
-        expectJson(await clients[i]!.post(`${base}/queues/q1/send`, { body: { seq: `w-${i}` } }, { token }), 200, `warmup ${i}`);
-      }
-      equal(await assertSingleOwner(nodes, base, "q1", token), "gru-1", "initial single owner");
+    await Promise.all([
+      withQueueOwnerCluster("sm", async (env) => {
+        const { nodeSpecs, brokerSpecs, natsForwarders, nodes, clients, token, peerSecret, platformToken, projectId, dbId, dbHash, base, sysDb0, mark, delay, waitFor, readKvEntry, putKvRaw, assertSingleOwner } = env;
       mark("warmup ok");
 
       const bogusPeer = await fetch(`http://127.0.0.1:${nodeSpecs[0]!.internalPort}/internal/queues/ping`, {
@@ -424,7 +489,7 @@ export async function queueOwnerPhase(_ctx: Context, step: Step): Promise<void> 
       });
       equal(missingPeer.status, 403, "missing peer header refused");
       equal((await clients[0]!.post("/platform/queue-owners/move", { projectId, database: "qodb", toNode: "fra-1" }, { token })).status, 403, "non-owner rejected");
-      equal((await clients[0]!.post("/platform/queue-owners/move", { fromNode: "gru-1", limit: 17 }, { token: platform.token })).status, 400, "limit > 16 rejected");
+      equal((await clients[0]!.post("/platform/queue-owners/move", { fromNode: "gru-1", limit: 17 }, { token: platformToken })).status, 400, "limit > 16 rejected");
       mark("auth/validation ok");
 
       const loadAccepted = new Set<string>();
@@ -440,7 +505,7 @@ export async function queueOwnerPhase(_ctx: Context, step: Step): Promise<void> 
       })();
       try {
         await delay(120);
-        const moved1 = expectJson(await clients[0]!.post("/platform/queue-owners/move", { projectId, database: "qodb", toNode: "fra-1" }, { token: platform.token }), 200, "move gru->fra");
+        const moved1 = expectJson(await clients[0]!.post("/platform/queue-owners/move", { projectId, database: "qodb", toNode: "fra-1" }, { token: platformToken }), 200, "move gru->fra");
         equal(obj(arr(moved1["moves"], "moves")[0], "m0")["status"], "moved", "gru->fra moved");
         await delay(120);
       } finally {
@@ -462,7 +527,7 @@ export async function queueOwnerPhase(_ctx: Context, step: Step): Promise<void> 
 
       const termBeforeLost = Number((await readKvEntry(brokerSpecs[0]!.client, dbHash))!.data["term"]);
       armDropAll('"state":"moving"');
-      const lost1 = await clients[2]!.post("/platform/queue-owners/move", { projectId, database: "qodb", toNode: "gru-1" }, { token: platform.token });
+      const lost1 = await clients[2]!.post("/platform/queue-owners/move", { projectId, database: "qodb", toNode: "gru-1" }, { token: platformToken });
       equal(lost1.status, 200, "lost moving reply http 200");
       const lost1Status = str(obj(arr(expectJson(lost1, 200, "lost1")["moves"], "l1.moves")[0], "l1m0")["status"], "l1 status");
       ok(lost1Status === "moved" || lost1Status === "conflict", `lost moving status: ${lost1Status}`);
@@ -471,14 +536,14 @@ export async function queueOwnerPhase(_ctx: Context, step: Step): Promise<void> 
       equal(Number((await readKvEntry(brokerSpecs[0]!.client, dbHash))!.data["term"]), termBeforeLost + 1, "term +1 after lost moving");
 
       armDropAll('"state":"released"');
-      const lost2 = expectJson(await clients[2]!.post("/platform/queue-owners/move", { projectId, database: "qodb", toNode: "fra-1" }, { token: platform.token }), 200, "lost released reply");
+      const lost2 = expectJson(await clients[2]!.post("/platform/queue-owners/move", { projectId, database: "qodb", toNode: "fra-1" }, { token: platformToken }), 200, "lost released reply");
       equal(obj(arr(lost2["moves"], "l2.moves")[0], "l2m0")["status"], "moved", "lost released converged");
       equal(totalDrops(), 2, "released reply actually dropped");
       equal(await assertSingleOwner(nodes, base, "q1", token), "fra-1", "single owner after lost released reply");
       equal(Number((await readKvEntry(brokerSpecs[0]!.client, dbHash))!.data["term"]), termBeforeLost + 2, "term +2 after lost released");
 
       armDropAll('"state":"serving"');
-      const lost3 = expectJson(await clients[2]!.post("/platform/queue-owners/move", { projectId, database: "qodb", toNode: "gru-1" }, { token: platform.token }), 200, "lost serving reply");
+      const lost3 = expectJson(await clients[2]!.post("/platform/queue-owners/move", { projectId, database: "qodb", toNode: "gru-1" }, { token: platformToken }), 200, "lost serving reply");
       const lost3Status = str(obj(arr(lost3["moves"], "l3.moves")[0], "l3m0")["status"], "l3 status");
       ok(lost3Status === "moved" || lost3Status === "conflict", `lost serving status: ${lost3Status}`);
       equal(totalDrops(), 3, "serving reply actually dropped");
@@ -505,7 +570,7 @@ export async function queueOwnerPhase(_ctx: Context, step: Step): Promise<void> 
       const thirdIdx = 2;
       await nodes[thirdIdx]!.kill();
       await putKvRaw(brokerSpecs[0]!.client, dbHash, { ...kv2.data, state: "released", toNode: "sjc-1", toRegion: "sjc", moveId: "dead-new", lastSeq: 0, restoreEpoch: 0 });
-      const redirect = expectJson(await clients[otherIdx]!.post("/platform/queue-owners/move", { projectId, database: "qodb", toNode: otherName }, { token: platform.token }), 200, "redirect released when new owner dead");
+      const redirect = expectJson(await clients[otherIdx]!.post("/platform/queue-owners/move", { projectId, database: "qodb", toNode: otherName }, { token: platformToken }), 200, "redirect released when new owner dead");
       equal(obj(arr(redirect["moves"], "redir.moves")[0], "rm0")["status"], "moved", "redirected released move finished");
       equal(await assertSingleOwner(nodes, base, "q1", token), otherName, "single owner after released redirect");
       nodes[thirdIdx]!.start();
@@ -525,7 +590,7 @@ export async function queueOwnerPhase(_ctx: Context, step: Step): Promise<void> 
       await nodes[cur2Idx]!.waitReady(startLimitMs);
       mark("old killed in released ok");
 
-      const coordMove = clients[coordIdx]!.post("/platform/queue-owners/move", { projectId, database: "qodb", toNode: cur2 }, { token: platform.token }).catch(() => null);
+      const coordMove = clients[coordIdx]!.post("/platform/queue-owners/move", { projectId, database: "qodb", toNode: cur2 }, { token: platformToken }).catch(() => null);
       await delay(50);
       await nodes[coordIdx]!.kill();
       await coordMove;
@@ -533,59 +598,9 @@ export async function queueOwnerPhase(_ctx: Context, step: Step): Promise<void> 
       ok(postCoord === cur2 || postCoord === nextName, `single owner after coordinator killed: ${postCoord}`);
       nodes[coordIdx]!.start();
       await nodes[coordIdx]!.waitReady(startLimitMs);
-      mark("coordinator killed ok");
+        mark("coordinator killed ok");
 
-      const wipeOwner = await assertSingleOwner(nodes, base, "q1", token);
-      const wipeOwnerIdx = nodeSpecs.findIndex((s) => s.name === wipeOwner);
-      const staleIdx = wipeOwnerIdx === 0 ? 1 : 0;
-      const staleName = nodeSpecs[staleIdx]!.name;
-      await clients[staleIdx]!.post("/platform/queue-owners/move", { projectId, database: "qodb", toNode: staleName }, { token: platform.token });
-      equal(await assertSingleOwner(nodes, base, "q1", token), staleName, "stale baseline owner");
-      natsForwarders[staleIdx]!.setBlocked(true);
-      await clients[wipeOwnerIdx]!.post("/platform/queue-owners/move", { projectId, database: "qodb", toNode: wipeOwner }, { token: platform.token });
-      const realEntry = (await readKvEntry(brokerSpecs[0]!.client, dbHash))!;
-      equal(str(realEntry.data["owner"], "realOwner"), wipeOwner, "real owner moved while stale blocked");
-      const realTerm = Number(realEntry.data["term"]);
-      await deleteOwnerBucket(brokerSpecs[0]!.client);
-      await waitFor("bucket recreated", 10_000, async () => {
-        if (!(await readKvEntry(brokerSpecs[0]!.client, "meta.bucket"))) throw new Error("meta.bucket missing");
-      });
-      const newMeta = (await readKvEntry(brokerSpecs[0]!.client, "meta.bucket"))!;
-      natsForwarders[staleIdx]!.setBlocked(false);
-      await putKvRaw(brokerSpecs[0]!.client, dbHash, { state: "serving", owner: staleName, region: nodeSpecs[staleIdx]!.region, term: realTerm - 1, bucketId: str(newMeta.data["bucketId"], "bid"), projectId, databaseId: dbId, databaseName: "qodb" });
-      await waitFor("higher term wins after wipe", 10_000, async () => {
-        const cur = await readKvEntry(brokerSpecs[0]!.client, dbHash);
-        if (!cur || cur.data["owner"] !== wipeOwner || Number(cur.data["term"]) !== realTerm) throw new Error(`got ${JSON.stringify(cur?.data)}`);
-      });
-      equal(await assertSingleOwner(nodes, base, "q1", token), wipeOwner, "single owner after wipe with mixed terms");
-      mark("wipe mixed terms ok");
-
-      await nodes[wipeOwnerIdx]!.kill();
-      await deleteOwnerBucket(brokerSpecs[0]!.client);
-      nodes[wipeOwnerIdx]!.start();
-      await nodes[wipeOwnerIdx]!.waitReady(startLimitMs);
-      equal(await assertSingleOwner(nodes, base, "q1", token), wipeOwner, "owner restored from what the other servers remember");
-      equal(Number((await readKvEntry(brokerSpecs[0]!.client, dbHash))!.data["term"]), realTerm, "restored with its term");
-      mark("wipe with owner restart ok");
-
-      await Promise.all(nodes.map((n) => n.stop()));
-      for (const n of nodes) n.start();
-      await Promise.all(nodes.map((n) => n.waitReady(startLimitMs)));
-      equal(await assertSingleOwner(nodes, base, "q1", token), wipeOwner, "single owner after full restart");
-      mark("full restart ok");
-
-      await clients[0]!.post("/platform/queue-owners/move", { projectId, database: "qodb", toNode: "fra-1" }, { token: platform.token });
-      equal(await assertSingleOwner(nodes, base, "q1", token), "fra-1", "on fra-1 before region removal");
-      await Promise.all(nodes.map((n) => n.stop()));
-      for (const n of nodes) sqliteExec(findDatabaseFile(n.spec.dataDir, "_system.db"), "UPDATE col_databases SET f_regions = '[\"gru\",\"sjc\"]' WHERE f_name = 'qodb';");
-      for (const n of nodes) n.start();
-      await Promise.all(nodes.map((n) => n.waitReady(startLimitMs)));
-      expectJson(await clients[0]!.post(`${base}/queues/q1/send`, { body: { seq: "after-region" } }, { token }), 200, "trigger region move");
-      const postRegion = await assertSingleOwner(nodes, base, "q1", token);
-      ok(postRegion === "gru-1" || postRegion === "sjc-1", `moved off excluded fra-1 to ${postRegion}`);
-      mark(`region move ok (${postRegion})`);
-
-      expectJson(await clients[0]!.delete(`/projects/${projectId}/databases/qodb`, { token }), 200, "delete qodb");
+        expectJson(await clients[0]!.delete(`/projects/${projectId}/databases/qodb`, { token }), 200, "delete qodb");
       expectJson(await clients[0]!.post(`/projects/${projectId}/databases`, { name: "qodb", regions: ["gru", "fra", "sjc"] }, { token }), 201, "recreate qodb");
       const newDbId = sqliteQuery(sysDb0, "SELECT id FROM col_databases WHERE f_name = 'qodb' LIMIT 1;");
       ok(newDbId !== dbId && newDbId.length > 0, "recreated qodb has new id");
@@ -625,13 +640,14 @@ export async function queueOwnerPhase(_ctx: Context, step: Step): Promise<void> 
         const nodeQueues = arr(expectJson(await clients[i]!.get(`/projects/${projectId}/queues`, { token }), 200, `node ${i} queues after recreate`)["queues"], "queues");
         ok(nodeQueues.map((x, j) => obj(x, `q[${j}]`)).some((row) => row["name"] === "m_del"), `m_del visible after recreate on ${nodeSpecs[i]!.name}`);
       }
-      mark("metrics series/tombstones/leases ok");
-    } finally {
-      await Promise.all(nodes.map((n) => n.stop()));
-      await Promise.all(brokers.map((b) => stopProcess(b, "SIGTERM")));
-      await Promise.all(natsForwarders.map((f) => f.stop()));
-      await Promise.all(peerForwarders.map((f) => f.stop()));
-      fs.rmSync(root, { recursive: true, force: true });
-    }
+        mark("metrics series/tombstones/leases ok");
+      }),
+      withQueueOwnerCluster("wr", async (env) => {
+        await runQueueOwnerWipeAndRegion(env);
+      }),
+      withQueueOwnerCluster("fo", async (env) => {
+        await runQueueOwnerFailoverCases(env);
+      }),
+    ]);
   });
 }

@@ -110,10 +110,10 @@ public sealed class TransactionEndpoint(DatabaseAccess dbAccess, DocumentEngine 
 
     private async ValueTask<IResult> InTurnAsync(AuthorizedDatabase db, TransactionRequest request, TransactionVersions? versions, BatchReservation batch, bool hasQueueOp, CancellationToken cancellationToken)
     {
-        using var queueOp = hasQueueOp ? authority.EnterOperation() : new QueueOpHandle(null, string.Empty, Allowed: true);
+        using var queueOp = hasQueueOp ? authority.EnterOperation() : new QueueOpHandle(null, string.Empty, 0, 0, Allowed: true);
         if (hasQueueOp && !queueOp.Allowed)
         {
-            return db.Database.IsStrong ? StrongAuthority.Unavailable(HttpContext) : QueueAuthority.UnavailableWithRetry(HttpContext);
+            return db.Database.IsStrong ? StrongAuthority.Unavailable(HttpContext) : authority.UnavailableWithRetry(HttpContext, db.Database);
         }
 
         var (res, trace, refused) = await RunAsync(db.EngineKey, request, versions, cancellationToken);
@@ -135,6 +135,16 @@ public sealed class TransactionEndpoint(DatabaseAccess dbAccess, DocumentEngine 
         if (trace.QueueError is { } queueError)
         {
             return At(QueueEndpointSupport.Failure(queueError), request, trace);
+        }
+
+        if (hasQueueOp && res is StorageFailure sf && string.Equals(sf.Detail, DocumentEngine.QueueOwnerUnavailableDetail, StringComparison.Ordinal))
+        {
+            return db.Database.IsStrong ? StrongAuthority.Unavailable(HttpContext) : authority.UnavailableWithRetry(HttpContext, db.Database);
+        }
+
+        if (hasQueueOp && res is TransactionResponse && !queueOp.StillValid())
+        {
+            return db.Database.IsStrong ? StrongAuthority.Unavailable(HttpContext) : authority.UnavailableWithRetry(HttpContext, db.Database);
         }
 
         return res switch

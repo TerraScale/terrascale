@@ -218,7 +218,7 @@ public sealed class SendQueueBatchEndpoint(DatabaseAccess dbAccess, QueueService
             }
 
             var outcome = await queues.ExecuteAsync(db.EngineKey, new SendQueueCommand(QueueEndpointSupport.Queue(HttpContext), sends), 0, cancellationToken);
-            return QueueEndpointSupport.Result(outcome, result => result is QueueSent sent ? Sent(sent, batch) : null);
+            return QueueEndpointSupport.Result(outcome, result => result is QueueSent sent ? Sent(sent, batch) : null, HttpContext);
         }
         finally
         {

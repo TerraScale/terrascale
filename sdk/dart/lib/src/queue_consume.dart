@@ -95,6 +95,22 @@ const int _maxReceivers = 4;
 const int _maxAhead = 500;
 const int _aheadTimeMicros = 500000;
 
+bool _isTransientReceiveError(TerraScaleError error) {
+  if (error.isRetryable) {
+    return true;
+  }
+  if (nonRetryableErrorCodes.contains(error.code)) {
+    return false;
+  }
+  return error.kind == TerraScaleErrorKind.network ||
+      error.kind == TerraScaleErrorKind.timeout ||
+      (error.kind == TerraScaleErrorKind.http &&
+          (error.status == 429 ||
+              error.status == 502 ||
+              error.status == 503 ||
+              error.status == 504));
+}
+
 int _defaultRetryDelayMs(int attempt) {
   final shift = (attempt - 1).clamp(0, 16);
   return math.min(_maxRetryDelayMs, 1000 << shift);
@@ -691,7 +707,7 @@ Future<QueueConsumeSummary> consumeQueue<T>(
           wakeAll();
           return;
         }
-        if (!error.isRetryable) {
+        if (!_isTransientReceiveError(error)) {
           fatalError ??= error;
           stopFetching = true;
           cancelled = true;

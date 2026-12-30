@@ -5,7 +5,10 @@ namespace TerraScale.Server.Features.Queues;
 public sealed partial class QueueService
 {
     private static QueueFailure OwnerUnavailable() =>
-        new(503, "queue_owner_unavailable", "The database queue owner is unavailable. Retry when it is reachable.");
+        new(503, "queue_owner_unavailable", DocumentEngine.QueueOwnerUnavailableDetail);
+
+    private static bool IsOwnerLost(StorageFailure failure) =>
+        string.Equals(failure.Detail, DocumentEngine.QueueOwnerUnavailableDetail, StringComparison.Ordinal);
 
     private async ValueTask<QueueOutcome> OwnedQueueAsync(string databaseKey, QueueCommand command, CancellationToken cancellationToken)
     {
@@ -14,28 +17,34 @@ public sealed partial class QueueService
             return await _engine.QueueAsync(databaseKey, command, cancellationToken).ConfigureAwait(false);
         }
         using var operation = Enter();
-        return operation.Allowed
-            ? await _engine.QueueAsync(databaseKey, command, cancellationToken).ConfigureAwait(false)
-            : OwnerUnavailable();
+        if (!operation.Allowed) { return OwnerUnavailable(); }
+        var outcome = await _engine.QueueAsync(databaseKey, command, cancellationToken).ConfigureAwait(false);
+        if (outcome is StorageFailure failure && IsOwnerLost(failure)) { return OwnerUnavailable(); }
+        if (!operation.StillValid() && outcome is not QueueFailure and not StorageFailure) { return OwnerUnavailable(); }
+        return outcome;
     }
 
     private async ValueTask<QueueReceiveBatchResult> OwnedReceiveBatchAsync(
         string databaseKey, string queue, IReadOnlyList<ReceiveQueueBatchItem> items, CancellationToken cancellationToken)
     {
         using var operation = Enter();
-        return operation.Allowed
-            ? await _engine.ReceiveQueueBatchAsync(databaseKey, queue, items, cancellationToken).ConfigureAwait(false)
-            : OwnerUnavailable();
+        if (!operation.Allowed) { return OwnerUnavailable(); }
+        var outcome = await _engine.ReceiveQueueBatchAsync(databaseKey, queue, items, cancellationToken).ConfigureAwait(false);
+        if (outcome is StorageFailure failure && IsOwnerLost(failure)) { return OwnerUnavailable(); }
+        if (!operation.StillValid() && outcome is not QueueFailure and not StorageFailure) { return OwnerUnavailable(); }
+        return outcome;
     }
 
     private async ValueTask<QueueAckBatchResult> OwnedAckBatchAsync(
         string databaseKey, string queue, IReadOnlyList<AckQueueBatchItem> items, CancellationToken cancellationToken)
     {
         using var operation = Enter();
-        return operation.Allowed
-            ? await _engine.AckQueueBatchAsync(databaseKey, queue, items, cancellationToken).ConfigureAwait(false)
-            : OwnerUnavailable();
+        if (!operation.Allowed) { return OwnerUnavailable(); }
+        var outcome = await _engine.AckQueueBatchAsync(databaseKey, queue, items, cancellationToken).ConfigureAwait(false);
+        if (outcome is StorageFailure failure && IsOwnerLost(failure)) { return OwnerUnavailable(); }
+        if (!operation.StillValid() && outcome is not QueueFailure and not StorageFailure) { return OwnerUnavailable(); }
+        return outcome;
     }
 
-    private QueueOpHandle Enter() => _authority?.EnterOperation() ?? new QueueOpHandle(null, string.Empty, Allowed: true);
+    private QueueOpHandle Enter() => _authority?.EnterOperation() ?? new QueueOpHandle(null, string.Empty, 0, 0, Allowed: true);
 }

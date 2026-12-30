@@ -54,9 +54,15 @@ public sealed record ReplicationWireCapabilities(
     bool BatchPull,
     bool ZstdRequests)
 {
-    public static ReplicationWireCapabilities Current => new(BatchPush: true, BatchPull: true, ZstdRequests: true) { KeyAccess = KeyAccessLevels.Current };
+    public static ReplicationWireCapabilities Current => new(BatchPush: true, BatchPull: true, ZstdRequests: true)
+    {
+        KeyAccess = KeyAccessLevels.Current,
+        QueueLeaseVersion = 1,
+    };
 
     public int KeyAccess { get; init; }
+
+    public int QueueLeaseVersion { get; init; }
 }
 
 public sealed record RestoreEpochStatus(string DatabaseKey, long LocalEpoch, long AuthoritativeEpoch, bool AwaitingAdoption);

@@ -3,12 +3,13 @@ using System.Text;
 using System.Text.Json;
 using TerraScale.Endpoints;
 using TerraScale.Engine;
+using TerraScale.Server.Features.Consistency;
 using TerraScale.Server.Features.Databases;
 using TerraScale.Server.Infrastructure;
 
 namespace TerraScale.Server.Features.Queues;
 
-public sealed class ImportQueuesEndpoint(DatabaseAccess dbAccess, DocumentEngine engine, QueueService queues) : EndpointWithoutRequest<IResult>
+public sealed class ImportQueuesEndpoint(DatabaseAccess dbAccess, DocumentEngine engine, QueueService queues, QueueAuthority authority) : EndpointWithoutRequest<IResult>
 {
     private const int MaxLineBytes = 1024 * 1024;
     private const int BatchSize = 250;
@@ -194,7 +195,20 @@ public sealed class ImportQueuesEndpoint(DatabaseAccess dbAccess, DocumentEngine
             messages.Clear();
             dedupKeys.Clear();
 
+            using var queueOp = authority.EnterOperation();
+            if (!queueOp.Allowed)
+            {
+                return db.Database.IsStrong ? StrongAuthority.Unavailable(HttpContext) : authority.UnavailableWithRetry(HttpContext, db.Database);
+            }
             var outcome = await engine.ImportQueuesAsync(db.EngineKey, batch, cancellationToken);
+            if (outcome is StorageFailure sf && string.Equals(sf.Detail, DocumentEngine.QueueOwnerUnavailableDetail, StringComparison.Ordinal))
+            {
+                return db.Database.IsStrong ? StrongAuthority.Unavailable(HttpContext) : authority.UnavailableWithRetry(HttpContext, db.Database);
+            }
+            if (outcome is QueueImportResult && !queueOp.StillValid())
+            {
+                return db.Database.IsStrong ? StrongAuthority.Unavailable(HttpContext) : authority.UnavailableWithRetry(HttpContext, db.Database);
+            }
             return outcome switch
             {
                 QueueImportResult res => RecordImport(res),

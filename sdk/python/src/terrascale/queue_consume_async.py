@@ -13,6 +13,7 @@ from .queue_consume import (
     _EXTEND_RETRY_SECONDS,
     _MAX_BACKOFF_SECONDS,
     _MAX_CONSUME_ACK_IN_FLIGHT,
+    _is_transient_receive_error,
     _MAX_CONSUME_AHEAD,
     _MAX_CONSUME_RECEIVERS,
     _MIN_BACKOFF_SECONDS,
@@ -395,7 +396,7 @@ async def consume_queue_async(
                     recv_stopping = True
                     wake_receivers()
                     return
-                if not exc.retryable:
+                if not _is_transient_receive_error(exc):
                     if failure is None:
                         failure = exc
                     recv_stopping = True

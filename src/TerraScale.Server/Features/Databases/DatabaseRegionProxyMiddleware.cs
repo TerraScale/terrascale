@@ -77,10 +77,10 @@ public sealed class DatabaseRegionProxyMiddleware(
                 strong.Note(cachedDb);
                 if (IsQueueRequest(context))
                 {
-                    if (authority.TryIsLocalCached(cachedDb, out var dbKey))
+                    if (authority.TryIsLocalCached(cachedDb, out var dbKey, out var leaseGen))
                     {
                         ReadCacheHeaders.ApplyNoStore(context.Response);
-                        context.Features.Set(new LocalQueueOwner(cachedDb.ProjectId, cachedDb.Id, dbKey));
+                        context.Features.Set(new LocalQueueOwner(cachedDb.ProjectId, cachedDb.Id, dbKey, LeaseGeneration: leaseGen));
                         DatabaseAccess.StashResolvedDatabase(context, cachedDb);
                         return InvokeScopedQueueAsync(context, dbKey);
                     }

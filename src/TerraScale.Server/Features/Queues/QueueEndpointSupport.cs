@@ -23,8 +23,14 @@ internal static class QueueEndpointSupport
             AccessDenied denied => new QueueAccess(null, Denied(denied)),
             AuthorizedDatabase db when context.Features.Get<LocalQueueOwner>() is { } owner
                 && owner.ProjectId == db.Project.Id && owner.DatabaseId == db.Database.Id => new QueueAccess(db, null),
-            AuthorizedDatabase => new QueueAccess(null, QueueAuthority.Unavailable()),
+            AuthorizedDatabase => new QueueAccess(null, UnavailableWithRetry(context)),
         };
+    }
+
+    private static IResult UnavailableWithRetry(HttpContext context)
+    {
+        context.Response.Headers.RetryAfter = "2";
+        return QueueAuthority.Unavailable();
     }
 
     public static void NoStore(HttpContext context) => ReadCacheHeaders.ApplyNoStore(context.Response);
@@ -99,13 +105,19 @@ internal static class QueueEndpointSupport
 
     public static IResult Ok<T>(T value) => Results.Json(value, ServerJson.Options);
 
-    public static IResult Failure(QueueFailure failure) =>
-        RequestAuth.ErrorResult(failure.Status, failure.Code, failure.Message);
+    public static IResult Failure(QueueFailure failure, HttpContext? context = null)
+    {
+        if (context is not null && failure.Status == StatusCodes.Status503ServiceUnavailable && string.Equals(failure.Code, "queue_owner_unavailable", StringComparison.Ordinal))
+        {
+            context.Response.Headers.RetryAfter = "2";
+        }
+        return RequestAuth.ErrorResult(failure.Status, failure.Code, failure.Message);
+    }
 
-    public static IResult Result(QueueOutcome outcome, Func<QueueOutcome, IResult?> success) =>
+    public static IResult Result(QueueOutcome outcome, Func<QueueOutcome, IResult?> success, HttpContext? context = null) =>
         outcome switch
         {
-            QueueFailure failure => Failure(failure),
+            QueueFailure failure => Failure(failure, context),
             StorageFailure storage => RequestAuth.MapEngineError(storage),
             QueueList or QueueStats or QueueSent or QueueReceived or QueueMessageInfo or QueueMessagesPage or QueueMutation or QueueReplayed or QueuePurged or QueueDeleted => success(outcome) ?? Unexpected(),
         };
@@ -156,8 +168,14 @@ internal static class QueueEndpointSupport
             AccessDenied denied => new QueueUnionAccess(null, MapAccessDenied(denied)),
             AuthorizedDatabase db when context.Features.Get<LocalQueueOwner>() is { } owner
                 && owner.ProjectId == db.Project.Id && owner.DatabaseId == db.Database.Id => new QueueUnionAccess(db, null),
-            AuthorizedDatabase => new QueueUnionAccess(null, (QueueApiError)OwnerUnavailable()),
+            AuthorizedDatabase => new QueueUnionAccess(null, (QueueApiError)OwnerUnavailable(context)),
         };
+    }
+
+    private static ApiServiceUnavailable OwnerUnavailable(HttpContext context)
+    {
+        context.Response.Headers.RetryAfter = "2";
+        return OwnerUnavailable();
     }
 
     public static async ValueTask<QueueApiError?> ActivateUnionAsync(TenantDatabaseActivation activation, HttpContext context, AuthorizedDatabase db, CancellationToken cancellationToken) =>

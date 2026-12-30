@@ -470,7 +470,7 @@ public sealed class RetryAppQueueMessageEndpoint(
             if (existing is not QueueMessageInfo message) { return AppManagementSupport.NotFound("message_not_found", "The queue message was not found."); }
             if (message.State != "dead") { return AppManagementSupport.Conflict("queue_message_not_dead", "Only dead messages can be retried."); }
             var result = await queues.ExecuteAsync(dbKey, new ReplayQueueCommand(queueName, Id: messageId), 0, cancellationToken).ConfigureAwait(false);
-            if (result is QueueFailure { Status: 503 }) { return QueueAuthority.UnavailableWithRetry(HttpContext); }
+            if (result is QueueFailure { Status: 503 }) { return authority.UnavailableWithRetry(HttpContext, db); }
             if (result is not QueueReplayed { Replayed: 1 }) { return AppManagementSupport.Conflict("app_conflict", "The message changed while retrying."); }
             var nowMs = time.GetUtcNow().ToUnixTimeMilliseconds();
             return await audit.RecordedAsync(

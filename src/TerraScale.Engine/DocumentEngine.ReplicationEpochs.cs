@@ -200,7 +200,8 @@ public sealed partial class DocumentEngine
         ref DeferredCommitBuffer deferredCommits,
         out long committedSeq,
         out long committedHlc,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken,
+        bool checkQueueLease = false)
     {
         committedSeq = 0;
         committedHlc = 0;
@@ -234,7 +235,7 @@ public sealed partial class DocumentEngine
             entries = [OpLogWriter.CreateTransientEntry(nodeId, Clock, in op, epoch, Encoding.UTF8.GetString(nowUtf8), timeProvider)];
         }
 
-        var outcome = FinalizeCommitRaw(db, state, slot, databaseKey, entries, maxSeq, maxHlc, ref deferredCommits, cancellationToken);
+        var outcome = FinalizeCommitRaw(db, state, slot, databaseKey, entries, maxSeq, maxHlc, ref deferredCommits, cancellationToken, checkQueueLease);
         if (outcome is int)
         {
             committedSeq = maxSeq;
@@ -258,7 +259,8 @@ public sealed partial class DocumentEngine
         ref DeferredCommitBuffer deferredCommits,
         out long committedSeq,
         out long committedHlc,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken,
+        bool checkQueueLease = false)
     {
         committedSeq = 0;
         committedHlc = 0;
@@ -292,7 +294,7 @@ public sealed partial class DocumentEngine
             entries = OpLogWriter.CreateTransientEntries(nodeId, Clock, ops, singleEpoch, epochs, Encoding.UTF8.GetString(nowUtf8), timeProvider);
         }
 
-        var outcome = FinalizeCommitRaw(db, state, slot, databaseKey, entries, maxSeq, maxHlc, ref deferredCommits, cancellationToken);
+        var outcome = FinalizeCommitRaw(db, state, slot, databaseKey, entries, maxSeq, maxHlc, ref deferredCommits, cancellationToken, checkQueueLease);
         if (outcome is int)
         {
             committedSeq = maxSeq;
@@ -311,9 +313,15 @@ public sealed partial class DocumentEngine
         long maxSeq,
         long maxHlc,
         ref DeferredCommitBuffer deferredCommits,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken,
+        bool checkQueueLease = false)
     {
         cancellationToken.ThrowIfCancellationRequested();
+        if (checkQueueLease && !IsQueueCommitAllowed(databaseKey))
+        {
+            SqliteRaw.RollbackQuietlyRaw(db, state);
+            return new SqliteBusy(QueueOwnerUnavailableDetail);
+        }
         var commit = SqliteRaw.CommitRaw(db, state);
         if (commit is not int rows)
         {
