@@ -107,6 +107,7 @@ async function runQueueCatchUp(root: string, ports: readonly number[], nodes: Cl
   };
 
   let token = "";
+  let oldChanges: Record<string, unknown>[] = [];
   const post = async (index: number, database: string, route: string, body: unknown, status = 200): Promise<Record<string, unknown>> => {
     let answer = await at(index).post(`/databases/${database}${route}`, body, { token });
     for (const deadline = Date.now() + 20_000; answer.status === 503 && Date.now() < deadline; answer = await at(index).post(`/databases/${database}${route}`, body, { token })) {
@@ -159,6 +160,8 @@ async function runQueueCatchUp(root: string, ports: readonly number[], nodes: Cl
       expectStatus(direct, 200, `${node(owner).spec.name} serves the queue of ${database}`);
     }
     await same("all servers equal at the start");
+    oldChanges = JSON.parse(rows(0, databases[0], "SELECT json_group_array(json_object('seq', seq, 'opId', op_id, 'originNode', origin_node, 'hlc', hlc, 'kind', kind, 'collection', collection, 'docId', doc_id, 'payload', payload, 'createdAt', created_at)) FROM _ts_oplog WHERE kind = 'queue_change';")) as Record<string, unknown>[];
+    ok(oldChanges.length >= 4, "the first queue changes");
   });
 
   await step("queue catch-up: a server that was away longer than the change log is kept gets documents and queues, and keeps what only it had", async () => {
@@ -200,6 +203,19 @@ async function runQueueCatchUp(root: string, ports: readonly number[], nodes: Cl
       const answer = await at(1).get(`/databases/${database}/collections/o/documents`, { token });
       equal(answer.headers.get("x-terrascale-replication-status"), null, `fra-1 is no longer behind on ${database}`);
     }
+    const file = path.basename(findDatabaseFile(node(0).spec.dataDir, `_${databases[0]}.db`), ".db");
+    const known = [0, 1, 2].map((index) => rows(index, databases[0], jobRows) + rows(index, databases[0], queueRows));
+    for (const index of [0, 1, 2]) {
+      const source = places[(index + 1) % 3]?.[0];
+      ok(source !== undefined, "a server that sends old changes again");
+      const again = await fetch(`http://127.0.0.1:${port(10 + index * 2)}/internal/replication/push`, {
+        method: "POST",
+        headers: { "content-type": "application/json", "x-terrascale-peer-secret": shared.TS_PEER_SECRET, "x-terrascale-peer-node": source, "x-terrascale-platform-layout": "split" },
+        body: JSON.stringify({ sourceNode: source, databaseKey: file, entries: oldChanges }),
+      });
+      equal(again.status, 200, `old changes sent again: ${await again.text()}`);
+      equal(rows(index, databases[0], jobRows) + rows(index, databases[0], queueRows), known[index], `finished messages stay finished on ${node(index).spec.name}`);
+    }
     const names = (messages: readonly Record<string, unknown>[]): string[] => messages.map((message) => str(obj(message["body"], "body")["n"], "n")).sort();
     equal(names(await receive(2, databases[1], "q", 10)), ["before-0", "before-1", "own"], "every message of the queue of fra-1 once");
     equal(names(await receive(1, databases[1], "q", 10)), [], "no message of the queue of fra-1 twice");
@@ -234,7 +250,9 @@ async function runQueueCatchUp(root: string, ports: readonly number[], nodes: Cl
     ok(!ready.text.includes(databases[0]), "the public answer names no database");
     const said = small.logs.dump();
     ok(/"LogLevel":"Error"[^\n]*its queues could not be copied/.test(said), "the log says why");
-    ok(/"LogLevel":"Error"[^\n]*has not caught up for more than/.test(said), "the log says that it lasts");
+    await waitFor("the log says that it lasts", 20_000, async () => {
+      ok(/"LogLevel":"Error"[^\n]*has not caught up for more than/.test(small.logs.dump()), "not in the log yet");
+    });
     await small.stop();
     make(1);
     await start(1);

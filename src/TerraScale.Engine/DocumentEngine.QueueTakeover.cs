@@ -27,7 +27,7 @@ public sealed partial class DocumentEngine
         ORDER BY c.name;
         """;
 
-    private const string TakeQueueSql = """
+    private const string TakeQueueSql = $"""
         DELETE FROM main._ts_jobs WHERE queue = @queue;
         DELETE FROM main._ts_job_keys WHERE queue = @queue;
         INSERT INTO main._ts_jobs (queue, id, body, created, due, lane, attempt, lease, dead, last_error, dead_reason, tenant, attempt_limit, traceparent, guest_key)
@@ -36,6 +36,19 @@ public sealed partial class DocumentEngine
         SELECT queue, token, id, expires FROM copy._ts_job_keys WHERE queue = @queue;
         INSERT OR REPLACE INTO main._ts_queues (name, version, attempts, visibility, enqueued, acknowledged, deleted, jobs, dead, leased)
         SELECT name, version, attempts, visibility, enqueued, acknowledged, deleted, jobs, dead, leased FROM copy._ts_queues WHERE name = @queue;
+        DELETE FROM main._ts_queue_origins WHERE name = @queue;
+        INSERT INTO main._ts_queue_origins (name, origin, last_hlc, config_hlc, config_origin, delete_hlc, delete_origin, forked)
+        SELECT name, origin, last_hlc, config_hlc, config_origin, delete_hlc, delete_origin, forked FROM copy._ts_queue_origins WHERE name = @queue;
+        INSERT OR IGNORE INTO main._ts_job_tombstones (queue, id, hlc, origin, ts)
+        SELECT queue, id, hlc, origin, ts FROM copy._ts_job_tombstones WHERE queue = @queue;
+        DELETE FROM main._ts_queue_copied WHERE queue = @queue;
+        INSERT INTO main._ts_queue_copied (queue, origin, version, hlc)
+        SELECT @queue, r.origin, (SELECT version FROM copy._ts_queues WHERE name = @queue), MAX(r.hlc) FROM (
+            SELECT origin_node AS origin, hlc FROM copy._ts_oplog WHERE kind = '{OpLogKinds.Queue}' AND json_extract(payload, '$.settings.name') = @queue
+            UNION ALL SELECT w.origin_node, w.max_hlc FROM copy._ts_origin_watermarks w WHERE NOT EXISTS (
+                SELECT 1 FROM copy._ts_oplog o WHERE o.origin_node = w.origin_node AND o.kind = '{OpLogKinds.Queue}' AND json_extract(o.payload, '$.settings.name') = @queue)
+            UNION ALL SELECT origin, hlc FROM copy._ts_queue_copied WHERE queue = @queue) r
+        GROUP BY r.origin;
         """;
 
     private const string TakenLabelSql = "SELECT 1 FROM main._ts_jobs WHERE queue = @queue AND tenant <> '' LIMIT 1;";
@@ -130,7 +143,9 @@ public sealed partial class DocumentEngine
     {
         try
         {
-            new QueueStore(conn, tx, timeProvider.GetUtcNow().ToUnixTimeMilliseconds()).EnsureSchema();
+            var store = new QueueStore(conn, tx, timeProvider.GetUtcNow().ToUnixTimeMilliseconds());
+            store.EnsureSchema();
+            store.EnsureMergeSchema();
             return null;
         }
         catch (SqliteException exception)
