@@ -83,7 +83,7 @@ public sealed class CallHandlerEndpoint(FunctionsAccess access, FunctionInvoker 
         JsonElement args;
         try
         {
-            args = body.Length == 0 ? JsonElement.Parse("null") : JsonElement.Parse(body);
+            args = body.Length == 0 ? JsonElement.Parse("null") : JsonElement.Parse(body, new JsonDocumentOptions { MaxDepth = 32 });
         }
         catch (JsonException)
         {

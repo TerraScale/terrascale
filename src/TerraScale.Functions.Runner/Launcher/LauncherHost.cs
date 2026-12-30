@@ -22,6 +22,7 @@ public sealed partial class LauncherHost : IAsyncDisposable
     private long workingMemoryLimit;
     private string? problem;
     private int hadTraffic;
+    private int evicting;
 
     private readonly LauncherOptions options;
     private readonly TimeProvider time;
@@ -303,6 +304,11 @@ public sealed partial class LauncherHost : IAsyncDisposable
         var spare = runners.Values.FirstOrDefault(candidate => candidate.State == RunnerState.Spare && candidate.Language == language && !candidate.Canary);
         Volatile.Write(ref hadTraffic, 1);
         var runner = spare is null ? null : Claim(spare);
+        if (runner is null && runners.Count >= options.MaxRunners)
+        {
+            await EvictIdleAsync(connected, token).ConfigureAwait(false);
+        }
+
         runner ??= await StartAsync(language, false, 0, connected, token).ConfigureAwait(false) is { } fresh ? Claim(fresh) : null;
         var micros = (long)time.GetElapsedTime(started).TotalMicroseconds;
         var answer = runner is null
@@ -311,6 +317,53 @@ public sealed partial class LauncherHost : IAsyncDisposable
         runner?.LastActivity = time.GetTimestamp();
         await SendAsync(Frame.Create(FrameKind.Spawned, runner?.Id ?? 0, request.Id, answer), token).ConfigureAwait(false);
         Replenish(connected);
+    }
+
+    private async Task EvictIdleAsync(long connected, CancellationToken token)
+    {
+        if (!Connected(connected))
+        {
+            return;
+        }
+
+        var victim = runners.Values
+            .Where(static candidate => !candidate.Canary && candidate.Active is null && candidate.KilledFor is null && candidate.State is RunnerState.Assigned or RunnerState.Spare)
+            .OrderBy(static candidate => candidate.State == RunnerState.Spare ? 0 : 1)
+            .ThenBy(static candidate => candidate.LastActivity)
+            .FirstOrDefault();
+        if (victim is null)
+        {
+            log($"launcher: full ({runners.Count}/{options.MaxRunners}) with no idle runner to evict");
+            return;
+        }
+
+        Interlocked.Increment(ref evicting);
+        try
+        {
+            Kill(victim, KillReason.Idle);
+            var deadline = time.GetTimestamp() + (long)(options.KillGrace.TotalSeconds * time.TimestampFrequency) + (time.TimestampFrequency / 2);
+            while (runners.Count >= options.MaxRunners && runners.ContainsKey(victim.Id) && time.GetTimestamp() < deadline && Connected(connected))
+            {
+                if (PosixSpawn.Reap(victim.Pid) is { } code)
+                {
+                    await FinishAsync(victim, code, token).ConfigureAwait(false);
+                    break;
+                }
+
+                try
+                {
+                    await Task.Delay(TimeSpan.FromMilliseconds(10), time, token).ConfigureAwait(false);
+                }
+                catch (OperationCanceledException)
+                {
+                    return;
+                }
+            }
+        }
+        finally
+        {
+            Interlocked.Decrement(ref evicting);
+        }
     }
 
     private static RunnerProcess? Claim(RunnerProcess runner)
@@ -329,7 +382,7 @@ public sealed partial class LauncherHost : IAsyncDisposable
 
     private void Replenish(long connected)
     {
-        if (server is null || options.SparesPerLanguage <= 0 || Volatile.Read(ref hadTraffic) == 0 || Interlocked.Read(ref generation) != connected || Volatile.Read(ref signalsRefused) is not null)
+        if (server is null || options.SparesPerLanguage <= 0 || Volatile.Read(ref hadTraffic) == 0 || Volatile.Read(ref evicting) > 0 || Interlocked.Read(ref generation) != connected || Volatile.Read(ref signalsRefused) is not null)
         {
             return;
         }
