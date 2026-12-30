@@ -10,7 +10,7 @@ public sealed partial class ReplicationBacklogWorker
 {
     public const string DeletedRetentionVariable = "TS_DELETED_DATABASE_RETENTION_SECONDS";
 
-    private static readonly TimeSpan DefaultDeletedRetention = TimeSpan.FromDays(7);
+    private static readonly TimeSpan DefaultDeletedRetention = TimeSpan.FromDays(400);
 
     private static readonly TimeSpan LongestPrunePause = TimeSpan.FromHours(1);
 
