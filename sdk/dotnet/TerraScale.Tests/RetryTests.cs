@@ -36,6 +36,8 @@ internal static class RetryTests
             await ExpectAsync(name, run, null, safe ? 2 : 1).ConfigureAwait(false);
         }
 
+        await CreatesAsync("strong_owner_unavailable", 2).ConfigureAwait(false);
+        await CreatesAsync("strong_outcome_unknown", 1).ConfigureAwait(false);
         await StopsAsync("three attempts", Refusal("queue_moving"), 3).ConfigureAwait(false);
         await StopsAsync("a long wait", Refusal("queue_moving", "60"), 1).ConfigureAwait(false);
         await WaitsAsync().ConfigureAwait(false);
@@ -51,6 +53,17 @@ internal static class RetryTests
             var why = first is null ? "a lost connection" : first[(first.IndexOf("\"code\"", StringComparison.Ordinal) + 8)..].Split('"')[0];
             Check(seen == wanted, $"{name} after {why}: {seen} calls instead of {wanted}");
             Check(wanted == 2 ? failure is null : failure is { OutcomeUnknown: true, IsRetryable: false }, $"{name} after {why}: {failure?.Code ?? "no failure"}");
+        }
+
+        async Task CreatesAsync(string code, int wanted)
+        {
+            const string document = """{"id":"a","createdAt":"2026-01-01T00:00:00Z","updatedAt":"2026-01-01T00:00:00Z","data":{"n":1}}""";
+            var seen = 0;
+            using var server = new StandIn(_ => Interlocked.Increment(ref seen) == 1 ? Refusal(code) : $"HTTP/1.1 201 Created\r\nContent-Type: application/json\r\nContent-Length: {document.Length}\r\n\r\n{document}");
+            using var client = new TerraScaleClient(new Uri($"http://127.0.0.1:{server.Port}"), "secret");
+            var outcome = await client.Database("d").Collection("c").InsertAsync(new System.Text.Json.Nodes.JsonObject { ["n"] = 1 }).ConfigureAwait(false);
+            Check(seen == wanted, $"a create after {code}: {seen} calls instead of {wanted}");
+            Check(wanted == 2 ? outcome is not ApiFailure : outcome is ApiFailure failure && failure is { OutcomeUnknown: true, IsRetryable: false }, $"a create after {code} ended wrong");
         }
 
         async Task StopsAsync(string name, string always, int wanted)

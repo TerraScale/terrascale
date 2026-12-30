@@ -736,7 +736,7 @@ final class TerraScaleTransport {
         if (nonRetryableErrorCodes.contains(error.code)) {
           return const _RetryVerdict(retry: false, outcomeUnknown: false);
         }
-        if (error.status == 429 || error.code == 'queue_moving') {
+        if (error.status == 429 || error.code == 'queue_moving' || error.code == 'strong_owner_unavailable') {
           return const _RetryVerdict(retry: true, outcomeUnknown: false);
         }
         if (error.status == 502 || error.status == 503 || error.status == 504) {

@@ -241,6 +241,24 @@ test "canonical_count_params handles empty, valid, and >2048B" {
     assert canonical_count_params(big) is .None
 }
 
+fn refused(code: str, idempotent: bool) -> Error {
+    let body: Bytes = "{\"code\":\"$code\",\"message\":\"x\"}".to_bytes()
+    let resp = http.ClientResponse { status: 503, headers: http.Headers.new(), body, method: .Post, url: "http://127.0.0.1/x" }
+    response_error(resp, idempotent, std.time.Timestamp { ns: 0 })
+}
+
+test "a call is repeated when nothing was stored, and an uncertain one only when a repeat is safe" {
+    for code in ["queue_moving", "strong_owner_unavailable"] {
+        let err = refused(code, false)
+        assert err.retryable && !err.outcome_unknown
+    }
+    for code in ["queue_owner_unavailable", "strong_outcome_unknown"] {
+        let err = refused(code, false)
+        assert !err.retryable && err.outcome_unknown
+        assert refused(code, true).retryable
+    }
+}
+
 test "error_body parses flat, nested, operation, requestId, and rejects malformed" {
     let flat: [u8] = "{\"code\":\"bad_input\",\"message\":\"nope\",\"requestId\":\"req-1\",\"operation\":{\"index\":2,\"collection\":\"posts\",\"id\":\"doc-9\"}}"
     let .Some(p1) = error_body(flat) else { assert false; return }

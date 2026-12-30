@@ -291,7 +291,7 @@ fn response_error(resp: http.ClientResponse, idempotent: bool, now: std.time.Tim
     let gateway = status == 502 || status == 503 || status == 504
     let timed_out = status == 408
     let final_code = never_retry(known)
-    let not_stored = known == "queue_moving"
+    let not_stored = known == "queue_moving" || known == "strong_owner_unavailable"
     let unknown_code = known == "transaction_unknown" || known == "function_outcome_unknown"
     Error {
         kind: .Http

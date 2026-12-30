@@ -720,7 +720,7 @@ private fun judgeRetry(error: TerraScaleError, idempotent: Boolean): Int {
         TerraScaleErrorKind.HTTP -> {
             if (NON_RETRYABLE_ERROR_CODES.contains(error.code)) {
                 VERDICT_STOP
-            } else if (error.status == 429 || error.code == "queue_moving") {
+            } else if (error.status == 429 || error.code == "queue_moving" || error.code == "strong_owner_unavailable") {
                 VERDICT_RETRY
             } else if (error.status == 502 || error.status == 503 || error.status == 504) {
                 if (idempotent) VERDICT_RETRY else VERDICT_UNKNOWN

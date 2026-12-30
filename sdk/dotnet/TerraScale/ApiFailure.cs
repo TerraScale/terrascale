@@ -446,7 +446,7 @@ public static class ApiFailureExtensions
 
     internal static bool NotStarted(string code) => code is ApiErrorCodes.FunctionsBusy or ApiErrorCodes.FunctionsUnavailable || NothingStored(code);
 
-    internal static bool NothingStored(string code) => code is ApiErrorCodes.QueueMoving;
+    internal static bool NothingStored(string code) => code is ApiErrorCodes.QueueMoving or ApiErrorCodes.StrongOwnerUnavailable;
 
     internal static bool NeverRetryable(string code) => code is ApiErrorCodes.QueryTimeout
         or ApiErrorCodes.TransactionTimeout

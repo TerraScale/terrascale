@@ -78,7 +78,7 @@
 </ul>
 <DocsHeadingAnchor Level="3" Id="strong-errors" Text="Errors to handle" />
 <ApiParameterTable Caption="Errors of strongly consistent databases" Headers="@StrongErrorHeaders">
-    <tr><td><code>503 strong_owner_unavailable</code></td><td>Nothing was written.</td><td>Retry after <code>Retry-After</code>. The TypeScript, Go and Rust SDKs do this for you, also for creates.</td></tr>
+    <tr><td><code>503 strong_owner_unavailable</code></td><td>Nothing was written.</td><td>Retry after <code>Retry-After</code>. The SDKs do this for you, also for creates.</td></tr>
     <tr><td><code>503 strong_outcome_unknown</code></td><td>The write may or may not be saved.</td><td>Read the data first. Use your own ids, so that a repeated create answers <code>409</code> instead of making a second document.</td></tr>
     <tr><td><code>409 strong_consistency_unavailable</code></td><td>The database was not created.</td><td>Choose regions with enough servers for the option.</td></tr>
 </ApiParameterTable>
