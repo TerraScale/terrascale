@@ -27,6 +27,15 @@ fun call(name: String, op: String, fields: JsonObject, body: ByteArray = byteArr
 
 fun signInUrl(page: String = "/") = "/_auth/login?page=" + encodeURIComponent(page)
 fun signOutUrl(page: String = "/") = "/_auth/logout?page=" + encodeURIComponent(page)
+fun autoUpdateScript(request: Request, idle: Int? = null, every: Int? = null, nonce: String? = null) = buildString {
+    val mount = escapeHtml(request.input.mount.trimEnd('/'))
+    append("<script defer src=\"$mount/_ts/u.js\"")
+    if (idle != null) append(" data-idle=\"$idle\"")
+    if (every != null) append(" data-every=\"$every\"")
+    if (nonce != null) append(" nonce=\"${escapeHtml(nonce)}\"")
+    append("></script>")
+}
+
 fun escapeHtml(value: String) = value.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
     .replace("\"", "&quot;").replace("'", "&#39;")
 

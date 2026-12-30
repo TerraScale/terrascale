@@ -10,6 +10,7 @@ pub mod host;
 pub mod router;
 pub mod types;
 
+pub use clients::telemetry::{auto_update_script, AutoUpdateOptions};
 pub use clients::apps::shared_asset;
 pub use clients::{
     apps, auth, crypto, db, db_main, files, http, jobs, log, queues, realtime, secrets, telemetry,

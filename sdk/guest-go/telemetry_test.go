@@ -99,6 +99,13 @@ func TestTelemetryCaptureEventMetricTagsAndCaps(t *testing.T) {
 	if got := TelemetryScriptWith("javascript:alert(1)", `n"1`); got != `<script defer src="/_ts/o.js" nonce="n&quot;1"></script>` {
 		t.Fatalf("unexpected escaped script tag: %s", got)
 	}
+	if got := AutoUpdateScript(&Request{Mount: "/"}); got != `<script defer src="/_ts/u.js"></script>` {
+		t.Fatalf("unexpected root update tag: %s", got)
+	}
+	options := AutoUpdateOptions{Idle: 20, Every: 90, Nonce: `n"1`}
+	if got := AutoUpdateScript(&Request{Mount: "/a&b/"}, options); got != `<script defer src="/a&amp;b/_ts/u.js" data-idle="20" data-every="90" nonce="n&quot;1"></script>` {
+		t.Fatalf("unexpected escaped update tag: %s", got)
+	}
 }
 
 func TestTelemetryRecoverMiddlewareAndHostFailure(t *testing.T) {

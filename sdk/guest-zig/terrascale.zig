@@ -196,6 +196,20 @@ pub const Context = struct {
     pub fn directive(self: *Context, d: anytype, body: Bytes) !void {
         return self.respond(.{ .status = 200, .directive = d }, body);
     }
+    pub const AutoUpdateOptions = struct {
+        idle: ?u32 = null,
+        every: ?u32 = null,
+        nonce: ?Bytes = null,
+    };
+
+    pub fn autoUpdateScript(self: *Context, request: Request, options: AutoUpdateOptions) !Bytes {
+        const mount = try self.escape(mem.trimEnd(u8, request.mount, "/"));
+        const idle = if (options.idle) |n| try std.fmt.allocPrint(self.allocator, " data-idle=\"{d}\"", .{n}) else "";
+        const every = if (options.every) |n| try std.fmt.allocPrint(self.allocator, " data-every=\"{d}\"", .{n}) else "";
+        const nonce = if (options.nonce) |n| try self.concat(&.{ " nonce=\"", try self.escape(n), "\"" }) else "";
+        return self.concat(&.{ "<script defer src=\"", mount, "/_ts/u.js\"", idle, every, nonce, "></script>" });
+    }
+
     pub fn escape(self: *Context, html: Bytes) !Bytes {
         var out: std.ArrayList(u8) = .empty;
         for (html) |c| switch (c) {

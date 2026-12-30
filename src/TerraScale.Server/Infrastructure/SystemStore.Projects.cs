@@ -113,6 +113,11 @@ public sealed partial class SystemStore
         CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(memberRoles);
+        if (WarmupProject is { } warming && string.Equals(warming.OwnerId, userId, StringComparison.Ordinal))
+        {
+            return new ItemPage<ProjectInfo>([warming], null);
+        }
+
         var canSeePlatform = await IsVerifiedPlatformOwnerAsync(userId, cancellationToken);
         var owned = new FilterNode(FilterOperator.Eq, "owner_id", ToElement(userId));
         if (!canSeePlatform)

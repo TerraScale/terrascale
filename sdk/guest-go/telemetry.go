@@ -6,6 +6,7 @@ import (
 	"math"
 	"reflect"
 	"runtime/debug"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -115,6 +116,28 @@ func Event(name string, properties map[string]any) {
 
 func Metric(name, kind string, value float64, tags map[string]string) {
 	Telemetry.Metric(name, kind, value, tags)
+}
+
+type AutoUpdateOptions struct {
+	Idle, Every uint32
+	Nonce       string
+}
+
+func AutoUpdateScript(req *Request, options ...AutoUpdateOptions) string {
+	tag := `<script defer src="` + escapeHTMLAttr(strings.TrimRight(req.Mount, "/")) + `/_ts/u.js"`
+	if len(options) > 0 {
+		o := options[0]
+		if o.Idle > 0 {
+			tag += ` data-idle="` + strconv.FormatUint(uint64(o.Idle), 10) + `"`
+		}
+		if o.Every > 0 {
+			tag += ` data-every="` + strconv.FormatUint(uint64(o.Every), 10) + `"`
+		}
+		if o.Nonce != "" {
+			tag += ` nonce="` + escapeHTMLAttr(o.Nonce) + `"`
+		}
+	}
+	return tag + "></script>"
 }
 
 func TelemetryScript() string {

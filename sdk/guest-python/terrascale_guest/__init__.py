@@ -106,6 +106,17 @@ class Response:
         return self
 
 
+def auto_update_script(request: Request, *, idle: int = 0, every: int = 0, nonce: str = "") -> str:
+    from html import escape
+
+    mount = request.meta.get("mount", "").rstrip("/")
+    tag = f'<script defer src="{escape(mount)}/_ts/u.js"'
+    for name, value in (("data-idle", idle), ("data-every", every), ("nonce", nonce)):
+        if value:
+            tag += f' {name}="{escape(str(value))}"'
+    return tag + "></script>"
+
+
 def html(template: str, **values) -> Response:
     from html import escape
 
@@ -270,6 +281,7 @@ def pages(collection: str, *, cursor: str | None = None, **options):
 
 
 __all__ = [
+    "auto_update_script",
     "App",
     "Field",
     "HostError",

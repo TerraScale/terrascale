@@ -122,3 +122,29 @@ for (const lang of Object.keys(targets) as Language[]) {
     }
   }
 }
+
+if (process.argv.includes("--check")) {
+  const sources = {
+    Go: "go/telemetry.go",
+    TypeScript: "ts/src/telemetry.ts",
+    Rust: "rust/src/clients/telemetry.rs",
+    Python: "python/terrascale_guest/__init__.py",
+    Swift: "swift/src/HTTP.swift",
+    C: "c/terrascale.h",
+    "C++": "c/terrascale.h",
+    Zig: "zig/terrascale.zig",
+    Kotlin: "kotlin/src/App.kt",
+    Dart: "dart/lib/terrascale.dart",
+    "C#": "csharp/TerraScale.Guest/Http.cs",
+    Blood: "blood/terrascale/http.blood",
+  };
+  const rows = (await readFile(join(root, "parity.tsv"), "utf8")).trim().split("\n").map(row => row.split("\t"));
+  const scripts = rows.find(row => row[0] === "Auto update script");
+  for (const [language, file] of Object.entries(sources)) {
+    const name = scripts?.[rows[0].indexOf(language)];
+    const source = await readFile(join(root, "../guest-" + file), "utf8");
+    if (!name || !source.includes(name + "(") || !source.includes("/_ts/u.js")) {
+      throw new Error("Missing auto update script in " + language);
+    }
+  }
+}
