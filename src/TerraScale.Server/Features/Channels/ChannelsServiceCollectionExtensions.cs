@@ -11,6 +11,7 @@ public static class ChannelsServiceCollectionExtensions
         ArgumentNullException.ThrowIfNull(services);
         services.TryAddSingleton(static sp => ChannelsConfig.FromEnvironment(sp.GetService<MemoryMarks>() ?? MemoryMarks.FromEnvironment()));
         services.TryAddSingleton(TimeProvider.System);
+        services.TryAddSingleton<ChannelTicketStore>();
         services.TryAddSingleton<ChannelHub>(static sp => new ChannelHub(
             sp.GetRequiredService<ChannelsConfig>(),
             sp.GetRequiredService<TimeProvider>(),
@@ -37,6 +38,7 @@ public static class ChannelsServiceCollectionExtensions
         ArgumentNullException.ThrowIfNull(services);
         ArgumentNullException.ThrowIfNull(config);
         services.TryAddSingleton(config);
+        services.TryAddSingleton<ChannelTicketStore>();
         if (config.Enabled)
         {
             services.TryAddSingleton(TimeProvider.System);

@@ -24,6 +24,7 @@ public sealed class CryptoService(ServerConfig config, PasswordHasher passwordHa
     public const string ConsentSigningContext = "terrascale:oauth-consent:v1";
     public const string OAuthTokenEncryptionContext = "terrascale:oauth-token-enc:v1";
     public const string OAuthCodeContext = "terrascale:oauth-code:v1";
+    public const string ChannelTicketContext = "terrascale:channel-ticket:v1";
 
     private const int NonceSize = 12;
     private const int TagSize = 16;
@@ -39,6 +40,7 @@ public sealed class CryptoService(ServerConfig config, PasswordHasher passwordHa
     private readonly byte[] _consentSigningKey = DeriveSubkey(config.MasterKey, ConsentSigningContext);
     private readonly byte[] _oauthTokenEncryptionKey = DeriveSubkey(config.MasterKey, OAuthTokenEncryptionContext);
     private readonly byte[] _oauthCodeKey = DeriveSubkey(config.MasterKey, OAuthCodeContext);
+    private readonly byte[] _channelTicketKey = DeriveSubkey(config.MasterKey, ChannelTicketContext);
 
     public CryptoService(ServerConfig config) : this(config, new PasswordHasher())
     {
@@ -127,6 +129,26 @@ public sealed class CryptoService(ServerConfig config, PasswordHasher passwordHa
     {
         ArgumentOutOfRangeException.ThrowIfLessThan(byteLength, 16);
         return Base64UrlEncode(RandomNumberGenerator.GetBytes(byteLength));
+    }
+
+    public string SealChannelTicket(ReadOnlySpan<byte> payload)
+    {
+        var buffer = new byte[NonceSize + TagSize + payload.Length];
+        RandomNumberGenerator.Fill(buffer.AsSpan(0, NonceSize));
+        using var aes = new AesGcm(_channelTicketKey, TagSize);
+        aes.Encrypt(buffer.AsSpan(0, NonceSize), payload, buffer.AsSpan(NonceSize + TagSize), buffer.AsSpan(NonceSize, TagSize));
+        return Base64UrlEncode(buffer);
+    }
+
+    public byte[]? OpenChannelTicket(string encoded)
+    {
+        if (!TryBase64UrlDecode(encoded, out var buffer) || buffer.Length <= NonceSize + TagSize)
+        {
+            return null;
+        }
+
+        var plain = new byte[buffer.Length - NonceSize - TagSize];
+        return TryDecrypt(_channelTicketKey, buffer.AsSpan(0, NonceSize), buffer.AsSpan(NonceSize + TagSize), buffer.AsSpan(NonceSize, TagSize), plain) ? plain : null;
     }
 
     public string EncryptSecret(string plaintext)

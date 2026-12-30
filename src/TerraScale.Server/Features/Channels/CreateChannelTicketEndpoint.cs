@@ -7,6 +7,7 @@ namespace TerraScale.Server.Features.Channels;
 public sealed class CreateChannelTicketEndpoint(
     DatabaseAccess dbAccess,
     RequestAuth auth,
+    ChannelTicketStore tickets,
     ChannelHub? hub = null) : EndpointWithoutRequest<IResult>
 {
     private const ApiKeyScopes RequiredScopes = ApiKeyScopes.LiveRead | ApiKeyScopes.DbWrite;
@@ -19,11 +20,10 @@ public sealed class CreateChannelTicketEndpoint(
         Metadata(ChannelsRoute.Instance);
         Tags("Channels");
         Summary("Create channel ticket");
-        Description("Issues a short-lived, single-use ticket (30 seconds) scoped to the target database for browser WebSocket upgrades. Send the ticket as the Sec-WebSocket-Protocol subprotocol 'terrascale.ticket.<ticket>' alongside 'terrascale.v1'. Never pass credentials or tickets in the WebSocket URL.");
+        Description("Issues a ticket for one browser WebSocket upgrade on the target database. It is valid for 30 seconds on every server, and a server accepts it once. Send the ticket as the Sec-WebSocket-Protocol subprotocol 'terrascale.ticket.<ticket>' alongside 'terrascale.v1'. Never pass credentials or tickets in the WebSocket URL.");
         Produces<ChannelTicketResponse>(StatusCodes.Status200OK);
         Produces<ApiError>(StatusCodes.Status401Unauthorized);
         Produces<ApiError>(StatusCodes.Status403Forbidden);
-        Produces<ApiError>(StatusCodes.Status429TooManyRequests);
     }
 
     public override async ValueTask<IResult> HandleAsync(CancellationToken cancellationToken)
@@ -62,16 +62,7 @@ public sealed class CreateChannelTicketEndpoint(
             return RequestAuth.ErrorResult(StatusCodes.Status401Unauthorized, ChannelCloseCodes.Unauthorized, "Authentication is required.");
         }
 
-        var scope = ChannelEndpointSupport.Scope(database);
-        var ticket = hub.IssueTicket(scope, database.Project.OwnerId, credential);
-        if (ticket is null)
-        {
-            return RequestAuth.ErrorResult(
-                StatusCodes.Status429TooManyRequests,
-                "ticket_capacity",
-                "Too many pending channel tickets; retry shortly.");
-        }
-
+        var ticket = tickets.Issue(ChannelEndpointSupport.Scope(database).Key, credential);
         HttpContext.Response.Headers.CacheControl = "no-store";
         return Results.Ok(ticket);
     }

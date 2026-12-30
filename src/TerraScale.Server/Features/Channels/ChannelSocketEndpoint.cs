@@ -14,6 +14,7 @@ public sealed class ChannelSocketEndpoint(
     ServerConfig config,
     TimeProvider time,
     ILogger<ChannelSocketEndpoint> logger,
+    ChannelTicketStore tickets,
     ChannelHub? hub = null,
     RealtimeAdmission? admission = null,
     BillingStore? billing = null) : EndpointWithoutRequest<IResult>
@@ -28,7 +29,7 @@ public sealed class ChannelSocketEndpoint(
         Metadata(ChannelsRoute.Instance);
         Tags("Channels");
         Summary("Open channel socket");
-        Description("Upgrades to a WebSocket that multiplexes channel subscriptions, broadcasts and presence. Authenticate with an Authorization header, a same-origin session cookie, or a single-use ticket from POST .../channels/ticket passed via Sec-WebSocket-Protocol ('terrascale.v1, terrascale.ticket.<ticket>'). Credentials and tickets are rejected in the query string. Requires the live read and database write scopes for API keys. Messages are JSON text frames of at most 64 KiB.");
+        Description("Upgrades to a WebSocket that multiplexes channel subscriptions, broadcasts and presence. Authenticate with an Authorization header, a same-origin session cookie, or a ticket from POST .../channels/ticket passed via Sec-WebSocket-Protocol ('terrascale.v1, terrascale.ticket.<ticket>'). Credentials and tickets are rejected in the query string. Requires the live read and database write scopes for API keys. Messages are JSON text frames of at most 64 KiB.");
         Produces<ApiError>(StatusCodes.Status400BadRequest);
         Produces<ApiError>(StatusCodes.Status403Forbidden);
         Produces<ApiError>(StatusCodes.Status503ServiceUnavailable);
@@ -65,7 +66,7 @@ public sealed class ChannelSocketEndpoint(
         var hasTicket = ChannelTicketStore.TryExtractTicket(HttpContext.Request, out var rawTicket, out var offersSubProtocol);
         if (hasTicket)
         {
-            if (!hub.TryConsumeTicket(rawTicket, out var ticket) || ticket is null)
+            if (tickets.Consume(rawTicket) is not { } ticket)
             {
                 hub.RecordProjectError(null, ChannelCloseCodes.Unauthorized);
                 return RequestAuth.ErrorResult(StatusCodes.Status401Unauthorized, ChannelCloseCodes.Unauthorized, "The channel ticket is invalid, expired, or already used.");

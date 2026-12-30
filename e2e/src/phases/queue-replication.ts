@@ -227,6 +227,19 @@ export async function queueReplicationPhase(_ctx: Context, step: Step): Promise<
       equal(importAnswer.status, 200, `import with labels: ${importText}`);
       equal(sqliteQuery(findDatabaseFile(nodes[0]!.spec.dataDir, "qrdb.db"), "SELECT COUNT(*) FROM _ts_jobs WHERE queue='importq' AND tenant='customer-1' AND attempt_limit=9 AND guest_key='order-1' AND traceparent IS NOT NULL;"), "2", "imported labels are stored");
 
+      await waitFor("the second server knows the database", 20_000, async () => {
+        equal((await new HttpClient(nodes[1]!.url).get(`${base}/channels`, { token })).status, 200, "channels on fra-1");
+      });
+      const openWithTicket = (ticket: string): Promise<string> => new Promise((resolve) => {
+        const socket = new WebSocket(`${nodes[1]!.url.replace("http", "ws")}${base}/channels/socket`, ["terrascale.v1", `terrascale.ticket.${ticket}`]);
+        socket.onopen = () => { resolve(`open ${socket.protocol}`); socket.close(); };
+        socket.onerror = () => resolve("refused");
+      });
+      const channelTicket = str(expectJson(await post("/channels/ticket", {}), 200, "channel ticket")["ticket"], "ticket");
+      equal(await openWithTicket(`${channelTicket.slice(0, -8)}AAAAAAAA`), "refused", "a changed channel ticket");
+      equal(await openWithTicket(channelTicket), "open terrascale.v1", "a channel ticket of gru-1 on fra-1");
+      equal(await openWithTicket(channelTicket), "refused", "a used channel ticket");
+
       await waitFor("all 3 servers converge with zero dead letters", 20_000, async () => {
         const snapshots: { name: string; queues: string; jobs: string; deadLetters: number }[] = [];
         for (const n of nodes) {
