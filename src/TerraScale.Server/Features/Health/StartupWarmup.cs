@@ -31,12 +31,14 @@ public sealed partial class StartupWarmup(
         "/security",
     ];
 
+    private const string GatedRoute = "/app/apps";
+
     private static readonly IReadOnlyList<string> ConsoleRoutes =
     [
         "/app/overview",
         "/app/databases",
         "/app/queues",
-        "/app/apps",
+        GatedRoute,
         "/app/metrics",
         "/app/keys",
         "/app/projects",
@@ -124,7 +126,7 @@ public sealed partial class StartupWarmup(
                             request.Headers.Add("Cookie", $"{RequestAuth.SessionCookieName}={token}");
                             return request;
                         },
-                        static status => (int)status is >= 200 and <= 299,
+                        status => (int)status is >= 200 and <= 299 || (status == HttpStatusCode.NotFound && route == GatedRoute),
                         route,
                         stoppingToken);
                 }
