@@ -25,6 +25,7 @@ pub struct Action {
  @std.Json(omit_empty:true) pub room:Option<str> = .None
  @std.Json(omit_empty:true) pub connection:Option<str> = .None
  @std.Json(omit_empty:true) pub code:Option<u64> = .None
+ @std.Json(rename:"exceptSelf",omit_empty:true) pub except_self:Option<bool> = .None
 }
 @derive(std.Json)
 pub struct Actions {pub parts:Vec<u64> = [],pub actions:Vec<Action> = [],@std.Json(omit_empty:true) pub state:Option<std.json.Value> = .None}
@@ -119,4 +120,25 @@ pub fn valid_signature(actual:str,expected:str) -> bool {
 }
 pub fn socket_text(message:str) -> SocketOutput {
  SocketOutput{meta:Actions{actions:[Action{kind:"send",data:.Some(message.clone())}]}}
+}
+pub fn SocketOutput.send(mut out:SocketOutput,message:str) {
+ out.meta.actions.push(Action{kind:"send",data:.Some(message.clone())})
+}
+pub fn SocketOutput.broadcast(mut out:SocketOutput,room:str,message:str,except_self:bool) {
+ out.meta.actions.push(Action{kind:"broadcast",room:.Some(room.clone()),data:.Some(message.clone()),except_self:.Some(except_self)})
+}
+pub fn SocketOutput.broadcast_bytes(mut out:SocketOutput,room:str,message:[u8],except_self:bool) {
+ let part=out.meta.parts.len()
+ out.meta.parts.push(message.len())
+ for byte in message {out.bytes.push(byte)}
+ out.meta.actions.push(Action{kind:"broadcast",room:.Some(room.clone()),part:.Some(part),binary:.Some(true),except_self:.Some(except_self)})
+}
+pub fn SocketOutput.join(mut out:SocketOutput,room:str) {
+ out.meta.actions.push(Action{kind:"join",room:.Some(room.clone())})
+}
+pub fn SocketOutput.leave(mut out:SocketOutput,room:str) {
+ out.meta.actions.push(Action{kind:"leave",room:.Some(room.clone())})
+}
+pub fn SocketOutput.remember<T:std.Json>(mut out:SocketOutput,state:T) fails {Error} {
+ out.meta.state=.Some(value(state)?)
 }
