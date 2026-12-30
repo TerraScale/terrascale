@@ -1,0 +1,118 @@
+namespace terrascale
+
+@derive(std.Json, Copy, Eq, Show)
+struct SearchDoc {
+    x: i64
+}
+
+fn scored_options() -> SearchOptions {
+    SearchOptions { matching: .Some(.Any), languages: [.Portuguese, .English], scores: true }
+}
+
+fn search_items() -> Collection<SearchDoc> { db("main").collection("items") }
+
+fn is_refused(r: Result<(), Error>) -> bool {
+    match r {
+        .Err(e) => e.kind == .Invalid && e.code == "validation_error"
+        .Ok(_) => false
+    }
+}
+
+test "canonical_search_params elides limit=20 and offset=0 and sorts the options" {
+    let plain = canonical_search_params("hello world", "", .Some(20), .Some(0), SearchOptions { include_total: .Some(true) }, false)
+    assert plain == .Some("q=hello+world")
+
+    let related = SearchOptions { include: [Include.new("author")], select: ["id"], include_total: .Some(false) }
+    let custom = canonical_search_params("hi", "{\"k\":1}", .Some(10), .Some(5), related, false)
+    assert custom == .Some("include=author&includeTotal=false&limit=10&offset=5&q=hi&select=id&where=%7B%22k%22%3A1%7D")
+
+    let scored = canonical_search_params("casa", "", .Some(200), .Some(1), scored_options(), false)
+    assert scored == .Some("languages=pt%2Cen&limit=200&match=any&offset=1&q=casa&scores=true")
+    let ids = canonical_search_params("casa", "", .Some(1000), .None, scored_options(), true)
+    assert ids == .Some("idsOnly=true&languages=pt%2Cen&limit=1000&match=any&q=casa")
+
+    let big = ""
+    for _ in 0..2049 { big.push("x") }
+    assert canonical_search_params(big, "", .None, .None, SearchOptions {}, false) is .None
+}
+
+test "a search with a vector is a POST with every option" {
+    let options = SearchOptions { vector: .Some(SearchVector { field: "embedding", vector: [1.0, 0.5] }), ..scored_options() }
+    let .Ok(call) = (try search_call(search_items(), "casa", 5, 0, .None, options, false)) else { assert false; return }
+    assert call.method == .Post && call.idempotent
+    assert call.body == .Some("{\"query\":\"casa\",\"limit\":5,\"offset\":0,\"match\":\"any\",\"languages\":[\"pt\",\"en\"],\"scores\":true,\"vector\":{\"field\":\"embedding\",\"vector\":[1.0,0.5]}}")
+    let .Ok(ids) = (try search_call(search_items(), "casa", 5, 0, .None, options, true)) else { assert false; return }
+    assert ids.body is .Some(body) && body.contains("\"idsOnly\":true") && !body.contains("\"scores\"")
+}
+
+test "search options that cannot work are refused before sending" {
+    assert is_refused(try check_search("  ", 1, SearchOptions {}))
+    assert is_refused(try check_search("casa", 0, SearchOptions {}))
+    assert is_refused(try check_search("casa", 1, SearchOptions { vector: .Some(SearchVector { field: "e", vector: [] }) }))
+    assert is_refused(try check_search_ids(10, SearchOptions { select: ["title"] }))
+    assert is_refused(try check_search_ids(10, SearchOptions { include: [Include.new("author")] }))
+    assert is_refused(try check_search_ids(1001, SearchOptions {}))
+    assert (try check_search_ids(1000, scored_options())).is_ok()
+}
+
+test "search answers carry scores, and answers without them still decode" {
+    let text = "{\"items\":[{\"id\":\"a\",\"createdAt\":\"c\",\"updatedAt\":\"u\",\"data\":{\"x\":1},\"score\":2.5},{\"id\":\"b\",\"createdAt\":\"c\",\"updatedAt\":\"u\",\"data\":{\"x\":2}}],\"total\":-1,\"limit\":20,\"offset\":0}"
+    let .Ok(body) = (try std.json.decode<PageBody<SearchDoc>>(text)) else { assert false; return }
+    let page = body.into_page()
+    assert page.items[0].score == .Some(2.5) && page.items[1].score is .None && page.total is .None
+    let .Ok(hits) = (try std.json.decode<SearchHitsBody>("{\"items\":[{\"id\":\"a\",\"score\":2}],\"total\":1,\"limit\":1000,\"offset\":0,\"more\":{}}")) else { assert false; return }
+    assert hits.items[0] == SearchHit { id: "a", score: 2.0 } && hits.limit == 1000
+}
+
+test "a transaction sends checks and versions exactly, and refuses empty ones" {
+    let at = "2026-12-30T11:00:00.1234567Z"
+    let tx = db("main").transaction()
+    tx.check("rules", "tax", at)?
+    tx.update_if_updated_at("c", "a", SearchDoc { x: 1 }, at)?
+    tx.upsert_if_updated_at("c", "b", SearchDoc { x: 2 }, at)?
+    tx.delete_if_exists("c", "d", .Some(at.clone()))?
+    tx.return_documents(false)
+    let version = "\"ifUpdatedAt\":\"$at\""
+    let want = "{\"operations\":[{\"collection\":\"rules\",\"id\":\"tax\",$version,\"op\":\"Check\"},{\"collection\":\"c\",\"data\":{\"x\":1},\"id\":\"a\",$version,\"op\":\"Update\"},{\"collection\":\"c\",\"data\":{\"x\":2},\"id\":\"b\",$version,\"op\":\"Upsert\"},{\"collection\":\"c\",\"id\":\"d\",\"ifExists\":true,$version,\"op\":\"Delete\"}],\"returnDocuments\":false}"
+    assert encode_transaction_body(tx.operations, tx.return_documents) == want
+
+    assert is_refused(try tx.check("", "tax", at))
+    assert is_refused(try tx.check("rules", "", at))
+    assert is_refused(try tx.check("rules", "tax", ""))
+    assert is_refused(try tx.upsert_if_updated_at("c", "b", SearchDoc { x: 2 }, ""))
+    assert is_refused(try tx.delete_if_exists("c", "d", .Some("")))
+    assert tx.operations.len() == 4
+}
+
+test "a transaction answer decodes checks, versions and missing documents" {
+    let text = "{\"committed\":true,\"results\":[{\"op\":\"Check\",\"collection\":\"rules\",\"id\":\"tax\",\"document\":null},{\"op\":\"Delete\",\"collection\":\"c\",\"id\":\"d\",\"missing\":true},{\"op\":\"Upsert\",\"collection\":\"c\",\"id\":\"b\",\"updatedAt\":\"2026-12-30T11:00:00.1234567Z\"}]}"
+    let .Ok(answer) = (try std.json.decode<Results>(text)) else { assert false; return }
+    assert answer.results[0].op == .Check && answer.results[0].document is .None && answer.results[0].updated_at is .None
+    assert answer.results[1].missing == .Some(true)
+    assert answer.results[2].updated_at == .Some("2026-12-30T11:00:00.1234567Z")
+    let ops: Vec<Operation> = [
+        Operation { op: .Check, collection: "rules", id: "tax" },
+        Operation { op: .Delete, collection: "c", id: "d", if_exists: true },
+        Operation { op: .Upsert, collection: "c", id: "b" },
+    ]
+    assert (try confirm_receipt(ops, answer)).is_ok()
+    ops[1].if_exists = false
+    assert (try confirm_receipt(ops, answer)).is_err()
+}
+
+test "documents and transaction results keep their JSON form in both directions" {
+    let doc = Document { id: "a", created_at: "c", updated_at: "u", data: SearchDoc { x: 1 } }
+    let plain = "{\"id\":\"a\",\"createdAt\":\"c\",\"updatedAt\":\"u\",\"data\":{\"x\":1}}"
+    assert std.json.encode(doc) == plain
+    let scored = Document { id: "a", created_at: "c", updated_at: "u", data: SearchDoc { x: 1 }, score: .Some(0.5) }
+    assert std.json.encode(scored) == "{\"id\":\"a\",\"createdAt\":\"c\",\"updatedAt\":\"u\",\"data\":{\"x\":1},\"score\":0.5}"
+    let .Ok(moved) = (try std.json.decode<Document<SearchDoc>>("{\"score\":0.5,\"new\":[1],\"data\":{\"x\":1},\"updatedAt\":\"u\",\"createdAt\":\"c\",\"id\":\"a\"}")) else { assert false; return }
+    assert moved == scored
+    assert (try std.json.decode<Document<SearchDoc>>("{\"id\":\"a\",\"createdAt\":\"c\",\"data\":{\"x\":1}}")).is_err()
+
+    let result = TransactionResult { op: .Delete, collection: "c", id: "a", document: .None, updated_at: .Some("u"), missing: .Some(false) }
+    let text = "{\"op\":\"Delete\",\"collection\":\"c\",\"id\":\"a\",\"document\":null,\"updatedAt\":\"u\",\"missing\":false}"
+    assert std.json.encode(result) == text
+    let .Ok(back) = (try std.json.decode<TransactionResult>(text)) else { assert false; return }
+    assert back == result
+}

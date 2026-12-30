@@ -47,6 +47,7 @@ final class StoredDocument<T> {
     required this.createdAt,
     required this.updatedAt,
     required this.data,
+    this.score,
   });
 
   factory StoredDocument.fromJson(JsonMap json, DocumentDecoder<T> decodeData) {
@@ -54,6 +55,7 @@ final class StoredDocument<T> {
     final createdAt = json['createdAt'];
     final updatedAt = json['updatedAt'];
     final rawData = json['data'];
+    final score = json['score'];
     if (id is! String || createdAt is! String || updatedAt is! String || rawData is! Map<Object?, Object?>) {
       throw TerraScaleError(
         kind: TerraScaleErrorKind.parse,
@@ -68,6 +70,7 @@ final class StoredDocument<T> {
       createdAt: createdAt,
       updatedAt: updatedAt,
       data: decodeData(dataMap),
+      score: score is num ? score.toDouble() : null,
     );
   }
 
@@ -75,6 +78,7 @@ final class StoredDocument<T> {
   final String createdAt;
   final String updatedAt;
   final T data;
+  final double? score;
 }
 
 final class QueryResponse<T> {

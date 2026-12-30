@@ -49,14 +49,14 @@ internal static class TypedDocumentReader
         {
             return new EmptyTypedBody();
         }
-        Expect(ref reader, JsonTokenType.StartObject);
+        WireReader.Expect(ref reader, JsonTokenType.StartObject);
         List<TypedDocument<T>>? items = null;
         List<UndecodableDocument>? undecodable = null;
         long total = 0;
         var limit = 0;
         var offset = 0;
         string? nextCursor = null;
-        while (NextProperty(ref reader))
+        while (WireReader.NextProperty(ref reader))
         {
             if (reader.ValueTextEquals("items"u8))
             {
@@ -64,19 +64,19 @@ internal static class TypedDocumentReader
             }
             else if (reader.ValueTextEquals("total"u8))
             {
-                total = Advance(ref reader) == JsonTokenType.Null ? 0 : ReadInt64(ref reader);
+                total = WireReader.Advance(ref reader) == JsonTokenType.Null ? 0 : WireReader.ReadInt64(ref reader);
             }
             else if (reader.ValueTextEquals("limit"u8))
             {
-                limit = Advance(ref reader) == JsonTokenType.Null ? 0 : checked((int)ReadInt64(ref reader));
+                limit = WireReader.Advance(ref reader) == JsonTokenType.Null ? 0 : checked((int)WireReader.ReadInt64(ref reader));
             }
             else if (reader.ValueTextEquals("offset"u8))
             {
-                offset = Advance(ref reader) == JsonTokenType.Null ? 0 : checked((int)ReadInt64(ref reader));
+                offset = WireReader.Advance(ref reader) == JsonTokenType.Null ? 0 : checked((int)WireReader.ReadInt64(ref reader));
             }
             else if (reader.ValueTextEquals("nextCursor"u8))
             {
-                nextCursor = Advance(ref reader) == JsonTokenType.Null ? null : ReadString(ref reader);
+                nextCursor = WireReader.Advance(ref reader) == JsonTokenType.Null ? null : WireReader.ReadString(ref reader);
             }
             else
             {
@@ -102,10 +102,10 @@ internal static class TypedDocumentReader
         {
             return new EmptyTypedBody();
         }
-        Expect(ref reader, JsonTokenType.StartObject);
+        WireReader.Expect(ref reader, JsonTokenType.StartObject);
         List<TypedDocument<T>>? items = null;
         var count = 0;
-        while (NextProperty(ref reader))
+        while (WireReader.NextProperty(ref reader))
         {
             if (reader.ValueTextEquals("items"u8))
             {
@@ -117,7 +117,7 @@ internal static class TypedDocumentReader
             }
             else if (reader.ValueTextEquals("count"u8))
             {
-                count = Advance(ref reader) == JsonTokenType.Null ? 0 : checked((int)ReadInt64(ref reader));
+                count = WireReader.Advance(ref reader) == JsonTokenType.Null ? 0 : checked((int)WireReader.ReadInt64(ref reader));
             }
             else
             {
@@ -192,7 +192,7 @@ internal static class TypedDocumentReader
         JsonTypeInfo<T> typeInfo,
         ITerraScaleDocumentCodec<T>? codec)
     {
-        Expect(ref reader, JsonTokenType.StartObject);
+        WireReader.Expect(ref reader, JsonTokenType.StartObject);
         string? id = null;
         DateTimeOffset createdAt = default;
         double? score = null;
@@ -202,30 +202,30 @@ internal static class TypedDocumentReader
         var dataInvalid = false;
         T? decodedValue = default;
         string? decodeError = null;
-        while (NextProperty(ref reader))
+        while (WireReader.NextProperty(ref reader))
         {
             if (reader.ValueTextEquals("id"u8))
             {
-                Advance(ref reader);
-                id = ReadString(ref reader);
+                WireReader.Advance(ref reader);
+                id = WireReader.ReadString(ref reader);
             }
             else if (reader.ValueTextEquals("createdAt"u8))
             {
-                Advance(ref reader);
-                createdAt = ReadInstant(ref reader);
+                WireReader.Advance(ref reader);
+                createdAt = WireReader.ReadInstant(ref reader);
             }
             else if (reader.ValueTextEquals("updatedAt"u8))
             {
-                Advance(ref reader);
-                updatedAt = ReadInstant(ref reader);
+                WireReader.Advance(ref reader);
+                updatedAt = WireReader.ReadInstant(ref reader);
             }
             else if (reader.ValueTextEquals("score"u8))
             {
-                score = Advance(ref reader) == JsonTokenType.Number ? reader.GetDouble() : null;
+                score = WireReader.Advance(ref reader) == JsonTokenType.Number ? reader.GetDouble() : null;
             }
             else if (reader.ValueTextEquals("data"u8))
             {
-                var token = Advance(ref reader);
+                var token = WireReader.Advance(ref reader);
                 if (token == JsonTokenType.Null)
                 {
                     dataStart = -1;
@@ -327,13 +327,13 @@ internal static class TypedDocumentReader
     {
         items = [];
         undecodable = null;
-        if (Advance(ref reader) == JsonTokenType.Null)
+        if (WireReader.Advance(ref reader) == JsonTokenType.Null)
         {
             return;
         }
-        Expect(ref reader, JsonTokenType.StartArray);
+        WireReader.Expect(ref reader, JsonTokenType.StartArray);
         byte[]? sharedCopy = null;
-        while (Advance(ref reader) != JsonTokenType.EndArray)
+        while (WireReader.Advance(ref reader) != JsonTokenType.EndArray)
         {
             if (reader.TokenType == JsonTokenType.Null)
             {
@@ -352,8 +352,11 @@ internal static class TypedDocumentReader
             }
         }
     }
+}
 
-    private static bool NextProperty(ref Utf8JsonReader reader)
+internal static class WireReader
+{
+    public static bool NextProperty(ref Utf8JsonReader reader)
     {
         var token = Advance(ref reader);
         if (token == JsonTokenType.EndObject)
@@ -367,13 +370,13 @@ internal static class TypedDocumentReader
         return true;
     }
 
-    private static JsonTokenType Advance(ref Utf8JsonReader reader)
+    public static JsonTokenType Advance(ref Utf8JsonReader reader)
     {
         reader.Read();
         return reader.TokenType;
     }
 
-    private static void Expect(ref Utf8JsonReader reader, JsonTokenType expected)
+    public static void Expect(ref Utf8JsonReader reader, JsonTokenType expected)
     {
         if (reader.TokenType != expected)
         {
@@ -381,13 +384,13 @@ internal static class TypedDocumentReader
         }
     }
 
-    private static string ReadString(ref Utf8JsonReader reader)
+    public static string ReadString(ref Utf8JsonReader reader)
     {
         Expect(ref reader, JsonTokenType.String);
         return reader.GetString() ?? string.Empty;
     }
 
-    private static long ReadInt64(ref Utf8JsonReader reader)
+    public static long ReadInt64(ref Utf8JsonReader reader)
     {
         Expect(ref reader, JsonTokenType.Number);
         return reader.TryGetInt64(out var value)
@@ -395,7 +398,7 @@ internal static class TypedDocumentReader
             : throw new JsonException("Expected an integer number.");
     }
 
-    private static DateTimeOffset ReadInstant(ref Utf8JsonReader reader)
+    public static DateTimeOffset ReadInstant(ref Utf8JsonReader reader)
     {
         Expect(ref reader, JsonTokenType.String);
         return reader.TryGetDateTimeOffset(out var value)
@@ -432,7 +435,7 @@ internal sealed class LazyJsonObjectDictionary(ReadOnlyMemory<byte> utf8) : IRea
     {
         var reader = new Utf8JsonReader(utf8.Span);
         var root = JsonElement.ParseValue(ref reader);
-        var items = new Dictionary<string, JsonElement>(StringComparer.Ordinal);
+        var items = new Dictionary<string, JsonElement>(root.GetPropertyCount(), StringComparer.Ordinal);
         foreach (var property in root.EnumerateObject())
         {
             items[property.Name] = property.Value;

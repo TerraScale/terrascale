@@ -18,7 +18,7 @@ pub struct Transaction {
 
 @derive(std.Json)
 struct Results {
-    priv committed: Option<bool> = .None
+    @std.Json(default: true) priv committed: Option<bool>
     priv results: Vec<TransactionResult>
 }
 
@@ -64,14 +64,44 @@ pub fn Transaction.upsert<V: std.Json>(mut t: Transaction, collection: str, id: 
     t.operations.push(Operation { op: .Upsert, collection: col, id: checked_id(id)?, data: object_json(data, "The document")? })
 }
 
+pub fn Transaction.upsert_if_updated_at<V: std.Json>(
+    mut t: Transaction,
+    collection: str,
+    id: str,
+    data: V,
+    expected_updated_at: str,
+) fails { Error } {
+    let col = checked_collection(collection)?
+    let expected = checked_updated_at(expected_updated_at)?
+    t.operations.push(Operation {
+        op: .Upsert
+        collection: col
+        id: checked_id(id)?
+        data: object_json(data, "The document")?
+        if_updated_at: expected
+    })
+}
+
+pub fn Transaction.check(mut t: Transaction, collection: str, id: str, if_updated_at: str) fails { Error } {
+    let col = checked_collection(collection)?
+    let expected = checked_updated_at(if_updated_at)?
+    t.operations.push(Operation { op: .Check, collection: col, id: checked_id(id)?, if_updated_at: expected })
+}
+
 pub fn Transaction.delete(mut t: Transaction, collection: str, id: str) fails { Error } {
     let col = checked_collection(collection)?
     t.operations.push(Operation { op: .Delete, collection: col, id: checked_id(id)? })
 }
 
-pub fn Transaction.delete_if_exists(mut t: Transaction, collection: str, id: str) fails { Error } {
+pub fn Transaction.delete_if_exists(
+    mut t: Transaction,
+    collection: str,
+    id: str,
+    expected_updated_at: Option<str> = .None,
+) fails { Error } {
     let col = checked_collection(collection)?
-    t.operations.push(Operation { op: .Delete, collection: col, id: checked_id(id)?, if_exists: true })
+    let expected = if expected_updated_at is .Some(at) { checked_updated_at(at)? } else { "" }
+    t.operations.push(Operation { op: .Delete, collection: col, id: checked_id(id)?, if_exists: true, if_updated_at: expected })
 }
 
 pub fn Transaction.delete_if_updated_at(
@@ -93,6 +123,7 @@ fn op_wire_name(op: WriteOp) -> str {
         .Delete => "Delete"
         .Enqueue => "Enqueue"
         .Ack => "Ack"
+        .Check => "Check"
     }
 }
 
@@ -158,6 +189,9 @@ fn confirm_receipt(operations: [Operation], answer: Results) fails { Error } {
             fail invalid_receipt()
         }
         if op.id.len() > 0 && op.id != item.id {
+            fail invalid_receipt()
+        }
+        if item.missing == .Some(true) && !op.if_exists {
             fail invalid_receipt()
         }
     }

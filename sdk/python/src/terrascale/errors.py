@@ -3,6 +3,7 @@ from __future__ import annotations
 import json
 import re
 import time
+from dataclasses import dataclass
 from email.utils import parsedate_to_datetime
 from typing import Any
 
@@ -80,6 +81,13 @@ def fallback_code(status: int) -> str:
     return "server_error" if status >= 500 else "http_error"
 
 
+@dataclass(frozen=True, slots=True)
+class ApiErrorOperation:
+    index: int
+    collection: str | None = None
+    id: str | None = None
+
+
 class TerraScaleError(Exception):
     __slots__ = (
         "kind",
@@ -93,6 +101,7 @@ class TerraScaleError(Exception):
         "region",
         "failover",
         "retryable",
+        "operation",
     )
 
     def __init__(
@@ -108,6 +117,7 @@ class TerraScaleError(Exception):
         outcome_unknown: bool = False,
         region: str | None = None,
         failover: tuple[str, ...] | None = None,
+        operation: ApiErrorOperation | None = None,
     ) -> None:
         super().__init__(message)
         self.kind = kind
@@ -123,6 +133,7 @@ class TerraScaleError(Exception):
         self.outcome_unknown = outcome_unknown
         self.region = region
         self.failover = failover
+        self.operation = operation
         if retryable is None:
             if outcome_unknown or code in NON_RETRYABLE_CODES:
                 retryable = False
@@ -155,6 +166,7 @@ class TerraScaleError(Exception):
             outcome_unknown=outcome_unknown,
             region=self.region,
             failover=self.failover,
+            operation=self.operation,
         )
 
     def __str__(self) -> str:
@@ -201,6 +213,16 @@ def _pick_string(body: dict[str, Any] | None, *keys: str) -> str | None:
     return None
 
 
+def _pick_operation(body: dict[str, Any] | None) -> ApiErrorOperation | None:
+    raw = body.get("operation") if body is not None else None
+    if not isinstance(raw, dict):
+        return None
+    index = raw.get("index")
+    if not isinstance(index, int) or isinstance(index, bool):
+        return None
+    return ApiErrorOperation(index, _pick_string(raw, "collection"), _pick_string(raw, "id"))
+
+
 def _plain_message(response: httpx.Response, text: str) -> str | None:
     trimmed = text.strip()
     if not trimmed:
@@ -243,6 +265,7 @@ def http_error_from_response(response: httpx.Response) -> TerraScaleError:
         retry_after_seconds=parse_retry_after(response.headers.get("retry-after")),
         region=region,
         failover=parse_failover_regions(response.headers.get(FAILOVER_HEADER)),
+        operation=_pick_operation(body),
     )
 
 

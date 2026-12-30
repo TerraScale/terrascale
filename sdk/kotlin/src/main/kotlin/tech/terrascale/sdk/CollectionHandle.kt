@@ -1,6 +1,7 @@
 package tech.terrascale.sdk
 
 import kotlinx.coroutines.flow.Flow
+import kotlinx.serialization.DeserializationStrategy
 import kotlinx.serialization.KSerializer
 import kotlinx.serialization.SerializationException
 import kotlinx.serialization.json.JsonArray
@@ -28,6 +29,8 @@ class CollectionHandle<T> internal constructor(
         buildScopedPath(projectId, "databases", database, "collections", name, "aggregate")
     private val searchPath: String =
         buildScopedPath(projectId, "databases", database, "collections", name, "vector-search")
+    private val textSearchPath: String =
+        buildScopedPath(projectId, "databases", database, "collections", name, "search")
     private val livePath: String =
         buildScopedPath(projectId, "databases", database, "live")
     private val scope: String = bookmarkScope(docsPath)
@@ -136,7 +139,7 @@ class CollectionHandle<T> internal constructor(
             method = "PATCH",
             path = docPath(id),
             encodedQuery = encodedQuery,
-            bodyText = merged.toString(),
+            bodyText = jsonObjectText(merged),
             idempotent = false,
             options = options?.request,
             deserializer = storedDocumentSerializer,
@@ -277,6 +280,33 @@ class CollectionHandle<T> internal constructor(
         return checkAggregateAnswer(options, answer)
     }
 
+    suspend fun search(query: String, options: SearchOptions? = null): QueryResponse<T> =
+        runSearch(query, options, idsOnly = false, queryResponseSerializer)
+
+    suspend fun searchIds(query: String, options: SearchOptions? = null): SearchHits =
+        runSearch(query, options, idsOnly = true, SearchHits.serializer())
+
+    private suspend fun <R> runSearch(
+        query: String,
+        options: SearchOptions?,
+        idsOnly: Boolean,
+        deserializer: DeserializationStrategy<R>,
+    ): R {
+        validateSearch(query, options, idsOnly)
+        val encodedQuery = tryBuildSearchGetString(query, options, idsOnly)
+        return transport.sendJsonEncoded(
+            method = if (encodedQuery == null) "POST" else "GET",
+            path = textSearchPath,
+            encodedQuery = encodedQuery,
+            bodyText = if (encodedQuery == null) buildSearchBodyText(query, options, idsOnly) else null,
+            idempotent = true,
+            options = options?.request,
+            deserializer = deserializer,
+            precomputedScope = scope,
+            precomputedInferred = inferredProject,
+        )
+    }
+
     suspend fun vectorSearch(
         field: String,
         vector: List<Double>,
@@ -296,8 +326,11 @@ class CollectionHandle<T> internal constructor(
     }
 
     private fun encodeDocumentObject(value: T, label: String): String {
-        val element = try {
-            transport.json.encodeToJsonElement(serializer, value)
+        if (value is JsonObject && serializer === JsonObject.serializer()) {
+            return jsonObjectText(value)
+        }
+        val text = try {
+            transport.json.encodeToString(serializer, value)
         } catch (cause: SerializationException) {
             throw TerraScaleError(
                 kind = TerraScaleErrorKind.INVALID,
@@ -306,14 +339,14 @@ class CollectionHandle<T> internal constructor(
                 cause = cause,
             )
         }
-        if (element !is JsonObject) {
+        if (!text.startsWith('{')) {
             throw TerraScaleError(
                 kind = TerraScaleErrorKind.INVALID,
                 code = "invalid_document",
                 message = "$label must be a JSON object.",
             )
         }
-        return element.toString()
+        return text
     }
 }
 

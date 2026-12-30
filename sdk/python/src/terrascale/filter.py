@@ -46,6 +46,7 @@ TRANSACTION_OP_TO_WIRE: dict[str, str] = {
     "delete": "Delete",
     "enqueue": "Enqueue",
     "ack": "Ack",
+    "check": "Check",
 }
 
 FILTER_OPERATOR_TO_WIRE: dict[str, str] = {

@@ -190,7 +190,7 @@ func (p *fastJSON) str() (string, bool) {
 	start := p.i + 1
 	ascii := true
 	b := p.b
-	for j := start; j < len(b); j++ {
+	for j := plainEnd(b, start); j < len(b); j++ {
 		c := b[j]
 		switch {
 		case c == '"':
@@ -490,18 +490,16 @@ func (p *fastJSON) skip(depth int) bool {
 }
 
 func (p *fastJSON) skipString() bool {
-	for j := p.i + 1; j < len(p.b); j++ {
-		c := p.b[j]
-		switch {
-		case c == '"':
-			p.i = j + 1
-			return true
-		case c == '\\' || c < 0x20 || c >= 0x80:
-			_, ok := p.str()
-			return ok
-		}
+	j := plainEnd(p.b, p.i+1)
+	if j >= len(p.b) {
+		return false
 	}
-	return false
+	if p.b[j] == '"' {
+		p.i = j + 1
+		return true
+	}
+	_, ok := p.str()
+	return ok
 }
 
 func (p *fastJSON) skipObject(depth int) bool {

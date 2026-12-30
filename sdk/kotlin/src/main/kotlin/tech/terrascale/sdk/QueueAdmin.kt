@@ -1,7 +1,5 @@
 package tech.terrascale.sdk
 
-import kotlinx.serialization.json.JsonElement
-import java.nio.charset.StandardCharsets
 
 internal suspend fun listQueuesRequest(
     transport: TerraScaleTransport,
@@ -81,54 +79,5 @@ internal suspend fun getProjectQueueMetricsRequest(
         query = query,
         options = options,
         deserializer = ProjectQueueMetricsResponse.serializer(),
-    )
-}
-
-internal suspend fun executeTransactionRequest(
-    transport: TerraScaleTransport,
-    projectId: String?,
-    database: String,
-    operations: List<TransactionOperation>,
-    returnDocuments: Boolean,
-    options: RequestOptions?,
-): TransactionResponse {
-    if (operations.isEmpty()) {
-        throw queueInvalid("Transaction operations must not be empty.")
-    }
-    val sb = StringBuilder(operations.size * 80 + 32)
-    sb.append("{\"operations\":[")
-    for (i in operations.indices) {
-        if (i > 0) sb.append(',')
-        val op = operations[i]
-        sb.append("{\"op\":")
-        appendJsonString(sb, op.op.wireValue)
-        sb.append(",\"collection\":")
-        appendJsonString(sb, op.collection)
-        if (op.id != null) {
-            sb.append(",\"id\":")
-            appendJsonString(sb, op.id)
-        }
-        if (op.data != null) {
-            sb.append(",\"data\":")
-            sb.append(transport.json.encodeToString(JsonElement.serializer(), op.data))
-        }
-        if (op.ifExists) {
-            sb.append(",\"ifExists\":true")
-        }
-        if (op.ifUpdatedAt != null) {
-            sb.append(",\"ifUpdatedAt\":")
-            appendJsonString(sb, op.ifUpdatedAt)
-        }
-        sb.append('}')
-    }
-    sb.append("],\"returnDocuments\":").append(returnDocuments).append('}')
-    val path = buildScopedPath(projectId, "databases", database, "transactions")
-    return transport.sendJsonBytes(
-        method = "POST",
-        path = path,
-        bodyBytes = sb.toString().toByteArray(StandardCharsets.UTF_8),
-        idempotent = false,
-        options = options,
-        deserializer = TransactionResponse.serializer(),
     )
 }

@@ -3,6 +3,7 @@ package terrascale
 import (
 	"context"
 	"encoding/json"
+	"slices"
 )
 
 const (
@@ -127,6 +128,19 @@ func (b *TransactionBuilder) Delete(collection, id string, opts ...TxDeleteOptio
 	return b.push(TxDelete, collection, id, nil, ifExists, ifUpdatedAt)
 }
 
+func (b *TransactionBuilder) Check(collection, id string, ifUpdatedAt string) *TransactionBuilder {
+	if collection == "" {
+		return b.reject(validationError("Transaction operation collection must not be empty."))
+	}
+	if id == "" {
+		return b.reject(validationError("Transaction operation id must not be empty."))
+	}
+	if ifUpdatedAt == "" {
+		return b.reject(validationError("Transaction check ifUpdatedAt must not be empty."))
+	}
+	return b.push(TxCheck, collection, id, nil, false, ifUpdatedAt)
+}
+
 func (b *TransactionBuilder) ReturnDocuments(enabled bool) *TransactionBuilder {
 	b.returnDocuments = Bool(enabled)
 	return b
@@ -180,6 +194,9 @@ func (b *TransactionBuilder) push(op TransactionOpKind, collection, id string, d
 	if data != nil {
 		entry.Data = data
 	}
+	if len(b.ops) == cap(b.ops) {
+		b.ops = slices.Grow(b.ops, max(4, len(b.ops)))
+	}
 	b.ops = append(b.ops, entry)
 	return b
 }
@@ -221,7 +238,8 @@ func canRecoverTransaction(req TransactionRequest) bool {
 			return false
 		}
 	}
-	body, err := marshalJSON(prepareTransactionBody(req))
+	prepared := prepareTransactionBody(req)
+	body, err := marshalJSON(&prepared)
 	if err != nil {
 		return false
 	}

@@ -211,6 +211,17 @@ func feStructFields(plan *fePlan, t reflect.Type, visiting map[reflect.Type]bool
 	return true
 }
 
+func feAppendRaw(dst []byte, raw json.RawMessage) ([]byte, bool) {
+	if raw == nil {
+		return append(dst, "null"...), true
+	}
+	p := fastJSON{b: raw}
+	if !p.skip(0) || p.i != len(raw) {
+		return dst, false
+	}
+	return append(dst, raw...), true
+}
+
 func feAppendString(dst []byte, s string) ([]byte, bool) {
 	dst = append(dst, '"')
 	start := 0
@@ -218,7 +229,7 @@ func feAppendString(dst []byte, s string) ([]byte, bool) {
 		b := s[i]
 		if b < utf8.RuneSelf {
 			if b >= 0x20 && b != '\\' && b != '"' {
-				i++
+				i = plainTextEnd(s, i+1)
 				continue
 			}
 			if b == '\b' || b == '\f' {
@@ -417,6 +428,8 @@ func feAppendAny(dst []byte, v any, depth int) ([]byte, bool) {
 		return append(dst, ']'), true
 	case map[string]any:
 		return feAppendMapAny(dst, x, depth)
+	case json.RawMessage:
+		return feAppendRaw(dst, x)
 	}
 	rv := reflect.ValueOf(v)
 	plan := fePlanFor(rv.Type())

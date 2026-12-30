@@ -124,11 +124,11 @@ public sealed partial class CollectionClient
     }
 
     private Task<BulkInsertOutcome> SendBulkInsertAsync(HttpContent content, CancellationToken cancellationToken) =>
-        Transport.SendJsonAsync<BulkInsertResponse, BulkInsertOutcome>(
+        Transport.SendReadAsync<BulkInsertResponse, BulkInsertOutcome>(
             HttpMethod.Post,
             BulkInsertPath,
             content,
-            SdkWireJsonContext.Default.BulkInsertResponse,
+            StoredDocumentReader.ReadBulkInsert,
             static body => body,
             cancellationToken);
 

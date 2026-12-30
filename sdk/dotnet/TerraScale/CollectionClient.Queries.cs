@@ -10,9 +10,11 @@ public sealed partial class CollectionClient
     {
         if (CanonicalQuery.TryBuildListGetPath(DocumentsPath, options) is { } getPath)
         {
-            return Transport.GetAsync<QueryResponse, QueryDocumentsOutcome>(
+            return Transport.SendReadAsync<QueryResponse, QueryDocumentsOutcome>(
+                HttpMethod.Get,
                 getPath,
-                SdkWireJsonContext.Default.QueryResponse,
+                null,
+                StoredDocumentReader.ReadPage,
                 static body => body,
                 cancellationToken);
         }
@@ -40,9 +42,11 @@ public sealed partial class CollectionClient
     }
 
     public Task<GetDocumentOutcome> GetAsync(string id, GetDocumentOptions options, CancellationToken cancellationToken = default) =>
-        Transport.GetAsync<StoredDocument, GetDocumentOutcome>(
+        Transport.SendReadAsync<StoredDocument, GetDocumentOutcome>(
+            HttpMethod.Get,
             DocumentPath(id, options),
-            SdkWireJsonContext.Default.StoredDocument,
+            null,
+            StoredDocumentReader.ReadDocument,
             static body => body,
             cancellationToken);
 
@@ -52,17 +56,19 @@ public sealed partial class CollectionClient
     {
         if (CanonicalQuery.TryBuildSearchGetPath(SearchPath, request) is { } getPath)
         {
-            return Transport.GetAsync<QueryResponse, SearchDocumentsOutcome>(
+            return Transport.SendReadAsync<QueryResponse, SearchDocumentsOutcome>(
+                HttpMethod.Get,
                 getPath,
-                SdkWireJsonContext.Default.QueryResponse,
+                null,
+                StoredDocumentReader.ReadPage,
                 static body => body,
                 cancellationToken);
         }
-        return Transport.SendJsonAsync<QueryResponse, SearchDocumentsOutcome>(
+        return Transport.SendReadAsync<QueryResponse, SearchDocumentsOutcome>(
             HttpMethod.Post,
             SearchPath,
             SearchContent(request),
-            SdkWireJsonContext.Default.QueryResponse,
+            StoredDocumentReader.ReadPage,
             static body => body,
             cancellationToken);
     }
@@ -100,11 +106,19 @@ public sealed partial class CollectionClient
     public Task<SearchIdsOutcome> SearchIdsAsync(SearchRequest request, CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(request);
-        var idsOnly = request with { IdsOnly = true };
+        if (request.Select is { Count: > 0 } || request.Include is { Count: > 0 })
+        {
+            throw new ArgumentException("A search for ids returns no documents, so it takes no select and no include.", nameof(request));
+        }
+        var idsOnly = request with { IdsOnly = true, Scores = null };
         var getPath = CanonicalQuery.TryBuildSearchGetPath(SearchPath, idsOnly);
-        return getPath is not null
-            ? Transport.GetAsync<SearchHits, SearchIdsOutcome>(getPath, SdkWireJsonContext.Default.SearchHits, static hits => hits, cancellationToken)
-            : Transport.SendJsonAsync<SearchHits, SearchIdsOutcome>(HttpMethod.Post, SearchPath, SearchContent(idsOnly), SdkWireJsonContext.Default.SearchHits, static hits => hits, cancellationToken);
+        return Transport.SendReadAsync<SearchHits, SearchIdsOutcome>(
+            getPath is null ? HttpMethod.Post : HttpMethod.Get,
+            getPath ?? SearchPath,
+            getPath is null ? SearchContent(idsOnly) : null,
+            StoredDocumentReader.ReadHits,
+            static hits => hits,
+            cancellationToken);
     }
 
     internal static HttpContent SearchContent(SearchRequest request)

@@ -668,3 +668,53 @@ func isLocalFeatureUnavailable(err error) bool {
 	}
 	return sdkErr.Status == http.StatusNotFound || sdkErr.Status == http.StatusNotImplemented || sdkErr.Status == http.StatusServiceUnavailable
 }
+
+func TestRealTransactionCheckAndScoredSearch(t *testing.T) {
+	client := newRealClient(t, requireRealServer(t), nil)
+	db, ctx := createRealDB(t, client, "check"), realCtx(t)
+	_, err := db.CreateCollection(ctx, CreateCollectionRequest{Name: "rules", Mode: ModeHybrid, Fields: []FieldDefinition{{Name: "title", Type: FieldText, Searchable: true}}})
+	mustOK(t, "create collection", err)
+	_, err = db.CreateCollection(ctx, CreateCollectionRequest{Name: "orders"})
+	mustOK(t, "create collection", err)
+	rules := db.Collection("rules")
+	first, err := rules.Insert(ctx, Document{"title": "casas azuis"})
+	mustOK(t, "insert", err)
+	_, err = rules.Insert(ctx, Document{"title": "blue car"})
+	mustOK(t, "insert", err)
+
+	out, err := db.BeginTransaction().Check("rules", first.ID, first.UpdatedAt).Upsert("orders", "o1", Document{"n": 1}).ReturnDocuments(false).Commit(ctx)
+	mustOK(t, "checked transaction", err)
+	if out.Results[0].Op != TxCheck || out.Results[0].UpdatedAt != "" || out.Results[1].UpdatedAt == "" || out.Results[1].Document != nil {
+		t.Fatalf("results: %+v", out.Results)
+	}
+	kept, err := rules.Get(ctx, first.ID, nil)
+	mustOK(t, "get", err)
+	if kept.UpdatedAt != first.UpdatedAt {
+		t.Fatalf("the check changed updatedAt: %s, %s", first.UpdatedAt, kept.UpdatedAt)
+	}
+	_, err = rules.Update(ctx, first.ID, Patch{"rate": 2}, &UpdateOptions{ExpectedUpdatedAt: first.UpdatedAt})
+	mustOK(t, "update", err)
+	_, err = db.BeginTransaction().Upsert("orders", "o2", Document{"n": 2}).Check("rules", first.ID, first.UpdatedAt).Commit(ctx)
+	failure, ok := AsSdkError(err)
+	if !ok || failure.Status != 412 || failure.Operation == nil || failure.Operation.Index != 1 {
+		t.Fatalf("stale check: %v", err)
+	}
+	if _, err := db.Collection("orders").Get(ctx, "o2", nil); !IsNotFound(err) {
+		t.Fatalf("a refused transaction stored a document: %v", err)
+	}
+	if _, err := db.BeginTransaction().Check("rules", "gone", first.UpdatedAt).Commit(ctx); !IsNotFound(err) {
+		t.Fatalf("check of a missing document: %v", err)
+	}
+
+	opts := &SearchOptions{Match: MatchAny, Languages: []SearchLanguage{LanguagePortuguese, LanguageEnglish}, Scores: true}
+	page, err := rules.Search(ctx, "casa cars", opts)
+	mustOK(t, "search", err)
+	if len(page.Items) != 2 || page.Items[0].Score == nil {
+		t.Fatalf("search: %+v", page)
+	}
+	hits, err := rules.SearchIDs(ctx, "casa cars", opts)
+	mustOK(t, "search ids", err)
+	if len(hits.Items) != 2 || hits.Items[0].Score <= 0 {
+		t.Fatalf("search ids: %+v", hits)
+	}
+}

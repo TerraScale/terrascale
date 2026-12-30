@@ -220,19 +220,6 @@ test "canonical_query_params rejects complex include, bad sort, and >2048B" {
     assert canonical_query_params("", [], [], [], .None, .None, .Some(big), .None) is .None
 }
 
-test "canonical_search_params elides limit=20 and offset=0" {
-    let default_qs = canonical_search_params("hello world", "", [], [], .Some(20), .Some(0), .Some(true))
-    assert default_qs == .Some("q=hello+world")
-
-    let custom_qs = canonical_search_params("hi", "{\"k\":1}", [Include.new("author")], ["id"], .Some(10), .Some(5), .Some(false))
-    let .Some(qs) = custom_qs else { assert false; return }
-    assert qs == "include=author&includeTotal=false&limit=10&offset=5&q=hi&select=id&where=%7B%22k%22%3A1%7D"
-
-    let big = ""
-    for _ in 0..2049 { big.push("x") }
-    assert canonical_search_params(big, "", [], [], .None, .None, .None) is .None
-}
-
 test "canonical_count_params handles empty, valid, and >2048B" {
     assert canonical_count_params("") == .Some("")
     assert canonical_count_params("{\"a\":1}") == .Some("where=%7B%22a%22%3A1%7D")

@@ -506,7 +506,7 @@ private func isSimpleToken(_ value: String) -> Bool {
     return !utf8.contains(0x2C)
 }
 
-private func encodeSimpleIncludes(_ includes: [IncludeSpec]?) -> String?? {
+func encodeSimpleIncludes(_ includes: [IncludeSpec]?) -> String?? {
     guard let includes, !includes.isEmpty else {
         return .some(nil)
     }
@@ -555,7 +555,7 @@ private func encodeSimpleSorts(_ sorts: [SortSpec]?) -> String?? {
     return .some(out)
 }
 
-private func encodeSimpleSelect(_ select: [String]?) -> String?? {
+func encodeSimpleSelect(_ select: [String]?) -> String?? {
     guard let select, !select.isEmpty else {
         return .some(nil)
     }

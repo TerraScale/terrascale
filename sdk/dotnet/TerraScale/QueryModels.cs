@@ -55,6 +55,7 @@ public enum TransactionOpKind
     Delete,
     Enqueue,
     Ack,
+    Check,
 }
 
 public sealed record FilterNode(
@@ -232,9 +233,17 @@ public sealed record TransactionOperation(
     TransactionOpKind Op,
     string Collection,
     string? Id = null,
-    JsonElement? Data = null);
+    JsonElement? Data = null)
+{
+    public DateTimeOffset? IfUpdatedAt { get; init; }
 
-public sealed record TransactionRequest(IReadOnlyList<TransactionOperation> Operations);
+    public bool? IfExists { get; init; }
+}
+
+public sealed record TransactionRequest(IReadOnlyList<TransactionOperation> Operations)
+{
+    public bool? ReturnDocuments { get; init; }
+}
 
 public sealed record QueryResponse(
     IReadOnlyList<StoredDocument> Items,
@@ -260,6 +269,11 @@ public sealed record TransactionResultItem(
     TransactionOpKind Op,
     string Collection,
     string Id,
-    StoredDocument? Document);
+    StoredDocument? Document)
+{
+    public DateTimeOffset? UpdatedAt { get; init; }
+
+    public bool Missing { get; init; }
+}
 
 public sealed record TransactionResponse(IReadOnlyList<TransactionResultItem> Results);

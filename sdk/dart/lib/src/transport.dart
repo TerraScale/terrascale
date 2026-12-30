@@ -8,6 +8,7 @@ import 'package:http/http.dart' as http;
 import 'bookmark.dart';
 import 'errors.dart';
 import 'http_client.dart';
+import 'json_bytes.dart';
 import 'models.dart';
 import 'path.dart';
 export 'path.dart' show findHeaderValue;
@@ -23,8 +24,6 @@ const int _baseRetryDelayMs = 100;
 const int _maxRetryDelayMs = 2000;
 const String bookmarkHeader = 'x-terrascale-bookmark';
 final Converter<List<int>, Object?> _utf8JsonDecoder = utf8.decoder.fuse(json.decoder);
-
-final Converter<Object?, List<int>> _jsonUtf8Encoder = JsonUtf8Encoder();
 
 final class TerraScaleTransport {
   TerraScaleTransport({
@@ -375,6 +374,7 @@ final class TerraScaleTransport {
     required String method,
     required String path,
     Map<String, String?>? query,
+    String? encodedQuery,
     Object? jsonBody,
     String? encodedJsonBody,
     List<int>? rawBodyBytes,
@@ -387,6 +387,7 @@ final class TerraScaleTransport {
       method: method,
       path: path,
       query: query,
+      encodedQuery: encodedQuery,
       jsonBody: jsonBody,
       encodedJsonBody: encodedJsonBody,
       rawBodyBytes: rawBodyBytes,
@@ -413,6 +414,7 @@ final class TerraScaleTransport {
     required String method,
     required String path,
     Map<String, String?>? query,
+    String? encodedQuery,
     Object? jsonBody,
     String? encodedJsonBody,
     List<int>? rawBodyBytes,
@@ -441,8 +443,8 @@ final class TerraScaleTransport {
     final stopwatch = timeout == null || timeout <= Duration.zero ? null : (Stopwatch()..start());
     final startRevision = expectedRevision ?? _sessionRevision;
     final followRedirects = !isWrite(method, path);
-    final querySuffix = (query == null || query.isEmpty) ? '' : encodeQueryString(query);
-    Uri? cachedBaseUri = query == null || query.isEmpty ? prebuiltUri : null;
+    final querySuffix = encodedQuery ?? (query == null || query.isEmpty ? '' : encodeQueryString(query));
+    Uri? cachedBaseUri = querySuffix.isEmpty ? prebuiltUri : null;
 
     var edgeTokenFailed = false;
     var refreshed = false;
@@ -718,8 +720,7 @@ final class TerraScaleTransport {
 
   Uint8List _encodeJsonBodyBytes(Object body) {
     try {
-      final encoded = _jsonUtf8Encoder.convert(body);
-      return encoded is Uint8List ? encoded : Uint8List.fromList(encoded);
+      return encodeJsonBytes(body);
     } catch (cause) {
       throw TerraScaleError(
         kind: TerraScaleErrorKind.invalid,

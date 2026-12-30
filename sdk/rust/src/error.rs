@@ -192,6 +192,15 @@ pub struct SdkError {
 struct EdgeRoute {
     region: Option<String>,
     failover: Option<Vec<String>>,
+    operation: Option<ErrorOperation>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct ErrorOperation {
+    pub index: u64,
+    pub collection: Option<String>,
+    pub id: Option<String>,
 }
 
 pub type SdkResult<T> = Result<T, SdkError>;
@@ -224,8 +233,22 @@ impl SdkError {
     }
 
     pub fn with_edge(mut self, region: Option<String>, failover: Option<Vec<String>>) -> Self {
-        self.edge = (region.is_some() || failover.is_some()).then(|| Box::new(EdgeRoute { region, failover }));
+        let operation = self.edge.take().and_then(|edge| edge.operation);
+        self.edge = (region.is_some() || failover.is_some() || operation.is_some())
+            .then(|| Box::new(EdgeRoute { region, failover, operation }));
         self
+    }
+
+    pub(crate) fn with_operation(mut self, operation: Option<ErrorOperation>) -> Self {
+        if let Some(operation) = operation {
+            let edge = self.edge.get_or_insert_with(|| Box::new(EdgeRoute { region: None, failover: None, operation: None }));
+            edge.operation = Some(operation);
+        }
+        self
+    }
+
+    pub fn operation(&self) -> Option<&ErrorOperation> {
+        self.edge.as_ref().and_then(|edge| edge.operation.as_ref())
     }
 
     pub fn region(&self) -> Option<&str> {

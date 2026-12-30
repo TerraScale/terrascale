@@ -194,15 +194,17 @@ public sealed partial class DatabaseClient
         CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(request);
-        return Transport.SendBodyAsync<TransactionRequest, TransactionResponse, CommitTransactionOutcome>(
+        return SendTransactionAsync(SdkTransport.Json(request, SdkWireJsonContext.Default.TransactionRequest), cancellationToken);
+    }
+
+    internal Task<CommitTransactionOutcome> SendTransactionAsync(HttpContent content, CancellationToken cancellationToken) =>
+        Transport.SendReadAsync<TransactionResponse, CommitTransactionOutcome>(
             HttpMethod.Post,
             $"{Path}/transactions",
-            request,
-            SdkWireJsonContext.Default.TransactionRequest,
-            SdkWireJsonContext.Default.TransactionResponse,
+            content,
+            StoredDocumentReader.ReadTransaction,
             static body => body,
             cancellationToken);
-    }
 
     internal string CollectionPath(string name) => $"{Path}/collections/{SdkPath.Segment(name)}";
 

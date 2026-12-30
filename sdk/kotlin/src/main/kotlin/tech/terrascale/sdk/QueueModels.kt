@@ -394,6 +394,7 @@ enum class TransactionOpKind(val wireValue: String) {
     DELETE("Delete"),
     ENQUEUE("Enqueue"),
     ACK("Ack"),
+    CHECK("Check"),
 }
 
 data class TransactionOperation(
@@ -404,6 +405,12 @@ data class TransactionOperation(
     val ifExists: Boolean = false,
     val ifUpdatedAt: String? = null,
 ) {
+    init {
+        if (op == TransactionOpKind.CHECK && (id.isNullOrEmpty() || ifUpdatedAt.isNullOrEmpty())) {
+            throw queueInvalid("A check requires a document id and the updatedAt text of the document you read.")
+        }
+    }
+
     companion object {
         fun enqueue(
             queue: String,
@@ -433,6 +440,17 @@ data class TransactionOperation(
             }
             return TransactionOperation(op = TransactionOpKind.ACK, collection = queue, id = id, data = payload)
         }
+
+        fun check(
+            collection: String,
+            id: String,
+            ifUpdatedAt: String,
+        ): TransactionOperation = TransactionOperation(
+            op = TransactionOpKind.CHECK,
+            collection = collection,
+            id = id,
+            ifUpdatedAt = ifUpdatedAt,
+        )
     }
 }
 

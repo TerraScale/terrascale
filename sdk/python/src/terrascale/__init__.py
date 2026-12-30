@@ -35,7 +35,7 @@ from .collection import (
     merge_unset_patch,
 )
 from .database import AsyncDatabaseClient, DatabaseClient
-from .errors import NON_RETRYABLE_CODES, REQUEST_ID_HEADER, TerraScaleError
+from .errors import NON_RETRYABLE_CODES, REQUEST_ID_HEADER, ApiErrorOperation, TerraScaleError
 from .expression import Expr
 from .filter import Filter, is_canonical_filter, resolve_filter
 from .live import MAX_RECONNECT_ATTEMPTS, AsyncQueryWatch, QuerySnapshot, QueryWatch
@@ -56,6 +56,8 @@ from .models import (
     QueryResponse,
     ReadCacheInfo,
     RelationDefinition,
+    SearchHit,
+    SearchHits,
     StoredDocument,
     TransactionResponse,
     TransactionResultItem,
@@ -158,6 +160,7 @@ __all__ = [
     "REQUEST_ID_HEADER",
     "VECTOR_SEARCH_MAX_LIMIT",
     "AggregateResponse",
+    "ApiErrorOperation",
     "AsyncCollectionHandle",
     "AsyncDatabaseClient",
     "AsyncQueryBuilder",
@@ -216,6 +219,8 @@ __all__ = [
     "ReadCacheInfo",
     "RelationDefinition",
     "RequestOptions",
+    "SearchHit",
+    "SearchHits",
     "StoredDocument",
     "TENANT_TOKEN_DEFAULT_SECONDS",
     "TENANT_TOKEN_MAX_SECONDS",

@@ -2,7 +2,8 @@ use serde::de::DeserializeOwned;
 use serde_json::json;
 
 use crate::collection::Collection;
-use crate::error::SdkResult;
+use crate::enums::TransactionOpKind;
+use crate::error::{SdkError, SdkResult};
 use crate::files::{content_disposition_file_name, DownloadedObject};
 use crate::live::{LiveSession, LiveSessionOptions};
 use crate::models::{
@@ -142,6 +143,15 @@ impl Database {
     }
 
     pub async fn run_transaction(&self, request: &TransactionRequest, options: Option<&RequestOptions>) -> SdkResult<TransactionResponse> {
+        if request.operations.iter().any(|operation| operation.op == TransactionOpKind::Unknown) {
+            return Err(SdkError::validation_error(
+                "A transaction operation of the kind Unknown cannot be sent. A TransactionRequest cannot hold checks, versions or if_exists; run the builder with commit().",
+            ));
+        }
         self.transport.json(Call::post(self.path(&["transactions"])?, options).json(request)?).await
+    }
+
+    pub(crate) async fn run_encoded_transaction(&self, body: Vec<u8>, options: Option<&RequestOptions>) -> SdkResult<TransactionResponse> {
+        self.transport.json(Call::post(self.path(&["transactions"])?, options).json_bytes(body)).await
     }
 }

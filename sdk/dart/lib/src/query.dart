@@ -557,16 +557,16 @@ Map<String, String?>? tryBuildQueryGetParams(QueryRequest request) {
   if (request.needsBody) {
     return null;
   }
-  final include = _encodeSimpleIncludes(request.include);
-  if (identical(include, _unrepresentable)) {
+  final include = encodeSimpleIncludes(request.include);
+  if (identical(include, unrepresentable)) {
     return null;
   }
   final sort = _encodeSimpleSorts(request.sort);
-  if (identical(sort, _unrepresentable)) {
+  if (identical(sort, unrepresentable)) {
     return null;
   }
-  final select = _encodeSimpleSelect(request.select);
-  if (identical(select, _unrepresentable)) {
+  final select = encodeSimpleSelect(request.select);
+  if (identical(select, unrepresentable)) {
     return null;
   }
   String? whereJson;
@@ -641,7 +641,7 @@ Map<String, String?>? tryBuildQueryGetParams(QueryRequest request) {
   return params;
 }
 
-const String _unrepresentable = '\x00';
+const String unrepresentable = '\x00';
 
 bool _isSimpleToken(String value) {
   final len = value.length;
@@ -656,7 +656,7 @@ bool _isSimpleToken(String value) {
   return value.indexOf(',') < 0;
 }
 
-String? _encodeSimpleIncludes(List<IncludeSpec>? includes) {
+String? encodeSimpleIncludes(List<IncludeSpec>? includes) {
   if (includes == null || includes.isEmpty) {
     return null;
   }
@@ -668,7 +668,7 @@ String? _encodeSimpleIncludes(List<IncludeSpec>? includes) {
         spec.limit != null ||
         (spec.include != null && spec.include!.isNotEmpty) ||
         !_isSimpleToken(spec.relation)) {
-      return _unrepresentable;
+      return unrepresentable;
     }
     return spec.relation;
   }
@@ -681,7 +681,7 @@ String? _encodeSimpleIncludes(List<IncludeSpec>? includes) {
         spec.limit != null ||
         (spec.include != null && spec.include!.isNotEmpty) ||
         !_isSimpleToken(spec.relation)) {
-      return _unrepresentable;
+      return unrepresentable;
     }
     if (i > 0) {
       buffer.write(',');
@@ -699,11 +699,11 @@ String? _encodeSimpleSorts(List<SortSpec>? sorts) {
     final spec = sorts[0];
     final field = spec.field;
     if (!_isSimpleToken(field)) {
-      return _unrepresentable;
+      return unrepresentable;
     }
     final first = field.codeUnitAt(0);
     if (first == 0x2D || first == 0x2B) {
-      return _unrepresentable;
+      return unrepresentable;
     }
     return spec.direction == SortDirection.desc ? '-$field' : field;
   }
@@ -712,11 +712,11 @@ String? _encodeSimpleSorts(List<SortSpec>? sorts) {
     final spec = sorts[i];
     final field = spec.field;
     if (!_isSimpleToken(field)) {
-      return _unrepresentable;
+      return unrepresentable;
     }
     final first = field.codeUnitAt(0);
     if (first == 0x2D || first == 0x2B) {
-      return _unrepresentable;
+      return unrepresentable;
     }
     if (i > 0) {
       buffer.write(',');
@@ -729,19 +729,19 @@ String? _encodeSimpleSorts(List<SortSpec>? sorts) {
   return buffer.toString();
 }
 
-String? _encodeSimpleSelect(List<String>? select) {
+String? encodeSimpleSelect(List<String>? select) {
   if (select == null || select.isEmpty) {
     return null;
   }
   if (select.length == 1) {
     final field = select[0];
-    return _isSimpleToken(field) ? field : _unrepresentable;
+    return _isSimpleToken(field) ? field : unrepresentable;
   }
   final buffer = StringBuffer();
   for (var i = 0; i < select.length; i++) {
     final field = select[i];
     if (!_isSimpleToken(field)) {
-      return _unrepresentable;
+      return unrepresentable;
     }
     if (i > 0) {
       buffer.write(',');

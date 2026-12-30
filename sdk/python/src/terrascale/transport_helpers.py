@@ -23,6 +23,8 @@ STREAM_READ_TIMEOUT_SECONDS = 60.0
 _HEADER_NAME_MATCH = re.compile(r"^[!#$%&'*+.^_`|~0-9A-Za-z-]+$").match
 _BAD_HEADER_VALUE_SEARCH = re.compile(r"[^\t\x20-\x7e\x80-\xff]").search
 _UNSAFE_METHODS: frozenset[str] = frozenset({"POST", "PUT", "PATCH", "DELETE"})
+_BODY_METHODS: frozenset[str] = frozenset({"POST", "PUT", "PATCH"})
+_MANAGED_HEADERS: frozenset[str] = frozenset({"host", "content-length", "transfer-encoding", "cookie"})
 _READ_ONLY_POST_SUFFIXES: tuple[str, ...] = (
     "/query",
     "/search",
@@ -36,7 +38,7 @@ _READ_ONLY_POST_SUFFIXES: tuple[str, ...] = (
 
 def is_read_only_post_path(path: str) -> bool:
     route = path.split("?", 1)[0]
-    return any(route.endswith(suffix) for suffix in _READ_ONLY_POST_SUFFIXES)
+    return route.endswith(_READ_ONLY_POST_SUFFIXES)
 
 
 def is_mutating_call(method: str, path: str) -> bool:
@@ -103,6 +105,34 @@ class PreparedCall:
     revision: int
 
 
+class DirectRequests:
+    __slots__ = ("_client", "_defaults", "_timeout_extension")
+
+    def __init__(self, client: httpx.Client | httpx.AsyncClient) -> None:
+        self._client = client
+        self._defaults = client.headers.multi_items()
+        self._timeout_extension: tuple[float | None, dict[str, Any]] = (None, {"timeout": httpx.Timeout(None).as_dict()})
+
+    def request(self, method: str, url: httpx.URL, *, follow_redirects: Any, **parts: Any) -> Any:
+        return self._client.send(self.build(method, url, **parts), follow_redirects=follow_redirects)
+
+    def build(self, method: str, url: httpx.URL, *, headers: Mapping[str, str], content: bytes | None, timeout: float | None) -> httpx.Request:
+        if self._client.cookies or not _MANAGED_HEADERS.isdisjoint(headers):
+            return self._client.build_request(method, url, headers=headers, content=content, timeout=timeout)
+        items = [pair for pair in self._defaults if pair[0] not in headers]
+        items.extend(headers.items())
+        items.append(("host", url.netloc.decode("ascii")))
+        if content or method in _BODY_METHODS:
+            items.append(("content-length", str(len(content) if content else 0)))
+        known, extensions = self._timeout_extension
+        if timeout != known:
+            extensions = {"timeout": httpx.Timeout(timeout).as_dict()}
+            self._timeout_extension = (timeout, extensions)
+        request = httpx.Request(method, url, headers=items, stream=httpx.ByteStream(content or b""), extensions=extensions)
+        request.read()
+        return request
+
+
 def validate_base_url(base_url: str) -> str:
     if not isinstance(base_url, str) or not base_url.strip():
         raise TerraScaleError("invalid", "invalid_request", "base_url must be a non-empty HTTP(S) URL.")
@@ -143,6 +173,13 @@ def normalize_headers(headers: Mapping[str, str] | None) -> dict[str, str]:
                 f"Header {raw_name!r} has an invalid HTTP name or value; the request was not sent.",
             )
         out[name] = value
+    return out
+
+
+def read_headers(response: httpx.Response) -> dict[str, str]:
+    out: dict[str, str] = {}
+    for name, value in response.headers.multi_items():
+        out[name] = f"{out[name]}, {value}" if name in out else value
     return out
 
 

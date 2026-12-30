@@ -17,7 +17,8 @@ internal sealed record SdkErrorBody(
     string? RequestId,
     [property: JsonPropertyName("error")] JsonElement? Error = null,
     [property: JsonPropertyName("error_description")] string? ErrorDescription = null,
-    IReadOnlyList<string>? Databases = null)
+    IReadOnlyList<string>? Databases = null,
+    JsonElement? Operation = null)
 {
     public string? OAuthCode => Error is { ValueKind: JsonValueKind.String } code ? code.GetString() : null;
 
@@ -25,10 +26,17 @@ internal sealed record SdkErrorBody(
 
     public string? NestedMessage => NestedText("message");
 
-    private string? NestedText(string name) =>
-        Error is { ValueKind: JsonValueKind.Object } error && error.TryGetProperty(name, out var value) && value.ValueKind == JsonValueKind.String
-            ? value.GetString()
+    public ApiErrorOperation? FailedOperation =>
+        Operation is { ValueKind: JsonValueKind.Object } operation
+            && operation.TryGetProperty("index", out var index) && index.ValueKind == JsonValueKind.Number && index.TryGetInt32(out var position)
+            ? new ApiErrorOperation(position, TextOf(operation, "collection"), TextOf(operation, "id"))
             : null;
+
+    private static string? TextOf(JsonElement source, string name) =>
+        source.TryGetProperty(name, out var value) && value.ValueKind == JsonValueKind.String ? value.GetString() : null;
+
+    private string? NestedText(string name) =>
+        Error is { ValueKind: JsonValueKind.Object } error ? TextOf(error, name) : null;
 }
 
 internal sealed partial class SdkTransport(
@@ -226,6 +234,35 @@ internal sealed partial class SdkTransport(
         }
     }
 
+    public Task<TOutcome> SendReadAsync<TBody, TOutcome>(
+        HttpMethod method,
+        string path,
+        HttpContent? content,
+        WireRead<TBody> read,
+        Func<TBody, TOutcome> onSuccess,
+        CancellationToken cancellationToken)
+        where TBody : class
+        where TOutcome : ISdkOutcome<TOutcome> =>
+        SendRawJsonAsync(
+            method,
+            path,
+            content,
+            (utf8, response) => ReadBody(utf8.Span, read) is { } value ? onSuccess(value) : TOutcome.FromFailure(EmptyBody(response)),
+            cancellationToken);
+
+    private static TBody? ReadBody<TBody>(ReadOnlySpan<byte> utf8, WireRead<TBody> read)
+        where TBody : class
+    {
+        try
+        {
+            return read(utf8);
+        }
+        catch (InvalidOperationException ex)
+        {
+            throw new JsonException(ex.Message, ex);
+        }
+    }
+
     public async Task<TOutcome> SendTrackedJsonAsync<TBody, TOutcome>(
         HttpMethod method,
         string path,
@@ -345,7 +382,7 @@ internal sealed partial class SdkTransport(
         return null;
     }
 
-    private static JsonWriterOptions WriterOptions(JsonSerializerOptions options) => new()
+    internal static JsonWriterOptions WriterOptions(JsonSerializerOptions options) => new()
     {
         Encoder = options.Encoder,
         Indented = options.WriteIndented,
@@ -363,6 +400,7 @@ internal sealed partial class SdkTransport(
         string message;
         string? requestId;
         IReadOnlyList<string>? databases;
+        ApiErrorOperation? operation;
         try
         {
             var total = await ReadErrorBytesAsync(response, buffer, MaxErrorBodyBytes, deadline, cancellationToken).ConfigureAwait(false);
@@ -373,13 +411,14 @@ internal sealed partial class SdkTransport(
                 ?? (PlainText(span) is { } plain ? plain : string.Create(CultureInfo.InvariantCulture, $"HTTP {status}"));
             requestId = FirstText(body?.RequestId, RequestIdOf(response));
             databases = body?.Databases;
+            operation = body?.FailedOperation;
         }
         finally
         {
             ArrayPool<byte>.Shared.Return(buffer);
         }
         var retryAfter = RetryAfter(response) is { } after ? (int?)Math.Ceiling(after.TotalSeconds) : null;
-        return ApiFailureExtensions.FromStatus(status, code, message, requestId, retryAfter, call.Idempotent, RegionOf(response), FailoverOf(response), databases);
+        return ApiFailureExtensions.FromStatus(status, code, message, requestId, retryAfter, call.Idempotent, RegionOf(response), FailoverOf(response), databases, operation);
     }
 
     private static string? RegionOf(HttpResponseMessage response)

@@ -34,6 +34,10 @@ export interface TransactionUpdateOptions<TField extends string = string> {
   readonly unset?: readonly TField[] | undefined;
 }
 
+export interface TransactionUpsertOptions {
+  readonly ifUpdatedAt?: string | undefined;
+}
+
 export interface TransactionDeleteOptions {
   readonly ifUpdatedAt?: string | undefined;
   readonly ifExists?: boolean | undefined;
@@ -97,17 +101,31 @@ export class TransactionBuilder {
     return this.#push('update', collection, id, body.data, false, options?.ifUpdatedAt);
   }
 
-  upsert<TShape extends CollectionShape>(collection: CollectionHandle<TShape>, id: string, data: TShape['insert']): this;
-  upsert<TDef extends AnyCollectionDef>(collection: TDef, id: string, data: InferInsertInput<TDef>): this;
-  upsert(collection: string, id: string, data: Record<string, unknown>): this;
-  upsert(collection: CollectionTarget, id: string, data: object): this {
-    return this.#pushDocument('upsert', collection, id, data);
+  upsert<TShape extends CollectionShape>(
+    collection: CollectionHandle<TShape>,
+    id: string,
+    data: TShape['insert'],
+    options?: TransactionUpsertOptions,
+  ): this;
+  upsert<TDef extends AnyCollectionDef>(collection: TDef, id: string, data: InferInsertInput<TDef>, options?: TransactionUpsertOptions): this;
+  upsert(collection: string, id: string, data: Record<string, unknown>, options?: TransactionUpsertOptions): this;
+  upsert(collection: CollectionTarget, id: string, data: object, options?: TransactionUpsertOptions): this {
+    return this.#pushDocument('upsert', collection, id, data, options?.ifUpdatedAt);
   }
 
   delete<TShape extends CollectionShape>(collection: CollectionHandle<TShape>, id: string, options?: TransactionDeleteOptions): this;
   delete(collection: CollectionTarget, id: string, options?: TransactionDeleteOptions): this;
   delete(collection: CollectionTarget, id: string, options?: TransactionDeleteOptions): this {
     return this.#push('delete', collection, id, undefined, options?.ifExists === true, options?.ifUpdatedAt);
+  }
+
+  check<TShape extends CollectionShape>(collection: CollectionHandle<TShape>, id: string, ifUpdatedAt: string): this;
+  check(collection: CollectionTarget, id: string, ifUpdatedAt: string): this;
+  check(collection: CollectionTarget, id: string, ifUpdatedAt: string): this {
+    if (!id || !ifUpdatedAt) {
+      return this.#reject(createSdkError('invalid', 'validation_error', 'Check requires id and ifUpdatedAt.'));
+    }
+    return this.#push('check', collection, id, undefined, false, ifUpdatedAt);
   }
 
   enqueue<T>(queue: string | NativeQueueHandle<T>, body: T, options?: QueueSendOptions): this {
@@ -152,9 +170,15 @@ export class TransactionBuilder {
     return this;
   }
 
-  #pushDocument(op: TransactionOpKind, collection: CollectionTarget, id: string | undefined, data: object): this {
+  #pushDocument(
+    op: TransactionOpKind,
+    collection: CollectionTarget,
+    id: string | undefined,
+    data: object,
+    ifUpdatedAt?: string,
+  ): this {
     const payloadError = documentPayloadError(data, 'Transaction document');
-    return payloadError === undefined ? this.#push(op, collection, id, data, false) : this.#reject(payloadError);
+    return payloadError === undefined ? this.#push(op, collection, id, data, false, ifUpdatedAt) : this.#reject(payloadError);
   }
 
   #push(
@@ -165,14 +189,23 @@ export class TransactionBuilder {
     ifExists = false,
     ifUpdatedAt?: string,
   ): this {
-    this.#operations.push({
+    const operation: { -readonly [K in keyof TransactionOperation]: TransactionOperation[K] } = {
       op: transactionOpToWire[op],
       collection: collectionName(collection),
-      ...(id === undefined ? {} : { id }),
-      ...(data === undefined ? {} : { data }),
-      ...(ifExists ? { ifExists: true } : {}),
-      ...(ifUpdatedAt === undefined ? {} : { ifUpdatedAt }),
-    });
+    };
+    if (id !== undefined) {
+      operation.id = id;
+    }
+    if (data !== undefined) {
+      operation.data = data;
+    }
+    if (ifExists) {
+      operation.ifExists = true;
+    }
+    if (ifUpdatedAt !== undefined) {
+      operation.ifUpdatedAt = ifUpdatedAt;
+    }
+    this.#operations.push(operation);
     return this;
   }
 }

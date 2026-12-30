@@ -76,7 +76,7 @@ public struct DatabaseClient: Sendable {
         returnDocuments: Bool = true,
         options: RequestOptions? = nil
     ) async throws -> TransactionResponse {
-        try await executeTransactionRequest(
+        try await sendTransaction(
             transport: transport,
             projectId: projectId,
             database: self.name,

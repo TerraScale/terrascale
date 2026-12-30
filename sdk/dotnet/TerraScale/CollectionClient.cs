@@ -150,16 +150,20 @@ public sealed partial class CollectionClient
             cancellationToken);
 
     public Task<GetDocumentOutcome> GetAsync(string id, CancellationToken cancellationToken = default) =>
-        Transport.GetAsync<StoredDocument, GetDocumentOutcome>(
+        Transport.SendReadAsync<StoredDocument, GetDocumentOutcome>(
+            HttpMethod.Get,
             DocumentPath(id),
-            SdkWireJsonContext.Default.StoredDocument,
+            null,
+            StoredDocumentReader.ReadDocument,
             static body => body,
             cancellationToken);
 
     public Task<GetDocumentOutcome> GetAsync(string id, IEnumerable<string> include, CancellationToken cancellationToken = default) =>
-        Transport.GetAsync<StoredDocument, GetDocumentOutcome>(
+        Transport.SendReadAsync<StoredDocument, GetDocumentOutcome>(
+            HttpMethod.Get,
             DocumentPath(id, include),
-            SdkWireJsonContext.Default.StoredDocument,
+            null,
+            StoredDocumentReader.ReadDocument,
             static body => body,
             cancellationToken);
 
@@ -231,18 +235,19 @@ public sealed partial class CollectionClient
         ArgumentNullException.ThrowIfNull(request);
         if (CanonicalQuery.TryBuildQueryGetPath(DocumentsPath, request) is { } getPath)
         {
-            return Transport.GetAsync<QueryResponse, QueryDocumentsOutcome>(
+            return Transport.SendReadAsync<QueryResponse, QueryDocumentsOutcome>(
+                HttpMethod.Get,
                 getPath,
-                SdkWireJsonContext.Default.QueryResponse,
+                null,
+                StoredDocumentReader.ReadPage,
                 static body => body,
                 cancellationToken);
         }
-        return Transport.SendBodyAsync<QueryRequest, QueryResponse, QueryDocumentsOutcome>(
+        return Transport.SendReadAsync<QueryResponse, QueryDocumentsOutcome>(
             HttpMethod.Post,
             QueryPath,
-            request,
-            SdkWireJsonContext.Default.QueryRequest,
-            SdkWireJsonContext.Default.QueryResponse,
+            SdkTransport.Json(request, SdkWireJsonContext.Default.QueryRequest),
+            StoredDocumentReader.ReadPage,
             static body => body,
             cancellationToken);
     }
@@ -323,7 +328,7 @@ public sealed partial class CollectionClient
         Func<StoredDocument, TOutcome> onSuccess,
         CancellationToken cancellationToken)
         where TOutcome : ISdkOutcome<TOutcome> =>
-        Transport.SendJsonAsync(method, path, content, SdkWireJsonContext.Default.StoredDocument, onSuccess, cancellationToken);
+        Transport.SendReadAsync(method, path, content, StoredDocumentReader.ReadDocument, onSuccess, cancellationToken);
 
     internal static HttpContent ElementContent(JsonElement document) =>
         SdkTransport.Json(document, SdkWireJsonContext.Default.JsonElement);

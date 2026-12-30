@@ -1,3 +1,4 @@
+use std::borrow::Cow;
 use std::collections::{HashMap, VecDeque};
 use std::net::IpAddr;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -133,6 +134,14 @@ fn prune_expired(state: &mut RegionHintState, now: Instant) {
     state.order.retain(|key| state.entries.contains_key(key));
 }
 
+fn route_key(project: &str, database: &str) -> String {
+    let mut key = String::with_capacity(project.len() + database.len() + 1);
+    key.push_str(project);
+    key.push('/');
+    key.push_str(database);
+    key
+}
+
 pub(crate) fn database_route_key(path: &str) -> Option<String> {
     let route = path.split('?').next().unwrap_or(path).trim_start_matches('/');
     if route.is_empty() {
@@ -142,7 +151,7 @@ pub(crate) fn database_route_key(path: &str) -> Option<String> {
     let first = parts.next()?;
     if first == "databases" {
         let db = parts.next().filter(|s| !s.is_empty())?;
-        return Some(format!("/{}", decode_percent(db)));
+        return Some(route_key("", &decode_percent(db)));
     }
     if first == "projects" {
         let project = parts.next().filter(|s| !s.is_empty())?;
@@ -151,7 +160,7 @@ pub(crate) fn database_route_key(path: &str) -> Option<String> {
             return None;
         }
         let db = parts.next().filter(|s| !s.is_empty())?;
-        return Some(format!("{}/{}", decode_percent(project), decode_percent(db)));
+        return Some(route_key(&decode_percent(project), &decode_percent(db)));
     }
     None
 }
@@ -244,9 +253,9 @@ fn is_http_url(raw: &str) -> bool {
     rest.and_then(|r| r.split(['/', '?', '#']).next()).is_some_and(|authority| !authority.is_empty())
 }
 
-fn decode_percent(input: &str) -> String {
+fn decode_percent(input: &str) -> Cow<'_, str> {
     if !input.contains('%') {
-        return input.to_owned();
+        return Cow::Borrowed(input);
     }
     let bytes = input.as_bytes();
     let mut out = Vec::with_capacity(bytes.len());
@@ -266,7 +275,7 @@ fn decode_percent(input: &str) -> String {
         }
         i += 1;
     }
-    String::from_utf8(out).unwrap_or_else(|_| input.to_owned())
+    String::from_utf8(out).map_or(Cow::Borrowed(input), Cow::Owned)
 }
 
 fn hex_val(byte: u8) -> Option<u8> {

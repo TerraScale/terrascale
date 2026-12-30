@@ -431,18 +431,19 @@ export class CollectionHandle<TShape extends CollectionShape = CollectionShape> 
   list(
     options?: ListDocumentsOptions<TShape['field'], TShape['relation']>,
   ): Promise<SdkResult<QueryResponse<TShape['data']>>> {
-    const cursor = options?.cursor;
-    const sort = toSortSpecs(options?.sort);
-    const request: QueryRequest = {
-      ...(options?.where === undefined ? {} : { where: resolveFilter(options.where) }),
-      ...(sort === undefined || sort.length === 0 ? {} : { sort }),
-      ...(options?.include === undefined || options.include.length === 0 ? {} : { include: options.include.map(toIncludeSpec) }),
-      ...(options?.select === undefined || options.select.length === 0 ? {} : { select: [...options.select] }),
-      ...(options?.limit === undefined ? {} : { limit: options.limit }),
-      ...(options?.offset === undefined ? {} : { offset: options.offset }),
-      ...(cursor === undefined || cursor === null || cursor === '' ? {} : { cursor }),
-      ...(options?.includeTotal === undefined ? {} : { includeTotal: options.includeTotal }),
-    };
+    const request: { -readonly [K in keyof QueryRequest]: QueryRequest[K] } = {};
+    if (options !== undefined) {
+      const { where, include, select, limit, offset, cursor, includeTotal } = options;
+      const sort = toSortSpecs(options.sort);
+      if (where !== undefined) request.where = resolveFilter(where);
+      if (sort !== undefined && sort.length > 0) request.sort = sort;
+      if (include !== undefined && include.length > 0) request.include = include.map(toIncludeSpec);
+      if (select !== undefined && select.length > 0) request.select = [...select];
+      if (limit !== undefined) request.limit = limit;
+      if (offset !== undefined) request.offset = offset;
+      if (cursor !== undefined && cursor !== null && cursor !== '') request.cursor = cursor;
+      if (includeTotal !== undefined) request.includeTotal = includeTotal;
+    }
     return this.runQuery(request, options);
   }
 

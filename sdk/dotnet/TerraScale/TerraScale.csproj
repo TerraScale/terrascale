@@ -27,6 +27,9 @@
 - Native queues. db.Queue(name) sends, receives, acknowledges, retries, extends, replays and purges messages, one at a time or in batches. ConsumeAsync runs a worker that extends leases while your code runs.
 - SendAsync and AckAsync calls that run at the same time share requests, which makes many parallel calls several times faster. Each call still gets its own result. Set AutoBatch to false on the client options, or use WithAutoBatch(false) on a queue, to send every call by itself.
 - A transaction can add a queue message, so the message exists only if the write does.
+- A transaction can check the version of documents: Check for a document that it does not write, ifUpdatedAt on Update, Upsert and Delete. Delete accepts a missing document with ifExists, and ReturnDocuments(false) makes the answer small.
+- Failures of a transaction name the operation at fault in Operation.
+- Documents without your own type are read lazily, and transactions are encoded once: many of these calls need half the time in the client or less.
 - Queue metrics and recent errors for a queue, and queues and metrics for a whole project.
 - An app release can name the queues that it works on.
 Delivery is at least once. A message can arrive again after a crash or an expired lease, so make your handler safe to repeat.

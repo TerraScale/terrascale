@@ -41,6 +41,18 @@ const String requestIdHeader = 'x-request-id';
 const String regionHeader = 'x-terrascale-region';
 const String failoverHeader = 'x-terrascale-failover';
 
+final class ErrorOperation {
+  const ErrorOperation({
+    required this.index,
+    this.collection,
+    this.id,
+  });
+
+  final int index;
+  final String? collection;
+  final String? id;
+}
+
 final class TerraScaleError implements Exception {
   TerraScaleError({
     required this.kind,
@@ -53,6 +65,7 @@ final class TerraScaleError implements Exception {
     this.outcomeUnknown = false,
     this.region,
     List<String>? failover,
+    this.operation,
     this.cause,
   })  : category = categorizeError(kind, status),
         _retryableOverride = retryable,
@@ -69,6 +82,7 @@ final class TerraScaleError implements Exception {
   final bool outcomeUnknown;
   final String? region;
   final List<String>? failover;
+  final ErrorOperation? operation;
   final Object? cause;
 
   bool get isRetryable {
@@ -124,6 +138,7 @@ final class TerraScaleError implements Exception {
       outcomeUnknown: outcomeUnknown,
       region: region,
       failover: failover,
+      operation: operation,
       cause: cause,
     );
   }
@@ -220,8 +235,23 @@ TerraScaleError parseHttpError({
     retryAfterSeconds: _parseRetryAfter(normalizedHeaders['retry-after']),
     region: region,
     failover: failover,
+    operation: _pickOperation(body) ?? _pickOperation(outer),
     cause: parsed,
   );
+}
+
+ErrorOperation? _pickOperation(Map<String, Object?>? body) {
+  final raw = body?['operation'];
+  if (raw is! Map<String, Object?>) {
+    return null;
+  }
+  final index = raw['index'];
+  final collection = raw['collection'];
+  final id = raw['id'];
+  if (index is! int) {
+    return null;
+  }
+  return ErrorOperation(index: index, collection: collection is String ? collection : null, id: id is String ? id : null);
 }
 
 Object? _tryDecodeJson(String text) {

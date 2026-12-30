@@ -60,27 +60,46 @@ class StoredDocument:
     created_at: str
     updated_at: str
     data: dict[str, Any]
+    score: float | None = None
 
     @classmethod
     def from_dict(cls, raw: dict[str, Any]) -> StoredDocument:
-        payload = raw.get("data")
-        doc_id = raw.get("id", "")
-        created_at = raw.get("createdAt", "")
-        updated_at = raw.get("updatedAt", "")
-        return cls(
-            doc_id if type(doc_id) is str else str(doc_id),
-            created_at if type(created_at) is str else str(created_at),
-            updated_at if type(updated_at) is str else str(updated_at),
-            payload.copy() if type(payload) is dict else (dict(payload) if isinstance(payload, dict) else {}),
-        )
+        return _read_document(cls, raw)
 
     def to_dict(self) -> dict[str, Any]:
-        return {
+        out: dict[str, Any] = {
             "id": self.id,
             "createdAt": self.created_at,
             "updatedAt": self.updated_at,
             "data": self.data,
         }
+        if self.score is not None:
+            out["score"] = self.score
+        return out
+
+
+_document_slots: Any = StoredDocument
+_set_document_id = _document_slots.id.__set__
+_set_document_created_at = _document_slots.created_at.__set__
+_set_document_updated_at = _document_slots.updated_at.__set__
+_set_document_data = _document_slots.data.__set__
+_set_document_score = _document_slots.score.__set__
+
+
+def _read_document(cls: type[StoredDocument], raw: dict[str, Any]) -> StoredDocument:
+    get = raw.get
+    doc_id = get("id", "")
+    created_at = get("createdAt", "")
+    updated_at = get("updatedAt", "")
+    payload = get("data")
+    score = get("score")
+    document = object.__new__(cls)
+    _set_document_id(document, doc_id if type(doc_id) is str else str(doc_id))
+    _set_document_created_at(document, created_at if type(created_at) is str else str(created_at))
+    _set_document_updated_at(document, updated_at if type(updated_at) is str else str(updated_at))
+    _set_document_data(document, payload.copy() if type(payload) is dict else (dict(payload) if isinstance(payload, dict) else {}))
+    _set_document_score(document, None if score is None else float(score))
+    return document
 
 
 @dataclass(frozen=True, slots=True)
@@ -94,24 +113,7 @@ class QueryResponse:
     @classmethod
     def from_dict(cls, raw: dict[str, Any]) -> QueryResponse:
         raw_items = raw.get("items")
-        items: list[StoredDocument] = []
-        if type(raw_items) is list or isinstance(raw_items, list):
-            append = items.append
-            doc_cls = StoredDocument
-            for item in raw_items:
-                if type(item) is dict or isinstance(item, dict):
-                    payload = item.get("data")
-                    doc_id = item.get("id", "")
-                    created_at = item.get("createdAt", "")
-                    updated_at = item.get("updatedAt", "")
-                    append(
-                        doc_cls(
-                            doc_id if type(doc_id) is str else str(doc_id),
-                            created_at if type(created_at) is str else str(created_at),
-                            updated_at if type(updated_at) is str else str(updated_at),
-                            payload.copy() if type(payload) is dict else (dict(payload) if isinstance(payload, dict) else {}),
-                        )
-                    )
+        items = [_read_document(StoredDocument, item) for item in raw_items if isinstance(item, dict)] if isinstance(raw_items, list) else []
         cursor = raw.get("nextCursor")
         total = raw.get("total", 0)
         limit = raw.get("limit", 0)
@@ -134,6 +136,40 @@ class QueryResponse:
         if self.next_cursor is not None:
             result["nextCursor"] = self.next_cursor
         return result
+
+
+@dataclass(frozen=True, slots=True)
+class SearchHit:
+    id: str
+    score: float
+
+    @classmethod
+    def from_dict(cls, raw: dict[str, Any]) -> SearchHit:
+        return cls(id=str(raw.get("id", "")), score=float(raw.get("score", 0.0)))
+
+    def to_dict(self) -> dict[str, Any]:
+        return {"id": self.id, "score": self.score}
+
+
+@dataclass(frozen=True, slots=True)
+class SearchHits:
+    items: list[SearchHit]
+    total: int
+    limit: int
+    offset: int
+
+    @classmethod
+    def from_dict(cls, raw: dict[str, Any]) -> SearchHits:
+        raw_items = raw.get("items")
+        return cls(
+            items=[SearchHit.from_dict(item) for item in raw_items if isinstance(item, dict)] if isinstance(raw_items, list) else [],
+            total=int(raw.get("total", 0)),
+            limit=int(raw.get("limit", 0)),
+            offset=int(raw.get("offset", 0)),
+        )
+
+    def to_dict(self) -> dict[str, Any]:
+        return {"items": [item.to_dict() for item in self.items], "total": self.total, "limit": self.limit, "offset": self.offset}
 
 
 @dataclass(frozen=True, slots=True)
@@ -217,22 +253,45 @@ class TransactionResultItem:
     collection: str
     id: str
     document: StoredDocument | None = None
+    updated_at: str | None = None
+    missing: bool = False
 
     @classmethod
     def from_dict(cls, raw: dict[str, Any]) -> TransactionResultItem:
-        raw_doc = raw.get("document")
-        return cls(
-            op=str(raw.get("op", "")),
-            collection=str(raw.get("collection", "")),
-            id=str(raw.get("id", "")),
-            document=StoredDocument.from_dict(raw_doc) if isinstance(raw_doc, dict) else None,
-        )
+        return _read_transaction_result(cls, raw)
 
     def to_dict(self) -> dict[str, Any]:
         out: dict[str, Any] = {"op": self.op, "collection": self.collection, "id": self.id}
         if self.document is not None:
             out["document"] = self.document.to_dict()
+        if self.updated_at is not None:
+            out["updatedAt"] = self.updated_at
+        if self.missing:
+            out["missing"] = True
         return out
+
+
+_result_slots: Any = TransactionResultItem
+_set_result_op = _result_slots.op.__set__
+_set_result_collection = _result_slots.collection.__set__
+_set_result_id = _result_slots.id.__set__
+_set_result_document = _result_slots.document.__set__
+_set_result_updated_at = _result_slots.updated_at.__set__
+_set_result_missing = _result_slots.missing.__set__
+
+
+def _read_transaction_result(cls: type[TransactionResultItem], raw: dict[str, Any]) -> TransactionResultItem:
+    get = raw.get
+    document = get("document")
+    updated_at = get("updatedAt")
+    result = object.__new__(cls)
+    _set_result_op(result, str(get("op", "")))
+    _set_result_collection(result, str(get("collection", "")))
+    _set_result_id(result, str(get("id", "")))
+    _set_result_document(result, _read_document(StoredDocument, document) if isinstance(document, dict) else None)
+    _set_result_updated_at(result, updated_at if isinstance(updated_at, str) else None)
+    _set_result_missing(result, get("missing") is True)
+    return result
 
 
 @dataclass(frozen=True, slots=True)
@@ -242,7 +301,7 @@ class TransactionResponse:
     @classmethod
     def from_dict(cls, raw: dict[str, Any]) -> TransactionResponse:
         raw_results = raw.get("results")
-        items = [TransactionResultItem.from_dict(item) for item in raw_results if isinstance(item, dict)] if isinstance(raw_results, list) else []
+        items = [_read_transaction_result(TransactionResultItem, item) for item in raw_results if isinstance(item, dict)] if isinstance(raw_results, list) else []
         return cls(results=items)
 
     def to_dict(self) -> dict[str, Any]:

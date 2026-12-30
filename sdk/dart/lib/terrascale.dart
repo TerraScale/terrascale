@@ -16,6 +16,7 @@ export 'src/collection.dart' show CollectionHandle, maxGetManyIds, mergeUnsetPat
 export 'src/database.dart' show DatabaseClient;
 export 'src/errors.dart'
     show
+        ErrorOperation,
         TerraScaleError,
         TerraScaleErrorCategory,
         TerraScaleErrorKind,
@@ -115,6 +116,16 @@ export 'src/queue_consume.dart'
         QueueHandler,
         QueueRetryDecision;
 export 'src/read_token.dart' show readTokenHeader;
+export 'src/search.dart'
+    show
+        SearchHit,
+        SearchHits,
+        SearchLanguage,
+        SearchMatch,
+        SearchOptions,
+        SearchVector,
+        maxSearchIdsLimit,
+        maxSearchLimit;
 export 'src/token.dart' show TokenProvider, TokenRequest;
 export 'src/transport.dart' show bookmarkHeader, defaultMaxAttempts, defaultRequestTimeout, maxRetryAfterSeconds;
 export 'src/vector_search.dart' show VectorSearchHit, VectorSearchOptions, VectorSearchResponse, maxVectorSearchLimit;
