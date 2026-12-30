@@ -111,6 +111,10 @@ internal static class QueueEndpointSupport
         {
             context.Response.Headers.RetryAfter = "2";
         }
+        else if (context is not null && string.Equals(failure.Code, QueueAuthority.MovingCode, StringComparison.Ordinal))
+        {
+            context.Response.Headers.RetryAfter = "1";
+        }
         return RequestAuth.ErrorResult(failure.Status, failure.Code, failure.Message);
     }
 

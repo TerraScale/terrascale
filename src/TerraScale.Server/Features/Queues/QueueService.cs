@@ -465,7 +465,7 @@ public sealed partial class QueueService : IDisposable
                 var generation = signal.Generation;
                 var deletedGeneration = signal.DeletedGeneration;
                 var outcome = await ReceiveGroupedAsync(databaseKey, receive, cancellationToken).ConfigureAwait(false);
-                if (waited is not null && outcome is QueueFailure { Code: "queue_owner_unavailable" }) { return waited; }
+                if (waited is not null && outcome is QueueFailure { Code: "queue_owner_unavailable" or QueueAuthority.MovingCode }) { return waited; }
                 if (outcome is not QueueReceived { Messages.Count: 0 } empty || _stopped || signal.DeletedGeneration != deletedGeneration)
                 {
                     return outcome;

@@ -23,7 +23,7 @@ export async function queueFollowPhase(_ctx: Context, step: Step): Promise<void>
   const brokers: ChildProcess[] = [];
   try {
     const cluster = await start(root, nodes, brokers);
-    await step("queues move to the region that uses them, while every message arrives once and no call fails", () => followUse(cluster));
+    await step("queues move to the region that uses them, while every message arrives once and no call fails for a client that comes again when asked", () => followUse(cluster));
     await step("queues that two regions use stay where they are", () => stayWhenShared(cluster));
     await step("at a planned stop the queues go to a server of the same region", () => stopNearby(cluster));
   } finally {
@@ -96,9 +96,15 @@ const call = (cluster: Cluster, site: Site, database: string, action: string, js
 
 async function followUse(cluster: Cluster): Promise<void> {
   const failed: string[] = [];
+  let again = 0;
   const seen = new Map<number, number>();
   const checked = async (site: Site, action: string, json: object): Promise<HttpResponse> => {
-    const answer = await call(cluster, site, "work", action, json);
+    let answer = await call(cluster, site, "work", action, json);
+    for (let i = 0; i < 5 && answer.status === 503 && obj(answer.body, "refusal")["code"] === "queue_moving"; i++) {
+      again++;
+      await delay(Number(answer.headers.get("retry-after")) * 1_000);
+      answer = await call(cluster, site, "work", action, json);
+    }
     if (answer.status !== 200) failed.push(`${action} ${answer.status} ${answer.text.slice(0, 120)}`);
     return answer;
   };
@@ -113,7 +119,7 @@ async function followUse(cluster: Cluster): Promise<void> {
       const started = Date.now();
       await checked(cluster.fra, "send", { body: { n } });
       slowest.send = Math.max(slowest.send, Date.now() - started);
-      await delay(25);
+      await delay(10);
     }
   };
   const work = async (): Promise<void> => {
@@ -128,7 +134,7 @@ async function followUse(cluster: Cluster): Promise<void> {
       }
     }
   };
-  const workers = [send(), work(), work()];
+  const workers = [...Array.from({ length: 20 }, () => send()), ...Array.from({ length: 4 }, () => work())];
   const began = Date.now();
   try {
     await waitFor("the queue moves to fra", 45_000, async () => { equal(await servedBy(cluster, "work"), "fra-1", "the server of the queue"); });
@@ -138,7 +144,7 @@ async function followUse(cluster: Cluster): Promise<void> {
     running = false;
   }
   await Promise.race([Promise.all(workers), delay(30_000)]);
-  console.log(`      ${sent} messages, the slowest send took ${slowest.send} ms`);
+  console.log(`      ${sent} messages, the slowest send took ${slowest.send} ms, ${again} calls were asked to come again`);
   equal(failed, [], "no call failed");
   equal([seen.size, [...seen.values()].filter((times) => times !== 1).length], [sent, 0], "every message arrived once");
 

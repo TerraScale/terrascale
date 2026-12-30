@@ -7,6 +7,7 @@ namespace TerraScale.Server.Features.Queues;
 public sealed partial class QueueAuthority
 {
     internal const string MovingCode = "queue_moving";
+    internal const string MovingDetail = "The queues of this database are moving to another server. Nothing was stored or delivered; send the request again.";
     private const string FirstHop = "1";
     private const string SecondHop = "2";
     private const int MaxHeldCalls = 2_000;
@@ -52,7 +53,7 @@ public sealed partial class QueueAuthority
     {
         if (IsSingleServerDatabase(database)) { return UnavailableWithRetry(context, database); }
         context.Response.Headers.RetryAfter = waited ? "1" : "2";
-        return RequestAuth.ErrorResult(StatusCodes.Status503ServiceUnavailable, MovingCode, "The queues of this database are moving to another server. Nothing was stored or delivered; send the request again.");
+        return RequestAuth.ErrorResult(StatusCodes.Status503ServiceUnavailable, MovingCode, MovingDetail);
     }
 
     private bool IsHandoverUnderWay(string dbKey) =>
