@@ -140,6 +140,7 @@ public sealed partial class StrongAuthority
 
     private async ValueTask<StrongRoute> ForwardAsync(HttpContext context, StrongDatabase state, PeerDescriptor peer, CancellationToken cancellationToken)
     {
+        var asked = state.Entry is { } entry && string.Equals(entry.Owner, peer.Node, StringComparison.Ordinal) ? entry : null;
         using var readBudget = _proxy.StartReadBudget(context.Request);
         context.Request.Headers[HopHeader] = "1";
         RegionProxyOutcome outcome;
@@ -154,23 +155,23 @@ public sealed partial class StrongAuthority
 
         return outcome switch
         {
-            RegionProxied proxied => Forwarded(state, proxied.StatusCode),
-            RegionProxyTransportFailed failed => AfterTransportFailure(context, state, failed.Connected),
+            RegionProxied proxied => Forwarded(state, asked, proxied.StatusCode),
+            RegionProxyTransportFailed failed => AfterTransportFailure(context, state, asked, failed.Connected),
             RegionProxyTimedOut => new StrongNotServed(Unavailable(context)),
         };
     }
 
-    private static StrongRoute Forwarded(StrongDatabase state, int statusCode)
+    private static StrongRoute Forwarded(StrongDatabase state, StrongOwner? asked, int statusCode)
     {
         if (statusCode == StatusCodes.Status503ServiceUnavailable && !state.Serving)
         {
-            state.Entry = null;
+            state.Forget(asked);
         }
 
         return new StrongForwarded();
     }
 
-    private static StrongRoute AfterTransportFailure(HttpContext context, StrongDatabase state, bool connected)
+    private static StrongRoute AfterTransportFailure(HttpContext context, StrongDatabase state, StrongOwner? asked, bool connected)
     {
         if (context.Response.HasStarted)
         {
@@ -185,7 +186,7 @@ public sealed partial class StrongAuthority
 
         if (!state.Serving)
         {
-            state.Entry = null;
+            state.Forget(asked);
         }
 
         return new StrongNotServed(RequestAuth.ErrorResult(StatusCodes.Status503ServiceUnavailable, UndecidedCode, TerraScale.Engine.DocumentEngine.StrongUndecidedDetail));
