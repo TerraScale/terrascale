@@ -320,12 +320,13 @@ async function runQueueCatchUp(root: string, ports: readonly number[], nodes: Cl
   await step("queue catch-up: an acknowledgement that arrives before its message, from another server, finishes the message", async () => {
     const [near] = databases;
     const databaseKey = path.basename(findDatabaseFile(node(0).spec.dataDir, `_${near}.db`), ".db");
+    const now = Date.now();
     const change = (originNode: string, version: number, at: number, body: Record<string, unknown>): string =>
       JSON.stringify({
         seq: 1,
         opId: `early-${at}-${randomBytes(8).toString("hex")}`,
         originNode,
-        hlc: `#${(BigInt(Date.now()) << 16n) + BigInt(at)}#`,
+        hlc: `#${(BigInt(now) << 16n) + BigInt(at)}#`,
         kind: "queue_change",
         collection: "ts_queues",
         payload: JSON.stringify({ settings: { name: "early", version, attempts: 5, visibility: 30, enqueued: 0, acknowledged: 0 }, timestamp: Date.now(), changes: [{ due: 0, ...body }] }),
