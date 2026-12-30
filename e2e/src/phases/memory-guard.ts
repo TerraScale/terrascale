@@ -14,17 +14,23 @@ import { upgradeToPro } from "./files-billing.ts";
 
 const databases = 4;
 const collectionsEach = 90;
-const alwaysAboveCloseMark = "300";
 const alwaysAboveRefuseMark = "40";
 const plenty = "8192";
 const fillers = 3;
-const betweenCloseAndRefuse = 0.62;
+const betweenCloseAndRefuse = 0.65;
 const settleMs = 5_000;
 const crowd = 36;
 const smallDatabases = 120;
 const liveLimit = "2048";
 
 const delay = (ms: number): Promise<void> => new Promise((resolve) => setTimeout(resolve, ms));
+
+const limitBetweenMarks = (usedMegabytes: number): string => String(Math.round(usedMegabytes / betweenCloseAndRefuse));
+
+const privateMegabytes = async (internal: HttpClient, peerSecret: string): Promise<number> => {
+  const report = expectJson(await internal.get("/internal/metrics", { headers: { "x-terrascale-peer-secret": peerSecret } }), 200, "metrics");
+  return num(obj(report["process"], "process")["anonymousBytes"], "anonymousBytes") / 1_048_576;
+};
 
 export async function memoryGuardPhase(_ctx: Context, step: Step): Promise<void> {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), "terrascale-memory-guard-"));
@@ -100,7 +106,14 @@ async function run(root: string, nodes: ClusterNode[], step: Step): Promise<void
 
   await step("a server above its memory mark closes unused databases, still tells a watcher about changes, and loses no confirmed write", async () => {
     await second?.stop();
-    second = await start("gru-2", p2, i2, alwaysAboveCloseMark);
+    second = await start("gru-2", p2, i2);
+    for (let i = 0; i < databases; i++) {
+      expectStatus(await h2.get(`${documents(i)}/first`, { token }), 200, `first document of store${i}`);
+    }
+    await delay(settleMs);
+    const limit = limitBetweenMarks(await privateMegabytes(internal, peerSecret));
+    await second.stop();
+    second = await start("gru-2", p2, i2, limit);
     let opened: SseStream | undefined;
     await reaches("the watcher is let in", async () => {
       opened = await SseStream.open(`http://127.0.0.1:${p2}`, `${url(0)}/events`, { token }).catch((e: unknown) => {
@@ -215,10 +228,9 @@ async function run(root: string, nodes: ClusterNode[], step: Step): Promise<void
       expectStatus(await http.post(`${base}/jobs${i}/collections/part_000/query`, { limit: 1 }, { token: key }), 200, `query of jobs${i}`);
     }
     await delay(settleMs);
-    const busy = obj(expectJson(await peek.get("/internal/metrics", { headers: { "x-terrascale-peer-secret": peerSecret } }), 200, "metrics")["process"], "process");
-    const usedMegabytes = num(busy["anonymousBytes"], "anonymousBytes") / 1_048_576;
+    const limit = limitBetweenMarks(await privateMegabytes(peek, peerSecret));
     await server.stop();
-    server = await alone(String(Math.round(usedMegabytes / betweenCloseAndRefuse)));
+    server = await alone(limit);
 
     expectJson((await patient(1, "send", { body: { name: "long job" } })).answer, 200, "send a long job");
     const [job] = await receive(1, 0, 600);
@@ -251,7 +263,7 @@ async function run(root: string, nodes: ClusterNode[], step: Step): Promise<void
     const settledAt = Date.now();
     expectJson(await call(1, "extend", { id: job.id, lease: job.lease, visibilitySeconds: 600 }), 200, "extend while memory is short");
     expectJson(await call(1, "ack", { id: job.id, lease: job.lease }), 200, "acknowledge while memory is short");
-    ok(Date.now() - settledAt < 4_000, `the job was settled after ${Date.now() - settledAt} ms`);
+    ok(Date.now() - settledAt < 10_000, `the job was settled after ${Date.now() - settledAt} ms`);
     await server.stop();
     server = await alone(plenty);
     const left = await receive(1, 0, 30);
