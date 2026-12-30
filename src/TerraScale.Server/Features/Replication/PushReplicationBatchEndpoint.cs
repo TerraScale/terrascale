@@ -174,7 +174,7 @@ public sealed class PushReplicationBatchEndpoint(
 
         return ReplicationPayloadResult.Create(
             HttpContext,
-            new ReplicationPushBatchResponse(config.NodeId, results),
+            new ReplicationPushBatchResponse(config.NodeId, results) { FilesKept = await coordinator.KeepPushedFilesAsync(request.SourceNode, request.Files, cancellationToken) },
             ReplicationWireKind.Control,
             metrics);
     }

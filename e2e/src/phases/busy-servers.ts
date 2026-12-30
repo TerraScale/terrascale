@@ -150,4 +150,33 @@ async function runBusyServers(root: string, nodes: ClusterNode[], links: SlowLin
     peersOf(2, true);
     equal((await at(1).get(`${project}/databases/main/collections/notes/documents/slow`, { token })).status, 200, "the write on gru-2");
   });
+
+  await step("a server that stops during uploads leaves every confirmed file on the others", async () => {
+    for (let round = 0; round < 2; round++) {
+      const stored: string[] = [];
+      let open = true;
+      const uploads = Array.from({ length: 4 }, async (_, worker) => {
+        for (let i = 0; open; i++) {
+          const key = `stop-${round}-${worker}-${i}.txt`;
+          const answer = await at(1).send("PUT", `${project}/buckets/files/objects/${key}`, { token, body: key }).catch(() => undefined);
+          if (answer === undefined) return;
+          if (answer.status === 200) stored.push(key);
+        }
+      });
+      await delay(1_500);
+      process.kill(node(1).pid ?? 0, "SIGTERM");
+      equal((await node(1).waitExit(30_000))?.code, 0, "gru-2 stops by itself");
+      open = false;
+      await Promise.all(uploads);
+      ok(stored.length > 20, `${stored.length} uploads before the stop`);
+      for (const index of [0, 2]) {
+        const missing = stored.filter((key) => !holdsFile(index, key));
+        equal(missing.length, 0, `of ${stored.length} files that gru-2 confirmed, so many are not on ${node(index).spec.name} while gru-2 is off`);
+      }
+      node(1).start();
+      await node(1).waitReady(startLimitMs);
+      const [key = ""] = stored;
+      equal((await at(1).get(`${project}/buckets/files/objects/${key}`, { token })).text, key, "a file on gru-2 after its next start");
+    }
+  });
 }

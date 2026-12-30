@@ -82,7 +82,7 @@ public sealed partial class FileCatalogStore
 
     public ValueTask<CatalogRemoteApplyOutcome> ApplyRemoteOpsAsync(
         IReadOnlyList<FileOpLogRecord> ops,
-        FilePeerCursorAdvance advance,
+        FilePeerCursorAdvance? advance,
         CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(ops);
@@ -101,7 +101,11 @@ public sealed partial class FileCatalogStore
                         return verdict;
                     }
 
-                    await WritePeerCursorLockedAsync(conn, tx, advance, nowMs, ct);
+                    if (advance is { } moved)
+                    {
+                        await WritePeerCursorLockedAsync(conn, tx, moved, nowMs, ct);
+                    }
+
                     await tx.CommitAsync(ct);
                     DeletePendingCacheFiles(TakePendingCacheFileDeletes());
                     if (ops.Count > 0)
@@ -109,9 +113,9 @@ public sealed partial class FileCatalogStore
                         ClearCatalogCachesLocked();
                     }
 
-                    if (advance.CaughtUpHlc is not null)
+                    if (advance is { CaughtUpHlc: not null } caughtUp)
                     {
-                        NotePeerSynced(advance.PeerNode);
+                        NotePeerSynced(caughtUp.PeerNode);
                     }
 
                     NotifyRemoteApplied();

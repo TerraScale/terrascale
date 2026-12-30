@@ -127,7 +127,10 @@ public sealed record ReplicationPushBatchItem(
 
 public sealed record ReplicationPushBatchRequest(
     string SourceNode,
-    IReadOnlyList<ReplicationPushBatchItem> Batches);
+    IReadOnlyList<ReplicationPushBatchItem> Batches)
+{
+    public IReadOnlyList<FileOpLogRecord>? Files { get; init; }
+}
 
 public sealed record ReplicationPushBatchItemResult(
     string DatabaseKey,
@@ -138,7 +141,10 @@ public sealed record ReplicationPushBatchItemResult(
 
 public sealed record ReplicationPushBatchResponse(
     string Node,
-    IReadOnlyList<ReplicationPushBatchItemResult> Results);
+    IReadOnlyList<ReplicationPushBatchItemResult> Results)
+{
+    public int FilesKept { get; init; }
+}
 
 public sealed record ReplicationPullBatchItem(
     string DatabaseKey,
