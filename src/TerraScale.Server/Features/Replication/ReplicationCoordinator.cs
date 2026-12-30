@@ -717,7 +717,7 @@ public sealed partial class ReplicationCoordinator : IDisposable, IClusterCopies
     private ReplicationStatusResponse Observed(PeerDescriptor peer, PeerStatusRead read)
     {
         _latency.RecordPeerStatus(peer.Node, read.PeerClockMs, read.AnsweredAtMs, read.RoundTripMs);
-        NotePeerRetiring(peer.Node, read.Status.Retiring);
+        NotePeerRetiring(peer.Node, read.Status.Retiring, read.Status.HandedOver);
         Volatile.Read(ref _peerQueueLeaseVersion)?.Invoke(peer.Node, read.Status.Capabilities?.QueueLeaseVersion ?? 0);
         return read.Status;
     }

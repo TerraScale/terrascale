@@ -71,6 +71,7 @@ public sealed partial class ReplicationCoordinator
             PlatformLayout = PlatformReplication.LocalLayout,
             Files = Retirement.Sealed ? null : await ReadFileHeadAsync(cancellationToken),
             Retiring = Retirement.Sealed,
+            HandedOver = Retirement.Sealed && Volatile.Read(ref _handedOver),
         };
     }
 

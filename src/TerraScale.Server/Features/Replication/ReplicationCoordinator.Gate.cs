@@ -402,6 +402,12 @@ public sealed partial class ReplicationCoordinator
                 continue;
             }
 
+            if (await HasEverythingOfRetiredAsync(behind[i], databaseKey, cancellationToken))
+            {
+                _index.RemoveBehind(databaseKey, behind[i]);
+                continue;
+            }
+
             caughtUp &= holder is not null
                 && _discovery.IsReachable(holder.Node)
                 && await CatchUpFromPeerAsync(holder, databaseKey, cancellationToken);

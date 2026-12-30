@@ -135,9 +135,18 @@ public sealed partial class ReplicationCoordinator
             return new BackupCopyUnsettled(databaseKey, $"fetching it from its peers failed: {ex.GetType().Name}");
         }
 
-        return HasReadyBackupCopy(databaseKey)
-            ? new BackupCopyReady(databaseKey)
-            : new BackupCopyUnsettled(databaseKey, HasBackupSource(databaseKey) ? NotCaughtUp : reason);
+        if (HasReadyBackupCopy(databaseKey))
+        {
+            return new BackupCopyReady(databaseKey);
+        }
+
+        if (HasBackupSource(databaseKey) && BehindDepartedOnly(databaseKey) is { Length: > 0 } departed)
+        {
+            LogBackupMayLack(_logger, databaseKey, string.Join(", ", departed));
+            return new BackupCopyReady(databaseKey);
+        }
+
+        return new BackupCopyUnsettled(databaseKey, HasBackupSource(databaseKey) ? NotCaughtUp : reason);
     }
 
     private async Task FetchAndCompareAsync(string databaseKey)
@@ -151,6 +160,9 @@ public sealed partial class ReplicationCoordinator
 
     private bool HasBackupSource(string databaseKey) =>
         !_unfinished.Contains(databaseKey) && (_engine.DatabaseExists(databaseKey) || _index.Peek(databaseKey).Cold);
+
+    [LoggerMessage(EventId = 7158, Level = LogLevel.Warning, Message = "Scheduled backup of {DatabaseKey} is made from what this server has; changes that only {Nodes} had, which left the cluster, may be missing in it")]
+    private static partial void LogBackupMayLack(ILogger logger, string databaseKey, string nodes);
 
     [LoggerMessage(EventId = 7111, Level = LogLevel.Warning, Message = "Scheduled backup of {DatabaseKey} not made yet: {Reason}")]
     private static partial void LogBackupSkipped(ILogger logger, string databaseKey, string reason);

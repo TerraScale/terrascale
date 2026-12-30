@@ -39,7 +39,7 @@ public sealed partial class ReplicationCoordinator
     private const int MaxPagesPerTick = 64;
 
     private readonly ConcurrentDictionary<string, PeerWalk> _walks = new(StringComparer.Ordinal);
-    private readonly ConcurrentDictionary<(string DatabaseKey, string Node), (long LastSeq, long RestoreEpoch)> _knownRemoteProgress = new();
+    private readonly ConcurrentDictionary<(string DatabaseKey, string Node), RemoteProgress> _knownRemoteProgress = new();
     private readonly Lock _settleLock = new();
     private readonly HashSet<(string Node, string Store)> _platformSettled = [];
     private readonly HashSet<string> _platformPulled = new(StringComparer.Ordinal);
@@ -429,10 +429,10 @@ public sealed partial class ReplicationCoordinator
             static (_, next) => next,
             static (_, current, next) => next.RestoreEpoch > current.RestoreEpoch
                 ? next
-                : next.RestoreEpoch == current.RestoreEpoch && next.LastSeq > current.LastSeq
+                : next.RestoreEpoch == current.RestoreEpoch && (next.LastSeq > current.LastSeq || (next.LastSeq == current.LastSeq && next.Origins is not null))
                     ? next
                     : current,
-            (theirs.LastSeq, theirs.RestoreEpoch));
+            new RemoteProgress(theirs.LastSeq, theirs.RestoreEpoch, theirs.Origins));
 
         var mine = _index.Get(theirs.DatabaseKey);
         if (theirs.RestoreEpoch > (mine?.RestoreEpoch ?? 0))

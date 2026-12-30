@@ -45,6 +45,8 @@ public sealed record ReplicationStatusResponse(
     public ReplicationFileHead? Files { get; init; }
 
     public bool Retiring { get; init; }
+
+    public bool HandedOver { get; init; }
 }
 
 public sealed record ReplicationFileHead(string CatalogId, long HeadSeq, long HeadHlc);

@@ -25,7 +25,8 @@ public static class ReplicationStatusSync
             status.Capabilities,
             status.PlatformLayout,
             status.Files,
-            status.Retiring);
+            status.Retiring,
+            status.HandedOver);
         var hash = SHA256.HashData(JsonSerializer.SerializeToUtf8Bytes(view, ServerJson.Options));
         return $"\"{Convert.ToHexStringLower(hash.AsSpan(0, 16))}\"";
     }
@@ -42,7 +43,8 @@ public static class ReplicationStatusSync
         ReplicationWireCapabilities? Capabilities,
         string? PlatformLayout,
         ReplicationFileHead? Files,
-        bool Retiring);
+        bool Retiring,
+        bool HandedOver);
 }
 
 public sealed class GetReplicationStatusEndpoint(

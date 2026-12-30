@@ -21,10 +21,11 @@ public sealed partial class ReplicationCoordinator
     private readonly ConcurrentDictionary<string, string> _handoffCopies = new(StringComparer.Ordinal);
     private readonly ConcurrentDictionary<(string DatabaseKey, string Node), long> _handoffNudgedAt = new();
     private readonly ConcurrentDictionary<string, FilePullAck> _filePullAcks = new(StringComparer.Ordinal);
-    private readonly ConcurrentDictionary<string, byte> _retiringPeers = new(StringComparer.Ordinal);
+    private readonly ConcurrentDictionary<string, bool> _retiringPeers = new(StringComparer.Ordinal);
     private readonly ConcurrentDictionary<string, byte> _pendingForgottenPeers = new(StringComparer.Ordinal);
     private readonly ConcurrentDictionary<string, long> _heldWhenSealed = new(StringComparer.Ordinal);
     private int _unacknowledgedDatabases;
+    private bool _handedOver;
 
     private readonly record struct FilePullAck(long Seq, DateTimeOffset At);
 
@@ -59,6 +60,7 @@ public sealed partial class ReplicationCoordinator
             _handoffNudgedAt.Clear();
             _heldWhenSealed.Clear();
             Volatile.Write(ref _unacknowledgedDatabases, 0);
+            Volatile.Write(ref _handedOver, false);
             NoteActivity();
         }
 
@@ -85,11 +87,11 @@ public sealed partial class ReplicationCoordinator
         return evaluation.Report;
     }
 
-    private void NotePeerRetiring(string peerNode, bool retiring)
+    private void NotePeerRetiring(string peerNode, bool retiring, bool handedOver)
     {
         if (retiring)
         {
-            _retiringPeers.TryAdd(peerNode, 0);
+            _retiringPeers[peerNode] = handedOver;
         }
         else
         {
@@ -374,6 +376,13 @@ public sealed partial class ReplicationCoordinator
 
         Volatile.Write(ref _unacknowledgedDatabases, pending.Count);
         var complete = sealedAtMs is not null && _index.Ready && pending.Count == 0 && sole.Count == 0 && coldSole.Count == 0;
+        if (complete && !Volatile.Read(ref _handedOver))
+        {
+            Volatile.Write(ref _handedOver, true);
+            OweAllPeers();
+            NoteActivity();
+        }
+
         var report = new HandoffReport(
             sealedAtMs is not null,
             sealedAtMs,
