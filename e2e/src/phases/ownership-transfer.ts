@@ -143,6 +143,7 @@ async function runTransfer(root: string, nodes: ClusterNode[], step: Step): Prom
   let accompliceInvite = "";
   let projectId = "";
   let senderKey = "";
+  const inheritedKeys = new Map<string, { readonly id: string; readonly secret: string }>();
 
   await step("projects are created and renamed through gru-1 from either node", async () => {
     sender = await register(h1, "sender");
@@ -162,6 +163,10 @@ async function runTransfer(root: string, nodes: ClusterNode[], step: Step): Prom
     expectJson(await h2.post(`/projects/${projectId}/databases/main/collections`, { name: "orders", mode: "Schemaless" }, { token: sender.token }), 201, "collection");
     const key = expectJson(await h2.post(`/projects/${projectId}/keys`, { name: "worker", scopes: ["db:read", "db:write"] }, { token: sender.token }), 201, "sender key");
     senderKey = str(key["secret"], "key.secret");
+    for (const name of ["kept-after-all", "ends-later", "ends-now-after-all"]) {
+      const made = expectJson(await h2.post(`/projects/${projectId}/keys`, { name, scopes: ["db:read"] }, { token: sender.token }), 201, `key ${name}`);
+      inheritedKeys.set(name, { id: str(obj(made["key"], "key")["id"], "key.id"), secret: str(made["secret"], "key.secret") });
+    }
     expectJson(await h2.post(`/projects/${projectId}/members/invite`, { email: `invitee-${randomBytes(3).toString("hex")}@example.com`, role: "member" }, { token: sender.token }), 201, "pending invite");
     const helper = expectJson(await h1.post(`/projects/${projectId}/members/invite`, { email: (accomplice ?? fail("accomplice")).email, role: "admin" }, { token: sender.token }), 201, "admin invite to a second account");
     accompliceInvite = str(helper["token"], "invite.token");
@@ -313,6 +318,32 @@ async function runTransfer(root: string, nodes: ClusterNode[], step: Step): Prom
     });
     const senderUsage = expectJson(await h1.get("/billing/usage", { token: from.token }), 200, "sender usage");
     ok(num(senderUsage["monthlyRequests"], "monthlyRequests") >= 30, "sender keeps the earlier requests");
+  });
+
+  await step("the newest decision about an inherited key counts: a key that is kept after all stays, and one that ends by its schedule is in the audit log", async () => {
+    const to = receiver ?? fail("receiver");
+    const fra = new HttpClient(n2.url);
+    const keyOf = (name: string) => inheritedKeys.get(name) ?? fail(name);
+    const decide = async (name: string, decision: string, revokeAt?: string): Promise<void> => {
+      const body = { kind: "api_key", id: keyOf(name).id, decision, ...(revokeAt === undefined ? {} : { revokeAt }) };
+      expectJson(await fra.post(`/ownership-transfers/${transferId}/inherited-access`, body, { token: to.token }), 200, `${decision} ${name}`);
+    };
+    const answers = async (http: HttpClient, name: string): Promise<number> =>
+      (await http.post(`/projects/${projectId}/databases/main/collections/orders/query`, { limit: 1 }, { token: keyOf(name).secret })).status;
+    const soon = new Date(Date.now() + 3_000).toISOString();
+    for (const name of inheritedKeys.keys()) await decide(name, "revoke_later", soon);
+    await decide("kept-after-all", "keep");
+    await decide("ends-now-after-all", "revoke");
+    equal(await answers(fra, "ends-now-after-all"), 401, "revoke now ends the key at once");
+    for (const http of [h1, fra]) await eventually("the scheduled key ends", 50_000, async () => equal(await answers(http, "ends-later"), 401, "ends-later"));
+    for (const http of [h1, fra]) equal(await answers(http, "kept-after-all"), 200, "a key that is kept after all still works after its old schedule was due");
+    const reasons = await eventually("both endings are in the audit log", 10_000, async () => {
+      const listed = arr(expectJson(await h1.get(`/projects/${projectId}/audit?action=api_key.revoked`, { token: to.token }), 200, "audit")["items"], "audit items").map((item) => obj(item, "entry"));
+      equal(listed.length, 2, "one entry for each key that ended");
+      return new Map(listed.map((entry) => [str(entry["targetId"], "targetId"), str(obj(entry["metadata"], "metadata")["reason"], "reason")]));
+    });
+    equal(reasons.get(keyOf("ends-later").id), "inherited_access_schedule", "reason of the scheduled ending");
+    equal(reasons.get(keyOf("ends-now-after-all").id), "inherited_access_review", "reason of the ending at once");
   });
 
   await step("mail links cancel without signing in and block further offers", async () => {

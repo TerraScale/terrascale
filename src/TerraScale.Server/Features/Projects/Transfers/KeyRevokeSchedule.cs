@@ -8,6 +8,8 @@ public sealed class KeyRevokeSchedule(DocumentEngine engine) : IServerInitialize
 {
     public const string Collection = "scheduled_key_revokes";
 
+    public static string IdOf(string keyId) => "skr_" + keyId;
+
     async ValueTask<StartupOutcome> IServerInitializer.InitializeServerAsync(CancellationToken cancellationToken)
     {
         var outcome = await engine.CreateCollectionAsync(
