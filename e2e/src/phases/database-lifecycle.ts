@@ -493,6 +493,59 @@ async function runDatabaseLifecycle(root: string, nodes: ClusterNode[], step: St
     await eventually("files of back", 20_000, () => filesOf(node(0), key).join(", ") || undefined);
   });
 
+  await step("entries of a deleted database that arrive late do not keep a server from reading the database made again under its name", async () => {
+    const url = `${base}/late`;
+    const key = `p_${project}_late`;
+    const peers = [1, 2].map((index) => ({ name: node(index).spec.name, internal: new HttpClient(str(node(index).internalUrl, "internal url")) }));
+    const own = new HttpClient(str(node(0).internalUrl, "gru-1 internal"));
+    const headersOf = (name: string): Record<string, string> => ({ "x-terrascale-peer-secret": shared.TS_PEER_SECRET, "x-terrascale-peer-node": name });
+    expectJson(await at(0).post(base, { name: "late", regions: ["gru", "fra"] }, { token }), 201, "create late");
+    expectJson(await at(0).post(`${url}/collections`, { name: "before", mode: "Schemaless" }, { token }), 201, "first collection of late");
+    for (let i = 0; i < 9; i++) {
+      expectJson(await at(0).post(`${url}/collections/before/documents`, { id: `old${i}` }, { token }), 201, `old document ${i}`);
+    }
+    const lateLogs: { name: string; entries: string }[] = [];
+    for (const { name, internal } of peers) {
+      await eventually(`the old log on ${name}`, 20_000, async () => {
+        const log = await internal.get(`/internal/replication/pull?db=${key}&since=0&limit=1000`, { headers: headersOf("gru-1") });
+        const quoted = log.status === 200 ? JSON.parse(log.text.replace(/"(hlc|epochHlc)":(\d+)/g, '"$1":"#$2#"')) as Record<string, unknown> : {};
+        const entries = Array.isArray(quoted["entries"]) ? quoted["entries"] : [];
+        if (entries.length < 10) {
+          return `${entries.length} entries`;
+        }
+        lateLogs.push({ name, entries: JSON.stringify(entries).replace(/"#(\d+)#"/g, "$1") });
+        return undefined;
+      });
+    }
+    expectStatus(await at(0).delete(url, { token }), 200, "delete late");
+    await eventually("late made again on gru-2", 20_000, async () => {
+      const { status } = await at(1).post(base, { name: "late", regions: ["gru", "fra"] }, { token });
+      return status === 201 ? undefined : `status ${status}`;
+    }, () => delay(5));
+    await eventually("the empty new database on gru-1", 20_000, async () => {
+      const { status } = await at(0).get(`${url}/collections`, { token });
+      return status === 200 && filesOf(node(0), key).length > 0 ? undefined : `status ${status}`;
+    }, () => delay(20));
+    for (const { name, entries } of lateLogs) {
+      const body = `{"sourceNode":"${name}","databaseKey":"${key}","entries":${entries},"restoreEpoch":0}`;
+      equal(expectJson(await own.send("POST", "/internal/replication/push", { headers: headersOf(name), body, contentType: "application/json" }), 200, `late entries of ${name}`)["applied"], 0, "old entries applied");
+    }
+    await node(0).stop();
+    expectJson(await at(1).post(`${url}/collections`, { name: "after", mode: "Schemaless" }, { token }), 201, "create after");
+    for (let i = 0; i < 4; i++) {
+      expectJson(await at(1).post(`${url}/collections/after/documents`, { id: `new${i}` }, { token }), 201, `new document ${i}`);
+    }
+    node(0).start();
+    await node(0).waitReady(startLimitMs);
+    await eventually("the new documents on gru-1", 20_000, async () => {
+      const { status, text } = await at(0).get(`${url}/collections/after/documents`, { token });
+      const count = status === 200 ? arr(obj(JSON.parse(text), "page")["items"], "items").length : 0;
+      return count === 4 ? undefined : `status ${status}, ${count} of 4 documents`;
+    });
+    expectStatus(await at(0).get(`${url}/collections/before`, { token }), 404, "the old collection stays gone");
+    expectStatus(await at(0).delete(url, { token }), 200, "delete late again");
+  });
+
   await step("a server killed right after the answer finishes the delete when it starts again", async () => {
     const url = `${base}/crash`;
     expectJson(await at(0).post(base, { name: "crash", regions: ["gru", "fra"] }, { token }), 201, "create crash");

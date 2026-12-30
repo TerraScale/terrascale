@@ -259,6 +259,8 @@ public sealed record ApplyRemoteBatchResult(
     public string? StallReason { get; init; }
 
     public long CommittedPeerCursor { get; init; }
+
+    public bool OnlyDeleted { get; init; }
 }
 
 public sealed record ApplyRemoteBatchPartial(ApplyRemoteBatchResult Applied, StorageFailure Failure);
