@@ -31,11 +31,13 @@ public static partial class PlatformStorage
         DocumentEngine engine,
         ServerConfig config,
         TimeProvider timeProvider,
+        Func<CancellationToken, ValueTask> checkBeforeOpening,
         CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(engine);
         ArgumentNullException.ThrowIfNull(config);
         ArgumentNullException.ThrowIfNull(timeProvider);
+        ArgumentNullException.ThrowIfNull(checkBeforeOpening);
         var fenceRefusal = PlatformMigrationFence.Read(config.DataDirectory) switch
         {
             PlatformMigrationFenceRecord fence => PlatformMigrationFence.RefusalReason(fence),
@@ -47,6 +49,7 @@ public static partial class PlatformStorage
             return new PlatformLayoutRefused(fenceRefusal);
         }
 
+        await checkBeforeOpening(cancellationToken);
         var resolved = config.PlatformSplit
             ? await ResolveSplitAsync(engine, timeProvider, cancellationToken)
             : await ResolveLegacyAsync(engine, cancellationToken);
