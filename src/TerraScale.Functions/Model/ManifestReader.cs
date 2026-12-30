@@ -95,7 +95,10 @@ public static partial class ManifestReader
                 fields.Choice("onEpochChange", ChangeEpochMode.Resync, ("resync", ChangeEpochMode.Resync), ("block", ChangeEpochMode.Block)),
                 fields.Flag("includeOwnWrites"),
                 fields.Number("maxAttempts", 10, 1, 50)),
-            "queue" => new QueueTrigger(fields.Required("queue", static queue => queue.Length is > 0 and <= 128), fields.Number("concurrency", 1, 1, 16)),
+            "queue" => new QueueTrigger(
+                fields.Required("queue", static queue => queue.Length is > 0 and <= 128),
+                fields.Number("concurrency", 1, 1, 16),
+                fields.Number("batchSize", 1, 1, 25)),
             "job" => new JobTrigger(),
             _ => null,
         };

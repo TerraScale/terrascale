@@ -68,7 +68,7 @@ public sealed record ChangeTrigger(
     bool IncludeOwnWrites,
     int MaxAttempts);
 
-public sealed record QueueTrigger(string Queue, int Concurrency);
+public sealed record QueueTrigger(string Queue, int Concurrency, int BatchSize = 1);
 
 public sealed record JobTrigger;
 

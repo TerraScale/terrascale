@@ -93,6 +93,23 @@ public static class EventCodec
                 Raw(writer, "payload", queue.PayloadJson);
                 writer.WriteNumber("attempt", queue.Attempt);
                 writer.WriteString("enqueuedAt", queue.EnqueuedAt);
+                if (queue.Messages is { Count: > 0 } messages)
+                {
+                    writer.WriteStartArray("messages");
+                    foreach (var item in messages)
+                    {
+                        writer.WriteStartObject();
+                        writer.WriteString("messageId", item.MessageId);
+                        Raw(writer, "payload", item.PayloadJson);
+                        writer.WriteNumber("attempt", item.Attempt);
+                        writer.WriteString("enqueuedAt", item.EnqueuedAt);
+                        Optional(writer, "group", item.Group);
+                        writer.WriteEndObject();
+                    }
+
+                    writer.WriteEndArray();
+                }
+
                 break;
             case JobEvent job:
                 writer.WriteString("kind", "job");
@@ -141,7 +158,15 @@ public static class EventCodec
                 Text(element, "messageId"),
                 Raw(element, "payload") ?? "null"u8.ToArray(),
                 element.GetProperty("attempt").GetInt32(),
-                element.GetProperty("enqueuedAt").GetDateTimeOffset()),
+                element.GetProperty("enqueuedAt").GetDateTimeOffset(),
+                element.TryGetProperty("messages", out var items) && items.ValueKind == JsonValueKind.Array
+                    ? [.. items.EnumerateArray().Select(static item => new QueueBatchItem(
+                        Text(item, "messageId"),
+                        Raw(item, "payload") ?? "null"u8.ToArray(),
+                        item.GetProperty("attempt").GetInt32(),
+                        item.GetProperty("enqueuedAt").GetDateTimeOffset(),
+                        OptionalText(item, "group")))]
+                    : null),
             "job" => (FunctionEvent)new JobEvent(Text(element, "jobId"), Raw(element, "args") ?? "null"u8.ToArray()),
             "test" when depth == 0 => Read(element.GetProperty("inner"), 1) switch
             {

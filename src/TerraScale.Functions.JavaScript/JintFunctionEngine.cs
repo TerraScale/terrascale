@@ -1,7 +1,9 @@
+using System.Globalization;
 using System.Reflection;
 using System.Text;
 using Jint;
 using Jint.Native;
+using Jint.Native.Object;
 using TerraScale.Functions.Runtime;
 
 namespace TerraScale.Functions.JavaScript;
@@ -46,13 +48,13 @@ public sealed class JintFunctionEngine : IFunctionEngine
             return ValueTask.FromResult<FunctionRunOutcome>(new FunctionFailed(new EngineFault("the prepared function does not belong to the JavaScript engine"), FunctionUsage.None, []));
         }
 
-        if (Input(invocation.Event) is not { } input)
+        if (Input(invocation.Event) is not var (trigger, input))
         {
-            return ValueTask.FromResult<FunctionRunOutcome>(new FunctionUnavailable("trigger_unsupported", "this server runs only call handlers of JavaScript functions", TimeSpan.FromSeconds(30)));
+            return ValueTask.FromResult<FunctionRunOutcome>(new FunctionUnavailable("trigger_unsupported", "this server runs only call and queue handlers of JavaScript functions", TimeSpan.FromSeconds(30)));
         }
 
         using var run = new Invocation(function.Module, budget, host, cancellationToken);
-        return ValueTask.FromResult(run.Run(invocation, "call", input));
+        return ValueTask.FromResult(run.Run(invocation, trigger, input));
     }
 
     private static FunctionPrepareOutcome Prepare(FunctionArtifact artifact, FunctionBudget budget, CancellationToken cancellationToken)
@@ -99,16 +101,54 @@ public sealed class JintFunctionEngine : IFunctionEngine
         return Failed("module_unreadable", "the module could not be read");
     }
 
-    private static JsValueFactory? Input(FunctionEvent value) => value switch
+    private static (string Trigger, JsValueFactory Input)? Input(FunctionEvent value) => value switch
     {
-        CallEvent call => Json(call.ArgsJson),
+        CallEvent call => ("call", Json(call.ArgsJson)),
+        QueueEvent queue => ("queue", engine => BuildQueueInput(engine, queue)),
         TestEvent test => Input(test.Inner),
         HttpEvent => null,
         ScheduleEvent => null,
         ChangeEvent => null,
-        QueueEvent => null,
         JobEvent => null,
     };
+
+    private static JsObject BuildQueueInput(Engine engine, QueueEvent queue)
+    {
+        var root = new JsObject(engine);
+        root.Set("queue", queue.Queue);
+        root.Set("messageId", queue.MessageId);
+        root.Set("id", queue.MessageId);
+        var payload = queue.PayloadJson.IsEmpty ? JsValue.Null : Natives.FromJson(engine, queue.PayloadJson.Span);
+        root.Set("payload", payload);
+        root.Set("body", payload);
+        root.Set("attempt", queue.Attempt);
+        root.Set("enqueuedAt", queue.EnqueuedAt.ToUniversalTime().ToString("O", CultureInfo.InvariantCulture));
+        var items = queue.Messages is { Count: > 0 } batch
+            ? batch
+            : [new QueueBatchItem(queue.MessageId, queue.PayloadJson, queue.Attempt, queue.EnqueuedAt)];
+        var values = new JsValue[items.Count];
+        for (var i = 0; i < items.Count; i++)
+        {
+            var item = items[i];
+            var entry = new JsObject(engine);
+            entry.Set("id", item.MessageId);
+            entry.Set("messageId", item.MessageId);
+            var itemPayload = item.PayloadJson.IsEmpty ? JsValue.Null : Natives.FromJson(engine, item.PayloadJson.Span);
+            entry.Set("payload", itemPayload);
+            entry.Set("body", itemPayload);
+            entry.Set("attempt", item.Attempt);
+            entry.Set("enqueuedAt", item.EnqueuedAt.ToUniversalTime().ToString("O", CultureInfo.InvariantCulture));
+            if (item.Group is { } group)
+            {
+                entry.Set("group", group);
+            }
+
+            values[i] = entry;
+        }
+
+        root.Set("messages", engine.Intrinsics.Array.ConstructFast(values));
+        return root;
+    }
 
     private static JsValueFactory Json(ReadOnlyMemory<byte> json) => engine => json.IsEmpty ? JsValue.Undefined : Natives.FromJson(engine, json.Span);
 

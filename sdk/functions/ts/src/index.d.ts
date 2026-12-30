@@ -208,6 +208,7 @@ export interface ChangeOptions {
 export interface QueueOptions {
   queue: string;
   concurrency?: number;
+  batchSize?: number;
 }
 
 export interface Handler<T extends string, O, F> {

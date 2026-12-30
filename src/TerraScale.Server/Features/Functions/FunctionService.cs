@@ -1,3 +1,4 @@
+using TerraScale.Engine;
 using System.Text.Json;
 using TerraScale.Functions.Model;
 using TerraScale.Functions.Runtime;
@@ -238,9 +239,23 @@ public sealed class FunctionService(FunctionStore store, FunctionArtifacts artif
 
     private static void CheckTriggers(List<HandlerRecord> handlers, List<DiagnosticRecord> diagnostics)
     {
-        foreach (var handler in handlers.Where(static handler => handler.Trigger != "call"))
+        foreach (var handler in handlers)
         {
-            diagnostics.Add(new DiagnosticRecord("error", "trigger_unsupported", $"The handler {handler.Name} uses the trigger {handler.Trigger}; functions run only when they are called.", "manifest.json"));
+            switch (handler.Trigger)
+            {
+                case "call":
+                    break;
+                case "queue":
+                    if (handler.Queue?.Split('/') is not [var database, var queue] || !Identifiers.IsValidName(database) || !QueueNames.IsValid(queue))
+                    {
+                        diagnostics.Add(new DiagnosticRecord("error", "invalid_artifact", $"The handler {handler.Name} must name a native queue as database/queue.", "manifest.json"));
+                    }
+
+                    break;
+                default:
+                    diagnostics.Add(new DiagnosticRecord("error", "trigger_unsupported", $"The handler {handler.Name} uses the trigger {handler.Trigger}; this server supports call and queue handlers.", "manifest.json"));
+                    break;
+            }
         }
     }
 
@@ -468,7 +483,7 @@ public sealed class FunctionService(FunctionStore store, FunctionArtifacts artif
         HttpTrigger http => new HandlerRecord(handler.Name, "http", AccessName(http.Access, true), http.Path, http.Methods),
         ScheduleTrigger => new HandlerRecord(handler.Name, "schedule", "private", null, null),
         ChangeTrigger => new HandlerRecord(handler.Name, "change", "private", null, null),
-        QueueTrigger => new HandlerRecord(handler.Name, "queue", "private", null, null),
+        QueueTrigger queue => new HandlerRecord(handler.Name, "queue", "private", null, null, queue.Queue, queue.Concurrency, queue.BatchSize),
         JobTrigger => new HandlerRecord(handler.Name, "job", "private", null, null),
     };
 

@@ -62,6 +62,7 @@ public static class FunctionsApiRegistration
             services.AddHostedService(static provider => provider.GetRequiredService<FunctionPreparation>());
             services.AddHostedService(static provider => provider.GetRequiredService<HistoryWorker>());
             services.AddHostedService(static provider => provider.GetRequiredService<FunctionAbuseControl>());
+            services.AddHostedService<FunctionQueueWorker>();
         }
 
         FunctionsRouting.Register(services);
