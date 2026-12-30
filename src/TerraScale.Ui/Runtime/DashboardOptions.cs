@@ -64,5 +64,11 @@ public sealed record DashboardOptions(
         return CryptographicOperations.FixedTimeEquals(Encoding.UTF8.GetBytes(value), Encoding.UTF8.GetBytes(ConsoleSecret));
     }
 
+    public bool IsFirstPaint(HttpContext context)
+    {
+        ArgumentNullException.ThrowIfNull(context);
+        return context.Request.Headers.ContainsKey(FirstPaint.RequestHeader) && IsConsoleInternal(context);
+    }
+
     public override string ToString() => $"DashboardOptions {{ PublicUri = {PublicUri} }}";
 }

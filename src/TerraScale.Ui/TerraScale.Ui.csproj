@@ -12,4 +12,12 @@
     <ProjectReference Include="../../sdk/dotnet/TerraScale/TerraScale.csproj" PrivateAssets="compile" />
     <ProjectReference Include="../TerraScale.Endpoints/TerraScale.Endpoints.csproj" />
   </ItemGroup>
+  <ItemGroup>
+    <BundledStylesheet Include="wwwroot/tokens.css;wwwroot/core.css;wwwroot/app.css;wwwroot/components.css;wwwroot/components-navigation.css;wwwroot/components-settings.css;wwwroot/components-metrics.css;wwwroot/components-auth.css;wwwroot/components-feedback.css;wwwroot/components-dialog.css;wwwroot/components-lists.css;wwwroot/components-touch.css" />
+    <Content Remove="wwwroot/core-bundle.css" />
+    <Content Include="wwwroot/core-bundle.css" />
+  </ItemGroup>
+  <Target Name="BundleStylesheets" BeforeTargets="BeforeBuild;ResolveProjectStaticWebAssets" Inputs="@(BundledStylesheet);$(MSBuildProjectFullPath)" Outputs="wwwroot/core-bundle.css">
+    <Exec Command="cat @(BundledStylesheet->'&quot;%(FullPath)&quot;', ' ') &gt; &quot;$(MSBuildProjectDirectory)/wwwroot/core-bundle.css&quot;" />
+  </Target>
 </Project>

@@ -17,3 +17,5 @@ sdk/swift/Tests/TerraScaleTests/DocsSnippets/
 sdk/kotlin/src/test/kotlin/docs/
 sdk/dart/tool/docs/
 src/TerraScale.Dashboard/wwwroot/functions-sdk/
+src/TerraScale.Dashboard/wwwroot/console-bundle.css
+src/TerraScale.Ui/wwwroot/core-bundle.css

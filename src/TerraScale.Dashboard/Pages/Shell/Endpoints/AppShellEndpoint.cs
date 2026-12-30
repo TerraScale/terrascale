@@ -24,6 +24,7 @@ public sealed class AppShellEndpoint(DashboardSession session, DashboardSdkFacto
     public override async ValueTask<IResult> HandleAsync(CancellationToken cancellationToken)
     {
         HttpContext.Response.Headers.CacheControl = "no-store";
+        FirstPaint.Begin(HttpContext);
         var tabKey = DashboardUrls.Route(HttpContext, "tab");
         if (string.Equals(tabKey, ShellViewModel.LegacyConnectKey, StringComparison.OrdinalIgnoreCase))
         {
@@ -98,7 +99,7 @@ public sealed class AppShellEndpoint(DashboardSession session, DashboardSdkFacto
         state = await ShellViewModel.WithFirstStepsAsync(HttpContext, client, user, state, clock.GetUtcNow(), cancellationToken);
         ShellRequest.RememberProject(HttpContext, state.ActiveProject);
         var initial = await tabRenderer.RenderAsync(user, client, tab, state, HttpContext.Request.Query, cancellationToken);
-        var streamUrl = initial is not null
+        var streamUrl = initial is not null && (initial.StreamUrl is null || !FirstPaint.NeedsRefresh(HttpContext))
             ? initial.StreamUrl
             : DashboardTabs.FeedUrl(tab, state.ActiveProject?.Id, HttpContext.Request.Query);
         return RazorResults.Page<AppShell>(DashboardResponses.Parameters(

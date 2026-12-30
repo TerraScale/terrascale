@@ -5,6 +5,7 @@ using TerraScale.Server.Features.Analytics;
 using TerraScale.Server.Features.Databases;
 using TerraScale.Server.Features.Projects.Members;
 using TerraScale.Server.Infrastructure;
+using TerraScale.Ui.Runtime;
 
 namespace TerraScale.Server.Features.Queues;
 
@@ -62,7 +63,7 @@ public sealed record ProjectQueueMetricsRequest(
 public sealed record QueueMetricsRequest(
     [property: Description(AnalyticsQuery.RangeDescription)] string? Range = null);
 
-public sealed partial class GetProjectQueuesEndpoint(RequestAuth auth, ILogger<GetProjectQueuesEndpoint> logger, QueueMetricsCluster? cluster = null)
+public sealed partial class GetProjectQueuesEndpoint(RequestAuth auth, ILogger<GetProjectQueuesEndpoint> logger, DashboardOptions console, QueueMetricsCluster? cluster = null)
     : Endpoint<ProjectQueuesRequest, ProjectQueuesResult>
 {
     public const int DefaultLimit = 50;
@@ -102,7 +103,7 @@ public sealed partial class GetProjectQueuesEndpoint(RequestAuth auth, ILogger<G
         }
 
         var search = AnalyticsQuery.Normalize(request.Search);
-        var outcome = await cluster.QueryProjectQueuesAsync(
+        var (outcome, refresh) = await cluster.ReadProjectQueuesAsync(
             authOutcome.Project!.Id,
             database,
             search,
@@ -110,7 +111,9 @@ public sealed partial class GetProjectQueuesEndpoint(RequestAuth auth, ILogger<G
             limit,
             request.Cursor,
             authOutcome.HideTenantHandles,
+            console.IsFirstPaint(HttpContext),
             cancellationToken);
+        FirstPaint.Report(HttpContext, refresh);
         return outcome switch
         {
             ProjectQueuesResponse response => response,
@@ -137,7 +140,7 @@ public sealed partial class GetProjectQueuesEndpoint(RequestAuth auth, ILogger<G
     };
 }
 
-public sealed partial class GetProjectQueueMetricsEndpoint(RequestAuth auth, ILogger<GetProjectQueueMetricsEndpoint> logger, QueueMetricsCluster? cluster = null)
+public sealed partial class GetProjectQueueMetricsEndpoint(RequestAuth auth, ILogger<GetProjectQueueMetricsEndpoint> logger, DashboardOptions console, QueueMetricsCluster? cluster = null)
     : Endpoint<ProjectQueueMetricsRequest, ProjectQueueMetricsResult>
 {
     public override void Configure()
@@ -164,12 +167,14 @@ public sealed partial class GetProjectQueueMetricsEndpoint(RequestAuth auth, ILo
             return ToResult(error);
         }
 
-        var outcome = await cluster.QueryProjectMetricsAsync(
+        var (outcome, refresh) = await cluster.ReadProjectMetricsAsync(
             authOutcome.Project!.Id,
             AnalyticsQuery.Normalize(request.Range),
             database,
             authOutcome.HideTenantHandles,
+            console.IsFirstPaint(HttpContext),
             cancellationToken);
+        FirstPaint.Report(HttpContext, refresh);
         return outcome switch
         {
             ProjectQueueMetricsResponse response => response,

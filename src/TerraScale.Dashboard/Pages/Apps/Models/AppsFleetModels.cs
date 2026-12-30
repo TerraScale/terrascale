@@ -262,7 +262,7 @@ public sealed record AppsFleetViewData(
     DateTimeOffset? End,
     long StepSeconds)
 {
-    public bool HasMissingServers => Coverage is { } c && (!c.Complete || c.Missing.Count > 0);
+    public bool HasMissingServers => Coverage is { } c && (c.Missing.Count == 0 ? !c.Complete : c.Missing.Any(static node => node.Reason != FirstPaint.PendingReason));
 
     public bool HasServerData => Totals is not null && (Coverage is null || Coverage.Complete || Coverage.Nodes.Count > 0);
 

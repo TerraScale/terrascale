@@ -108,7 +108,7 @@ public sealed record OverviewAppsSummary(
 {
     public bool HasServerData => MetricsAvailable && Totals is not null && (Coverage is null || Coverage.Complete || Coverage.Nodes.Count > 0);
 
-    public bool HasMissingServers => Coverage is { } c && (!c.Complete || c.Missing.Count > 0);
+    public bool HasMissingServers => Coverage is { } c && (c.Missing.Count == 0 ? !c.Complete : c.Missing.Any(static node => node.Reason != FirstPaint.PendingReason));
 
     public bool HasTotalLatency => HasServerData && Totals is { LatencySamples: >= 20 };
 
