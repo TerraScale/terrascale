@@ -95,7 +95,7 @@ public sealed partial class QueueAuthority
                 .ThenByDescending(static entry => QueueOwnerEncoding.StateRank(entry!.State))
                 .FirstOrDefault();
         }
-        if (known is null && allowAbsent) { return new OwnerLookup(null, true); }
+        if (known is null && allowAbsent && await HasNoOwnerOnLeaderAsync(dbKey, ct).ConfigureAwait(false)) { return new OwnerLookup(null, true); }
         QueueOwnerPayload payload;
         if (known is not null)
         {

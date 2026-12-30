@@ -2,6 +2,7 @@ using System.Security.Cryptography;
 using System.Text.Json;
 using NATS.Client.Core;
 using NATS.Client.JetStream;
+using NATS.Client.JetStream.Models;
 using NATS.Client.KeyValueStore;
 using NATS.Net;
 using TerraScale.Server.Features.Replication;
@@ -12,12 +13,14 @@ namespace TerraScale.Server.Features.Queues;
 public sealed partial class QueueAuthority
 {
     private const string SettledBucketFile = "queue-owner-bucket";
+    private const int NoMessageFound = 10037;
     private static readonly TimeSpan SettleAfter = TimeSpan.FromMinutes(10);
     private static readonly TimeSpan SettleRetry = TimeSpan.FromMinutes(1);
 
     private long _bucketSeenAt;
     private long _settleTriedAt;
     private string? _settledBucket;
+    private INatsJSStream? _ownersStream;
 
     private string SettledBucketPath => Path.Combine(_config.DataDirectory, SettledBucketFile);
 
@@ -114,6 +117,26 @@ public sealed partial class QueueAuthority
             Volatile.Write(ref _owners, store);
         }
         return store;
+    }
+
+    private async Task<bool> HasNoOwnerOnLeaderAsync(string dbKey, CancellationToken ct)
+    {
+        var stream = Volatile.Read(ref _ownersStream);
+        if (stream is null)
+        {
+            stream = await _nats!.CreateJetStreamContext().GetStreamAsync("KV_" + BucketName, cancellationToken: ct).ConfigureAwait(false);
+            Volatile.Write(ref _ownersStream, stream);
+        }
+
+        try
+        {
+            var last = await stream.GetAsync(new StreamMsgGetRequest { LastBySubj = $"$KV.{BucketName}.{dbKey}" }, ct).ConfigureAwait(false);
+            return last.Message.Data.IsEmpty;
+        }
+        catch (NatsJSApiException ex) when (ex.Error.ErrCode == NoMessageFound)
+        {
+            return true;
+        }
     }
 
     private async Task<(INatsKVStore Store, string BucketId)> EnsureStoreAndBucketAsync(CancellationToken ct)

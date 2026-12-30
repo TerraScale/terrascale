@@ -293,11 +293,12 @@ public sealed partial class QueueAuthority : IHostedLifecycleService, IDisposabl
                     : null, false);
         }
 
-        var lookup = _ownerLookups.GetOrStart(
-            allowAbsent ? dbKey + "\nread" : dbKey,
-            (Authority: this, DbKey: dbKey, Database: database, LocalAllowed: localAllowed, AllowAbsent: allowAbsent),
-            static (state, _) => state.Authority.ResolveFromBrokerAsync(state.DbKey, state.Database, state.LocalAllowed, state.AllowAbsent));
-        var broker = await lookup.WaitAsync(cancellationToken).ConfigureAwait(false);
+        var broker = allowAbsent
+            ? await ResolveFromBrokerAsync(dbKey, database, localAllowed, allowAbsent: true).ConfigureAwait(false)
+            : await _ownerLookups.GetOrStart(
+                dbKey,
+                (Authority: this, Database: database, LocalAllowed: localAllowed),
+                static (state, key) => state.Authority.ResolveFromBrokerAsync(key, state.Database, state.LocalAllowed, allowAbsent: false)).WaitAsync(cancellationToken).ConfigureAwait(false);
         if (broker.Absent) { return broker; }
         var owner = broker.Owner;
         if (owner is null && _dbOwners.TryGetValue(dbKey, out var fallback)

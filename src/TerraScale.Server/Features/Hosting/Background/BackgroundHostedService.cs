@@ -99,10 +99,9 @@ internal sealed partial class BackgroundHostedService : BackgroundService
         try
         {
             await LoadAllAppsAsync(stoppingToken).ConfigureAwait(false);
-            await _authority.WaitReadyAsync(stoppingToken).ConfigureAwait(false);
             await Task.WhenAll(
                 _cronRunner.RunAsync(stoppingToken),
-                _queueRunner.RunAsync(stoppingToken),
+                RunQueuesWhenReadyAsync(stoppingToken),
                 _jobRunner.RunAsync(stoppingToken)).ConfigureAwait(false);
         }
         catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested)
@@ -116,6 +115,12 @@ internal sealed partial class BackgroundHostedService : BackgroundService
             await _work.CancelAsync().ConfigureAwait(false);
             await running.ConfigureAwait(false);
         }
+    }
+
+    private async Task RunQueuesWhenReadyAsync(CancellationToken stoppingToken)
+    {
+        await _authority.WaitReadyAsync(stoppingToken).ConfigureAwait(false);
+        await _queueRunner.RunAsync(stoppingToken).ConfigureAwait(false);
     }
 
     public async Task ReloadAllAsync(CancellationToken cancellationToken) =>
