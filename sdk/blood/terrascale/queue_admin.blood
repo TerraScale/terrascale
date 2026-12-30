@@ -1,0 +1,120 @@
+namespace terrascale
+
+pub fn Queue.configure<T>(q: Queue<T>, config: QueueConfig) -> QueueStats needs { Api } fails { Error } {
+    if config.max_attempts is .Some(n) && (n == 0 || n > MAX_QUEUE_ATTEMPTS) {
+        fail invalid("validation_error", "max_attempts must be between 1 and $MAX_QUEUE_ATTEMPTS.")
+    }
+    if config.visibility_seconds is .Some(s) && (s == 0 || s > MAX_VISIBILITY_SECONDS) {
+        fail invalid("validation_error", "visibility_seconds must be between 1 and $MAX_VISIBILITY_SECONDS.")
+    }
+    if config.deduplication_seconds is .Some(s) && (s == 0 || s > 604_800) {
+        fail invalid("validation_error", "deduplication_seconds must be between 1 and 604800.")
+    }
+    if config.max_in_flight is .Some(n) && n > 100_000 {
+        fail invalid("validation_error", "max_in_flight must be between 0 and 100000.")
+    }
+    if config.rate_limit is .Some(limit) && (limit.messages > 1_000_000 || limit.seconds == 0 || limit.seconds > 3_600) {
+        fail invalid("validation_error", "rate_limit allows up to 1000000 messages in 1 to 3600 seconds.")
+    }
+    fetch<QueueStats>(Call {
+        method: .Patch
+        path: q.base_path()?
+        scope: q.database.scope()
+        body: .Some(std.json.encode(config))
+        idempotent: true
+    })?
+}
+
+pub fn Queue.pause<T>(q: Queue<T>) -> QueueStats needs { Api } fails { Error } {
+    q.configure(QueueConfig { paused: .Some(true) })?
+}
+
+pub fn Queue.resume<T>(q: Queue<T>) -> QueueStats needs { Api } fails { Error } {
+    q.configure(QueueConfig { paused: .Some(false) })?
+}
+
+pub fn Queue.cancel<T>(q: Queue<T>, id: str) -> QueueMutation needs { Api } fails { Error } {
+    if id.len() == 0 {
+        fail invalid("validation_error", "Message id must not be empty.")
+    }
+    let path = q.action_path("messages")?
+    push_segment(mut path, id)?
+    fetch<QueueMutation>(Call {
+        method: .Delete
+        path
+        scope: q.database.scope()
+    })?
+}
+
+pub fn Queue.list_messages<T: std.Json>(
+    q: Queue<T>,
+    options: QueueBrowseOptions = QueueBrowseOptions {},
+) -> QueueMessagesPage<T> needs { Api } fails { Error } {
+    if options.limit is .Some(n) && (n == 0 || n > 100) {
+        fail invalid("validation_error", "limit must be between 1 and 100.")
+    }
+    let query = ""
+    push_param(mut query, "state", message_state_wire(options.state))
+    if options.limit is .Some(n) { push_param(mut query, "limit", "$n") }
+    if options.cursor.len() > 0 { push_param(mut query, "cursor", options.cursor) }
+    fetch<QueueMessagesPage<T>>(Call {
+        method: .Get
+        path: q.action_path("messages")?
+        query
+        scope: q.database.scope()
+        idempotent: true
+    })?
+}
+
+pub fn Queue.get_message<T: std.Json>(q: Queue<T>, id: str) -> QueueMessageInfo<T> needs { Api } fails { Error } {
+    if id.len() == 0 {
+        fail invalid("validation_error", "Message id must not be empty.")
+    }
+    let path = q.action_path("messages")?
+    push_segment(mut path, id)?
+    fetch<QueueMessageInfo<T>>(Call {
+        method: .Get
+        path
+        scope: q.database.scope()
+        idempotent: true
+    })?
+}
+
+pub fn Queue.replay<T>(q: Queue<T>, request: QueueReplayRequest) -> QueueReplayResult needs { Api } fails { Error } {
+    let modes: u64 = 0
+    if request.id is .Some(id) {
+        if id.len() == 0 { fail invalid("validation_error", "Message id must not be empty.") }
+        modes = modes + 1
+    }
+    if request.ids is .Some(ids) {
+        if ids.len() == 0 || ids.len() > MAX_QUEUE_REPLAY_IDS {
+            fail invalid("validation_error", "ids must contain 1 to $MAX_QUEUE_REPLAY_IDS message IDs.")
+        }
+        for i in 0..ids.len() {
+            if ids[i].len() == 0 { fail invalid("validation_error", "Message id must not be empty.") }
+        }
+        modes = modes + 1
+    }
+    if request.all is .Some(flag) && flag {
+        modes = modes + 1
+    }
+    if modes != 1 {
+        fail invalid("validation_error", "Supply exactly one of id, ids or all: true.")
+    }
+    fetch<QueueReplayResult>(Call {
+        method: .Post
+        path: q.action_path("replay")?
+        scope: q.database.scope()
+        body: .Some(std.json.encode(request))
+    })?
+}
+
+pub fn Queue.purge<T>(q: Queue<T>, state: QueuePurgeState) -> QueuePurgeResult needs { Api } fails { Error } {
+    let body = std.json.encode(QueuePurgeBody { state: purge_state_wire(state) })
+    fetch<QueuePurgeResult>(Call {
+        method: .Post
+        path: q.action_path("purge")?
+        scope: q.database.scope()
+        body: .Some(body)
+    })?
+}

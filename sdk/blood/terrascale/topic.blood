@@ -1,0 +1,151 @@
+namespace terrascale
+
+@derive(Eq, Show)
+pub struct Topic<T> {
+    priv database: Database
+    priv name: str
+}
+
+@derive(std.Json, Eq)
+pub struct TopicSubscriber {
+    pub queue: str
+    pub filter: Option<std.json.Value> = .None
+}
+
+impl Show for TopicSubscriber {
+    fn show(x: TopicSubscriber, mut s: str) {
+        s.push("TopicSubscriber { queue: ")
+        s.push(x.queue)
+        s.push(", filter: ")
+        if x.filter is .Some(filter) { s.push(std.json.encode(filter)) } else { s.push("none") }
+        s.push(" }")
+    }
+}
+
+@derive(std.Json, Eq, Show)
+pub struct TopicInfo {
+    pub topic: str
+    pub queues: Vec<TopicSubscriber> = []
+}
+
+@derive(std.Json, Eq, Show)
+pub struct TopicDelivery {
+    pub queue: str
+    pub id: str
+    pub duplicate: bool = false
+}
+
+@derive(std.Json, Eq, Show)
+pub struct TopicPublished {
+    pub queues: Vec<TopicDelivery> = []
+}
+
+@derive(std.Json)
+struct TopicBatchPublished {
+    priv messages: Vec<TopicPublished> = []
+}
+
+@derive(std.Json)
+struct TopicList {
+    priv topics: Vec<TopicInfo> = []
+}
+
+pub fn Database.topic<T>(d: Database, name: str) -> Topic<T> {
+    Topic { database: d.clone(), name: name.clone() }
+}
+
+pub fn Database.list_topics(d: Database) -> Vec<TopicInfo> needs { Api } fails { Error } {
+    let answer = fetch<TopicList>(Call {
+        method: .Get
+        path: "${d.path()?}/topics"
+        scope: d.scope()
+        idempotent: true
+    })?
+    move answer.topics
+}
+
+pub fn Topic.name<T>(t: Topic<T>) -> str { t.name.clone() }
+
+fn Topic.base_path<T>(t: Topic<T>) -> str fails { Error } {
+    let name = checked_queue_name(t.name)?
+    "${t.database.path()?}/topics/$name"
+}
+
+fn Topic.queue_path<T>(t: Topic<T>, queue: str) -> str fails { Error } {
+    let name = checked_queue_name(queue)?
+    "${t.base_path()?}/queues/$name"
+}
+
+pub fn Topic.get<T>(t: Topic<T>) -> TopicInfo needs { Api } fails { Error } {
+    fetch<TopicInfo>(Call {
+        method: .Get
+        path: t.base_path()?
+        scope: t.database.scope()
+        idempotent: true
+    })?
+}
+
+pub fn Topic.publish<T: std.Json>(
+    t: Topic<T>,
+    body: T,
+    options: QueueSendOptions = QueueSendOptions {},
+) -> TopicPublished needs { Api } fails { Error } {
+    let payload = encode_send_json(body, options)?
+    fetch<TopicPublished>(Call {
+        method: .Post
+        path: "${t.base_path()?}/publish"
+        scope: t.database.scope()
+        body: .Some(payload)
+        idempotent: is_repeatable(options)
+    })?
+}
+
+pub fn Topic.publish_batch<T: std.Json>(
+    t: Topic<T>,
+    messages: Vec<QueueBatchMessage<T>>,
+) -> Vec<TopicPublished> needs { Api } fails { Error } {
+    let count = messages.len()
+    if count == 0 || count > MAX_TOPIC_BATCH {
+        fail invalid("validation_error", "A topic batch holds 1 to $MAX_TOPIC_BATCH messages.")
+    }
+    let body = "{\"messages\":["
+    for i in 0..count {
+        if i > 0 { body.push(",") }
+        body.push(encode_send_json(messages[i].body, batch_options(messages[i]))?)
+    }
+    body.push("]}")
+    let answer = fetch<TopicBatchPublished>(Call {
+        method: .Post
+        path: "${t.base_path()?}/batch"
+        scope: t.database.scope()
+        body: .Some(body)
+    })?
+    move answer.messages
+}
+
+pub fn Topic.subscribe<T>(t: Topic<T>, queue: str) -> QueueStats needs { Api } fails { Error } {
+    t.put_queue(queue, "{}")?
+}
+
+pub fn Topic.subscribe_filtered<T, F: std.Json>(t: Topic<T>, queue: str, filter: F) -> QueueStats needs { Api } fails { Error } {
+    let filter_json = object_json(filter, "The filter")?
+    t.put_queue(queue, "{\"filter\":$filter_json}")?
+}
+
+fn Topic.put_queue<T>(t: Topic<T>, queue: str, body: str) -> QueueStats needs { Api } fails { Error } {
+    fetch<QueueStats>(Call {
+        method: .Put
+        path: t.queue_path(queue)?
+        scope: t.database.scope()
+        body: .Some(body.clone())
+        idempotent: true
+    })?
+}
+
+pub fn Topic.unsubscribe<T>(t: Topic<T>, queue: str) -> QueueStats needs { Api } fails { Error } {
+    fetch<QueueStats>(Call {
+        method: .Delete
+        path: t.queue_path(queue)?
+        scope: t.database.scope()
+    })?
+}

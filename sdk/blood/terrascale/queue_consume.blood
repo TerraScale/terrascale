@@ -12,7 +12,7 @@ const EXTEND_RETRY_MS: u64 = 2_000
 
 const MIN_EXTEND_MS: u64 = 500
 
-const MAX_CONSUME_AHEAD: u64 = 500
+const MAX_CONSUME_AHEAD: u64 = 4_000
 
 const CONSUME_AHEAD_NS: u64 = 500_000_000
 
@@ -734,8 +734,8 @@ pub fn Queue.consume_until<T: std.Json + std.Portable>(
     let state: std.sync.Mutex<ConsumerState> = std.sync.Mutex.new(ConsumerState {})
     let ext_stop = std.sync.WaitFlag.new()
     let ack_ch = std.sync.Channel.unbounded<QueueLeaseRef>()
-    let extra_recv: u64 = if options.concurrency <= 52 { 3u64 } else { 1u64 }
-    let ack_workers: u64 = if options.concurrency <= 48 { 4u64 } else if options.concurrency <= 54 { 2u64 } else { 1u64 }
+    let extra_recv: u64 = if options.concurrency <= 36 { 11u64 } else if options.concurrency <= 52 { 3u64 } else { 1u64 }
+    let ack_workers: u64 = if options.concurrency <= 36 { 10u64 } else if options.concurrency <= 48 { 4u64 } else if options.concurrency <= 54 { 2u64 } else { 1u64 }
     let batch_ch = std.sync.Channel.new<Vec<QueueLeaseRef>>(ack_workers)
     let settled_ch = std.sync.Channel.new<u8>(1)
     let wake_main = std.sync.Channel.new<u8>(1)

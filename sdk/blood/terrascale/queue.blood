@@ -4,7 +4,13 @@ pub const CODE_LEASE_LOST: str = "lease_lost"
 
 pub const MAX_QUEUE_BATCH: u64 = 250
 
-pub const MAX_QUEUE_RECEIVE: u64 = 100
+pub const MAX_QUEUE_RECEIVE: u64 = 250
+
+pub const MAX_TOPIC_BATCH: u64 = 100
+
+pub const MAX_QUEUE_PRIORITY: u64 = 9
+
+pub const MAX_QUEUE_EXPIRY_MS: u64 = 1_209_600_000
 
 pub const MAX_QUEUE_ACK_BATCH: u64 = 250
 
@@ -53,6 +59,34 @@ pub struct QueueStats {
     pub visibility_seconds: u64 = 30
     pub enqueued: u64 = 0
     pub acknowledged: u64 = 0
+    pub paused: bool = false
+    pub deduplication_seconds: u64 = 86_400
+    pub content_deduplication: bool = false
+    pub max_in_flight: Option<u64> = .None
+    pub rate_limit: Option<QueueRateLimit> = .None
+    pub topics: Option<Vec<QueueSubscription>> = .None
+}
+
+@derive(std.Json, Copy, Eq, Show)
+pub struct QueueRateLimit {
+    pub messages: u64
+    pub seconds: u64 = 1
+}
+
+@derive(std.Json, Eq)
+pub struct QueueSubscription {
+    pub topic: str
+    pub filter: Option<std.json.Value> = .None
+}
+
+impl Show for QueueSubscription {
+    fn show(x: QueueSubscription, mut s: str) {
+        s.push("QueueSubscription { topic: ")
+        s.push(x.topic)
+        s.push(", filter: ")
+        if x.filter is .Some(filter) { s.push(std.json.encode(filter)) } else { s.push("none") }
+        s.push(" }")
+    }
 }
 
 @derive(std.Json, Eq, Show)
@@ -67,6 +101,11 @@ pub struct QueueListPage {
 pub struct QueueConfig {
     @std.Json(omit_empty: true) pub max_attempts: Option<u64> = .None
     @std.Json(omit_empty: true) pub visibility_seconds: Option<u64> = .None
+    @std.Json(omit_empty: true) pub paused: Option<bool> = .None
+    @std.Json(omit_empty: true) pub deduplication_seconds: Option<u64> = .None
+    @std.Json(omit_empty: true) pub content_deduplication: Option<bool> = .None
+    @std.Json(omit_empty: true) pub max_in_flight: Option<u64> = .None
+    @std.Json(omit_empty: true) pub rate_limit: Option<QueueRateLimit> = .None
 }
 
 @derive(Eq, Show)
@@ -75,6 +114,9 @@ pub struct QueueSendOptions {
     pub deliver_at: Option<str> = .None
     pub deduplication_id: Option<str> = .None
     pub group: Option<str> = .None
+    pub replace_duplicate: bool = false
+    pub priority: Option<u64> = .None
+    pub expires_in_ms: Option<u64> = .None
 }
 
 @derive(std.Json)
@@ -84,6 +126,9 @@ struct QueueSendTail {
     @std.Json(omit_empty: true) priv deliver_at: Option<str> = .None
     @std.Json(omit_empty: true) priv deduplication_id: Option<str> = .None
     @std.Json(omit_empty: true) priv group: Option<str> = .None
+    @std.Json(omit_empty: true) priv on_duplicate: Option<str> = .None
+    @std.Json(omit_empty: true) priv priority: Option<u64> = .None
+    @std.Json(omit_empty: true) priv expires_in_ms: Option<u64> = .None
 }
 
 @derive(Eq, Show)
@@ -93,12 +138,16 @@ pub struct QueueBatchMessage<T> {
     pub deliver_at: Option<str> = .None
     pub deduplication_id: Option<str> = .None
     pub group: Option<str> = .None
+    pub replace_duplicate: bool = false
+    pub priority: Option<u64> = .None
+    pub expires_in_ms: Option<u64> = .None
 }
 
 @derive(std.Json, Eq, Show)
 pub struct QueueSent {
     pub id: str
     pub duplicate: bool = false
+    pub replaced: Option<str> = .None
 }
 
 @derive(std.Json)
@@ -135,6 +184,24 @@ pub struct QueueDelivery<T> {
 @derive(std.Json)
 struct QueueDeliveries<T> {
     priv messages: Vec<QueueDelivery<T>>
+    priv acknowledged: u64 = 0
+    priv lost: Vec<str> = []
+}
+
+@derive(Eq, Show)
+pub struct QueueExchange<T> {
+    pub messages: Vec<QueueDelivery<T>>
+    pub acknowledged: u64 = 0
+    pub lost: Vec<str> = []
+}
+
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+struct QueueExchangeBody {
+    @std.Json(omit_empty: true) priv limit: Option<u64> = .None
+    @std.Json(omit_empty: true) priv wait_ms: Option<u64> = .None
+    @std.Json(omit_empty: true) priv visibility_seconds: Option<u64> = .None
+    @std.Json(omit_empty: true) priv ack: Option<Vec<QueueLeaseRef>> = .None
 }
 
 @derive(std.Json, Eq, Show)
@@ -305,7 +372,29 @@ fn purge_state_wire(state: QueuePurgeState) -> str {
 }
 
 fn has_send_options(options: QueueSendOptions) -> bool {
-    options.delay_ms is .Some || options.deliver_at is .Some || options.deduplication_id is .Some || options.group is .Some
+    options.delay_ms is .Some
+        || options.deliver_at is .Some
+        || options.deduplication_id is .Some
+        || options.group is .Some
+        || options.replace_duplicate
+        || options.priority is .Some
+        || options.expires_in_ms is .Some
+}
+
+fn is_repeatable(options: QueueSendOptions) -> bool {
+    options.deduplication_id is .Some && !options.replace_duplicate
+}
+
+fn batch_options<T>(message: QueueBatchMessage<T>) -> QueueSendOptions {
+    QueueSendOptions {
+        delay_ms: message.delay_ms
+        deliver_at: message.deliver_at.clone()
+        deduplication_id: message.deduplication_id.clone()
+        group: message.group.clone()
+        replace_duplicate: message.replace_duplicate
+        priority: message.priority
+        expires_in_ms: message.expires_in_ms
+    }
 }
 
 fn encode_send_json<T: std.Json>(body: T, options: QueueSendOptions) -> str fails { Error } {
@@ -333,11 +422,29 @@ fn encode_send_json<T: std.Json>(body: T, options: QueueSendOptions) -> str fail
     if options.group is .Some(group) && (group.len() == 0 || group.len() > MAX_QUEUE_METADATA_LEN) {
         fail invalid("validation_error", "group must be 1 to $MAX_QUEUE_METADATA_LEN characters.")
     }
+    if options.priority is .Some(priority) {
+        if priority > MAX_QUEUE_PRIORITY {
+            fail invalid("validation_error", "priority must be between 0 and $MAX_QUEUE_PRIORITY.")
+        }
+        if priority > 0 && options.group is .Some {
+            fail invalid("validation_error", "A message in a group is delivered in order, so it cannot have a priority.")
+        }
+    }
+    if options.expires_in_ms is .Some(ms) && (ms < 1_000 || ms > MAX_QUEUE_EXPIRY_MS) {
+        fail invalid("validation_error", "expires_in_ms must be between 1000 and $MAX_QUEUE_EXPIRY_MS.")
+    }
+    if options.replace_duplicate && options.deduplication_id is .None {
+        fail invalid("validation_error", "replace_duplicate needs a deduplication_id.")
+    }
+    let on_duplicate: Option<str> = if options.replace_duplicate { .Some("replace") } else { .None }
     let tail = std.json.encode(QueueSendTail {
         delay_ms: options.delay_ms
         deliver_at: options.deliver_at.clone()
         deduplication_id: options.deduplication_id.clone()
         group: options.group.clone()
+        on_duplicate
+        priority: options.priority
+        expires_in_ms: options.expires_in_ms
     })
     "{\"body\":$body_json,${tail[1..tail.len()]}"
 }
@@ -356,22 +463,6 @@ pub fn Queue.get<T>(q: Queue<T>) -> QueueStats needs { Api } fails { Error } {
         method: .Get
         path: q.base_path()?
         scope: q.database.scope()
-        idempotent: true
-    })?
-}
-
-pub fn Queue.configure<T>(q: Queue<T>, config: QueueConfig) -> QueueStats needs { Api } fails { Error } {
-    if config.max_attempts is .Some(n) && (n == 0 || n > MAX_QUEUE_ATTEMPTS) {
-        fail invalid("validation_error", "max_attempts must be between 1 and $MAX_QUEUE_ATTEMPTS.")
-    }
-    if config.visibility_seconds is .Some(s) && (s == 0 || s > MAX_VISIBILITY_SECONDS) {
-        fail invalid("validation_error", "visibility_seconds must be between 1 and $MAX_VISIBILITY_SECONDS.")
-    }
-    fetch<QueueStats>(Call {
-        method: .Patch
-        path: q.base_path()?
-        scope: q.database.scope()
-        body: .Some(std.json.encode(config))
         idempotent: true
     })?
 }
@@ -398,7 +489,7 @@ pub fn Queue.send<T: std.Json>(
         path: q.action_path("send")?
         scope: q.database.scope()
         body: .Some(payload)
-        idempotent: options.deduplication_id is .Some
+        idempotent: is_repeatable(options)
         auto_batch: q.auto_batch
     })?
 }
@@ -416,13 +507,8 @@ pub fn Queue.send_batch<T: std.Json>(
     for i in 0..count {
         if i > 0 { body.push(",") }
         let msg = messages[i]
-        if msg.deduplication_id is .None { all_idempotent = false }
-        let opts = QueueSendOptions {
-            delay_ms: msg.delay_ms
-            deliver_at: msg.deliver_at.clone()
-            deduplication_id: msg.deduplication_id.clone()
-            group: msg.group.clone()
-        }
+        let opts = batch_options(msg)
+        if !is_repeatable(opts) { all_idempotent = false }
         body.push(encode_send_json(msg.body, opts)?)
     }
     body.push("]}")
@@ -440,6 +526,19 @@ pub fn Queue.receive<T: std.Json>(
     q: Queue<T>,
     options: QueueReceiveOptions = QueueReceiveOptions {},
 ) -> Vec<QueueDelivery<T>> needs { Api } fails { Error } {
+    let answer = q.ack_and_receive([], options)?
+    move answer.messages
+}
+
+pub fn Queue.ack_and_receive<T: std.Json>(
+    q: Queue<T>,
+    messages: Vec<QueueLeaseRef>,
+    options: QueueReceiveOptions = QueueReceiveOptions {},
+) -> QueueExchange<T> needs { Api } fails { Error } {
+    if messages.len() > MAX_QUEUE_ACK_BATCH {
+        fail invalid("validation_error", "ack_and_receive takes at most $MAX_QUEUE_ACK_BATCH messages.")
+    }
+    checked_leases(messages)?
     if options.limit is .Some(n) && (n == 0 || n > MAX_QUEUE_RECEIVE) {
         fail invalid("validation_error", "limit must be between 1 and $MAX_QUEUE_RECEIVE.")
     }
@@ -458,10 +557,23 @@ pub fn Queue.receive<T: std.Json>(
         method: .Post
         path: q.action_path("receive")?
         scope: q.database.scope()
-        body: .Some(std.json.encode(options))
+        body: .Some(std.json.encode(QueueExchangeBody {
+            limit: options.limit
+            wait_ms: options.wait_ms
+            visibility_seconds: options.visibility_seconds
+            ack: if messages.len() > 0 { .Some(messages.clone()) } else { .None }
+        }))
         timeout_ms
     })?
-    move answer.messages
+    QueueExchange { messages: move answer.messages, acknowledged: answer.acknowledged, lost: move answer.lost }
+}
+
+fn checked_leases(messages: Vec<QueueLeaseRef>) fails { Error } {
+    for i in 0..messages.len() {
+        if messages[i].id.len() == 0 || messages[i].lease.len() == 0 {
+            fail invalid("validation_error", "A queue message id and lease are required.")
+        }
+    }
 }
 
 pub fn Queue.ack<T>(q: Queue<T>, id: str, lease: str) -> QueueMutation needs { Api } fails { Error } {
@@ -483,11 +595,7 @@ pub fn Queue.ack_batch<T>(q: Queue<T>, messages: Vec<QueueLeaseRef>) -> QueueAck
     if count == 0 || count > MAX_QUEUE_ACK_BATCH {
         fail invalid("validation_error", "An ack batch holds 1 to $MAX_QUEUE_ACK_BATCH messages.")
     }
-    for i in 0..count {
-        if messages[i].id.len() == 0 || messages[i].lease.len() == 0 {
-            fail invalid("validation_error", "A queue message id and lease are required.")
-        }
-    }
+    checked_leases(messages)?
     fetch<QueueAckBatchResult>(Call {
         method: .Post
         path: q.action_path("ack/batch")?
@@ -545,78 +653,5 @@ pub fn Queue.extend<T>(
         path: q.action_path("extend")?
         scope: q.database.scope()
         body: .Some(std.json.encode(body))
-    })?
-}
-
-pub fn Queue.list_messages<T: std.Json>(
-    q: Queue<T>,
-    options: QueueBrowseOptions = QueueBrowseOptions {},
-) -> QueueMessagesPage<T> needs { Api } fails { Error } {
-    if options.limit is .Some(n) && (n == 0 || n > 100) {
-        fail invalid("validation_error", "limit must be between 1 and 100.")
-    }
-    let query = ""
-    push_param(mut query, "state", message_state_wire(options.state))
-    if options.limit is .Some(n) { push_param(mut query, "limit", "$n") }
-    if options.cursor.len() > 0 { push_param(mut query, "cursor", options.cursor) }
-    fetch<QueueMessagesPage<T>>(Call {
-        method: .Get
-        path: q.action_path("messages")?
-        query
-        scope: q.database.scope()
-        idempotent: true
-    })?
-}
-
-pub fn Queue.get_message<T: std.Json>(q: Queue<T>, id: str) -> QueueMessageInfo<T> needs { Api } fails { Error } {
-    if id.len() == 0 {
-        fail invalid("validation_error", "Message id must not be empty.")
-    }
-    let path = q.action_path("messages")?
-    push_segment(mut path, id)?
-    fetch<QueueMessageInfo<T>>(Call {
-        method: .Get
-        path
-        scope: q.database.scope()
-        idempotent: true
-    })?
-}
-
-pub fn Queue.replay<T>(q: Queue<T>, request: QueueReplayRequest) -> QueueReplayResult needs { Api } fails { Error } {
-    let modes: u64 = 0
-    if request.id is .Some(id) {
-        if id.len() == 0 { fail invalid("validation_error", "Message id must not be empty.") }
-        modes = modes + 1
-    }
-    if request.ids is .Some(ids) {
-        if ids.len() == 0 || ids.len() > MAX_QUEUE_REPLAY_IDS {
-            fail invalid("validation_error", "ids must contain 1 to $MAX_QUEUE_REPLAY_IDS message IDs.")
-        }
-        for i in 0..ids.len() {
-            if ids[i].len() == 0 { fail invalid("validation_error", "Message id must not be empty.") }
-        }
-        modes = modes + 1
-    }
-    if request.all is .Some(flag) && flag {
-        modes = modes + 1
-    }
-    if modes != 1 {
-        fail invalid("validation_error", "Supply exactly one of id, ids or all: true.")
-    }
-    fetch<QueueReplayResult>(Call {
-        method: .Post
-        path: q.action_path("replay")?
-        scope: q.database.scope()
-        body: .Some(std.json.encode(request))
-    })?
-}
-
-pub fn Queue.purge<T>(q: Queue<T>, state: QueuePurgeState) -> QueuePurgeResult needs { Api } fails { Error } {
-    let body = std.json.encode(QueuePurgeBody { state: purge_state_wire(state) })
-    fetch<QueuePurgeResult>(Call {
-        method: .Post
-        path: q.action_path("purge")?
-        scope: q.database.scope()
-        body: .Some(body)
     })?
 }

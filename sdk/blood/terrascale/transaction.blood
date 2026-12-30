@@ -124,6 +124,7 @@ fn op_wire_name(op: WriteOp) -> str {
         .Enqueue => "Enqueue"
         .Ack => "Ack"
         .Check => "Check"
+        .Publish => "Publish"
     }
 }
 
@@ -185,7 +186,7 @@ fn confirm_receipt(operations: [Operation], answer: Results) fails { Error } {
     for i in 0..operations.len() {
         let op = operations[i]
         let item = answer.results[i]
-        if item.op != op.op || item.collection != op.collection || item.id.len() == 0 {
+        if item.op != op.op || item.collection != op.collection || (item.id.len() == 0 && op.op != .Publish) {
             fail invalid_receipt()
         }
         if op.id.len() > 0 && op.id != item.id {
@@ -206,6 +207,17 @@ pub fn Transaction.enqueue<V: std.Json>(
     let name = checked_queue_name(queue)?
     let payload = encode_send_json(body, options)?
     t.operations.push(Operation { op: .Enqueue, collection: name, data: payload })
+}
+
+pub fn Transaction.publish<V: std.Json>(
+    mut t: Transaction,
+    topic: str,
+    body: V,
+    options: QueueSendOptions = QueueSendOptions {},
+) fails { Error } {
+    let name = checked_queue_name(topic)?
+    let payload = encode_send_json(body, options)?
+    t.operations.push(Operation { op: .Publish, collection: name, data: payload })
 }
 
 pub fn Transaction.ack(mut t: Transaction, queue: str, id: str, lease: str) fails { Error } {

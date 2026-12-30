@@ -125,6 +125,7 @@ pub enum WriteOp {
     Enqueue
     Ack
     Check
+    Publish
 }
 
 @derive(Eq)

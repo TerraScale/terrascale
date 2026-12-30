@@ -44,6 +44,11 @@ struct Job {
     n: i64 = 0
 }
 
+@derive(std.Json)
+struct Only {
+    pub kind: str
+}
+
 fn failed(what: str) -> terrascale.Error {
     terrascale.Error { kind: .Parse, code: "check_failed", message: what.clone() }
 }
@@ -346,6 +351,48 @@ fn queues(db: terrascale.Database) needs { terrascale.Api, std.tasks.Tasks, std.
     check(del.deleted && del.name == "jobs", "queue delete force")?
 }
 
+fn topics(db: terrascale.Database) needs { terrascale.Api, std.tasks.Tasks, std.sys.Clock, std.sys.Stdio } fails { terrascale.Error } {
+    let topic: terrascale.Topic<Job> = db.topic("events")
+    let all: terrascale.Queue<Job> = db.queue("events-all")
+    let some: terrascale.Queue<Job> = db.queue("events-some")
+    let _ = topic.subscribe("events-all")?
+    let filtered = topic.subscribe_filtered("events-some", Only { kind: "paid" })?
+    check(filtered.topics is .Some(entries) && entries.len() == 1 && entries[0].filter is .Some, "topic subscribe")?
+    check(topic.get()?.queues.len() == 2 && db.list_topics()?.len() == 1, "topic get and list")?
+    let first = topic.publish(Job { kind: "paid", n: 1 }, terrascale.QueueSendOptions { priority: .Some(9) })?
+    check(first.queues.len() == 2, "topic publish")?
+    let batch = topic.publish_batch([
+        terrascale.QueueBatchMessage.of(Job { kind: "open", n: 2 }),
+        terrascale.QueueBatchMessage.of(Job { kind: "paid", n: 3 }),
+    ])?
+    check(batch.len() == 2 && batch[0].queues.len() == 1 && batch[1].queues.len() == 2, "topic publish_batch")?
+    let tx = db.transaction()
+    tx.publish("events", Job { kind: "open", n: 4 })?
+    check(tx.commit()?.len() == 1, "transaction publish")?
+    check(all.get()?.ready == 4 && some.get()?.ready == 2, "topic copies")?
+    check(all.pause()?.paused, "queue pause")?
+    check(all.receive()?.len() == 0, "paused queue gives nothing")?
+    check(!all.resume()?.paused, "queue resume")?
+    let got = all.receive(terrascale.QueueReceiveOptions { limit: .Some(1) })?
+    check(got.len() == 1 && got[0].body.n == 1, "priority first")?
+    let next = all.ack_and_receive([got[0].lease_ref()], terrascale.QueueReceiveOptions { limit: .Some(250) })?
+    check(next.acknowledged == 1 && next.lost.len() == 0 && next.messages.len() == 3, "queue ack_and_receive")?
+    let once = some.send(Job { kind: "late", n: 5 }, terrascale.QueueSendOptions { deduplication_id: .Some("x"), delay_ms: .Some(60_000) })?
+    let again = some.send(Job { kind: "late", n: 6 }, terrascale.QueueSendOptions { deduplication_id: .Some("x"), delay_ms: .Some(60_000), replace_duplicate: true })?
+    check(again.replaced == .Some(once.id.clone()), "queue replace duplicate")?
+    check(some.cancel(again.id)?.id == again.id, "queue cancel")?
+    let limited = some.configure(terrascale.QueueConfig {
+        deduplication_seconds: .Some(60)
+        max_in_flight: .Some(5)
+        rate_limit: .Some(terrascale.QueueRateLimit { messages: 10, seconds: 2 })
+    })?
+    check(limited.max_in_flight == .Some(5) && limited.deduplication_seconds == 60 && limited.rate_limit is .Some, "queue limits")?
+    let _ = topic.unsubscribe("events-some")?
+    check(topic.get()?.queues.len() == 1, "topic unsubscribe")?
+    let _ = all.delete(true)?
+    let _ = some.delete(true)?
+}
+
 fn scenario(db: terrascale.Database) needs { terrascale.Api, std.tasks.Tasks, std.sys.Clock, std.sys.Stdio } fails { terrascale.Error } {
     for name in ["posts", "points", "feed"] {
         let _ = db.create_collection(terrascale.CollectionDefinition { name: name.clone() })?
@@ -356,6 +403,7 @@ fn scenario(db: terrascale.Database) needs { terrascale.Api, std.tasks.Tasks, st
     relations(db)?
     transactions(db)?
     queues(db)?
+    topics(db)?
     live(db)?
 }
 

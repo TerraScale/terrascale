@@ -1,6 +1,6 @@
 namespace terrascale
 
-const MAX_AUTO_BATCH_IN_FLIGHT: u64 = 4
+const MAX_AUTO_BATCH_IN_FLIGHT: u64 = 16
 
 const MAX_AUTO_BATCH_BODY_BYTES: u64 = 1_900_000
 
