@@ -20,6 +20,7 @@ public sealed class UserPoolMiddleware(
     ServerConfig config,
     StrongAuthority strong,
     UserPools pools,
+    PoolQuota quotas,
     TimeProvider time,
     ILogger<UserPoolMiddleware> logger)
 {
@@ -61,11 +62,9 @@ public sealed class UserPoolMiddleware(
         }
 
         var project = granted.Project;
-        if (route.Grows
-            && PlanQuotaHttp.QuotaDenial(
-                billing.MarkAssignedPlan(project.OwnerId, project.Id, await billing.CheckStorageQuotaCachedAsync(project.OwnerId, project.Id, cancellationToken)), project.Id, logger) is { } full)
+        if (route.Grows && await quotas.RefusalAsync(project.OwnerId, project.Id, cancellationToken) is { } full)
         {
-            await RequestAuth.ErrorResult(full.StatusCode, full.Error.Code, full.Error.Message).ExecuteAsync(context);
+            await PoolHttp.Error(context, full).ExecuteAsync(context);
             return;
         }
 
@@ -76,7 +75,7 @@ public sealed class UserPoolMiddleware(
             return;
         }
 
-        var pool = new PoolContext(project.Id, name, SystemStore.ResolveEngineKey(project.Id, database.Name), database);
+        var pool = new PoolContext(project.Id, project.OwnerId, name, SystemStore.ResolveEngineKey(project.Id, database.Name), database);
         if (route.Creates)
         {
             await WaitForOwnerAsync(database, cancellationToken);
@@ -242,6 +241,7 @@ public static class UserPoolServiceCollectionExtensions
         services.AddSingleton<PoolPasswords>();
         services.AddSingleton<UserPools>();
         services.AddSingleton<PoolTenantReach>();
+        services.AddSingleton<PoolQuota>();
         return services;
     }
 }

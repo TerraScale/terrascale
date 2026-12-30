@@ -15,12 +15,15 @@ internal static class PoolSchema
     internal const string Tenants = "tenants";
     internal const string Revocations = "revocations";
     internal const string Events = "events";
+    internal const string PasskeyDomains = "passkey_domains";
 
     internal const string SettingsId = "settings";
     internal const string CounterId = "revocations";
 
     private static readonly FieldDefinition User =
         new("user_id", FieldType.Ref, Required: true, RefCollection: Users, OnDelete: OnDeleteAction.Cascade);
+
+    internal static readonly FieldDefinition PasskeyRpId = new("rp_id", FieldType.Text, MaxLength: 253);
 
     internal static CreateCollectionRequest[] Collections() =>
     [
@@ -95,6 +98,7 @@ internal static class PoolSchema
                 new("name", FieldType.Text, Required: true, MaxLength: 80),
                 new("added_at", FieldType.Whole, Required: true),
                 new("used_at", FieldType.Whole),
+                PasskeyRpId,
             ],
             [new("passkeys_user", ["user_id"])]),
         new(Identities, CollectionMode.Schema,
@@ -131,5 +135,11 @@ internal static class PoolSchema
                 new("at", FieldType.Whole, Required: true),
             ],
             [new("events_at", ["at"]), new("events_user", ["user_id", "at"])]),
+        new(PasskeyDomains, CollectionMode.Schema,
+            [
+                new("rp_id", FieldType.Text, Required: true, Unique: true, MaxLength: 253),
+                new("rp_name", FieldType.Text, Required: true, MaxLength: 80),
+                new("origins", FieldType.Json, Required: true),
+            ], []),
     ];
 }

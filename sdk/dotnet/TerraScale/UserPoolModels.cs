@@ -12,6 +12,7 @@ public sealed record UserPoolPasskeySettings(
 public sealed record UserPoolSettings(
     bool SignUpEnabled,
     bool RequireVerifiedEmail,
+    bool EmailSignInEnabled,
     int MinPasswordLength,
     int AccessTokenSeconds,
     int SessionIdleSeconds,
@@ -34,6 +35,7 @@ public sealed record SaveUserPoolOptions(
     string? DisplayName = null,
     bool? SignUpEnabled = null,
     bool? RequireVerifiedEmail = null,
+    bool? EmailSignInEnabled = null,
     int? MinPasswordLength = null,
     int? AccessTokenSeconds = null,
     int? SessionIdleSeconds = null,
@@ -70,7 +72,8 @@ public sealed record UserPoolUser(
     JsonElement? Metadata = null,
     DateTimeOffset? DisabledAt = null,
     DateTimeOffset? LastSignInAt = null,
-    string? PendingEmail = null);
+    string? PendingEmail = null,
+    int? RecoveryCodesLeft = null);
 
 public sealed record PoolUserPage(
     IReadOnlyList<UserPoolUser> Items,
@@ -225,7 +228,8 @@ public sealed record PoolPasskey(
     string Id,
     string Name,
     DateTimeOffset CreatedAt,
-    DateTimeOffset? LastUsedAt = null);
+    DateTimeOffset? LastUsedAt = null,
+    string? RpId = null);
 
 public sealed record PoolPasskeyCeremony(
     string ChallengeToken,
@@ -259,6 +263,54 @@ public sealed record PoolPasskeyAssertion(
     private bool PrintMembers(StringBuilder builder) => SdkRedaction.Print(
         builder, (nameof(ChallengeToken), SdkRedaction.Secret(ChallengeToken)), (nameof(CredentialId), CredentialId), (nameof(ClientDataJson), ClientDataJson), (nameof(AuthenticatorData), AuthenticatorData), (nameof(Signature), SdkRedaction.Secret(Signature)), (nameof(Client), Client));
 }
+
+public sealed record PoolEmailSignIn(
+    string Identifier,
+    bool SignUp = false,
+    PoolClientInfo? Client = null);
+
+public sealed record PoolEmailSignInDelivery(
+    string To,
+    string Token,
+    string Code,
+    DateTimeOffset ExpiresAt,
+    string? UserId = null)
+{
+    private bool PrintMembers(StringBuilder builder) => SdkRedaction.Print(
+        builder, (nameof(To), To), (nameof(Token), SdkRedaction.Secret(Token)), (nameof(Code), SdkRedaction.Secret(Code)), (nameof(ExpiresAt), ExpiresAt), (nameof(UserId), UserId));
+}
+
+public sealed record PoolEmailSignInStart(
+    string ChallengeToken,
+    DateTimeOffset ExpiresAt,
+    PoolEmailSignInDelivery? Delivery = null)
+{
+    private bool PrintMembers(StringBuilder builder) => SdkRedaction.Print(
+        builder, (nameof(ChallengeToken), SdkRedaction.Secret(ChallengeToken)), (nameof(ExpiresAt), ExpiresAt), (nameof(Delivery), Delivery));
+}
+
+public sealed record PoolEmailSignInFinish(
+    string? Token = null,
+    string? ChallengeToken = null,
+    string? Code = null,
+    PoolClientInfo? Client = null)
+{
+    private bool PrintMembers(StringBuilder builder) => SdkRedaction.Print(
+        builder, (nameof(Token), SdkRedaction.Secret(Token)), (nameof(ChallengeToken), SdkRedaction.Secret(ChallengeToken)), (nameof(Code), SdkRedaction.Secret(Code)), (nameof(Client), Client));
+}
+
+public sealed record PoolPasskeyDomainPage(
+    IReadOnlyList<UserPoolPasskeySettings> Items,
+    string? NextCursor = null);
+
+public sealed record PoolAccountExport(
+    UserPoolUser User,
+    IReadOnlyList<PoolSession> Sessions,
+    IReadOnlyList<PoolPasskey> Passkeys,
+    IReadOnlyList<PoolImportIdentity> Identities,
+    IReadOnlyList<PoolTenantLink> Tenants,
+    IReadOnlyList<PoolEvent> Events,
+    string? NextEventsCursor = null);
 
 public sealed record PoolSocialStart(
     string AuthorizationUrl,
@@ -319,7 +371,8 @@ public sealed record PoolImportPasskey(
     string PublicKeyCose,
     long? SignCount = null,
     string? Name = null,
-    DateTimeOffset? CreatedAt = null);
+    DateTimeOffset? CreatedAt = null,
+    string? RpId = null);
 
 public sealed record PoolImportIdentity(
     string Provider,
@@ -394,10 +447,19 @@ public sealed record PoolRecoveryCodes(
         builder, (nameof(RecoveryCodes), SdkRedaction.Secrets(RecoveryCodes)));
 }
 
+public sealed record PoolPasskeyDomain(
+    string RpName,
+    IReadOnlyList<string> Origins);
+
 public sealed record PoolImportRequest(
     IReadOnlyList<PoolImportUser> Users,
     bool UpdateExisting = false,
     bool ReplaceUnverified = false);
+
+public readonly union PoolAccountExportOutcome(PoolAccountExport, ApiFailure) : ISdkOutcome<PoolAccountExportOutcome>
+{
+    static PoolAccountExportOutcome ISdkOutcome<PoolAccountExportOutcome>.FromFailure(ApiFailure failure) => failure;
+}
 
 public readonly union PoolDeletedOutcome(PoolDeleted, ApiFailure) : ISdkOutcome<PoolDeletedOutcome>
 {
@@ -407,6 +469,11 @@ public readonly union PoolDeletedOutcome(PoolDeleted, ApiFailure) : ISdkOutcome<
 public readonly union PoolDeliveryResultOutcome(PoolDeliveryResult, ApiFailure) : ISdkOutcome<PoolDeliveryResultOutcome>
 {
     static PoolDeliveryResultOutcome ISdkOutcome<PoolDeliveryResultOutcome>.FromFailure(ApiFailure failure) => failure;
+}
+
+public readonly union PoolEmailSignInStartOutcome(PoolEmailSignInStart, ApiFailure) : ISdkOutcome<PoolEmailSignInStartOutcome>
+{
+    static PoolEmailSignInStartOutcome ISdkOutcome<PoolEmailSignInStartOutcome>.FromFailure(ApiFailure failure) => failure;
 }
 
 public readonly union PoolEventPageOutcome(PoolEventPage, ApiFailure) : ISdkOutcome<PoolEventPageOutcome>
@@ -432,6 +499,11 @@ public readonly union PoolPasskeyOutcome(PoolPasskey, ApiFailure) : ISdkOutcome<
 public readonly union PoolPasskeyCeremonyOutcome(PoolPasskeyCeremony, ApiFailure) : ISdkOutcome<PoolPasskeyCeremonyOutcome>
 {
     static PoolPasskeyCeremonyOutcome ISdkOutcome<PoolPasskeyCeremonyOutcome>.FromFailure(ApiFailure failure) => failure;
+}
+
+public readonly union PoolPasskeyDomainPageOutcome(PoolPasskeyDomainPage, ApiFailure) : ISdkOutcome<PoolPasskeyDomainPageOutcome>
+{
+    static PoolPasskeyDomainPageOutcome ISdkOutcome<PoolPasskeyDomainPageOutcome>.FromFailure(ApiFailure failure) => failure;
 }
 
 public readonly union PoolPasskeyListOutcome(PoolPasskeyList, ApiFailure) : ISdkOutcome<PoolPasskeyListOutcome>
@@ -519,6 +591,11 @@ public readonly union UserPoolListOutcome(UserPoolList, ApiFailure) : ISdkOutcom
     static UserPoolListOutcome ISdkOutcome<UserPoolListOutcome>.FromFailure(ApiFailure failure) => failure;
 }
 
+public readonly union UserPoolPasskeySettingsOutcome(UserPoolPasskeySettings, ApiFailure) : ISdkOutcome<UserPoolPasskeySettingsOutcome>
+{
+    static UserPoolPasskeySettingsOutcome ISdkOutcome<UserPoolPasskeySettingsOutcome>.FromFailure(ApiFailure failure) => failure;
+}
+
 public readonly union UserPoolUserOutcome(UserPoolUser, ApiFailure) : ISdkOutcome<UserPoolUserOutcome>
 {
     static UserPoolUserOutcome ISdkOutcome<UserPoolUserOutcome>.FromFailure(ApiFailure failure) => failure;
@@ -547,5 +624,23 @@ internal sealed record PoolDisableTotpBody(string AccessToken, string Code);
 internal sealed record PoolStartPasskeyBody(string AccessToken);
 
 internal sealed record PoolStartPasskeySignInBody(PoolClientInfo? Client);
+
+internal sealed record PoolStartPasskeyOnBody(string AccessToken, string RpId);
+
+internal sealed record PoolStartPasskeySignInOnBody(string RpId, PoolClientInfo? Client);
+
+internal sealed record PoolListOwnSessionsBody(string AccessToken);
+
+internal sealed record PoolEndOwnSessionBody(string AccessToken, string SessionId);
+
+internal sealed record PoolSignOutEverywhereBody(string AccessToken, bool KeepCurrent);
+
+internal sealed record PoolUpdateOwnNameBody(string AccessToken, string Name);
+
+internal sealed record PoolListOwnPasskeysBody(string AccessToken);
+
+internal sealed record PoolDeleteOwnPasskeyBody(string AccessToken, string PasskeyId);
+
+internal sealed record PoolExportOwnAccountBody(string AccessToken, string? EventsCursor);
 
 internal sealed record PoolStartSocialSignInBody(string RedirectUri, PoolClientInfo? Client);

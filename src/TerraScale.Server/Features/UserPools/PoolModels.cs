@@ -17,6 +17,7 @@ public sealed record PoolSettings
     public string? DisplayName { get; init; }
     public bool SignUpEnabled { get; init; } = true;
     public bool RequireVerifiedEmail { get; init; }
+    public bool EmailSignInEnabled { get; init; }
     public int MinPasswordLength { get; init; } = 10;
     public int AccessTokenSeconds { get; init; } = 300;
     public int SessionIdleSeconds { get; init; } = 30 * 86400;
@@ -42,9 +43,8 @@ public sealed record PoolSettingsInput(
     int? MaxSessionsPerUser = null,
     PoolPasskeySettings? Passkeys = null,
     IReadOnlyList<string>? RedirectUris = null,
-    IReadOnlyDictionary<string, PoolProviderInput?>? Providers = null);
-
-
+    IReadOnlyDictionary<string, PoolProviderInput?>? Providers = null,
+    bool? EmailSignInEnabled = null);
 
 public sealed record UserPoolInfo(
     string Name,
@@ -73,7 +73,8 @@ public sealed record PoolUser(
     DateTimeOffset UpdatedAt,
     DateTimeOffset? DisabledAt,
     DateTimeOffset? LastSignInAt,
-    string? PendingEmail = null)
+    string? PendingEmail = null,
+    int? RecoveryCodesLeft = null)
 {
     public override string ToString() => nameof(PoolUser);
 }
@@ -226,7 +227,7 @@ public sealed record PoolRecoveryCodes(IReadOnlyList<string> RecoveryCodes)
     public override string ToString() => nameof(PoolRecoveryCodes);
 }
 
-public sealed record PoolPasskey(string Id, string Name, DateTimeOffset CreatedAt, DateTimeOffset? LastUsedAt);
+public sealed record PoolPasskey(string Id, string Name, DateTimeOffset CreatedAt, DateTimeOffset? LastUsedAt, string? RpId = null);
 
 public sealed record PoolPasskeyList(IReadOnlyList<PoolPasskey> Items);
 
@@ -249,7 +250,12 @@ public sealed record PoolPasskeySignInRequest(
 
 public sealed record PoolSocialStartRequest(string RedirectUri, PoolClient? Client = null);
 
-public sealed record PoolStartRequest(PoolClient? Client = null);
+public sealed record PoolStartRequest(PoolClient? Client = null, string? RpId = null);
+
+public sealed record PoolPasskeyStartRequest(string AccessToken, string? RpId = null)
+{
+    public override string ToString() => nameof(PoolPasskeyStartRequest);
+}
 
 public sealed record PoolSocialStart(string AuthorizationUrl, string State, DateTimeOffset ExpiresAt)
 {
@@ -277,7 +283,7 @@ public sealed record PoolEventList(IReadOnlyList<PoolEvent> Items, string? NextC
 
 public sealed record PoolJwks(IReadOnlyList<IReadOnlyDictionary<string, string>> Keys);
 
-public sealed record PoolImportPasskey(string CredentialId, string PublicKeyCose, long SignCount = 0, string? Name = null, DateTimeOffset? CreatedAt = null);
+public sealed record PoolImportPasskey(string CredentialId, string PublicKeyCose, long SignCount = 0, string? Name = null, DateTimeOffset? CreatedAt = null, string? RpId = null);
 
 public sealed record PoolImportIdentity(string Provider, string Subject);
 
@@ -306,3 +312,64 @@ public sealed record PoolImportRow(int Index, string Status, string? Id = null, 
 public sealed record PoolImportResponse(int Created, int Updated, int Unchanged, int Failed, IReadOnlyList<PoolImportRow> Rows);
 
 public sealed record PoolExportResponse(IReadOnlyList<PoolImportUser> Users, string? NextCursor);
+
+public sealed record PoolPasskeyDomainRequest(string RpName, IReadOnlyList<string> Origins);
+
+public sealed record PoolPasskeyDomainList(IReadOnlyList<PoolPasskeySettings> Items, string? NextCursor);
+
+public sealed record PoolEmailSignInRequest(string Identifier, bool SignUp = false, PoolClient? Client = null)
+{
+    public override string ToString() => nameof(PoolEmailSignInRequest);
+}
+
+public sealed record PoolEmailSignInDelivery(string To, string? UserId, string Token, string Code, DateTimeOffset ExpiresAt)
+{
+    public override string ToString() => nameof(PoolEmailSignInDelivery);
+}
+
+public sealed record PoolEmailSignInStart(string ChallengeToken, DateTimeOffset ExpiresAt, PoolEmailSignInDelivery? Delivery)
+{
+    public override string ToString() => nameof(PoolEmailSignInStart);
+}
+
+public sealed record PoolEmailSignInFinishRequest(string? Token = null, string? ChallengeToken = null, string? Code = null, PoolClient? Client = null)
+{
+    public override string ToString() => nameof(PoolEmailSignInFinishRequest);
+}
+
+public sealed record PoolEndSessionRequest(string AccessToken, string SessionId)
+{
+    public override string ToString() => nameof(PoolEndSessionRequest);
+}
+
+public sealed record PoolSignOutEverywhereRequest(string AccessToken, bool KeepCurrent = false)
+{
+    public override string ToString() => nameof(PoolSignOutEverywhereRequest);
+}
+
+public sealed record PoolUpdateAccountRequest(string AccessToken, string? Name = null)
+{
+    public override string ToString() => nameof(PoolUpdateAccountRequest);
+}
+
+public sealed record PoolDeletePasskeyRequest(string AccessToken, string PasskeyId)
+{
+    public override string ToString() => nameof(PoolDeletePasskeyRequest);
+}
+
+public sealed record PoolAccountExportRequest(string AccessToken, string? EventsCursor = null)
+{
+    public override string ToString() => nameof(PoolAccountExportRequest);
+}
+
+public sealed record PoolAccountExport(
+    PoolUser User,
+    IReadOnlyList<PoolSessionInfo> Sessions,
+    IReadOnlyList<PoolPasskey> Passkeys,
+    IReadOnlyList<PoolImportIdentity> Identities,
+    IReadOnlyList<PoolTenantLink> Tenants,
+    IReadOnlyList<PoolEvent> Events,
+    string? NextEventsCursor)
+{
+    public override string ToString() => nameof(PoolAccountExport);
+}

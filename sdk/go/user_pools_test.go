@@ -126,6 +126,34 @@ func TestUserPoolsOnRealServers(t *testing.T) {
 	if err != nil || !strings.HasPrefix(setup.URI, "otpauth://") {
 		t.Fatalf("totp: %v", err)
 	}
+	access := fresh.Session.AccessToken
+	if named, err := pool.UpdateOwnName(ctx, access, "New"); err != nil || named.Name != "New" {
+		t.Fatalf("own name: %v %v", named, err)
+	}
+	enabled := true
+	if _, err := pool.Save(ctx, SaveUserPoolOptions{EmailSignInEnabled: &enabled}); err != nil {
+		t.Fatal(err)
+	}
+	mail, err := pool.StartEmailSignIn(ctx, PoolEmailSignIn{Identifier: "new@example.com"})
+	if err != nil || mail.Delivery == nil {
+		t.Fatalf("email sign-in: %v %v", mail, err)
+	}
+	if text := fmt.Sprintf("%v %+v", *mail, *mail.Delivery); strings.Contains(text, mail.Delivery.Code) || strings.Contains(text, mail.Delivery.Token) || strings.Contains(text, mail.ChallengeToken) {
+		t.Fatal("an email sign-in prints its secrets")
+	}
+	byMail, err := other.FinishEmailSignIn(ctx, PoolEmailSignInFinish{ChallengeToken: mail.ChallengeToken, Code: mail.Delivery.Code})
+	if err != nil || byMail.Status != PoolSignedIn {
+		t.Fatalf("email code: %v %v", byMail, err)
+	}
+	if sessions, err := other.ListOwnSessions(ctx, access); err != nil || len(sessions) != 2 {
+		t.Fatalf("own sessions: %+v %v", sessions, err)
+	}
+	if count, err := pool.SignOutEverywhere(ctx, access, true); err != nil || count != 1 {
+		t.Fatalf("sign out everywhere: %d %v", count, err)
+	}
+	if data, err := pool.ExportOwnAccount(ctx, access); err != nil || data.User.Email != "new@example.com" || len(data.Events) == 0 {
+		t.Fatalf("own data: %v", err)
+	}
 	if err := pool.SignOut(ctx, fresh.Session.RefreshToken); err != nil {
 		t.Fatal(err)
 	}

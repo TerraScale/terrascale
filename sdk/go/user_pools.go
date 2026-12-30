@@ -8,19 +8,22 @@ import (
 )
 
 const (
-	CodeUserPoolNotFound     = "user_pool_not_found"
-	CodeEmailTaken           = "email_taken"
-	CodeUsernameTaken        = "username_taken"
-	CodeUserIDTaken          = "user_id_taken"
-	CodeWeakPassword         = "weak_password"
-	CodeWrongPassword        = "wrong_password"
-	CodeEmailNotVerified     = "email_not_verified"
-	CodeAccountProofRequired = "account_proof_required"
-	CodeSignInLocked         = "sign_in_locked"
-	CodeSignUpDisabled       = "sign_up_disabled"
-	CodeInvalidSession       = "invalid_session"
-	CodeInvalidCode          = "invalid_code"
-	CodeInvalidPasskey       = "invalid_passkey"
+	CodeUserPoolNotFound      = "user_pool_not_found"
+	CodeEmailTaken            = "email_taken"
+	CodeUsernameTaken         = "username_taken"
+	CodeUserIDTaken           = "user_id_taken"
+	CodeWeakPassword          = "weak_password"
+	CodeWrongPassword         = "wrong_password"
+	CodeEmailNotVerified      = "email_not_verified"
+	CodeAccountProofRequired  = "account_proof_required"
+	CodeSignInLocked          = "sign_in_locked"
+	CodeSignUpDisabled        = "sign_up_disabled"
+	CodeInvalidSession        = "invalid_session"
+	CodeInvalidCode           = "invalid_code"
+	CodeInvalidPasskey        = "invalid_passkey"
+	CodeLastSignInMethod      = "last_sign_in_method"
+	CodeEmailSignInDisabled   = "email_sign_in_disabled"
+	CodePasskeyDomainNotFound = "passkey_domain_not_found"
 )
 
 const MaxPoolImportUsers = 500
@@ -123,6 +126,22 @@ func (p *UserPool) PublicKeys(ctx context.Context) ([]PoolPublicKey, error) {
 		return nil, err
 	}
 	return out.Keys, nil
+}
+
+func (p *UserPool) ListPasskeyDomains(ctx context.Context, limit int, cursor string) (*PoolPasskeyDomainPage, error) {
+	var query queryParams
+	query.add("cursor", cursor)
+	addPoolLimit(&query, limit)
+	return poolCall[PoolPasskeyDomainPage](ctx, p, http.MethodGet, nil, true, &query, "passkey-domains")
+}
+
+func (p *UserPool) SavePasskeyDomain(ctx context.Context, domain UserPoolPasskeySettings) (*UserPoolPasskeySettings, error) {
+	return poolCall[UserPoolPasskeySettings](ctx, p, http.MethodPut, domain, true, nil, "passkey-domains", domain.RPID)
+}
+
+func (p *UserPool) DeletePasskeyDomain(ctx context.Context, rpID string) error {
+	_, err := poolCall[poolDone](ctx, p, http.MethodDelete, nil, false, nil, "passkey-domains", rpID)
+	return err
 }
 
 func (p *UserPool) ListUsers(ctx context.Context, opts PoolUserListOptions) (*PoolUserPage, error) {

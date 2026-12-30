@@ -2,9 +2,13 @@ import { pathOf, type RequestOptions, type RequestPath, type Transport } from '.
 import type { SdkResult } from './result.js';
 import type {
   CreatePoolUser,
+  PoolAccountExport,
   PoolClientInfo,
   PoolDeleted,
   PoolDeliveryResult,
+  PoolEmailSignIn,
+  PoolEmailSignInFinish,
+  PoolEmailSignInStart,
   PoolEmailVerification,
   PoolEventPage,
   PoolExportPage,
@@ -14,6 +18,8 @@ import type {
   PoolPasskey,
   PoolPasskeyAssertion,
   PoolPasskeyCeremony,
+  PoolPasskeyDomain,
+  PoolPasskeyDomainPage,
   PoolPasskeyList,
   PoolPasskeyRegistration,
   PoolPasswordChange,
@@ -40,6 +46,7 @@ import type {
   UpdatePoolUser,
   UserPoolInfo,
   UserPoolList,
+  UserPoolPasskeySettings,
 } from './types-user-pools.js';
 
 export class UserPoolsClient {
@@ -113,6 +120,33 @@ export class UserPoolClient {
     return this.#transport.json<PoolPublicKeys>({
       method: 'GET',
       path: this.#path('jwks'),
+      options,
+    });
+  }
+
+  listPasskeyDomains(query: { readonly limit?: number; readonly cursor?: string; } = {}, options?: RequestOptions): Promise<SdkResult<PoolPasskeyDomainPage>> {
+    return this.#transport.json<PoolPasskeyDomainPage>({
+      method: 'GET',
+      path: this.#path('passkey-domains'),
+      query: { limit: query.limit?.toString(), cursor: query.cursor },
+      options,
+    });
+  }
+
+  savePasskeyDomain(rpId: string, input: PoolPasskeyDomain, options?: RequestOptions): Promise<SdkResult<UserPoolPasskeySettings>> {
+    return this.#transport.json<UserPoolPasskeySettings>({
+      method: 'PUT',
+      idempotent: true,
+      path: this.#path('passkey-domains', rpId),
+      json: input,
+      options,
+    });
+  }
+
+  deletePasskeyDomain(rpId: string, options?: RequestOptions): Promise<SdkResult<PoolDeleted>> {
+    return this.#transport.json<PoolDeleted>({
+      method: 'DELETE',
+      path: this.#path('passkey-domains', rpId),
       options,
     });
   }
@@ -473,6 +507,109 @@ export class UserPoolClient {
       method: 'POST',
       path: this.#path('passkeys', 'sign-in', 'finish'),
       json: input,
+      options,
+    });
+  }
+
+  startPasskeyOn(accessToken: string, rpId: string, options?: RequestOptions): Promise<SdkResult<PoolPasskeyCeremony>> {
+    return this.#transport.json<PoolPasskeyCeremony>({
+      method: 'POST',
+      path: this.#path('passkeys', 'start'),
+      json: { accessToken, rpId },
+      options,
+    });
+  }
+
+  startPasskeySignInOn(rpId: string, client?: PoolClientInfo, options?: RequestOptions): Promise<SdkResult<PoolPasskeyCeremony>> {
+    return this.#transport.json<PoolPasskeyCeremony>({
+      method: 'POST',
+      path: this.#path('passkeys', 'sign-in', 'start'),
+      json: { rpId, ...(client === undefined ? {} : { client }) },
+      options,
+    });
+  }
+
+  startEmailSignIn(input: PoolEmailSignIn, options?: RequestOptions): Promise<SdkResult<PoolEmailSignInStart>> {
+    return this.#transport.json<PoolEmailSignInStart>({
+      method: 'POST',
+      path: this.#path('email', 'sign-in', 'start'),
+      json: input,
+      options,
+    });
+  }
+
+  finishEmailSignIn(input: PoolEmailSignInFinish, options?: RequestOptions): Promise<SdkResult<PoolSignInResult>> {
+    return this.#transport.json<PoolSignInResult>({
+      method: 'POST',
+      path: this.#path('email', 'sign-in', 'finish'),
+      json: input,
+      options,
+    });
+  }
+
+  listOwnSessions(accessToken: string, options?: RequestOptions): Promise<SdkResult<PoolSessionList>> {
+    return this.#transport.json<PoolSessionList>({
+      method: 'POST',
+      idempotent: true,
+      path: this.#path('account', 'sessions'),
+      json: { accessToken },
+      options,
+    });
+  }
+
+  endOwnSession(accessToken: string, sessionId: string, options?: RequestOptions): Promise<SdkResult<PoolRevoked>> {
+    return this.#transport.json<PoolRevoked>({
+      method: 'POST',
+      idempotent: true,
+      path: this.#path('account', 'sessions', 'end'),
+      json: { accessToken, sessionId },
+      options,
+    });
+  }
+
+  signOutEverywhere(accessToken: string, keepCurrent: boolean, options?: RequestOptions): Promise<SdkResult<PoolRevoked>> {
+    return this.#transport.json<PoolRevoked>({
+      method: 'POST',
+      path: this.#path('account', 'sign-out-everywhere'),
+      json: { accessToken, keepCurrent },
+      options,
+    });
+  }
+
+  updateOwnName(accessToken: string, name: string, options?: RequestOptions): Promise<SdkResult<PoolUser>> {
+    return this.#transport.json<PoolUser>({
+      method: 'POST',
+      idempotent: true,
+      path: this.#path('account', 'update'),
+      json: { accessToken, name },
+      options,
+    });
+  }
+
+  listOwnPasskeys(accessToken: string, options?: RequestOptions): Promise<SdkResult<PoolPasskeyList>> {
+    return this.#transport.json<PoolPasskeyList>({
+      method: 'POST',
+      idempotent: true,
+      path: this.#path('account', 'passkeys'),
+      json: { accessToken },
+      options,
+    });
+  }
+
+  deleteOwnPasskey(accessToken: string, passkeyId: string, options?: RequestOptions): Promise<SdkResult<PoolDeleted>> {
+    return this.#transport.json<PoolDeleted>({
+      method: 'POST',
+      path: this.#path('account', 'passkeys', 'delete'),
+      json: { accessToken, passkeyId },
+      options,
+    });
+  }
+
+  exportOwnAccount(accessToken: string, eventsCursor?: string, options?: RequestOptions): Promise<SdkResult<PoolAccountExport>> {
+    return this.#transport.json<PoolAccountExport>({
+      method: 'POST',
+      path: this.#path('account', 'export'),
+      json: { accessToken, ...(eventsCursor === undefined ? {} : { eventsCursor }) },
       options,
     });
   }

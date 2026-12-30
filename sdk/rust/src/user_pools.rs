@@ -4,15 +4,22 @@ use crate::error::SdkResult;
 use crate::models_user_pools::{
     CreatePoolUser, PoolClientInfo, PoolDeleted, PoolDeliveryResult, PoolEmailVerification,
     PoolEventPage, PoolExportPage, PoolImportRequest, PoolImportResult, PoolMfaSignIn, PoolPasskey,
-    PoolPasskeyAssertion, PoolPasskeyCeremony, PoolPasskeyList, PoolPasskeyRegistration,
-    PoolPasswordChange, PoolPasswordReset, PoolPublicKeys, PoolRecoveryCodes, PoolRevocationPage,
-    PoolRevoked, PoolSessionList, PoolSessionTokens, PoolSignIn, PoolSignInResult, PoolSignUp,
-    PoolSignUpResult, PoolSocialFinish, PoolSocialStart, PoolTenantLink, PoolTenantLinkList,
-    PoolTotpSetup, PoolUser, PoolUserPage, PoolVerifiedSession, SaveUserPoolOptions,
-    UpdatePoolUser, UserPoolInfo, UserPoolList,
+    PoolPasskeyAssertion, PoolPasskeyCeremony, PoolPasskeyDomain, PoolPasskeyDomainPage,
+    PoolPasskeyList, PoolPasskeyRegistration, PoolPasswordChange, PoolPasswordReset,
+    PoolPublicKeys, PoolRecoveryCodes, PoolRevocationPage, PoolRevoked, PoolSessionList,
+    PoolSessionTokens, PoolSignIn, PoolSignInResult, PoolSignUp, PoolSignUpResult,
+    PoolSocialFinish, PoolSocialStart, PoolTenantLink, PoolTenantLinkList, PoolTotpSetup, PoolUser,
+    PoolUserPage, PoolVerifiedSession, SaveUserPoolOptions, UpdatePoolUser, UserPoolInfo,
+    UserPoolList, UserPoolPasskeySettings,
 };
 use crate::path::path_of;
 use crate::transport::{Call, RequestOptions, Transport};
+
+#[derive(Debug, Clone, Default)]
+pub struct ListPasskeyDomainsQuery {
+    pub limit: Option<i64>,
+    pub cursor: Option<String>,
+}
 
 #[derive(Debug, Clone, Default)]
 pub struct ListUsersQuery {
@@ -82,7 +89,7 @@ impl UserPools {
 
 #[derive(Debug, Clone)]
 pub struct UserPool {
-    transport: Transport,
+    pub(crate) transport: Transport,
     project_id: String,
     name: String,
 }
@@ -92,7 +99,7 @@ impl UserPool {
         &self.name
     }
 
-    fn path(&self, rest: &[&str]) -> SdkResult<String> {
+    pub(crate) fn path(&self, rest: &[&str]) -> SdkResult<String> {
         let mut segments = vec![
             "projects",
             self.project_id.as_str(),
@@ -141,6 +148,47 @@ impl UserPool {
 
     pub async fn public_keys(&self, options: Option<&RequestOptions>) -> SdkResult<PoolPublicKeys> {
         let call = Call::get(self.path(&["jwks"])?, options);
+        self.transport.json(call).await
+    }
+
+    pub async fn list_passkey_domains(
+        &self,
+        query: &ListPasskeyDomainsQuery,
+        options: Option<&RequestOptions>,
+    ) -> SdkResult<PoolPasskeyDomainPage> {
+        let call = Call::get(self.path(&["passkey-domains"])?, options).queries(vec![
+            ("limit", query.limit.map(|v| v.to_string())),
+            ("cursor", query.cursor.clone()),
+        ]);
+        self.transport.json(call).await
+    }
+
+    pub async fn save_passkey_domain(
+        &self,
+        rp_id: &str,
+        input: &PoolPasskeyDomain,
+        options: Option<&RequestOptions>,
+    ) -> SdkResult<UserPoolPasskeySettings> {
+        let call = Call::new(
+            Method::PUT,
+            self.path(&["passkey-domains", rp_id])?,
+            options,
+        )
+        .idempotent(true)
+        .json(input)?;
+        self.transport.json(call).await
+    }
+
+    pub async fn delete_passkey_domain(
+        &self,
+        rp_id: &str,
+        options: Option<&RequestOptions>,
+    ) -> SdkResult<PoolDeleted> {
+        let call = Call::new(
+            Method::DELETE,
+            self.path(&["passkey-domains", rp_id])?,
+            options,
+        );
         self.transport.json(call).await
     }
 
@@ -610,6 +658,32 @@ impl UserPool {
             options,
         )
         .json(input)?;
+        self.transport.json(call).await
+    }
+
+    pub async fn start_passkey_on(
+        &self,
+        access_token: &str,
+        rp_id: &str,
+        options: Option<&RequestOptions>,
+    ) -> SdkResult<PoolPasskeyCeremony> {
+        let call = Call::new(Method::POST, self.path(&["passkeys", "start"])?, options)
+            .json(&serde_json::json!({ "accessToken": access_token, "rpId": rp_id }))?;
+        self.transport.json(call).await
+    }
+
+    pub async fn start_passkey_sign_in_on(
+        &self,
+        rp_id: &str,
+        client: Option<&PoolClientInfo>,
+        options: Option<&RequestOptions>,
+    ) -> SdkResult<PoolPasskeyCeremony> {
+        let call = Call::new(
+            Method::POST,
+            self.path(&["passkeys", "sign-in", "start"])?,
+            options,
+        )
+        .json(&serde_json::json!({ "rpId": rp_id, "client": client }))?;
         self.transport.json(call).await
     }
 
