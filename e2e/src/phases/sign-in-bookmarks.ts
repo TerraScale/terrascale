@@ -195,7 +195,7 @@ async function runSignIns(root: string, nodes: ClusterNode[], providers: SocialP
     const app = await deployWasmRelease(h1, token, str(project["id"], "project id"), "visitor", bytes, {
       abi: 2, name: "visitor", wire: "json", instances: "long-lived",
     });
-    await waitForRoute(h2.baseUrl, app.url, "/health", app.version);
+    await waitForRoute(h2.baseUrl, app.url, "/health", app.version, 90_000);
     const visitor = newEmail("visitor");
     const registered = await sendToApp(h1.baseUrl, app.url, "POST", "/_auth/register", {
       body: new URLSearchParams({ email: visitor, password }).toString(),

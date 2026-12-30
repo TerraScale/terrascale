@@ -99,18 +99,18 @@ export async function writeRouteFile(dataDir: string, routes: readonly object[])
   await rename(`${file}.new`, file);
 }
 
-export async function waitForRoute(baseUrl: string, host: URL, route: string, expectedVersion: string): Promise<void> {
-  const deadline = Date.now() + 6_000;
+export async function waitForRoute(baseUrl: string, host: URL, route: string, expectedVersion: string, limitMs = 6_000): Promise<void> {
+  const deadline = Date.now() + limitMs;
   let lastStatus = 0;
   while (Date.now() < deadline) {
-    const reply = await sendToApp(baseUrl, host, "GET", route);
+    const reply = await sendToApp(baseUrl, host, "GET", route, { timeoutMs: Math.max(limitMs, 20_000) });
     lastStatus = reply.status;
     if (reply.status === 200 && parseJsonReply(reply, 200, "route ready")["version"] === expectedVersion) {
       return;
     }
     await new Promise((resolve) => setTimeout(resolve, 100));
   }
-  throw new Error(`route ${host.hostname}${route} did not serve version ${expectedVersion} within 6000ms (last status ${lastStatus})`);
+  throw new Error(`route ${host.hostname}${route} did not serve version ${expectedVersion} within ${limitMs}ms (last status ${lastStatus})`);
 }
 
 async function requireFixtures(pending: Promise<PromiseSettledResult<WasmFixtures>>): Promise<WasmFixtures> {

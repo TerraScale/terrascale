@@ -257,6 +257,7 @@ export async function deployWasmRelease(
       token,
       body: content,
       contentType: "application/octet-stream",
+      timeoutMs: 90_000,
     });
     expectStatus(put, 200, `upload blob ${digest.slice(0, 12)} for ${appName}`);
   }

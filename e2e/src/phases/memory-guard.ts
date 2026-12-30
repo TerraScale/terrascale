@@ -196,8 +196,12 @@ async function run(root: string, nodes: ClusterNode[], step: Step): Promise<void
     }
     await server.stop();
     server = await alone(plenty);
-    const calm = obj(expectJson(await peek.get("/internal/metrics", { headers: { "x-terrascale-peer-secret": peerSecret } }), 200, "metrics")["process"], "process");
-    const usedMegabytes = num(calm["anonymousBytes"], "anonymousBytes") / 1_048_576;
+    let usedMegabytes = Number.POSITIVE_INFINITY;
+    for (let reading = 0; reading < 8; reading++) {
+      const calm = obj(expectJson(await peek.get("/internal/metrics", { headers: { "x-terrascale-peer-secret": peerSecret } }), 200, "metrics")["process"], "process");
+      usedMegabytes = Math.min(usedMegabytes, num(calm["anonymousBytes"], "anonymousBytes") / 1_048_576);
+      await delay(500);
+    }
     await server.stop();
     server = await alone(String(Math.round((usedMegabytes * 0.88) / 0.55)));
 
