@@ -630,6 +630,13 @@ jobs:
           IMAGE: ${{ steps.build.outputs.image }}
         run: bash .github/scripts/prove-functions.sh "$IMAGE"
 
+      - name: Prove that a WebAssembly app runs in the image, as on the arm64 servers
+        if: matrix.arch == 'arm64'
+        timeout-minutes: 3
+        env:
+          IMAGE: ${{ steps.build.outputs.image }}
+        run: bash .github/scripts/prove-apps.sh "$IMAGE"
+
       - name: Wait for ORAS and the registry login
         wait: [oras, login]
 
