@@ -15,6 +15,7 @@ internal sealed class BackgroundScheduler(
     private int _runningTotal;
     private int _waitingForCapacity;
     private CancellationToken _stoppingToken;
+    private CancellationToken _workToken;
 
     public int RunningTotal => Volatile.Read(ref _runningTotal);
 
@@ -43,7 +44,11 @@ internal sealed class BackgroundScheduler(
         }
     }
 
-    public void Bind(CancellationToken stoppingToken) => _stoppingToken = stoppingToken;
+    public void Bind(CancellationToken stoppingToken, CancellationToken workToken)
+    {
+        _stoppingToken = stoppingToken;
+        _workToken = workToken;
+    }
 
     internal sealed class Reservation(BackgroundScheduler scheduler, string appId) : IDisposable
     {
@@ -246,9 +251,9 @@ internal sealed class BackgroundScheduler(
     {
         try
         {
-            await item.Execute(_stoppingToken).ConfigureAwait(false);
+            await item.Execute(_workToken).ConfigureAwait(false);
         }
-        catch (OperationCanceledException) when (_stoppingToken.IsCancellationRequested)
+        catch (OperationCanceledException) when (_workToken.IsCancellationRequested)
         {
         }
         catch (Exception ex) when (ex is not OutOfMemoryException)

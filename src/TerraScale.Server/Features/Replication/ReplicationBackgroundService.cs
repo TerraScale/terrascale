@@ -12,6 +12,8 @@ public sealed partial class ReplicationBackgroundService(
 
     private static readonly TimeSpan RestartDelay = TimeSpan.FromSeconds(1);
 
+    private static readonly TimeSpan LoopStopTimeout = TimeSpan.FromSeconds(1);
+
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
     {
         foreach (var warning in config.StartupWarnings)
@@ -50,9 +52,10 @@ public sealed partial class ReplicationBackgroundService(
 
         try
         {
-            var drained = await coordinator.DrainOutboundAsync(ReplicationCoordinator.ShutdownDrainTimeout, cancellationToken);
+            var drained = await coordinator.DrainOutboundAsync(ReplicationCoordinator.ShutdownDrainTimeout, CancellationToken.None);
             LogDrained(logger, drained);
-            await base.StopAsync(cancellationToken);
+            using var timeout = new CancellationTokenSource(LoopStopTimeout, timeProvider);
+            await base.StopAsync(timeout.Token);
         }
         finally
         {

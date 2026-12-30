@@ -89,11 +89,12 @@ if (ServerConfig.ReadSecret(["TS_NATS_URL"], ["TS_NATS_URL_FILE"]) is { Length: 
 }
 builder.Services.AddTerraScaleStrongConsistency();
 builder.Services.AddTerraScaleUserPools();
-builder.Services.AddTerraScaleQueues();
 builder.Services.AddTerraScaleChannels();
 
 builder.Services
     .AddTerraScaleCore(config, security, productionConfig)
+    .AddTerraScaleReplication(config)
+    .AddTerraScaleQueues()
     .AddSingleton<StalledWorkWatchdog>()
     .AddHostedService(static sp => sp.GetRequiredService<StalledWorkWatchdog>())
     .AddTerraScaleHttp(config)
@@ -110,7 +111,6 @@ builder.Services
     .AddTerraScaleTiering()
     .AddTerraScaleWebhooks()
     .AddTerraScaleSecurity()
-    .AddTerraScaleReplication(config)
     .AddTerraScaleAnalytics()
     .AddEndpointNames()
     .AddTerraScaleRealtime()

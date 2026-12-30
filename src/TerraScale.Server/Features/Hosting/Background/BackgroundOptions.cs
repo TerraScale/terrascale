@@ -11,6 +11,9 @@ public sealed record BackgroundOptions
     public TimeSpan TickCleanupInterval { get; init; } = TimeSpan.FromHours(6);
     public TimeSpan TickRetention { get; init; } = TimeSpan.FromDays(7);
     public TimeSpan RegionCacheLifetime { get; init; } = TimeSpan.FromSeconds(60);
+    public TimeSpan StopGrace { get; init; } = TimeSpan.FromSeconds(3);
+    public TimeSpan AckPatience { get; init; } = TimeSpan.FromSeconds(8);
+    public TimeSpan AckRetryDelay { get; init; } = TimeSpan.FromMilliseconds(250);
     public int MaxConcurrentPerServer { get; init; } = Math.Max(4, Environment.ProcessorCount * 2);
     public int MaxConcurrentPerApp { get; init; } = 4;
     public int WebPressureThreshold { get; init; } = 64;

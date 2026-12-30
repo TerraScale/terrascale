@@ -66,6 +66,7 @@ public static partial class ServicesExtension
             builder.WebHost.ConfigureKestrel(options =>
             {
                 options.AddServerHeader = false;
+                options.CloseConnectionsAfterDrain();
                 options.Limits.MaxRequestBodySize = RequestBodyLimits.GlobalBytes;
                 options.Limits.Http2.MaxStreamsPerConnection = 1024;
                 options.Limits.Http2.InitialConnectionWindowSize = 4 * 1024 * 1024;
@@ -107,7 +108,8 @@ public static partial class ServicesExtension
 
             builder.Services.Configure<FormOptions>(options => options.MultipartBodyLengthLimit =
                 Math.Max(Hosting.AppPlatformLimits.MaxAssetBundleBytes, RequestBodyLimits.UploadBytes(security.MaxObjectBytes)));
-            builder.Services.Configure<HostOptions>(options => options.ShutdownTimeout = TimeSpan.FromSeconds(25));
+            builder.Services.AddSingleton<ShutdownConnections>();
+            builder.Services.Configure<HostOptions>(options => options.ShutdownTimeout = TimeSpan.FromSeconds(18));
             return builder;
         }
 
@@ -195,12 +197,6 @@ public static partial class ServicesExtension
                 WalCheckpointWorker.ReadInterval(),
                 sp.GetRequiredService<TimeProvider>(),
                 sp.GetRequiredService<ILogger<WalCheckpointWorker>>()));
-            services.AddHostedService(sp => new DefaultIndexWorker(
-                sp.GetRequiredService<DocumentEngine>(),
-                DefaultIndexWorker.ReadStartDelay(),
-                defaultIndexMaxRows,
-                sp.GetRequiredService<TimeProvider>(),
-                sp.GetRequiredService<ILogger<DefaultIndexWorker>>()));
             services.AddSingleton<CryptoService>();
             services.AddSingleton<AuthCache>();
             services.AddServerInitializer<AuthLedger>();
@@ -467,6 +463,12 @@ public static partial class ServicesExtension
             services.AddHostedService<ReplicationBackgroundService>();
             services.AddHostedService<ReplicationBacklogWorker>();
             services.AddHostedService<OpLogCompactionWorker>();
+            services.AddHostedService(sp => new DefaultIndexWorker(
+                sp.GetRequiredService<DocumentEngine>(),
+                DefaultIndexWorker.ReadStartDelay(),
+                DefaultIndexWorker.ReadMaxRows(),
+                sp.GetRequiredService<TimeProvider>(),
+                sp.GetRequiredService<ILogger<DefaultIndexWorker>>()));
             return services;
         }
 
@@ -588,7 +590,6 @@ public static partial class ServicesExtension
             app.UseWebSockets();
             app.UseTerraScaleRequestIdentity(() => FastRequestId.NewString(timeProvider.GetUtcNow().ToUnixTimeMilliseconds()), null);
             app.UseMiddleware<CrashBarrier>();
-            app.UseMiddleware<ShutdownDrainMiddleware>();
             app.UseWebSockets();
             app.UseHostedApps();
             app.UseMiddleware<HttpHardeningMiddleware>().UseMiddleware<FileLinkCorsMiddleware>();

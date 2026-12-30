@@ -417,7 +417,7 @@ internal sealed partial class BackgroundJobRunner(
                 return;
             }
 
-            await jobStore.CompleteAsync(job.Id, job.LeaseToken!, stoppingToken).ConfigureAwait(false);
+            await jobStore.CompleteAsync(job.Id, job.LeaseToken!, CancellationToken.None).ConfigureAwait(false);
         }
         finally
         {

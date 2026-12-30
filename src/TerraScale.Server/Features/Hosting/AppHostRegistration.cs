@@ -323,6 +323,7 @@ internal static class AppHostRegistration
             sp.GetRequiredService<AppReleaseStore>(),
             sp.GetRequiredService<AppReleaseCache>()));
         services.TryAddSingleton(AppProxyOptions.Default);
+        services.AddHostedService<AppInstanceStopper>();
         services.TryAddSingleton<AppSocketHub>();
         services.AddHostedService(static sp => sp.GetRequiredService<AppSocketHub>());
         services.TryAddSingleton(new AppCacheOptions());
