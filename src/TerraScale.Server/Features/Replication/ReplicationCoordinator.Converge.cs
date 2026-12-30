@@ -38,6 +38,8 @@ public sealed partial class ReplicationCoordinator
 
     private const int MaxPagesPerTick = 64;
 
+    private const int RecoveryReaders = 4;
+
     private readonly ConcurrentDictionary<string, PeerWalk> _walks = new(StringComparer.Ordinal);
     private readonly ConcurrentDictionary<(string DatabaseKey, string Node), RemoteProgress> _knownRemoteProgress = new();
     private readonly Lock _settleLock = new();
@@ -557,30 +559,36 @@ public sealed partial class ReplicationCoordinator
             }
 
             var unreadable = 0;
+            var opened = 0;
+            var started = _timeProvider.GetTimestamp();
             await Parallel.ForEachAsync(
                 held,
-                new ParallelOptions { MaxDegreeOfParallelism = Math.Clamp(Environment.ProcessorCount, 1, 8), CancellationToken = cancellationToken },
+                new ParallelOptions { MaxDegreeOfParallelism = Math.Clamp(Environment.ProcessorCount, RecoveryReaders, 8), CancellationToken = cancellationToken },
                 async (databaseKey, token) =>
                 {
                     var readAt = _index.Changes;
-                    var summary = await _engine.GetHeldReplicationSummaryAsync(databaseKey, token);
-                    var failed = summary switch
+                    var position = await _engine.ReadHeldPositionAsync(databaseKey, token);
+                    var failed = position.Summary switch
                     {
                         DatabaseReplicationSummary found => NoteHeld(found, readAt),
                         StorageFailure failure => NoteUnreadable(databaseKey, failure),
                     };
                     Interlocked.Add(ref unreadable, failed);
+                    Interlocked.Add(ref opened, position.Opened ? 1 : 0);
                 });
+            DocumentEngine.ReturnFreeMemory();
 
             var hot = held.Count;
             var removed = await ListColdAsync(held, cancellationToken)
                 ? _index.RemoveUnheld(held, startedAt, _engine.DatabaseExists)
                 : 0;
             await _index.FlushAsync(cancellationToken);
-            LogIndexRecovered(_logger, hot, held.Count - hot, removed, unreadable);
+            var elapsedMs = (long)_timeProvider.GetElapsedTime(started).TotalMilliseconds;
+            LogIndexRecovered(_logger, hot, held.Count - hot, removed, unreadable, opened, elapsedMs);
         }
 
         _index.MarkReady();
+        NoteActivity();
     }
 
     private int NoteHeld(DatabaseReplicationSummary summary, long readAt)
@@ -688,8 +696,8 @@ public sealed partial class ReplicationCoordinator
     [LoggerMessage(EventId = 7155, Level = LogLevel.Information, Message = "Replication forgot peer {Node} as soon as it left the peer list: it retired after handing off everything this node needed from it")]
     private static partial void LogRetiredForgotten(ILogger logger, string node);
 
-    [LoggerMessage(EventId = 7116, Level = LogLevel.Information, Message = "Replication change index rebuilt from local state: {Hot} hot and {Cold} cold database(s), {Removed} stale row(s) removed, {Unreadable} unreadable")]
-    private static partial void LogIndexRecovered(ILogger logger, int hot, int cold, int removed, int unreadable);
+    [LoggerMessage(EventId = 7116, Level = LogLevel.Information, Message = "Replication change index rebuilt from local state: {Hot} hot and {Cold} cold database(s), {Removed} stale row(s) removed, {Unreadable} unreadable, {Opened} opened completely, {ElapsedMs} ms")]
+    private static partial void LogIndexRecovered(ILogger logger, int hot, int cold, int removed, int unreadable, int opened, long elapsedMs);
 
     [LoggerMessage(EventId = 7117, Level = LogLevel.Warning, Message = "Replication change index recovery could not read {Subject}: {Detail}")]
     private static partial void LogRecoveryReadFailed(ILogger logger, string subject, string detail);
