@@ -144,6 +144,8 @@ async function runTransfer(root: string, nodes: ClusterNode[], step: Step): Prom
   let projectId = "";
   let senderKey = "";
   const inheritedKeys = new Map<string, { readonly id: string; readonly secret: string }>();
+  const raced: { readonly id: string; readonly secret: string }[] = [];
+  const racedKeys = 64;
 
   await step("projects are created and renamed through gru-1 from either node", async () => {
     sender = await register(h1, "sender");
@@ -166,6 +168,10 @@ async function runTransfer(root: string, nodes: ClusterNode[], step: Step): Prom
     for (const name of ["kept-after-all", "ends-later", "ends-now-after-all"]) {
       const made = expectJson(await h2.post(`/projects/${projectId}/keys`, { name, scopes: ["db:read"] }, { token: sender.token }), 201, `key ${name}`);
       inheritedKeys.set(name, { id: str(obj(made["key"], "key")["id"], "key.id"), secret: str(made["secret"], "key.secret") });
+    }
+    for (let i = 0; i < racedKeys; i++) {
+      const made = expectJson(await h2.post(`/projects/${projectId}/keys`, { name: `raced-${i}`, scopes: ["db:read"] }, { token: sender.token }), 201, `raced key ${i}`);
+      raced.push({ id: str(obj(made["key"], "key")["id"], "key.id"), secret: str(made["secret"], "key.secret") });
     }
     expectJson(await h2.post(`/projects/${projectId}/members/invite`, { email: `invitee-${randomBytes(3).toString("hex")}@example.com`, role: "member" }, { token: sender.token }), 201, "pending invite");
     const helper = expectJson(await h1.post(`/projects/${projectId}/members/invite`, { email: (accomplice ?? fail("accomplice")).email, role: "admin" }, { token: sender.token }), 201, "admin invite to a second account");
@@ -344,6 +350,34 @@ async function runTransfer(root: string, nodes: ClusterNode[], step: Step): Prom
     });
     equal(reasons.get(keyOf("ends-later").id), "inherited_access_schedule", "reason of the scheduled ending");
     equal(reasons.get(keyOf("ends-now-after-all").id), "inherited_access_review", "reason of the ending at once");
+  });
+
+  await step("keep and revoke later for one key at the same moment: a key whose saved decision is revoke later ends on its date", async () => {
+    const to = receiver ?? fail("receiver");
+    const fra = new HttpClient(n2.url);
+    const path = `/ownership-transfers/${transferId}/inherited-access`;
+    const revokeAt = new Date(Date.now() + 15_000).toISOString();
+    const waiting = raced.entries();
+    const decide = async (): Promise<void> => {
+      for (const [i, key] of waiting) {
+        const item = { kind: "api_key", id: key.id };
+        const keep = fra.post(path, { ...item, decision: "keep" }, { token: to.token });
+        await delay(i % 8);
+        const later = fra.post(path, { ...item, decision: "revoke_later", revokeAt }, { token: to.token });
+        for (const answer of await Promise.all([keep, later])) expectStatus(answer, 200, `decision about raced key ${i}`);
+      }
+    };
+    await Promise.all([decide(), decide()]);
+    const listed = arr(expectJson(await fra.get(path, { token: to.token }), 200, "decisions")["items"], "items").map((item) => obj(item, "item"));
+    const decisions = new Map(listed.filter((item) => item["kind"] === "api_key").map((item) => [item["id"], item["decision"]]));
+    const ending = raced.filter((key) => decisions.get(key.id) === "revoke_later");
+    ok(ending.length > 0, "some keys end later");
+    await delay(Math.max(0, Date.parse(revokeAt) - Date.now()));
+    const working = async (keys: typeof raced): Promise<number> =>
+      (await Promise.all(keys.map(async (key) => (await fra.post(`/projects/${projectId}/databases/main/collections/orders/query`, { limit: 1 }, { token: key.secret })).status === 200))).filter(Boolean).length;
+    await eventually("every key with revoke later has ended", 50_000, async () => equal(await working(ending), 0, `of ${ending.length} keys with revoke later still work after their date`));
+    const kept = raced.filter((key) => decisions.get(key.id) === "keep");
+    equal(await working(kept), kept.length, "every key with keep still works");
   });
 
   await step("mail links cancel without signing in and block further offers", async () => {

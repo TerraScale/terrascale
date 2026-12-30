@@ -4,11 +4,10 @@ using TerraScale.Server.Infrastructure;
 
 namespace TerraScale.Server.Features.Auth;
 
-public sealed partial class ForgotPasswordEndpoint(
-    AuthStore authStore,
+public sealed class ForgotPasswordEndpoint(
     AuthEmailService emails,
-    TimeProvider timeProvider,
-    ILogger<ForgotPasswordEndpoint> logger) : Endpoint<ForgotPasswordRequest, IResult>
+    AuthEmailRequests requests,
+    TimeProvider timeProvider) : Endpoint<ForgotPasswordRequest, IResult>
 {
     public const int PerEmailWindowLimit = 3;
     public static readonly TimeSpan PerEmailWindow = TimeSpan.FromMinutes(15);
@@ -27,55 +26,16 @@ public sealed partial class ForgotPasswordEndpoint(
         Produces<ApiError>(StatusCodes.Status429TooManyRequests);
     }
 
-    public override async ValueTask<IResult> HandleAsync(ForgotPasswordRequest request, CancellationToken cancellationToken)
+    public override ValueTask<IResult> HandleAsync(ForgotPasswordRequest request, CancellationToken cancellationToken)
     {
         AuthHttp.NoStore(HttpContext);
         if (AccountRules.NormalizeEmail(request.Email) is { } email
             && emails.IsEnabled
             && Requests.TryAcquire(email, timeProvider.GetUtcNow()))
         {
-            await SendIfRegisteredAsync(email, cancellationToken);
+            requests.Add(AuthEmailKind.PasswordReset, email, AuthHttp.ConsoleEmailFlow(HttpContext));
         }
 
-        return Results.Json(new ForgotPasswordResponse(true, AcceptedMessage), ServerJson.Options, statusCode: StatusCodes.Status202Accepted);
+        return ValueTask.FromResult(Results.Json(new ForgotPasswordResponse(true, AcceptedMessage), ServerJson.Options, statusCode: StatusCodes.Status202Accepted));
     }
-
-    private async ValueTask SendIfRegisteredAsync(string email, CancellationToken cancellationToken)
-    {
-        var lookup = await authStore.FindUserByEmailAsync(email, cancellationToken);
-        switch (lookup)
-        {
-            case UserInfo user:
-                Guid? flow = HttpContext.RequestServices.GetService<DashboardOptions>() is { } dashboard
-                    && dashboard.IsConsoleInternal(HttpContext)
-                    && Guid.TryParseExact(HttpContext.Request.Headers[DashboardSdkFactory.EmailFlowHeader].ToString(), "N", out var id)
-                        ? id
-                        : null;
-                Report(await emails.SendPasswordResetAsync(user, flow, cancellationToken));
-                break;
-            case UserNotFound:
-                break;
-            case SystemStorageError failure:
-                LogResetFailed(logger, failure.Message);
-                break;
-        }
-    }
-
-    private void Report(AuthEmailOutcome outcome)
-    {
-        switch (outcome)
-        {
-            case AuthEmailQueued:
-                break;
-            case AuthEmailUnavailable unavailable:
-                LogResetFailed(logger, unavailable.Reason);
-                break;
-            case SystemStorageError failure:
-                LogResetFailed(logger, failure.Message);
-                break;
-        }
-    }
-
-    [LoggerMessage(Level = LogLevel.Warning, Message = "Password reset email was not queued: {Reason}")]
-    private static partial void LogResetFailed(ILogger logger, string reason);
 }

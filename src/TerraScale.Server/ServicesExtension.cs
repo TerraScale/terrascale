@@ -530,6 +530,8 @@ public static partial class ServicesExtension
             services.AddSingleton<MailOutbox>();
             services.AddHostedService(static sp => sp.GetRequiredService<MailOutbox>());
             services.AddSingleton<AuthMailContent>();
+            services.AddSingleton<AuthEmailRequests>();
+            services.AddHostedService(static sp => sp.GetRequiredService<AuthEmailRequests>());
             return services;
         }
 

@@ -62,6 +62,8 @@ public sealed partial class InheritedAccess(
 
     public static readonly TimeSpan MaxRevokeDelay = TimeSpan.FromDays(30);
 
+    private readonly SemaphoreSlim[] _gates = [.. Enumerable.Range(0, 32).Select(static _ => new SemaphoreSlim(1, 1))];
+
     private sealed record Review(string Decision, DateTimeOffset? RevokeAt);
 
     public async ValueTask<InheritedAccessOutcome> ListAsync(string transferId, string userId, CancellationToken cancellationToken)
@@ -187,35 +189,18 @@ public sealed partial class InheritedAccess(
             return RequestAuth.ErrorResult(StatusCodes.Status404NotFound, "item_not_found", "This item is not part of the inherited access.");
         }
 
-        if (decision == InheritedDecisions.Revoke)
+        var gate = _gates[(uint)string.GetHashCode(id, StringComparison.Ordinal) % (uint)_gates.Length];
+        await gate.WaitAsync(cancellationToken);
+        try
         {
-            switch (await systemStore.RevokeApiKeyAsync(response.ProjectId, id, cancellationToken))
+            if (await ApplyAsync(context, response, user.UserId, kind, id, decision, request.RevokeAt, cancellationToken) is { } failure)
             {
-                case ApiKeyRevoked revoked:
-                    await log.RecordAsync(context, response.ProjectId, AuditActions.ApiKeyRevoked, AuditTargets.ApiKey, id, AuditStore.Details(
-                        ("name", revoked.Name), ("prefix", revoked.Prefix), ("reason", RevokedReason), ("transfer", transferId)));
-                    break;
-                case SystemNotFound:
-                    break;
-                case SystemStorageError s:
-                    return RequestAuth.StorageErrorResult(s.Message);
+                return RequestAuth.StorageErrorResult(failure.Message);
             }
         }
-
-        if (decision == InheritedDecisions.RevokeLater
-            && await ScheduleRevokeAsync(response.ProjectId, id, transferId, user.UserId, request.RevokeAt!.Value, cancellationToken) is { } scheduleFailure)
+        finally
         {
-            return RequestAuth.StorageErrorResult(scheduleFailure.Message);
-        }
-
-        if (await SaveReviewAsync(response, kind, id, decision, request.RevokeAt, user.UserId, cancellationToken) is { } failure)
-        {
-            return RequestAuth.StorageErrorResult(failure.Message);
-        }
-
-        if (kind == InheritedKinds.ApiKey && decision != InheritedDecisions.RevokeLater)
-        {
-            _ = await engine.DeleteDocumentAsync(SystemStore.SystemDb, KeyRevokeSchedule.Collection, KeyRevokeSchedule.IdOf(id), cancellationToken);
+            gate.Release();
         }
 
         if (await ListAsync(transferId, user.UserId, cancellationToken) is InheritedAccessResponse { AllReviewed: true } done && !response.AllReviewed)
@@ -229,6 +214,50 @@ public sealed partial class InheritedAccess(
             TransferNotFound => RequestAuth.ErrorResult(StatusCodes.Status404NotFound, "transfer_not_found", "Transfer not found."),
             SystemStorageError s => RequestAuth.StorageErrorResult(s.Message),
         };
+    }
+
+    private async ValueTask<SystemStorageError?> ApplyAsync(
+        HttpContext context,
+        InheritedAccessResponse response,
+        string userId,
+        string kind,
+        string id,
+        string decision,
+        DateTimeOffset? revokeAt,
+        CancellationToken cancellationToken)
+    {
+        if (decision == InheritedDecisions.Revoke)
+        {
+            switch (await systemStore.RevokeApiKeyAsync(response.ProjectId, id, cancellationToken))
+            {
+                case ApiKeyRevoked revoked:
+                    await log.RecordAsync(context, response.ProjectId, AuditActions.ApiKeyRevoked, AuditTargets.ApiKey, id, AuditStore.Details(
+                        ("name", revoked.Name), ("prefix", revoked.Prefix), ("reason", RevokedReason), ("transfer", response.TransferId)));
+                    break;
+                case SystemNotFound:
+                    break;
+                case SystemStorageError s:
+                    return s;
+            }
+        }
+
+        if (decision == InheritedDecisions.RevokeLater
+            && await ScheduleRevokeAsync(response.ProjectId, id, response.TransferId, userId, revokeAt!.Value, cancellationToken) is { } scheduleFailure)
+        {
+            return scheduleFailure;
+        }
+
+        if (await SaveReviewAsync(response, kind, id, decision, revokeAt, userId, cancellationToken) is { } failure)
+        {
+            return failure;
+        }
+
+        if (kind == InheritedKinds.ApiKey && decision != InheritedDecisions.RevokeLater)
+        {
+            _ = await engine.DeleteDocumentAsync(SystemStore.SystemDb, KeyRevokeSchedule.Collection, KeyRevokeSchedule.IdOf(id), cancellationToken);
+        }
+
+        return null;
     }
 
     private async ValueTask<TransferLookupOutcome> OwnedAsync(string transferId, string userId, CancellationToken cancellationToken)
@@ -349,62 +378,100 @@ public sealed partial class KeyRevokeWorker(DocumentEngine engine, SystemStore s
 
     public async ValueTask RunAsync(CancellationToken cancellationToken)
     {
-        var due = await engine.QueryAsync(
-            SystemStore.SystemDb,
-            KeyRevokeSchedule.Collection,
-            new QueryRequest(Where: new FilterNode(FilterOperator.Lte, "revoke_at", SystemDocuments.ToElement(SystemDocuments.Timestamp(time.GetUtcNow()))), Limit: 100, IncludeTotal: false),
-            cancellationToken);
-        if (due is not QueryResponse response)
+        var due = new FilterNode(FilterOperator.Lte, "revoke_at", SystemDocuments.ToElement(SystemDocuments.Timestamp(time.GetUtcNow())));
+        foreach (var schedule in await FindAsync(KeyRevokeSchedule.Collection, due, cancellationToken))
         {
-            return;
+            if (SystemDocuments.ReadString(schedule, "project_id") is not { } projectId || SystemDocuments.ReadString(schedule, "key_id") is not { } keyId)
+            {
+                continue;
+            }
+
+            switch (Step(schedule, await NewestAsync(projectId, keyId, cancellationToken)))
+            {
+                case DueStep.Wait:
+                    break;
+                case DueStep.Drop:
+                    await DropAsync(schedule, cancellationToken);
+                    LogKept(logger, keyId, projectId);
+                    break;
+                case DueStep.End:
+                    if (await EndAsync(projectId, keyId, SystemDocuments.ReadString(schedule, "transfer_id"), SystemDocuments.ReadString(schedule, "scheduled_by"), cancellationToken))
+                    {
+                        await DropAsync(schedule, cancellationToken);
+                    }
+
+                    break;
+            }
         }
 
-        foreach (var doc in response.Items)
+        var decided = new FilterNode(FilterOperator.And, Children:
+        [
+            new FilterNode(FilterOperator.Eq, "item_kind", SystemDocuments.ToElement(InheritedKinds.ApiKey)),
+            new FilterNode(FilterOperator.Eq, "decision", SystemDocuments.ToElement(InheritedDecisions.RevokeLater)),
+            due,
+        ]);
+        foreach (var review in await FindAsync(TransferStore.ReviewsCollection, decided, cancellationToken))
         {
-            if (SystemDocuments.ReadString(doc, "project_id") is not { } projectId || SystemDocuments.ReadString(doc, "key_id") is not { } keyId)
+            if (SystemDocuments.ReadString(review, "project_id") is not { } projectId
+                || SystemDocuments.ReadString(review, "item_id") is not { } keyId
+                || await NewestAsync(projectId, keyId, cancellationToken) is not { } newest)
             {
                 continue;
             }
 
-            var step = await StepAsync(doc, projectId, keyId, cancellationToken);
-            if (step == DueStep.Wait)
+            var superseded = !string.Equals(newest.Id, review.Id, StringComparison.Ordinal);
+            if (superseded
+                || newest.UpdatedAt == review.UpdatedAt
+                && await EndAsync(projectId, keyId, SystemDocuments.ReadString(review, "transfer_id"), SystemDocuments.ReadString(review, "reviewed_by"), cancellationToken))
             {
-                continue;
-            }
-
-            if (step == DueStep.Drop)
-            {
-                await DropAsync(doc, cancellationToken);
-                LogKept(logger, keyId, projectId);
-                continue;
-            }
-
-            switch (await systemStore.RevokeApiKeyAsync(projectId, keyId, cancellationToken))
-            {
-                case ApiKeyRevoked revoked:
-                    await audit.RecordAsync(new DefaultHttpContext(), projectId, AuditActions.ApiKeyRevoked, AuditTargets.ApiKey, keyId, AuditStore.Details(
-                        ("name", revoked.Name),
-                        ("prefix", revoked.Prefix),
-                        ("reason", InheritedAccess.ScheduledReason),
-                        ("transfer", SystemDocuments.ReadString(doc, "transfer_id")),
-                        ("scheduledBy", SystemDocuments.ReadString(doc, "scheduled_by"))));
-                    await DropAsync(doc, cancellationToken);
-                    LogRevoked(logger, keyId, projectId);
-                    break;
-                case SystemNotFound:
-                    await DropAsync(doc, cancellationToken);
-                    break;
-                case SystemStorageError s:
-                    LogFailed(logger, keyId, s.Message);
-                    break;
+                await SettleAsync(review, cancellationToken);
             }
         }
     }
 
-    private async ValueTask DropAsync(StoredDocument schedule, CancellationToken cancellationToken) =>
-        _ = await engine.DeleteDocumentAsync(SystemStore.SystemDb, KeyRevokeSchedule.Collection, schedule.Id, cancellationToken);
+    private async ValueTask<IReadOnlyList<StoredDocument>> FindAsync(string collection, FilterNode where, CancellationToken cancellationToken) =>
+        await engine.QueryAsync(SystemStore.SystemDb, collection, new QueryRequest(Where: where, Limit: 100, IncludeTotal: false), cancellationToken) is QueryResponse response
+            ? response.Items
+            : [];
 
-    private async ValueTask<DueStep> StepAsync(StoredDocument schedule, string projectId, string keyId, CancellationToken cancellationToken)
+    private async ValueTask<bool> EndAsync(string projectId, string keyId, string? transferId, string? decidedBy, CancellationToken cancellationToken)
+    {
+        switch (await systemStore.RevokeApiKeyAsync(projectId, keyId, cancellationToken))
+        {
+            case ApiKeyRevoked revoked:
+                await audit.RecordAsync(new DefaultHttpContext(), projectId, AuditActions.ApiKeyRevoked, AuditTargets.ApiKey, keyId, AuditStore.Details(
+                    ("name", revoked.Name),
+                    ("prefix", revoked.Prefix),
+                    ("reason", InheritedAccess.ScheduledReason),
+                    ("transfer", transferId),
+                    ("scheduledBy", decidedBy)));
+                LogRevoked(logger, keyId, projectId);
+                return true;
+            case SystemNotFound:
+                return true;
+            case SystemStorageError s:
+                LogFailed(logger, keyId, s.Message);
+                break;
+        }
+
+        return false;
+    }
+
+    private async ValueTask SettleAsync(StoredDocument review, CancellationToken cancellationToken) =>
+        _ = await engine.UpdateDocumentConditionalAsync(
+            SystemStore.SystemDb,
+            TransferStore.ReviewsCollection,
+            review.Id,
+            SystemDocuments.BuildJson(new Dictionary<string, object?> { ["revoke_at"] = null }),
+            partial: true,
+            expectedUpdatedAt: SystemDocuments.Timestamp(review.UpdatedAt),
+            cancellationToken: cancellationToken);
+
+    private async ValueTask DropAsync(StoredDocument schedule, CancellationToken cancellationToken) =>
+        _ = await engine.DeleteDocumentConditionalAsync(
+            SystemStore.SystemDb, KeyRevokeSchedule.Collection, schedule.Id, SystemDocuments.Timestamp(schedule.UpdatedAt), cancellationToken);
+
+    private async ValueTask<StoredDocument?> NewestAsync(string projectId, string keyId, CancellationToken cancellationToken)
     {
         var found = await engine.QueryAsync(
             SystemStore.SystemDb,
@@ -420,14 +487,19 @@ public sealed partial class KeyRevokeWorker(DocumentEngine engine, SystemStore s
                 Limit: 1,
                 IncludeTotal: false),
             cancellationToken);
-        if (found is not QueryResponse { Items: [var newest, ..] })
+        return found is QueryResponse { Items: [var newest, ..] } ? newest : null;
+    }
+
+    private DueStep Step(StoredDocument schedule, StoredDocument? newest)
+    {
+        if (newest is null)
         {
             return DueStep.Wait;
         }
 
         if (SystemDocuments.ReadString(newest, "decision") == InheritedDecisions.RevokeLater)
         {
-            return SystemDocuments.ReadTimestamp(newest, "revoke_at") <= time.GetUtcNow() ? DueStep.End : DueStep.Wait;
+            return SystemDocuments.ReadTimestamp(newest, "revoke_at") is { } at && at > time.GetUtcNow() ? DueStep.Wait : DueStep.End;
         }
 
         return SystemDocuments.ReadTimestamp(newest, "reviewed_at") >= SystemDocuments.ReadTimestamp(schedule, "created_at") ? DueStep.Drop : DueStep.Wait;

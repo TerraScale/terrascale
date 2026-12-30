@@ -4,12 +4,11 @@ using TerraScale.Ui.Runtime;
 
 namespace TerraScale.Server.Features.Auth;
 
-public sealed partial class RequestMagicLinkEndpoint(
+public sealed class RequestMagicLinkEndpoint(
     AuthPageStore pages,
-    AuthStore authStore,
     AuthEmailService emails,
-    TimeProvider timeProvider,
-    ILogger<RequestMagicLinkEndpoint> logger) : Endpoint<MagicLinkRequest, IResult>
+    AuthEmailRequests requests,
+    TimeProvider timeProvider) : Endpoint<MagicLinkRequest, IResult>
 {
     public const int PerEmailWindowLimit = 5;
     public static readonly TimeSpan PerEmailWindow = TimeSpan.FromHours(1);
@@ -40,48 +39,9 @@ public sealed partial class RequestMagicLinkEndpoint(
             && emails.IsEnabled
             && Requests.TryAcquire(email, timeProvider.GetUtcNow()))
         {
-            await SendIfRegisteredAsync(email, cancellationToken);
+            requests.Add(AuthEmailKind.SignInLink, email, AuthHttp.ConsoleEmailFlow(HttpContext));
         }
 
         return Results.Json(new MagicLinkRequestedResponse(true, AcceptedMessage), ServerJson.Options, statusCode: StatusCodes.Status202Accepted);
     }
-
-    private async ValueTask SendIfRegisteredAsync(string email, CancellationToken cancellationToken)
-    {
-        var lookup = await authStore.FindUserByEmailAsync(email, cancellationToken);
-        switch (lookup)
-        {
-            case UserInfo user:
-                Guid? flow = HttpContext.RequestServices.GetService<DashboardOptions>() is { } dashboard
-                    && dashboard.IsConsoleInternal(HttpContext)
-                    && Guid.TryParseExact(HttpContext.Request.Headers[DashboardSdkFactory.EmailFlowHeader].ToString(), "N", out var id)
-                        ? id
-                        : null;
-                Report(await emails.SendMagicLinkAsync(user, flow, cancellationToken));
-                break;
-            case UserNotFound:
-                break;
-            case SystemStorageError failure:
-                LogSendFailed(logger, failure.Message);
-                break;
-        }
-    }
-
-    private void Report(AuthEmailOutcome outcome)
-    {
-        switch (outcome)
-        {
-            case AuthEmailQueued:
-                break;
-            case AuthEmailUnavailable unavailable:
-                LogSendFailed(logger, unavailable.Reason);
-                break;
-            case SystemStorageError failure:
-                LogSendFailed(logger, failure.Message);
-                break;
-        }
-    }
-
-    [LoggerMessage(Level = LogLevel.Warning, Message = "Magic sign-in link was not queued: {Reason}")]
-    private static partial void LogSendFailed(ILogger logger, string reason);
 }

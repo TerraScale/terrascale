@@ -4,12 +4,11 @@ using TerraScale.Ui.Runtime;
 
 namespace TerraScale.Server.Features.Auth;
 
-public sealed partial class RequestLoginCodeEndpoint(
+public sealed class RequestLoginCodeEndpoint(
     AuthPageStore pages,
-    AuthStore authStore,
     AuthEmailService emails,
-    TimeProvider timeProvider,
-    ILogger<RequestLoginCodeEndpoint> logger) : Endpoint<LoginCodeRequest, IResult>
+    AuthEmailRequests requests,
+    TimeProvider timeProvider) : Endpoint<LoginCodeRequest, IResult>
 {
     public const int PerEmailWindowLimit = 5;
     public static readonly TimeSpan PerEmailWindow = TimeSpan.FromHours(1);
@@ -40,43 +39,9 @@ public sealed partial class RequestLoginCodeEndpoint(
             && emails.IsEnabled
             && Requests.TryAcquire(email, timeProvider.GetUtcNow()))
         {
-            await SendIfRegisteredAsync(email, cancellationToken);
+            requests.Add(AuthEmailKind.SignInCode, email, null);
         }
 
         return Results.Json(new LoginCodeRequestedResponse(true, AcceptedMessage), ServerJson.Options, statusCode: StatusCodes.Status202Accepted);
     }
-
-    private async ValueTask SendIfRegisteredAsync(string email, CancellationToken cancellationToken)
-    {
-        var lookup = await authStore.FindUserByEmailAsync(email, cancellationToken);
-        switch (lookup)
-        {
-            case UserInfo user:
-                Report(await emails.SendLoginCodeAsync(user, cancellationToken));
-                break;
-            case UserNotFound:
-                break;
-            case SystemStorageError failure:
-                LogSendFailed(logger, failure.Message);
-                break;
-        }
-    }
-
-    private void Report(AuthEmailOutcome outcome)
-    {
-        switch (outcome)
-        {
-            case AuthEmailQueued:
-                break;
-            case AuthEmailUnavailable unavailable:
-                LogSendFailed(logger, unavailable.Reason);
-                break;
-            case SystemStorageError failure:
-                LogSendFailed(logger, failure.Message);
-                break;
-        }
-    }
-
-    [LoggerMessage(Level = LogLevel.Warning, Message = "Email sign-in code was not queued: {Reason}")]
-    private static partial void LogSendFailed(ILogger logger, string reason);
 }
