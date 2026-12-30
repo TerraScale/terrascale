@@ -401,6 +401,32 @@ export interface SearchRequest {
   readonly include?: readonly IncludeSpec[];
   readonly select?: readonly string[];
   readonly includeTotal?: boolean;
+  readonly match?: SearchMatch;
+  readonly languages?: readonly SearchLanguage[];
+  readonly scores?: boolean;
+  readonly idsOnly?: boolean;
+  readonly vector?: SearchVector;
+}
+
+export type SearchMatch = 'all' | 'any';
+
+export type SearchLanguage = 'pt' | 'en';
+
+export interface SearchVector {
+  readonly field: string;
+  readonly vector: readonly number[];
+}
+
+export interface SearchHit {
+  readonly id: string;
+  readonly score: number;
+}
+
+export interface SearchHits {
+  readonly items: readonly SearchHit[];
+  readonly total: number;
+  readonly limit: number;
+  readonly offset: number;
 }
 
 export interface TransactionOperation {
@@ -427,6 +453,7 @@ export interface StoredDocument<T = Record<string, unknown>> {
   readonly createdAt: string;
   readonly updatedAt: string;
   readonly data: T;
+  readonly score?: number;
 }
 
 export interface BulkInsertResponse<T = Record<string, unknown>> {

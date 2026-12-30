@@ -367,7 +367,7 @@ pub fn Collection.vector_search<T>(
     for x in vector {
         if !x.is_finite() { fail invalid("validation_error", "vector must contain only finite numbers.") }
     }
-    if limit == 0 || limit > 100 { fail invalid("validation_error", "limit must be between 1 and 100.") }
+    if limit == 0 || limit > 1000 { fail invalid("validation_error", "limit must be between 1 and 1000.") }
     let where_json = filter_json(filter)
     let b = std.bytes.Bytes.with_capacity(field.len() + vector.len() * 10 + where_json.len() + 48)
     b.push_str("{\"field\":")

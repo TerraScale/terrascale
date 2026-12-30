@@ -65,6 +65,11 @@ public readonly union SearchDocumentsOutcome(QueryResponse, ApiFailure) : ISdkOu
     static SearchDocumentsOutcome ISdkOutcome<SearchDocumentsOutcome>.FromFailure(ApiFailure failure) => failure;
 }
 
+public readonly union SearchIdsOutcome(SearchHits, ApiFailure) : ISdkOutcome<SearchIdsOutcome>
+{
+    static SearchIdsOutcome ISdkOutcome<SearchIdsOutcome>.FromFailure(ApiFailure failure) => failure;
+}
+
 public readonly union AggregateDocumentsOutcome(AggregateResponse, ApiFailure) : ISdkOutcome<AggregateDocumentsOutcome>
 {
     static AggregateDocumentsOutcome ISdkOutcome<AggregateDocumentsOutcome>.FromFailure(ApiFailure failure) => failure;

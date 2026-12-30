@@ -349,6 +349,10 @@ public sealed partial class DocumentEngine
         {
             return LiveError(LiveErrorCodes.InvalidQuery, "Live search does not support offset pagination.");
         }
+        if (search.Scores || search.IdsOnly || search.Vector is not null)
+        {
+            return LiveError(LiveErrorCodes.InvalidQuery, "Live search does not support scores, idsOnly or vector. match and languages work.");
+        }
 
         var capped = CapLiveIncludes(search.Include ?? spec.Include, limits, 0);
         if (capped is LiveQueryError includeError)

@@ -535,6 +535,10 @@ internal static partial class SdkDotnetSnippets
         if (cached is null) return;
         Console.WriteLine(cached.NotModified);
 
+        var link = await files.CreateUploadLinkAsync(bucket, "users/ada.png",
+            new UploadLinkOptions { ContentType = "image/png", MaxBytes = 5_000_000, ExpiresIn = TimeSpan.FromMinutes(5) });
+        var copied = await files.CopyAsync(bucket, uploaded.Key, "archive/ada.png", new CopyObjectOptions { CreateOnly = true });
+
         await using var part = await files.DownloadAsync(bucket, uploaded.Key,
             new DownloadOptions { Range = DownloadOptions.ByteRange(0, 1023), Inline = true }) switch
         {

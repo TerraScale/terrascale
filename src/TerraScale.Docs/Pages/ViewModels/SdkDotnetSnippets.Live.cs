@@ -57,6 +57,12 @@ internal static partial class SdkDotnetSnippets
             .Include("author")
             .Limit(20)
             .RunAsync();
+
+        var ranked = await posts.Search("hybrid documents")
+            .Match(SearchMatch.Any)
+            .Languages(SearchLanguage.En, SearchLanguage.Pt)
+            .Limit(1000)
+            .RunIdsAsync();
         """;
 
     public const string LiveQueries = """

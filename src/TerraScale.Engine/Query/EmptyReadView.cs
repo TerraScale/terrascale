@@ -46,7 +46,8 @@ public sealed partial class DocumentEngine
             var search = BuildSafeFtsQuery(request.Query);
             if (search.Tokens > QueryLimits.MaxSearchTokens) { return new EngineValidationFailure(SearchTokensExceededMessage); }
             if (!_schemas.TryGetValue(name, out var schema)) { return new CollectionNotFound(name); }
-            var empty = new QueryResponse([], request.IncludeTotal ? 0 : -1, request.Limit, request.Offset);
+            if (request.Vector is { } vector && ValidateVectorSearch(schema, new VectorSearchRequest(vector.Field, vector.Vector), _schemas) is { } vectorFailure) { return vectorFailure; }
+            var empty = new QueryResponse([], request.IncludeTotal && request.Vector is null ? 0 : -1, request.Limit, request.Offset);
             if (search.Expression.Length == 0) { return empty; }
             return QueryCompiler.CompileWhere(schema, request.Where, _schemas, "t0") switch
             {

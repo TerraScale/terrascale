@@ -250,6 +250,11 @@ public readonly union UploadObjectOutcome(ObjectInfo, ApiFailure) : ISdkOutcome<
     static UploadObjectOutcome ISdkOutcome<UploadObjectOutcome>.FromFailure(ApiFailure failure) => failure;
 }
 
+public readonly union CreateFileLinkOutcome(FileLink, ApiFailure) : ISdkOutcome<CreateFileLinkOutcome>
+{
+    static CreateFileLinkOutcome ISdkOutcome<CreateFileLinkOutcome>.FromFailure(ApiFailure failure) => failure;
+}
+
 public readonly union DownloadObjectOutcome(DownloadedObject, ApiFailure) : ISdkOutcome<DownloadObjectOutcome>
 {
     static DownloadObjectOutcome ISdkOutcome<DownloadObjectOutcome>.FromFailure(ApiFailure failure) => failure;

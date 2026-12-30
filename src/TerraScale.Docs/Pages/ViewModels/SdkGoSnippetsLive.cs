@@ -284,6 +284,16 @@ internal static partial class SdkGoSnippets
         defer again.Close()
         fmt.Println(again.NotModified, again.Status)
 
+        link, err := avatars.UploadLink(ctx, "users/ada.png", &terrascale.UploadLinkOptions{ContentType: "image/png", MaxBytes: 5_000_000, ExpiresIn: 5 * time.Minute})
+        if err != nil {
+            return err
+        }
+        fmt.Println(link.Method, link.ExpiresAt)
+
+        if _, err := avatars.Copy(ctx, "config.json", "config.backup.json", &terrascale.CopyObjectOptions{IfMatch: head.ETag}); err != nil {
+            return err
+        }
+
         part, err := avatars.Get(ctx, "video.mp4", &terrascale.GetObjectOptions{Range: terrascale.RangeBetween(0, 1023)})
         if err != nil {
             return err

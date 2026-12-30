@@ -365,6 +365,9 @@ export function tryQueryGetParams(request: QueryRequest): QueryParams | null {
 }
 
 export function trySearchGetQuery(request: SearchRequest): string | null {
+  if (request.vector !== undefined) {
+    return null;
+  }
   const include = encodeIncludes(request.include);
   if (include === null) {
     return null;
@@ -388,26 +391,41 @@ export function trySearchGetQuery(request: SearchRequest): string | null {
     where = serialized;
   }
   let out = '';
+  const add = (key: string, value: string): void => {
+    out += `${out === '' ? '?' : '&'}${key}=${value}`;
+  };
+  if (request.idsOnly === true) {
+    add('idsOnly', 'true');
+  }
   if (include !== undefined) {
-    out += `?include=${formEncode(include)}`;
+    add('include', formEncode(include));
   }
   if (request.includeTotal === false) {
-    out += `${out === '' ? '?' : '&'}includeTotal=false`;
+    add('includeTotal', 'false');
+  }
+  if (request.languages !== undefined && request.languages.length > 0) {
+    add('languages', formEncode(request.languages.join(',')));
   }
   if (request.limit !== undefined && request.limit !== DEFAULT_SEARCH_LIMIT) {
-    out += `${out === '' ? '?' : '&'}limit=${request.limit}`;
+    add('limit', String(request.limit));
+  }
+  if (request.match === 'any') {
+    add('match', 'any');
   }
   if (request.offset !== undefined && request.offset !== 0) {
-    out += `${out === '' ? '?' : '&'}offset=${request.offset}`;
+    add('offset', String(request.offset));
   }
   if (request.query !== undefined) {
-    out += `${out === '' ? '?' : '&'}q=${formEncode(request.query)}`;
+    add('q', formEncode(request.query));
+  }
+  if (request.scores === true) {
+    add('scores', 'true');
   }
   if (select !== undefined) {
-    out += `${out === '' ? '?' : '&'}select=${formEncode(select)}`;
+    add('select', formEncode(select));
   }
   if (where !== undefined) {
-    out += `${out === '' ? '?' : '&'}where=${formEncode(where)}`;
+    add('where', formEncode(where));
   }
   return out.length === 0 || out.length - 1 <= MAX_GET_QUERY_LENGTH ? out : null;
 }

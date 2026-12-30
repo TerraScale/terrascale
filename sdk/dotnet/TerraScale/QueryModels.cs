@@ -159,7 +159,38 @@ public sealed record SearchRequest(
     FilterNode? Where = null,
     IReadOnlyList<IncludeSpec>? Include = null,
     IReadOnlyList<string>? Select = null,
-    bool IncludeTotal = true);
+    bool IncludeTotal = true)
+{
+    public SearchMatch? Match { get; init; }
+
+    public IReadOnlyList<SearchLanguage>? Languages { get; init; }
+
+    public bool? Scores { get; init; }
+
+    public bool? IdsOnly { get; init; }
+
+    public SearchVector? Vector { get; init; }
+}
+
+[JsonConverter(typeof(JsonStringEnumConverter<SearchMatch>))]
+public enum SearchMatch
+{
+    All,
+    Any,
+}
+
+[JsonConverter(typeof(JsonStringEnumConverter<SearchLanguage>))]
+public enum SearchLanguage
+{
+    Pt,
+    En,
+}
+
+public sealed record SearchVector(string Field, IReadOnlyList<float> Vector);
+
+public sealed record SearchHit(string Id, double Score);
+
+public sealed record SearchHits(IReadOnlyList<SearchHit> Items, long Total, int Limit, int Offset);
 
 public sealed record VectorSearchRequest(
     string Field,
@@ -169,7 +200,7 @@ public sealed record VectorSearchRequest(
 {
     public const int DefaultLimit = 10;
 
-    public const int MaxLimit = 100;
+    public const int MaxLimit = 1000;
 }
 
 public sealed record VectorSearchHit(string Id, double Score);

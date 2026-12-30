@@ -2,6 +2,7 @@ using System.Globalization;
 using System.IO.Pipelines;
 using Microsoft.AspNetCore.Http.Features;
 using TerraScale.Hosting;
+using TerraScale.Server.Features.Files;
 
 namespace TerraScale.Server.Infrastructure;
 
@@ -549,7 +550,8 @@ public sealed class HttpHardeningMiddleware(RequestDelegate next, ServerConfig c
     private static bool HasAuthOrSessionCookie(HttpRequest request) =>
         request.Headers.ContainsKey("Authorization")
         || request.Headers.ContainsKey(ReadCacheHeaders.EdgeAuthHeader)
-        || (request.Headers.Cookie.Count > 0 && request.Cookies.ContainsKey(RequestAuth.SessionCookieName));
+        || (request.Headers.Cookie.Count > 0 && request.Cookies.ContainsKey(RequestAuth.SessionCookieName))
+        || FileLinks.IsPresent(request);
 
     private static bool IsSensitiveRequest(HttpRequest request, string path) =>
         HasAuthOrSessionCookie(request)

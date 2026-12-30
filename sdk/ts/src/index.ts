@@ -93,10 +93,10 @@ export {
   type ExportOptions,
   type GetDocumentOptions,
   type ListDocumentsOptions,
-  type SearchOptions,
   type UpdateDocumentOptions,
   type WriteConditionOptions,
 } from './collection.js';
+export type { SearchIdsOptions, SearchOptions } from './search.js';
 export {
   type VectorSearchHit,
   type VectorSearchOptions,
@@ -133,11 +133,15 @@ export {
   BucketHandle,
   FilesClient,
   type ByteRange,
+  type CopyObjectOptions,
   type DownloadedObject,
+  type DownloadLinkOptions,
+  type FileLink,
   type GetObjectOptions,
   type HeadObjectOptions,
   type ListObjectsOptions,
   type PutObjectOptions,
+  type UploadLinkOptions,
 } from './files.js';
 export {
   DEFAULT_WEBHOOK_TOLERANCE_SECONDS,

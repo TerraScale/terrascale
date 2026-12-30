@@ -567,6 +567,10 @@ internal static partial class SdkRustSnippets
             ..SearchOptions::default()
         };
         let hits = posts.search("hybrid documents", Some(&options)).await?;
+
+        let any = SearchOptions { matching: Some(SearchMatch::Any), languages: vec![SearchLanguage::English], limit: Some(1000), ..SearchOptions::default() };
+        let ranked = posts.search_ids("hybrid documents", Some(&any)).await?;
+        println!("{} ranked ids", ranked.items.len());
         for hit in hits.items {
             println!("{} {}", hit.id, hit.data.title);
         }

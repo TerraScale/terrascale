@@ -6,7 +6,7 @@ import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 
-const val MAX_VECTOR_SEARCH_LIMIT: Int = 100
+const val MAX_VECTOR_SEARCH_LIMIT: Int = 1000
 
 data class VectorSearchOptions(
     val where: FilterNode? = null,

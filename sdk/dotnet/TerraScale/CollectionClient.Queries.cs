@@ -97,6 +97,16 @@ public sealed partial class CollectionClient
             ("select", NameList(options.Select)));
     }
 
+    public Task<SearchIdsOutcome> SearchIdsAsync(SearchRequest request, CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(request);
+        var idsOnly = request with { IdsOnly = true };
+        var getPath = CanonicalQuery.TryBuildSearchGetPath(SearchPath, idsOnly);
+        return getPath is not null
+            ? Transport.GetAsync<SearchHits, SearchIdsOutcome>(getPath, SdkWireJsonContext.Default.SearchHits, static hits => hits, cancellationToken)
+            : Transport.SendJsonAsync<SearchHits, SearchIdsOutcome>(HttpMethod.Post, SearchPath, SearchContent(idsOnly), SdkWireJsonContext.Default.SearchHits, static hits => hits, cancellationToken);
+    }
+
     internal static HttpContent SearchContent(SearchRequest request)
     {
         CanonicalQuery.ValidateSearchRequest(request);

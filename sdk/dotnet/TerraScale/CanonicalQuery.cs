@@ -110,7 +110,8 @@ internal static class CanonicalQuery
     public static string? TryBuildSearchGetPath(string searchPath, SearchRequest request)
     {
         ValidateSearchRequest(request);
-        if (!TryEncodeIncludes(request.Include, out var include)
+        if (request.Vector is not null
+            || !TryEncodeIncludes(request.Include, out var include)
             || !TryEncodeSelect(request.Select, out var select))
         {
             return null;
@@ -121,15 +122,26 @@ internal static class CanonicalQuery
         var offset = request.Offset != 0 ? request.Offset.ToString(CultureInfo.InvariantCulture) : null;
         var path = SdkPath.WithQuery(
             searchPath,
+            ("idsOnly", request.IdsOnly is true ? "true" : null),
             ("include", include),
             ("includeTotal", includeTotal),
+            ("languages", request.Languages is { Count: > 0 } languages ? string.Join(',', languages.Select(LanguageCode)) : null),
             ("limit", limit),
+            ("match", request.Match is SearchMatch.Any ? "any" : null),
             ("offset", offset),
             ("q", request.Query),
+            ("scores", request.Scores is true ? "true" : null),
             ("select", select),
             ("where", where));
         return QueryLength(path, searchPath) <= MaxGetQueryLength ? path : null;
     }
+
+    private static string LanguageCode(SearchLanguage language) => language switch
+    {
+        SearchLanguage.Pt => "pt",
+        SearchLanguage.En => "en",
+        _ => throw new ArgumentOutOfRangeException(nameof(language)),
+    };
 
     public static string? TryBuildCountGetPath(string countPath, FilterNode? where)
     {

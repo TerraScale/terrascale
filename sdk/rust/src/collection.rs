@@ -10,8 +10,9 @@ use crate::database::Database;
 use crate::error::{SdkError, SdkResult};
 use crate::filter::{write_filter_node, FilterNode};
 use crate::models::{
-    AggregateAnswer, AggregateBody, AggregateOptions, AggregateRequest, AggregateResponse, BulkInsertResponse, BulkWriteResponse,
-    CollectionDefinition, DeletedResponse, IncludeSpec, IndexInfo, ItemsEnvelope, QueryRequest, QueryResponse, SearchRequest, SortSpec, StoredDocument,
+    AggregateAnswer, AggregateBody, AggregateOptions, AggregateRequest, AggregateResponse, BulkInsertResponse,
+    BulkWriteResponse, CollectionDefinition, DeletedResponse, IncludeSpec, IndexInfo, ItemsEnvelope, QueryRequest,
+    QueryResponse, SearchHits, SearchLanguage, SearchMatch, SearchRequest, SearchVector, SortSpec, StoredDocument,
 };
 use crate::path::{encode_component_into, validate_segment};
 use crate::query::{write_query_request, QueryBuilder};
@@ -51,6 +52,10 @@ pub struct SearchOptions {
     pub include: Vec<IncludeSpec>,
     pub select: Vec<String>,
     pub include_total: Option<bool>,
+    pub matching: Option<SearchMatch>,
+    pub languages: Vec<SearchLanguage>,
+    pub scores: bool,
+    pub vector: Option<SearchVector>,
     pub request: RequestOptions,
 }
 
@@ -517,8 +522,19 @@ where
     }
 
     pub async fn search(&self, query: &str, options: Option<&SearchOptions>) -> SdkResult<QueryResponse<T>> {
+        self.run_search(query, options, false).await
+    }
+
+    pub async fn search_ids(&self, query: &str, options: Option<&SearchOptions>) -> SdkResult<SearchHits> {
+        if options.is_some_and(|o| !o.select.is_empty() || !o.include.is_empty()) {
+            return Err(SdkError::validation_error("search_ids returns ids and scores only, so select and include cannot be set."));
+        }
+        self.run_search(query, options, true).await
+    }
+
+    async fn run_search<R: DeserializeOwned>(&self, query: &str, options: Option<&SearchOptions>, ids_only: bool) -> SdkResult<R> {
         let path = clone_path(&self.ctx.search_path)?;
-        if let Some(params) = canonical_search_params(query, options)? {
+        if let Some(params) = canonical_search_params(query, options, ids_only)? {
             let call = Call::get(path, options.map(|o| &o.request))
                 .queries(params)
                 .edge_read(self.ctx.project_id.as_deref());
@@ -532,6 +548,11 @@ where
             include: options.map(|o| o.include.clone()).filter(|v| !v.is_empty()),
             select: options.map(|o| o.select.clone()).filter(|v| !v.is_empty()),
             include_total: options.and_then(|o| o.include_total),
+            matching: options.and_then(|o| o.matching),
+            languages: options.map(|o| o.languages.clone()).unwrap_or_default(),
+            scores: options.is_some_and(|o| o.scores),
+            ids_only,
+            vector: options.and_then(|o| o.vector.clone()),
         };
         let call = Call::post(path, options.map(|o| &o.request)).idempotent(true).json(&request)?;
         self.ctx.transport.json(call).await

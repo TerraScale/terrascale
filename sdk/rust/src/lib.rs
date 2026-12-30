@@ -86,7 +86,10 @@ pub use error::{
     UPSTREAM_UNAVAILABLE, USER_NOT_FOUND, VALIDATION_ERROR,
 };
 pub use export::{CollectionExportFormat, CollectionExportOptions, DownloadedExport, COLLECTION_EXPORT_MAX_LIMIT, NDJSON_MEDIA_TYPE};
-pub use files::{ByteRange, Disposition, DownloadedObject, Files, GetObjectOptions, ListObjectsOptions, ObjectMetadata, PutObjectOptions};
+pub use files::{
+    ByteRange, CopyObjectOptions, Disposition, DownloadedObject, FileLink, Files, GetObjectOptions, ListObjectsOptions, ObjectMetadata,
+    PutObjectOptions, UploadLinkOptions,
+};
 pub use expr::{Expr, ExprOp, ExprType, TimeUnit};
 pub use filter::{FieldName, Filter, FilterNode};
 pub use handler::{HandlerFuture, HttpHandler, HttpRequest, HttpResponse, ResponseBody};

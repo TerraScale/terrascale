@@ -67,6 +67,7 @@ func decodeLenientQueryResponse[T any](raw json.RawMessage) (*LenientQueryRespon
 			ID        string          `json:"id"`
 			CreatedAt string          `json:"createdAt"`
 			UpdatedAt string          `json:"updatedAt"`
+			Score     *float64        `json:"score"`
 			Data      json.RawMessage `json:"data"`
 		}
 		if err := json.Unmarshal(rawItem, &row); err != nil {
@@ -102,6 +103,7 @@ func decodeLenientQueryResponse[T any](raw json.RawMessage) (*LenientQueryRespon
 			CreatedAt: row.CreatedAt,
 			UpdatedAt: row.UpdatedAt,
 			Data:      data,
+			Score:     row.Score,
 		})
 	}
 	return out, nil
@@ -149,7 +151,7 @@ func (c *Collection[T]) SearchLenient(ctx context.Context, query string, opts *S
 	if err != nil {
 		return nil, err
 	}
-	q, ok, err := buildCanonicalSearchParams(query, opts)
+	q, ok, err := buildCanonicalSearchParams(query, opts, false)
 	if err != nil {
 		return nil, err
 	}
@@ -160,7 +162,7 @@ func (c *Collection[T]) SearchLenient(ctx context.Context, query string, opts *S
 		}
 		return decodeLenientQueryResponse[T](raw)
 	}
-	req := buildSearchRequest(query, opts)
+	req := buildSearchRequest(query, opts, false)
 	if err := c.ref.t.do(ctx, &call{method: http.MethodPost, path: path, json: req, idem: true}, &raw); err != nil {
 		return nil, err
 	}

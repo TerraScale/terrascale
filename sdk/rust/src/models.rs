@@ -18,6 +18,8 @@ pub struct StoredDocument<T = JsonObject> {
     #[serde(default)]
     pub updated_at: String,
     pub data: T,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub score: Option<f64>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -439,6 +441,69 @@ pub struct SearchRequest {
     pub select: Option<Vec<String>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub include_total: Option<bool>,
+    #[serde(default, rename = "match", skip_serializing_if = "Option::is_none")]
+    pub matching: Option<SearchMatch>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub languages: Vec<SearchLanguage>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub scores: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub ids_only: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub vector: Option<SearchVector>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum SearchMatch {
+    All,
+    Any,
+}
+
+impl SearchMatch {
+    pub(crate) const fn as_str(self) -> &'static str {
+        match self {
+            Self::All => "all",
+            Self::Any => "any",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum SearchLanguage {
+    #[serde(rename = "pt")]
+    Portuguese,
+    #[serde(rename = "en")]
+    English,
+}
+
+impl SearchLanguage {
+    pub(crate) const fn as_str(self) -> &'static str {
+        match self {
+            Self::Portuguese => "pt",
+            Self::English => "en",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct SearchVector {
+    pub field: String,
+    pub vector: Vec<f64>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct SearchHit {
+    pub id: String,
+    pub score: f64,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct SearchHits {
+    pub items: Vec<SearchHit>,
+    pub total: i64,
+    pub limit: u32,
+    pub offset: u32,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
