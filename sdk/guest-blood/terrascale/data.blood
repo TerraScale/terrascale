@@ -27,7 +27,7 @@ pub fn eq<T:std.Json>(field:str,v:T) -> Filter fails {Error} { compare("Eq",fiel
 pub fn lt<T:std.Json>(field:str,v:T) -> Filter fails {Error} { compare("Lt",field,v)? }
 pub struct Query<T> { pub request:DbQueryRequest }
 pub fn Collection.query<T>(c:Collection<T>) -> Query<T> {
- Query<T>{request:DbQueryRequest{collection:c.name.clone(),database:.Some(c.database.clone())}}
+ Query<T>{request:DbQueryRequest{collection:c.name.clone(),database:.Some(c.database.clone()),total:.Some(false)}}
 }
 pub fn Query.filter<T>(move q:Query<T>,filter:Filter) -> Query<T> fails {Error} {
  q.request.where_ = .Some(value(filter)?)
