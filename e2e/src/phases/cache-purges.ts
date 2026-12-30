@@ -71,7 +71,7 @@ async function handoutsAcrossRestarts(step: Step): Promise<void> {
       equal(cluster.cdn.purges.flatMap((purge) => purge.tags), [], "tags cleared for a tenant database");
     });
 
-    await step("one server clears for a deleted database, and another one only when it handed out an answer of it", async () => {
+    await step("every server clears for a deleted database, also when it handed out nothing of it", async () => {
       const [http, tk, databases] = [cluster.http(author), { token: cluster.token }, `/projects/${cluster.projectId}/databases`];
       const clearedBy = async (name: string, read: boolean): Promise<string[]> => {
         expectStatus(await http.post(databases, { name, regions: ["gru", "fra"] }, tk), 201, `database ${name}`);
@@ -95,7 +95,7 @@ async function handoutsAcrossRestarts(step: Step): Promise<void> {
         await delay(2_500);
         return [...new Set(cluster.cdn.purges.filter((purge) => purge.tags.some((tag) => tag.endsWith(`:${name}`))).map((purge) => purge.node))].sort();
       };
-      equal(await clearedBy("unseen", false), [author], "servers that clear for a database nobody read through the cache");
+      equal(await clearedBy("unseen", false), [restarted, author].sort(), "servers that clear for a database nobody read through the cache");
       equal(await clearedBy("seen", true), [restarted, author].sort(), "servers that clear for a database one of them handed out");
     });
 
@@ -324,6 +324,27 @@ async function purgesAcrossServers(_ctx: Context, runStep: Step): Promise<void> 
         cluster.cdn.refuse(() => false);
         await staysNew("dies", id, last, `after the writer came back (${end})`);
       }
+    });
+
+    await step("the other servers clear a deleted database when the only one that handed it out is refused and dies", async () => {
+      const [http, tk, databases] = [cluster.http(writer), { token: cluster.token }, `/projects/${cluster.projectId}/databases`];
+      expectStatus(await http.post(databases, { name: "gone" }, tk), 201, "database gone");
+      expectStatus(await http.post(`${databases}/gone/collections`, { name: "c", mode: "Schemaless" }, tk), 201, "collection");
+      expectStatus(await http.post(`${databases}/gone/collections/c/documents`, { id: "a", n: 1 }, tk), 201, "document");
+      await delay(3_500);
+      await cluster.cdn.read(`near ${writer}`, cluster.node(writer).url, cluster.projectId, `${databases}/gone/collections/c/documents/a`);
+      cluster.cdn.refuse((name) => name === writer);
+      cluster.cdn.purges.length = 0;
+      expectStatus(await http.delete(`${databases}/gone`, tk), 200, "delete gone");
+      await delay(500);
+      await cluster.node(writer).kill();
+      const deadline = Date.now() + 5_000;
+      while (!cluster.cdn.purges.some((purge) => purge.node !== writer && purge.status === 200 && purge.tags.some((tag) => tag.endsWith(":gone")))) {
+        ok(Date.now() < deadline, "another server clears the pages of the deleted database");
+        await delay(50);
+      }
+      cluster.cdn.refuse(() => false);
+      await cluster.boot(writer, current);
     });
 
     if (previous === undefined) {

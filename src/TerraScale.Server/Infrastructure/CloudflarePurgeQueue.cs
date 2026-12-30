@@ -30,6 +30,7 @@ public sealed partial class CloudflarePurgeQueue(
     private const long SecondPurgeMs = 2_000;
     private const long RequestPauseMs = 1_000;
     private const long RefusalReportMs = 60_000;
+    private static readonly TimeSpan GatherDelay = TimeSpan.FromMilliseconds(20);
     private static readonly TimeSpan StopRepeatDelay = TimeSpan.FromSeconds(1);
     private static readonly TimeSpan RequestTimeout = TimeSpan.FromSeconds(10);
     private static readonly TimeSpan ShutdownFlushTimeout = TimeSpan.FromSeconds(5);
@@ -60,6 +61,7 @@ public sealed partial class CloudflarePurgeQueue(
     private readonly HashSet<string> _overflowDatabaseTags = new(StringComparer.Ordinal);
     private readonly Dictionary<CollectionPurgeKey, CollectionPurgeState> _collections = [];
     private readonly Dictionary<string, long> _secondPurges = new(StringComparer.Ordinal);
+    private TaskCompletionSource _firstWaits = new(TaskCreationOptions.RunContinuationsAsynchronously);
     private long? _waitingSinceMs;
     private long _pausedUntilMs;
     private int _refusals;
@@ -83,13 +85,48 @@ public sealed partial class CloudflarePurgeQueue(
 
         lock (_gate)
         {
-            _waitingSinceMs ??= handouts.NowMs;
+            NoteWaitingLocked();
             AddTagOrCoalesceLocked(tag);
             if (handouts.HandedOutWithin(SecondPurgeMs, tag))
             {
                 AddSecondLocked(tag, handouts.NowMs + SecondPurgeMs);
             }
         }
+    }
+
+    private void NoteWaitingLocked()
+    {
+        if (_waitingSinceMs is null)
+        {
+            _waitingSinceMs = handouts.NowMs;
+            _firstWaits.TrySetResult();
+        }
+    }
+
+    private async Task WaitForWorkAsync(CancellationToken cancellationToken)
+    {
+        using var ended = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+        Task first;
+        TimeSpan wait;
+        lock (_gate)
+        {
+            if (_firstWaits.Task.IsCompleted && _waitingSinceMs is null)
+            {
+                _firstWaits = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            }
+
+            var pausedMs = _pausedUntilMs - handouts.NowMs;
+            first = _waitingSinceMs is null ? _firstWaits.Task : Task.Delay(Timeout.InfiniteTimeSpan, timeProvider, ended.Token);
+            wait = pausedMs > 0 && pausedMs < FlushInterval.TotalMilliseconds ? TimeSpan.FromMilliseconds(pausedMs) : FlushInterval;
+        }
+
+        if (await Task.WhenAny(first, Task.Delay(wait, timeProvider, ended.Token)) == first)
+        {
+            await Task.Delay(GatherDelay, timeProvider, cancellationToken);
+        }
+
+        await ended.CancelAsync();
+        cancellationToken.ThrowIfCancellationRequested();
     }
 
     private void RequeueTags(ReadOnlySpan<string> tags, int firstCount, long waitingSinceMs)
@@ -206,7 +243,7 @@ public sealed partial class CloudflarePurgeQueue(
 
         lock (_gate)
         {
-            _waitingSinceMs ??= handouts.NowMs;
+            NoteWaitingLocked();
             if (!_collections.TryGetValue(key, out var state))
             {
                 if (_collections.Count >= MaxPendingCollections)
@@ -283,11 +320,11 @@ public sealed partial class CloudflarePurgeQueue(
             return;
         }
 
-        using var timer = new PeriodicTimer(FlushInterval, timeProvider);
         try
         {
-            while (await timer.WaitForNextTickAsync(stoppingToken))
+            while (true)
             {
+                await WaitForWorkAsync(stoppingToken);
                 await FlushAsync(stoppingToken);
                 ReportRefusals(handouts.NowMs >= _nextRefusalReportMs);
             }

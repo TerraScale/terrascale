@@ -91,8 +91,7 @@ public sealed class ReadCacheDependencies(DocumentEngine engine, ServerConfig co
     {
         handouts.NoteChange(deleted.DatabaseKey);
         _catalogs.Invalidate(deleted.DatabaseKey);
-        if (TieredStorageService.TryParseDatabaseKey(deleted.DatabaseKey, out var projectId, out var database)
-            && (!deleted.Remote || handouts.HandedOutWithin(handouts.CacheLifetimeMs, ReadCacheHeaders.DatabaseTag(projectId, database))))
+        if (TieredStorageService.TryParseDatabaseKey(deleted.DatabaseKey, out var projectId, out var database))
         {
             purgeQueue.EnqueueDatabase(projectId, database);
         }
