@@ -29,9 +29,14 @@ public sealed class DatabaseUses(SystemStore systemStore, Func<string, bool> has
     public void NoteOpened(DatabaseOpenedEvent opened)
     {
         ArgumentNullException.ThrowIfNull(opened);
-        if (hasData(opened.DatabaseKey))
+        NoteHeld(opened.DatabaseKey);
+    }
+
+    public void NoteHeld(string databaseKey)
+    {
+        if (hasData(databaseKey))
         {
-            Note(opened.DatabaseKey, unlessUnrecorded: true);
+            Note(databaseKey, unlessUnrecorded: true);
         }
     }
 

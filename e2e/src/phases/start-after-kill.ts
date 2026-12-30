@@ -20,6 +20,7 @@ const older = "store3";
 const altered = 4;
 const quiet = 20;
 const forgetful = "store4";
+const untouched = `store${databases - 1}`;
 const reach = 60_000;
 
 export async function startAfterKillPhase(_ctx: Context, step: Step): Promise<void> {
@@ -192,10 +193,32 @@ async function run(root: string, ports: readonly number[], nodes: ClusterNode[],
       await arrives(h1, name, id);
       await arrives(h2, name, id);
     }
-    for (const name of healthy) {
+    for (const name of healthy.filter((each) => each !== untouched)) {
       expectStatus(await h2.post(documents(name), { id: "after-start" }, { token }), 201, `write to ${name} after the start`);
       await arrives(h1, name, "after-start");
     }
     equal(second.exited, undefined, "the server goes on");
+  });
+
+  await step("a lost mark that a database was used is set again at the start after a kill, without opening the database", async () => {
+    await second.kill();
+    const system = fs.readdirSync(path.join(root, "gru-2", "dbs"), { recursive: true }).map(String).find((file) => path.basename(file) === "_system.db");
+    ok(system !== undefined, "the system database of gru-2");
+    const useOf = (change: string): unknown => {
+      const db = new DatabaseSync(path.join(root, "gru-2", "dbs", system));
+      try {
+        db.exec(change);
+        return db.prepare("SELECT f_use_state AS state FROM col_databases WHERE f_name = ?").get(untouched)?.["state"];
+      } finally {
+        db.close();
+      }
+    };
+    equal(useOf(`UPDATE col_databases SET f_use_state = 'unused' WHERE f_name = '${untouched}'`), "unused", "the mark is lost");
+    second.start();
+    await second.waitReady(startLimitMs);
+    await waitFor("the mark is set again", 15_000, () => {
+      equal(useOf("PRAGMA busy_timeout = 5000"), "used", `the mark of ${untouched}`);
+      return Promise.resolve();
+    });
   });
 }

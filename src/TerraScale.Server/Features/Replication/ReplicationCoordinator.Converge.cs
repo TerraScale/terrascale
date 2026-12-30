@@ -575,6 +575,7 @@ public sealed partial class ReplicationCoordinator
                     };
                     Interlocked.Add(ref unreadable, failed);
                     Interlocked.Add(ref opened, position.Opened ? 1 : 0);
+                    _uses?.NoteHeld(databaseKey);
                 });
             DocumentEngine.ReturnFreeMemory();
 
