@@ -17,7 +17,7 @@ public sealed record PlanConcurrency(int Free, int Hobby, int Pro, int Scale, in
 
 public sealed record GuardMargin(double P95Ratio, double P99Ratio, double P95FloorMs, double P99FloorMs, double PressurePercent)
 {
-    public static GuardMargin Default { get; } = new(0.10, 0.15, 1.0, 2.0, 10.0);
+    public static GuardMargin Default { get; } = new(0.25, 0.50, 10.0, 25.0, 10.0);
 
     public double P95Limit(double baselineMs, int multiple) => baselineMs + (multiple * Math.Max(baselineMs * P95Ratio, P95FloorMs));
 
