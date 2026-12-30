@@ -255,5 +255,5 @@ func (b *TransactionBuilder) Ack(queue, id, lease string) *TransactionBuilder {
 	if err != nil {
 		return b.reject(err)
 	}
-	return b.push(TxAck, queue, id, json.RawMessage(data))
+	return b.push(TxAck, queue, id, json.RawMessage(data), false, "")
 }
