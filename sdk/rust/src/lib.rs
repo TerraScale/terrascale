@@ -12,6 +12,7 @@ pub mod error;
 pub mod export;
 pub mod expr;
 pub mod files;
+pub mod functions;
 pub mod filter;
 pub mod handler;
 mod http_error;
@@ -61,6 +62,7 @@ mod tests;
 
 pub use auth::Auth;
 pub use auth_features::{FeatureEvaluation, FeatureGate, FeatureOverride, FeatureGates, FeatureSource};
+pub use functions::Functions;
 pub use bookmark::{
     BookmarkRef, BookmarkTracker, CausalBookmark, AFFINITY_HEADER, BOOKMARK_HEADER, FAILOVER_HEADER, LIVE_STREAM_HEADER, REGION_HEADER,
 };

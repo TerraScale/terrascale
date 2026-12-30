@@ -50,6 +50,13 @@ public readonly union FunctionSecretOutcome(FunctionSecret, ApiFailure) : ISdkOu
     static FunctionSecretOutcome ISdkOutcome<FunctionSecretOutcome>.FromFailure(ApiFailure failure) => failure;
 }
 
+public sealed record FunctionCallResult(System.Text.Json.JsonElement Value);
+
+public readonly union FunctionCallOutcome(FunctionCallResult, ApiFailure) : ISdkOutcome<FunctionCallOutcome>
+{
+    static FunctionCallOutcome ISdkOutcome<FunctionCallOutcome>.FromFailure(ApiFailure failure) => failure;
+}
+
 public readonly union FunctionDeletedOutcome(FunctionDeletedName, ApiFailure) : ISdkOutcome<FunctionDeletedOutcome>
 {
     static FunctionDeletedOutcome ISdkOutcome<FunctionDeletedOutcome>.FromFailure(ApiFailure failure) => failure;

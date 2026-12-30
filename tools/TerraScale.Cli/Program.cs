@@ -40,6 +40,7 @@ internal static class Program
         ts schema COMMAND             Generate, publish, preview and apply schema templates
         ts schema types [FILE]        Generate TypeScript types from a schema
         ts branch COMMAND             Create a schema-only branch database and compare schemas
+        ts functions COMMAND          Init, run, deploy, tail logs and manage secrets for JS functions
         ts domain COMMAND             Register, verify and manage app domains and paths
         ts container COMMAND          Inspect usage and request a container release
         ts registry COMMAND           Push an OCI image to the project registry and list tags
@@ -107,6 +108,7 @@ internal static class Program
         "migrate" => MigrateCommand.WriteHelp(),
         "schema" => await SchemaCommand.RunAsync(["schema", "help"], CancellationToken.None),
         "branch" => await BranchCommand.RunAsync(["branch", "help"], CancellationToken.None),
+        "functions" => FunctionsCommand.Help(),
         "info" => InfoCommand.WriteHelp(),
         "new" or "dev" or "build" or "deploy" or "list" or "status" or "rollback" or "delete" or "invoke" or "sdk" => WriteCommandHelp(topic),
         _ => Error($"Unknown help topic '{topic}'. Run ts help."),
@@ -157,6 +159,10 @@ internal static class Program
         if (command == "branch")
         {
             return await BranchCommand.RunAsync(args, ct);
+        }
+        if (command == "functions")
+        {
+            return await FunctionsCommand.RunAsync(args, ct);
         }
         if (command == "info")
         {

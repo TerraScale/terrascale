@@ -235,6 +235,36 @@ class TerraScaleClient:
         raw = self._transport.json("GET", scoped_path(pid, "queue-metrics"), query=query or None, options=options)
         return ProjectQueueMetrics.from_dict(raw)
 
+    def call_function(
+        self,
+        function: str,
+        handler: str,
+        args: Any = None,
+        *,
+        project_id: str | None = None,
+        environment: str | None = None,
+        idempotency_key: str | None = None,
+        options: RequestOptions | None = None,
+    ) -> Any:
+        pid = project_id if project_id is not None else self.project_id
+        query = {"environment": environment} if environment else None
+        headers = dict(options.headers) if options and options.headers else {}
+        if idempotency_key:
+            headers["Idempotency-Key"] = idempotency_key
+        req_opts = options if (not headers and not options) else RequestOptions(
+            timeout=options.timeout if options else None,
+            max_attempts=options.max_attempts if options else None,
+            headers=headers or None,
+            bypass_cache=options.bypass_cache if options else False,
+        )
+        return self._transport.json(
+            "POST",
+            scoped_path(pid, "functions", function, "handlers", handler, "call"),
+            query=query,
+            json_body=args,
+            options=req_opts,
+        )
+
 
 class AsyncTerraScaleClient:
     def __init__(
@@ -423,3 +453,33 @@ class AsyncTerraScaleClient:
             query["database"] = database
         raw = await self._transport.json("GET", scoped_path(pid, "queue-metrics"), query=query or None, options=options)
         return ProjectQueueMetrics.from_dict(raw)
+
+    async def call_function(
+        self,
+        function: str,
+        handler: str,
+        args: Any = None,
+        *,
+        project_id: str | None = None,
+        environment: str | None = None,
+        idempotency_key: str | None = None,
+        options: RequestOptions | None = None,
+    ) -> Any:
+        pid = project_id if project_id is not None else self.project_id
+        query = {"environment": environment} if environment else None
+        headers = dict(options.headers) if options and options.headers else {}
+        if idempotency_key:
+            headers["Idempotency-Key"] = idempotency_key
+        req_opts = options if (not headers and not options) else RequestOptions(
+            timeout=options.timeout if options else None,
+            max_attempts=options.max_attempts if options else None,
+            headers=headers or None,
+            bypass_cache=options.bypass_cache if options else False,
+        )
+        return await self._transport.json(
+            "POST",
+            scoped_path(pid, "functions", function, "handlers", handler, "call"),
+            query=query,
+            json_body=args,
+            options=req_opts,
+        )

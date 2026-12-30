@@ -6,6 +6,7 @@ import { DatabasesClient } from './databases.js';
 import type { ReadDiagnosticsOptions, ReadDiagnosticsSnapshot } from './diagnostics.js';
 import { DiscoveryClient } from './discovery.js';
 import { FilesClient } from './files.js';
+import { FunctionsClient } from './functions.js';
 import { tokenSource, Transport, type BookmarkStatus, type FetchLike, type TokenProvider, type TransportConfig } from './http.js';
 import { OAuthClientsClient } from './oauth.js';
 import { ProjectsClient } from './projects.js';
@@ -107,6 +108,10 @@ export class TerraScaleClient {
 
   files(projectId?: string): FilesClient {
     return new FilesClient(this.#transport, projectId);
+  }
+
+  functions(projectId?: string): FunctionsClient {
+    return new FunctionsClient(this.#transport, projectId);
   }
 
   webhooks(projectId?: string): WebhooksClient {

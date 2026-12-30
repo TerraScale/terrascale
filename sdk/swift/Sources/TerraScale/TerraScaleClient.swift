@@ -84,6 +84,27 @@ public struct TerraScaleClient: Sendable, CustomStringConvertible {
         TerraScaleClient(transport: try transport.withHeaders(headers))
     }
 
+    public func callFunction(
+        _ function: String,
+        handler: String,
+        args: JSONValue? = nil,
+        projectId: String? = nil,
+        environment: String? = nil,
+        idempotencyKey: String? = nil,
+        options: RequestOptions? = nil
+    ) async throws -> JSONValue {
+        try await callFunctionRequest(
+            transport: transport,
+            projectId: projectId,
+            function: function,
+            handler: handler,
+            args: args,
+            environment: environment,
+            idempotencyKey: idempotencyKey,
+            options: options
+        )
+    }
+
     public func db(_ database: String, projectId: String? = nil) -> DatabaseClient {
         DatabaseClient(transport: transport, projectId: projectId, name: database)
     }

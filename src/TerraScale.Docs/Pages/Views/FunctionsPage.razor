@@ -1,0 +1,90 @@
+<h1>Functions <NewBadge Stage="@ReleaseStage.Alpha" /></h1>
+<p>Run isolated JavaScript handlers next to your multi-region document databases, files, secrets, and durable queues. Call them directly over HTTPS, trigger them from queues or cron schedules, or expose strict JSON and plain-text HTTP routes.</p>
+<nav class="docs-task-links" aria-label="Functions sections">
+    <a href="#quickstart">CLI quickstart</a>
+    <a href="#handler-context">Handler context</a>
+    <a href="#triggers">Triggers</a>
+    <a href="#http-safety">HTTP safety</a>
+    <a href="#call-from-sdks">Call from SDKs</a>
+    <a href="#limits">Limits &amp; controls</a>
+</nav>
+
+<div class="ts-metric-bar" aria-label="Function limits summary">
+    <div class="ts-metric-item">
+        <span class="muted">Status</span>
+        <strong>Alpha</strong>
+    </div>
+    <div class="ts-metric-item">
+        <span class="muted">Files &amp; fetch</span>
+        <strong>4 MiB max</strong>
+    </div>
+    <div class="ts-metric-item">
+        <span class="muted">Queue payload</span>
+        <strong>256 KiB max</strong>
+    </div>
+    <div class="ts-metric-item">
+        <span class="muted">HTTP output</span>
+        <strong>JSON / text</strong>
+    </div>
+</div>
+
+<DocsHeadingAnchor Level="2" Id="quickstart" Text="CLI quickstart" />
+<p>Use the <code>ts functions</code> commands to scaffold, test locally, manage encrypted secrets, deploy versions, and tail logs. Run <code>ts functions help</code> for every flag.</p>
+<CodeSnippet Title="Scaffold, run locally, set secrets, deploy and tail logs" Language="Shell" Code="@FunctionsSnippets.CliWorkflow" Id="functions-cli-workflow" />
+<p>Offline <code>ts functions dev</code> reloads your entry file on every request and supports <code>ctx.log</code>, <code>ctx.secrets.get</code> (from process env), <code>ctx.fetch</code>, and <code>ctx.UserError</code>. Calls to <code>ctx.db</code>, <code>ctx.files</code>, <code>ctx.queue</code>, and <code>ctx.functions.call</code> require a real server (<code>make local</code> or your hosted project).</p>
+
+<DocsHeadingAnchor Level="2" Id="handler-context" Text="Handler context" />
+<p>Every handler receives <code>(ctx, input)</code>. Grant only the databases, queues, buckets, and callee functions the handler needs in Settings or via the API. Secrets are encrypted per environment and redacted as <code>[secret NAME]</code> in logs, events, and outputs.</p>
+<CodeSnippet Title="Call handler using secrets, database transactions, native queue, fetch, files and nested calls" Language="JavaScript" Code="@FunctionsSnippets.CallHandlerExample" Id="functions-call-handler" />
+<ApiParameterTable Caption="Context capabilities" Headers="@CapabilityHeaders">
+    <tr><td><code>ctx.db</code></td><td>Read, query, aggregate, vector search, and run atomic transactions against granted databases</td></tr>
+    <tr><td><code>ctx.queue</code></td><td>Send to native queues (<code>database/queue</code>) with <code>send</code>/<code>enqueue</code> or atomically inside <code>tx.enqueue</code>/<code>tx.send</code></td></tr>
+    <tr><td><code>ctx.files</code></td><td><code>get</code>, <code>put</code>, <code>delete</code>, <code>list</code>, and HMAC-signed <code>signedUrl</code> (1 s to 7 days, up to 4 MiB body)</td></tr>
+    <tr><td><code>ctx.fetch</code> / <code>fetch</code></td><td>Guarded outbound HTTP(S) blocking private/metadata IPs, DNS rebinding, redirects, and bodies above 4 MiB</td></tr>
+    <tr><td><code>ctx.secrets.get</code></td><td>Synchronous lookup of secrets declared in the manifest and set for the active environment</td></tr>
+    <tr><td><code>ctx.functions.call</code></td><td>Invoke another granted function handler within the same invocation budget and recursion limit</td></tr>
+</ApiParameterTable>
+
+<DocsHeadingAnchor Level="2" Id="triggers" Text="Triggers" />
+<p>Export plain functions for <code>call</code> handlers, or use <code>onQueue</code>, <code>schedule</code>, and <code>http</code> with <code>defineFunction</code> to declare required resources and triggers.</p>
+<CodeSnippet Title="Queue, schedule and HTTP triggers" Language="JavaScript" Code="@FunctionsSnippets.TriggersExample" Id="functions-triggers" />
+<CodeSnippet Title="Equivalent manifest.json" Language="JSON" Code="@FunctionsSnippets.ManifestExample" Id="functions-manifest" />
+<ul>
+    <li><strong><code>queue</code> trigger.</strong> Runs next to the server that owns the native queue. Leases up to <code>batchSize</code> (1–25) messages only after background admission capacity is reserved, extends leases while running, acknowledges when the handler returns, and retries with exponential backoff (up to 5 minutes) when it throws. Requires a <code>write</code> grant on the queue.</li>
+    <li><strong><code>schedule</code> trigger.</strong> Uses 5-field cron with any IANA time zone (DST spring-forward skipped, fall-back runs once). A cluster-wide claim ensures exactly one execution per scheduled minute across all servers, including when a server fails. After a pause or restart, missed minutes are not piled up.</li>
+    <li><strong><code>http</code> trigger.</strong> Maps <code>/fn/{projectId}/{function}{path}</code> in production using longest segment-boundary prefix match. Honors <code>access</code> (<code>public</code>, <code>signed-in</code>, or <code>api-key</code>) and caps incoming request bodies at 1 MiB.</li>
+</ul>
+
+<DocsHeadingAnchor Level="2" Id="http-safety" Text="HTTP safety on the shared domain" />
+<p>Until a dedicated functions domain (<code>TS_FUNCTIONS_DOMAIN</code>) is configured, HTTP triggers run on the shared domain under strict rules so user code cannot hijack sessions, host phishing HTML, or poison the origin:</p>
+<ul>
+    <li>Only <code>application/json</code> (validated JSON) and <code>text/plain</code> (strict UTF-8, served as attachment) are allowed. HTML, SVG, JS, XML, and binary responses return <code>502 content_type_not_allowed</code>.</li>
+    <li>Redirects (<code>3xx</code>) return <code>502 redirect_not_allowed</code>.</li>
+    <li>Incoming <code>Cookie</code>, <code>Authorization</code>, <code>X-Api-Key</code>, <code>X-TerraScale-*</code>, <code>Origin</code>, <code>Referer</code>, and forwarding headers are stripped before reaching your handler; outgoing <code>Set-Cookie</code> headers are never forwarded.</li>
+    <li>Every response sets <code>X-Content-Type-Options: nosniff</code>, <code>Content-Security-Policy: default-src 'none'; sandbox; frame-ancestors 'none'</code>, <code>X-Frame-Options: DENY</code>, <code>Referrer-Policy: no-referrer</code>, <code>Cross-Origin-Resource-Policy: same-origin</code>, <code>X-Robots-Tag: noindex, nofollow, noarchive</code>, and <code>Cache-Control: no-store</code>.</li>
+</ul>
+<CodeSnippet Title="Call an HTTP trigger" Language="Shell" Code="@FunctionsSnippets.CurlHttp" Id="functions-curl-http" />
+
+<DocsHeadingAnchor Level="2" Id="call-from-sdks" Text="Call a function from your app" />
+<p>All nine SDKs support calling <code>call</code> handlers with optional environment and <code>Idempotency-Key</code>. Responses return the handler's JSON output directly.</p>
+<DocsCodeGroup Id="functions-cg-call" AriaLabel="Call a function handler in each SDK" Tabs="@FunctionsSnippets.CallFromSdk" />
+<CodeSnippet Title="Call directly over HTTP" Language="Shell" Code="@FunctionsSnippets.CurlCall" Id="functions-curl-call" />
+<div class="ts-callout ts-callout-warn">
+    <div class="ts-stack-xs">
+        <strong>Mobile apps and trial client notices</strong>
+        <p><strong>Kotlin, Dart, and Swift:</strong> never ship a project API key inside a mobile app. Sign the user in through your backend and pass a short-lived token with <code>tokenProvider</code> (Kotlin, Swift) or <code>getToken</code> (Dart).</p>
+        <p><strong>Blood:</strong> the Blood SDK is a trial client. Do not use it for production traffic while the TLS stack of the Blood language is unaudited.</p>
+    </div>
+</div>
+
+<DocsHeadingAnchor Level="2" Id="limits" Text="Limits, metering, and kill switch" />
+<ul>
+    <li><strong>Same limits and metering.</strong> Database, queue, file, and outbound fetch calls inside a function share the same plan quotas, billing counters, and rate limits as direct API requests.</li>
+    <li><strong>Isolation and admission.</strong> Runners run under strict resource limits and stop promptly when a function is paused, the project feature gate is off, or the operator kill switch is enabled.</li>
+    <li><strong>Idempotency.</strong> Pass <code>Idempotency-Key</code> on <code>call</code> invocations to deduplicate retries across servers for 1 to 30 days.</li>
+    <li><strong>Signed file URLs.</strong> <code>ctx.files.signedUrl</code> signs <code>/files/signed/{token}</code> with a derived HMAC key for 1 second to 7 days. Tampered or expired tokens return <code>403</code>, and responses use <code>Cache-Control: private, no-store</code> and strict security headers.</li>
+</ul>
+
+@code {
+    private static readonly string[] CapabilityHeaders = ["API", "What it does"];
+}

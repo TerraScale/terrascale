@@ -1,6 +1,7 @@
 import 'package:http/http.dart' as http;
 
 import 'database.dart';
+import 'functions.dart';
 import 'models.dart';
 import 'queue_admin.dart';
 import 'queue_extra_models.dart';
@@ -84,6 +85,27 @@ final class TerraScaleClient {
       projectId: projectId,
       range: range,
       database: database,
+      options: options,
+    );
+  }
+
+  Future<Object?> callFunction(
+    String function,
+    String handler, {
+    Object? args,
+    String? projectId,
+    String? environment,
+    String? idempotencyKey,
+    RequestOptions? options,
+  }) {
+    return callFunctionRequest(
+      transport: _transport,
+      projectId: projectId,
+      function: function,
+      handler: handler,
+      args: args,
+      environment: environment,
+      idempotencyKey: idempotencyKey,
       options: options,
     );
   }
