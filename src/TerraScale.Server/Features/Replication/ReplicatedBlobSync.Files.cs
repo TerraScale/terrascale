@@ -445,6 +445,6 @@ public sealed partial class ReplicatedBlobSync
     [LoggerMessage(EventId = 7136, Level = LogLevel.Information, Message = "Copied the file catalog of peer {PeerNode} (catalog {CatalogId}, head {HeadSeq})")]
     private static partial void LogFileSnapshotCompleted(ILogger logger, string peerNode, string catalogId, long headSeq);
 
-    [LoggerMessage(EventId = 7196, Level = LogLevel.Warning, Message = "Replication did not keep {Count} file entries that {Node} sent before it stopped; they are read from it after its next start: {Reason}")]
+    [LoggerMessage(EventId = 7163, Level = LogLevel.Warning, Message = "Replication did not keep {Count} file entries that {Node} sent before it stopped; they are read from it after its next start: {Reason}")]
     private static partial void LogPushedFilesRefused(ILogger logger, string node, int count, string reason);
 }
