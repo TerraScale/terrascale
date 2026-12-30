@@ -14,6 +14,7 @@ import { reservePorts, resolveDotnetRoot, resolveServerBinary, serverLimits, sta
 import { upgradeToPro } from "./files-billing.ts";
 
 const maxOperations = 10_000;
+const sessionCookie = "ts_session";
 
 async function onOneCore<T>(pid: number | undefined, run: () => Promise<T>): Promise<T> {
   const allowed = /Cpus_allowed_list:\s*(\S+)/.exec(fs.readFileSync("/proc/self/status", "utf8"))?.[1];
@@ -204,6 +205,59 @@ async function runLargeTransactions(root: string, nodes: ClusterNode[], step: St
     expectJson(signedIn, 200, "a signed-in 3 MB transaction passes the memory admission");
     const patch = await http.send("PATCH", `${dbBase}/collections/items/documents/transactions`, { token, body: JSON.stringify({ note: "q".repeat(3 * 1024 * 1024) }), contentType: "application/json", headers: { connection: "close" } });
     expectStatus(patch, 413, "a document named transactions keeps the normal body limit");
+  });
+
+  await step("a request body is read only once the login is known", async () => {
+    const privateMegabytes = (): number => Number(/RssAnon:\s+(\d+)/.exec(fs.readFileSync(`/proc/${node.pid}/status`, "utf8"))?.[1] ?? 0) / 1_024;
+    const { hostname, port } = new URL(node.url);
+    const length = 1_900_000;
+    const before = privateMegabytes();
+    let most = before;
+    const watch = setInterval(() => { most = Math.max(most, privateMegabytes()); }, 50);
+    const answers = await Promise.all(Array.from({ length: 150 }, () => new Promise<string>((resolve) => {
+      const socket = net.connect(Number(port), hostname, () => {
+        socket.write(`POST ${dbBase}/transactions HTTP/1.1\r\nHost: ${hostname}\r\nContent-Type: application/json\r\nContent-Length: ${length}\r\n\r\n{"operations":[{"op":"Create","collection":"`);
+        socket.write("z".repeat(length - 1_000));
+      });
+      socket.setTimeout(6_000, () => { socket.destroy(); resolve("no answer"); });
+      socket.once("data", (data) => resolve(data.toString("latin1").split("\r\n")[0] ?? ""));
+      socket.once("error", (error) => resolve(error.message));
+    })));
+    clearInterval(watch);
+    equal(answers.filter((answer) => !answer.includes(" 401 ")), [], "every caller is told at once to sign in");
+    ok(most - before < 100, `private memory rose by ${(most - before).toFixed(0)} MB`);
+  });
+
+  await step("bodies of more than 16 KiB belong to a login, with and without a stated length, and open routes take small ones", async () => {
+    const project = dbBase.split("/databases/")[0] ?? "";
+    const filler = JSON.stringify({ name: "x".repeat(100_000) });
+    const routes: readonly (readonly [string, string])[] = [
+      ["POST", `${dbBase}/transactions`],
+      ["POST", `${dbBase}/collections`],
+      ["POST", `${dbBase}/collections/items/documents`],
+      ["PATCH", `${dbBase}/collections/items/documents/k0`],
+      ["POST", `${dbBase}/collections/items/bulk/insert`],
+      ["POST", `${dbBase}/collections/items/query`],
+      ["POST", `${dbBase}/queues/work/send`],
+      ["POST", `${project}/databases`],
+      ["POST", `${project}/schema-templates`],
+      ["POST", "/projects"],
+      ["POST", "/mcp"],
+    ];
+    for (const [method, route] of routes) {
+      expectStatus(await http.send(method, route, { body: filler, contentType: "application/json" }), 401, `${method} ${route} without a login`);
+      const wrongKey = await http.send(method, route, { token: "ts_key_nobody", body: filler, contentType: "application/json" });
+      expectStatus(wrongKey, 401, `${method} ${route} with a key that does not exist`);
+    }
+    const chunks = "x".repeat(40_000);
+    const unannounced = (route: string, body: string, bearer?: string): Promise<string> => sendChunked(node.url, route, body, 8_000, 5, bearer);
+    ok((await unannounced("/projects", JSON.stringify({ name: chunks }))).includes(" 401 "), "a body without a length ends where the free part ends");
+    ok((await unannounced("/auth/login", JSON.stringify({ email: "nobody@example.com", password: "wrong-wrong-wrong" }))).includes(" 401 "), "a small body without a length still reaches an open route");
+    ok((await unannounced(`${dbBase}/collections/items/documents`, JSON.stringify({ sku: chunks, qty: 2 }), token)).includes(" 201 "), "a signed-in caller needs no length");
+    const session = await http.send("POST", `${dbBase}/collections/items/documents`, { headers: { cookie: `${sessionCookie}=${token}` }, body: JSON.stringify({ sku: "w".repeat(50_000), qty: 3 }), contentType: "application/json" });
+    ok(session.status !== 401, `a session cookie counts as a login: ${session.status}`);
+    expectStatus(await http.send("POST", "/ownership-transfers/cancel-link", { body: filler, contentType: "application/json" }), 413, "a route that is open to everybody takes small bodies only");
+    expectStatus(await http.send("POST", `${dbBase}/collections/items/documents`, { token, body: JSON.stringify({ sku: "y".repeat(100_000), qty: 1 }), contentType: "application/json" }), 201, "a signed-in caller sends as much as before");
   });
 
   await step("a body without Content-Length counts as large only once more than 2 MiB have arrived", async () => {
