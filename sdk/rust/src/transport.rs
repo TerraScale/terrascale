@@ -1,6 +1,6 @@
 use bytes::Bytes;
 use futures_util::future::{select, Either};
-use reqwest::header::{HeaderMap, HeaderValue, ACCEPT, AUTHORIZATION, CONTENT_TYPE};
+use reqwest::header::{HeaderMap, HeaderName, HeaderValue, ACCEPT, AUTHORIZATION, CONTENT_TYPE};
 use reqwest::Method;
 use serde::de::DeserializeOwned;
 use std::collections::HashMap;
@@ -34,6 +34,12 @@ pub const MAX_RETRY_AFTER: Duration = Duration::from_secs(5);
 pub const JSON_MEDIA_TYPE: &str = "application/json";
 pub const EVENT_STREAM_MEDIA_TYPE: &str = "text/event-stream";
 const ANY_MEDIA_TYPE: &str = "*/*";
+
+static BOOKMARK_NAME: HeaderName = HeaderName::from_static(BOOKMARK_HEADER);
+static BOOKMARK_STATUS_NAME: HeaderName = HeaderName::from_static(BOOKMARK_STATUS_HEADER);
+static AFFINITY_NAME: HeaderName = HeaderName::from_static(AFFINITY_HEADER);
+static REGIONS_NAME: HeaderName = HeaderName::from_static(REGIONS_HEADER);
+static READ_TOKEN_NAME: HeaderName = HeaderName::from_static(READ_TOKEN_HEADER);
 
 struct Shared {
     backend: Backend,
@@ -144,8 +150,8 @@ impl Transport {
             (None, None) => Backend::Reqwest(default_http_client()?),
         };
         let default_accept = config.headers.contains_key(ACCEPT);
-        let default_bookmark = config.headers.contains_key(BOOKMARK_HEADER);
-        let default_affinity = config.headers.contains_key(AFFINITY_HEADER);
+        let default_bookmark = config.headers.contains_key(&BOOKMARK_NAME);
+        let default_affinity = config.headers.contains_key(&AFFINITY_NAME);
         let default_auth = config.headers.get(AUTHORIZATION).cloned();
         let api_key = match config.api_key.as_deref().filter(|k| !k.is_empty()) {
             None => None,
@@ -330,12 +336,12 @@ impl Transport {
         if overridden { source = None; }
         if shared.forward_bookmarks && !shared.default_bookmark && self.bookmarks.has_bookmarks() {
             if let Some(value) = self.bookmarks.active_for(db_key).and_then(|raw| HeaderValue::from_str(&raw).ok()) {
-                headers.insert(BOOKMARK_HEADER, value);
+                headers.insert(&BOOKMARK_NAME, value);
             }
         }
         if !shared.default_affinity && self.bookmarks.has_affinity() {
             if let Some(value) = self.bookmarks.affinity().and_then(|raw| HeaderValue::from_str(&raw).ok()) {
-                headers.insert(AFFINITY_HEADER, value);
+                headers.insert(&AFFINITY_NAME, value);
             }
         }
         if let Some(options) = call.options {
@@ -354,7 +360,7 @@ impl Transport {
         let inferred_project = is_inferred_project_path(&call.path);
         let mut path_with_query = call.path;
         if !call.query.is_empty() { append_query(&mut path_with_query, &call.query); }
-        let use_read_token = call.use_read_token && !auth_overridden && !headers.contains_key(BOOKMARK_HEADER);
+        let use_read_token = call.use_read_token && !auth_overridden && !headers.contains_key(&BOOKMARK_NAME);
         let primary_auth = if use_read_token { headers.get(AUTHORIZATION).cloned() } else { None };
         let read_token_epoch = self.read_tokens.epoch();
         let payload = match call.body {
@@ -427,18 +433,18 @@ impl Transport {
                 return Err(error);
             }
         }
-        self.bookmarks.note_status(response.headers().get(BOOKMARK_STATUS_HEADER).and_then(|v| v.to_str().ok()));
-        if let Some(raw) = response.headers().get(BOOKMARK_HEADER).and_then(|v| v.to_str().ok()) {
+        self.bookmarks.note_status(response.headers().get(&BOOKMARK_STATUS_NAME).and_then(|v| v.to_str().ok()));
+        if let Some(raw) = response.headers().get(&BOOKMARK_NAME).and_then(|v| v.to_str().ok()) {
             let key = prepared.ensure_db_key();
             self.bookmarks.observe_for(key, raw);
         }
         if unsafe_method(&prepared.method) {
-            if let Some(raw) = response.headers().get(AFFINITY_HEADER).and_then(|v| v.to_str().ok()) {
+            if let Some(raw) = response.headers().get(&AFFINITY_NAME).and_then(|v| v.to_str().ok()) {
                 self.bookmarks.observe_affinity(raw);
             }
         }
         if !prepared.use_files_url {
-            if let Some(raw) = response.headers().get(REGIONS_HEADER).and_then(|v| v.to_str().ok()) {
+            if let Some(raw) = response.headers().get(&REGIONS_NAME).and_then(|v| v.to_str().ok()) {
                 if let Some(db_key) = prepared.ensure_db_key() {
                     self.shared.region_hints.observe(db_key, raw);
                     self.shared.has_region_hints.store(true, Ordering::Release);
@@ -447,7 +453,7 @@ impl Transport {
         }
         let code = response.status().as_u16();
         if !prepared.auth_overridden && (200..400).contains(&code) {
-            if let Some(raw) = response.headers().get(READ_TOKEN_HEADER).and_then(|v| v.to_str().ok()) {
+            if let Some(raw) = response.headers().get(&READ_TOKEN_NAME).and_then(|v| v.to_str().ok()) {
                 self.read_tokens.observe_for_epoch(raw, prepared.inferred_project, prepared.credential.as_ref(), prepared.read_token_epoch);
             }
         }

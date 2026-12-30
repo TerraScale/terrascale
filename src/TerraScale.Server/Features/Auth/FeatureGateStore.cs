@@ -58,7 +58,7 @@ public sealed class FeatureGateStore(DocumentEngine engine, SystemStore systemSt
         return result switch
         {
             QueryResponse { Items: [var row] } => new FeatureDecision(key, IsEnabled(row), IsDefault(row) ? "default" : "tenant"),
-            QueryResponse => new FeatureDecision(key, PlatformIdentity.IsPlatformProject(projectId) && !PlatformFeatures.Restricted(key), "missing"),
+            QueryResponse => new FeatureDecision(key, PlatformIdentity.IsPlatformProject(projectId), "missing"),
             CollectionNotFound nf => new SystemStorageError(nf.Name),
             EngineValidationFailure v => new SystemStorageError(v.Message),
             StorageFailure s => new SystemStorageError(s.Detail),
@@ -70,10 +70,10 @@ public sealed class FeatureGateStore(DocumentEngine engine, SystemStore systemSt
         var where = new FilterNode(FilterOperator.And, Children:
         [
             Eq(Project, PlatformIdentity.ProjectId),
-            new FilterNode(FilterOperator.In, Key, JsonSerializer.SerializeToElement(new[] { PlatformFeatures.Apps, PlatformFeatures.Containers, PlatformFeatures.Registry }, ServerJson.Options)),
+            new FilterNode(FilterOperator.Eq, Key, JsonSerializer.SerializeToElement(PlatformFeatures.Apps, ServerJson.Options)),
             new FilterNode(FilterOperator.In, Tenant, JsonSerializer.SerializeToElement(new[] { DefaultScope, userId }, ServerJson.Options)),
         ]);
-        var query = new QueryRequest(Where: where, Sort: [new SortSpec(Tenant, SortDirection.Desc)], Limit: 6, IncludeTotal: false);
+        var query = new QueryRequest(Where: where, Sort: [new SortSpec(Tenant, SortDirection.Desc)], Limit: 2, IncludeTotal: false);
         return await engine.QueryAsync(SystemStore.SystemDb, Collection, query, cancellationToken) switch
         {
             QueryResponse page => ResolveProducts(page.Items),
@@ -83,15 +83,8 @@ public sealed class FeatureGateStore(DocumentEngine engine, SystemStore systemSt
         };
     }
 
-    private static ProductGrants ResolveProducts(IReadOnlyList<StoredDocument> rows)
-    {
-        bool Granted(string key) => rows.FirstOrDefault(row => SystemDocuments.ReadRequiredString(row, Key) == key) is { } row
-            ? IsEnabled(row)
-            : !PlatformFeatures.Restricted(key);
-
-        var containers = Granted(PlatformFeatures.Containers);
-        return new ProductGrants(Granted(PlatformFeatures.Apps), containers, containers && Granted(PlatformFeatures.Registry));
-    }
+    private static ProductGrants ResolveProducts(IReadOnlyList<StoredDocument> rows) =>
+        new(rows.Count == 0 || IsEnabled(rows[0]));
 
     internal async ValueTask<FeatureListOutcome> ListAsync(string projectId, CancellationToken cancellationToken)
     {
@@ -241,7 +234,7 @@ public sealed class FeatureGateStore(DocumentEngine engine, SystemStore systemSt
 
         if (PlatformIdentity.IsPlatformProject(projectId))
         {
-            if (!PlatformFeatures.Restricted(key) && key is not (PlatformFeatures.Apps or PlatformFeatures.Functions or PlatformFeatures.Signups or PlatformFeatures.Checkout or PlatformFeatures.Projects or PlatformFeatures.Databases or PlatformFeatures.Webhooks))
+            if (key is not (PlatformFeatures.Apps or PlatformFeatures.Functions or PlatformFeatures.Signups or PlatformFeatures.Checkout or PlatformFeatures.Projects or PlatformFeatures.Databases or PlatformFeatures.Webhooks))
             {
                 return new SystemValidation("Choose a built-in platform feature.");
             }

@@ -147,7 +147,8 @@
 </div>
 
 <DocsHeadingAnchor Level="3" Id="cors" Text="Cross-origin requests" />
-<p>Browser requests from another origin require an allowed origin. Use a user token for a cross-origin session and keep privileged operations on your application server.</p>
+<p>A page on any website can call the routes below <code>/databases/{database}</code> directly: documents, queries, live updates, queues and channels. Send the token in the <code>Authorization</code> header. Cookies are never accepted from another website.</p>
+<p>Every request still needs a token that has access. Give a page a short-lived user token or a channel ticket from your server, never a project API key. Sign-in, projects, backups, user pools and the console do not accept calls from other websites.</p>
 
 @code {
     private static readonly string[] ServiceEndpointHeaders = ["Method", "Endpoint", "Purpose"];

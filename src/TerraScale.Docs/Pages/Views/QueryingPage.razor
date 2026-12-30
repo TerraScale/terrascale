@@ -395,6 +395,8 @@
     <tr><td><code>Upsert</code></td><td>Required</td><td>Required</td><td>Creates or replaces the document</td></tr>
     <tr><td><code>Delete</code></td><td>Required</td><td></td><td>Deletes the document. <code>onDelete</code> rules apply. With <code>"ifExists": true</code> a document that is not there is no error, and its result has <code>"missing": true</code></td></tr>
     <tr><td><code>Enqueue</code></td><td></td><td>Required</td><td>Sends a queue message. <code>collection</code> names the queue and <code>data</code> is a send object</td></tr>
+    <tr><td><code>Ack</code></td><td>Required</td><td>Required</td><td>Acknowledges a queue message. <code>collection</code> names the queue, <code>id</code> is the message and <code>data</code> holds its <code>lease</code></td></tr>
+    <tr><td><code>Check</code></td><td>Required</td><td></td><td>Requires that a document still has the version in <code>ifUpdatedAt</code>, <a href="#check-without-a-write">without writing it</a></td></tr>
 </ApiParameterTable>
 <p>Operations run in order, so later operations can reference documents created earlier in the same request. <code>Update</code> data may contain <DocsLink Href="/docs/data-model#removing-fields-with-unset"><code>$unset</code></DocsLink>.</p>
 <CodeSnippet Title="Response: TransactionResponse" Language="JSON" Code="@QueryingSnippets.S30" Id="querying-code-30" />
@@ -402,6 +404,12 @@
 
 <DocsHeadingAnchor Level="3" Id="transaction-version-checks" Text="Version checks" />
 <p>Add <code>"ifUpdatedAt"</code> to an <code>Update</code>, <code>Upsert</code> or <code>Delete</code> to run the transaction only while that document still has the <code>updatedAt</code> you last read. All versions are checked before the first operation runs. When one differs, nothing is written and the response is <code>412</code> with the code <code>precondition_failed</code> and the <code>operation</code> at fault. A document that is not there gives <code>404</code>. <code>Create</code> does not accept it.</p>
+
+<DocsHeadingAnchor Level="3" Id="check-without-a-write" Text="Check a document without writing it" />
+<p>A write often depends on a document that it does not change, such as a price, a setting or a permission. Add a <code>Check</code> for it with the <code>updatedAt</code> you read. If that document changed, the transaction is refused with <code>412</code>. If it is gone, the answer is <code>404</code>. The checked document keeps its <code>updatedAt</code>, so transactions that check the same document do not get in each other's way.</p>
+<CodeSnippet Title="Request: save an order only at the price you read" Language="JSON" Code="@TransactionCheckSnippets.Request" Id="querying-code-check" />
+<DocsCodeGroup Id="querying-cg-check" AriaLabel="Check a document in a transaction in each SDK" Tabs="@TransactionCheckSnippets.Tabs" />
+<p>A <code>Check</code> takes no <code>data</code>, counts as one database operation and has a result with <code>op</code>, <code>collection</code> and <code>id</code>. The SDKs have it from the next release on; until then, build them from source.</p>
 
 <DocsHeadingAnchor Level="3" Id="enqueue-in-a-transaction" Text="Enqueue in a transaction" />
 <p>An <code>Enqueue</code> operation sends a message to a <DocsLink Href="/docs/queues">queue</DocsLink> only if the rest of the transaction commits, so a worker never sees work for a write that rolled back. <code>data</code> takes the same <code>body</code>, <code>delayMs</code>, <code>deliverAt</code>, <code>deduplicationId</code> and <code>group</code> properties as <DocsLink Href="/docs/queues#send-messages"><code>.../send</code></DocsLink>, and the result carries the message <code>id</code>. Workers waiting on the queue are woken once the transaction commits.</p>

@@ -72,6 +72,7 @@ public sealed partial class AuthStore(
     private const string SessionsCol = "sessions";
     private const string ProjectsCol = "projects";
     private const string SigningKeysCol = "signing_keys";
+    private const string RegistryTokensCol = "registry_tokens";
     public const string OAuthClientsCol = "oauth_clients";
     private const string SocialAccountsCol = "social_accounts";
     private const string SocialStatesCol = "social_states";
@@ -95,7 +96,6 @@ public sealed partial class AuthStore(
     private static string CollectionDatabase(string collection) =>
         string.Equals(collection, FeatureGateStore.Collection, StringComparison.Ordinal)
         || string.Equals(collection, AuthPageStore.Collection, StringComparison.Ordinal)
-        || string.Equals(collection, TerraScale.Server.Features.ContainerDeployments.RegistryTokenStore.Collection, StringComparison.Ordinal)
             ? SystemStore.SystemDb
             : AuthDb;
 
@@ -110,7 +110,6 @@ public sealed partial class AuthStore(
         [
             FeatureGateStore.Definition(),
             AuthPageStore.Definition(),
-            TerraScale.Server.Features.ContainerDeployments.RegistryTokenStore.Definition(),
             new(
                 SigningKeysCol,
                 CollectionMode.Schema,
@@ -185,7 +184,16 @@ public sealed partial class AuthStore(
             }
         }
 
+        await DropUnusedAsync(RegistryTokensCol, cancellationToken);
         return await MigrateAsync(cancellationToken);
+    }
+
+    private async ValueTask DropUnusedAsync(string collection, CancellationToken cancellationToken)
+    {
+        if (await engine.CountDocumentsAsync(SystemStore.SystemDb, collection, null, cancellationToken) is 0L)
+        {
+            _ = await engine.DropCollectionAsync(SystemStore.SystemDb, collection, cancellationToken);
+        }
     }
 
     public async ValueTask<AuthUserLookupOutcome> GetUserByIdAsync(string userId, CancellationToken cancellationToken)

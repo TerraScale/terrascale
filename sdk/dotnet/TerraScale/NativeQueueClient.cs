@@ -135,7 +135,9 @@ public sealed partial class NativeQueueClient
     }
 
     public Task<SendQueueMessageOutcome> SendAsync<T>(T body, QueueSendOptions? options = null, CancellationToken cancellationToken = default) =>
-        SendAsync(body, TerraScaleCodecRegistry.ResolveWithCodec<T>(Transport.UserJsonOptions).TypeInfo, options, cancellationToken);
+        body is IReadOnlyDictionary<string, object?> fields
+            ? SendAsync(SdkDynamicWriter.ToElement(fields), options, cancellationToken)
+            : SendAsync(body, TerraScaleCodecRegistry.ResolveWithCodec<T>(Transport.UserJsonOptions).TypeInfo, options, cancellationToken);
 
     public Task<SendQueueMessageOutcome> SendAsync<T>(T body, JsonTypeInfo<T> typeInfo, QueueSendOptions? options = null, CancellationToken cancellationToken = default)
     {
@@ -275,7 +277,9 @@ public sealed partial class NativeQueueClient
     }
 
     public Task<SendQueueBatchOutcome> SendBatchAsync<T>(IReadOnlyList<T> bodies, QueueSendOptions? options = null, CancellationToken cancellationToken = default) =>
-        SendBatchAsync(bodies, TerraScaleCodecRegistry.ResolveWithCodec<T>(Transport.UserJsonOptions).TypeInfo, options, cancellationToken);
+        bodies is IReadOnlyList<IReadOnlyDictionary<string, object?>> fields
+            ? SendBatchAsync([.. fields.Select(SdkDynamicWriter.ToElement)], SdkWireJsonContext.Default.JsonElement, options, cancellationToken)
+            : SendBatchAsync(bodies, TerraScaleCodecRegistry.ResolveWithCodec<T>(Transport.UserJsonOptions).TypeInfo, options, cancellationToken);
 
     public Task<SendQueueBatchOutcome> SendBatchAsync<T>(IReadOnlyList<T> bodies, JsonTypeInfo<T> typeInfo, QueueSendOptions? options = null, CancellationToken cancellationToken = default)
     {
@@ -774,27 +778,5 @@ public sealed partial class NativeQueueClient
             SdkWireJsonContext.Default.QueuePurgeResponse,
             static purged => purged,
             cancellationToken);
-    }
-
-    internal static QueueSendWire? ToWire(JsonElement body, QueueSendOptions? options, out ApiFailure? failure)
-    {
-        failure = ValidateSendOptions(options);
-        if (failure is not null)
-        {
-            return null;
-        }
-        if (body.ValueKind == JsonValueKind.Undefined)
-        {
-            failure = MessagingNames.Invalid("Queue message body must be a JSON value.");
-            return null;
-        }
-        return options is null
-            ? new QueueSendWire(body)
-            : new QueueSendWire(
-                body,
-                options.Delay is { } d ? CeilMs(d) : null,
-                options.DeliverAt?.ToUniversalTime(),
-                options.DeduplicationId,
-                options.Group);
     }
 }

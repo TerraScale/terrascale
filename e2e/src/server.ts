@@ -16,14 +16,6 @@ const binaryName = process.platform === "win32" ? "TerraScale.Server.exe" : "Ter
 
 export const cliDll = path.join(repoRoot, "tools", "TerraScale.Cli", "bin", "Release", "net11.0", "ts.dll");
 
-export const containerAllowlistFile = (dataDir: string): string => path.join(dataDir, "containers.json");
-
-export const containerLedgerFile = (dataDir: string): string => path.join(dataDir, "containers", "releases.db");
-
-export const containerRegistryDir = (dataDir: string): string => path.join(dataDir, "registry");
-
-export const containerRegistryHost = "registry.example.com";
-
 export const serverIdentity = { region: "local", node: "local-e2e" } as const;
 
 export const PLATFORM_OWNER_EMAIL = "platform-owner@terrascale.test";
@@ -259,7 +251,6 @@ export class ServerProcess {
     const paymentProviders = await PaymentProvidersMock.start();
     const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), "terrascale-e2e-"));
     fs.writeFileSync(path.join(dataDir, "app-routes.json"), "[]");
-    fs.writeFileSync(containerAllowlistFile(dataDir), JSON.stringify({ services: [] }));
     const s3Dir = fs.mkdtempSync(path.join(os.tmpdir(), "terrascale-e2e-s3-"));
     const mailDir = fs.mkdtempSync(path.join(os.tmpdir(), "terrascale-e2e-mail-"));
     return new ServerProcess(binary, reservation, port, dataDir, s3Dir, mailDir, purgeCapture, paymentProviders, resolveDotnetRoot());
@@ -267,7 +258,7 @@ export class ServerProcess {
 
   start(extraEnv?: Record<string, string>, launcher?: readonly [string, ...string[]]): void {
     const env: NodeJS.ProcessEnv = { ...process.env };
-    const scrubbedPrefixes = ["TS_S3_", "TS_TIERED_", "TS_WEBHOOKS_", "TS_METRICS_", "TS_SMTP_", "TS_MAIL_", "TS_CF_", "TS_EDGE_", "TS_READ_CDN_", "TS_CONTAINER_REGISTRY_", "TS_INFINITEPAY_", "TS_MERCADOPAGO_", "TS_POLAR_", "TS_BILLING_PRICE_"];
+    const scrubbedPrefixes = ["TS_S3_", "TS_TIERED_", "TS_WEBHOOKS_", "TS_METRICS_", "TS_SMTP_", "TS_MAIL_", "TS_CF_", "TS_EDGE_", "TS_READ_CDN_", "TS_INFINITEPAY_", "TS_MERCADOPAGO_", "TS_POLAR_", "TS_BILLING_PRICE_"];
     for (const key of Object.keys(env)) {
       if (scrubbedPrefixes.some((prefix) => key.startsWith(prefix))) {
         delete env[key];
@@ -283,10 +274,6 @@ export class ServerProcess {
       TS_LOCAL_DEV: "true",
       TS_APPS_DOMAIN: "localhost",
       TS_APP_ROUTES_FILE: path.join(this.dataDir, "app-routes.json"),
-      TS_CONTAINERS_ALLOWLIST: containerAllowlistFile(this.dataDir),
-      TS_CONTAINERS_LEDGER: containerLedgerFile(this.dataDir),
-      TS_CONTAINER_REGISTRY_DIR: containerRegistryDir(this.dataDir),
-      TS_CONTAINER_REGISTRY_HOST: containerRegistryHost,
       TS_REGION: serverIdentity.region,
       TS_NODE: serverIdentity.node,
       TS_AUTH_RATE_LIMIT_PER_MINUTE: String(serverLimits.authRateLimitPerMinute),

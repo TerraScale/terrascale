@@ -11,7 +11,7 @@ internal static class ManagementCommand
 {
     internal static int Help(string command)
     {
-        Console.WriteLine(command == "domain" ? """
+        Console.WriteLine("""
             ts domain list
             ts domain add HOST --app APP [--path /team]
             ts domain verify ID
@@ -19,15 +19,6 @@ internal static class ManagementCommand
 
             Publish the returned DNS challenge before verification. Quote wildcard hosts.
             Confirm HTTPS and edge routing before sending traffic.
-            """ : """
-            ts container list
-            ts container status SERVICE
-            ts container usage
-            ts container rollback SERVICE --expected-version NUMBER [--to NUMBER]
-            ts container deploy SERVICE --image REPOSITORY@sha256:DIGEST --expected-version VERSION
-
-            Use the current version shown by list. A release request is separate from
-            application deployment. Check the active image after the rollout.
             """);
         Console.WriteLine("Set TS_API_URL, TS_PROJECT_ID and TS_OWNER_TOKEN. Add --json for compact output.");
         return 0;
@@ -66,9 +57,7 @@ internal static class ManagementCommand
 
             Program.SplitOption(arg, out var flag, out var inlineValue);
             var toggle = flag == "--json" || (command == "domain" && action == "remove" && flag == "--yes");
-            var valued = (command == "domain" && action == "add" && flag is "--app" or "--path")
-                || (command == "container" && action == "rollback" && flag is "--expected-version" or "--to")
-                || (command == "container" && action == "deploy" && flag is "--image" or "--expected-version");
+            var valued = (command == "domain" && action == "add" && flag is "--app" or "--path");
             if (toggle)
             {
                 if (inlineValue is not null || !options.TryAdd(flag, ""))
@@ -112,12 +101,6 @@ internal static class ManagementCommand
             return Error("confirmation_required", "Removing a domain disconnects its routing. Run ts domain remove ID --yes.", json);
         }
 
-        if (command == "container" && action is "status" or "rollback" or "deploy" && positionals.Count == 1
-            && string.Equals(positionals[0], "usage", StringComparison.OrdinalIgnoreCase))
-        {
-            return Error("invalid_service", "'usage' is reserved. Run ts container usage to view container usage.", json);
-        }
-
         Func<AppsClient, string, Task<int>>? send = (command, action) switch
         {
             ("domain", "list") when positionals.Count == 0 && OnlyJson(options) =>
@@ -146,20 +129,6 @@ internal static class ManagementCommand
                     DeletedAppDomainResponse result => WriteObject(result, json),
                     ApiFailure failure => Fail(failure),
                 },
-            ("container", "list") when positionals.Count == 0 && OnlyJson(options) =>
-                async (apps, project) => WriteManagement(await apps.ListContainersAsync(project, ct)),
-            ("container", "status") when positionals.Count == 1 && RegistryCommand.ValidService(positionals[0]) && OnlyJson(options) =>
-                async (apps, project) => WriteManagement(await apps.GetContainerAsync(project, positionals[0], ct)),
-            ("container", "usage") when positionals.Count == 0 && OnlyJson(options) =>
-                async (apps, project) => WriteManagement(await apps.GetContainerUsageAsync(project, ct)),
-            ("container", "rollback") when positionals.Count == 1 && RegistryCommand.ValidService(positionals[0])
-                && options.TryGetValue("--expected-version", out var expected) && Version(expected, out var current)
-                && TryTargetVersion(options, current, out var target) =>
-                async (apps, project) => WriteManagement(await apps.RollbackContainerAsync(project, positionals[0], current, target, ct)),
-            ("container", "deploy") when positionals.Count == 1 && RegistryCommand.ValidService(positionals[0])
-                && options.TryGetValue("--image", out var image) && Pinned(image)
-                && options.TryGetValue("--expected-version", out var expected) && Version(expected, out var current) =>
-                async (apps, project) => WriteManagement(await apps.DeployContainerAsync(project, positionals[0], image, current, ct)),
             _ => null,
         };
         if (send is null)
@@ -182,12 +151,6 @@ internal static class ManagementCommand
             return Error("canceled", "Canceled.", json, 130);
         }
 
-        int WriteManagement(AppManagementOutcome outcome) => outcome switch
-        {
-            JsonElement result => Write(result, json),
-            ApiFailure failure => Fail(failure),
-        };
-
         int Fail(ApiFailure failure) => Error(failure.Code, failure.OutcomeUnknown
             ? $"The request outcome is unknown. Run ts {command} list before retrying."
             : failure.Message, json, requestId: failure.RequestId);
@@ -198,46 +161,8 @@ internal static class ManagementCommand
     private static bool OnlyJson(Dictionary<string, string> options) =>
         options.Count == 0 || (options.Count == 1 && options.ContainsKey("--json"));
 
-    private static bool TryTargetVersion(Dictionary<string, string> options, long current, out long? target)
-    {
-        if (!options.TryGetValue("--to", out var raw))
-        {
-            target = null;
-            return true;
-        }
-        if (Version(raw, out var value) && value > 0 && value < current)
-        {
-            target = value;
-            return true;
-        }
-        target = null;
-        return false;
-    }
-
-    private static bool Version(string text, out long value) =>
-        long.TryParse(text, NumberStyles.None, CultureInfo.InvariantCulture, out value);
-
     private static bool ValidId(string id) =>
         id.Length > 0 && char.IsAsciiLetterOrDigit(id[0]) && id.All(c => char.IsAsciiLetterOrDigit(c) || c is '-' or '_');
-
-    private static readonly SearchValues<char> DigestDigits = SearchValues.Create("0123456789abcdef");
-
-    private static bool Pinned(string image)
-    {
-        var index = image.IndexOf("@sha256:", StringComparison.Ordinal);
-        return index > 0 && index + 72 == image.Length && image.AsSpan(index + 8).IndexOfAnyExcept(DigestDigits) < 0;
-    }
-
-    private static int Write(JsonElement result, bool json)
-    {
-        var buffer = new ArrayBufferWriter<byte>(512);
-        using (var writer = new Utf8JsonWriter(buffer, new JsonWriterOptions { Indented = !json }))
-        {
-            result.WriteTo(writer);
-        }
-        Console.Out.WriteLine(Encoding.UTF8.GetString(buffer.WrittenSpan));
-        return 0;
-    }
 
     private static readonly JsonSerializerOptions IndentedJson = new(Program.CompactJson) { WriteIndented = true };
 

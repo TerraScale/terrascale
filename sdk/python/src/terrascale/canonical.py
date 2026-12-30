@@ -215,6 +215,11 @@ def try_query_get_params(request: Mapping[str, Any]) -> dict[str, str | None] | 
 
 
 def try_search_get_params(request: Mapping[str, Any]) -> dict[str, str | None] | None:
+    if request.get("vector") is not None:
+        return None
+    lang_ok, languages = _encode_select(request.get("languages"))
+    if not lang_ok:
+        return None
     inc_ok, include = _encode_includes(request.get("include"))
     if not inc_ok:
         return None
@@ -235,15 +240,24 @@ def try_search_get_params(request: Mapping[str, Any]) -> dict[str, str | None] |
             return None
         where_param = serialized
     params: dict[str, str | None] = {}
+    if request.get("idsOnly") is True:
+        params["idsOnly"] = "true"
     if include is not None:
         params["include"] = include
     if request.get("includeTotal") is False:
         params["includeTotal"] = "false"
+    if languages is not None:
+        params["languages"] = languages
     if raw_limit is not None and raw_limit != DEFAULT_SEARCH_LIMIT:
         params["limit"] = str(raw_limit)
+    match = request.get("match")
+    if match is not None and match != "all":
+        params["match"] = str(match)
     if raw_offset is not None and raw_offset != 0:
         params["offset"] = str(raw_offset)
     params["q"] = str(request.get("query", ""))
+    if request.get("scores") is True:
+        params["scores"] = "true"
     if select is not None:
         params["select"] = select
     if where_param is not None:

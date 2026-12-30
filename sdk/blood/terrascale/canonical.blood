@@ -100,7 +100,7 @@ fn canonical_query_params(
     let include_str = encode_includes(include)?
     let select_str = encode_select(select)?
     let sort_str = encode_sorts(sort)?
-    let out = ""
+    let out = std.text.with_capacity(where_json.len() * 2 + 96)
     if cursor is .Some(c) && c.len() > 0 {
         push_form_param(mut out, "cursor", c)
     }
@@ -132,29 +132,40 @@ fn canonical_query_params(
 fn canonical_search_params(
     text: str,
     where_json: str,
-    include: [Include],
-    select: [str],
     limit: Option<u64>,
     offset: Option<u64>,
-    include_total: Option<bool>,
+    options: SearchOptions,
+    ids_only: bool,
 ) -> Option<str> {
-    if text.len() > MAX_GET_QUERY_BYTES || where_json.len() > MAX_GET_QUERY_BYTES { return .None }
-    let include_str = encode_includes(include)?
-    let select_str = encode_select(select)?
-    let out = ""
+    if options.vector is .Some(_) || text.len() > MAX_GET_QUERY_BYTES || where_json.len() > MAX_GET_QUERY_BYTES { return .None }
+    let include_str = encode_includes(options.include)?
+    let select_str = encode_select(options.select)?
+    let out = std.text.with_capacity(where_json.len() * 2 + text.len() + 96)
+    if ids_only {
+        push_raw_param(mut out, "idsOnly", "true")
+    }
     if include_str.len() > 0 {
         push_form_param(mut out, "include", include_str)
     }
-    if include_total == .Some(false) {
+    if options.include_total == .Some(false) {
         push_raw_param(mut out, "includeTotal", "false")
+    }
+    if options.languages.len() > 0 {
+        push_form_param(mut out, "languages", language_codes(options.languages))
     }
     if limit is .Some(n) && n != DEFAULT_SEARCH_LIMIT {
         push_u64_param(mut out, "limit", n)
+    }
+    if options.matching is .Some(m) {
+        push_raw_param(mut out, "match", match_name(m))
     }
     if offset is .Some(n) && n != 0 {
         push_u64_param(mut out, "offset", n)
     }
     push_form_param(mut out, "q", text)
+    if options.scores && !ids_only {
+        push_raw_param(mut out, "scores", "true")
+    }
     if select_str.len() > 0 {
         push_form_param(mut out, "select", select_str)
     }

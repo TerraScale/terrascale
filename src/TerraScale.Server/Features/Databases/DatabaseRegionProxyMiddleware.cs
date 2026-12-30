@@ -245,6 +245,7 @@ public sealed class DatabaseRegionProxyMiddleware(
 
     private async Task InvokeScopedQueueAsync(HttpContext context, string dbKey)
     {
+        authority.NoteUse(context, dbKey);
         using var scope = authority.EnterScope(dbKey);
         await next(context);
     }

@@ -75,6 +75,6 @@ class DatabaseClient internal constructor(
         returnDocuments: Boolean = true,
         options: RequestOptions? = null,
     ): TransactionResponse {
-        return executeTransactionRequest(transport, projectId, name, operations, returnDocuments, options)
+        return runTransaction(transport, projectId, name, operations, returnDocuments, options)
     }
 }

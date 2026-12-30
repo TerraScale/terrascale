@@ -33,7 +33,6 @@ public static class PlatformGuards
                 || string.Equals(collection, SystemStore.ProjectFilePurgesCol, StringComparison.Ordinal)
                 || string.Equals(collection, Auth.FeatureGateStore.Collection, StringComparison.Ordinal)
                 || string.Equals(collection, Auth.AuthPageStore.Collection, StringComparison.Ordinal)
-                || string.Equals(collection, ContainerDeployments.RegistryTokenStore.Collection, StringComparison.Ordinal)
                 || TerraScale.Ui.Runtime.HostingCollections.All.Contains(collection, StringComparer.Ordinal)
                 || string.Equals(collection, AuthFailuresCollection, StringComparison.Ordinal)))
         {

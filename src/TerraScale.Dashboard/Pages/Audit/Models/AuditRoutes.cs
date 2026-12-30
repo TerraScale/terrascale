@@ -41,7 +41,6 @@ public static class AuditRoutes
         ("Apps", ["app.deployed", "app.invoked", "app.rolled_back", "app.deleted"]),
         ("App domains", ["app_domain.created", "app_domain.verified", "app_domain.deleted"]),
         ("App sign-in", ["app_auth_client.created", "app_auth_client.updated", "app_auth_client.rotated", "app_auth_client.deleted", "app_auth_key.rotated", "app_user.disabled", "app_user.enabled", "app_user.signed_out"]),
-        ("Containers", ["container.deploy_requested", "container.rollback_requested"]),
     ];
 
     public static readonly IReadOnlyList<string> AuditActionOptions =
@@ -146,8 +145,7 @@ public static class AuditRoutes
             || action.StartsWith("file.", StringComparison.OrdinalIgnoreCase)
             || action.StartsWith("webhook.", StringComparison.OrdinalIgnoreCase)
             || action.StartsWith("app.", StringComparison.OrdinalIgnoreCase)
-            || action.StartsWith("app_domain.", StringComparison.OrdinalIgnoreCase)
-            || action.StartsWith("container.", StringComparison.OrdinalIgnoreCase);
+            || action.StartsWith("app_domain.", StringComparison.OrdinalIgnoreCase);
     }
 
     public static string CategoriesFor(string action)
@@ -305,8 +303,6 @@ public static class AuditRoutes
             "app_user.disabled" => "disabled",
             "app_user.enabled" => "enabled",
             "app_user.signed_out" => "signed out",
-            "container.deploy_requested" => "requested deploy for",
-            "container.rollback_requested" => "requested rollback for",
             _ => FallbackVerb(action),
         };
     }
@@ -334,7 +330,6 @@ public static class AuditRoutes
             "feature" => "feature flag",
             "app" => "app",
             "app_domain" => "app domain",
-            "container" => "container",
             "project" => "project",
             "" => "resource",
             _ => targetType.Replace('_', ' '),

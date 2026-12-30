@@ -34,7 +34,6 @@ public static class ProjectAccessPolicy
     private const string AssetBundle = "/asset-bundles/{bundle}";
     private const string UserPool = "/user-pools/{pool}";
     private const string PoolUser = UserPool + "/users/{userId}";
-    private const string Container = "/containers/{service}";
     private const string Function = "/functions/{function}";
     private const string Handler = Function + "/handlers/{handler}";
     private const string FunctionEnvironment = Function + "/environments/{environment}";
@@ -58,7 +57,6 @@ public static class ProjectAccessPolicy
         new(Get, "/queue-metrics", Viewer, ApiKeyScopes.DbRead),
         new(Get, "/metrics/summary", Viewer, ApiKeyScopes.MetricsRead),
         new(Get, "/usage", Viewer, ApiKeyScopes.MetricsRead),
-        new(Get, "/containers/usage", Owner, SessionOnly),
         new(Get, "/events", Viewer, ApiKeyScopes.LiveRead),
         new(Get, "/auth/features", Admin, SessionOnly),
         new(Get, "/auth/features/{key}", Viewer, ApiKeyScopes.MetricsRead),
@@ -269,14 +267,6 @@ public static class ProjectAccessPolicy
         new(Patch, "/app-domains/{id}", Owner, SessionOnly),
         new(Post, "/app-domains/{id}/verify", Owner, SessionOnly),
         new(Delete, "/app-domains/{id}", Owner, SessionOnly),
-        new(Get, "/containers", Owner, SessionOnly),
-        new(Get, Container, Owner, SessionOnly),
-        new(Get, Container + "/registry", Owner, SessionOnly),
-        new(Get, Container + "/registry/tokens", Owner, SessionOnly),
-        new(Post, Container + "/registry/tokens", Owner, SessionOnly),
-        new(Delete, Container + "/registry/tokens/{tokenId}", Owner, SessionOnly),
-        new(Post, Container + "/deploy", Owner, SessionOnly),
-        new(Post, Container + "/rollback", Owner, SessionOnly),
         new(Get, "/dashboard/database-capacity", Viewer, SessionOnly),
         new(Get, "/dashboard/views", Viewer, SessionOnly),
         new(Post, "/dashboard/views", Admin, SessionOnly),

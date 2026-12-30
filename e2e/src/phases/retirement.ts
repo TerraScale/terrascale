@@ -52,7 +52,6 @@ async function runRetirement(root: string, nodes: ClusterNode[], step: Step): Pr
     TS_SMTP_CAPTURE_DIR: mailDir,
     TS_PLATFORM_SPLIT: "true",
     TS_TENANCY_AUTHORITY_NODE: "gru-1",
-    TS_CONTAINERS_AUTHORITY_NODE: "gru-1",
     TS_S3_LOCAL_DIR: path.join(root, "s3"),
     TS_TIERED_ENABLED: "true",
     TS_TIERED_SCAN_INTERVAL_SECONDS: "1",

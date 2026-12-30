@@ -368,7 +368,7 @@ internal fun isSimpleToken(value: String): Boolean {
     return true
 }
 
-private fun encodeSimpleIncludes(includes: List<IncludeSpec>?): String? {
+internal fun encodeSimpleIncludes(includes: List<IncludeSpec>?): String? {
     if (includes.isNullOrEmpty()) {
         return null
     }
@@ -419,7 +419,7 @@ private fun encodeSimpleSorts(sorts: List<SortSpec>?): String? {
     return sb.toString()
 }
 
-private fun encodeSimpleSelect(select: List<String>?): String? {
+internal fun encodeSimpleSelect(select: List<String>?): String? {
     if (select.isNullOrEmpty()) {
         return null
     }
@@ -501,4 +501,57 @@ internal fun appendCanonicalJson(sb: StringBuilder, element: JsonElement) {
             sb.append('}')
         }
     }
+}
+
+internal fun jsonObjectText(value: JsonObject): String {
+    val sb = StringBuilder(value.size * 24 + 16)
+    appendJsonElement(sb, value)
+    return sb.toString()
+}
+
+internal fun appendJsonElement(sb: StringBuilder, element: JsonElement) {
+    when (element) {
+        is JsonNull -> sb.append("null")
+        is JsonPrimitive -> appendJsonPrimitive(sb, element)
+        is JsonArray -> {
+            sb.append('[')
+            for (i in element.indices) {
+                if (i > 0) {
+                    sb.append(',')
+                }
+                appendJsonElement(sb, element[i])
+            }
+            sb.append(']')
+        }
+        is JsonObject -> {
+            sb.append('{')
+            var first = true
+            for ((key, value) in element) {
+                if (!first) {
+                    sb.append(',')
+                }
+                first = false
+                appendJsonString(sb, key)
+                sb.append(':')
+                appendJsonElement(sb, value)
+            }
+            sb.append('}')
+        }
+    }
+}
+
+private fun appendJsonPrimitive(sb: StringBuilder, element: JsonPrimitive) {
+    val content = element.content
+    if (element.isString) {
+        appendJsonString(sb, content)
+        return
+    }
+    if (content == "NaN" || content == "Infinity" || content == "-Infinity") {
+        throw TerraScaleError(
+            kind = TerraScaleErrorKind.INVALID,
+            code = "invalid_document",
+            message = "Failed to encode the document: $content is not a JSON number.",
+        )
+    }
+    sb.append(content)
 }

@@ -603,7 +603,7 @@ class InFlightReads:
         entry.waiters += 1
         try:
             result = await asyncio.shield(entry.task)
-            return clone(result)
+            return result if entry.waiters == 1 else clone(result)
         finally:
             entry.waiters -= 1
             if entry.waiters <= 0 and not entry.task.done():

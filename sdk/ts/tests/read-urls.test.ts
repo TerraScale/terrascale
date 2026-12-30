@@ -81,6 +81,17 @@ describe('GET addresses are the cache key of the CDN, so every caller must build
     expect(urls).toEqual([expected, expected]);
   });
 
+  test('search with match, languages and scores, and searchIds', async () => {
+    await posts.search('red shoes', { scores: true, match: 'any', languages: ['pt', 'en'], limit: 200 });
+    await posts.searchIds('red shoes', { offset: 5, match: 'any', limit: 1000, languages: ['en'], includeTotal: false });
+    await posts.searchIds('red shoes', { vector: { field: 'embedding', vector: [0.5, 1] } });
+    expect(urls).toEqual([
+      `GET ${base}/search?languages=pt%2Cen&limit=200&match=any&q=red+shoes&scores=true`,
+      `GET ${base}/search?idsOnly=true&includeTotal=false&languages=en&limit=1000&match=any&offset=5&q=red+shoes`,
+      `POST ${base}/search`,
+    ]);
+  });
+
   test('export', async () => {
     await posts.export({ limit: 100, select: ['title'], sort: ['-score', 'title'], where: { op: 'Eq', field: 'status', value: 'open' }, format: 'json' });
     await posts.export({ format: 'json', where: { value: 'open', field: 'status', op: 'Eq' }, sort: ['-score', 'title'], select: ['title'], limit: 100 });

@@ -59,6 +59,31 @@ export async function checkSearchOptions(http: HttpClient, token: string, databa
   ok(joined.ok && joined.data.items.every((item) => (item.score ?? 0) > 0), "search with a vector in the SDK");
 }
 
+export async function checkBrowserAccess(http: HttpClient, token: string, databases: string): Promise<void> {
+  const origin = "https://shop.example";
+  const base = `${databases}/searchdb`;
+  const call = async (method: string, path: string, headers: Record<string, string> = {}, body?: object): Promise<Response> =>
+    fetch(`${http.baseUrl}${path}`, { method, headers: { origin, ...headers }, redirect: "manual", ...(body === undefined ? {} : { body: JSON.stringify(body) }) });
+  const allowed = (res: Response): unknown[] => [res.status, res.headers.get("access-control-allow-origin"), res.headers.get("access-control-allow-credentials")];
+  const ask = { "access-control-request-method": "POST", "access-control-request-headers": "authorization,content-type,idempotency-key" };
+  const signed = { authorization: `Bearer ${token}`, "content-type": "application/json" };
+  for (const path of [`${base}/collections/notes/documents`, `${base}/queues/web/send`, `${base}/channels/ticket`, "/projects/p1/databases/d1/transactions"]) {
+    const preflight = await call("OPTIONS", path, ask);
+    equal(allowed(preflight), [204, "*", null], `a page of another site may ask for ${path}`);
+    equal(preflight.headers.get("access-control-allow-headers")?.toLowerCase(), "authorization,content-type,idempotency-key", "its headers");
+  }
+  const sent = await call("POST", `${base}/queues/web/send`, signed, { body: { from: "page" } });
+  equal(allowed(sent), [200, "*", null], "send a queue message from a page");
+  ok(sent.headers.get("access-control-expose-headers")?.includes("Retry-After") === true, "a page can read how long to wait");
+  equal(allowed(await call("GET", `${base}/collections/notes/documents/a`, signed)), [200, "*", null], "read from a page");
+  equal(allowed(await call("GET", `${base}/collections/notes/documents/a`)), [401, "*", null], "a page can read the refusal without a token");
+  equal(allowed(await call("GET", `${base}/collections/notes/documents/missing`, signed)), [404, "*", null], "a page can read a not found answer");
+  for (const path of ["/auth/login", "/app", databases, `${base}/backups`, "/projects/p1/user-pools", "/projects/p1/auth/features", "/projects/p1/databases/d1/backups/b1/download", "/projects"]) {
+    const closed = await call("OPTIONS", path, ask);
+    equal(closed.headers.get("access-control-allow-origin"), null, `${path} stays closed for other sites`);
+  }
+}
+
 export async function checkFileLinks(http: HttpClient, token: string): Promise<void> {
   const files = createClient({ url: http.baseUrl, apiKey: token }).files();
   const created = await files.createBucket("linked");

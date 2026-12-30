@@ -94,9 +94,6 @@ public sealed record AdminTabModel(string ProjectId, string OwnerId, string Sele
 
     public int OverriddenGateCount => Gates.Count(static gate => gate.Overrides.Count > 0);
 
-    public bool RegistryBlocked =>
-        Find(PlatformGates.Registry) is { DefaultEnabled: true } && Find(PlatformGates.Containers) is { DefaultEnabled: false };
-
     public string Filter { get; } = DashboardBusy.Signal("admin-gate-filter", ProjectId, SelectedKey);
 
     public string OverrideFilter { get; } = DashboardBusy.Signal("admin-override-filter", ProjectId, SelectedKey);
@@ -138,17 +135,6 @@ public sealed record AdminTabModel(string ProjectId, string OwnerId, string Sele
     public static string ControlId(string prefix, string value) => $"{prefix}-{DashboardBusy.Signal(prefix, value)}";
 
     public AdminDecision Decide(AdminGate gate, string ownerId)
-    {
-        var own = Evaluate(gate, ownerId);
-        if (gate.Definition.Requires is { } required && Find(required) is { } dependency && own.Enabled && !Evaluate(dependency, ownerId).Enabled)
-        {
-            return new AdminDecision(gate, false, $"Blocked: {dependency.Definition.Label} is off", DashboardTones.Warn);
-        }
-
-        return own;
-    }
-
-    private AdminDecision Evaluate(AdminGate gate, string ownerId)
     {
         if (gate.Definition.OwnerRetains && string.Equals(ownerId, OwnerId, StringComparison.Ordinal))
         {

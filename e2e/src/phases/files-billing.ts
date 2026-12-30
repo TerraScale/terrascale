@@ -243,6 +243,13 @@ export async function filesBillingPhase(ctx: Context, step: Step): Promise<void>
     equal(expectJson(badSig, 400, "forged webhook")["code"], "invalid_signature", "invalid_signature");
     const unpaid = checkoutPayload(user.id, "unpaid");
     expectJson(await http.send("POST", "/billing/webhook", { body: unpaid, contentType: "application/json", headers: { "stripe-signature": signStripe(unpaid) } }), 200, "unpaid webhook");
+    const padded = JSON.stringify({ ...(JSON.parse(unpaid) as JsonObject), id: `evt_wide_${randomUUID()}`, padding: "p".repeat(200_000) });
+    const unannounced = await fetch(`${http.baseUrl}/billing/webhook`, {
+      method: "POST",
+      headers: { "content-type": "application/json", "stripe-signature": signStripe(padded) },
+      body: new Blob([padded]).stream(),
+    });
+    equal(unannounced.status, 200, `a signed webhook of 200 KB without a stated length: ${(await unannounced.text()).slice(0, 200)}`);
     equal(expectJson(await http.get("/billing/subscription", { token: user.token }), 200, "sub after unpaid")["planSlug"], "free", "stays free on unpaid");
     const paid = checkoutPayload(user.id, "paid");
     const delivery = { body: paid, contentType: "application/json", headers: { "stripe-signature": signStripe(paid) } };

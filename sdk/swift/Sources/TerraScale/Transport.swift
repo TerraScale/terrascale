@@ -493,7 +493,7 @@ final class TerraScaleTransport: Sendable {
             )
         }
         do {
-            return try sharedJSONCodec.decode(R.self, from: data)
+            return try decodeJSON(R.self, from: data)
         } catch {
             throw TerraScaleError(
                 kind: .parse,

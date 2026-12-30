@@ -30,14 +30,7 @@ public sealed partial class CollectionClient
         {
             return Task.FromResult<BulkInsertOutcome>(invalid);
         }
-        return Transport.SendBodyAsync<BulkInsertRequest, BulkInsertResponse, BulkInsertOutcome>(
-            HttpMethod.Post,
-            $"{Path}/bulk/insert",
-            new BulkInsertRequest(documents),
-            SdkWireJsonContext.Default.BulkInsertRequest,
-            SdkWireJsonContext.Default.BulkInsertResponse,
-            static body => body,
-            cancellationToken);
+        return SendBulkInsertAsync(SdkTransport.Json(new BulkInsertRequest(documents), SdkWireJsonContext.Default.BulkInsertRequest), cancellationToken);
     }
 
     public Task<BulkInsertOutcome> BulkInsertAsync(IReadOnlyList<JsonObject> documents, CancellationToken cancellationToken = default)

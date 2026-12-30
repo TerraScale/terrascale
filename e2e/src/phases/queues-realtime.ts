@@ -5,7 +5,7 @@ import { arr, equal, num, obj, ok, str, type JsonObject } from "../assert.ts";
 import type { Context } from "../context.ts";
 import { expectJson, HttpClient } from "../http.ts";
 import type { Step } from "../runner.ts";
-import { containerAllowlistFile, containerLedgerFile, PLATFORM_OWNER_EMAIL, reservePorts, resolveDotnetRoot, resolveServerBinary, serverFeatures, serverIdentity, serverLimits, startLimitMs } from "../server.ts";
+import { PLATFORM_OWNER_EMAIL, reservePorts, resolveDotnetRoot, resolveServerBinary, serverFeatures, serverIdentity, serverLimits, startLimitMs } from "../server.ts";
 import { createKey, createTenant } from "../tenant.ts";
 
 type Delivery = { readonly id: string; readonly lease: string; readonly attempt: number; readonly body: unknown };
@@ -426,7 +426,6 @@ export async function queuesRealtimePhase(ctx: Context, step: Step): Promise<voi
     fs.mkdirSync(s3Dir, { recursive: true });
     fs.mkdirSync(mailDir, { recursive: true });
     fs.writeFileSync(`${dataDir}/app-routes.json`, "[]");
-    fs.writeFileSync(containerAllowlistFile(dataDir), JSON.stringify({ services: [] }));
     const baseUrl = `http://127.0.0.1:${port}`;
     const env: NodeJS.ProcessEnv = {
       PATH: process.env["PATH"],
@@ -437,8 +436,6 @@ export async function queuesRealtimePhase(ctx: Context, step: Step): Promise<voi
       TS_LOCAL_DEV: "true",
       TS_APPS_DOMAIN: "localhost",
       TS_APP_ROUTES_FILE: `${dataDir}/app-routes.json`,
-      TS_CONTAINERS_ALLOWLIST: containerAllowlistFile(dataDir),
-      TS_CONTAINERS_LEDGER: containerLedgerFile(dataDir),
       TS_REGION: serverIdentity.region,
       TS_NODE: serverIdentity.node,
       TS_AUTH_RATE_LIMIT_PER_MINUTE: String(serverLimits.authRateLimitPerMinute),
@@ -679,7 +676,6 @@ export async function queuesRealtimePhase(ctx: Context, step: Step): Promise<voi
     fs.mkdirSync(s3Dir, { recursive: true });
     fs.mkdirSync(mailDir, { recursive: true });
     fs.writeFileSync(`${dataDir}/app-routes.json`, "[]");
-    fs.writeFileSync(containerAllowlistFile(dataDir), JSON.stringify({ services: [] }));
     const baseUrl = `http://127.0.0.1:${port}`;
     const env: NodeJS.ProcessEnv = {
       PATH: process.env["PATH"],
@@ -690,8 +686,6 @@ export async function queuesRealtimePhase(ctx: Context, step: Step): Promise<voi
       TS_LOCAL_DEV: "true",
       TS_APPS_DOMAIN: "localhost",
       TS_APP_ROUTES_FILE: `${dataDir}/app-routes.json`,
-      TS_CONTAINERS_ALLOWLIST: containerAllowlistFile(dataDir),
-      TS_CONTAINERS_LEDGER: containerLedgerFile(dataDir),
       TS_REGION: serverIdentity.region,
       TS_NODE: serverIdentity.node,
       TS_AUTH_RATE_LIMIT_PER_MINUTE: String(serverLimits.authRateLimitPerMinute),

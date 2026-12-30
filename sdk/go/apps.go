@@ -6,7 +6,6 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"net/http"
-	"strconv"
 	"strings"
 )
 
@@ -106,67 +105,6 @@ func (a *AppsClient) DeleteDomain(ctx context.Context, projectID, id string) (js
 		return nil, err
 	}
 	return fetchRawJSON(ctx, a.t, &call{method: http.MethodDelete, path: path, idem: true})
-}
-
-func (a *AppsClient) ListContainers(ctx context.Context, projectID string) (json.RawMessage, error) {
-	path, err := pathOf("projects", projectID, "containers")
-	if err != nil {
-		return nil, err
-	}
-	return fetchRawJSON(ctx, a.t, &call{method: http.MethodGet, path: path})
-}
-
-func (a *AppsClient) DeployContainer(ctx context.Context, projectID, service, image string, expectedVersion int64) (json.RawMessage, error) {
-	if strings.TrimSpace(image) == "" {
-		return nil, validationError("image must not be empty.")
-	}
-	path, err := pathOf("projects", projectID, "containers", service, "deploy")
-	if err != nil {
-		return nil, err
-	}
-	op := "deploy/" + projectID + "/" + service + "/" + strconv.FormatInt(expectedVersion, 10) + "/" + image
-	body := DeployContainerRequest{Image: image, ExpectedVersion: expectedVersion}
-	return fetchRawJSON(ctx, a.t, &call{
-		method:  http.MethodPost,
-		path:    path,
-		json:    body,
-		headers: idempotencyHeaders(op),
-	})
-}
-
-func (a *AppsClient) GetContainer(ctx context.Context, projectID, service string) (json.RawMessage, error) {
-	path, err := pathOf("projects", projectID, "containers", service)
-	if err != nil {
-		return nil, err
-	}
-	return fetchRawJSON(ctx, a.t, &call{method: http.MethodGet, path: path})
-}
-
-func (a *AppsClient) RollbackContainer(ctx context.Context, projectID, service string, expectedVersion int64, toVersion *int64) (json.RawMessage, error) {
-	path, err := pathOf("projects", projectID, "containers", service, "rollback")
-	if err != nil {
-		return nil, err
-	}
-	toText := ""
-	if toVersion != nil {
-		toText = strconv.FormatInt(*toVersion, 10)
-	}
-	op := "rollback/" + projectID + "/" + service + "/" + strconv.FormatInt(expectedVersion, 10) + "/" + toText
-	body := RollbackContainerRequest{ExpectedVersion: expectedVersion, ToVersion: toVersion}
-	return fetchRawJSON(ctx, a.t, &call{
-		method:  http.MethodPost,
-		path:    path,
-		json:    body,
-		headers: idempotencyHeaders(op),
-	})
-}
-
-func (a *AppsClient) GetContainerUsage(ctx context.Context, projectID string) (json.RawMessage, error) {
-	path, err := pathOf("projects", projectID, "containers", "usage")
-	if err != nil {
-		return nil, err
-	}
-	return fetchRawJSON(ctx, a.t, &call{method: http.MethodGet, path: path})
 }
 
 func fetchRawJSON(ctx context.Context, t *transport, c *call) (json.RawMessage, error) {

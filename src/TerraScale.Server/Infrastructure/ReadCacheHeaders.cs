@@ -45,8 +45,7 @@ public static class ReadCacheHeaders
         int ttlSeconds,
         int swrSeconds,
         string etag,
-        ReadOnlySpan<string> tags,
-        IReadOnlyList<string>? allowedOrigins = null)
+        ReadOnlySpan<string> tags)
     {
         ArgumentNullException.ThrowIfNull(response);
         ArgumentOutOfRangeException.ThrowIfLessThan(ttlSeconds, 1);
@@ -57,16 +56,14 @@ public static class ReadCacheHeaders
             response,
             FormatCdnCacheControl(ttlSeconds, swrSeconds),
             FormatEtag(etag),
-            JoinTags(tags),
-            allowedOrigins);
+            JoinTags(tags));
     }
 
     internal static void ApplyPreformattedCacheableRead(
         HttpResponse response,
         string cdnCacheControl,
         string formattedEtag,
-        string joinedTags,
-        IReadOnlyList<string>? allowedOrigins = null)
+        string joinedTags)
     {
         response.Headers.CacheControl = CacheControlPublicRevalidate;
         response.Headers[CloudflareCdnCacheControlHeader] = cdnCacheControl;
@@ -80,28 +77,16 @@ public static class ReadCacheHeaders
             response.Headers.Remove(CacheTagHeader);
         }
 
-        NormalizeCachedCorsHeaders(response, allowedOrigins);
+        NormalizeCachedCorsHeaders(response);
     }
 
-    internal static void NormalizeCachedCorsHeaders(HttpResponse response, IReadOnlyList<string>? allowedOrigins)
+    internal static void NormalizeCachedCorsHeaders(HttpResponse response)
     {
         var headers = response.Headers;
-        if (allowedOrigins is { Count: 1 })
-        {
-            headers.AccessControlAllowOrigin = allowedOrigins[0];
-            headers.Remove("Access-Control-Allow-Credentials");
-            headers.AccessControlExposeHeaders = CachedExposedHeaders;
-            headers.Remove("Vary");
-            return;
-        }
-
-        if (allowedOrigins is { Count: > 1 } || headers.ContainsKey("Access-Control-Allow-Origin"))
-        {
-            headers.AccessControlAllowOrigin = "*";
-            headers.Remove("Access-Control-Allow-Credentials");
-            headers.AccessControlExposeHeaders = CachedExposedHeaders;
-            headers.Remove("Vary");
-        }
+        headers.AccessControlAllowOrigin = "*";
+        headers.Remove("Access-Control-Allow-Credentials");
+        headers.AccessControlExposeHeaders = CachedExposedHeaders;
+        headers.Remove("Vary");
     }
 
     internal static string FormatCdnCacheControl(int ttlSeconds, int swrSeconds)

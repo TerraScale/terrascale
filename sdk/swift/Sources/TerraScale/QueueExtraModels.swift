@@ -254,6 +254,7 @@ public enum TransactionOpKind: String, Codable, Sendable, Equatable {
     case delete = "Delete"
     case enqueue = "Enqueue"
     case ack = "Ack"
+    case check = "Check"
 }
 
 public struct TransactionOperation: Codable, Sendable, Equatable {
@@ -310,6 +311,14 @@ public struct TransactionOperation: Codable, Sendable, Equatable {
         lease: String
     ) -> TransactionOperation {
         TransactionOperation(op: .ack, collection: queue, id: id, data: .object(["lease": .string(lease)]))
+    }
+
+    public static func check(
+        collection: String,
+        id: String,
+        ifUpdatedAt: String
+    ) -> TransactionOperation {
+        TransactionOperation(op: .check, collection: collection, id: id, ifUpdatedAt: ifUpdatedAt)
     }
 }
 

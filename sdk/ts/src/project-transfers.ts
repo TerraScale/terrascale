@@ -92,8 +92,6 @@ export interface TransferContents {
   readonly oAuthClients: number;
   readonly signInClients: number;
   readonly storageBytes: number;
-  readonly usesContainers: boolean;
-  readonly usesRegistry: boolean;
 }
 
 export interface TransferDetails {

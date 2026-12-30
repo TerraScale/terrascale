@@ -442,6 +442,7 @@ internal static class DirectJson
         TransactionOpKind.Delete => "Delete"u8,
         TransactionOpKind.Enqueue => "Enqueue"u8,
         TransactionOpKind.Ack => "Ack"u8,
+        TransactionOpKind.Check => "Check"u8,
         _ => throw new ArgumentOutOfRangeException(nameof(op), op, "Unknown transaction op kind."),
     };
 
@@ -541,7 +542,7 @@ internal static class DirectJson
     {
         var etag = ReadCacheHeaders.ComputeWeakEtag(written);
         var response = httpContext.Response;
-        ReadCacheHeaders.ApplyCacheableRead(response, config.ReadCdnTtlSeconds, config.ReadCdnSwrSeconds, etag, tags, config.AllowedOrigins);
+        ReadCacheHeaders.ApplyCacheableRead(response, config.ReadCdnTtlSeconds, config.ReadCdnSwrSeconds, etag, tags);
         if (ReadCacheHeaders.MatchesIfNoneMatch(httpContext.Request, etag))
         {
             response.StatusCode = StatusCodes.Status304NotModified;

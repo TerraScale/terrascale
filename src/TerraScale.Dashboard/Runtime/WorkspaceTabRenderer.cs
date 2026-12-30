@@ -19,9 +19,6 @@ using TerraScale.Dashboard.Pages.Auth.Views;
 using TerraScale.Dashboard.Pages.Billing.Models;
 using TerraScale.Dashboard.Pages.Billing.ViewModels;
 using TerraScale.Dashboard.Pages.Billing.Views;
-using TerraScale.Dashboard.Pages.Containers.Models;
-using TerraScale.Dashboard.Pages.Containers.ViewModels;
-using TerraScale.Dashboard.Pages.Containers.Views;
 using TerraScale.Dashboard.Pages.Databases.Models;
 using TerraScale.Dashboard.Pages.Databases.ViewModels;
 using TerraScale.Dashboard.Pages.Databases.Views;
@@ -273,15 +270,6 @@ public sealed class WorkspaceTabRenderer(
                             DashboardResponses.Parameters((nameof(AppShell.Model), shell)),
                             cancellationToken),
                     };
-                    return (html, null);
-                }
-
-            case ContainersTabModel.Tab:
-                {
-                    var model = await ContainersViewModel.LoadAsync(scope.Client, scope.RequireProjectId, scope.InitialProject, options.ContainersEnabled, options.ContainerUsageEnabled, cancellationToken);
-                    var html = await razor.RenderAsync<ContainersTab>(
-                        DashboardResponses.Parameters((nameof(ContainersTab.Model), model)),
-                        cancellationToken);
                     return (html, null);
                 }
 

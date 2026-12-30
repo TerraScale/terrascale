@@ -16,6 +16,8 @@ artifacts/
 sdk/swift/Tests/TerraScaleTests/DocsSnippets/
 sdk/kotlin/src/test/kotlin/docs/
 sdk/dart/tool/docs/
+sdk/dart/.dart_tool/
+sdk/dart/pubspec.lock
 src/TerraScale.Dashboard/wwwroot/functions-sdk/
 src/TerraScale.Dashboard/wwwroot/console-bundle.css
 src/TerraScale.Ui/wwwroot/core-bundle.css

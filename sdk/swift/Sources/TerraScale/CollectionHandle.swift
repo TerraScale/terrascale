@@ -3,24 +3,20 @@ import Foundation
 public let terraScaleMaxGetManyIDs = 500
 
 private struct CollectionPaths: Sendable {
-    let docsPath: String
-    let docsPrefix: String
-    let queryPath: String
-    let aggPath: String
-    let vectorSearchPath: String
-    let livePath: String
+    let base: String
+    let collection: String
 
     init(projectId: String?, database: String, name: String) throws {
-        let base = try buildScopedPath(projectId: projectId, segments: ["databases", database])
-        let collection = "\(base)/collections/\(try encodePathSegment(name))"
-        let docs = "\(collection)/documents"
-        self.docsPath = docs
-        self.docsPrefix = "\(docs)/"
-        self.queryPath = "\(collection)/query"
-        self.aggPath = "\(collection)/aggregate"
-        self.vectorSearchPath = "\(collection)/vector-search"
-        self.livePath = "\(base)/live"
+        base = try buildScopedPath(projectId: projectId, segments: ["databases", database])
+        collection = "\(base)/collections/\(try encodePathSegment(name))"
     }
+
+    var docsPath: String { collection + "/documents" }
+    var queryPath: String { collection + "/query" }
+    var aggPath: String { collection + "/aggregate" }
+    var vectorSearchPath: String { collection + "/vector-search" }
+    var searchPath: String { collection + "/search" }
+    var livePath: String { base + "/live" }
 }
 
 public struct CollectionHandle<T: Codable & Sendable>: Sendable {
@@ -54,8 +50,9 @@ public struct CollectionHandle<T: Codable & Sendable>: Sendable {
         let paths = try requirePaths()
         let encoded = try encodePathSegment(id)
         var out = ""
-        out.reserveCapacity(paths.docsPrefix.utf8.count + encoded.utf8.count)
-        out.append(paths.docsPrefix)
+        out.reserveCapacity(paths.collection.utf8.count + 11 + encoded.utf8.count)
+        out.append(paths.collection)
+        out.append("/documents/")
         out.append(encoded)
         return out
     }
@@ -242,6 +239,27 @@ public struct CollectionHandle<T: Codable & Sendable>: Sendable {
         )
     }
 
+    public func search(_ query: String, options: SearchOptions? = nil) async throws -> QueryResponse<T> {
+        try await runSearch(try SearchCall(query: query, options: options), as: QueryResponse<T>.self)
+    }
+
+    public func searchIds(_ query: String, options: SearchIdsOptions? = nil) async throws -> SearchHits {
+        try await runSearch(try SearchCall(query: query, idsOptions: options), as: SearchHits.self)
+    }
+
+    private func runSearch<R: Decodable & Sendable>(_ call: SearchCall, as type: R.Type) async throws -> R {
+        let params = call.queryParams()
+        return try await transport.sendJSON(
+            method: params == nil ? "POST" : "GET",
+            path: try requirePaths().searchPath,
+            query: params ?? [],
+            bodyData: params == nil ? try call.body() : nil,
+            idempotent: true,
+            options: call.options.request,
+            as: type
+        )
+    }
+
     public func query() -> QueryBuilder<T> {
         let handle = self
         return QueryBuilder<T>(
@@ -284,7 +302,7 @@ public struct CollectionHandle<T: Codable & Sendable>: Sendable {
                 as: QueryResponse<T>.self
             )
         }
-        let body = try encodeJSON(request, label: "Query request")
+        let body = try encodeQueryBody(request) ?? encodeJSON(request, label: "Query request")
         return try await transport.sendJSON(
             method: "POST",
             path: paths.queryPath,
@@ -349,7 +367,14 @@ public func mergeUnsetPatch(_ patch: [String: JSONValue], unset: [String]?) thro
     return copy
 }
 
-private func encodeDocumentObject<E: Encodable>(_ value: E, label: String) throws -> Data {
+func encodeDocumentObject<E: Encodable>(_ value: E, label: String) throws -> Data {
+    if E.self == [String: JSONValue].self, let map = value as? [String: JSONValue] {
+        var out: [UInt8] = []
+        out.reserveCapacity(256)
+        if appendJSONObject(map, to: &out) {
+            return Data(out)
+        }
+    }
     let data = try encodeJSON(value, label: label)
     let firstNonSpace = data.first { byte in
         byte != 0x20 && byte != 0x09 && byte != 0x0A && byte != 0x0D

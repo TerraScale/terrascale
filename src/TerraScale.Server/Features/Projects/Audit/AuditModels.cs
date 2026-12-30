@@ -88,8 +88,6 @@ public static class AuditActions
     public const string AppDomainDeleted = "app_domain.deleted";
     public const string AppPinSet = "app_pin.set";
     public const string AppPinDeleted = "app_pin.deleted";
-    public const string ContainerDeployRequested = "container.deploy_requested";
-    public const string ContainerRollbackRequested = "container.rollback_requested";
     public const string DatabaseCreated = "database.created";
     public const string DatabaseDeleted = "database.deleted";
     public const string DatabaseEvicted = "database.evicted";
@@ -145,7 +143,6 @@ public static class AuditTargets
     public const string AppAuthClient = "app_auth_client";
     public const string AppAuthKey = "app_auth_key";
     public const string AppUser = "app_user";
-    public const string Container = "container";
     public const string Database = "database";
     public const string Backup = "backup";
     public const string Webhook = "webhook";

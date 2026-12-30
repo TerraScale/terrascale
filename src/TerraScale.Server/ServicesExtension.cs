@@ -20,8 +20,6 @@ using TerraScale.Server.Features.Auth.Mfa;
 using TerraScale.Server.Features.Auth.OAuth;
 using TerraScale.Server.Features.Backups;
 using TerraScale.Server.Features.Billing;
-using TerraScale.Server.Features.ContainerDeployments;
-using TerraScale.Server.Features.Containers;
 using TerraScale.Server.Features.DashboardPreferences;
 using TerraScale.Server.Features.Databases;
 using TerraScale.Server.Features.Databases.SchemaVersions;
@@ -276,7 +274,7 @@ public static partial class ServicesExtension
                 options.SerializerOptions.TypeInfoResolver = new DefaultJsonTypeInfoResolver();
                 options.SerializerOptions.DefaultIgnoreCondition = JsonIgnoreCondition.WhenWritingNull;
             });
-            services.AddTerraScaleCors(config);
+            services.AddTerraScaleCors();
             services.AddTerraScaleEndpoints(options =>
             {
                 options.Title = "TerraScale";
@@ -428,20 +426,10 @@ public static partial class ServicesExtension
             return services;
         }
 
-        public IServiceCollection AddTerraScaleCors(ServerConfig config)
+        public IServiceCollection AddTerraScaleCors()
         {
-            ArgumentNullException.ThrowIfNull(config);
-            if (config.AllowedOrigins.Count == 0)
-            {
-                return services;
-            }
-
-            services.AddCors(options => options.AddPolicy(HttpHardeningMiddleware.CorsPolicyName, policy => policy
-                .WithOrigins([.. config.AllowedOrigins])
-                .AllowAnyHeader()
-                .AllowAnyMethod()
-                .WithExposedHeaders(HttpHardeningMiddleware.ExposedHeaders)
-                .SetPreflightMaxAge(TimeSpan.FromMinutes(10))));
+            services.AddCors();
+            services.AddSingleton<Microsoft.AspNetCore.Cors.Infrastructure.ICorsPolicyProvider, DataCorsPolicyProvider>();
             return services;
         }
 
@@ -543,8 +531,6 @@ public static partial class ServicesExtension
             ArgumentNullException.ThrowIfNull(config);
             ArgumentNullException.ThrowIfNull(security);
             var hostingEnabled = services.Any(static descriptor => descriptor.ServiceType == typeof(TerraScale.Hosting.AppOrigins));
-            var containersEnabled = services.Any(static descriptor => descriptor.ServiceType == typeof(ContainerReleases));
-            var containerUsageEnabled = services.Any(static descriptor => descriptor.ServiceType == typeof(ContainerUsageStore));
             var channelsEnabled = services.Any(static descriptor => descriptor.ServiceType == typeof(TerraScale.Server.Features.Channels.ChannelHub));
             var options = DashboardOptions.ForLoopback(
                 config.Port,
@@ -556,8 +542,6 @@ public static partial class ServicesExtension
                 security.MaxObjectBytes) with
             {
                 HostingEnabled = hostingEnabled,
-                ContainersEnabled = containersEnabled,
-                ContainerUsageEnabled = containerUsageEnabled,
                 ChannelsEnabled = channelsEnabled,
             };
             services.AddSingleton<DashboardBookmarkTarget>(ReplicationBookmarkMiddleware.ResolveTargetDatabase);
@@ -596,10 +580,7 @@ public static partial class ServicesExtension
             app.UseMiddleware<HttpHardeningMiddleware>().UseMiddleware<FileLinkCorsMiddleware>();
             app.UseMiddleware<StaticAssetVersionMiddleware>();
             app.UseRouting().UseMcpOperationGuard();
-            if (config.AllowedOrigins.Count > 0)
-            {
-                app.UseCors(HttpHardeningMiddleware.CorsPolicyName);
-            }
+            app.UseCors(HttpHardeningMiddleware.CorsPolicyName);
 
             app.UseMiddleware<RequestMetricsMiddleware>();
             app.UseMiddleware<LocalRateLimiterMiddleware>();
@@ -607,21 +588,9 @@ public static partial class ServicesExtension
             app.UseTerraScaleMcp();
             app.UseMiddleware<DatabaseRegionProxyMiddleware>().UseMiddleware<LargeWriteAdmissionMiddleware>();
             app.UseMiddleware<Features.UserPools.UserPoolMiddleware>();
-            var registry = app.Services.GetService<ContainerRegistry>() is not null
-                || (app.Services.GetRequiredService<ContainerAuthorityConfig>().Node is { } authority
-                    && app.Services.GetRequiredService<ReplicationConfig>().NodeId != authority);
-            if (registry)
-            {
-                app.UseMiddleware<RegistryAuthentication>();
-            }
-            app.UseMiddleware<ContainerAuthorityMiddleware>();
             app.UseMiddleware<PlatformProductMiddleware>();
             app.UseMiddleware<RequestQuotaGuard>();
-            if (registry)
-            {
-                app.UseMiddleware<RegistryMiddleware>();
-            }
-            app.UseMiddleware<ReplicationBookmarkMiddleware>();
+            app.UseMiddleware<ReplicationBookmarkMiddleware>().UseMiddleware<BodyLoginMiddleware>();
             app.UseMiddleware<CollectionVisibilityMiddleware>();
             app.UseMiddleware<LiveWriterMiddleware>();
             app.UseMiddleware<FileRouteGate>();

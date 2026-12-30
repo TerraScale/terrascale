@@ -9,11 +9,7 @@ public readonly union PlatformFeatureOutcome(PlatformFeatureEnabled, PlatformFea
 public static class PlatformFeatures
 {
     public const string Apps = "apps";
-    public const string Containers = "containers";
-    public const string Registry = "registry";
     public const string Functions = "functions";
-
-    public static bool Restricted(string key) => key is Containers or Registry;
 
     public const string Signups = "signups";
     public const string Checkout = "checkout";

@@ -345,7 +345,7 @@
                      Scope="API key: write or session"
                      Description="Commits creates, updates, upserts and deletes inside a single atomic transaction." />
 <CodeSnippet Language="TypeScript" Title="Atomic multi-document transaction" Code="@SdkTypeScriptSnippets.S27" Id="sdk-typescript-code-27" />
-<p>All operations commit in one transaction or roll back with the failing error such as <code>foreign_key_violation</code>.</p>
+<p>All operations commit in one transaction or roll back with the failing error such as <code>foreign_key_violation</code>. With <code>{ ifUpdatedAt }</code> on an update, upsert or delete, the transaction is refused with <code>412</code> when that document has another version. <code>t.check(collection, id, updatedAt)</code> does the same for a document that you <DocsLink Href="/docs/querying#check-without-a-write">do not write</DocsLink>.</p>
 
 <DocsHeadingAnchor Level="2" Id="live-queries" Text="Live queries" />
 <MethodSignatureCard Name="db.live(options)"

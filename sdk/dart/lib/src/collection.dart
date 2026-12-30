@@ -5,6 +5,7 @@ import 'live.dart';
 import 'models.dart';
 import 'path.dart';
 import 'query.dart';
+import 'search.dart';
 import 'transport.dart';
 import 'vector_search.dart';
 
@@ -179,6 +180,25 @@ final class CollectionHandle<T> {
       includeTotal: options?.includeTotal,
     );
     return runQuery(request, options: options?.request);
+  }
+
+  Future<QueryResponse<T>> search(String query, {SearchOptions? options}) async =>
+      QueryResponse<T>.fromJson(await _runSearch(query, options, idsOnly: false), _fromJson);
+
+  Future<SearchHits> searchIds(String query, {SearchOptions? options}) async =>
+      SearchHits.fromJson(await _runSearch(query, options, idsOnly: true));
+
+  Future<JsonMap> _runSearch(String query, SearchOptions? options, {required bool idsOnly}) {
+    validateSearch(query, options, idsOnly: idsOnly);
+    final encodedQuery = tryBuildSearchGetQuery(query, options, idsOnly: idsOnly);
+    return _transport.requestJsonObject(
+      method: encodedQuery == null ? 'POST' : 'GET',
+      path: _searchPath,
+      encodedQuery: encodedQuery,
+      jsonBody: encodedQuery == null ? buildSearchBody(query, options, idsOnly: idsOnly) : null,
+      idempotent: true,
+      options: options?.request,
+    );
   }
 
   Future<VectorSearchResponse> vectorSearch(String field, List<num> vector, {VectorSearchOptions? options}) async {

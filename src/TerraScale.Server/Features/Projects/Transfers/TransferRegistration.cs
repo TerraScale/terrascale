@@ -1,7 +1,6 @@
 using TerraScale.Hosting;
 using TerraScale.Server.Features.Auth;
 using TerraScale.Server.Features.Billing;
-using TerraScale.Server.Features.ContainerDeployments;
 using TerraScale.Server.Features.Hosting;
 using TerraScale.Server.Features.Projects.Deletion;
 using TerraScale.Server.Infrastructure;
@@ -32,10 +31,8 @@ internal static class TransferRegistration
             sp.GetRequiredService<TimeProvider>(),
             sp.GetService<AppService>(),
             sp.GetService<AppMerchantDirectory>(),
-            sp.GetService<ContainerAllowlist>(),
             sp.GetService<AppDomainStore>(),
             sp.GetService<AppAuthClients>(),
-            sp.GetService<ContainerRegistry>(),
             sp.GetRequiredService<TransferTiming>().TestStorageLimit));
         services.AddSingleton<TransferCancelWishes>();
         services.AddSingleton<TransferGate>();

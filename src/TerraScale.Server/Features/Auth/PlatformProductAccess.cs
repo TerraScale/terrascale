@@ -4,13 +4,11 @@ using TerraScale.Ui.Runtime;
 
 namespace TerraScale.Server.Features.Auth;
 
-internal readonly record struct ProductGrants(bool Apps, bool Containers, bool Registry, bool Functions = false)
+internal readonly record struct ProductGrants(bool Apps, bool Functions = false)
 {
     internal bool Allows(string key) => key switch
     {
         PlatformFeatures.Apps => Apps,
-        PlatformFeatures.Containers => Containers,
-        PlatformFeatures.Registry => Registry,
         PlatformFeatures.Functions => Functions,
         _ => false,
     };
@@ -24,12 +22,12 @@ public sealed class PlatformProductAccess(FeatureGateStore features, SystemStore
     {
         if (await store.IsVerifiedPlatformOwnerAsync(userId, cancellationToken))
         {
-            return new DashboardProducts(true, true, true, functions.Enabled);
+            return new DashboardProducts(true, true, functions.Enabled);
         }
 
         return await MemberGrantsAsync(userId, cancellationToken) switch
         {
-            ProductGrants grants => new DashboardProducts(grants.Apps, grants.Containers, false, grants.Functions),
+            ProductGrants grants => new DashboardProducts(grants.Apps, false, grants.Functions),
             SystemStorageError => default,
         };
     }
@@ -79,7 +77,7 @@ public sealed class PlatformProductAccess(FeatureGateStore features, SystemStore
 
     internal async ValueTask<ProductGrantsOutcome> GrantsAsync(string userId, CancellationToken cancellationToken) =>
         await store.IsVerifiedPlatformOwnerAsync(userId, cancellationToken)
-            ? new ProductGrants(true, true, true, functions.Enabled)
+            ? new ProductGrants(true, functions.Enabled)
             : await MemberGrantsAsync(userId, cancellationToken);
 
     private async ValueTask<ProductGrantsOutcome> MemberGrantsAsync(string userId, CancellationToken cancellationToken)

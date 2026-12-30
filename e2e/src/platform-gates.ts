@@ -3,7 +3,7 @@ import { expectJson, expectStatus, type HttpClient, type HttpResponse } from "./
 
 export const platformProjectId = "00000000000000000000000001";
 
-export type PlatformFeature = "apps" | "containers" | "registry";
+export type PlatformFeature = "apps";
 
 const gate = (key: PlatformFeature): string => `/projects/${platformProjectId}/auth/features/${key}`;
 

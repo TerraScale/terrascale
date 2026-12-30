@@ -24,9 +24,16 @@ pub(crate) fn to_object<B: Serialize + ?Sized>(body: &B, label: &str) -> SdkResu
     }
 }
 
-fn contains_unset_key(bytes: &[u8]) -> bool {
-    let needle = b"\"$unset\"";
-    bytes.windows(needle.len()).any(|w| w == needle)
+pub(crate) fn contains_unset_key(bytes: &[u8]) -> bool {
+    let mut rest = bytes;
+    while let Some(at) = rest.iter().position(|&b| b == b'$') {
+        let (before, after) = rest.split_at(at);
+        if before.ends_with(b"\"") && after.starts_with(b"$unset\"") {
+            return true;
+        }
+        rest = after.get(1..).unwrap_or_default();
+    }
+    false
 }
 
 fn collect<'a, I>(source: I, label: &str, seen: &mut HashSet<String>, out: &mut Vec<String>) -> SdkResult<()>

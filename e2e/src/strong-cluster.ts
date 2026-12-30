@@ -9,7 +9,7 @@ import { ClusterNode } from "./cluster.ts";
 import { signInByMail } from "./functions.ts";
 import { expectJson, HttpClient } from "./http.ts";
 import { type BrokerSpec, delay, spawnBroker, stopProcess, TcpForwarder, waitFor, waitNatsQuorum } from "./phases/queue-owner.ts";
-import { containerAllowlistFile, containerLedgerFile, PLATFORM_OWNER_EMAIL, reservePorts, resolveDotnetRoot, resolveServerBinary, serverLimits, startLimitMs } from "./server.ts";
+import { PLATFORM_OWNER_EMAIL, reservePorts, resolveDotnetRoot, resolveServerBinary, serverLimits, startLimitMs } from "./server.ts";
 import { createTenant, type Tenant } from "./tenant.ts";
 
 export type StrongCluster = {
@@ -119,7 +119,6 @@ export async function startStrongCluster(regions: readonly string[], linkDelay?:
       TS_NATS_REPLICAS: "3",
       TS_PLATFORM_SPLIT: "true",
       TS_TENANCY_AUTHORITY_NODE: specs[0]!.name,
-      TS_CONTAINERS_AUTHORITY_NODE: specs[0]!.name,
       ...extra,
     };
     for (const s of specs) {
@@ -132,8 +131,6 @@ export async function startStrongCluster(regions: readonly string[], linkDelay?:
           TS_INTERNAL_PORT: String(s.internalPort),
           TS_PEERS_FILE: await peersFileFor(s),
           TS_NATS_URL: `nats://127.0.0.1:${s.natsPort}`,
-          TS_CONTAINERS_ALLOWLIST: containerAllowlistFile(dataDir),
-          TS_CONTAINERS_LEDGER: containerLedgerFile(dataDir),
         },
       });
       nodes.push(node);

@@ -12,10 +12,6 @@
                 {
                     <Badge Tone="@DashboardTones.Info" Text="Platform owner keeps access" />
                 }
-                @if (Gate.Definition.Requires is { } required)
-                {
-                    <Badge Tone="@DashboardTones.Muted" Text="@($"Needs {PlatformGates.Find(required)?.Label ?? required}")" />
-                }
                 @if (!Gate.Definition.AllowsOverrides)
                 {
                     <Badge Tone="@DashboardTones.Muted" Text="Global" />
@@ -24,20 +20,6 @@
         </div>
         <CopyPill Value="@Gate.Key" Label="gate key" />
     </header>
-
-    @if (Blocker is { } blocker)
-    {
-        <div class="ts-callout ts-callout-warn" role="status" id="admin-gate-blocked">
-            <div class="ts-row">
-                <span class="ts-callout-icon" aria-hidden="true">@UiIcons.Svg("AlertTriangle", 18)</span>
-                <div class="stack-xs">
-                    <strong class="ts-callout-title">@($"{blocker.Definition.Label} is off by default")</strong>
-                    <span class="ts-callout-message">@($"{Gate.Definition.Label} only works for owners who also have {blocker.Definition.Label}.")</span>
-                </div>
-            </div>
-            <a href="@AdminTabModel.Page(blocker.Key, Model.LookupOwner)" data-on:click="@AdminTabModel.Navigate(blocker.Key, Model.LookupOwner)" class="ts-btn ts-btn-secondary ts-btn-sm btn btn-secondary btn-sm">@($"Open {blocker.Definition.Label}")</a>
-        </div>
-    }
 
     <div class="ts-profile-settings">
         <SettingsSectionRow Id="admin-default-section" Title="Platform default" Description="@Gate.Definition.Description">
@@ -169,9 +151,6 @@
     [Parameter, EditorRequired]
     public AdminGate Gate { get; set; } = default!;
 
-    private AdminGate? Blocker =>
-        Gate.Definition.Requires is { } required && Model.Find(required) is { DefaultEnabled: false } dependency ? dependency : null;
-
     private string ResetEffect =>
         $"{Gate.Definition.Label} returns to its built-in default ({(Gate.Definition.EnabledWhenMissing ? "on" : "off")})"
         + (Gate.Overrides.Count > 0 ? $" and {OverrideCountText} {(Gate.Overrides.Count == 1 ? "is" : "are")} removed." : ".");
@@ -189,11 +168,6 @@
         if (Gate.Definition.OwnerRetains && string.Equals(item.TenantId, Model.OwnerId, StringComparison.Ordinal))
         {
             return $"You keep access to {Gate.Definition.Label} as the platform owner.";
-        }
-
-        if (enabled && Gate.Definition.Requires is { } required && Model.Find(required) is { } dependency && !Model.Decide(dependency, item.TenantId).Enabled)
-        {
-            return $"{Gate.Definition.Label} will be on, but this owner also needs {dependency.Definition.Label}, which is off for them.";
         }
 
         return $"{Gate.Definition.Label} will be {(enabled ? "on" : "off")} for this owner.";

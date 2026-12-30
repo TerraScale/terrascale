@@ -11,7 +11,6 @@ import { bookmarkRacePhase } from "./src/phases/bookmark-race.ts";
 import { cleanStopPhase } from "./src/phases/clean-stop.ts";
 import { cachePurgesPhase } from "./src/phases/cache-purges.ts";
 import { consoleDataDialogsPhase } from "./src/phases/console-data-dialogs.ts";
-import { containersPhase } from "./src/phases/containers.ts";
 import { databaseLifecyclePhase } from "./src/phases/database-lifecycle.ts";
 import { enginePhase } from "./src/phases/engine.ts";
 import { filesBillingPhase } from "./src/phases/files-billing.ts";
@@ -30,6 +29,7 @@ import { platformDogfoodPhase } from "./src/phases/platform-dogfood.ts";
 import { projectDeletionPhase } from "./src/phases/project-deletion.ts";
 import { queuesRealtimePhase } from "./src/phases/queues-realtime.ts";
 import { queueCatchUpPhase } from "./src/phases/queue-catch-up.ts";
+import { queueFollowPhase } from "./src/phases/queue-follow.ts";
 import { queueReplicationPhase } from "./src/phases/queue-replication.ts";
 import { queueOwnerPhase } from "./src/phases/queue-owner.ts";
 import { queueStopPhase } from "./src/phases/queue-stop.ts";
@@ -75,6 +75,7 @@ const phases = {
   queues_realtime: queuesRealtimePhase,
   queue_replication: queueReplicationPhase,
   queue_catch_up: queueCatchUpPhase,
+  queue_follow: queueFollowPhase,
   queue_owner: queueOwnerPhase,
   queue_stop: queueStopPhase,
   strong_consistency: strongConsistencyPhase,
@@ -94,7 +95,6 @@ const phases = {
   wasm_instances: wasmInstancesPhase,
   wasm_apps_realtime: wasmAppsRealtimePhase,
   wasm_verticals: wasmVerticalsPhase,
-  containers: containersPhase,
   functions_runtime: functionsRuntimePhase,
   functions_runtime_calls: functionsRuntimeCallsPhase,
   functions_api: functionsApiPhase,
@@ -133,7 +133,7 @@ const isPhase = (name: string): name is PhaseName => Object.hasOwn(phases, name)
 const isolatedLanes: readonly (readonly PhaseName[])[] = [
   ["replication", "bookmark_race", "sign_in_bookmarks", "clean_stop", "database_lifecycle", "new_server", "project_deletion", "usage_alerts", "rolling_upgrade", "cache_purges"],
   ["retirement", "upload_budget", "slow_uploads", "backup_coverage", "app_payments", "hot_rows", "local_server", "large_transactions", "tenant_delete", "schema_exchange", "memory_guard", "custom_hostnames", "wasm_apps", "wasm_apps_realtime", "wasm_verticals"],
-  ["queue_replication", "queue_catch_up", "queue_stop"],
+  ["queue_replication", "queue_catch_up", "queue_stop", "queue_follow"],
   ["queue_owner", "strong_consistency", "regional_consistency", "consistency_model", "user_pools"],
 ];
 

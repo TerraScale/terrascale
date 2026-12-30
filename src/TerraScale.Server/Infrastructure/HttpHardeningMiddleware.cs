@@ -65,16 +65,6 @@ public static class RequestBodyLimits
 
     internal static long NonUploadLimit(string method, string path)
     {
-        if (StartsWith(path, "/v2/ts/") && path.Contains("/blobs/uploads/", StringComparison.Ordinal))
-        {
-            return 512L * 1024 * 1024;
-        }
-
-        if (StartsWith(path, "/v2/ts/") && path.Contains("/manifests/", StringComparison.Ordinal))
-        {
-            return 2L * 1024 * 1024;
-        }
-
         if (HttpMethods.IsPut(method) && path.StartsWith("/projects/", StringComparison.OrdinalIgnoreCase) && (path.Contains("/apps/", StringComparison.OrdinalIgnoreCase) || path.Contains("/asset-bundles/", StringComparison.OrdinalIgnoreCase)) && path.Contains("/blobs/", StringComparison.OrdinalIgnoreCase))
         {
             return AppPlatformLimits.MaxAssetBundleBytes;
@@ -196,6 +186,7 @@ public sealed class HttpHardeningMiddleware(RequestDelegate next, ServerConfig c
         "X-TerraScale-Regions",
         ReadCacheHeaders.ReadTokenHeader,
         "X-Request-ID",
+        "Retry-After",
         "X-TerraScale-Sha256",
         "Content-Disposition",
         "ETag",

@@ -3,7 +3,7 @@ import { arr, equal, obj, ok, str } from "../assert.ts";
 import type { Context } from "../context.ts";
 import { expectJson, type HttpClient, type HttpResponse } from "../http.ts";
 import type { Step } from "../runner.ts";
-import { containerAllowlistFile, containerLedgerFile, startLimitMs } from "../server.ts";
+import { startLimitMs } from "../server.ts";
 import { startStrongCluster, waitFor } from "../strong-cluster.ts";
 
 const base = "/databases/shop";
@@ -207,8 +207,6 @@ export async function regionalConsistencyPhase(_ctx: Context, step: Step): Promi
       for (const id of confirmed) equal((await send(sjc[1]!, "GET", `/collections/slots/documents/${id}`)).status, 200, `confirmed ${id} is still there`);
       const alone = await send(sjc[1]!, "POST", "/collections/slots/documents", { slot: "alone" });
       equal(code(alone), "strong_owner_unavailable", "one server left in the region cannot confirm a write");
-      containerAllowlistFile(nodes[victim]!.spec.dataDir);
-      containerLedgerFile(nodes[victim]!.spec.dataDir);
       nodes[victim]!.start();
       await nodes[victim]!.waitReady(startLimitMs);
       await settle("sjc writes again", sjc[0]!, "PATCH", "/collections/items/documents/item-3", { winner: "back" });

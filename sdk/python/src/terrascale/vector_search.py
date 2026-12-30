@@ -15,13 +15,7 @@ def _invalid(message: str) -> TerraScaleError:
     return TerraScaleError("invalid", "validation_error", message)
 
 
-def build_vector_search_request(
-    field: str,
-    vector: Sequence[float],
-    *,
-    where: Mapping[str, Any] | None,
-    limit: int | None,
-) -> dict[str, Any]:
+def _vector_field_and_values(field: Any, vector: Any) -> tuple[str, list[float]]:
     if not isinstance(field, str) or not field.strip():
         raise _invalid("field must be a non-empty field name.")
     if isinstance(vector, (str, bytes)) or not isinstance(vector, Sequence) or len(vector) == 0:
@@ -31,6 +25,24 @@ def build_vector_search_request(
         if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value):
             raise _invalid("vector must contain only finite numbers.")
         values.append(float(value))
+    return field, values
+
+
+def build_search_vector(vector: Mapping[str, Any]) -> dict[str, Any]:
+    if not isinstance(vector, Mapping):
+        raise _invalid('vector must be a mapping with "field" and "vector".')
+    field, values = _vector_field_and_values(vector.get("field"), vector.get("vector"))
+    return {"field": field, "vector": values}
+
+
+def build_vector_search_request(
+    field: str,
+    vector: Sequence[float],
+    *,
+    where: Mapping[str, Any] | None,
+    limit: int | None,
+) -> dict[str, Any]:
+    field, values = _vector_field_and_values(field, vector)
     if limit is not None and (isinstance(limit, bool) or not isinstance(limit, int) or limit < 1 or limit > VECTOR_SEARCH_MAX_LIMIT):
         raise _invalid(f"limit must be an integer between 1 and {VECTOR_SEARCH_MAX_LIMIT}.")
     req: dict[str, Any] = {"field": field, "vector": values}

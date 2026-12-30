@@ -5,5 +5,6 @@
   </PropertyGroup>
   <ItemGroup>
     <ProjectReference Include="..\TerraScale\TerraScale.csproj" />
+    <ProjectReference Include="..\TerraScale.Generators\TerraScale.Generators.csproj" OutputItemType="Analyzer" ReferenceOutputAssembly="false" />
   </ItemGroup>
 </Project>

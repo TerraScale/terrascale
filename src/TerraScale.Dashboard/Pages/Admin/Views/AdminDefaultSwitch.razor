@@ -34,7 +34,7 @@
         busyLabel: Gate.DefaultEnabled ? "Turning off…" : "Turning on…");
 
     internal static bool StopsRunningWork(string key) =>
-        key is PlatformGates.Apps or PlatformGates.Functions or PlatformGates.Containers or PlatformGates.Registry;
+        key is PlatformGates.Apps or PlatformGates.Functions;
 
     private string Effect
     {
@@ -55,21 +55,6 @@
             if (Gate.DefaultEnabled && Gate.Key == PlatformGates.Functions)
             {
                 parts.Add("Their functions stop answering calls. Code, versions and data are preserved.");
-            }
-
-            if (Gate.DefaultEnabled && Gate.Key == PlatformGates.Containers)
-            {
-                parts.Add("Those owners also lose Registry access. Running containers stay online.");
-            }
-
-            if (Gate.DefaultEnabled && Gate.Key == PlatformGates.Registry)
-            {
-                parts.Add("Their image pushes and pulls start failing.");
-            }
-
-            if (!Gate.DefaultEnabled && Gate.Definition.Requires is { } required && Model.Find(required) is { DefaultEnabled: false } dependency)
-            {
-                parts.Add($"Owners also need {dependency.Definition.Label}, which is off by default.");
             }
 
             if (Gate.DefaultEnabled && Gate.Definition.OwnerRetains)

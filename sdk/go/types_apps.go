@@ -105,13 +105,3 @@ type AddAppDomainRequest struct {
 	Path string `json:"path"`
 	App  string `json:"app"`
 }
-
-type DeployContainerRequest struct {
-	Image           string `json:"image"`
-	ExpectedVersion int64  `json:"expectedVersion"`
-}
-
-type RollbackContainerRequest struct {
-	ExpectedVersion int64  `json:"expectedVersion"`
-	ToVersion       *int64 `json:"toVersion,omitempty"`
-}

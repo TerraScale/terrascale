@@ -166,6 +166,55 @@ describe('transactions', () => {
     });
   });
 
+  test('sends checks and versions with every digit, and accepts a check without a document', async () => {
+    const version = '2026-12-30T11:00:00.1234567Z';
+    const { calls, client } = mockClient(() =>
+      Response.json({
+        results: [
+          { op: 'Check', collection: 'rules', id: 'tax', document: null },
+          { op: 'Update', collection: 'orders', id: 'o1', updatedAt: version },
+          { op: 'Upsert', collection: 'orders', id: 'o2', updatedAt: version },
+          { op: 'Delete', collection: 'orders', id: 'o3' },
+        ],
+      }),
+    );
+    const db = client.db('main');
+
+    const result = await db.transaction(
+      (tx) => {
+        tx.check(db.collection('rules'), 'tax', version)
+          .update('orders', 'o1', { total: 1 }, { ifUpdatedAt: version })
+          .upsert('orders', 'o2', { total: 2 }, { ifUpdatedAt: version })
+          .delete('orders', 'o3', { ifUpdatedAt: version });
+      },
+      { returnDocuments: false },
+    );
+
+    expect(result.ok && result.data.results[1]?.updatedAt).toBe(version);
+    expect(calls[0]?.body).toBe(
+      JSON.stringify({
+        operations: [
+          { op: 'Check', collection: 'rules', id: 'tax', ifUpdatedAt: version },
+          { op: 'Update', collection: 'orders', id: 'o1', data: { total: 1 }, ifUpdatedAt: version },
+          { op: 'Upsert', collection: 'orders', id: 'o2', data: { total: 2 }, ifUpdatedAt: version },
+          { op: 'Delete', collection: 'orders', id: 'o3', ifUpdatedAt: version },
+        ],
+        returnDocuments: false,
+      }),
+    );
+  });
+
+  test('refuses a check without an id or a version and sends nothing', async () => {
+    const { calls, client } = mockClient(() => Response.json({ results: [] }));
+    for (const [id, version] of [['', '2026-12-30T11:00:00.1234567Z'], ['tax', '']] as const) {
+      const result = await client.db('main').transaction((tx) => {
+        tx.check('rules', id, version);
+      });
+      expect(!result.ok && result.error.code).toBe('validation_error');
+    }
+    expect(calls).toHaveLength(0);
+  });
+
   test('surfaces failed transaction operation metadata on SdkError', async () => {
     const { client } = mockClient(() =>
       Response.json(

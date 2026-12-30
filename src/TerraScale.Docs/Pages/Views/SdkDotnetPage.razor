@@ -2,7 +2,7 @@
 <h1>.NET SDK</h1>
 <SdkHeaderCard Language=".NET"
                PackageName="TerraScale"
-               Version="0.5.0"
+               Version="0.6.0"
                RuntimeRequirement=".NET 10 / 11 · C# 15 · Native AOT"
                IconSrc="@StaticAssets["assets/language-icons/dotnet.svg"]"
                Description="Use the .NET 11 SDK to build apps targeting .NET 10 or 11."
@@ -26,7 +26,7 @@
 <p>Install the package from <a href="https://www.nuget.org/packages/TerraScale">NuGet</a>. The package bundles <code>TerraScale.Generators</code> under <code>analyzers/dotnet/cs</code> with symbols packed as a <code>.snupkg</code>.</p>
 <p>To use changes that are not released yet, choose <strong>Source package</strong>. Use a clean checkout at <code>../terrascale</code> next to your app. The package version includes the Git revision so NuGet can distinguish builds. If you change the source locally, use a new version for each build.</p>
 <ApiParameterTable Caption=".NET SDK package summary" Headers="@PropertyHeaders">
-    <tr><td>Package</td><td><code>TerraScale</code> (MIT, version <span class="tabular-nums">0.5.0</span>)</td></tr>
+    <tr><td>Package</td><td><code>TerraScale</code> (MIT, version <span class="tabular-nums">0.6.0</span>)</td></tr>
     <tr><td>Runtime</td><td>.NET 10 / .NET 11 · C# 15</td></tr>
     <tr><td>Code generation</td><td><code>TerraScale.Generators</code> generates <code>Utf8JsonReader</code> and <code>Utf8JsonWriter</code> codecs for your documents at compile time</td></tr>
     <tr><td>Native AOT</td><td><code>PublishAot=true</code> and <code>PublishTrimmed=true</code> with zero reflection by default</td></tr>
@@ -276,7 +276,7 @@
     <tr><td><code>blocked</code></td><td>A change needs a manual migration; <code>Error</code> and <code>Changes</code> explain it</td></tr>
     <tr><td><code>failed</code></td><td>Retry, or run the rollout in a region named in <code>Error</code></td></tr>
 </ApiParameterTable>
-<p>In versions after <span class="tabular-nums">0.5.0</span>, <code>Complete</code> tells whether the server that answered has every collection, field, index and relation of the version in that database. <code>true</code> means that it has everything, <code>false</code> that something is missing there or the database is not loaded, and <code>null</code> that the server is too old to say. Test <code>item.Complete is true</code> before you rely on it, not <code>State</code>: a database can be <code>applied</code> while another server is still receiving the last relations.</p>
+<p>From version <span class="tabular-nums">0.6.0</span> on, <code>Complete</code> tells whether the server that answered has every collection, field, index and relation of the version in that database. <code>true</code> means that it has everything, <code>false</code> that something is missing there or the database is not loaded, and <code>null</code> that the server is too old to say. Test <code>item.Complete is true</code> before you rely on it, not <code>State</code>: a database can be <code>applied</code> while another server is still receiving the last relations.</p>
 <p>Retrying skips databases already applied and finishes partial work. The helpers keep each switch out of the loops, as described in the <a href="#pagination"><code>CS8655</code> note</a>. See <DocsLink Href="/docs/data-model#roll-out-a-schema">Roll out a schema change</DocsLink>.</p>
 
 <DocsHeadingAnchor Level="3" Id="background-rollouts" Text="Background rollouts" />
@@ -412,6 +412,7 @@
                      Scope="API key: write or session"
                      Description="Commits creates, updates, upserts and deletes inside a single atomic transaction." />
 <CodeSnippet Language="C#" Title="Atomic multi-document transaction" Code="@SdkDotnetSnippets.S37" Id="sdk-dotnet-code-37" />
+<p>Pass <code>ifUpdatedAt</code> to <code>Update</code>, <code>Upsert</code> or <code>Delete</code> to refuse the transaction with <code>412</code> when that document has another version. <code>Check(collection, id, ifUpdatedAt)</code> does the same for a document that you <DocsLink Href="/docs/querying#check-without-a-write">do not write</DocsLink>. <code>ReturnDocuments(false)</code> leaves the documents out of the answer; each result then has <code>UpdatedAt</code>.</p>
 <p>All operations commit in one transaction or none do. Every <code>Create</code> overload takes an optional <code>id</code>. For types marked <code>[TerraScaleCollection]</code>, <code>Create</code> infers the collection name automatically:</p>
 <CodeSnippet Language="C#" Title="Attribute-bound typed transaction create" Code="@SdkDotnetSnippets.S38" Id="sdk-dotnet-code-38" />
 
@@ -512,19 +513,14 @@
 <CodeSnippet Language="C#" Title="Deploy and invoke a Wasm app" Code="@SdkDotnetSnippets.Apps" Id="sdk-dotnet-apps" />
 <p><code>ListAsync</code> and <code>GetAsync</code> require read access; deploy, invoke, rollback and delete require admin access. Pass <code>new RollbackAppRequest(previousVersion, activeVersion)</code> to guard against concurrent deployments. <code>DeleteAsync</code> removes the app and its local data without deleting bound project databases.</p>
 
-<DocsHeadingAnchor Level="3" Id="app-domains-and-containers" Text="Domains and containers" />
-<p>Use an owner session to manage a domain or an operator-approved container service. Set <code>WORKER_IMAGE</code> to the approved repository and a pinned SHA-256 digest. A successful request returns a <code>JsonElement</code> in <code>AppManagementOutcome</code>. Check the active image after a deployment request.</p>
-<CodeSnippet Language="C#" Title="Add a domain, deploy a container and read usage" Code="@SdkDotnetSnippets.AppManagement" Id="sdk-dotnet-app-management" />
-<ApiParameterTable Caption="AppsClient domain and container methods" Headers="@MemberEffectHeaders">
+<DocsHeadingAnchor Level="3" Id="app-domains" Text="Domains" />
+<p>Use an owner session to manage the domains of your apps.</p>
+<CodeSnippet Language="C#" Title="Add a domain" Code="@SdkDotnetSnippets.AppManagement" Id="sdk-dotnet-app-management" />
+<ApiParameterTable Caption="AppsClient domain methods" Headers="@MemberEffectHeaders">
     <tr><td><code>ListDomainsAsync(projectId)</code></td><td><code>GET /projects/{projectId}/app-domains</code>: lists custom domains and their routes.</td></tr>
     <tr><td><code>AddDomainAsync(projectId, host, path, app)</code></td><td><code>POST /projects/{projectId}/app-domains</code> requests a binding and returns the ownership challenge.</td></tr>
     <tr><td><code>VerifyDomainAsync(projectId, id)</code></td><td><code>POST /projects/{projectId}/app-domains/{id}/verify</code> checks DNS ownership. Inspect HTTPS readiness separately.</td></tr>
     <tr><td><code>DeleteDomainAsync(projectId, id)</code></td><td><code>DELETE /projects/{projectId}/app-domains/{id}</code>: removes the domain route.</td></tr>
-    <tr><td><code>ListContainersAsync(projectId)</code></td><td><code>GET /projects/{projectId}/containers</code>: lists container services.</td></tr>
-    <tr><td><code>DeployContainerAsync(projectId, service, image, expectedVersion)</code></td><td><code>POST /projects/{projectId}/containers/{service}/deploy</code> requests the specified image if the service version still matches.</td></tr>
-    <tr><td><code>GetContainerAsync(projectId, service)</code></td><td>Inspect the latest request and active release.</td></tr>
-    <tr><td><code>RollbackContainerAsync(projectId, service, expectedVersion, toVersion)</code></td><td>Request a previous image without rolling back the application.</td></tr>
-    <tr><td><code>GetContainerUsageAsync(projectId)</code></td><td><code>GET /projects/{projectId}/containers/usage</code>: returns container usage for the project.</td></tr>
 </ApiParameterTable>
 
 <DocsHeadingAnchor Level="2" Id="billing" Text="Billing" />

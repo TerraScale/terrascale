@@ -155,60 +155,6 @@ public sealed partial class AppsClient
             static body => body,
             cancellationToken);
 
-    public Task<AppManagementOutcome> ListContainersAsync(string projectId, CancellationToken cancellationToken = default) =>
-        _transport.GetAsync<JsonElement, AppManagementOutcome>(
-            ContainersPath(projectId),
-            SdkWireJsonContext.Default.JsonElement,
-            static body => body,
-            cancellationToken);
-
-    public Task<AppManagementOutcome> DeployContainerAsync(
-        string projectId,
-        string service,
-        string image,
-        long expectedVersion,
-        CancellationToken cancellationToken = default)
-    {
-        ArgumentException.ThrowIfNullOrWhiteSpace(image);
-        return _transport.SendJsonAsync<JsonElement, AppManagementOutcome>(
-            HttpMethod.Post,
-            $"{ContainersPath(projectId)}/{SdkPath.Segment(service)}/deploy",
-            SdkTransport.Json(new DeployContainerRequest(image, expectedVersion), SdkWireJsonContext.Default.DeployContainerRequest),
-            ReleaseHeaders(FormattableString.Invariant($"deploy/{projectId}/{service}/{expectedVersion}/{image}")),
-            SdkWireJsonContext.Default.JsonElement,
-            static body => body,
-            cancellationToken);
-    }
-
-    public Task<AppManagementOutcome> GetContainerAsync(string projectId, string service, CancellationToken cancellationToken = default) =>
-        _transport.GetAsync<JsonElement, AppManagementOutcome>(
-            $"{ContainersPath(projectId)}/{SdkPath.Segment(service)}",
-            SdkWireJsonContext.Default.JsonElement,
-            static body => body,
-            cancellationToken);
-
-    public Task<AppManagementOutcome> RollbackContainerAsync(
-        string projectId,
-        string service,
-        long expectedVersion,
-        long? toVersion = null,
-        CancellationToken cancellationToken = default) =>
-        _transport.SendJsonAsync<JsonElement, AppManagementOutcome>(
-            HttpMethod.Post,
-            $"{ContainersPath(projectId)}/{SdkPath.Segment(service)}/rollback",
-            SdkTransport.Json(new RollbackContainerRequest(expectedVersion, toVersion), SdkWireJsonContext.Default.RollbackContainerRequest),
-            ReleaseHeaders(FormattableString.Invariant($"rollback/{projectId}/{service}/{expectedVersion}/{toVersion}")),
-            SdkWireJsonContext.Default.JsonElement,
-            static body => body,
-            cancellationToken);
-
-    public Task<AppManagementOutcome> GetContainerUsageAsync(string projectId, CancellationToken cancellationToken = default) =>
-        _transport.GetAsync<JsonElement, AppManagementOutcome>(
-            $"{ContainersPath(projectId)}/usage",
-            SdkWireJsonContext.Default.JsonElement,
-            static body => body,
-            cancellationToken);
-
     private static string AppsPath(string projectId) => $"{ProjectsClient.ProjectPath(projectId)}/apps";
 
     private static string AppPath(string projectId, string app) => $"{AppsPath(projectId)}/{SdkPath.Segment(app)}";
@@ -219,6 +165,4 @@ public sealed partial class AppsClient
 
     private static KeyValuePair<string, string>[] ReleaseHeaders(string operation) =>
         [new("Idempotency-Key", Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(operation))))];
-
-    private static string ContainersPath(string projectId) => $"{ProjectsClient.ProjectPath(projectId)}/containers";
 }

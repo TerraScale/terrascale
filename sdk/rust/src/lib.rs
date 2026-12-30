@@ -77,7 +77,7 @@ pub use collection::{Collection, GetOptions, ListOptions, SearchOptions, UpdateO
 pub use database::{Database, DownloadedBackup};
 pub use enums::*;
 pub use error::{
-    ErrorCategory, ErrorKind, SdkError, SdkResult, API_KEY_REQUIRED, BACKUP_CORRUPT, BACKUP_NOT_FOUND, BILLING_CUSTOMER_SHARED,
+    ErrorCategory, ErrorKind, ErrorOperation, SdkError, SdkResult, API_KEY_REQUIRED, BACKUP_CORRUPT, BACKUP_NOT_FOUND, BILLING_CUSTOMER_SHARED,
     BILLING_NOT_CONFIGURED, BILLING_PROVIDER_ERROR, BUCKET_NOT_FOUND, COLLECTION_EXISTS, COLLECTION_NOT_FOUND, CONFLICT, CONNECTION_FAILED,
     DATABASE_NOT_FOUND, DIGEST_MISMATCH, DOCUMENT_NOT_FOUND, EMAIL_UNVERIFIED, EVENT_TOO_LARGE, EVICTION_CONFLICT, FEATURE_DISABLED,
     FEATURE_UNAVAILABLE, FORBIDDEN, FOREIGN_KEY_VIOLATION, INVALID_BOOKMARK, INVALID_CURSOR, INVALID_MFA_CHALLENGE, INVALID_MFA_CODE,
@@ -142,7 +142,7 @@ pub use realtime::{
 };
 pub use schema::{CollectionSchema, FieldSpec, RelationSpec};
 pub use token::{TokenFuture, TokenProvider, TokenRequest};
-pub use transaction::TransactionBuilder;
+pub use transaction::{TransactionBuilder, TransactionWriteOptions};
 pub use transport::{RequestOptions, TimeoutSetting, DEFAULT_MAX_ATTEMPTS, DEFAULT_TIMEOUT, NO_PROGRESS_TIMEOUT};
 pub use unset::merge_unset_patch;
 pub use tenant_tokens::{TenantTokenMinter, TENANT_TOKEN_DEFAULT_SECONDS, TENANT_TOKEN_MAX_SECONDS, TENANT_TOKEN_PREFIX};

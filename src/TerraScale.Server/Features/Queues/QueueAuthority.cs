@@ -328,6 +328,7 @@ public sealed partial class QueueAuthority : IHostedLifecycleService, IDisposabl
             }
             var (curTerm, curGen) = _nats is not null && _dbOwners.TryGetValue(dbKey, out var cur) ? (cur.Payload.Term, cur.LocalLeaseGeneration) : (0L, 0L);
             context.Features.Set(new LocalQueueOwner(database.ProjectId, database.Id, dbKey, curTerm, curGen));
+            NoteUse(context, dbKey);
             return null;
         }
         var hop = context.Request.Headers[Hop].ToString();
@@ -435,6 +436,7 @@ public sealed partial class QueueAuthority : IHostedLifecycleService, IDisposabl
         _watchTask = Task.Run(() => RunWatchLoopAsync(_stopCts.Token), CancellationToken.None);
         _workerTask = Task.Run(() => RunBackgroundLoopAsync(_stopCts.Token), CancellationToken.None);
         _leaseTask = Task.Run(() => RunLeaseLoopAsync(_stopCts.Token), CancellationToken.None);
+        if (_followWindow > TimeSpan.Zero) { _followTask = Task.Run(() => RunFollowLoopAsync(_stopCts.Token), CancellationToken.None); }
         return Task.CompletedTask;
     }
 
@@ -447,7 +449,7 @@ public sealed partial class QueueAuthority : IHostedLifecycleService, IDisposabl
         Interlocked.Exchange(ref _stopping, 1);
         ExpireLease(Volatile.Read(ref _leaseGeneration));
         await _stopCts.CancelAsync().ConfigureAwait(false);
-        Task[] tasks = [.. new[] { _watchTask, _workerTask, _leaseTask, _failoverTask }.Where(static t => t is not null).Select(static t => t!)];
+        Task[] tasks = [.. new[] { _watchTask, _workerTask, _leaseTask, _failoverTask, _followTask }.Where(static t => t is not null).Select(static t => t!)];
         if (tasks.Length > 0)
         {
             try { await Task.WhenAll(tasks).WaitAsync(TimeSpan.FromSeconds(2), _time, cancellationToken).ConfigureAwait(false); }
@@ -500,11 +502,13 @@ public sealed partial class QueueAuthority : IHostedLifecycleService, IDisposabl
         var stampedGen = allowLocal && HasCommitLease(out var confirmedGen) ? confirmedGen : 0L;
 
         var change = new OwnerChange(payload, revision, bucketId, fromNatsDirect, stampedGen, Volatile.Read(ref _stopping) != 0);
-        _dbOwners.AddOrUpdate(
+        var before = _dbOwners.GetValueOrDefault(dbKey);
+        var after = _dbOwners.AddOrUpdate(
             dbKey,
             static (_, s) => s.Self.WithTimes(null, new CachedOwner(s.Change.Payload, s.Change.Revision, s.Change.BucketId, Draining: false, s.Change.LocalGen)),
             static (_, existing, s) => s.Self.WithTimes(existing, NewerOwner(existing, s.Change)),
             (Self: this, Change: change));
+        AnnounceLost(before, after);
         AnnounceSettled(dbKey);
         if (payload.Owner == _config.Node && QueueOwnerEncoding.IsServing(payload)) { OwnerChanged?.Invoke(); }
     }

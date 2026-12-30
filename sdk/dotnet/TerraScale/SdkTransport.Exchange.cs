@@ -546,11 +546,10 @@ internal sealed partial class SdkTransport
         where TOutcome : ISdkOutcome<TOutcome> =>
         JsonSerializer.Deserialize(utf8.Span, responseType) is { } value
             ? onSuccess(value, response)
-            : TOutcome.FromFailure(new UnexpectedResponse(
-                (int)response.StatusCode,
-                ApiErrorCodes.EmptyResponse,
-                "The response body was null.",
-                RequestIdOf(response)));
+            : TOutcome.FromFailure(EmptyBody(response));
+
+    private static UnexpectedResponse EmptyBody(HttpResponseMessage response) =>
+        new((int)response.StatusCode, ApiErrorCodes.EmptyResponse, "The response body was null.", RequestIdOf(response));
 
     private async Task<TOutcome> ReadRawAsync<TOutcome>(
         SdkResponse response,

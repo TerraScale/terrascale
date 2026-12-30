@@ -70,6 +70,7 @@ const (
 	TxDelete  TransactionOpKind = "Delete"
 	TxEnqueue TransactionOpKind = "Enqueue"
 	TxAck     TransactionOpKind = "Ack"
+	TxCheck   TransactionOpKind = "Check"
 )
 
 type StoredDocument[T any] struct {

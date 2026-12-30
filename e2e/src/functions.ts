@@ -67,7 +67,7 @@ export async function startFunctionsPair(name: string, extraEnv: Readonly<Record
   const env = {
     TS_MASTER_KEY_FILE: file("master_key", `functions-master-${randomBytes(24).toString("hex")}`), TS_PEER_SECRET_FILE: file("peer_secret", peerSecret),
     TS_PEERS_FILE: file("peers.json", JSON.stringify([[names[0], i1, placed[0].region], [names[1], i2, placed[1].region]].map(([nodeId, internalHttpPort, region]) => ({ nodeId, region, host: "127.0.0.1", internalHttpPort })))),
-    TS_REPLICATION_INTERVAL_MS: "250", TS_PLATFORM_SPLIT: "true", TS_TENANCY_AUTHORITY_NODE: names[0], TS_CONTAINERS_AUTHORITY_NODE: names[0], TS_OIDC_ISSUER: `http://127.0.0.1:${p1}`,
+    TS_REPLICATION_INTERVAL_MS: "250", TS_PLATFORM_SPLIT: "true", TS_TENANCY_AUTHORITY_NODE: names[0], TS_OIDC_ISSUER: `http://127.0.0.1:${p1}`,
     TS_PLATFORM_OWNER_EMAIL: `fn-owner-${randomUUID().slice(0, 8)}@terrascale.test`, ...extraEnv,
   };
   const started = await Promise.allSettled([startFunctionsNode(names[0], env, { peerSecret, port: p1, internalPort: i1, ...placed[0] }), startFunctionsNode(names[1], env, { peerSecret, port: p2, internalPort: i2, ...placed[1] })]);

@@ -8,7 +8,7 @@ import { equal, field, ok } from "../assert.ts";
 import type { Context } from "../context.ts";
 import { expectJson, expectStatus, HttpClient } from "../http.ts";
 import { changedIds, nextFrame } from "../live-wire.ts";
-import { checkFileLinks, checkSearchOptions } from "./search-and-links.ts";
+import { checkBrowserAccess, checkFileLinks, checkSearchOptions } from "./search-and-links.ts";
 import type { Step } from "../runner.ts";
 import { reservePorts, resolveDotnetRoot, resolveServerBinary, startLimitMs } from "../server.ts";
 import { SseStream } from "../sse.ts";
@@ -135,6 +135,12 @@ export async function localServerPhase(_ctx: Context, step: Step): Promise<void>
         tx.delete(messages, "mixed", { ifUpdatedAt: version });
       });
       ok(!stale.ok && stale.error.status === 412, "stale delete rejects the batch");
+      const besideCheck = await db.transaction(tx => {
+        tx.check(messages, "mixed", guarded.data.results[0]?.updatedAt ?? "").upsert(messages, "beside", { text: "checked", rev: 1 });
+      }, { returnDocuments: false });
+      ok(besideCheck.ok && besideCheck.data.results.map(item => item.op).join() === "Check,Upsert", "a write next to a check");
+      const outdated = await db.transaction(tx => { tx.delete(messages, "beside").check(messages, "mixed", version); });
+      ok(!outdated.ok && outdated.error.status === 412 && outdated.error.operation?.index === 1, "an outdated check rejects the batch");
       const preserved = await db.collection(messages).get("mixed");
       ok(preserved.ok && preserved.data.data.rev === 2, "stale batch leaves the document intact");
       const regional = "http://127.0.0.1:1";
@@ -241,6 +247,9 @@ export async function localServerPhase(_ctx: Context, step: Step): Promise<void>
     await step("local server: search for any word, word forms, ids only and with a vector", async () => {
       await start([]);
       await checkSearchOptions(http, token, "/databases");
+    });
+    await step("local server: pages of other websites reach data, queues and channels with a token, and nothing else", async () => {
+      await checkBrowserAccess(http, token, "/databases");
     });
     await step("local server: signed links for browsers, copies on the server and If-Match", async () => {
       await checkFileLinks(http, token);

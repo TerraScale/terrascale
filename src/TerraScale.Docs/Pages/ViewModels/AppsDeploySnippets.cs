@@ -70,16 +70,4 @@ internal static class AppsDeploySnippets
                   TS_API_KEY: ${{ secrets.TS_APPS_DEPLOY_KEY }}
                 run: ts app deploy ./my-app --json
         """;
-
-    public const string RegistryCli = """
-        WORKER_IMAGE=$(./ts registry push worker ./worker-oci --tag candidate)
-        ./ts registry list worker
-        """;
-
-    public const string ContainerCli = """
-        ./ts container list
-        ./ts container deploy worker --image "$WORKER_IMAGE" --expected-version "$VERSION"
-        ./ts container status worker
-        ./ts container usage
-        """;
 }

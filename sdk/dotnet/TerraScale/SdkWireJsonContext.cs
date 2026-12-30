@@ -305,8 +305,6 @@ namespace TerraScale;
 [JsonSerializable(typeof(CreateSharedAssetVersionRequest))]
 [JsonSerializable(typeof(RollbackSharedAssetBundleRequest))]
 [JsonSerializable(typeof(DeletedSharedAssetBundleResponse))]
-[JsonSerializable(typeof(DeployContainerRequest))]
-[JsonSerializable(typeof(RollbackContainerRequest))]
 [JsonSerializable(typeof(InvokeAppRequest))]
 [JsonSerializable(typeof(InvokeAppResponse))]
 [JsonSerializable(typeof(IReadOnlyList<string[]>))]

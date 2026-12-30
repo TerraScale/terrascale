@@ -4,6 +4,7 @@ import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.intOrNull
 import java.util.Calendar
 import java.util.GregorianCalendar
 import java.util.Locale
@@ -50,6 +51,12 @@ const val REQUEST_ID_HEADER: String = "x-request-id"
 const val REGION_HEADER: String = "x-terrascale-region"
 const val FAILOVER_HEADER: String = "x-terrascale-failover"
 
+data class ErrorOperation(
+    val index: Int,
+    val collection: String? = null,
+    val id: String? = null,
+)
+
 class TerraScaleError(
     val kind: TerraScaleErrorKind,
     val code: String,
@@ -62,6 +69,7 @@ class TerraScaleError(
     val region: String? = null,
     val failover: List<String>? = null,
     cause: Throwable? = null,
+    val operation: ErrorOperation? = null,
 ) : RuntimeException(message, cause) {
     val category: TerraScaleErrorCategory = categorizeError(kind, status)
     private val retryableOverride: Boolean? = retryable
@@ -115,6 +123,7 @@ class TerraScaleError(
             region = region,
             failover = failover,
             cause = cause,
+            operation = operation,
         )
     }
 
@@ -227,7 +236,14 @@ internal fun parseHttpError(
         retryAfterSeconds = parseRetryAfterSeconds(normalized["retry-after"]),
         region = region,
         failover = failover,
+        operation = pickOperation(body) ?: pickOperation(outer),
     )
+}
+
+private fun pickOperation(body: JsonObject?): ErrorOperation? {
+    val raw = body?.get("operation") as? JsonObject ?: return null
+    val index = (raw["index"] as? JsonPrimitive)?.intOrNull ?: return null
+    return ErrorOperation(index, pickString(raw, "collection"), pickString(raw, "id"))
 }
 
 private fun tryParseJsonElement(text: String): JsonElement? {

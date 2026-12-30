@@ -46,6 +46,14 @@ internal static class QueueTests
             Check(batch is QueueBatchResponse { Messages.Count: 2 }, "SendBatchAsync failed");
             Check(seen.TryDequeue(out var first) && first.Head.Contains("/queues/jobs/send ", StringComparison.Ordinal) && first.Body == """{"body":"hello"}""", "SendAsync body mismatch");
             Check(seen.TryDequeue(out var second) && second.Head.Contains("/queues/jobs/batch ", StringComparison.Ordinal) && second.Body == """{"messages":[{"body":"a"},{"body":"b"}]}""", "SendBatchAsync body mismatch");
+
+            var fields = new Dictionary<string, object?> { ["n"] = 1, ["tags"] = new[] { "x" }, ["none"] = null };
+            _ = await q.SendAsync(fields).ConfigureAwait(false);
+            Check(seen.TryDequeue(out var one) && one.Body == """{"body":{"n":1,"tags":["x"],"none":null}}""", "a dictionary as a message");
+            _ = await q.SendBatchAsync(new List<Dictionary<string, object?>> { fields, new() { ["n"] = 2 } }).ConfigureAwait(false);
+            Check(seen.TryDequeue(out var many) && many.Body == """{"messages":[{"body":{"n":1,"tags":["x"],"none":null}},{"body":{"n":2}}]}""", "dictionaries as a batch");
+            var data = client.Database("p", "d").Transaction().Create("notes", fields).Update("notes", "a", fields).Upsert("notes", "b", fields).Enqueue("jobs", fields).ToRequest().Operations;
+            Check(data.Count == 4 && data.All(static operation => operation.Data?.GetRawText().Contains("""{"n":1,"tags":["x"],"none":null}""", StringComparison.Ordinal) == true), "dictionaries in a transaction");
         }
 
         async Task TestAckBatchAsync()

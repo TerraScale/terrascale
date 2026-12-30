@@ -5,7 +5,7 @@ import path from "node:path";
 import { arr, equal, obj, ok, str } from "../assert.ts";
 import { ClusterNode } from "../cluster.ts";
 import type { Context } from "../context.ts";
-import { expectJson, HttpClient, type HttpResponse } from "../http.ts";
+import { expectJson, expectStatus, HttpClient, type HttpResponse } from "../http.ts";
 import { linkToken, waitForMail } from "../mail.ts";
 import { Passkey } from "../passkey.ts";
 import type { Step } from "../runner.ts";
@@ -187,6 +187,18 @@ async function runSignIns(root: string, nodes: ClusterNode[], providers: SocialP
       }],
       ["POST /auth/passkeys/login/verify", async () => h1.post("/auth/passkeys/login/verify", await answerPasskey(h1.post("/auth/passkeys/login/options", { email: keyEmail })))],
     ]);
+  });
+
+  await step("a session of a moment ago sends a large body to the other node", async () => {
+    const body = { name: "large", description: "d".repeat(60_000) };
+    for (let i = 0; i < 10; i++) {
+      const answer = await h1.post("/auth/register", { email: newEmail(`large${i}`), password, name: "Large" });
+      const session = str(expectJson(answer, 201, "sign up")["token"], "token");
+      const bookmark = str(answer.headers.get("x-terrascale-bookmark"), "bookmark");
+      const byHeader = await h2.post("/projects", body, { token: session, headers: { "x-terrascale-bookmark": bookmark } });
+      ok(byHeader.status !== 401, `sign-up ${i}: ${byHeader.status} ${byHeader.text.slice(0, 200)}`);
+      expectStatus(await h2.post("/projects", body, { token: `${session}x`, headers: { "x-terrascale-bookmark": bookmark } }), 401, "a session that does not exist");
+    }
   });
 
   let app: { readonly token: string; readonly projectId: string; readonly bytes: Buffer } | undefined;

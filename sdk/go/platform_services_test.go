@@ -91,12 +91,10 @@ func TestDeployAppRequestCompressed(t *testing.T) {
 
 func TestAppsClientEndpoints(t *testing.T) {
 	var seen []string
-	var lastIdem string
 	var lastDeployBody DeployAppRequest
 
 	client := newTestPlatformClient(t, func(w http.ResponseWriter, r *http.Request) {
 		seen = append(seen, r.Method+" "+r.URL.Path)
-		lastIdem = r.Header.Get("Idempotency-Key")
 		w.Header().Set("Content-Type", "application/json")
 		switch r.Method + " " + r.URL.Path {
 		case "GET /projects/p1/apps":
@@ -113,8 +111,6 @@ func TestAppsClientEndpoints(t *testing.T) {
 		case "DELETE /projects/p1/apps/web":
 			_, _ = w.Write([]byte(`{"id":"web","deleted":true}`))
 		case "GET /projects/p1/app-domains", "POST /projects/p1/app-domains", "POST /projects/p1/app-domains/d1/verify", "DELETE /projects/p1/app-domains/d1":
-			_, _ = w.Write([]byte(`{"ok":true}`))
-		case "GET /projects/p1/containers", "POST /projects/p1/containers/api/deploy", "GET /projects/p1/containers/api", "POST /projects/p1/containers/api/rollback", "GET /projects/p1/containers/usage":
 			_, _ = w.Write([]byte(`{"ok":true}`))
 		default:
 			w.WriteHeader(http.StatusNotFound)
@@ -168,47 +164,8 @@ func TestAppsClientEndpoints(t *testing.T) {
 		t.Fatalf("DeleteDomain failed: %v", err)
 	}
 
-	if _, err := apps.ListContainers(ctx, "p1"); err != nil {
-		t.Fatalf("ListContainers failed: %v", err)
-	}
-	if _, err := apps.DeployContainer(ctx, "p1", "api", "   ", 1); err == nil {
-		t.Fatalf("expected DeployContainer validation error for blank image")
-	}
-	if _, err := apps.DeployContainer(ctx, "p1", "api", "ghcr.io/org/api:v2", 3); err != nil {
-		t.Fatalf("DeployContainer failed: %v", err)
-	}
-	wantDeployKey := sha256Hex("deploy/p1/api/3/ghcr.io/org/api:v2")
-	if lastIdem != wantDeployKey {
-		t.Fatalf("DeployContainer Idempotency-Key = %q, want %q", lastIdem, wantDeployKey)
-	}
-
-	if _, err := apps.GetContainer(ctx, "p1", "api"); err != nil {
-		t.Fatalf("GetContainer failed: %v", err)
-	}
-
-	if _, err := apps.RollbackContainer(ctx, "p1", "api", 4, nil); err != nil {
-		t.Fatalf("RollbackContainer nil failed: %v", err)
-	}
-	wantRollbackNilKey := sha256Hex("rollback/p1/api/4/")
-	if lastIdem != wantRollbackNilKey {
-		t.Fatalf("RollbackContainer nil Idempotency-Key = %q, want %q", lastIdem, wantRollbackNilKey)
-	}
-
-	toVer := int64(2)
-	if _, err := apps.RollbackContainer(ctx, "p1", "api", 4, &toVer); err != nil {
-		t.Fatalf("RollbackContainer toVersion failed: %v", err)
-	}
-	wantRollbackKey := sha256Hex("rollback/p1/api/4/2")
-	if lastIdem != wantRollbackKey {
-		t.Fatalf("RollbackContainer Idempotency-Key = %q, want %q", lastIdem, wantRollbackKey)
-	}
-
-	if _, err := apps.GetContainerUsage(ctx, "p1"); err != nil {
-		t.Fatalf("GetContainerUsage failed: %v", err)
-	}
-
-	if len(seen) != 16 {
-		t.Fatalf("expected 16 HTTP calls, got %d: %v", len(seen), seen)
+	if len(seen) != 10 {
+		t.Fatalf("expected 10 HTTP calls, got %d: %v", len(seen), seen)
 	}
 }
 

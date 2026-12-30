@@ -3,7 +3,7 @@ import { arr, equal, obj, ok, str } from "../assert.ts";
 import type { Context } from "../context.ts";
 import { expectJson, type HttpClient, type HttpResponse } from "../http.ts";
 import type { Step } from "../runner.ts";
-import { containerAllowlistFile, containerLedgerFile, startLimitMs } from "../server.ts";
+import { startLimitMs } from "../server.ts";
 import { delay, startStrongCluster, type StrongCluster, waitFor } from "../strong-cluster.ts";
 
 const base = "/databases/ledger";
@@ -285,8 +285,6 @@ export async function strongConsistencyPhase(_ctx: Context, step: Step): Promise
         await Promise.all(workers);
         const count = await ledger.verify(`kill ${round}`);
         console.log(`      killed ${nodes[victim]!.spec.name} with its disk: writes back after ${outage}ms, numbers=${count} acked=${ledger.acked.size} undecided=${ledger.undecided}`);
-        containerAllowlistFile(nodes[victim]!.spec.dataDir);
-        containerLedgerFile(nodes[victim]!.spec.dataDir);
         nodes[victim]!.start();
         await nodes[victim]!.waitReady(startLimitMs);
         await ledger.race("item-3");
