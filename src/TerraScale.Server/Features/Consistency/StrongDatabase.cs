@@ -55,6 +55,8 @@ internal sealed class StrongDatabase(string key, string engineKey, string projec
 
     public StrongOwner? Entry { get => _entry; set => _entry = value; }
 
+    public void Forget(StrongOwner? asked) => Interlocked.CompareExchange(ref _entry, null, asked);
+
     public bool Serving { get => _serving; set => _serving = value; }
 
     public bool BackupSuspect { get => _backupSuspect; set => _backupSuspect = value; }
