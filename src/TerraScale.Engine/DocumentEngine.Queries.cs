@@ -624,7 +624,7 @@ public sealed partial class DocumentEngine
     }
 
     private static RelatedProbe ProbeFor(sqlite3 db, RawHandleState? state, CollectionDefinition schema, QueryRequest request) =>
-        new(db, state, schema, request.Where, request.IncludeTotal);
+        new(db, state, schema, request.IncludeTotal || (request.Sort is [var first, ..] && !QueryCompiler.WalksIndex(schema, first?.Field)));
 
     private static CompileQueryPlanOutcome CompileQueryPlan(
         CollectionDefinition schema, CompiledCollection? compiled, QueryRequest request, Dictionary<string, CollectionDefinition> schemas, RelatedProbe? probe = null)

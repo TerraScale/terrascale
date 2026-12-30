@@ -121,10 +121,19 @@ internal static partial class QueryCompiler
             return new CompiledWhere("1 = 1", []);
         }
 
+        var oneRow = NamesOneRow(schema, filter);
+        var counter = new Counter(parameterPrefix) { RowsKnown = rowsKnown, OneRow = oneRow };
+        var compiled = CompileWhole(schema, filter, allCollections, alias, counter);
+        return compiled is CompiledWhere plain && probe is not null && counter.HasRelation && !oneRow && !probe.ReadsOwnIndex(plain.Sql)
+            ? CompileWhole(schema, filter, allCollections, alias, new Counter(parameterPrefix) { RowsKnown = rowsKnown, Probe = probe })
+            : compiled;
+    }
+
+    private static CompileWhereOutcome CompileWhole(
+        CollectionDefinition schema, FilterNode filter, IReadOnlyDictionary<string, CollectionDefinition> allCollections, string alias, Counter counter)
+    {
         var parameters = new List<(string Name, object? Value)>();
-        var counter = new Counter(parameterPrefix) { RowsKnown = rowsKnown, OneRow = NamesOneRow(schema, filter), Probe = probe };
-        var sqlOutcome = CompileNode(schema, filter, allCollections, alias, parameters, counter, depth: 0);
-        return sqlOutcome switch
+        return CompileNode(schema, filter, allCollections, alias, parameters, counter, depth: 0) switch
         {
             CompiledSql when parameters.Count > QueryLimits.MaxParameters =>
                 new QueryCompileError($"Filter compiles to {parameters.Count} parameters; the maximum is {QueryLimits.MaxParameters}."),
@@ -321,7 +330,9 @@ internal static partial class QueryCompiler
 
         public bool OneRow { get; init; }
 
-        public RelatedProbe? Probe { get; init; }
+        public RelatedProbe? Probe { get; set; }
+
+        public bool HasRelation { get; set; }
 
         public bool UsesClock { get; set; }
 

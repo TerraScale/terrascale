@@ -69,12 +69,16 @@ internal static partial class QueryCompiler
         var few = oneRow || counter is { RowsKnown: true, RelationDepth: 0 } ? FewRelatedOfKnownRows : FewRelated;
         var unique = IsUnique(target, targetField);
         var ownIndex = !unique && FilterMayTakeOwnIndex(target, filter, targetField);
+        var probe = counter.Probe;
+        counter.HasRelation = true;
+        counter.Probe = NamesKey(target, filter) ? null : probe;
         counter.RelationDepth++;
         var compiled = CompileNode(target, filter, allCollections, side.Alias, parameters, counter, depth + 1);
         counter.RelationDepth--;
+        counter.Probe = probe;
         return compiled switch
         {
-            CompiledSql sql when StartsAtRelated(side, sql.Sql, parameters, counter) => new CompiledSql($"{side.Local} IN ({RelatedKeys(side, side.Table, sql.Sql)})"),
+            CompiledSql sql when StartsAtRelated(side, sql.Sql, parameters, counter) => new CompiledSql($"({side.Local} IS NOT NULL AND {side.Local} IN ({RelatedKeys(side, side.Table, sql.Sql)}))"),
             CompiledSql sql when side.Probe.Length == 0 && !oneRow => new CompiledSql(RelatedByList(side, sql.Sql, ownIndex)),
             CompiledSql sql when side.Probe.Length == 0 || !ownIndex => new CompiledSql(RelatedByKey(side, $" AND {(unique ? "+" : string.Empty)}({sql.Sql})")),
             CompiledSql sql => new CompiledSql(RelatedByFilterOrKey(side, sql.Sql, few)),
@@ -83,7 +87,7 @@ internal static partial class QueryCompiler
     }
 
     private static bool StartsAtRelated(RelatedSide side, string filter, List<(string Name, object? Value)> parameters, Counter counter) =>
-        counter is { Probe: { } probe, OneRow: false }
+        counter.Probe is { } probe
         && side.Source is { } source
         && probe.Finishes($"SELECT COUNT(*) FROM {side.Table} {side.Alias} LEFT JOIN {source} ON {side.Local} = {side.Key} WHERE ({filter});", parameters);
 
@@ -168,10 +172,15 @@ internal static partial class QueryCompiler
             && ((string.Equals(first, key, StringComparison.Ordinal) && exact.Contains(second))
                 || (string.Equals(second, key, StringComparison.Ordinal) && exact.Contains(first))));
 
-    public static bool NamesKey(CollectionDefinition schema, FilterNode node) =>
-        node.Op == FilterOperator.And
-            ? node.Children?.Any(child => child is not null && NamesKey(schema, child)) ?? false
-            : node is { Op: FilterOperator.Eq or FilterOperator.In, Field: { } field } && HasKeyIndex(schema, field);
+    public static bool WalksIndex(CollectionDefinition schema, string? field) => field is null or "createdAt" || HasKeyIndex(schema, field);
+
+    private static bool NamesKey(CollectionDefinition schema, FilterNode node) => node.Op switch
+    {
+        FilterOperator.And => node.Children?.Any(child => child is not null && NamesKey(schema, child)) ?? false,
+        FilterOperator.Eq or FilterOperator.In or FilterOperator.Between or FilterOperator.Gt or FilterOperator.Gte or FilterOperator.Lt or FilterOperator.Lte =>
+            node.Field is { } field && WalksIndex(schema, field),
+        _ => false,
+    };
 
     private static bool NamesOtherIndex(CollectionDefinition schema, FilterNode node, string key) => node.Op switch
     {

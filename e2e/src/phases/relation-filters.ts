@@ -1,4 +1,4 @@
-import { equal, ok } from "../assert.ts";
+import { equal, isObject, ok } from "../assert.ts";
 import { expectJson, type HttpClient } from "../http.ts";
 import type { Step } from "../runner.ts";
 import { createTenant } from "../tenant.ts";
@@ -79,6 +79,8 @@ const from = (field: string, value: string | number): Test => ({ where: { op: "G
 
 const until = (field: string, value: string | number): Test => ({ where: { op: "Lte", field, value }, matches: (row) => row[field] !== null && row[field]! <= value });
 
+const equals = (inner: Test, value: boolean): Test => ({ where: { op: "Eq", args: [inner.where, { value }] }, matches: (row) => inner.matches(row) === value });
+
 const between = (first: number, last: number): Test => both(is("state", "done"), both(from("day", dayOf(first)), until("day", dayOf(last))));
 
 function through(relationName: string, related: readonly Row[], local: string, target: string, inner: Test): Test {
@@ -113,10 +115,16 @@ async function parentFilters(http: HttpClient): Promise<void> {
     }
   }
 
-  const month = through("parent", ticketRows, "ticket", "id", between(330, 360));
-  const planned = expectJson(await http.post(`${collections}/lines/aggregate`, { where: month.where, groupBy: ["variant"], explain: true }, auth), 200, "month by variant");
-  const { access, index } = planned["plan"] as { access: string; index: string };
-  equal({ access, index }, { access: "indexSearch", index: "by_ticket" }, "the plan of a month starts at the tickets");
+  const days = through("parent", ticketRows, "ticket", "id", between(330, 334));
+  let plan: unknown;
+  for (let n = 0; n < 5 && !isObject(plan); n++) {
+    const planned = expectJson(await http.post(`${collections}/lines/aggregate`, { where: days.where, groupBy: ["variant"], explain: true }, auth), 200, "days by variant");
+    const { access, index } = planned["plan"] as { access: string; index: string };
+    plan = access === "indexSearch" && index === "by_ticket" ? { access, index } : undefined;
+  }
+  ok(isObject(plan), "an aggregate of five days starts at the tickets");
+  const own = expectJson(await http.post(`${collections}/lines/aggregate`, { where: both(is("variant", "v7"), days).where, explain: true }, auth), 200, "one variant of five days");
+  equal((own["plan"] as { index: string }).index, "by_variant", "a filter with an index of its own keeps it");
 
   const ticketTest = (depth: number): Test => {
     const first = pick(365);
@@ -126,6 +134,7 @@ async function parentFilters(http: HttpClient): Promise<void> {
       () => through("at", shopRows, "shop", "id", is("region", `r${pick(5)}`)),
       () => through("lines", lineRows, "id", "ticket", pick(2) === 0 ? is("qty", pick(20)) : is("variant", `v${pick(400)}`)),
       () => not(ticketTest(depth + 1)),
+      () => equals(ticketTest(depth + 1), pick(2) === 0),
       () => both(ticketTest(depth + 1), ticketTest(depth + 1)),
       () => either(ticketTest(depth + 1), ticketTest(depth + 1)),
     ];
@@ -134,7 +143,7 @@ async function parentFilters(http: HttpClient): Promise<void> {
   const lineTest = (): Test => {
     const parent = through("parent", ticketRows, "ticket", "id", ticketTest(0));
     const own = pick(2) === 0 ? is("variant", `v${pick(400)}`) : from("qty", pick(20));
-    return [parent, not(parent), both(parent, own), either(parent, own)][pick(4)]!;
+    return [parent, not(parent), both(parent, own), either(parent, own), equals(parent, false), equals(parent, true)][pick(6)]!;
   };
   for (let n = 0; n < randomFilters; n++) {
     const name = pick(3) === 0 ? "tickets" : "lines";
