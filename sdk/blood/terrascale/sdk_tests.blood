@@ -242,8 +242,8 @@ test "canonical_count_params handles empty, valid, and >2048B" {
 }
 
 fn refused(code: str, idempotent: bool) -> Error {
-    let body: Bytes = "{\"code\":\"$code\",\"message\":\"x\"}".to_bytes()
-    let resp = http.ClientResponse { status: 503, headers: http.Headers.new(), body, method: .Post, url: "http://127.0.0.1/x" }
+    let text = "{\"code\":\"$code\",\"message\":\"x\"}"
+    let resp = http.ClientResponse { status: 503, headers: http.ClientHeaders.new(), body: std.bytes.of_str(text), method: .Post, url: "http://127.0.0.1/x" }
     response_error(resp, idempotent, std.time.Timestamp { ns: 0 })
 }
 
