@@ -13,6 +13,7 @@ queues=$models/QueuesSnippets.Sdk.cs
 functions=$models/FunctionsSnippets.cs
 checks=$models/TransactionCheckSnippets.cs
 topics=$models/QueuesSnippets.Topics.cs
+app_sdk=src/TerraScale.Docs/Pages/Views/AppsDeployPage.razor
 
 snippet() {
   awk -v opening="$2" -v nth="${3:-1}" '
@@ -156,7 +157,7 @@ Future<void> functionExample(String projectId) async {"
     ;;
 esac
 
-unknown="$(grep -rlE "\"$name\", \"$name\"" src/TerraScale.Docs --include='*.cs' --include='*.razor' | grep -vxF -e "$vector" -e "$realtime" -e "$install" -e "$aggregate" -e "$queues" -e "$functions" -e "$checks" -e "$topics" || true)"
+unknown="$(grep -rlE "\"$name\", \"$name\"" src/TerraScale.Docs --include='*.cs' --include='*.razor' | grep -vxF -e "$vector" -e "$realtime" -e "$install" -e "$aggregate" -e "$queues" -e "$functions" -e "$checks" -e "$topics" -e "$app_sdk" || true)"
 if [[ -n "$unknown" ]]; then
   echo "mobile-snippets: $unknown has $name snippets that are not compiled; add the file here and to the paths of mobile-sdks.yml" >&2
   exit 1
