@@ -615,7 +615,7 @@ public sealed partial class DocumentEngine
 
             var catalog = catalogOutcome switch { CompiledSchemaCatalog c => c, StorageFailure => null! };
             var histories = databaseKey is not null ? HistoriesFor(databaseKey) : null;
-            var staged = await OpLogApplier.StageNewAsync(conn, tx, catalog, entry, histories, now, cancellationToken).ConfigureAwait(false);
+            var staged = await OpLogApplier.StageNewAsync(conn, tx, catalog, entry, histories, now, nodeId, cancellationToken).ConfigureAwait(false);
             if (databaseKey is not null && staged is RemoteOpApplied or RemoteOpSuperseded && MovesCollectionEpoch(entry))
             {
                 ForgetCollectionEpoch(databaseKey, entry.Collection);

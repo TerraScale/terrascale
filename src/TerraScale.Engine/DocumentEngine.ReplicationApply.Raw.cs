@@ -338,7 +338,7 @@ public sealed partial class DocumentEngine
                 Clock.Observe(entry.Hlc);
                 ApplyRemoteOpOutcome outcome = !existingOpIds.Add(entry.OpId)
                     ? new RemoteOpDuplicate(entry.OpId)
-                    : await OpLogApplier.StageNewAsync(conn, tx, catalog, entry, histories, now, watermarks, cancellationToken).ConfigureAwait(false);
+                    : await OpLogApplier.StageNewAsync(conn, tx, catalog, entry, histories, now, nodeId, watermarks, cancellationToken).ConfigureAwait(false);
                 if (outcome is StorageFailure stepFailure) { return await RollbackCleanAsync(tx, CleanFailureOrFallback(stepFailure)).ConfigureAwait(false); }
                 if (outcome is not (RemoteOpApplied or RemoteOpSuperseded or RemoteOpDuplicate)) { return await RollbackCleanAsync(tx, new CleanBatchFallback()).ConfigureAwait(false); }
                 if (buildsSchema && MovesCollectionEpoch(entry)) { ForgetCollectionEpoch(databaseKey, entry.Collection); }

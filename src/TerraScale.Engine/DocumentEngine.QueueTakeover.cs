@@ -37,8 +37,13 @@ public sealed partial class DocumentEngine
         INSERT OR REPLACE INTO main._ts_queues (name, version, attempts, visibility, enqueued, acknowledged, deleted, jobs, dead, leased)
         SELECT name, version, attempts, visibility, enqueued, acknowledged, deleted, jobs, dead, leased FROM copy._ts_queues WHERE name = @queue;
         DELETE FROM main._ts_queue_origins WHERE name = @queue;
-        INSERT INTO main._ts_queue_origins (name, origin, last_hlc, config_hlc, config_origin, delete_hlc, delete_origin, forked)
-        SELECT name, origin, last_hlc, config_hlc, config_origin, delete_hlc, delete_origin, forked FROM copy._ts_queue_origins WHERE name = @queue;
+        INSERT INTO main._ts_queue_origins (name, origin, last_hlc, config_hlc, config_origin, delete_hlc, delete_origin, forked, last_version)
+        SELECT name, origin, last_hlc, config_hlc, config_origin, delete_hlc, delete_origin, forked, last_version FROM copy._ts_queue_origins WHERE name = @queue;
+        DELETE FROM main._ts_queue_lines WHERE queue = @queue;
+        INSERT INTO main._ts_queue_lines (queue, first, origin, last)
+        SELECT queue, first, origin, last FROM copy._ts_queue_lines WHERE queue = @queue;
+        UPDATE main._ts_meta SET value = (SELECT value FROM copy._ts_meta WHERE key = @since)
+        WHERE key = @since AND CAST(value AS INTEGER) < (SELECT CAST(value AS INTEGER) FROM copy._ts_meta WHERE key = @since);
         INSERT OR IGNORE INTO main._ts_job_tombstones (queue, id, hlc, origin, ts)
         SELECT queue, id, hlc, origin, ts FROM copy._ts_job_tombstones WHERE queue = @queue;
         DELETE FROM main._ts_queue_copied WHERE queue = @queue;
@@ -86,7 +91,7 @@ public sealed partial class DocumentEngine
         long through,
         CancellationToken cancellationToken = default)
     {
-        if (await PrepareCopiedQueuesAsync(copyPath, cancellationToken).ConfigureAwait(false) is { } unprepared)
+        if (await PrepareCopiedQueuesAsync(copyPath, peerNode, cancellationToken).ConfigureAwait(false) is { } unprepared)
         {
             return unprepared;
         }
@@ -119,7 +124,7 @@ public sealed partial class DocumentEngine
         return taken;
     }
 
-    private async ValueTask<StorageFailure?> PrepareCopiedQueuesAsync(string copyPath, CancellationToken cancellationToken)
+    private async ValueTask<StorageFailure?> PrepareCopiedQueuesAsync(string copyPath, string peerNode, CancellationToken cancellationToken)
     {
         var opened = await SqliteAdapter.OpenDirectAsync(copyPath, cancellationToken).ConfigureAwait(false);
         if (opened is not SqliteConnection conn)
@@ -135,7 +140,9 @@ public sealed partial class DocumentEngine
         await using (conn)
         {
             await using var tx = conn.BeginTransaction();
-            return EnsureQueueSchema(conn, tx) ?? MapReplicationWriteFailure(await SqliteAdapter.CommitAsync(tx, cancellationToken).ConfigureAwait(false));
+            return EnsureQueueSchema(conn, tx)
+                ?? await TakeOverQueueLinesAsync(conn, tx, peerNode, cancellationToken).ConfigureAwait(false)
+                ?? MapReplicationWriteFailure(await SqliteAdapter.CommitAsync(tx, cancellationToken).ConfigureAwait(false));
         }
     }
 
@@ -222,7 +229,7 @@ public sealed partial class DocumentEngine
                 return new QueueChangesUnseen(newer[i].Name, peerNode);
             }
 
-            if (MapReplicationWriteFailure(await SqliteAdapter.ExecuteAsync(conn, tx, TakeQueueSql, [("@queue", newer[i].Name)], cancellationToken).ConfigureAwait(false)) is { } failure)
+            if (MapReplicationWriteFailure(await SqliteAdapter.ExecuteAsync(conn, tx, TakeQueueSql, [("@queue", newer[i].Name), ("@since", QueueStore.LinesSinceMetaKey)], cancellationToken).ConfigureAwait(false)) is { } failure)
             {
                 return failure;
             }
