@@ -160,6 +160,52 @@ async function runRetirement(root: string, nodes: ClusterNode[], step: Step): Pr
     }
   });
 
+  await step("a retiring node that is killed before its handover is complete starts again, stays sealed and hands over what only it had", async () => {
+    const orders = `${dbBase}/collections/orders/documents`;
+    const only = `/projects/${projectId}/buckets/only`;
+    expectJson(await leave.post(`/projects/${projectId}/buckets`, { name: "only" }, { token }), 201, "bucket on gru-2");
+    await eventually(async () => (await keep.get(`${only}/objects`, { token })).status === 200, 20_000, () => "gru-1 never received the bucket");
+    await keeper.stop();
+    expectJson(await leave.post(orders, { id: "only-here", total: 45 }, { token }), 201, "a write that only gru-2 has");
+    expectJson(await leave.send("PUT", `${only}/objects/here.txt`, { token, body: "only here" }), 200, "an upload that only gru-2 has");
+    const complete = async (): Promise<boolean> => expectJson(await leaveInternal.get("/internal/replication/handoff", { headers: agent }), 200, "handoff")["complete"] === true;
+    const sealed = expectJson(await leaveInternal.post("/internal/replication/retire", {}, { headers: agent }), 200, "retire gru-2")["sealedAt"];
+    const staysSealed = async (label: string): Promise<void> => {
+      let answer = "no answer";
+      await eventually(async () => {
+        if (retiring.exited !== undefined) throw new Error(`${label}: gru-2 ended with code ${retiring.exited.code}\n${retiring.logs.dump()}`);
+        const ready = await leave.get("/ready").catch(() => undefined);
+        answer = ready === undefined ? "no answer" : `${ready.status} ${ready.text}`;
+        return ready?.status === 503 && obj(ready.body, "ready body")["code"] === "retiring";
+      }, startLimitMs, () => `${label}: /ready of gru-2 is ${answer}`);
+      const refused = await leave.post(orders, { id: "refused-after-start", total: 1 }, { token });
+      equal([refused.status, obj(refused.body, "refused body")["code"]], [503, "node_retiring"], `${label}: gru-2 takes no writes`);
+      expectJson(await leave.get(`${orders}/only-here`, { token }), 200, `${label}: gru-2 still answers reads`);
+      equal(expectJson(await leaveInternal.post("/internal/replication/retire", {}, { headers: agent }), 200, "retire again")["sealedAt"], sealed, `${label}: the same retirement goes on`);
+    };
+    equal(await complete(), false, "nobody else has the data yet");
+    await retiring.kill();
+    retiring.start();
+    await staysSealed("after a kill");
+    equal(await complete(), false, "nobody else has the data after the start");
+    await retiring.stop();
+    retiring.start();
+    await staysSealed("after a stop");
+    keeper.start();
+    await keeper.waitReady(startLimitMs);
+    await eventually(complete, 45_000, () => `the handover never ends\n${retiring.logs.dump()}`);
+    await retiring.stop();
+    equal(obj(expectJson(await keep.get(`${orders}/only-here`, { token }), 200, "the write on gru-1")["data"], "data")["total"], 45, "the write that only gru-2 had is on gru-1");
+    equal((await keep.get(`${only}/objects/here.txt`, { token })).text, "only here", "the upload that only gru-2 had is on gru-1");
+    expectStatus(await keep.get(`${orders}/refused-after-start`, { token }), 404, "the refused write never happened");
+    retiring.start();
+    await staysSealed("after the handover");
+    equal(expectJson(await leaveInternal.delete("/internal/replication/retire", { headers: agent }), 200, "cancel")["sealed"], false, "the retirement is cancelled");
+    await retiring.waitReady(startLimitMs);
+    expectJson(await leave.post(orders, { id: "open-again", total: 46 }, { token }), 201, "gru-2 takes writes after the cancellation");
+    await eventually(async () => (await keep.get(`${orders}/open-again`, { token })).status === 200, 20_000, () => "gru-1 never received the write after the cancellation");
+  });
+
   await step("a retired node refuses writes, hands every database off, and its data is served after it stops", async () => {
     expectJson(await leave.post(`/projects/${projectId}/databases`, { name: "archive" }, { token }), 201, "archive on gru-2");
     expectJson(await leave.post(`/projects/${projectId}/databases/archive/collections`, { name: "old", mode: "Schemaless" }, { token }), 201, "collection in archive");

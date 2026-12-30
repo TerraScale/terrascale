@@ -52,27 +52,23 @@ public sealed class NodeRetirement
         _markerPath = MarkerPath(dataDirectory);
         _engine = engine;
         _timeProvider = timeProvider;
-        if (ReadMarker(_markerPath) is { } sealedAtMs)
-        {
-            _sealedAtMs = sealedAtMs;
-            engine.SealLocalWrites();
-        }
+        engine.ScopeLocalWriteSeal(ReplicationCoordinator.IsReplicableDatabaseKey);
+        _sealedAtMs = ReadMarker(_markerPath) ?? 0;
     }
 
     public bool Sealed => Volatile.Read(ref _sealedAtMs) > 0;
 
     public long? SealedAtMs => Volatile.Read(ref _sealedAtMs) is > 0 and var sealedAtMs ? sealedAtMs : null;
 
-    public static DocumentEngine Restore(DocumentEngine engine, string dataDirectory)
+    public void SealAfterStartup()
     {
-        ArgumentNullException.ThrowIfNull(engine);
-        engine.ScopeLocalWriteSeal(ReplicationCoordinator.IsReplicableDatabaseKey);
-        if (ReadMarker(MarkerPath(dataDirectory)) is not null)
+        lock (_lock)
         {
-            engine.SealLocalWrites();
+            if (_sealedAtMs > 0)
+            {
+                _engine.SealLocalWrites();
+            }
         }
-
-        return engine;
     }
 
     public RetirementOutcome Seal()

@@ -176,10 +176,10 @@ public static partial class ServicesExtension
             services.AddSingleton(TimeProvider.System);
             services.AddHttpClient();
             var defaultIndexMaxRows = DefaultIndexWorker.ReadMaxRows();
-            services.AddSingleton(sp => NodeRetirement.Restore(new DocumentEngine(config.DataDirectory, sp.GetRequiredService<TimeProvider>(), config.Node)
+            services.AddSingleton(sp => new DocumentEngine(config.DataDirectory, sp.GetRequiredService<TimeProvider>(), config.Node)
             {
                 DefaultIndexMaxRows = defaultIndexMaxRows,
-            }, config.DataDirectory));
+            });
             services.AddHostedService(sp => new TerraScaleStartupService(
                 productionConfig,
                 sp.GetRequiredService<MailConfig>(),

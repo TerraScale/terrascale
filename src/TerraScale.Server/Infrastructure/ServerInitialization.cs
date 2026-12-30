@@ -96,6 +96,7 @@ public sealed class TerraScaleStartupService(
             }
         }
 
+        services.GetRequiredService<ReplicationCoordinator>().Retirement.SealAfterStartup();
         EngineTieringWiring.Wire(
             engine,
             services.GetRequiredService<TieredStorageService>(),
