@@ -43,7 +43,8 @@ public sealed class CookieCsrfMiddleware(RequestDelegate next, ServerConfig conf
     }
 
     private bool IsTrustedRegionHop(HttpContext context) =>
-        peerAuth is not null
+        !HttpHardeningMiddleware.IsPublicForwarded(context.Request)
+        && peerAuth is not null
         && context.Request.Headers.TryGetValue(DatabaseRegions.RegionHopHeader, out var values)
         && values.Count > 0
         && !string.IsNullOrWhiteSpace(values.ToString())

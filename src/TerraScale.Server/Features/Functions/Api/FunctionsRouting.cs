@@ -64,8 +64,8 @@ public sealed class FunctionsRouting(FunctionsSettings settings) : MatcherPolicy
     private static async ValueTask<bool> ShownAsync(HttpContext context, string? projectId)
     {
         var services = context.RequestServices;
-        if (context.Request.Path.StartsWithSegments("/internal", StringComparison.OrdinalIgnoreCase)
-            || (DatabaseRegionProxyMiddleware.HasHopHeader(context.Request) && services.GetRequiredService<PeerAuth>().Verify(context) is PeerAuthorized))
+        if ((!HttpHardeningMiddleware.IsPublicForwarded(context.Request) && context.Request.Path.StartsWithSegments("/internal", StringComparison.OrdinalIgnoreCase))
+            || (!HttpHardeningMiddleware.IsPublicForwarded(context.Request) && DatabaseRegionProxyMiddleware.HasHopHeader(context.Request) && services.GetRequiredService<PeerAuth>().Verify(context) is PeerAuthorized))
         {
             return true;
         }

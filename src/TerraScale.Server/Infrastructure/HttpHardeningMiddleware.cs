@@ -164,6 +164,7 @@ public sealed class HttpHardeningMiddleware(RequestDelegate next, ServerConfig c
         "Accept-Ranges",
     ];
 
+    public const string PublicRequestHeader = "X-TS-Public";
     private const string NoStore = "no-store";
     private const string NoIndexValue = "noindex, nofollow";
     private const string FrameAncestorsNone = "frame-ancestors 'none'";
@@ -173,14 +174,21 @@ public sealed class HttpHardeningMiddleware(RequestDelegate next, ServerConfig c
     private const string CorpSameSite = "same-site";
     private const string CorpCrossOrigin = "cross-origin";
 
+    public static bool IsPublicForwarded(HttpRequest request)
+    {
+        ArgumentNullException.ThrowIfNull(request);
+        return request.Headers.TryGetValue(PublicRequestHeader, out var values) && values.Count > 0;
+    }
+
     public Task InvokeAsync(HttpContext context)
     {
         ArgumentNullException.ThrowIfNull(context);
         var request = context.Request;
         var path = request.Path.Value ?? "/";
-        if (config.InternalPort is { } internalPort
-            && path.StartsWith("/internal/", StringComparison.OrdinalIgnoreCase)
-            && context.Connection.LocalPort != internalPort)
+        var isInternalPath = request.Path.StartsWithSegments("/internal", StringComparison.OrdinalIgnoreCase);
+        var isPublicForwarded = IsPublicForwarded(request);
+        if (isInternalPath
+            && (isPublicForwarded || (config.InternalPort is { } internalPort && context.Connection.LocalPort != internalPort)))
         {
             return RejectAsync(context, StatusCodes.Status404NotFound, "not_found", "The resource was not found.");
         }
@@ -200,9 +208,10 @@ public sealed class HttpHardeningMiddleware(RequestDelegate next, ServerConfig c
             bodySize.MaxRequestBodySize = limit;
         }
 
-        if (config.InternalPort is { } peerPort
+        if (!isPublicForwarded
+            && config.InternalPort is { } peerPort
             && context.Connection.LocalPort == peerPort
-            && path.StartsWith("/internal/", StringComparison.OrdinalIgnoreCase))
+            && isInternalPath)
         {
             context.Response.Headers.CacheControl = NoStore;
             return InvokeNextAsync(context, path);
@@ -508,7 +517,7 @@ public sealed class HttpHardeningMiddleware(RequestDelegate next, ServerConfig c
         || IsAuthRoute(path)
         || IsAccountEmailPage(path)
         || path.StartsWith("/billing/", StringComparison.OrdinalIgnoreCase)
-        || path.StartsWith("/internal/", StringComparison.OrdinalIgnoreCase);
+        || request.Path.StartsWithSegments("/internal", StringComparison.OrdinalIgnoreCase);
 
     private static bool IsAuthRoute(string path) =>
         path.StartsWith("/auth/", StringComparison.OrdinalIgnoreCase)

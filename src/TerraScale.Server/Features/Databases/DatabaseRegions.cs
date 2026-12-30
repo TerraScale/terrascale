@@ -12,6 +12,8 @@ public static class DatabaseRegions
 
     public const string RegionHopHeader = "X-TerraScale-Region-Hop";
 
+    public const string RegionUnavailableHeader = "X-TerraScale-Region-Unavailable";
+
     public const string ExcludedCode = "region_excluded";
 
     public static string? NormalizeRegion(string? region)

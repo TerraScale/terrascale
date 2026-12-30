@@ -26,10 +26,7 @@ public sealed class ReadyEndpoint(ReadinessProbe probe) : EndpointWithoutRequest
         var result = await probe.CheckAsync(cancellationToken);
         return result switch
         {
-            ReadyOk ok => Results.Json(
-                new ReadyResponse("ready", ok.Region, string.Empty, ok.Degraded.Count > 0, ok.StalledDatabases),
-                ServerJson.Options,
-                statusCode: StatusCodes.Status200OK),
+            ReadyOk ok => OkResult(ok),
             ReadyStopping => Unavailable(),
             ReadyInitialSync => Unavailable(),
             ReadyWarming => Unavailable(),
@@ -41,6 +38,17 @@ public sealed class ReadyEndpoint(ReadinessProbe probe) : EndpointWithoutRequest
     }
 
     public const string RetiringCode = "retiring";
+
+    public const string PublicGuardHeader = "X-TS-Public-Guard";
+
+    private IResult OkResult(ReadyOk ok)
+    {
+        HttpContext.Response.Headers[PublicGuardHeader] = "1";
+        return Results.Json(
+            new ReadyResponse("ready", ok.Region, string.Empty, ok.Degraded.Count > 0, ok.StalledDatabases),
+            ServerJson.Options,
+            statusCode: StatusCodes.Status200OK);
+    }
 
     private IResult Unavailable(string code = "service_unavailable", string message = "The service is temporarily unavailable.")
     {

@@ -45,6 +45,11 @@ public sealed record DashboardOptions(
     public bool IsConsoleInternal(HttpContext context)
     {
         ArgumentNullException.ThrowIfNull(context);
+        if (context.Request.Headers.TryGetValue("X-TS-Public", out var forwarded) && forwarded.Count > 0)
+        {
+            return false;
+        }
+
         if (context.Connection.LocalIpAddress is not { } local || !IPAddress.IsLoopback(local.IsIPv4MappedToIPv6 ? local.MapToIPv4() : local))
         {
             return false;

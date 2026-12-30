@@ -515,6 +515,11 @@ public sealed class DatabaseRegionProxyMiddleware(
     {
         context.Response.Headers[DatabaseRegions.RegionsHeader] = DatabaseRegions.FormatHeader(regions);
         context.Response.Headers.RetryAfter = "5";
+        if (string.Equals(code, "region_unavailable", StringComparison.Ordinal))
+        {
+            context.Response.Headers[DatabaseRegions.RegionUnavailableHeader] = "1";
+        }
+
         context.Response.Headers.CacheControl = "private, no-store";
         return RequestAuth.ErrorResult(StatusCodes.Status503ServiceUnavailable, code, message).ExecuteAsync(context);
     }
