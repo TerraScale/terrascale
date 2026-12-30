@@ -91,7 +91,7 @@
 </ul>
 <DocsHeadingAnchor Level="3" Id="strong-limits" Text="Limits and failures" />
 <ul>
-    <li><strong>It needs two running servers in the database's regions,</strong> or in each region with <code>regional</code>. With one left, reads continue and writes answer <code>503</code> until a second one is back. A region with two servers pauses writes while one of them restarts, for example during an update. Choose two regions to keep writing.</li>
+    <li><strong>It needs two running servers in the database's regions,</strong> or in each region with <code>regional</code>. With one left, reads continue and writes answer <code>503</code> until a second one is back. A region with two servers pauses writes while one of them restarts, for example during an update. In a test with 1,000 <code>regional</code> databases on two small servers, databases in use took writes again after about 35 seconds. Retry for longer than that, or keep the work in a queue on the device. A third server in the region, or a <code>strong</code> database in two regions, avoids most of the pause.</li>
     <li><strong>If the owner fails,</strong> another server takes over after about 5 seconds. A planned move takes less than a second.</li>
     <li><strong>If the owner and the second server are both lost for good,</strong> their last writes can be lost. The database then stays closed instead of continuing with old data.</li>
     <li>Live queries and event streams follow the server they are connected to. Read the document again before you decide something from an event.</li>
