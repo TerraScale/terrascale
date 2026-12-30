@@ -17,6 +17,7 @@ const collectionsEach = 90;
 const alwaysAboveRefuseMark = "40";
 const plenty = "8192";
 const fillers = 3;
+const spares = 12;
 const betweenCloseAndRefuse = 0.65;
 const settleMs = 5_000;
 const crowd = 36;
@@ -183,7 +184,7 @@ async function run(root: string, nodes: ClusterNode[], step: Step): Promise<void
     ok(metricsPort !== undefined, "an internal port for one server alone");
     const { TS_PEERS_FILE: _peers, ...withoutPeers } = shared;
     const alone = async (memoryLimit: string): Promise<ClusterNode> => {
-      const env = { ...withoutPeers, TS_INTERNAL_PORT: String(metricsPort), TS_MEMORY_LIMIT_MB: memoryLimit };
+      const env = { ...withoutPeers, DOTNET_gcServer: "0", TS_INTERNAL_PORT: String(metricsPort), TS_MEMORY_LIMIT_MB: memoryLimit, TS_STRIPE_WEBHOOK_SECRET: serverLimits.stripeWebhookSecret, TS_STRIPE_PRICE_PRO: serverLimits.stripeProPriceId };
       const node = new ClusterNode(resolveServerBinary(), resolveDotnetRoot(), { name: "gru-1", region: "gru", port, internalPort: metricsPort, dataDir, env });
       nodes.push(node);
       node.start();
@@ -197,8 +198,11 @@ async function run(root: string, nodes: ClusterNode[], step: Step): Promise<void
       return { open: num(found["openDatabases"], "openDatabases"), memory: obj(found["memory"], "engine.memory") };
     };
     let server = await alone(plenty);
-    const key = str(expectJson(await http.post("/auth/register", { email: `queues-${randomBytes(4).toString("hex")}@example.com`, password, name: "Queues" }), 201, "register")["token"], "token");
-    const base = `/projects/${str(expectJson(await http.post("/projects", { name: "queues" }, { token: key }), 201, "project")["id"], "project id")}/databases`;
+    const registered = expectJson(await http.post("/auth/register", { email: `queues-${randomBytes(4).toString("hex")}@example.com`, password, name: "Queues" }), 201, "register");
+    const key = str(registered["token"], "token");
+    const project = str(expectJson(await http.post("/projects", { name: "queues" }, { token: key }), 201, "project")["id"], "project id");
+    await upgradeToPro(http, str(obj(registered["user"], "user")["id"], "user id"));
+    const base = `/projects/${project}/databases`;
     const call = (index: number, action: string, json: object) => http.send("POST", `${base}/jobs${index}/queues/work/${action}`, { token: key, json, timeoutMs: 40_000 });
     const patient = async (index: number, action: string, json: object): Promise<{ readonly answer: HttpResponse; readonly sentAt: number }> => {
       for (const until = Date.now() + 30_000; ; ) {
@@ -214,7 +218,7 @@ async function run(root: string, nodes: ClusterNode[], step: Step): Promise<void
         const message = obj(item, "message");
         return { id: str(message["id"], "message id"), lease: str(message["lease"], "lease"), name: str(obj(message["body"], "body")["name"], "name") };
       });
-    for (let i = 0; i < 2 + fillers; i++) {
+    for (let i = 0; i < 2 + fillers + spares; i++) {
       expectJson(await http.post(base, { name: `jobs${i}` }, { token: key }), 201, `jobs${i}`);
       expectJson(await http.send("POST", `${base}/jobs${i}/collections/bulk/create`, { token: key, json: { collections: linkedCollections(collectionsEach) }, timeoutMs: 60_000 }), 201, `collections of jobs${i}`);
     }
@@ -241,11 +245,13 @@ async function run(root: string, nodes: ClusterNode[], step: Step): Promise<void
     expectJson(later, 200, "send a delayed message");
     const waiting = Promise.all([receive(0, 30_000, 600), receive(0, 30_000, 600)].map(async (pending) => ({ messages: await pending, at: Date.now() - sentAt })));
     await delay(4_000);
+    let used = 2 + fillers;
     await reaches("the databases with a waiting worker and a running lease are closed", async () => {
-      for (let i = 2; i < 2 + fillers; i++) {
+      for (let i = 2; i < used; i++) {
         await http.post(`${base}/jobs${i}/collections/part_000/query`, { limit: 1 }, { token: key });
       }
-      const now = await report();
+      const [now, megabytes] = await Promise.all([report(), privateMegabytes(peek, peerSecret)]);
+      if (megabytes * 1_048_576 < num(now.memory["closeAtBytes"], "closeAtBytes") && used < 2 + fillers + spares) used += 1;
       return num(now.memory["closed"], "closed") >= closedBefore + 2;
     }, 14_000);
     const answers = await waiting;
@@ -253,6 +259,7 @@ async function run(root: string, nodes: ClusterNode[], step: Step): Promise<void
     const arrived = answers.find(({ messages }) => messages.length > 0)?.at ?? 0;
     ok(arrived >= delayMs - 50 && arrived < delayMs + 5_000, `the delayed message came after ${arrived} ms`);
 
+    await Promise.all(Array.from({ length: spares }, async (_, i) => expectStatus(await http.send("DELETE", `${base}/jobs${2 + fillers + i}`, { token: key, timeoutMs: 60_000 }), 200, `delete jobs${2 + fillers + i}`)));
     await server.stop();
     server = await alone(alwaysAboveRefuseMark);
     await reaches("the server alone is short of memory", async () => (await report()).memory["refusing"] === true);
