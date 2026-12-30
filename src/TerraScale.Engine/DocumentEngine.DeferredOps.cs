@@ -181,6 +181,18 @@ public sealed partial class DocumentEngine
         return MapReplicationWriteFailure(raised);
     }
 
+    private async ValueTask<StorageFailure?> ReleaseForgottenDeleteAsync(SqliteConnection conn, CancellationToken cancellationToken)
+    {
+        var read = await SqliteAdapter.QueryAsync(conn, null, OpLogApplier.ForgottenDeleteSql, [], static reader => reader.GetInt64(0), cancellationToken).ConfigureAwait(false);
+        return read switch
+        {
+            IReadOnlyList<long> rows when rows.Count > 0 && rows[0] > 0 => await RaiseEpochFloorAsync(conn, rows[0], cancellationToken).ConfigureAwait(false),
+            IReadOnlyList<long> => null,
+            SqliteBusy b => new StorageFailure(b.Detail),
+            SqliteStorageFailure f => new StorageFailure(f.Detail),
+        };
+    }
+
     private async ValueTask<RetryBacklog> DrainRetryBacklogAsync(
         SqliteConnection conn,
         string databaseKey,
@@ -218,6 +230,11 @@ public sealed partial class DocumentEngine
             RetryBacklog found => found,
             StorageFailure => new RetryBacklog(false, false, false),
         };
+        if (backlog.Waiting && await ReleaseForgottenDeleteAsync(conn, cancellationToken).ConfigureAwait(false) is { } releaseFailure)
+        {
+            tally.NoteRetryFailure(releaseFailure);
+        }
+
         tally.Waiters = backlog.Waiting;
         var redriven = backlog.InvalidLetters
             ? await RedriveInvalidLettersAsync(conn, databaseKey, tally, tombstoneHlc, cancellationToken).ConfigureAwait(false)

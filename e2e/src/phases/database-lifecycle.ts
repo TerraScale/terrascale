@@ -580,4 +580,41 @@ async function runDatabaseLifecycle(root: string, nodes: ClusterNode[], step: St
       }, keepWriting);
     }
   });
+
+  await step("a new server gets everything of a database that was made again under a deleted name, also when every server has forgotten the delete", async () => {
+    const url = `${base}/again`;
+    const key = `p_${project}_again`;
+    const make = async (): Promise<void> => {
+      expectJson(await at(0).post(base, { name: "again", regions: ["gru", "fra"] }, { token }), 201, "create again");
+      expectJson(await at(0).post(`${url}/collections`, { name: "c", mode: "Schemaless" }, { token }), 201, "create c in again");
+    };
+    await make();
+    expectStatus(await at(0).delete(url, { token }), 200, "delete again");
+    await make();
+    for (let i = 0; i < 5; i++) {
+      expectJson(await at(0).post(`${url}/collections/c/documents`, { id: `d${i}` }, { token }), 201, `insert ${i}`);
+    }
+    let writes = 0;
+    for (const each of nodes) {
+      await eventually(`${each.spec.name} forgets the delete`, 60_000, () => {
+        const left = countInSystem(each, `SELECT COUNT(*) AS n FROM _ts_db_tombstones WHERE database_key = '${key}'`);
+        return left === 0 ? undefined : `${left} left`;
+      }, async () => {
+        expectStatus(await at(0).post(base, { name: `filler${writes++}`, regions: ["gru"] }, { token }), 201, "later write");
+        await delay(1_000);
+      });
+    }
+    await node(2).stop();
+    fs.rmSync(node(2).spec.dataDir, { recursive: true, force: true });
+    fs.mkdirSync(node(2).spec.dataDir, { recursive: true });
+    node(2).start();
+    await node(2).waitReady(startLimitMs);
+    await eventually("the documents on the new server", 20_000, async () => {
+      const { status, text } = await at(2).get(`${url}/collections/c/documents`, { token });
+      const count = status === 200 ? arr(obj(JSON.parse(text), "page")["items"], "items").length : 0;
+      return count === 5 ? undefined : `status ${status}, ${count} of 5 documents`;
+    });
+    const fillers = Array.from({ length: writes }, (_, i) => `filler${i}`);
+    await Promise.all(["again", ...fillers].map(async (name) => expectStatus(await at(0).delete(`${base}/${name}`, { token }), 200, `delete ${name}`)));
+  });
 }

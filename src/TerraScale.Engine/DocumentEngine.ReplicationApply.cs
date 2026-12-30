@@ -154,6 +154,11 @@ public sealed partial class DocumentEngine
                 tally.CommittedPeerCursor = Math.Max(tally.CommittedPeerCursor, cursorSeq);
             }
 
+            if (cursorSeq > 0 && tally.ParkedCount > 0)
+            {
+                RequestParkedDrain(databaseKey);
+            }
+
             failure ??= finalized;
             RecordStaleIncarnations(databaseKey, tally, finalized);
             if (tally.ParkedCount > 0 || tally.DeadLetters.Count > 0 || tally.MoreDue)
