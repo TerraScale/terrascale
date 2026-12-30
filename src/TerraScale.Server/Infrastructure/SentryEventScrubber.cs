@@ -82,6 +82,7 @@ public sealed partial class SentryEventScrubber(IHttpContextAccessor? accessor =
             sentryEvent.SetTag("node", config.Node);
         }
 
+        StabilizeReport(sentryEvent);
         ScrubRequest(sentryEvent.Request);
         ScrubMessage(sentryEvent.Message);
         if (sentryEvent.SentryExceptions is { } exceptions)
@@ -117,6 +118,53 @@ public sealed partial class SentryEventScrubber(IHttpContextAccessor? accessor =
         }
 
         return sentryEvent;
+    }
+
+    private static void StabilizeReport(SentryEvent sentryEvent)
+    {
+        if (sentryEvent.Message is not { } message || !sentryEvent.Tags.TryGetValue("eventId", out var eventId))
+        {
+            return;
+        }
+
+        var formatted = message.Formatted ?? message.Message ?? string.Empty;
+        switch (eventId)
+        {
+            case "LogInternalError":
+                var code = sentryEvent.Tags.TryGetValue("ErrorCode", out var tagged) && tagged.Length > 0 ? tagged : "internal_error";
+                SetReport(sentryEvent, message, $"Request failed with {code}", ["terrascale", "log", "request_failed", code]);
+                break;
+            case "LogStalledRequest":
+                SetReport(sentryEvent, message, "Request stalled without sending a response byte", ["terrascale", "log", "stalled_request"]);
+                break;
+            case "LogBusyThread":
+                SetReport(sentryEvent, message, "Thread has been busy without pause", ["terrascale", "log", "stalled_thread"]);
+                break;
+            case "LogWindowIncomplete":
+                SetReport(sentryEvent, message, "Scheduled backup window ended with incomplete backups", ["terrascale", "log", "backup_window_incomplete"]);
+                break;
+            case "LogDataMissing":
+                SetReport(sentryEvent, message, "Data missing: a database has no copy on any server", ["terrascale", "log", "data_missing"]);
+                break;
+            case "LogStopped":
+                if (!formatted.Contains("database latency guard", StringComparison.Ordinal))
+                {
+                    return;
+                }
+
+                SetReport(sentryEvent, message, "Functions stopped by the database latency guard", ["terrascale", "log", "latency_guard"]);
+                break;
+            default:
+                return;
+        }
+    }
+
+    private static void SetReport(SentryEvent sentryEvent, SentryMessage message, string text, string[] fingerprint)
+    {
+        message.Message = text;
+        message.Formatted = text;
+        message.Params = null;
+        sentryEvent.SetFingerprint(fingerprint);
     }
 
     public SentryTransaction? BeforeSendTransaction(SentryTransaction transaction, SentryHint hint)

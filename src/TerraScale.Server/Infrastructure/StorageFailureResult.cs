@@ -110,6 +110,6 @@ public sealed partial class StorageFailureResult(StorageFailure failure) : IResu
             httpContext.RequestAborted);
     }
 
-    [LoggerMessage(EventId = 5101, Level = LogLevel.Warning, Message = "Request stopped with {Code} (requestId {RequestId}): {Detail}")]
-    private static partial void LogStoppedStorage(ILogger logger, string code, string requestId, string detail);
+    [LoggerMessage(EventId = 5101, Level = LogLevel.Warning, Message = "Request stopped with {ErrorCode} (requestId {RequestId}): {Detail}")]
+    private static partial void LogStoppedStorage(ILogger logger, string errorCode, string requestId, string detail);
 }

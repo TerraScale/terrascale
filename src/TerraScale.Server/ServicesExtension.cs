@@ -143,6 +143,7 @@ public static partial class ServicesExtension
                     options.Release = telemetry.Release;
                     options.ServerName = config.Node;
                     options.SendDefaultPii = false;
+                    options.CaptureFailedRequests = false;
                     options.EnableLogs = true;
                     options.TracesSampleRate = telemetry.TracesSampleRate;
                     options.DiagnosticLevel = SentryLevel.Warning;

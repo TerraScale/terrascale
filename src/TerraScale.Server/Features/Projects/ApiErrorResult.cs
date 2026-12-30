@@ -39,6 +39,6 @@ public sealed partial class ApiErrorResult(int statusCode, string code, string m
             httpContext.RequestAborted);
     }
 
-    [LoggerMessage(EventId = 5100, Level = LogLevel.Error, Message = "Request failed with {Code} (requestId {RequestId}): {Detail}")]
-    private static partial void LogInternalError(ILogger logger, string code, string requestId, string detail);
+    [LoggerMessage(EventId = 5100, Level = LogLevel.Error, Message = "Request failed with {ErrorCode} (requestId {RequestId}): {Detail}")]
+    private static partial void LogInternalError(ILogger logger, string errorCode, string requestId, string detail);
 }

@@ -28,6 +28,7 @@ public sealed partial class AuditStore(DocumentEngine engine, RequestAuth auth, 
     public const int MaxMetadataValueLength = 256;
 
     private const string ProjectsCollection = "projects";
+    private const string ActionIndex = "audit_project_action_created";
 
     public async ValueTask<AuditStoreInitOutcome> InitializeAsync(CancellationToken cancellationToken)
     {
@@ -35,11 +36,55 @@ public sealed partial class AuditStore(DocumentEngine engine, RequestAuth auth, 
         return outcome switch
         {
             CollectionDefinition => new AuditStoreReady(Collection),
-            CollectionAlreadyExists => new AuditStoreReady(Collection),
+            CollectionAlreadyExists => await EnsureActionIndexAsync(cancellationToken),
             EngineValidationFailure v => new SystemStorageError($"System schema invalid for '{Collection}': {v.Message}"),
             StorageFailure s => new SystemStorageError($"System storage failed for '{Collection}': {s.Detail}"),
         };
     }
+
+    private async ValueTask<AuditStoreInitOutcome> EnsureActionIndexAsync(CancellationToken cancellationToken)
+    {
+        var existing = await engine.GetCollectionAsync(SystemStore.SystemDb, Collection, cancellationToken);
+        switch (existing)
+        {
+            case CollectionDefinition definition:
+                if (definition.Indexes.Any(static index => string.Equals(index.Name, ActionIndex, StringComparison.Ordinal)))
+                {
+                    return new AuditStoreReady(Collection);
+                }
+
+                break;
+            case CollectionNotFound nf:
+                return new SystemStorageError($"Collection '{nf.Name}' is missing; call InitializeAsync first.");
+            case StorageFailure failure:
+                return new SystemStorageError(failure.Detail);
+        }
+
+        var created = await engine.CreateIndexAsync(
+            SystemStore.SystemDb,
+            Collection,
+            new CreateIndexRequest(ActionIndex, ["project_id", "action", "created_at"]),
+            cancellationToken);
+        return created switch
+        {
+            CollectionDefinition => new AuditStoreReady(Collection),
+            CollectionNotFound nf => new SystemStorageError($"Collection '{nf.Name}' is missing; call InitializeAsync first."),
+            EngineValidationFailure v => await ActionIndexPresenceAsync(new SystemStorageError(v.Message), cancellationToken),
+            UniqueConstraintFailure u => await ActionIndexPresenceAsync(new SystemStorageError(u.Detail), cancellationToken),
+            ForeignKeyFailure fk => new SystemStorageError(fk.Detail),
+            StorageFailure failure => new SystemStorageError(failure.Detail),
+        };
+    }
+
+    private async ValueTask<AuditStoreInitOutcome> ActionIndexPresenceAsync(SystemStorageError failure, CancellationToken cancellationToken) =>
+        await engine.GetCollectionAsync(SystemStore.SystemDb, Collection, cancellationToken) switch
+        {
+            CollectionDefinition definition when definition.Indexes.Any(static index => string.Equals(index.Name, ActionIndex, StringComparison.Ordinal)) =>
+                new AuditStoreReady(Collection),
+            CollectionDefinition => failure,
+            CollectionNotFound => failure,
+            StorageFailure => failure,
+        };
 
     public async ValueTask RecordAsync(
         HttpContext context,
@@ -294,10 +339,13 @@ public sealed partial class AuditStore(DocumentEngine engine, RequestAuth auth, 
         ]);
     }
 
-    private static ItemPage<AuditLogEntry> ToPage(QueryResponse response, int limit, bool includeIp)
+    private static ItemPage<AuditLogEntry> ToPage(QueryResponse response, int limit, bool includeIp) =>
+        ToPage([.. response.Items.Select(doc => ToEntry(doc, includeIp))], limit);
+
+    private static ItemPage<AuditLogEntry> ToPage(List<AuditLogEntry> entries, int limit)
     {
-        AuditLogEntry[] items = [.. response.Items.Take(limit).Select(doc => ToEntry(doc, includeIp))];
-        var next = response.Items.Count > limit
+        AuditLogEntry[] items = [.. entries.Take(limit)];
+        var next = entries.Count > limit
             ? Base64Url.EncodeToString(Encoding.ASCII.GetBytes(FormattableString.Invariant($"{items[^1].CreatedAt.UtcTicks}:{items[^1].Id}")))
             : null;
         return new ItemPage<AuditLogEntry>(items, next);
@@ -312,6 +360,11 @@ public sealed partial class AuditStore(DocumentEngine engine, RequestAuth auth, 
         bool includeIp,
         CancellationToken cancellationToken)
     {
+        if (actionPrefixes is { Length: > 0 } && page.Offset == 0)
+        {
+            return await QueryPrefixedAsync(projectId, actionPrefixes, boundary, page, includeIp, cancellationToken).ConfigureAwait(false);
+        }
+
         var filter = new FilterNode(FilterOperator.Eq, "project_id", SystemDocuments.ToElement(projectId));
         if (action is { Length: > 0 })
         {
@@ -323,10 +376,10 @@ public sealed partial class AuditStore(DocumentEngine engine, RequestAuth auth, 
         if (actionPrefixes is { Length: > 0 })
         {
             var prefixFilter = actionPrefixes.Length == 1
-                ? new FilterNode(FilterOperator.StartsWith, "action", SystemDocuments.ToElement(actionPrefixes[0]))
+                ? PrefixRange(actionPrefixes[0])
                 : new FilterNode(
                     FilterOperator.Or,
-                    Children: [.. actionPrefixes.Select(static prefix => new FilterNode(FilterOperator.StartsWith, "action", SystemDocuments.ToElement(prefix)))]);
+                    Children: [.. actionPrefixes.Select(static prefix => PrefixRange(prefix))]);
             filter = new FilterNode(FilterOperator.And, Children: [filter, prefixFilter]);
         }
 
@@ -353,6 +406,80 @@ public sealed partial class AuditStore(DocumentEngine engine, RequestAuth auth, 
             StorageFailure s => new SystemStorageError(s.Detail),
         };
     }
+
+    private async ValueTask<AuditPageOutcome> QueryPrefixedAsync(
+        string projectId,
+        string[] actionPrefixes,
+        FilterNode? boundary,
+        PageRequest page,
+        bool includeIp,
+        CancellationToken cancellationToken)
+    {
+        var merged = new Dictionary<string, AuditLogEntry>(StringComparer.Ordinal);
+        foreach (var prefix in actionPrefixes)
+        {
+            List<FilterNode> children =
+            [
+                new FilterNode(FilterOperator.Eq, "project_id", SystemDocuments.ToElement(projectId)),
+                PrefixRange(prefix),
+            ];
+            if (boundary is not null)
+            {
+                children.Add(boundary);
+            }
+
+            var filter = new FilterNode(FilterOperator.And, Children: children);
+            var res = await engine.QueryAsync(
+                SystemStore.SystemDb,
+                Collection,
+                new QueryRequest(
+                    Where: filter,
+                    Sort: [new SortSpec("created_at", SortDirection.Desc), new SortSpec("id", SortDirection.Desc)],
+                    Limit: page.Limit + 1,
+                    Offset: 0,
+                    IncludeTotal: false),
+                cancellationToken);
+            switch (res)
+            {
+                case QueryResponse response:
+                    foreach (var document in response.Items)
+                    {
+                        var entry = ToEntry(document, includeIp);
+                        merged.TryAdd(entry.Id, entry);
+                    }
+
+                    break;
+                case CollectionNotFound nf:
+                    return new SystemStorageError($"Collection '{nf.Name}' is missing; call InitializeAsync first.");
+                case EngineValidationFailure invalid:
+                    return new SystemStorageError(invalid.Message);
+                case StorageFailure failure:
+                    return new SystemStorageError(failure.Detail);
+            }
+        }
+
+        var ordered = merged.Values
+            .OrderByDescending(static entry => entry.CreatedAt)
+            .ThenByDescending(static entry => entry.Id, StringComparer.Ordinal)
+            .ToList();
+        return ToPage(ordered, page.Limit);
+    }
+
+    private static FilterNode PrefixRange(string prefix) =>
+        new(
+            FilterOperator.And,
+            Children:
+            [
+                new FilterNode(FilterOperator.Gte, "action", SystemDocuments.ToElement(prefix)),
+                new FilterNode(FilterOperator.Lt, "action", SystemDocuments.ToElement(PrefixUpperBound(prefix))),
+            ]);
+
+    private static string PrefixUpperBound(string prefix) =>
+        string.Create(prefix.Length, prefix, static (span, value) =>
+        {
+            value.AsSpan().CopyTo(span);
+            span[^1] = (char)(span[^1] + 1);
+        });
 
     public async ValueTask<int> PruneOldEntriesAsync(DateTimeOffset cutoff, CancellationToken cancellationToken)
     {
@@ -467,6 +594,7 @@ public sealed partial class AuditStore(DocumentEngine engine, RequestAuth auth, 
         ],
         [
             new IndexDefinition("audit_project_created", ["project_id", "created_at"]),
+            new IndexDefinition(ActionIndex, ["project_id", "action", "created_at"]),
         ]);
 
     [LoggerMessage(EventId = 8100, Level = LogLevel.Warning, Message = "Audit record {Action} for project {ProjectId} was not stored: {Detail}")]

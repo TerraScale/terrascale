@@ -1,3 +1,4 @@
+using System.Globalization;
 using TerraScale.Engine;
 using TerraScale.Server.Features.Databases;
 using TerraScale.Server.Features.Replication;
@@ -93,7 +94,7 @@ public sealed partial class BackupSchedulerWorker(
 
             if (tick != TickResult.Settled)
             {
-                LogWindowIncomplete(logger, nextRun);
+                LogWindowIncomplete(logger, nextRun.ToString("O", CultureInfo.InvariantCulture));
             }
         }
     }
@@ -293,8 +294,8 @@ public sealed partial class BackupSchedulerWorker(
         return TargetOwnership.Owner;
     }
 
-    [LoggerMessage(EventId = 7529, Level = LogLevel.Error, Message = "Scheduled backup window {WindowUtc:O} ended with incomplete backups")]
-    private static partial void LogWindowIncomplete(ILogger logger, DateTimeOffset windowUtc);
+    [LoggerMessage(EventId = 7529, Level = LogLevel.Error, Message = "Scheduled backup window {WindowUtc} ended with incomplete backups")]
+    private static partial void LogWindowIncomplete(ILogger logger, string windowUtc);
 
     [LoggerMessage(EventId = 7525, Level = LogLevel.Information, Message = "Scheduled backups enabled every {IntervalHours}h (keep {RetentionCount}, max {RetentionDays} days)")]
     private static partial void LogScheduleEnabled(ILogger logger, double intervalHours, int retentionCount, int retentionDays);
