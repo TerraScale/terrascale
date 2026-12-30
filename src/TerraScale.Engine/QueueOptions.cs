@@ -27,6 +27,27 @@ public sealed record QueueOptions(
     [JsonIgnore] public long DeduplicationMs => (DeduplicationSeconds ?? DefaultDeduplicationSeconds) * 1000L;
 
     [JsonIgnore] public bool LimitsDelivery => Paused || MaxInFlight is not null || RateLimit is not null;
+
+    public static bool TryParse(JsonElement value, out QueueOptions? options)
+    {
+        options = null;
+        try { options = value.ValueKind == JsonValueKind.Object ? value.Deserialize<QueueOptions>(EngineJson.Options) : null; }
+        catch (JsonException) { return false; }
+        return options is not null || value.ValueKind == JsonValueKind.Null;
+    }
+
+    internal string? Problem()
+    {
+        if (new QueueOptionsChange(Paused, DeduplicationSeconds, ContentDeduplication, MaxInFlight, RateLimit).Problem() is { } problem) { return problem; }
+        if (Topics is null) { return null; }
+        if (Topics.Count > MaxTopics) { return $"A queue can receive at most {MaxTopics} topics."; }
+        foreach (var entry in Topics)
+        {
+            if (entry is null || !QueueStore.ValidName(entry.Topic)) { return "Use a topic name of 1–96 letters, digits, underscores, colons or hyphens."; }
+            if (entry.Filter is { } filter && QueueFilter.Problem(filter) is { } filterProblem) { return filterProblem; }
+        }
+        return null;
+    }
 }
 
 public sealed record QueueOptionsChange(

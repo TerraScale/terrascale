@@ -235,7 +235,13 @@ public sealed class ImportQueuesEndpoint(DatabaseAccess dbAccess, DocumentEngine
         }
         var maxAttempts = root.TryGetProperty("maxAttempts", out var attProp) && attProp.TryGetInt32(out var att) ? att : 5;
         var visibility = root.TryGetProperty("visibilitySeconds", out var visProp) && visProp.TryGetInt32(out var vis) ? vis : 30;
-        result = new QueueImportSettings(name, maxAttempts, visibility);
+        QueueOptions? options = null;
+        if (root.TryGetProperty("options", out var optionsProp) && !QueueOptions.TryParse(optionsProp, out options))
+        {
+            error = "queue options must be an object as in an export.";
+            return false;
+        }
+        result = new QueueImportSettings(name, maxAttempts, visibility, options);
         return true;
     }
 

@@ -25,6 +25,7 @@ export async function queueFeaturesPhase(_ctx: Context, step: Step): Promise<voi
     await step("duplicates are found by id, by content and for the time that the queue sets, and a newer message can replace a waiting one", () => deduplicate(call));
     await step("priority, expiry, pause, cancelling and both limits decide what a worker gets", () => deliver(call));
     await step("a receive acknowledges the messages before it and leases up to 250 new ones in one call", () => exchange(call));
+    await step("an export takes topics, settings, priorities and expiry to another database", () => exportAndImport(cluster, call, on(cluster.gru1, "copy")));
     await step("another server takes over topics, settings, priorities and expiry", () => takeOver(cluster, call, on(cluster.gru2)));
   } finally {
     await Promise.all(nodes.map((node) => node.stop()));
@@ -161,6 +162,29 @@ async function exchange(call: Call): Promise<void> {
   const counts = await done(call("GET", "queues/pipe"), "counts");
   equal([counts["ready"], counts["inFlight"], counts["acknowledged"]], [0, 251, 249], "the counts are right");
   equal(await refused(call("POST", "queues/pipe/receive", { limit: 251 }), 400, "too many"), "validation_error", "code");
+}
+
+async function exportAndImport(cluster: Cluster, call: Call, copy: Call): Promise<void> {
+  await done(call("PATCH", "queues/large", { maxInFlight: 7, contentDeduplication: true }), "settings before the export");
+  await send(call, "large", { body: { n: "first" }, priority: 9 });
+  const { http } = cluster.gru1;
+  const exported = await http.get(`${cluster.databases}/work/export?includeQueues=true`, { token: cluster.token });
+  equal(exported.status, 200, "export");
+  const lines = exported.text.split("\n").filter((line) => /"type":"queue(Message|Dedup)?"/.test(line));
+  await done(http.post(cluster.databases, { name: "copy" }, { token: cluster.token }), "another database", 201);
+  const answer = await fetch(`${http.baseUrl}${cluster.databases}/copy/queues/import`, {
+    method: "POST",
+    headers: { authorization: `Bearer ${cluster.token}`, "content-type": "application/x-ndjson" },
+    body: lines.join("\n"),
+  });
+  ok(answer.status === 200, `import: ${answer.status} ${await answer.text()}`);
+  const [before, after] = await Promise.all([call, copy].map((from) => done(from("GET", "queues/large"), "settings")));
+  const settings = (stats: JsonObject | undefined): unknown[] => ["topics", "maxInFlight", "contentDeduplication", "deduplicationSeconds"].map((name) => stats?.[name]);
+  equal(settings(after), settings(before), "settings and topics of the copy");
+  equal(after?.["maxInFlight"], 7, "the limit of the copy");
+  equal((await numbers(copy, "large", { limit: 1 }))[0], "first", "the priority went along");
+  const published = await done(copy("POST", "topics/orders/publish", { body: { n: 10, type: "paid", total: { amount: 500 } } }), "publish in the copy");
+  equal(arr(published["queues"], "queues").map((queue) => obj(queue, "queue")["queue"]), ["all", "large"], "the topic works in the copy");
 }
 
 async function takeOver(cluster: Cluster, call: Call, next: Call): Promise<void> {

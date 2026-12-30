@@ -62,6 +62,87 @@ describe('native queue client', () => {
     expect(bodies[1]).toBe('{"messages":[{"body":{"n":3}},{"body":{"n":4}}]}');
   });
 
+  test('topics, settings, cancel and ackAndReceive use the expected requests', async () => {
+    const seen: { method: string; path: string; body: string }[] = [];
+    const answers: Record<string, unknown> = {
+      publish: { queues: [{ queue: 'mail', id: 'm1', duplicate: false }] },
+      batch: { messages: [{ queues: [] }, { queues: [{ queue: 'mail', id: 'm2', duplicate: true }] }] },
+      topics: { topics: [{ topic: 'orders', queues: [{ queue: 'mail' }] }] },
+      receive: { messages: [delivery('n1', { n: 1 })], acknowledged: 1, lost: ['m9'] },
+      send: { id: 'm3', duplicate: false, replaced: 'm2' },
+    };
+    const fetchFn: FetchLike = async (url, init) => {
+      const path = new URL(url).pathname.replace('/databases/d/', '');
+      seen.push({ method: init?.method ?? 'GET', path, body: String(init?.body ?? '') });
+      return jsonResponse(answers[path.split('/').at(-1) ?? ''] ?? { name: 'mail', paused: true });
+    };
+    const db = createClient({ url: 'http://127.0.0.1:9', apiKey: 'k', fetch: fetchFn }).db('d');
+    const topic = db.topic<{ n: number }>('orders');
+    const queue = db.queue<{ n: number }>('mail', { autoBatch: false });
+    const last = (): string => {
+      const call = seen.at(-1)!;
+      return `${call.method} ${call.path} ${call.body}`;
+    };
+
+    await topic.subscribe(queue, { filter: { n: { gte: 1 } } });
+    expect(last()).toBe('PUT topics/orders/queues/mail {"filter":{"n":{"gte":1}}}');
+    const published = await topic.publish({ n: 1 }, { priority: 9, expiresInMs: 60_000 });
+    expect(published.ok && published.data.queues[0]?.id).toBe('m1');
+    expect(last()).toBe('POST topics/orders/publish {"body":{"n":1},"priority":9,"expiresInMs":60000}');
+    const batch = await topic.publishBatch([{ body: { n: 1 } }, { body: { n: 2 }, deduplicationId: 'a' }]);
+    expect(batch.ok && batch.data[1]?.queues[0]?.duplicate).toBe(true);
+    const topics = await db.topics();
+    expect(topics.ok && topics.data.topics[0]?.queues[0]?.queue).toBe('mail');
+    await topic.unsubscribe('mail');
+    expect(last()).toBe('DELETE topics/orders/queues/mail ');
+
+    const exchange = await queue.ackAndReceive([{ id: 'm1', lease: 'l1' }], { limit: 250 });
+    expect(exchange.ok && [exchange.data.acknowledged, exchange.data.lost, exchange.data.messages.length]).toEqual([1, ['m9'], 1]);
+    expect(JSON.parse(seen.at(-1)!.body)).toEqual({ limit: 250, ack: [{ id: 'm1', lease: 'l1' }] });
+    const sent = await queue.send({ n: 1 }, { deduplicationId: 'a', onDuplicate: 'replace' });
+    expect(sent.ok && sent.data.replaced).toBe('m2');
+    await queue.cancel('m3');
+    expect(last()).toBe('DELETE queues/mail/messages/m3 ');
+    await queue.pause();
+    expect(last()).toBe('PATCH queues/mail {"paused":true}');
+    const calls = seen.length;
+    expect((await queue.send({ n: 1 }, { group: 'g', priority: 1 })).ok).toBe(false);
+    expect((await topic.publishBatch([])).ok).toBe(false);
+    expect(seen.length).toBe(calls);
+  });
+
+  test('consume reports finished messages with the next receive, and alone to an older server', async () => {
+    for (const older of [false, true]) {
+      const acked = new Set<string>();
+      const alone: string[] = [];
+      let handed = 0;
+      const stop = new AbortController();
+      const fetchFn: FetchLike = async (url, init) => {
+        const body = JSON.parse(String(init?.body ?? '{}')) as { ack?: { id: string }[]; messages?: { id: string }[]; id?: string; limit?: number };
+        if (url.endsWith('/receive')) {
+          if (!older) for (const ref of body.ack ?? []) acked.add(ref.id);
+          if (handed >= 1_000) await new Promise((resolve) => setTimeout(resolve, 5));
+          const count = Math.min(body.limit ?? 1, 1_000 - handed);
+          const messages = Array.from({ length: count }, () => delivery(`m${handed++}`, { n: 1 }));
+          return jsonResponse(older || body.ack === undefined ? { messages } : { messages, acknowledged: body.ack.length, lost: [] });
+        }
+        for (const ref of body.messages ?? [{ id: body.id! }]) {
+          acked.add(ref.id);
+          alone.push(ref.id);
+        }
+        return jsonResponse(url.endsWith('/batch') ? { acknowledged: body.messages!.length, lost: [] } : { id: body.id });
+      };
+      const queue = createClient({ url: 'http://127.0.0.1:9', apiKey: 'k', fetch: fetchFn }).db('d').queue<{ n: number }>('jobs');
+      let handled = 0;
+      const outcome = await queue.consume(async () => {
+        if (++handled === 1_000) stop.abort();
+      }, { concurrency: 20, signal: stop.signal });
+      expect(outcome.ok).toBe(true);
+      expect([handled, acked.size]).toEqual([1_000, 1_000]);
+      if (older) expect(alone.length).toBe(1_000);
+    }
+  });
+
   test('ackBatch posts id+lease refs and parses lost ids', async () => {
     let sentUrl = '';
     let sentBody = '';

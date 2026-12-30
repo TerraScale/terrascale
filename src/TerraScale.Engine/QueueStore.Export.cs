@@ -11,7 +11,7 @@ namespace TerraScale.Engine;
 
 public readonly record struct QueueExportCounts(long Queues, long Messages, long DedupKeys);
 
-public sealed record QueueImportSettings(string Name, int MaxAttempts = 5, int VisibilitySeconds = 30);
+public sealed record QueueImportSettings(string Name, int MaxAttempts = 5, int VisibilitySeconds = 30, QueueOptions? Options = null);
 
 public sealed record QueueImportMessage(
     string Queue,
@@ -53,6 +53,7 @@ internal readonly partial struct QueueStore
     private const string JobTableInfoSql = "SELECT name FROM pragma_table_info('_ts_jobs')";
     private const string BaseExportJobColumns = "j.queue,j.id,j.body,j.created,j.due,j.lane,j.attempt,j.lease IS NOT NULL,j.dead";
     private const string ExportQueuesSql = "SELECT name,attempts,visibility,enqueued,acknowledged FROM _ts_queues WHERE deleted=0 ORDER BY name";
+    private const string ExportQueueOptionsSql = "SELECT name,attempts,visibility,enqueued,acknowledged,config FROM _ts_queues WHERE deleted=0 ORDER BY name";
     private const string ExportQueuesLegacySql = "SELECT name,attempts,visibility,enqueued,acknowledged FROM _ts_queues ORDER BY name";
     private const string ExportDedupSql = "SELECT k.queue,k.token,k.id,k.expires FROM _ts_job_keys k JOIN _ts_queues q ON q.name=k.queue WHERE k.expires>?1 AND q.deleted=0";
     private const string ExportDedupLegacySql = "SELECT k.queue,k.token,k.id,k.expires FROM _ts_job_keys k WHERE k.expires>?1";
@@ -146,7 +147,8 @@ internal readonly partial struct QueueStore
         var buffer = new ArrayBufferWriter<byte>(ExportFlushThresholdBytes);
         using var writer = new Utf8JsonWriter(buffer);
 
-        Borrow(hasDeleted ? ExportQueuesSql : ExportQueuesLegacySql, out var qLease);
+        var hasOptions = hasDeleted && HasOptionsReadOnly();
+        Borrow(hasOptions ? ExportQueueOptionsSql : hasDeleted ? ExportQueuesSql : ExportQueuesLegacySql, out var qLease);
         var qHealthy = false;
         var qReset = false;
         try
@@ -172,6 +174,11 @@ internal readonly partial struct QueueStore
                 writer.WriteNumber("visibilitySeconds"u8, visibility);
                 writer.WriteNumber("enqueued"u8, enqueued);
                 writer.WriteNumber("acknowledged"u8, acknowledged);
+                if (hasOptions && OptionalText(stmt, pStmt, 5) is { Length: > 0 } options)
+                {
+                    writer.WritePropertyName("options"u8);
+                    writer.WriteRawValue(options, skipInputValidation: true);
+                }
                 writer.WriteEndObject();
                 writer.Flush();
                 buffer.Write("\n"u8);

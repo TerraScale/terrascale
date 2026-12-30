@@ -114,27 +114,30 @@ internal readonly partial struct QueueStore
             {
                 return Invalid("Use 1–100 attempts and a visibility timeout of 1–3600 seconds.");
             }
+            if (q.Options?.Problem() is { } optionsProblem) { return Invalid(optionsProblem); }
             var qUtf8 = EncodeAscii(q.Name, queueBuf);
             var prior = LoadMeta(qUtf8);
             queuesCount++;
             if (prior.Version == 0 || prior.Deleted)
             {
-                var next = new QueueMeta(prior.Version + 1, q.MaxAttempts, q.VisibilitySeconds, 0, 0, Deleted: false, Jobs: 0, Dead: 0, Leased: 0);
+                var next = new QueueMeta(prior.Version + 1, q.MaxAttempts, q.VisibilitySeconds, 0, 0, Deleted: false, Jobs: 0, Dead: 0, Leased: 0) { Options = q.Options };
                 UpsertQueueMeta(qUtf8, in next);
+                if (q.Options is not null) { SaveOptions(qUtf8, q.Options); }
                 mutated = true;
                 if (pending is not null)
                 {
-                    pending.Add(new PendingOp(OpLogKinds.Queue, "ts_queues", null, string.Empty, 0, SerializeEmptyDeltaFast(in next, qUtf8, _now)));
+                    pending.Add(new PendingOp(OpLogKinds.Queue, "ts_queues", null, string.Empty, 0, next.Options is null ? SerializeEmptyDeltaFast(in next, qUtf8, _now) : SerializeSettingsDelta(in next, q.Name)));
                 }
             }
-            else if (prior.Attempts != q.MaxAttempts || prior.Visibility != q.VisibilitySeconds)
+            else if (prior.Attempts != q.MaxAttempts || prior.Visibility != q.VisibilitySeconds || q.Options is not null)
             {
-                var next = prior with { Version = prior.Version + 1, Attempts = q.MaxAttempts, Visibility = q.VisibilitySeconds };
+                var next = prior with { Version = prior.Version + 1, Attempts = q.MaxAttempts, Visibility = q.VisibilitySeconds, Options = q.Options ?? prior.Options };
                 UpsertQueueMeta(qUtf8, in next);
+                if (q.Options is not null) { SaveOptions(qUtf8, q.Options); }
                 mutated = true;
                 if (pending is not null)
                 {
-                    pending.Add(new PendingOp(OpLogKinds.Queue, "ts_queues", null, string.Empty, 0, SerializeEmptyDeltaFast(in next, qUtf8, _now)));
+                    pending.Add(new PendingOp(OpLogKinds.Queue, "ts_queues", null, string.Empty, 0, next.Options is null ? SerializeEmptyDeltaFast(in next, qUtf8, _now) : SerializeSettingsDelta(in next, q.Name)));
                 }
             }
         }
