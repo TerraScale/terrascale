@@ -270,6 +270,7 @@ public sealed partial class FunctionScheduleWorker(
     PeerDiscovery discovery,
     ServerConfig server,
     IServiceProvider services,
+    IHostApplicationLifetime lifetime,
     TimeProvider time,
     ILogger<FunctionScheduleWorker> logger) : BackgroundService
 {
@@ -303,6 +304,8 @@ public sealed partial class FunctionScheduleWorker(
         }
 
         lastTickMinute = MinuteEpoch(time.GetUtcNow());
+        using var stop = CancellationTokenSource.CreateLinkedTokenSource(stoppingToken, lifetime.ApplicationStopping);
+        stoppingToken = stop.Token;
         using var timer = new PeriodicTimer(TickInterval, time);
         try
         {

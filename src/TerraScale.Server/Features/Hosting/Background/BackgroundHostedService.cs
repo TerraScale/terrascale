@@ -18,6 +18,7 @@ internal sealed partial class BackgroundHostedService : BackgroundService
     private readonly BackgroundScheduler _scheduler;
     private readonly TimeProvider _time;
     private readonly TimeSpan _stopGrace;
+    private readonly IHostApplicationLifetime _lifetime;
     private readonly CancellationTokenSource _work = new();
     private readonly BackgroundCronRunner _cronRunner;
     private readonly BackgroundQueueRunner _queueRunner;
@@ -46,6 +47,7 @@ internal sealed partial class BackgroundHostedService : BackgroundService
         HostingDatabase database,
         TimeProvider time,
         BackgroundOptions options,
+        IHostApplicationLifetime lifetime,
         ILogger<BackgroundHostedService> logger,
         BackgroundWebLoad? webLoad = null,
         Func<AppKey, AppQueueBinding, CancellationToken, ValueTask<string?>>? resolveEngineKey = null,
@@ -57,6 +59,7 @@ internal sealed partial class BackgroundHostedService : BackgroundService
         _engine = engine;
         _time = time;
         _stopGrace = options.StopGrace;
+        _lifetime = lifetime;
         _database = database;
         _logger = logger;
         _resolveEngineKey = resolveEngineKey ?? DefaultResolveEngineKey;
@@ -81,6 +84,8 @@ internal sealed partial class BackgroundHostedService : BackgroundService
 
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
     {
+        using var stop = CancellationTokenSource.CreateLinkedTokenSource(stoppingToken, _lifetime.ApplicationStopping);
+        stoppingToken = stop.Token;
         _stoppingToken = stoppingToken;
         _scheduler.Bind(stoppingToken, _work.Token);
 

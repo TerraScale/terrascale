@@ -32,6 +32,7 @@ public sealed partial class FunctionQueueWorker(
     HistoryPeerClient peers,
     ServerConfig server,
     IServiceProvider services,
+    IHostApplicationLifetime lifetime,
     TimeProvider time,
     ILogger<FunctionQueueWorker> logger) : BackgroundService
 {
@@ -88,6 +89,8 @@ public sealed partial class FunctionQueueWorker(
             return;
         }
 
+        using var stop = CancellationTokenSource.CreateLinkedTokenSource(stoppingToken, lifetime.ApplicationStopping);
+        stoppingToken = stop.Token;
         using var timer = new PeriodicTimer(TickInterval, time);
         try
         {
