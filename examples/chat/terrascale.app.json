@@ -1,0 +1,55 @@
+{
+  "abi": 2,
+  "name": "chat",
+  "component": "dist/app.wasm",
+  "instances": "long-lived",
+  "routes": [
+    {
+      "host": "demo.terrascale.tech",
+      "path": "/chat",
+      "tenant": "none"
+    }
+  ],
+  "databases": {
+    "main": {
+      "name": "chat",
+      "access": "write"
+    }
+  },
+  "buckets": {
+    "media": {
+      "name": "chat",
+      "access": "write"
+    }
+  },
+  "uploads": [
+    {
+      "path": "/upload",
+      "bucket": "media",
+      "prefix": "sent/",
+      "maxBytes": 2097152,
+      "access": "authorize"
+    }
+  ],
+  "crons": [
+    {
+      "name": "tidy",
+      "schedule": "*/10 * * * *",
+      "timezone": "UTC",
+      "export": "on_cron"
+    }
+  ],
+  "sockets": {
+    "origins": []
+  },
+  "observability": {
+    "errors": true,
+    "analytics": true,
+    "browser": false
+  },
+  "limits": {
+    "memoryMb": 64,
+    "timeoutMs": 30000,
+    "concurrency": 32
+  }
+}

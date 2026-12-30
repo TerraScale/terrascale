@@ -1,0 +1,5 @@
+Package {
+ name: "chat"
+ deps: [Dep { name: "terrascale", source: .Workspace, allow_ffi: true }]
+ ffi: Ffi { symbols: ["handle","on_*","before_upload"] }
+}

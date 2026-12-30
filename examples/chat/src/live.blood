@@ -1,0 +1,139 @@
+namespace chat
+@derive(std.Json)
+struct Seat {id:str,name:str="",voice:bool=false,window:u64=0,sent:u64=0}
+@derive(std.Json)
+struct Note {
+ t:str
+ cid:str=""
+ id:str=""
+ name:str=""
+ text:str=""
+ kind:str=""
+ file:str=""
+ w:u64=0
+ h:u64=0
+ ms:u64=0
+ peaks:str=""
+ on:bool=false
+}
+@derive(std.Json)
+struct Said {t:str="say",cid:str,line:Line,db:f64}
+@derive(std.Json)
+struct Here {t:str="here",id:str,name:str,voice:bool,ask:bool=false}
+@derive(std.Json)
+struct Sign {t:str,id:str="",cid:str="",why:str=""}
+fn room() -> str {"lounge"}
+fn calls() -> str {"voice"}
+pub fn on_ws_connect(req:terrascale.Request) -> terrascale.Response needs {terrascale.Host} fails {terrascale.Error} {
+ let cookie=req.cookie("chat")
+ if !req.matches("GET","/live") || cookie.is_empty() {return terrascale.text(403,"Open the chat first")}
+ terrascale.directive(terrascale.Socket{room:[room()],state:terrascale.value(Seat{id:face(cookie)?})?})?
+}
+fn here(seat:Seat,ask:bool) -> str {
+ std.json.encode(Here{id:seat.id.clone(),name:seat.name.clone(),voice:seat.voice,ask})
+}
+fn blank(text:str) -> bool {
+ for i in 0..text.len() {if text.byte(i)>32 {return false}}
+ true
+}
+fn hidden(row:terrascale.Document<Message>,mut out:terrascale.SocketOutput) needs {terrascale.Host} fails {terrascale.Error} {
+ if !row.data.file.is_empty() {let gone=media().delete("sent/${row.data.file}")?}
+ let removed=messages().delete(row.id)?
+ out.broadcast(room(),std.json.encode(Sign{t:"gone",id:row.id.clone()}),false)
+}
+fn report(id:str,who:str,mut out:terrascale.SocketOutput) needs {terrascale.Host} fails {terrascale.Error} {
+ for attempt in 0..6 {
+  let .Some(row)=messages().find(id)? else {return}
+  let known=false
+  for flag in row.data.flags {if flag==who {known=true}}
+  let done=if known {true} else {
+   row.data.flags.push(who.clone())
+   if row.data.flags.len()>=3 {
+    hidden(row,mut out)?
+    true
+   } else {
+    try {
+     let saved=messages().update(row.id,row.data,.Some(row.updated_at.clone()))?
+     true
+    } catch {
+     terrascale.Error{code,message,retryable} => {
+      if code!="conflict" && code!="precondition_failed" {fail terrascale.Error{code:move code,message:move message,retryable}}
+      false
+     }
+    }
+   }
+  }
+  if done {
+   out.send(std.json.encode(Sign{t:"flagged",id:id.clone()}))
+   return
+  }
+ }
+}
+fn say(note:Note,seat:Seat,mut out:terrascale.SocketOutput) needs {terrascale.Host} fails {terrascale.Error} {
+ let kind=if note.file.is_empty() {"text"} else if note.kind=="voice" {"voice"} else {"image"}
+ if note.text.len()>4000 || note.peaks.len()>64 || note.file.len()>200 || note.file.contains("..") || (kind=="text" && blank(note.text)) {
+  out.send(std.json.encode(Sign{t:"no",cid:note.cid.clone(),why:"That message is too long or empty."}))
+  return
+ }
+ if kind!="text" && media().head("sent/${note.file}")? is .None {
+  out.send(std.json.encode(Sign{t:"no",cid:note.cid.clone(),why:"The file did not arrive. Send it again."}))
+  return
+ }
+ let m=Message{from:seat.id.clone(),name:seat.name.clone(),text:note.text.clone(),kind:move kind,file:note.file.clone(),w:note.w,h:note.h,ms:note.ms,peaks:note.peaks.clone(),at:terrascale.now()}
+ let asked=micros()
+ let saved=messages().insert(m,.None)?
+ let database=(micros()-asked).to_f64()/1000.0
+ out.broadcast(room(),std.json.encode(Said{cid:note.cid.clone(),line:line(saved),db:database}),false)
+}
+pub fn on_ws_message(e:terrascale.SocketEvent) -> terrascale.SocketOutput needs {terrascale.Host} fails {terrascale.Error} {
+ let out=terrascale.SocketOutput{}
+ let seat=terrascale.decode<Seat>(e.state.encode())?
+ if e.binary {
+  if !seat.voice || e.bytes.len()>2048 || e.bytes.len()<8 {return move out}
+  let packet=std.bytes.of_str(seat.id)
+  for byte in e.bytes {packet.push(byte)}
+  out.broadcast_bytes(calls(),packet.view_of(),true)
+  return move out
+ }
+ if e.bytes.len()>12000 {return move out}
+ let note=try {terrascale.decode<Note>(std.text.from_utf8_slice(e.bytes.view_of()) ?? "")?} catch {terrascale.Error{..}=>return move out}
+ if note.t=="typing" {
+  out.broadcast(room(),std.json.encode(Sign{t:"typing",id:seat.id.clone()}),true)
+  return move out
+ }
+ if note.t=="here" {
+  out.broadcast(room(),here(seat,false),true)
+  return move out
+ }
+ let slot=terrascale.now()/10000
+ if seat.window!=slot {seat.window=slot;seat.sent=0}
+ seat.sent=seat.sent+1
+ if seat.sent>24 {
+  out.send(std.json.encode(Sign{t:"no",cid:note.cid.clone(),why:"Slow down a little. Try again in a few seconds."}))
+  return move out
+ }
+ if note.t=="hello" || note.t=="name" {
+  if note.name.len()<=60 && !blank(note.name) {seat.name=note.name.clone()}
+  if seat.name.is_empty() {seat.name="Guest"}
+  out.broadcast(room(),here(seat,note.t=="hello"),false)
+ } else if note.t=="voice" {
+  seat.voice=note.on
+  if note.on {out.join(calls())} else {out.leave(calls())}
+  out.broadcast(room(),here(seat,false),false)
+ } else if note.t=="say" {
+  if seat.name.is_empty() {seat.name="Guest"}
+  say(note,seat,mut out)?
+ } else if note.t=="delete" {
+  if messages().find(note.id)? is .Some(row) {if row.data.from==seat.id {hidden(row,mut out)?}}
+ } else if note.t=="flag" {
+  report(note.id,seat.id,mut out)?
+ }
+ out.remember(seat)?
+ move out
+}
+pub fn on_ws_close(e:terrascale.SocketEvent) -> terrascale.SocketOutput needs {terrascale.Host} fails {terrascale.Error} {
+ let out=terrascale.SocketOutput{}
+ let seat=terrascale.decode<Seat>(e.state.encode())?
+ out.broadcast(room(),std.json.encode(Sign{t:"left",id:seat.id.clone()}),true)
+ move out
+}

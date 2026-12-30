@@ -1,0 +1,157 @@
+namespace chat
+@derive(std.Json)
+pub struct Message {
+ pub from:str
+ pub name:str
+ pub text:str=""
+ pub kind:str="text"
+ pub file:str=""
+ pub w:u64=0
+ pub h:u64=0
+ pub ms:u64=0
+ pub peaks:str=""
+ pub at:u64
+ pub flags:Vec<str> = []
+}
+@derive(std.Json)
+struct Count {n:u64,at:u64}
+@derive(std.Json)
+struct Line {id:str,from:str,name:str,text:str,kind:str,file:str,w:u64,h:u64,ms:u64,peaks:str,at:u64}
+@derive(std.Json)
+struct History {items:Vec<Line>,now:u64,me:str,more:bool}
+@derive(std.Json)
+struct Uploaded {file:str}
+fn messages() -> terrascale.Collection<Message> {terrascale.collection<Message>("messages")}
+fn counts() -> terrascale.Collection<Count> {terrascale.collection<Count>("counts")}
+fn media() -> terrascale.Files {terrascale.Files{bucket:"media"}}
+fn lifetime() -> u64 {86400000}
+fn micros() -> u64 needs {terrascale.Host} {
+ let time=[0u64]
+ let failed=terrascale.Host.clock(1,1000,mut time[0..1])
+ if failed!=0 {return 0}
+ time[0]/1000
+}
+fn millis(us:u64) -> str {
+ let rest=us%1000
+ let zeros=if rest<10 {"00"} else if rest<100 {"0"} else {""}
+ "${us/1000}.$zeros$rest"
+}
+fn face(cookie:str) -> str needs {terrascale.Host} fails {terrascale.Error} {
+ let hashed=terrascale.hash("chat-$cookie")?
+ hashed[0..12].clone()
+}
+fn line(row:terrascale.Document<Message>) -> Line {
+ let m=row.data.clone()
+ Line{id:row.id.clone(),from:m.from.clone(),name:m.name.clone(),text:m.text.clone(),kind:m.kind.clone(),file:m.file.clone(),w:m.w,h:m.h,ms:m.ms,peaks:m.peaks.clone(),at:m.at}
+}
+fn reserve(key:str,max:u64) -> bool needs {terrascale.Host} fails {terrascale.Error} {
+ let time=terrascale.now()
+ for attempt in 0..6 {
+  let saved=try {
+   if counts().find(key)? is .Some(row) {
+    if row.data.n>=max {return false}
+    let updated=counts().update(key,Count{n:row.data.n+1,at:time},.Some(row.updated_at.clone()))?
+   } else {
+    let created=counts().insert(Count{n:1,at:time},.Some(key.clone()))?
+   }
+   true
+  } catch {
+   terrascale.Error{code,message,retryable} => {
+    if code!="conflict" && code!="precondition_failed" {fail terrascale.Error{code:move code,message:move message,retryable}}
+    false
+   }
+  }
+  if saved {return true}
+ }
+ false
+}
+pub fn before_upload(req:terrascale.Request) -> terrascale.Response needs {terrascale.Host} fails {terrascale.Error} {
+ let cookie=req.cookie("chat")
+ if cookie.is_empty() {return terrascale.text(403,"Open the chat first")}
+ let minute=terrascale.now()/60000
+ let who=face(cookie)?
+ if !reserve("up-$who-$minute",12)? || !reserve("up-all-$minute",240)? {return terrascale.text(429,"Too many files. Try again in a minute.")}
+ terrascale.text(200,"OK")
+}
+fn sort_of(head:[u8]) -> str {
+ if head.len()<12 {return ""}
+ if head[0]==255 && head[1]==216 && head[2]==255 {return "image/jpeg"}
+ if head[0]==82 && head[1]==73 && head[2]==70 && head[3]==70 && head[8]==87 && head[9]==69 && head[10]==66 && head[11]==80 {return "image/webp"}
+ if head[0]==84 && head[1]==83 && head[2]==86 && head[3]==49 {return "application/octet-stream"}
+ ""
+}
+fn upload(req:terrascale.Request) -> terrascale.Response needs {terrascale.Host} fails {terrascale.Error} {
+ if req.uploads.len()!=1 {return terrascale.text(400,"Send one file")}
+ let key=req.uploads[0].key_.clone()
+ let head=media().get_range(key,0,12)?
+ if sort_of(head.bytes.view_of()).is_empty() || !key.starts_with("sent/") {
+  let removed=media().delete(key)?
+  return terrascale.text(415,"Send a picture or a voice message")
+ }
+ terrascale.json(Uploaded{file:key[5..key.len()].clone()})
+}
+fn show(req:terrascale.Request) -> terrascale.Response needs {terrascale.Host} fails {terrascale.Error} {
+ let name=terrascale.parameter(req.query,"f")?
+ if name.is_empty() || name.contains("..") {return terrascale.text(404,"Not found")}
+ let data=try {media().get("sent/$name")?} catch {terrascale.Error{..}=>return terrascale.text(404,"Not found")}
+ let mime=sort_of(data.bytes.view_of())
+ if mime.is_empty() {return terrascale.text(404,"Not found")}
+ let answer=terrascale.response(200,mime,"")
+ answer.meta.headers[1][1]="private, max-age=3600"
+ answer.meta.headers.push(["x-content-type-options","nosniff"])
+ answer.body=data.bytes.slice(0,data.bytes.len())
+ move answer
+}
+fn history(req:terrascale.Request) -> terrascale.Response needs {terrascale.Host} fails {terrascale.Error} {
+ let began=micros()
+ let cookie=req.cookie("chat")
+ let me=if cookie.is_empty() {""} else {face(cookie)?}
+ let before=std.num.parse_u64(terrascale.parameter(req.query,"before")?) ?? 0
+ let query=messages().query().sort("at",true).limit(50)
+ if before>0 {query=query.filter(terrascale.lt("at",before)?)?}
+ let asked=micros()
+ let found=query.run()?
+ let database=micros()-asked
+ let items=Vec.new<Line>()
+ let oldest=terrascale.now()-lifetime()
+ for row in found.items {if row.data.at>oldest {items.push(line(row))}}
+ let more=items.len()==50
+ let answer=terrascale.json(History{items:move items,now:terrascale.now(),me:move me,more})
+ answer.meta.headers.push(["server-timing","db;dur=${millis(database)}, app;dur=${millis(micros()-began-database)}"])
+ move answer
+}
+fn route(req:terrascale.Request) -> terrascale.Response needs {terrascale.Host} fails {terrascale.Error} {
+ if req.matches("GET","/") {
+  let answer=terrascale.html(page())
+  answer.meta.headers.push(["permissions-policy","microphone=(self), camera=(), geolocation=(), payment=(), usb=()"])
+  if req.cookie("chat").is_empty() {
+   let random=terrascale.crypto_random(terrascale.CryptoRandomRequest{bytes:18})?
+   answer.set_cookie(terrascale.Cookie{name:"chat",value:terrascale.hex(random.bytes.view_of())})
+  }
+  return move answer
+ }
+ if req.matches("GET","/history") {return history(req)?}
+ if req.matches("GET","/media") {return show(req)?}
+ if req.matches("POST","/upload") {return upload(req)?}
+ terrascale.text(404,"Not found")
+}
+pub fn handle(req:terrascale.Request) -> terrascale.Response needs {terrascale.Host} fails {terrascale.Error} {
+ try {route(req)?} catch {terrascale.Error{code,..}=>terrascale.text(503,"Service unavailable ($code)")}
+}
+pub fn on_cron(event:terrascale.CronEvent) -> terrascale.Done needs {terrascale.Host} fails {terrascale.Error} {
+ let limit=terrascale.now()-lifetime()
+ for round in 0..20 {
+  let old=messages().query().filter(terrascale.lt("at",limit)?)?.limit(40).run()?
+  if old.items.is_empty() {break}
+  for row in old.items {
+   if !row.data.file.is_empty() {let gone=media().delete("sent/${row.data.file}")?}
+   let removed=messages().delete(row.id)?
+  }
+ }
+ let stale=counts().bulk_delete(terrascale.lt("at",terrascale.now()-600000)?)?
+ let files=media().list("sent/")?
+ for file in files.items {
+  if terrascale.stamp(file.updated_at)<limit {let gone=media().delete(file.key_)?}
+ }
+ terrascale.Done{}
+}
