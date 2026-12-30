@@ -39,6 +39,7 @@ public sealed partial class DefaultIndexWorker(
     private readonly HashSet<string> _deferralLogged = new(StringComparer.Ordinal);
     private readonly HashSet<string> _unrepairableLogged = new(StringComparer.Ordinal);
     private readonly Dictionary<string, Dictionary<DeclaredIndexKey, HashSet<string>>> _blocked = new(StringComparer.Ordinal);
+    private readonly IdleTurns _idle = new(timeProvider);
     private double _holdMsPerMillionRows;
     private IDisposable[] _subscriptions = [];
 
@@ -102,6 +103,7 @@ public sealed partial class DefaultIndexWorker(
             {
                 while (_databasesToIndex.Reader.TryRead(out var databaseKey))
                 {
+                    await _idle.WaitAsync(stoppingToken);
                     var pause = await TurnAsync(databaseKey, stoppingToken);
                     await Task.Delay(pause, timeProvider, stoppingToken);
                 }

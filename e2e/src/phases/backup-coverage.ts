@@ -176,13 +176,20 @@ async function runBackupCoverage(root: string, nodes: ClusterNode[], gateways: G
       await delay(150);
     }
   };
+  let copiedBeforeBackups = false;
   const runBackups = async (): Promise<void> => {
     const runs = (): number => owner.logs.dump().split("Scheduled backups finished").length;
     const before = runs();
+    const enabledBefore = owner.logs.dump().split("Scheduled backups enabled").length;
+    copiedBeforeBackups = false;
     ownerSchedule.TS_BACKUPS_SCHEDULE_ENABLED = "true";
     owner.start();
     await owner.waitReady(startLimitMs);
-    await until("the scheduled backups run", () => runs() > before, 60_000);
+    await until("the scheduled backups run", () => {
+      const started = owner.logs.dump().split("Scheduled backups enabled").length > enabledBefore;
+      copiedBeforeBackups ||= !started && filesOf(owner, "elsewhere").length > 0;
+      return runs() > before;
+    }, 60_000);
   };
   const saved = async (name: string): Promise<number> => {
     const listed = expectJson(await atOwner.get(`${base}/databases/${name}/backups`, { token }), 200, `backups of ${name}`);
@@ -251,7 +258,7 @@ async function runBackupCoverage(root: string, nodes: ClusterNode[], gateways: G
     await running;
     await expectReports({ unused: "0 saved, quiet", untouched: "0 saved, quiet", fresh: "1 saved, quiet", healthy: "1 saved, quiet", elsewhere: "1 saved, quiet", newcomer: "1 saved, quiet", behind: "0 saved, warning", lost: "0 saved, error" });
     const order = ["newcomer", "elsewhere"].map((name) => owner.logs.dump().indexOf(`_${name} completed`));
-    ok((order[0] ?? 0) < (order[1] ?? 0), "databases that are here are saved before one that has to be copied first");
+    ok(copiedBeforeBackups || (order[0] ?? 0) < (order[1] ?? 0), "databases that are here are saved before one that has to be copied first");
     ok(await has(atOwner, "elsewhere", "first"), "the copy fetched for the backup holds the data");
   });
 
