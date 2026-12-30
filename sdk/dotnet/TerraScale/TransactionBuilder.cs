@@ -133,6 +133,10 @@ public sealed class TransactionBuilder
 
     private JsonElement ToElement<TDocument>(TDocument data)
     {
+        if (data is IReadOnlyDictionary<string, object?> fields)
+        {
+            return SdkDynamicWriter.ToElement(fields);
+        }
         var (typeInfo, codec) = TerraScaleCodecRegistry.ResolveWithCodec<TDocument>(_database.Transport.UserJsonOptions);
         return ToElement(data, typeInfo, codec);
     }

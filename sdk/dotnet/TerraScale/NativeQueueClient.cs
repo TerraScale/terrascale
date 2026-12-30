@@ -135,7 +135,9 @@ public sealed partial class NativeQueueClient
     }
 
     public Task<SendQueueMessageOutcome> SendAsync<T>(T body, QueueSendOptions? options = null, CancellationToken cancellationToken = default) =>
-        SendAsync(body, TerraScaleCodecRegistry.ResolveWithCodec<T>(Transport.UserJsonOptions).TypeInfo, options, cancellationToken);
+        body is IReadOnlyDictionary<string, object?> fields
+            ? SendAsync(SdkDynamicWriter.ToElement(fields), options, cancellationToken)
+            : SendAsync(body, TerraScaleCodecRegistry.ResolveWithCodec<T>(Transport.UserJsonOptions).TypeInfo, options, cancellationToken);
 
     public Task<SendQueueMessageOutcome> SendAsync<T>(T body, JsonTypeInfo<T> typeInfo, QueueSendOptions? options = null, CancellationToken cancellationToken = default)
     {
@@ -275,7 +277,9 @@ public sealed partial class NativeQueueClient
     }
 
     public Task<SendQueueBatchOutcome> SendBatchAsync<T>(IReadOnlyList<T> bodies, QueueSendOptions? options = null, CancellationToken cancellationToken = default) =>
-        SendBatchAsync(bodies, TerraScaleCodecRegistry.ResolveWithCodec<T>(Transport.UserJsonOptions).TypeInfo, options, cancellationToken);
+        bodies is IReadOnlyList<IReadOnlyDictionary<string, object?>> fields
+            ? SendBatchAsync([.. fields.Select(SdkDynamicWriter.ToElement)], SdkWireJsonContext.Default.JsonElement, options, cancellationToken)
+            : SendBatchAsync(bodies, TerraScaleCodecRegistry.ResolveWithCodec<T>(Transport.UserJsonOptions).TypeInfo, options, cancellationToken);
 
     public Task<SendQueueBatchOutcome> SendBatchAsync<T>(IReadOnlyList<T> bodies, JsonTypeInfo<T> typeInfo, QueueSendOptions? options = null, CancellationToken cancellationToken = default)
     {
