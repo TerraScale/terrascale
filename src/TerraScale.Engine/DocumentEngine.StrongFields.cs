@@ -19,6 +19,11 @@ public sealed partial class DocumentEngine
                 OR EXISTS (SELECT 1 FROM _ts_dead_letters l WHERE l.op_id = wanted.value)));
         """;
 
+    private const string RereadPeerSql = """
+        DELETE FROM _ts_meta WHERE substr(key, 1, 13) = 'queues_taken:' AND substr(key, -length(@peer) - 1) = ':' || @peer;
+        UPDATE _ts_peer_cursors SET last_seq = 0 WHERE peer_node = @peer;
+        """;
+
     private const string OpenOperationsSql = """
         WITH waiting AS (
             SELECT op_id, source_seq, origin_node, hlc, kind, collection, doc_id, payload, created_at, epoch_hlc, epoch_origin FROM _ts_deferred_ops
@@ -100,7 +105,7 @@ public sealed partial class DocumentEngine
         using (scope)
         {
             return MapReplicationWriteFailure(await SqliteAdapter.ExecuteAsync(
-                scope.Connection, transaction: null, "UPDATE _ts_peer_cursors SET last_seq = 0 WHERE peer_node = @peer;", [("@peer", peerNode)], cancellationToken).ConfigureAwait(false));
+                scope.Connection, transaction: null, RereadPeerSql, [("@peer", peerNode)], cancellationToken).ConfigureAwait(false));
         }
     }
 

@@ -106,7 +106,6 @@ export async function startStrongCluster(regions: readonly string[], linkDelay?:
     const mailDir = path.join(root, "mail");
     fs.mkdirSync(mailDir, { recursive: true });
     const shared = {
-      TS_STRONG_DATABASES: "true",
       TS_STRIPE_WEBHOOK_SECRET: serverLimits.stripeWebhookSecret,
       TS_STRIPE_PRICE_PRO: serverLimits.stripeProPriceId,
       TS_MASTER_KEY_FILE: secret("master"),

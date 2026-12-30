@@ -30,6 +30,12 @@ public sealed partial class StrongAuthority
                     Kick(state);
                 }
 
+                if (_time.GetElapsedTime(Volatile.Read(ref _announcedAt)) >= AnnounceEvery && Interlocked.Exchange(ref _announcing, 1) == 0)
+                {
+                    Volatile.Write(ref _announcedAt, _time.GetTimestamp());
+                    _ = Task.Run(() => AnnounceLogsAsync(_stop.Token), CancellationToken.None);
+                }
+
                 await Task.Delay(TickInterval, _time, cancellationToken).ConfigureAwait(false);
             }
             catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)

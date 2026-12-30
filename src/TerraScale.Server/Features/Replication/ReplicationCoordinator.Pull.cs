@@ -186,6 +186,13 @@ public sealed partial class ReplicationCoordinator
             long effectiveCursor;
             await using (await _pullGates.AcquireAsync($"{peer.Node}\n{databaseKey}", cancellationToken))
             {
+                if (await _engine.KeepsOwnerOrderAsync(databaseKey, cancellationToken)
+                    && !(await _engine.GetPeerCursorAsync(databaseKey, peer.Node, cancellationToken) is long unmoved && unmoved >= since))
+                {
+                    NoteRemoteRow(peer.Node, ToRow(remote));
+                    continue;
+                }
+
                 highWaterHint = remote.LastSeq > 0 ? remote.LastSeq : page.HighWaterSeq;
                 step = await ApplyPulledAsync(peer, databaseKey, since, page, cancellationToken);
                 var currentCursorOutcome = await _engine.GetPeerCursorAsync(databaseKey, peer.Node, cancellationToken);

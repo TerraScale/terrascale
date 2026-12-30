@@ -4,7 +4,7 @@ import type { Context } from "../context.ts";
 import type { HttpClient, HttpResponse } from "../http.ts";
 import type { Step } from "../runner.ts";
 import { containerAllowlistFile, containerLedgerFile, startLimitMs } from "../server.ts";
-import { startStrongCluster, waitFor } from "../strong-cluster.ts";
+import { startStrongCluster, type StrongCluster, waitFor } from "../strong-cluster.ts";
 
 type Values = Record<string, unknown>;
 const seconds = Number(process.env["TS_E2E_MODEL_SECONDS"] ?? 25);
@@ -44,6 +44,7 @@ async function compareWithModel(mode: "strong" | "regional", regions: readonly s
         uncertain = true;
         throw error;
       });
+      if (method === "GET" && res.status === 500 && res.text.includes("storage_error")) throw new Error(res.text);
       if (res.status === 503) {
         uncertain ||= !res.text.includes("strong_owner_unavailable");
         throw new Error(res.text);
@@ -147,13 +148,13 @@ async function compareWithModel(mode: "strong" | "regional", regions: readonly s
       for (const [target, asked] of [...elsewhere]) {
         const res = await sendFrom(away, "GET", `/collections/c/documents/${target}`);
         if (!elsewhere.has(target)) continue;
-        equal(res.status, 200, `${mode}: ${target}, confirmed in the other region, after ${moves} moves and ${kills} kills`);
+        equal(res.status, 200, `${mode}: ${target}, confirmed in the other region, after ${moves} moves and ${kills} kills: ${res.text.slice(0, 300)}`);
         const seen = Number(String(obj(obj(res.body, "document")["data"], "data")["k"]).slice(1));
         ok(seen >= Number(asked.slice(1)), `${mode}: ${target} in the other region went back to n${seen} from ${asked}`);
       }
       for (const [target, values] of model) {
         const res = await send("GET", `/collections/c/documents/${target}`);
-        const got = res.status === 200 ? shown(obj(obj(res.body, "document")["data"], "data")) : String(res.status);
+        const got = res.status === 200 ? shown(obj(obj(res.body, "document")["data"], "data")) : `${res.status} ${res.text.slice(0, 300)}`;
         equal(got, shown(values), `${mode}: ${target} after ${count} operations and ${moves} moves`);
       }
     }
@@ -161,12 +162,95 @@ async function compareWithModel(mode: "strong" | "regional", regions: readonly s
     await neighbour;
     ok(kills > 0, `${mode}: no server was killed`);
     return `${mode}: ${count} operations, ${moves} moves, ${kills} kills, ${model.size} documents equal to what was confirmed, ${elsewhere.size} kept in the other region`;
+  } catch (error) {
+    const lines = cluster.nodes.flatMap((node) => node.logs.dump().split("\n").filter((line) => line.includes('"LogLevel":"Error"')).slice(-5).map((line) => `${node.spec.name} ${line.slice(0, 600)}`));
+    throw new Error(`${error instanceof Error ? error.message : String(error)}\n${lines.join("\n")}`);
+  } finally {
+    await cluster.stop();
+  }
+}
+
+type ServerNode = StrongCluster["nodes"][number];
+
+async function rebuildWhileAnotherIsAway(mode: "strong" | "regional"): Promise<string> {
+  const cluster = await startStrongCluster(["gru", "gru", "gru"]);
+  const { key: token } = cluster.tenant;
+  const [rebuilt, second, third] = cluster.nodes as [ServerNode, ServerNode, ServerNode];
+  const base = "/databases/kept/collections";
+  const written = new Map<string, number>();
+  const restart = async (node: ServerNode): Promise<void> => {
+    node.start();
+    await node.waitReady(startLimitMs);
+  };
+  const ask = (what: string, method: string, path: string, json?: unknown): Promise<HttpResponse> => waitFor(what, 90_000, async () => {
+    const client = pick(cluster.clients.filter((_, i) => cluster.nodes[i]!.pid !== undefined));
+    const res = await client.send(method, path, { token, ...(json === undefined ? {} : { json }), timeoutMs: 8_000 });
+    if (res.status >= 300) throw new Error(`${res.status} ${res.text}`);
+    return res;
+  }, 25);
+  const write = async (name: string, amount: number): Promise<void> => {
+    for (let n = 0; n < amount; n++) {
+      await ask(`write ${name}-${n}`, "PUT", `${base}/c/documents/${name}-${n}`, { n });
+      written.set(`${name}-${n}`, n);
+    }
+  };
+  const own = (node: ServerNode): Promise<void> => waitFor(`${node.spec.name} owns the database`, 60_000, async () => {
+    if (await cluster.ownerOf("kept") === node.spec.name) return;
+    const status = await cluster.move("kept", node.spec.name);
+    if (status !== 200) throw new Error(`move answered ${status}`);
+  }, 200);
+  try {
+    await ask("create the database", "POST", "/databases", { name: "kept", regions: ["gru"], consistency: mode });
+    await ask("create the collection", "POST", base, { name: "c", mode: "Schema", fields: [{ name: "n", type: "Whole" }] });
+    await write("first", 5);
+    await own(second);
+    await rebuilt.kill();
+    await restart(rebuilt);
+    await own(rebuilt);
+    await write("early", 10);
+    await waitFor(`${third.spec.name} holds the early writes`, 30_000, async () => {
+      const res = await cluster.clients[2]!.get(`${base}/c/documents/early-9`, { token });
+      if (res.status !== 200) throw new Error(String(res.status));
+    });
+    await own(second);
+    await third.kill();
+    await write("missed", 30);
+    await rebuilt.kill();
+    fs.rmSync(rebuilt.spec.dataDir, { recursive: true, force: true });
+    fs.mkdirSync(rebuilt.spec.dataDir, { recursive: true });
+    containerAllowlistFile(rebuilt.spec.dataDir);
+    containerLedgerFile(rebuilt.spec.dataDir);
+    await restart(rebuilt);
+    await own(rebuilt);
+    await own(second);
+    await rebuilt.kill();
+    await restart(rebuilt);
+    await own(rebuilt);
+    await write("late", 5);
+    await second.kill();
+    await restart(third);
+    await write("last", 1);
+    await own(third);
+    const lost: string[] = [];
+    for (const [name] of written) {
+      const status = await waitFor(`read ${name}`, 30_000, async () => {
+        const res = await cluster.clients[2]!.get(`${base}/c/documents/${name}`, { token });
+        if (res.status === 503) throw new Error(res.text);
+        return res.status;
+      });
+      if (status !== 200) lost.push(name);
+    }
+    equal(lost.join(","), "", `${mode}: confirmed writes missing on ${third.spec.name}`);
+    return `${mode}: ${written.size} confirmed writes kept on the server that was away`;
   } finally {
     await cluster.stop();
   }
 }
 
 export async function consistencyModelPhase(_ctx: Context, step: Step): Promise<void> {
+  await step("consistency: a server that was away gets every confirmed write from a rebuilt server", async () => {
+    for (const result of await Promise.all([rebuildWhileAnotherIsAway("strong"), rebuildWhileAnotherIsAway("regional")])) console.log(`      ${result}`);
+  });
   await step("consistency: with lost pushes, schema changes and owner moves every document equals what was confirmed", async () => {
     const results = await Promise.all([compareWithModel("strong", ["gru", "gru", "sjc"]), compareWithModel("regional", ["gru", "gru", "gru", "sjc", "sjc"])]);
     for (const result of results) console.log(`      ${result}`);

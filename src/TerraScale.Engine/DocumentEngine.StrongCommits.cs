@@ -162,6 +162,29 @@ public sealed partial class DocumentEngine
         }
     }
 
+    public async ValueTask<bool> FollowsPeerCursorAsync(
+        string databaseKey, string sourceNode, IReadOnlyList<OpLogEntry> entries, IReadOnlyList<OpLogSkip> skipped, CancellationToken cancellationToken = default)
+    {
+        for (var i = 1; i < entries.Count; i++)
+        {
+            if (entries[i].Seq <= entries[i - 1].Seq)
+            {
+                return false;
+            }
+        }
+
+        if (await OpenLocalAsync(databaseKey, cancellationToken).ConfigureAwait(false) is not SqliteConnection conn)
+        {
+            return false;
+        }
+
+        await using (conn)
+        {
+            return await ContiguousCursorAsync(conn, null, sourceNode, entries, skipped, entries.Count, cancellationToken).ConfigureAwait(false) is long reached
+                && reached >= entries[^1].Seq;
+        }
+    }
+
     public async ValueTask<StorageFailure?> SkipOpLogSequenceAsync(string databaseKey, long by, long atLeast, CancellationToken cancellationToken = default)
     {
         await using var gate = await _gates.AcquireAsync(databaseKey, cancellationToken).ConfigureAwait(false);

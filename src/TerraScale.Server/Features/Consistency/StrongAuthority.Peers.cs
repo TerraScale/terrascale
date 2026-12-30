@@ -192,12 +192,32 @@ public sealed partial class StrongAuthority
             return new StrongPeerAnswer(false, StrongReasons.Refused);
         }
 
-        if (request.Reread && await _engine.RereadPeerAsync(state.EngineKey, next.Owner, cancellationToken).ConfigureAwait(false) is not null)
+        var held = _engine.DatabaseExists(state.EngineKey);
+        if (held && await _replication.TrackLogLifeAsync(next.Owner, state.EngineKey, request.LogLife, cancellationToken).ConfigureAwait(false) is null)
+        {
+            return new StrongPeerAnswer(false, StrongReasons.Refused);
+        }
+
+        if (request.Reread && !await _replication.RereadPeerAsync(next.Owner, state.EngineKey, cancellationToken).ConfigureAwait(false))
         {
             return new StrongPeerAnswer(false, StrongReasons.Refused);
         }
 
         var synced = await _replication.SyncQueueFromPeerAsync(next.Owner, state.EngineKey, request.LastSeq, request.RestoreEpoch, cancellationToken).ConfigureAwait(false);
+        if (!held)
+        {
+            switch (await _replication.TrackLogLifeAsync(next.Owner, state.EngineKey, request.LogLife, cancellationToken).ConfigureAwait(false))
+            {
+                case null:
+                    return new StrongPeerAnswer(false, StrongReasons.Refused);
+                case true:
+                    synced = await _replication.SyncQueueFromPeerAsync(next.Owner, state.EngineKey, request.LastSeq, request.RestoreEpoch, cancellationToken).ConfigureAwait(false);
+                    break;
+                case false:
+                    break;
+            }
+        }
+
         if (await _engine.GetPeerCursorAsync(state.EngineKey, next.Owner, cancellationToken).ConfigureAwait(false) is long cursor && cursor > Math.Max(request.LastSeq, request.SequenceFloor))
         {
             return new StrongPeerAnswer(false, StrongReasons.CursorAhead, cursor);
@@ -216,7 +236,9 @@ public sealed partial class StrongAuthority
 
         if (!request.Join)
         {
-            return new StrongPeerAnswer(true);
+            return await _engine.ReadLogLifeAsync(state.EngineKey, cancellationToken: cancellationToken).ConfigureAwait(false) is long life
+                ? new StrongPeerAnswer(true, LogLife: life)
+                : new StrongPeerAnswer(false, StrongReasons.Refused);
         }
 
         if (!await state.Transition.WaitAsync(JoinWait, cancellationToken).ConfigureAwait(false))

@@ -102,6 +102,37 @@ public sealed partial class ReplicationCoordinator
         return cursor is long applied && applied >= minSeq;
     }
 
+    public async ValueTask<bool?> TrackLogLifeAsync(string fromNode, string databaseKey, long life, CancellationToken cancellationToken)
+    {
+        if (_engine.ReadsLogLife(databaseKey, fromNode, life))
+        {
+            return false;
+        }
+
+        await using var lease = await _pullGates.AcquireAsync($"{fromNode}\n{databaseKey}", cancellationToken).ConfigureAwait(false);
+        return await _engine.TrackLogLifeAsync(databaseKey, fromNode, life, cancellationToken).ConfigureAwait(false) switch
+        {
+            bool again => again,
+            StorageFailure => null,
+        };
+    }
+
+    public async ValueTask<bool> RereadPeerAsync(string fromNode, string databaseKey, CancellationToken cancellationToken)
+    {
+        await using var lease = await _pullGates.AcquireAsync($"{fromNode}\n{databaseKey}", cancellationToken).ConfigureAwait(false);
+        return await _engine.RereadPeerAsync(databaseKey, fromNode, cancellationToken).ConfigureAwait(false) is null;
+    }
+
+    public async ValueTask ReadLogAsync(string fromNode, string databaseKey, CancellationToken cancellationToken)
+    {
+        if (_discovery.Find(fromNode) is { } peer)
+        {
+            await PullDatabaseAsync(peer, databaseKey, highWaterHint: -1, cancellationToken).ConfigureAwait(false);
+        }
+
+        RequestCatchUp(databaseKey);
+    }
+
     public async ValueTask<bool> SyncQueueFromPeerAsync(string fromNode, string databaseKey, long minSeq, long restoreEpoch, CancellationToken cancellationToken)
     {
         if (await HasQueueSeqAsync(databaseKey, fromNode, minSeq, restoreEpoch, cancellationToken).ConfigureAwait(false))

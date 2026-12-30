@@ -184,6 +184,15 @@ export async function strongConsistencyPhase(_ctx: Context, step: Step): Promise
       ] }, { token });
       equal(failed.status, 409, "the transaction fails on the taken slot");
       equal(arr(expectJson(await clients[2]!.post(`${base}/queues/issued/receive`, { limit: 10 }, { token }), 200, "receive")["messages"], "messages").length, 0, "no message was sent");
+      await ledger.write("/queues/billed/send", { body: { n: 1 } });
+      const message = obj(arr(expectJson(await clients[0]!.post(`${base}/queues/billed/receive`, { limit: 1, visibilitySeconds: 120 }, { token }), 200, "receive")["messages"], "messages")[0], "message");
+      const settle = (c: HttpClient, slot: string): Promise<HttpResponse> => c.post(`${base}/transactions`, { operations: [
+        { op: "Create", collection: "slots", data: { slot } }, { op: "Ack", collection: "billed", id: String(message["id"]), data: { lease: message["lease"] } },
+      ] }, { token });
+      equal((await settle(clients[2]!, "s-0")).status, 409, "a failed transaction acknowledges nothing");
+      expectJson(await settle(clients[2]!, "billed-1"), 200, "acknowledge with a document");
+      ok((await settle(clients[1]!, "billed-2")).status >= 400, "a message is acknowledged once");
+      equal(JSON.stringify(expectJson(await clients[1]!.post(`${base}/collections/slots/query`, { where: { op: "StartsWith", field: "slot", value: "billed-" }, limit: 10 }, { token }), 200, "slots")["items"]).match(/billed-\d/g)?.join(","), "billed-1", "only the transaction that acknowledged saved its document");
     });
 
     await step("strong: values of fields that were dropped and added again stay correct on every next owner", async () => {

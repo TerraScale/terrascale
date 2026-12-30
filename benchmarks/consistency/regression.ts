@@ -45,7 +45,7 @@ try {
   });
   for (let i = 0; i < 64; i++) await client.post(`${base}/collections/items/documents`, { id: `d${i}`, n: i, t: "x" }, { token });
   let unique = 0;
-  const work: [string, number, (c: HttpClient, n: number) => Promise<{ status: number; text: string }>][] = [
+  const every: [string, number, (c: HttpClient, n: number) => Promise<{ status: number; text: string }>][] = [
     ["insert", 1, (c) => c.post(`${base}/collections/items/documents`, { n: unique++, t: "hello" }, { token })],
     ["patch", 1, (c, n) => c.send("PATCH", `${base}/collections/items/documents/d${n % 64}`, { token, json: { n } })],
     ["patch x16", 16, (c, n) => c.send("PATCH", `${base}/collections/items/documents/d${n % 64}`, { token, json: { n } })],
@@ -54,6 +54,8 @@ try {
     ["query", 1, (c, n) => c.post(`${base}/collections/items/query`, { where: { op: "Eq", field: "n", value: n % 64 }, limit: 10 }, { token })],
     ["queue send", 1, (c, n) => c.post(`${base}/queues/bench/send`, { body: { n } }, { token })],
   ];
+  const only = process.env["BENCH_ONLY"]?.split(",");
+  const work = every.filter(([name]) => only === undefined || only.includes(name));
   for (const [, workers, request] of work) await batch(workers, count, request);
   await new Promise((resolve) => setTimeout(resolve, 1_500));
   for (const [name, workers, request] of work) {

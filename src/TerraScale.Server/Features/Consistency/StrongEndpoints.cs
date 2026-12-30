@@ -65,6 +65,13 @@ public sealed class StrongSyncEndpoint(PeerAuth peerAuth, PeerDiscovery discover
         authority.AcceptSyncAsync(request, cancellationToken);
 }
 
+public sealed class StrongLogsEndpoint(PeerAuth peerAuth, PeerDiscovery discovery, StrongAuthority authority)
+    : StrongPeerEndpoint<StrongLogLivesRequest>(peerAuth, discovery, "logs")
+{
+    private protected override ValueTask<StrongPeerAnswer> AnswerAsync(StrongLogLivesRequest request, CancellationToken cancellationToken) =>
+        ValueTask.FromResult(authority.AcceptLogs(request));
+}
+
 public sealed class StrongTakeOverEndpoint(PeerAuth peerAuth, PeerDiscovery discovery, StrongAuthority authority)
     : StrongPeerEndpoint<StrongTakeOverRequest>(peerAuth, discovery, "take-over")
 {

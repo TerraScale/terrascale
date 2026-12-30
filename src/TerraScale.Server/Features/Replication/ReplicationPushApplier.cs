@@ -99,7 +99,8 @@ internal static partial class ReplicationPushApplier
         CancellationToken cancellationToken)
     {
         if (await engine.KeepsOwnerOrderAsync(databaseKey, cancellationToken)
-            && !await FollowsCursorAsync(engine, databaseKey, sourceNode, entries, cancellationToken))
+            && !await FollowsCursorAsync(engine, databaseKey, sourceNode, entries, cancellationToken)
+            && !(skipped is { Count: > 0 } && await engine.FollowsPeerCursorAsync(databaseKey, sourceNode, entries, skipped, cancellationToken)))
         {
             return await PullInOrderAsync(coordinator, engine, config, databaseKey, sourceNode, MaxSeq(entries), restoreEpoch, cancellationToken);
         }
