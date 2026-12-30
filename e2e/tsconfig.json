@@ -17,5 +17,5 @@
     "skipLibCheck": true,
     "isolatedModules": true
   },
-  "include": ["run.ts", "src"]
+  "include": ["run.ts", "src", "rehearsal"]
 }
