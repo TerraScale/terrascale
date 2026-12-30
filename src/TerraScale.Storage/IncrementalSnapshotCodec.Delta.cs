@@ -1,18 +1,39 @@
 using System.Buffers;
 using System.Buffers.Binary;
 using System.Globalization;
-using System.Security.Cryptography;
 using ZstdSharp;
 
 namespace TerraScale.Storage;
 
 public static partial class IncrementalSnapshotCodec
 {
+    public static long ChangedBytes(SnapshotBlockIndex current, SnapshotBlockIndex parent) =>
+        ChangedBytes(current, parent, null);
+
+    private static long ChangedBytes(SnapshotBlockIndex current, SnapshotBlockIndex parent, List<int>? changed)
+    {
+        long bytes = 0;
+        for (var i = 0; i < current.BlockCount; i++)
+        {
+            var length = SnapshotBlockIndex.ExpectedBlockLength(current.RawBytes, current.BlockSize, i);
+            if (current.BlockSize != parent.BlockSize || i >= parent.BlockCount
+                || length != SnapshotBlockIndex.ExpectedBlockLength(parent.RawBytes, parent.BlockSize, i)
+                || !current.BlockHash(i).SequenceEqual(parent.BlockHash(i)))
+            {
+                bytes += length;
+                changed?.Add(i);
+            }
+        }
+
+        return bytes;
+    }
+
     public static async ValueTask<UploadDeltaOutcome> BuildAndUploadDeltaAsync(
         ObjectStoreClient store,
         string deltaKey,
         string rawPath,
         SnapshotBlockIndex parentIndex,
+        SnapshotBlockIndex currentIndex,
         double maxDeltaRatio,
         long maxCompressedBytes,
         long? maxTargetCompressedBytes,
@@ -27,100 +48,12 @@ public static partial class IncrementalSnapshotCodec
         ArgumentException.ThrowIfNullOrEmpty(workDirectory);
         ArgumentNullException.ThrowIfNull(timeProvider);
 
-        var fileInfo = new FileInfo(rawPath);
-        if (!fileInfo.Exists)
-        {
-            return new SnapshotCodecError($"Snapshot source '{rawPath}' does not exist.");
-        }
-
-        var rawBytes = fileInfo.Length;
-        if (rawBytes < SnapshotStreamCodec.MagicLength)
-        {
-            return new SnapshotCodecError("Snapshot source is shorter than the SQLite header.");
-        }
-
-        var blockSize = parentIndex.BlockSize;
-        var blockCountLong = (rawBytes + blockSize - 1) / blockSize;
-        if (blockCountLong > SnapshotBlockIndex.MaxBlocks)
-        {
-            var freshIndex = await BuildIndexFromFileAsync(rawPath, null, cancellationToken).ConfigureAwait(false);
-            return freshIndex switch
-            {
-                SnapshotBlockIndex built => new DeltaFallbackRequired(
-                    "Snapshot block count exceeds incremental index bound.",
-                    rawBytes,
-                    rawBytes,
-                    built.RawSha256,
-                    built),
-                SnapshotCodecError error => error,
-            };
-        }
-
-        var blockCount = (int)blockCountLong;
-        var hashes = new byte[blockCount * SnapshotBlockIndex.HashBytes];
+        ArgumentNullException.ThrowIfNull(currentIndex);
+        var blockSize = currentIndex.BlockSize;
+        var rawBytes = currentIndex.RawBytes;
+        var rawSha = currentIndex.RawSha256;
         var changedIndices = new List<int>();
-        long changedBytes = 0;
-        string rawSha;
-
-        var buffer = ArrayPool<byte>.Shared.Rent(blockSize);
-        try
-        {
-            await using var stream = new FileStream(
-                rawPath,
-                FileMode.Open,
-                FileAccess.Read,
-                FileShare.Read,
-                StorageStreams.BufferBytes,
-                FileOptions.Asynchronous | FileOptions.SequentialScan);
-            using var fullHash = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
-            var blockDigest = new byte[SHA256.HashSizeInBytes];
-            var parentLastBlockLen = SnapshotBlockIndex.ExpectedBlockLength(parentIndex.RawBytes, blockSize, parentIndex.BlockCount - 1);
-
-            for (var blockIndex = 0; blockIndex < blockCount; blockIndex++)
-            {
-                var expectedLen = SnapshotBlockIndex.ExpectedBlockLength(rawBytes, blockSize, blockIndex);
-                var filled = await ReadExactOrShortAsync(stream, buffer.AsMemory(0, expectedLen), cancellationToken).ConfigureAwait(false);
-                if (filled != expectedLen)
-                {
-                    return new SnapshotCodecError("Snapshot file size changed while diffing blocks.");
-                }
-
-                var chunk = buffer.AsSpan(0, filled);
-                if (blockIndex == 0 && !chunk[..SnapshotStreamCodec.MagicLength].SequenceEqual(SnapshotStreamCodec.SqliteMagic))
-                {
-                    return new SnapshotCodecError("Snapshot source is not a SQLite database.");
-                }
-
-                fullHash.AppendData(chunk);
-                SHA256.HashData(chunk, blockDigest);
-                var shortHash = blockDigest.AsSpan(0, SnapshotBlockIndex.HashBytes);
-                shortHash.CopyTo(hashes.AsSpan(blockIndex * SnapshotBlockIndex.HashBytes, SnapshotBlockIndex.HashBytes));
-
-                var parentHasBlock = blockIndex < parentIndex.BlockCount;
-                var parentLen = parentHasBlock
-                    ? (blockIndex == parentIndex.BlockCount - 1 ? parentLastBlockLen : blockSize)
-                    : -1;
-                if (!parentHasBlock || parentLen != filled || !shortHash.SequenceEqual(parentIndex.BlockHash(blockIndex)))
-                {
-                    changedIndices.Add(blockIndex);
-                    changedBytes += filled;
-                }
-            }
-
-            Span<byte> fullDigest = stackalloc byte[SHA256.HashSizeInBytes];
-            fullHash.GetHashAndReset(fullDigest);
-            rawSha = Convert.ToHexStringLower(fullDigest);
-        }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
-        {
-            return new SnapshotCodecError(ex.Message);
-        }
-        finally
-        {
-            ArrayPool<byte>.Shared.Return(buffer);
-        }
-
-        var currentIndex = new SnapshotBlockIndex(blockSize, rawBytes, blockCount, rawSha, hashes);
+        var changedBytes = ChangedBytes(currentIndex, parentIndex, changedIndices);
         var maxChangedBytes = (long)(rawBytes * maxDeltaRatio);
         if (changedBytes > maxChangedBytes && changedIndices.Count > 0)
         {

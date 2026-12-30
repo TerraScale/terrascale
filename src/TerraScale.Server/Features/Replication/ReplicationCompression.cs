@@ -24,6 +24,8 @@ public readonly union PullBatchBodyOutcome(ReplicationPullBatchRequest, Replicat
 
 public sealed class EncodedReplicationPayload(byte[] wirePayload, int rawLength)
 {
+    internal EncodedReplicationPayload? Standard { get; set; }
+
     private byte[]? _fallback;
 
     public byte[] WirePayload { get; } = wirePayload;
@@ -258,7 +260,7 @@ public static class ReplicationCompression
         }
     }
 
-    public static EncodedReplicationPayload EncodeJson<T>(T value, bool compress = true)
+    public static EncodedReplicationPayload EncodeJson<T>(T value, bool compress = true, bool delta = false)
     {
         var buffer = BufferWriters.Rent();
         try
@@ -269,8 +271,15 @@ public static class ReplicationCompression
             }
 
             var span = buffer.WrittenSpan;
-            return new EncodedReplicationPayload(
+            var standard = new EncodedReplicationPayload(
                 compress && TryCompressSmaller(span, out var wire) ? wire : span.ToArray(), span.Length);
+            if (delta && ReplicationDelta.Encode(span) is { } compact && compact.WirePayload.Length < standard.WirePayload.Length)
+            {
+                compact.Standard = standard;
+                return compact;
+            }
+
+            return standard;
         }
         finally
         {
@@ -592,7 +601,12 @@ public static class ReplicationCompression
         metrics.RecordReceived(payload.Body.Length, payload.WireBytes);
         try
         {
-            return JsonSerializer.Deserialize<ReplicationPushRequest>(payload.Body.Span, ServerJson.Options) is { } parsed
+            if (!ReplicationDelta.TryExpand(payload.Body.Span, out var json))
+            {
+                return new ReplicationBodyInvalid("Invalid binary delta frame.");
+            }
+
+            return JsonSerializer.Deserialize<ReplicationPushRequest>(json, ServerJson.Options) is { } parsed
                 ? parsed
                 : new ReplicationBodyInvalid("Push body is empty.");
         }
@@ -607,7 +621,12 @@ public static class ReplicationCompression
         metrics.RecordReceived(payload.Body.Length, payload.WireBytes);
         try
         {
-            return JsonSerializer.Deserialize<ReplicationPushBatchRequest>(payload.Body.Span, ServerJson.Options) is { } parsed
+            if (!ReplicationDelta.TryExpand(payload.Body.Span, out var json))
+            {
+                return new ReplicationBodyInvalid("Invalid binary delta frame.");
+            }
+
+            return JsonSerializer.Deserialize<ReplicationPushBatchRequest>(json, ServerJson.Options) is { } parsed
                 ? parsed
                 : new ReplicationBodyInvalid("Push batch body is empty.");
         }

@@ -131,10 +131,13 @@ public sealed partial class ReplicationCoordinator
         }
 
         var queued = new QueuedPush(request, estimatedBytes);
+        HashSet<string>? covered = null;
+        var relay = peers.Count > 1 && IsTenantKey(request.DatabaseKey);
         var enqueuedAny = false;
         for (var i = 0; i < peers.Count; i++)
         {
             var peer = peers[i];
+            if (covered?.Contains(peer.Node) == true) { continue; }
             if (!_discovery.IsReachable(peer.Node))
             {
                 OwePeer(peer.Node);
@@ -147,8 +150,11 @@ public sealed partial class ReplicationCoordinator
                 continue;
             }
 
-            if (worker.TryEnqueue(queued))
+            var targets = relay ? RelayTargets(peers, i, covered) : null;
+            var item = targets is null ? queued : new QueuedPush(request with { RelayTargets = targets }, estimatedBytes);
+            if (worker.TryEnqueue(item))
             {
+                if (targets is not null) { (covered ??= new(StringComparer.Ordinal)).UnionWith(targets); }
                 enqueuedAny = true;
             }
             else if (Volatile.Read(ref _draining) == 0)

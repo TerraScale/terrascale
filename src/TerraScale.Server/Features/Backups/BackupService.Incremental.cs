@@ -48,6 +48,42 @@ public sealed partial class BackupService
                         && string.Equals(parentIndex.RawSha256, parent.RawSha256, StringComparison.OrdinalIgnoreCase))
                     {
                         var baseBackup = chain[0];
+                        var built = await IncrementalSnapshotCodec.BuildIndexFromFileAsync(snapshot.FilePath, parentIndex.BlockSize, cancellationToken);
+                        var index = built switch
+                        {
+                            SnapshotBlockIndex ready => ready,
+                            SnapshotCodecError => null,
+                        };
+                        if (index is null)
+                        {
+                            return await UploadFullAndRecordAsync(target, snapshot, null, cancellationToken);
+                        }
+
+                        var depth = chain.Count;
+                        if (index.BlockSize != parentIndex.BlockSize)
+                        {
+                            return await UploadFullAndRecordAsync(target, snapshot, index, cancellationToken);
+                        }
+
+                        if (depth > 1 && IsEligibleParent(baseBackup))
+                        {
+                            var changed = IncrementalSnapshotCodec.ChangedBytes(index, parentIndex);
+                            if (changed > snapshot.SizeBytes * Math.Min(0.25, _config.MaxIncrementalDeltaRatio))
+                            {
+                                var key = BackupObjectStorage.IndexObjectKey(target.ProjectId, target.DatabaseName, baseBackup.Id);
+                                var root = await IncrementalSnapshotCodec.DownloadIndexAsync(_storage.Client, key, cancellationToken);
+                                if (root is SnapshotBlockIndex candidate && candidate.BlockSize == index.BlockSize
+                                    && candidate.RawBytes == baseBackup.RawBytes
+                                    && string.Equals(candidate.RawSha256, baseBackup.RawSha256, StringComparison.OrdinalIgnoreCase)
+                                    && IncrementalSnapshotCodec.ChangedBytes(index, candidate) < changed)
+                                {
+                                    parent = baseBackup;
+                                    parentIndex = candidate;
+                                    depth = 1;
+                                }
+                            }
+                        }
+
                         var deltaCap = (long)(baseBackup.CompressedBytes * 0.85);
                         var deltaKey = BackupObjectStorage.DeltaObjectKey(target.ProjectId, target.DatabaseName, target.BackupId);
                         var deltaOutcome = await IncrementalSnapshotCodec.BuildAndUploadDeltaAsync(
@@ -55,6 +91,7 @@ public sealed partial class BackupService
                             deltaKey,
                             snapshot.FilePath,
                             parentIndex,
+                            index,
                             _config.MaxIncrementalDeltaRatio,
                             _config.MaxBytes,
                             deltaCap,
@@ -64,7 +101,7 @@ public sealed partial class BackupService
                         switch (deltaOutcome)
                         {
                             case UploadedDeltaInfo delta:
-                                return await FinalizeIncrementalUploadAsync(target, snapshot, parent, baseBackup.Id, chain.Count, delta, cancellationToken);
+                                return await FinalizeIncrementalUploadAsync(target, snapshot, parent, baseBackup.Id, depth, delta, cancellationToken);
                             case DeltaFallbackRequired fallback:
                                 if (fallback.Index.BlockSize == SnapshotBlockIndex.ChooseBlockSize(snapshot.SizeBytes))
                                 {

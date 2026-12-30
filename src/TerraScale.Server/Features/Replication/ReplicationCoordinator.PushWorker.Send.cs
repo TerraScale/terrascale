@@ -21,7 +21,8 @@ public sealed partial class ReplicationCoordinator
 
             public bool CanAppend(QueuedPush next, int totalEntries, long totalBytes, long maxStoredBytes)
             {
-                if (next.Request.RestoreEpoch != RestoreEpoch)
+                if (next.Request.RestoreEpoch != RestoreEpoch
+                    || !(_first.Request.RelayTargets ?? []).SequenceEqual(next.Request.RelayTargets ?? [], StringComparer.Ordinal))
                 {
                     return false;
                 }
@@ -104,6 +105,7 @@ public sealed partial class ReplicationCoordinator
                 var merged = new ReplicationPushRequest(req.SourceNode, req.DatabaseKey, _entries)
                 {
                     RestoreEpoch = req.RestoreEpoch,
+                    RelayTargets = req.RelayTargets,
                     Skipped = _skips,
                 };
                 return new QueuedPush(merged, _estimatedBytes);
@@ -139,6 +141,12 @@ public sealed partial class ReplicationCoordinator
                 return;
             }
 
+            if (items.Exists(static item => item.Request.RelayTargets is not null))
+            {
+                foreach (var item in items) { await SendSingleWithRetryAsync(peer, item, cancellationToken); }
+                return;
+            }
+
             if (!_owner._client.SupportsBatchPush(peer.Node))
             {
                 await SendSequentialFallbackAsync(peer, items, cancellationToken);
@@ -155,7 +163,7 @@ public sealed partial class ReplicationCoordinator
                     return;
                 }
 
-                var payload = remaining[0].GetOrEncodeBatch(_owner._config.NodeId, remaining);
+                var payload = remaining[0].GetOrEncodeBatch(_owner._client.SupportsDelta(peer.Node), _owner._config.NodeId, remaining);
                 var outcome = await _owner._client.PushBatchEncodedAsync(peer, payload, remaining.Count, cancellationToken);
                 switch (outcome)
                 {
@@ -249,7 +257,19 @@ public sealed partial class ReplicationCoordinator
 
         private async ValueTask<bool> SendSingleWithRetryAsync(PeerDescriptor peer, QueuedPush item, CancellationToken cancellationToken)
         {
-            var encoded = item.GetOrEncodeSingle();
+            if (item.Request.RelayTargets is null) { return await SendPrimaryAsync(peer, item, cancellationToken); }
+            var outcome = await _owner._client.PushOpsEncodedAsync(peer, item.GetOrEncodeSingle(_owner._client.SupportsDelta(peer.Node)), cancellationToken);
+            if (outcome is ReplicationPushResponse { Relayed: true } response && response.Node == peer.Node
+                && response.DatabaseKey == item.Request.DatabaseKey) { return true; }
+
+            await _owner.ForwardAsync(item.Request, false, cancellationToken);
+            return outcome is ReplicationPushResponse || await SendPrimaryAsync(peer,
+                new QueuedPush(item.Request with { RelayTargets = null }, item.EstimatedBytes), cancellationToken);
+        }
+
+        private async ValueTask<bool> SendPrimaryAsync(PeerDescriptor peer, QueuedPush item, CancellationToken cancellationToken)
+        {
+            var encoded = item.GetOrEncodeSingle(_owner._client.SupportsDelta(peer.Node));
             var delay = PushRetryInitialDelay;
             for (var attempt = 0; attempt <= MaxPushRetries; attempt++)
             {

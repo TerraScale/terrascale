@@ -111,9 +111,15 @@ export async function tieringBackupsPhase(ctx: Context, step: Step): Promise<voi
     ok(num(schedule["retentionDays"], "schedule.retentionDays") >= 0, "schedule.retentionDays >= 0");
     expectStatus(await http.delete(`${base}/collections/ledger/documents/led_00`, { token }), 200, "DELETE led_00");
     expectJson(await http.post(`${base}/collections/ledger/documents`, { id: "led_extra", memo: "after backup" }, { token }), 201, "insert led_extra");
+    const child = expectJson(await http.post(`${base}/backups`, { label: "child" }, { token }), 201, "create incremental child");
+    equal(child["parentBackupId"], backupId, "share parent blocks");
+    const changed = await snapshot();
     const restored = expectJson(await http.post(`${base}/backups/${backupId}/restore`, {}, { token }), 200, "POST restore");
     ok(num(restored["restoreEpoch"], "restoreEpoch") >= 1, "restoreEpoch >= 1");
     equal(await snapshot(), before, "restored document bodies");
     expectStatus(await http.get(`${base}/collections/ledger/documents/led_extra`, { token }), 404, "led_extra gone after restore");
+    expectStatus(await http.delete(`${base}/backups/${backupId}`, { token }), 200, "detach child before deleting parent");
+    expectJson(await http.post(`${base}/backups/${child["id"]}/restore`, {}, { token }), 200, "restore detached child");
+    equal(await snapshot(), changed, "detached backup preserves changed documents");
   });
 }

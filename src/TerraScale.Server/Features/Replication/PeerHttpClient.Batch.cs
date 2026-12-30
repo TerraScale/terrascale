@@ -16,6 +16,12 @@ public sealed partial class PeerHttpClient
     private readonly ConcurrentDictionary<string, PeerWireCaps> _peerCaps = new(StringComparer.Ordinal);
     private readonly ConcurrentDictionary<string, int> _peerKeyAccess = new(StringComparer.Ordinal);
 
+    private readonly ConcurrentDictionary<string, ReplicationWireCapabilities> _pushFeatures = new(StringComparer.Ordinal);
+
+    public bool SupportsRelay(string node) => _pushFeatures.GetValueOrDefault(node)?.Relay == true;
+
+    public bool SupportsDelta(string node) => _pushFeatures.GetValueOrDefault(node)?.BinaryDelta == true;
+
     public bool SupportsBatchPush(string peerNode) =>
         !_peerCaps.TryGetValue(peerNode, out var caps)
         || caps.BatchPush
@@ -30,6 +36,9 @@ public sealed partial class PeerHttpClient
 
     public void NotePeerCapabilities(string peerNode, ReplicationWireCapabilities? capabilities)
     {
+        if (capabilities is null) { _pushFeatures.TryRemove(peerNode, out _); }
+        else { _pushFeatures[peerNode] = capabilities; }
+
         _peerKeyAccess[peerNode] = capabilities?.KeyAccess ?? 0;
         var recheckAt = NextRecheckStamp();
         if (capabilities is { } advertised)
@@ -249,7 +258,22 @@ public sealed partial class PeerHttpClient
 
         message.Content = content;
         var response = await _http.SendAsync(message, HttpCompletionOption.ResponseHeadersRead, cancellationToken);
-        _metrics.RecordSent(wireKind, encoded.RawLength, payload.Length);
+        _metrics.RecordSent(wireKind, encoded.Standard?.RawLength ?? encoded.RawLength, payload.Length);
+        if (encoded.Standard is { } standard)
+        {
+            if (response.StatusCode is HttpStatusCode.BadRequest or HttpStatusCode.UnsupportedMediaType)
+            {
+                response.Dispose();
+                _pushFeatures.TryRemove(peer.Node, out _);
+                return await SendEncodedPostAsync(peer, relativePath, standard, useZstd && standard.Compressed, wireKind, cancellationToken);
+            }
+
+            if (response.IsSuccessStatusCode)
+            {
+                _metrics.RecordDelta((useZstd ? standard.WirePayload.Length : standard.RawLength) - payload.Length);
+            }
+        }
+
         return response;
     }
 

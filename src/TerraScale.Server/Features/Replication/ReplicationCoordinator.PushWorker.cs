@@ -8,9 +8,10 @@ public sealed partial class ReplicationCoordinator
     {
         private readonly Lock _encodeLock = new();
         private EncodedReplicationPayload? _encoded;
+        private EncodedReplicationPayload? _delta;
         private WeakReference<SharedBatch>? _batch;
 
-        private sealed record SharedBatch(ReplicationPushRequest[] Requests, EncodedReplicationPayload Payload)
+        private sealed record SharedBatch(bool Delta, ReplicationPushRequest[] Requests, EncodedReplicationPayload Payload)
         {
             public bool Matches(List<QueuedPush> items)
             {
@@ -24,11 +25,11 @@ public sealed partial class ReplicationCoordinator
             }
         }
 
-        public EncodedReplicationPayload GetOrEncodeBatch(string sourceNode, List<QueuedPush> items)
+        public EncodedReplicationPayload GetOrEncodeBatch(bool delta, string sourceNode, List<QueuedPush> items)
         {
             lock (_encodeLock)
             {
-                if (_batch is not null && _batch.TryGetTarget(out var cached) && cached.Matches(items))
+                if (_batch is not null && _batch.TryGetTarget(out var cached) && cached.Delta == delta && cached.Matches(items))
                 {
                     return cached.Payload;
                 }
@@ -46,8 +47,8 @@ public sealed partial class ReplicationCoordinator
                     };
                 }
 
-                var payload = ReplicationCompression.EncodeJson(new ReplicationPushBatchRequest(sourceNode, batch));
-                _batch = new WeakReference<SharedBatch>(new SharedBatch(requests, payload));
+                var payload = ReplicationCompression.EncodeJson(new ReplicationPushBatchRequest(sourceNode, batch), delta: delta);
+                _batch = new WeakReference<SharedBatch>(new SharedBatch(delta, requests, payload));
                 return payload;
             }
         }
@@ -56,8 +57,16 @@ public sealed partial class ReplicationCoordinator
 
         public long EstimatedBytes { get; } = estimatedBytes;
 
-        public EncodedReplicationPayload GetOrEncodeSingle()
+        public EncodedReplicationPayload GetOrEncodeSingle(bool delta)
         {
+            if (delta && Request.Entries.Count > 1 && EstimatedBytes >= ReplicationDelta.MinimumFrameBytes)
+            {
+                lock (_encodeLock)
+                {
+                    return _delta ??= ReplicationCompression.EncodeJson(Request, delta: true);
+                }
+            }
+
             if (Volatile.Read(ref _encoded) is { } cached)
             {
                 return cached;

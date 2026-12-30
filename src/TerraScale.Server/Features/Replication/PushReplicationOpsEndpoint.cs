@@ -66,6 +66,11 @@ public sealed class PushReplicationOpsEndpoint(
             return PeerAuth.ErrorResult(StatusCodes.Status400BadRequest, "invalid_source", "Push source node must be a different peer.");
         }
 
+        if (!coordinator.ValidRelay(request, HttpContext.Request.Headers[PeerAuth.NodeHeaderName].ToString()))
+        {
+            return PeerAuth.ErrorResult(StatusCodes.Status400BadRequest, "invalid_relay", "Invalid replication relay.");
+        }
+
         var outcome = await ReplicationPushApplier.ApplyItemAsync(
             coordinator,
             engine,
@@ -78,6 +83,12 @@ public sealed class PushReplicationOpsEndpoint(
             request.Skipped,
             request.RestoreEpoch,
             cancellationToken);
+        if (outcome is ReplicationPushResponse applied && request.RelayTargets is not null)
+        {
+            var relayed = await coordinator.ForwardAsync(request, true, cancellationToken);
+            return ReplicationPayloadResult.Create(HttpContext, applied with { Relayed = relayed }, ReplicationWireKind.Control, metrics);
+        }
+
         return outcome switch
         {
             ReplicationPushResponse response => ReplicationPayloadResult.Create(HttpContext, response, ReplicationWireKind.Control, metrics),

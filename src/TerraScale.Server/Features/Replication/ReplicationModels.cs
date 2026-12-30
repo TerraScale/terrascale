@@ -60,7 +60,13 @@ public sealed record ReplicationWireCapabilities(
     {
         KeyAccess = KeyAccessLevels.Current,
         QueueLeaseVersion = 1,
+        Relay = true,
+        BinaryDelta = true,
     };
+
+    public bool Relay { get; init; }
+
+    public bool BinaryDelta { get; init; }
 
     public int KeyAccess { get; init; }
 
@@ -103,6 +109,10 @@ public sealed record ReplicationPushRequest(
     string DatabaseKey,
     IReadOnlyList<OpLogEntry> Entries)
 {
+    public string[]? RelayTargets { get; init; }
+
+    public string? RelayedBy { get; init; }
+
     public IReadOnlyList<OpLogSkip>? Skipped { get; init; }
 
     public long RestoreEpoch { get; init; }
@@ -116,7 +126,10 @@ public sealed record ReplicationPushResponse(
     int Superseded,
     int Deferred,
     long LocalHighWaterSeq,
-    long MaxHlc);
+    long MaxHlc)
+{
+    public bool Relayed { get; init; }
+}
 
 public sealed record ReplicationPushBatchItem(
     string DatabaseKey,

@@ -1,3 +1,4 @@
+import { checkRegionalRelay } from "./regional-relay.ts";
 import { checkFreshGrantElsewhere, checkOAuthRevocation, oauthLogin } from "./oauth.ts";
 import { checkInternalProjects } from "../internal-projects.ts";
 import { randomBytes } from "node:crypto";
@@ -24,7 +25,6 @@ import { SseStream } from "../sse.ts";
 const peerHeader = "x-terrascale-peer-secret";
 const bookmarkHeader = "x-terrascale-bookmark";
 const regionsHeader = "x-terrascale-regions";
-
 function findFilesContaining(dir: string, needle: string): string[] {
   const hits: string[] = [];
   const walk = (current: string): void => {
@@ -793,4 +793,5 @@ async function runReplication(root: string, nodes: ClusterNode[], step: Step): P
     const html = await tab(h2, token, `projectId=${projectId}&view=tenants&tenant=${tenantId}`, "tenant databases tab on fra-1");
     ok(html.includes("Split Club") && html.includes(str(databases[0], "tenant database")), "fra-1 console navigates to the tenant and its database");
   });
+  await step("one-hop relay confirms local delivery and rejects malformed binary deltas", () => checkRegionalRelay(makeNode, setPeers, linked, linkedPeers, peerSecret, n1, n2, dbBase, token));
 }

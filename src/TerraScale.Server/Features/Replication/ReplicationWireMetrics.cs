@@ -16,6 +16,8 @@ public sealed record ReplicationCompressionSummary(
 {
     public IReadOnlyList<ReplicationTransfer> Transfers { get; init; } = [];
 
+    public long DeltaBytesSaved { get; init; }
+
     public long BatchPushRequests { get; init; }
 
     public long BatchPullRequests { get; init; }
@@ -43,7 +45,10 @@ public sealed class ReplicationWireMetrics
     private readonly long[] _wireByKind = new long[Enum.GetValues<ReplicationWireKind>().Length];
     private long _uncompressedBytesReceived;
     private long _wireBytesReceived;
+    private long _deltaBytesSaved;
     private long _batchPushRequests;
+
+    public void RecordDelta(long savings) => Interlocked.Add(ref _deltaBytesSaved, savings);
     private long _batchPullRequests;
     private long _batchedPushItems;
     private long _batchedPullItems;
@@ -104,6 +109,7 @@ public sealed class ReplicationWireMetrics
             Reduction(uncompressedReceived, wireReceived))
         {
             Transfers = transfers,
+            DeltaBytesSaved = Interlocked.Read(ref _deltaBytesSaved),
             BatchPushRequests = Interlocked.Read(ref _batchPushRequests),
             BatchPullRequests = Interlocked.Read(ref _batchPullRequests),
             BatchedPushItems = Interlocked.Read(ref _batchedPushItems),
