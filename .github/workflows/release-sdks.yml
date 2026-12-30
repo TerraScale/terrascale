@@ -217,6 +217,9 @@ jobs:
       - name: Install the NATS version of production
         run: bash .github/scripts/install-nats.sh
 
+      - name: Install the independent checker of XML signatures
+        run: sudo apt-get update -qq && sudo apt-get install -y -qq --no-install-recommends xmlsec1
+
       - name: Verify (zero comments, policy checks, Release build -warnaserror, SDK builds and pack checks, critical E2E against a running server)
         env:
           TS_PREVIOUS_SERVER_BIN: ${{ runner.temp }}/live-server/TerraScale.Server
