@@ -175,12 +175,15 @@ final class ChannelPlatformSocket: @unchecked Sendable {
         }
     }
 
+    private func isClosed() -> Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        return closed
+    }
+
     func sendText(_ text: String) async throws {
         let frame = encodeFrame(opcode: 0x1, payload: Data(text.utf8))
-        lock.lock()
-        let isClosed = closed
-        lock.unlock()
-        guard !isClosed else {
+        guard !isClosed() else {
             throw TerraScaleError(kind: .aborted, code: "socket_closed", message: "The channel socket is closed.")
         }
         try writeAll(frame)
