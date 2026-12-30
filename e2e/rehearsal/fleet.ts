@@ -6,7 +6,7 @@ import { createInterface } from "node:readline";
 import { ClusterNode } from "../src/cluster.ts";
 import { HttpClient } from "../src/http.ts";
 import { waitNatsQuorum, type BrokerSpec } from "../src/phases/queue-owner.ts";
-import { containerAllowlistFile, containerLedgerFile, PLATFORM_OWNER_EMAIL, reservePorts, resolveDotnetRoot, resolveServerBinary, serverLimits } from "../src/server.ts";
+import { PLATFORM_OWNER_EMAIL, reservePorts, resolveDotnetRoot, resolveServerBinary, serverLimits } from "../src/server.ts";
 
 export const memoryLimit = process.env["TS_REHEARSAL_MEMORY"] ?? "2048M";
 const limited = spawnSync("systemd-run", ["--user", "--scope", "--quiet", "true"], { stdio: "ignore" }).status === 0;
@@ -121,14 +121,13 @@ export class Fleet {
     fs.mkdirSync(dataDir, { recursive: true });
     const peersFile = path.join(this.dir, `peers-${name}.json`);
     fs.writeFileSync(peersFile, "[]");
-    if (!fs.existsSync(containerAllowlistFile(dataDir))) fs.writeFileSync(containerAllowlistFile(dataDir), JSON.stringify({ services: [] }));
     const node = new ClusterNode(resolveServerBinary(), resolveDotnetRoot(), {
       name, region: regionOf(name), port, internalPort, dataDir,
       env: {
         TS_MASTER_KEY: this.#secrets.master, TS_PEER_SECRET: this.#secrets.peer, TS_INTERNAL_BIND: "127.0.0.1", TS_INTERNAL_PORT: String(internalPort), TS_PEERS_FILE: peersFile,
         TS_OIDC_ISSUER: "http://rehearsal.test", TS_PLATFORM_OWNER_EMAIL: PLATFORM_OWNER_EMAIL, TS_SMTP_CAPTURE_DIR: this.mail, TS_AUTH_RATE_LIMIT_PER_MINUTE: "60000",
         TS_NATS_REPLICAS: "3", TS_NATS_URL: JSON.stringify(this.#natsUrls), TS_PLATFORM_SPLIT: "true", TS_TENANCY_AUTHORITY_NODE: "gru-1", TS_CONTAINERS_AUTHORITY_NODE: "gru-1",
-        TS_CONTAINERS_ALLOWLIST: containerAllowlistFile(dataDir), TS_CONTAINERS_LEDGER: containerLedgerFile(dataDir), TS_APPS_DOMAIN: "localhost", TS_WEBHOOKS_ALLOW_LOOPBACK: "true",
+        TS_APPS_DOMAIN: "localhost", TS_WEBHOOKS_ALLOW_LOOPBACK: "true",
         TS_STRIPE_WEBHOOK_SECRET: serverLimits.stripeWebhookSecret, TS_STRIPE_PRICE_PRO: serverLimits.stripeProPriceId, TS_STRIPE_PRICE_ENTERPRISE: serverLimits.stripeEnterprisePriceId,
         TS_S3_LOCAL_DIR: path.join(this.dir, "s3"), TS_TIERED_ENABLED: "true", TS_TIERED_BLOB_ENABLED: "true", ...extra,
       },
