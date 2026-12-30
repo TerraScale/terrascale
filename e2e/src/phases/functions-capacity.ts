@@ -206,11 +206,16 @@ export async function functionsCapacityPhase(_ctx: Context, step: Step): Promise
     let fullProjects: Promise<Run>[] = [];
     await step("functions capacity: a full server queues a call for 2 s, then answers 503 functions_busy with Retry-After and the position", async () => {
       await level(0, 60_000);
-      fullProjects = Array.from({ length: testSlots }, () => run(projectId(), "pro", "sleep", 9_000));
+      const ended: string[] = [];
+      fullProjects = Array.from({ length: testSlots }, (_, index) => run(projectId(), "pro", "sleep", 9_000).then((result) => {
+        ended.push(`call ${index + 1} after ${result.elapsedMs} ms: ${result.status} ${JSON.stringify(result.body)}`);
+        return result;
+      }));
       await until("every slot in use", 30_000, async () => (num((await capacity())["slotsInUse"], "slotsInUse") === testSlots ? true : undefined));
       const before = num((await capacity())["busyServerFull"], "busyServerFull");
       const answer = await run(projectId(), "pro", "whoami", 5_000);
-      equal([answer.status, answer.body["status"], answer.body["reason"]], [503, "busy", "server_full"], "a full server answers functions_busy");
+      equal([answer.status, answer.body["status"], answer.body["reason"]], [503, "busy", "server_full"],
+        `a full server answers functions_busy; this call after ${answer.elapsedMs} ms: ${JSON.stringify(answer.body)}; long calls that ended before: ${ended.length === 0 ? "none" : ended.join(", ")}`);
       ok(answer.elapsedMs >= 1_900 && answer.elapsedMs < 5_000, `it waited about 2 s in the fair queue (${answer.elapsedMs} ms)`);
       equal(answer.body["queuePosition"], 1, "the answer carries the queue position");
       ok(answer.retryAfter !== null && Number(answer.retryAfter) >= 1, `503 carries Retry-After (${String(answer.retryAfter)})`);
