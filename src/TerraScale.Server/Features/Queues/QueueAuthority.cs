@@ -129,7 +129,7 @@ public sealed partial class QueueAuthority : IHostedLifecycleService, IDisposabl
         if (database.IsPlatform || PlatformIdentity.IsProtectedDatabase(database.ProjectId, database.Name)) { return false; }
         if (!DatabaseRegions.AllowsRegion(database.Regions, _config.Region)) { return false; }
         if (_nats is null) { return !_discovery.IsConfigured && Volatile.Read(ref _stopping) == 0; }
-        if (!HasCommitLease(out var activeGen)) { return false; }
+        if (!TakesQueues || !HasCommitLease(out var activeGen)) { return false; }
         dbKey = GetDbKey(database.ProjectId, database.Id);
         if (!_dbOwners.TryGetValue(dbKey, out var cached)
             || cached.Draining
@@ -319,7 +319,8 @@ public sealed partial class QueueAuthority : IHostedLifecycleService, IDisposabl
     {
         if (database.IsStrong) { return await ServeStrongAsync(context, database, cancellationToken).ConfigureAwait(false); }
         var dbKey = GetDbKey(database.ProjectId, database.Id);
-        var (owner, waited) = await ResolveOwnerAsync(database, cancellationToken).ConfigureAwait(false);
+        var changes = !HttpMethods.IsGet(context.Request.Method) && !HttpMethods.IsHead(context.Request.Method);
+        var (owner, waited) = await ResolveOwnerAsync(database, changes, cancellationToken).ConfigureAwait(false);
         if (string.Equals(owner, _config.Node, StringComparison.Ordinal) && DatabaseRegions.AllowsRegion(database.Regions, _config.Region))
         {
             if (_nats is not null && !IsDbOwnedWithActiveLease(dbKey, out var activeGen, out var term, requireNotDraining: true))
@@ -573,6 +574,7 @@ public sealed partial class QueueAuthority : IHostedLifecycleService, IDisposabl
         {
             try
             {
+                HandOverWhenRetiring();
                 await ProcessPendingDeletesAsync(ct).ConfigureAwait(false);
                 var drives = DequeueBatch(_driveQueue, _driveQueued, MaxConcurrentRewrites);
                 if (drives.Count > 0) { await Task.WhenAll(drives.Select(k => DriveQuietlyAsync(k, ct))).ConfigureAwait(false); }
@@ -745,8 +747,11 @@ public sealed partial class QueueAuthority : IHostedLifecycleService, IDisposabl
     [LoggerMessage(7401, LogLevel.Warning, "Queue coordination unavailable ({ErrorKind})")]
     private static partial void LogUnavailable(ILogger logger, string errorKind);
 
-    [LoggerMessage(7414, LogLevel.Information, "Handed over the queues of {HandedOver} of {Owned} databases before the stop, {SingleServer} have no other server, in {ElapsedMs} ms")]
+    [LoggerMessage(7414, LogLevel.Information, "Handed over the queues of {HandedOver} of {Owned} databases, {SingleServer} have no other server, in {ElapsedMs} ms")]
     private static partial void LogHandoverFinished(ILogger logger, int handedOver, int owned, int singleServer, long elapsedMs);
+
+    [LoggerMessage(7418, LogLevel.Warning, "No other server takes the queues of {Owned} databases now")]
+    private static partial void LogNobodyTakesQueues(ILogger logger, int owned);
 
     [LoggerMessage(7402, LogLevel.Warning, "Queue node lease renewal failed ({ErrorKind})")]
     private static partial void LogRenewFailed(ILogger logger, string errorKind);

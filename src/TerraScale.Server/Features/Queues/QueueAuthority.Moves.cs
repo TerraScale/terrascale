@@ -137,7 +137,7 @@ public sealed partial class QueueAuthority
     private async Task<(string? Node, string Region)> ChooseQueueOwnerAsync(
         string engineKey, IReadOnlyList<string> regions, bool localAllowed, string? excludeNode, CancellationToken ct)
     {
-        if (localAllowed && !string.Equals(_config.Node, excludeNode, StringComparison.Ordinal) && _replication.IsQueueNodeReady && HasCommitLease(out _))
+        if (localAllowed && !string.Equals(_config.Node, excludeNode, StringComparison.Ordinal) && _replication.IsQueueNodeReady && TakesQueues && HasCommitLease(out _))
         {
             return (_config.Node, _config.Region);
         }
@@ -553,7 +553,7 @@ public sealed partial class QueueAuthority
     }
 
     private async Task<bool> IsNodeNameQueueAnsweringAsync(string node, CancellationToken ct) =>
-        string.Equals(node, _config.Node, StringComparison.Ordinal) || (_discovery.Find(node) is { } peer && await IsQueuePeerAnsweringAsync(peer, ct).ConfigureAwait(false));
+        string.Equals(node, _config.Node, StringComparison.Ordinal) ? TakesQueues : (_discovery.Find(node) is { } peer && await IsQueuePeerAnsweringAsync(peer, ct).ConfigureAwait(false));
 
     private async Task<bool> IsQueuePeerAnsweringAsync(PeerDescriptor peer, CancellationToken ct)
     {

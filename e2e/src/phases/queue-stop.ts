@@ -20,6 +20,7 @@ type StopCluster = {
   readonly token: string;
   readonly databases: string;
   readonly replication: { push: boolean; pull: boolean; cutQueueAnswers: boolean; closeAfterCut: boolean };
+  readonly peerSecret: string;
 };
 
 const leaseKey = (node: string): string => `lease.${createHash("sha256").update(node).digest("hex")}`;
@@ -36,6 +37,7 @@ export async function queueStopPhase(_ctx: Context, step: Step): Promise<void> {
     await step("a slow call at a stop holds up neither the queues of other databases nor, for long, its own", () => stopWithSlowCall(cluster));
     await step("calls that wait longer than a stop allows are refused, and their queues still move before the server is gone", () => stopWithStuckCalls(cluster));
     await step("a queue call waits while its queue moves, also when another server passed it on, and only so many calls of a project wait", () => holdWhileMoving(cluster));
+    await step("a server that retires gives its queues away at once, gets none, and can have queues again when the retirement is cancelled", () => retireAndReturn(cluster));
     await step("a call whose answer is lost on the way from the owner is not told that nothing was stored", () => loseAnswer(cluster));
     await step("a call that was carried out is not told that nothing was stored when its answer is lost and the owner can then not be reached, with a body or without", () => loseAnswerAndOwner(cluster, links));
     await step("a queue call does not wait for an owner that is dead", () => refuseAtOnceWithoutOwner(cluster));
@@ -93,7 +95,7 @@ async function startCluster(root: string, nodes: ClusterNode[], brokers: ChildPr
   const project = str(expectJson(await first.post("/projects", { name: "queue_stop" }, { token: session }), 201, "project")["id"], "project id");
   const databases = `/projects/${project}/databases`;
   for (const name of ["work", "calm"]) expectJson(await first.post(databases, { name }, { token: session }), 201, "database");
-  return { nodes, clients, nats: port(0), token: session, databases, replication };
+  return { nodes, clients, nats: port(0), token: session, databases, peerSecret: env.TS_PEER_SECRET, replication };
 }
 
 async function openLink(listen: number, target: number, replication: StopCluster["replication"]): Promise<http.Server> {
@@ -171,7 +173,7 @@ async function restartInTurn(cluster: StopCluster): Promise<void> {
 }
 
 async function queueOwner(cluster: StopCluster, database: string): Promise<number> {
-  const direct = await Promise.all(cluster.nodes.map(async (node) => (await fetch(`${node.url}${cluster.databases}/${database}/queues/jobs`, { headers: { authorization: `Bearer ${cluster.token}`, "x-terrascale-queue-hop": "1" } })).status));
+  const direct = await Promise.all(cluster.nodes.map(async (node) => (await fetch(`${node.url}${cluster.databases}/${database}/queues/jobs`, { headers: { authorization: `Bearer ${cluster.token}`, "x-terrascale-queue-hop": "2" } })).status));
   ok(direct.filter((status) => status === 200).length === 1, `one owner of ${database}: ${direct.join(" ")}`);
   return direct.indexOf(200);
 }
@@ -335,6 +337,58 @@ async function stopWithStuckCalls(cluster: StopCluster): Promise<void> {
   equal(seen.has("stuck"), answers.some((answer) => answer.startsWith("POST/send 200")), `the stuck message is saved only when its call was answered well: ${answers.join(", ")}`);
   stopping.start();
   await stopping.waitReady(startLimitMs);
+}
+
+async function retireAndReturn(cluster: StopCluster): Promise<void> {
+  await delay(1_500);
+  const from = await waitFor("one owner", 20_000, () => queueOwner(cluster, "work"));
+  const to = 1 - from;
+  const retiring = cluster.nodes[from];
+  const other = cluster.nodes[to];
+  ok(retiring !== undefined && other !== undefined, "two servers");
+  const retire = async (method: "POST" | "DELETE"): Promise<void> => {
+    const answer = await fetch(`${retiring.internalUrl}/internal/replication/retire`, { method, headers: { "x-terrascale-peer-secret": cluster.peerSecret, "x-terrascale-peer-node": other.spec.name } });
+    equal(answer.status, 200, `${method} retire`);
+  };
+  const statuses = new Map<string, number>();
+  const accepted: string[] = [];
+  let sending = true;
+  let count = 0;
+  const senders = [from, to, to].map(async (server) => {
+    while (sending) {
+      const seq = `retire-${count++}`;
+      const answer = await cluster.clients[server]!.post(`${cluster.databases}/work/queues/jobs/send`, { body: { seq } }, { token: cluster.token });
+      const name = answer.status === 200 ? "200" : `${answer.status} ${String(obj(answer.body, "refusal")["code"])}`;
+      statuses.set(name, (statuses.get(name) ?? 0) + 1);
+      if (answer.status === 200) accepted.push(seq);
+      await delay(20);
+    }
+  });
+  try {
+    await delay(300);
+    await retire("POST");
+    await waitFor("the queue on the other server", 5_000, async () => { equal(await queueOwner(cluster, "work"), to, "owner"); }, 50);
+    await delay(500);
+  } finally {
+    sending = false;
+    await Promise.all(senders);
+  }
+  const refused = [...statuses].filter(([name]) => name !== "200").reduce((sum, [, times]) => sum + times, 0);
+  ok(refused <= 3 && accepted.length > 20, `sends during the retirement: ${JSON.stringify(Object.fromEntries(statuses))}`);
+  const seen = await drainQueue(cluster.clients[to]!, `${cluster.databases}/work`, "jobs", cluster.token);
+  ok(accepted.every((seq) => seen.has(seq)), "every accepted message is on the new owner");
+
+  expectJson(await cluster.clients[to]!.post(cluster.databases, { name: "later" }, { token: cluster.token }), 201, "a database made during the retirement");
+  await waitFor("a send to it through the server that retires", 10_000, async () => { equal(await send(cluster, from, "later", { seq: "first" }), 200, "send"); });
+  equal(await queueOwner(cluster, "later"), to, "the owner of the new queue");
+
+  await retire("DELETE");
+  const stopped = gracefulStop(other);
+  await delay(50);
+  await waitFor("the queue on the server that came back", 5_000, async () => { equal(await send(cluster, from, "work", { seq: "back" }), 200, "send"); }, 50);
+  await stopped;
+  other.start();
+  await other.waitReady(startLimitMs);
 }
 
 async function loseAnswer(cluster: StopCluster): Promise<void> {

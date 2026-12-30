@@ -48,6 +48,27 @@ public sealed partial class QueueAuthority
         using var overall = new CancellationTokenSource(HandoverDeadline, _time);
         var ct = overall.Token;
 
+        await Task.WhenAny(_retirementHandover, Task.Delay(HandoverSwapBudget, _time, ct)).ConfigureAwait(false);
+        var owned = OwnedDatabases();
+        if (owned.Count == 0)
+        {
+            Interlocked.Exchange(ref _stopping, 1);
+            await MarkLeaseStoppedAsync(ct).ConfigureAwait(false);
+            return;
+        }
+
+        var result = await HandOverAsync(owned, started, ct).ConfigureAwait(false);
+        Interlocked.Exchange(ref _stopping, 1);
+        if (result is not { } done) { return; }
+        if (done.Skipped == 0 && done.HandedOver + done.SingleServer == owned.Count)
+        {
+            await MarkLeaseStoppedAsync(ct).ConfigureAwait(false);
+        }
+        ExpireLease(Volatile.Read(ref _leaseGeneration));
+    }
+
+    private List<(string DbKey, CachedOwner Entry)> OwnedDatabases()
+    {
         var owned = new List<(string DbKey, CachedOwner Entry)>();
         foreach (var (dbKey, entry) in _dbOwners)
         {
@@ -56,27 +77,33 @@ public sealed partial class QueueAuthority
                 owned.Add((dbKey, entry));
             }
         }
+        return owned;
+    }
 
-        if (owned.Count == 0)
-        {
-            Interlocked.Exchange(ref _stopping, 1);
-            await MarkLeaseStoppedAsync(ct).ConfigureAwait(false);
-            return;
-        }
-
+    private async Task<List<PeerDescriptor>> PeersThatTakeQueuesAsync(CancellationToken ct)
+    {
         var peers = _discovery.GetPeers();
-        var reachablePeers = new List<PeerDescriptor>(peers.Count);
-        for (var i = 0; i < peers.Count; i++)
+        foreach (var reachable in new[] { true, false })
         {
-            if (_discovery.IsReachable(peers[i].Node))
-            {
-                reachablePeers.Add(peers[i]);
-            }
+            var asked = peers.Where(peer => _discovery.IsReachable(peer.Node) == reachable).ToArray();
+            var answers = await Task.WhenAll(asked.Select(peer => IsQueuePeerAnsweringAsync(peer, ct))).ConfigureAwait(false);
+            var taking = asked.Where((_, index) => answers[index]).ToList();
+            if (taking.Count > 0) { return taking; }
         }
+        return [];
+    }
+
+    private readonly record struct HandoverResult(int HandedOver, int Skipped, int SingleServer);
+
+    private async Task<HandoverResult?> HandOverAsync(List<(string DbKey, CachedOwner Entry)> owned, long started, CancellationToken ct)
+    {
+        List<PeerDescriptor> reachablePeers;
+        try { reachablePeers = await PeersThatTakeQueuesAsync(ct).ConfigureAwait(false); }
+        catch (OperationCanceledException) { return null; }
         if (reachablePeers.Count == 0)
         {
-            Interlocked.Exchange(ref _stopping, 1);
-            return;
+            LogNobodyTakesQueues(_logger, owned.Count);
+            return null;
         }
 
         var byTarget = new ConcurrentDictionary<string, ConcurrentBag<string>>(StringComparer.Ordinal);
@@ -95,8 +122,8 @@ public sealed partial class QueueAuthority
         }
         catch (Exception ex) when (ex is NatsException or TimeoutException or IOException or OperationCanceledException)
         {
-            Interlocked.Exchange(ref _stopping, 1);
-            return;
+            LogUnavailable(_logger, ex.GetType().Name);
+            return null;
         }
 
         var swapBudgetLeft = HandoverSwapBudget - _time.GetElapsedTime(started);
@@ -207,12 +234,7 @@ public sealed partial class QueueAuthority
         }
 
         LogHandoverFinished(_logger, handedOver.Count, owned.Count, skippedSingleServer, (long)_time.GetElapsedTime(started).TotalMilliseconds);
-        Interlocked.Exchange(ref _stopping, 1);
-        if (skipped == 0 && handedOver.Count + skippedSingleServer == owned.Count)
-        {
-            await MarkLeaseStoppedAsync(ct).ConfigureAwait(false);
-        }
-        ExpireLease(Volatile.Read(ref _leaseGeneration));
+        return new HandoverResult(handedOver.Count, skipped, skippedSingleServer);
     }
 
     private void RefuseNewCalls(string dbKey)
