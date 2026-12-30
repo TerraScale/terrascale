@@ -243,13 +243,19 @@ async def _hand_back(queue: AsyncQueueHandle, messages: list[AsyncQueueMessage])
             except TerraScaleError:
                 pass
 
-    for start in range(0, len(messages), MAX_QUEUE_ACK_BATCH):
-        part = messages[start : start + MAX_QUEUE_ACK_BATCH]
-        try:
-            await queue.release(part)
-        except TerraScaleError as exc:
-            if exc.status in (404, 405):
-                await asyncio.gather(*(retry_one(message) for message in part))
+    async def release_part(part: list[AsyncQueueMessage]) -> None:
+        async with parts:
+            try:
+                await queue.release(part)
+                return
+            except TerraScaleError as exc:
+                if exc.status not in (404, 405):
+                    return
+            await asyncio.gather(*(retry_one(message) for message in part))
+
+    parts = asyncio.Semaphore(4)
+    starts = range(0, len(messages), MAX_QUEUE_ACK_BATCH)
+    await asyncio.gather(*(release_part(messages[start : start + MAX_QUEUE_ACK_BATCH]) for start in starts))
 
 
 async def _receive_with_stop(

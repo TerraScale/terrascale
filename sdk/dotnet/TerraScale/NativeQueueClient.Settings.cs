@@ -107,18 +107,15 @@ public sealed partial class NativeQueueClient
             cancellationToken);
     }
 
-    private async Task HandBackAsync(List<QueueLeaseRef> messages)
-    {
-        for (var from = 0; from < messages.Count; from += MaxBatchMessages)
+    private Task HandBackAsync(List<QueueLeaseRef> messages) =>
+        Parallel.ForEachAsync(messages.Chunk(MaxBatchMessages), new ParallelOptions { MaxDegreeOfParallelism = 4 }, async (part, _) =>
         {
-            var part = messages.GetRange(from, Math.Min(MaxBatchMessages, messages.Count - from));
             if (await ReleaseAsync(part, CancellationToken.None).ConfigureAwait(false) is ApiFailure { StatusCode: 404 or 405 })
             {
                 await Parallel.ForEachAsync(part, new ParallelOptions { MaxDegreeOfParallelism = 16 }, async (message, _) =>
                     await RetryAsync(message.Id, message.Lease, TimeSpan.Zero, null, CancellationToken.None).ConfigureAwait(false)).ConfigureAwait(false);
             }
-        }
-    }
+        });
 }
 
 internal sealed record QueueReleaseRequest(IReadOnlyList<QueueLeaseRef> Messages);

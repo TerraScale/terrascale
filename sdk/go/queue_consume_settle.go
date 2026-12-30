@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"net/http"
+	"slices"
 	"sync"
 )
 
@@ -87,23 +88,27 @@ func (c *consumer) leave(deliveries []QueueDelivery) {
 }
 
 func (q *NativeQueue) handBack(ctx context.Context, messages []AckMessage) {
-	for len(messages) > 0 {
-		part := messages[:min(len(messages), MaxQueueBatchMessages)]
-		messages = messages[len(part):]
+	inParallel(slices.Collect(slices.Chunk(messages, MaxQueueBatchMessages)), 4, func(part []AckMessage) {
 		var failure *SdkError
-		if _, err := q.Release(ctx, part); !errors.As(err, &failure) || (failure.Status != http.StatusNotFound && failure.Status != http.StatusMethodNotAllowed) {
-			continue
-		}
-		var group sync.WaitGroup
-		slots := make(chan struct{}, 16)
-		for _, message := range part {
-			slots <- struct{}{}
-			group.Add(1)
-			go func() {
-				defer func() { <-slots; group.Done() }()
+		_, err := q.Release(ctx, part)
+		if errors.As(err, &failure) && (failure.Status == http.StatusNotFound || failure.Status == http.StatusMethodNotAllowed) {
+			inParallel(part, 16, func(message AckMessage) {
 				_, _ = q.Retry(ctx, message.ID, message.Lease, 0, "")
-			}()
+			})
 		}
-		group.Wait()
+	})
+}
+
+func inParallel[T any](items []T, width int, run func(T)) {
+	var group sync.WaitGroup
+	slots := make(chan struct{}, width)
+	for _, item := range items {
+		slots <- struct{}{}
+		group.Add(1)
+		go func() {
+			defer func() { <-slots; group.Done() }()
+			run(item)
+		}()
 	}
+	group.Wait()
 }

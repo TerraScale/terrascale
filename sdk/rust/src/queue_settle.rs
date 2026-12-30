@@ -78,20 +78,29 @@ async fn flush_acks(queue: &Queue, batch: &mut Vec<AckMessage>, on_error: Option
 
 impl Queue {
     pub(crate) async fn hand_back(&self, messages: &[AckMessage]) {
+        let mut parts = FuturesUnordered::new();
         for part in messages.chunks(MAX_QUEUE_BATCH_MESSAGES) {
-            if let Err(error) = self.release(part, None).await {
-                if matches!(error.status, Some(404 | 405)) {
-                    let retry = RetryOptions { delay: Some(Duration::ZERO), error: None };
-                    let mut retries = FuturesUnordered::new();
-                    for message in part {
-                        if retries.len() >= 16 {
-                            let _ = retries.next().await;
-                        }
-                        retries.push(self.retry(&message.id, &message.lease, Some(&retry), None));
-                    }
-                    while retries.next().await.is_some() {}
-                }
+            if parts.len() >= 4 {
+                let _ = parts.next().await;
             }
+            parts.push(self.hand_back_part(part));
         }
+        while parts.next().await.is_some() {}
+    }
+
+    async fn hand_back_part(&self, part: &[AckMessage]) {
+        let Err(error) = self.release(part, None).await else { return };
+        if !matches!(error.status, Some(404 | 405)) {
+            return;
+        }
+        let retry = RetryOptions { delay: Some(Duration::ZERO), error: None };
+        let mut retries = FuturesUnordered::new();
+        for message in part {
+            if retries.len() >= 16 {
+                let _ = retries.next().await;
+            }
+            retries.push(self.retry(&message.id, &message.lease, Some(&retry), None));
+        }
+        while retries.next().await.is_some() {}
     }
 }
