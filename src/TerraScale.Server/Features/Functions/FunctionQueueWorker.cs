@@ -29,7 +29,7 @@ public sealed partial class FunctionQueueWorker(
     TimeProvider time,
     ILogger<FunctionQueueWorker> logger) : BackgroundService
 {
-    private const int WaitMs = 20_000;
+    private const int WaitMs = 5_000;
     private const int MaxBackoffMs = 300_000;
     private const int LeaseExtendSeconds = 30;
     private static readonly TimeSpan TickInterval = TimeSpan.FromSeconds(1);
@@ -276,31 +276,14 @@ public sealed partial class FunctionQueueWorker(
                     continue;
                 }
 
-                QueueReceived? probe;
+                bool dueNow;
                 using (authority.EnterScope(binding.Database.ProjectId, binding.Database.Id))
                 {
-                    probe = await queues.ExecuteAsync(binding.EngineKey, new ReceiveQueueCommand(binding.QueueName) { WaitOnly = true }, WaitMs, ct).ConfigureAwait(false) switch
-                    {
-                        QueueReceived messages => messages,
-                        QueueList or QueueStats or QueueSent or QueueMessageInfo or QueueMessagesPage or QueueMutation or QueueReplayed or QueuePurged or QueueDeleted or QueueFailure or StorageFailure => null,
-                    };
+                    dueNow = await queues.WaitForDueAsync(binding.EngineKey, binding.QueueName, WaitMs, ct).ConfigureAwait(false);
                 }
 
-                if (probe is null)
+                if (!dueNow)
                 {
-                    await Task.Delay(IdlePause, time, ct).ConfigureAwait(false);
-                    continue;
-                }
-
-                if (probe.NextDueAt is not { } due)
-                {
-                    continue;
-                }
-
-                var untilDue = due - time.GetUtcNow();
-                if (untilDue > TimeSpan.Zero)
-                {
-                    await Task.Delay(ClampDelay(untilDue), time, ct).ConfigureAwait(false);
                     continue;
                 }
 
@@ -390,6 +373,7 @@ public sealed partial class FunctionQueueWorker(
 
             if (received is null || received.Messages.Count == 0)
             {
+                await Task.Delay(TimeSpan.FromMilliseconds(250), time, ct).ConfigureAwait(false);
                 return;
             }
 

@@ -301,6 +301,59 @@ public sealed partial class QueueService : IDisposable
         _lastReceivedAt[key] = nowMs;
     }
 
+    public async ValueTask<bool> WaitForDueAsync(string databaseKey, string queue, int waitMs, CancellationToken cancellationToken)
+    {
+        if (_stopped)
+        {
+            await Task.Delay(PastDueRecheck, _time, cancellationToken).ConfigureAwait(false);
+            return false;
+        }
+
+        var waiting = Interlocked.Increment(ref _totalWaiters);
+        if (waiting > MaxWaitingReceivers)
+        {
+            Interlocked.Decrement(ref _totalWaiters);
+            await Task.Delay(PastDueRecheck, _time, cancellationToken).ConfigureAwait(false);
+            return false;
+        }
+
+        var key = (databaseKey, queue);
+        var signal = Acquire(key);
+        try
+        {
+            var generation = signal.Generation;
+            var outcome = await OwnedQueueAsync(databaseKey, new ReceiveQueueCommand(queue) { WaitOnly = true }, cancellationToken).ConfigureAwait(false);
+            if (outcome is not QueueReceived probe)
+            {
+                await Task.Delay(TimeSpan.FromSeconds(5), _time, cancellationToken).ConfigureAwait(false);
+                return false;
+            }
+
+            if (probe.NextDueAt is { } due)
+            {
+                var untilDue = due - _time.GetUtcNow();
+                if (untilDue <= TimeSpan.Zero)
+                {
+                    return true;
+                }
+
+                var maxWait = TimeSpan.FromMilliseconds(Math.Clamp(waitMs, 50, MaxWaitMs));
+                var target = untilDue + DueSlack;
+                _ = await signal.WaitAsync(generation, target < maxWait ? target : maxWait, _time, cancellationToken).ConfigureAwait(false);
+                return false;
+            }
+
+            var timeout = TimeSpan.FromMilliseconds(Math.Clamp(waitMs, 50, MaxWaitMs));
+            _ = await signal.WaitAsync(generation, timeout, _time, cancellationToken).ConfigureAwait(false);
+            return false;
+        }
+        finally
+        {
+            Release(key, signal);
+            Interlocked.Decrement(ref _totalWaiters);
+        }
+    }
+
     public void Notify(string databaseKey, string queue)
     {
         ArgumentNullException.ThrowIfNull(databaseKey);

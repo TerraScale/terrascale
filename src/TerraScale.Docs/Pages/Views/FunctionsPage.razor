@@ -34,7 +34,7 @@
 <p>Offline <code>ts functions dev</code> reloads your entry file on every request and supports <code>ctx.log</code>, <code>ctx.secrets.get</code> (from process env), <code>ctx.fetch</code>, and <code>ctx.UserError</code>. Calls to <code>ctx.db</code>, <code>ctx.files</code>, <code>ctx.queue</code>, and <code>ctx.functions.call</code> require a real server (<code>make local</code> or your hosted project).</p>
 
 <DocsHeadingAnchor Level="2" Id="handler-context" Text="Handler context" />
-<p>Every handler receives <code>(ctx, input)</code>. Grant only the databases, queues, buckets, and callee functions the handler needs in Settings or via the API. Secrets are encrypted per environment and redacted as <code>[secret NAME]</code> in logs, events, and outputs.</p>
+<p>Every handler receives <code>(ctx, input)</code>. Grant only the databases, queues, buckets, and callee functions the handler needs in Settings or via the API. Secrets are encrypted per environment and redacted as <code>[secret NAME]</code> in logs, error messages, and recorded invocation history (events and stored outputs); live return values are not rewritten.</p>
 <CodeSnippet Title="Call handler using secrets, database transactions, native queue, fetch, files and nested calls" Language="JavaScript" Code="@FunctionsSnippets.CallHandlerExample" Id="functions-call-handler" />
 <ApiParameterTable Caption="Context capabilities" Headers="@CapabilityHeaders">
     <tr><td><code>ctx.db</code></td><td>Read, query, aggregate, vector search, and run atomic transactions against granted databases</td></tr>
