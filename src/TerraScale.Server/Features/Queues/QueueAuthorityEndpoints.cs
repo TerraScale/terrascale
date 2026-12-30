@@ -28,7 +28,7 @@ internal static class QueuePeerGate
         Check(context, peerAuth, discovery, out _);
 }
 
-public sealed class QueuePingEndpoint(PeerAuth peerAuth, PeerDiscovery discovery) : EndpointWithoutRequest<IResult>
+public sealed class QueuePingEndpoint(PeerAuth peerAuth, PeerDiscovery discovery, QueueAuthority authority) : EndpointWithoutRequest<IResult>
 {
     public override void Configure()
     {
@@ -41,7 +41,10 @@ public sealed class QueuePingEndpoint(PeerAuth peerAuth, PeerDiscovery discovery
     public override ValueTask<IResult> HandleAsync(CancellationToken cancellationToken) =>
         ValueTask.FromResult(
             QueuePeerGate.Check(HttpContext, peerAuth, discovery)
-            ?? Results.Json(new QueuePingResponse(true, QueueAuthority.CurrentLeaseVersion), ServerJson.Options));
+            ?? Results.Json(
+                new QueuePingResponse(authority.TakesQueues, QueueAuthority.CurrentLeaseVersion),
+                ServerJson.Options,
+                statusCode: authority.TakesQueues ? StatusCodes.Status200OK : StatusCodes.Status503ServiceUnavailable));
 }
 
 public sealed class QueueKnownEndpoint(PeerAuth peerAuth, PeerDiscovery discovery, QueueAuthority authority) : EndpointWithoutRequest<IResult>
