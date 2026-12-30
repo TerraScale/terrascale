@@ -443,6 +443,56 @@ async function runDatabaseLifecycle(root: string, nodes: ClusterNode[], step: St
     await Promise.all(made.map(async (name) => expectStatus(await at(0).delete(`${base}/${name}`, { token }), 200, `delete ${name}`)));
   });
 
+  await step("an old delete that comes back to the server that made and forgot it leaves the database that was made again", async () => {
+    const internal = new HttpClient(str(node(0).internalUrl, "gru-1 internal"));
+    const headers = { "x-terrascale-peer-secret": shared.TS_PEER_SECRET, "x-terrascale-peer-node": "gru-2" };
+    const url = `${base}/back`;
+    const key = `p_${project}_back`;
+    const make = async (collection: string): Promise<void> => {
+      expectJson(await at(0).post(base, { name: "back", regions: ["gru", "fra"] }, { token }), 201, "create back");
+      expectJson(await at(0).post(`${url}/collections`, { name: collection, mode: "Schemaless" }, { token }), 201, `create ${collection} in back`);
+    };
+    await make("before");
+    expectStatus(await at(0).delete(url, { token }), 200, "delete back");
+    const since = countInSystem(node(0), `SELECT COALESCE(MAX(seq), 1) - 1 AS n FROM _ts_oplog WHERE kind = 'db_delete' AND payload LIKE '%${key}%'`);
+    const log = await internal.get(`/internal/replication/pull?db=_system&since=${since}&limit=1000`, { headers });
+    expectStatus(log, 200, "log of gru-1");
+    const quoted = JSON.parse(log.text.replace(/"(hlc|epochHlc)":(\d+)/g, '"$1":"#$2#"')) as Record<string, unknown>;
+    const old = arr(quoted["entries"], "entries").map((entry) => obj(entry, "entry")).find((entry) => entry["kind"] === "db_delete" && str(entry["payload"], "payload").includes(key));
+    ok(old !== undefined && old["originNode"] === "gru-1", "the delete of back in the log of gru-1");
+    let writes = 0;
+    await eventually("gru-1 forgets its delete", 60_000, () => {
+      const left = countInSystem(node(0), `SELECT (SELECT COUNT(*) FROM _ts_oplog WHERE kind = 'db_delete' AND payload LIKE '%${key}%') + (SELECT COUNT(*) FROM _ts_db_tombstones WHERE database_key = '${key}') AS n`);
+      return left === 0 ? undefined : `${left} left`;
+    }, async () => {
+      expectStatus(await at(0).post(base, { name: `forget${writes++}`, regions: ["gru"] }, { token }), 201, "later write");
+      await delay(1_000);
+    });
+    await make("after");
+    const documents = `${url}/collections/after/documents`;
+    for (let i = 0; i < 5; i++) {
+      expectJson(await at(0).post(documents, { id: `d${i}` }, { token }), 201, `insert ${i}`);
+    }
+    const fileOf = (): number => {
+      const [file] = filesOf(node(0), key).filter((name) => name.endsWith(".db"));
+      return file === undefined ? 0 : fs.statSync(path.join(node(0).spec.dataDir, "dbs", file)).ino;
+    };
+    const file = fileOf();
+    ok(file !== 0, "the file of the new database on gru-1");
+    const body = JSON.stringify({ sourceNode: "gru-2", databaseKey: "_system", entries: [{ ...old, seq: 1 }], restoreEpoch: 0 }).replace(/"#(\d+)#"/g, "$1");
+    equal(expectJson(await internal.send("POST", "/internal/replication/push", { headers, body, contentType: "application/json" }), 200, "the old delete comes back")["applied"], 1, "gru-1 no longer knew the delete");
+    for (let turn = 0; turn < 15; turn++) {
+      equal(fileOf(), file, "the file of the new database stays");
+      equal(arr(expectJson(await at(0).get(documents, { token }), 200, "documents of the new database")["items"], "items").length, 5, "confirmed documents");
+      await delay(200);
+    }
+    equal(countInSystem(node(0), "SELECT COUNT(*) AS n FROM _ts_pending_db_deletes"), 0, "the old delete is settled");
+    expectJson(await at(0).post(documents, { id: "later" }, { token }), 201, "the new database takes writes");
+    expectStatus(await at(0).delete(url, { token }), 200, "delete back again");
+    await Promise.all(Array.from({ length: writes }, async (_, i) => expectStatus(await at(0).delete(`${base}/forget${i}`, { token }), 200, `delete forget${i}`)));
+    await eventually("files of back", 20_000, () => filesOf(node(0), key).join(", ") || undefined);
+  });
+
   await step("a server killed right after the answer finishes the delete when it starts again", async () => {
     const url = `${base}/crash`;
     expectJson(await at(0).post(base, { name: "crash", regions: ["gru", "fra"] }, { token }), 201, "create crash");

@@ -199,11 +199,11 @@ internal static class ReplicationSchema
 
     public const string UpsertPendingDatabaseDeleteSql = """
         INSERT INTO _ts_pending_db_deletes (database_key, op_id, hlc, origin_node, reason, attempts, first_attempt_at, last_attempt_at, next_attempt_at, seeded)
-        VALUES (@key, @opId, @hlc, @origin, @reason, @attempts, @at, @at, '', 0)
+        VALUES (@key, @opId, @hlc, @origin, @reason, @attempts, @at, @at, '', @seeded)
         ON CONFLICT(database_key) DO UPDATE SET
             op_id = CASE WHEN excluded.hlc > _ts_pending_db_deletes.hlc THEN excluded.op_id ELSE _ts_pending_db_deletes.op_id END,
             origin_node = CASE WHEN excluded.hlc > _ts_pending_db_deletes.hlc THEN excluded.origin_node ELSE _ts_pending_db_deletes.origin_node END,
-            seeded = CASE WHEN excluded.hlc > _ts_pending_db_deletes.hlc THEN 0 ELSE _ts_pending_db_deletes.seeded END,
+            seeded = CASE WHEN excluded.hlc > _ts_pending_db_deletes.hlc THEN excluded.seeded ELSE _ts_pending_db_deletes.seeded END,
             hlc = MAX(_ts_pending_db_deletes.hlc, excluded.hlc),
             reason = excluded.reason,
             next_attempt_at = '';
