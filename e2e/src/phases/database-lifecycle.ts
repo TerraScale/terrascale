@@ -253,8 +253,13 @@ async function runDatabaseLifecycle(root: string, nodes: ClusterNode[], step: St
   });
 
   await step("a server that knows a delete before the record is gone does not make the database again for a reader, and serves the name once it is made again", async () => {
-    const internal = new HttpClient(str(node(1).internalUrl, "gru-2 internal"));
-    const headers = { "x-terrascale-peer-secret": shared.TS_PEER_SECRET, "x-terrascale-peer-node": "gru-1" };
+    const knows = async (index: number, from: string, mark: object, hlc: bigint): Promise<void> => {
+      const internal = new HttpClient(str(node(index).internalUrl, `${node(index).spec.name} internal`));
+      const headers = { "x-terrascale-peer-secret": shared.TS_PEER_SECRET, "x-terrascale-peer-node": from };
+      const body = JSON.stringify({ sourceNode: from, databaseKey: "_system", entries: [mark], restoreEpoch: 0 }).replace('"hlc":0', `"hlc":${hlc}`);
+      const answer = expectJson(await internal.send("POST", "/internal/replication/push", { headers, body, contentType: "application/json" }), 200, `the early delete on ${node(index).spec.name}`);
+      equal(Number(answer["applied"]) + Number(answer["duplicates"]), 1, `the early delete is known on ${node(index).spec.name}`);
+    };
     for (let round = 0; round < 3; round++) {
       const name = `marked${round}`;
       const url = `${base}/${name}`;
@@ -273,7 +278,7 @@ async function runDatabaseLifecycle(root: string, nodes: ClusterNode[], step: St
       const mark = {
         seq: 1,
         opId: `marked-${randomBytes(12).toString("hex")}`,
-        originNode: "gru-1",
+        originNode: "gone-1",
         hlc: 0,
         kind: "db_delete",
         collection: "ts_databases",
@@ -281,12 +286,16 @@ async function runDatabaseLifecycle(root: string, nodes: ClusterNode[], step: St
         payload: JSON.stringify({ databaseKey: `p_${project}_${name}`, recordId }),
         createdAt: new Date().toISOString(),
       };
-      const body = JSON.stringify({ sourceNode: "gru-1", databaseKey: "_system", entries: [mark], restoreEpoch: 0 }).replace('"hlc":0', `"hlc":${BigInt(Date.now()) << 16n}`);
-      equal(expectJson(await internal.send("POST", "/internal/replication/push", { headers, body, contentType: "application/json" }), 200, "the delete arrives before the end of the record")["applied"], 1, "the delete is applied");
+      const hlc = BigInt(Date.now()) << 16n;
+      await knows(1, "gru-1", mark, hlc);
       await eventually(`files of ${name} on gru-2`, 20_000, () => filesOf(node(1), `${project}_${name}`).join(", ") || undefined);
       for (let turn = 0; turn < 20; turn++) {
         await at(1).get(`${url}/collections`, { token });
         equal(filesOf(node(1), `${project}_${name}`), [], `files of ${name} on gru-2 after reader ${turn}`);
+      }
+      for (const index of [0, 2]) {
+        await knows(index, "gru-2", mark, hlc);
+        await eventually(`the early delete of ${name} settled on ${node(index).spec.name}`, 20_000, () => (countInSystem(node(index), `SELECT COUNT(*) AS n FROM _ts_pending_db_deletes WHERE database_key = 'p_${project}_${name}'`) === 0 ? undefined : "pending"), () => delay(20));
       }
       expectStatus(await at(0).delete(url, { token }), 200, `delete ${name}`);
       await eventually(`${name} made again`, 20_000, async () => {
