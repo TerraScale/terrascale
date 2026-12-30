@@ -107,7 +107,11 @@ async function runQueueCatchUp(root: string, ports: readonly number[], nodes: Cl
   };
 
   let token = "";
-  let oldChanges: Record<string, unknown>[] = [];
+  const oldChanges: Record<string, unknown>[] = [];
+  const keepChanges = (): void => {
+    const found = JSON.parse(rows(0, databases[0], "SELECT json_group_array(json_object('seq', seq, 'opId', op_id, 'originNode', origin_node, 'hlc', hlc, 'kind', kind, 'collection', collection, 'docId', doc_id, 'payload', payload, 'createdAt', created_at)) FROM _ts_oplog WHERE kind = 'queue_change';")) as Record<string, unknown>[];
+    oldChanges.push(...found.filter((change) => !oldChanges.some((kept) => kept["opId"] === change["opId"])));
+  };
   const post = async (index: number, database: string, route: string, body: unknown, status = 200): Promise<Record<string, unknown>> => {
     let answer = await at(index).post(`/databases/${database}${route}`, body, { token });
     for (const deadline = Date.now() + 20_000; answer.status === 503 && Date.now() < deadline; answer = await at(index).post(`/databases/${database}${route}`, body, { token })) {
@@ -153,14 +157,17 @@ async function runQueueCatchUp(root: string, ports: readonly number[], nodes: Cl
       await post(owner, database, "/collections", { name: "o", mode: "Schemaless" }, 201);
       await write(owner, database, "before");
       await post(owner, database, "/queues/q/send", { body: { n: "before-0" } });
+      if (owner === 0) keepChanges();
       await post(owner, database, "/queues/q/send", { body: { n: "before-1" }, group: "g", deduplicationId: "before" });
+      if (owner === 0) keepChanges();
       await post(owner, database, "/queues/q/send", { body: { n: "labeled" }, tenant: "tenant-1", delayMs: 3_600_000 });
+      if (owner === 0) keepChanges();
       await post(owner, database, "/queues/gone/send", { body: { n: "gone" } });
+      if (owner === 0) keepChanges();
       const direct = await at(owner).get(`/databases/${database}/queues/q`, { token, headers: { "x-terrascale-queue-hop": "1" } });
       expectStatus(direct, 200, `${node(owner).spec.name} serves the queue of ${database}`);
     }
     await same("all servers equal at the start");
-    oldChanges = JSON.parse(rows(0, databases[0], "SELECT json_group_array(json_object('seq', seq, 'opId', op_id, 'originNode', origin_node, 'hlc', hlc, 'kind', kind, 'collection', collection, 'docId', doc_id, 'payload', payload, 'createdAt', created_at)) FROM _ts_oplog WHERE kind = 'queue_change';")) as Record<string, unknown>[];
     ok(oldChanges.length >= 4, "the first queue changes");
   });
 
