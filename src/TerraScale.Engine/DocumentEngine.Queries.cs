@@ -587,7 +587,7 @@ public sealed partial class DocumentEngine
     private static QueryDocumentsOutcome ExecuteQueryCatalogSync(
         sqlite3 db, RawHandleState? state, CompiledCollection compiled, QueryRequest request, Dictionary<string, CollectionDefinition> schemas)
     {
-        var compiledPlan = CompileQueryPlan(compiled.Schema, compiled, request, schemas);
+        var compiledPlan = CompileQueryPlan(compiled.Schema, compiled, request, schemas, ProbeFor(db, state, compiled.Schema, request));
         if (compiledPlan is EngineValidationFailure invalid) { return invalid; }
         var plan = compiledPlan switch { QueryPlan p => p, EngineValidationFailure => default };
         var manageTx = request.IncludeTotal;
@@ -623,10 +623,13 @@ public sealed partial class DocumentEngine
         }
     }
 
+    private static RelatedProbe ProbeFor(sqlite3 db, RawHandleState? state, CollectionDefinition schema, QueryRequest request) =>
+        new(db, state, schema, request.Where, request.IncludeTotal);
+
     private static CompileQueryPlanOutcome CompileQueryPlan(
-        CollectionDefinition schema, CompiledCollection? compiled, QueryRequest request, Dictionary<string, CollectionDefinition> schemas)
+        CollectionDefinition schema, CompiledCollection? compiled, QueryRequest request, Dictionary<string, CollectionDefinition> schemas, RelatedProbe? probe = null)
     {
-        var whereOutcome = QueryCompiler.CompileWhere(schema, request.Where, schemas, "t0");
+        var whereOutcome = QueryCompiler.CompileWhere(schema, request.Where, schemas, "t0", probe: probe);
         var keysOutcome = QueryCompiler.BuildSortKeys(schema, request.Sort, "t0", schemas);
         if (whereOutcome is QueryCompileError whereError) { return new EngineValidationFailure(whereError.Message); }
         if (keysOutcome is QueryCompileError sortError) { return new EngineValidationFailure(sortError.Message); }
@@ -670,7 +673,8 @@ public sealed partial class DocumentEngine
         }
         else if (!schemas.TryGetValue(collectionName, out schema!)) { return new CollectionNotFound(collectionName); }
 
-        var compiledPlan = CompileQueryPlan(schema, compiled, request, schemas);
+        var handle = SqliteRaw.GetHandle(scope.Conn);
+        var compiledPlan = CompileQueryPlan(schema, compiled, request, schemas, ProbeFor(handle, SqliteAdapter.GetPooledHandleState(handle), schema, request));
         if (compiledPlan is EngineValidationFailure invalid) { return invalid; }
         var plan = compiledPlan switch { QueryPlan p => p, EngineValidationFailure => default };
         return await FetchQueryRowsAsync(scope, plan, request, schemas, catalog, cancellationToken).ConfigureAwait(false);

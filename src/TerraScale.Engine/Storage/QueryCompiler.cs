@@ -113,7 +113,8 @@ internal static partial class QueryCompiler
         IReadOnlyDictionary<string, CollectionDefinition> allCollections,
         string alias = "t0",
         bool rowsKnown = false,
-        string parameterPrefix = "@p")
+        string parameterPrefix = "@p",
+        RelatedProbe? probe = null)
     {
         if (filter is null)
         {
@@ -121,7 +122,7 @@ internal static partial class QueryCompiler
         }
 
         var parameters = new List<(string Name, object? Value)>();
-        var counter = new Counter(parameterPrefix) { RowsKnown = rowsKnown, OneRow = NamesOneRow(schema, filter) };
+        var counter = new Counter(parameterPrefix) { RowsKnown = rowsKnown, OneRow = NamesOneRow(schema, filter), Probe = probe };
         var sqlOutcome = CompileNode(schema, filter, allCollections, alias, parameters, counter, depth: 0);
         return sqlOutcome switch
         {
@@ -319,6 +320,8 @@ internal static partial class QueryCompiler
         public bool RowsKnown { get; init; }
 
         public bool OneRow { get; init; }
+
+        public RelatedProbe? Probe { get; init; }
 
         public bool UsesClock { get; set; }
 
