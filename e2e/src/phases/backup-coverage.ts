@@ -4,6 +4,7 @@ import http from "node:http";
 import type { AddressInfo } from "node:net";
 import os from "node:os";
 import path from "node:path";
+import { DatabaseSync } from "node:sqlite";
 import { arr, equal, obj, ok, str } from "../assert.ts";
 import { ClusterNode } from "../cluster.ts";
 import type { Context } from "../context.ts";
@@ -115,6 +116,7 @@ async function runBackupCoverage(root: string, nodes: ClusterNode[], gateways: G
   let base = "";
   let unused = "";
   let untouched = "";
+  let old = "";
   let kept = "";
 
   const filesOf = (node: ClusterNode, name: string): string[] =>
@@ -125,6 +127,28 @@ async function runBackupCoverage(root: string, nodes: ClusterNode[], gateways: G
     const files = filesOf(node, name);
     ok(files.length > 0, `${name} has a file on ${node.spec.name}`);
     files.forEach((file) => fs.rmSync(file));
+  };
+  const system = (node: ClusterNode): string => path.join(node.spec.dataDir, "dbs", "_system.db");
+  const markUse = (state: string | null, ...names: string[]): void => nodes.forEach((node) => {
+    const db = new DatabaseSync(system(node));
+    names.forEach((name) => equal(db.prepare("update col_databases set f_use_state = ? where f_name = ?").run(state, name).changes, 1, `${name} has a record on ${node.spec.name}`));
+    db.close();
+  });
+  const useOf = (node: ClusterNode, name: string): unknown => {
+    const db = new DatabaseSync(system(node), { readOnly: true });
+    try {
+      db.exec("pragma busy_timeout = 5000");
+      return db.prepare("select f_use_state as state from col_databases where f_name = ?").get(name)?.["state"];
+    } finally {
+      db.close();
+    }
+  };
+  const endCalmly = async (...ending: ClusterNode[]): Promise<void> => {
+    await Promise.all(ending.map(async (node) => {
+      if (node.pid === undefined) return;
+      process.kill(node.pid, "SIGTERM");
+      ok((await node.waitExit(30_000)) !== undefined, `${node.spec.name} stops`);
+    }));
   };
   const linesAbout = (name: string): string[] => owner.logs.dump().split("\n").filter((line) => line.includes(name) && /backup|Data missing/i.test(line));
   const retried = async (send: () => Promise<HttpResponse>): Promise<HttpResponse> => {
@@ -243,8 +267,7 @@ async function runBackupCoverage(root: string, nodes: ClusterNode[], gateways: G
   });
 
   await step("a database whose file is lost is copied from another server, never made anew as an empty one, and comes back from its backup", async () => {
-    if (owner.pid !== undefined) process.kill(owner.pid, "SIGTERM");
-    ok((await owner.waitExit(30_000)) !== undefined, "the owner stops");
+    await endCalmly(owner);
     loseFile(owner, "healthy");
     await Promise.all([owner, other, third].map(async (node) => {
       node.start();
@@ -267,5 +290,55 @@ async function runBackupCoverage(root: string, nodes: ClusterNode[], gateways: G
     equal(await saved("gone"), 1, "the earlier backup is kept");
     expectJson(await atOwner.post(`${base}/databases/gone/backups/${kept}/restore`, {}, { token }), 200, "restore gone");
     await until("the restored data reaches every server", async () => (await has(atOwner, "gone", "first")) && (await has(atOther, "gone", "first")) && (await has(atThird, "gone", "first")));
+  });
+
+  await step("a stop writes the marks of used databases that still wait, and a lost mark is set again when the database is opened or saved", async () => {
+    const quick = Array.from({ length: 10 }, (_, i) => `quick${i}`);
+    for (const name of [...quick, "opened", "stored", "hushed"]) expectJson(await atOwner.post(`${base}/databases`, { name }, { token }), 201, `create ${name}`);
+    const team = str(expectJson(await atOwner.post(`${base}/tenants`, { type: "team", externalId: "second", displayName: "Second" }, { token }), 200, "create a second tenant")["id"], "tenant id");
+    const project = base.split("/")[2] ?? "";
+    old = str((await directoryOf(atOwner, project, team, token))[0]?.["name"], "tenant database of an older version");
+    for (const name of ["opened", "stored", "hushed", old]) {
+      expectJson(await retried(() => atOwner.post(`${base}/databases/${name}/collections`, { name: "notes", mode: "Schemaless" }, { token })), 201, `create ${name}.notes`);
+      await add(atOwner, name, "first");
+      await until(`${name} reaches every server`, async () => (await has(atOther, name, "first")) && (await has(atThird, name, "first")));
+    }
+    const lock = new DatabaseSync(system(owner));
+    lock.exec("pragma busy_timeout = 5000");
+    const writes = quick.map((name) => atOwner.post(`${base}/databases/${name}/collections`, { name: "notes", mode: "Schemaless" }, { token }));
+    await Promise.race(writes);
+    lock.exec("begin immediate");
+    await Promise.race([Promise.all(writes), delay(1_000)]);
+    const stopping = endCalmly(owner);
+    await delay(500);
+    lock.exec("rollback");
+    lock.close();
+    equal((await Promise.all(writes)).map((answer) => answer.status), quick.map(() => 201), "the first writes before the stop");
+    await stopping;
+    equal(quick.map((name) => useOf(owner, name)), quick.map(() => "used"), "marks after a stop while they wait to be written");
+    await endCalmly(other, third);
+    markUse("unused", "opened", "stored", "hushed");
+    markUse(null, old);
+    nodes.forEach((node) => ["hushed", old].forEach((name) => loseFile(node, name)));
+    const ledger = fs.readdirSync(owner.spec.dataDir, { recursive: true, encoding: "utf8" }).find((file) => file.endsWith("change-index.db"));
+    ok(ledger !== undefined, "the owner keeps an index");
+    const index = new DatabaseSync(path.join(owner.spec.dataDir, ledger));
+    equal(index.prepare("delete from index_rows where db_key like ?").run(`%${old}`).changes, 1, "the owner no longer knows that it held the database");
+    index.close();
+    ownerSchedule.TS_BACKUPS_SCHEDULE_ENABLED = "false";
+    nodes.forEach((node) => node.start());
+    await Promise.all(nodes.map((node) => node.waitReady(startLimitMs)));
+    equal(useOf(owner, "opened"), "unused", "the mark before the database is opened");
+    ok(await has(atOwner, "opened", "first"), "the database is read");
+    await until("the mark is set again when the database is opened", () => useOf(owner, "opened") === "used");
+  });
+
+  await step("the backup run names a loss that only the index of this server or of another one knows of, also when the mark says that the database was never used", async () => {
+    await endCalmly(owner);
+    await runBackups();
+    await expectReports({ hushed: "0 saved, error", [old]: "0 saved, error", stored: "1 saved, quiet" });
+    ok(linesAbout(old).some((line) => /server (gru-1|sjc-1) held it before/.test(line)), "another server tells that it held the database");
+    await until("the mark is set again when the database is saved", () => useOf(owner, "stored") === "used");
+    await until("a known loss is marked as used", () => useOf(owner, "hushed") === "used" && useOf(owner, old) === "used");
   });
 }

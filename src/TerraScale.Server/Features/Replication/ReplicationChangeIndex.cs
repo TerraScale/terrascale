@@ -39,6 +39,8 @@ public sealed record ChangeIndexPage(string Node, string Incarnation, long Gener
 {
     public bool Certain { get; init; }
 
+    public bool LostData { get; init; }
+
     public bool Ready { get; init; }
 }
 

@@ -120,7 +120,7 @@ public sealed partial class BackupSchedulerWorker(
                 async (target, token) =>
                 {
                     var ready = await PrepareTargetAsync(target, token);
-                    retryNeeded |= !ready;
+                    retryNeeded |= ready is null;
                     return ready;
                 },
                 stoppingToken);
@@ -172,19 +172,19 @@ public sealed partial class BackupSchedulerWorker(
             : BackupTurn.AfterOthers;
     }
 
-    private async ValueTask<bool> PrepareTargetAsync(ScheduledBackupTarget target, CancellationToken cancellationToken)
+    private async ValueTask<ScheduledBackupTarget?> PrepareTargetAsync(ScheduledBackupTarget target, CancellationToken cancellationToken)
     {
         if (coordinator is null)
         {
-            return true;
+            return target;
         }
 
         var copy = await coordinator.PrepareBackupCopyAsync(SystemStore.ProjectDbKey(target.ProjectId, target.DatabaseName), cancellationToken);
         return copy switch
         {
-            BackupCopyReady => true,
-            BackupCopyNowhere => true,
-            BackupCopyUnsettled => false,
+            BackupCopyReady => target,
+            BackupCopyNowhere nowhere => target with { Trace = nowhere.Trace },
+            BackupCopyUnsettled => null,
         };
     }
 

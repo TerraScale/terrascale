@@ -14,10 +14,6 @@ public sealed partial class SystemStore
 {
     private const string UseField = "use_state";
 
-    private const int UseAttempts = 5;
-
-    private static readonly TimeSpan UseRetryDelay = TimeSpan.FromMilliseconds(200);
-
     internal static bool IsFirstWrite(CommittedOpBatch batch)
     {
         ArgumentNullException.ThrowIfNull(batch);
@@ -26,26 +22,14 @@ public sealed partial class SystemStore
             && batch.Entries.Any(static entry => entry.Seq == 1);
     }
 
-    internal async Task RecordFirstWriteAsync(string projectId, string databaseName, CancellationToken cancellationToken)
-    {
-        await Task.Yield();
-        for (var attempt = 1; attempt <= UseAttempts; attempt++)
+    internal async ValueTask<bool> RecordUseAsync(string projectId, string databaseName, CancellationToken cancellationToken) =>
+        await GetDatabaseByNameAsync(projectId, databaseName, cancellationToken) switch
         {
-            var settled = await GetDatabaseByNameAsync(projectId, databaseName, cancellationToken) switch
-            {
-                DatabaseInfo { Use: DatabaseUse.Used } => true,
-                DatabaseInfo database => await RecordUsedAsync(database, cancellationToken),
-                SystemNotFound => true,
-                SystemStorageError => false,
-            };
-            if (settled)
-            {
-                return;
-            }
-
-            await Task.Delay(UseRetryDelay * attempt, timeProvider, cancellationToken);
-        }
-    }
+            DatabaseInfo { Use: DatabaseUse.Used } => true,
+            DatabaseInfo database => await RecordUsedAsync(database, cancellationToken),
+            SystemNotFound => true,
+            SystemStorageError => false,
+        };
 
     private async ValueTask<bool> RecordUsedAsync(DatabaseInfo database, CancellationToken cancellationToken)
     {

@@ -108,7 +108,7 @@ public sealed partial class ReplicationCoordinator
         {
             LocalColdDatabase found when HasPendingTie(databaseKey, found.RestoreEpoch) => PendingTie(databaseKey),
             LocalColdDatabase found => KeyAnswer(new ChangeIndexRow(found.DatabaseKey, 0, found.LastSeq, found.MaxHlc, found.RestoreEpoch, Cold: true)),
-            LocalNotCold => KeyAnswer(null),
+            LocalNotCold => KeyAnswer(null) with { LostData = await LostDataAsync(databaseKey, cancellationToken) },
             StorageFailure failure => new ChangeIndexKeyUnknown(failure.Detail),
         };
     }

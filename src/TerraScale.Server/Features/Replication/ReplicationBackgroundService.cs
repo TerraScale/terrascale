@@ -52,6 +52,7 @@ public sealed partial class ReplicationBackgroundService(
 
         try
         {
+            await coordinator.SettleUsesAsync();
             var drained = await coordinator.DrainOutboundAsync(ReplicationCoordinator.ShutdownDrainTimeout, CancellationToken.None);
             LogDrained(logger, drained);
             using var timeout = new CancellationTokenSource(LoopStopTimeout, timeProvider);

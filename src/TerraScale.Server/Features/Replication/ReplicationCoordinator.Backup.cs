@@ -4,7 +4,7 @@ namespace TerraScale.Server.Features.Replication;
 
 public readonly record struct BackupCopyReady(string DatabaseKey);
 
-public readonly record struct BackupCopyNowhere(string DatabaseKey);
+public readonly record struct BackupCopyNowhere(string DatabaseKey, string? Trace);
 
 public readonly record struct BackupCopyUnsettled(string DatabaseKey, string Reason);
 
@@ -85,15 +85,39 @@ public sealed partial class ReplicationCoordinator
         var silent = answers.Where(static answer => answer is PeerCannotTell).Select(NodeOf).ToArray();
         return silent.Length > 0
             ? new BackupCopyUnsettled(databaseKey, $"no reachable server has a copy, and {string.Join(", ", silent)} cannot be asked")
-            : new BackupCopyNowhere(databaseKey);
+            : new BackupCopyNowhere(databaseKey, TraceOf(databaseKey, answers));
     }
 
     private async Task<PeerHoldAnswer> AskHoldsDataAsync(PeerDescriptor peer, string databaseKey, CancellationToken cancellationToken)
     {
         var answer = await AskHoldsAsync(peer, databaseKey, cancellationToken);
-        return answer is PeerHolds { Row.Cold: false }
-            ? await ProbePullAsync(peer, databaseKey, cancellationToken)
-            : answer;
+        if (answer is not PeerHolds { Row.Cold: false } held)
+        {
+            return answer;
+        }
+
+        var probed = await ProbePullAsync(peer, databaseKey, cancellationToken);
+        return probed is PeerHoldsNothing nothing
+            ? nothing with { LostData = held.Row.LastSeq > 0 }
+            : probed;
+    }
+
+    private string? TraceOf(string databaseKey, PeerHoldAnswer[] answers)
+    {
+        if (HasIndexedData(databaseKey))
+        {
+            return HeldHere;
+        }
+
+        foreach (var answer in answers)
+        {
+            if (answer is PeerHoldsNothing { LostData: true } nothing)
+            {
+                return HeldOn(nothing.Node);
+            }
+        }
+
+        return null;
     }
 
     private async ValueTask<BackupCopyOutcome> CatchUpForBackupAsync(string databaseKey, string reason, CancellationToken cancellationToken)

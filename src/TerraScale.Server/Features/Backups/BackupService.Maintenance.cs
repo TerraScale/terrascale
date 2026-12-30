@@ -8,7 +8,7 @@ using TerraScale.Storage;
 
 namespace TerraScale.Server.Features.Backups;
 
-public readonly record struct ScheduledBackupTarget(string ProjectId, string DatabaseName, IReadOnlyList<string> Regions);
+public readonly record struct ScheduledBackupTarget(string ProjectId, string DatabaseName, IReadOnlyList<string> Regions, string? Trace = null);
 
 public enum BackupTurn
 {
@@ -41,7 +41,7 @@ public sealed partial class BackupService
 
     public async ValueTask<BackupScheduleResult> RunScheduledBackupsAsync(
         Func<ScheduledBackupTarget, BackupTurn> chooseTurn,
-        Func<ScheduledBackupTarget, CancellationToken, ValueTask<bool>> prepare,
+        Func<ScheduledBackupTarget, CancellationToken, ValueTask<ScheduledBackupTarget?>> prepare,
         CancellationToken cancellationToken)
     {
         var created = 0;
@@ -84,7 +84,7 @@ public sealed partial class BackupService
                 var outcome = await CreateBackupInternalAsync(target.ProjectId, target.DatabaseName, "scheduled", allowReservedLabel: true, cancellationToken);
                 var completed = outcome switch
                 {
-                    BackupInfo => true,
+                    BackupInfo made => await SavedAsync(made),
                     BackupConflict { EmptyDatabase: true } => await FindTraceOfDataAsync(target, latest, cancellationToken) switch
                     {
                         DataTrace trace => DataMissing(trace.Detail),
@@ -111,6 +111,16 @@ public sealed partial class BackupService
             }
 
             pruned += await ApplyRetentionAsync(target, Failed, cancellationToken);
+
+            async ValueTask<bool> SavedAsync(BackupInfo made)
+            {
+                if (made.LastSeq > 0 && _system is not null)
+                {
+                    await _system.RecordUseAsync(target.ProjectId, target.DatabaseName, cancellationToken);
+                }
+
+                return true;
+            }
 
             bool Skipped()
             {
@@ -178,12 +188,23 @@ public sealed partial class BackupService
         return lookup switch
         {
             DatabaseInfo found when await DatabaseTraces.FindAsync(found, latest, _store, _tiering, cancellationToken) is { } trace => new DataTrace(trace),
+            DatabaseInfo when target.Trace is { } trace => await RememberUseAsync(target, trace, cancellationToken),
             DatabaseInfo found when DatabaseTraces.SaysNeverUsed(found) => new NeverUsed(),
             DatabaseInfo { Tenant.Template: null or "" } => new UseUnrecorded(),
             DatabaseInfo => new DataTrace("its record does not show that it was never used"),
             SystemNotFound => new NeverUsed(),
             SystemStorageError failure => new DataTrace($"its record cannot be read: {failure.Message}"),
         };
+    }
+
+    private async ValueTask<DataTraceOutcome> RememberUseAsync(ScheduledBackupTarget target, string trace, CancellationToken cancellationToken)
+    {
+        if (_system is not null)
+        {
+            await _system.RecordUseAsync(target.ProjectId, target.DatabaseName, cancellationToken);
+        }
+
+        return new DataTrace(trace);
     }
 
     private async ValueTask<bool> IsUnchangedColdBackupAsync(BackupInfo latest, DateTimeOffset now, CancellationToken cancellationToken)
@@ -425,7 +446,7 @@ public sealed partial class BackupService
 
     private async IAsyncEnumerable<ScheduledBackupTarget> OrderTargetsAsync(
         Func<ScheduledBackupTarget, BackupTurn> chooseTurn,
-        Func<ScheduledBackupTarget, CancellationToken, ValueTask<bool>> prepare,
+        Func<ScheduledBackupTarget, CancellationToken, ValueTask<ScheduledBackupTarget?>> prepare,
         Action onSkipped,
         Action onScanFailure,
         [System.Runtime.CompilerServices.EnumeratorCancellation] CancellationToken cancellationToken)
@@ -449,9 +470,9 @@ public sealed partial class BackupService
 
         foreach (var target in afterOthers)
         {
-            if (await prepare(target, cancellationToken))
+            if (await prepare(target, cancellationToken) is { } prepared)
             {
-                yield return target;
+                yield return prepared;
             }
             else
             {

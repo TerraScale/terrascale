@@ -19,7 +19,7 @@ public readonly union DatabaseRecordOutcome(DatabaseRecorded, DatabaseUnrecorded
 
 public readonly record struct PeerHolds(PeerDescriptor Peer, ChangeIndexRow Row);
 
-public readonly record struct PeerHoldsNothing(string Node);
+public readonly record struct PeerHoldsNothing(string Node, bool LostData = false);
 
 public readonly record struct PeerCannotTell(string Node);
 
@@ -244,7 +244,7 @@ public sealed partial class ReplicationCoordinator
             var step = answer switch
             {
                 PeerHolds holds => await FetchFromHolderAsync(run, holds, cancellationToken),
-                PeerHoldsNothing nothing => HoldsNothing(databaseKey, nothing.Node),
+                PeerHoldsNothing nothing => HoldsNothing(run, nothing),
                 PeerCannotTell unknown => run.Unanswer(unknown.Node),
             };
             if (step is { } completedFrom)
@@ -304,9 +304,10 @@ public sealed partial class ReplicationCoordinator
         return holds.Peer;
     }
 
-    private PeerDescriptor? HoldsNothing(string databaseKey, string node)
+    private PeerDescriptor? HoldsNothing(FetchRun run, PeerHoldsNothing nothing)
     {
-        _index.RemoveBehind(databaseKey, node);
+        run.NoteLost(nothing);
+        _index.RemoveBehind(run.Record.DatabaseKey, nothing.Node);
         return null;
     }
 
@@ -489,7 +490,7 @@ public sealed partial class ReplicationCoordinator
             {
                 ChangeIndexPage page when !string.Equals(page.Node, peer.Node, StringComparison.Ordinal) => WrongNode(peer, page.Node),
                 ChangeIndexPage { Rows.Count: > 0 } page => new PeerHolds(peer, page.Rows[0]),
-                ChangeIndexPage { Certain: true } => new PeerHoldsNothing(peer.Node),
+                ChangeIndexPage { Certain: true } page => new PeerHoldsNothing(peer.Node, page.LostData),
                 ChangeIndexPage => new PeerCannotTell(peer.Node),
                 PeerUnreachable unreachable => Unreachable(peer, unreachable),
                 PeerRejected { StatusCode: StatusCodes.Status404NotFound } => await ProbePullAsync(peer, databaseKey, linked.Token),
@@ -640,6 +641,14 @@ public sealed partial class ReplicationCoordinator
 
         public bool HolderIsEmpty { get; set; }
 
+        public string? LostOn { get; private set; }
+
+        public bool NoteLost(PeerHoldsNothing nothing)
+        {
+            LostOn = nothing.LostData ? nothing.Node : LostOn;
+            return false;
+        }
+
         public List<PeerHolds> LateHolders { get; } = [];
 
         public PeerDescriptor? Unanswer(string node)
@@ -651,7 +660,7 @@ public sealed partial class ReplicationCoordinator
         public bool Late(PeerHoldAnswer answer) => answer switch
         {
             PeerHolds holds => Add(LateHolders, holds),
-            PeerHoldsNothing => false,
+            PeerHoldsNothing nothing => NoteLost(nothing),
             PeerCannotTell unknown => Add(Unanswered, unknown.Node),
         };
 

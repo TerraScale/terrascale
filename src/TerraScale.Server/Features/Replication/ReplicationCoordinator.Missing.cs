@@ -15,12 +15,35 @@ public sealed partial class ReplicationCoordinator
     public const string DataMissingMessage =
         "The data of this database is missing on this server and no other server has a copy. Nothing was made in its place and its backups are kept. Restore the database from a backup.";
 
+    private const string HeldHere = "this server held it before";
+
+    private static readonly TimeSpan LostFileRecheck = TimeSpan.FromMilliseconds(50);
+
     private static readonly TimeSpan MissingLogInterval = TimeSpan.FromHours(1);
 
     private readonly ConcurrentDictionary<string, MissingData> _missing = new(StringComparer.Ordinal);
     private Func<string, CancellationToken, ValueTask<DatabaseUnusedOutcome>>? _unusedChecker;
 
+    private DatabaseUses? _uses;
+
     private readonly record struct MissingData(long CheckedAt, long LoggedAt);
+
+    public DatabaseUses Uses(SystemStore systemStore) => _uses ??= new DatabaseUses(systemStore, HasIndexedData, _timeProvider);
+
+    public Task SettleUsesAsync() => _uses?.SettleAsync() ?? Task.CompletedTask;
+
+    private bool HasIndexedData(string databaseKey) => _index.Get(databaseKey) is { LastSeq: > 0 };
+
+    private async ValueTask<bool> LostDataAsync(string databaseKey, CancellationToken cancellationToken)
+    {
+        if (!LostFile(databaseKey) || !HasIndexedData(databaseKey))
+        {
+            return false;
+        }
+
+        await Task.Delay(LostFileRecheck, _timeProvider, cancellationToken);
+        return LostFile(databaseKey) && HasIndexedData(databaseKey);
+    }
 
     public void SetUnusedChecker(Func<string, CancellationToken, ValueTask<DatabaseUnusedOutcome>> checker) =>
         Volatile.Write(ref _unusedChecker, checker);
@@ -40,8 +63,8 @@ public sealed partial class ReplicationCoordinator
             return new DatabaseUnused(databaseKey);
         }
 
-        return _index.Get(databaseKey) is { LastSeq: > 0 }
-            ? new DatabaseDataMissing(databaseKey, "this server held it before")
+        return HasIndexedData(databaseKey)
+            ? new DatabaseDataMissing(databaseKey, HeldHere)
             : await checker(databaseKey, cancellationToken);
     }
 
@@ -53,6 +76,11 @@ public sealed partial class ReplicationCoordinator
             return null;
         }
 
+        if (run.LostOn is { } node)
+        {
+            return NoteMissing(new DatabaseDataMissing(databaseKey, HeldOn(node)));
+        }
+
         return await CheckUnusedAsync(databaseKey, cancellationToken) switch
         {
             DatabaseUnused => null,
@@ -61,6 +89,8 @@ public sealed partial class ReplicationCoordinator
             StorageFailure => new GateUnavailable(databaseKey),
         };
     }
+
+    private static string HeldOn(string node) => $"server {node} held it before";
 
     private GateMissing NoteMissing(DatabaseDataMissing missing)
     {

@@ -37,7 +37,8 @@ public static class EngineTieringWiring
             (hydrated, ct) => tiering.MarkHydratedHotAsync(hydrated.DatabaseKey, ct));
         engine.SetColdReader((key, request, ct) => tiering.ReadColdAsync(coordinator, key, request, ct));
         engine.AddRemoteApplyListener(batch => SyncRemoteSystemState(backupStore, tiering, coordinator, batch, stopping));
-        engine.AddLocalCommitListener(batch => RecordFirstWrite(systemStore, batch, stopping));
+        engine.AddLocalCommitListener(coordinator.Uses(systemStore).NoteCommit);
+        engine.AddDatabaseOpenedListener(coordinator.Uses(systemStore).NoteOpened);
         coordinator.SetColdDatabaseChecker((databaseKey, ct) => CheckLocalColdAsync(tiering, databaseKey, ct));
         coordinator.SetDatabaseRecordChecker((databaseKey, ct) => CheckRecordedAsync(systemStore, databaseKey, ct));
         coordinator.SetUnusedChecker((databaseKey, ct) => DatabaseTraces.CheckUnusedAsync(databaseKey, systemStore, backupStore, tiering, ct));
@@ -48,14 +49,6 @@ public static class EngineTieringWiring
         tiering.SetEvictedListener(coordinator.NoteEvicted);
         tiering.SetPeerCatchUpChecker(coordinator.ConfirmPeersHoldAsync);
         tiering.SetClusterCopies(coordinator);
-    }
-
-    private static void RecordFirstWrite(SystemStore systemStore, CommittedOpBatch batch, CancellationToken stopping)
-    {
-        if (SystemStore.IsFirstWrite(batch) && TieredStorageService.TryParseDatabaseKey(batch.DatabaseKey, out var projectId, out var databaseName))
-        {
-            _ = systemStore.RecordFirstWriteAsync(projectId, databaseName, stopping);
-        }
     }
 
     private static async ValueTask<ColdListOutcome> ListLocalColdAsync(TieredStorageService tiering, string? afterDatabaseKey, CancellationToken cancellationToken)
