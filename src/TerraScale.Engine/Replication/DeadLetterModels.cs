@@ -41,7 +41,8 @@ internal sealed record PendingDatabaseDeleteInfo(
     string FirstAttemptAt,
     bool Seeded,
     bool Due,
-    string Reason);
+    string Reason,
+    bool MadeHere);
 
 public sealed record PendingDatabaseDeletesRetried(
     int Attempted,

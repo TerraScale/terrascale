@@ -186,7 +186,7 @@ public sealed partial class DocumentEngine
         var loaded = await SqliteAdapter.QueryAsync(
             conn,
             transaction: null,
-            "SELECT database_key, hlc FROM _ts_pending_db_deletes WHERE seeded = 0;",
+            "SELECT database_key, hlc FROM _ts_pending_db_deletes WHERE seeded <= 0;",
             [],
             static reader => (Key: reader.GetString(0), Hlc: reader.GetInt64(1)),
             cancellationToken).ConfigureAwait(false);
