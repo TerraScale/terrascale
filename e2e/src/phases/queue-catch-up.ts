@@ -230,6 +230,15 @@ async function runQueueCatchUp(root: string, ports: readonly number[], nodes: Cl
   });
 
   await step("queue catch-up: a server that cannot catch up says so and does it as soon as it can", async () => {
+    await waitFor("fra-1 has read the change logs of the other servers to their end", 20_000, async () => {
+      for (const database of databases) {
+        for (const index of [0, 2]) {
+          const end = Number(rows(index, database, "SELECT COALESCE((SELECT seq FROM sqlite_sequence WHERE name = '_ts_oplog'), 0);"));
+          const read = Number(rows(1, database, `SELECT COALESCE((SELECT last_seq FROM _ts_peer_cursors WHERE peer_node = '${node(index).spec.name}'), 0);`));
+          ok(read >= end, `${database}: read up to ${read} of ${end} on ${node(index).spec.name}`);
+        }
+      }
+    });
     await node(1).stop();
     for (let i = 0; i < 4; i++) {
       await post(0, databases[0], "/queues/q/send", { body: { n: `late-${i}` } });

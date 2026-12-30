@@ -45,6 +45,14 @@ public sealed partial class DocumentEngine
     private bool NeedsStrongPath(string databaseKey) =>
         Volatile.Read(ref _strongCommits) is { } strong && !IsPlatformDatabaseKey(databaseKey) && !strong.IsKnownEventual(databaseKey);
 
+    public ValueTask<bool> KeepsOwnerOrderAsync(string databaseKey, CancellationToken cancellationToken = default) =>
+        NeedsStrongPath(databaseKey) && Volatile.Read(ref _strongCommits) is { } strong
+            ? IsDecidedStrongAsync(strong, databaseKey, cancellationToken)
+            : ValueTask.FromResult(false);
+
+    private static async ValueTask<bool> IsDecidedStrongAsync(IStrongCommits strong, string databaseKey, CancellationToken cancellationToken) =>
+        await strong.IsStrongAsync(databaseKey, cancellationToken).ConfigureAwait(false) is not false;
+
     private bool TryRentLocalRawWriter(DbLeaseSlot slot, string databaseKey, out DedicatedRawWriterLease lease)
     {
         if (NeedsStrongPath(databaseKey))
@@ -151,6 +159,29 @@ public sealed partial class DocumentEngine
 
             using var handle = File.OpenHandle(file, FileMode.Open, FileAccess.ReadWrite, FileShare.ReadWrite | FileShare.Delete);
             RandomAccess.FlushToDisk(handle);
+        }
+    }
+
+    public async ValueTask<bool> FollowsPeerCursorAsync(
+        string databaseKey, string sourceNode, IReadOnlyList<OpLogEntry> entries, IReadOnlyList<OpLogSkip> skipped, CancellationToken cancellationToken = default)
+    {
+        for (var i = 1; i < entries.Count; i++)
+        {
+            if (entries[i].Seq <= entries[i - 1].Seq)
+            {
+                return false;
+            }
+        }
+
+        if (await OpenLocalAsync(databaseKey, cancellationToken).ConfigureAwait(false) is not SqliteConnection conn)
+        {
+            return false;
+        }
+
+        await using (conn)
+        {
+            return await ContiguousCursorAsync(conn, null, sourceNode, entries, skipped, entries.Count, cancellationToken).ConfigureAwait(false) is long reached
+                && reached >= entries[^1].Seq;
         }
     }
 

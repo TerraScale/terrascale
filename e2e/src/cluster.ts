@@ -130,9 +130,9 @@ export class ClusterNode {
       throw new Error(`${this.spec.name} is not running`);
     }
     process.kill(pid, "SIGKILL");
-    const exited = await this.waitExit(5_000);
+    const exited = await this.waitExit(30_000);
     if (exited === undefined) {
-      throw new Error(`${this.spec.name} (pid ${pid}) did not exit within 5000ms of SIGKILL`);
+      throw new Error(`${this.spec.name} (pid ${pid}) did not exit within 30 s of SIGKILL`);
     }
     return exited;
   }

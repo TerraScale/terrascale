@@ -19,14 +19,22 @@ export type StrongCluster = {
   readonly move: (database: string, toNode: string) => Promise<number>;
   readonly ownerOf: (database: string, region?: string) => Promise<string>;
   readonly loseBrokerReply: (substring: string) => void;
+  readonly losePushes: (share: number) => void;
   readonly stop: () => Promise<void>;
 };
 
 export type LinkDelay = (from: string, to: string) => number;
 
-function delayedLink(targetPort: number, oneWayMs: number): Promise<net.Server> {
+function delayedLink(targetPort: number, oneWayMs: number, lose: () => boolean): Promise<net.Server> {
   const relay = (from: net.Socket, to: net.Socket): void => {
-    from.on("data", (chunk: Buffer) => setTimeout(() => to.write(chunk), oneWayMs));
+    from.on("data", (chunk: Buffer) => {
+      if (chunk.subarray(0, 32).includes("POST /internal/replication/push") && lose()) {
+        from.destroy();
+        to.destroy();
+        return;
+      }
+      setTimeout(() => to.write(chunk), oneWayMs);
+    });
     from.on("close", () => setTimeout(() => to.destroy(), oneWayMs));
     from.on("error", () => to.destroy());
   };
@@ -62,6 +70,7 @@ export async function startStrongCluster(regions: readonly string[], linkDelay?:
   const forwarders = specs.map((s, i) => new TcpForwarder(s.natsPort, brokerSpecs[i % 3]!.client));
   const brokers: ChildProcess[] = [];
   const links: net.Server[] = [];
+  let lostPushes = 0;
   const nodes: ClusterNode[] = [];
   const stop = async (): Promise<void> => {
     for (const n of nodes) if (n.pid !== undefined) process.kill(n.pid, "SIGCONT");
@@ -87,7 +96,7 @@ export async function startStrongCluster(regions: readonly string[], linkDelay?:
       const peers = await Promise.all(specs.map(async (s) => {
         const oneWay = s === self ? 0 : linkDelay?.(self.region, s.region) ?? 0;
         if (oneWay === 0) return { nodeId: s.name, region: s.region, host: "127.0.0.1", internalHttpPort: s.internalPort };
-        const link = await delayedLink(s.internalPort, oneWay);
+        const link = await delayedLink(s.internalPort, oneWay, () => Math.random() < lostPushes);
         links.push(link);
         return { nodeId: s.name, region: s.region, host: "127.0.0.1", internalHttpPort: (link.address() as net.AddressInfo).port };
       }));
@@ -97,7 +106,6 @@ export async function startStrongCluster(regions: readonly string[], linkDelay?:
     const mailDir = path.join(root, "mail");
     fs.mkdirSync(mailDir, { recursive: true });
     const shared = {
-      TS_STRONG_DATABASES: "true",
       TS_STRIPE_WEBHOOK_SECRET: serverLimits.stripeWebhookSecret,
       TS_STRIPE_PRICE_PRO: serverLimits.stripeProPriceId,
       TS_MASTER_KEY_FILE: secret("master"),
@@ -153,7 +161,7 @@ export async function startStrongCluster(regions: readonly string[], linkDelay?:
       }
       throw new Error("no server serves it");
     });
-    return { nodes, clients, tenant, move, ownerOf, loseBrokerReply: (substring) => { for (const f of forwarders) f.armDropReplyOnce(substring, () => { for (const o of forwarders) o.clearDrop(); }); }, stop };
+    return { nodes, clients, tenant, move, ownerOf, losePushes: (share) => { lostPushes = share; }, loseBrokerReply: (substring) => { for (const f of forwarders) f.armDropReplyOnce(substring, () => { for (const o of forwarders) o.clearDrop(); }); }, stop };
   } catch (error) {
     const dump = nodes.map((n) => n.logs.dump()).join("\n").slice(-6000);
     await stop();

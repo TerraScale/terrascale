@@ -184,6 +184,38 @@ export async function strongConsistencyPhase(_ctx: Context, step: Step): Promise
       ] }, { token });
       equal(failed.status, 409, "the transaction fails on the taken slot");
       equal(arr(expectJson(await clients[2]!.post(`${base}/queues/issued/receive`, { limit: 10 }, { token }), 200, "receive")["messages"], "messages").length, 0, "no message was sent");
+      await ledger.write("/queues/billed/send", { body: { n: 1 } });
+      const message = obj(arr(expectJson(await clients[0]!.post(`${base}/queues/billed/receive`, { limit: 1, visibilitySeconds: 120 }, { token }), 200, "receive")["messages"], "messages")[0], "message");
+      const settle = (c: HttpClient, slot: string): Promise<HttpResponse> => c.post(`${base}/transactions`, { operations: [
+        { op: "Create", collection: "slots", data: { slot } }, { op: "Ack", collection: "billed", id: String(message["id"]), data: { lease: message["lease"] } },
+      ] }, { token });
+      equal((await settle(clients[2]!, "s-0")).status, 409, "a failed transaction acknowledges nothing");
+      expectJson(await settle(clients[2]!, "billed-1"), 200, "acknowledge with a document");
+      ok((await settle(clients[1]!, "billed-2")).status >= 400, "a message is acknowledged once");
+      equal(JSON.stringify(expectJson(await clients[1]!.post(`${base}/collections/slots/query`, { where: { op: "StartsWith", field: "slot", value: "billed-" }, limit: 10 }, { token }), 200, "slots")["items"]).match(/billed-\d/g)?.join(","), "billed-1", "only the transaction that acknowledged saved its document");
+    });
+
+    await step("strong: values of fields that were dropped and added again stay correct on every next owner", async () => {
+      const rounds = 24;
+      await ledger.write("/collections", { name: "prices", mode: "Schema", fields: [{ name: "sku", type: "Text", required: true }] });
+      for (let i = 0; i < rounds; i++) {
+        await ledger.write("/collections/prices/fields", { field: { name: `price_${i}`, type: "Text" } });
+        await ledger.write("/collections/prices/documents", { id: `old-${i}`, sku: "old", [`price_${i}`]: "12 EUR" });
+        expectJson(await clients[i % 3]!.delete(`${base}/collections/prices/fields/price_${i}`, { token }), 200, "drop price");
+        await delay(i % 6);
+        await ledger.write("/collections/prices/fields", { field: { name: `price_${i}`, type: "Whole" } });
+        await ledger.write("/collections/prices/documents", { id: `new-${i}`, sku: "new", [`price_${i}`]: i + 10 });
+      }
+      for (const target of ["gru-2", "sjc-1", "gru-1"]) {
+        await cluster.move("ledger", target);
+        const owner = await cluster.ownerOf("ledger");
+        const wrong: string[] = [];
+        for (let i = 0; i < rounds; i++) {
+          const value = obj((await ledger.read(`/collections/prices/documents/new-${i}`))["data"], "data")[`price_${i}`];
+          if (value !== i + 10) wrong.push(`new-${i}=${String(value)}`);
+        }
+        equal(wrong.join(","), "", `confirmed prices on ${owner}`);
+      }
     });
 
     await step("strong: fiscal numbers have no gap or repeat and races keep one winner while the owner moves", async () => {

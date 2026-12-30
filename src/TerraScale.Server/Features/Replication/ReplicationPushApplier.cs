@@ -10,6 +10,8 @@ public readonly union PushApplyOutcome(ReplicationPushResponse, PushApplyError);
 
 internal static partial class ReplicationPushApplier
 {
+    private static readonly TimeSpan PullWithinPush = TimeSpan.FromMilliseconds(200);
+
     public static async ValueTask<PushApplyOutcome> ApplyItemAsync(
         ReplicationCoordinator coordinator,
         DocumentEngine engine,
@@ -96,6 +98,13 @@ internal static partial class ReplicationPushApplier
         long restoreEpoch,
         CancellationToken cancellationToken)
     {
+        if (await engine.KeepsOwnerOrderAsync(databaseKey, cancellationToken)
+            && !await FollowsCursorAsync(engine, databaseKey, sourceNode, entries, cancellationToken)
+            && !(skipped is { Count: > 0 } && await engine.FollowsPeerCursorAsync(databaseKey, sourceNode, entries, skipped, cancellationToken)))
+        {
+            return await PullInOrderAsync(coordinator, engine, config, databaseKey, sourceNode, MaxSeq(entries), restoreEpoch, cancellationToken);
+        }
+
         var applied = await coordinator.ApplyIncomingBatchAsync(
             databaseKey,
             entries,
@@ -135,6 +144,55 @@ internal static partial class ReplicationPushApplier
                 failure.Detail,
                 new PushApplyError(StatusCodes.Status500InternalServerError, "storage_error", failure.Detail)),
         };
+    }
+
+    private static async ValueTask<bool> FollowsCursorAsync(
+        DocumentEngine engine, string databaseKey, string sourceNode, IReadOnlyList<OpLogEntry> entries, CancellationToken cancellationToken)
+    {
+        if (await engine.GetPeerCursorAsync(databaseKey, sourceNode, cancellationToken) is not long cursor || entries[0].Seq > cursor + 1)
+        {
+            return false;
+        }
+
+        for (var i = 1; i < entries.Count; i++)
+        {
+            if (entries[i].Seq != entries[i - 1].Seq + 1)
+            {
+                return false;
+            }
+        }
+
+        return true;
+    }
+
+    private static async ValueTask<PushApplyOutcome> PullInOrderAsync(
+        ReplicationCoordinator coordinator,
+        DocumentEngine engine,
+        ReplicationConfig config,
+        string databaseKey,
+        string sourceNode,
+        long throughSeq,
+        long restoreEpoch,
+        CancellationToken cancellationToken)
+    {
+        using var limit = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+        limit.CancelAfter(PullWithinPush);
+        var caughtUp = false;
+        try
+        {
+            caughtUp = await coordinator.SyncQueueFromPeerAsync(sourceNode, databaseKey, throughSeq, restoreEpoch, limit.Token);
+        }
+        catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
+        {
+            caughtUp = false;
+        }
+
+        if (!caughtUp)
+        {
+            coordinator.RequestCatchUp(databaseKey);
+        }
+
+        return await BuildResponseAsync(coordinator, engine, config, databaseKey, new ApplyRemoteBatchResult(0, 0, 0, 0, 0, []), cancellationToken);
     }
 
     private static async ValueTask<PushApplyOutcome> BuildResponseAsync(

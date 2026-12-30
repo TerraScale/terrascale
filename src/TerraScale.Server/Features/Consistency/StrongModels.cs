@@ -43,13 +43,17 @@ public sealed record StrongAppendRequest(string Key, StrongRecord Record);
 
 public sealed record StrongRenewRequest(string Key, long Term);
 
-public sealed record StrongSyncRequest(string Key, StrongOwner Next, long LastSeq, long SequenceFloor, long RestoreEpoch, long Index, bool Join);
+public sealed record StrongSyncRequest(string Key, StrongOwner Next, long LastSeq, long SequenceFloor, long RestoreEpoch, long Index, bool Join, long LogLife, bool Reread = false);
 
-public sealed record StrongTakeOverRequest(string Key, StrongOwner Current, ulong Revision, long Index);
+public sealed record StrongTakeOverRequest(string Key, StrongOwner Current, ulong Revision, long Index, bool GivenUp = false);
 
 public sealed record StrongMoveRequest(string Key, string ToNode);
 
-public sealed record StrongPeerAnswer(bool Ok, string Reason = "", long Cursor = 0, StrongOwner? Entry = null);
+public sealed record StrongPeerAnswer(bool Ok, string Reason = "", long Cursor = 0, StrongOwner? Entry = null, long LogLife = 0);
+
+public sealed record StrongLogLife(string EngineKey, long Life);
+
+public sealed record StrongLogLivesRequest(string Node, IReadOnlyList<StrongLogLife> Logs);
 
 public sealed record StrongPing(string Incarnation, bool Accepts);
 

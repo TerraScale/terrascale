@@ -18,7 +18,7 @@ public sealed partial class StrongAuthority : IStrongCommits, IServerInitializer
 
     private const string LogSuffix = ".log";
     private const string CleanMarker = "clean";
-    private const long PowerLossSequenceGap = 10_000;
+    private const long PowerLossSequenceGap = 1_000_000_000;
 
     private static readonly TimeSpan Promise = TimeSpan.FromSeconds(5);
     private static readonly TimeSpan LeaseUse = TimeSpan.FromSeconds(4);
@@ -99,6 +99,7 @@ public sealed partial class StrongAuthority : IStrongCommits, IServerInitializer
             var marker = Path.Combine(_directory, CleanMarker);
             var clean = File.Exists(marker);
             File.Delete(marker);
+            _engine.NotePowerLosses(ReadPowerLosses(clean));
             foreach (var path in Directory.EnumerateFiles(_directory, "*" + LogSuffix))
             {
                 var log = StrongLog.Open(path);
@@ -125,10 +126,17 @@ public sealed partial class StrongAuthority : IStrongCommits, IServerInitializer
                 _local[KeyOf(entry.ProjectId, entry.DatabaseId, null)] = state;
                 _modes[state.EngineKey] = true;
                 _pins.Hold(state.EngineKey);
-                if (!clean && _engine.DatabaseExists(state.EngineKey)
-                    && await _engine.SkipOpLogSequenceAsync(state.EngineKey, PowerLossSequenceGap, 0, cancellationToken) is { } failure)
+                if (!clean && _engine.DatabaseExists(state.EngineKey))
                 {
-                    return new StartupFailed(nameof(StrongAuthority), failure.Detail);
+                    if (await _engine.SkipOpLogSequenceAsync(state.EngineKey, PowerLossSequenceGap, 0, cancellationToken) is { } failure)
+                    {
+                        return new StartupFailed(nameof(StrongAuthority), failure.Detail);
+                    }
+
+                    if (await _engine.ReadLogLifeAsync(state.EngineKey, keep: true, cancellationToken) is StorageFailure unread)
+                    {
+                        return new StartupFailed(nameof(StrongAuthority), unread.Detail);
+                    }
                 }
             }
 
@@ -178,9 +186,9 @@ public sealed partial class StrongAuthority : IStrongCommits, IServerInitializer
 
         try
         {
-            foreach (var state in _databases.Values)
+            foreach (var engineKey in _modes.Where(static mode => mode.Value).Select(static mode => mode.Key).Union(_databases.Values.Select(static state => state.EngineKey)))
             {
-                _engine.FlushDatabaseToDisk(state.EngineKey);
+                _engine.FlushDatabaseToDisk(engineKey);
             }
 
             await File.WriteAllTextAsync(Path.Combine(_directory, CleanMarker), _incarnation, CancellationToken.None).ConfigureAwait(false);

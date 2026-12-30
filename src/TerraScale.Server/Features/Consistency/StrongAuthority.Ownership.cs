@@ -376,7 +376,9 @@ public sealed partial class StrongAuthority
         for (var offset = 0; offset < record.Entries.Count; offset += ApplyChunk)
         {
             var chunk = record.Entries.Skip(offset).Take(ApplyChunk).ToArray();
-            var applied = await _engine.ApplyConfirmedBatchAsync(state.EngineKey, chunk, record.RestoreEpoch, source, CancellationToken.None).ConfigureAwait(false);
+            var applied = source is not null
+                ? await _engine.ApplyWithoutDroppedFieldsAsync(state.EngineKey, chunk, record.RestoreEpoch, source, oneOrder: state.Region is null, CancellationToken.None).ConfigureAwait(false)
+                : await _engine.ApplyRemoteBatchAsync(state.EngineKey, chunk, record.RestoreEpoch, source, cancellationToken: CancellationToken.None).ConfigureAwait(false);
             var problem = applied switch
             {
                 ApplyRemoteBatchResult { DeferredCount: 0, ParkedCount: 0, InvalidCount: 0 } done when done.AppliedCount + done.DuplicateCount + done.SupersededCount >= chunk.Length => null,
@@ -405,6 +407,7 @@ public sealed partial class StrongAuthority
         state.Proven = false;
         state.Served = state.Entry;
         state.LastOwnSeq = 0;
+        state.StuckSince = 0;
         state.BehindSince = 0;
         state.Adoption = null;
         Volatile.Write(ref state.AdoptingSince, 0);
@@ -448,6 +451,12 @@ public sealed partial class StrongAuthority
 
     private async ValueTask<bool> PrepareBackupAsync(StrongDatabase state, PeerDescriptor peer, CancellationToken cancellationToken)
     {
+        var reread = false;
+        if (await _engine.ReadLogLifeAsync(state.EngineKey, cancellationToken: cancellationToken).ConfigureAwait(false) is not long life)
+        {
+            return false;
+        }
+
         for (var attempt = 0; attempt < 3; attempt++)
         {
             if (state.Entry is not { } entry || await LastSeqAsync(state, cancellationToken).ConfigureAwait(false) is not { } lastSeq)
@@ -456,10 +465,10 @@ public sealed partial class StrongAuthority
             }
 
             var answer = await _peers.PostAsync(
-                peer, "sync", new StrongSyncRequest(state.Key, entry, lastSeq, state.SequenceFloor, state.RestoreEpoch, 0, Join: false), StrongPeerClient.SyncTimeout, cancellationToken).ConfigureAwait(false);
+                peer, "sync", new StrongSyncRequest(state.Key, entry, lastSeq, state.SequenceFloor, state.RestoreEpoch, 0, Join: false, life, reread), StrongPeerClient.SyncTimeout, cancellationToken).ConfigureAwait(false);
             if (answer is { Ok: true })
             {
-                return true;
+                return await FollowLogAsync(peer.Node, state.EngineKey, answer.LogLife, cancellationToken).ConfigureAwait(false);
             }
 
             if (answer is { Reason: StrongReasons.CursorAhead } moved && await LastSeqAsync(state, cancellationToken).ConfigureAwait(false) is { } now && moved.Cursor <= now)
@@ -475,6 +484,7 @@ public sealed partial class StrongAuthority
             }
 
             state.SequenceFloor = ahead.Cursor;
+            reread = true;
         }
 
         return false;
@@ -499,9 +509,14 @@ public sealed partial class StrongAuthority
 
                 var next = current with { Term = NextTerm(state, current, null), Backup = peer.Node, Former = null, FormerTerm = 0, FormerNeeds = null };
                 state.TriedTerm = next.Term;
+                if (await _engine.ReadLogLifeAsync(state.EngineKey, cancellationToken: cancellationToken).ConfigureAwait(false) is not long life)
+                {
+                    return false;
+                }
+
                 var joinedAt = _time.GetTimestamp();
                 var answer = await _peers.PostAsync(
-                    peer, "sync", new StrongSyncRequest(state.Key, next, lastSeq, state.Region is null ? state.SequenceFloor : Math.Max(state.SequenceFloor, lastSeq + ForeignWritesDuringJoin), state.RestoreEpoch, state.Index, Join: true), StrongPeerClient.JoinTimeout, cancellationToken).ConfigureAwait(false);
+                    peer, "sync", new StrongSyncRequest(state.Key, next, lastSeq, state.Region is null ? state.SequenceFloor : Math.Max(state.SequenceFloor, lastSeq + ForeignWritesDuringJoin), state.RestoreEpoch, state.Index, Join: true, life), StrongPeerClient.JoinTimeout, cancellationToken).ConfigureAwait(false);
                 if (answer is not { Ok: true })
                 {
                     state.TriedTerm = Math.Max(state.TriedTerm, answer?.Entry?.Term ?? 0);

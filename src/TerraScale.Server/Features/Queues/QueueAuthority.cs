@@ -171,7 +171,7 @@ public sealed partial class QueueAuthority : IHostedService, IDisposable
         if (_strong.FindLocal(dbKey) is { } strong)
         {
             return strong is { Serving: true, DeliversQueues: true }
-                ? new QueueOpHandle(this, dbKey, 0, 0, Allowed: true)
+                ? new QueueOpHandle(null, string.Empty, 0, 0, Allowed: true)
                 : new QueueOpHandle(null, string.Empty, 0, 0, Allowed: false);
         }
         ActiveOpCounter counter;
@@ -372,7 +372,7 @@ public sealed partial class QueueAuthority : IHostedService, IDisposable
             return RequestAuth.ErrorResult(
                 StatusCodes.Status409Conflict,
                 "enqueue_in_home_region",
-                $"In a regionally consistent database, a transaction can send queue messages only in the region {StrongAuthority.HomeRegion(database)}. Send the message on its own, or run the transaction there.");
+                $"In a regionally consistent database, a transaction can send or acknowledge queue messages only in the region {StrongAuthority.HomeRegion(database)}. Use the queue on its own, or run the transaction there.");
         }
 
         var owner = await _strong.QueueOwnerNodeAsync(database, cancellationToken).ConfigureAwait(false);

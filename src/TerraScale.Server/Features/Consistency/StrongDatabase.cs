@@ -37,6 +37,7 @@ internal sealed class StrongDatabase(string key, string engineKey, string projec
     public long SequenceFloor;
     public long LastOwnSeq;
     public long BehindSince;
+    public long StuckSince;
     public long PendingOwnSeq;
     public long BackupDownSince;
     public long LastRebalanceAt = startedAt;

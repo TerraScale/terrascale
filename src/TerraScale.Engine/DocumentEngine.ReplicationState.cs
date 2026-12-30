@@ -355,8 +355,13 @@ public sealed partial class DocumentEngine
         var cleared = await SqliteAdapter.ExecuteAsync(
             conn,
             transaction: null,
-            "DELETE FROM _ts_peer_cursors WHERE peer_node = @self; DELETE FROM _ts_local_consumers;",
-            [("@self", nodeId)],
+            """
+            DELETE FROM _ts_peer_cursors WHERE peer_node = @self;
+            DELETE FROM _ts_local_consumers;
+            INSERT INTO _ts_meta (key, value) SELECT 'log_read:' || @source, value FROM _ts_meta WHERE key = 'log_life' AND @source <> '' ON CONFLICT(key) DO UPDATE SET value = excluded.value;
+            DELETE FROM _ts_meta WHERE key IN ('log_life', 'log_read:' || @self);
+            """,
+            [("@self", nodeId), ("@source", sourcePeerNode ?? string.Empty)],
             cancellationToken).ConfigureAwait(false);
         if (MapReplicationWriteFailure(cleared) is { } clearFailure)
         {

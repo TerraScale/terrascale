@@ -378,6 +378,7 @@ public sealed partial class DocumentEngine
         {
             if (_hot.TryBeginEvict(databaseKey, out var slot, discard))
             {
+                ForgetLogLives(databaseKey);
                 return new ExclusiveSlot(true, slot, 0);
             }
 

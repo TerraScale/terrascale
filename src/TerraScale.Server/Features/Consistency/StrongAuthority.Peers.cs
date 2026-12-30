@@ -1,5 +1,6 @@
 using TerraScale.Engine;
 using TerraScale.Engine.Replication;
+using TerraScale.Server.Features.Databases;
 using TerraScale.Server.Infrastructure;
 
 namespace TerraScale.Server.Features.Consistency;
@@ -87,6 +88,21 @@ public sealed partial class StrongAuthority
         }
     }
 
+    private async ValueTask<bool> IsAppliedAsync(StrongDatabase state, IReadOnlyList<StrongRecord> records)
+    {
+        foreach (var record in records)
+        {
+            string[] opIds = [.. record.Entries.Select(static entry => entry.OpId)];
+            if (await _engine.HasUnappliedAsync(state.EngineKey, opIds).ConfigureAwait(false)
+                && await ApplyAsync(state, record).ConfigureAwait(false) is not null)
+            {
+                return false;
+            }
+        }
+
+        return true;
+    }
+
     private async Task CompactAsync(StrongDatabase state, string owner)
     {
         try
@@ -102,9 +118,9 @@ public sealed partial class StrongAuthority
             {
                 var log = LogOf(state);
                 var count = string.Equals(log.Entry?.Owner, owner, StringComparison.Ordinal) ? log.CountThrough(applied) : 0;
-                var opIds = log.ReadHeld().Take(count).SelectMany(static record => record.Entries).Select(static entry => entry.OpId).ToArray();
-                if (count > 0 && !await _engine.HasUnappliedAsync(state.EngineKey, opIds).ConfigureAwait(false))
+                if (count > 0 && await IsAppliedAsync(state, [.. log.ReadHeld().Take(count)]).ConfigureAwait(false))
                 {
+                    _engine.FlushDatabaseToDisk(state.EngineKey);
                     log.DropFirst(count);
                 }
             }
@@ -176,7 +192,32 @@ public sealed partial class StrongAuthority
             return new StrongPeerAnswer(false, StrongReasons.Refused);
         }
 
+        var held = _engine.DatabaseExists(state.EngineKey);
+        if (held && await _replication.TrackLogLifeAsync(next.Owner, state.EngineKey, request.LogLife, cancellationToken).ConfigureAwait(false) is null)
+        {
+            return new StrongPeerAnswer(false, StrongReasons.Refused);
+        }
+
+        if (request.Reread && !await _replication.RereadPeerAsync(next.Owner, state.EngineKey, cancellationToken).ConfigureAwait(false))
+        {
+            return new StrongPeerAnswer(false, StrongReasons.Refused);
+        }
+
         var synced = await _replication.SyncQueueFromPeerAsync(next.Owner, state.EngineKey, request.LastSeq, request.RestoreEpoch, cancellationToken).ConfigureAwait(false);
+        if (!held)
+        {
+            switch (await _replication.TrackLogLifeAsync(next.Owner, state.EngineKey, request.LogLife, cancellationToken).ConfigureAwait(false))
+            {
+                case null:
+                    return new StrongPeerAnswer(false, StrongReasons.Refused);
+                case true:
+                    synced = await _replication.SyncQueueFromPeerAsync(next.Owner, state.EngineKey, request.LastSeq, request.RestoreEpoch, cancellationToken).ConfigureAwait(false);
+                    break;
+                case false:
+                    break;
+            }
+        }
+
         if (await _engine.GetPeerCursorAsync(state.EngineKey, next.Owner, cancellationToken).ConfigureAwait(false) is long cursor && cursor > Math.Max(request.LastSeq, request.SequenceFloor))
         {
             return new StrongPeerAnswer(false, StrongReasons.CursorAhead, cursor);
@@ -187,9 +228,17 @@ public sealed partial class StrongAuthority
             return new StrongPeerAnswer(false, StrongReasons.NotSynced);
         }
 
+        if (!await HasNothingOpenAsync(state, request, cancellationToken).ConfigureAwait(false))
+        {
+            LogTakeOverFailed(_logger, state.EngineKey, "operations of this group still wait here, so this server cannot be the second copy yet");
+            return new StrongPeerAnswer(false, StrongReasons.NotSynced);
+        }
+
         if (!request.Join)
         {
-            return new StrongPeerAnswer(true);
+            return await _engine.ReadLogLifeAsync(state.EngineKey, cancellationToken: cancellationToken).ConfigureAwait(false) is long life
+                ? new StrongPeerAnswer(true, LogLife: life)
+                : new StrongPeerAnswer(false, StrongReasons.Refused);
         }
 
         if (!await state.Transition.WaitAsync(JoinWait, cancellationToken).ConfigureAwait(false))
@@ -207,6 +256,29 @@ public sealed partial class StrongAuthority
         {
             state.Transition.Release();
         }
+    }
+
+    private async ValueTask<bool> HasNothingOpenAsync(StrongDatabase state, StrongSyncRequest request, CancellationToken cancellationToken)
+    {
+        string[] elsewhere = state.Region is null
+            ? []
+            : [.. _discovery.GetPeers().Where(peer => !DatabaseRegions.AllowsRegion([state.Region], peer.Region)).Select(static peer => peer.Node)];
+        if (await _engine.ReadOpenOperationsAsync(state.EngineKey, elsewhere, cancellationToken).ConfigureAwait(false) is not { } open)
+        {
+            return false;
+        }
+
+        if (open.Count == 0)
+        {
+            return true;
+        }
+
+        foreach (var operation in open)
+        {
+            await _engine.ApplyWithoutDroppedFieldsAsync(state.EngineKey, [operation], request.RestoreEpoch, null, oneOrder: state.Region is null, cancellationToken).ConfigureAwait(false);
+        }
+
+        return await _engine.ReadOpenOperationsAsync(state.EngineKey, elsewhere, cancellationToken).ConfigureAwait(false) is { Count: 0 };
     }
 
     private async ValueTask<StrongPeerAnswer> JoinAsync(StrongDatabase state, StrongSyncRequest request, CancellationToken cancellationToken)
@@ -249,7 +321,7 @@ public sealed partial class StrongAuthority
         }
 
         await ResolveAsync(request.Current, cancellationToken).ConfigureAwait(false);
-        return await TakeOverAsync(state, request, cancellationToken).ConfigureAwait(false)
+        return await TakeOverAsync(state, request.GivenUp ? null : request, cancellationToken).ConfigureAwait(false)
             ? new StrongPeerAnswer(true, Entry: state.Entry)
             : new StrongPeerAnswer(false, StrongReasons.Refused, Entry: state.Entry);
     }

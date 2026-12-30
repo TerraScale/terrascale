@@ -549,6 +549,7 @@ public sealed partial class DocumentEngine
     {
         _hot.Remove(databaseKey, HotState.Cold);
         DeleteDatabaseFileSet(path);
+        ForgetLogLives(databaseKey);
         BumpDatabaseWriteEpoch(databaseKey);
         return new DatabaseEvicted(databaseKey, verified.ObjectKey, meta.SizeBytes, meta.LastSeq, meta.MaxHlc);
     }
@@ -585,6 +586,7 @@ public sealed partial class DocumentEngine
     private async ValueTask<HydrateDbOutcome> InstallAndNotifyAsync(string path, string tempPath, DbHydrated hydrated, CancellationToken cancellationToken)
     {
         var installed = await InstallHydratedAsync(path, tempPath, hydrated, cancellationToken).ConfigureAwait(false);
+        ForgetLogLives(hydrated.DatabaseKey);
         var succeeded = installed switch
         {
             DbHydrated => true,
@@ -614,7 +616,7 @@ public sealed partial class DocumentEngine
             tempPath,
             path,
             cancellationToken,
-            hydrated.RestoreEpoch is long expected ? (conn, ct) => VerifyHydratedEpochAsync(conn, expected, ct) : PrepareSnapshotSchemaAsync,
+            (conn, ct) => PrepareHydratedAsync(conn, hydrated.RestoreEpoch, ct),
             consumeSource: true).ConfigureAwait(false);
         return installed switch
         {
@@ -622,6 +624,17 @@ public sealed partial class DocumentEngine
             SqliteBusy b => new StorageFailure(b.Detail),
             SqliteStorageFailure f => new StorageFailure(f.Detail),
         };
+    }
+
+    private static async ValueTask<SqliteStorageFailure?> PrepareHydratedAsync(SqliteConnection conn, long? restoreEpoch, CancellationToken cancellationToken)
+    {
+        var prepared = restoreEpoch is long expected
+            ? await VerifyHydratedEpochAsync(conn, expected, cancellationToken).ConfigureAwait(false)
+            : await PrepareSnapshotSchemaAsync(conn, cancellationToken).ConfigureAwait(false);
+        return prepared ?? (MapReplicationWriteFailure(await SqliteAdapter.ExecuteAsync(
+            conn, transaction: null, "DELETE FROM _ts_meta WHERE key = 'log_life';", [], cancellationToken).ConfigureAwait(false)) is { } failure
+            ? new SqliteStorageFailure(failure.Detail)
+            : null);
     }
 
     private static async ValueTask<SqliteStorageFailure?> VerifyHydratedEpochAsync(SqliteConnection conn, long expected, CancellationToken cancellationToken)

@@ -434,6 +434,32 @@ public sealed partial class SystemStore
         };
     }
 
+    private static readonly string[] ConsistentModes = [Features.Consistency.DatabaseConsistency.Regional, Features.Consistency.DatabaseConsistency.Strong];
+
+    internal async ValueTask<DatabaseListOutcome> ListConsistentDatabasesAsync(string afterId, CancellationToken cancellationToken)
+    {
+        var res = await engine.QueryAsync(
+            SystemDb,
+            DatabasesCol,
+            new QueryRequest(
+                Where: new FilterNode(FilterOperator.And, Children:
+                [
+                    new FilterNode(FilterOperator.In, ConsistencyField, JsonSerializer.SerializeToElement(ConsistentModes, ServerJson.Options)),
+                    new FilterNode(FilterOperator.Gt, "id", ToElement(afterId)),
+                ]),
+                Sort: [new SortSpec("id")],
+                Limit: CursorPagination.MaxLimit,
+                IncludeTotal: false),
+            cancellationToken);
+        return res switch
+        {
+            QueryResponse r => (DatabaseListOutcome)r.Items.Select(ToDatabaseInfo).ToArray(),
+            CollectionNotFound nf => new SystemStorageError(nf.Name),
+            EngineValidationFailure v => new SystemStorageError(v.Message),
+            StorageFailure s => new SystemStorageError(s.Detail),
+        };
+    }
+
     public ValueTask<DatabaseLookupOutcome> GetDatabaseByNameAsync(string projectId, string name, CancellationToken cancellationToken)
     {
         if (PlatformStorage.IsSplit && PlatformIdentity.IsDashboardDatabase(projectId, name))

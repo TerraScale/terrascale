@@ -88,6 +88,7 @@ export async function regionalConsistencyPhase(_ctx: Context, step: Step): Promi
       equal(away.status, 409, "a transaction with a message is refused away from home");
       equal(code(away), "enqueue_in_home_region", "refusal code");
       equal((await send(sjc[0]!, "GET", "/collections/items/documents/with-message")).status, 404, "nothing of it was saved");
+      equal(code(await send(sjc[0]!, "POST", "/transactions", { operations: [{ op: "Ack", collection: "mail", id: "any", data: { lease: "any" } }] })), "enqueue_in_home_region", "an acknowledgement is refused away from home too");
       await settle("transaction at home", gru[1]!, "POST", "/transactions", { operations: [
         { op: "Create", collection: "items", id: "with-message", data: { winner: "gru" } }, { op: "Enqueue", collection: "mail", data: { body: { n: 1 } } },
       ] });

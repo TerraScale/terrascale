@@ -51,7 +51,6 @@
 <p>TerraScale does not tell you when a write has reached a second server. For records you must not lose, such as payments, keep the source, for example your payment provider's records, and write it again with the same id after a failure (<a href="#pattern-1">pattern 1</a>).</p>
 
 <DocsHeadingAnchor Level="2" Id="strong" Text="Strong consistency for a database" />
-<div class="docs-note"><strong>Not available yet.</strong> New databases use <code>eventual</code>. The API answers <code>409 strong_consistency_unavailable</code> to <code>regional</code> and <code>strong</code> until we open them.</div>
 <p>Choose how a database settles conflicting writes when you create it. You cannot change it later.</p>
 <ApiParameterTable Caption="Consistency options of a database" Headers="@ModeHeaders">
     <tr><td><code>eventual</code> (default)</td><td>Last write wins.</td><td>Last write wins.</td><td>Any number of servers. Fastest.</td></tr>
@@ -66,7 +65,7 @@
     <li><strong>A success answer survives the loss of any one server.</strong> The owner answers only after a second server has the write on its disk.</li>
     <li><strong>An old owner cannot save anything.</strong> After another server takes over, the old one can no longer confirm a write.</li>
     <li><strong>Reads see every write confirmed before them,</strong> on every server and region, without a bookmark. They are never cached at the edge.</li>
-    <li><strong>Queue messages belong to the transaction.</strong> <code>Enqueue</code> operations are saved together with the documents, or not at all.</li>
+    <li><strong>Queue messages belong to the transaction.</strong> <code>Enqueue</code> and <code>Ack</code> operations are saved together with the documents, or not at all.</li>
     <li><strong>It never falls back to last write wins.</strong> If no owner or no second server can be reached, the request fails.</li>
 </ul>
 <DocsHeadingAnchor Level="3" Id="regional" Text="How regional differs" />
@@ -74,7 +73,7 @@
 <ul>
     <li>Two regions can both accept a write to the same version, the same unique value or the same id. The later write then wins on every copy, and a losing document with a unique value is removed.</li>
     <li>A write made in another region appears after the usual delay between regions. If a server fails, it can disappear for a moment until it arrives again.</li>
-    <li>Queues are delivered from one home region, the first of the database's regions in alphabetical order. Queue requests from other regions travel there. A transaction with an <code>Enqueue</code> operation runs only in the home region; elsewhere it answers <code>409 enqueue_in_home_region</code> and saves nothing.</li>
+    <li>Queues are delivered from one home region, the first of the database's regions in alphabetical order. Queue requests from other regions travel there. A transaction with an <code>Enqueue</code> or <code>Ack</code> operation runs only in the home region; elsewhere it answers <code>409 enqueue_in_home_region</code> and saves nothing.</li>
     <li>Changes to collections, fields, relations and indexes are also decided in the home region. You can send them from any region; other regions see them after the usual delay, so wait a moment before you write to a new field from another region.</li>
 </ul>
 <DocsHeadingAnchor Level="3" Id="strong-errors" Text="Errors to handle" />
