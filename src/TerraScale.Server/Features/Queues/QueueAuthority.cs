@@ -750,7 +750,7 @@ public sealed partial class QueueAuthority : IHostedLifecycleService, IDisposabl
     [LoggerMessage(7414, LogLevel.Information, "Handed over the queues of {HandedOver} of {Owned} databases, {SingleServer} have no other server, in {ElapsedMs} ms")]
     private static partial void LogHandoverFinished(ILogger logger, int handedOver, int owned, int singleServer, long elapsedMs);
 
-    [LoggerMessage(7415, LogLevel.Warning, "No other server takes the queues of {Owned} databases now")]
+    [LoggerMessage(7418, LogLevel.Warning, "No other server takes the queues of {Owned} databases now")]
     private static partial void LogNobodyTakesQueues(ILogger logger, int owned);
 
     [LoggerMessage(7402, LogLevel.Warning, "Queue node lease renewal failed ({ErrorKind})")]
