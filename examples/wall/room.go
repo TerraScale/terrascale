@@ -3,6 +3,7 @@ package main
 import (
 	"encoding/hex"
 	"slices"
+	"time"
 
 	ts "github.com/TerraScale/terrascale/sdk/guest-go"
 )
@@ -18,8 +19,8 @@ type PaintMessage struct {
 }
 
 type RateWindow struct {
-	Window        int64
-	Cells, Events int
+	Window int64
+	Events int
 }
 
 func (limit *RateWindow) reset(t int64) {
@@ -51,6 +52,8 @@ type Reply struct {
 	Key      string  `json:"key"`
 	Stroke   *Stroke `json:"stroke,omitempty"`
 	Error    string  `json:"error,omitempty"`
+	Database float64 `json:"db,omitempty"`
+	App      float64 `json:"app,omitempty"`
 }
 type Retry struct {
 	ID string `json:"retry"`
@@ -82,13 +85,14 @@ func connect() int32 {
 func message() int32 { return ts.HandleSocketMessage(paint) }
 
 func paint(msg *ts.SocketMessage) (*ts.SocketOutput, error) {
+	started := time.Now()
 	var visitor Session
 	if err := msg.DecodeState(&visitor); err != nil {
 		return nil, err
 	}
 	out := ts.NewSocketOutput()
 	var input PaintMessage
-	if visitor.ID == "" || len(msg.Body) > 1024 {
+	if visitor.ID == "" {
 		return out, nil
 	}
 	if err := msg.JSON(&input); err != nil {
@@ -98,20 +102,20 @@ func paint(msg *ts.SocketMessage) (*ts.SocketOutput, error) {
 		return out, nil
 	}
 	t := now()
-	visitor.reset(t)
-	room.limit.reset(t)
-	out.WithState(&visitor)
 	reject := func(reason string) (*ts.SocketOutput, error) {
 		return out.SendJSON(msg.Connection, Reply{Error: reason, Sequence: input.Sequence, Key: input.ID})
 	}
-	cells := len(input.Pixels)
-	if visitor.Events >= 16 || room.limit.Events >= 600 || visitor.Cells+cells > budget || room.limit.Cells+cells > 8192 {
-		return reject("Paint limit reached. Try again in a second.")
-	}
-	visitor.Events++
-	room.limit.Events++
-	if cells == 0 {
-		if input.Sequence < 0 && !visitor.Welcomed {
+	if len(input.Pixels) == 0 {
+		visitor.reset(t)
+		room.limit.reset(t)
+		welcome := input.Sequence < 0 && !visitor.Welcomed
+		if !welcome && (visitor.Events >= 16 || room.limit.Events >= 600) {
+			return out, nil
+		}
+		visitor.Events++
+		room.limit.Events++
+		out.WithState(&visitor)
+		if welcome {
 			visitor.Welcomed = true
 			if _, err := out.SendJSON(msg.Connection, Welcome{Instance: msg.Instance, Visitor: visitor.ID, Now: t, Preview: room.preview.Colors}); err != nil {
 				return nil, err
@@ -122,19 +126,26 @@ func paint(msg *ts.SocketMessage) (*ts.SocketOutput, error) {
 		}
 		return out.BroadcastJSON(roomName, Cursor{Visitor: visitor.ID, Position: input.Cursor, Color: input.Color}, false)
 	}
+	seen := make([]bool, count)
+	pixels := input.Pixels[:0]
 	for _, pixel := range input.Pixels {
 		if pixel < 0 || pixel >= count {
 			return reject("Outside the wall")
 		}
+		if !seen[pixel] {
+			seen[pixel] = true
+			pixels = append(pixels, pixel)
+		}
 	}
-	visitor.Cells += cells
-	room.limit.Cells += cells
-	stroke := Stroke{Key: strokeKey(input.ID, t), Color: input.Color, Pixels: input.Pixels}
+	stroke := Stroke{Key: strokeKey(input.ID, t), Color: input.Color, Pixels: pixels}
 	if stroke.Key == "" {
 		return reject("Invalid or expired stroke ID.")
 	}
 	ack := Reply{Visitor: visitor.ID, Sequence: input.Sequence, Key: input.ID, Stroke: &stroke}
-	if _, err := strokes.InsertWithID(input.ID, stroke); err != nil {
+	saving := time.Now()
+	_, err := strokes.InsertWithID(input.ID, stroke)
+	ack.Database = millis(time.Since(saving))
+	if err != nil {
 		if !ts.IsConflict(err) {
 			return out.SendJSON(msg.Connection, Retry{ID: input.ID})
 		}
@@ -149,6 +160,7 @@ func paint(msg *ts.SocketMessage) (*ts.SocketOutput, error) {
 		return out.SendJSON(msg.Connection, ack)
 	}
 	room.preview.paint(stroke)
+	ack.App = millis(time.Since(started)) - ack.Database
 	return out.BroadcastJSON(roomName, ack, false)
 }
 

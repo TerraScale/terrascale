@@ -242,6 +242,7 @@ public sealed partial class BackupService
     {
         ArgumentNullException.ThrowIfNull(requestCatchUp);
         var reconciled = 0;
+        var idle = new IdleTurns(_timeProvider);
         foreach (var (databaseKey, _) in _engine.EnumerateDatabaseFiles())
         {
             if (PlatformStorage.IsPlatformEngineKey(databaseKey) || !Identifiers.IsValidDocumentId(databaseKey))
@@ -249,7 +250,8 @@ public sealed partial class BackupService
                 continue;
             }
 
-            var local = await _engine.GetRestoreEpochAsync(databaseKey, cancellationToken) switch
+            await idle.WaitAsync(cancellationToken);
+            var local = await _engine.ReadHeldRestoreEpochAsync(databaseKey, cancellationToken) switch
             {
                 long epoch => epoch,
                 StorageFailure => -1L,

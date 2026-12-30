@@ -76,6 +76,18 @@ pub fn Request.path_value(r:Request,pattern:str,key:str) -> str {
  for i in 0..route.len() {if route[i]=="{$key}" && i<pieces.len() {return pieces[i].clone()}}
  ""
 }
+pub struct AutoUpdateOptions {
+ pub idle:u64=0
+ pub every:u64=0
+ pub nonce:str=""
+}
+pub fn auto_update_script(r:Request,o:AutoUpdateOptions) -> str {
+ let mount=if r.mount=="/" {""} else {escape_html(r.mount)}
+ let idle=if o.idle>0 {" data-idle=\"${o.idle}\""} else {""}
+ let every=if o.every>0 {" data-every=\"${o.every}\""} else {""}
+ let nonce=if o.nonce.is_empty() {""} else {" nonce=\"${escape_html(o.nonce)}\""}
+ "<script defer src=\"$mount/_ts/u.js\"$idle$every$nonce></script>"
+}
 pub fn escape_html(s:str) -> str {
  s.replace("&","&amp;").replace("<","&lt;").replace(">","&gt;").replace("\"","&quot;").replace("'","&#39;")
 }

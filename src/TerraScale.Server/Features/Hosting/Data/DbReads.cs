@@ -43,7 +43,7 @@ public sealed partial class DbReads(AppDataAccess access)
                 new AppDataReadOptions(bindingName, EndpointGroups.Documents, bytesIn, collection),
                 async (ctx, ct) => await ctx.Scoped.GetAsync(collection, id, readOptions, ct).ConfigureAwait(false) switch
                 {
-                    StoredDocument doc => AppDataReadResult.Ok(AppDataAccess.ToJsonElement<StoredDocument>(doc, out var bytesOut), 1, bytesOut),
+                    StoredDocument doc => AppDataAccess.ReadJson(doc, 1),
                     DocumentNotFound => AppDataReadResult.Ok(AppDataAccess.NullJsonElement(), 0, 4),
                     CollectionNotFound missing => AppDataReadResult.CollectionMissing(missing.Name),
                     HostFailure failure => AppDataReadResult.Failed(failure),
@@ -154,7 +154,7 @@ public sealed partial class DbReads(AppDataAccess access)
             new AppDataReadOptions(bindingName, EndpointGroups.Queries, bytesIn, collection),
             async (ctx, ct) => await ctx.Scoped.QueryAsync(collection, queryRequest, ct).ConfigureAwait(false) switch
             {
-                QueryResponse page => AppDataReadResult.Ok(SerializeQueryPage(page, out var bytesOut), page.Items.Count, bytesOut),
+                QueryResponse page => SerializeQueryPage(page),
                 CollectionNotFound missing => AppDataReadResult.CollectionMissing(missing.Name),
                 HostFailure failure => AppDataReadResult.Failed(failure),
             },
@@ -246,7 +246,7 @@ public sealed partial class DbReads(AppDataAccess access)
             new AppDataReadOptions(bindingName, EndpointGroups.Search, bytesIn, collection),
             async (ctx, ct) => await ctx.Scoped.SearchAsync(collection, searchRequest, ct).ConfigureAwait(false) switch
             {
-                QueryResponse page => AppDataReadResult.Ok(SerializeQueryPage(page, out var bytesOut), page.Items.Count, bytesOut),
+                QueryResponse page => SerializeQueryPage(page),
                 CollectionNotFound missing => AppDataReadResult.CollectionMissing(missing.Name),
                 HostFailure failure => AppDataReadResult.Failed(failure),
             },

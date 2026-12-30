@@ -24,7 +24,7 @@ static ts_response app(ts_request request) {
     body = ts_concat(body, ts_escape(title));
     body = ts_concat(body, TS("</li>"));
   }
-  return ts_reply(200, TS("text/html; charset=utf-8"), ts_concat(body, TS("</ul>")));
+  return ts_reply(200, TS("text/html; charset=utf-8"), ts_concat(ts_concat(body, TS("</ul>")), ts_auto_update_script(request, (ts_auto_update_options){0})));
 }
 
 TS_EXPORT(handle, app)

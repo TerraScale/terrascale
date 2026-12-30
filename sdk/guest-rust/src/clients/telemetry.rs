@@ -240,6 +240,28 @@ fn safe_script_src(src: Option<&str>) -> &str {
     }
 }
 
+#[derive(Default)]
+pub struct AutoUpdateOptions<'a> {
+    pub idle: Option<u32>,
+    pub every: Option<u32>,
+    pub nonce: Option<&'a str>,
+}
+
+pub fn auto_update_script(request: &crate::Request, options: AutoUpdateOptions<'_>) -> String {
+    let mount = crate::escape_html(request.mount.trim_end_matches('/'));
+    let mut tag = format!(r#"<script defer src="{mount}/_ts/u.js""#);
+    if let Some(idle) = options.idle {
+        tag.push_str(&format!(r#" data-idle="{idle}""#));
+    }
+    if let Some(every) = options.every {
+        tag.push_str(&format!(r#" data-every="{every}""#));
+    }
+    if let Some(nonce) = options.nonce {
+        tag.push_str(&format!(r#" nonce="{}""#, crate::escape_html(nonce)));
+    }
+    tag + "></script>"
+}
+
 pub const fn script_tag() -> &'static str {
     "<script defer src=\"/_ts/o.js\"></script>"
 }

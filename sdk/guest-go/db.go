@@ -573,9 +573,7 @@ func (q QueryBuilder[T]) Run() (*Page[T], error) {
 	if len(q.include) > 0 {
 		fields["include"] = q.include
 	}
-	if q.total {
-		fields["total"] = true
-	}
+	fields["total"] = q.total
 	page, _, err := callHost[Page[T]](ModuleDB, withOp("query", fields), nil)
 	if err != nil {
 		return nil, err

@@ -147,13 +147,13 @@ app.get("/", (c) => {
     notice = { kind: "err", text: "Could not save that link. Try again." };
   }
 
-  return c.html(renderShelf(appName, filtered, query, tags, activeTag, notice));
+  return c.html(renderShelf(c.req, appName, filtered, query, tags, activeTag, notice));
 });
 
 app.notFound((c) => {
   const appName = c.req.app || "{{APP_NAME}}";
   return c.html(
-    layout(appName, html`<section class="card empty"><h1>Page not found</h1><a class="btn" href="/">Back to shelf</a></section>`),
+    layout(c.req, appName, html`<section class="card empty"><h1>Page not found</h1><a class="btn" href="/">Back to shelf</a></section>`),
     404,
   );
 });

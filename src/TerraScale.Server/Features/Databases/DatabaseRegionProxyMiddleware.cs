@@ -189,7 +189,7 @@ public sealed class DatabaseRegionProxyMiddleware(
             return;
         }
 
-        var atHome = IsQueueRequest(context) || IsSchemaChange(context);
+        var atHome = IsQueueRequest(context) || IsSchemaChange(context) || (db.IsRegional && Databases.SchemaVersions.SchemaRolloutService.IsCatalogPending(db));
         if (db.IsRegional && !atHome && !DatabaseRegions.AllowsRegion(db.Regions, config.Region))
         {
             await ProxyWrongRegionAsync(context, projectId, db, cancellationToken);

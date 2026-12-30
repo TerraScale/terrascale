@@ -2,6 +2,7 @@ using System.Collections.Frozen;
 using System.Globalization;
 using System.Net.Mail;
 using TerraScale.Engine;
+using TerraScale.Server.Features.Consistency;
 using TerraScale.Server.Features.Databases;
 using TerraScale.Server.Infrastructure;
 
@@ -131,11 +132,17 @@ public static class TenancyRules
             return new SystemValidation("version requires a template.");
         }
 
+        var consistency = Clean(spec.Consistency);
+        if (consistency is not (null or DatabaseConsistency.Eventual or DatabaseConsistency.Regional))
+        {
+            return new SystemValidation("consistency of a tenant database must be 'eventual' or 'regional'.");
+        }
+
         var regions = NormalizeRegions(spec.Regions);
         return regions switch
         {
             SystemValidation invalid => invalid,
-            RegionList list => new TenantDatabaseSpec(name, environment, service, template, spec.Version, list.Regions),
+            RegionList list => new TenantDatabaseSpec(name, environment, service, template, spec.Version, list.Regions, consistency),
         };
     }
 

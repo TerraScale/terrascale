@@ -45,6 +45,7 @@ import { responseSizesPhase } from "./src/phases/response-sizes.ts";
 import { newServerPhase } from "./src/phases/new-server.ts";
 import { retirementPhase } from "./src/phases/retirement.ts";
 import { retiredBackupsPhase } from "./src/phases/retired-backups.ts";
+import { startAfterKillPhase } from "./src/phases/start-after-kill.ts";
 import { ownershipTransferPhase } from "./src/phases/ownership-transfer.ts";
 import { rollingUpgradePhase } from "./src/phases/rolling-upgrade.ts";
 import { teamAuditPhase } from "./src/phases/team-audit.ts";
@@ -118,6 +119,7 @@ const phases = {
   tenant_delete: tenantDeleteServersPhase,
   retirement: retirementPhase,
   retired_backups: retiredBackupsPhase,
+  start_after_kill: startAfterKillPhase,
   hot_rows: hotRowsPhase,
   upload_budget: uploadBudgetPhase,
   slow_uploads: slowUploadsPhase,
@@ -138,7 +140,7 @@ const isPhase = (name: string): name is PhaseName => Object.hasOwn(phases, name)
 
 const isolatedLanes: readonly (readonly PhaseName[])[] = [
   ["replication", "bookmark_race", "sign_in_bookmarks", "clean_stop", "busy_servers", "database_lifecycle", "new_server", "project_deletion", "usage_alerts", "rolling_upgrade", "cache_purges"],
-  ["retirement", "retired_backups", "upload_budget", "slow_uploads", "backup_coverage", "app_payments", "hot_rows", "local_server", "large_transactions", "tenant_delete", "schema_exchange", "memory_guard", "custom_hostnames", "wasm_apps", "wasm_apps_realtime", "wasm_verticals"],
+  ["retirement", "retired_backups", "upload_budget", "slow_uploads", "backup_coverage", "app_payments", "hot_rows", "local_server", "large_transactions", "tenant_delete", "schema_exchange", "memory_guard", "custom_hostnames", "wasm_apps", "wasm_apps_realtime", "wasm_verticals", "start_after_kill"],
   ["queue_replication", "queue_catch_up", "queue_stop", "queue_follow", "queue_features"],
   ["queue_owner", "strong_consistency", "regional_consistency", "consistency_model", "user_pools"],
 ];

@@ -1,7 +1,9 @@
 using System.Collections.Concurrent;
 using TerraScale.Engine;
 using TerraScale.Engine.Storage;
+using TerraScale.Server.Features.Consistency;
 using TerraScale.Server.Features.Replication;
+using TerraScale.Server.Features.Tenancy;
 using TerraScale.Server.Infrastructure;
 
 namespace TerraScale.Server.Features.Databases.SchemaVersions;
@@ -11,6 +13,9 @@ public sealed partial class SchemaRolloutService(
     ReplicationCoordinator coordinator,
     SystemStore systemStore,
     SchemaTemplateStore templates,
+    StrongAuthority strong,
+    PeerDiscovery peers,
+    TenantAuthorityClient peerClient,
     ServerConfig config,
     CloudflarePurgeQueue purgeQueue,
     TimeProvider timeProvider,
@@ -48,6 +53,65 @@ public sealed partial class SchemaRolloutService(
         }
 
         var accepted = request!;
+        if (accepted.Preview || await GroupByOwnerAsync(projectId, accepted.Databases, cancellationToken) is not { Count: > 0 } elsewhere)
+        {
+            return await RunHereAsync(projectId, accepted, cancellationToken);
+        }
+
+        var results = new Dictionary<string, SchemaRolloutItem>(StringComparer.Ordinal);
+        foreach (var (peer, names) in elsewhere)
+        {
+            foreach (var item in (await peerClient.SendRolloutAsync(peer, new OwnedSchemaRollout(projectId, accepted with { Databases = names }), cancellationToken)).Items)
+            {
+                results[item.Database] = item;
+            }
+        }
+
+        var forwarded = elsewhere.SelectMany(static group => group.Value).ToHashSet(StringComparer.Ordinal);
+        string[] local = [.. accepted.Databases.Where(name => !forwarded.Contains(name))];
+        if (local.Length > 0)
+        {
+            var here = await RunHereAsync(projectId, accepted with { Databases = local }, cancellationToken);
+            if (here is not SchemaRolloutResult done)
+            {
+                return here;
+            }
+
+            foreach (var item in done.Items)
+            {
+                results[item.Database] = item;
+            }
+        }
+
+        return new SchemaRolloutResult([.. accepted.Databases.Select(name => results.GetValueOrDefault(name)
+            ?? Item(name, SchemaRolloutStates.Failed, [], "The server that owns this database could not be reached. Retry the rollout."))]);
+    }
+
+    private async ValueTask<Dictionary<PeerDescriptor, List<string>>> GroupByOwnerAsync(string projectId, IReadOnlyList<string> databases, CancellationToken cancellationToken)
+    {
+        var groups = new Dictionary<PeerDescriptor, List<string>>();
+        foreach (var name in databases)
+        {
+            if (await systemStore.GetDatabaseByNameAsync(projectId, name, cancellationToken) is not DatabaseInfo { IsStrong: true } database
+                || await strong.QueueOwnerNodeAsync(database, cancellationToken) is not { } owner
+                || peers.Find(owner) is not { } peer)
+            {
+                continue;
+            }
+
+            if (!groups.TryGetValue(peer, out var names))
+            {
+                groups[peer] = names = [];
+            }
+
+            names.Add(name);
+        }
+
+        return groups;
+    }
+
+    internal async ValueTask<SchemaRolloutOutcome> RunHereAsync(string projectId, SchemaRolloutRequest accepted, CancellationToken cancellationToken)
+    {
         var loaded = await templates.GetAsync(projectId, accepted.Template, accepted.Version, cancellationToken);
         return loaded switch
         {
@@ -195,6 +259,11 @@ public sealed partial class SchemaRolloutService(
         if (known is { } settled && !await RestoredAfterAsync(target.Database, record, cancellationToken))
         {
             return await ConfirmSettledAsync(target.Database, template, settled, cancellationToken);
+        }
+
+        if (target.Database.IsStrong && !await strong.CanWriteSchemaHereAsync(target.Database, cancellationToken))
+        {
+            return Item(name, SchemaRolloutStates.Failed, [], "The server that owns this database cannot take writes right now. Retry the rollout.");
         }
 
         if (!engine.DatabaseExists(target.EngineKey) && await IsUnwrittenAsync(target, cancellationToken) is { } unwritten)

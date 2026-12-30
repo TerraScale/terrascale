@@ -167,6 +167,8 @@ export {
   createTelemetryClient,
   recordMetric,
   setTelemetryTags,
+  autoUpdateScript,
+  type AutoUpdateOptions,
   telemetryScript,
   trackEvent,
   type CaptureErrorOptions,

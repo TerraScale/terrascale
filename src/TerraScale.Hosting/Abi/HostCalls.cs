@@ -13,7 +13,22 @@ public sealed record AbiMalformed(string Reason);
 public readonly union AbiReadResult(AbiMessage, AbiMalformed);
 
 public sealed record HostRequest(string Op, JsonElement Meta, ReadOnlyMemory<byte> Body);
-public sealed record HostAnswer(JsonElement Result, ReadOnlyMemory<byte> Body = default);
+public sealed record HostAnswer(JsonElement Result, ReadOnlyMemory<byte> Body = default)
+{
+    internal ReadOnlyMemory<byte> ResultJson { get; private init; }
+
+    public JsonElement Result
+    {
+        get => ResultJson.IsEmpty ? field : JsonElement.Parse(ResultJson.Span);
+        init
+        {
+            field = value;
+            ResultJson = default;
+        }
+    } = Result;
+
+    public static HostAnswer FromJson(ReadOnlyMemory<byte> json) => new(default(JsonElement)) { ResultJson = json };
+}
 
 public sealed record HostFailure(string Code, string Message, bool Retryable = false)
 {

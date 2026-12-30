@@ -53,6 +53,11 @@ public static class TenancyForms
             parts.Add($"regions={string.Join(',', regions)}");
         }
 
+        if (spec.Consistency is { Length: > 0 } consistency)
+        {
+            parts.Add($"consistency={consistency}");
+        }
+
         return string.Join(' ', parts);
     }
 
@@ -112,7 +117,7 @@ public static class TenancyForms
                 var equals = token.IndexOf('=', StringComparison.Ordinal);
                 if (equals <= 0)
                 {
-                    return new DatabaseValidationFailed($"'{token}' in '{line}' should read key=value (env, service, schema or regions).");
+                    return new DatabaseValidationFailed($"'{token}' in '{line}' should read key=value (env, service, schema, regions or consistency).");
                 }
 
                 var key = token[..equals].ToLowerInvariant();
@@ -120,7 +125,7 @@ public static class TenancyForms
                 var next = ApplyToken(spec, key, value);
                 if (next is null)
                 {
-                    return new DatabaseValidationFailed($"'{token}' in '{line}' is not valid. Use env=, service=, schema=name@version or regions=gru,fra.");
+                    return new DatabaseValidationFailed($"'{token}' in '{line}' is not valid. Use env=, service=, schema=name@version, regions=gru,fra or consistency=regional.");
                 }
 
                 spec = next;
@@ -180,6 +185,7 @@ public static class TenancyForms
             TemplatePin => null,
             DatabaseValidationFailed => null,
         },
+        "consistency" when value.ToLowerInvariant() is "eventual" or "regional" => spec with { Consistency = value.ToLowerInvariant() },
         "regions" => Regions(value) is { Count: > 0 } regions ? spec with { Regions = regions } : null,
         _ => null,
     };

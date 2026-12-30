@@ -119,6 +119,16 @@ public sealed class AppRequest
         return parsedQuery.TryGetValue(name, out var value) ? value : fallback;
     }
 
+    public string AutoUpdateScript(uint? idle = null, uint? every = null, string? nonce = null)
+    {
+        var mount = System.Net.WebUtility.HtmlEncode(Mount.TrimEnd('/'));
+        var tag = $"<script defer src=\"{mount}/_ts/u.js\"";
+        if (idle.HasValue) tag += $" data-idle=\"{idle}\"";
+        if (every.HasValue) tag += $" data-every=\"{every}\"";
+        if (!string.IsNullOrEmpty(nonce)) tag += $" nonce=\"{System.Net.WebUtility.HtmlEncode(nonce)}\"";
+        return tag + "></script>";
+    }
+
     public string SignInUrl => Mount + "/_auth/login";
     public string SignOutUrl => Mount + "/_auth/logout";
     public AppResponse RequireUser(Func<RequestUser, AppResponse> handler) =>

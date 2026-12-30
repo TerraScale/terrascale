@@ -118,72 +118,61 @@ func HTTPStatusForError(err error) int {
 }
 
 type hostEnvelope struct {
-	OK     bool            `json:"ok"`
-	Result json.RawMessage `json:"result,omitempty"`
-	Error  *Error          `json:"error,omitempty"`
+	OK     bool   `json:"ok"`
+	Result any    `json:"result"`
+	Error  *Error `json:"error"`
 }
 
-func callHostRaw(module string, meta any, body []byte) (json.RawMessage, []byte, error) {
+func callHostInto(module string, meta any, body []byte, result any) ([]byte, error) {
 	if module == ModuleDB && traceDatabase.Load() {
 		fields, _ := meta.(map[string]any)
 		op, _ := fields["op"].(string)
 		defer Telemetry.Span("db." + op)()
 	}
-	format := WireFormat()
-	reqFrame, err := EncodeFrame(format, meta, body)
+	reqFrame, err := EncodeFrame(WireFormat(), meta, body)
 	if err != nil {
-		return nil, nil, &Error{Code: CodeInvalidRequest, Message: err.Error()}
+		return nil, &Error{Code: CodeInvalidRequest, Message: err.Error()}
 	}
 	respBytes, err := invokeHostModule(module, reqFrame)
 	if err != nil {
-		return nil, nil, err
+		return nil, err
 	}
 	respFrame, err := ReadFrame(respBytes)
 	if err != nil {
-		return nil, nil, &Error{Code: CodeInternal, Message: "invalid host response frame: " + err.Error()}
+		return nil, &Error{Code: CodeInternal, Message: "invalid host response frame: " + err.Error()}
 	}
-	var env hostEnvelope
+	env := hostEnvelope{Result: result}
 	if err := DecodeMeta(respFrame, &env); err != nil {
-		return nil, nil, &Error{Code: CodeInternal, Message: "invalid host response meta: " + err.Error()}
+		return nil, &Error{Code: CodeInternal, Message: "failed to decode host result: " + err.Error()}
 	}
 	if !env.OK {
 		if env.Error != nil {
-			return nil, nil, env.Error
+			return nil, env.Error
 		}
-		return nil, nil, &Error{Code: CodeInternal, Message: "host call failed"}
+		return nil, &Error{Code: CodeInternal, Message: "host call failed"}
 	}
-	return env.Result, respFrame.Body, nil
+	return respFrame.Body, nil
+}
+
+func callHostRaw(module string, meta any, body []byte) (json.RawMessage, []byte, error) {
+	raw, respBody, err := callHost[json.RawMessage](module, meta, body)
+	if err == nil && len(raw) == 0 {
+		raw = json.RawMessage("null")
+	}
+	return raw, respBody, err
 }
 
 func callHost[T any](module string, meta any, body []byte) (T, []byte, error) {
-	var zero T
-	raw, respBody, err := callHostRaw(module, meta, body)
+	var out, zero T
+	respBody, err := callHostInto(module, meta, body, &out)
 	if err != nil {
 		return zero, nil, err
-	}
-	if len(raw) == 0 {
-		return zero, respBody, nil
-	}
-	var out T
-	if err := json.Unmarshal(raw, &out); err != nil {
-		return zero, nil, &Error{Code: CodeInternal, Message: "failed to decode host result: " + err.Error()}
 	}
 	return out, respBody, nil
 }
 
 func callHostPtr[T any](module string, meta any, body []byte) (*T, []byte, error) {
-	raw, respBody, err := callHostRaw(module, meta, body)
-	if err != nil {
-		return nil, nil, err
-	}
-	if len(raw) == 0 || string(raw) == "null" {
-		return nil, respBody, nil
-	}
-	var out T
-	if err := json.Unmarshal(raw, &out); err != nil {
-		return nil, nil, &Error{Code: CodeInternal, Message: "failed to decode host result: " + err.Error()}
-	}
-	return &out, respBody, nil
+	return callHost[*T](module, meta, body)
 }
 
 func withOp(op string, fields map[string]any) map[string]any {

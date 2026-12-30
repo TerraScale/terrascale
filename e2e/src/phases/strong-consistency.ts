@@ -235,6 +235,20 @@ export async function strongConsistencyPhase(_ctx: Context, step: Step): Promise
       console.log(`      moves=${moves} numbers=${count} acked=${ledger.acked.size} unavailable=${ledger.unavailable} undecided=${ledger.undecided}`);
     });
 
+    await step("strong: every move of the owner finishes while customers write on all servers", async () => {
+      let done = false;
+      const workers = [0, 1, 2, 3, 4, 5].map((w) => ledger.allocate(w, () => done));
+      const answers: number[] = [];
+      for (let i = 0; i < 24; i++) {
+        await ledger.race("item-1", async () => { answers.push(await cluster.move("ledger", ["gru-2", "sjc-1", "gru-1"][i % 3]!)); });
+        await delay(250);
+      }
+      done = true;
+      await Promise.all(workers);
+      equal(answers.filter((status) => status !== 200).join(","), "", `answers of moves that did not finish, of ${answers.length} moves`);
+      await ledger.verify("every move");
+    });
+
     await step("strong: a frozen owner cannot commit or answer reads after another server took over", async () => {
       const stale = index(await cluster.ownerOf("ledger"));
       const before = await ledger.read("/collections/stock/documents/item-2");

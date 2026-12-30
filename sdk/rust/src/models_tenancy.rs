@@ -2,7 +2,7 @@ use std::collections::BTreeMap;
 
 use serde::{Deserialize, Serialize};
 
-use crate::models::{CreateCollectionRequest, DatabaseInfo};
+use crate::models::{CreateCollectionRequest, DatabaseConsistency, DatabaseInfo};
 use crate::pagination::CursorPage;
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -29,6 +29,8 @@ pub struct TenantDatabaseSpec {
     pub version: Option<i32>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub regions: Option<Vec<String>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub consistency: Option<DatabaseConsistency>,
 }
 
 impl TenantDatabaseSpec {
@@ -61,6 +63,11 @@ impl TenantDatabaseSpec {
         S: Into<String>,
     {
         self.regions = Some(regions.into_iter().map(Into::into).collect());
+        self
+    }
+
+    pub fn consistency(mut self, consistency: DatabaseConsistency) -> Self {
+        self.consistency = Some(consistency);
         self
     }
 }

@@ -112,7 +112,8 @@ public sealed class TenantDatabaseCreateEndpoint(DashboardTabScopes scopes, Data
                 form["environment"],
                 form["service"],
                 form["template"],
-                form.All("regions")),
+                form.All("regions"),
+                form["consistency"] is { Length: > 0 } consistency ? consistency : null),
             cancellationToken);
 }
 

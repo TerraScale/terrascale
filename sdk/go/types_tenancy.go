@@ -7,12 +7,13 @@ type TenantFieldDefinition struct {
 }
 
 type TenantDatabaseSpec struct {
-	Name        string   `json:"name"`
-	Environment string   `json:"environment,omitempty"`
-	Service     string   `json:"service,omitempty"`
-	Template    string   `json:"template,omitempty"`
-	Version     *int     `json:"version,omitempty"`
-	Regions     []string `json:"regions,omitempty"`
+	Name        string              `json:"name"`
+	Environment string              `json:"environment,omitempty"`
+	Service     string              `json:"service,omitempty"`
+	Template    string              `json:"template,omitempty"`
+	Version     *int                `json:"version,omitempty"`
+	Regions     []string            `json:"regions,omitempty"`
+	Consistency DatabaseConsistency `json:"consistency,omitempty"`
 }
 
 type TenantTypeDefinition struct {

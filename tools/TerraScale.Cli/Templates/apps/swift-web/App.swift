@@ -7,7 +7,7 @@ func handle(_ request: Request) throws -> Response {
     func home() throws -> Response {
         let items = try notes.query(limit: 50).items.map { "<li>" + escapeHTML($0.data.title) + "</li>" }.joined()
         return .html("""
-        <!doctype html><meta charset=utf-8><title>Notes</title><h1>Notes</h1>
+        <!doctype html><meta charset=utf-8><title>Notes</title>\(autoUpdateScript(request))<h1>Notes</h1>
         <form method=post><label>Title <input name=title required maxlength=120></label>
         <button>Add note</button></form><ul>\(items)</ul>
         """)

@@ -4,6 +4,7 @@ using System.Text;
 using System.Text.Json;
 using TerraScale.Server.Features.Auth;
 using TerraScale.Server.Features.Billing;
+using TerraScale.Server.Features.Consistency;
 using TerraScale.Server.Features.Databases;
 using TerraScale.Server.Features.Projects.Audit;
 using TerraScale.Server.Features.Replication;
@@ -47,6 +48,7 @@ public sealed class TenantCatalog(
     PeerDiscovery discovery,
     TenantAuthority authority,
     TenantAuthorityClient authorityClient,
+    StrongAuthority strong,
     TenantAudit audit) : IServerInitializer
 {
     private const string RegionsResource = "regions_per_database";
@@ -98,7 +100,7 @@ public sealed class TenantCatalog(
                 TenantAuthorityLocal => await ApplySettingsAsync(project, valid, actor, cancellationToken),
                 TenantAuthorityRemote remote => await authorityClient.SendAsync(
                         remote.Peer,
-                        Command(TenantAuthorityKinds.Settings, project, remote.Peer.Node, actor) with { Settings = valid },
+                        Command(valid.Types.Any(static type => type.Databases?.Any(static spec => spec.IsRegional) == true) ? TenantAuthorityKinds.ConsistentSettings : TenantAuthorityKinds.Settings, project, remote.Peer.Node, actor) with { Settings = valid },
                         cancellationToken) switch
                     {
                         TenantAuthorityReply reply => TenantAuthorityReplies.ToUpdate(reply),
@@ -198,7 +200,7 @@ public sealed class TenantCatalog(
                 TenantAuthorityLocal => await ApplyTenantDatabaseAsync(project, tenantId, valid, actor, config.Region, cancellationToken),
                 TenantAuthorityRemote remote => await authorityClient.SendAsync(
                         remote.Peer,
-                        Command(TenantAuthorityKinds.TenantDatabase, project, remote.Peer.Node, actor) with { TenantId = tenantId, Database = valid },
+                        Command(valid.IsRegional ? TenantAuthorityKinds.ConsistentTenantDatabase : TenantAuthorityKinds.TenantDatabase, project, remote.Peer.Node, actor) with { TenantId = tenantId, Database = valid },
                         cancellationToken) switch
                     {
                         TenantAuthorityReply reply => TenantAuthorityReplies.ToTenantDatabase(reply),
@@ -304,6 +306,8 @@ public sealed class TenantCatalog(
         var reserved = await ReserveAsync(project, tenant.Id, tenant.Type, null, requiredTenantId: null, renames: false, [spec], actor, preferredRegion, cancellationToken);
         return reserved switch
         {
+            Reserved { Databases: [var database] } when spec.Consistency is { } wanted && !string.Equals(wanted, database.Consistency, StringComparison.Ordinal) => new SystemConflict(
+                $"Tenant database '{spec.Environment}/{spec.Service}/{spec.Name}' already exists as '{database.Name}' with consistency '{database.Consistency}', which is fixed when a database is created."),
             Reserved { Databases: [var database] } when MatchesPin(database, spec) => database,
             Reserved { Databases: [var database] } => new SystemConflict(
                 $"Tenant database '{spec.Environment}/{spec.Service}/{spec.Name}' already exists as '{database.Name}' with a different template pin."),
@@ -484,6 +488,9 @@ public sealed class TenantCatalog(
                         var planned = PlanRegions(specs[index], planSlug, preferredRegion);
                         switch (planned)
                         {
+                            case RegionPlan plan when specs[index].IsRegional
+                                && await strong.WhyNotOfferedAsync(plan.Regions, DatabaseConsistency.Regional, cancellationToken) is { } reason:
+                                return new SystemConflict(reason, StrongAuthority.NotOfferedCode);
                             case RegionPlan plan:
                                 reservations.Add(Reservation(project.Id, tenantId, specs[index], plan.Regions));
                                 break;

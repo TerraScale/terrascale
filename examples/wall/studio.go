@@ -268,11 +268,15 @@ func searchTiles(req *ts.Request, result *Report) error {
 	if err != nil {
 		return err
 	}
-	for _, hit := range nearest.Items {
-		doc, err := areas.Get(hit.ID, nil)
-		if err != nil {
-			return err
-		}
+	ids := make([]string, len(nearest.Items))
+	for i, hit := range nearest.Items {
+		ids[i] = hit.ID
+	}
+	similar, err := areas.GetMany(ids, nil)
+	if err != nil {
+		return err
+	}
+	for _, doc := range similar {
 		if doc != nil {
 			doc.Data.Title = "Similar · " + doc.Data.Title
 			result.Items = append(result.Items, doc.Data)

@@ -202,36 +202,32 @@ public sealed partial class DbReads
             byId[found[i].Id] = found[i];
         }
 
-        var lengths = new Dictionary<string, int>(StringComparer.Ordinal);
-        long bytes = requestedIds.Count + 1;
-        foreach (var id in requestedIds)
-        {
-            if (!lengths.TryGetValue(id, out var length))
-            {
-                length = AppDataAccess.SerializedLength(byId.GetValueOrDefault(id));
-                lengths.Add(id, length);
-            }
-            bytes += length;
-            if (bytes > AppPlatformLimits.MaxHostCallBytes)
-            {
-                return AppDataReadResult.Failed(HostFailure.Limit("Ask for fewer documents or use select to reduce the response size."));
-            }
-        }
-
         var ordered = new StoredDocument?[requestedIds.Count];
         for (var i = 0; i < requestedIds.Count; i++)
         {
             ordered[i] = byId.GetValueOrDefault(requestedIds[i]);
         }
 
-        return AppDataReadResult.Ok(AppDataAccess.ToJsonElement(ordered, out var bytesOut), found.Count, bytesOut);
+        try
+        {
+            return AppDataAccess.ReadJson(ordered, found.Count);
+        }
+        catch (HostResponseTooLargeException)
+        {
+            return AppDataReadResult.Failed(HostResponseTooLargeException.Failure);
+        }
     }
 
-    private static JsonElement SerializeQueryPage(QueryResponse page, out long bytesOut)
+    private static AppDataReadResult SerializeQueryPage(QueryResponse page)
     {
+        if (AppDataAccess.TryReadPageJson(page) is { } result)
+        {
+            return result;
+        }
+
         if (page.Total >= 0)
         {
-            return AppDataAccess.ToJsonElement(page, out bytesOut);
+            return AppDataAccess.ReadJson(page, page.Items.Count);
         }
 
         var shape = new Dictionary<string, object?>(4, StringComparer.Ordinal)
@@ -245,7 +241,7 @@ public sealed partial class DbReads
             shape["nextCursor"] = page.NextCursor;
         }
 
-        return AppDataAccess.ToJsonElement(shape, out bytesOut);
+        return AppDataAccess.ReadJson(shape, page.Items.Count);
     }
 
     private static OptionalTextOutcome ReadOptionalString(JsonElement meta, string property)

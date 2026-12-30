@@ -103,7 +103,7 @@ func start() int32 {
 //go:wasmexport on_stop
 func stop() int32 {
 	return ts.HandleStop(func(event *ts.StopEvent) error {
-		_, err := ts.Log.Write("info", "Wall instance stopped", map[string]any{"reason": event.Reason, "windowCells": room.limit.Cells})
+		_, err := ts.Log.Write("info", "Wall instance stopped", map[string]any{"reason": event.Reason, "windowEvents": room.limit.Events})
 		return err
 	})
 }

@@ -81,6 +81,72 @@ export async function regionalConsistencyPhase(_ctx: Context, step: Step): Promi
       ok(both > 0, "two regions can both accept a write to the same version");
     });
 
+    await step("regional: a tenant database gets the mode, its schema template and every guarantee, next to normal databases of the same project", async () => {
+      const call = (client: HttpClient, method: string, path: string, json?: unknown): Promise<HttpResponse> => client.send(method, path, { token, ...(json === undefined ? {} : { json }), timeoutMs: 20_000 });
+      const eventually = (label: string, client: HttpClient, method: string, path: string, json?: unknown): Promise<Record<string, unknown>> => waitFor(label, 40_000, async () => {
+        const res = await call(client, method, path, json);
+        if (res.status >= 300) throw new Error(`${res.status} ${res.text}`);
+        return obj(res.body, label);
+      });
+      const amounts = { name: "stock", mode: "Schema", fields: [{ name: "place", type: "Text", required: true }, { name: "amount", type: "Whole", required: true }] };
+      const receipts = { name: "receipts", mode: "Schema", fields: [{ name: "number", type: "Whole", required: true, unique: true }] };
+      await eventually("template 1", gru[0]!, "POST", "/schema-templates", { name: "books", version: 1, collections: [amounts] });
+      await eventually("template 2", gru[0]!, "POST", "/schema-templates", { name: "books", version: 2, collections: [amounts, receipts] });
+      const spec = { name: "main", template: "books", version: 1, regions: ["gru", "sjc"], consistency: "regional" };
+      equal((await call(gru[0]!, "PUT", `/projects/${tenant.projectId}/tenancy`, { personalDatabases: false, types: [{ key: "company", label: "Company", databases: [{ ...spec, consistency: "strong" }] }] })).status, 400, "a tenant database cannot be strong everywhere");
+      const types = await eventually("tenancy", sjc[1]!, "PUT", `/projects/${tenant.projectId}/tenancy`, { personalDatabases: false, types: [{ key: "company", label: "Company", databases: [spec] }] });
+      equal(obj(arr(obj(arr(types["types"], "types")[0], "type")["databases"], "databases")[0], "spec")["consistency"], "regional", "the type keeps the mode");
+      const company = str((await eventually("tenant", sjc[0]!, "POST", `/projects/${tenant.projectId}/tenants`, { type: "company", externalId: "c1", displayName: "C1" }))["id"], "tenant id");
+      const main = await eventually("the database of the type", gru[1]!, "POST", `/projects/${tenant.projectId}/tenants/${company}/databases`, spec);
+      equal(main["consistency"], "regional", "the type's database has the mode");
+      equal((await call(gru[0]!, "POST", `/projects/${tenant.projectId}/tenants/${company}/databases`, { ...spec, consistency: "eventual" })).status, 409, "the mode of a database is fixed");
+      equal((await eventually("a default database", gru[0]!, "POST", `/projects/${tenant.projectId}/tenants/${company}/databases`, { name: "notes", regions: ["gru"] }))["consistency"], "eventual", "the default stays");
+      equal((await eventually("a normal database", gru[1]!, "POST", "/databases", { name: "catalog", regions: ["gru"], consistency: "regional" }))["consistency"], "regional", "a normal database of a project with tenants");
+
+      const db = `/databases/${str(main["name"], "name")}`;
+      for (const c of clients) equal((await eventually("the mode is readable", c, "GET", db))["consistency"], "regional", "the mode on every server");
+      await eventually("the first write applies the template", sjc[1]!, "PUT", `${db}/collections/stock/documents/first`, { place: "a", amount: 1 });
+      for (const [i, client] of clients.entries()) await eventually(`the schema is on server ${i}`, client, "PUT", `${db}/collections/stock/documents/from-${i}`, { place: i % 2 === 0 ? "a" : "b", amount: 10 });
+      const version = async (id: string): Promise<string> => str((await eventually(id, gru[0]!, "GET", `${db}/collections/stock/documents/${id}`))["updatedAt"], "updatedAt");
+      for (let round = 0; round < 10; round++) {
+        const at = await version("first");
+        const answers = await Promise.all([0, 1, 0, 1].map((c, i) => call(gru[c]!, "POST", `${db}/transactions`, { operations: [
+          { op: "Update", collection: "stock", id: "first", data: { amount: round * 10 + i }, ifUpdatedAt: at }, { op: "Create", collection: "stock", id: `sale-${round}-${i}`, data: { place: "sold", amount: 1 } },
+        ] })));
+        equal(answers.map((r) => r.status).sort().join(","), "200,412,412,412", "one transaction wins");
+      }
+      const seen = await version("first");
+      const check = { op: "Check", collection: "stock", id: "first", ifUpdatedAt: seen };
+      expectJson(await call(gru[1]!, "POST", `${db}/transactions`, { operations: [check, { op: "Create", collection: "stock", id: "checked", data: { place: "c", amount: 5 } }] }), 200, "a check that holds");
+      equal(await version("first"), seen, "a check leaves updatedAt alone");
+      await eventually("a change", gru[0]!, "PATCH", `${db}/collections/stock/documents/first`, { amount: 7 });
+      equal((await call(gru[1]!, "POST", `${db}/transactions`, { operations: [check, { op: "Create", collection: "stock", id: "unchecked", data: { place: "c", amount: 5 } }] })).status, 412, "a check of an old version refuses the transaction");
+      for (const client of gru) {
+        const groups = arr(expectJson(await call(client, "POST", `${db}/collections/stock/aggregate`, { groupBy: ["place"], metrics: [{ as: "n", function: "Count" }] }), 200, "groups")["rows"], "rows").map((group) => JSON.stringify(group));
+        ok(groups.some((group) => group.includes("sold") && group.includes("10")), `ten sales are counted at once: ${groups.join(" ")}`);
+      }
+      await eventually("a message with a document", gru[1]!, "POST", `${db}/transactions`, { operations: [{ op: "Create", collection: "stock", id: "queued", data: { place: "q", amount: 1 } }, { op: "Enqueue", collection: "jobs", data: { body: { n: 1 } } }] });
+      const received = await waitFor("the message", 15_000, async () => {
+        const list = arr(expectJson(await call(gru[0]!, "POST", `${db}/queues/jobs/receive`, { limit: 5, visibilitySeconds: 60 }), 200, "receive")["messages"], "messages");
+        if (list.length === 0) throw new Error("none yet");
+        return list.map((message) => obj(message, "message"));
+      });
+      equal(received.length, 1, "one message");
+      await eventually("acknowledge inside a transaction", gru[1]!, "POST", `${db}/transactions`, { operations: [{ op: "Ack", collection: "jobs", id: received[0]!["id"], data: { lease: received[0]!["lease"] } }] });
+
+      for (const client of [sjc[0]!, gru[0]!, gru[1]!]) {
+        const rolled = await waitFor("rollout of version 2", 30_000, async () => {
+          const item = obj(arr(expectJson(await call(client, "POST", "/schema-rollouts", { template: "books", version: 2, databases: [main["name"]], preview: false }), 200, "rollout")["items"], "items")[0], "item");
+          if (!["applied", "current"].includes(String(item["state"]))) throw new Error(JSON.stringify(item));
+          return item;
+        });
+        ok(rolled["error"] === undefined || rolled["error"] === null, "the rollout has no error");
+      }
+      for (const client of clients) await waitFor("the new collection is on every server", 20_000, async () => { if ((await call(client, "GET", `${db}/collections/receipts`)).status !== 200) throw new Error("not yet"); });
+      const numbers = await Promise.all([0, 1, 0, 1].map((c) => call(gru[c]!, "POST", `${db}/collections/receipts/documents`, { number: 1 })));
+      equal(numbers.map((r) => r.status).sort().join(","), "201,409,409,409", "a unique number is given once");
+    });
+
     await step("regional: queue messages have one home region, also inside transactions", async () => {
       const away = await send(sjc[0]!, "POST", "/transactions", { operations: [
         { op: "Create", collection: "items", id: "with-message", data: { winner: "sjc" } }, { op: "Enqueue", collection: "mail", data: { body: { n: 0 } } },

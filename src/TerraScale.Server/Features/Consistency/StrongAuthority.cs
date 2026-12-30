@@ -211,6 +211,7 @@ public sealed partial class StrongAuthority : IStrongCommits, IServerInitializer
         _stop.Cancel();
         _stop.Dispose();
         _peers.Dispose();
+        _unwantedRecruits.Dispose();
         foreach (var state in _databases.Values)
         {
             state.Dispose();

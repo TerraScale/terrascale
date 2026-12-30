@@ -2,6 +2,7 @@ using Microsoft.AspNetCore.Routing;
 using TerraScale.Endpoints;
 using TerraScale.Engine;
 using TerraScale.Engine.Replication;
+using TerraScale.Server.Features.Consistency;
 using TerraScale.Server.Features.Replication;
 using TerraScale.Server.Infrastructure;
 
@@ -148,16 +149,16 @@ public sealed class TenantAuthorityEndpoint(
         {
             { Kind: TenantAuthorityKinds.Schema, Schema: { } schema } =>
                 await publisher.PublishLocalAsync(project, schema, command.Actor, cancellationToken),
-            { Kind: TenantAuthorityKinds.Settings, Settings: { } settings } => TenantAuthorityReplies.From(
+            { Kind: TenantAuthorityKinds.Settings or TenantAuthorityKinds.ConsistentSettings, Settings: { } settings } => TenantAuthorityReplies.From(
                 await catalog.ApplySettingsAsync(project, settings, command.Actor, cancellationToken)),
             { Kind: TenantAuthorityKinds.Tenant, KnowsLaterTenantIds: false, Tenant: { } tenant } => TenantAuthorityReplies.From(
                 await EnsureForOlderServerAsync(project, tenant, command, cancellationToken)),
             { Kind: TenantAuthorityKinds.Tenant or TenantAuthorityKinds.Personal, Tenant: { } tenant } => TenantAuthorityReplies.From(
                 await catalog.ApplyEnsureAsync(project, command.Kind, tenant, command.TenantId, command.Actor, command.PreferredRegion, cancellationToken)),
-            { Kind: TenantAuthorityKinds.TenantDatabase, TenantId: { Length: > 0 } tenantId, Database: { } spec } => TenantAuthorityReplies.From(
+            { Kind: TenantAuthorityKinds.TenantDatabase or TenantAuthorityKinds.ConsistentTenantDatabase, TenantId: { Length: > 0 } tenantId, Database: { } spec } => TenantAuthorityReplies.From(
                 await catalog.ApplyTenantDatabaseAsync(project, tenantId, spec, command.Actor, command.PreferredRegion, cancellationToken)),
-            { Kind: TenantAuthorityKinds.Database, DatabaseName: { Length: > 0 } name } => TenantAuthorityReplies.From(
-                await databases.ApplyAsync(project, name, command.Regions, command.Actor, command.PreferredRegion, cancellationToken)),
+            { Kind: TenantAuthorityKinds.Database or TenantAuthorityKinds.ConsistentDatabase, DatabaseName: { Length: > 0 } name } => TenantAuthorityReplies.From(
+                await databases.ApplyAsync(project, name, command.Regions, command.Consistency ?? DatabaseConsistency.Eventual, command.Actor, command.PreferredRegion, cancellationToken)),
             { Kind: TenantAuthorityKinds.TenantDelete, TenantId: { Length: > 0 } tenantId } => TenantAuthorityReplies.From(
                 await RemoveAsync(project, tenantId, command.Actor, fromNode, cancellationToken)),
             { } unknown => new TenantAuthorityReply(TenantAuthorityStatuses.Invalid, $"Unsupported tenancy command '{unknown.Kind}'."),

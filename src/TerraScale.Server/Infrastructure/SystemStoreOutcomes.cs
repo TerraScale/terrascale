@@ -1,6 +1,9 @@
 namespace TerraScale.Server.Infrastructure;
 
-public readonly record struct SystemConflict(string Message);
+public readonly record struct SystemConflict(string Message, string Code = SystemConflict.GeneralCode)
+{
+    public const string GeneralCode = "conflict";
+}
 
 public readonly record struct SystemNotFound(string Message);
 

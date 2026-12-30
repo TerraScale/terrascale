@@ -73,4 +73,42 @@
     leaving = true;
     location.reload();
   }, true);
+
+  const idleAfter = 60000;
+  const askEvery = 300000;
+  const retryAfter = 120000;
+  const triedKey = 'ts-assets-refreshed';
+  let lastUse = Date.now();
+  let lastAsked = Date.now();
+  const used = () => { lastUse = Date.now(); };
+  for (const event of ['pointerdown', 'pointermove', 'keydown', 'wheel', 'touchstart', 'input']) {
+    window.addEventListener(event, used, { capture: true, passive: true });
+  }
+  const triedLately = () => {
+    try { return Date.now() - Number(sessionStorage.getItem(triedKey) || 0) < retryAfter; } catch { return true; }
+  };
+  const busy = () => typed()
+    || document.querySelector('dialog[open], [popover]:popover-open') !== null
+    || String(window.getSelection?.() || '').length > 0;
+  const refreshIfIdle = () => {
+    if (!newer || leaving || triedLately() || busy()) return;
+    if (!document.hidden && Date.now() - lastUse < idleAfter) return;
+    try { sessionStorage.setItem(triedKey, String(Date.now())); } catch { return; }
+    leaving = true;
+    location.reload();
+  };
+  const ask = () => {
+    if (newer || leaving || !navigator.onLine || Date.now() - lastAsked < askEvery) return;
+    lastAsked = Date.now();
+    window.fetch('/app/_/version', { cache: 'no-store' }).catch(() => {});
+  };
+  document.addEventListener('visibilitychange', () => {
+    used();
+    ask();
+    refreshIfIdle();
+  });
+  setInterval(() => {
+    ask();
+    refreshIfIdle();
+  }, 15000);
 })();

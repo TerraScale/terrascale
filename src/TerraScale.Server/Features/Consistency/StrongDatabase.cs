@@ -45,11 +45,17 @@ internal sealed class StrongDatabase(string key, string engineKey, string projec
     public bool Sealed;
     public bool BackupLost;
     public bool CannotStage;
+
+    public volatile TaskCompletionSource Wanted = NotWanted();
+
+    public static TaskCompletionSource NotWanted() => new(TaskCreationOptions.RunContinuationsAsynchronously);
     public bool Leased;
     public bool Proven;
     public int Ticking;
 
     public StrongOwner? Entry { get => _entry; set => _entry = value; }
+
+    public void Forget(StrongOwner? asked) => Interlocked.CompareExchange(ref _entry, null, asked);
 
     public bool Serving { get => _serving; set => _serving = value; }
 
