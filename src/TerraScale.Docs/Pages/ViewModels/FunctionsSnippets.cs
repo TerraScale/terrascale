@@ -258,7 +258,7 @@ internal static class FunctionsSnippets
             let out = try await client.callFunction(
                 "order-worker",
                 handler: "createOrder",
-                args: .object(["total": .number(4200), "email": .string("ada@example.com")]),
+                args: .object(["total": .int(4200), "email": .string("ada@example.com")]),
                 projectId: projectId,
                 environment: "production",
                 idempotencyKey: "order-42"
