@@ -3,6 +3,7 @@ import type { Context } from "../context.ts";
 import { assertDialogContract, dialogMarkup } from "../dialog-contract.ts";
 import { expectJson, expectStatus, type HttpResponse } from "../http.ts";
 import type { Step } from "../runner.ts";
+import { editorForm } from "../schema-editor.ts";
 import { createTenant, type Tenant } from "../tenant.ts";
 
 const decode = (value: string): string =>
@@ -151,5 +152,50 @@ export async function consoleDataDialogsPhase(ctx: Context, step: Step): Promise
     expectStatus(refused, 200, "console create webhook with http");
     ok(refused.text.includes("Check the endpoint URL") && refused.text.includes("https://"), "a non-https URL is refused with the rule");
     equal(arr(expectJson(await http.get("/webhooks", { token: key }), 200, "GET webhooks")["webhooks"], "webhooks").length, before, "no webhook created");
+  });
+
+  await step("a signed-in console sends large imports, documents and schemas, and a visitor does not", async () => {
+    const { projectId, key } = session();
+    const col = "bulky";
+    const api = `/databases/${db}/collections/${col}`;
+    expectJson(await http.post(`/databases/${db}/collections`, { name: col, mode: "Hybrid", fields: [{ name: "title", type: "Text" }] }, { token: key }), 201, "create the collection");
+    const explorer = (action: string): string => `/app/_/explorer/${action}?projectId=${projectId}`;
+    const rows = (prefix: string, bytes: number): string => Array.from({ length: 100 }, (_, i) => JSON.stringify({ id: `${prefix}${i}`, title: "t".repeat(bytes / 100) })).join("\n");
+    for (const [prefix, bytes] of [["s", 100_000], ["l", 1_500_000]] as const) {
+      const imported = await post(explorer("import"), { db, col, documents: rows(prefix, bytes) });
+      expectStatus(imported, 200, `console import of ${bytes} bytes`);
+      ok(imported.text.includes("Documents imported"), `the import of ${bytes} bytes is stored: ${imported.text.slice(0, 300)}`);
+    }
+    const inserted = await post(explorer("insert"), { db, col, json: JSON.stringify({ id: "wide", title: "w".repeat(100_000) }) });
+    expectStatus(inserted, 200, "console insert of a document of 100 KB");
+    const stored = obj(expectJson(await http.get(`${api}/documents/wide`, { token: key }), 200, "GET the wide document"), "wide");
+    const saved = await post(explorer("update"), { db, col, id: "wide", mode: "patch", original: JSON.stringify(stored["data"]), json: JSON.stringify({ title: "v".repeat(100_000) }), expectedUpdatedAt: str(stored["updatedAt"], "wide.updatedAt") });
+    expectStatus(saved, 200, "console update of a document of 100 KB");
+    ok(saved.text.includes("Document updated"), `the update is stored: ${saved.text.slice(0, 300)}`);
+    equal(expectJson(await http.get(`${api}/count`, { token: key }), 200, "count after the imports")["count"], 201, "both imports and the document are stored");
+
+    const schema = (action: string): string => `/app/_/databases/schema/${action}?projectId=${projectId}`;
+    const opened = editorForm(await page(`/app/_/tabs/databases?projectId=${projectId}&db=${db}&col=${col}`));
+    const draft = editorForm((await post(schema("edit"), { ...opened, op: "add-field" })).text);
+    const row = Number(draft["fn"]) - 1;
+    const review = editorForm((await post(schema("edit"), { ...draft, [`f${row}n`]: "note", [`f${row}t`]: "Text", op: "review", paste: "p".repeat(100_000) })).text);
+    const applied = await post(schema("apply"), { ...review, op: "apply", paste: "p".repeat(100_000) });
+    expectStatus(applied, 200, "apply a schema with a form of 100 KB");
+    ok(applied.text.includes("Schema updated"), `the schema is applied: ${applied.text.slice(0, 300)}`);
+
+    const boundary = "terrascale-large-form";
+    const upload = (headers: Record<string, string>): Promise<HttpResponse> => http.send("POST", `/app/_/files/objects/upload?projectId=${projectId}`, {
+      headers: { ...headers, origin: http.baseUrl, "datastar-request": "true" },
+      contentType: `multipart/form-data; boundary=${boundary}`,
+      body: [["bucket", "spare"], ["key", "large.txt"]].map(([name, value]) => `--${boundary}\r\nContent-Disposition: form-data; name="${name}"\r\n\r\n${value}\r\n`).join("")
+        + `--${boundary}\r\nContent-Disposition: form-data; name="file"; filename="large.txt"\r\nContent-Type: text/plain\r\n\r\n${"u".repeat(1_000_000)}\r\n--${boundary}--\r\n`,
+    });
+    expectStatus(await upload({}), 413, "a visitor without a session uploads no large file");
+    expectStatus(await http.get(`/projects/${projectId}/buckets/spare/objects/large.txt`, { token: key }), 404, "the refused file is not stored");
+    expectStatus(await upload(cookie()), 200, "console upload of 1 MB");
+    equal((await http.get(`/projects/${projectId}/buckets/spare/objects/large.txt`, { token: key })).text.length, 1_000_000, "the uploaded file is stored");
+
+    const visitor = await http.form(explorer("import"), { db, col, documents: rows("v", 100_000) }, { headers: { origin: http.baseUrl, "datastar-request": "true" } });
+    expectStatus(visitor, 413, "a visitor without a session sends small forms only");
   });
 }

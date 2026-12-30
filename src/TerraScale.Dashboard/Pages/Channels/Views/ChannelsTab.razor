@@ -4,7 +4,10 @@
 
 <ConsolePage data-tab="channels" data-range="@Model.Range" data-refine-scope>
     <div class="ts-stack" id="channels-page" data-stream-url="@Model.StreamUrl" data-signals__ifmissing="{_chFilter: '', _chStatus: 'all'}">
-        <PageHeader Title="Channels" Subtitle="Live WebSocket connections, active channels, presence, traffic and errors on this server." Stage="ReleaseStage.New">
+        <PageHeader Title="Channels">
+            <Badges>
+                <NewBadge Stage="@ReleaseStage.New" />
+            </Badges>
             <Actions>
                 <a class="ts-btn ts-btn-ghost ts-btn-sm btn btn-ghost btn-sm"
                    href="@ChannelsRoutes.PageUrl(Model.ProjectId, Model.Database, Model.Range)"

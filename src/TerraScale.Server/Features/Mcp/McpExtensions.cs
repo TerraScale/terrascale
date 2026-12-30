@@ -2,6 +2,7 @@ using System.Collections.Frozen;
 using System.Text.Json;
 using TerraScale.Server.Features.Live;
 using TerraScale.Server.Features.Replication;
+using TerraScale.Server.Infrastructure;
 
 namespace TerraScale.Server.Features.Mcp;
 
@@ -10,13 +11,16 @@ internal static class McpExtensions
     public static IServiceCollection AddTerraScaleMcp(this IServiceCollection services) =>
         services.AddSingleton<McpPipeline>().AddSingleton<McpCatalog>().AddSingleton<AppsMcpDispatch>().AddSingleton<AppsMcpTools>().AddSingleton<McpTools>();
 
-    public static void UseTerraScaleMcp(this WebApplication app) =>
-        app.Use(static (context, next) =>
-            context.GetEndpoint() is RouteEndpoint { RoutePattern.RawText: "/mcp", RequestDelegate: { } handle }
-                && !context.Request.Headers.ContainsKey(ReplicationBookmarkMiddleware.BookmarkHeader)
-                && !context.Request.Headers.ContainsKey(LiveWriterMiddleware.StreamHeader)
-                ? handle(context)
-                : next(context));
+    public static void UseTerraScaleMcp(this WebApplication app)
+    {
+        app.UseWhen(static context => IsDirect(context), static direct => direct.UseMiddleware<BodyLoginMiddleware>());
+        app.Use(static (context, next) => IsDirect(context) && context.GetEndpoint()?.RequestDelegate is { } handle ? handle(context) : next(context));
+    }
+
+    private static bool IsDirect(HttpContext context) =>
+        context.GetEndpoint() is RouteEndpoint { RoutePattern.RawText: "/mcp" }
+        && !context.Request.Headers.ContainsKey(ReplicationBookmarkMiddleware.BookmarkHeader)
+        && !context.Request.Headers.ContainsKey(LiveWriterMiddleware.StreamHeader);
 
     public static void MapTerraScaleMcp(this WebApplication app)
     {

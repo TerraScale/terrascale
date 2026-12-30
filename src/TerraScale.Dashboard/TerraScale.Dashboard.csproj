@@ -22,4 +22,12 @@
     <ProjectReference Include="../TerraScale.Ui/TerraScale.Ui.csproj" />
     <ProjectReference Include="../TerraScale.Endpoints.Generators/TerraScale.Endpoints.Generators.csproj" OutputItemType="Analyzer" ReferenceOutputAssembly="false" />
   </ItemGroup>
+  <ItemGroup>
+    <BundledStylesheet Include="wwwroot/console.css;wwwroot/console-pages.css;wwwroot/console-shell.css;wwwroot/console-variants.css;wwwroot/directory.css;wwwroot/directory-regions-search.css;wwwroot/explorer.css;wwwroot/setup.css;wwwroot/files-redesign.css;wwwroot/files-inspector-upload.css;wwwroot/keys-redesign.css;wwwroot/keys-creation.css;wwwroot/team-audit-redesign.css;wwwroot/roles-audit-timeline.css;wwwroot/charts-redesign.css;wwwroot/charts-motion-responsive.css;wwwroot/billing-usage.css;wwwroot/usage-metrics.css;wwwroot/billing-usage-responsive.css;wwwroot/schema-editor.css;wwwroot/schema-editor-review.css;wwwroot/queues.css;wwwroot/functions.css;wwwroot/apps-observability.css;wwwroot/apps-observe.css" />
+    <Content Remove="wwwroot/console-bundle.css" />
+    <Content Include="wwwroot/console-bundle.css" />
+  </ItemGroup>
+  <Target Name="BundleStylesheets" BeforeTargets="BeforeBuild;ResolveProjectStaticWebAssets" Inputs="@(BundledStylesheet);$(MSBuildProjectFullPath)" Outputs="wwwroot/console-bundle.css">
+    <Exec Command="cat @(BundledStylesheet->'&quot;%(FullPath)&quot;', ' ') &gt; &quot;$(MSBuildProjectDirectory)/wwwroot/console-bundle.css&quot;" />
+  </Target>
 </Project>

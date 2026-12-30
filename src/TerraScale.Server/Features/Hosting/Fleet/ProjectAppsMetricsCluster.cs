@@ -2,6 +2,8 @@ using TerraScale.Hosting;
 using TerraScale.Server.Features.Hosting.Edge.Live;
 using TerraScale.Server.Features.Hosting.Metrics;
 using TerraScale.Server.Features.Replication;
+using TerraScale.Server.Infrastructure;
+using TerraScale.Ui.Runtime;
 
 namespace TerraScale.Server.Features.Hosting.Fleet;
 
@@ -16,23 +18,49 @@ internal sealed class ProjectAppsMetricsCluster(
 {
     public const int MaxConcurrentReads = 16;
 
+    private const int MaxPainted = 256;
+
     private readonly SemaphoreSlim _fanOut = new(MaxConcurrentReads, MaxConcurrentReads);
+    private readonly FirstPaintCache<(string ProjectId, string? Range), ProjectAppsMetricsQueryOutcome> _painted =
+        new(timeProvider, MaxPainted, static outcome => outcome is ProjectAppsMetricsResponse);
 
     public void Dispose() => _fanOut.Dispose();
 
-    public ValueTask<ProjectAppsMetricsQueryOutcome> QueryAsync(
+    public async ValueTask<FirstPainted<ProjectAppsMetricsQueryOutcome>> ReadAsync(
         string projectId,
         string? range,
+        bool firstPaint,
+        CancellationToken cancellationToken)
+    {
+        if (firstPaint)
+        {
+            return await _painted.PaintAsync(
+                (projectId, range),
+                token => QueryAsync(projectId, range, askPeers: true, token),
+                token => QueryAsync(projectId, range, askPeers: false, token),
+                cancellationToken).ConfigureAwait(false);
+        }
+
+        var current = await QueryAsync(projectId, range, askPeers: true, cancellationToken).ConfigureAwait(false);
+        _painted.Remember((projectId, range), current);
+        return new FirstPainted<ProjectAppsMetricsQueryOutcome>(current, false);
+    }
+
+    private ValueTask<ProjectAppsMetricsQueryOutcome> QueryAsync(
+        string projectId,
+        string? range,
+        bool askPeers,
         CancellationToken cancellationToken) =>
         AppFleetWindows.ResolveProjectRange(range, timeProvider.GetUtcNow()) switch
         {
             AppMetricsInvalidRange invalid => ValueTask.FromResult<ProjectAppsMetricsQueryOutcome>(invalid),
-            AppMetricsWindow window => ReadWindowAsync(projectId, window, cancellationToken),
+            AppMetricsWindow window => ReadWindowAsync(projectId, window, askPeers, cancellationToken),
         };
 
-    public async ValueTask<ProjectAppsMetricsQueryOutcome> ReadWindowAsync(
+    private async ValueTask<ProjectAppsMetricsQueryOutcome> ReadWindowAsync(
         string projectId,
         AppMetricsWindow window,
+        bool askPeers,
         CancellationToken cancellationToken)
     {
         var snapshot = await catalog.GetSnapshotAsync(cancellationToken).ConfigureAwait(false);
@@ -40,8 +68,8 @@ internal sealed class ProjectAppsMetricsCluster(
 
         var listed = discovery.GetPeers();
         var started = timeProvider.GetTimestamp();
-        var immediate = listed.Count > 0 && _fanOut.Wait(0, CancellationToken.None);
-        var fanOut = immediate || (listed.Count > 0 && await _fanOut.WaitAsync(AppMetricsConfig.PeerTimeout, cancellationToken).ConfigureAwait(false));
+        var immediate = askPeers && listed.Count > 0 && _fanOut.Wait(0, CancellationToken.None);
+        var fanOut = immediate || (askPeers && listed.Count > 0 && await _fanOut.WaitAsync(AppMetricsConfig.PeerTimeout, cancellationToken).ConfigureAwait(false));
         var budget = immediate
             ? AppMetricsConfig.PeerTimeout
             : AppMetricsConfig.PeerTimeout - timeProvider.GetElapsedTime(started);
@@ -66,7 +94,7 @@ internal sealed class ProjectAppsMetricsCluster(
                             peer.Node,
                             peer.Region,
                             DateTimeOffset.FromUnixTimeSeconds(window.StartEpoch),
-                            "read fan-out limit reached"))));
+                            askPeers ? "read fan-out limit reached" : FirstPaint.PendingReason))));
             }
 
             localOutcome = await store.ReadProjectLocalAsync(projectId, window, cancellationToken).ConfigureAwait(false);

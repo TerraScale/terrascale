@@ -6,6 +6,7 @@ using TerraScale.Engine.Replication;
 using TerraScale.Server.Features.Analytics;
 using TerraScale.Server.Features.Databases;
 using TerraScale.Server.Features.Replication;
+using TerraScale.Ui.Runtime;
 
 namespace TerraScale.Server.Features.Queues;
 
@@ -52,6 +53,8 @@ public sealed partial class QueueMetricsCluster : IDisposable
         _engine = engine;
         _timeProvider = timeProvider;
         _queues = queues;
+        _paintedQueues = new(timeProvider, MaxPainted, static outcome => outcome is ProjectQueuesResponse);
+        _paintedMetrics = new(timeProvider, MaxPainted, static outcome => outcome is ProjectQueueMetricsResponse);
         _deletedSub = engine.AddDatabaseDeletedListener(OnDatabaseDeleted);
         _remoteSub = engine.AddRemoteApplyListener(OnRemoteApplied);
     }
@@ -149,7 +152,7 @@ public sealed partial class QueueMetricsCluster : IDisposable
         }
     }
 
-    public async ValueTask<ProjectQueuesQueryOutcome> QueryProjectQueuesAsync(
+    private async ValueTask<ProjectQueuesQueryOutcome> QueryProjectQueuesAsync(
         string projectId,
         string? database,
         string? search,
@@ -157,12 +160,13 @@ public sealed partial class QueueMetricsCluster : IDisposable
         int limit,
         string? cursor,
         bool hideTenantHandles,
+        bool askPeers,
         CancellationToken cancellationToken)
     {
         var now = _timeProvider.GetUtcNow();
         var end = AnalyticsWindow.Floor(now.ToUnixTimeSeconds(), AnalyticsStore.HourStep) + AnalyticsStore.HourStep;
         var start = end - (AnalyticsStore.HourStep * 24);
-        var fanOut = await FanOutAsync(projectId, AnalyticsStore.QueueHourTable, start, end, database, null, includeStates: true, cancellationToken);
+        var fanOut = await FanOutAsync(projectId, AnalyticsStore.QueueHourTable, start, end, database, null, includeStates: true, askPeers, cancellationToken);
         if (fanOut.Failure is { } failure)
         {
             return failure;
@@ -386,11 +390,12 @@ public sealed partial class QueueMetricsCluster : IDisposable
         return new ProjectQueuesResponse(projectId, slice, nextCursor, observedAt, fanOut.Coverage, other);
     }
 
-    public async ValueTask<ProjectQueueMetricsQueryOutcome> QueryProjectMetricsAsync(
+    private async ValueTask<ProjectQueueMetricsQueryOutcome> QueryProjectMetricsAsync(
         string projectId,
         string? range,
         string? database,
         bool hideTenantHandles,
+        bool askPeers,
         CancellationToken cancellationToken)
     {
         var resolved = AnalyticsWindow.Resolve(range, _timeProvider.GetUtcNow());
@@ -407,7 +412,7 @@ public sealed partial class QueueMetricsCluster : IDisposable
         var span = window.EndEpoch - window.StartEpoch;
         var prevStart = window.StartEpoch - span;
         var table = window.Table == AnalyticsWindow.HourTable ? AnalyticsStore.QueueHourTable : AnalyticsStore.QueueMinuteTable;
-        var fanOut = await FanOutAsync(projectId, table, prevStart, window.EndEpoch, database, null, includeStates: false, cancellationToken);
+        var fanOut = await FanOutAsync(projectId, table, prevStart, window.EndEpoch, database, null, includeStates: false, askPeers, cancellationToken);
         if (fanOut.Failure is { } failure)
         {
             return failure;
@@ -557,7 +562,7 @@ public sealed partial class QueueMetricsCluster : IDisposable
         var span = window.EndEpoch - window.StartEpoch;
         var prevStart = window.StartEpoch - span;
         var table = window.Table == AnalyticsWindow.HourTable ? AnalyticsStore.QueueHourTable : AnalyticsStore.QueueMinuteTable;
-        var fanOut = await FanOutAsync(projectId, table, prevStart, window.EndEpoch, database, queue, includeStates: false, cancellationToken);
+        var fanOut = await FanOutAsync(projectId, table, prevStart, window.EndEpoch, database, queue, includeStates: false, askPeers: true, cancellationToken);
         if (fanOut.Failure is { } failure)
         {
             return failure;
@@ -621,6 +626,7 @@ public sealed partial class QueueMetricsCluster : IDisposable
         string? database,
         string? queue,
         bool includeStates,
+        bool askPeers,
         CancellationToken cancellationToken)
     {
         var listed = _discovery.GetPeers();
@@ -628,7 +634,9 @@ public sealed partial class QueueMetricsCluster : IDisposable
         for (var i = 0; i < listed.Count; i++)
         {
             var peer = listed[i];
-            peerTasks[i] = FetchPeerAsync(peer, projectId, table, fromEpoch, toEpoch, database, queue, includeStates, cancellationToken);
+            peerTasks[i] = askPeers
+                ? FetchPeerAsync(peer, projectId, table, fromEpoch, toEpoch, database, queue, includeStates, cancellationToken)
+                : Task.FromResult<(PeerDescriptor, QueueMetricsPartialOutcome)>((peer, new PeerUnreachable(peer.Node, FirstPaint.PendingReason, 0)));
         }
 
         var local = await _store.ReadLocalQueueMetricsAsync(projectId, table, fromEpoch, toEpoch, database, queue, includeStates, cancellationToken);

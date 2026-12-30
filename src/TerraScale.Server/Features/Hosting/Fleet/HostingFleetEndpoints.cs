@@ -11,6 +11,7 @@ using TerraScale.Server.Features.Databases;
 using TerraScale.Server.Features.Hosting.Metrics;
 using TerraScale.Server.Features.Replication;
 using TerraScale.Server.Infrastructure;
+using TerraScale.Ui.Runtime;
 
 namespace TerraScale.Server.Features.Hosting.Fleet;
 
@@ -104,6 +105,7 @@ internal sealed class GetInternalHostingFleetEndpoint(
 
 internal sealed class GetProjectAppsMetricsEndpoint(
     RequestAuth auth,
+    DashboardOptions console,
     ProjectAppsMetricsCluster? cluster = null) : EndpointWithoutRequest<IResult>
 {
     public override void Configure()
@@ -144,7 +146,9 @@ internal sealed class GetProjectAppsMetricsEndpoint(
         var rangeRaw = HttpContext.Request.Query["range"];
         var range = rangeRaw.Count == 1 ? rangeRaw[0] : rangeRaw.Count > 1 ? string.Empty : null;
 
-        return await metricsCluster.QueryAsync(projectId, range, cancellationToken).ConfigureAwait(false) switch
+        var (outcome, refresh) = await metricsCluster.ReadAsync(projectId, range, console.IsFirstPaint(HttpContext), cancellationToken).ConfigureAwait(false);
+        FirstPaint.Report(HttpContext, refresh);
+        return outcome switch
         {
             ProjectAppsMetricsResponse response => Results.Json(response, ServerJson.Options),
             AppMetricsInvalidRange invalid => RequestAuth.ErrorResult(StatusCodes.Status400BadRequest, "invalid_range", invalid.Message),

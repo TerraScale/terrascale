@@ -176,6 +176,7 @@ fn order(body:str,request:str,diner:str,cookie:str) -> str needs {terrascale.Hos
  let batch=terrascale.hash(request)?
  for i in 0..n {ids.push("${batch[0..24]}$i")}
  if !admit(ids,t,diner)? {return "Full house. Try after cleanup."}
+ refresh(diner)?
  for id in ids {
   if delayed {let scheduled=terrascale.schedule(Task{diner:diner.clone(),delivery:id.clone()},10,"deliver-$id")?}
   else {let sent=orders().send(id,.Some(id.clone()))?}
@@ -186,7 +187,7 @@ fn order(body:str,request:str,diner:str,cookie:str) -> str needs {terrascale.Hos
   let updated=tickets().update(parts[4],original,.None)?
  }
  if !delayed {bell(diner)?}
- refresh(diner)?
+ if reborn==1 {refresh(diner)?}
  let list=std.text.join(ids," ")
  "Accepted $n $list"
 }

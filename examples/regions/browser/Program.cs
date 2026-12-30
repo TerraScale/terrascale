@@ -98,7 +98,7 @@ public sealed class Pane(int index,string name,string code)
     public readonly Note[] Notes = [new(0),new(1),new(2),new(3)];
     public string SliderToken = "", SliderLast = "";
     bool sliderBusy, sliderChanged;
-    const int LiveGapMs = 400;
+    const int LiveGapMs = 150;
     string Host => code == "" ? Program.Origin : Program.Template.Replace("{region}",code);
     const string Header = "X-TerraScale-Region";
 
@@ -123,7 +123,7 @@ public sealed class Pane(int index,string name,string code)
 
     public async Task Connect()
     {
-        if (Index == 3) await Discover();
+        if (Index == 3) _ = Discover();
         while (true)
         {
             try

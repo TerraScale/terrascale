@@ -15,7 +15,7 @@ public static partial class App
 
     static readonly Router Routes = new Router()
         .Get("/", _ => AppResponse.Html(Pages.Home))
-        .Get("/regions", _ => AppResponse.Html(Pages.Board))
+        .Get("/regions", _ => AppResponse.Html(Pages.Board(ReadBoard().Board)))
         .Get("/regions/discover", _ => Discover())
         .Get("/regions/live", _ => new LiveBuilder("render_board").Watch(Board).Share("board")
             .Signals(ReadBoard(), BoardJson.Default.Snapshot).Build())
@@ -78,7 +78,7 @@ public static partial class App
         for (var attempt = 0; attempt < 5; attempt++)
         {
             var tx = new DbTransactionBuilder();
-            var refused = Limit(tx, edit.Visitor, now, 150) ?? Limit(tx, "total" + edit.Token[0] % 32, now, 200);
+            var refused = Limit(tx, edit.Visitor, now, 450) ?? Limit(tx, "total" + edit.Token[0] % 32, now, 600);
             if (refused != null) return refused;
             tx.Upsert(Board, "note" + edit.Index, note, BoardJson.Default.BoardNote);
             switch (Host.Db.Transaction(tx))

@@ -74,7 +74,7 @@ figure{height:clamp(140px,21vh,220px);margin:0 -22px 18px;display:grid;place-con
 .diner i:before{content:"";position:absolute;inset:44% 0 0;background:#d5142f;clip-path:polygon(0 18%,22% 0,34% 0,34% 100%,0 100%,66% 100%,66% 0,78% 0,100% 18%,100% 100%,0 100%)}
 @media(max-width:800px){.grid{grid-template-columns:1fr}.tools{align-items:flex-start;flex-direction:column}.tools>div:last-child{text-align:left}nav{gap:10px}nav small{order:4;width:100%}nav small+a{margin-left:auto}.paper{height:250px}.grab,.color{height:44px}.color{width:44px}.grab{width:calc(100% - 44px)}textarea{margin-top:40px;height:calc(100% - 40px)}header{padding:8px 0}header small:not(:empty){width:100%}input{height:44px}.hub{margin-top:20px}}
 @media(prefers-reduced-motion:reduce){.ping,.pong{animation:none}}
-#app:empty:before{content:"Opening the shared board…";display:block;text-align:center;margin:20vh auto}
+#paint{pointer-events:none}
 button:disabled{cursor:default}
 .note:has(:disabled){opacity:.6}
 aside,.inside{width:min(94%,1040px);margin:1rem auto 3rem}

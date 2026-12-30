@@ -88,8 +88,13 @@ public sealed class DashboardSdkFactory(
             headers[ForwardedForHeader] = address.ToString();
         }
 
+        if (FirstPaint.IsPainting(context))
+        {
+            headers[FirstPaint.RequestHeader] = "1";
+        }
+
         var (bookmark, scope, stale) = DashboardBookmarks.Read(context, _timeProvider);
-        var bookmarks = new DashboardBookmarks(handlers.CreateHandler(httpClientName), target, bookmark, scope);
+        var bookmarks = new DashboardBookmarks(handlers.CreateHandler(httpClientName), target, bookmark, scope, () => FirstPaint.NoteRefresh(context));
         var http = new HttpClient(bookmarks)
         {
             Timeout = httpClientName == UploadHttpClientName ? UiRegistration.UploadTimeout : UiRegistration.ApiTimeout,

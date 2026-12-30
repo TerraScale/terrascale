@@ -590,7 +590,7 @@ public static partial class ServicesExtension
             app.UseMiddleware<Features.UserPools.UserPoolMiddleware>();
             app.UseMiddleware<PlatformProductMiddleware>();
             app.UseMiddleware<RequestQuotaGuard>();
-            app.UseMiddleware<ReplicationBookmarkMiddleware>();
+            app.UseMiddleware<ReplicationBookmarkMiddleware>().UseMiddleware<BodyLoginMiddleware>();
             app.UseMiddleware<CollectionVisibilityMiddleware>();
             app.UseMiddleware<LiveWriterMiddleware>();
             app.UseMiddleware<FileRouteGate>();

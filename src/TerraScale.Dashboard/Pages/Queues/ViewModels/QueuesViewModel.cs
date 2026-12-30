@@ -121,7 +121,7 @@ public sealed partial class QueuesViewModel(TimeProvider timeProvider)
                 var other = response.Other is { } o
                     ? new QueueOtherSummary(o.Sent24h, o.Acknowledged24h, o.DeadLettered24h, o.Ready, o.Delayed, o.InFlight, o.Dead)
                     : null;
-                var missing = response.Coverage?.Missing.Select(static m => m.Region).Distinct(StringComparer.OrdinalIgnoreCase).ToArray() ?? [];
+                var missing = response.Coverage?.Missing.Where(static m => m.Reason != FirstPaint.PendingReason).Select(static m => m.Region).Distinct(StringComparer.OrdinalIgnoreCase).ToArray() ?? [];
                 return new ProjectQueuesContent(rows, response.NextCursor, response.ObservedAt, missing, other, metrics, metricsUnavailable, null, metricsError);
 
             case ApiFailure { StatusCode: StatusCodes.Status404NotFound or StatusCodes.Status501NotImplemented }:
@@ -443,7 +443,7 @@ public sealed partial class QueuesViewModel(TimeProvider timeProvider)
         [.. m.TopByVolume.Select(MapRanking)],
         [.. m.TopByFailures.Select(MapRanking)],
         [.. m.TopByWaitingTime.Select(MapRanking)],
-        m.Coverage?.Missing.Select(static x => x.Region).Distinct(StringComparer.OrdinalIgnoreCase).ToArray() ?? []);
+        m.Coverage?.Missing.Where(static x => x.Reason != FirstPaint.PendingReason).Select(static x => x.Region).Distinct(StringComparer.OrdinalIgnoreCase).ToArray() ?? []);
 
     private static QueueMetricsView MapQueueMetrics(QueueMetricsResponse m) => new(
         m.Range,
@@ -454,7 +454,7 @@ public sealed partial class QueuesViewModel(TimeProvider timeProvider)
         [],
         [],
         [],
-        m.Coverage?.Missing.Select(static x => x.Region).Distinct(StringComparer.OrdinalIgnoreCase).ToArray() ?? []);
+        m.Coverage?.Missing.Where(static x => x.Reason != FirstPaint.PendingReason).Select(static x => x.Region).Distinct(StringComparer.OrdinalIgnoreCase).ToArray() ?? []);
 
     private static QueueTotalsView MapTotals(QueueMetricTotals t) => new(
         t.Sent,

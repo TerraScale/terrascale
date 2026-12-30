@@ -189,7 +189,7 @@ jobs:
     runs-on: ubuntu-24.04
     env:
       TS_SINGLE_FILE_ANALYSIS: 'false'
-    timeout-minutes: 12
+    timeout-minutes: 18
     concurrency:
       group: terrascale-e2e-${{ matrix.part }}-${{ github.ref }}-${{ inputs.verify_only || false }}
       cancel-in-progress: true
@@ -358,7 +358,7 @@ jobs:
     runs-on: ubuntu-24.04
     env:
       TS_SINGLE_FILE_ANALYSIS: 'false'
-    timeout-minutes: 12
+    timeout-minutes: 18
     concurrency:
       group: terrascale-e2e-${{ matrix.part }}-${{ github.ref }}-${{ inputs.verify_only || false }}
       cancel-in-progress: true

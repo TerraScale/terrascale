@@ -10,7 +10,8 @@ internal sealed class DashboardBookmarks(
     HttpMessageHandler inner,
     DashboardBookmarkTarget target,
     string? initial,
-    string? initialScope) : DelegatingHandler(inner)
+    string? initialScope,
+    Action noteRefresh) : DelegatingHandler(inner)
 {
     private const int ScopeLength = 32;
     private const long MinRealHlcMs = 1_000_000_000_000L;
@@ -99,6 +100,11 @@ internal sealed class DashboardBookmarks(
         }
 
         var response = await base.SendAsync(request, cancellationToken);
+        if (response.Headers.Contains(FirstPaint.RefreshHeader))
+        {
+            noteRefresh();
+        }
+
         if (response.Headers.TryGetValues(CausalBookmark.HeaderName, out var returned)
             && returned.FirstOrDefault() is { } raw && CausalBookmark.TryParse(raw, out var next))
         {

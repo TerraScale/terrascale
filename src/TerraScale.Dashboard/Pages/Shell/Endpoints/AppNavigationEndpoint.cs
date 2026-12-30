@@ -32,6 +32,7 @@ public sealed partial class AppNavigationEndpoint(
     public override async ValueTask<DatastarResponse> HandleAsync(CancellationToken cancellationToken)
     {
         HttpContext.Response.Headers.CacheControl = "no-store";
+        FirstPaint.Begin(HttpContext);
         var target = ShellViewModel.Parse(DashboardUrls.Query(HttpContext, DashboardTabs.NavigateQuery));
         if (target.RedirectUrl is { Length: > 0 } redirect)
         {
@@ -125,7 +126,7 @@ public sealed partial class AppNavigationEndpoint(
                 await DashboardResponses.TabLoadedAsync(writer, ct);
                 if (tab.Live)
                 {
-                    var streamUrl = mark is not null ? DashboardLiveFeed.WithRenderMark(navigation.StreamUrl!, mark) : navigation.StreamUrl!;
+                    var streamUrl = mark is not null && !FirstPaint.NeedsRefresh(HttpContext) ? DashboardLiveFeed.WithRenderMark(navigation.StreamUrl!, mark) : navigation.StreamUrl!;
                     await DashboardResponses.RepointStreamAsync(writer, streamUrl, ct);
                 }
             }
