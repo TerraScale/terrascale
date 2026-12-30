@@ -84,4 +84,35 @@ internal static class UserPoolsSnippets
             }
         }
         """;
+
+    public const string EmailSignIn = """
+        start, err := pool.StartEmailSignIn(ctx, terrascale.PoolEmailSignIn{Identifier: form.Email, SignUp: true, Client: client})
+        if err == nil && start.Delivery != nil {
+            err = mailer.Send(start.Delivery.To, "Your sign-in code: "+start.Delivery.Code, "https://shop.example.com/enter#"+start.Delivery.Token)
+        }
+        setChallengeCookie(w, start.ChallengeToken)
+
+        byCode, err := pool.FinishEmailSignIn(ctx, terrascale.PoolEmailSignInFinish{ChallengeToken: challengeCookie(r), Code: form.Code, Client: client})
+        byLink, err := pool.FinishEmailSignIn(ctx, terrascale.PoolEmailSignInFinish{Token: form.Token, Client: client})
+        """;
+
+    public const string Account = """
+        sessions, err := pool.ListOwnSessions(ctx, accessToken)
+        err = pool.EndOwnSession(ctx, accessToken, form.SessionID)
+        ended, err := pool.SignOutEverywhere(ctx, accessToken, true)
+
+        user, err := pool.UpdateOwnName(ctx, accessToken, form.Name)
+        passkeys, err := pool.ListOwnPasskeys(ctx, accessToken)
+        err = pool.DeleteOwnPasskey(ctx, accessToken, form.PasskeyID)
+        data, err := pool.ExportOwnAccount(ctx, accessToken)
+        """;
+
+    public const string PasskeyDomains = """
+        _, err := admin.SavePasskeyDomain(ctx, terrascale.UserPoolPasskeySettings{
+            RPID: "tenant.example.org", RPName: "Tenant", Origins: []string{"https://login.tenant.example.org"},
+        })
+
+        ceremony, err := pool.StartPasskeyOn(ctx, accessToken, "tenant.example.org")
+        ceremony, err = pool.StartPasskeySignInOn(ctx, "tenant.example.org", client)
+        """;
 }

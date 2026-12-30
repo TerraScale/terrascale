@@ -21,6 +21,7 @@ type poolIdentifier struct {
 
 type poolStart struct {
 	Client *PoolClientInfo `json:"client,omitempty"`
+	RPID   string          `json:"rpId,omitempty"`
 }
 
 type poolRefresh struct {
@@ -118,7 +119,14 @@ func (p *UserPool) DisableTOTP(ctx context.Context, accessToken, code string) (*
 }
 
 func (p *UserPool) StartPasskey(ctx context.Context, accessToken string) (*PoolPasskeyCeremony, error) {
-	return poolPost[PoolPasskeyCeremony](ctx, p, poolAccess{accessToken}, false, "passkeys", "start")
+	return p.StartPasskeyOn(ctx, accessToken, "")
+}
+
+func (p *UserPool) StartPasskeyOn(ctx context.Context, accessToken, rpID string) (*PoolPasskeyCeremony, error) {
+	return poolPost[PoolPasskeyCeremony](ctx, p, struct {
+		AccessToken string `json:"accessToken"`
+		RPID        string `json:"rpId,omitempty"`
+	}{accessToken, rpID}, false, "passkeys", "start")
 }
 
 func (p *UserPool) FinishPasskey(ctx context.Context, registration PoolPasskeyRegistration) (*PoolPasskey, error) {
@@ -126,7 +134,11 @@ func (p *UserPool) FinishPasskey(ctx context.Context, registration PoolPasskeyRe
 }
 
 func (p *UserPool) StartPasskeySignIn(ctx context.Context, client *PoolClientInfo) (*PoolPasskeyCeremony, error) {
-	return poolPost[PoolPasskeyCeremony](ctx, p, poolStart{client}, false, "passkeys", "sign-in", "start")
+	return p.StartPasskeySignInOn(ctx, "", client)
+}
+
+func (p *UserPool) StartPasskeySignInOn(ctx context.Context, rpID string, client *PoolClientInfo) (*PoolPasskeyCeremony, error) {
+	return poolPost[PoolPasskeyCeremony](ctx, p, poolStart{client, rpID}, false, "passkeys", "sign-in", "start")
 }
 
 func (p *UserPool) FinishPasskeySignIn(ctx context.Context, assertion PoolPasskeyAssertion) (*PoolSignInResult, error) {

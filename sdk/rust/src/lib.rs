@@ -43,6 +43,7 @@ mod redact;
 mod redirect;
 mod region_hint;
 pub mod schema;
+mod user_pools_account;
 pub mod user_pools;
 pub mod tenancy;
 pub mod tenant_tokens;

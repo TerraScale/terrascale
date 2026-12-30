@@ -154,21 +154,26 @@ public sealed partial class UserPools
                 return Fail(found, UserMissing);
             }
 
-            var writes = new PoolWrites().Update(PoolSchema.Users, user, new() { ["sessions_ended_at"] = Now(), ["email_pending"] = null });
-            if ((await RevokeSessionsAsync(pool, writes, userId, "revoked", null, cancellationToken)
-                ?? await DropTokensAsync(pool, writes, userId, cancellationToken)) is { } unread)
-            {
-                return unread;
-            }
-
-            var count = writes.Revoked.Count;
-            Record(writes, "user.sessions_revoked", userId);
-            return await CommitAsync(pool, writes, cancellationToken) switch
-            {
-                PoolDone => new PoolRevoked(count),
-                PoolError error => error,
-            };
+            return await EndAllAsync(pool, user, "revoked", null, cancellationToken);
         });
+
+    private async ValueTask<PoolResult<PoolRevoked>> EndAllAsync(PoolContext pool, StoredDocument user, string reason, string? except, CancellationToken cancellationToken)
+    {
+        var writes = new PoolWrites().Update(PoolSchema.Users, user, new() { ["sessions_ended_at"] = Now(), ["email_pending"] = null });
+        if ((await RevokeSessionsAsync(pool, writes, user.Id, reason, except, cancellationToken)
+            ?? await DropTokensAsync(pool, writes, user, cancellationToken)) is { } unread)
+        {
+            return unread;
+        }
+
+        var count = writes.Revoked.Count;
+        Record(writes, "user.sessions_revoked", user.Id, except);
+        return await CommitAsync(pool, writes, cancellationToken) switch
+        {
+            PoolDone => new PoolRevoked(count),
+            PoolError error => error,
+        };
+    }
 
     private async ValueTask<PoolResult<PoolRevoked>> EndAsync(PoolContext pool, StoredDocument session, string reason, CancellationToken cancellationToken)
     {

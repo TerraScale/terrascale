@@ -16,6 +16,7 @@ type UserPoolSettings struct {
 	DisplayName          string                   `json:"displayName,omitempty"`
 	SignUpEnabled        bool                     `json:"signUpEnabled"`
 	RequireVerifiedEmail bool                     `json:"requireVerifiedEmail"`
+	EmailSignInEnabled   bool                     `json:"emailSignInEnabled"`
 	MinPasswordLength    int                      `json:"minPasswordLength"`
 	AccessTokenSeconds   int                      `json:"accessTokenSeconds"`
 	SessionIdleSeconds   int                      `json:"sessionIdleSeconds"`
@@ -35,6 +36,7 @@ type SaveUserPoolOptions struct {
 	DisplayName          *string                      `json:"displayName,omitempty"`
 	SignUpEnabled        *bool                        `json:"signUpEnabled,omitempty"`
 	RequireVerifiedEmail *bool                        `json:"requireVerifiedEmail,omitempty"`
+	EmailSignInEnabled   *bool                        `json:"emailSignInEnabled,omitempty"`
 	MinPasswordLength    *int                         `json:"minPasswordLength,omitempty"`
 	AccessTokenSeconds   *int                         `json:"accessTokenSeconds,omitempty"`
 	SessionIdleSeconds   *int                         `json:"sessionIdleSeconds,omitempty"`
@@ -61,20 +63,21 @@ type PoolClientInfo struct {
 }
 
 type PoolUser struct {
-	ID            string          `json:"id"`
-	Email         string          `json:"email,omitempty"`
-	EmailVerified bool            `json:"emailVerified"`
-	Username      string          `json:"username,omitempty"`
-	Name          string          `json:"name,omitempty"`
-	Metadata      json.RawMessage `json:"metadata,omitempty"`
-	Disabled      bool            `json:"disabled"`
-	HasPassword   bool            `json:"hasPassword"`
-	MFAEnabled    bool            `json:"mfaEnabled"`
-	CreatedAt     time.Time       `json:"createdAt"`
-	UpdatedAt     time.Time       `json:"updatedAt"`
-	DisabledAt    *time.Time      `json:"disabledAt,omitempty"`
-	LastSignInAt  *time.Time      `json:"lastSignInAt,omitempty"`
-	PendingEmail  string          `json:"pendingEmail,omitempty"`
+	ID                string          `json:"id"`
+	Email             string          `json:"email,omitempty"`
+	EmailVerified     bool            `json:"emailVerified"`
+	Username          string          `json:"username,omitempty"`
+	Name              string          `json:"name,omitempty"`
+	Metadata          json.RawMessage `json:"metadata,omitempty"`
+	Disabled          bool            `json:"disabled"`
+	HasPassword       bool            `json:"hasPassword"`
+	MFAEnabled        bool            `json:"mfaEnabled"`
+	CreatedAt         time.Time       `json:"createdAt"`
+	UpdatedAt         time.Time       `json:"updatedAt"`
+	DisabledAt        *time.Time      `json:"disabledAt,omitempty"`
+	LastSignInAt      *time.Time      `json:"lastSignInAt,omitempty"`
+	PendingEmail      string          `json:"pendingEmail,omitempty"`
+	RecoveryCodesLeft *int            `json:"recoveryCodesLeft,omitempty"`
 }
 
 type PoolUserPage struct {
@@ -213,6 +216,7 @@ type PoolPasskey struct {
 	Name       string     `json:"name"`
 	CreatedAt  time.Time  `json:"createdAt"`
 	LastUsedAt *time.Time `json:"lastUsedAt,omitempty"`
+	RPID       string     `json:"rpId,omitempty"`
 }
 
 type PoolPasskeyCeremony struct {
@@ -237,6 +241,48 @@ type PoolPasskeyAssertion struct {
 	AuthenticatorData string          `json:"authenticatorData"`
 	Signature         string          `json:"signature"`
 	Client            *PoolClientInfo `json:"client,omitempty"`
+}
+
+type PoolEmailSignIn struct {
+	Identifier string          `json:"identifier"`
+	SignUp     bool            `json:"signUp,omitempty"`
+	Client     *PoolClientInfo `json:"client,omitempty"`
+}
+
+type PoolEmailSignInDelivery struct {
+	To        string    `json:"to"`
+	UserID    string    `json:"userId,omitempty"`
+	Token     string    `json:"token"`
+	Code      string    `json:"code"`
+	ExpiresAt time.Time `json:"expiresAt"`
+}
+
+type PoolEmailSignInStart struct {
+	ChallengeToken string                   `json:"challengeToken"`
+	ExpiresAt      time.Time                `json:"expiresAt"`
+	Delivery       *PoolEmailSignInDelivery `json:"delivery,omitempty"`
+}
+
+type PoolEmailSignInFinish struct {
+	Token          string          `json:"token,omitempty"`
+	ChallengeToken string          `json:"challengeToken,omitempty"`
+	Code           string          `json:"code,omitempty"`
+	Client         *PoolClientInfo `json:"client,omitempty"`
+}
+
+type PoolPasskeyDomainPage struct {
+	Items      []UserPoolPasskeySettings `json:"items"`
+	NextCursor string                    `json:"nextCursor,omitempty"`
+}
+
+type PoolAccountExport struct {
+	User             PoolUser             `json:"user"`
+	Sessions         []PoolSession        `json:"sessions"`
+	Passkeys         []PoolPasskey        `json:"passkeys"`
+	Identities       []PoolImportIdentity `json:"identities"`
+	Tenants          []PoolTenantLink     `json:"tenants"`
+	Events           []PoolEvent          `json:"events"`
+	NextEventsCursor string               `json:"nextEventsCursor,omitempty"`
 }
 
 type PoolSocialStart struct {
@@ -305,6 +351,7 @@ type PoolImportPasskey struct {
 	SignCount     int64      `json:"signCount,omitempty"`
 	Name          string     `json:"name,omitempty"`
 	CreatedAt     *time.Time `json:"createdAt,omitempty"`
+	RPID          string     `json:"rpId,omitempty"`
 }
 
 type PoolImportIdentity struct {
@@ -402,6 +449,14 @@ func (v PoolPasskeyRegistration) Format(f fmt.State, _ rune) {
 
 func (v PoolPasskeyAssertion) Format(f fmt.State, _ rune) {
 	formatRedacted(f, v, "ChallengeToken", "Signature")
+}
+
+func (v PoolEmailSignInDelivery) Format(f fmt.State, _ rune) { formatRedacted(f, v, "Token", "Code") }
+
+func (v PoolEmailSignInStart) Format(f fmt.State, _ rune) { formatRedacted(f, v, "ChallengeToken") }
+
+func (v PoolEmailSignInFinish) Format(f fmt.State, _ rune) {
+	formatRedacted(f, v, "Token", "ChallengeToken", "Code")
 }
 
 func (v PoolSocialStart) Format(f fmt.State, _ rune) {
