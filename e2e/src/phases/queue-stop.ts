@@ -4,13 +4,14 @@ import fs from "node:fs";
 import http from "node:http";
 import os from "node:os";
 import path from "node:path";
+import { DatabaseSync } from "node:sqlite";
 import { equal, ok, str } from "../assert.ts";
 import { ClusterNode } from "../cluster.ts";
 import type { Context } from "../context.ts";
 import { expectJson, HttpClient } from "../http.ts";
 import type { Step } from "../runner.ts";
 import { reservePorts, resolveDotnetRoot, resolveServerBinary, serverLimits, startLimitMs } from "../server.ts";
-import { delay, drainQueue, readKvEntry, spawnBroker, stopProcess, waitFor } from "./queue-owner.ts";
+import { delay, drainQueue, findDatabaseFile, readKvEntry, spawnBroker, stopProcess, waitFor } from "./queue-owner.ts";
 
 type StopCluster = {
   readonly nodes: readonly ClusterNode[];
@@ -32,6 +33,7 @@ export async function queueStopPhase(_ctx: Context, step: Step): Promise<void> {
     const cluster = await startCluster(root, nodes, brokers, links);
     await step("a server that stops gives its queue lease back, so two servers can restart one after the other and the queues go on", () => restartInTurn(cluster));
     await step("a server that stops answers the new owner of a queue until that owner has every message", () => stopWhileBehind(cluster));
+    await step("a slow call at a stop holds up neither the queues of other databases nor, for long, its own", () => stopWithSlowCall(cluster));
   } finally {
     await Promise.all(nodes.map((node) => node.stop()));
     await Promise.all(brokers.map((broker) => stopProcess(broker)));
@@ -85,7 +87,7 @@ async function startCluster(root: string, nodes: ClusterNode[], brokers: ChildPr
   const session = str(expectJson(await first.post("/auth/register", { email: `stop-${randomBytes(4).toString("hex")}@example.com`, password: "queue-stop-password-1234", name: "Queue Stop" }), 201, "sign up")["token"], "token");
   const project = str(expectJson(await first.post("/projects", { name: "queue_stop" }, { token: session }), 201, "project")["id"], "project id");
   const databases = `/projects/${project}/databases`;
-  expectJson(await first.post(databases, { name: "work" }, { token: session }), 201, "database");
+  for (const name of ["work", "calm"]) expectJson(await first.post(databases, { name }, { token: session }), 201, "database");
   return { nodes, clients, nats: port(0), token: session, databases, replication };
 }
 
@@ -94,7 +96,7 @@ async function openLink(listen: number, target: number, replication: { readonly 
     const url = request.url ?? "";
     if ((!replication.push && url.startsWith("/internal/replication/push")) || (!replication.pull && (url.startsWith("/internal/replication/pull") || url.startsWith("/internal/replication/snapshot")))) {
       request.resume();
-      response.writeHead(503).end();
+      response.writeHead(429).end();
       return;
     }
     const upstream = http.request({ host: "127.0.0.1", port: target, path: url, method: request.method, headers: request.headers }, (reply) => {
@@ -178,6 +180,45 @@ async function stopWhileBehind(cluster: StopCluster): Promise<void> {
   ok(client !== undefined, "the new owner");
   const seen = await drainQueue(client, `${cluster.databases}/work`, "jobs", cluster.token);
   for (const seq of ["behind-0", "behind-4", "after"]) ok(seen.has(seq), `the message ${seq} is on the new owner`);
+  stopping.start();
+  await stopping.waitReady(startLimitMs);
+}
+
+async function stopWithSlowCall(cluster: StopCluster): Promise<void> {
+  await delay(1_500);
+  const from = await waitFor("one owner", 20_000, () => queueOwner(cluster, "work"));
+  const to = 1 - from;
+  const stopping = cluster.nodes[from];
+  ok(stopping !== undefined, "the owner");
+  await waitFor("a send to the other database", 20_000, async () => { equal(await send(cluster, from, "calm", { seq: "calm" }), 200, "send"); });
+  equal(await queueOwner(cluster, "calm"), from, "the owner of both databases");
+  await delay(1_000);
+  const file = new DatabaseSync(findDatabaseFile(stopping.spec.dataDir, "work.db"));
+  let locked = true;
+  const release = (): void => { if (locked) { locked = false; file.exec("ROLLBACK"); file.close(); } };
+  file.exec("BEGIN IMMEDIATE");
+  try {
+    const slow = send(cluster, from, "work", { seq: "slow" });
+    await delay(200);
+    const started = Date.now();
+    const stopped = gracefulStop(stopping);
+    await delay(50);
+    const calm = waitFor("the other database on the new owner", 20_000, async () => { equal(await send(cluster, to, "calm", { seq: "moved" }), 200, "send"); return Date.now() - started; }, 50);
+    await delay(2_500);
+    release();
+    equal(await slow, 200, "the slow call ends well");
+    const own = await waitFor("the database of the slow call on the new owner", 20_000, async () => { equal(await send(cluster, to, "work", { seq: "moved" }), 200, "send"); return Date.now() - started; }, 50);
+    const calmAfter = await calm;
+    await stopped;
+    ok(calmAfter < 2_500, `the other database did not wait for the slow call: ${calmAfter} ms`);
+    ok(own < 9_000, `the database of the slow call went on after ${own} ms`);
+  } finally {
+    release();
+  }
+  const client = cluster.clients[to];
+  ok(client !== undefined, "the new owner");
+  const seen = await drainQueue(client, `${cluster.databases}/work`, "jobs", cluster.token);
+  for (const seq of ["slow", "moved"]) ok(seen.has(seq), `the message ${seq} is on the new owner`);
   stopping.start();
   await stopping.waitReady(startLimitMs);
 }

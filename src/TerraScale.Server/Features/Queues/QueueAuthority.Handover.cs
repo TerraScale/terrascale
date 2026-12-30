@@ -13,9 +13,8 @@ public sealed partial class QueueAuthority
     private const int MaxHandoverConcurrency = 256;
     private static readonly TimeSpan HandoverDeadline = TimeSpan.FromSeconds(10);
     private static readonly TimeSpan HandoverOpenPortsBudget = TimeSpan.FromSeconds(7);
-    private static readonly TimeSpan HandoverDrainBudget = TimeSpan.FromMilliseconds(1500);
-    private static readonly TimeSpan HandoverSwapBudget = TimeSpan.FromSeconds(5);
-    private static readonly TimeSpan HandoverConfirmBudget = TimeSpan.FromSeconds(7);
+    private static readonly TimeSpan HandoverSwapBudget = TimeSpan.FromSeconds(6);
+    private static readonly TimeSpan HandoverConfirmBudget = TimeSpan.FromSeconds(8);
 
     private readonly Lock _handoverLock = new();
     private Task? _handoverTask;
@@ -53,7 +52,6 @@ public sealed partial class QueueAuthority
         {
             if (string.Equals(entry.Payload.Owner, _config.Node, StringComparison.Ordinal) && QueueOwnerEncoding.IsServing(entry.Payload))
             {
-                MarkDraining(dbKey);
                 owned.Add((dbKey, entry));
             }
         }
@@ -63,20 +61,6 @@ public sealed partial class QueueAuthority
             Interlocked.Exchange(ref _stopping, 1);
             await MarkLeaseStoppedAsync(ct).ConfigureAwait(false);
             return;
-        }
-
-        var drainTasks = new List<Task>();
-        for (var i = 0; i < owned.Count; i++)
-        {
-            if (_activeOps.TryGetValue(owned[i].DbKey, out var counter) && counter.WaitDrained() is { } task)
-            {
-                drainTasks.Add(task);
-            }
-        }
-        if (drainTasks.Count > 0)
-        {
-            try { await Task.WhenAll(drainTasks).WaitAsync(HandoverDrainBudget, _time, ct).ConfigureAwait(false); }
-            catch (Exception ex) when (ex is OperationCanceledException or TimeoutException) { }
         }
 
         var peers = _discovery.GetPeers();
@@ -129,11 +113,6 @@ public sealed partial class QueueAuthority
                         Interlocked.Increment(ref skipped);
                         return;
                     }
-                    if (_activeOps.ContainsKey(item.DbKey))
-                    {
-                        Interlocked.Increment(ref skipped);
-                        return;
-                    }
                     var dbLookup = await _systemStore.GetDatabaseByNameAsync(pid, dbName, token).ConfigureAwait(false);
                     if (dbLookup is not DatabaseInfo info || !string.Equals(info.Id, dbId, StringComparison.Ordinal))
                     {
@@ -144,6 +123,14 @@ public sealed partial class QueueAuthority
                     {
                         if (IsSingleServerDatabase(info)) { Interlocked.Increment(ref skippedSingleServer); }
                         else { Interlocked.Increment(ref skipped); }
+                        return;
+                    }
+                    RefuseNewCalls(item.DbKey);
+                    var ended = await WaitForRunningCallsAsync(item.DbKey, token).ConfigureAwait(false);
+                    MarkDraining(item.DbKey);
+                    if (!ended)
+                    {
+                        Interlocked.Increment(ref skipped);
                         return;
                     }
                     var engineKey = SystemStore.ResolveEngineKey(pid, dbName);
@@ -223,6 +210,21 @@ public sealed partial class QueueAuthority
             await MarkLeaseStoppedAsync(ct).ConfigureAwait(false);
         }
         ExpireLease(Volatile.Read(ref _leaseGeneration));
+    }
+
+    private void RefuseNewCalls(string dbKey)
+    {
+        while (_dbOwners.TryGetValue(dbKey, out var cur) && !cur.Draining && !_dbOwners.TryUpdate(dbKey, cur with { Draining = true }, cur)) { }
+    }
+
+    private async ValueTask<bool> WaitForRunningCallsAsync(string dbKey, CancellationToken ct)
+    {
+        while (_activeOps.TryGetValue(dbKey, out var running) && running.WaitDrained() is { } drained)
+        {
+            try { await drained.WaitAsync(ct).ConfigureAwait(false); }
+            catch (OperationCanceledException) { return false; }
+        }
+        return true;
     }
 
     private PeerDescriptor? PickHandoverTarget(List<PeerDescriptor> reachablePeers, IReadOnlyList<string> regions, ref int roundRobin)
