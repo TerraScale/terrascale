@@ -589,7 +589,7 @@ private func judgeRetry(error: TerraScaleError, idempotent: Bool) -> (retry: Boo
         if terraScaleNonRetryableCodes.contains(error.code) {
             return (false, false)
         }
-        if error.status == 429 {
+        if error.status == 429 || error.code == "queue_moving" {
             return (true, false)
         }
         if error.status == 502 || error.status == 503 || error.status == 504 {

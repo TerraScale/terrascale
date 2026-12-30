@@ -47,6 +47,30 @@ void main() {
     expect(requests.single.body, isNot(contains('group')));
   });
 
+  test('a send without a deduplication id is repeated only when nothing was stored', () async {
+    for (final (code, want) in <(String, int)>[('queue_moving', 2), ('queue_owner_unavailable', 1)]) {
+      var calls = 0;
+      final server = await _startServer((request, body) async {
+        calls++;
+        if (calls == 1) {
+          request.response.headers.set('retry-after', '0');
+          _json(request, '{"code":"$code","message":"x"}', status: 503);
+        } else {
+          _json(request, '{"id":"m1","duplicate":false}');
+        }
+      });
+      final client = TerraScaleClient(url: 'http://127.0.0.1:${server.port}', token: 't');
+      addTearDown(client.close);
+      final send = client.db('main').queue('jobs').send(<String, Object?>{'n': 1});
+      if (want == 2) {
+        expect((await send).id, 'm1');
+      } else {
+        await expectLater(send, throwsA(isA<TerraScaleError>().having((e) => e.outcomeUnknown, 'outcomeUnknown', isTrue)));
+      }
+      expect(calls, want);
+    }
+  });
+
   test('all queue operations hit expected routes and omit nulls', () async {
     final calls = <({String method, String path, String body})>[];
     final server = await _startServer((request, body) async {

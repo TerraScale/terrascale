@@ -28,6 +28,16 @@ final class ErrorTests: SDKTestCase {
         XCTAssertEqual(server.requests.count, 3)
     }
 
+    func testAQueueSendIsRepeatedOnlyWhenNothingWasStored() async throws {
+        for (code, want) in [("queue_moving", 3), ("queue_owner_unavailable", 1)] {
+            let server = try startServer { _ in .failure(503, code: code, headers: ["Retry-After": "0"]) }
+            let client = try TerraScaleClient(url: server.url, token: "t", maxAttempts: 3)
+            let error = try await sdkError { try await client.db("main").queue("jobs", as: [String: Int].self).send(["n": 1]) }
+            XCTAssertEqual(error.outcomeUnknown, want == 1)
+            XCTAssertEqual(server.requests.count, want)
+        }
+    }
+
     func testAnInsertWithoutAnAnswerIsNotRepeated() async throws {
         let server = try startServer { _ in .failure(502, code: "bad_gateway", headers: ["Retry-After": "0"]) }
         let client = try TerraScaleClient(url: server.url, token: "t", maxAttempts: 3)

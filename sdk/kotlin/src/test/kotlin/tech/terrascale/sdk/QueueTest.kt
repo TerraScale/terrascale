@@ -22,6 +22,23 @@ private data class JobPayload(val task: String, val n: Int = 0)
 
 class QueueTest {
     @Test
+    fun sendWithoutDeduplicationIdIsRepeatedOnlyWhenNothingWasStored() {
+        for ((code, want) in listOf("queue_moving" to 2, "queue_owner_unavailable" to 1)) {
+            val calls = java.util.concurrent.atomic.AtomicInteger()
+            withServer({
+                if (calls.incrementAndGet() == 1) StubResponse.failure(503, code, mapOf("Retry-After" to "0"))
+                else StubResponse(body = """{"id":"m1","duplicate":false}""")
+            }) { server ->
+                TerraScaleClient(url = server.url, token = "t", maxAttempts = 3).use { client ->
+                    val sent = runCatching { client.db("main").typedQueue<JobPayload>("jobs").send(JobPayload("email", 1)) }
+                    assertEquals(want == 2, sent.isSuccess)
+                }
+            }
+            assertEquals(want, calls.get())
+        }
+    }
+
+    @Test
     fun sendOmitsAbsentFieldsAndPlacesBodyFirst() = withServer({ req ->
         when {
             req.method == "POST" && req.path == "/databases/main/queues/jobs/send" ->

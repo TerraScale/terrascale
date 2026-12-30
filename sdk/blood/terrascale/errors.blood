@@ -291,6 +291,7 @@ fn response_error(resp: http.ClientResponse, idempotent: bool, now: std.time.Tim
     let gateway = status == 502 || status == 503 || status == 504
     let timed_out = status == 408
     let final_code = never_retry(known)
+    let not_stored = known == "queue_moving"
     let unknown_code = known == "transaction_unknown" || known == "function_outcome_unknown"
     Error {
         kind: .Http
@@ -300,8 +301,8 @@ fn response_error(resp: http.ClientResponse, idempotent: bool, now: std.time.Tim
         request_id
         served_by: resp.header("x-terrascale-region")
         retry_after_ms: retry_after_ms(resp.header("retry-after"), now)
-        retryable: !final_code && !unknown_code && (status == 429 || (gateway && idempotent))
-        outcome_unknown: !idempotent && (unknown_code || (!final_code && (gateway || timed_out)))
+        retryable: !final_code && !unknown_code && (status == 429 || not_stored || (gateway && idempotent))
+        outcome_unknown: !idempotent && (unknown_code || (!final_code && !not_stored && (gateway || timed_out)))
         operation
     }
 }

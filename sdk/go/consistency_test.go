@@ -51,3 +51,13 @@ func TestStrongOutcomeUnknownIsNotRetriedForCreates(t *testing.T) {
 		t.Fatalf("calls = %d, want 1", calls.Load())
 	}
 }
+
+func TestQueueSendIsRepeatedOnlyWhenNothingWasStored(t *testing.T) {
+	for code, want := range map[string]int32{CodeQueueMoving: 2, "queue_owner_unavailable": 1} {
+		client, calls := consistencyServer(t, code, 1)
+		_, err := client.DB("main").Queue("jobs").Send(t.Context(), map[string]any{"n": 1}, nil)
+		if (err == nil) != (want == 2) || calls.Load() != want {
+			t.Fatalf("%s: calls = %d, want %d, err = %v", code, calls.Load(), want, err)
+		}
+	}
+}

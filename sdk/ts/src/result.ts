@@ -173,6 +173,7 @@ export type KnownErrorCode =
   | 'vector_search_budget_exceeded'
   | 'lease_lost'
   | 'queue_not_found'
+  | 'queue_moving'
   | 'message_not_found'
   | 'invalid_name'
   | 'socket_unavailable'
