@@ -305,7 +305,7 @@ async function assertSingleOwner(nodes: readonly ClusterNode[], base: string, qu
   }, 150);
 }
 
-async function drainQueue(client: HttpClient, base: string, queue: string, token: string): Promise<Set<string>> {
+export async function drainQueue(client: HttpClient, base: string, queue: string, token: string): Promise<Set<string>> {
   const seen = new Set<string>();
   let empty = 0;
   for (let i = 0; i < 40; i++) {

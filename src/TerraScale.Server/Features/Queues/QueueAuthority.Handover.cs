@@ -12,12 +12,26 @@ public sealed partial class QueueAuthority
 {
     private const int MaxHandoverConcurrency = 256;
     private static readonly TimeSpan HandoverDeadline = TimeSpan.FromSeconds(10);
+    private static readonly TimeSpan HandoverOpenPortsBudget = TimeSpan.FromSeconds(7);
     private static readonly TimeSpan HandoverDrainBudget = TimeSpan.FromMilliseconds(1500);
     private static readonly TimeSpan HandoverSwapBudget = TimeSpan.FromSeconds(5);
     private static readonly TimeSpan HandoverConfirmBudget = TimeSpan.FromSeconds(7);
 
     private readonly Lock _handoverLock = new();
     private Task? _handoverTask;
+
+    public Task StartingAsync(CancellationToken cancellationToken) => Task.CompletedTask;
+
+    public Task StartedAsync(CancellationToken cancellationToken) => Task.CompletedTask;
+
+    public async Task StoppingAsync(CancellationToken cancellationToken)
+    {
+        if (_nats is null) { return; }
+        try { await StartPlannedHandover().WaitAsync(HandoverOpenPortsBudget, _time, cancellationToken).ConfigureAwait(false); }
+        catch (Exception ex) when (ex is OperationCanceledException or TimeoutException) { }
+    }
+
+    public Task StoppedAsync(CancellationToken cancellationToken) => Task.CompletedTask;
 
     private Task StartPlannedHandover()
     {

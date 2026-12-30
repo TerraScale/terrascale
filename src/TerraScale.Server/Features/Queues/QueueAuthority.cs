@@ -15,7 +15,7 @@ using TerraScale.Server.Infrastructure;
 
 namespace TerraScale.Server.Features.Queues;
 
-public sealed partial class QueueAuthority : IHostedService, IDisposable
+public sealed partial class QueueAuthority : IHostedLifecycleService, IDisposable
 {
     internal const int CurrentLeaseVersion = QueueOwnerEncoding.CurrentLeaseVersion;
     private const string Hop = "X-TerraScale-Queue-Hop";

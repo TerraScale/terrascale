@@ -1,6 +1,7 @@
 import type { ChildProcess } from "node:child_process";
 import { createHash, randomBytes } from "node:crypto";
 import fs from "node:fs";
+import http from "node:http";
 import os from "node:os";
 import path from "node:path";
 import { equal, ok, str } from "../assert.ts";
@@ -9,7 +10,7 @@ import type { Context } from "../context.ts";
 import { expectJson, HttpClient } from "../http.ts";
 import type { Step } from "../runner.ts";
 import { reservePorts, resolveDotnetRoot, resolveServerBinary, serverLimits, startLimitMs } from "../server.ts";
-import { delay, readKvEntry, spawnBroker, stopProcess, waitFor } from "./queue-owner.ts";
+import { delay, drainQueue, readKvEntry, spawnBroker, stopProcess, waitFor } from "./queue-owner.ts";
 
 type StopCluster = {
   readonly nodes: readonly ClusterNode[];
@@ -17,6 +18,7 @@ type StopCluster = {
   readonly nats: number;
   readonly token: string;
   readonly databases: string;
+  readonly replication: { push: boolean; pull: boolean };
 };
 
 const leaseKey = (node: string): string => `lease.${createHash("sha256").update(node).digest("hex")}`;
@@ -25,17 +27,20 @@ export async function queueStopPhase(_ctx: Context, step: Step): Promise<void> {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), "terrascale-queue-stop-"));
   const nodes: ClusterNode[] = [];
   const brokers: ChildProcess[] = [];
+  const links: http.Server[] = [];
   try {
-    const cluster = await startCluster(root, nodes, brokers);
+    const cluster = await startCluster(root, nodes, brokers, links);
     await step("a server that stops gives its queue lease back, so two servers can restart one after the other and the queues go on", () => restartInTurn(cluster));
+    await step("a server that stops answers the new owner of a queue until that owner has every message", () => stopWhileBehind(cluster));
   } finally {
     await Promise.all(nodes.map((node) => node.stop()));
     await Promise.all(brokers.map((broker) => stopProcess(broker)));
+    for (const link of links) { link.closeAllConnections(); link.close(); }
     fs.rmSync(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
   }
 }
 
-async function startCluster(root: string, nodes: ClusterNode[], brokers: ChildProcess[]): Promise<StopCluster> {
+async function startCluster(root: string, nodes: ClusterNode[], brokers: ChildProcess[], links: http.Server[]): Promise<StopCluster> {
   const ports = (await reservePorts(8)).ports;
   const port = (index: number): number => {
     const value = ports[index];
@@ -47,8 +52,10 @@ async function startCluster(root: string, nodes: ClusterNode[], brokers: ChildPr
   brokers.push(spawnBroker({ name: "n1", client: port(0), proxy: port(0), route: port(0), http: port(1), conf }));
   await waitFor("the broker", 10_000, async () => { ok((await fetch(`http://127.0.0.1:${port(1)}/healthz`)).ok, "healthy"); });
 
+  const replication = { push: true, pull: true };
+  for (const i of [0, 1]) links.push(await openLink(port(6 + i), port(3 + i * 2), replication));
   const peersFile = path.join(root, "peers.json");
-  fs.writeFileSync(peersFile, JSON.stringify([0, 1].map((i) => ({ nodeId: `gru-${i + 1}`, region: "gru", host: "127.0.0.1", internalHttpPort: port(3 + i * 2) }))));
+  fs.writeFileSync(peersFile, JSON.stringify([0, 1].map((i) => ({ nodeId: `gru-${i + 1}`, region: "gru", host: "127.0.0.1", internalHttpPort: port(6 + i) }))));
   const env = {
     TS_MASTER_KEY: randomBytes(24).toString("hex"),
     TS_PEER_SECRET: randomBytes(24).toString("hex"),
@@ -79,7 +86,26 @@ async function startCluster(root: string, nodes: ClusterNode[], brokers: ChildPr
   const project = str(expectJson(await first.post("/projects", { name: "queue_stop" }, { token: session }), 201, "project")["id"], "project id");
   const databases = `/projects/${project}/databases`;
   expectJson(await first.post(databases, { name: "work" }, { token: session }), 201, "database");
-  return { nodes, clients, nats: port(0), token: session, databases };
+  return { nodes, clients, nats: port(0), token: session, databases, replication };
+}
+
+async function openLink(listen: number, target: number, replication: { readonly push: boolean; readonly pull: boolean }): Promise<http.Server> {
+  const server = http.createServer((request, response) => {
+    const url = request.url ?? "";
+    if ((!replication.push && url.startsWith("/internal/replication/push")) || (!replication.pull && (url.startsWith("/internal/replication/pull") || url.startsWith("/internal/replication/snapshot")))) {
+      request.resume();
+      response.writeHead(503).end();
+      return;
+    }
+    const upstream = http.request({ host: "127.0.0.1", port: target, path: url, method: request.method, headers: request.headers }, (reply) => {
+      response.writeHead(reply.statusCode ?? 502, reply.headers);
+      reply.pipe(response);
+    });
+    upstream.on("error", () => response.destroy());
+    request.pipe(upstream);
+  });
+  await new Promise<void>((resolve) => server.listen(listen, "127.0.0.1", resolve));
+  return server;
 }
 
 async function gracefulStop(node: ClusterNode): Promise<void> {
@@ -100,7 +126,7 @@ async function send(cluster: StopCluster, server: number, database: string, body
 async function restartInTurn(cluster: StopCluster): Promise<void> {
   const [one, two] = cluster.nodes;
   ok(one !== undefined && two !== undefined, "two servers");
-  await waitFor("the first send", 30_000, async () => { equal(await send(cluster, 0, "work", 1), 200, "send"); });
+  await waitFor("the first send", 30_000, async () => { equal(await send(cluster, 0, "work", { seq: "turn-1" }), 200, "send"); });
   await delay(1_000);
   await gracefulStop(one);
   equal((await lease(cluster, one))["state"], "stopped", "the lease of the server that stopped");
@@ -108,15 +134,50 @@ async function restartInTurn(cluster: StopCluster): Promise<void> {
   await one.waitReady(startLimitMs);
   await delay(1_500);
   equal((await lease(cluster, one))["state"], "active", "the lease after the restart");
-  await waitFor("the queue on the second server", 5_000, async () => { equal(await send(cluster, 1, "work", 2), 200, "send"); });
+  await waitFor("the queue on the second server", 5_000, async () => { equal(await send(cluster, 1, "work", { seq: "turn-2" }), 200, "send"); });
   await delay(1_000);
   const stopping = Date.now();
   const stopped = gracefulStop(two);
   await delay(50);
-  await waitFor("the queue on the server that restarted", 5_000, async () => { equal(await send(cluster, 0, "work", 3), 200, "send"); }, 50);
+  await waitFor("the queue on the server that restarted", 5_000, async () => { equal(await send(cluster, 0, "work", { seq: "turn-3" }), 200, "send"); }, 50);
   const taken = Date.now() - stopping;
   await stopped;
   ok(taken < 5_000, `the queue went on after ${taken} ms`);
   two.start();
   await two.waitReady(startLimitMs);
+}
+
+async function queueOwner(cluster: StopCluster, database: string): Promise<number> {
+  const direct = await Promise.all(cluster.nodes.map(async (node) => (await fetch(`${node.url}${cluster.databases}/${database}/queues/jobs`, { headers: { authorization: `Bearer ${cluster.token}`, "x-terrascale-queue-hop": "1" } })).status));
+  ok(direct.filter((status) => status === 200).length === 1, `one owner of ${database}: ${direct.join(" ")}`);
+  return direct.indexOf(200);
+}
+
+async function stopWhileBehind(cluster: StopCluster): Promise<void> {
+  await delay(1_000);
+  const from = await waitFor("one owner", 20_000, () => queueOwner(cluster, "work"));
+  const to = 1 - from;
+  const stopping = cluster.nodes[from];
+  ok(stopping !== undefined, "the owner");
+  cluster.replication.push = false;
+  cluster.replication.pull = false;
+  await delay(500);
+  for (let i = 0; i < 5; i++) equal(await send(cluster, from, "work", { seq: `behind-${i}` }), 200, "a send that the other server does not have");
+  const started = Date.now();
+  const stopped = gracefulStop(stopping);
+  await delay(1_000);
+  cluster.replication.pull = true;
+  try {
+    await waitFor("the queue on the other server", 6_000, async () => { equal(await send(cluster, to, "work", { seq: "after" }), 200, "send"); }, 50);
+  } finally {
+    cluster.replication.push = true;
+    await stopped;
+  }
+  ok(Date.now() - started < 18_000, "the stop keeps to its time");
+  const client = cluster.clients[to];
+  ok(client !== undefined, "the new owner");
+  const seen = await drainQueue(client, `${cluster.databases}/work`, "jobs", cluster.token);
+  for (const seq of ["behind-0", "behind-4", "after"]) ok(seen.has(seq), `the message ${seq} is on the new owner`);
+  stopping.start();
+  await stopping.waitReady(startLimitMs);
 }
