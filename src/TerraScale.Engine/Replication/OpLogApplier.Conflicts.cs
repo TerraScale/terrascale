@@ -734,6 +734,7 @@ internal static partial class OpLogApplier
                             ("@reason", "Awaiting local deletion."),
                             ("@attempts", 0),
                             ("@at", now),
+                            ("@seeded", 0),
                         ],
                         cancellationToken).ConfigureAwait(false),
                     () => RecordAppliedAsync(conn, tx, entry, now, cancellationToken)).ConfigureAwait(false)).ConfigureAwait(false),

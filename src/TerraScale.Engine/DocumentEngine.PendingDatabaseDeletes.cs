@@ -255,7 +255,7 @@ public sealed partial class DocumentEngine
         RemoteDeleteVerdict verdict;
         await using (await _gates.AcquireAsync(pending.DatabaseKey, cancellationToken).ConfigureAwait(false))
         {
-            if (IsOwnDelete(pending))
+            if (pending.MadeHere)
             {
                 verdict = await RemoveOwnDeletedLockedAsync(pending, cancellationToken).ConfigureAwait(false);
             }
@@ -277,7 +277,7 @@ public sealed partial class DocumentEngine
 
             if (verdict is RemoteDeleteApplied)
             {
-                RaiseDatabaseDeleted(new DatabaseDeletedEvent(pending.DatabaseKey, pending.Hlc, Remote: !IsOwnDelete(pending)));
+                RaiseDatabaseDeleted(new DatabaseDeletedEvent(pending.DatabaseKey, pending.Hlc, Remote: !pending.MadeHere));
             }
         }
 
@@ -538,9 +538,10 @@ public sealed partial class DocumentEngine
                     reader.GetString(3),
                     reader.GetInt32(4),
                     reader.GetString(5),
-                    reader.GetInt64(6) != 0,
+                    reader.GetInt64(6) > 0,
                     reader.GetInt64(7) != 0,
-                    reader.GetString(8)),
+                    reader.GetString(8),
+                    reader.GetInt64(6) == MadeHereMark),
                 cancellationToken).ConfigureAwait(false);
         }
     }

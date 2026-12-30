@@ -33,6 +33,7 @@ public sealed partial class ReplicationCoordinator
     private string? _startupFailure;
     private readonly ConcurrentDictionary<string, StrongBox<int>> _fetchDeletes = new(StringComparer.Ordinal);
     private readonly ConcurrentDictionary<string, ConcurrentDictionary<string, long>> _refusedPushes = new(StringComparer.Ordinal);
+    private readonly ConcurrentDictionary<string, bool> _smallFetches = new(StringComparer.Ordinal);
     private readonly ConcurrentDictionary<string, PeerSystemSeen> _peerSystemSeq = new(StringComparer.Ordinal);
     private Func<string, CancellationToken, ValueTask<DatabaseRecordOutcome>>? _recordChecker;
 
@@ -214,6 +215,7 @@ public sealed partial class ReplicationCoordinator
         finally
         {
             _fetchDeletes.TryRemove(new KeyValuePair<string, StrongBox<int>>(databaseKey, deletes));
+            _smallFetches.TryRemove(databaseKey, out _);
         }
     }
 
@@ -277,6 +279,11 @@ public sealed partial class ReplicationCoordinator
     {
         run.Holders++;
         var databaseKey = run.Record.DatabaseKey;
+        if (holds.Row.LastSeq <= _config.SnapshotBootstrapThreshold)
+        {
+            _smallFetches[databaseKey] = true;
+        }
+
         if (!EnsureUnfinished(run.Record))
         {
             return run.Unanswer(holds.Peer.Node);

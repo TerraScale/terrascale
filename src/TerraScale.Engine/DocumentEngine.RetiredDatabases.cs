@@ -202,7 +202,7 @@ public sealed partial class DocumentEngine
                 conn,
                 tx,
                 ReplicationSchema.UpsertPendingDatabaseDeleteSql,
-                [("@key", databaseKey), ("@opId", entry.OpId), ("@hlc", entry.Hlc), ("@origin", nodeId), ("@reason", "The files of this database are being removed."), ("@attempts", 0), ("@at", now)],
+                [("@key", databaseKey), ("@opId", entry.OpId), ("@hlc", entry.Hlc), ("@origin", nodeId), ("@reason", "The files of this database are being removed."), ("@attempts", 0), ("@at", now), ("@seeded", MadeHereMark)],
                 cancellationToken).ConfigureAwait(false));
         if (written is { } failure)
         {
@@ -231,8 +231,7 @@ public sealed partial class DocumentEngine
         StorageFailure failure => failure,
     };
 
-    private bool IsOwnDelete(PendingDatabaseDeleteInfo pending) =>
-        !pending.Seeded && string.Equals(pending.OriginNode, nodeId, StringComparison.Ordinal);
+    private const long MadeHereMark = -1;
 
     private async ValueTask<RemoteDeleteVerdict> RemoveOwnDeletedLockedAsync(PendingDatabaseDeleteInfo pending, CancellationToken cancellationToken)
     {
