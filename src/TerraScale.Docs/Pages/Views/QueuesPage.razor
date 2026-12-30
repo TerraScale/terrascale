@@ -37,7 +37,7 @@
     <li><strong>Bodies up to 256 KiB.</strong> The <code>body</code> field accepts any JSON value, including <code>null</code>.</li>
     <li><strong>Attempts and leases.</strong> Sending to a new queue name creates it with <code>maxAttempts: 5</code> and <code>visibilitySeconds: 30</code>. Configure <code>maxAttempts</code> from 1 to 100 and <code>visibilitySeconds</code> from 1 to 3,600.</li>
     <li><strong>Dead letters.</strong> When a message uses up all attempts without an acknowledgement, it moves to the <code>dead</code> state with <code>deadReason: "max_attempts"</code> and its <code>lastError</code> text (up to 2,000 characters).</li>
-    <li><strong>Single owner per database.</strong> One server owns a database's queues and delivers from its own database file. Other servers forward queue calls to that owner. If no owner is reachable, queue requests return <code>503 queue_owner_unavailable</code> so two regions cannot deliver the same message at once.</li>
+    <li><strong>Single owner per database.</strong> One server owns a database's queues and delivers from its own database file. Other servers forward queue calls to that owner. If no owner is reachable, queue requests return <code>503 queue_owner_unavailable</code> so two regions cannot deliver the same message at once. If that server stays down, the queue waits for it. In a database with <DocsLink Href="/docs/consistency#strong">strong consistency</DocsLink>, another server takes over.</li>
     <li><strong>Backups include queues.</strong> Database backups and restores keep queue state at the snapshot time. Restoring an older backup can cause previously completed messages to be delivered again. Database exports include collections only.</li>
 </ul>
 

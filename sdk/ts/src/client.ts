@@ -6,7 +6,7 @@ import { DatabasesClient } from './databases.js';
 import type { ReadDiagnosticsOptions, ReadDiagnosticsSnapshot } from './diagnostics.js';
 import { DiscoveryClient } from './discovery.js';
 import { FilesClient } from './files.js';
-import { tokenSource, Transport, type FetchLike, type TokenProvider, type TransportConfig } from './http.js';
+import { tokenSource, Transport, type BookmarkStatus, type FetchLike, type TokenProvider, type TransportConfig } from './http.js';
 import { OAuthClientsClient } from './oauth.js';
 import { ProjectsClient } from './projects.js';
 import { closeQueueBatchers, setDefaultQueueAutoBatch } from './queue-batcher.js';
@@ -74,6 +74,10 @@ export class TerraScaleClient {
 
   get bookmark(): string | null {
     return this.#transport.bookmark;
+  }
+
+  get lastBookmarkStatus(): BookmarkStatus | null {
+    return this.#transport.bookmarkStatus;
   }
 
   getBookmark(): string | null {

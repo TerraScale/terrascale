@@ -137,9 +137,14 @@ public sealed partial class DatabasesViewModel(TimeProvider timeProvider, Dashbo
             return new DatabaseValidationFailed("Database names start with a lowercase letter and use a-z, 0-9 or _.");
         }
 
-        var outcome = input.Regions is { Count: > 0 } selectedRegions
-            ? await sdk.Projects.CreateDatabaseAsync(projectId, input.Name, selectedRegions, cancellationToken)
-            : await sdk.Projects.CreateDatabaseAsync(projectId, input.Name, cancellationToken);
+        var outcome = await sdk.Projects.CreateDatabaseAsync(
+            projectId,
+            new CreateDatabaseRequest(input.Name)
+            {
+                Regions = input.Regions is { Count: > 0 } selected ? selected : null,
+                Consistency = input.Consistency is DatabaseConsistency.Regional or DatabaseConsistency.Strong ? input.Consistency : null,
+            },
+            cancellationToken);
         return outcome switch
         {
             DatabaseInfo database => new DatabaseRedirected(DatabasesRoutes.SelectUrl(projectId, database.Name)),

@@ -105,7 +105,7 @@ public sealed class ReplicationBookmarkMiddleware(
 
         if (targetDatabase is not null && memory.Refuses(targetDatabase, context.Request))
         {
-            return DatabaseMemoryGuard.RefuseAsync(context);
+            return InvokeRefusedAsync(context);
         }
 
         if (hasBookmarkHeader
@@ -143,6 +143,17 @@ public sealed class ReplicationBookmarkMiddleware(
         return InvokeWithCommitScope(context, targetDatabase, shortDatabase);
     }
 
+    private async Task InvokeRefusedAsync(HttpContext context)
+    {
+        if (CarriesCredentials(context.Request) && await IsAuthorizedForAsync(context, context.Request.Path, context.RequestAborted))
+        {
+            await DatabaseMemoryGuard.RefuseAsync(context);
+            return;
+        }
+
+        await next(context);
+    }
+
     private async Task InvokeSlowFromShortAsync(
         HttpContext context,
         string shortDatabase,
@@ -153,7 +164,7 @@ public sealed class ReplicationBookmarkMiddleware(
         var targetDatabase = await pendingShort;
         if (targetDatabase is not null && memory.Refuses(targetDatabase, context.Request))
         {
-            await DatabaseMemoryGuard.RefuseAsync(context);
+            await InvokeRefusedAsync(context);
             return;
         }
 

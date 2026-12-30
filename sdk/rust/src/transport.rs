@@ -10,7 +10,7 @@ use std::sync::{Arc, OnceLock, PoisonError, RwLock};
 use std::time::Duration;
 use tokio::time::Instant;
 
-use crate::bookmark::{BookmarkTracker, AFFINITY_HEADER, BOOKMARK_HEADER};
+use crate::bookmark::{BookmarkTracker, AFFINITY_HEADER, BOOKMARK_HEADER, BOOKMARK_STATUS_HEADER};
 use crate::error::{ErrorKind, SdkError, SdkResult, CONNECTION_FAILED};
 use crate::handler::{contained, Backend, HttpHandler, HttpRequest, HttpResponse, Reply};
 use crate::http_error::{http_error, parse_json_body};
@@ -228,6 +228,10 @@ impl Transport {
         self.bookmarks.get()
     }
 
+    pub fn last_bookmark_status(&self) -> Option<Arc<str>> {
+        self.bookmarks.last_status()
+    }
+
     pub fn set_bookmark(&self, bookmark: Option<&str>) {
         self.bookmarks.set(bookmark);
     }
@@ -423,6 +427,7 @@ impl Transport {
                 return Err(error);
             }
         }
+        self.bookmarks.note_status(response.headers().get(BOOKMARK_STATUS_HEADER).and_then(|v| v.to_str().ok()));
         if let Some(raw) = response.headers().get(BOOKMARK_HEADER).and_then(|v| v.to_str().ok()) {
             let key = prepared.ensure_db_key();
             self.bookmarks.observe_for(key, raw);

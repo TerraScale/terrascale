@@ -227,9 +227,15 @@ public sealed partial class DocumentEngine
         var fresh = !File.Exists(path);
         var hydratedBeforeBootstrap = hydrated ? TryReadSqliteHeaderStamp(path) : null;
         var openOutcome = await SqliteAdapter.OpenAsync(path, cancellationToken).ConfigureAwait(false);
-        return openOutcome switch
+        var admitted = openOutcome switch
         {
             SqliteConnection conn => await BootstrapConnectionAsync(conn, new PendingAdmission(databaseKey, path, hydrated, fresh, hydratedBeforeBootstrap), cancellationToken).ConfigureAwait(false),
+            SqliteBusy b => b,
+            SqliteStorageFailure f => f,
+        };
+        return admitted switch
+        {
+            SqliteConnection conn => Opened(databaseKey, conn, opening),
             SqliteBusy b => b,
             SqliteStorageFailure f => f,
         };
@@ -734,6 +740,7 @@ public sealed partial class DocumentEngine
 
     private void RemoveLocalDatabaseFiles(string databaseKey, HotState finalState)
     {
+        _openingBytes.TryRemove(databaseKey, out _);
         var slot = _hot.Remove(databaseKey, finalState);
         if (slot is not null)
         {

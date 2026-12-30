@@ -150,7 +150,7 @@
     private static readonly JumpCard[] ArchitectureJumps =
     [
         new("Globe", "Multi-region architecture", "Selectable database regions, causal read-your-writes bookmarks and the edge Read CDN.", "/docs/architecture", true),
-        new("Clock", "Concurrent writes", "The last write wins between regions and servers. What checks guarantee and how to design for it.", "/docs/consistency", true),
+        new("Clock", "Concurrent writes", "The last write wins by default. Choose strong consistency for stock, balances and bookings.", "/docs/consistency", true),
         new("HardDrive", "Operations and backups", "Hot and cold storage tiering, point-in-time snapshots, restores and project analytics.", "/docs/operations", true),
         new("Webhook", "Signed webhooks", "HMAC-SHA256 verified JSON deliveries, retry backoff and 24-hour secret rotation.", "/docs/webhooks", true),
         new("Terminal", "Interactive API reference", "Explore every endpoint in Scalar, execute live requests or download OpenAPI 3.1.", DashboardUrls.ApiDocs, false),

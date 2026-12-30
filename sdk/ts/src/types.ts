@@ -204,7 +204,10 @@ export interface CreatedApiKeyResponse {
   readonly secret: string;
 }
 
+export type DatabaseConsistency = 'eventual' | 'regional' | 'strong';
+
 export interface DatabaseInfo {
+  readonly consistency?: DatabaseConsistency;
   readonly id: string;
   readonly projectId: string;
   readonly name: string;

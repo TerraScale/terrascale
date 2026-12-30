@@ -31,6 +31,8 @@ import { queuesRealtimePhase } from "./src/phases/queues-realtime.ts";
 import { queueCatchUpPhase } from "./src/phases/queue-catch-up.ts";
 import { queueReplicationPhase } from "./src/phases/queue-replication.ts";
 import { queueOwnerPhase } from "./src/phases/queue-owner.ts";
+import { strongConsistencyPhase } from "./src/phases/strong-consistency.ts";
+import { regionalConsistencyPhase } from "./src/phases/regional-consistency.ts";
 import { readCdnPhase } from "./src/phases/read-cdn.ts";
 import { replicationPhase } from "./src/phases/replication.ts";
 import { responseSizesPhase } from "./src/phases/response-sizes.ts";
@@ -69,6 +71,8 @@ const phases = {
   queue_replication: queueReplicationPhase,
   queue_catch_up: queueCatchUpPhase,
   queue_owner: queueOwnerPhase,
+  strong_consistency: strongConsistencyPhase,
+  regional_consistency: regionalConsistencyPhase,
   files_billing: filesBillingPhase,
   team_audit: teamAuditPhase,
   console_data_dialogs: consoleDataDialogsPhase,
@@ -120,7 +124,7 @@ const isolatedLanes: readonly (readonly PhaseName[])[] = [
   ["replication", "bookmark_race", "sign_in_bookmarks", "database_lifecycle", "project_deletion", "usage_alerts", "rolling_upgrade", "cache_purges"],
   ["retirement", "upload_budget", "slow_uploads", "backup_coverage", "app_payments", "hot_rows", "local_server", "large_transactions", "tenant_delete", "schema_exchange", "memory_guard", "custom_hostnames", "wasm_apps", "wasm_apps_realtime", "wasm_verticals"],
   ["queue_replication", "queue_catch_up"],
-  ["queue_owner"],
+  ["queue_owner", "strong_consistency", "regional_consistency"],
 ];
 
 const phasesBesideTheLiveServer: readonly PhaseName[] = ["rolling_upgrade", "cache_purges"];

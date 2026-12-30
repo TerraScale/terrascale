@@ -1,0 +1,265 @@
+using TerraScale.Engine;
+using TerraScale.Engine.Replication;
+using TerraScale.Server.Infrastructure;
+
+namespace TerraScale.Server.Features.Consistency;
+
+public sealed partial class StrongAuthority
+{
+    private static readonly TimeSpan JoinWait = TimeSpan.FromSeconds(2);
+    private static readonly TimeSpan BasisWait = TimeSpan.FromMilliseconds(1200);
+
+    internal async ValueTask<StrongPeerAnswer> AcceptAppendAsync(StrongAppendRequest request)
+    {
+        if (Find(request.Key) is not { } state)
+        {
+            return new StrongPeerAnswer(false, StrongReasons.NotMember);
+        }
+
+        var record = request.Record;
+        if (record.BasedOn > 0 && !await HasBasisAsync(state, record).ConfigureAwait(false))
+        {
+            return new StrongPeerAnswer(false, StrongReasons.Behind);
+        }
+
+        var held = 0;
+        await state.LogTurn.WaitAsync().ConfigureAwait(false);
+        try
+        {
+            var log = LogOf(state);
+            if (state.Sealed)
+            {
+                return new StrongPeerAnswer(false, StrongReasons.Sealed);
+            }
+
+            if (log.Entry is not { } entry || entry.Term != record.Term || !string.Equals(entry.Backup, _config.Node, StringComparison.Ordinal))
+            {
+                return new StrongPeerAnswer(false, StrongReasons.NotMember);
+            }
+
+            if (record.Index > log.LastIndex + 1)
+            {
+                return new StrongPeerAnswer(false, StrongReasons.Gap);
+            }
+
+            var repeated = record.Attempt == log.LastAttempt && record.Index == log.LastIndex;
+            if (!repeated)
+            {
+                if (record.Attempt < log.LastAttempt)
+                {
+                    return new StrongPeerAnswer(false, StrongReasons.Stale);
+                }
+
+                log.Append(record);
+            }
+
+            Volatile.Write(ref state.PromisedAt, _time.GetTimestamp());
+            held = log.HeldCount > CompactAfterRecords || log.HeldBytes > CompactAfterBytes ? log.HeldCount : 0;
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            LogStoreFault(_logger, "accept", ex.Message);
+            return new StrongPeerAnswer(false, StrongReasons.Refused);
+        }
+        finally
+        {
+            state.LogTurn.Release();
+        }
+
+        if (held > 0 && Interlocked.Exchange(ref state.Ticking, 1) == 0)
+        {
+            _ = Task.Run(() => CompactAsync(state, record.Owner), CancellationToken.None);
+        }
+
+        return new StrongPeerAnswer(true);
+    }
+
+    private async ValueTask<bool> HasBasisAsync(StrongDatabase state, StrongRecord record)
+    {
+        using var limit = new CancellationTokenSource(BasisWait, _time);
+        try
+        {
+            return await _replication.SyncQueueFromPeerAsync(record.Owner, state.EngineKey, record.BasedOn, record.RestoreEpoch, limit.Token).ConfigureAwait(false);
+        }
+        catch (OperationCanceledException)
+        {
+            return false;
+        }
+    }
+
+    private async Task CompactAsync(StrongDatabase state, string owner)
+    {
+        try
+        {
+            if (await _engine.GetPeerCursorAsync(state.EngineKey, owner, CancellationToken.None).ConfigureAwait(false) is not long applied || applied <= 0)
+            {
+                return;
+            }
+
+            _engine.FlushDatabaseToDisk(state.EngineKey);
+            await state.LogTurn.WaitAsync().ConfigureAwait(false);
+            try
+            {
+                var log = LogOf(state);
+                var count = string.Equals(log.Entry?.Owner, owner, StringComparison.Ordinal) ? log.CountThrough(applied) : 0;
+                var opIds = log.ReadHeld().Take(count).SelectMany(static record => record.Entries).Select(static entry => entry.OpId).ToArray();
+                if (count > 0 && !await _engine.HasUnappliedAsync(state.EngineKey, opIds).ConfigureAwait(false))
+                {
+                    log.DropFirst(count);
+                }
+            }
+            finally
+            {
+                state.LogTurn.Release();
+            }
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or InvalidDataException)
+        {
+            LogStoreFault(_logger, "compact", ex.Message);
+        }
+        finally
+        {
+            Volatile.Write(ref state.Ticking, 0);
+        }
+    }
+
+    internal async ValueTask<StrongPeerAnswer> AcceptRenewAsync(StrongRenewRequest request)
+    {
+        if (Find(request.Key) is not { } state)
+        {
+            return new StrongPeerAnswer(false, StrongReasons.NotMember);
+        }
+
+        await state.LogTurn.WaitAsync().ConfigureAwait(false);
+        try
+        {
+            if (state.Sealed)
+            {
+                return new StrongPeerAnswer(false, StrongReasons.Sealed);
+            }
+
+            var log = LogOf(state);
+            if (log.Entry is not { } entry || entry.Term != request.Term || !string.Equals(entry.Backup, _config.Node, StringComparison.Ordinal))
+            {
+                return new StrongPeerAnswer(false, StrongReasons.NotMember);
+            }
+
+            if (log.Faulted)
+            {
+                log.Confirm(entry);
+            }
+
+            Volatile.Write(ref state.PromisedAt, _time.GetTimestamp());
+            return new StrongPeerAnswer(true);
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            LogStoreFault(_logger, "renew", ex.Message);
+            return new StrongPeerAnswer(false, StrongReasons.Refused);
+        }
+        finally
+        {
+            state.LogTurn.Release();
+        }
+    }
+
+    internal async ValueTask<StrongPeerAnswer> AcceptSyncAsync(StrongSyncRequest request, CancellationToken cancellationToken)
+    {
+        var next = request.Next;
+        if (!AcceptsRoles)
+        {
+            return new StrongPeerAnswer(false, StrongReasons.Refused);
+        }
+
+        if (await ResolveAsync(next, cancellationToken).ConfigureAwait(false) is not { } state || !AllowsHere(state) || state.Serving)
+        {
+            return new StrongPeerAnswer(false, StrongReasons.Refused);
+        }
+
+        var synced = await _replication.SyncQueueFromPeerAsync(next.Owner, state.EngineKey, request.LastSeq, request.RestoreEpoch, cancellationToken).ConfigureAwait(false);
+        if (await _engine.GetPeerCursorAsync(state.EngineKey, next.Owner, cancellationToken).ConfigureAwait(false) is long cursor && cursor > Math.Max(request.LastSeq, request.SequenceFloor))
+        {
+            return new StrongPeerAnswer(false, StrongReasons.CursorAhead, cursor);
+        }
+
+        if (!synced)
+        {
+            return new StrongPeerAnswer(false, StrongReasons.NotSynced);
+        }
+
+        if (!request.Join)
+        {
+            return new StrongPeerAnswer(true);
+        }
+
+        if (!await state.Transition.WaitAsync(JoinWait, cancellationToken).ConfigureAwait(false))
+        {
+            return new StrongPeerAnswer(false, StrongReasons.Refused);
+        }
+
+        try
+        {
+            return state.Serving
+                ? new StrongPeerAnswer(false, StrongReasons.Refused)
+                : await JoinAsync(state, request, cancellationToken).ConfigureAwait(false);
+        }
+        finally
+        {
+            state.Transition.Release();
+        }
+    }
+
+    private async ValueTask<StrongPeerAnswer> JoinAsync(StrongDatabase state, StrongSyncRequest request, CancellationToken cancellationToken)
+    {
+        var next = request.Next;
+        await state.LogTurn.WaitAsync(cancellationToken).ConfigureAwait(false);
+        try
+        {
+            var log = LogOf(state);
+            if (log.Entry is { } known && known.Term >= next.Term)
+            {
+                return new StrongPeerAnswer(false, StrongReasons.Stale, Entry: known);
+            }
+
+            _engine.FlushDatabaseToDisk(state.EngineKey);
+            log.Join(next, request.Index);
+            state.Sealed = false;
+            state.Entry = null;
+            state.Served = null;
+            state.Adoption = null;
+            Volatile.Write(ref state.PromisedAt, _time.GetTimestamp());
+            return new StrongPeerAnswer(true);
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            LogStoreFault(_logger, "join", ex.Message);
+            return new StrongPeerAnswer(false, StrongReasons.Refused);
+        }
+        finally
+        {
+            state.LogTurn.Release();
+        }
+    }
+
+    internal async ValueTask<StrongPeerAnswer> AcceptTakeOverAsync(StrongTakeOverRequest request, CancellationToken cancellationToken)
+    {
+        if (Find(request.Key) is not { } state)
+        {
+            return new StrongPeerAnswer(false, StrongReasons.NotMember);
+        }
+
+        await ResolveAsync(request.Current, cancellationToken).ConfigureAwait(false);
+        return await TakeOverAsync(state, request, cancellationToken).ConfigureAwait(false)
+            ? new StrongPeerAnswer(true, Entry: state.Entry)
+            : new StrongPeerAnswer(false, StrongReasons.Refused, Entry: state.Entry);
+    }
+
+    private async ValueTask<StrongDatabase?> ResolveAsync(StrongOwner entry, CancellationToken cancellationToken)
+    {
+        var found = await _systemStore.GetDatabaseByNameAsync(entry.ProjectId, entry.DatabaseName, cancellationToken).ConfigureAwait(false);
+        return found is DatabaseInfo { IsStrong: true } database && string.Equals(database.Id, entry.DatabaseId, StringComparison.Ordinal) && Note(database)
+            && string.Equals(entry.Region, ScopeOf(database), StringComparison.OrdinalIgnoreCase)
+            ? StateFor(database)
+            : null;
+    }
+}

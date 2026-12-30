@@ -58,7 +58,7 @@
 <div class="ts-callout ts-callout-warn">
     <div class="ts-stack-xs">
         <strong>The last write wins</strong>
-        <p>If two writes change the same document at about the same time, through different regions or through different servers in one region, both succeed and the later one replaces the other without an error. This is by design. <code>If-Match</code>, unique fields and transaction rules are checked by the server that receives the request, against the data it has at that moment, and a single region does not change that. See <DocsLink Href="/docs/consistency">Concurrent writes</DocsLink> for how the winner is chosen and how to design for it.</p>
+        <p>If two writes change the same document at about the same time, through different regions or through different servers in one region, both succeed and the later one replaces the other without an error. This is by design. <code>If-Match</code>, unique fields and transaction rules are checked by the server that receives the request, against the data it has at that moment, and a single region does not change that. See <DocsLink Href="/docs/consistency">Concurrent writes</DocsLink> for how the winner is chosen and how to design for it, or create the database with <DocsLink Href="/docs/consistency#strong">strong consistency</DocsLink> so that one server decides every write.</p>
     </div>
 </div>
 

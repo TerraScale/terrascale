@@ -87,6 +87,7 @@ public sealed partial class SystemStore(
     private const string EmailVerifiedField = "email_verified";
     internal static IReadOnlyList<string> UserProfileFields { get; } = ["email", "name", EmailVerifiedField];
     private const string RegionsField = "regions";
+    private const string ConsistencyField = "consistency";
 
     public const int MaxPasswordLength = 256;
 
@@ -557,6 +558,7 @@ public sealed partial class SystemStore(
         new("tenant_version", FieldType.Whole),
         new("tenant_state", FieldType.Text),
         new(FirstDatabaseField, FieldType.Text),
+        new(ConsistencyField, FieldType.Text),
     ];
 
     internal const string FirstDatabaseField = "first_of_project";
@@ -718,6 +720,9 @@ public sealed partial class SystemStore(
         {
             IsPlatform = PlatformIdentity.IsProtectedDatabase(projectId, name),
             Regions = GetStringArray(doc, RegionsField),
+            Consistency = GetOptionalString(doc, ConsistencyField) is { } consistency && Features.Consistency.DatabaseConsistency.IsKnown(consistency)
+                ? consistency
+                : Features.Consistency.DatabaseConsistency.Eventual,
             Tenant = GetOptionalString(doc, "tenant_id") is { Length: > 0 } tenantId
                 ? new TenantDatabaseBinding(
                     tenantId,

@@ -1,6 +1,7 @@
 using TerraScale.Server.Features.Queues;
 using TerraScale.Engine.Replication;
 using TerraScale.Server.Features.Billing;
+using TerraScale.Server.Features.Consistency;
 using TerraScale.Server.Features.Replication;
 using TerraScale.Server.Infrastructure;
 
@@ -19,7 +20,8 @@ public sealed class DatabaseRegionProxyMiddleware(
     DatabaseRouteAccess routeAccess,
     DatabaseCatchUp catchUp,
     ReplicationLatencyTracker latency,
-    QueueAuthority authority)
+    QueueAuthority authority,
+    StrongAuthority strong)
 {
     private const string EdgeTokenPrefix = EdgeReadToken.Version + ".";
 
@@ -67,6 +69,12 @@ public sealed class DatabaseRegionProxyMiddleware(
             var lookup = dbTask.Result;
             if (lookup is DatabaseInfo cachedDb)
             {
+                if (IsStrongRequest(context, cachedDb))
+                {
+                    return RouteStrongAsync(context, projectId, cachedDb, cancellationToken);
+                }
+
+                strong.Note(cachedDb);
                 if (IsQueueRequest(context))
                 {
                     if (authority.TryIsLocalCached(cachedDb, out var dbKey))
@@ -141,6 +149,12 @@ public sealed class DatabaseRegionProxyMiddleware(
             return;
         }
 
+        if (IsStrongRequest(context, db))
+        {
+            await RouteStrongAsync(context, projectId, db, cancellationToken);
+            return;
+        }
+
         if (IsQueueRequest(context))
         {
             await RouteQueueAsync(context, projectId, db, cancellationToken);
@@ -155,6 +169,69 @@ public sealed class DatabaseRegionProxyMiddleware(
         }
 
         await ProxyWrongRegionAsync(context, projectId, db, cancellationToken);
+    }
+
+    private static bool IsStrongRequest(HttpContext context, DatabaseInfo db) =>
+        db.IsStrong && ParsedDatabaseRouteFeature.GetOrParse(context) is { HasSegmentAfterDatabase: true };
+
+    private async Task RouteStrongAsync(HttpContext context, string projectId, DatabaseInfo db, CancellationToken cancellationToken)
+    {
+        if (await routeAccess.DenialAsync(context, projectId, db.Name, db, cancellationToken) is { } denied)
+        {
+            ReadCacheHeaders.ApplyNoStore(context.Response);
+            await RequestAuth.ErrorResult(denied.StatusCode, denied.Error.Code, denied.Error.Message).ExecuteAsync(context);
+            return;
+        }
+
+        var atHome = IsQueueRequest(context) || IsSchemaChange(context);
+        if (db.IsRegional && !atHome && !DatabaseRegions.AllowsRegion(db.Regions, config.Region))
+        {
+            await ProxyWrongRegionAsync(context, projectId, db, cancellationToken);
+            return;
+        }
+
+        switch (await strong.RouteAsync(context, db, cancellationToken, atHome: atHome))
+        {
+            case StrongForwarded:
+                ClearLocalBillingState(context);
+                return;
+            case StrongNotServed refused:
+                ClearLocalBillingState(context);
+                await refused.Result.ExecuteAsync(context);
+                return;
+            case StrongServedHere:
+                break;
+        }
+
+        DatabaseAccess.StashResolvedDatabase(context, db);
+        using var scope = authority.EnterScope(db.ProjectId, db.Id);
+        if (strong.DeliversQueuesHere(db))
+        {
+            context.Features.Set(new LocalQueueOwner(db.ProjectId, db.Id));
+        }
+
+        await next(context);
+    }
+
+    private static bool IsSchemaChange(HttpContext context)
+    {
+        if (HttpMethods.IsGet(context.Request.Method) || HttpMethods.IsHead(context.Request.Method))
+        {
+            return false;
+        }
+
+        const string collections = "/databases/{database}/collections";
+        var route = ProjectAccessPolicy.For(context).Route;
+        if (!route.StartsWith(collections, StringComparison.Ordinal))
+        {
+            return false;
+        }
+
+        return route[collections.Length..] is "" or "/bulk/create" or "/{collection}"
+            || route.StartsWith(collections + "/{collection}/fields", StringComparison.Ordinal)
+            || route.StartsWith(collections + "/{collection}/relations", StringComparison.Ordinal)
+            || route.StartsWith(collections + "/{collection}/indexes", StringComparison.Ordinal)
+            || route.StartsWith(collections + "/{collection}/description", StringComparison.Ordinal);
     }
 
     private static bool IsQueueRequest(HttpContext context) =>

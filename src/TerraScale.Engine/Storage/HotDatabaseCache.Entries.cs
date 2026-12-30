@@ -373,6 +373,11 @@ public sealed partial class DbLeaseSlot
     internal void ResetTransientState()
     {
         DrainLivePool();
+        ForgetTransientState();
+    }
+
+    internal void ForgetTransientState()
+    {
         InvalidateCatalog();
         SetDisplacedUniquesState(0);
         SetDeferredOpsState(DeferredOpsState.Unknown);

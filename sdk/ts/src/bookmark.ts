@@ -1,3 +1,5 @@
+export type BookmarkStatus = 'reached' | 'timeout' | 'throttled' | 'error';
+
 export interface ParsedBookmark {
   readonly originNode: string;
   readonly seq: bigint;

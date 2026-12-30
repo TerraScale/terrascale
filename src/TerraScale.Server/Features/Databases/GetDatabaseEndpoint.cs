@@ -21,6 +21,8 @@ public sealed record DatabaseDetailsResponse(
 {
     [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
     public TenantDatabaseBinding? Tenant { get; init; }
+
+    public string Consistency { get; init; } = Features.Consistency.DatabaseConsistency.Eventual;
 }
 
 public sealed class GetDatabaseEndpoint(
@@ -68,6 +70,7 @@ public sealed class GetDatabaseEndpoint(
                 DatabaseRegions.EffectiveRegions(db.Database.Regions, DatabaseRegions.KnownRegions(config, discovery)))
             {
                 Tenant = db.Database.Tenant,
+                Consistency = db.Database.Consistency,
             },
             ServerJson.Options),
         StorageFailure s => RequestAuth.MapEngineError(s),

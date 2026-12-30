@@ -1,3 +1,4 @@
+using TerraScale.Engine.Replication;
 using TerraScale.Engine.Storage;
 
 namespace TerraScale.Engine;
@@ -26,6 +27,20 @@ public sealed partial class DocumentEngine
 
     public bool RefusesLocalWrite(string databaseKey) =>
         Volatile.Read(ref _localWritesSealed) == 1 && Volatile.Read(ref _sealedDatabases)(databaseKey);
+
+    private List<OpLogEntry> DrainAfterLocalDrop(string databaseKey, List<OpLogEntry> entries)
+    {
+        for (var i = 0; i < entries.Count; i++)
+        {
+            if (string.Equals(entries[i].Kind, OpLogKinds.CollectionDrop, StringComparison.Ordinal))
+            {
+                RequestParkedDrain(databaseKey);
+                break;
+            }
+        }
+
+        return entries;
+    }
 
     private SqliteWriteOutcome? LocalCommitRefusal(string databaseKey)
     {

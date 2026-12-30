@@ -210,6 +210,12 @@ public sealed partial class DocumentEngine
             return refused;
         }
 
+        if (NeedsStrongPath(databaseKey))
+        {
+            SqliteRaw.RollbackQuietlyRaw(db, state);
+            return new SqliteStorageFailure(StrongFastPathDetail);
+        }
+
         List<OpLogEntry>? entries = null;
         long maxSeq = 0;
         long maxHlc = 0;
@@ -260,6 +266,12 @@ public sealed partial class DocumentEngine
         {
             SqliteRaw.RollbackQuietlyRaw(db, state);
             return refused;
+        }
+
+        if (NeedsStrongPath(databaseKey))
+        {
+            SqliteRaw.RollbackQuietlyRaw(db, state);
+            return new SqliteStorageFailure(StrongFastPathDetail);
         }
 
         List<OpLogEntry>? entries = null;
@@ -412,7 +424,7 @@ public sealed partial class DocumentEngine
                                 var prepared = preparedOutcome is PreparedDocument ready ? ready : default;
                                 var opLogEnabled = IsDatabaseOpLogPersistenceEnabled(databaseKey);
                                 var hasEpoch = TryGetCachedLocalEpoch(slot, databaseKey, collectionName, out var cachedEpoch);
-                                if ((hasEpoch || !opLogEnabled) && TryRentDedicatedRawWriter(slot, out var writer))
+                                if ((hasEpoch || !opLogEnabled) && TryRentLocalRawWriter(slot, databaseKey, out var writer))
                                 {
                                     using (writer)
                                     {
@@ -565,7 +577,7 @@ public sealed partial class DocumentEngine
                     if (!fastCatalog.TryGetCollection(collectionName, out var fastCompiled)) { outcome = new CollectionNotFound(collectionName); succeeded = true; return true; }
                     var opLogEnabled = IsDatabaseOpLogPersistenceEnabled(databaseKey);
                     var hasEpoch = TryGetCachedLocalEpoch(slot, databaseKey, collectionName, out var cachedEpoch);
-                    if ((hasEpoch || !opLogEnabled) && TryRentDedicatedRawWriter(slot, out var writer))
+                    if ((hasEpoch || !opLogEnabled) && TryRentLocalRawWriter(slot, databaseKey, out var writer))
                     {
                         using (writer)
                         {

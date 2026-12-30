@@ -475,6 +475,15 @@ pub struct TransactionResponse {
     pub results: Vec<TransactionResultItem>,
 }
 
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum DatabaseConsistency {
+    #[default]
+    Eventual,
+    Regional,
+    Strong,
+}
+
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 pub struct DatabaseInfo {
@@ -484,6 +493,7 @@ pub struct DatabaseInfo {
     pub created_at: String,
     pub is_platform: bool,
     pub regions: Vec<String>,
+    pub consistency: DatabaseConsistency,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub tenant: Option<crate::models_tenancy::TenantDatabaseBinding>,
 }

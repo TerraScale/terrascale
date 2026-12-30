@@ -249,8 +249,8 @@ public sealed partial class AppDataAccess : IDisposable
             ? MapValidation(overflow)
             : failure.Kind switch
             {
-                StorageTimedOut or StorageWriteTimedOut or StorageTransactionTimedOut => HostFailure.Timeout(),
-                StorageContended => HostFailure.Unavailable("The database is temporarily busy. Retry shortly."),
+                StorageTimedOut or StorageWriteTimedOut or StorageTransactionTimedOut or StorageStrongUndecided => HostFailure.Timeout(),
+                StorageStrongUnavailable or StorageContended => HostFailure.Unavailable("The database is temporarily busy. Retry shortly."),
                 StorageNodeRetiring => HostFailure.Unavailable("This server is draining writes. Retry shortly."),
                 StorageFault => HostFailure.Internal(),
             };

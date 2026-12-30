@@ -27,6 +27,7 @@ public sealed partial class StorageFailureResult(StorageFailure failure) : IResu
         StorageWriteTimedOut => StatusCodes.Status504GatewayTimeout,
         StorageNodeRetiring => StatusCodes.Status503ServiceUnavailable,
         StorageTransactionTimedOut => StatusCodes.Status422UnprocessableEntity,
+        StorageStrongUnavailable or StorageStrongUndecided => StatusCodes.Status503ServiceUnavailable,
     };
 
     int? IStatusCodeHttpResult.StatusCode => StatusCode;
@@ -72,6 +73,18 @@ public sealed partial class StorageFailureResult(StorageFailure failure) : IResu
                 NodeRetiringCode,
                 DocumentEngine.LocalWritesSealedDetail,
                 NodeRetiringRetryAfterSeconds),
+            StorageStrongUnavailable => WriteStoppedAsync(
+                httpContext,
+                StatusCodes.Status503ServiceUnavailable,
+                Features.Consistency.StrongAuthority.UnavailableCode,
+                DocumentEngine.StrongUnavailableDetail,
+                StorageBusyRetryAfterSeconds),
+            StorageStrongUndecided => WriteStoppedAsync(
+                httpContext,
+                StatusCodes.Status503ServiceUnavailable,
+                Features.Consistency.StrongAuthority.UndecidedCode,
+                DocumentEngine.StrongUndecidedDetail,
+                retryAfterSeconds: null),
         };
     }
 

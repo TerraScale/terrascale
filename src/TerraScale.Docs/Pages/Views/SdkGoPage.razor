@@ -54,7 +54,7 @@
     <tr><td><code>ForwardBookmarks</code></td><td><code>true</code></td><td><code>*bool</code>; sends the latest bookmark on every request</td></tr>
 </ApiParameterTable>
 <p>A timed-out request fails with <code>Kind == terrascale.KindTimeout</code>. JSON calls bound the full body read; downloads and event streams bound only the header wait. Cancelling <code>ctx</code> fails with <code>KindAborted</code>. Use <code>terrascale.WithRequestOptions(ctx, RequestOptions{Headers, Timeout})</code> for per-call overrides.</p>
-<p>Pass <code>""</code> to <code>Files</code> and <code>Webhooks</code> to use the project inferred from the API key. Pass <code>terrascale.CreateDatabaseOptions{Regions: []string{"gru"}}</code> to <code>Databases().Create</code> or <code>Projects().CreateDatabase</code> to scope a database to specific regions:</p>
+<p>Pass <code>""</code> to <code>Files</code> and <code>Webhooks</code> to use the project inferred from the API key. Pass <code>terrascale.CreateDatabaseOptions{Regions: []string{"gru"}}</code> to <code>Databases().Create</code> or <code>Projects().CreateDatabase</code> to scope a database to specific regions. Add <code>Consistency: terrascale.ConsistencyStrong</code> or <code>terrascale.ConsistencyRegional</code> for <DocsLink Href="/docs/consistency#strong">strong consistency</DocsLink>, and handle <code>terrascale.CodeStrongOutcomeUnknown</code>:</p>
 <CodeSnippet Language="Go" Title="Manage databases on short routes" Code="@SdkGoSnippets.Databases" Id="sdk-go-code-databases" />
 
 <DocsHeadingAnchor Level="3" Id="tokens" Text="Tokens" />

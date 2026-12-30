@@ -103,7 +103,8 @@ public sealed class DatabasesCreateEndpoint(DashboardTabScopes scopes, Databases
             new CreateDatabaseInput(
                 form["name"],
                 view[DatabasesRoutes.DatabaseField],
-                form.All("regions")),
+                form.All("regions"),
+                form["consistency"]),
             cancellationToken);
 }
 

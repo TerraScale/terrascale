@@ -92,7 +92,7 @@ public sealed partial class DocumentEngine
             if (!fastCatalog.TryGetCollection(collectionName, out var compiled)) { outcome = new CollectionNotFound(collectionName); return true; }
             var opLogEnabled = IsDatabaseOpLogPersistenceEnabled(databaseKey);
             var hasEpoch = TryGetCachedLocalEpoch(slot, databaseKey, collectionName, out var cachedEpoch);
-            if (compiled.Schema.Mode != CollectionMode.Schemaless && (hasEpoch || !opLogEnabled) && TryRentDedicatedRawWriter(slot, out var writer))
+            if (compiled.Schema.Mode != CollectionMode.Schemaless && (hasEpoch || !opLogEnabled) && TryRentLocalRawWriter(slot, databaseKey, out var writer))
             {
                 using (writer)
                 {
@@ -152,7 +152,7 @@ public sealed partial class DocumentEngine
         {
             try
             {
-                if (slot.Catalog is { } fastCatalog && TryRentDedicatedRawWriter(slot, out var writer))
+                if (slot.Catalog is { } fastCatalog && TryRentLocalRawWriter(slot, databaseKey, out var writer))
                 {
                     using (writer)
                     {
@@ -179,7 +179,7 @@ public sealed partial class DocumentEngine
         {
             try
             {
-                if (slot.Catalog is { } fastCatalog && TryRentDedicatedRawWriter(slot, out var writer))
+                if (slot.Catalog is { } fastCatalog && TryRentLocalRawWriter(slot, databaseKey, out var writer))
                 {
                     using (writer)
                     {

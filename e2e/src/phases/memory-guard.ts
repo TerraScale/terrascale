@@ -8,8 +8,9 @@ import type { Context } from "../context.ts";
 import { expectJson, expectStatus, HttpClient } from "../http.ts";
 import { linkedCollections } from "../linked-schema.ts";
 import type { Step } from "../runner.ts";
-import { reservePorts, resolveDotnetRoot, resolveServerBinary, startLimitMs } from "../server.ts";
+import { reservePorts, resolveDotnetRoot, resolveServerBinary, serverLimits, startLimitMs } from "../server.ts";
 import { SseStream } from "../sse.ts";
+import { upgradeToPro } from "./files-billing.ts";
 
 const databases = 4;
 const collectionsEach = 90;
@@ -17,6 +18,9 @@ const alwaysAboveCloseMark = "300";
 const alwaysAboveRefuseMark = "40";
 const plenty = "8192";
 const fillers = 3;
+const crowd = 36;
+const smallDatabases = 120;
+const liveLimit = "2048";
 
 const delay = (ms: number): Promise<void> => new Promise((resolve) => setTimeout(resolve, ms));
 
@@ -224,5 +228,110 @@ async function run(root: string, nodes: ClusterNode[], step: Step): Promise<void
     server = await alone(plenty);
     const left = await receive(1, 0, 30);
     ok(!left.some(({ name }) => name === "long job"), "the acknowledged job is not delivered again");
+  });
+
+  let small: { readonly restart: () => Promise<void>; readonly http: HttpClient; readonly base: string; readonly key: string } | undefined;
+  await step("databases opened faster than they can be closed never push a server to its limit, and a request without a login is not told about its memory", async () => {
+    await Promise.all(nodes.map((node) => node.stop()));
+    const [port, metricsPort] = (await reservePorts(2)).ports;
+    ok(port !== undefined && metricsPort !== undefined, "two ports for one server alone");
+    const dataDir = path.join(root, "crowd-data");
+    fs.mkdirSync(dataDir, { recursive: true });
+    const { TS_PEERS_FILE: _peers, ...withoutPeers } = shared;
+    const mailDir = path.join(root, "crowd-mail");
+    fs.mkdirSync(mailDir, { recursive: true });
+    const alone = async (memoryLimit: string, more: Record<string, string> = {}): Promise<ClusterNode> => {
+      const env = {
+        ...more,
+        ...withoutPeers,
+        TS_INTERNAL_PORT: String(metricsPort),
+        TS_MEMORY_LIMIT_MB: memoryLimit,
+        TS_SMTP_CAPTURE_DIR: mailDir,
+        DOTNET_gcServer: "0",
+        TS_STRIPE_WEBHOOK_SECRET: serverLimits.stripeWebhookSecret,
+        TS_STRIPE_PRICE_PRO: serverLimits.stripeProPriceId,
+      };
+      const node = new ClusterNode(resolveServerBinary(), resolveDotnetRoot(), { name: "gru-1", region: "gru", port, internalPort: metricsPort, dataDir, env });
+      nodes.push(node);
+      node.start();
+      await node.waitReady(startLimitMs);
+      return node;
+    };
+    const http = new HttpClient(`http://127.0.0.1:${port}`);
+    const peek = new HttpClient(`http://127.0.0.1:${metricsPort}`);
+    const usedMegabytes = async (): Promise<number> => {
+      const report = expectJson(await peek.send("GET", "/internal/metrics", { headers: { "x-terrascale-peer-secret": peerSecret }, timeoutMs: 60_000 }), 200, "metrics");
+      return num(obj(report["process"], "process")["anonymousBytes"], "anonymousBytes") / 1_048_576;
+    };
+    let server = await alone(plenty);
+    const registered = expectJson(await http.post("/auth/register", { email: `crowd-${randomBytes(4).toString("hex")}@example.com`, password, name: "Crowd" }), 201, "register");
+    const key = str(registered["token"], "token");
+    expectJson(await http.post("/projects", { name: "first" }, { token: key }), 201, "first project");
+    await upgradeToPro(http, str(obj(registered["user"], "user")["id"], "user id"));
+    const base = `/projects/${str(expectJson(await http.post("/projects", { name: "crowd" }, { token: key }), 201, "project")["id"], "project id")}/databases`;
+    const put = (url: string, json: object) => http.send("POST", url, { token: key, json, timeoutMs: 90_000 });
+    const names = Array.from({ length: crowd }, (_, i) => `crowd${i}`);
+    await Promise.all([0, 1, 2].map(async (lane) => {
+      for (const name of names.filter((_, i) => i % 3 === lane)) {
+        expectJson(await put(base, { name }), 201, name);
+        expectJson(await put(`${base}/${name}/collections/bulk/create`, { collections: linkedCollections(collectionsEach) }), 201, `collections of ${name}`);
+        expectJson(await put(`${base}/${name}/collections/part_000/documents`, { id: "first", title: "first" }), 201, `document of ${name}`);
+      }
+    }));
+    await server.stop();
+    server = await alone(plenty);
+    const calm = await usedMegabytes();
+    await server.stop();
+    const limit = Math.round((calm + 25) / 0.55);
+    server = await alone(String(limit));
+    let most = 0;
+    let flooding = true;
+    const watching = (async () => {
+      while (flooding) {
+        most = Math.max(most, await usedMegabytes());
+        await delay(40);
+      }
+    })();
+    const answers = new Map<number, number>();
+    const until = Date.now() + 12_000;
+    await Promise.all(Array.from({ length: crowd * 2 }, async (_, client) => {
+      for (let n = client; Date.now() < until; n += 1) {
+        const { status } = await http.send("GET", `${base}/crowd${n % crowd}/collections/part_000/documents/first`, { token: key, timeoutMs: 60_000 });
+        answers.set(status, (answers.get(status) ?? 0) + 1);
+        if (status === 503) {
+          const anonymous = await http.send("GET", `${base}/crowd${n % crowd}/collections/part_000/documents/first`, { timeoutMs: 60_000 });
+          equal(anonymous.status, 401, "a request without a login while its database is refused");
+          await delay(250);
+        }
+      }
+    }));
+    flooding = false;
+    await watching;
+    equal([...answers.keys()].filter((status) => status !== 200 && status !== 503), [], "only answers and refusals");
+    ok((answers.get(200) ?? 0) > 0, "some requests are answered");
+    ok(most < limit * 0.85, `private memory reached ${most.toFixed(0)} of ${limit} MB`);
+    const restart = async (): Promise<void> => {
+      await server.stop();
+      server = await alone(liveLimit, { DOTNET_PROCESSOR_COUNT: "1" });
+    };
+    small = { restart, http, base, key };
+  });
+
+  await step("customers who ask for many small databases at the same moment right after a start are all answered", async () => {
+    ok(small !== undefined, "a server with the plan for many databases");
+    const { restart, http, base, key } = small;
+    await restart();
+    const names = Array.from({ length: smallDatabases }, (_, i) => `small${i}`);
+    await Promise.all([0, 1, 2, 3].map(async (lane) => {
+      for (const name of names.filter((_, i) => i % 4 === lane)) {
+        expectJson(await http.post(base, { name }, { token: key }), 201, name);
+        expectJson(await http.post(`${base}/${name}/collections`, { name: "notes", mode: "Schemaless" }, { token: key }), 201, `collection of ${name}`);
+        expectJson(await http.post(`${base}/${name}/collections/notes/documents`, { id: "first" }, { token: key }), 201, `document of ${name}`);
+      }
+    }));
+    await restart();
+    const statuses = await Promise.all(names.map(async (name) =>
+      (await http.send("GET", `${base}/${name}/collections/notes/documents/first`, { token: key, timeoutMs: 60_000 })).status));
+    equal(statuses.filter((status) => status !== 200), [], "every customer is answered");
   });
 }

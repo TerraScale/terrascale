@@ -1,14 +1,28 @@
+using System.Collections.Concurrent;
+using Microsoft.Data.Sqlite;
+using SQLitePCL;
 using TerraScale.Engine.Storage;
 
 namespace TerraScale.Engine;
 
 public interface IDatabaseOpeningGate
 {
-    ValueTask<IDisposable?> EnterAsync(CancellationToken cancellationToken);
+    ValueTask<IDatabaseOpening> EnterAsync(long likelyBytes, CancellationToken cancellationToken);
+}
+
+public interface IDatabaseOpening : IDisposable
+{
+    void Needs(long bytes);
 }
 
 public sealed partial class DocumentEngine
 {
+    private const long LeastOpeningBytes = 512 * 1024;
+    private const long MostOpeningBytes = 24 * 1024 * 1024;
+    private const int OpeningBytesPerSchemaByte = 16;
+    private const int OpeningBytesPerFileByte = 3;
+
+    private readonly ConcurrentDictionary<string, long> _openingBytes = new(StringComparer.Ordinal);
     private IDatabaseOpeningGate? _openingGate;
 
     public int OpenDatabases => _hot.Count;
@@ -29,8 +43,26 @@ public sealed partial class DocumentEngine
 
     public static void ReturnFreeMemory() => NativeAllocator.ReturnFreeMemory();
 
-    private ValueTask<IDisposable?> EnterOpeningAsync(string databaseKey, CancellationToken cancellationToken) =>
+    private async ValueTask<IDatabaseOpening?> EnterOpeningAsync(string databaseKey, CancellationToken cancellationToken) =>
         Volatile.Read(ref _openingGate) is { } gate && !IsPlatformDatabaseKey(databaseKey)
-            ? gate.EnterAsync(cancellationToken)
-            : ValueTask.FromResult<IDisposable?>(null);
+            ? await gate.EnterAsync(LikelyOpeningBytes(databaseKey), cancellationToken).ConfigureAwait(false)
+            : null;
+
+    private long LikelyOpeningBytes(string databaseKey) =>
+        _openingBytes.TryGetValue(databaseKey, out var known)
+            ? known
+            : Math.Clamp(ApproximateDiskBytes(DatabasePath(databaseKey)) * OpeningBytesPerFileByte, LeastOpeningBytes, MostOpeningBytes);
+
+    private SqliteConnection Opened(string databaseKey, SqliteConnection connection, IDatabaseOpening? opening)
+    {
+        if (opening is not null
+            && raw.sqlite3_db_status(connection.Handle, raw.SQLITE_DBSTATUS_SCHEMA_USED, out var schemaBytes, out _, 0) == raw.SQLITE_OK)
+        {
+            var bytes = Math.Clamp((long)schemaBytes * OpeningBytesPerSchemaByte, LeastOpeningBytes, MostOpeningBytes);
+            _openingBytes[databaseKey] = bytes;
+            opening.Needs(bytes);
+        }
+
+        return connection;
+    }
 }

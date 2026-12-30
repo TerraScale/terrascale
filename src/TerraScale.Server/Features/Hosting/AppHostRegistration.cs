@@ -171,9 +171,10 @@ internal static class AppHostRegistration
             {
                 DatabaseInfo database when database.ProjectId == key.ProjectId && database.Name == name
                     && !database.IsPlatform && !PlatformIdentity.IsProtectedDatabase(key.ProjectId, name)
-                    && !IsTenantDatabase(database)
+                    && !IsTenantDatabase(database) && !database.IsStrong
                     && DatabaseRegions.AllowsRegion(database.Regions, serverConfig.Region) =>
                     new AppDatabaseLocation(database.Id, SystemStore.ProjectDbKey(key.ProjectId, name)),
+                DatabaseInfo { IsStrong: true } => HostingError.Invalid("Hosted apps cannot use a strongly or regionally consistent database yet. Reach it through the HTTP API or an SDK."),
                 DatabaseInfo or SystemNotFound => HostingError.Invalid("Choose an available project database in this region."),
                 SystemStorageError => HostingError.Storage(),
             };

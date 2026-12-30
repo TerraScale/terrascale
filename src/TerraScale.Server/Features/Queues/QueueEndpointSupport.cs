@@ -139,6 +139,8 @@ internal static class QueueEndpointSupport
         {
             StorageContended => new ApiServiceUnavailable("The database is busy with other writes; nothing was written. Retry after the Retry-After delay.", StorageFailureResult.StorageBusyCode),
             StorageNodeRetiring => new ApiServiceUnavailable(DocumentEngine.LocalWritesSealedDetail, StorageFailureResult.NodeRetiringCode),
+            StorageStrongUnavailable => new ApiServiceUnavailable(DocumentEngine.StrongUnavailableDetail, Consistency.StrongAuthority.UnavailableCode),
+            StorageStrongUndecided => new ApiServiceUnavailable(DocumentEngine.StrongUndecidedDetail, Consistency.StrongAuthority.UndecidedCode),
             StorageTimedOut or StorageWriteTimedOut or StorageTransactionTimedOut or StorageFault => new ApiInternalError("A storage error occurred. Retry the request.", "storage_error"),
         };
 

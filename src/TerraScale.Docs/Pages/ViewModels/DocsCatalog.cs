@@ -36,7 +36,7 @@ public static class DocsCatalog
             "Concurrent writes",
             "Concurrent Writes & Last Write Wins — TerraScale Docs",
             "Database engine",
-            "How TerraScale settles two writes to the same document: the last write wins, what conditional writes, unique fields and transactions guarantee, and patterns that work.",
+            "How TerraScale settles two writes to the same document: the last write wins by default, strong consistency for a database when you need it, what conditional writes, unique fields and transactions guarantee, and patterns that work.",
             typeof(ConsistencyPage)),
         new(
             "querying",

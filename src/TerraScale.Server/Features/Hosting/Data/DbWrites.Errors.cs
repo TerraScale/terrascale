@@ -69,7 +69,8 @@ public sealed partial class DbWrites
         {
             StorageTimedOut => HostFailure.Timeout(),
             StorageWriteTimedOut => HostFailure.Timeout(),
-            StorageTransactionTimedOut => HostFailure.Timeout(),
+            StorageTransactionTimedOut or StorageStrongUndecided => HostFailure.Timeout(),
+            StorageStrongUnavailable => HostFailure.Unavailable(Prefix(operationIndex, "The server that owns this database is not reachable; nothing was written. Retry shortly.")),
             StorageContended => HostFailure.Unavailable(Prefix(operationIndex, "The database is busy with other writes; nothing was written. Retry shortly.")),
             StorageNodeRetiring => HostFailure.Unavailable(Prefix(operationIndex, "This server is draining writes; nothing was written. Retry shortly.")),
             StorageFault => HostFailure.Internal(),

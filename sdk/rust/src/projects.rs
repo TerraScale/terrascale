@@ -5,7 +5,7 @@ use serde_json::{json, Map, Value};
 use crate::database::Database;
 use crate::enums::{ApiKeyScope, ProjectRole};
 use crate::error::SdkResult;
-use crate::models::{DatabaseDetails, DatabaseInfo, DeletedResponse, Page};
+use crate::models::{DatabaseConsistency, DatabaseDetails, DatabaseInfo, DeletedResponse, Page};
 use crate::models_account::{
     AcceptedProjectInviteResponse, ApiKeyInfo, AuditLogEntry, CreatedApiKeyResponse, CreatedProjectInviteResponse, ProjectInfo, ProjectInvitePreview, ProjectMemberRoleResponse, ProjectMembersResponse, RemovedProjectMemberResponse,
 };
@@ -29,6 +29,7 @@ pub struct CreateApiKeyOptions {
 #[derive(Debug, Clone, Default)]
 pub struct CreateDatabaseOptions {
     pub regions: Option<Vec<String>>,
+    pub consistency: Option<DatabaseConsistency>,
     pub request: RequestOptions,
 }
 
@@ -182,6 +183,9 @@ impl Projects {
         body.insert(String::from("name"), Value::String(name.to_owned()));
         if let Some(regions) = &options.regions {
             body.insert(String::from("regions"), json!(regions));
+        }
+        if let Some(consistency) = options.consistency {
+            body.insert(String::from("consistency"), json!(consistency));
         }
         let call = Call::post(path_of(&["projects", project_id, "databases"])?, Some(&options.request)).json(&body)?;
         self.transport.json(call).await

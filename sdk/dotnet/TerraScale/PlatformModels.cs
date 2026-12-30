@@ -242,9 +242,18 @@ public sealed record CreatedOAuthClientResponse(OAuthClientInfo Client, string? 
         SdkRedaction.Print(builder, (nameof(Client), Client), (nameof(ClientSecret), SdkRedaction.Secret(ClientSecret)));
 }
 
+public static class DatabaseConsistency
+{
+    public const string Eventual = "eventual";
+    public const string Regional = "regional";
+    public const string Strong = "strong";
+}
+
 public sealed record CreateDatabaseRequest(string Name)
 {
     public IReadOnlyList<string>? Regions { get; init; }
+
+    public string? Consistency { get; init; }
 }
 
 public sealed record DatabaseInfo(string Id, string ProjectId, string Name, DateTimeOffset CreatedAt)
@@ -255,6 +264,8 @@ public sealed record DatabaseInfo(string Id, string ProjectId, string Name, Date
     public bool IsPlatform { get; init; }
 
     public IReadOnlyList<string> Regions { get; init; } = [];
+
+    public string Consistency { get; init; } = DatabaseConsistency.Eventual;
 }
 
 public sealed record CreateBucketRequest(string Name);

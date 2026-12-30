@@ -29,7 +29,7 @@ import { subscribeTo, type CollectionSubscription, type SubscribeOptions } from 
 import { TenancyClient } from './tenancy.js';
 import { WebhooksClient } from './webhooks.js';
 import { fail, type SdkResult } from './result.js';
-import type { ApiKeyInfo, CreatedApiKeyResponse, DatabaseInfo, DeletedResponse, ProjectInfo } from './types.js';
+import type { ApiKeyInfo, CreatedApiKeyResponse, DatabaseConsistency, DatabaseInfo, DeletedResponse, ProjectInfo } from './types.js';
 import type { ProjectQueueMetricsResponse, ProjectQueueSort, ProjectQueuesResponse, QueueMetricsRange } from './types-queues.js';
 import type {
   ApiKeyTenants,
@@ -51,6 +51,15 @@ export interface CreateApiKeyOptions extends RequestOptions {
 
 export interface CreateDatabaseOptions extends RequestOptions {
   readonly regions?: readonly string[];
+  readonly consistency?: DatabaseConsistency;
+}
+
+export function createDatabaseBody(name: string, options?: CreateDatabaseOptions): Record<string, unknown> {
+  return {
+    name,
+    ...(options?.regions === undefined ? {} : { regions: [...options.regions] }),
+    ...(options?.consistency === undefined ? {} : { consistency: options.consistency }),
+  };
 }
 
 export type ProjectSubscribeOptions = Omit<SubscribeOptions, 'afterSeq' | 'lastEventId'>;
@@ -219,7 +228,7 @@ export class ProjectsClient {
     return this.#transport.json<DatabaseInfo>({
       method: 'POST',
       path: pathOf('projects', projectId, 'databases'),
-      json: { name, ...(options?.regions === undefined ? {} : { regions: [...options.regions] }) },
+      json: createDatabaseBody(name, options),
       options,
     });
   }

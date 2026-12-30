@@ -228,6 +228,9 @@ func createDatabaseBody(name string, opts []CreateDatabaseOptions) map[string]an
 		copy(regions, opts[0].Regions)
 		body["regions"] = regions
 	}
+	if len(opts) > 0 && opts[0].Consistency != "" {
+		body["consistency"] = opts[0].Consistency
+	}
 	return body
 }
 

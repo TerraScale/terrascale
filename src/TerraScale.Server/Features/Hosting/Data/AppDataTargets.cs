@@ -393,6 +393,11 @@ public sealed class AppDataTargets(
             return HostFailure.Forbidden("Access to this database is not allowed.");
         }
 
+        if (db.IsStrong)
+        {
+            return HostFailure.Forbidden("Hosted apps cannot use a strongly or regionally consistent database yet.");
+        }
+
         if (!DatabaseRegions.AllowsRegion(db.Regions, config.Region))
         {
             return HostFailure.WrongRegion("The bound database is not hosted in this region.");
@@ -515,6 +520,11 @@ public sealed class AppDataTargets(
             || !string.Equals(bound.Binding.TenantId, tenantId, StringComparison.Ordinal))
         {
             return HostFailure.Forbidden("The database does not belong to the active tenant.");
+        }
+
+        if (db.IsStrong)
+        {
+            return HostFailure.Forbidden("Hosted apps cannot use a strongly or regionally consistent database yet.");
         }
 
         if (!DatabaseRegions.AllowsRegion(db.Regions, config.Region))
