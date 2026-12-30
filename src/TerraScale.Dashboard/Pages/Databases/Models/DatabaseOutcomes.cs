@@ -30,7 +30,8 @@ public sealed record TenantDatabaseInput(
     string Environment,
     string Service,
     string TemplateRaw,
-    IReadOnlyList<string>? Regions = null);
+    IReadOnlyList<string>? Regions = null,
+    string? Consistency = null);
 
 public sealed record SavedViewInput(string Name, string Search, string TenantId, bool MakeDefault);
 

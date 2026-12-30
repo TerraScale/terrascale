@@ -86,6 +86,7 @@ public sealed partial class StrongAuthority
             return new StrongServedHere();
         }
 
+        state.Wanted.TrySetResult();
         Kick(state);
         var startedAt = _time.GetTimestamp();
         while (state.Serving && _time.GetElapsedTime(startedAt) < BackupWait)
@@ -98,6 +99,30 @@ public sealed partial class StrongAuthority
         }
 
         return new StrongNotServed(Unavailable(context));
+    }
+
+    internal async ValueTask<bool> CanWriteSchemaHereAsync(DatabaseInfo database, CancellationToken cancellationToken)
+    {
+        if (Alone)
+        {
+            return true;
+        }
+
+        if (!string.Equals(await QueueOwnerNodeAsync(database, cancellationToken).ConfigureAwait(false), _config.Node, StringComparison.Ordinal))
+        {
+            return false;
+        }
+
+        var state = QueueStateFor(database);
+        state.Wanted.TrySetResult();
+        var startedAt = _time.GetTimestamp();
+        while (state.Serving && !state.CanCommit && _time.GetElapsedTime(startedAt) < BackupWait)
+        {
+            Kick(state);
+            await Task.Delay(BackupPoll, _time, cancellationToken).ConfigureAwait(false);
+        }
+
+        return state.CanCommit;
     }
 
     private StrongDatabase QueueStateFor(DatabaseInfo database) =>

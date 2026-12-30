@@ -69,7 +69,6 @@ public sealed class CreateDatabaseEndpoint(
             return RequestAuth.ErrorResult(StatusCodes.Status400BadRequest, "validation_error", "consistency must be 'eventual', 'regional' or 'strong'.");
         }
 
-        var wantsStrong = consistency is not DatabaseConsistency.Eventual;
         var knownRegions = DatabaseRegions.KnownRegions(config, discovery);
         var resolved = DatabaseRegions.ResolveRequested(request.Regions, knownRegions);
         return resolved switch
@@ -79,9 +78,7 @@ public sealed class CreateDatabaseEndpoint(
             {
                 TenancySettings { PersonalDatabases: false, Types.Count: 0 } =>
                     await CheckQuotaAsync(project, request.Name, regions.Regions, request.Regions is null, FirstRunContract.Requested(HttpContext.Request.Headers), consistency, cancellationToken),
-                TenancySettings when wantsStrong => RequestAuth.ErrorResult(
-                    StatusCodes.Status409Conflict, StrongAuthority.NotOfferedCode, "Projects with tenant databases cannot create strongly consistent databases yet."),
-                TenancySettings => await CoordinatedCreateAsync(project, request.Name, request.Regions, cancellationToken),
+                TenancySettings => await CoordinatedCreateAsync(project, request.Name, request.Regions, consistency, cancellationToken),
                 SystemStorageError error => RequestAuth.StorageErrorResult(error.Message),
             },
         };
@@ -91,15 +88,16 @@ public sealed class CreateDatabaseEndpoint(
         ProjectInfo project,
         string name,
         IReadOnlyList<string>? regions,
+        string consistency,
         CancellationToken cancellationToken)
     {
         var actor = await tenantAudit.ActorAsync(HttpContext, cancellationToken);
-        var created = await coordinated.CreateAsync(project, name, regions, actor, cancellationToken);
+        var created = await coordinated.CreateAsync(project, name, regions, consistency, actor, cancellationToken);
         return created switch
         {
             DatabaseInfo db => Results.Json(db, ServerJson.Options, statusCode: StatusCodes.Status201Created),
             SystemValidation v => RequestAuth.ErrorResult(StatusCodes.Status400BadRequest, "validation_error", v.Message),
-            SystemConflict c => RequestAuth.ErrorResult(StatusCodes.Status409Conflict, "conflict", c.Message),
+            SystemConflict c => RequestAuth.ErrorResult(StatusCodes.Status409Conflict, c.Code, c.Message),
             TenancyFeatureDisabled => PlatformFeatures.Disabled(),
             PlanLimitExceeded exceeded => PlanQuotaHttp.Exceeded(exceeded),
             SystemStorageError s => RequestAuth.StorageErrorResult(s.Message),

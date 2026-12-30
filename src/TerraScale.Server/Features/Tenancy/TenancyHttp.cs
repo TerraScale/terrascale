@@ -57,7 +57,7 @@ internal static class TenancyHttp
         RequestAuth.ErrorResult(StatusCodes.Status404NotFound, "tenant_not_found", notFound.Message);
 
     internal static IResult Conflict(SystemConflict conflict) =>
-        RequestAuth.ErrorResult(StatusCodes.Status409Conflict, "conflict", conflict.Message);
+        RequestAuth.ErrorResult(StatusCodes.Status409Conflict, conflict.Code, conflict.Message);
 
     internal static IResult NotEnabled(TenancyNotEnabled notEnabled) =>
         RequestAuth.ErrorResult(StatusCodes.Status409Conflict, "tenancy_disabled", notEnabled.Message);

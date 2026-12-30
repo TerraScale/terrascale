@@ -1,5 +1,6 @@
 using TerraScale.Server.Features.Auth;
 using TerraScale.Server.Features.Billing;
+using TerraScale.Server.Features.Consistency;
 using TerraScale.Server.Features.Databases;
 using TerraScale.Server.Features.Projects.Audit;
 using TerraScale.Server.Features.Replication;
@@ -15,6 +16,7 @@ public sealed class TenantAuthorityDatabases(
     PeerDiscovery discovery,
     TenantAuthority authority,
     TenantAuthorityClient authorityClient,
+    StrongAuthority strong,
     TenantAudit audit)
 {
     private const string RegionsResource = "regions_per_database";
@@ -23,21 +25,25 @@ public sealed class TenantAuthorityDatabases(
         ProjectInfo project,
         string name,
         IReadOnlyList<string>? regions,
+        string consistency,
         TenantAuditActor actor,
         CancellationToken cancellationToken) =>
         authority.Resolve() switch
         {
-            TenantAuthorityLocal => await ApplyAsync(project, name, regions, actor, config.Region, cancellationToken),
+            TenantAuthorityLocal => await ApplyAsync(project, name, regions, consistency, actor, config.Region, cancellationToken),
             TenantAuthorityRemote remote => await authorityClient.SendAsync(
                     remote.Peer,
                     new TenantAuthorityCommand(
-                        TenantAuthorityKinds.Database,
+                        consistency is DatabaseConsistency.Eventual ? TenantAuthorityKinds.Database : TenantAuthorityKinds.ConsistentDatabase,
                         project.Id,
                         remote.Peer.Node,
                         config.Region,
                         actor,
                         DatabaseName: name,
-                        Regions: regions),
+                        Regions: regions)
+                    {
+                        Consistency = consistency,
+                    },
                     cancellationToken) switch
                 {
                     TenantAuthorityReply reply => TenantAuthorityReplies.ToDatabase(reply),
@@ -50,6 +56,7 @@ public sealed class TenantAuthorityDatabases(
         ProjectInfo project,
         string name,
         IReadOnlyList<string>? requested,
+        string consistency,
         TenantAuditActor actor,
         string preferredRegion,
         CancellationToken cancellationToken)
@@ -65,7 +72,7 @@ public sealed class TenantAuthorityDatabases(
             InvalidDatabaseRegions invalid => new SystemValidation(invalid.Message),
             ResolvedDatabaseRegions chosen => await PlatformFeatures.CheckAsync(features, PlatformFeatures.Databases, project.OwnerId, cancellationToken) switch
             {
-                PlatformFeatureEnabled => await ReserveAsync(project, name, chosen.Regions, requested is null, actor, preferredRegion, cancellationToken),
+                PlatformFeatureEnabled => await ReserveAsync(project, name, chosen.Regions, requested is null, consistency, actor, preferredRegion, cancellationToken),
                 PlatformFeatureDisabled => new TenancyFeatureDisabled(),
                 SystemStorageError error => error,
             },
@@ -77,6 +84,7 @@ public sealed class TenantAuthorityDatabases(
         string name,
         IReadOnlyList<string> regions,
         bool useDefault,
+        string consistency,
         TenantAuditActor actor,
         string preferredRegion,
         CancellationToken cancellationToken)
@@ -94,9 +102,10 @@ public sealed class TenantAuthorityDatabases(
                     [.. regions
                         .OrderByDescending(region => string.Equals(region, preferredRegion, StringComparison.OrdinalIgnoreCase))
                         .Take(limit)],
+                    consistency,
                     actor,
                     cancellationToken),
-            QuotaAvailable => await CreateAsync(project.Id, name, regions, actor, cancellationToken),
+            QuotaAvailable => await CreateAsync(project.Id, name, regions, consistency, actor, cancellationToken),
             PlanLimitExceeded exceeded => await systemStore.GetDatabaseByNameAsync(project.Id, name.Trim(), cancellationToken) switch
             {
                 DatabaseInfo existing => new SystemConflict($"Database '{existing.Name}' already exists in project."),
@@ -111,15 +120,22 @@ public sealed class TenantAuthorityDatabases(
         string projectId,
         string name,
         IReadOnlyList<string> regions,
+        string consistency,
         TenantAuditActor actor,
         CancellationToken cancellationToken)
     {
+        if (consistency is not DatabaseConsistency.Eventual && await strong.WhyNotOfferedAsync(regions, consistency, cancellationToken) is { } reason)
+        {
+            return new SystemConflict(reason, StrongAuthority.NotOfferedCode);
+        }
+
         var created = await systemStore.CreateDatabaseAsync(
             projectId,
             name,
             regions,
             DatabaseRegions.AllowsRegion(regions, config.Region),
-            cancellationToken);
+            cancellationToken,
+            consistency: consistency);
         if (created is DatabaseInfo recorded)
         {
             await audit.RecordAsync(

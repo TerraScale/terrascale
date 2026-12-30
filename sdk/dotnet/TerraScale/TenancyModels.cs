@@ -8,7 +8,8 @@ public sealed record TenantDatabaseSpec(
     string Service = "app",
     string? Template = null,
     int? Version = null,
-    IReadOnlyList<string>? Regions = null);
+    IReadOnlyList<string>? Regions = null,
+    string? Consistency = null);
 
 public sealed record TenantTypeDefinition(
     string Key,

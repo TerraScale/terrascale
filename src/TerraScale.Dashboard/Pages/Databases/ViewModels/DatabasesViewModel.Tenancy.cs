@@ -182,7 +182,7 @@ public sealed partial class DatabasesViewModel
         {
             TemplatePin pin => await sdk.Tenancy(projectId).EnsureTenantDatabaseAsync(
                     input.TenantId,
-                    new TenantDatabaseSpec(name, environment, service, pin.Template, pin.Version, input.Regions is { Count: > 0 } regions ? regions : null),
+                    new TenantDatabaseSpec(name, environment, service, pin.Template, pin.Version, input.Regions is { Count: > 0 } regions ? regions : null, input.Consistency),
                     cancellationToken) switch
                 {
                     DatabaseInfo database => new DatabaseRedirected(DatabasesRoutes.SelectUrl(projectId, database.Name, null, input.TenantId)),

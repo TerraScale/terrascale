@@ -1,4 +1,4 @@
-import type { CreateCollectionRequest, DatabaseInfo } from './types.js';
+import type { CreateCollectionRequest, DatabaseConsistency, DatabaseInfo } from './types.js';
 
 export interface TenantFieldDefinition {
   readonly name: string;
@@ -13,6 +13,7 @@ export interface TenantDatabaseSpec {
   readonly template?: string | null;
   readonly version?: number | null;
   readonly regions?: readonly string[] | null;
+  readonly consistency?: Exclude<DatabaseConsistency, 'strong'> | null;
 }
 
 export interface TenantTypeDefinition {

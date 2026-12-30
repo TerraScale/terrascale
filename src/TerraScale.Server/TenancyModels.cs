@@ -1,4 +1,5 @@
 using System.ComponentModel;
+using System.Text.Json.Serialization;
 using TerraScale.Engine.Schema;
 
 namespace TerraScale.Server;
@@ -11,7 +12,13 @@ public sealed record TenantDatabaseSpec(
     string Service = "app",
     string? Template = null,
     int? Version = null,
-    IReadOnlyList<string>? Regions = null);
+    IReadOnlyList<string>? Regions = null,
+    [property: Description("How conflicting writes of this database are decided: 'eventual' (the default) or 'regional'. It is fixed when the database is created. 'regional' needs regions with at least two servers each.")]
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? Consistency = null)
+{
+    [JsonIgnore]
+    public bool IsRegional => Consistency is Features.Consistency.DatabaseConsistency.Regional;
+}
 
 public sealed record TenantTypeDefinition(
     string Key,

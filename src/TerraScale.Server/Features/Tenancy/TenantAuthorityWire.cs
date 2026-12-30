@@ -13,6 +13,9 @@ public static class TenantAuthorityKinds
     public const string TenantDatabase = "tenant_database";
     public const string Database = "database";
     public const string TenantDelete = "tenant_delete";
+    public const string ConsistentSettings = "consistent_settings";
+    public const string ConsistentTenantDatabase = "consistent_tenant_database";
+    public const string ConsistentDatabase = "consistent_database";
 }
 
 public static class TenantAuthorityStatuses
@@ -44,6 +47,8 @@ public sealed record TenantAuthorityCommand(
     SchemaTemplateRequest? Schema = null)
 {
     public long? SystemSinceSeq { get; init; }
+
+    public string? Consistency { get; init; }
 
     public bool KnowsLaterTenantIds { get; init; }
 }
@@ -192,7 +197,7 @@ public static class TenantAuthorityReplies
         {
             TenantAuthorityStatuses.Ok when reply.Settings is { } settings => settings,
             TenantAuthorityStatuses.Invalid => new SystemValidation(Text(reply)),
-            TenantAuthorityStatuses.Conflict => new SystemConflict(Text(reply)),
+            TenantAuthorityStatuses.Conflict => ToConflict(reply),
             TenantAuthorityStatuses.Storage => new SystemStorageError(Text(reply)),
             TenantAuthorityStatuses.Unavailable => ToUnavailable(reply),
             var unexpected => Malformed(unexpected),
@@ -204,7 +209,7 @@ public static class TenantAuthorityReplies
             TenantAuthorityStatuses.Ok when reply.Tenant is { } tenant => new TenantProvisioned(tenant, reply.Databases ?? []),
             TenantAuthorityStatuses.NotEnabled => new TenancyNotEnabled(Text(reply)),
             TenantAuthorityStatuses.Invalid => new SystemValidation(Text(reply)),
-            TenantAuthorityStatuses.Conflict => new SystemConflict(Text(reply)),
+            TenantAuthorityStatuses.Conflict => ToConflict(reply),
             TenantAuthorityStatuses.FeatureDisabled => new TenancyFeatureDisabled(),
             TenantAuthorityStatuses.LimitExceeded when reply.Limit is { } limit => ToLimit(limit),
             TenantAuthorityStatuses.Storage => new SystemStorageError(Text(reply)),
@@ -218,7 +223,7 @@ public static class TenantAuthorityReplies
             TenantAuthorityStatuses.Ok when reply.Databases is [var database] => database,
             TenantAuthorityStatuses.Invalid => new SystemValidation(Text(reply)),
             TenantAuthorityStatuses.NotFound => new SystemNotFound(Text(reply)),
-            TenantAuthorityStatuses.Conflict => new SystemConflict(Text(reply)),
+            TenantAuthorityStatuses.Conflict => ToConflict(reply),
             TenantAuthorityStatuses.FeatureDisabled => new TenancyFeatureDisabled(),
             TenantAuthorityStatuses.LimitExceeded when reply.Limit is { } limit => ToLimit(limit),
             TenantAuthorityStatuses.Storage => new SystemStorageError(Text(reply)),
@@ -231,7 +236,7 @@ public static class TenantAuthorityReplies
         {
             TenantAuthorityStatuses.Ok when reply.Databases is [var database] => database,
             TenantAuthorityStatuses.Invalid => new SystemValidation(Text(reply)),
-            TenantAuthorityStatuses.Conflict => new SystemConflict(Text(reply)),
+            TenantAuthorityStatuses.Conflict => ToConflict(reply),
             TenantAuthorityStatuses.FeatureDisabled => new TenancyFeatureDisabled(),
             TenantAuthorityStatuses.LimitExceeded when reply.Limit is { } limit => ToLimit(limit),
             TenantAuthorityStatuses.Storage => new SystemStorageError(Text(reply)),
@@ -280,7 +285,7 @@ public static class TenantAuthorityReplies
 
     private static TenantAuthorityReply Invalid(SystemValidation invalid) => new(TenantAuthorityStatuses.Invalid, invalid.Message);
 
-    private static TenantAuthorityReply Conflict(SystemConflict conflict) => new(TenantAuthorityStatuses.Conflict, conflict.Message);
+    private static TenantAuthorityReply Conflict(SystemConflict conflict) => new(TenantAuthorityStatuses.Conflict, conflict.Message, conflict.Code);
 
     private static TenantAuthorityReply Limit(PlanLimitExceeded exceeded) =>
         new(
@@ -300,6 +305,9 @@ public static class TenantAuthorityReplies
             TenantAuthority.UnreachableCode,
             $"Tenant provisioning returned an unexpected answer ({status}). Retry the same request in a few seconds; retries never reserve twice.",
             Retryable: true);
+
+    private static SystemConflict ToConflict(TenantAuthorityReply reply) =>
+        new(Text(reply), reply.Code is { Length: > 0 } code ? code : SystemConflict.GeneralCode);
 
     private static string Text(TenantAuthorityReply reply) => reply.Message ?? string.Empty;
 }

@@ -160,7 +160,7 @@
             <FormField Label="Details to keep" For="@($"{id}-fields-input")" Hint="@($"Optional. One per line: name, type, and required if it must be filled in. Types: {string.Join(", ", TenancyForms.FieldTypes)}.")">
                 <textarea class="ts-input input mono ts-db-lines" id="@($"{id}-fields-input")" name="fields" rows="3" spellcheck="false" placeholder="@FieldsExample">@TenancyForms.FieldsText(type?.Fields)</textarea>
             </FormField>
-            <FormField Label="Databases each tenant gets" For="@($"{id}-databases")" Hint="Optional. One database name per line. Add env=, service=, schema=name@version or regions= to change the defaults (production, app, no schema, plan regions).">
+            <FormField Label="Databases each tenant gets" For="@($"{id}-databases")" Hint="Optional. One database name per line. Add env=, service=, schema=name@version, regions= or consistency=regional to change the defaults (production, app, no schema, plan regions).">
                 <textarea class="ts-input input mono ts-db-lines" id="@($"{id}-databases")" name="databases" rows="3" spellcheck="false" placeholder="@DatabasesExample">@TenancyForms.DatabasesText(type?.Databases)</textarea>
             </FormField>
             @if (Model.Capacity.DatabaseRatio is >= 0.8 && Model.Capacity.DatabaseHint is { } hint)

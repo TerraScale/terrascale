@@ -45,6 +45,10 @@ internal sealed class StrongDatabase(string key, string engineKey, string projec
     public bool Sealed;
     public bool BackupLost;
     public bool CannotStage;
+
+    public volatile TaskCompletionSource Wanted = NotWanted();
+
+    public static TaskCompletionSource NotWanted() => new(TaskCreationOptions.RunContinuationsAsynchronously);
     public bool Leased;
     public bool Proven;
     public int Ticking;

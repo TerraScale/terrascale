@@ -339,8 +339,9 @@ public sealed partial class SystemStore
             [TenantAttributesField] = tenant.Attributes,
         });
 
-    private static JsonElement ReservationPayload(string projectId, TenantDatabaseReservation database) =>
-        BuildJson(new Dictionary<string, object?>
+    private static JsonElement ReservationPayload(string projectId, TenantDatabaseReservation database)
+    {
+        var data = new Dictionary<string, object?>
         {
             ["project_id"] = projectId,
             ["name"] = database.Name,
@@ -353,7 +354,14 @@ public sealed partial class SystemStore
             ["tenant_version"] = database.Spec.Version,
             ["tenant_state"] = database.State,
             [UseField] = DatabaseUse.Unused,
-        });
+        };
+        if (database.Spec.IsRegional)
+        {
+            data[ConsistencyField] = Features.Consistency.DatabaseConsistency.Regional;
+        }
+
+        return BuildJson(data);
+    }
 
     internal static string TenantSearchKey(string value) => value.Trim().ToLowerInvariant();
 

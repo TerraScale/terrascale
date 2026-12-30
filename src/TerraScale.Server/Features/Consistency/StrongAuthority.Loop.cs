@@ -204,7 +204,7 @@ public sealed partial class StrongAuthority
 
         if (state.Entry?.Backup is not { } backup)
         {
-            await RecruitAsync(state, static _ => true, cancellationToken).ConfigureAwait(false);
+            await RecruitInOrderAsync(state, static _ => true, cancellationToken).ConfigureAwait(false);
             return;
         }
 
@@ -228,18 +228,18 @@ public sealed partial class StrongAuthority
 
         if (state.BackupLost)
         {
-            await RecruitAsync(state, static _ => true, cancellationToken).ConfigureAwait(false);
+            await RecruitInOrderAsync(state, static _ => true, cancellationToken).ConfigureAwait(false);
         }
         else if (state.BackupSuspect && _time.GetElapsedTime(state.BackupDownSince) >= ReplaceBackupAfter)
         {
-            await RecruitAsync(state, peer => !string.Equals(peer.Node, backup, StringComparison.Ordinal), cancellationToken).ConfigureAwait(false);
+            await RecruitInOrderAsync(state, peer => !string.Equals(peer.Node, backup, StringComparison.Ordinal), cancellationToken).ConfigureAwait(false);
         }
         else if (!state.BackupSuspect && _time.GetElapsedTime(state.LastRebalanceAt) >= RebalanceEvery)
         {
             state.LastRebalanceAt = _time.GetTimestamp();
             if (_discovery.Find(backup) is { } current && !string.Equals(current.Region, _config.Region, StringComparison.OrdinalIgnoreCase))
             {
-                await RecruitAsync(state, peer => string.Equals(peer.Region, _config.Region, StringComparison.OrdinalIgnoreCase), cancellationToken).ConfigureAwait(false);
+                await RecruitInOrderAsync(state, peer => string.Equals(peer.Region, _config.Region, StringComparison.OrdinalIgnoreCase), cancellationToken).ConfigureAwait(false);
             }
         }
     }
