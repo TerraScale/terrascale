@@ -99,7 +99,16 @@ async function run(root: string, nodes: ClusterNode[], step: Step): Promise<void
   await step("a server above its memory mark closes unused databases, still tells a watcher about changes, and loses no confirmed write", async () => {
     await second?.stop();
     second = await start("gru-2", p2, i2, alwaysAboveCloseMark);
-    const watch = await SseStream.open(`http://127.0.0.1:${p2}`, `${url(0)}/events`, { token });
+    let opened: SseStream | undefined;
+    await reaches("the watcher is let in", async () => {
+      opened = await SseStream.open(`http://127.0.0.1:${p2}`, `${url(0)}/events`, { token }).catch((e: unknown) => {
+        if (String(e).includes("server_memory_low")) return undefined;
+        throw e;
+      });
+      return opened !== undefined;
+    });
+    ok(opened !== undefined, "a stream for the watcher");
+    const watch = opened;
     try {
       const written: [number, string][] = [];
       const until = Date.now() + 9_000;
