@@ -20,6 +20,7 @@ public static class QueuesRoutes
     public const string MessagesTab = "messages";
     public const string DeadTab = "dead";
     public const string SettingsTab = "settings";
+    public const string TopicsTab = "topics";
     public const string CodeTab = "code";
     public const int PageSize = 50;
 
@@ -30,6 +31,10 @@ public static class QueuesRoutes
     public const string SettingsFormId = "queues-settings-form";
     public const string ReplayAllModalId = "queues-replay-all-modal";
     public const string PurgeModalId = "queues-purge-modal";
+    public const string FollowSlideOverId = "queues-follow-slideover";
+    public const string FollowFormId = "queues-follow-form";
+    public const string PublishSlideOverId = "queues-publish-slideover";
+    public const string PublishFormId = "queues-publish-form";
     public const string DeleteModalId = "queues-delete-modal";
 
     public const string FragmentPath = "/app/_/tabs/queues";
@@ -42,6 +47,7 @@ public static class QueuesRoutes
         (DefaultTab, "Overview"),
         (MessagesTab, "Messages"),
         (DeadTab, "Dead letters"),
+        (TopicsTab, "Topics"),
         (SettingsTab, "Settings"),
         (CodeTab, "Code"),
     ];
@@ -59,7 +65,7 @@ public static class QueuesRoutes
         raw is { Length: > 0 } && Ranges.Contains(raw, StringComparer.Ordinal) ? raw : DefaultRange;
 
     public static string TabOf(string? raw) =>
-        raw is MessagesTab or DeadTab or SettingsTab or CodeTab ? raw : DefaultTab;
+        raw is MessagesTab or DeadTab or TopicsTab or SettingsTab or CodeTab ? raw : DefaultTab;
 
     public static string SortOf(string? raw) =>
         raw is "depth" or "throughput" or "failures" or "name" ? raw : "problems";

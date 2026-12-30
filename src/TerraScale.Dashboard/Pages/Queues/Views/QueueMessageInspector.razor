@@ -24,6 +24,15 @@
                     </button>
                 </form>
             }
+            @if (CanAdminister && Message.State is QueueText.ReadyState or QueueText.DelayedState && CancelUrl.Length > 0)
+            {
+                <form action="@CancelUrl" method="post" data-on:submit__prevent="@ConsoleActions.ConfirmSubmit(CancelUrl, "The message is removed and no consumer gets it. This cannot be undone.", "Delete this message?", "Delete message", target: Message.Id, targetKind: "Message", busyLabel: "Deleting…")">
+                    <input type="hidden" name="db" value="@Database" />
+                    <input type="hidden" name="queue" value="@Queue.Name" />
+                    <input type="hidden" name="messageId" value="@Message.Id" />
+                    <button type="submit" class="ts-btn ts-btn-secondary ts-btn-sm btn btn-secondary btn-sm">Delete message</button>
+                </form>
+            }
             <CopyPill Value="@Message.Id" Display="@QueueText.ShortMessageId(Message.Id)" Label="message ID" />
         </div>
 
@@ -108,6 +117,9 @@ else if (NotFoundId is { Length: > 0 })
 
     [Parameter, EditorRequired]
     public string ReplayUrl { get; set; } = string.Empty;
+
+    [Parameter]
+    public string CancelUrl { get; set; } = string.Empty;
 
     [Parameter, EditorRequired]
     public string CloseHref { get; set; } = string.Empty;

@@ -92,6 +92,8 @@
   .ts-q-danger-row { display: flex; align-items: center; justify-content: space-between; gap: 12px; min-width: 0; }
   .ts-q-danger-row > div { min-width: 0; }
   .ts-q-data-table { min-width: 0; }
+  .ts-q-filter-code { font-family: var(--ts-font-mono); font-size: var(--ts-t-label); color: var(--ts-ink-body); overflow-wrap: anywhere; white-space: normal; }
+  .ts-q-topic-queues { display: flex; flex-wrap: wrap; gap: 4px 12px; min-width: 0; }
   .ts-q-spark { display: block; color: var(--ts-fill-accent); }
   .ts-q-msg-head-mobile { display: none; }
 

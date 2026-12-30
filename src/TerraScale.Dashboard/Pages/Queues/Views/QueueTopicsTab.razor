@@ -1,0 +1,106 @@
+@using TerraScale.Dashboard.Pages.Queues.Models
+
+@{
+    var stats = Data.Stats;
+    var followed = stats.Topics ?? [];
+    var topics = Data.Topics ?? [];
+    var follow = "ts-btn ts-btn-secondary ts-btn-sm btn btn-secondary btn-sm";
+}
+
+@if (Data.TopicsError is not null)
+{
+    <ErrorBanner Error="@Data.TopicsError" Id="queue-topics-error" RetryUrl="@Model.CurrentUrl" RetryLabel="Retry" />
+}
+
+<section class="ts-card" id="queue-topics">
+    <div class="ts-card-header">
+        <div>
+            <h3>Topics this queue follows</h3>
+            <p class="muted ts-meta-text">One message published to a topic goes to every queue that follows it.</p>
+        </div>
+        @if (Model.CanAdminister && followed.Count > 0)
+        {
+            <div class="ts-q-health-actions">
+                <button type="button" class="@follow" data-slideover-open="@QueuesRoutes.PublishSlideOverId">Publish message</button>
+                <button type="button" class="@follow" data-slideover-open="@QueuesRoutes.FollowSlideOverId">Follow a topic</button>
+            </div>
+        }
+    </div>
+    <DataTable TItem="QueueSubscription"
+               Items="@followed"
+               Id="queue-topics-table"
+               Flush="true"
+               Compact="true"
+               Class="ts-q-table"
+               Caption="@($"Topics that {stats.Name} follows")"
+               EmptyIcon="Inbox"
+               EmptyTitle="No topics yet"
+               EmptyMessage="Follow a topic to get a copy of every message that is published to it. Following a new name creates the topic.">
+        <EmptyActions>
+            @if (Model.CanAdminister)
+            {
+                <button type="button" class="@follow" data-slideover-open="@QueuesRoutes.FollowSlideOverId">Follow a topic</button>
+            }
+        </EmptyActions>
+        <Header>
+            <th scope="col">Topic</th>
+            <th scope="col">Messages this queue gets</th>
+            <th scope="col">Other queues</th>
+            <th scope="col" class="ts-num"><span class="sr-only">Actions</span></th>
+        </Header>
+        <Row Context="entry">
+            @{
+                var others = topics.FirstOrDefault(topic => string.Equals(topic.Topic, entry.Topic, StringComparison.Ordinal))?.Queues
+                    .Where(queue => !string.Equals(queue.Queue, stats.Name, StringComparison.Ordinal)).ToArray() ?? [];
+                var filter = QueueText.Filter(entry.Filter);
+            }
+            <tr>
+                <td><span class="mono">@entry.Topic</span></td>
+                <td>
+                    @if (filter.Length == 0)
+                    {
+                        <span class="muted">All</span>
+                    }
+                    else
+                    {
+                        <code class="ts-q-filter-code">@filter</code>
+                    }
+                </td>
+                <td>
+                    @if (others.Length == 0)
+                    {
+                        <span class="muted">None</span>
+                    }
+                    else
+                    {
+                        <div class="ts-q-topic-queues">
+                            @foreach (var other in others)
+                            {
+                                <a class="ts-q-name-link" href="@QueuesRoutes.QueueUrl(Model.ProjectId, Model.Query.Database, other.Queue, QueuesRoutes.TopicsTab)" data-on:click="@DashboardNav.Page">@other.Queue</a>
+                            }
+                        </div>
+                    }
+                </td>
+                <td class="ts-num">
+                    @if (Model.CanAdminister)
+                    {
+                        <form method="post" action="@Model.ActionUrl("unfollow")" data-on:submit__prevent="@ConsoleActions.ConfirmSubmit(Model.ActionUrl("unfollow"), $"{stats.Name} gets no new messages from this topic. Messages that are already in the queue stay.", "Stop following this topic?", "Stop following", target: entry.Topic, targetKind: "Topic", busyLabel: "Stopping…")">
+                            <input type="hidden" name="db" value="@Model.Query.Database" />
+                            <input type="hidden" name="queue" value="@stats.Name" />
+                            <input type="hidden" name="topic" value="@entry.Topic" />
+                            <button type="submit" class="ts-btn ts-btn-ghost ts-btn-sm btn btn-ghost btn-sm">Stop following</button>
+                        </form>
+                    }
+                </td>
+            </tr>
+        </Row>
+    </DataTable>
+</section>
+
+@code {
+    [Parameter, EditorRequired]
+    public QueuesTabModel Model { get; set; } = default!;
+
+    [Parameter, EditorRequired]
+    public QueueDetailContent Data { get; set; } = default!;
+}

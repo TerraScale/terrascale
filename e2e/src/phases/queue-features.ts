@@ -74,7 +74,9 @@ async function fanOut(call: Call): Promise<void> {
   await done(call("POST", "transactions", transaction), "publish with a document");
   equal((await call("POST", "transactions", transaction)).status, 409, "the document exists, so nothing is published either");
   equal([await numbers(call, "all"), await numbers(call, "large"), await numbers(call, "eu")], [[1, 2, 3, 4, 5, 7], [1, 3], [1, 5, 7]], "what each queue got");
+  ok((await done(call("GET", "queues/eu"), "stats of a subscribed queue"))["topics"] !== undefined, "the queue names its topic");
   await done(call("DELETE", "topics/orders/queues/eu"), "remove a queue");
+  equal((await done(call("GET", "queues/eu"), "stats after the removal"))["topics"], undefined, "topics right after the removal");
   equal(await refused(call("DELETE", "topics/orders/queues/eu"), 404, "remove it twice"), "subscription_not_found", "code");
   equal(await publish({ body: { n: 8, region: "eu-west" } }), ["all"], "after the removal");
   const topics = arr((await done(call("GET", "topics"), "topics"))["topics"], "topics").map((topic) => obj(topic, "topic"));

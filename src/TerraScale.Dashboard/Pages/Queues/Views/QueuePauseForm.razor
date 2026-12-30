@@ -1,0 +1,16 @@
+@using TerraScale.Dashboard.Pages.Queues.Models
+
+<form method="post" action="@Model.ActionUrl("pause")" data-on:submit__prevent="@ConsoleActions.Submit(Model.ActionUrl("pause"))">
+    <input type="hidden" name="db" value="@Model.Query.Database" />
+    <input type="hidden" name="queue" value="@Stats.Name" />
+    <input type="hidden" name="paused" value="@(Stats.Paused ? "false" : "true")" />
+    <button type="submit" class="ts-btn ts-btn-secondary ts-btn-sm btn btn-secondary btn-sm">@(Stats.Paused ? "Resume queue" : "Pause queue")</button>
+</form>
+
+@code {
+    [Parameter, EditorRequired]
+    public QueuesTabModel Model { get; set; } = default!;
+
+    [Parameter, EditorRequired]
+    public QueueStats Stats { get; set; } = default!;
+}

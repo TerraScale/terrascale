@@ -165,6 +165,7 @@
                                RenderedAt="@Model.RenderedAt"
                                CanAdminister="@Model.CanAdminister"
                                ReplayUrl="@Model.ActionUrl("replay")"
+                               CancelUrl="@Model.ActionUrl("cancel")"
                                CloseHref="@QueuesRoutes.QueueUrl(Model.ProjectId, Model.Query.Database, stats.Name, QueuesRoutes.MessagesTab, state, range: Model.Query.Range, cursor: Model.Query.Cursor)"
                                CloseOnClick="@DashboardNav.Page" />
     }

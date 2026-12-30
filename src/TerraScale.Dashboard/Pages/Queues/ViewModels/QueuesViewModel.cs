@@ -255,6 +255,7 @@ public sealed partial class QueuesViewModel(TimeProvider timeProvider)
         var listTask = queueClient.ListMessagesAsync(
             new QueueBrowseOptions(listState, QueuesRoutes.PageSize, query.Cursor.Length > 0 ? query.Cursor : null),
             cancellationToken);
+        var topicsTask = query.Tab == QueuesRoutes.TopicsTab ? db.ListTopicsAsync(cancellationToken) : null;
         var inspectTask = query.Message.Length > 0
             ? queueClient.GetMessageAsync(query.Message, cancellationToken)
             : null;
@@ -296,6 +297,13 @@ public sealed partial class QueuesViewModel(TimeProvider timeProvider)
             _ => new QueueErrorsView(0, false, []),
         };
 
+        var (topics, topicsError) = topicsTask is null ? (null, null) : await topicsTask switch
+        {
+            TopicList list => (list.Topics, (DashboardError?)null),
+            ApiFailure f => ((IReadOnlyList<QueueTopic>?)null, DashboardErrorMapper.Map(f)),
+            _ => ((IReadOnlyList<QueueTopic>?)null, (DashboardError?)null),
+        };
+
         QueueMessageInfo? inspected = null;
         string? notFoundId = null;
         if (inspectTask is not null)
@@ -314,7 +322,7 @@ public sealed partial class QueuesViewModel(TimeProvider timeProvider)
             }
         }
 
-        return new QueueDetailContent(stats, rate, metrics, metricsUnavailable, metricsError, messages, nextCursor, messagesError, inspected, notFoundId, errors);
+        return new QueueDetailContent(stats, rate, metrics, metricsUnavailable, metricsError, messages, nextCursor, messagesError, inspected, notFoundId, errors, Topics: topics, TopicsError: topicsError);
     }
 
     private static async Task<QueueErrorsView> MapErrorsAsync(

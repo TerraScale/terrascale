@@ -6,6 +6,7 @@
         @if (Model.Content is QueueDetailContent detail)
         {
             <QueueDetailPage Model="@Model" Data="@detail" />
+            <QueueTopicDialogs Model="@Model" Data="@detail" />
         }
         else if (Model.Content is ProjectQueuesContent project)
         {

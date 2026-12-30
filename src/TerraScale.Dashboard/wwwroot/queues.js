@@ -243,8 +243,9 @@
         currentSettingsForm.querySelectorAll('input[id]').forEach((input) => {
           const defaultVal = input.defaultValue ?? '';
           const val = input.value ?? '';
-          if (val !== defaultVal) settingsDirty = true;
-          settingsValues.push({ id: input.id, value: val });
+          const toggled = input.type === 'checkbox';
+          if (toggled ? input.checked !== input.defaultChecked : val !== defaultVal) settingsDirty = true;
+          settingsValues.push({ id: input.id, value: val, checked: toggled ? input.checked : null });
         });
       }
       const currentFilter = document.getElementById('queue-msg-filter');
@@ -275,9 +276,14 @@
       }
 
       if (settingsDirty) {
-        settingsValues.forEach(({ id, value }) => {
+        settingsValues.forEach(({ id, value, checked }) => {
           const el = document.getElementById(id);
-          if (el) el.value = value;
+          if (el && checked !== null) {
+            el.checked = checked;
+            el.setAttribute('aria-checked', String(checked));
+          } else if (el) {
+            el.value = value;
+          }
         });
       }
 

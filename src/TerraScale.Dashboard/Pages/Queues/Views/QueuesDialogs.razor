@@ -48,6 +48,14 @@
                 <input class="ts-input input mono" id="queue-send-group" name="group" maxlength="@QueueText.MaxKeyLength" placeholder="user:ada" autocomplete="off" spellcheck="false" />
             </FormField>
         </div>
+        <div class="ts-db-publish-grid">
+            <FormField Label="Priority" For="queue-send-priority" Hint="0 to 9. Higher goes first. Not with a group.">
+                <input class="ts-input input tabular-nums" id="queue-send-priority" name="priority" type="number" min="0" max="9" step="1" value="0" />
+            </FormField>
+            <FormField Label="Expires after (seconds)" For="queue-send-expiry" Hint="Up to 1,209,600 (14 days). Leave empty to keep it.">
+                <input class="ts-input input tabular-nums" id="queue-send-expiry" name="expirySeconds" type="number" min="1" max="1209600" step="1" placeholder="Never" />
+            </FormField>
+        </div>
         <FormField Label="Deduplication ID (optional)" For="queue-send-dedup" Hint="Optional idempotency key up to 128 characters.">
             <input class="ts-input input mono" id="queue-send-dedup" name="deduplicationId" maxlength="@QueueText.MaxKeyLength" placeholder="welcome:ada" autocomplete="off" spellcheck="false" />
         </FormField>

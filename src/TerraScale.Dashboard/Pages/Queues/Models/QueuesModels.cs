@@ -156,7 +156,9 @@ public sealed record QueueDetailContent(
     string? MessageNotFoundId,
     QueueErrorsView Errors,
     bool ColdDatabase = false,
-    DashboardError? Error = null) : QueuesContent;
+    DashboardError? Error = null,
+    IReadOnlyList<QueueTopic>? Topics = null,
+    DashboardError? TopicsError = null) : QueuesContent;
 
 public sealed record QueuesTabModel(
     string ProjectId,
@@ -168,7 +170,13 @@ public sealed record QueuesTabModel(
 {
     public bool CanAdminister => Role is null or ProjectRoles.Owner or ProjectRoles.Admin;
 
-    public string ActionUrl(string action) => QueuesRoutes.ActionUrl(ProjectId, action);
+    public string ActionUrl(string action) => Query.IsDetail
+        ? WorkspaceExpressions.WithQuery(
+            QueuesRoutes.ActionUrl(ProjectId, action),
+            (QueuesRoutes.TabField, Query.Tab == QueuesRoutes.DefaultTab ? null : Query.Tab),
+            (QueuesRoutes.StateField, Query.Tab == QueuesRoutes.MessagesTab ? Query.State : null),
+            (QueuesRoutes.RangeField, Query.Range == QueuesRoutes.DefaultRange ? null : Query.Range))
+        : QueuesRoutes.ActionUrl(ProjectId, action);
 
     public string CurrentUrl => Query.PageUrl(ProjectId);
 
@@ -210,6 +218,7 @@ public static partial class QueueText
     {
         null or "" => string.Empty,
         "max_attempts" => "Used all attempts",
+        "expired" => "Expired before it was read",
         var other => other.Replace('_', ' '),
     };
 
@@ -299,6 +308,11 @@ public static partial class QueueText
 
     public static QueueHealth StatsHealth(QueueStats stats, DateTimeOffset now)
     {
+        if (stats.Paused)
+        {
+            return new QueueHealth("Paused", DashboardTones.Warn, "Consumers get no messages until the queue is resumed");
+        }
+
         if (stats.Dead > 0)
         {
             return new QueueHealth("Dead", DashboardTones.Danger, $"{DashboardFormat.Count(stats.Dead)} dead {(stats.Dead == 1 ? "letter" : "letters")}");
@@ -410,6 +424,26 @@ public static partial class QueueText
 
     public static string Visibility(int seconds) =>
         seconds % 60 == 0 && seconds >= 60 ? $"{seconds / 60} min" : $"{seconds} s";
+
+    public static string Limits(QueueStats stats)
+    {
+        ArgumentNullException.ThrowIfNull(stats);
+        var parts = new List<string>(4) { $"{Attempts(stats.MaxAttempts)} · {Visibility(stats.VisibilitySeconds)} lease" };
+        if (stats.MaxInFlight is { } inFlight)
+        {
+            parts.Add($"up to {DashboardFormat.Count(inFlight)} in flight");
+        }
+
+        if (stats.RateLimit is { } rate)
+        {
+            parts.Add($"{DashboardFormat.Count(rate.Messages)} per {(rate.Seconds == 1 ? "second" : $"{DashboardFormat.Count(rate.Seconds)} seconds")}");
+        }
+
+        return string.Join(" · ", parts);
+    }
+
+    public static string Filter(JsonElement? filter) =>
+        filter is { ValueKind: JsonValueKind.Object } value ? value.GetRawText() : string.Empty;
 
     public static string Attempts(int count) =>
         count == 1 ? "1 attempt" : $"{DashboardFormat.Count(count)} attempts";

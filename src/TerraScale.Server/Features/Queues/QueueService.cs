@@ -139,10 +139,10 @@ public sealed partial class QueueService : IDisposable
                 return outcome;
             }
 
-            if (command is ConfigureQueueCommand configured && outcome is QueueStats configuredStats)
+            if (command is ConfigureQueueCommand or SubscribeQueueCommand && outcome is QueueStats configuredStats)
             {
                 if (statsQueue is not null) { EndStatsMutationInvalidate(statsToken); statsDone = true; }
-                NotifyLocal(databaseKey, configured.Queue);
+                NotifyLocal(databaseKey, configuredStats.Name);
                 return EnrichStats(databaseKey, configuredStats);
             }
 

@@ -20,12 +20,32 @@ else
                 <form id="@QueuesRoutes.SettingsFormId" method="post" action="@Model.ActionUrl("configure")" data-on:submit__prevent="@ConsoleActions.Submit(Model.ActionUrl("configure"))" class="ts-stack">
                     <input type="hidden" name="db" value="@Model.Query.Database" />
                     <input type="hidden" name="queue" value="@stats.Name" />
+                    <input type="hidden" name="extended" value="true" />
                     <FormField Label="Max attempts" For="queue-settings-attempts" Hint="Deliveries before a message moves to dead letters (1 to 100).">
                         <input class="ts-input input tabular-nums" id="queue-settings-attempts" name="maxAttempts" type="number" min="1" max="100" step="1" required value="@stats.MaxAttempts" />
                     </FormField>
                     <FormField Label="Visibility timeout (seconds)" For="queue-settings-visibility" Hint="Lease duration before another consumer can take it (1 to 3,600).">
                         <input class="ts-input input tabular-nums" id="queue-settings-visibility" name="visibilitySeconds" type="number" min="1" max="3600" step="1" required value="@stats.VisibilitySeconds" />
                     </FormField>
+                    <FormField Label="Remember deduplication IDs for (seconds)" For="queue-settings-dedup" Hint="A second message with the same ID in this time is not stored (1 to 604,800; 86,400 is one day).">
+                        <input class="ts-input input tabular-nums" id="queue-settings-dedup" name="deduplicationSeconds" type="number" min="1" max="604800" step="1" required value="@stats.DeduplicationSeconds" />
+                    </FormField>
+                    <SwitchControl Name="contentDeduplication"
+                                   Id="queue-settings-content"
+                                   Label="Ignore messages with the same content"
+                                   Description="Uses the message body as the deduplication ID when a message has none."
+                                   Checked="@stats.ContentDeduplication" />
+                    <FormField Label="Messages in flight at once" For="queue-settings-inflight" Hint="Most messages that consumers may hold together (1 to 100,000). Leave empty for no limit.">
+                        <input class="ts-input input tabular-nums" id="queue-settings-inflight" name="maxInFlight" type="number" min="1" max="100000" step="1" value="@stats.MaxInFlight" placeholder="No limit" />
+                    </FormField>
+                    <div class="ts-db-publish-grid">
+                        <FormField Label="Delivery rate (messages)" For="queue-settings-rate" Hint="Up to 1,000,000. Leave empty for no limit.">
+                            <input class="ts-input input tabular-nums" id="queue-settings-rate" name="rateMessages" type="number" min="1" max="1000000" step="1" value="@stats.RateLimit?.Messages" placeholder="No limit" />
+                        </FormField>
+                        <FormField Label="In this many seconds" For="queue-settings-rate-seconds" Hint="1 to 3,600 seconds.">
+                            <input class="ts-input input tabular-nums" id="queue-settings-rate-seconds" name="rateSeconds" type="number" min="1" max="3600" step="1" value="@(stats.RateLimit?.Seconds ?? 1)" />
+                        </FormField>
+                    </div>
                     <div>
                         <button type="submit" class="ts-btn ts-btn-primary btn btn-primary">Save settings</button>
                     </div>
@@ -35,9 +55,17 @@ else
 
         <section class="ts-card">
             <div class="ts-card-header">
-                <h3>Purge &amp; delete</h3>
+                <h3>Pause, purge &amp; delete</h3>
             </div>
             <div class="ts-card-body ts-stack">
+                <div class="ts-q-danger-row">
+                    <div>
+                        <strong>@(stats.Paused ? "Resume deliveries" : "Pause deliveries")</strong>
+                        <p class="muted ts-meta-text">@(stats.Paused ? "Consumers get no messages now. Messages are still stored." : "Messages are still stored. Consumers get none until you resume.")</p>
+                    </div>
+                    <QueuePauseForm Model="@Model" Stats="@stats" />
+                </div>
+                <hr class="ts-menu-sep" />
                 <div class="ts-q-danger-row">
                     <div>
                         <strong>Purge ready</strong>

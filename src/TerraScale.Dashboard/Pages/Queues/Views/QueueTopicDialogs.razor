@@ -1,0 +1,76 @@
+@using TerraScale.Dashboard.Pages.Queues.Models
+
+@if (Model.CanAdminister && Model.Query.Tab == QueuesRoutes.TopicsTab)
+{
+    var known = Data.Topics ?? [];
+    var followed = Data.Stats.Topics ?? [];
+
+    <SlideOverForm Id="@QueuesRoutes.FollowSlideOverId"
+                   FormId="@QueuesRoutes.FollowFormId"
+                   Title="Follow a topic"
+                   Description="@($"{Data.Stats.Name} gets a copy of each message that is published to the topic from now on.")"
+                   Action="@Model.ActionUrl("follow")"
+                   Size="DialogSize.Compact"
+                   SubmitLabel="Follow topic"
+                   BusyLabel="Saving…"
+                   SubmitExpression="@ConsoleActions.Submit(Model.ActionUrl("follow"))">
+        <input type="hidden" name="db" value="@Model.Query.Database" />
+        <input type="hidden" name="queue" value="@Data.Stats.Name" />
+        <FormField Label="Topic" For="queue-follow-topic" Hint="Letters, digits, underscores, colons, or hyphens. A new name creates the topic.">
+            <input class="ts-input input mono" id="queue-follow-topic" name="topic" list="queue-follow-topics" required maxlength="96" pattern="[A-Za-z0-9_:\-]{1,96}" placeholder="orders" autocomplete="off" spellcheck="false" />
+        </FormField>
+        <datalist id="queue-follow-topics">
+            @foreach (var topic in known)
+            {
+                <option value="@topic.Topic"></option>
+            }
+        </datalist>
+        <JsonCodeEditor Name="filter"
+                        Id="queue-follow-filter"
+                        Label="Filter (optional JSON)"
+                        Rows="5"
+                        Placeholder="@FilterExample"
+                        Hint="Only messages whose body matches every field. Leave empty to get all messages. Following a topic again replaces its filter." />
+    </SlideOverForm>
+
+    @if (followed.Count > 0)
+    {
+        <SlideOverForm Id="@QueuesRoutes.PublishSlideOverId"
+                       FormId="@QueuesRoutes.PublishFormId"
+                       Title="Publish to a topic"
+                       Description="Each queue that follows the topic and whose filter matches gets its own copy."
+                       Action="@Model.ActionUrl("publish")"
+                       Size="DialogSize.Panel"
+                       SubmitLabel="Publish message"
+                       BusyLabel="Publishing…"
+                       SubmitExpression="@ConsoleActions.Submit(Model.ActionUrl("publish"))">
+            <input type="hidden" name="db" value="@Model.Query.Database" />
+            <input type="hidden" name="queue" value="@Data.Stats.Name" />
+            <FormField Label="Topic" For="queue-publish-topic">
+                <select class="ts-select select mono" id="queue-publish-topic" name="topic" required>
+                    @foreach (var entry in followed)
+                    {
+                        <option value="@entry.Topic">@entry.Topic</option>
+                    }
+                </select>
+            </FormField>
+            <JsonCodeEditor Name="body"
+                            Id="queue-publish-body"
+                            Label="Message body (JSON)"
+                            Rows="6"
+                            Value="@MessageExample"
+                            Hint="Any JSON value up to 256 KiB." />
+        </SlideOverForm>
+    }
+}
+
+@code {
+    private const string FilterExample = "{ \"country\": \"BR\", \"total\": { \"gte\": 100 } }";
+    private const string MessageExample = "{\n  \"order\": \"o_1\",\n  \"country\": \"BR\",\n  \"total\": 120\n}";
+
+    [Parameter, EditorRequired]
+    public QueuesTabModel Model { get; set; } = default!;
+
+    [Parameter, EditorRequired]
+    public QueueDetailContent Data { get; set; } = default!;
+}

@@ -24,7 +24,7 @@
                 {
                     <span class="ts-q-rate is-live">@rateText</span>
                 }
-                <span class="ts-q-cell-meta">@($"{QueueText.Attempts(stats.MaxAttempts)} · {QueueText.Visibility(stats.VisibilitySeconds)} lease")</span>
+                <span class="ts-q-cell-meta">@QueueText.Limits(stats)</span>
             }
         </div>
     </div>
@@ -96,6 +96,21 @@ else if (Data.Error is not null)
 }
 else
 {
+    @if (stats.Paused)
+    {
+        <div class="ts-callout ts-callout-warn" role="status" id="queue-paused-alert">
+            <span class="ts-callout-icon" aria-hidden="true">@UiIcons.Svg("Clock", 18)</span>
+            <div class="ts-callout-body">
+                <strong class="ts-callout-title">This queue is paused</strong>
+                <p class="ts-callout-text">New messages are stored. Consumers get none of them until you resume the queue.</p>
+            </div>
+            @if (Model.CanAdminister)
+            {
+                <QueuePauseForm Model="@Model" Stats="@stats" />
+            }
+        </div>
+    }
+
     @if (hasExpired)
     {
         <div class="ts-callout ts-callout-warn" role="status" id="queue-expired-leases-alert">
@@ -132,6 +147,9 @@ else
             break;
         case QueuesRoutes.DeadTab:
             <QueueDeadLettersTab Model="@Model" Data="@Data" />
+            break;
+        case QueuesRoutes.TopicsTab:
+            <QueueTopicsTab Model="@Model" Data="@Data" />
             break;
         case QueuesRoutes.SettingsTab:
             <QueueSettingsTab Model="@Model" Data="@Data" />

@@ -91,7 +91,10 @@ public sealed class QueueConfigureEndpoint(DashboardTabScopes scopes, QueuesView
     protected override bool CloseDialogs => true;
 
     protected override ValueTask<QueueActionOutcome> RunAsync(DashboardTabScope scope, string projectId, DashboardForm form, WorkspaceView view, CancellationToken cancellationToken) =>
-        QueuesViewModel.ConfigureAsync(scope.Client, projectId, form["db"], form["queue"], form["maxAttempts"], form["visibilitySeconds"], cancellationToken, resetNewForm: view[QueuesRoutes.TabField] != QueuesRoutes.SettingsTab);
+        QueuesViewModel.ConfigureAsync(scope.Client, projectId, form["db"], form["queue"], form["maxAttempts"], form["visibilitySeconds"], cancellationToken, resetNewForm: view[QueuesRoutes.TabField] != QueuesRoutes.SettingsTab,
+            limits: form["extended"] == "true"
+                ? new QueueLimitFields(form["deduplicationSeconds"], form["contentDeduplication"] == "true", form["maxInFlight"], form["rateMessages"], form["rateSeconds"])
+                : null);
 }
 
 public sealed class QueueSendEndpoint(DashboardTabScopes scopes, QueuesViewModel viewModel) : QueueActionEndpoint(scopes, viewModel)
@@ -100,7 +103,7 @@ public sealed class QueueSendEndpoint(DashboardTabScopes scopes, QueuesViewModel
     protected override bool CloseDialogs => true;
 
     protected override ValueTask<QueueActionOutcome> RunAsync(DashboardTabScope scope, string projectId, DashboardForm form, WorkspaceView view, CancellationToken cancellationToken) =>
-        QueuesViewModel.SendAsync(scope.Client, projectId, form["db"], form["queue"], form["body"], form["delaySeconds"], form["group"], form["deduplicationId"], cancellationToken);
+        QueuesViewModel.SendAsync(scope.Client, projectId, form["db"], form["queue"], form["body"], form["delaySeconds"], form["group"], form["deduplicationId"], form["priority"], form["expirySeconds"], cancellationToken);
 }
 
 public sealed class QueueReplayEndpoint(DashboardTabScopes scopes, QueuesViewModel viewModel) : QueueActionEndpoint(scopes, viewModel)

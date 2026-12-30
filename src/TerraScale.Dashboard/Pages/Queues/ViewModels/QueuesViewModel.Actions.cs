@@ -1,5 +1,4 @@
 using System.Globalization;
-using System.Text;
 using System.Text.Json;
 using System.Text.RegularExpressions;
 using TerraScale.Dashboard.Pages.Queues.Models;
@@ -16,6 +15,7 @@ public sealed partial class QueuesViewModel
 {
     private const int MaxPayloadBytes = 256 * 1024;
     private const int MaxDelaySeconds = 7 * 86_400;
+    private const int MaxExpirySeconds = 14 * 86_400;
     private const int MaxSignatureLength = 240;
     private static readonly JsonDocumentOptions ParseOptions = new() { MaxDepth = 64 };
 
@@ -27,7 +27,8 @@ public sealed partial class QueuesViewModel
         string maxAttemptsRaw,
         string visibilityRaw,
         CancellationToken cancellationToken,
-        bool resetNewForm = true)
+        bool resetNewForm = true,
+        QueueLimitFields? limits = null)
     {
         if (database.Length == 0)
         {
@@ -49,11 +50,24 @@ public sealed partial class QueuesViewModel
             return new QueueActionInvalid("Visibility timeout must be between 1 and 3,600 seconds.");
         }
 
-        return await sdk.Database(projectId, database).Queue(queue).ConfigureAsync(new QueueConfiguration(MaxAttempts: attempts, VisibilitySeconds: visibility), cancellationToken) switch
+        var configuration = new QueueConfiguration(MaxAttempts: attempts, VisibilitySeconds: visibility);
+        if (limits is not null)
+        {
+            switch (WithLimits(configuration, limits))
+            {
+                case QueueConfiguration extended:
+                    configuration = extended;
+                    break;
+                case QueueActionInvalid invalid:
+                    return invalid;
+            }
+        }
+
+        return await sdk.Database(projectId, database).Queue(queue).ConfigureAsync(configuration, cancellationToken) switch
         {
             QueueStats stats => new QueueActionSuccess(
                 "Queue saved",
-                $"{stats.Name} now uses {QueueText.Attempts(stats.MaxAttempts)} and a {QueueText.Visibility(stats.VisibilitySeconds)} lease.",
+                $"{stats.Name} now uses {QueueText.Limits(stats)}.",
                 database,
                 stats.Name,
                 resetNewForm ? QueuesRoutes.NewFormId : null),
@@ -70,6 +84,8 @@ public sealed partial class QueuesViewModel
         string delayRaw,
         string group,
         string deduplicationId,
+        string priorityRaw,
+        string expiryRaw,
         CancellationToken cancellationToken)
     {
         if (database.Length == 0)
@@ -82,20 +98,16 @@ public sealed partial class QueuesViewModel
             return new QueueActionInvalid("Queue names use 1 to 96 letters, digits, underscores, colons, or hyphens.");
         }
 
-        if (Encoding.UTF8.GetByteCount(bodyRaw) > MaxPayloadBytes)
-        {
-            return new QueueActionInvalid("Message body must be 256 KiB or smaller.");
-        }
-
         JsonElement body;
-        try
+        switch (ParseBody(bodyRaw))
         {
-            using var doc = JsonDocument.Parse(bodyRaw, ParseOptions);
-            body = doc.RootElement.Clone();
-        }
-        catch (JsonException)
-        {
-            return new QueueActionInvalid("Message body must be valid JSON.");
+            case JsonElement parsed:
+                body = parsed;
+                break;
+            case QueueActionInvalid invalid:
+                return invalid;
+            default:
+                return new QueueActionInvalid("Message body must be valid JSON.");
         }
 
         TimeSpan? delay = null;
@@ -112,12 +124,29 @@ public sealed partial class QueuesViewModel
             }
         }
 
-        var options = delay is not null || group.Trim().Length > 0 || deduplicationId.Trim().Length > 0
-            ? new QueueSendOptions(
-                Delay: delay,
-                DeduplicationId: deduplicationId.Trim() is { Length: > 0 } d ? d : null,
-                Group: group.Trim() is { Length: > 0 } g ? g : null)
-            : null;
+        if (!TryNumber(priorityRaw, 0, 9, out var priority))
+        {
+            return new QueueActionInvalid("Priority must be between 0 and 9.");
+        }
+
+        if (priority is > 0 && group.Trim().Length > 0)
+        {
+            return new QueueActionInvalid("Messages in a group are delivered in order, so they cannot have a priority.");
+        }
+
+        if (!TryNumber(expiryRaw, 1, MaxExpirySeconds, out var expiry))
+        {
+            return new QueueActionInvalid("Expiry must be between 1 and 1,209,600 seconds (14 days).");
+        }
+
+        var options = new QueueSendOptions(
+            Delay: delay,
+            DeduplicationId: deduplicationId.Trim() is { Length: > 0 } d ? d : null,
+            Group: group.Trim() is { Length: > 0 } g ? g : null)
+        {
+            Priority = priority is > 0 ? priority : null,
+            ExpiresIn = expiry is { } expirySeconds ? TimeSpan.FromSeconds(expirySeconds) : null,
+        };
 
         return await sdk.Database(projectId, database).Queue(queue).SendAsync(body, options, cancellationToken) switch
         {
