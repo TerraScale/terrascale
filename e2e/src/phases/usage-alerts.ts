@@ -68,7 +68,6 @@ export async function usageAlertsPhase(_ctx: Context, step: Step): Promise<void>
       TS_AUTH_RATE_LIMIT_PER_MINUTE: "6000",
       TS_PLATFORM_SPLIT: "true",
       TS_TENANCY_AUTHORITY_NODE: "gru-1",
-      TS_CONTAINERS_AUTHORITY_NODE: "gru-1",
       TS_METRICS_FLUSH_INTERVAL_SECONDS: "1",
       TS_USAGE_ALERT_INTERVAL_SECONDS: "1",
       TS_WEBHOOKS_ALLOW_LOOPBACK: "true",

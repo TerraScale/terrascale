@@ -75,7 +75,7 @@ export async function appsPhase(ctx: Context, step: Step, starter = prepareStart
     ];
     const defaultShell = await shell();
     equal(offersApps(defaultShell), [true, true, true], "palette and shortcuts offer Apps by default with no admin step");
-    ok(!defaultShell.includes('id="ts-cmdk-item-tab-admin"') && !defaultShell.includes('id="ts-cmdk-item-tab-containers"'), "palette never offers admin or containers to an ordinary owner");
+    ok(!defaultShell.includes('id="ts-cmdk-item-tab-admin"'), "palette never offers admin to an ordinary owner");
 
     const deployed = await deployWasmRelease(http, token, projectId, name, moduleBytes, appManifest(name));
     try {

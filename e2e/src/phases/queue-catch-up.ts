@@ -8,7 +8,7 @@ import { ClusterNode, type NodeSpec } from "../cluster.ts";
 import type { Context } from "../context.ts";
 import { expectJson, expectStatus, HttpClient } from "../http.ts";
 import type { Step } from "../runner.ts";
-import { containerAllowlistFile, containerLedgerFile, PLATFORM_OWNER_EMAIL, reservePorts, resolveDotnetRoot, resolveServerBinary, serverLimits, startLimitMs } from "../server.ts";
+import { PLATFORM_OWNER_EMAIL, reservePorts, resolveDotnetRoot, resolveServerBinary, serverLimits, startLimitMs } from "../server.ts";
 import { createTenant } from "../tenant.ts";
 import { findDatabaseFile, sqliteQuery, startNatsCluster, waitFor } from "./queue-replication.ts";
 
@@ -61,7 +61,6 @@ async function runQueueCatchUp(root: string, ports: readonly number[], nodes: Cl
     TS_NATS_URL: JSON.stringify({ gru: `nats://127.0.0.1:${port(0)}`, fra: `nats://127.0.0.1:${port(3)}`, sjc: `nats://127.0.0.1:${port(6)}` }),
     TS_PLATFORM_SPLIT: "true",
     TS_TENANCY_AUTHORITY_NODE: "gru-1",
-    TS_CONTAINERS_AUTHORITY_NODE: "gru-1",
     TS_STRIPE_WEBHOOK_SECRET: serverLimits.stripeWebhookSecret,
     TS_STRIPE_PRICE_PRO: serverLimits.stripeProPriceId,
     TS_OPLOG_RETENTION_SECONDS: "2",
@@ -81,7 +80,7 @@ async function runQueueCatchUp(root: string, ports: readonly number[], nodes: Cl
       port: port(9 + index * 2),
       internalPort: port(10 + index * 2),
       dataDir,
-      env: { ...shared, TS_INTERNAL_PORT: String(port(10 + index * 2)), TS_CONTAINERS_ALLOWLIST: containerAllowlistFile(dataDir), TS_CONTAINERS_LEDGER: containerLedgerFile(dataDir), ...extra },
+      env: { ...shared, TS_INTERNAL_PORT: String(port(10 + index * 2)), ...extra },
     };
   };
   const make = (index: number, extra?: Readonly<Record<string, string>>): ClusterNode => {

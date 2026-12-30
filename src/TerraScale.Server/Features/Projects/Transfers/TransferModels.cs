@@ -122,9 +122,7 @@ public sealed record TransferContents(
     int WebhookHosts,
     int OAuthClients,
     int SignInClients,
-    long StorageBytes,
-    bool UsesContainers,
-    bool UsesRegistry);
+    long StorageBytes);
 
 public sealed record TransferView(
     string Id,

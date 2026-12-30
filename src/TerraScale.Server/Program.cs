@@ -3,8 +3,6 @@ using TerraScale.Server.Features.UserPools;
 using NATS.Client.Core;
 using TerraScale.Server.Features.Analytics;
 using TerraScale.Server.Features.Mcp;
-using TerraScale.Server.Features.ContainerDeployments;
-using TerraScale.Server.Features.Containers;
 using TerraScale.Server.Features.Hosting;
 using TerraScale.Server.Features.Local;
 using TerraScale.Endpoints;
@@ -103,7 +101,6 @@ builder.Services
     .AddTerraScaleAuth(config)
     .AddTerraScaleBilling()
     .AddHostedApps(config)
-    .AddContainerDeployments()
     .AddTerraScaleObjectStorage()
     .AddTerraScalePlatformEvents()
     .AddTerraScaleBackups()
@@ -114,7 +111,6 @@ builder.Services
     .AddEndpointNames()
     .AddTerraScaleRealtime()
     .AddTerraScaleLive()
-    .AddTerraScaleContainerUsage()
     .AddTerraScaleMail()
     .AddTerraScaleServerDashboard(config, security)
     .AddTerraScaleFunctions(FunctionsSettings.FromEnvironment(config.DataDirectory, [config.Port, config.InternalPort ?? 0], [config.UnixSocket, config.UnixH2Socket], config.IsProduction))

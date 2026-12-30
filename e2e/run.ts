@@ -11,7 +11,6 @@ import { bookmarkRacePhase } from "./src/phases/bookmark-race.ts";
 import { cleanStopPhase } from "./src/phases/clean-stop.ts";
 import { cachePurgesPhase } from "./src/phases/cache-purges.ts";
 import { consoleDataDialogsPhase } from "./src/phases/console-data-dialogs.ts";
-import { containersPhase } from "./src/phases/containers.ts";
 import { databaseLifecyclePhase } from "./src/phases/database-lifecycle.ts";
 import { enginePhase } from "./src/phases/engine.ts";
 import { filesBillingPhase } from "./src/phases/files-billing.ts";
@@ -94,7 +93,6 @@ const phases = {
   wasm_instances: wasmInstancesPhase,
   wasm_apps_realtime: wasmAppsRealtimePhase,
   wasm_verticals: wasmVerticalsPhase,
-  containers: containersPhase,
   functions_runtime: functionsRuntimePhase,
   functions_runtime_calls: functionsRuntimeCallsPhase,
   functions_api: functionsApiPhase,

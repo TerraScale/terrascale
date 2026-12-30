@@ -18,10 +18,6 @@ public sealed record DashboardOptions(
 
     public bool HostingEnabled { get; init; } = true;
 
-    public bool ContainersEnabled { get; init; } = true;
-
-    public bool ContainerUsageEnabled { get; init; } = true;
-
     public bool ChannelsEnabled { get; init; }
 
     private const int ConsoleSecretBytes = 32;

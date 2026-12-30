@@ -52,15 +52,6 @@ public sealed record PutAppSecretRequest(string Kind, string? Value = null, stri
         (nameof(Password), SdkRedaction.Secret(Password)));
 }
 
-public sealed record DeployContainerRequest(string Image, long ExpectedVersion);
-
-public sealed record RollbackContainerRequest(long ExpectedVersion, long? ToVersion = null);
-
-public readonly union AppManagementOutcome(JsonElement, ApiFailure) : ISdkOutcome<AppManagementOutcome>
-{
-    static AppManagementOutcome ISdkOutcome<AppManagementOutcome>.FromFailure(ApiFailure failure) => failure;
-}
-
 public readonly union AppDomainListOutcome(AppDomainList, ApiFailure) : ISdkOutcome<AppDomainListOutcome>
 {
     static AppDomainListOutcome ISdkOutcome<AppDomainListOutcome>.FromFailure(ApiFailure failure) => failure;

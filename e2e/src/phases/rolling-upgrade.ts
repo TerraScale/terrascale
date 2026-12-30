@@ -60,7 +60,6 @@ async function run(root: string, nodes: ClusterNode[], runStep: Step, previous: 
     TS_SMTP_CAPTURE_DIR: mailDir,
     TS_PLATFORM_SPLIT: "true",
     TS_TENANCY_AUTHORITY_NODE: "gru-1",
-    TS_CONTAINERS_AUTHORITY_NODE: "gru-1",
     TS_AUTH_RATE_LIMIT_PER_MINUTE: "6000",
   };
   const boot = async (site: Site, binary: string): Promise<void> => {

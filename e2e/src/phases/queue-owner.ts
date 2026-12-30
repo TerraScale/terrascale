@@ -11,7 +11,7 @@ import { signInByMail } from "../functions.ts";
 import { expectJson, HttpClient } from "../http.ts";
 import { runQueueOwnerFailoverCases, runQueueOwnerWipeAndRegion, type FailoverClusterEnv } from "../queue-owner-failover.ts";
 import type { Step } from "../runner.ts";
-import { containerAllowlistFile, containerLedgerFile, PLATFORM_OWNER_EMAIL, reservePorts, resolveDotnetRoot, resolveServerBinary, serverLimits, startLimitMs } from "../server.ts";
+import { PLATFORM_OWNER_EMAIL, reservePorts, resolveDotnetRoot, resolveServerBinary, serverLimits, startLimitMs } from "../server.ts";
 import { createTenant } from "../tenant.ts";
 
 export const delay = (ms: number): Promise<void> => new Promise((resolve) => setTimeout(resolve, ms));
@@ -413,7 +413,6 @@ async function withQueueOwnerCluster(label: string, run: (env: QueueOwnerCluster
       TS_NATS_REPLICAS: "3",
       TS_PLATFORM_SPLIT: "true",
       TS_TENANCY_AUTHORITY_NODE: "gru-1",
-      TS_CONTAINERS_AUTHORITY_NODE: "gru-1",
     };
     const natsMap = JSON.stringify({
       gru: `nats://127.0.0.1:${brokerSpecs[0]!.proxy}`,
@@ -429,8 +428,6 @@ async function withQueueOwnerCluster(label: string, run: (env: QueueOwnerCluster
           ...sharedEnv,
           TS_INTERNAL_PORT: String(spec.internalPort),
           TS_NATS_URL: natsMap,
-          TS_CONTAINERS_ALLOWLIST: containerAllowlistFile(dataDir),
-          TS_CONTAINERS_LEDGER: containerLedgerFile(dataDir),
         },
       });
       nodes.push(node);

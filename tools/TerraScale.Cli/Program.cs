@@ -43,15 +43,13 @@ internal static class Program
         ts branch COMMAND             Create a schema-only branch database and compare schemas
         ts functions COMMAND          Init, run, deploy, tail logs and manage secrets for JS functions
         ts domain COMMAND             Register, verify and manage app domains and paths
-        ts container COMMAND          Inspect usage and request a container release
-        ts registry COMMAND           Push an OCI image to the project registry and list tags
         ts transfer COMMAND           Offer a project to another account, or accept one
         ts sdk update [folder]        Update TerraScale/ to the app SDK bundled with this ts
         ts info [folder]              Show the ts version, app SDK, preview and remote settings
         ts --version                  Print the ts version
 
         Use --port PORT or --no-watch with dev. Set TS_API_URL, TS_PROJECT_ID and
-        TS_API_KEY (or TS_OWNER_TOKEN for domain, container and registry commands).
+        TS_API_KEY (or TS_OWNER_TOKEN for domain commands).
         Use --name APP to override terrascale.json. Use --version SHA with rollback
         or --expected-version SHA with deploy or rollback. Add --read-only to limit
         database access to reads. Specify --database for each release. Remote commands
@@ -103,8 +101,7 @@ internal static class Program
 
     private static async Task<int> WriteHelpTopicAsync(string topic) => topic switch
     {
-        "domain" or "container" => ManagementCommand.Help(topic),
-        "registry" => RegistryCommand.Help(),
+        "domain" => ManagementCommand.Help(topic),
         "transfer" => TransferCommand.Help(),
         "migrate" => MigrateCommand.WriteHelp(),
         "schema" => await SchemaCommand.RunAsync(["schema", "help"], CancellationToken.None),
@@ -142,17 +139,13 @@ internal static class Program
         {
             return await AppCommand.RunAsync(args, ct);
         }
-        if (command is "domain" or "container")
+        if (command == "domain")
         {
             return await ManagementCommand.RunAsync(args, ct);
         }
         if (command == "transfer")
         {
             return await TransferCommand.RunAsync(args, ct);
-        }
-        if (command == "registry")
-        {
-            return await RegistryCommand.RunAsync(args, ct);
         }
         if (command == "migrate")
         {

@@ -52,7 +52,6 @@ public static class DashboardRegistration
             services.AddFrame<Pages.Channels.Endpoints.ChannelsStreamEndpoint>(DashboardTabs.ChannelsKey);
             services.AddFrame<Pages.Admin.Endpoints.AdminTabEndpoint>(DashboardTabs.AdminKey);
             services.AddFrame<Pages.Apps.Endpoints.AppsTabEndpoint>("apps");
-            services.AddFrame<Pages.Containers.Endpoints.ContainersTabEndpoint>("containers");
             services.AddFrame<Pages.Webhooks.Endpoints.WebhooksStreamEndpoint>("webhooks");
             services.AddFrame<Pages.Auth.Endpoints.AuthStreamEndpoint>(DashboardTabs.Auth);
             services.AddFrame<Pages.Keys.Endpoints.KeysStreamEndpoint>("keys");

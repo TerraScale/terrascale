@@ -68,20 +68,6 @@
             </div>
         </MetricSummaryBar>
 
-        @if (Model.RegistryBlocked)
-        {
-            <div class="ts-callout ts-callout-warn" role="status" id="admin-registry-blocked">
-                <div class="ts-row">
-                    <span class="ts-callout-icon" aria-hidden="true">@UiIcons.Svg("AlertTriangle", 18)</span>
-                    <div class="stack-xs">
-                        <strong class="ts-callout-title">Registry is on, but Containers is off</strong>
-                        <span class="ts-callout-message">Registry needs Containers, so owners without a Containers override can’t push images. Turn on Containers or add owner overrides for it.</span>
-                    </div>
-                </div>
-                <a href="@AdminTabModel.Page(PlatformGates.Containers, Model.LookupOwner)" data-on:click="@AdminTabModel.Navigate(PlatformGates.Containers, Model.LookupOwner)" class="ts-btn ts-btn-secondary ts-btn-sm btn btn-secondary btn-sm">Open Containers</a>
-            </div>
-        }
-
         <section class="ts-flat-section ts-flat-section-plain" aria-labelledby="admin-gates-heading">
             <header class="ts-flat-head">
                 <h2 class="ts-flat-title" id="admin-gates-heading">Platform gates</h2>

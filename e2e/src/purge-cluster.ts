@@ -94,7 +94,6 @@ export class PurgeCluster {
       TS_SMTP_CAPTURE_DIR: this.#mailDir,
       TS_PLATFORM_SPLIT: "true",
       TS_TENANCY_AUTHORITY_NODE: names[0] ?? "",
-      TS_CONTAINERS_AUTHORITY_NODE: names[0] ?? "",
       TS_AUTH_RATE_LIMIT_PER_MINUTE: "6000",
       TS_STRIPE_WEBHOOK_SECRET: serverLimits.stripeWebhookSecret,
       TS_STRIPE_PRICE_PRO: serverLimits.stripeProPriceId,

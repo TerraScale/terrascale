@@ -1,7 +1,6 @@
 using TerraScale.Hosting;
 using TerraScale.Server.Features.Auth;
 using TerraScale.Server.Features.Billing;
-using TerraScale.Server.Features.ContainerDeployments;
 using TerraScale.Server.Features.Hosting;
 using TerraScale.Server.Infrastructure;
 using TerraScale.Ui.Runtime;
@@ -20,10 +19,8 @@ public sealed class TransferFit
     private readonly TimeProvider time;
     private readonly AppService? apps;
     private readonly AppMerchantDirectory? merchants;
-    private readonly ContainerAllowlist? containers;
     private readonly AppDomainStore? domains;
     private readonly AppAuthClients? signIn;
-    private readonly ContainerRegistry? registry;
     private readonly long? testStorageLimit;
 
     internal TransferFit(
@@ -33,29 +30,24 @@ public sealed class TransferFit
         TimeProvider time,
         AppService? apps,
         AppMerchantDirectory? merchants,
-        ContainerAllowlist? containers,
         AppDomainStore? domains = null,
         AppAuthClients? signIn = null,
-        ContainerRegistry? registry = null,
         long? testStorageLimit = null)
     {
         this.testStorageLimit = testStorageLimit;
         this.domains = domains;
         this.signIn = signIn;
-        this.registry = registry;
         this.billing = billing;
         this.systemStore = systemStore;
         this.products = products;
         this.time = time;
         this.apps = apps;
         this.merchants = merchants;
-        this.containers = containers;
     }
 
     public const string PastDueCode = "transfer_past_due";
     public const string PlatformCode = "transfer_platform_project";
     public const string PaymentsBoundCode = "transfer_payments_bound";
-    public const string ContainersBoundCode = "transfer_containers_bound";
     public const string LimitCode = "transfer_plan_limit";
     public const string ProductCode = "transfer_product_unavailable";
     public const string UsageCode = "transfer_usage_limit";
@@ -390,20 +382,6 @@ public sealed class TransferFit
     private async ValueTask<TransferBlockersOutcome> BoundBlockersAsync(string projectId, CancellationToken cancellationToken)
     {
         var blockers = new List<TransferBlocker>();
-        if (containers is not null)
-        {
-            switch (containers.Current())
-            {
-                case AllowedContainers allowed when allowed.For(projectId).Count > 0:
-                    blockers.Add(new TransferBlocker(ContainersBoundCode, "This project runs container services set up by TerraScale. Contact support to move it."));
-                    break;
-                case AllowedContainers:
-                    break;
-                case ContainerError error:
-                    return new SystemStorageError(error.Message);
-            }
-        }
-
         switch (await HostedAppNamesAsync(projectId, cancellationToken))
         {
             case IReadOnlyList<string> names when merchants is not null:
@@ -450,58 +428,7 @@ public sealed class TransferFit
                 return s;
         }
 
-        switch (ContainerUse(projectId))
-        {
-            case ProjectContainerUse use:
-                var gates = new (bool Used, string Feature, string Message)[]
-                {
-                    (use.Containers, PlatformFeatures.Containers, "This project runs container services and Containers is not turned on for your account. Ask support to turn it on."),
-                    (use.Registry, PlatformFeatures.Registry, "This project keeps container images in the TerraScale registry and Registry is not turned on for your account. Ask support to turn it on."),
-                };
-                foreach (var gate in gates.Where(static gate => gate.Used))
-                {
-                    switch (await GateBlockerAsync(receiverId, gate.Feature, gate.Message, cancellationToken))
-                    {
-                        case TransferBlocker blocker:
-                            blockers.Add(blocker);
-                            break;
-                        case GateOpen:
-                            break;
-                        case SystemStorageError s:
-                            return s;
-                    }
-                }
-
-                break;
-            case SystemStorageError s:
-                return s;
-        }
-
         return blockers;
-    }
-
-    private async ValueTask<GateBlockerOutcome> GateBlockerAsync(string receiverId, string feature, string message, CancellationToken cancellationToken) =>
-        await products.CheckAsync(receiverId, feature, cancellationToken) switch
-        {
-            PlatformFeatureEnabled => new GateOpen(),
-            PlatformFeatureDisabled => new TransferBlocker(ProductCode, message),
-            SystemStorageError s => s,
-        };
-
-    internal ContainerUseOutcome ContainerUse(string projectId)
-    {
-        if (containers is null)
-        {
-            return new ProjectContainerUse(false, false);
-        }
-
-        return containers.Current() switch
-        {
-            AllowedContainers allowed => new ProjectContainerUse(
-                allowed.For(projectId).Count > 0,
-                registry is not null && allowed.For(projectId).Any(registry.Hosts)),
-            ContainerError error => new SystemStorageError(error.Message),
-        };
     }
 
     internal async ValueTask<int?> SignInClientCountAsync(string projectId, IReadOnlyList<string> appNames, CancellationToken cancellationToken)
@@ -604,7 +531,6 @@ public sealed class TransferFit
 
 public readonly union HostedAppNamesOutcome(IReadOnlyList<string>, SystemStorageError);
 
-public readonly record struct ProjectContainerUse(bool Containers, bool Registry);
 
 public readonly record struct InvoiceMark(long MonthlyRequests, long StorageBytes);
 
@@ -614,7 +540,6 @@ public readonly union InvoiceMarkOutcome(InvoiceMark, NoInvoiceMark, SystemStora
 
 public sealed record InheritedItemSource(string Id, string Name, string Detail, DateTimeOffset CreatedAt);
 
-public readonly union ContainerUseOutcome(ProjectContainerUse, SystemStorageError);
 
 public readonly record struct GateOpen;
 

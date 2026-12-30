@@ -108,8 +108,6 @@ type TransferContents struct {
 	OAuthClients             int   `json:"oAuthClients"`
 	SignInClients            int   `json:"signInClients"`
 	StorageBytes             int64 `json:"storageBytes"`
-	UsesContainers           bool  `json:"usesContainers"`
-	UsesRegistry             bool  `json:"usesRegistry"`
 }
 
 type TransferDetails struct {

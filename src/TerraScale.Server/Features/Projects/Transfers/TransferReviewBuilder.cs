@@ -101,15 +101,9 @@ public sealed class TransferReviewBuilder(
         var tenants = await systemStore.CountTenantsAsync(project.Id, cancellationToken);
         var domainCount = await fit.CustomDomainCountAsync(project.Id, cancellationToken);
         var signInClients = apps is IReadOnlyList<string> appNames ? await fit.SignInClientCountAsync(project.Id, appNames, cancellationToken) : 0;
-        var containerUse = fit.ContainerUse(project.Id);
         if (tenants is null || domainCount is null || signInClients is null)
         {
             return new SystemStorageError("Could not count the project's tenants, domains and sign-in clients.");
-        }
-
-        if (containerUse is SystemStorageError containerFailure)
-        {
-            return containerFailure;
         }
 
         if (hooks is WebhookStorageFailure hookFailure)
@@ -155,8 +149,6 @@ public sealed class TransferReviewBuilder(
             WebhookHosts(hookRecords),
             clients is ItemPage<OAuthClientInfo> page ? page.Items.Count : 0,
             signInClients.Value,
-            projectUsage.StorageBytes,
-            containerUse is ProjectContainerUse { Containers: true },
-            containerUse is ProjectContainerUse { Registry: true });
+            projectUsage.StorageBytes);
     }
 }

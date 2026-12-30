@@ -3,7 +3,7 @@ import { equal, obj, ok } from "../assert.ts";
 import type { Context } from "../context.ts";
 import type { HttpClient, HttpResponse } from "../http.ts";
 import type { Step } from "../runner.ts";
-import { containerAllowlistFile, containerLedgerFile, startLimitMs } from "../server.ts";
+import { startLimitMs } from "../server.ts";
 import { startStrongCluster, type StrongCluster, waitFor } from "../strong-cluster.ts";
 
 type Values = Record<string, unknown>;
@@ -137,8 +137,6 @@ async function compareWithModel(mode: "strong" | "regional", regions: readonly s
         if (wipe) {
           fs.rmSync(victim.spec.dataDir, { recursive: true, force: true });
           fs.mkdirSync(victim.spec.dataDir, { recursive: true });
-          containerAllowlistFile(victim.spec.dataDir);
-          containerLedgerFile(victim.spec.dataDir);
         }
         for (let n = 0; n < 5; n++) await step();
         victim.start();
@@ -218,8 +216,6 @@ async function rebuildWhileAnotherIsAway(mode: "strong" | "regional"): Promise<s
     await rebuilt.kill();
     fs.rmSync(rebuilt.spec.dataDir, { recursive: true, force: true });
     fs.mkdirSync(rebuilt.spec.dataDir, { recursive: true });
-    containerAllowlistFile(rebuilt.spec.dataDir);
-    containerLedgerFile(rebuilt.spec.dataDir);
     await restart(rebuilt);
     await own(rebuilt);
     await own(second);

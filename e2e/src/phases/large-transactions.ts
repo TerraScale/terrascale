@@ -103,7 +103,6 @@ async function runLargeTransactions(root: string, nodes: ClusterNode[], step: St
     TS_SMTP_CAPTURE_DIR: mailDir,
     TS_PLATFORM_SPLIT: "true",
     TS_TENANCY_AUTHORITY_NODE: "gru-1",
-    TS_CONTAINERS_AUTHORITY_NODE: "gru-1",
     DOTNET_PROCESSOR_COUNT: "1",
   };
   const makeNode = (extra: Record<string, string>): ClusterNode => {

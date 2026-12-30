@@ -225,7 +225,6 @@ export async function platformDogfoodPhase(ctx: Context, step: Step): Promise<vo
     expectStatus(home, 200, "owner console");
     ok(home.text.includes(`data-project="${projectId}"`) && !home.text.includes('data-tab="setup"'), "select the internal project on first load");
     const navItem = (key: string) => new RegExp(`data-tab="${key}"[^]*?</a>`).exec(home.text)?.[0] ?? "";
-    ok(navItem("containers").includes('class="ts-badge-new ts-badge-alpha"') && navItem("containers").includes(">Alpha<"), "mark Containers as Alpha in the console navigation");
     ok(navItem("apps").includes('class="ts-badge-new ts-badge-alpha"') && navItem("apps").includes(">Alpha<"), "mark Apps as Alpha in the console navigation");
     const tab = async (name: string, query = "") => {
       const response = await http.get(`/app/_/tabs/${name}?projectId=${projectId}${query}`, { headers });
@@ -247,10 +246,9 @@ export async function platformDogfoodPhase(ctx: Context, step: Step): Promise<vo
     const admin = await http.get("/app/admin", { headers: { cookie: headers.cookie } });
     expectStatus(admin, 200, "owner opens /app/admin");
     ok(admin.text.includes('data-tab="admin"') && admin.text.includes('id="admin-gate-list"'), "the platform owner sees the admin page");
-    for (const key of ["apps", "containers", "registry", "signups", "checkout", "create-projects", "create-databases", "create-webhooks"]) {
+    for (const key of ["apps", "signups", "checkout", "create-projects", "create-databases", "create-webhooks"]) {
       ok(admin.text.includes(`data-gate="${key}"`), `built-in gate ${key}`);
     }
-    expectStatus(await http.get("/v2/", { token }), 200, "platform owner always has registry access");
     const customer = await ctx.ensureSession();
     const { a } = await ctx.ensureProjects();
     const action = "/app/_/admin/gates/change?gate=apps";
@@ -383,10 +381,8 @@ export async function platformDogfoodPhase(ctx: Context, step: Step): Promise<vo
     const admin = await http.get("/app/admin", { headers: { cookie: outsiderCookie }, redirect: "manual" });
     ok(admin.status !== 200 && !admin.text.includes('data-tab="admin"'), `outsiders cannot open /app/admin: got ${admin.status}`);
     ok(home.text.includes("/app/apps"), "outsider navigation offers Apps");
-    for (const name of ["containers", "admin"]) {
-      ok(!home.text.includes(`/app/${name}`), `outsider navigation hides ${name}`);
-      expectStatus(await http.get(`/app/_/tabs/${name}`, { headers }), 404, `outsider cannot fetch the ${name} tab`);
-    }
+    ok(!home.text.includes("/app/admin"), "outsider navigation hides admin");
+    expectStatus(await http.get("/app/_/tabs/admin", { headers }), 404, "outsider cannot fetch the admin tab");
     expectStatus(await http.form("/app/_/admin/gates/change", { operation: "default", key: "apps", enabled: "true" }, { headers: { ...headers, origin: http.baseUrl } }), 404, "outsider cannot change platform gates");
     expectStatus(await http.get("/app/_/tabs/databases", { headers: { ...headers, cookie: outsiderCookie + "; ts_project=" + projectId } }), 404, "outsider remembered platform project");
     for (const path of ["tabs/auth", "tabs/databases", "tabs/explorer", "stream/databases", "explorer/export"]) {

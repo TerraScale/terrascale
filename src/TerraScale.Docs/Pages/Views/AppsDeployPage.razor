@@ -1,5 +1,5 @@
 <h1>Deploy &amp; operate apps</h1>
-<p>Upload content-addressed releases, serve static assets, map custom and wildcard domains, isolate tenants, roll back safely, inspect execution logs and automate CI deploys. This guide also covers container releases, app sign-in over OpenID Connect and one-time payments.</p>
+<p>Upload content-addressed releases, serve static assets, map custom and wildcard domains, isolate tenants, roll back safely, inspect execution logs and automate CI deploys. This guide also covers app sign-in over OpenID Connect and one-time payments.</p>
 <nav class="docs-task-links" aria-label="Guide tasks">
     <a href="#deploy">Deploy</a>
     <a href="#assets">Assets</a>
@@ -9,7 +9,6 @@
     <a href="#rollback">Rollback</a>
     <a href="#logs">Logs</a>
     <a href="#ci">CI</a>
-    <a href="#container-releases">Containers</a>
     <a href="#app-sign-in">App sign-in</a>
     <a href="#payments">Payments</a>
 </nav>
@@ -88,14 +87,6 @@
 <DocsHeadingAnchor Level="2" Id="ci" Text="Continuous deployment (CI)" />
 <p>Mint a dedicated API key scoped to <code>apps:deploy</code> only, store it in your CI secret store as <code>TS_APPS_DEPLOY_KEY</code>, and pass <code>--expected-version</code> or rely on content-addressed blob deduplication on every push. Run <code>ts app ci github</code> to generate a workflow with a separate <code>apps:preview</code> key for pull-request previews.</p>
 <CodeSnippet Title="GitHub Actions deploy step" Language="YAML" Code="@AppsDeploySnippets.CiWorkflow" Id="apps-ci-workflow" />
-
-<DocsHeadingAnchor Level="2" Id="container-releases" Text="Container releases and usage" />
-<p>Containers and the private registry have separate access controls. In the dashboard, select your project and open <strong>Build → Containers</strong>. Project owners can review each approved service's region, repository and release history. Compare the requested image with the active image before switching traffic. A rollback creates a new request. The usage totals cover the selected project across its services.</p>
-<p>When the operator enables the private registry for a service, the project owner can push a single-platform OCI layout. The CLI checks each layer by digest and skips any already in the repository. Reusing a tag points it at the new image, while the previous image remains available by digest.</p>
-<CodeSnippet Title="Upload a worker image and inspect its tags" Language="Shell" Code="@AppsDeploySnippets.RegistryCli" Id="apps-registry-cli" />
-<p>On servers with container management enabled, request a new image for an approved service by setting <code>WORKER_IMAGE</code> to the approved repository followed by <code>@@sha256:</code> and the 64-character digest. Read <code>VERSION</code> from the service list before each change.</p>
-<CodeSnippet Title="Request an image and check rollout progress" Language="Shell" Code="@AppsDeploySnippets.ContainerCli" Id="apps-container-cli" />
-<p>A pending request needs the operator's reconciler. Use <code>ts container rollback worker --expected-version NUMBER --to PREVIOUS</code> to request an older image. An app rollback leaves containers and persistent volumes alone.</p>
 
 <DocsHeadingAnchor Level="2" Id="app-sign-in" Text="App sign-in with OpenID Connect" />
 <p>Every hosted app includes an isolated user directory separate from TerraScale dashboard accounts. The host handles <code>/_auth/register</code>, <code>/_auth/login</code> and <code>/_auth/logout</code>, never passes the session cookie to guest code, and supplies the signed-in caller in request metadata (and via <code>ts_auth.session</code>). Register a client to let your own servers sign people in with these accounts over <DocsLink Href="/docs/auth-and-billing#app-sign-in">OpenID Connect</DocsLink>.</p>

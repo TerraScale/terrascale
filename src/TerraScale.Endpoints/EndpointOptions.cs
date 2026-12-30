@@ -95,7 +95,6 @@ public sealed class EndpointOptions
         Tag("Backups", "Create, list, download, restore and delete database backups."),
         Tag("Apps", "Deploy, invoke, inspect logs and roll back WebAssembly hosted apps."),
         Tag("App domains", "Bind custom hosts and path prefixes to hosted apps and verify DNS ownership."),
-        Tag("Containers", "Inspect approved container services, request releases or rollbacks and read usage."),
         Tag("Webhooks", "Subscribe to project events, then inspect, test and redeliver webhook deliveries."),
         Tag("Analytics", "Read project request analytics and metrics summaries."),
         Tag("Audit", "Inspect security-relevant project audit events."),
