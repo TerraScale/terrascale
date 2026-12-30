@@ -27,8 +27,13 @@ void validateQueueName(String name) {
   }
 }
 
-String encodeQueueReceiveBody(int? limit, int? waitMs, int? visibilitySeconds) {
-  if (limit == null && waitMs == null && visibilitySeconds == null) {
+String encodeQueueReceiveBody(
+  int? limit,
+  int? waitMs,
+  int? visibilitySeconds, [
+  List<QueueLeaseRef> acks = const <QueueLeaseRef>[],
+]) {
+  if (limit == null && waitMs == null && visibilitySeconds == null && acks.isEmpty) {
     return '{}';
   }
   final buffer = StringBuffer('{');
@@ -55,9 +60,35 @@ String encodeQueueReceiveBody(int? limit, int? waitMs, int? visibilitySeconds) {
     buffer
       ..write('"visibilitySeconds":')
       ..write(visibilitySeconds);
+    first = false;
+  }
+  if (acks.isNotEmpty) {
+    if (!first) {
+      buffer.write(',');
+    }
+    buffer.write('"ack":');
+    writeQueueLeases(buffer, acks);
   }
   buffer.write('}');
   return buffer.toString();
+}
+
+void writeQueueLeases(StringBuffer buffer, List<QueueLeaseRef> messages) {
+  buffer.write('[');
+  for (var i = 0; i < messages.length; i++) {
+    if (i > 0) {
+      buffer.write(',');
+    }
+    final message = messages[i];
+    requireQueueLease(message.id, message.lease);
+    buffer
+      ..write('{"id":')
+      ..write(jsonEncode(message.id))
+      ..write(',"lease":')
+      ..write(jsonEncode(message.lease))
+      ..write('}');
+  }
+  buffer.write(']');
 }
 
 void writeQueueSendPayload(
@@ -67,6 +98,9 @@ void writeQueueSendPayload(
   Object? deliverAt,
   String? deduplicationId,
   String? group,
+  bool replaceDuplicate = false,
+  int? priority,
+  int? expiresInMs,
 }) {
   final String encoded;
   try {
@@ -108,6 +142,14 @@ void writeQueueSendPayload(
   if (group != null && group.isEmpty) {
     throw queueInvalid('group must not be empty.');
   }
+  requireQueueIntInRange('priority', priority, 0, maxQueuePriority);
+  requireQueueIntInRange('expiresInMs', expiresInMs, 1000, maxQueueExpiryMs);
+  if (group != null && priority != null && priority > 0) {
+    throw queueInvalid('A message in a group is delivered in order, so it cannot have a priority.');
+  }
+  if (replaceDuplicate && deduplicationId == null) {
+    throw queueInvalid('replaceDuplicate needs a deduplicationId.');
+  }
   buffer
     ..write('{"body":')
     ..write(encoded);
@@ -130,6 +172,19 @@ void writeQueueSendPayload(
     buffer
       ..write(',"group":')
       ..write(jsonEncode(group));
+  }
+  if (replaceDuplicate) {
+    buffer.write(',"onDuplicate":"replace"');
+  }
+  if (priority != null) {
+    buffer
+      ..write(',"priority":')
+      ..write(priority);
+  }
+  if (expiresInMs != null) {
+    buffer
+      ..write(',"expiresInMs":')
+      ..write(expiresInMs);
   }
   buffer.write('}');
 }

@@ -12,9 +12,9 @@ import (
 const (
 	DefaultConsumeBatch     = 10
 	DefaultConsumeWait      = 20 * time.Second
-	maxConsumeAckInFlight   = 4
-	maxConsumeReceivers     = 4
-	maxConsumeAhead         = 500
+	maxConsumeAckInFlight   = 10
+	maxConsumeReceivers     = 12
+	maxConsumeAhead         = 4000
 	consumeAheadTime        = 500 * time.Millisecond
 	consumeAckBatch         = 100
 	maxConsumeRenewInFlight = 8

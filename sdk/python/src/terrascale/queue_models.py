@@ -11,7 +11,10 @@ from .errors import TerraScaleError
 
 CODE_LEASE_LOST = "lease_lost"
 MAX_QUEUE_BATCH = 250
-MAX_QUEUE_RECEIVE = 100
+MAX_QUEUE_RECEIVE = 250
+MAX_TOPIC_BATCH = 100
+MAX_QUEUE_PRIORITY = 9
+MAX_QUEUE_EXPIRY_MS = 14 * 86_400_000
 MAX_QUEUE_ACK_BATCH = 250
 MAX_QUEUE_BODY_BYTES = 256 * 1024
 MAX_QUEUE_WAIT_MS = 30_000
@@ -86,6 +89,9 @@ def validate_send_options(
     deliver_at: str | datetime | None = None,
     deduplication_id: str | None = None,
     group: str | None = None,
+    on_duplicate: str | None = None,
+    priority: int | None = None,
+    expires_in_ms: int | None = None,
 ) -> dict[str, Any]:
     extras: dict[str, Any] = {}
     if delay_ms is not None:
@@ -104,6 +110,20 @@ def validate_send_options(
         if not isinstance(group, str) or group == "":
             raise _invalid("group must not be empty.")
         extras["group"] = group
+    if on_duplicate is not None:
+        if on_duplicate not in ("ignore", "replace"):
+            raise _invalid("on_duplicate must be 'ignore' or 'replace'.")
+        if on_duplicate == "replace" and deduplication_id is None:
+            raise _invalid("on_duplicate 'replace' needs a deduplication_id.")
+        extras["onDuplicate"] = on_duplicate
+    if priority is not None:
+        check_int_range("priority", priority, 0, MAX_QUEUE_PRIORITY)
+        if priority > 0 and group is not None:
+            raise _invalid("A message in a group is delivered in order, so it cannot have a priority.")
+        extras["priority"] = priority
+    if expires_in_ms is not None:
+        check_int_range("expires_in_ms", expires_in_ms, 1_000, MAX_QUEUE_EXPIRY_MS)
+        extras["expiresInMs"] = expires_in_ms
     return extras
 
 
@@ -114,6 +134,9 @@ def encode_send_payload_bytes(
     deliver_at: str | datetime | None = None,
     deduplication_id: str | None = None,
     group: str | None = None,
+    on_duplicate: str | None = None,
+    priority: int | None = None,
+    expires_in_ms: int | None = None,
 ) -> bytes:
     body_bytes = encode_json_bytes(body)
     if len(body_bytes) > MAX_QUEUE_BODY_BYTES:
@@ -121,13 +144,14 @@ def encode_send_payload_bytes(
             f"Queue message body is {len(body_bytes)} bytes; the limit is {MAX_QUEUE_BODY_BYTES}.",
             "payload_too_large",
         )
-    if delay_ms is None and deliver_at is None and deduplication_id is None and group is None:
-        return b'{"body":' + body_bytes + b"}"
     extras = validate_send_options(
         delay_ms=delay_ms,
         deliver_at=deliver_at,
         deduplication_id=deduplication_id,
         group=group,
+        on_duplicate=on_duplicate,
+        priority=priority,
+        expires_in_ms=expires_in_ms,
     )
     if not extras:
         return b'{"body":' + body_bytes + b"}"
@@ -142,6 +166,9 @@ def build_send_payload(
     deliver_at: str | datetime | None = None,
     deduplication_id: str | None = None,
     group: str | None = None,
+    on_duplicate: str | None = None,
+    priority: int | None = None,
+    expires_in_ms: int | None = None,
 ) -> dict[str, Any]:
     body_bytes = encode_json_bytes(body)
     if len(body_bytes) > MAX_QUEUE_BODY_BYTES:
@@ -150,15 +177,17 @@ def build_send_payload(
             "payload_too_large",
         )
     payload: dict[str, Any] = {"body": body}
-    if delay_ms is not None or deliver_at is not None or deduplication_id is not None or group is not None:
-        payload.update(
-            validate_send_options(
-                delay_ms=delay_ms,
-                deliver_at=deliver_at,
-                deduplication_id=deduplication_id,
-                group=group,
-            )
+    payload.update(
+        validate_send_options(
+            delay_ms=delay_ms,
+            deliver_at=deliver_at,
+            deduplication_id=deduplication_id,
+            group=group,
+            on_duplicate=on_duplicate,
+            priority=priority,
+            expires_in_ms=expires_in_ms,
         )
+    )
     return payload
 
 
@@ -175,6 +204,9 @@ def extract_send_item(item: QueueSendItem | Mapping[str, Any]) -> bytes:
             deliver_at=item.deliver_at,
             deduplication_id=item.deduplication_id,
             group=item.group,
+            on_duplicate=item.on_duplicate,
+            priority=item.priority,
+            expires_in_ms=item.expires_in_ms,
         )
     if isinstance(item, Mapping):
         if "body" not in item:
@@ -185,6 +217,9 @@ def extract_send_item(item: QueueSendItem | Mapping[str, Any]) -> bytes:
             deliver_at=_first_present(item, "deliver_at", "deliverAt"),
             deduplication_id=_first_present(item, "deduplication_id", "deduplicationId"),
             group=item.get("group"),
+            on_duplicate=_first_present(item, "on_duplicate", "onDuplicate"),
+            priority=item.get("priority"),
+            expires_in_ms=_first_present(item, "expires_in_ms", "expiresInMs"),
         )
     raise _invalid("Each queue batch message must be a QueueSendItem or mapping with a 'body' key.")
 
@@ -203,15 +238,33 @@ def encode_ack_pairs_bytes(pairs: Sequence[tuple[str, str]]) -> bytes:
     return b'{"messages":[' + b",".join(parts) + b"]}"
 
 
-def build_config_payload(max_attempts: int | None, visibility_seconds: int | None) -> dict[str, Any]:
+def build_config_payload(
+    max_attempts: int | None = None,
+    visibility_seconds: int | None = None,
+    *,
+    paused: bool | None = None,
+    deduplication_seconds: int | None = None,
+    content_deduplication: bool | None = None,
+    max_in_flight: int | None = None,
+    rate_limit: QueueRateLimit | None = None,
+) -> dict[str, Any]:
     check_int_range("max_attempts", max_attempts, 1, MAX_QUEUE_ATTEMPTS)
     check_int_range("visibility_seconds", visibility_seconds, 1, MAX_VISIBILITY_SECONDS)
-    body: dict[str, Any] = {}
-    if max_attempts is not None:
-        body["maxAttempts"] = max_attempts
-    if visibility_seconds is not None:
-        body["visibilitySeconds"] = visibility_seconds
-    return body
+    check_int_range("deduplication_seconds", deduplication_seconds, 1, 604_800)
+    check_int_range("max_in_flight", max_in_flight, 0, 100_000)
+    if rate_limit is not None:
+        check_int_range("rate_limit.messages", rate_limit.messages, 0, 1_000_000)
+        check_int_range("rate_limit.seconds", rate_limit.seconds, 1, 3_600)
+    body = {
+        "maxAttempts": max_attempts,
+        "visibilitySeconds": visibility_seconds,
+        "paused": paused,
+        "deduplicationSeconds": deduplication_seconds,
+        "contentDeduplication": content_deduplication,
+        "maxInFlight": max_in_flight,
+        "rateLimit": None if rate_limit is None else rate_limit.to_dict(),
+    }
+    return {key: value for key, value in body.items() if value is not None}
 
 
 def build_receive_payload(
@@ -296,6 +349,10 @@ def truncate_error_text(text: str) -> str:
     return text[:MAX_QUEUE_ERROR_LENGTH]
 
 
+def _rate_limit(value: Any) -> QueueRateLimit | None:
+    return QueueRateLimit(int(value["messages"]), int(value.get("seconds", 1))) if isinstance(value, Mapping) else None
+
+
 def _opt_str(value: Any) -> str | None:
     return value if isinstance(value, str) and value else None
 
@@ -307,6 +364,18 @@ class QueueSendItem:
     deliver_at: str | datetime | None = None
     deduplication_id: str | None = None
     group: str | None = None
+    on_duplicate: str | None = None
+    priority: int | None = None
+    expires_in_ms: int | None = None
+
+
+@dataclass(frozen=True, slots=True)
+class QueueRateLimit:
+    messages: int
+    seconds: int = 1
+
+    def to_dict(self) -> dict[str, int]:
+        return {"messages": self.messages, "seconds": self.seconds}
 
 
 @dataclass(frozen=True, slots=True)
@@ -333,6 +402,12 @@ class QueueStats:
     oldest_ready_at: str | None = None
     oldest_expired_lease_at: str | None = None
     last_received_at: str | None = None
+    paused: bool = False
+    deduplication_seconds: int = 86_400
+    content_deduplication: bool = False
+    max_in_flight: int | None = None
+    rate_limit: QueueRateLimit | None = None
+    topics: tuple[tuple[str, Any], ...] = ()
 
     @classmethod
     def from_dict(cls, raw: Mapping[str, Any]) -> QueueStats:
@@ -350,6 +425,12 @@ class QueueStats:
             oldest_ready_at=_opt_str(raw.get("oldestReadyAt")),
             oldest_expired_lease_at=_opt_str(raw.get("oldestExpiredLeaseAt")),
             last_received_at=_opt_str(raw.get("lastReceivedAt")),
+            paused=raw.get("paused") is True,
+            deduplication_seconds=int(raw.get("deduplicationSeconds") or 86_400),
+            content_deduplication=raw.get("contentDeduplication") is True,
+            max_in_flight=raw.get("maxInFlight"),
+            rate_limit=_rate_limit(raw.get("rateLimit")),
+            topics=tuple((str(item["topic"]), item.get("filter")) for item in raw.get("topics") or ()),
         )
 
     def to_dict(self) -> dict[str, Any]:
@@ -371,6 +452,15 @@ class QueueStats:
             out["oldestExpiredLeaseAt"] = self.oldest_expired_lease_at
         if self.last_received_at is not None:
             out["lastReceivedAt"] = self.last_received_at
+        out["paused"] = self.paused
+        out["deduplicationSeconds"] = self.deduplication_seconds
+        out["contentDeduplication"] = self.content_deduplication
+        if self.max_in_flight is not None:
+            out["maxInFlight"] = self.max_in_flight
+        if self.rate_limit is not None:
+            out["rateLimit"] = self.rate_limit.to_dict()
+        if self.topics:
+            out["topics"] = [{"topic": topic} if wanted is None else {"topic": topic, "filter": wanted} for topic, wanted in self.topics]
         return out
 
 
@@ -400,13 +490,17 @@ class QueueListPage:
 class QueueSent:
     id: str
     duplicate: bool
+    replaced: str | None = None
 
     @classmethod
     def from_dict(cls, raw: Mapping[str, Any]) -> QueueSent:
-        return cls(id=str(raw.get("id", "")), duplicate=bool(raw.get("duplicate", False)))
+        return cls(id=str(raw.get("id", "")), duplicate=bool(raw.get("duplicate", False)), replaced=_opt_str(raw.get("replaced")))
 
     def to_dict(self) -> dict[str, Any]:
-        return {"id": self.id, "duplicate": self.duplicate}
+        out: dict[str, Any] = {"id": self.id, "duplicate": self.duplicate}
+        if self.replaced is not None:
+            out["replaced"] = self.replaced
+        return out
 
 
 @dataclass(frozen=True, slots=True)

@@ -597,6 +597,7 @@ enum TransactionOpKind {
   delete('Delete'),
   enqueue('Enqueue'),
   ack('Ack'),
+  publish('Publish'),
   check('Check');
 
   const TransactionOpKind(this.wireValue);
@@ -633,6 +634,27 @@ final class TransactionOperation {
       op: TransactionOpKind.enqueue,
       collection: queue,
       data: payload,
+    );
+  }
+
+  factory TransactionOperation.publish({
+    required String topic,
+    required Object? body,
+    String? deduplicationId,
+    String? group,
+    int? priority,
+    int? expiresInMs,
+  }) {
+    return TransactionOperation(
+      op: TransactionOpKind.publish,
+      collection: topic,
+      data: <String, Object?>{
+        'body': body,
+        if (deduplicationId != null) 'deduplicationId': deduplicationId,
+        if (group != null) 'group': group,
+        if (priority != null) 'priority': priority,
+        if (expiresInMs != null) 'expiresInMs': expiresInMs,
+      },
     );
   }
 

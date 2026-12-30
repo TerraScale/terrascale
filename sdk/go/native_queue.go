@@ -11,7 +11,10 @@ import (
 const (
 	CodeLeaseLost             = "lease_lost"
 	MaxQueueBatchMessages     = 250
-	MaxQueueReceiveLimit      = 100
+	MaxQueueReceiveLimit      = 250
+	MaxTopicBatchMessages     = 100
+	MaxQueuePriority          = 9
+	MaxQueueExpiry            = 14 * 24 * time.Hour
 	MaxQueueBodyBytes         = 256 * 1024
 	MaxQueueWait              = 30 * time.Second
 	MaxQueueVisibility        = time.Hour
@@ -38,6 +41,23 @@ type QueueStats struct {
 	VisibilitySeconds    int    `json:"visibilitySeconds"`
 	Enqueued             int64  `json:"enqueued"`
 	Acknowledged         int64  `json:"acknowledged"`
+
+	Paused               bool                `json:"paused"`
+	DeduplicationSeconds int                 `json:"deduplicationSeconds"`
+	ContentDeduplication bool                `json:"contentDeduplication"`
+	MaxInFlight          *int                `json:"maxInFlight,omitempty"`
+	RateLimit            *QueueRateLimit     `json:"rateLimit,omitempty"`
+	Topics               []QueueSubscription `json:"topics,omitempty"`
+}
+
+type QueueRateLimit struct {
+	Messages int `json:"messages"`
+	Seconds  int `json:"seconds,omitempty"`
+}
+
+type QueueSubscription struct {
+	Topic  string          `json:"topic"`
+	Filter json.RawMessage `json:"filter,omitempty"`
 }
 
 type QueueListOptions struct {
@@ -51,15 +71,23 @@ type QueueListPage struct {
 }
 
 type QueueConfig struct {
-	MaxAttempts *int
-	Visibility  time.Duration
+	MaxAttempts          *int
+	Visibility           time.Duration
+	Paused               *bool
+	Deduplication        time.Duration
+	ContentDeduplication *bool
+	MaxInFlight          *int
+	RateLimit            *QueueRateLimit
 }
 
 type SendOptions struct {
-	Delay           time.Duration
-	DeliverAt       *time.Time
-	DeduplicationID string
-	Group           string
+	Delay            time.Duration
+	DeliverAt        *time.Time
+	DeduplicationID  string
+	Group            string
+	ReplaceDuplicate bool
+	Priority         int
+	ExpiresIn        time.Duration
 }
 
 type QueueMessage struct {
@@ -70,6 +98,7 @@ type QueueMessage struct {
 type SentMessage struct {
 	ID        string `json:"id"`
 	Duplicate bool   `json:"duplicate"`
+	Replaced  string `json:"replaced,omitempty"`
 }
 
 type ReceiveOptions struct {
@@ -196,11 +225,19 @@ type queueSendWire struct {
 	DeliverAt       string          `json:"deliverAt,omitempty"`
 	DeduplicationID string          `json:"deduplicationId,omitempty"`
 	Group           string          `json:"group,omitempty"`
+	OnDuplicate     string          `json:"onDuplicate,omitempty"`
+	Priority        int             `json:"priority,omitempty"`
+	ExpiresInMs     int64           `json:"expiresInMs,omitempty"`
 }
 
 type queueConfigWire struct {
-	MaxAttempts       *int `json:"maxAttempts,omitempty"`
-	VisibilitySeconds *int `json:"visibilitySeconds,omitempty"`
+	MaxAttempts          *int            `json:"maxAttempts,omitempty"`
+	VisibilitySeconds    *int            `json:"visibilitySeconds,omitempty"`
+	Paused               *bool           `json:"paused,omitempty"`
+	DeduplicationSeconds *int            `json:"deduplicationSeconds,omitempty"`
+	ContentDeduplication *bool           `json:"contentDeduplication,omitempty"`
+	MaxInFlight          *int            `json:"maxInFlight,omitempty"`
+	RateLimit            *QueueRateLimit `json:"rateLimit,omitempty"`
 }
 
 type queueReceiveWire struct {
@@ -306,7 +343,20 @@ func (q *NativeQueue) Configure(ctx context.Context, cfg QueueConfig) (*QueueSta
 	if err != nil {
 		return nil, err
 	}
-	body := queueConfigWire{MaxAttempts: cfg.MaxAttempts}
+	body := queueConfigWire{MaxAttempts: cfg.MaxAttempts, Paused: cfg.Paused, ContentDeduplication: cfg.ContentDeduplication, MaxInFlight: cfg.MaxInFlight, RateLimit: cfg.RateLimit}
+	if cfg.Deduplication != 0 {
+		if cfg.Deduplication < time.Second || cfg.Deduplication > MaxQueueDelay {
+			return nil, validationError("deduplication must be between 1s and 7 days.")
+		}
+		seconds := int((cfg.Deduplication + time.Second - 1) / time.Second)
+		body.DeduplicationSeconds = &seconds
+	}
+	if cfg.MaxInFlight != nil && *cfg.MaxInFlight < 0 {
+		return nil, validationError("maxInFlight must not be negative; 0 removes the limit.")
+	}
+	if cfg.RateLimit != nil && (cfg.RateLimit.Messages < 0 || cfg.RateLimit.Seconds < 0 || cfg.RateLimit.Seconds > 3600) {
+		return nil, validationError("A rate limit has at least 0 messages in 1 to 3600 seconds; 0 messages removes the limit.")
+	}
 	if cfg.MaxAttempts != nil && (*cfg.MaxAttempts < 1 || *cfg.MaxAttempts > MaxQueueAttempts) {
 		return nil, validationError("maxAttempts must be between 1 and " + strconv.Itoa(MaxQueueAttempts) + ".")
 	}
@@ -353,7 +403,7 @@ func (q *NativeQueue) Send(ctx context.Context, body any, opts *SendOptions) (*S
 	if err := encodeQueueSendInto(buf, msg); err != nil {
 		return nil, err
 	}
-	idem := msg.DeduplicationID != ""
+	idem := msg.DeduplicationID != "" && !msg.ReplaceDuplicate
 	if q.usesAutoBatch(ctx) && buf.Len() <= maxAutoBatchBodyBytes {
 		return q.db.t.queueBatcher.send(ctx, path, batchPath, idem, buf.Bytes())
 	}
@@ -379,7 +429,7 @@ func (q *NativeQueue) SendBatch(ctx context.Context, messages []QueueMessage) ([
 	}
 	allIdem := true
 	for i := range messages {
-		if messages[i].DeduplicationID == "" {
+		if messages[i].DeduplicationID == "" || messages[i].ReplaceDuplicate {
 			allIdem = false
 			break
 		}
@@ -393,53 +443,6 @@ func (q *NativeQueue) SendBatch(ctx context.Context, messages []QueueMessage) ([
 	err := q.db.t.doRaw(ctx, &call{method: http.MethodPost, path: path, rawJSON: buf.Bytes(), idem: allIdem}, func(data []byte, status int) error {
 		var derr error
 		out, derr = decodeFastSentBatch(data, status, len(messages))
-		return derr
-	})
-	return out, err
-}
-
-func (q *NativeQueue) Receive(ctx context.Context, opts *ReceiveOptions) ([]QueueDelivery, error) {
-	path := q.receivePath
-	if path == "" {
-		var err error
-		if path, err = q.path("receive"); err != nil {
-			return nil, err
-		}
-	}
-	var limit *int
-	var wait time.Duration
-	var visSeconds int
-	var grace time.Duration
-	hint := 1
-	if opts != nil {
-		if opts.Limit != nil {
-			if *opts.Limit < 1 || *opts.Limit > MaxQueueReceiveLimit {
-				return nil, validationError("limit must be between 1 and " + strconv.Itoa(MaxQueueReceiveLimit) + ".")
-			}
-			limit = opts.Limit
-			hint = *opts.Limit
-		}
-		if opts.Wait < 0 || opts.Wait > MaxQueueWait {
-			return nil, validationError("wait must be between 0 and 30s.")
-		}
-		if opts.Wait > 0 {
-			wait = opts.Wait
-			grace = opts.Wait
-		}
-		if opts.Visibility != 0 {
-			seconds, err := visibilitySeconds(opts.Visibility)
-			if err != nil {
-				return nil, err
-			}
-			visSeconds = seconds
-		}
-	}
-	var scratch [96]byte
-	raw := appendQueueReceive(scratch[:0], limit, wait, visSeconds)
-	var out []QueueDelivery
-	err := q.db.t.doRaw(ctx, &call{method: http.MethodPost, path: path, rawJSON: raw, grace: grace}, func(data []byte, status int) error {
-		var derr error
-		out, derr = decodeFastReceive(data, status, hint)
 		return derr
 	})
 	return out, err
@@ -655,6 +658,18 @@ func validateSendOptions(opts SendOptions) error {
 	if len(opts.Group) > MaxQueueMetadataLength {
 		return validationError("group must be at most " + strconv.Itoa(MaxQueueMetadataLength) + " characters.")
 	}
+	if opts.Priority < 0 || opts.Priority > MaxQueuePriority {
+		return validationError("priority must be between 0 and " + strconv.Itoa(MaxQueuePriority) + ".")
+	}
+	if opts.Priority > 0 && opts.Group != "" {
+		return validationError("A message in a group is delivered in order, so it cannot have a priority.")
+	}
+	if opts.ExpiresIn != 0 && (opts.ExpiresIn < time.Second || opts.ExpiresIn > MaxQueueExpiry) {
+		return validationError("expiresIn must be between 1s and 14 days.")
+	}
+	if opts.ReplaceDuplicate && opts.DeduplicationID == "" {
+		return validationError("Replacing a duplicate needs a deduplicationId.")
+	}
 	return nil
 }
 
@@ -669,7 +684,10 @@ func encodeQueueMessage(msg QueueMessage) (*queueSendWire, error) {
 	if len(raw) > MaxQueueBodyBytes {
 		return nil, validationError("Queue message bodies must be at most 256 KiB.")
 	}
-	wire := &queueSendWire{Body: raw, DeduplicationID: msg.DeduplicationID, Group: msg.Group}
+	wire := &queueSendWire{Body: raw, DeduplicationID: msg.DeduplicationID, Group: msg.Group, Priority: msg.Priority, ExpiresInMs: ceilMillis(msg.ExpiresIn)}
+	if msg.ReplaceDuplicate {
+		wire.OnDuplicate = "replace"
+	}
 	if msg.Delay > 0 {
 		ms := ceilMillis(msg.Delay)
 		wire.DelayMs = &ms

@@ -112,10 +112,26 @@ func encodeQueueSendInto(out *bytes.Buffer, msg QueueMessage) error {
 		b = append(b, `,"group":`...)
 		b = appendJSONString(b, msg.Group)
 	}
+	b = appendDeliveryOptions(b, &msg.SendOptions)
 	b = append(b, '}')
 	out.Reset()
 	_, _ = out.Write(b)
 	return nil
+}
+
+func appendDeliveryOptions(b []byte, opts *SendOptions) []byte {
+	if opts.ReplaceDuplicate {
+		b = append(b, `,"onDuplicate":"replace"`...)
+	}
+	if opts.Priority > 0 {
+		b = append(b, `,"priority":`...)
+		b = strconv.AppendInt(b, int64(opts.Priority), 10)
+	}
+	if opts.ExpiresIn > 0 {
+		b = append(b, `,"expiresInMs":`...)
+		b = strconv.AppendInt(b, ceilMillis(opts.ExpiresIn), 10)
+	}
+	return b
 }
 
 func encodeQueueBatchInto(out *bytes.Buffer, messages []QueueMessage) error {
@@ -161,6 +177,7 @@ func encodeQueueBatchInto(out *bytes.Buffer, messages []QueueMessage) error {
 			b = append(b, `,"group":`...)
 			b = appendJSONString(b, msg.Group)
 		}
+		b = appendDeliveryOptions(b, &msg.SendOptions)
 		b = append(b, '}')
 	}
 	b = append(b, ']', '}')
@@ -169,7 +186,7 @@ func encodeQueueBatchInto(out *bytes.Buffer, messages []QueueMessage) error {
 	return nil
 }
 
-func appendQueueReceive(b []byte, limit *int, wait time.Duration, visSeconds int) []byte {
+func appendQueueReceive(b []byte, limit *int, wait time.Duration, visSeconds int, acks []AckMessage) []byte {
 	b = append(b, '{')
 	wrote := false
 	if limit != nil {
@@ -191,6 +208,14 @@ func appendQueueReceive(b []byte, limit *int, wait time.Duration, visSeconds int
 		}
 		b = append(b, `"visibilitySeconds":`...)
 		b = strconv.AppendInt(b, int64(visSeconds), 10)
+		wrote = true
+	}
+	if len(acks) > 0 {
+		if wrote {
+			b = append(b, ',')
+		}
+		b = append(b, `"ack":`...)
+		b = appendLeases(b, acks)
 	}
 	return append(b, '}')
 }
@@ -224,18 +249,20 @@ func appendQueueLease(b []byte, wire queueLeaseWire) []byte {
 }
 
 func appendQueueAckBatch(b []byte, messages []AckMessage) []byte {
-	b = append(b, `{"messages":[`...)
+	b = append(b, `{"messages":`...)
+	b = appendLeases(b, messages)
+	return append(b, '}')
+}
+
+func appendLeases(b []byte, messages []AckMessage) []byte {
+	b = append(b, '[')
 	for i := range messages {
 		if i > 0 {
 			b = append(b, ',')
 		}
-		b = append(b, `{"id":`...)
-		b = appendJSONString(b, messages[i].ID)
-		b = append(b, `,"lease":`...)
-		b = appendJSONString(b, messages[i].Lease)
-		b = append(b, '}')
+		b = appendQueueAck(b, messages[i].ID, messages[i].Lease)
 	}
-	return append(b, ']', '}')
+	return append(b, ']')
 }
 
 func decodeFastSentMessage(data []byte, status int) (*SentMessage, error) {
@@ -246,6 +273,10 @@ func decodeFastSentMessage(data []byte, status int) (*SentMessage, error) {
 		case "id":
 			s, ok := p.text()
 			out.ID = s
+			return ok
+		case "replaced":
+			s, ok := p.text()
+			out.Replaced = s
 			return ok
 		case "duplicate":
 			switch p.peek() {

@@ -8,7 +8,7 @@ use crate::error::{ErrorKind, SdkError, SdkResult};
 use crate::queue::{AckBatchResult, LeaseResult, SentMessage, LEASE_LOST};
 use crate::transport::{Call, Transport};
 
-pub(crate) const MAX_AUTO_BATCH_IN_FLIGHT: usize = 4;
+pub(crate) const MAX_AUTO_BATCH_IN_FLIGHT: usize = 16;
 pub(crate) const MAX_AUTO_BATCH_MESSAGES: usize = 250;
 pub(crate) const MAX_AUTO_BATCH_BYTES: usize = 1_900_000;
 

@@ -32,6 +32,7 @@ from .queue_messages import (
 from .queue_metrics_models import QueueErrorsResult, QueueMetrics
 from .queue_models import (
     DEFAULT_CONSUME_WAIT_MS,
+    MAX_QUEUE_ACK_BATCH,
     MAX_VISIBILITY_SECONDS,
     QUEUE_METRICS_RANGES,
     QUEUE_PURGE_STATES,
@@ -42,6 +43,7 @@ from .queue_models import (
     QueueMessagesPage,
     QueueMutation,
     QueuePurgeResult,
+    QueueRateLimit,
     QueueReplayResult,
     QueueSendItem,
     QueueSent,
@@ -57,6 +59,20 @@ from .queue_models import (
 from .transport import AsyncTransport, RequestOptions, SyncTransport
 
 __all__ = ["AsyncQueueHandle", "AsyncQueueMessage", "QueueHandle", "QueueMessage"]
+
+
+def _exchange_payload(limit: int | None, wait_ms: int | None, visibility_seconds: int | None, messages: Sequence[LeaseInput]) -> bytes:
+    if len(messages) > MAX_QUEUE_ACK_BATCH:
+        raise TerraScaleError("invalid", "validation_error", f"An ack batch holds at most {MAX_QUEUE_ACK_BATCH} messages.")
+    body: dict[str, Any] = build_receive_payload(limit, wait_ms, visibility_seconds)
+    pairs = [extract_lease_pair(item) for item in messages]
+    if pairs:
+        body["ack"] = [{"id": msg_id, "lease": msg_lease} for msg_id, msg_lease in pairs]
+    return json.dumps(body, separators=(",", ":"), ensure_ascii=False).encode("utf-8")
+
+
+def _settled(raw: Any) -> QueueAckBatchResult:
+    return QueueAckBatchResult.from_dict({"acknowledged": raw.get("acknowledged") or 0, "lost": raw.get("lost") or []})
 
 
 def _receive_payload_bytes(limit: int | None, wait_ms: int | None, visibility_seconds: int | None) -> bytes:
@@ -114,9 +130,22 @@ class QueueHandle:
         *,
         max_attempts: int | None = None,
         visibility_seconds: int | None = None,
+        paused: bool | None = None,
+        deduplication_seconds: int | None = None,
+        content_deduplication: bool | None = None,
+        max_in_flight: int | None = None,
+        rate_limit: QueueRateLimit | None = None,
         options: RequestOptions | None = None,
     ) -> QueueStats:
-        body = build_config_payload(max_attempts, visibility_seconds)
+        body = build_config_payload(
+            max_attempts,
+            visibility_seconds,
+            paused=paused,
+            deduplication_seconds=deduplication_seconds,
+            content_deduplication=content_deduplication,
+            max_in_flight=max_in_flight,
+            rate_limit=rate_limit,
+        )
         return QueueStats.from_dict(self._transport.json("PATCH", self._base_path, json_body=body, idempotent=True, options=options))
 
     def delete(self, *, force: bool = False, options: RequestOptions | None = None) -> QueueDeletedResult:
@@ -131,6 +160,9 @@ class QueueHandle:
         deliver_at: str | datetime | None = None,
         deduplication_id: str | None = None,
         group: str | None = None,
+        on_duplicate: str | None = None,
+        priority: int | None = None,
+        expires_in_ms: int | None = None,
         options: RequestOptions | None = None,
     ) -> QueueSent:
         payload = encode_send_payload_bytes(
@@ -139,8 +171,11 @@ class QueueHandle:
             deliver_at=deliver_at,
             deduplication_id=deduplication_id,
             group=group,
+            on_duplicate=on_duplicate,
+            priority=priority,
+            expires_in_ms=expires_in_ms,
         )
-        idempotent = deduplication_id is not None
+        idempotent = deduplication_id is not None and on_duplicate != "replace"
         if self._auto_batch and _can_auto_batch(options):
             batcher = get_sync_batcher(
                 self._transport,
@@ -185,6 +220,32 @@ class QueueHandle:
             options=_receive_options(wait_ms, options),
         )
         return [QueueMessage(self, item) for item in _unwrap_list_field(raw, "messages")]
+
+    def ack_and_receive(
+        self,
+        messages: Sequence[LeaseInput],
+        *,
+        limit: int | None = None,
+        wait_ms: int | None = None,
+        visibility_seconds: int | None = None,
+        options: RequestOptions | None = None,
+    ) -> tuple[list[QueueMessage], QueueAckBatchResult]:
+        payload = _exchange_payload(limit, wait_ms, visibility_seconds, messages)
+        raw = self._transport.fast_post(
+            self._receive_path, self._scope, self._db_key, payload, idempotent=False, options=_receive_options(wait_ms, options)
+        )
+        return [QueueMessage(self, item) for item in _unwrap_list_field(raw, "messages")], _settled(raw)
+
+    def cancel(self, message_id: str, *, options: RequestOptions | None = None) -> QueueMutation:
+        if not isinstance(message_id, str) or message_id == "":
+            raise TerraScaleError("invalid", "validation_error", "Message id must not be empty.")
+        return QueueMutation.from_dict(self._transport.json("DELETE", append_segment(self._messages_path, message_id), options=options))
+
+    def pause(self, *, options: RequestOptions | None = None) -> QueueStats:
+        return self.configure(paused=True, options=options)
+
+    def resume(self, *, options: RequestOptions | None = None) -> QueueStats:
+        return self.configure(paused=False, options=options)
 
     def ack(
         self,
@@ -385,9 +446,22 @@ class AsyncQueueHandle:
         *,
         max_attempts: int | None = None,
         visibility_seconds: int | None = None,
+        paused: bool | None = None,
+        deduplication_seconds: int | None = None,
+        content_deduplication: bool | None = None,
+        max_in_flight: int | None = None,
+        rate_limit: QueueRateLimit | None = None,
         options: RequestOptions | None = None,
     ) -> QueueStats:
-        body = build_config_payload(max_attempts, visibility_seconds)
+        body = build_config_payload(
+            max_attempts,
+            visibility_seconds,
+            paused=paused,
+            deduplication_seconds=deduplication_seconds,
+            content_deduplication=content_deduplication,
+            max_in_flight=max_in_flight,
+            rate_limit=rate_limit,
+        )
         return QueueStats.from_dict(await self._transport.json("PATCH", self._base_path, json_body=body, idempotent=True, options=options))
 
     async def delete(self, *, force: bool = False, options: RequestOptions | None = None) -> QueueDeletedResult:
@@ -402,6 +476,9 @@ class AsyncQueueHandle:
         deliver_at: str | datetime | None = None,
         deduplication_id: str | None = None,
         group: str | None = None,
+        on_duplicate: str | None = None,
+        priority: int | None = None,
+        expires_in_ms: int | None = None,
         options: RequestOptions | None = None,
     ) -> QueueSent:
         payload = encode_send_payload_bytes(
@@ -410,8 +487,11 @@ class AsyncQueueHandle:
             deliver_at=deliver_at,
             deduplication_id=deduplication_id,
             group=group,
+            on_duplicate=on_duplicate,
+            priority=priority,
+            expires_in_ms=expires_in_ms,
         )
-        idempotent = deduplication_id is not None
+        idempotent = deduplication_id is not None and on_duplicate != "replace"
         if self._auto_batch and _can_auto_batch(options):
             batcher = get_async_batcher(
                 self._transport,
@@ -456,6 +536,32 @@ class AsyncQueueHandle:
             options=_receive_options(wait_ms, options),
         )
         return [AsyncQueueMessage(self, item) for item in _unwrap_list_field(raw, "messages")]
+
+    async def ack_and_receive(
+        self,
+        messages: Sequence[LeaseInput],
+        *,
+        limit: int | None = None,
+        wait_ms: int | None = None,
+        visibility_seconds: int | None = None,
+        options: RequestOptions | None = None,
+    ) -> tuple[list[AsyncQueueMessage], QueueAckBatchResult]:
+        payload = _exchange_payload(limit, wait_ms, visibility_seconds, messages)
+        raw = await self._transport.fast_post(
+            self._receive_path, self._scope, self._db_key, payload, idempotent=False, options=_receive_options(wait_ms, options)
+        )
+        return [AsyncQueueMessage(self, item) for item in _unwrap_list_field(raw, "messages")], _settled(raw)
+
+    async def cancel(self, message_id: str, *, options: RequestOptions | None = None) -> QueueMutation:
+        if not isinstance(message_id, str) or message_id == "":
+            raise TerraScaleError("invalid", "validation_error", "Message id must not be empty.")
+        return QueueMutation.from_dict(await self._transport.json("DELETE", append_segment(self._messages_path, message_id), options=options))
+
+    async def pause(self, *, options: RequestOptions | None = None) -> QueueStats:
+        return await self.configure(paused=True, options=options)
+
+    async def resume(self, *, options: RequestOptions | None = None) -> QueueStats:
+        return await self.configure(paused=False, options=options)
 
     async def ack(
         self,

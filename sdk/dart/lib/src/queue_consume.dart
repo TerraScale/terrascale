@@ -89,10 +89,10 @@ const int _maxBackoffMs = 5000;
 const int _maxRetryDelayMs = 300000;
 const int _extendRetryMs = 1000;
 const int _minExtendDelayMs = 500;
-const int _ackMaxInFlight = 4;
+const int _ackMaxInFlight = 10;
 const int _ackBatchThreshold = 100;
-const int _maxReceivers = 4;
-const int _maxAhead = 500;
+const int _maxReceivers = 12;
+const int _maxAhead = 4000;
 const int _aheadTimeMicros = 500000;
 
 bool _isTransientReceiveError(TerraScaleError error) {

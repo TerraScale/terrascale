@@ -24,9 +24,9 @@ use crate::queue::{
 pub const DEFAULT_CONSUME_BATCH: u32 = 10;
 pub const DEFAULT_CONSUME_WAIT: Duration = Duration::from_secs(20);
 pub const HANDLER_FAILED: &str = "handler_failed";
-const MAX_ACK_IN_FLIGHT: usize = 4;
-const MAX_CONSUME_RECEIVERS: usize = 4;
-const MAX_CONSUME_AHEAD: usize = 500;
+const MAX_ACK_IN_FLIGHT: usize = 10;
+const MAX_CONSUME_RECEIVERS: usize = 12;
+const MAX_CONSUME_AHEAD: usize = 4_000;
 const CONSUME_AHEAD_TIME_NANOS: i64 = 500_000_000;
 const CONSUME_ACK_BATCH_THRESHOLD: usize = 100;
 

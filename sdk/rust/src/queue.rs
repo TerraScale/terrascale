@@ -14,7 +14,9 @@ use crate::transport::{Call, RequestOptions};
 
 pub const LEASE_LOST: &str = "lease_lost";
 pub const MAX_QUEUE_BATCH_MESSAGES: usize = 250;
-pub const MAX_QUEUE_RECEIVE_LIMIT: u32 = 100;
+pub const MAX_QUEUE_RECEIVE_LIMIT: u32 = 250;
+pub const MAX_QUEUE_PRIORITY: u8 = 9;
+pub const MAX_QUEUE_EXPIRY: Duration = Duration::from_secs(14 * 86_400);
 pub const MAX_QUEUE_BODY_BYTES: usize = 256 * 1024;
 pub const MAX_QUEUE_WAIT: Duration = Duration::from_secs(30);
 pub const MAX_QUEUE_VISIBILITY: Duration = Duration::from_secs(3600);
@@ -41,6 +43,25 @@ pub struct QueueStats {
     pub visibility_seconds: u32,
     pub enqueued: u64,
     pub acknowledged: u64,
+    pub paused: bool,
+    pub deduplication_seconds: u32,
+    pub content_deduplication: bool,
+    pub max_in_flight: Option<u32>,
+    pub rate_limit: Option<QueueRateLimit>,
+    pub topics: Option<Vec<QueueSubscription>>,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct QueueRateLimit {
+    pub messages: u32,
+    pub seconds: u32,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct QueueSubscription {
+    pub topic: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub filter: Option<Value>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -60,6 +81,11 @@ pub struct QueueListPage {
 pub struct QueueConfig {
     pub max_attempts: Option<u32>,
     pub visibility: Option<Duration>,
+    pub paused: Option<bool>,
+    pub deduplication: Option<Duration>,
+    pub content_deduplication: Option<bool>,
+    pub max_in_flight: Option<u32>,
+    pub rate_limit: Option<QueueRateLimit>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -68,6 +94,9 @@ pub struct SendOptions {
     pub deliver_at: Option<SystemTime>,
     pub deduplication_id: Option<String>,
     pub group: Option<String>,
+    pub replace_duplicate: bool,
+    pub priority: u8,
+    pub expires_in: Option<Duration>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq)]
@@ -91,6 +120,18 @@ impl<B> QueueMessage<B> {
 pub struct SentMessage {
     pub id: String,
     pub duplicate: bool,
+    pub replaced: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[serde(bound = "T: DeserializeOwned")]
+pub struct QueueExchange<T = Value> {
+    #[serde(default = "Vec::new")]
+    pub messages: Vec<QueueDelivery<T>>,
+    #[serde(default)]
+    pub acknowledged: u64,
+    #[serde(default)]
+    pub lost: Vec<String>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -237,6 +278,16 @@ struct ConfigWire {
     max_attempts: Option<u32>,
     #[serde(skip_serializing_if = "Option::is_none")]
     visibility_seconds: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    paused: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    deduplication_seconds: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    content_deduplication: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    max_in_flight: Option<u32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    rate_limit: Option<QueueRateLimit>,
 }
 
 #[derive(Deserialize)]
@@ -381,7 +432,22 @@ impl Queue {
             }
         }
         let visibility_seconds = config.visibility.map(visibility_seconds).transpose()?;
-        let body = ConfigWire { max_attempts: config.max_attempts, visibility_seconds };
+        let deduplication_seconds = config.deduplication.map(|window| ceil_millis(window).div_ceil(1_000));
+        if deduplication_seconds.is_some_and(|seconds| !(1..=604_800).contains(&seconds)) {
+            return Err(SdkError::validation_error("deduplication must be between 1s and 7 days."));
+        }
+        if config.rate_limit.is_some_and(|rate| !(1..=3_600).contains(&rate.seconds)) {
+            return Err(SdkError::validation_error("rate_limit.seconds must be between 1 and 3600."));
+        }
+        let body = ConfigWire {
+            max_attempts: config.max_attempts,
+            visibility_seconds,
+            paused: config.paused,
+            deduplication_seconds,
+            content_deduplication: config.content_deduplication,
+            max_in_flight: config.max_in_flight,
+            rate_limit: config.rate_limit,
+        };
         self.database.transport().json(Call::patch(path, options).json(&body)?).await
     }
 
@@ -403,7 +469,7 @@ impl Queue {
         if self.auto_batch && options.is_none() {
             let batch_path = self.path("batch")?;
             let auth_hash = self.database.transport().queue_auth_hash().await?;
-            let retryable = send_opts.deduplication_id.is_some();
+            let retryable = send_opts.deduplication_id.is_some() && !send_opts.replace_duplicate;
             return self
                 .database
                 .transport()
@@ -436,6 +502,15 @@ impl Queue {
     }
 
     pub async fn receive<T: DeserializeOwned>(&self, receive: &ReceiveOptions, options: Option<&RequestOptions>) -> SdkResult<Vec<QueueDelivery<T>>> {
+        Ok(self.ack_and_receive(&[], receive, options).await?.messages)
+    }
+
+    pub async fn ack_and_receive<T: DeserializeOwned>(
+        &self,
+        messages: &[AckMessage],
+        receive: &ReceiveOptions,
+        options: Option<&RequestOptions>,
+    ) -> SdkResult<QueueExchange<T>> {
         let path = self.path("receive")?;
         if let Some(limit) = receive.limit {
             if !(1..=MAX_QUEUE_RECEIVE_LIMIT).contains(&limit) {
@@ -446,11 +521,34 @@ impl Queue {
         if wait > MAX_QUEUE_WAIT {
             return Err(SdkError::validation_error("wait must be between 0 and 30s."));
         }
+        if messages.len() > MAX_QUEUE_BATCH_MESSAGES {
+            return Err(SdkError::validation_error(format!("An ack batch must contain at most {MAX_QUEUE_BATCH_MESSAGES} messages.")));
+        }
+        if messages.iter().any(|message| message.id.is_empty() || message.lease.is_empty()) {
+            return Err(SdkError::validation_error("Message id and lease are required."));
+        }
         let vis = receive.visibility.map(visibility_seconds).transpose()?;
-        let encoded = encode_receive(receive.limit, wait, vis);
-        let list: MessageList<QueueDelivery<T>> =
-            self.database.transport().json(Call::post(path, options).json_bytes(encoded).grace(wait)).await?;
-        Ok(list.messages)
+        let encoded = encode_receive(receive.limit, wait, vis, messages);
+        self.database.transport().json(Call::post(path, options).json_bytes(encoded).grace(wait)).await
+    }
+
+    pub async fn cancel(&self, id: &str, options: Option<&RequestOptions>) -> SdkResult<LeaseResult> {
+        if let Some(error) = &self.error {
+            return Err(error.clone());
+        }
+        if id.is_empty() {
+            return Err(SdkError::validation_error("Message id is required."));
+        }
+        let path = self.database.path(&["queues", &self.name, "messages", id])?;
+        self.database.transport().json(Call::delete(path, options)).await
+    }
+
+    pub async fn pause(&self, options: Option<&RequestOptions>) -> SdkResult<QueueStats> {
+        self.configure(&QueueConfig { paused: Some(true), ..QueueConfig::default() }, options).await
+    }
+
+    pub async fn resume(&self, options: Option<&RequestOptions>) -> SdkResult<QueueStats> {
+        self.configure(&QueueConfig { paused: Some(false), ..QueueConfig::default() }, options).await
     }
 
     pub async fn ack(&self, id: &str, lease: &str, options: Option<&RequestOptions>) -> SdkResult<LeaseResult> {

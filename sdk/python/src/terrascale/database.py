@@ -19,6 +19,8 @@ from .paths import append_segment, append_static, scoped_path
 from .queue import AsyncQueueHandle, QueueHandle
 from .queue_models import MAX_QUEUE_LIST_LIMIT, QueueListPage, check_int_range
 from .transaction import AsyncTransactionBuilder, TransactionBuilder
+from .queue_messages import unwrap_list_field
+from .topic import AsyncTopicHandle, QueueTopic, TopicHandle
 from .transport import AsyncTransport, RequestOptions, SyncTransport
 
 
@@ -66,6 +68,7 @@ class DatabaseClient:
         self._base_path = scoped_path(self.project_id or None, "databases", name)
         self._collections_path = append_static(self._base_path, "/collections")
         self._queues_path = append_static(self._base_path, "/queues")
+        self._topics_path = append_static(self._base_path, "/topics")
         self._transactions_path = append_static(self._base_path, "/transactions")
 
     @property
@@ -77,6 +80,13 @@ class DatabaseClient:
 
     def queue(self, name: str, *, auto_batch: bool | None = None) -> QueueHandle:
         return QueueHandle(self._transport, self._queues_path, name, auto_batch=auto_batch)
+
+    def topic(self, name: str) -> TopicHandle:
+        return TopicHandle(self._transport, self._topics_path, name)
+
+    def list_topics(self, *, options: RequestOptions | None = None) -> list[QueueTopic]:
+        raw = self._transport.json("GET", self._topics_path, options=options)
+        return [QueueTopic.from_dict(item) for item in unwrap_list_field(raw, "topics")]
 
     def connect_channels(self, options: ChannelSocketOptions | None = None) -> ChannelSocket:
         return ChannelSocket(self._transport, append_static(self._base_path, "/channels/socket"), options)
@@ -154,6 +164,7 @@ class AsyncDatabaseClient:
         self._base_path = scoped_path(self.project_id or None, "databases", name)
         self._collections_path = append_static(self._base_path, "/collections")
         self._queues_path = append_static(self._base_path, "/queues")
+        self._topics_path = append_static(self._base_path, "/topics")
         self._transactions_path = append_static(self._base_path, "/transactions")
 
     @property
@@ -165,6 +176,13 @@ class AsyncDatabaseClient:
 
     def queue(self, name: str, *, auto_batch: bool | None = None) -> AsyncQueueHandle:
         return AsyncQueueHandle(self._transport, self._queues_path, name, auto_batch=auto_batch)
+
+    def topic(self, name: str) -> AsyncTopicHandle:
+        return AsyncTopicHandle(self._transport, self._topics_path, name)
+
+    async def list_topics(self, *, options: RequestOptions | None = None) -> list[QueueTopic]:
+        raw = await self._transport.json("GET", self._topics_path, options=options)
+        return [QueueTopic.from_dict(item) for item in unwrap_list_field(raw, "topics")]
 
     async def connect_channels(self, options: ChannelSocketOptions | None = None) -> AsyncChannelSocket:
         return await AsyncChannelSocket.connect(self._transport, append_static(self._base_path, "/channels/socket"), options)

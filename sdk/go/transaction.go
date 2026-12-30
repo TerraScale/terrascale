@@ -220,6 +220,25 @@ func (b *TransactionBuilder) Enqueue(queue string, body any, opts *SendOptions) 
 	return b.push(TxEnqueue, queue, "", json.RawMessage(data), false, "")
 }
 
+func (b *TransactionBuilder) Publish(topic string, body any, opts *SendOptions) *TransactionBuilder {
+	if err := checkResourceName("Topic", topic); err != nil {
+		return b.reject(err)
+	}
+	msg := QueueMessage{Body: body}
+	if opts != nil {
+		msg.SendOptions = *opts
+	}
+	wire, err := encodeQueueMessage(msg)
+	if err != nil {
+		return b.reject(err)
+	}
+	data, err := marshalJSON(wire)
+	if err != nil {
+		return b.reject(err)
+	}
+	return b.push(TxPublish, topic, "", json.RawMessage(data), false, "")
+}
+
 func prepareTransactionBody(req TransactionRequest) TransactionRequest {
 	return TransactionRequest{
 		ReturnDocuments: req.ReturnDocuments,

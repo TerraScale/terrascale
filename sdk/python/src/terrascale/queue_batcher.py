@@ -11,7 +11,7 @@ from .errors import TerraScaleError
 from .queue_models import CODE_LEASE_LOST, MAX_QUEUE_BATCH, QueueMutation, QueueSent
 from .transport import AsyncTransport, RequestOptions, SyncTransport
 
-QUEUE_AUTO_BATCH_MAX_IN_FLIGHT = 4
+QUEUE_AUTO_BATCH_MAX_IN_FLIGHT = 16
 QUEUE_AUTO_BATCH_MAX_BYTES = 1_900_000
 FALLBACK_CONCURRENCY = 8
 

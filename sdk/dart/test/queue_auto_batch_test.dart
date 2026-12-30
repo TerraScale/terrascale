@@ -35,7 +35,7 @@ void main() {
       final path = request.uri.path;
       if (path.endsWith('/send')) {
         final sid = ++sendCount;
-        if (++started <= 4) {
+        if (++started <= 16) {
           await gate.future;
         }
         _json(request, '{"id":"s_$sid","duplicate":false}');
@@ -54,14 +54,14 @@ void main() {
     addTearDown(client.close);
     final q = client.db('main').queue('jobs');
     final futures = <Future<QueueSent>>[
-      for (var i = 0; i < 20; i++) q.send(<String, Object?>{'i': i}),
+      for (var i = 0; i < 40; i++) q.send(<String, Object?>{'i': i}),
     ];
     await Future<void>.delayed(const Duration(milliseconds: 30));
     gate.complete();
     final results = await Future.wait<QueueSent>(futures);
-    expect(results.length, 20);
-    expect(results.map((r) => r.id).toSet().length, 20);
-    expect(sendCount, 4);
+    expect(results.length, 40);
+    expect(results.map((r) => r.id).toSet().length, 40);
+    expect(sendCount, 16);
     expect(batchCount, greaterThanOrEqualTo(1));
 
     sendCount = 0;
@@ -93,7 +93,7 @@ void main() {
           return;
         }
         final idx = ++firstFour;
-        if (idx <= 4) {
+        if (idx <= 16) {
           await gate.future;
         }
         _json(request, '{"id":"ok_$idx","duplicate":false}');
@@ -119,10 +119,10 @@ void main() {
     addTearDown(client.close);
     final q = client.db('main').queue('jobs');
     final futures = <Future<({int i, Object? err})>>[
-      for (var i = 0; i < 16; i++)
+      for (var i = 0; i < 40; i++)
         () async {
           try {
-            await q.send(<String, Object?>{'i': i, if (i == 10) 'bad': true});
+            await q.send(<String, Object?>{'i': i, if (i == 30) 'bad': true});
             return (i: i, err: null);
           } on TerraScaleError catch (e) {
             return (i: i, err: e);
@@ -134,7 +134,7 @@ void main() {
     final outcomes = await Future.wait(futures);
     final failed = outcomes.where((o) => o.err != null).toList();
     expect(failed.length, 1);
-    expect(failed.single.i, 10);
+    expect(failed.single.i, 30);
     expect((failed.single.err! as TerraScaleError).status, 400);
   });
 
@@ -161,7 +161,7 @@ void main() {
         _json(request, '{"results":[{"op":"Enqueue","collection":"jobs","id":"m9"}]}');
       } else if (request.uri.path.endsWith('/send')) {
         final sid = ++sendStarted;
-        if (sid <= 4 && request.headers.value('x-custom') == null) {
+        if (sid <= 16 && request.headers.value('x-custom') == null) {
           await gate.future;
         }
         _json(request, '{"id":"s_$sid","duplicate":false}');
@@ -183,7 +183,7 @@ void main() {
         _json(request, '{"messages":[$items]}');
       } else if (request.uri.path.endsWith('/ack')) {
         final aid = ++ackStarted;
-        if (aid <= 4) {
+        if (aid <= 16) {
           await gate.future;
         }
         final decoded = jsonDecode(body) as Map<String, Object?>;
@@ -211,7 +211,7 @@ void main() {
     expect(tx.results.single.id, 'm9');
 
     final f1 = <Future<QueueSent>>[
-      for (var i = 0; i < 8; i++) q.send(<String, Object?>{'i': i}),
+      for (var i = 0; i < 20; i++) q.send(<String, Object?>{'i': i}),
     ];
     final f2 = <Future<QueueSent>>[
       for (var i = 0; i < 8; i++) q.send(<String, Object?>{'i': i}, options: QueueSendOptions(deduplicationId: 'd$i')),
@@ -226,9 +226,9 @@ void main() {
       options: const QueueSendOptions(request: RequestOptions(headers: <String, String>{'x-custom': '1'})),
     );
     final aF = <Future<String>>[
-      for (var i = 0; i < 10; i++)
+      for (var i = 0; i < 30; i++)
         () async {
-          final id = i == 8 ? 'lost1' : 'm$i';
+          final id = i == 28 ? 'lost1' : 'm$i';
           try {
             await q.ack(id, 'l$i');
             return 'ok';
@@ -254,7 +254,7 @@ void main() {
     final closeGate = Completer<void>();
     var closeStarted = 0;
     final closeServer = await _startServer((request, body) async {
-      if (++closeStarted <= 4) {
+      if (++closeStarted <= 16) {
         await closeGate.future;
       }
       _json(request, '{"id":"x","duplicate":false}');
@@ -262,7 +262,7 @@ void main() {
     final closeClient = TerraScaleClient(url: 'http://127.0.0.1:${closeServer.port}', token: 't');
     final cq = closeClient.db('main').queue('jobs');
     final waiters = <Future<String>>[
-      for (var i = 0; i < 8; i++)
+      for (var i = 0; i < 24; i++)
         cq.send(<String, Object?>{'i': i}).then<String>(
           (_) => 'ok',
           onError: (Object e) => e is TerraScaleError ? e.code : 'other',

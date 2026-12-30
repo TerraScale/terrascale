@@ -98,6 +98,7 @@ const fn op_name(op: TransactionOpKind) -> &'static [u8] {
         TransactionOpKind::Delete => b"{\"op\":\"Delete\",\"collection\":",
         TransactionOpKind::Enqueue => b"{\"op\":\"Enqueue\",\"collection\":",
         TransactionOpKind::Ack => b"{\"op\":\"Ack\",\"collection\":",
+        TransactionOpKind::Publish => b"{\"op\":\"Publish\",\"collection\":",
         TransactionOpKind::Check => b"{\"op\":\"Check\",\"collection\":",
         TransactionOpKind::Unknown => b"{\"op\":\"Unknown\",\"collection\":",
     }
@@ -278,6 +279,14 @@ impl TransactionBuilder {
         let encoded = check_resource_name("Queue", queue).and_then(|()| encode_message(body, options.unwrap_or(&SendOptions::default())));
         match encoded {
             Ok(wire) => self.push(TransactionOpKind::Enqueue, queue, None, None, Some(|out: &mut Vec<u8>| write_document(out, &wire, "Queue message"))),
+            Err(error) => self.reject(error),
+        }
+    }
+
+    pub fn publish<B: Serialize + ?Sized>(self, topic: &str, body: &B, options: Option<&SendOptions>) -> Self {
+        let encoded = check_resource_name("Topic", topic).and_then(|()| encode_message(body, options.unwrap_or(&SendOptions::default())));
+        match encoded {
+            Ok(wire) => self.push(TransactionOpKind::Publish, topic, None, None, Some(|out: &mut Vec<u8>| write_document(out, &wire, "Topic message"))),
             Err(error) => self.reject(error),
         }
     }

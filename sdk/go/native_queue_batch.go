@@ -8,7 +8,7 @@ import (
 )
 
 const (
-	maxAutoBatchInFlight  = 4
+	maxAutoBatchInFlight  = 16
 	maxAutoBatchBodyBytes = 1_900_000
 	batchEnvelopeOverhead = 14
 )

@@ -70,6 +70,7 @@ const (
 	TxDelete  TransactionOpKind = "Delete"
 	TxEnqueue TransactionOpKind = "Enqueue"
 	TxAck     TransactionOpKind = "Ack"
+	TxPublish TransactionOpKind = "Publish"
 	TxCheck   TransactionOpKind = "Check"
 )
 

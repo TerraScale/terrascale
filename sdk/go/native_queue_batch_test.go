@@ -24,7 +24,7 @@ func TestNativeQueueAutoBatchDoesNotMixDedupOrOptions(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		raw, _ := io.ReadAll(r.Body)
 		if strings.HasSuffix(r.URL.Path, "/send") {
-			if inFlight.Add(1) <= 4 {
+			if inFlight.Add(1) <= maxAutoBatchInFlight {
 				<-gate
 			}
 			writeJSON(w, 200, `{"id":"s1","duplicate":false}`)
@@ -59,7 +59,7 @@ func TestNativeQueueAutoBatchDoesNotMixDedupOrOptions(t *testing.T) {
 
 	ctx := t.Context()
 	var wg sync.WaitGroup
-	for i := range 12 {
+	for i := range maxAutoBatchInFlight + 8 {
 		wg.Add(1)
 		go func(i int) {
 			defer wg.Done()
@@ -105,7 +105,7 @@ func TestNativeQueueAutoBatchFallbackAndErrors(t *testing.T) {
 			writeJSON(w, 400, `{"code":"validation_error","message":"bad"}`)
 			return
 		}
-		if started.Add(1) <= 4 {
+		if started.Add(1) <= maxAutoBatchInFlight {
 			<-gate
 		}
 		singleCalls.Add(1)
@@ -130,7 +130,7 @@ func TestNativeQueueAutoBatchFallbackAndErrors(t *testing.T) {
 
 	var okCount, errCount atomic.Int64
 	var wg sync.WaitGroup
-	for i := range 16 {
+	for i := range maxAutoBatchInFlight + 12 {
 		wg.Add(1)
 		go func(i int) {
 			defer wg.Done()
@@ -149,8 +149,8 @@ func TestNativeQueueAutoBatchFallbackAndErrors(t *testing.T) {
 	time.Sleep(50 * time.Millisecond)
 	close(gate)
 	wg.Wait()
-	if okCount.Load() != 15 || errCount.Load() != 1 {
-		t.Fatalf("expected 15 ok / 1 err, got %d / %d (batch=%d single=%d)", okCount.Load(), errCount.Load(), batchCalls.Load(), singleCalls.Load())
+	if okCount.Load() != maxAutoBatchInFlight+11 || errCount.Load() != 1 {
+		t.Fatalf("expected all but one ok / 1 err, got %d / %d (batch=%d single=%d)", okCount.Load(), errCount.Load(), batchCalls.Load(), singleCalls.Load())
 	}
 }
 
@@ -174,7 +174,7 @@ func TestNativeQueueAutoBatchDisableAndClose(t *testing.T) {
 	baseG := runtime.NumGoroutine()
 	var wg sync.WaitGroup
 	var aborted atomic.Int64
-	for range 12 {
+	for range maxAutoBatchInFlight + 8 {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
@@ -300,7 +300,7 @@ func TestNativeQueueAutoBatchMidFlightCancelOnlyCancelsCaller(t *testing.T) {
 	var startedOnce sync.Once
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		n := reqCount.Add(1)
-		if n <= 4 {
+		if n <= maxAutoBatchInFlight {
 			<-gate
 		}
 		if strings.HasSuffix(r.URL.Path, "/batch") {
@@ -338,8 +338,8 @@ func TestNativeQueueAutoBatchMidFlightCancelOnlyCancelsCaller(t *testing.T) {
 	var wg sync.WaitGroup
 	var okCount, cancelCount atomic.Int64
 	var slotWait sync.WaitGroup
-	slotWait.Add(4)
-	for i := range 4 {
+	slotWait.Add(maxAutoBatchInFlight)
+	for i := range maxAutoBatchInFlight {
 		wg.Add(1)
 		go func(i int) {
 			defer wg.Done()
@@ -352,12 +352,12 @@ func TestNativeQueueAutoBatchMidFlightCancelOnlyCancelsCaller(t *testing.T) {
 		}(i)
 	}
 	slotWait.Wait()
-	for i := 4; i < 10; i++ {
+	for i := maxAutoBatchInFlight; i < maxAutoBatchInFlight+6; i++ {
 		wg.Add(1)
 		go func(i int) {
 			defer wg.Done()
 			ctx := t.Context()
-			if i == 5 {
+			if i == maxAutoBatchInFlight+1 {
 				ctx = cctx
 			}
 			_, err := q.Send(ctx, map[string]int{"i": i}, nil)
@@ -379,7 +379,7 @@ func TestNativeQueueAutoBatchMidFlightCancelOnlyCancelsCaller(t *testing.T) {
 	time.Sleep(20 * time.Millisecond)
 	close(batchRelease)
 	wg.Wait()
-	if cancelCount.Load() != 1 || okCount.Load() != 9 {
-		t.Fatalf("expected 9 ok / 1 cancelled, got %d / %d", okCount.Load(), cancelCount.Load())
+	if cancelCount.Load() != 1 || okCount.Load() != maxAutoBatchInFlight+5 {
+		t.Fatalf("expected all but one ok / 1 cancelled, got %d / %d", okCount.Load(), cancelCount.Load())
 	}
 }

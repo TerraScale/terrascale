@@ -7,7 +7,7 @@ import 'errors.dart';
 import 'queue_models.dart';
 import 'transport.dart';
 
-const int defaultQueueBatchInFlight = 4;
+const int defaultQueueBatchInFlight = 16;
 const int maxAutoBatchBytes = 1900000;
 final Uint8List _batchPrefix = utf8.encode('{"messages":[');
 final Uint8List _batchSuffix = utf8.encode(']}');

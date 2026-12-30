@@ -52,6 +52,7 @@ export 'src/queue.dart'
         QueueDeleteOptions,
         QueueDeletedResponse,
         QueueEncoder,
+        QueueExchange,
         QueueExtendOptions,
         QueueHandle,
         QueueLeaseRef,
@@ -64,6 +65,7 @@ export 'src/queue.dart'
         QueueMutation,
         QueuePurgeResponse,
         QueuePurgeState,
+        QueueRateLimit,
         QueueReceiveOptions,
         QueueReplayRequest,
         QueueReplayResponse,
@@ -71,6 +73,7 @@ export 'src/queue.dart'
         QueueSendOptions,
         QueueSent,
         QueueStats,
+        QueueSubscription,
         defaultQueueVisibilitySeconds,
         defaultQueueWaitMs,
         maxQueueAttempts,
@@ -78,11 +81,14 @@ export 'src/queue.dart'
         maxQueueBodyBytes,
         maxQueueDelayMs,
         maxQueueErrorLength,
+        maxQueueExpiryMs,
+        maxQueuePriority,
         maxQueueReceive,
         maxQueueReplayIds,
         maxQueueResourceNameLength,
         maxQueueVisibilitySeconds,
         maxQueueWaitMs,
+        maxTopicBatch,
         queueCodeLeaseLost;
 export 'src/queue_extra_models.dart'
     show
@@ -126,6 +132,7 @@ export 'src/search.dart'
         SearchVector,
         maxSearchIdsLimit,
         maxSearchLimit;
+export 'src/topic.dart' show QueueTopic, TopicDelivery, TopicHandle;
 export 'src/token.dart' show TokenProvider, TokenRequest;
 export 'src/transport.dart' show bookmarkHeader, defaultMaxAttempts, defaultRequestTimeout, maxRetryAfterSeconds;
 export 'src/vector_search.dart' show VectorSearchHit, VectorSearchOptions, VectorSearchResponse, maxVectorSearchLimit;

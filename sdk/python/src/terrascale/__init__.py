@@ -64,6 +64,7 @@ from .models import (
 )
 from .query import AsyncQueryBuilder, QueryBuilder
 from .queue import AsyncQueueHandle, AsyncQueueMessage, QueueHandle, QueueMessage
+from .topic import AsyncTopicHandle, QueueTopic, TopicDelivery, TopicHandle
 from .queue_batcher import QUEUE_AUTO_BATCH_MAX_BYTES, QUEUE_AUTO_BATCH_MAX_IN_FLIGHT
 from .queue_metrics_models import (
     ProjectQueueEntry,
@@ -101,6 +102,7 @@ from .queue_models import (
     QueueMessagesPage,
     QueueMutation,
     QueuePurgeResult,
+    QueueRateLimit,
     QueueReplayResult,
     QueueSendItem,
     QueueSent,
@@ -167,6 +169,11 @@ __all__ = [
     "AsyncQueryWatch",
     "AsyncQueueHandle",
     "AsyncQueueMessage",
+    "AsyncTopicHandle",
+    "QueueRateLimit",
+    "QueueTopic",
+    "TopicDelivery",
+    "TopicHandle",
     "AsyncTerraScaleClient",
     "AsyncTransactionBuilder",
     "BulkInsertResponse",

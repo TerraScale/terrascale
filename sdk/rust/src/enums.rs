@@ -83,6 +83,7 @@ pub enum TransactionOpKind {
     Enqueue,
     Ack,
     Check,
+    Publish,
     #[serde(other)]
     Unknown,
 }

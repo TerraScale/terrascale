@@ -4,6 +4,7 @@ import 'models.dart';
 import 'queue.dart';
 import 'queue_admin.dart';
 import 'queue_extra_models.dart';
+import 'topic.dart';
 import 'transport.dart';
 
 final class DatabaseClient {
@@ -43,6 +44,14 @@ final class DatabaseClient {
       fromJson: fromJson,
       toJson: toJson,
     );
+  }
+
+  TopicHandle topic(String topicName) {
+    return TopicHandle(transport: _transport, projectId: projectId, database: name, name: topicName);
+  }
+
+  Future<List<QueueTopic>> listTopics({RequestOptions? options}) {
+    return listTopicsRequest(transport: _transport, projectId: projectId, database: name, options: options);
   }
 
   QueueHandle<Object?> queue(String queueName, {bool autoBatch = true}) {

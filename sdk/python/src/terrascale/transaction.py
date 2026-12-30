@@ -16,6 +16,7 @@ from .filter import TRANSACTION_OP_TO_WIRE
 from .models import TransactionResponse
 from .queue import AsyncQueueHandle, QueueHandle
 from .queue_models import build_send_payload, validate_queue_name
+from .topic import AsyncTopicHandle, TopicHandle
 from .transport import RequestOptions
 
 
@@ -102,6 +103,9 @@ class _BaseTransactionBuilder:
         deliver_at: str | datetime | None = None,
         deduplication_id: str | None = None,
         group: str | None = None,
+        on_duplicate: str | None = None,
+        priority: int | None = None,
+        expires_in_ms: int | None = None,
     ) -> Any:
         name = _queue_name(queue)
         payload = build_send_payload(
@@ -110,8 +114,37 @@ class _BaseTransactionBuilder:
             deliver_at=deliver_at,
             deduplication_id=deduplication_id,
             group=group,
+            on_duplicate=on_duplicate,
+            priority=priority,
+            expires_in_ms=expires_in_ms,
         )
         return self._push("enqueue", name, None, payload)
+
+    def publish(
+        self,
+        topic: str | TopicHandle | AsyncTopicHandle,
+        body: Any,
+        *,
+        delay_ms: int | None = None,
+        deliver_at: str | datetime | None = None,
+        deduplication_id: str | None = None,
+        group: str | None = None,
+        on_duplicate: str | None = None,
+        priority: int | None = None,
+        expires_in_ms: int | None = None,
+    ) -> Any:
+        name = validate_queue_name(topic) if isinstance(topic, str) else topic.name
+        payload = build_send_payload(
+            body,
+            delay_ms=delay_ms,
+            deliver_at=deliver_at,
+            deduplication_id=deduplication_id,
+            group=group,
+            on_duplicate=on_duplicate,
+            priority=priority,
+            expires_in_ms=expires_in_ms,
+        )
+        return self._push("publish", name, None, payload)
 
     def ack(
         self,

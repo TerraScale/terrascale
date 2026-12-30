@@ -11,7 +11,7 @@ Future<QueueListResponse> listQueuesRequest({
   required String database,
   QueueListOptions? options,
 }) async {
-  requireQueueIntInRange('limit', options?.limit, 1, maxQueueReceive);
+  requireQueueIntInRange('limit', options?.limit, 1, maxQueuePage);
   final query = <String, String?>{
     if (options?.limit != null) 'limit': options!.limit!.toString(),
     if (options?.cursor != null && options!.cursor!.isNotEmpty) 'cursor': options.cursor,
@@ -31,7 +31,7 @@ Future<ProjectQueuesResponse> listProjectQueuesRequest({
   required String? projectId,
   ProjectQueueListOptions? options,
 }) async {
-  requireQueueIntInRange('limit', options?.limit, 1, maxQueueReceive);
+  requireQueueIntInRange('limit', options?.limit, 1, maxQueuePage);
   final query = <String, String?>{
     if (options?.limit != null) 'limit': options!.limit!.toString(),
     if (options?.cursor != null && options!.cursor!.isNotEmpty) 'cursor': options.cursor,

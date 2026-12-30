@@ -37,6 +37,7 @@ pub mod queue_batch;
 pub mod queue_consume;
 pub mod queue_metrics;
 mod queue_wire;
+pub mod topic;
 mod read_token;
 pub mod realtime;
 mod redact;
@@ -120,7 +121,9 @@ pub use project_transfers::{
 pub use projects::{CreateApiKeyOptions, CreateDatabaseOptions, ListAuditLogsOptions, Projects, RemoveMemberOptions};
 pub use query::QueryBuilder;
 pub use query_expr::{AggregateExprMetric, AggregateGroup, SelectEntry, SortEntry};
+pub use topic::{QueueTopic, Topic, TopicDelivery, TopicPublished, TopicSubscriber, MAX_TOPIC_BATCH_MESSAGES};
 pub use queue::{
+    QueueExchange, QueueRateLimit, QueueSubscription, MAX_QUEUE_EXPIRY, MAX_QUEUE_PRIORITY,
     AckBatchResult, AckMessage, BrowseOptions, DeleteQueueResult, LeaseResult, PurgeResult, Queue, QueueConfig, QueueDelivery, QueueListOptions, QueueListPage,
     QueueMessage, QueueMessageInfo, QueueMessagesPage, QueueStats, ReceiveOptions, ReplayRequest, ReplayResult, RetryOptions, SendOptions,
     SentMessage, DEFAULT_QUEUE_VISIBILITY, LEASE_LOST, MAX_QUEUE_ATTEMPTS, MAX_QUEUE_BATCH_MESSAGES, MAX_QUEUE_BODY_BYTES,

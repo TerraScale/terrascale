@@ -5,7 +5,7 @@ use std::time::{Duration, UNIX_EPOCH};
 
 use crate::error::{SdkError, SdkResult};
 use crate::queue::{
-    SendOptions, MAX_QUEUE_BODY_BYTES, MAX_QUEUE_DELAY, MAX_QUEUE_VISIBILITY, MAX_RESOURCE_NAME_LENGTH,
+    AckMessage, SendOptions, MAX_QUEUE_BODY_BYTES, MAX_QUEUE_DELAY, MAX_QUEUE_EXPIRY, MAX_QUEUE_PRIORITY, MAX_QUEUE_VISIBILITY, MAX_RESOURCE_NAME_LENGTH,
 };
 
 pub(crate) fn check_resource_name(kind: &str, name: &str) -> SdkResult<()> {
@@ -71,6 +71,12 @@ pub(crate) struct SendWire {
     deduplication_id: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     group: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    on_duplicate: Option<&'static str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    priority: Option<u8>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    expires_in_ms: Option<u64>,
 }
 
 fn validate_send_options(options: &SendOptions) -> SdkResult<Option<String>> {
@@ -91,6 +97,18 @@ fn validate_send_options(options: &SendOptions) -> SdkResult<Option<String>> {
         if group.is_empty() || group.chars().count() > 128 {
             return Err(SdkError::validation_error("group must be 1 to 128 characters."));
         }
+    }
+    if options.priority > MAX_QUEUE_PRIORITY {
+        return Err(SdkError::validation_error(format!("priority must be between 0 and {MAX_QUEUE_PRIORITY}.")));
+    }
+    if options.priority > 0 && options.group.is_some() {
+        return Err(SdkError::validation_error("A message in a group is delivered in order, so it cannot have a priority."));
+    }
+    if options.replace_duplicate && options.deduplication_id.is_none() {
+        return Err(SdkError::validation_error("Replacing a duplicate needs a deduplication_id."));
+    }
+    if options.expires_in.is_some_and(|lives| lives < Duration::from_secs(1) || lives > MAX_QUEUE_EXPIRY) {
+        return Err(SdkError::validation_error("expires_in must be between 1s and 14 days."));
     }
     match options.deliver_at {
         None => Ok(None),
@@ -122,6 +140,9 @@ pub(crate) fn encode_message<B: Serialize + ?Sized>(body: &B, options: &SendOpti
         deliver_at,
         deduplication_id: options.deduplication_id.clone(),
         group: options.group.clone(),
+        on_duplicate: options.replace_duplicate.then_some("replace"),
+        priority: (options.priority > 0).then_some(options.priority),
+        expires_in_ms: options.expires_in.map(ceil_millis),
     })
 }
 
@@ -161,6 +182,17 @@ pub(crate) fn write_message_into<B: Serialize + ?Sized>(out: &mut Vec<u8>, body:
         out.extend_from_slice(br#","group":"#);
         write_json_str(out, group);
     }
+    if options.replace_duplicate {
+        out.extend_from_slice(br#","onDuplicate":"replace""#);
+    }
+    if options.priority > 0 {
+        out.extend_from_slice(br#","priority":"#);
+        push_u64(out, u64::from(options.priority));
+    }
+    if let Some(lives) = options.expires_in {
+        out.extend_from_slice(br#","expiresInMs":"#);
+        push_u64(out, ceil_millis(lives));
+    }
     out.push(b'}');
     Ok(())
 }
@@ -179,8 +211,8 @@ pub(crate) fn encode_ack_bytes(id: &str, lease: &str) -> Vec<u8> {
     out
 }
 
-pub(crate) fn encode_receive(limit: Option<u32>, wait: Duration, visibility_seconds: Option<u64>) -> Vec<u8> {
-    let mut out = Vec::with_capacity(64);
+pub(crate) fn encode_receive(limit: Option<u32>, wait: Duration, visibility_seconds: Option<u64>, acks: &[AckMessage]) -> Vec<u8> {
+    let mut out = Vec::with_capacity(acks.len().saturating_mul(84).saturating_add(64));
     out.push(b'{');
     let mut wrote = false;
     if let Some(limit) = limit {
@@ -202,6 +234,19 @@ pub(crate) fn encode_receive(limit: Option<u32>, wait: Duration, visibility_seco
         }
         out.extend_from_slice(br#""visibilitySeconds":"#);
         push_u64(&mut out, vis);
+        wrote = true;
+    }
+    for (index, message) in acks.iter().enumerate() {
+        if index > 0 || wrote {
+            out.push(b',');
+        }
+        if index == 0 {
+            out.extend_from_slice(br#""ack":["#);
+        }
+        write_ack_item(&mut out, &message.id, &message.lease);
+    }
+    if !acks.is_empty() {
+        out.push(b']');
     }
     out.push(b'}');
     out

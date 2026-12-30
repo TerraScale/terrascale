@@ -7,7 +7,11 @@ typedef QueueEncoder<T> = Object? Function(T value);
 const String queueCodeLeaseLost = 'lease_lost';
 const int maxQueueBodyBytes = 256 * 1024;
 const int maxQueueBatch = 250;
-const int maxQueueReceive = 100;
+const int maxQueueReceive = 250;
+const int maxQueuePage = 100;
+const int maxTopicBatch = 100;
+const int maxQueuePriority = 9;
+const int maxQueueExpiryMs = 14 * 86400000;
 const int maxQueueWaitMs = 30000;
 const int maxQueueVisibilitySeconds = 3600;
 const int maxQueueAttempts = 100;
@@ -68,6 +72,12 @@ final class QueueStats {
     required this.visibilitySeconds,
     required this.enqueued,
     required this.acknowledged,
+    this.paused = false,
+    this.deduplicationSeconds = 86400,
+    this.contentDeduplication = false,
+    this.maxInFlight,
+    this.rateLimit,
+    this.topics = const <QueueSubscription>[],
   });
 
   factory QueueStats.fromJson(JsonMap json) {
@@ -85,6 +95,17 @@ final class QueueStats {
       visibilitySeconds: requireQueueInt(json, 'visibilitySeconds'),
       enqueued: requireQueueInt(json, 'enqueued'),
       acknowledged: requireQueueInt(json, 'acknowledged'),
+      paused: json['paused'] == true,
+      deduplicationSeconds: (json['deduplicationSeconds'] as num?)?.toInt() ?? 86400,
+      contentDeduplication: json['contentDeduplication'] == true,
+      maxInFlight: (json['maxInFlight'] as num?)?.toInt(),
+      rateLimit: json['rateLimit'] is Map
+          ? QueueRateLimit.fromJson(requireQueueMap(json['rateLimit'], 'QueueStats.rateLimit'))
+          : null,
+      topics: <QueueSubscription>[
+        for (final item in (json['topics'] as List<Object?>?) ?? const <Object?>[])
+          QueueSubscription.fromJson(requireQueueMap(item, 'QueueStats.topics[]')),
+      ],
     );
   }
 
@@ -101,6 +122,40 @@ final class QueueStats {
   final int visibilitySeconds;
   final int enqueued;
   final int acknowledged;
+  final bool paused;
+  final int deduplicationSeconds;
+  final bool contentDeduplication;
+  final int? maxInFlight;
+  final QueueRateLimit? rateLimit;
+  final List<QueueSubscription> topics;
+}
+
+final class QueueRateLimit {
+  const QueueRateLimit({required this.messages, this.seconds = 1});
+
+  factory QueueRateLimit.fromJson(JsonMap json) {
+    return QueueRateLimit(
+      messages: requireQueueInt(json, 'messages'),
+      seconds: requireQueueInt(json, 'seconds'),
+    );
+  }
+
+  final int messages;
+  final int seconds;
+}
+
+final class QueueSubscription {
+  const QueueSubscription({required this.topic, this.filter});
+
+  factory QueueSubscription.fromJson(JsonMap json) {
+    return QueueSubscription(
+      topic: requireQueueString(json, 'topic'),
+      filter: json['filter'] is Map ? requireQueueMap(json['filter'], 'QueueSubscription.filter') : null,
+    );
+  }
+
+  final String topic;
+  final JsonMap? filter;
 }
 
 final class QueueListResponse {
@@ -144,10 +199,20 @@ final class QueueConfiguration {
   const QueueConfiguration({
     this.maxAttempts,
     this.visibilitySeconds,
+    this.paused,
+    this.deduplicationSeconds,
+    this.contentDeduplication,
+    this.maxInFlight,
+    this.rateLimit,
   });
 
   final int? maxAttempts;
   final int? visibilitySeconds;
+  final bool? paused;
+  final int? deduplicationSeconds;
+  final bool? contentDeduplication;
+  final int? maxInFlight;
+  final QueueRateLimit? rateLimit;
 }
 
 final class QueueSendOptions {
@@ -156,6 +221,9 @@ final class QueueSendOptions {
     this.deliverAt,
     this.deduplicationId,
     this.group,
+    this.replaceDuplicate = false,
+    this.priority,
+    this.expiresInMs,
     this.request,
     this.cancelSignal,
   });
@@ -164,6 +232,9 @@ final class QueueSendOptions {
   final Object? deliverAt;
   final String? deduplicationId;
   final String? group;
+  final bool replaceDuplicate;
+  final int? priority;
+  final int? expiresInMs;
   final RequestOptions? request;
   final Future<void>? cancelSignal;
 }
@@ -175,6 +246,9 @@ final class QueueBatchMessage<T> {
     this.deliverAt,
     this.deduplicationId,
     this.group,
+    this.replaceDuplicate = false,
+    this.priority,
+    this.expiresInMs,
   });
 
   final T body;
@@ -182,23 +256,29 @@ final class QueueBatchMessage<T> {
   final Object? deliverAt;
   final String? deduplicationId;
   final String? group;
+  final bool replaceDuplicate;
+  final int? priority;
+  final int? expiresInMs;
 }
 
 final class QueueSent {
   const QueueSent({
     required this.id,
     required this.duplicate,
+    this.replaced,
   });
 
   factory QueueSent.fromJson(JsonMap json) {
     return QueueSent(
       id: requireQueueString(json, 'id'),
       duplicate: requireQueueBool(json, 'duplicate'),
+      replaced: optionalQueueString(json, 'replaced'),
     );
   }
 
   final String id;
   final bool duplicate;
+  final String? replaced;
 }
 
 final class QueueReceiveOptions {

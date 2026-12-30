@@ -32,6 +32,7 @@ export 'queue_models.dart'
         QueueMutation,
         QueuePurgeResponse,
         QueuePurgeState,
+        QueueRateLimit,
         QueueReceiveOptions,
         QueueReplayRequest,
         QueueReplayResponse,
@@ -39,6 +40,7 @@ export 'queue_models.dart'
         QueueSendOptions,
         QueueSent,
         QueueStats,
+        QueueSubscription,
         defaultQueueVisibilitySeconds,
         defaultQueueWaitMs,
         maxQueueAttempts,
@@ -46,11 +48,14 @@ export 'queue_models.dart'
         maxQueueBodyBytes,
         maxQueueDelayMs,
         maxQueueErrorLength,
+        maxQueueExpiryMs,
+        maxQueuePriority,
         maxQueueReceive,
         maxQueueReplayIds,
         maxQueueResourceNameLength,
         maxQueueVisibilitySeconds,
         maxQueueWaitMs,
+        maxTopicBatch,
         queueCodeLeaseLost;
 
 const int _receiveTimeoutMarginMs = 10000;
@@ -89,6 +94,14 @@ final class QueueMessage<T> {
   Future<QueueMutation> extend({QueueExtendOptions? options}) {
     return _queue.extend(id, lease, options: options);
   }
+}
+
+final class QueueExchange<T> {
+  const QueueExchange({required this.messages, required this.acknowledged, required this.lost});
+
+  final List<QueueMessage<T>> messages;
+  final int acknowledged;
+  final List<String> lost;
 }
 
 final class QueueHandle<T> {
@@ -182,9 +195,12 @@ final class QueueHandle<T> {
       deliverAt: options?.deliverAt,
       deduplicationId: options?.deduplicationId,
       group: options?.group,
+      replaceDuplicate: options?.replaceDuplicate ?? false,
+      priority: options?.priority,
+      expiresInMs: options?.expiresInMs,
     );
     final payloadBytes = Uint8List.fromList(utf8.encode(buffer.toString()));
-    final idempotent = options?.deduplicationId != null;
+    final idempotent = options?.deduplicationId != null && !options!.replaceDuplicate;
     final reqOpts = options?.request;
     if (_useAutoBatch && !_hasCustomRequestOptions(reqOpts) && payloadBytes.length <= maxAutoBatchBytes) {
       final credential = await _transport.resolveBatchCredential();
@@ -224,7 +240,7 @@ final class QueueHandle<T> {
         buffer.write(',');
       }
       final message = messages[i];
-      if (message.deduplicationId == null) {
+      if (message.deduplicationId == null || message.replaceDuplicate) {
         idempotent = false;
       }
       writeQueueSendPayload(
@@ -234,6 +250,9 @@ final class QueueHandle<T> {
         deliverAt: message.deliverAt,
         deduplicationId: message.deduplicationId,
         group: message.group,
+        replaceDuplicate: message.replaceDuplicate,
+        priority: message.priority,
+        expiresInMs: message.expiresInMs,
       );
     }
     buffer.write(']}');
@@ -257,6 +276,13 @@ final class QueueHandle<T> {
   }
 
   Future<List<QueueMessage<T>>> receive({QueueReceiveOptions? options}) async {
+    return (await ackAndReceive(const <QueueLeaseRef>[], options: options)).messages;
+  }
+
+  Future<QueueExchange<T>> ackAndReceive(List<QueueLeaseRef> messages, {QueueReceiveOptions? options}) async {
+    if (messages.length > maxQueueBatch) {
+      throw queueInvalid('ackAndReceive takes at most $maxQueueBatch messages.');
+    }
     final limit = options?.limit;
     final waitMs = options?.waitMs;
     final visibilitySeconds = options?.visibilitySeconds;
@@ -268,7 +294,7 @@ final class QueueHandle<T> {
       1,
       maxQueueVisibilitySeconds,
     );
-    final encodedBody = encodeQueueReceiveBody(limit, waitMs, visibilitySeconds);
+    final encodedBody = encodeQueueReceiveBody(limit, waitMs, visibilitySeconds, messages);
     final reqOpts = options?.request;
     final effectiveRequest = waitMs != null && waitMs > 0 && reqOpts?.timeout == null
         ? RequestOptions(
@@ -288,13 +314,16 @@ final class QueueHandle<T> {
     if (raw is! List<Object?>) {
       throw queueParseError('Expected messages array in receive response.', json);
     }
-    if (raw.isEmpty) {
-      return const [];
-    }
-    return List<QueueMessage<T>>.generate(
-      raw.length,
-      (i) => _decodeDelivery(requireQueueMap(raw[i], 'receive.messages[]')),
-      growable: false,
+    return QueueExchange<T>(
+      messages: List<QueueMessage<T>>.generate(
+        raw.length,
+        (i) => _decodeDelivery(requireQueueMap(raw[i], 'receive.messages[]')),
+        growable: false,
+      ),
+      acknowledged: (json['acknowledged'] as num?)?.toInt() ?? 0,
+      lost: <String>[
+        for (final id in (json['lost'] as List<Object?>?) ?? const <Object?>[]) id.toString(),
+      ],
     );
   }
 
@@ -347,21 +376,9 @@ final class QueueHandle<T> {
     if (messages.isEmpty || messages.length > maxQueueBatch) {
       throw queueInvalid('ackBatch holds 1 to $maxQueueBatch messages.');
     }
-    final buffer = StringBuffer('{"messages":[');
-    for (var i = 0; i < messages.length; i++) {
-      if (i > 0) {
-        buffer.write(',');
-      }
-      final msg = messages[i];
-      requireQueueLease(msg.id, msg.lease);
-      buffer
-        ..write('{"id":')
-        ..write(jsonEncode(msg.id))
-        ..write(',"lease":')
-        ..write(jsonEncode(msg.lease))
-        ..write('}');
-    }
-    buffer.write(']}');
+    final buffer = StringBuffer('{"messages":');
+    writeQueueLeases(buffer, messages);
+    buffer.write('}');
     final json = await _transport.requestJsonObjectBytes(
       method: 'POST',
       path: _ackBatchPath,
@@ -473,6 +490,17 @@ final class QueueHandle<T> {
         if (configuration.maxAttempts != null) 'maxAttempts': configuration.maxAttempts,
         if (configuration.visibilitySeconds != null)
           'visibilitySeconds': configuration.visibilitySeconds,
+        if (configuration.paused != null) 'paused': configuration.paused,
+        if (configuration.deduplicationSeconds != null)
+          'deduplicationSeconds': configuration.deduplicationSeconds,
+        if (configuration.contentDeduplication != null)
+          'contentDeduplication': configuration.contentDeduplication,
+        if (configuration.maxInFlight != null) 'maxInFlight': configuration.maxInFlight,
+        if (configuration.rateLimit != null)
+          'rateLimit': <String, Object?>{
+            'messages': configuration.rateLimit!.messages,
+            'seconds': configuration.rateLimit!.seconds,
+          },
       },
       idempotent: true,
       options: options,
@@ -497,7 +525,7 @@ final class QueueHandle<T> {
   }) async {
     final state = options?.state ?? QueueMessageState.ready;
     final limit = options?.limit;
-    requireQueueIntInRange('limit', limit, 1, maxQueueReceive);
+    requireQueueIntInRange('limit', limit, 1, maxQueuePage);
     final query = <String, String?>{
       'state': state.wireValue,
       if (limit != null) 'limit': limit.toString(),
@@ -536,6 +564,26 @@ final class QueueHandle<T> {
       options: options,
     );
     return QueueMessageInfo<T>.fromJson(json, _fromJson);
+  }
+
+  Future<QueueMutation> cancel(String id, {RequestOptions? options}) async {
+    if (id.isEmpty) {
+      throw queueInvalid('Message id must not be empty.');
+    }
+    final json = await _transport.requestJsonObject(
+      method: 'DELETE',
+      path: appendPathSegment(_messagesPath, id),
+      options: options,
+    );
+    return QueueMutation.fromJson(json);
+  }
+
+  Future<QueueStats> pause({RequestOptions? options}) {
+    return configure(const QueueConfiguration(paused: true), options: options);
+  }
+
+  Future<QueueStats> resume({RequestOptions? options}) {
+    return configure(const QueueConfiguration(paused: false), options: options);
   }
 
   Future<QueueReplayResponse> replay(
