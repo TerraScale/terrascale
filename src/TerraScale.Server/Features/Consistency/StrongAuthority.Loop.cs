@@ -9,6 +9,7 @@ public sealed partial class StrongAuthority
 {
     private static readonly TimeSpan TickInterval = TimeSpan.FromMilliseconds(500);
     private static readonly TimeSpan ReplaceBackupAfter = TimeSpan.FromSeconds(3);
+    private static readonly TimeSpan GiveUpAfter = TimeSpan.FromSeconds(10);
     private static readonly TimeSpan OwnerSilentFor = TimeSpan.FromSeconds(3);
     private static readonly TimeSpan RebalanceEvery = TimeSpan.FromMinutes(1);
     private static readonly TimeSpan ExistenceCheckEvery = TimeSpan.FromMinutes(1);
@@ -149,10 +150,18 @@ public sealed partial class StrongAuthority
 
         if (string.Equals(entry.Owner, _config.Node, StringComparison.Ordinal))
         {
-            if (!await TakeOverAsync(state, release: null, cancellationToken).ConfigureAwait(false)
-                && state.Entry is { Backup: not null } mine && CannotResume(state, mine))
+            if (await TakeOverAsync(state, release: null, cancellationToken).ConfigureAwait(false))
+            {
+                return;
+            }
+
+            if (state.Entry is { Backup: not null } mine && CannotResume(state, mine))
             {
                 await HandOffAsync(state, cancellationToken).ConfigureAwait(false);
+            }
+            else
+            {
+                await GiveUpWhenStuckAsync(state, cancellationToken).ConfigureAwait(false);
             }
         }
         else if (entry.Includes(_config.Node) && IsSilent(entry.Owner, OwnerSilentFor)
@@ -160,6 +169,23 @@ public sealed partial class StrongAuthority
         {
             await TakeOverAsync(state, release: null, cancellationToken).ConfigureAwait(false);
         }
+    }
+
+    private async ValueTask GiveUpWhenStuckAsync(StrongDatabase state, CancellationToken cancellationToken)
+    {
+        if (state.StuckSince == 0)
+        {
+            state.StuckSince = _time.GetTimestamp();
+            return;
+        }
+
+        if (_time.GetElapsedTime(state.StuckSince) < GiveUpAfter || !IsMine(state.Entry) || state.Entry is not { Former: { } former } current || _discovery.Find(former) is not { } peer)
+        {
+            return;
+        }
+
+        state.StuckSince = _time.GetTimestamp();
+        await _peers.PostAsync(peer, "take-over", new StrongTakeOverRequest(state.Key, current, state.Revision, state.Index, GivenUp: true), StrongPeerClient.TakeOverTimeout, cancellationToken).ConfigureAwait(false);
     }
 
     private async ValueTask TickOwnerAsync(StrongDatabase state, CancellationToken cancellationToken)

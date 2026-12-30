@@ -407,6 +407,7 @@ public sealed partial class StrongAuthority
         state.Proven = false;
         state.Served = state.Entry;
         state.LastOwnSeq = 0;
+        state.StuckSince = 0;
         state.BehindSince = 0;
         state.Adoption = null;
         Volatile.Write(ref state.AdoptingSince, 0);

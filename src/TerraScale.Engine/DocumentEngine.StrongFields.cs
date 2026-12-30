@@ -19,8 +19,46 @@ public sealed partial class DocumentEngine
                 OR EXISTS (SELECT 1 FROM _ts_dead_letters l WHERE l.op_id = wanted.value)));
         """;
 
+    private const string OpenOperationsSql = """
+        WITH waiting AS (
+            SELECT op_id, source_seq, origin_node, hlc, kind, collection, doc_id, payload, created_at, epoch_hlc, epoch_origin FROM _ts_deferred_ops
+            UNION
+            SELECT op_id, source_seq, origin_node, hlc, kind, collection, doc_id, payload, created_at, epoch_hlc, epoch_origin FROM _ts_dead_letters
+            WHERE origin_node IS NOT NULL AND kind IS NOT NULL AND collection IS NOT NULL AND payload IS NOT NULL AND created_at IS NOT NULL)
+        SELECT op_id, source_seq, origin_node, hlc, kind, collection, doc_id, payload, created_at, epoch_hlc, epoch_origin FROM waiting w
+        WHERE NOT EXISTS (SELECT 1 FROM _ts_oplog o WHERE o.op_id = w.op_id)
+          AND NOT EXISTS (SELECT 1 FROM _ts_doc_versions v WHERE v.collection = w.collection AND v.doc_id = w.doc_id AND v.hlc >= w.hlc)
+          AND w.origin_node IN (SELECT value FROM json_each(@origins))
+        ORDER BY hlc, op_id;
+        """;
+
+    public async ValueTask<IReadOnlyList<OpLogEntry>?> ReadOpenOperationsAsync(string databaseKey, IReadOnlyList<string> origins, CancellationToken cancellationToken = default)
+    {
+        if (await OpenLocalAsync(databaseKey, cancellationToken).ConfigureAwait(false) is not SqliteConnection conn)
+        {
+            return null;
+        }
+
+        await using (conn)
+        {
+            var rows = await SqliteAdapter.QueryAsync(
+                conn,
+                transaction: null,
+                OpenOperationsSql,
+                [("@origins", JsonSerializer.Serialize(origins, EngineJson.Options))],
+                static reader => new OpLogEntry(
+                    reader.GetInt64(1), reader.GetString(0), reader.GetString(2), reader.GetInt64(3), reader.GetString(4), reader.GetString(5),
+                    reader.IsDBNull(6) ? null : reader.GetString(6), reader.GetString(7), reader.GetString(8))
+                {
+                    Epoch = reader.IsDBNull(9) || reader.IsDBNull(10) ? null : new CollectionEpoch(reader.GetInt64(9), reader.GetString(10)),
+                },
+                cancellationToken).ConfigureAwait(false);
+            return rows is IReadOnlyList<OpLogEntry> open ? open : null;
+        }
+    }
+
     public async ValueTask<ApplyRemoteBatchOutcome> ApplyWithoutDroppedFieldsAsync(
-        string databaseKey, IReadOnlyList<OpLogEntry> entries, long sourceRestoreEpoch, string sourcePeerNode, CancellationToken cancellationToken = default)
+        string databaseKey, IReadOnlyList<OpLogEntry> entries, long sourceRestoreEpoch, string? sourcePeerNode, CancellationToken cancellationToken = default)
     {
         var outcome = await ApplyRemoteBatchAsync(databaseKey, entries, sourceRestoreEpoch, sourcePeerNode, cancellationToken: cancellationToken).ConfigureAwait(false);
         if (outcome is not ApplyRemoteBatchResult { DeferredCount: 0 } first || first.ParkedCount + first.InvalidCount == 0)

@@ -45,7 +45,7 @@ public sealed record StrongRenewRequest(string Key, long Term);
 
 public sealed record StrongSyncRequest(string Key, StrongOwner Next, long LastSeq, long SequenceFloor, long RestoreEpoch, long Index, bool Join);
 
-public sealed record StrongTakeOverRequest(string Key, StrongOwner Current, ulong Revision, long Index);
+public sealed record StrongTakeOverRequest(string Key, StrongOwner Current, ulong Revision, long Index, bool GivenUp = false);
 
 public sealed record StrongMoveRequest(string Key, string ToNode);
 

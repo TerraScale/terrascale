@@ -45,6 +45,14 @@ public sealed partial class DocumentEngine
     private bool NeedsStrongPath(string databaseKey) =>
         Volatile.Read(ref _strongCommits) is { } strong && !IsPlatformDatabaseKey(databaseKey) && !strong.IsKnownEventual(databaseKey);
 
+    public ValueTask<bool> KeepsOwnerOrderAsync(string databaseKey, CancellationToken cancellationToken = default) =>
+        NeedsStrongPath(databaseKey) && Volatile.Read(ref _strongCommits) is { } strong
+            ? IsDecidedStrongAsync(strong, databaseKey, cancellationToken)
+            : ValueTask.FromResult(false);
+
+    private static async ValueTask<bool> IsDecidedStrongAsync(IStrongCommits strong, string databaseKey, CancellationToken cancellationToken) =>
+        await strong.IsStrongAsync(databaseKey, cancellationToken).ConfigureAwait(false) is not false;
+
     private bool TryRentLocalRawWriter(DbLeaseSlot slot, string databaseKey, out DedicatedRawWriterLease lease)
     {
         if (NeedsStrongPath(databaseKey))

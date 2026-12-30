@@ -96,6 +96,12 @@ internal static partial class ReplicationPushApplier
         long restoreEpoch,
         CancellationToken cancellationToken)
     {
+        if (await engine.KeepsOwnerOrderAsync(databaseKey, cancellationToken)
+            && !await FollowsCursorAsync(engine, databaseKey, sourceNode, entries, cancellationToken))
+        {
+            return await PullInOrderAsync(coordinator, engine, config, databaseKey, sourceNode, MaxSeq(entries), restoreEpoch, cancellationToken);
+        }
+
         var applied = await coordinator.ApplyIncomingBatchAsync(
             databaseKey,
             entries,
@@ -135,6 +141,43 @@ internal static partial class ReplicationPushApplier
                 failure.Detail,
                 new PushApplyError(StatusCodes.Status500InternalServerError, "storage_error", failure.Detail)),
         };
+    }
+
+    private static async ValueTask<bool> FollowsCursorAsync(
+        DocumentEngine engine, string databaseKey, string sourceNode, IReadOnlyList<OpLogEntry> entries, CancellationToken cancellationToken)
+    {
+        if (await engine.GetPeerCursorAsync(databaseKey, sourceNode, cancellationToken) is not long cursor || entries[0].Seq > cursor + 1)
+        {
+            return false;
+        }
+
+        for (var i = 1; i < entries.Count; i++)
+        {
+            if (entries[i].Seq != entries[i - 1].Seq + 1)
+            {
+                return false;
+            }
+        }
+
+        return true;
+    }
+
+    private static async ValueTask<PushApplyOutcome> PullInOrderAsync(
+        ReplicationCoordinator coordinator,
+        DocumentEngine engine,
+        ReplicationConfig config,
+        string databaseKey,
+        string sourceNode,
+        long throughSeq,
+        long restoreEpoch,
+        CancellationToken cancellationToken)
+    {
+        if (!await coordinator.SyncQueueFromPeerAsync(sourceNode, databaseKey, throughSeq, restoreEpoch, cancellationToken))
+        {
+            coordinator.RequestCatchUp(databaseKey);
+        }
+
+        return await BuildResponseAsync(coordinator, engine, config, databaseKey, new ApplyRemoteBatchResult(0, 0, 0, 0, 0, []), cancellationToken);
     }
 
     private static async ValueTask<PushApplyOutcome> BuildResponseAsync(
