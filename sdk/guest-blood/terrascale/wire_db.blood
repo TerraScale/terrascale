@@ -1,0 +1,391 @@
+namespace terrascale
+
+@derive(std.Json)
+pub struct DbInsertRequest {
+    pub op: str = "insert"
+    @std.Json(omit_empty: true) pub database: Option<str> = .None
+    pub collection: str
+    @std.Json(omit_empty: true) pub id: Option<str> = .None
+    pub data: std.json.Value
+}
+
+@derive(std.Json)
+pub struct DbInsertResult {
+    pub id: str
+    @std.Json(rename: "createdAt") pub created_at: str
+    @std.Json(rename: "updatedAt") pub updated_at: str
+    pub data: std.json.Value
+}
+
+pub fn db_insert(request:DbInsertRequest) -> DbInsertResult needs { Host } fails { Error } {
+    call<DbInsertRequest,DbInsertResult>("ts_db",request)?
+}
+
+@derive(std.Json)
+pub struct DbGetRequest {
+    pub op: str = "get"
+    @std.Json(omit_empty: true) pub database: Option<str> = .None
+    pub collection: str
+    pub id: str
+    @std.Json(omit_empty: true) pub select: Option<Vec<str>> = .None
+    @std.Json(rename: "include", omit_empty: true) pub include_: Option<Vec<std.json.Value>> = .None
+}
+
+@derive(std.Json)
+pub struct DbGetResult {
+    pub id: str
+    @std.Json(rename: "createdAt") pub created_at: str
+    @std.Json(rename: "updatedAt") pub updated_at: str
+    pub data: std.json.Value
+}
+
+pub fn db_get(request:DbGetRequest) -> Option<DbGetResult> needs { Host } fails { Error } {
+    call<DbGetRequest,Option<DbGetResult>>("ts_db",request)?
+}
+
+@derive(std.Json)
+pub struct DbGetManyRequest {
+    pub op: str = "getMany"
+    @std.Json(omit_empty: true) pub database: Option<str> = .None
+    pub collection: str
+    pub ids: Vec<str>
+    @std.Json(omit_empty: true) pub select: Option<Vec<str>> = .None
+    @std.Json(rename: "include", omit_empty: true) pub include_: Option<Vec<std.json.Value>> = .None
+}
+
+@derive(std.Json)
+pub struct DbGetManyResultItem {
+    pub id: str
+    @std.Json(rename: "createdAt") pub created_at: str
+    @std.Json(rename: "updatedAt") pub updated_at: str
+    pub data: std.json.Value
+}
+
+pub fn db_get_many(request:DbGetManyRequest) -> Vec<Option<DbGetManyResultItem>> needs { Host } fails { Error } {
+    call<DbGetManyRequest,Vec<Option<DbGetManyResultItem>>>("ts_db",request)?
+}
+
+@derive(std.Json)
+pub struct DbQueryRequestSortItem {
+    pub field: str
+    @std.Json(omit_empty: true) pub direction: Option<str> = .None
+}
+
+@derive(std.Json)
+pub struct DbQueryRequest {
+    pub op: str = "query"
+    @std.Json(omit_empty: true) pub database: Option<str> = .None
+    pub collection: str
+    @std.Json(omit_empty: true) pub select: Option<Vec<str>> = .None
+    @std.Json(rename: "include", omit_empty: true) pub include_: Option<Vec<std.json.Value>> = .None
+    @std.Json(rename: "where", omit_empty: true) pub where_: Option<std.json.Value> = .None
+    @std.Json(omit_empty: true) pub sort: Option<Vec<DbQueryRequestSortItem>> = .None
+    @std.Json(omit_empty: true) pub limit: Option<u64> = .None
+    @std.Json(omit_empty: true) pub offset: Option<u64> = .None
+    @std.Json(omit_empty: true) pub cursor: Option<str> = .None
+    @std.Json(omit_empty: true) pub total: Option<bool> = .None
+    @std.Json(rename: "includeTotal", omit_empty: true) pub include_total: Option<bool> = .None
+}
+
+@derive(std.Json)
+pub struct DbQueryResultItemsItem {
+    pub id: str
+    @std.Json(rename: "createdAt") pub created_at: str
+    @std.Json(rename: "updatedAt") pub updated_at: str
+    pub data: std.json.Value
+}
+
+@derive(std.Json)
+pub struct DbQueryResult {
+    pub items: Vec<DbQueryResultItemsItem>
+    @std.Json(omit_empty: true) pub total: Option<u64> = .None
+    pub limit: u64
+    pub offset: u64
+    @std.Json(rename: "nextCursor", omit_empty: true) pub next_cursor: Option<str> = .None
+}
+
+pub fn db_query(request:DbQueryRequest) -> DbQueryResult needs { Host } fails { Error } {
+    call<DbQueryRequest,DbQueryResult>("ts_db",request)?
+}
+
+@derive(std.Json)
+pub struct DbSearchRequest {
+    pub op: str = "search"
+    @std.Json(omit_empty: true) pub database: Option<str> = .None
+    pub collection: str
+    pub query: str
+    @std.Json(omit_empty: true) pub select: Option<Vec<str>> = .None
+    @std.Json(rename: "include", omit_empty: true) pub include_: Option<Vec<std.json.Value>> = .None
+    @std.Json(rename: "where", omit_empty: true) pub where_: Option<std.json.Value> = .None
+    @std.Json(omit_empty: true) pub limit: Option<u64> = .None
+    @std.Json(omit_empty: true) pub offset: Option<u64> = .None
+    @std.Json(rename: "includeTotal", omit_empty: true) pub include_total: Option<bool> = .None
+}
+
+@derive(std.Json)
+pub struct DbSearchResultItemsItem {
+    pub id: str
+    @std.Json(rename: "createdAt") pub created_at: str
+    @std.Json(rename: "updatedAt") pub updated_at: str
+    pub data: std.json.Value
+}
+
+@derive(std.Json)
+pub struct DbSearchResult {
+    pub items: Vec<DbSearchResultItemsItem>
+    @std.Json(omit_empty: true) pub total: Option<u64> = .None
+    pub limit: u64
+    pub offset: u64
+    @std.Json(rename: "nextCursor", omit_empty: true) pub next_cursor: Option<str> = .None
+}
+
+pub fn db_search(request:DbSearchRequest) -> DbSearchResult needs { Host } fails { Error } {
+    call<DbSearchRequest,DbSearchResult>("ts_db",request)?
+}
+
+@derive(std.Json)
+pub struct DbAggregateRequestMetricsItem {
+    pub function: str
+    @std.Json(omit_empty: true) pub field: Option<str> = .None
+    @std.Json(omit_empty: true) pub expr: Option<std.json.Value> = .None
+    @std.Json(rename: "as") pub as_: str
+}
+
+@derive(std.Json)
+pub struct DbAggregateRequestSortItem {
+    pub field: str
+    @std.Json(omit_empty: true) pub direction: Option<str> = .None
+}
+
+@derive(std.Json)
+pub struct DbAggregateRequest {
+    pub op: str = "aggregate"
+    @std.Json(omit_empty: true) pub database: Option<str> = .None
+    pub collection: str
+    @std.Json(rename: "where", omit_empty: true) pub where_: Option<std.json.Value> = .None
+    @std.Json(rename: "groupBy", omit_empty: true) pub group_by: Option<Vec<std.json.Value>> = .None
+    @std.Json(omit_empty: true) pub metrics: Option<Vec<DbAggregateRequestMetricsItem>> = .None
+    @std.Json(omit_empty: true) pub explain: Option<bool> = .None
+    @std.Json(omit_empty: true) pub numbers: Option<str> = .None
+    @std.Json(omit_empty: true) pub having: Option<std.json.Value> = .None
+    @std.Json(omit_empty: true) pub sort: Option<Vec<DbAggregateRequestSortItem>> = .None
+    @std.Json(omit_empty: true) pub limit: Option<u64> = .None
+    @std.Json(omit_empty: true) pub cursor: Option<str> = .None
+}
+
+@derive(std.Json)
+pub struct DbAggregateResult {
+    pub rows: Vec<std.json.Value>
+    @std.Json(omit_empty: true) pub plan: Option<std.json.Value> = .None
+    @std.Json(rename: "nextCursor", omit_empty: true) pub next_cursor: Option<str> = .None
+}
+
+pub fn db_aggregate(request:DbAggregateRequest) -> DbAggregateResult needs { Host } fails { Error } {
+    call<DbAggregateRequest,DbAggregateResult>("ts_db",request)?
+}
+
+@derive(std.Json)
+pub struct DbVectorSearchRequest {
+    pub op: str = "vectorSearch"
+    @std.Json(omit_empty: true) pub database: Option<str> = .None
+    pub collection: str
+    pub field: str
+    pub vector: Vec<f64>
+    @std.Json(rename: "where", omit_empty: true) pub where_: Option<std.json.Value> = .None
+    @std.Json(omit_empty: true) pub limit: Option<u64> = .None
+}
+
+@derive(std.Json)
+pub struct DbVectorSearchResultItemsItem {
+    pub id: str
+    pub score: f64
+}
+
+@derive(std.Json)
+pub struct DbVectorSearchResult {
+    pub items: Vec<DbVectorSearchResultItemsItem>
+}
+
+pub fn db_vector_search(request:DbVectorSearchRequest) -> DbVectorSearchResult needs { Host } fails { Error } {
+    call<DbVectorSearchRequest,DbVectorSearchResult>("ts_db",request)?
+}
+
+@derive(std.Json)
+pub struct DbUpdateRequest {
+    pub op: str = "update"
+    @std.Json(omit_empty: true) pub database: Option<str> = .None
+    pub collection: str
+    pub id: str
+    pub data: std.json.Value
+    @std.Json(omit_empty: true) pub replace: Option<bool> = .None
+    @std.Json(rename: "expectedUpdatedAt", omit_empty: true) pub expected_updated_at: Option<str> = .None
+}
+
+@derive(std.Json)
+pub struct DbUpdateResult {
+    pub id: str
+    @std.Json(rename: "createdAt") pub created_at: str
+    @std.Json(rename: "updatedAt") pub updated_at: str
+    pub data: std.json.Value
+}
+
+pub fn db_update(request:DbUpdateRequest) -> DbUpdateResult needs { Host } fails { Error } {
+    call<DbUpdateRequest,DbUpdateResult>("ts_db",request)?
+}
+
+@derive(std.Json)
+pub struct DbUpsertRequest {
+    pub op: str = "upsert"
+    @std.Json(omit_empty: true) pub database: Option<str> = .None
+    pub collection: str
+    pub id: str
+    pub data: std.json.Value
+    @std.Json(rename: "expectedUpdatedAt", omit_empty: true) pub expected_updated_at: Option<str> = .None
+}
+
+@derive(std.Json)
+pub struct DbUpsertResult {
+    pub id: str
+    @std.Json(rename: "createdAt") pub created_at: str
+    @std.Json(rename: "updatedAt") pub updated_at: str
+    pub data: std.json.Value
+}
+
+pub fn db_upsert(request:DbUpsertRequest) -> DbUpsertResult needs { Host } fails { Error } {
+    call<DbUpsertRequest,DbUpsertResult>("ts_db",request)?
+}
+
+@derive(std.Json)
+pub struct DbDeleteRequest {
+    pub op: str = "delete"
+    @std.Json(omit_empty: true) pub database: Option<str> = .None
+    pub collection: str
+    pub id: str
+    @std.Json(rename: "expectedUpdatedAt", omit_empty: true) pub expected_updated_at: Option<str> = .None
+}
+
+@derive(std.Json)
+pub struct DbDeleteResult {
+    pub deleted: bool
+}
+
+pub fn db_delete(request:DbDeleteRequest) -> DbDeleteResult needs { Host } fails { Error } {
+    call<DbDeleteRequest,DbDeleteResult>("ts_db",request)?
+}
+
+@derive(std.Json)
+pub struct DbBulkInsertRequest {
+    pub op: str = "bulkInsert"
+    @std.Json(omit_empty: true) pub database: Option<str> = .None
+    pub collection: str
+    pub items: Vec<std.json.Value>
+}
+
+@derive(std.Json)
+pub struct DbBulkInsertResult {
+    pub count: u64
+    pub ids: Vec<str>
+}
+
+pub fn db_bulk_insert(request:DbBulkInsertRequest) -> DbBulkInsertResult needs { Host } fails { Error } {
+    call<DbBulkInsertRequest,DbBulkInsertResult>("ts_db",request)?
+}
+
+@derive(std.Json)
+pub struct DbBulkUpdateRequest {
+    pub op: str = "bulkUpdate"
+    @std.Json(omit_empty: true) pub database: Option<str> = .None
+    pub collection: str
+    @std.Json(rename: "where") pub where_: std.json.Value
+    pub data: std.json.Value
+}
+
+@derive(std.Json)
+pub struct DbBulkUpdateResult {
+    pub count: u64
+}
+
+pub fn db_bulk_update(request:DbBulkUpdateRequest) -> DbBulkUpdateResult needs { Host } fails { Error } {
+    call<DbBulkUpdateRequest,DbBulkUpdateResult>("ts_db",request)?
+}
+
+@derive(std.Json)
+pub struct DbBulkDeleteRequest {
+    pub op: str = "bulkDelete"
+    @std.Json(omit_empty: true) pub database: Option<str> = .None
+    pub collection: str
+    @std.Json(rename: "where") pub where_: std.json.Value
+}
+
+@derive(std.Json)
+pub struct DbBulkDeleteResult {
+    pub count: u64
+}
+
+pub fn db_bulk_delete(request:DbBulkDeleteRequest) -> DbBulkDeleteResult needs { Host } fails { Error } {
+    call<DbBulkDeleteRequest,DbBulkDeleteResult>("ts_db",request)?
+}
+
+@derive(std.Json)
+pub struct DbTransactionRequestOperationsItem {
+    pub op: str
+    pub collection: str
+    @std.Json(omit_empty: true) pub id: Option<str> = .None
+    @std.Json(omit_empty: true) pub data: Option<std.json.Value> = .None
+    @std.Json(rename: "expectedUpdatedAt", omit_empty: true) pub expected_updated_at: Option<str> = .None
+    @std.Json(rename: "ifUpdatedAt", omit_empty: true) pub if_updated_at: Option<str> = .None
+    @std.Json(rename: "ifExists", omit_empty: true) pub if_exists: Option<bool> = .None
+}
+
+@derive(std.Json)
+pub struct DbTransactionRequest {
+    pub op: str = "transaction"
+    @std.Json(omit_empty: true) pub database: Option<str> = .None
+    pub operations: Vec<DbTransactionRequestOperationsItem>
+    @std.Json(rename: "returnDocuments", omit_empty: true) pub return_documents: Option<bool> = .None
+}
+
+@derive(std.Json)
+pub struct DbTransactionResultResultsItemDocument {
+    pub id: str
+    @std.Json(rename: "createdAt") pub created_at: str
+    @std.Json(rename: "updatedAt") pub updated_at: str
+    pub data: std.json.Value
+}
+
+@derive(std.Json)
+pub struct DbTransactionResultResultsItem {
+    pub op: str
+    pub collection: str
+    pub id: str
+    @std.Json(omit_empty: true) pub missing: Option<bool> = .None
+    @std.Json(rename: "updatedAt", omit_empty: true) pub updated_at: Option<str> = .None
+    @std.Json(omit_empty: true) pub document: Option<DbTransactionResultResultsItemDocument> = .None
+}
+
+@derive(std.Json)
+pub struct DbTransactionResult {
+    pub results: Vec<DbTransactionResultResultsItem>
+}
+
+pub fn db_transaction(request:DbTransactionRequest) -> DbTransactionResult needs { Host } fails { Error } {
+    call<DbTransactionRequest,DbTransactionResult>("ts_db",request)?
+}
+
+@derive(std.Json)
+pub struct DbTenantRequest {
+    pub op: str = "tenant"
+    @std.Json(omit_empty: true) pub database: Option<str> = .None
+    @std.Json(rename: "externalId", omit_empty: true) pub external_id: Option<str> = .None
+}
+
+@derive(std.Json)
+pub struct DbTenantResult {
+    @std.Json(rename: "tenantId") pub tenant_id: str
+    @std.Json(rename: "externalId") pub external_id: str
+    pub database: str
+}
+
+pub fn db_tenant(request:DbTenantRequest) -> DbTenantResult needs { Host } fails { Error } {
+    call<DbTenantRequest,DbTenantResult>("ts_db",request)?
+}

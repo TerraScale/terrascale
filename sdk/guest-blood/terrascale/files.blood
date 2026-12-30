@@ -1,0 +1,20 @@
+namespace terrascale
+pub struct Files {pub bucket:str}
+pub fn Files.put(f:Files,key:str,mime:str,body:[u8]) -> FilesPutResult needs {Host} fails {Error} {
+ files_put(FilesPutRequest{bucket:f.bucket.clone(),key_:key.clone(),content_type:.Some(mime.clone())},body)?
+}
+pub fn Files.get(f:Files,key:str) -> Binary<FilesGetResult> needs {Host} fails {Error} {
+ files_get(FilesGetRequest{bucket:f.bucket.clone(),key_:key.clone()})?
+}
+pub fn Files.get_range(f:Files,key:str,offset:u64,length:u64) -> Binary<FilesGetResult> needs {Host} fails {Error} {
+ files_get(FilesGetRequest{bucket:f.bucket.clone(),key_:key.clone(),offset:.Some(offset),length:.Some(length)})?
+}
+pub fn Files.head(f:Files,key:str) -> Option<FilesHeadResult> needs {Host} fails {Error} {
+ files_head(FilesHeadRequest{bucket:f.bucket.clone(),key_:key.clone()})?
+}
+pub fn Files.list(f:Files,prefix:str) -> FilesListResult needs {Host} fails {Error} {
+ files_list(FilesListRequest{bucket:f.bucket.clone(),prefix:.Some(prefix.clone()),limit:.Some(100)})?
+}
+pub fn Files.delete(f:Files,key:str) -> bool needs {Host} fails {Error} {
+ files_delete(FilesDeleteRequest{bucket:f.bucket.clone(),key_:key.clone()})?.deleted
+}

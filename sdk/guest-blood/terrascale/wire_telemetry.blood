@@ -1,0 +1,65 @@
+namespace terrascale
+
+@derive(std.Json)
+pub struct TelemetryCaptureErrorRequest {
+    pub op: str = "captureError"
+    pub message: str
+    @std.Json(rename: "type") pub type_: str
+    @std.Json(omit_empty: true) pub level: Option<str> = .None
+    @std.Json(omit_empty: true) pub stack: Option<str> = .None
+    @std.Json(omit_empty: true) pub fingerprint: Option<Vec<str>> = .None
+    @std.Json(omit_empty: true) pub tags: Option<std.json.Value> = .None
+    @std.Json(omit_empty: true) pub extra: Option<std.json.Value> = .None
+}
+
+@derive(std.Json)
+pub struct TelemetryCaptureErrorResult {
+    pub id: str
+}
+
+pub fn telemetry_capture_error(request:TelemetryCaptureErrorRequest) -> TelemetryCaptureErrorResult needs { Host } fails { Error } {
+    call<TelemetryCaptureErrorRequest,TelemetryCaptureErrorResult>("ts_telemetry",request)?
+}
+
+@derive(std.Json)
+pub struct TelemetryEventRequest {
+    pub op: str = "event"
+    pub name: str
+    @std.Json(omit_empty: true) pub properties: Option<std.json.Value> = .None
+}
+
+pub fn telemetry_event(request:TelemetryEventRequest) -> std.json.Value needs { Host } fails { Error } {
+    call<TelemetryEventRequest,std.json.Value>("ts_telemetry",request)?
+}
+
+@derive(std.Json)
+pub struct TelemetryMetricRequest {
+    pub op: str = "metric"
+    pub name: str
+    pub kind: str
+    pub value: f64
+    @std.Json(omit_empty: true) pub tags: Option<std.json.Value> = .None
+}
+
+pub fn telemetry_metric(request:TelemetryMetricRequest) -> std.json.Value needs { Host } fails { Error } {
+    call<TelemetryMetricRequest,std.json.Value>("ts_telemetry",request)?
+}
+
+@derive(std.Json)
+pub struct TelemetrySpanRequest {
+    pub op: str = "span"
+    pub name: str
+    @std.Json(rename: "startAgoUs") pub start_ago_us: u64
+    @std.Json(rename: "durationUs") pub duration_us: u64
+    @std.Json(omit_empty: true) pub parent: Option<str> = .None
+    @std.Json(omit_empty: true) pub attributes: Option<std.json.Value> = .None
+}
+
+@derive(std.Json)
+pub struct TelemetrySpanResult {
+    pub accepted: bool
+}
+
+pub fn telemetry_span(request:TelemetrySpanRequest) -> TelemetrySpanResult needs { Host } fails { Error } {
+    call<TelemetrySpanRequest,TelemetrySpanResult>("ts_telemetry",request)?
+}

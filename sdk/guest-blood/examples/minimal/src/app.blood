@@ -1,0 +1,5 @@
+namespace minimal
+pub fn handle(req:terrascale.Request) -> terrascale.Response needs {terrascale.Host} fails {terrascale.Error} {
+ if req.matches("GET","/") {return terrascale.text(200,"Hello TerraScale")}
+ terrascale.text(404,"Not found")
+}

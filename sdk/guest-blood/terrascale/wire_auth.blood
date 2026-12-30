@@ -1,0 +1,44 @@
+namespace terrascale
+
+@derive(std.Json)
+pub struct AuthSessionRequest {
+    pub op: str = "session"
+}
+
+@derive(std.Json)
+pub struct AuthSessionResultUser {
+    pub id: str
+    @std.Json(omit_empty: true) pub email: Option<str> = .None
+}
+
+@derive(std.Json)
+pub struct AuthSessionResultTenant {
+    pub id: str
+    @std.Json(rename: "externalId") pub external_id: str
+    @std.Json(omit_empty: true) pub slug: Option<str> = .None
+}
+
+@derive(std.Json)
+pub struct AuthSessionResult {
+    @std.Json(omit_empty: true) pub user: Option<AuthSessionResultUser> = .None
+    @std.Json(omit_empty: true) pub tenant: Option<AuthSessionResultTenant> = .None
+}
+
+pub fn auth_session(request:AuthSessionRequest) -> AuthSessionResult needs { Host } fails { Error } {
+    call<AuthSessionRequest,AuthSessionResult>("ts_auth",request)?
+}
+
+@derive(std.Json)
+pub struct AuthFeatureRequest {
+    pub op: str = "feature"
+    @std.Json(rename: "key") pub key_: str
+}
+
+@derive(std.Json)
+pub struct AuthFeatureResult {
+    pub enabled: bool
+}
+
+pub fn auth_feature(request:AuthFeatureRequest) -> AuthFeatureResult needs { Host } fails { Error } {
+    call<AuthFeatureRequest,AuthFeatureResult>("ts_auth",request)?
+}

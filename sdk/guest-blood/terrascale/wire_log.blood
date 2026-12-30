@@ -1,0 +1,19 @@
+namespace terrascale
+
+@derive(std.Json)
+pub struct LogWriteRequest {
+    pub op: str = "write"
+    pub level: str
+    pub message: str
+    @std.Json(omit_empty: true) pub fields: Option<std.json.Value> = .None
+}
+
+@derive(std.Json)
+pub struct LogWriteResult {
+    pub accepted: bool
+    pub truncated: bool
+}
+
+pub fn log_write(request:LogWriteRequest) -> LogWriteResult needs { Host } fails { Error } {
+    call<LogWriteRequest,LogWriteResult>("ts_log",request)?
+}

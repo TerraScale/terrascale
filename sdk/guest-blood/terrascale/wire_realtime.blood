@@ -1,0 +1,35 @@
+namespace terrascale
+
+@derive(std.Json)
+pub struct RealtimePublishRequest {
+    pub op: str = "publish"
+    pub room: str
+    pub event: str
+    @std.Json(omit_empty: true) pub data: Option<std.json.Value> = .None
+}
+
+@derive(std.Json)
+pub struct RealtimePublishResult {
+    pub delivered: str
+}
+
+pub fn realtime_publish(request:RealtimePublishRequest, body:[u8]) -> RealtimePublishResult needs { Host } fails { Error } {
+    call_bytes<RealtimePublishRequest,RealtimePublishResult>("ts_realtime",request,body)?.result
+}
+
+@derive(std.Json)
+pub struct RealtimePurgeCacheRequest {
+    pub op: str = "purgeCache"
+    @std.Json(omit_empty: true) pub tags: Option<Vec<str>> = .None
+    @std.Json(omit_empty: true) pub paths: Option<Vec<str>> = .None
+}
+
+@derive(std.Json)
+pub struct RealtimePurgeCacheResult {
+    pub delivered: str
+    pub purged: u64
+}
+
+pub fn realtime_purge_cache(request:RealtimePurgeCacheRequest) -> RealtimePurgeCacheResult needs { Host } fails { Error } {
+    call<RealtimePurgeCacheRequest,RealtimePurgeCacheResult>("ts_realtime",request)?
+}

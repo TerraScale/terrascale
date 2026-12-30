@@ -1,0 +1,22 @@
+namespace terrascale
+
+@derive(std.Json)
+pub struct HttpFetchFetchRequest {
+    pub op: str = "fetch"
+    pub url: str
+    @std.Json(omit_empty: true) pub method: Option<str> = .None
+    @std.Json(omit_empty: true) pub headers: Option<Vec<Vec<str>>> = .None
+    @std.Json(rename: "timeoutMs", omit_empty: true) pub timeout_ms: Option<u64> = .None
+    @std.Json(rename: "clientCertificate", omit_empty: true) pub client_certificate: Option<str> = .None
+    @std.Json(rename: "secretHeaders", omit_empty: true) pub secret_headers: Option<Vec<Vec<str>>> = .None
+}
+
+@derive(std.Json)
+pub struct HttpFetchFetchResult {
+    pub status: u64
+    pub headers: Vec<Vec<str>>
+}
+
+pub fn http_fetch_fetch(request:HttpFetchFetchRequest, body:[u8]) -> Binary<HttpFetchFetchResult> needs { Host } fails { Error } {
+    call_bytes<HttpFetchFetchRequest,HttpFetchFetchResult>("ts_http_fetch",request,body)?
+}

@@ -1,0 +1,115 @@
+namespace terrascale
+@derive(std.Json)
+pub struct Document<T> {
+ pub id:str
+ pub data:T
+ @std.Json(rename:"updatedAt") pub updated_at:str
+ @std.Json(rename:"createdAt") pub created_at:str
+}
+@derive(std.Json)
+pub struct Page<T> {
+ pub items:Vec<Document<T>>
+ pub total:u64=0
+ @std.Json(rename:"nextCursor") pub next_cursor:Option<str> = .None
+}
+pub struct Collection<T> { pub database:str="main", pub name:str }
+pub fn collection<T>(name:str) -> Collection<T> { Collection<T>{name:name.clone()} }
+pub fn tenant_collection<T>(name:str) -> Collection<T> { Collection<T>{name:name.clone(),database:"tenant"} }
+pub fn select_tenant(external:str) -> DbTenantResult needs {Host} fails {Error} {
+ db_tenant(DbTenantRequest{database:.Some("tenant"),external_id:.Some(external.clone())})?
+}
+@derive(std.Json)
+pub struct Filter { pub op:str, pub field:str, pub value:std.json.Value }
+pub fn compare<T:std.Json>(op:str,field:str,v:T) -> Filter fails {Error} {
+ Filter{op:op.clone(),field:field.clone(),value:value(v)?}
+}
+pub fn eq<T:std.Json>(field:str,v:T) -> Filter fails {Error} { compare("Eq",field,v)? }
+pub fn lt<T:std.Json>(field:str,v:T) -> Filter fails {Error} { compare("Lt",field,v)? }
+pub struct Query<T> { pub request:DbQueryRequest }
+pub fn Collection.query<T>(c:Collection<T>) -> Query<T> {
+ Query<T>{request:DbQueryRequest{collection:c.name.clone(),database:.Some(c.database.clone())}}
+}
+pub fn Query.filter<T>(move q:Query<T>,filter:Filter) -> Query<T> fails {Error} {
+ q.request.where_ = .Some(value(filter)?)
+ move q
+}
+pub fn Query.limit<T>(move q:Query<T>,n:u64) -> Query<T> {
+ q.request.limit = .Some(n)
+ move q
+}
+pub fn Query.cursor<T>(move q:Query<T>,cursor:str) -> Query<T> {
+ q.request.cursor = .Some(cursor.clone())
+ move q
+}
+pub fn Query.sort<T>(move q:Query<T>,field:str,desc:bool) -> Query<T> {
+ let dir=if desc {"Desc"} else {"Asc"}
+ q.request.sort = .Some([DbQueryRequestSortItem{field:field.clone(),direction:.Some(move dir)}])
+ move q
+}
+pub fn Query.run<T:std.Json>(q:Query<T>) -> Page<T> needs {Host} fails {Error} {
+ call<DbQueryRequest,Page<T>>("ts_db",q.request)?
+}
+pub fn Collection.count<T>(c:Collection<T>) -> u64 needs {Host} fails {Error} {
+ let q=c.query()
+ q.request.limit = .Some(1)
+ q.request.total = .Some(true)
+ let r=db_query(q.request)?
+ let .Some(n)=r.total else {fail invalid("Missing collection total")}
+ n
+}
+pub fn Collection.find<T:std.Json>(c:Collection<T>,id:str) -> Option<Document<T>> needs {Host} fails {Error} {
+ call<DbGetRequest,Option<Document<T>>>("ts_db",DbGetRequest{database:.Some(c.database.clone()),collection:c.name.clone(),id:id.clone()})?
+}
+pub fn Collection.get<T:std.Json>(c:Collection<T>,id:str) -> Document<T> needs {Host} fails {Error} {
+ let .Some(row)=c.find(id)? else {fail Error{code:"not_found",message:"Document not found"}}
+ move row
+}
+pub fn Collection.get_many<T:std.Json>(c:Collection<T>,ids:Vec<str>) -> Vec<Option<Document<T>>> needs {Host} fails {Error} {
+ call<DbGetManyRequest,Vec<Option<Document<T>>>>("ts_db",DbGetManyRequest{database:.Some(c.database.clone()),collection:c.name.clone(),ids:ids.clone()})?
+}
+pub fn Collection.insert<T:std.Json>(c:Collection<T>,data:T,id:Option<str>) -> Document<T> needs {Host} fails {Error} {
+ call<DbInsertRequest,Document<T>>("ts_db",DbInsertRequest{database:.Some(c.database.clone()),collection:c.name.clone(),data:value(data)?,id:id.clone()})?
+}
+pub fn Collection.update<T:std.Json,P:std.Json>(c:Collection<T>,id:str,data:P,version:Option<str>) -> Document<T> needs {Host} fails {Error} {
+ call<DbUpdateRequest,Document<T>>("ts_db",DbUpdateRequest{database:.Some(c.database.clone()),collection:c.name.clone(),id:id.clone(),data:value(data)?,expected_updated_at:version.clone()})?
+}
+pub fn Collection.upsert<T:std.Json>(c:Collection<T>,id:str,data:T) -> Document<T> needs {Host} fails {Error} {
+ call<DbUpsertRequest,Document<T>>("ts_db",DbUpsertRequest{database:.Some(c.database.clone()),collection:c.name.clone(),id:id.clone(),data:value(data)?})?
+}
+pub fn Collection.delete<T>(c:Collection<T>,id:str) -> bool needs {Host} fails {Error} {
+ db_delete(DbDeleteRequest{database:.Some(c.database.clone()),collection:c.name.clone(),id:id.clone()})?.deleted
+}
+pub fn Collection.bulk_delete<T>(c:Collection<T>,filter:Filter) -> u64 needs {Host} fails {Error} {
+ db_bulk_delete(DbBulkDeleteRequest{database:.Some(c.database.clone()),collection:c.name.clone(),where_:value(filter)?})?.count
+}
+pub struct Transaction {pub database:str="main",pub operations:Vec<DbTransactionRequestOperationsItem> = []}
+pub fn Transaction.insert<T:std.Json>(mut tx:Transaction,c:Collection<T>,id:str,data:T) fails {Error} {
+ if c.database!=tx.database {fail invalid("Transaction database mismatch")}
+ tx.operations.push(DbTransactionRequestOperationsItem{op:"insert",collection:c.name.clone(),id:.Some(id.clone()),data:.Some(value(data)?)})
+}
+pub fn Transaction.update<T:std.Json,P:std.Json>(mut tx:Transaction,c:Collection<T>,id:str,data:P,version:str) fails {Error} {
+ if c.database!=tx.database {fail invalid("Transaction database mismatch")}
+ tx.operations.push(DbTransactionRequestOperationsItem{op:"update",collection:c.name.clone(),id:.Some(id.clone()),data:.Some(value(data)?),expected_updated_at:.Some(version.clone())})
+}
+pub fn Transaction.commit(tx:Transaction) -> DbTransactionResult needs {Host} fails {Error} {
+ db_transaction(DbTransactionRequest{database:.Some(tx.database.clone()),operations:tx.operations.clone(),return_documents:.Some(false)})?
+}
+pub fn Collection.search<T:std.Json>(c:Collection<T>,term:str,limit:u64) -> Page<T> needs {Host} fails {Error} {
+ call<DbSearchRequest,Page<T>>("ts_db",DbSearchRequest{database:.Some(c.database.clone()),collection:c.name.clone(),query:term.clone(),limit:.Some(limit)})?
+}
+pub fn Collection.vector_search<T>(c:Collection<T>,field:str,vector:Vec<f64>,limit:u64) -> DbVectorSearchResult needs {Host} fails {Error} {
+ db_vector_search(DbVectorSearchRequest{database:.Some(c.database.clone()),collection:c.name.clone(),field:field.clone(),vector:vector.clone(),limit:.Some(limit)})?
+}
+@derive(std.Json)
+pub struct Aggregate<T> {pub rows:Vec<T>}
+pub fn Collection.aggregate<T,R:std.Json>(c:Collection<T>,metrics:Vec<DbAggregateRequestMetricsItem>) -> Aggregate<R> needs {Host} fails {Error} {
+ call<DbAggregateRequest,Aggregate<R>>("ts_db",DbAggregateRequest{collection:c.name.clone(),database:.Some(c.database.clone()),metrics:.Some(metrics.clone())})?
+}
+pub fn Collection.bulk_insert<T:std.Json>(c:Collection<T>,items:Vec<T>) -> DbBulkInsertResult needs {Host} fails {Error} {
+ let values=Vec.new<std.json.Value>()
+ for item in items {values.push(value(item)?)}
+ db_bulk_insert(DbBulkInsertRequest{collection:c.name.clone(),database:.Some(c.database.clone()),items:move values})?
+}
+pub fn Collection.bulk_update<T,P:std.Json>(c:Collection<T>,filter:Filter,data:P) -> u64 needs {Host} fails {Error} {
+ db_bulk_update(DbBulkUpdateRequest{collection:c.name.clone(),database:.Some(c.database.clone()),where_:value(filter)?,data:value(data)?})?.count
+}

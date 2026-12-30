@@ -1,0 +1,5 @@
+Package {
+ name:"conformance"
+ deps:[Dep{name:"terrascale",source:.Workspace,allow_ffi:true}]
+ ffi:Ffi{symbols:["handle","before_upload","on_*","payment_*","describe_manifest","handle_tool"]}
+}

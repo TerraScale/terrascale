@@ -1,0 +1,122 @@
+namespace terrascale
+@derive(std.Json)
+pub struct Socket {pub kind:str="socket",pub room:Vec<str> = [],pub state:std.json.Value = .Null}
+@derive(std.Json)
+pub struct SocketEvent {
+ pub connection:str
+ pub rooms:Vec<str> = []
+ pub binary:bool=false
+ pub state:std.json.Value = .Null
+ pub tenant:Option<Tenant> = .None
+ pub bytes:Vec<u8> = []
+}
+pub fn socket_event() -> SocketEvent needs {Host} fails {Error} {
+ let f=input()?
+ let e=decode<SocketEvent>(f.meta.encode())?
+ e.bytes=f.raw.slice(0,f.raw.len())
+ e
+}
+@derive(std.Json)
+pub struct Action {
+ @std.Json(rename:"type") pub kind:str
+ @std.Json(omit_empty:true) pub data:Option<str> = .None
+ @std.Json(rename:"dataIndex",omit_empty:true) pub part:Option<u64> = .None
+ @std.Json(omit_empty:true) pub binary:Option<bool> = .None
+ @std.Json(omit_empty:true) pub room:Option<str> = .None
+ @std.Json(omit_empty:true) pub connection:Option<str> = .None
+ @std.Json(omit_empty:true) pub code:Option<u64> = .None
+}
+@derive(std.Json)
+pub struct Actions {pub parts:Vec<u64> = [],pub actions:Vec<Action> = [],@std.Json(omit_empty:true) pub state:Option<std.json.Value> = .None}
+pub struct SocketOutput {pub meta:Actions=Actions{},pub bytes:Vec<u8> = []}
+@derive(std.Json)
+pub struct Proxy {
+ pub kind:str="proxy"
+ pub url:str
+ pub method:str="GET"
+ pub headers:Vec<Vec<str>> = []
+ @std.Json(rename:"secretHeaders",omit_empty:true) pub secret_headers:Option<Vec<Vec<str>>> = .None
+ @std.Json(omit_empty:true) pub transform:Option<str> = .None
+}
+@derive(std.Json)
+pub struct StreamEvent {pub event:str="",pub data:str="",pub index:u64=0,pub state:std.json.Value = .Null}
+@derive(std.Json)
+pub struct StreamOutput {pub events:Vec<StreamEvent> = [],pub done:bool=false}
+@derive(std.Json)
+pub struct ToolInput<T> {pub payload:T,pub tenant:Option<Tenant> = .None,pub user:Option<User> = .None,pub caller:std.json.Value = .Null}
+@derive(std.Json)
+pub struct ToolOutput<T> {pub result:T}
+@derive(std.Json)
+pub struct Label {@std.Json(rename:"pt-BR") pub pt:str,pub en:str}
+@derive(std.Json)
+pub struct MenuItem {pub id:str,pub path:str,pub label:Label}
+@derive(std.Json)
+pub struct Permission {pub id:str,pub label:Label}
+@derive(std.Json)
+pub struct Tool {
+ pub name:str
+ @std.Json(rename:"export") pub handler:str="handle_tool"
+ pub description:Label
+ pub input:std.json.Value
+}
+@derive(std.Json)
+pub struct Description {pub menu:Vec<MenuItem>,pub permissions:Vec<Permission>,pub tools:Vec<Tool>}
+@derive(std.Json)
+pub struct QuoteRequest {pub reference:str,pub page:str=""}
+@derive(std.Json)
+pub struct Quote {pub reference:str,pub amount:u64,pub currency:str,pub title:str}
+@derive(std.Json)
+pub struct Confirmation {pub reference:str="",pub receipt:str,pub amount:u64=0,pub currency:str=""}
+@derive(std.Json)
+pub struct ConfirmationResult {pub status:u64}
+@derive(std.Json)
+pub struct StartEvent {pub instance:Instance,pub tenant:Option<Tenant> = .None}
+@derive(std.Json)
+pub struct StopEvent {pub reason:str=""}
+@derive(std.Json)
+pub struct Empty {}
+@derive(std.Json)
+struct SpanAttributes {error:str}
+pub fn span(name:str,start:u64,failed:bool) -> TelemetrySpanResult needs {Host} fails {Error} {
+ let end=now()
+ let elapsed=if end>start {(end-start)*1000} else {0u64}
+ let attrs:Option<std.json.Value> = if failed {.Some(value(SpanAttributes{error:"true"})?)} else {.None}
+ telemetry_span(TelemetrySpanRequest{name:name.clone(),start_ago_us:elapsed,duration_us:elapsed,attributes:move attrs})?
+}
+pub fn instance_marker(id:str) -> u64 {
+ let n=0u64
+ for i in 0..id.len(){n=(n*257+id.byte(i).to_u64())%72057594037927931}
+ n
+}
+pub fn remember_instance(id:str) needs {Host} {Host.set_marker(instance_marker(id))}
+pub fn instance_started(id:str) -> bool needs {Host} { !id.is_empty() && Host.marker()==instance_marker(id) }
+pub fn clear_instance() needs {Host} {Host.set_marker(0)}
+pub fn call_app<I:std.Json,O:std.Json>(app:str,payload:I) -> O needs {Host} fails {Error} {
+ let r=app_call_call(AppCallCallRequest{app:app.clone(),export_:"handle_tool",payload:.Some(value(payload)?)},[])?
+ decode<O>(r.result.result.encode())?
+}
+pub fn Response.cache_tag(move r:Response,tag:str) -> Response {
+ r.meta.headers.push(["X-TS-Cache-Tags",tag.clone()])
+ move r
+}
+pub fn Request.route(r:Request,path:str) -> str {"${r.mount}$path"}
+pub fn Request.visitor_key(r:Request,bucket:u64) -> str needs {Host} fails {Error} {
+ let source=r.cookie("diner")
+ let id=if source.is_empty() || source.len()>60 {r.id.clone()} else {source.clone()}
+ let hashed=hash("$bucket-$id")?
+ hashed[0..26].clone()
+}
+pub fn signed_link(path:str,secret:str) -> str needs {Host} fails {Error} {
+ let data=std.bytes.of_str(path)
+ let r=crypto_hmac(CryptoHmacRequest{algorithm:"sha256",secret:secret.clone()},data.view_of())?
+ hex(r.bytes.view_of())
+}
+pub fn valid_signature(actual:str,expected:str) -> bool {
+ if actual.len()!=expected.len() {return false}
+ let same=true
+ for i in 0..actual.len() {if actual.byte(i)!=expected.byte(i) {same=false}}
+ same
+}
+pub fn socket_text(message:str) -> SocketOutput {
+ SocketOutput{meta:Actions{actions:[Action{kind:"send",data:.Some(message.clone())}]}}
+}
