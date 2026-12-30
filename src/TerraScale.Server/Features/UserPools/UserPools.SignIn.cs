@@ -370,7 +370,14 @@ public sealed partial class UserPools
 
     private string AddToken(PoolWrites writes, string kind, string subject, object data, TimeSpan lifetime)
     {
-        var token = crypto.GenerateSecretToken("tsut");
+        var token = NewToken();
+        StoreToken(writes, token, kind, subject, data, lifetime);
+        return token;
+    }
+
+    private string NewToken() => crypto.GenerateSecretToken("tsut");
+
+    private void StoreToken(PoolWrites writes, string token, string kind, string subject, object data, TimeSpan lifetime) =>
         writes.Create(PoolSchema.Tokens, crypto.HashToken(token), new()
         {
             ["kind"] = kind,
@@ -379,8 +386,6 @@ public sealed partial class UserPools
             ["attempts"] = 0,
             ["expires_at"] = Now() + (long)lifetime.TotalMilliseconds,
         });
-        return token;
-    }
 
     private PoolDelivery Issue(PoolWrites writes, string kind, string userId, string email, TimeSpan lifetime)
     {
@@ -388,10 +393,10 @@ public sealed partial class UserPools
         return new PoolDelivery(email, userId, token, time.GetUtcNow() + lifetime);
     }
 
-    private ValueTask<PoolError?> DropTokensAsync(PoolContext pool, PoolWrites writes, string userId, CancellationToken cancellationToken, string? except = null) =>
+    private ValueTask<PoolError?> DropTokensAsync(PoolContext pool, PoolWrites writes, string userId, CancellationToken cancellationToken, params string[] except) =>
         ForEachOfAsync(pool, PoolSchema.Tokens, "subject", userId, token =>
         {
-            if (token.Id != except && token.Number("expires_at") > Now())
+            if (!except.Contains(token.Id) && token.Number("expires_at") > Now())
             {
                 writes.Clear(PoolSchema.Tokens, token.Id);
             }

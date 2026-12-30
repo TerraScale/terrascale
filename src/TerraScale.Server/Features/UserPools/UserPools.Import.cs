@@ -140,8 +140,9 @@ public sealed partial class UserPools
                 {
                     PasswordHash = user.Text("password_hash"),
                     TotpSecret = user.Text("mfa_secret") is { } secret && crypto.DecryptSecret(secret) is string text ? text : null,
+                    RecoveryCodeHashes = user.Text("mfa_secret") is not null && user.Read<string[]>("mfa_recovery") is { Length: > 0 } codes ? [.. codes.Select(ExportRecovery)] : null,
                     Passkeys = keys.Items.Count == 0 ? null : [.. keys.Items.Select(static key => new PoolImportPasskey(
-                        key.Text("credential_id") ?? string.Empty, key.Text("cose") ?? string.Empty, key.Number("sign_count") ?? 0, key.Text("name"), key.Time("added_at")))],
+                        key.Text("credential_id") ?? string.Empty, key.Text("cose") ?? string.Empty, key.Number("sign_count") ?? 0, key.Text("name"), key.Time("added_at"), key.Text("rp_id")))],
                 };
             }
 
@@ -472,16 +473,17 @@ public sealed partial class UserPools
             totp = crypto.EncryptSecret(TotpCodec.Base32Encode(bytes));
         }
 
-        var recovery = user.RecoveryCodeHashes ?? [];
-        if (recovery.Count > 20 || recovery.Any(static code => code is not { Length: 64 } || !code.All(char.IsAsciiHexDigit)))
+        var recovery = (user.RecoveryCodeHashes ?? []).Select(ReadRecovery).ToArray();
+        if (recovery.Length > 20 || recovery.Contains(null))
         {
-            return Invalid("recoveryCodeHashes holds at most 20 SHA-256 hashes in hex.");
+            return Invalid("recoveryCodeHashes holds at most 20 SHA-256 hashes in hex, or hashes from an export of a user pool.");
         }
 
         var passkeys = new List<Dictionary<string, object?>>();
         foreach (var passkey in user.Passkeys ?? [])
         {
             if (passkey is null || passkey.SignCount is < 0 or > uint.MaxValue || !CryptoService.TryBase64UrlDecode(passkey.CredentialId, out var credential) || credential.Length is 0 or > 1023
+                || passkey.RpId is not null && !PoolRules.IsDomain(passkey.RpId)
                 || WebAuthnVerifier.ReadCoseKey(passkey.PublicKeyCose) is not (int algorithm, string spki) || passkeys.Count >= MaxPasskeys)
             {
                 return Invalid($"passkeys holds at most {MaxPasskeys} entries, each with a base64url credentialId and an ES256 or RS256 publicKeyCose.");
@@ -492,7 +494,8 @@ public sealed partial class UserPools
                 new VerifiedAttestation(CryptoService.Base64UrlEncode(credential), algorithm, spki, passkey.SignCount),
                 passkey.PublicKeyCose,
                 passkey.Name is { Length: > 0 and <= 80 } name ? name : "Passkey",
-                (passkey.CreatedAt ?? time.GetUtcNow()).ToUnixTimeMilliseconds()));
+                (passkey.CreatedAt ?? time.GetUtcNow()).ToUnixTimeMilliseconds(),
+                passkey.RpId));
         }
 
         var identities = user.Identities ?? [];
@@ -513,7 +516,7 @@ public sealed partial class UserPools
             ["password_legacy"] = legacy,
             ["disabled_at"] = user.Disabled ? Now() : null,
             ["mfa_secret"] = totp,
-            ["mfa_recovery"] = totp is null ? null : recovery.Select(static code => ImportedRecovery + code.ToLowerInvariant()).ToArray(),
+            ["mfa_recovery"] = totp is null ? null : recovery,
             ["joined_at"] = (user.CreatedAt ?? time.GetUtcNow()).ToUnixTimeMilliseconds(),
         };
         if (user.Id is not null)

@@ -18,6 +18,7 @@ internal static class PoolRules
             DisplayName = input.DisplayName?.Trim() ?? settings.DisplayName,
             SignUpEnabled = input.SignUpEnabled ?? settings.SignUpEnabled,
             RequireVerifiedEmail = input.RequireVerifiedEmail ?? settings.RequireVerifiedEmail,
+            EmailSignInEnabled = input.EmailSignInEnabled ?? settings.EmailSignInEnabled,
             MinPasswordLength = input.MinPasswordLength ?? settings.MinPasswordLength,
             AccessTokenSeconds = input.AccessTokenSeconds ?? settings.AccessTokenSeconds,
             SessionIdleSeconds = input.SessionIdleSeconds ?? settings.SessionIdleSeconds,
@@ -62,7 +63,7 @@ internal static class PoolRules
 
         if (settings.Passkeys is { } passkeys && !IsPasskeySetup(passkeys))
         {
-            return "passkeys needs an rpId that is a domain, an rpName, and 1 to 20 origins on that domain; http is accepted for localhost.";
+            return "passkeys needs " + PasskeySetupRule;
         }
 
         return providers?.Any(static pair => pair.Key is not (Auth.SocialAuthAdapter.Google or Auth.SocialAuthAdapter.GitHub)
@@ -99,12 +100,17 @@ internal static class PoolRules
     private static bool IsRedirect(string value) =>
         value is { Length: <= 2048 } && Uri.TryCreate(value, UriKind.Absolute, out var uri) && uri.Fragment.Length == 0 && uri.UserInfo.Length == 0 && IsSecure(uri);
 
-    private static bool IsPasskeySetup(PoolPasskeySettings passkeys) =>
-        passkeys.RpId is { Length: > 0 and <= 253 } rp && Uri.CheckHostName(rp) == UriHostNameType.Dns && !rp.Any(char.IsAsciiLetterUpper)
+    internal const string PasskeySetupRule = "an rpId that is a domain, an rpName, and 1 to 20 origins on that domain; http is accepted for localhost.";
+
+    internal static bool IsPasskeySetup(PoolPasskeySettings passkeys) =>
+        IsDomain(passkeys.RpId) && passkeys.RpId is var rp
         && passkeys.RpName is { Length: > 0 and <= 80 }
         && passkeys.Origins is { Count: >= 1 and <= MaxOrigins } origins
         && origins.All(origin => Uri.TryCreate(origin, UriKind.Absolute, out var uri) && uri.GetLeftPart(UriPartial.Authority) == origin
             && IsSecure(uri) && (uri.Host == rp || uri.Host.EndsWith("." + rp, StringComparison.Ordinal)));
+
+    internal static bool IsDomain(string? value) =>
+        value is { Length: > 0 and <= 253 } && Uri.CheckHostName(value) == UriHostNameType.Dns && !value.Any(char.IsAsciiLetterUpper);
 
     private static bool IsSecure(Uri uri) =>
         uri.Scheme == Uri.UriSchemeHttps || uri.Scheme == Uri.UriSchemeHttp && uri.Host == "localhost";

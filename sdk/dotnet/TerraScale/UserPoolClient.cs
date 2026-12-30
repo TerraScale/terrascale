@@ -54,6 +54,19 @@ public sealed class UserPoolClient
     public Task<PoolPublicKeysOutcome> PublicKeysAsync(CancellationToken cancellationToken = default) =>
         _transport.GetAsync<PoolPublicKeys, PoolPublicKeysOutcome>($"{_path}/jwks", SdkWireJsonContext.Default.PoolPublicKeys, static body => body, cancellationToken);
 
+    public Task<PoolPasskeyDomainPageOutcome> ListPasskeyDomainsAsync(int? limit = null, string? cursor = null, CancellationToken cancellationToken = default) =>
+        _transport.GetAsync<PoolPasskeyDomainPage, PoolPasskeyDomainPageOutcome>($"{_path}/passkey-domains{Query(("limit", limit?.ToString(CultureInfo.InvariantCulture)), ("cursor", cursor))}", SdkWireJsonContext.Default.PoolPasskeyDomainPage, static body => body, cancellationToken);
+
+    public Task<UserPoolPasskeySettingsOutcome> SavePasskeyDomainAsync(string rpId, PoolPasskeyDomain request, CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(request);
+        return _transport.SendBodyAsync<PoolPasskeyDomain, UserPoolPasskeySettings, UserPoolPasskeySettingsOutcome>(
+            HttpMethod.Put, $"{_path}/passkey-domains/{SdkPath.Segment(rpId)}", request, SdkWireJsonContext.Default.PoolPasskeyDomain, SdkWireJsonContext.Default.UserPoolPasskeySettings, static body => body, cancellationToken);
+    }
+
+    public Task<PoolDeletedOutcome> DeletePasskeyDomainAsync(string rpId, CancellationToken cancellationToken = default) =>
+        _transport.DeleteAsync<PoolDeleted, PoolDeletedOutcome>($"{_path}/passkey-domains/{SdkPath.Segment(rpId)}", SdkWireJsonContext.Default.PoolDeleted, static body => body, cancellationToken);
+
     public Task<PoolUserPageOutcome> ListUsersAsync(int? limit = null, string? cursor = null, string? email = null, string? username = null, string? tenantId = null, CancellationToken cancellationToken = default) =>
         _transport.GetAsync<PoolUserPage, PoolUserPageOutcome>($"{_path}/users{Query(("limit", limit?.ToString(CultureInfo.InvariantCulture)), ("cursor", cursor), ("email", email), ("username", username), ("tenantId", tenantId))}", SdkWireJsonContext.Default.PoolUserPage, static body => body, cancellationToken);
 
@@ -229,6 +242,56 @@ public sealed class UserPoolClient
         return _transport.SendBodyAsync<PoolPasskeyAssertion, PoolSignInResult, PoolSignInResultOutcome>(
             HttpMethod.Post, $"{_path}/passkeys/sign-in/finish", request, SdkWireJsonContext.Default.PoolPasskeyAssertion, SdkWireJsonContext.Default.PoolSignInResult, static body => body, cancellationToken);
     }
+
+    public Task<PoolPasskeyCeremonyOutcome> StartPasskeyOnAsync(string accessToken, string rpId, CancellationToken cancellationToken = default) =>
+        _transport.SendBodyAsync<PoolStartPasskeyOnBody, PoolPasskeyCeremony, PoolPasskeyCeremonyOutcome>(
+            HttpMethod.Post, $"{_path}/passkeys/start", new PoolStartPasskeyOnBody(accessToken, rpId), SdkWireJsonContext.Default.PoolStartPasskeyOnBody, SdkWireJsonContext.Default.PoolPasskeyCeremony, static body => body, cancellationToken);
+
+    public Task<PoolPasskeyCeremonyOutcome> StartPasskeySignInOnAsync(string rpId, PoolClientInfo? client = null, CancellationToken cancellationToken = default) =>
+        _transport.SendBodyAsync<PoolStartPasskeySignInOnBody, PoolPasskeyCeremony, PoolPasskeyCeremonyOutcome>(
+            HttpMethod.Post, $"{_path}/passkeys/sign-in/start", new PoolStartPasskeySignInOnBody(rpId, client), SdkWireJsonContext.Default.PoolStartPasskeySignInOnBody, SdkWireJsonContext.Default.PoolPasskeyCeremony, static body => body, cancellationToken);
+
+    public Task<PoolEmailSignInStartOutcome> StartEmailSignInAsync(PoolEmailSignIn request, CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(request);
+        return _transport.SendBodyAsync<PoolEmailSignIn, PoolEmailSignInStart, PoolEmailSignInStartOutcome>(
+            HttpMethod.Post, $"{_path}/email/sign-in/start", request, SdkWireJsonContext.Default.PoolEmailSignIn, SdkWireJsonContext.Default.PoolEmailSignInStart, static body => body, cancellationToken);
+    }
+
+    public Task<PoolSignInResultOutcome> FinishEmailSignInAsync(PoolEmailSignInFinish request, CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(request);
+        return _transport.SendBodyAsync<PoolEmailSignInFinish, PoolSignInResult, PoolSignInResultOutcome>(
+            HttpMethod.Post, $"{_path}/email/sign-in/finish", request, SdkWireJsonContext.Default.PoolEmailSignInFinish, SdkWireJsonContext.Default.PoolSignInResult, static body => body, cancellationToken);
+    }
+
+    public Task<PoolSessionListOutcome> ListOwnSessionsAsync(string accessToken, CancellationToken cancellationToken = default) =>
+        _transport.SendBodyAsync<PoolListOwnSessionsBody, PoolSessionList, PoolSessionListOutcome>(
+            HttpMethod.Post, $"{_path}/account/sessions", new PoolListOwnSessionsBody(accessToken), SdkWireJsonContext.Default.PoolListOwnSessionsBody, SdkWireJsonContext.Default.PoolSessionList, static body => body, cancellationToken);
+
+    public Task<PoolRevokedOutcome> EndOwnSessionAsync(string accessToken, string sessionId, CancellationToken cancellationToken = default) =>
+        _transport.SendBodyAsync<PoolEndOwnSessionBody, PoolRevoked, PoolRevokedOutcome>(
+            HttpMethod.Post, $"{_path}/account/sessions/end", new PoolEndOwnSessionBody(accessToken, sessionId), SdkWireJsonContext.Default.PoolEndOwnSessionBody, SdkWireJsonContext.Default.PoolRevoked, static body => body, cancellationToken);
+
+    public Task<PoolRevokedOutcome> SignOutEverywhereAsync(string accessToken, bool keepCurrent, CancellationToken cancellationToken = default) =>
+        _transport.SendBodyAsync<PoolSignOutEverywhereBody, PoolRevoked, PoolRevokedOutcome>(
+            HttpMethod.Post, $"{_path}/account/sign-out-everywhere", new PoolSignOutEverywhereBody(accessToken, keepCurrent), SdkWireJsonContext.Default.PoolSignOutEverywhereBody, SdkWireJsonContext.Default.PoolRevoked, static body => body, cancellationToken);
+
+    public Task<UserPoolUserOutcome> UpdateOwnNameAsync(string accessToken, string name, CancellationToken cancellationToken = default) =>
+        _transport.SendBodyAsync<PoolUpdateOwnNameBody, UserPoolUser, UserPoolUserOutcome>(
+            HttpMethod.Post, $"{_path}/account/update", new PoolUpdateOwnNameBody(accessToken, name), SdkWireJsonContext.Default.PoolUpdateOwnNameBody, SdkWireJsonContext.Default.UserPoolUser, static body => body, cancellationToken);
+
+    public Task<PoolPasskeyListOutcome> ListOwnPasskeysAsync(string accessToken, CancellationToken cancellationToken = default) =>
+        _transport.SendBodyAsync<PoolListOwnPasskeysBody, PoolPasskeyList, PoolPasskeyListOutcome>(
+            HttpMethod.Post, $"{_path}/account/passkeys", new PoolListOwnPasskeysBody(accessToken), SdkWireJsonContext.Default.PoolListOwnPasskeysBody, SdkWireJsonContext.Default.PoolPasskeyList, static body => body, cancellationToken);
+
+    public Task<PoolDeletedOutcome> DeleteOwnPasskeyAsync(string accessToken, string passkeyId, CancellationToken cancellationToken = default) =>
+        _transport.SendBodyAsync<PoolDeleteOwnPasskeyBody, PoolDeleted, PoolDeletedOutcome>(
+            HttpMethod.Post, $"{_path}/account/passkeys/delete", new PoolDeleteOwnPasskeyBody(accessToken, passkeyId), SdkWireJsonContext.Default.PoolDeleteOwnPasskeyBody, SdkWireJsonContext.Default.PoolDeleted, static body => body, cancellationToken);
+
+    public Task<PoolAccountExportOutcome> ExportOwnAccountAsync(string accessToken, string? eventsCursor = null, CancellationToken cancellationToken = default) =>
+        _transport.SendBodyAsync<PoolExportOwnAccountBody, PoolAccountExport, PoolAccountExportOutcome>(
+            HttpMethod.Post, $"{_path}/account/export", new PoolExportOwnAccountBody(accessToken, eventsCursor), SdkWireJsonContext.Default.PoolExportOwnAccountBody, SdkWireJsonContext.Default.PoolAccountExport, static body => body, cancellationToken);
 
     public Task<PoolSocialStartOutcome> StartSocialSignInAsync(string provider, string redirectUri, PoolClientInfo? client = null, CancellationToken cancellationToken = default) =>
         _transport.SendBodyAsync<PoolStartSocialSignInBody, PoolSocialStart, PoolSocialStartOutcome>(

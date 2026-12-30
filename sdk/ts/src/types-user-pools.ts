@@ -10,6 +10,7 @@ export interface UserPoolSettings {
   readonly displayName?: string | undefined;
   readonly signUpEnabled: boolean;
   readonly requireVerifiedEmail: boolean;
+  readonly emailSignInEnabled: boolean;
   readonly minPasswordLength: number;
   readonly accessTokenSeconds: number;
   readonly sessionIdleSeconds: number;
@@ -29,6 +30,7 @@ export interface SaveUserPoolOptions {
   readonly displayName?: string | undefined;
   readonly signUpEnabled?: boolean | undefined;
   readonly requireVerifiedEmail?: boolean | undefined;
+  readonly emailSignInEnabled?: boolean | undefined;
   readonly minPasswordLength?: number | undefined;
   readonly accessTokenSeconds?: number | undefined;
   readonly sessionIdleSeconds?: number | undefined;
@@ -69,6 +71,7 @@ export interface PoolUser {
   readonly disabledAt?: string | undefined;
   readonly lastSignInAt?: string | undefined;
   readonly pendingEmail?: string | undefined;
+  readonly recoveryCodesLeft?: number | undefined;
 }
 
 export interface PoolUserPage {
@@ -194,6 +197,7 @@ export interface PoolPasskey {
   readonly name: string;
   readonly createdAt: string;
   readonly lastUsedAt?: string | undefined;
+  readonly rpId?: string | undefined;
 }
 
 export interface PoolPasskeyCeremony {
@@ -218,6 +222,48 @@ export interface PoolPasskeyAssertion {
   readonly authenticatorData: string;
   readonly signature: string;
   readonly client?: PoolClientInfo | undefined;
+}
+
+export interface PoolEmailSignIn {
+  readonly identifier: string;
+  readonly signUp?: boolean | undefined;
+  readonly client?: PoolClientInfo | undefined;
+}
+
+export interface PoolEmailSignInDelivery {
+  readonly to: string;
+  readonly userId?: string | undefined;
+  readonly token: string;
+  readonly code: string;
+  readonly expiresAt: string;
+}
+
+export interface PoolEmailSignInStart {
+  readonly challengeToken: string;
+  readonly expiresAt: string;
+  readonly delivery?: PoolEmailSignInDelivery | undefined;
+}
+
+export interface PoolEmailSignInFinish {
+  readonly token?: string | undefined;
+  readonly challengeToken?: string | undefined;
+  readonly code?: string | undefined;
+  readonly client?: PoolClientInfo | undefined;
+}
+
+export interface PoolPasskeyDomainPage {
+  readonly items: readonly UserPoolPasskeySettings[];
+  readonly nextCursor?: string | undefined;
+}
+
+export interface PoolAccountExport {
+  readonly user: PoolUser;
+  readonly sessions: readonly PoolSession[];
+  readonly passkeys: readonly PoolPasskey[];
+  readonly identities: readonly PoolImportIdentity[];
+  readonly tenants: readonly PoolTenantLink[];
+  readonly events: readonly PoolEvent[];
+  readonly nextEventsCursor?: string | undefined;
 }
 
 export interface PoolSocialStart {
@@ -280,6 +326,7 @@ export interface PoolImportPasskey {
   readonly signCount?: number | undefined;
   readonly name?: string | undefined;
   readonly createdAt?: string | undefined;
+  readonly rpId?: string | undefined;
 }
 
 export interface PoolImportIdentity {
@@ -359,6 +406,11 @@ export interface PoolDeliveryResult {
 
 export interface PoolRecoveryCodes {
   readonly recoveryCodes: readonly string[];
+}
+
+export interface PoolPasskeyDomain {
+  readonly rpName: string;
+  readonly origins: readonly string[];
 }
 
 export interface PoolImportRequest {

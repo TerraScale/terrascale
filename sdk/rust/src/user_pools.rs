@@ -2,17 +2,25 @@ use reqwest::Method;
 
 use crate::error::SdkResult;
 use crate::models_user_pools::{
-    CreatePoolUser, PoolClientInfo, PoolDeleted, PoolDeliveryResult, PoolEmailVerification,
+    CreatePoolUser, PoolAccountExport, PoolClientInfo, PoolDeleted, PoolDeliveryResult,
+    PoolEmailSignIn, PoolEmailSignInFinish, PoolEmailSignInStart, PoolEmailVerification,
     PoolEventPage, PoolExportPage, PoolImportRequest, PoolImportResult, PoolMfaSignIn, PoolPasskey,
-    PoolPasskeyAssertion, PoolPasskeyCeremony, PoolPasskeyList, PoolPasskeyRegistration,
-    PoolPasswordChange, PoolPasswordReset, PoolPublicKeys, PoolRecoveryCodes, PoolRevocationPage,
-    PoolRevoked, PoolSessionList, PoolSessionTokens, PoolSignIn, PoolSignInResult, PoolSignUp,
-    PoolSignUpResult, PoolSocialFinish, PoolSocialStart, PoolTenantLink, PoolTenantLinkList,
-    PoolTotpSetup, PoolUser, PoolUserPage, PoolVerifiedSession, SaveUserPoolOptions,
-    UpdatePoolUser, UserPoolInfo, UserPoolList,
+    PoolPasskeyAssertion, PoolPasskeyCeremony, PoolPasskeyDomain, PoolPasskeyDomainPage,
+    PoolPasskeyList, PoolPasskeyRegistration, PoolPasswordChange, PoolPasswordReset,
+    PoolPublicKeys, PoolRecoveryCodes, PoolRevocationPage, PoolRevoked, PoolSessionList,
+    PoolSessionTokens, PoolSignIn, PoolSignInResult, PoolSignUp, PoolSignUpResult,
+    PoolSocialFinish, PoolSocialStart, PoolTenantLink, PoolTenantLinkList, PoolTotpSetup, PoolUser,
+    PoolUserPage, PoolVerifiedSession, SaveUserPoolOptions, UpdatePoolUser, UserPoolInfo,
+    UserPoolList, UserPoolPasskeySettings,
 };
 use crate::path::path_of;
 use crate::transport::{Call, RequestOptions, Transport};
+
+#[derive(Debug, Clone, Default)]
+pub struct ListPasskeyDomainsQuery {
+    pub limit: Option<i64>,
+    pub cursor: Option<String>,
+}
 
 #[derive(Debug, Clone, Default)]
 pub struct ListUsersQuery {
@@ -141,6 +149,47 @@ impl UserPool {
 
     pub async fn public_keys(&self, options: Option<&RequestOptions>) -> SdkResult<PoolPublicKeys> {
         let call = Call::get(self.path(&["jwks"])?, options);
+        self.transport.json(call).await
+    }
+
+    pub async fn list_passkey_domains(
+        &self,
+        query: &ListPasskeyDomainsQuery,
+        options: Option<&RequestOptions>,
+    ) -> SdkResult<PoolPasskeyDomainPage> {
+        let call = Call::get(self.path(&["passkey-domains"])?, options).queries(vec![
+            ("limit", query.limit.map(|v| v.to_string())),
+            ("cursor", query.cursor.clone()),
+        ]);
+        self.transport.json(call).await
+    }
+
+    pub async fn save_passkey_domain(
+        &self,
+        rp_id: &str,
+        input: &PoolPasskeyDomain,
+        options: Option<&RequestOptions>,
+    ) -> SdkResult<UserPoolPasskeySettings> {
+        let call = Call::new(
+            Method::PUT,
+            self.path(&["passkey-domains", rp_id])?,
+            options,
+        )
+        .idempotent(true)
+        .json(input)?;
+        self.transport.json(call).await
+    }
+
+    pub async fn delete_passkey_domain(
+        &self,
+        rp_id: &str,
+        options: Option<&RequestOptions>,
+    ) -> SdkResult<PoolDeleted> {
+        let call = Call::new(
+            Method::DELETE,
+            self.path(&["passkey-domains", rp_id])?,
+            options,
+        );
         self.transport.json(call).await
     }
 
@@ -610,6 +659,152 @@ impl UserPool {
             options,
         )
         .json(input)?;
+        self.transport.json(call).await
+    }
+
+    pub async fn start_passkey_on(
+        &self,
+        access_token: &str,
+        rp_id: &str,
+        options: Option<&RequestOptions>,
+    ) -> SdkResult<PoolPasskeyCeremony> {
+        let call = Call::new(Method::POST, self.path(&["passkeys", "start"])?, options)
+            .json(&serde_json::json!({ "accessToken": access_token, "rpId": rp_id }))?;
+        self.transport.json(call).await
+    }
+
+    pub async fn start_passkey_sign_in_on(
+        &self,
+        rp_id: &str,
+        client: Option<&PoolClientInfo>,
+        options: Option<&RequestOptions>,
+    ) -> SdkResult<PoolPasskeyCeremony> {
+        let call = Call::new(
+            Method::POST,
+            self.path(&["passkeys", "sign-in", "start"])?,
+            options,
+        )
+        .json(&serde_json::json!({ "rpId": rp_id, "client": client }))?;
+        self.transport.json(call).await
+    }
+
+    pub async fn start_email_sign_in(
+        &self,
+        input: &PoolEmailSignIn,
+        options: Option<&RequestOptions>,
+    ) -> SdkResult<PoolEmailSignInStart> {
+        let call = Call::new(
+            Method::POST,
+            self.path(&["email", "sign-in", "start"])?,
+            options,
+        )
+        .json(input)?;
+        self.transport.json(call).await
+    }
+
+    pub async fn finish_email_sign_in(
+        &self,
+        input: &PoolEmailSignInFinish,
+        options: Option<&RequestOptions>,
+    ) -> SdkResult<PoolSignInResult> {
+        let call = Call::new(
+            Method::POST,
+            self.path(&["email", "sign-in", "finish"])?,
+            options,
+        )
+        .json(input)?;
+        self.transport.json(call).await
+    }
+
+    pub async fn list_own_sessions(
+        &self,
+        access_token: &str,
+        options: Option<&RequestOptions>,
+    ) -> SdkResult<PoolSessionList> {
+        let call = Call::new(Method::POST, self.path(&["account", "sessions"])?, options)
+            .idempotent(true)
+            .json(&serde_json::json!({ "accessToken": access_token }))?;
+        self.transport.json(call).await
+    }
+
+    pub async fn end_own_session(
+        &self,
+        access_token: &str,
+        session_id: &str,
+        options: Option<&RequestOptions>,
+    ) -> SdkResult<PoolRevoked> {
+        let call = Call::new(
+            Method::POST,
+            self.path(&["account", "sessions", "end"])?,
+            options,
+        )
+        .idempotent(true)
+        .json(&serde_json::json!({ "accessToken": access_token, "sessionId": session_id }))?;
+        self.transport.json(call).await
+    }
+
+    pub async fn sign_out_everywhere(
+        &self,
+        access_token: &str,
+        keep_current: bool,
+        options: Option<&RequestOptions>,
+    ) -> SdkResult<PoolRevoked> {
+        let call = Call::new(
+            Method::POST,
+            self.path(&["account", "sign-out-everywhere"])?,
+            options,
+        )
+        .json(&serde_json::json!({ "accessToken": access_token, "keepCurrent": keep_current }))?;
+        self.transport.json(call).await
+    }
+
+    pub async fn update_own_name(
+        &self,
+        access_token: &str,
+        name: &str,
+        options: Option<&RequestOptions>,
+    ) -> SdkResult<PoolUser> {
+        let call = Call::new(Method::POST, self.path(&["account", "update"])?, options)
+            .idempotent(true)
+            .json(&serde_json::json!({ "accessToken": access_token, "name": name }))?;
+        self.transport.json(call).await
+    }
+
+    pub async fn list_own_passkeys(
+        &self,
+        access_token: &str,
+        options: Option<&RequestOptions>,
+    ) -> SdkResult<PoolPasskeyList> {
+        let call = Call::new(Method::POST, self.path(&["account", "passkeys"])?, options)
+            .idempotent(true)
+            .json(&serde_json::json!({ "accessToken": access_token }))?;
+        self.transport.json(call).await
+    }
+
+    pub async fn delete_own_passkey(
+        &self,
+        access_token: &str,
+        passkey_id: &str,
+        options: Option<&RequestOptions>,
+    ) -> SdkResult<PoolDeleted> {
+        let call = Call::new(
+            Method::POST,
+            self.path(&["account", "passkeys", "delete"])?,
+            options,
+        )
+        .json(&serde_json::json!({ "accessToken": access_token, "passkeyId": passkey_id }))?;
+        self.transport.json(call).await
+    }
+
+    pub async fn export_own_account(
+        &self,
+        access_token: &str,
+        events_cursor: Option<&str>,
+        options: Option<&RequestOptions>,
+    ) -> SdkResult<PoolAccountExport> {
+        let call = Call::new(Method::POST, self.path(&["account", "export"])?, options).json(
+            &serde_json::json!({ "accessToken": access_token, "eventsCursor": events_cursor }),
+        )?;
         self.transport.json(call).await
     }
 

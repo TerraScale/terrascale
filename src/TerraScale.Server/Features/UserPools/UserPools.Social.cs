@@ -96,12 +96,18 @@ public sealed partial class UserPools
 
     private async ValueTask<PoolResult<PoolSignInResponse>> SignInWithProfileAsync(PoolState state, SocialUserProfile profile, long startedAt, PoolClient? client, CancellationToken cancellationToken)
     {
-        var resolved = await RetryAsync<PoolSocialUser>(async () => await ResolveSocialAsync(state, profile, client, cancellationToken));
-        if (resolved is not PoolSocialUser match)
+        var resolved = await RetryAsync<PoolResolvedUser>(async () => await ResolveSocialAsync(state, profile, client, cancellationToken));
+        if (resolved is not PoolResolvedUser match)
         {
             return Fail(resolved);
         }
 
+        return await SignInResolvedAsync(state, match, profile.Provider, startedAt, client, cancellationToken);
+    }
+
+    private async ValueTask<PoolResult<PoolSignInResponse>> SignInResolvedAsync(
+        PoolState state, PoolResolvedUser match, string method, long startedAt, PoolClient? client, CancellationToken cancellationToken)
+    {
         var found = await _storage.GetAsync(state.Pool.Key, PoolSchema.Users, match.Id, cancellationToken);
         if (found is not StoredDocument user)
         {
@@ -119,20 +125,20 @@ public sealed partial class UserPools
         }
 
         return user.Text("mfa_secret") is not null
-            ? await ChallengeAsync(state.Pool, user, startedAt, [profile.Provider], client, null, [], cancellationToken)
-            : await IssueAsync(state, user.Id, startedAt, [profile.Provider], client, match.Created, static (current, _, _) =>
+            ? await ChallengeAsync(state.Pool, user, startedAt, [method], client, null, [], cancellationToken)
+            : await IssueAsync(state, user.Id, startedAt, [method], client, match.Created, static (current, _, _) =>
                 ValueTask.FromResult<PoolError?>(current.Text("mfa_secret") is null ? null : InvalidCredentials), cancellationToken);
     }
 
-    private readonly record struct PoolSocialUser(string Id, bool Created);
+    private readonly record struct PoolResolvedUser(string Id, bool Created);
 
-    private async ValueTask<PoolResult<PoolSocialUser>> ResolveSocialAsync(PoolState state, SocialUserProfile profile, PoolClient? client, CancellationToken cancellationToken)
+    private async ValueTask<PoolResult<PoolResolvedUser>> ResolveSocialAsync(PoolState state, SocialUserProfile profile, PoolClient? client, CancellationToken cancellationToken)
     {
         var pool = state.Pool;
         switch (await _storage.FindAsync(pool.Key, PoolSchema.Identities, cancellationToken, ("provider", profile.Provider), ("subject", profile.ProviderUserId)))
         {
             case StoredDocument identity:
-                return new PoolSocialUser(identity.Text("user_id") ?? string.Empty, false);
+                return new PoolResolvedUser(identity.Text("user_id") ?? string.Empty, false);
             case PoolError error:
                 return error;
             case PoolMissing:
@@ -182,7 +188,7 @@ public sealed partial class UserPools
         Record(writes, "identity.linked", id, client: client, detail: profile.Provider);
         return await _storage.CommitAsync(pool.Key, writes) switch
         {
-            PoolDone => new PoolSocialUser(id, created),
+            PoolDone => new PoolResolvedUser(id, created),
             PoolError { Code: PoolStorage.DuplicateCode } => PoolStorage.Conflict,
             PoolError error => error,
         };

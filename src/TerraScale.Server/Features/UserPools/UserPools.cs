@@ -10,7 +10,7 @@ using TerraScale.Server.Infrastructure;
 
 namespace TerraScale.Server.Features.UserPools;
 
-public sealed record PoolContext(string ProjectId, string Name, string Key, DatabaseInfo Database);
+public sealed record PoolContext(string ProjectId, string OwnerId, string Name, string Key, DatabaseInfo Database);
 
 internal sealed record PoolState(PoolContext Pool, PoolSettings Settings, PoolSecrets Secrets, PoolLegacyWork Legacy, StoredDocument Document);
 
@@ -50,6 +50,11 @@ public sealed partial class UserPools(
             return PoolStorage.Failed(failure);
         }
 
+        if (await AddMissingFieldsAsync(pool, cancellationToken) is { } outdated)
+        {
+            return outdated;
+        }
+
         var existing = await _storage.GetAsync(pool.Key, PoolSchema.Pool, PoolSchema.SettingsId, cancellationToken);
         if (existing is PoolError unread)
         {
@@ -81,6 +86,27 @@ public sealed partial class UserPools(
         await passwords.WarmAsync();
         _prepared[pool.Key] = pool.Database.Id;
         return new PoolDone();
+    }
+
+    private async ValueTask<PoolError?> AddMissingFieldsAsync(PoolContext pool, CancellationToken cancellationToken)
+    {
+        switch (await engine.GetCollectionAsync(pool.Key, PoolSchema.Passkeys, cancellationToken))
+        {
+            case CollectionDefinition passkeys when passkeys.Fields.Any(static field => field.Name == PoolSchema.PasskeyRpId.Name):
+                return null;
+            case StorageFailure failure:
+                return PoolStorage.Failed(failure);
+            case CollectionDefinition or CollectionNotFound:
+                break;
+        }
+
+        return await engine.AddFieldAsync(pool.Key, PoolSchema.Passkeys, PoolSchema.PasskeyRpId, cancellationToken) switch
+        {
+            CollectionDefinition => null,
+            StorageFailure failure => PoolStorage.Failed(failure),
+            CollectionNotFound or EngineValidationFailure or UniqueConstraintFailure or ForeignKeyFailure =>
+                new PoolError(503, "user_pool_not_ready", "This user pool is still being prepared. Try again.", TimeSpan.FromSeconds(1)),
+        };
     }
 
     public async ValueTask<PoolResult<UserPoolInfo>> DescribeAsync(PoolContext pool, CancellationToken cancellationToken) =>

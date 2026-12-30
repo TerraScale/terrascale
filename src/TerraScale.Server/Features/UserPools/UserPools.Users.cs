@@ -506,5 +506,6 @@ public sealed partial class UserPools
         user.UpdatedAt,
         user.Time("disabled_at"),
         user.Time("last_sign_in_at"),
-        user.Text("email_pending"));
+        user.Text("email_pending"),
+        user.Text("mfa_secret") is null ? null : user.Read<string[]>("mfa_recovery")?.Length ?? 0);
 }
