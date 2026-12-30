@@ -1,5 +1,6 @@
 import 'models.dart';
 import 'queue_models.dart';
+import 'queue_wire.dart' show queueInvalid;
 
 final class QueuePercentiles {
   const QueuePercentiles({
@@ -595,7 +596,8 @@ enum TransactionOpKind {
   upsert('Upsert'),
   delete('Delete'),
   enqueue('Enqueue'),
-  ack('Ack');
+  ack('Ack'),
+  check('Check');
 
   const TransactionOpKind(this.wireValue);
 
@@ -647,6 +649,26 @@ final class TransactionOperation {
     );
   }
 
+  factory TransactionOperation.check({
+    required String collection,
+    required String id,
+    required String ifUpdatedAt,
+  }) {
+    _requireCheck(id, ifUpdatedAt);
+    return TransactionOperation(
+      op: TransactionOpKind.check,
+      collection: collection,
+      id: id,
+      ifUpdatedAt: ifUpdatedAt,
+    );
+  }
+
+  static void _requireCheck(String? id, String? ifUpdatedAt) {
+    if (id == null || id.isEmpty || ifUpdatedAt == null || ifUpdatedAt.isEmpty) {
+      throw queueInvalid('A check requires a document id and the updatedAt text of the document you read.');
+    }
+  }
+
   final TransactionOpKind op;
   final String collection;
   final String? id;
@@ -654,14 +676,19 @@ final class TransactionOperation {
   final bool ifExists;
   final String? ifUpdatedAt;
 
-  JsonMap toJson() => <String, Object?>{
-        'op': op.wireValue,
-        'collection': collection,
-        if (id != null) 'id': id,
-        if (data != null) 'data': data,
-        if (ifExists) 'ifExists': true,
-        if (ifUpdatedAt != null) 'ifUpdatedAt': ifUpdatedAt,
-      };
+  JsonMap toJson() {
+    if (op == TransactionOpKind.check) {
+      _requireCheck(id, ifUpdatedAt);
+    }
+    return <String, Object?>{
+      'op': op.wireValue,
+      'collection': collection,
+      if (id != null) 'id': id,
+      if (data != null) 'data': data,
+      if (ifExists) 'ifExists': true,
+      if (ifUpdatedAt != null) 'ifUpdatedAt': ifUpdatedAt,
+    };
+  }
 }
 
 final class TransactionResultItem {

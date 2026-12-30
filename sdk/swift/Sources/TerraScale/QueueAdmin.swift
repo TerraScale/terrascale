@@ -80,36 +80,6 @@ func getProjectQueueMetricsRequest(
     )
 }
 
-private struct TransactionPayload: Encodable {
-    let operations: [TransactionOperation]
-    let returnDocuments: Bool
-}
-
-func executeTransactionRequest(
-    transport: TerraScaleTransport,
-    projectId: String?,
-    database: String,
-    operations: [TransactionOperation],
-    returnDocuments: Bool,
-    options: RequestOptions?
-) async throws -> TransactionResponse {
-    guard !operations.isEmpty else {
-        throw queueInvalid("Transaction operations must not be empty.")
-    }
-    let bodyData = try sharedJSONCodec.encode(
-        TransactionPayload(operations: operations, returnDocuments: returnDocuments)
-    )
-    let path = try buildScopedPath(projectId: projectId, segments: ["databases", database, "transactions"])
-    return try await transport.sendJSON(
-        method: "POST",
-        path: path,
-        bodyData: bodyData,
-        idempotent: false,
-        options: options,
-        as: TransactionResponse.self
-    )
-}
-
 final class SharedJSONCodec: @unchecked Sendable {
     private let lock = NSLock()
     private let encoder = JSONEncoder()

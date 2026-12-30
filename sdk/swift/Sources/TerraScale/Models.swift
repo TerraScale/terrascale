@@ -77,12 +77,14 @@ public struct StoredDocument<T: Codable & Sendable>: Codable, Sendable {
     public let createdAt: String
     public let updatedAt: String
     public let data: T
+    public let score: Double?
 
-    public init(id: String, createdAt: String, updatedAt: String, data: T) {
+    public init(id: String, createdAt: String, updatedAt: String, data: T, score: Double? = nil) {
         self.id = id
         self.createdAt = createdAt
         self.updatedAt = updatedAt
         self.data = data
+        self.score = score
     }
 }
 

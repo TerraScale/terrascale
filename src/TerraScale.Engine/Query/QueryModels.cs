@@ -116,6 +116,7 @@ public enum TransactionOpKind
     Delete,
     Enqueue,
     Ack,
+    Check,
 }
 
 public sealed record TransactionOperation(
@@ -124,7 +125,7 @@ public sealed record TransactionOperation(
     string? Id = null,
     JsonElement? Data = null,
     [property: Description("For Delete: a document that is not there is no error. The result item then has missing: true. Default false.")] bool IfExists = false,
-    [property: Description("For Update, Upsert and Delete: the updatedAt you last read. When the document has another version, the whole transaction is refused with 412. Checked on the receiving server before any operation runs.")] string? IfUpdatedAt = null);
+    [property: Description("For Update, Upsert and Delete, and required for Check: the updatedAt you last read. When the document has another version, the whole transaction is refused with 412. Checked on the receiving server before any operation runs.")] string? IfUpdatedAt = null);
 
 public sealed record TransactionRequest(
     IReadOnlyList<TransactionOperation> Operations,
@@ -316,7 +317,7 @@ public sealed class TransactionResponseJsonConverter : JsonConverter<Transaction
         for (var i = 0; i < results.Count; i++)
         {
             var item = results[i];
-            if (item is null || (uint)item.Op > (uint)TransactionOpKind.Ack)
+            if (item is null || (uint)item.Op > (uint)TransactionOpKind.Check)
             {
                 return false;
             }
@@ -625,6 +626,7 @@ public sealed class TransactionResponseJsonConverter : JsonConverter<Transaction
         TransactionOpKind.Delete => "Delete"u8,
         TransactionOpKind.Enqueue => "Enqueue"u8,
         TransactionOpKind.Ack => "Ack"u8,
+        TransactionOpKind.Check => "Check"u8,
         _ => throw new JsonException($"Unknown TransactionOpKind value: {op}."),
     };
 
@@ -658,6 +660,7 @@ public sealed class TransactionResponseJsonConverter : JsonConverter<Transaction
 
         if (string.Equals(text, "Enqueue", StringComparison.OrdinalIgnoreCase)) { return TransactionOpKind.Enqueue; }
         if (string.Equals(text, "Ack", StringComparison.OrdinalIgnoreCase)) { return TransactionOpKind.Ack; }
+        if (string.Equals(text, "Check", StringComparison.OrdinalIgnoreCase)) { return TransactionOpKind.Check; }
         throw new JsonException($"Invalid TransactionOpKind '{text}'.");
     }
 }

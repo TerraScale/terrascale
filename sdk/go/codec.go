@@ -31,6 +31,9 @@ func marshalJSON(v any) ([]byte, error) {
 	if raw, ok := v.(json.RawMessage); ok {
 		return raw, nil
 	}
+	if out, ok := encodeKnownRequest(v); ok {
+		return out, nil
+	}
 	if out, ok := fastMarshal(v); ok {
 		return out, nil
 	}

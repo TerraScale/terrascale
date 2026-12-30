@@ -295,6 +295,7 @@
 <p>This example assumes that <code>authors</code>, <code>posts</code> and <code>settings</code> exist, that <code>welcome</code> and <code>old-post</code> are posts, and that author <code>ada</code> is new.</p>
 <CodeSnippet Language="Rust" Title="Atomic multi-document transaction" Code="@SdkRustSnippets.Transactions" Id="sdk-rust-code-transactions" />
 <p>Encoding errors are reported locally by <code>commit</code> before sending. All operations commit atomically or roll back with the failing error such as <code>foreign_key_violation</code>. <code>db.run_transaction</code> sends a prebuilt <code>TransactionRequest</code>.</p>
+<p><code>update_with</code>, <code>upsert_with</code> and <code>delete_with</code> take <code>TransactionWriteOptions</code>: <code>if_updated_at(version)</code> refuses the transaction with <code>412</code> when that document has another version, and <code>if_exists()</code> lets a delete accept a document that is gone. <code>check(collection, id, version)</code> requires the version of a document that you <DocsLink Href="/docs/querying#check-without-a-write">do not write</DocsLink>. <code>return_documents(false)</code> leaves the documents out of the answer.</p>
 
 <DocsHeadingAnchor Level="2" Id="live-queries" Text="Live queries" />
 <MethodSignatureCard Name="db.live(options)"

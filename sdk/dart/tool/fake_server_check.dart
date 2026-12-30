@@ -49,6 +49,21 @@ Future<void> answer(HttpRequest request) async {
       'updatedAt': '2026-12-01T10:00:00+00:00',
       'data': <String, Object?>{'title': 'first'},
     };
+  } else if (path == '/databases/main/transactions') {
+    payload = <String, Object?>{
+      'results': <Object?>[
+        <String, Object?>{'op': 'Check', 'collection': 'rules', 'id': 'tax', 'document': null},
+      ],
+    };
+  } else if (path == '/databases/main/collections/current/search') {
+    payload = <String, Object?>{
+      'items': <Object?>[
+        <String, Object?>{'id': 'd1', 'score': 1.5},
+      ],
+      'total': 1,
+      'limit': 20,
+      'offset': 0,
+    };
   } else {
     status = 404;
     payload = <String, Object?>{'error': 'not_found', 'message': 'No such document.'};
@@ -110,6 +125,17 @@ Future<void> main() async {
     expect(plain.rows.single['quantity'] == 9007199254740996 && plain.plan == null, 'a plain aggregate reads rows');
     final document = await db.collection('current').get('d1');
     expect(document.id == 'd1' && document.data['title'] == 'first', 'a document is read');
+    final checked = await db.transaction(<TransactionOperation>[
+      TransactionOperation.check(collection: 'rules', id: 'tax', ifUpdatedAt: '2026-12-01T10:00:00.1234567Z'),
+    ]);
+    expect(checked.results.single.op == 'Check' && checked.results.single.document == null, 'a check has no document');
+    expect(
+      jsonEncode(bodies.last['operations']) ==
+          '[{"op":"Check","collection":"rules","id":"tax","ifUpdatedAt":"2026-12-01T10:00:00.1234567Z"}]',
+      'a check sends the version unchanged',
+    );
+    final hits = await db.collection('current').searchIds('casa');
+    expect(hits.items.single.id == 'd1' && hits.items.single.score == 1.5, 'an id search reads ids and scores');
     final missing = await errorCode(() => db.collection('current').get('d2'));
     expect(missing != null, 'a missing document is an error');
   } finally {

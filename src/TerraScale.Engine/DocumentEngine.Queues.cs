@@ -389,11 +389,14 @@ public sealed partial class DocumentEngine
         }
     }
 
-    private TransactionOutcome? QueueOpInTransaction(SqliteConnection conn, SqliteTransaction tx, string databaseKey,
+    private TransactionOutcome? UnwrittenOpInTransaction(SqliteConnection conn, SqliteTransaction tx, string databaseKey,
         TransactionOperation op, List<TransactionResultItem> results, List<PendingOp> pending, TransactionTrace? trace = null) =>
-        op.Op == TransactionOpKind.Enqueue
-            ? EnqueueInTransaction(conn, tx, databaseKey, op, results, pending, trace)
-            : AckInTransaction(conn, tx, databaseKey, op, results, pending, trace);
+        op.Op switch
+        {
+            TransactionOpKind.Check => RecordCheck(results, op, trace),
+            TransactionOpKind.Enqueue => EnqueueInTransaction(conn, tx, databaseKey, op, results, pending, trace),
+            _ => AckInTransaction(conn, tx, databaseKey, op, results, pending, trace),
+        };
 
     private TransactionOutcome? EnqueueInTransaction(SqliteConnection conn, SqliteTransaction tx, string databaseKey,
         TransactionOperation op, List<TransactionResultItem> results, List<PendingOp> pending, TransactionTrace? trace = null)

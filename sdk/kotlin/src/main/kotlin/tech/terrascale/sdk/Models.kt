@@ -46,6 +46,7 @@ data class StoredDocument<T>(
     val createdAt: String,
     val updatedAt: String,
     val data: T,
+    val score: Double? = null,
 )
 
 @Serializable

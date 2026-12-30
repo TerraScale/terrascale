@@ -7,7 +7,8 @@ namespace TerraScale;
 public sealed class TransactionBuilder
 {
     private readonly DatabaseClient _database;
-    private readonly List<TransactionOperation> _operations = [];
+    private readonly List<PendingOperation> _operations = [];
+    private bool? _returnDocuments;
 
     internal TransactionBuilder(DatabaseClient database) => _database = database;
 
@@ -15,55 +16,115 @@ public sealed class TransactionBuilder
 
     public TransactionBuilder Create(string collection, JsonElement data, string? id = null) => Add(TransactionOpKind.Create, collection, id, data);
 
-    public TransactionBuilder Create(string collection, JsonObject data, string? id = null) => Create(collection, ToElement(data), id);
+    public TransactionBuilder Create(string collection, JsonObject data, string? id = null) => Add(TransactionOpKind.Create, collection, id, ToData(data));
 
     public TransactionBuilder Create(string collection, IReadOnlyDictionary<string, object?> data, string? id = null) =>
-        Create(collection, ToElement(data), id);
+        Add(TransactionOpKind.Create, collection, id, ToData(data));
 
     public TransactionBuilder Create<TDocument>(string collection, TDocument data, string? id = null) =>
-        Create(collection, ToElement(data), id);
+        Add(TransactionOpKind.Create, collection, id, ToData(data));
 
     public TransactionBuilder Create<TDocument>(TDocument data, string? id = null) =>
-        Create(DatabaseClient.CollectionNameOf<TDocument>(), ToElement(data), id);
+        Add(TransactionOpKind.Create, DatabaseClient.CollectionNameOf<TDocument>(), id, ToData(data));
 
     public TransactionBuilder Create<TDocument>(string collection, TDocument data, JsonTypeInfo<TDocument> typeInfo, string? id = null) =>
-        Create(collection, ToElement(data, typeInfo), id);
+        Add(TransactionOpKind.Create, collection, id, ToData(data, typeInfo));
 
     public TransactionBuilder Update(string collection, string id, JsonElement data) => Add(TransactionOpKind.Update, collection, id, data);
 
-    public TransactionBuilder Update(string collection, string id, JsonObject data) => Update(collection, id, ToElement(data));
+    public TransactionBuilder Update(string collection, string id, JsonObject data) => Add(TransactionOpKind.Update, collection, id, ToData(data));
 
     public TransactionBuilder Update(string collection, string id, IReadOnlyDictionary<string, object?> data) =>
-        Update(collection, id, ToElement(data));
+        Add(TransactionOpKind.Update, collection, id, ToData(data));
 
     public TransactionBuilder Update<TDocument>(string collection, string id, TDocument data) =>
-        Update(collection, id, ToElement(data));
+        Add(TransactionOpKind.Update, collection, id, ToData(data));
 
     public TransactionBuilder Update<TDocument>(string id, TDocument data) =>
-        Update(DatabaseClient.CollectionNameOf<TDocument>(), id, ToElement(data));
+        Add(TransactionOpKind.Update, DatabaseClient.CollectionNameOf<TDocument>(), id, ToData(data));
 
     public TransactionBuilder Update<TDocument>(string collection, string id, TDocument data, JsonTypeInfo<TDocument> typeInfo) =>
-        Update(collection, id, ToElement(data, typeInfo));
+        Add(TransactionOpKind.Update, collection, id, ToData(data, typeInfo));
+
+    public TransactionBuilder Update(string collection, string id, JsonElement data, DateTimeOffset ifUpdatedAt) =>
+        AddGuarded(TransactionOpKind.Update, collection, id, data, ifUpdatedAt);
+
+    public TransactionBuilder Update(string collection, string id, JsonObject data, DateTimeOffset ifUpdatedAt) =>
+        AddGuarded(TransactionOpKind.Update, collection, id, ToData(data), ifUpdatedAt);
+
+    public TransactionBuilder Update(string collection, string id, IReadOnlyDictionary<string, object?> data, DateTimeOffset ifUpdatedAt) =>
+        AddGuarded(TransactionOpKind.Update, collection, id, ToData(data), ifUpdatedAt);
+
+    public TransactionBuilder Update<TDocument>(string collection, string id, TDocument data, DateTimeOffset ifUpdatedAt) =>
+        AddGuarded(TransactionOpKind.Update, collection, id, ToData(data), ifUpdatedAt);
+
+    public TransactionBuilder Update<TDocument>(string id, TDocument data, DateTimeOffset ifUpdatedAt) =>
+        AddGuarded(TransactionOpKind.Update, DatabaseClient.CollectionNameOf<TDocument>(), id, ToData(data), ifUpdatedAt);
+
+    public TransactionBuilder Update<TDocument>(string collection, string id, TDocument data, JsonTypeInfo<TDocument> typeInfo, DateTimeOffset ifUpdatedAt) =>
+        AddGuarded(TransactionOpKind.Update, collection, id, ToData(data, typeInfo), ifUpdatedAt);
 
     public TransactionBuilder Upsert(string collection, string id, JsonElement data) => Add(TransactionOpKind.Upsert, collection, id, data);
 
-    public TransactionBuilder Upsert(string collection, string id, JsonObject data) => Upsert(collection, id, ToElement(data));
+    public TransactionBuilder Upsert(string collection, string id, JsonObject data) => Add(TransactionOpKind.Upsert, collection, id, ToData(data));
 
     public TransactionBuilder Upsert(string collection, string id, IReadOnlyDictionary<string, object?> data) =>
-        Upsert(collection, id, ToElement(data));
+        Add(TransactionOpKind.Upsert, collection, id, ToData(data));
 
     public TransactionBuilder Upsert<TDocument>(string collection, string id, TDocument data) =>
-        Upsert(collection, id, ToElement(data));
+        Add(TransactionOpKind.Upsert, collection, id, ToData(data));
 
     public TransactionBuilder Upsert<TDocument>(string id, TDocument data) =>
-        Upsert(DatabaseClient.CollectionNameOf<TDocument>(), id, ToElement(data));
+        Add(TransactionOpKind.Upsert, DatabaseClient.CollectionNameOf<TDocument>(), id, ToData(data));
 
     public TransactionBuilder Upsert<TDocument>(string collection, string id, TDocument data, JsonTypeInfo<TDocument> typeInfo) =>
-        Upsert(collection, id, ToElement(data, typeInfo));
+        Add(TransactionOpKind.Upsert, collection, id, ToData(data, typeInfo));
 
-    public TransactionBuilder Delete(string collection, string id) => Add(TransactionOpKind.Delete, collection, id, null);
+    public TransactionBuilder Upsert(string collection, string id, JsonElement data, DateTimeOffset ifUpdatedAt) =>
+        AddGuarded(TransactionOpKind.Upsert, collection, id, data, ifUpdatedAt);
+
+    public TransactionBuilder Upsert(string collection, string id, JsonObject data, DateTimeOffset ifUpdatedAt) =>
+        AddGuarded(TransactionOpKind.Upsert, collection, id, ToData(data), ifUpdatedAt);
+
+    public TransactionBuilder Upsert(string collection, string id, IReadOnlyDictionary<string, object?> data, DateTimeOffset ifUpdatedAt) =>
+        AddGuarded(TransactionOpKind.Upsert, collection, id, ToData(data), ifUpdatedAt);
+
+    public TransactionBuilder Upsert<TDocument>(string collection, string id, TDocument data, DateTimeOffset ifUpdatedAt) =>
+        AddGuarded(TransactionOpKind.Upsert, collection, id, ToData(data), ifUpdatedAt);
+
+    public TransactionBuilder Upsert<TDocument>(string id, TDocument data, DateTimeOffset ifUpdatedAt) =>
+        AddGuarded(TransactionOpKind.Upsert, DatabaseClient.CollectionNameOf<TDocument>(), id, ToData(data), ifUpdatedAt);
+
+    public TransactionBuilder Upsert<TDocument>(string collection, string id, TDocument data, JsonTypeInfo<TDocument> typeInfo, DateTimeOffset ifUpdatedAt) =>
+        AddGuarded(TransactionOpKind.Upsert, collection, id, ToData(data, typeInfo), ifUpdatedAt);
+
+    public TransactionBuilder Delete(string collection, string id) => Add(TransactionOpKind.Delete, collection, id, default(TransactionData));
 
     public TransactionBuilder Delete<TDocument>(string id) => Delete(DatabaseClient.CollectionNameOf<TDocument>(), id);
+
+    public TransactionBuilder Delete(string collection, string id, bool ifExists) =>
+        Add(TransactionOpKind.Delete, collection, id, default(TransactionData), ifExists: ifExists);
+
+    public TransactionBuilder Delete(string collection, string id, DateTimeOffset ifUpdatedAt, bool ifExists = false) =>
+        AddGuarded(TransactionOpKind.Delete, collection, id, default(TransactionData), ifUpdatedAt, ifExists);
+
+    public TransactionBuilder Delete<TDocument>(string id, bool ifExists) =>
+        Delete(DatabaseClient.CollectionNameOf<TDocument>(), id, ifExists);
+
+    public TransactionBuilder Delete<TDocument>(string id, DateTimeOffset ifUpdatedAt, bool ifExists = false) =>
+        Delete(DatabaseClient.CollectionNameOf<TDocument>(), id, ifUpdatedAt, ifExists);
+
+    public TransactionBuilder Check(string collection, string id, DateTimeOffset ifUpdatedAt) =>
+        AddGuarded(TransactionOpKind.Check, collection, id, default(TransactionData), ifUpdatedAt);
+
+    public TransactionBuilder Check<TDocument>(string id, DateTimeOffset ifUpdatedAt) =>
+        Check(DatabaseClient.CollectionNameOf<TDocument>(), id, ifUpdatedAt);
+
+    public TransactionBuilder ReturnDocuments(bool enabled = true)
+    {
+        _returnDocuments = enabled;
+        return this;
+    }
 
     public TransactionBuilder Enqueue(string queue, JsonElement body, QueueSendOptions? options = null)
     {
@@ -78,10 +139,10 @@ public sealed class TransactionBuilder
     }
 
     public TransactionBuilder Enqueue<TMessage>(string queue, TMessage body, QueueSendOptions? options = null) =>
-        Enqueue(queue, ToElement(body), options);
+        Enqueue(queue, ToData(body).ToElement(), options);
 
     public TransactionBuilder Enqueue<TMessage>(string queue, TMessage body, JsonTypeInfo<TMessage> typeInfo, QueueSendOptions? options = null) =>
-        Enqueue(queue, ToElement(body, typeInfo), options);
+        Enqueue(queue, ToData(body, typeInfo).ToElement(), options);
 
     public TransactionBuilder Enqueue(NativeQueueClient queue, JsonElement body, QueueSendOptions? options = null)
     {
@@ -115,80 +176,73 @@ public sealed class TransactionBuilder
         return Ack(queue.Name, lease.Id, lease.Lease);
     }
 
-    public TransactionRequest ToRequest() => new([.. _operations]);
+    public TransactionRequest ToRequest()
+    {
+        var operations = new TransactionOperation[_operations.Count];
+        for (var i = 0; i < operations.Length; i++)
+        {
+            operations[i] = _operations[i].ToOperation();
+        }
+        return new TransactionRequest(operations) { ReturnDocuments = _returnDocuments };
+    }
 
     public Task<CommitTransactionOutcome> CommitAsync(CancellationToken cancellationToken = default) =>
-        _database.CommitTransactionAsync(ToRequest(), cancellationToken);
+        _database.SendTransactionAsync(TransactionContent.Create(_operations, _returnDocuments), cancellationToken);
 
-    private TransactionBuilder Add(TransactionOpKind op, string collection, string? id, JsonElement? data)
+    private TransactionBuilder AddGuarded(
+        TransactionOpKind op,
+        string collection,
+        string id,
+        TransactionData data,
+        DateTimeOffset ifUpdatedAt,
+        bool ifExists = false)
+    {
+        ArgumentException.ThrowIfNullOrEmpty(id);
+        ArgumentOutOfRangeException.ThrowIfEqual(ifUpdatedAt, default);
+        return Add(op, collection, id, data, ifUpdatedAt, ifExists);
+    }
+
+    private TransactionBuilder Add(
+        TransactionOpKind op,
+        string collection,
+        string? id,
+        TransactionData data,
+        DateTimeOffset? ifUpdatedAt = null,
+        bool ifExists = false)
     {
         ArgumentException.ThrowIfNullOrEmpty(collection);
         if (id is not null)
         {
             ArgumentException.ThrowIfNullOrEmpty(id);
         }
-        _operations.Add(new TransactionOperation(op, collection, id, data));
+        _operations.Add(new PendingOperation(op, collection, id, data, ifUpdatedAt, ifExists));
         return this;
     }
 
-    private JsonElement ToElement<TDocument>(TDocument data)
+    private TransactionData ToData<TDocument>(TDocument data)
     {
         if (data is IReadOnlyDictionary<string, object?> fields)
         {
             return SdkDynamicWriter.ToElement(fields);
         }
         var (typeInfo, codec) = TerraScaleCodecRegistry.ResolveWithCodec<TDocument>(_database.Transport.UserJsonOptions);
-        return ToElement(data, typeInfo, codec);
+        return TransactionData.Of(data, typeInfo, codec);
     }
 
-    private static JsonElement ToElement(JsonObject data)
+    private static TransactionData ToData(JsonObject data)
     {
         ArgumentNullException.ThrowIfNull(data);
-        return JsonSerializer.SerializeToElement(data, SdkWireJsonContext.Default.JsonObject);
+        return TransactionData.Of(data, SdkWireJsonContext.Default.JsonObject, null);
     }
 
-    private static JsonElement ToElement(IReadOnlyDictionary<string, object?> data) => SdkDynamicWriter.ToElement(data);
+    private static TransactionData ToData(IReadOnlyDictionary<string, object?> data) => TransactionData.Of(data);
 
-    private static JsonElement ToElement<TDocument>(TDocument data, JsonTypeInfo<TDocument> typeInfo)
+    private static TransactionData ToData<TDocument>(TDocument data, JsonTypeInfo<TDocument> typeInfo)
     {
         ArgumentNullException.ThrowIfNull(typeInfo);
         var codec = TerraScaleCodecRegistry.TryGetCodec<TDocument>(out var registered) && ReferenceEquals(registered.TypeInfo, typeInfo)
             ? registered
             : null;
-        return ToElement(data, typeInfo, codec);
-    }
-
-    private static JsonElement ToElement<TDocument>(
-        TDocument data,
-        JsonTypeInfo<TDocument> typeInfo,
-        ITerraScaleDocumentCodec<TDocument>? codec)
-    {
-        ArgumentNullException.ThrowIfNull(typeInfo);
-        if (codec is null)
-        {
-            return JsonSerializer.SerializeToElement(data, typeInfo);
-        }
-        if (data is null)
-        {
-            return LiveWire.NullElement;
-        }
-        var buffer = SdkBuffers.Rent();
-        try
-        {
-            using (var writer = new Utf8JsonWriter(buffer, new JsonWriterOptions
-            {
-                Encoder = typeInfo.Options.Encoder,
-                Indented = typeInfo.Options.WriteIndented,
-                MaxDepth = typeInfo.Options.MaxDepth,
-            }))
-            {
-                codec.Write(writer, data);
-            }
-            return JsonElement.Parse(buffer.WrittenSpan);
-        }
-        finally
-        {
-            SdkBuffers.Return(buffer);
-        }
+        return TransactionData.Of(data, typeInfo, codec);
     }
 }

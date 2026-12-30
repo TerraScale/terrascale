@@ -247,34 +247,6 @@ pub fn Query.first<T: std.Json>(q: Query<T>) -> Option<Document<T>> needs { Api 
     (try page.items.pop()).ok()
 }
 
-pub fn Collection.search<T: std.Json>(
-    c: Collection<T>,
-    text: str,
-    limit: u64 = 20,
-    offset: u64 = 0,
-    filter: Option<Filter> = .None,
-) -> Page<T> needs { Api } fails { Error } {
-    if text.trim().len() == 0 {
-        fail invalid("validation_error", "search text must not be empty.")
-    }
-    if limit == 0 {
-        fail invalid("validation_error", "limit must be at least 1.")
-    }
-    let where_json = filter_json(filter)
-    let get_query = canonical_search_params(text, where_json, [], [], .Some(limit), .Some(offset), .None)
-    if get_query is .Some(params) {
-        return fetch<PageBody<T>>(Call {
-            method: .Get
-            path: c.path("/search")?
-            query: params
-            scope: c.database.scope()
-            idempotent: true
-        })?.into_page()
-    }
-    let body = encode_query_body(text, where_json, [], [], [], .Some(limit), .Some(offset), .None, .None)
-    fetch<PageBody<T>>(c.post_call("/search", move body, true)?)?.into_page()
-}
-
 pub fn Query.pages<T>(q: Query<T>) -> Pager<T> {
     let seen: Set<str> = Set.new()
     if q.body.cursor is .Some(c) && c.len() > 0 {

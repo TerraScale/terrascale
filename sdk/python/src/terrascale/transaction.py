@@ -10,6 +10,8 @@ from .collection import (
     merge_unset_patch,
     validate_document_payload,
 )
+from .collection_helpers import format_expected_updated_at
+from .errors import TerraScaleError
 from .filter import TRANSACTION_OP_TO_WIRE
 from .models import TransactionResponse
 from .queue import AsyncQueueHandle, QueueHandle
@@ -55,25 +57,41 @@ class _BaseTransactionBuilder:
         data: Mapping[str, Any],
         *,
         unset: Sequence[str] | None = None,
+        if_updated_at: str | None = None,
     ) -> Any:
         payload = merge_unset_patch(data, unset)
-        return self._push("update", collection, document_id, payload)
+        return self._push("update", collection, document_id, payload, if_updated_at)
 
     def upsert(
         self,
         collection: str | CollectionHandle | AsyncCollectionHandle,
         document_id: str,
         data: Mapping[str, Any],
+        *,
+        if_updated_at: str | None = None,
     ) -> Any:
         payload = validate_document_payload(data, "Transaction document")
-        return self._push("upsert", collection, document_id, payload)
+        return self._push("upsert", collection, document_id, payload, if_updated_at)
 
     def delete(
         self,
         collection: str | CollectionHandle | AsyncCollectionHandle,
         document_id: str,
+        *,
+        if_updated_at: str | None = None,
+        if_exists: bool = False,
     ) -> Any:
-        return self._push("delete", collection, document_id, None)
+        return self._push("delete", collection, document_id, None, if_updated_at, if_exists)
+
+    def check(
+        self,
+        collection: str | CollectionHandle | AsyncCollectionHandle,
+        document_id: str,
+        if_updated_at: str,
+    ) -> Any:
+        if not document_id or not if_updated_at:
+            raise TerraScaleError("invalid", "validation_error", "Check requires document_id and if_updated_at.")
+        return self._push("check", collection, document_id, None, if_updated_at)
 
     def enqueue(
         self,
@@ -106,8 +124,11 @@ class _BaseTransactionBuilder:
             raise ValueError("Ack requires message_id and lease.")
         return self._push("ack", name, message_id, {"lease": lease})
 
-    def to_request(self) -> dict[str, Any]:
-        return {"operations": list(self._operations)}
+    def to_request(self, *, return_documents: bool | None = None) -> dict[str, Any]:
+        request: dict[str, Any] = {"operations": list(self._operations)}
+        if return_documents is not None:
+            request["returnDocuments"] = return_documents
+        return request
 
     def _push(
         self,
@@ -115,15 +136,19 @@ class _BaseTransactionBuilder:
         collection: str | CollectionHandle | AsyncCollectionHandle,
         document_id: str | None,
         data: dict[str, Any] | None,
+        if_updated_at: str | None = None,
+        if_exists: bool = False,
     ) -> Any:
-        entry: dict[str, Any] = {
-            "op": TRANSACTION_OP_TO_WIRE[op],
-            "collection": _collection_name(collection),
-        }
+        name = collection if type(collection) is str else _collection_name(collection)
+        entry: dict[str, Any] = {"op": TRANSACTION_OP_TO_WIRE[op], "collection": name}
         if document_id is not None:
             entry["id"] = document_id
         if data is not None:
             entry["data"] = data
+        if if_exists:
+            entry["ifExists"] = True
+        if if_updated_at is not None:
+            entry["ifUpdatedAt"] = format_expected_updated_at(if_updated_at, "if_updated_at")
         self._operations.append(entry)
         return self
 
@@ -133,8 +158,8 @@ class TransactionBuilder(_BaseTransactionBuilder):
         super().__init__()
         self._executor = executor
 
-    def commit(self, options: RequestOptions | None = None) -> TransactionResponse:
-        return self._executor(self.to_request(), options)
+    def commit(self, options: RequestOptions | None = None, *, return_documents: bool | None = None) -> TransactionResponse:
+        return self._executor(self.to_request(return_documents=return_documents), options)
 
 
 class AsyncTransactionBuilder(_BaseTransactionBuilder):
@@ -142,5 +167,5 @@ class AsyncTransactionBuilder(_BaseTransactionBuilder):
         super().__init__()
         self._executor = executor
 
-    async def commit(self, options: RequestOptions | None = None) -> TransactionResponse:
-        return await self._executor(self.to_request(), options)
+    async def commit(self, options: RequestOptions | None = None, *, return_documents: bool | None = None) -> TransactionResponse:
+        return await self._executor(self.to_request(return_documents=return_documents), options)

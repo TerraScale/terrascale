@@ -105,3 +105,115 @@ pub fn bench_error_cursor(mut b: std.perf.Bencher) -> u64 {
     }
     acc
 }
+
+@derive(std.Json)
+struct BenchPost {
+    title: str
+    body: str
+    views: i64
+    rating: f64
+    author_id: str
+    tags: Vec<str>
+    archived: bool
+}
+
+fn bench_post() -> BenchPost {
+    BenchPost {
+        title: "Post number 7"
+        body: "The quick brown fox jumps over the lazy dog and runs away from the bear."
+        views: 119
+        rating: 4.25
+        author_id: "author-7"
+        tags: ["go", "db"]
+        archived: true
+    }
+}
+
+fn bench_document() -> str {
+    let data = std.json.encode(bench_post())
+    "{\"id\":\"01a2b3c4d5e6f7a8b9c0d1e2f3a40001\",\"createdAt\":\"2026-12-30T11:00:00.1234567Z\",\"updatedAt\":\"2026-12-30T11:00:00.1234567Z\",\"data\":$data}"
+}
+
+fn bench_repeat(item: str, count: u64) -> str {
+    let out = std.bytes.Bytes.with_capacity((item.len() + 1) * count)
+    for i in 0..count {
+        if i > 0 { out.push_byte(',') }
+        out.push_str(item)
+    }
+    out.into_str_lossy()
+}
+
+fn bench_transaction_body(count: u64) -> u64 fails { Error } {
+    let doc = bench_post()
+    let tx = db("main").transaction()
+    for _ in 0..count { tx.upsert("posts", "doc-42", doc)? }
+    encode_transaction_body(tx.operations, tx.return_documents).len()
+}
+
+pub fn bench_transaction_encode_1(mut b: std.perf.Bencher) -> u64 {
+    let acc: u64 = 0
+    while b.step() { acc = acc.wrapping_add(bench_transaction_body(1) ?? 0) }
+    acc
+}
+
+pub fn bench_transaction_encode_1000(mut b: std.perf.Bencher) -> u64 {
+    let acc: u64 = 0
+    while b.step() { acc = acc.wrapping_add(bench_transaction_body(1000) ?? 0) }
+    acc
+}
+
+fn bench_answer(mut b: std.perf.Bencher, item: str) -> u64 {
+    let items = bench_repeat(item, 1000)
+    let text = "{\"committed\":true,\"results\":[$items]}"
+    let acc: u64 = 0
+    while b.step() {
+        if (try std.json.decode<Results>(text)) is .Ok(answer) { acc = acc.wrapping_add(answer.results.len()) }
+    }
+    acc
+}
+
+pub fn bench_transaction_answer_1000(mut b: std.perf.Bencher) -> u64 {
+    bench_answer(mut b, "{\"op\":\"Upsert\",\"collection\":\"posts\",\"id\":\"doc-42\",\"updatedAt\":\"2026-12-30T11:00:00.1234567Z\"}")
+}
+
+pub fn bench_transaction_answer_documents_1000(mut b: std.perf.Bencher) -> u64 {
+    let doc = bench_document()
+    bench_answer(mut b, "{\"op\":\"Upsert\",\"collection\":\"posts\",\"id\":\"doc-42\",\"document\":$doc,\"updatedAt\":\"2026-12-30T11:00:00.1234567Z\"}")
+}
+
+pub fn bench_document_decode(mut b: std.perf.Bencher) -> u64 {
+    let text = bench_document()
+    let acc: u64 = 0
+    while b.step() {
+        if (try std.json.decode<Document<BenchPost>>(text)) is .Ok(doc) { acc = acc.wrapping_add(doc.id.len()) }
+    }
+    acc
+}
+
+pub fn bench_page_decode_100(mut b: std.perf.Bencher) -> u64 {
+    let items = bench_repeat(bench_document(), 100)
+    let text = "{\"items\":[$items],\"total\":100,\"limit\":100,\"offset\":0}"
+    let acc: u64 = 0
+    while b.step() {
+        if (try std.json.decode<PageBody<BenchPost>>(text)) is .Ok(page) { acc = acc.wrapping_add(page.into_page().items.len()) }
+    }
+    acc
+}
+
+pub fn bench_object_json(mut b: std.perf.Bencher) -> u64 {
+    let doc = bench_post()
+    let acc: u64 = 0
+    while b.step() {
+        if (try object_json(doc, "The document")) is .Ok(json) { acc = acc.wrapping_add(json.len()) }
+    }
+    acc
+}
+
+pub fn bench_document_path(mut b: std.perf.Bencher) -> u64 {
+    let posts: Collection<BenchPost> = project("proj_bench").db("benchdb").collection("posts")
+    let acc: u64 = 0
+    while b.step() {
+        if (try posts.document_path("doc-42")) is .Ok(path) { acc = acc.wrapping_add(path.len()) }
+    }
+    acc
+}

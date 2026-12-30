@@ -154,6 +154,14 @@ fn schema(db: terrascale.Database) needs { terrascale.Api, std.sys.Stdio } fails
     let _ = articles.insert(post("Gardening at home", 1, "ana"))?
     let hits = articles.search("rockets")?
     check(hits.items.len() == 1 && hits.items[0].data.title == "Rockets reach orbit", "full-text search")?
+    let words = terrascale.SearchOptions { matching: .Some(.Any), languages: [.English, .Portuguese], scores: true }
+    let scored = articles.search("rocket garden", 20, 0, .None, words)?
+    check(scored.items.len() == 2 && scored.items[0].score is .Some(score) && score > 0.0, "search any word with word forms and scores")?
+    let found = articles.search_ids("rocket garden", 1000, 0, .None, words)?
+    check(found.items.len() == 2 && found.items[0].id == scored.items[0].id && found.limit == 1000, "search ids only")?
+    let blend = terrascale.SearchOptions { vector: .Some(terrascale.SearchVector { field: "embedding", vector: [1.0, 0.0] }) }
+    let _ = articles.search("rockets", 20, 0, .None, blend)?
+    check(true, "search together with a vector")?
     let refused = try articles.insert(post("negative", -1, "ana"))
     check(refused is .Err(e) && e.category() == .Validation, "the schema refuses a bad value")?
 
@@ -196,6 +204,24 @@ fn transactions(db: terrascale.Database) needs { terrascale.Api, std.sys.Stdio }
     let refused = try bad.commit()
     check(refused is .Err, "a failing transaction is an error")?
     check(posts.find("tx-3")? is .None, "a failing transaction stores nothing")?
+
+    let rule = posts.get("tx-1")?
+    let checked = db.transaction()
+    checked.check("posts", rule.id, rule.updated_at)?
+    checked.upsert_if_updated_at("posts", "tx-2", post("checked", 3, "tx"), posts.get("tx-2")?.updated_at)?
+    checked.delete_if_exists("posts", "tx-gone")?
+    checked.return_documents(false)
+    let answer = checked.commit()?
+    check(answer[0].op == .Check && answer[0].updated_at is .None && answer[1].updated_at is .Some && answer[1].document is .None, "a transaction checks a version")?
+    check(answer[2].missing == .Some(true), "deleting a missing document is reported")?
+    check(posts.get("tx-1")?.updated_at == rule.updated_at, "a check does not write the document")?
+    let _ = posts.update("tx-1", StarsPatch { stars: 7 })?
+    let late = db.transaction()
+    late.upsert("posts", "tx-4", post("never", 1, "tx"))?
+    late.check("posts", rule.id, rule.updated_at)?
+    let stale = try late.commit()
+    check(stale is .Err(e) && e.is_conflict() && e.operation is .Some(o) && o.index == 1, "a stale check refuses the transaction")?
+    check(posts.find("tx-4")? is .None, "a stale check stores nothing")?
 }
 
 fn live(db: terrascale.Database) needs { terrascale.Api, std.sys.Stdio } fails { terrascale.Error } {

@@ -41,6 +41,7 @@ from .models import (
     IndexInfo,
     QueryResponse,
     ReadCacheInfo,
+    SearchHits,
     StoredDocument,
 )
 from .paths import validate_segment
@@ -422,6 +423,12 @@ class CollectionHandle:
     def count(self, where: Mapping[str, Any] | None = None, options: RequestOptions | None = None) -> int:
         return self.count_with_cache(where, options=options).value
 
+    def _send_search(self, request: dict[str, Any], options: RequestOptions | None) -> tuple[Any, ReadCacheInfo]:
+        params = try_search_get_params(request)
+        if params is not None:
+            return self._transport.json_with_cache("GET", self._paths.search_path, query=params, options=options)
+        return self._transport.json_with_cache("POST", self._paths.search_path, json_body=request, idempotent=True, options=options)
+
     def search_with_cache(
         self,
         query: str,
@@ -433,8 +440,12 @@ class CollectionHandle:
         offset: int | None = None,
         include_total: bool | None = None,
         options: RequestOptions | None = None,
+        match: str | None = None,
+        languages: Sequence[str] | None = None,
+        scores: bool | None = None,
+        vector: Mapping[str, Any] | None = None,
     ) -> CachedReadResult[QueryResponse]:
-        req = build_search_request(
+        request = build_search_request(
             query,
             where=where,
             include=include,
@@ -442,23 +453,12 @@ class CollectionHandle:
             limit=limit,
             offset=offset,
             include_total=include_total,
+            match=match,
+            languages=languages,
+            scores=scores,
+            vector=vector,
         )
-        params = try_search_get_params(req)
-        if params is not None:
-            raw, cache_info = self._transport.json_with_cache(
-                "GET",
-                self._paths.search_path,
-                query=params,
-                options=options,
-            )
-            return CachedReadResult(QueryResponse.from_dict(raw), cache_info)
-        raw, cache_info = self._transport.json_with_cache(
-            "POST",
-            self._paths.search_path,
-            json_body=req,
-            idempotent=True,
-            options=options,
-        )
+        raw, cache_info = self._send_search(request, options)
         return CachedReadResult(QueryResponse.from_dict(raw), cache_info)
 
     def search(
@@ -472,8 +472,12 @@ class CollectionHandle:
         offset: int | None = None,
         include_total: bool | None = None,
         options: RequestOptions | None = None,
+        match: str | None = None,
+        languages: Sequence[str] | None = None,
+        scores: bool | None = None,
+        vector: Mapping[str, Any] | None = None,
     ) -> QueryResponse:
-        return self.search_with_cache(
+        result = self.search_with_cache(
             query,
             where=where,
             include=include,
@@ -482,7 +486,67 @@ class CollectionHandle:
             offset=offset,
             include_total=include_total,
             options=options,
-        ).value
+            match=match,
+            languages=languages,
+            scores=scores,
+            vector=vector,
+        )
+        return result.value
+
+    def search_ids_with_cache(
+        self,
+        query: str,
+        *,
+        where: Mapping[str, Any] | None = None,
+        limit: int | None = None,
+        offset: int | None = None,
+        include_total: bool | None = None,
+        options: RequestOptions | None = None,
+        match: str | None = None,
+        languages: Sequence[str] | None = None,
+        vector: Mapping[str, Any] | None = None,
+    ) -> CachedReadResult[SearchHits]:
+        request = build_search_request(
+            query,
+            where=where,
+            include=None,
+            select=None,
+            limit=limit,
+            offset=offset,
+            include_total=include_total,
+            match=match,
+            languages=languages,
+            vector=vector,
+            ids_only=True,
+        )
+        raw, cache_info = self._send_search(request, options)
+        return CachedReadResult(SearchHits.from_dict(raw), cache_info)
+
+    def search_ids(
+        self,
+        query: str,
+        *,
+        where: Mapping[str, Any] | None = None,
+        limit: int | None = None,
+        offset: int | None = None,
+        include_total: bool | None = None,
+        options: RequestOptions | None = None,
+        match: str | None = None,
+        languages: Sequence[str] | None = None,
+        vector: Mapping[str, Any] | None = None,
+    ) -> SearchHits:
+        result = self.search_ids_with_cache(
+            query,
+            where=where,
+            limit=limit,
+            offset=offset,
+            include_total=include_total,
+            options=options,
+            match=match,
+            languages=languages,
+            vector=vector,
+        )
+        return result.value
 
     def aggregate(
         self,

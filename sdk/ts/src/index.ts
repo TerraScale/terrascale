@@ -130,6 +130,7 @@ export {
   type TransactionExecutor,
   type TransactionOptions,
   type TransactionUpdateOptions,
+  type TransactionUpsertOptions,
 } from './transaction.js';
 export {
   BucketHandle,

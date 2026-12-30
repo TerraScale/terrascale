@@ -270,55 +270,39 @@ func formatISO8601Date(_ date: Date) -> String {
 }
 
 func appendJSONString(_ text: String, to out: inout [UInt8]) {
-    let utf8 = text.utf8
+    var text = text
+    text.withUTF8 { appendJSONString($0, to: &out) }
+}
+
+private func appendJSONString(_ utf8: UnsafeBufferPointer<UInt8>, to out: inout [UInt8]) {
     out.append(0x22)
-    var cleanStart = utf8.startIndex
-    var idx = cleanStart
-    while idx < utf8.endIndex {
-        let byte = utf8[idx]
-        if byte == 0x22 || byte == 0x5C || byte < 0x20 {
-            if cleanStart < idx {
-                out.append(contentsOf: utf8[cleanStart..<idx])
-            }
-            switch byte {
-            case 0x22:
-                out.append(0x5C)
-                out.append(0x22)
-            case 0x5C:
-                out.append(0x5C)
-                out.append(0x5C)
-            case 0x08:
-                out.append(0x5C)
-                out.append(0x62)
-            case 0x0C:
-                out.append(0x5C)
-                out.append(0x66)
-            case 0x0A:
-                out.append(0x5C)
-                out.append(0x6E)
-            case 0x0D:
-                out.append(0x5C)
-                out.append(0x72)
-            case 0x09:
-                out.append(0x5C)
-                out.append(0x74)
-            default:
-                out.append(0x5C)
-                out.append(0x75)
-                out.append(0x30)
-                out.append(0x30)
-                out.append(lowerHexTable[Int((byte >> 4) & 0x0F)])
-                out.append(lowerHexTable[Int(byte & 0x0F)])
-            }
-            idx = utf8.index(after: idx)
-            cleanStart = idx
-        } else {
-            idx = utf8.index(after: idx)
+    var cleanStart = 0
+    for index in utf8.indices {
+        let byte = utf8[index]
+        guard byte == 0x22 || byte == 0x5C || byte < 0x20 else {
+            continue
+        }
+        out.append(contentsOf: utf8[cleanStart..<index])
+        cleanStart = index + 1
+        out.append(0x5C)
+        switch byte {
+        case 0x22, 0x5C:
+            out.append(byte)
+        case 0x08:
+            out.append(0x62)
+        case 0x0C:
+            out.append(0x66)
+        case 0x0A:
+            out.append(0x6E)
+        case 0x0D:
+            out.append(0x72)
+        case 0x09:
+            out.append(0x74)
+        default:
+            out.append(contentsOf: [0x75, 0x30, 0x30, lowerHexTable[Int(byte >> 4)], lowerHexTable[Int(byte & 0x0F)]])
         }
     }
-    if cleanStart < utf8.endIndex {
-        out.append(contentsOf: utf8[cleanStart..<utf8.endIndex])
-    }
+    out.append(contentsOf: utf8[cleanStart...])
     out.append(0x22)
 }
 

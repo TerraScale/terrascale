@@ -30,20 +30,21 @@ export function runSearch<TAnswer>(
   options: SearchOptions | undefined,
   idsOnly: boolean,
 ): Promise<SdkResult<TAnswer>> {
-  const request: SearchRequest = {
-    query,
-    ...(idsOnly ? { idsOnly } : {}),
-    ...(options?.match === undefined ? {} : { match: options.match }),
-    ...(options?.languages === undefined || options.languages.length === 0 ? {} : { languages: [...options.languages] }),
-    ...(options?.scores === undefined || idsOnly ? {} : { scores: options.scores }),
-    ...(options?.vector === undefined ? {} : { vector: options.vector }),
-    ...(options?.limit === undefined ? {} : { limit: options.limit }),
-    ...(options?.offset === undefined ? {} : { offset: options.offset }),
-    ...(options?.where === undefined ? {} : { where: resolveFilter(options.where) }),
-    ...(options?.include === undefined || options.include.length === 0 ? {} : { include: options.include.map(toIncludeSpec) }),
-    ...(options?.select === undefined || options.select.length === 0 ? {} : { select: [...options.select] }),
-    ...(options?.includeTotal === undefined ? {} : { includeTotal: options.includeTotal }),
-  };
+  const request: { -readonly [K in keyof SearchRequest]: SearchRequest[K] } = { query };
+  if (idsOnly) request.idsOnly = true;
+  if (options !== undefined) {
+    const { match, languages, scores, vector, limit, offset, where, include, select, includeTotal } = options;
+    if (match !== undefined) request.match = match;
+    if (languages !== undefined && languages.length > 0) request.languages = [...languages];
+    if (scores !== undefined && !idsOnly) request.scores = scores;
+    if (vector !== undefined) request.vector = vector;
+    if (limit !== undefined) request.limit = limit;
+    if (offset !== undefined) request.offset = offset;
+    if (where !== undefined) request.where = resolveFilter(where);
+    if (include !== undefined && include.length > 0) request.include = include.map(toIncludeSpec);
+    if (select !== undefined && select.length > 0) request.select = [...select];
+    if (includeTotal !== undefined) request.includeTotal = includeTotal;
+  }
   const encodedQuery = trySearchGetQuery(request);
   return encodedQuery !== null
     ? transport.json<TAnswer>({ method: 'GET', path, encodedQuery, options })

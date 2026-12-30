@@ -40,6 +40,7 @@ from .transport_helpers import (
     DEFAULT_MAX_ATTEMPTS,
     DEFAULT_TIMEOUT_SECONDS,
     STREAM_READ_TIMEOUT_SECONDS,
+    DirectRequests,
     PreparedCall,
     RequestOptions,
     TransportConfig,
@@ -49,6 +50,7 @@ from .transport_helpers import (
     is_pin_fallback_error as _is_pin_fallback_error,
     normalize_headers as _normalize_headers,
     parse_json_bytes as _parse_json_bytes,
+    read_headers as _read_headers,
     redirect_error as _redirect_error,
     retry_delay_seconds as _retry_delay_seconds,
     validate_base_url as _validate_base_url,
@@ -323,7 +325,7 @@ class TransportState:
             redirected = _redirect_error(call.path, response)
             if redirected is not None:
                 raise redirected
-        resp_headers = response.headers
+        resp_headers = _read_headers(response)
         status = response.status_code
         if call.revision == self.session_revision:
             if mutating:
@@ -440,6 +442,7 @@ class SyncTransport:
         self.state = TransportState(config)
         self._owns_client = http_client is None
         self._client = http_client or httpx.Client(follow_redirects=False, limits=httpx.Limits(max_connections=256, max_keepalive_connections=128))
+        self._request: Any = DirectRequests(self._client).request if http_client is None else self._client.request
 
     def close(self) -> None:
         from .queue_batcher import close_sync_queue_batchers
@@ -554,6 +557,7 @@ class SyncTransport:
         edge_token_failed = False
         pin_fallback = False
         attempt = initial_attempt
+        mutating = _is_mutating_call(call.method, call.path)
         while True:
             auth_epoch = self.state.auth_epoch
             pinned_before = None if (pin_fallback or call.db_key is None) else self.state.region_hints.get(call.db_key)
@@ -564,13 +568,13 @@ class SyncTransport:
             )
             never_connected = False
             try:
-                response = self._client.request(
+                response = self._request(
                     call.method,
                     self.state.cached_url(url),
                     headers=req_headers,
                     content=call.body_bytes,
                     timeout=call.timeout,
-                    follow_redirects=False if _is_mutating_call(call.method, call.path) else httpx.USE_CLIENT_DEFAULT,
+                    follow_redirects=False if mutating else httpx.USE_CLIENT_DEFAULT,
                 )
                 return self.state.observe_response(call, url, response, auth_epoch, used_edge_token, cached_entry)
             except httpx.HTTPError as exc:
@@ -610,6 +614,7 @@ class AsyncTransport:
         self.state = TransportState(config)
         self._owns_client = http_client is None
         self._client = http_client or httpx.AsyncClient(follow_redirects=False, limits=httpx.Limits(max_connections=256, max_keepalive_connections=128))
+        self._request: Any = DirectRequests(self._client).request if http_client is None else self._client.request
 
     async def aclose(self) -> None:
         from .queue_batcher_async import close_async_queue_batchers
@@ -742,6 +747,7 @@ class AsyncTransport:
         edge_token_failed = False
         pin_fallback = False
         attempt = initial_attempt
+        mutating = _is_mutating_call(call.method, call.path)
         while True:
             auth_epoch = self.state.auth_epoch
             pinned_before = None if (pin_fallback or call.db_key is None) else self.state.region_hints.get(call.db_key)
@@ -752,13 +758,13 @@ class AsyncTransport:
             )
             never_connected = False
             try:
-                response = await self._client.request(
+                response = await self._request(
                     call.method,
                     self.state.cached_url(url),
                     headers=req_headers,
                     content=call.body_bytes,
                     timeout=call.timeout,
-                    follow_redirects=False if _is_mutating_call(call.method, call.path) else httpx.USE_CLIENT_DEFAULT,
+                    follow_redirects=False if mutating else httpx.USE_CLIENT_DEFAULT,
                 )
                 return self.state.observe_response(call, url, response, auth_epoch, used_edge_token, cached_entry)
             except httpx.HTTPError as exc:

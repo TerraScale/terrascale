@@ -12,6 +12,7 @@ on:
       - src/TerraScale.Docs/Pages/ViewModels/AggregateSdkSnippets.cs
       - src/TerraScale.Docs/Pages/ViewModels/QueuesSnippets.Sdk.cs
       - src/TerraScale.Docs/Pages/ViewModels/FunctionsSnippets.cs
+      - src/TerraScale.Docs/Pages/ViewModels/TransactionCheckSnippets.cs
       - .github/scripts/mobile-snippets.sh
       - .github/workflows/mobile-sdks.yml
   workflow_dispatch:

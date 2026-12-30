@@ -1,7 +1,11 @@
 namespace TerraScale;
 
+public sealed record ApiErrorOperation(int Index, string? Collection = null, string? Id = null);
+
 public readonly record struct ValidationFailed(string Code, string Message, string? RequestId = null, int StatusCode = 400)
 {
+    public ApiErrorOperation? Operation { get; init; }
+
     public string? Region { get; init; }
 
     public IReadOnlyList<string>? Failover { get; init; }
@@ -30,6 +34,8 @@ public readonly record struct Forbidden(string Code, string Message, string? Req
 
 public readonly record struct NotFound(string Code, string Message, string? RequestId = null)
 {
+    public ApiErrorOperation? Operation { get; init; }
+
     public string? Region { get; init; }
 
     public IReadOnlyList<string>? Failover { get; init; }
@@ -37,6 +43,8 @@ public readonly record struct NotFound(string Code, string Message, string? Requ
 
 public readonly record struct Conflict(string Code, string Message, string? RequestId = null, int StatusCode = 409)
 {
+    public ApiErrorOperation? Operation { get; init; }
+
     public IReadOnlyList<string>? Databases { get; init; }
 
     public int? RetryAfterSeconds { get; init; }
@@ -62,6 +70,8 @@ public readonly record struct RateLimited(string Code, string Message, int? Retr
 
 public readonly record struct ServiceUnavailable(string Code, string Message, int? RetryAfterSeconds, string? RequestId = null, bool OutcomeUnknown = false)
 {
+    public ApiErrorOperation? Operation { get; init; }
+
     public string? Region { get; init; }
 
     public IReadOnlyList<string>? Failover { get; init; }
@@ -375,6 +385,23 @@ public static class ApiFailureExtensions
             RequestTimedOut => null,
         };
 
+        public ApiErrorOperation? Operation => failure switch
+        {
+            ValidationFailed v => v.Operation,
+            NotFound n => n.Operation,
+            Conflict c => c.Operation,
+            ServiceUnavailable s => s.Operation,
+            Unauthorized => null,
+            PlanLimitExceeded => null,
+            Forbidden => null,
+            PayloadTooLarge => null,
+            RateLimited => null,
+            ServerFailure => null,
+            UnexpectedResponse => null,
+            TransportFailure => null,
+            RequestTimedOut => null,
+        };
+
         public int? RetryAfterSeconds => failure switch
         {
             RateLimited r => r.RetryAfterSeconds,
@@ -467,17 +494,18 @@ public static class ApiFailureExtensions
         bool idempotent,
         string? region,
         IReadOnlyList<string>? failover,
-        IReadOnlyList<string>? databases = null) => status switch
+        IReadOnlyList<string>? databases = null,
+        ApiErrorOperation? operation = null) => status switch
     {
-        400 or 422 => new ValidationFailed(code, message, requestId, status) { Region = region, Failover = failover },
+        400 or 422 => new ValidationFailed(code, message, requestId, status) { Operation = operation, Region = region, Failover = failover },
         401 => new Unauthorized(code, message, requestId) { Region = region, Failover = failover },
         402 => new PlanLimitExceeded(code, message, requestId) { Region = region, Failover = failover },
         403 => new Forbidden(code, message, requestId) { Region = region, Failover = failover },
-        404 => new NotFound(code, message, requestId) { Region = region, Failover = failover },
-        409 or 412 => new Conflict(code, message, requestId, status) { RetryAfterSeconds = retryAfterSeconds, Region = region, Failover = failover, Databases = databases },
+        404 => new NotFound(code, message, requestId) { Operation = operation, Region = region, Failover = failover },
+        409 or 412 => new Conflict(code, message, requestId, status) { Operation = operation, RetryAfterSeconds = retryAfterSeconds, Region = region, Failover = failover, Databases = databases },
         413 => new PayloadTooLarge(code, message, requestId) { Region = region, Failover = failover },
         429 => new RateLimited(code, message, retryAfterSeconds, requestId) { Region = region, Failover = failover },
-        503 => new ServiceUnavailable(code, message, retryAfterSeconds, requestId, !idempotent && !NeverRetryable(code) && !NotStarted(code)) { Region = region, Failover = failover },
+        503 => new ServiceUnavailable(code, message, retryAfterSeconds, requestId, !idempotent && !NeverRetryable(code) && !NotStarted(code)) { Operation = operation, Region = region, Failover = failover },
         >= 500 => new ServerFailure(status, code, message, requestId, code == ApiErrorCodes.FunctionOutcomeUnknown || (!idempotent && status is 502 or 504 && !NeverRetryable(code))) { RetryAfterSeconds = retryAfterSeconds, Region = region, Failover = failover },
         < 500 => new UnexpectedResponse(status, code, message, requestId) { Region = region, Failover = failover },
     };

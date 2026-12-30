@@ -11,6 +11,7 @@ install=$models/SourceInstallSnippets.cs
 aggregate=$models/AggregateSdkSnippets.cs
 queues=$models/QueuesSnippets.Sdk.cs
 functions=$models/FunctionsSnippets.cs
+checks=$models/TransactionCheckSnippets.cs
 
 snippet() {
   awk -v opening="$2" -v nth="${3:-1}" '
@@ -50,6 +51,16 @@ function_file() {
   printf '}\n'
 }
 
+check_file() {
+  local body
+  body="$(snippet "$checks" "new(\"$name\", \"$name\", \"\"\"")"
+  [[ $name != Kotlin ]] || printf 'package docs\n\n'
+  { grep -E '^import ' <<< "$body" || true; printf '%s\n' "$client_import"; } | sort -u
+  printf '%s\n' "${acktx_header/ackInTransactionExample/checkInTransactionExample}"
+  sed '/^import /d' <<< "$body"
+  printf '}\n'
+}
+
 case "$language" in
   swift)
     name=Swift
@@ -71,6 +82,7 @@ func queueExamples(projectId: String) async throws {'
 private func fetchSessionTokenFromYourBackend() async throws -> String { "" }
 
 func functionExample(projectId: String) async throws {'
+    client_import='import TerraScale'
     acktx_header='func ackInTransactionExample(client: TerraScaleClient) async throws {'
     ;;
   kotlin)
@@ -99,6 +111,7 @@ suspend fun queueExamples(projectId: String) {'
 private suspend fun fetchSessionTokenFromYourBackend(): String = ""
 
 suspend fun functionExample(projectId: String) {'
+    client_import='import tech.terrascale.sdk.TerraScaleClient'
     acktx_header='suspend fun ackInTransactionExample(client: TerraScaleClient) {'
     ;;
   dart)
@@ -123,6 +136,7 @@ Future<void> queueExamples(String projectId) async {"
 Future<String> fetchSessionTokenFromYourBackend() async => '';
 
 Future<void> functionExample(String projectId) async {"
+    client_import="import 'package:terrascale/terrascale.dart';"
     acktx_header='Future<void> ackInTransactionExample(TerraScaleClient client) async {'
     ;;
   *)
@@ -131,7 +145,7 @@ Future<void> functionExample(String projectId) async {"
     ;;
 esac
 
-unknown="$(grep -rlE "\"$name\", \"$name\"" src/TerraScale.Docs --include='*.cs' --include='*.razor' | grep -vxF -e "$vector" -e "$realtime" -e "$install" -e "$aggregate" -e "$queues" -e "$functions" || true)"
+unknown="$(grep -rlE "\"$name\", \"$name\"" src/TerraScale.Docs --include='*.cs' --include='*.razor' | grep -vxF -e "$vector" -e "$realtime" -e "$install" -e "$aggregate" -e "$queues" -e "$functions" -e "$checks" || true)"
 if [[ -n "$unknown" ]]; then
   echo "mobile-snippets: $unknown has $name snippets that are not compiled; add the file here and to the paths of mobile-sdks.yml" >&2
   exit 1
@@ -146,4 +160,5 @@ snippet "$aggregate" "const string $name = \"\"\"" > "$out/Aggregate.$extension"
 } > "$out/Realtime.$extension"
 queue_file > "$out/Queues.$extension"
 function_file > "$out/Functions.$extension"
+check_file > "$out/TransactionCheck.$extension"
 wc -l "$out"/*

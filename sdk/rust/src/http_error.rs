@@ -4,7 +4,7 @@ use serde_json::{Map, Value};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use crate::bookmark::{FAILOVER_HEADER, REGION_HEADER, REQUEST_ID_HEADER};
-use crate::error::{fallback_code, ErrorKind, SdkError, SdkResult};
+use crate::error::{fallback_code, ErrorKind, ErrorOperation, SdkError, SdkResult};
 
 const MAX_MESSAGE_LENGTH: usize = 500;
 
@@ -37,7 +37,11 @@ pub(crate) fn parse_json_body<T: serde::de::DeserializeOwned>(bytes: &[u8], stat
     if is_blank(body) {
         return Err(SdkError::empty_response(Some(status)));
     }
-    serde_json::from_slice::<T>(body).map_err(|e| SdkError::invalid_json(e, Some(status)))
+    let parsed = match std::str::from_utf8(body) {
+        Ok(text) => serde_json::from_str::<T>(text),
+        Err(_) => serde_json::from_slice::<T>(body),
+    };
+    parsed.map_err(|e| SdkError::invalid_json(e, Some(status)))
 }
 
 fn pick<'a>(body: Option<&'a Map<String, Value>>, keys: &[&str]) -> Option<&'a str> {
@@ -153,6 +157,15 @@ fn edge_headers(headers: &HeaderMap) -> (Option<String>, Option<Vec<String>>) {
     (region, failover)
 }
 
+fn error_operation(body: Option<&Map<String, Value>>) -> Option<ErrorOperation> {
+    let raw = body?.get("operation")?.as_object()?;
+    Some(ErrorOperation {
+        index: raw.get("index")?.as_u64()?,
+        collection: pick(Some(raw), &["collection"]).map(str::to_owned),
+        id: pick(Some(raw), &["id"]).map(str::to_owned),
+    })
+}
+
 pub(crate) fn http_error(status: StatusCode, headers: &HeaderMap, bytes: &[u8]) -> SdkError {
     let text = String::from_utf8_lossy(strip_bom(bytes));
     let parsed: Option<Value> = if is_blank(text.as_bytes()) { None } else { serde_json::from_str(&text).ok() };
@@ -175,4 +188,5 @@ pub(crate) fn http_error(status: StatusCode, headers: &HeaderMap, bytes: &[u8]) 
         .with_request_id(request_id)
         .with_retry_after(retry_after_seconds(headers))
         .with_edge(region, failover)
+        .with_operation(error_operation(body))
 }

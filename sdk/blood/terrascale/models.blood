@@ -7,13 +7,61 @@ pub struct Health {
     pub node: str = ""
 }
 
-@derive(std.Json, Eq, Show)
-@std.Json(rename_all: "camelCase")
+@derive(Eq, Show)
 pub struct Document<T> {
     pub id: str
     pub created_at: str
     pub updated_at: str
     pub data: T
+    pub score: Option<f64> = .None
+}
+
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+struct DocumentBody<T> {
+    priv id: str
+    priv created_at: str
+    priv updated_at: str
+    priv data: T
+    @std.Json(default: true) priv score: Option<f64>
+}
+
+impl<T: std.Json> std.Json for Document<T> {
+    fn to_json(x: Document<T>, mut out: [u8], mut at: u64) {
+        std.json.put(mut out, mut at, "{\"id\":")
+        std.json.put_str(mut out, mut at, x.id)
+        std.json.put(mut out, mut at, ",\"createdAt\":")
+        std.json.put_str(mut out, mut at, x.created_at)
+        std.json.put(mut out, mut at, ",\"updatedAt\":")
+        std.json.put_str(mut out, mut at, x.updated_at)
+        std.json.put(mut out, mut at, ",\"data\":")
+        std.Json.to_json(x.data, mut out, mut at)
+        if x.score is .Some(score) {
+            std.json.put(mut out, mut at, ",\"score\":")
+            std.json.put_f64(mut out, mut at, score)
+        }
+        std.json.put(mut out, mut at, "}")
+    }
+
+    fn from_json(bytes: [u8], mut at: u64) -> Document<T> fails { std.json.Bad } {
+        std.Json.from_json_at(bytes, mut at, 0)?
+    }
+
+    fn from_json_at(bytes: [u8], mut at: u64, depth: u64) -> Document<T> fails { std.json.Bad } {
+        let body: DocumentBody<T> = std.Json.from_json_at(bytes, mut at, depth)?
+        Document {
+            id: move body.id
+            created_at: move body.created_at
+            updated_at: move body.updated_at
+            data: move body.data
+            score: body.score
+        }
+    }
+
+    fn absent() -> Document<T> fails { std.json.Bad } {
+        let body: DocumentBody<T> = std.Json.absent()?
+        Document { id: move body.id, created_at: move body.created_at, updated_at: move body.updated_at, data: move body.data }
+    }
 }
 
 @derive(Eq, Show)
@@ -76,16 +124,70 @@ pub enum WriteOp {
     Delete
     Enqueue
     Ack
+    Check
 }
 
-@derive(std.Json, Eq)
+@derive(Eq)
 pub struct TransactionResult {
     pub op: WriteOp
     pub collection: str
     pub id: str
     pub document: Option<Document<std.json.Value>>
-    @std.Json(omit_empty: true, rename: "updatedAt") pub updated_at: Option<str> = .None
-    @std.Json(omit_empty: true) pub missing: Option<bool> = .None
+    pub updated_at: Option<str> = .None
+    pub missing: Option<bool> = .None
+}
+
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+struct TransactionResultBody {
+    priv op: WriteOp
+    priv collection: str
+    priv id: str
+    @std.Json(default: true) priv document: Option<Document<std.json.Value>>
+    @std.Json(default: true) priv updated_at: Option<str>
+    @std.Json(default: true) priv missing: Option<bool>
+}
+
+impl std.Json for TransactionResult {
+    fn to_json(x: TransactionResult, mut out: [u8], mut at: u64) {
+        std.json.put(mut out, mut at, "{\"op\":")
+        std.Json.to_json(x.op, mut out, mut at)
+        std.json.put(mut out, mut at, ",\"collection\":")
+        std.json.put_str(mut out, mut at, x.collection)
+        std.json.put(mut out, mut at, ",\"id\":")
+        std.json.put_str(mut out, mut at, x.id)
+        std.json.put(mut out, mut at, ",\"document\":")
+        std.Json.to_json(x.document, mut out, mut at)
+        if x.updated_at is .Some(updated_at) {
+            std.json.put(mut out, mut at, ",\"updatedAt\":")
+            std.json.put_str(mut out, mut at, updated_at)
+        }
+        if x.missing is .Some(missing) {
+            std.json.put(mut out, mut at, if missing { ",\"missing\":true" } else { ",\"missing\":false" })
+        }
+        std.json.put(mut out, mut at, "}")
+    }
+
+    fn from_json(bytes: [u8], mut at: u64) -> TransactionResult fails { std.json.Bad } {
+        std.Json.from_json_at(bytes, mut at, 0)?
+    }
+
+    fn from_json_at(bytes: [u8], mut at: u64, depth: u64) -> TransactionResult fails { std.json.Bad } {
+        let body: TransactionResultBody = std.Json.from_json_at(bytes, mut at, depth)?
+        TransactionResult {
+            op: body.op
+            collection: move body.collection
+            id: move body.id
+            document: move body.document
+            updated_at: move body.updated_at
+            missing: body.missing
+        }
+    }
+
+    fn absent() -> TransactionResult fails { std.json.Bad } {
+        let body: TransactionResultBody = std.Json.absent()?
+        TransactionResult { op: body.op, collection: move body.collection, id: move body.id, document: .None }
+    }
 }
 
 @derive(std.Json, Eq, Show)

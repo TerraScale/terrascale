@@ -7,24 +7,27 @@ from .canonical import to_include_spec, to_select_entries, to_sort_specs
 from .errors import TerraScaleError
 from .filter import FIELD_TYPE_TO_WIRE, ON_DELETE_TO_WIRE, resolve_filter
 from .paths import append_segment, append_static, scoped_path
+from .vector_search import build_search_vector
 
 MAX_BULK_DOCUMENTS = 10_000
 MAX_GET_MANY_IDS = 500
 
 
 def validate_document_payload(value: Any, label: str) -> dict[str, Any]:
+    if type(value) is dict:
+        return value.copy()
     if not isinstance(value, Mapping):
         raise TerraScaleError("invalid", "invalid_document", f"{label} must be a JSON object.")
     return dict(value)
 
 
-def format_expected_updated_at(value: str | None) -> str | None:
+def format_expected_updated_at(value: str | None, name: str = "expected_updated_at") -> str | None:
     if value is None or isinstance(value, str):
         return value
     raise TerraScaleError(
         "invalid",
         "validation_error",
-        "expected_updated_at must be the document's updated_at text, unchanged. A datetime cannot hold all its digits.",
+        f"{name} must be the document's updated_at text, unchanged. A datetime cannot hold all its digits.",
     )
 
 
@@ -151,8 +154,23 @@ def build_search_request(
     limit: int | None,
     offset: int | None,
     include_total: bool | None,
+    match: str | None = None,
+    languages: Sequence[str] | None = None,
+    scores: bool | None = None,
+    vector: Mapping[str, Any] | None = None,
+    ids_only: bool = False,
 ) -> dict[str, Any]:
     req: dict[str, Any] = {"query": query}
+    if ids_only:
+        req["idsOnly"] = True
+    if match is not None:
+        req["match"] = match
+    if languages:
+        req["languages"] = list(languages)
+    if scores is not None:
+        req["scores"] = scores
+    if vector is not None:
+        req["vector"] = build_search_vector(vector)
     if limit is not None:
         req["limit"] = limit
     if offset is not None:

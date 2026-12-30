@@ -41,6 +41,18 @@ public let terraScaleRequestIDHeader = "x-request-id"
 public let terraScaleRegionHeader = "x-terrascale-region"
 public let terraScaleFailoverHeader = "x-terrascale-failover"
 
+public struct ErrorOperation: Sendable, Equatable {
+    public let index: Int
+    public let collection: String?
+    public let id: String?
+
+    public init(index: Int, collection: String? = nil, id: String? = nil) {
+        self.index = index
+        self.collection = collection
+        self.id = id
+    }
+}
+
 public struct TerraScaleError: Error, Sendable, Equatable, LocalizedError, CustomStringConvertible {
     public let kind: TerraScaleErrorKind
     public let category: TerraScaleErrorCategory
@@ -52,6 +64,7 @@ public struct TerraScaleError: Error, Sendable, Equatable, LocalizedError, Custo
     public let outcomeUnknown: Bool
     public let region: String?
     public let failover: [String]?
+    public let operation: ErrorOperation?
     private let retryableOverride: Bool?
 
     public init(
@@ -64,7 +77,8 @@ public struct TerraScaleError: Error, Sendable, Equatable, LocalizedError, Custo
         retryable: Bool? = nil,
         outcomeUnknown: Bool = false,
         region: String? = nil,
-        failover: [String]? = nil
+        failover: [String]? = nil,
+        operation: ErrorOperation? = nil
     ) {
         self.kind = kind
         self.category = categorizeTerraScaleError(kind: kind, status: status)
@@ -77,6 +91,7 @@ public struct TerraScaleError: Error, Sendable, Equatable, LocalizedError, Custo
         self.outcomeUnknown = outcomeUnknown
         self.region = region
         self.failover = failover
+        self.operation = operation
     }
 
     public var isRetryable: Bool {
@@ -130,7 +145,8 @@ public struct TerraScaleError: Error, Sendable, Equatable, LocalizedError, Custo
             retryable: retryable,
             outcomeUnknown: outcomeUnknown,
             region: region,
-            failover: failover
+            failover: failover,
+            operation: operation
         )
     }
 }
@@ -232,8 +248,16 @@ func parseHTTPError(status: Int, headers: [String: String], bodyData: Data) -> T
         requestId: requestId,
         retryAfterSeconds: parseRetryAfterSeconds(normalized["retry-after"]),
         region: region,
-        failover: failover
+        failover: failover,
+        operation: errorOperation(body?["operation"])
     )
+}
+
+private func errorOperation(_ value: JSONValue?) -> ErrorOperation? {
+    guard let value = value?.objectValue, let index = value["index"]?.intValue.flatMap(Int.init(exactly:)) else {
+        return nil
+    }
+    return ErrorOperation(index: index, collection: value["collection"]?.stringValue, id: value["id"]?.stringValue)
 }
 
 private func tryDecodeJSONValue(_ data: Data) -> JSONValue? {

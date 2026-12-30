@@ -1,0 +1,181 @@
+namespace terrascale
+
+const MAX_SEARCH_IDS: u64 = 1000
+
+@derive(std.Json, Copy, Eq, Show)
+@std.Json(rename_all: "camelCase")
+pub enum SearchMatch {
+    All
+    Any
+}
+
+@derive(std.Json, Copy, Eq, Show)
+pub enum SearchLanguage {
+    @std.Json(rename: "pt") Portuguese
+    @std.Json(rename: "en") English
+}
+
+@derive(std.Json, Eq, Show)
+pub struct SearchVector {
+    pub field: str
+    pub vector: Vec<f64>
+}
+
+@derive(Eq, Show)
+pub struct SearchOptions {
+    pub matching: Option<SearchMatch> = .None
+    pub languages: Vec<SearchLanguage> = []
+    pub scores: bool = false
+    pub vector: Option<SearchVector> = .None
+    pub include: Vec<Include> = []
+    pub select: Vec<str> = []
+    pub include_total: Option<bool> = .None
+}
+
+@derive(std.Json, Eq, Show)
+pub struct SearchHit {
+    pub id: str
+    pub score: f64
+}
+
+@derive(Eq, Show)
+pub struct SearchHits {
+    pub items: Vec<SearchHit>
+    pub total: Option<u64>
+    pub limit: u64
+    pub offset: u64
+}
+
+@derive(std.Json)
+struct SearchHitsBody {
+    priv items: Vec<SearchHit>
+    priv total: Option<i64>
+    priv limit: u64 = 0
+    priv offset: u64 = 0
+}
+
+fn match_name(value: SearchMatch) -> str {
+    match value {
+        .All => "all"
+        .Any => "any"
+    }
+}
+
+fn language_codes(languages: [SearchLanguage]) -> str {
+    let out = ""
+    for i in 0..languages.len() {
+        if i > 0 { out.push(",") }
+        out.push(match languages[i] {
+            .Portuguese => "pt"
+            .English => "en"
+        })
+    }
+    out
+}
+
+fn check_vector(field: str, vector: [f64]) fails { Error } {
+    if field.trim().len() == 0 { fail invalid("validation_error", "field must not be empty.") }
+    if vector.len() == 0 { fail invalid("validation_error", "vector must not be empty.") }
+    if vector.len() > MAX_VECTOR_DIMS { fail invalid("validation_error", "vector must contain at most $MAX_VECTOR_DIMS dimensions.") }
+    for i in 0..vector.len() {
+        if !vector[i].is_finite() { fail invalid("validation_error", "vector must contain only finite numbers.") }
+    }
+}
+
+fn check_search(text: str, limit: u64, options: SearchOptions) fails { Error } {
+    if text.trim().len() == 0 {
+        fail invalid("validation_error", "search text must not be empty.")
+    }
+    if limit == 0 {
+        fail invalid("validation_error", "limit must be at least 1.")
+    }
+    if options.vector is .Some(v) { check_vector(v.field, v.vector)? }
+}
+
+fn check_search_ids(limit: u64, options: SearchOptions) fails { Error } {
+    if options.select.len() > 0 || options.include.len() > 0 {
+        fail invalid("validation_error", "search_ids returns ids and scores only; select and include apply to search.")
+    }
+    if limit > MAX_SEARCH_IDS {
+        fail invalid("validation_error", "limit must be between 1 and $MAX_SEARCH_IDS.")
+    }
+}
+
+fn encode_search_body(
+    text: str,
+    where_json: str,
+    limit: u64,
+    offset: u64,
+    options: SearchOptions,
+    ids_only: bool,
+) -> str {
+    let base = encode_query_body(text, where_json, [], options.include, options.select, .Some(limit), .Some(offset), .None, options.include_total)
+    let dims = if options.vector is .Some(v) { v.vector.len() } else { 0 }
+    let b = std.bytes.Bytes.with_capacity(base.len() + dims * 20 + 128)
+    b.push_str_range(base, 0, base.len() - 1)
+    if options.matching is .Some(m) {
+        b.push_str(",\"match\":\"")
+        b.push_str(match_name(m))
+        b.push_byte('"')
+    }
+    if options.languages.len() > 0 {
+        b.push_str(",\"languages\":")
+        push_json_val(mut b, options.languages)
+    }
+    if options.scores && !ids_only { b.push_str(",\"scores\":true") }
+    if ids_only { b.push_str(",\"idsOnly\":true") }
+    if options.vector is .Some(v) {
+        b.push_str(",\"vector\":")
+        push_json_val(mut b, v)
+    }
+    b.push_byte('}')
+    b.into_str_lossy()
+}
+
+fn search_call<T>(
+    c: Collection<T>,
+    text: str,
+    limit: u64,
+    offset: u64,
+    filter: Option<Filter>,
+    options: SearchOptions,
+    ids_only: bool,
+) -> Call fails { Error } {
+    let where_json = filter_json(filter)
+    if canonical_search_params(text, where_json, .Some(limit), .Some(offset), options, ids_only) is .Some(params) {
+        return Call {
+            method: .Get
+            path: c.path("/search")?
+            query: params
+            scope: c.database.scope()
+            idempotent: true
+        }
+    }
+    c.post_call("/search", encode_search_body(text, where_json, limit, offset, options, ids_only), true)?
+}
+
+pub fn Collection.search<T: std.Json>(
+    c: Collection<T>,
+    text: str,
+    limit: u64 = 20,
+    offset: u64 = 0,
+    filter: Option<Filter> = .None,
+    options: SearchOptions = SearchOptions {},
+) -> Page<T> needs { Api } fails { Error } {
+    check_search(text, limit, options)?
+    fetch<PageBody<T>>(search_call(c, text, limit, offset, filter, options, false)?)?.into_page()
+}
+
+pub fn Collection.search_ids<T>(
+    c: Collection<T>,
+    text: str,
+    limit: u64 = 20,
+    offset: u64 = 0,
+    filter: Option<Filter> = .None,
+    options: SearchOptions = SearchOptions {},
+) -> SearchHits needs { Api } fails { Error } {
+    check_search(text, limit, options)?
+    check_search_ids(limit, options)?
+    let hits = fetch<SearchHitsBody>(search_call(c, text, limit, offset, filter, options, true)?)?
+    SearchHits { items: move hits.items, total: known_total(hits.total), limit: hits.limit, offset: hits.offset }
+}
