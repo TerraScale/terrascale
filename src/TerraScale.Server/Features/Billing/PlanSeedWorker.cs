@@ -27,42 +27,58 @@ public sealed partial class PlanSeedWorker(
             await Task.Delay(SyncPoll, timeProvider, stoppingToken);
         }
 
+        while (!_complete)
+        {
+            _complete = await SeedAsync(stoppingToken);
+            if (!_complete)
+            {
+                await Task.Delay(RetryDelay, timeProvider, stoppingToken);
+            }
+        }
+
         while (true)
         {
-            var failure = await RunAsync(stoppingToken);
-            if (failure is not null)
-            {
-                LogFailed(logger, failure);
-            }
-
-            await Task.Delay(failure is null ? CheckInterval : RetryDelay, timeProvider, stoppingToken);
+            await CheckAsync(stoppingToken);
+            await Task.Delay(CheckInterval, timeProvider, stoppingToken);
         }
     }
 
-    private async ValueTask<string?> RunAsync(CancellationToken stoppingToken)
+    private async ValueTask<bool> SeedAsync(CancellationToken stoppingToken)
     {
         try
         {
-            if (!_complete)
-            {
-                await billing.SeedMissingPlansAsync(stoppingToken);
-            }
-
-            var outcome = await billing.CheckPlansAsync(readEvents: _checks++ % EventCheckEvery == 0, stoppingToken);
-            _complete = true;
-            return outcome switch
-            {
-                PlansChecked found => Report(found),
-                BillingStorageError error => error.Message,
-            };
+            await billing.SeedMissingPlansAsync(stoppingToken);
+            return true;
         }
         catch (Exception exception) when (exception is not OperationCanceledException || !stoppingToken.IsCancellationRequested)
         {
-            return exception.Message;
+            LogSeedFailed(logger, exception);
+            return false;
         }
     }
 
-    private string? Report(PlansChecked found)
+    private async ValueTask CheckAsync(CancellationToken stoppingToken)
+    {
+        try
+        {
+            switch (await billing.CheckPlansAsync(readEvents: _checks % EventCheckEvery == 0, stoppingToken))
+            {
+                case PlansChecked found:
+                    _checks++;
+                    Report(found);
+                    break;
+                case BillingStorageError error:
+                    LogCheckFailed(logger, error.Message, null);
+                    break;
+            }
+        }
+        catch (Exception exception) when (exception is not OperationCanceledException || !stoppingToken.IsCancellationRequested)
+        {
+            LogCheckFailed(logger, exception.Message, exception);
+        }
+    }
+
+    private void Report(PlansChecked found)
     {
         if (found.Kept > 0)
         {
@@ -78,8 +94,6 @@ public sealed partial class PlanSeedWorker(
         {
             LogUnknown(logger, id);
         }
-
-        return null;
     }
 
     [LoggerMessage(EventId = 7690, Level = LogLevel.Warning, Message = "Wrote {Count} plans again: another server made its own rows for them, and subscriptions here use these")]
@@ -91,6 +105,9 @@ public sealed partial class PlanSeedWorker(
     [LoggerMessage(EventId = 7693, Level = LogLevel.Warning, Message = "Payment events name the plan row {PlanId}, which is gone, and none of them tells which plan it was; the next answer of the payment service sets it right")]
     private static partial void LogUnknown(ILogger logger, string planId);
 
-    [LoggerMessage(EventId = 7691, Level = LogLevel.Warning, Message = "The plans could not be checked and are tried again: {Reason}")]
-    private static partial void LogFailed(ILogger logger, string reason);
+    [LoggerMessage(EventId = 7691, Level = LogLevel.Error, Message = "The plans and the payment events could not be checked, so an account whose plan row is gone can be on the free plan here; the server goes on and checks again in a minute: {Reason}")]
+    private static partial void LogCheckFailed(ILogger logger, string reason, Exception? exception);
+
+    [LoggerMessage(EventId = 7694, Level = LogLevel.Error, Message = "The default plans could not be made; the server is not ready until they are, and tries again in a few seconds")]
+    private static partial void LogSeedFailed(ILogger logger, Exception exception);
 }

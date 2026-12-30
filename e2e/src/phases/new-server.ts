@@ -104,4 +104,22 @@ async function runNewServer(root: string, nodes: ClusterNode[], step: Step): Pro
     equal(plansOf(node(0)), plans, "plans of gru-1 stay");
     nodes.forEach((each) => equal(waitingOf(each), "[]", `nothing waits on ${each.spec.name}`));
   });
+
+  await step("a server is ready and answers although its check of the plans fails", async () => {
+    const token = str(expectJson(await at(0).post("/auth/register", { email: `ready-${randomBytes(4).toString("hex")}@example.com`, password: "correct-horse-battery-staple", name: "Ready" }), 201, "register")["token"], "session");
+    await node(0).stop();
+    const db = new DatabaseSync(path.join(node(0).spec.dataDir, "dbs", "_system.db"));
+    db.exec(`INSERT INTO _ts_deferred_ops (op_id, source_peer, source_seq, origin_node, hlc, kind, collection, doc_id, payload, created_at, reason, first_deferred_at, last_attempt_at, next_attempt_at)
+      VALUES ('unreadable', 'gru-2', 0, 'gru-2', 1, 'doc_insert', 'plans', 'unreadable', 'unreadable', '2020-01-01', 'test', '2020-01-01', '2020-01-01', '9999-01-01')`);
+    db.close();
+    node(0).start();
+    await node(0).waitReady(startLimitMs);
+    equal(await planOn(0, token), "free", "plan while the check fails");
+    const deadline = Date.now() + 10_000;
+    while (!node(0).logs.dump().includes("could not be checked") && Date.now() < deadline) {
+      await delay(200);
+    }
+    ok(node(0).logs.dump().includes("could not be checked"), "the failed check is in the log");
+    expectJson(await at(0).get("/ready"), 200, "ready after the failed check");
+  });
 }
