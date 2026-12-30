@@ -126,7 +126,7 @@ public sealed class AckQueueBatchEndpoint(DatabaseAccess dbAccess, QueueService 
         return outcome switch
         {
             AckQueueBatchOutcome ok => WriteBatchResult(HttpContext, items, ok),
-            QueueFailure failure => QueueEndpointSupport.Failure(failure),
+            QueueFailure failure => QueueEndpointSupport.Failure(failure, HttpContext),
             StorageFailure storage => RequestAuth.MapEngineError(storage),
         };
     }

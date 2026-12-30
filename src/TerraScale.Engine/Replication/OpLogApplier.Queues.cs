@@ -20,7 +20,19 @@ internal static partial class OpLogApplier
             store.EnsureSchema();
             var prior = store.Load(delta.Settings.Name);
             if (delta.Settings.Version > prior.Version + 1) { return new RemoteOpDeferred(entry.OpId, "Earlier queue operations are missing."); }
-            if (delta.Settings.Version == prior.Version + 1) { store.Apply(delta); }
+            var priorOrigin = store.LoadOriginState(delta.Settings.Name);
+            var sameOrigin = priorOrigin.Origin.Length == 0 || string.Equals(priorOrigin.Origin, entry.OriginNode, StringComparison.Ordinal);
+            if (delta.Settings.Version == prior.Version + 1 && !priorOrigin.Forked && sameOrigin && entry.Hlc >= priorOrigin.LastHlc)
+            {
+                store.ApplySequentialTracked(delta, entry.Hlc, entry.OriginNode, in priorOrigin);
+            }
+            else
+            {
+                var priorRef = new QueueStore.QueueMetaRef(prior.Version, prior.Attempts, prior.Visibility, prior.Enqueued, prior.Acknowledged, prior.Deleted);
+                var advance = delta.Settings.Version == prior.Version + 1;
+                var forked = priorOrigin.Forked || delta.Settings.Version <= prior.Version || (!sameOrigin && !advance);
+                store.ApplyMerge(delta, in priorRef, entry.Hlc, entry.OriginNode, in priorOrigin, advance, forked);
+            }
             return await RecordAppliedAsync(conn, tx, entry, now, watermarks, cancellationToken).ConfigureAwait(false);
         }
         catch (JsonException)

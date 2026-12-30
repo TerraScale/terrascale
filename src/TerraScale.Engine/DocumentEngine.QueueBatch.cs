@@ -242,6 +242,11 @@ public sealed partial class DocumentEngine
                         return true;
                     }
                     cancellationToken.ThrowIfCancellationRequested();
+                    if (!IsQueueCommitAllowed(databaseKey))
+                    {
+                        outcome = fromStorageFailure(StorageFailure.Busy(QueueOwnerUnavailableDetail));
+                        return true;
+                    }
                     var directCommit = SqliteRaw.CommitRaw(db, state);
                     if (directCommit is int) { committed = true; store.MarkCommitted(); BumpDatabaseWriteEpoch(databaseKey); outcome = result; return true; }
                     outcome = fromStorageFailure(MapQueueActionCommitFailure(directCommit));
@@ -251,8 +256,8 @@ public sealed partial class DocumentEngine
                 var nowUtf8 = nowBuf[..StoredDocumentJsonConverter.WriteUtcTimestampIsoZ(utcNow, nowBuf)];
                 var epoch = hasEpoch ? cachedEpoch : CollectionEpoch.None;
                 var commit = pending.Count == 1
-                    ? CommitSingleWriteRaw(db, state, slot, databaseKey, in CollectionsMarshal.AsSpan(pending)[0], epoch, nowMs, nowUtf8, QueueCollectionUtf8, ref deferredCommits, out _, out _, cancellationToken)
-                    : CommitBatchWriteRaw(db, state, slot, databaseKey, pending, epoch, null, nowMs, nowUtf8, QueueCollectionUtf8, ref deferredCommits, out _, out _, cancellationToken);
+                    ? CommitSingleWriteRaw(db, state, slot, databaseKey, in CollectionsMarshal.AsSpan(pending)[0], epoch, nowMs, nowUtf8, QueueCollectionUtf8, ref deferredCommits, out _, out _, cancellationToken, checkQueueLease: true)
+                    : CommitBatchWriteRaw(db, state, slot, databaseKey, pending, epoch, null, nowMs, nowUtf8, QueueCollectionUtf8, ref deferredCommits, out _, out _, cancellationToken, checkQueueLease: true);
                 if (commit is int) { committed = true; store.MarkCommitted(); outcome = result; return true; }
                 outcome = fromStorageFailure(MapQueueActionCommitFailure(commit));
                 return true;
@@ -328,6 +333,11 @@ public sealed partial class DocumentEngine
                     await SqliteAdapter.RollbackQuietlyAsync(tx).ConfigureAwait(false);
                     return fromStorageFailure(new StorageFailure(
                         $"Database '{databaseKey}' was deleted on another node (HLC {deletedAt}); the delete is still being applied here, so new writes are refused."));
+                }
+                if (!IsQueueCommitAllowed(databaseKey))
+                {
+                    await SqliteAdapter.RollbackQuietlyAsync(tx).ConfigureAwait(false);
+                    return fromStorageFailure(StorageFailure.Busy(QueueOwnerUnavailableDetail));
                 }
                 var directCommit = await SqliteAdapter.CommitAsync(tx, cancellationToken).ConfigureAwait(false);
                 if (directCommit is int) { BumpDatabaseWriteEpoch(databaseKey); return result; }

@@ -9,7 +9,7 @@ from dataclasses import dataclass
 from queue import Empty, SimpleQueue
 from typing import TYPE_CHECKING, Any, Literal
 
-from .errors import TerraScaleError
+from .errors import NON_RETRYABLE_CODES, TerraScaleError
 from .queue_models import (
     CODE_LEASE_LOST,
     DEFAULT_CONSUME_WAIT_MS,
@@ -98,6 +98,16 @@ def _validate_consume_options(
     if max_messages is not None:
         if isinstance(max_messages, bool) or not isinstance(max_messages, int) or max_messages < 1:
             raise TerraScaleError("invalid", "validation_error", "max_messages must be an integer >= 1.")
+
+
+def _is_transient_receive_error(exc: TerraScaleError) -> bool:
+    if exc.retryable:
+        return True
+    if exc.code in NON_RETRYABLE_CODES:
+        return False
+    return exc.kind in ("network", "timeout") or (
+        exc.kind == "http" and exc.status in (429, 502, 503, 504)
+    )
 
 
 def _report(on_error: Callable[[TerraScaleError], None] | None, error: TerraScaleError) -> None:
@@ -536,7 +546,7 @@ def consume_queue(
                         recv_stopping = True
                         wake_receivers_locked()
                     return
-                if not exc.retryable:
+                if not _is_transient_receive_error(exc):
                     with state_lock:
                         if failure is None:
                             failure = exc

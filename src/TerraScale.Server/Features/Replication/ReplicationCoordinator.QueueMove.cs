@@ -3,13 +3,60 @@ using TerraScale.Engine.Replication;
 
 namespace TerraScale.Server.Features.Replication;
 
+public readonly record struct QueueProgressSnapshot(
+    string DatabaseKey,
+    long RestoreEpoch,
+    long OwnerCursor,
+    long LastSeq,
+    long MaxHlc);
+
 public sealed partial class ReplicationCoordinator
 {
+    private Action<string, int>? _peerQueueLeaseVersion;
+
+    public void WhenPeerQueueLeaseVersionSeen(Action<string, int> callback) =>
+        Volatile.Write(ref _peerQueueLeaseVersion, callback);
+
     public bool IsQueueNodeReady =>
         Volatile.Read(ref _startupFailure) is null
         && !Retirement.Sealed
         && CatalogCurrent
         && InitialSyncComplete;
+
+    public bool TryGetLocalQueueWatermarkFast(string databaseKey, out long lastSeq, out long restoreEpoch)
+    {
+        if (_engine.TryGetCachedLocalWatermark(databaseKey, out lastSeq, out restoreEpoch))
+        {
+            return true;
+        }
+        if (_index.Get(databaseKey) is { } row)
+        {
+            lastSeq = row.LastSeq;
+            restoreEpoch = row.RestoreEpoch;
+            return true;
+        }
+        lastSeq = 0;
+        restoreEpoch = 0;
+        return false;
+    }
+
+    public IReadOnlyList<QueueProgressSnapshot> GetQueueProgress(string ownerNode, IReadOnlyList<string> databaseKeys)
+    {
+        var result = new QueueProgressSnapshot[databaseKeys.Count];
+        for (var i = 0; i < databaseKeys.Count; i++)
+        {
+            var key = databaseKeys[i];
+            if (_index.Get(key) is { } row)
+            {
+                result[i] = new QueueProgressSnapshot(key, row.RestoreEpoch, row.CursorFor(ownerNode), row.LastSeq, row.MaxHlc);
+            }
+            else
+            {
+                result[i] = new QueueProgressSnapshot(key, -1, -1, -1, -1);
+            }
+        }
+        return result;
+    }
 
     public async ValueTask<(long LastSeq, long RestoreEpoch)?> GetLocalQueueWatermarkAsync(string databaseKey, CancellationToken cancellationToken)
     {
@@ -23,6 +70,21 @@ public sealed partial class ReplicationCoordinator
 
     public async ValueTask<bool> HasQueueSeqAsync(string databaseKey, string originNode, long minSeq, long restoreEpoch, CancellationToken cancellationToken)
     {
+        if (_index.Get(databaseKey) is { } row && row.RestoreEpoch == restoreEpoch)
+        {
+            if (minSeq <= 0)
+            {
+                return true;
+            }
+            if (string.Equals(originNode, _config.NodeId, StringComparison.Ordinal))
+            {
+                if (row.LastSeq >= minSeq) { return true; }
+            }
+            else if (row.CursorFor(originNode) >= minSeq)
+            {
+                return true;
+            }
+        }
         var local = await _engine.GetHeldReplicationSummaryAsync(databaseKey, cancellationToken).ConfigureAwait(false);
         if (local is not DatabaseReplicationSummary summary || summary.RestoreEpoch != restoreEpoch)
         {
@@ -56,5 +118,15 @@ public sealed partial class ReplicationCoordinator
             return false;
         }
         return await HasQueueSeqAsync(databaseKey, fromNode, minSeq, restoreEpoch, cancellationToken).ConfigureAwait(false);
+    }
+
+    public async ValueTask<bool> PullQueueGapsFromPeerAsync(string fromNode, string databaseKey, CancellationToken cancellationToken)
+    {
+        if (_discovery.Find(fromNode) is not { } peer)
+        {
+            return false;
+        }
+        var pulled = await PullDatabaseAsync(peer, databaseKey, highWaterHint: -1, cancellationToken).ConfigureAwait(false);
+        return pulled.CaughtUp;
     }
 }

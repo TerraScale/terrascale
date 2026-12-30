@@ -114,7 +114,7 @@ public sealed class ReceiveQueueMessagesEndpoint(DatabaseAccess dbAccess, QueueS
 
         var command = new ReceiveQueueCommand(QueueEndpointSupport.Queue(HttpContext), request.Limit ?? 1, request.VisibilitySeconds) { RawBodyOnly = true };
         var outcome = await queues.ExecuteAsync(db.EngineKey, command, request.WaitMs ?? 0, cancellationToken);
-        return QueueEndpointSupport.Result(outcome, result => result is QueueReceived received ? Received(received) : null);
+        return QueueEndpointSupport.Result(outcome, result => result is QueueReceived received ? Received(received) : null, HttpContext);
     }
 
     private IResult Received(QueueReceived received)

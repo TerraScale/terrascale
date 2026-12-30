@@ -1,6 +1,6 @@
 import type { NativeQueueHandle, QueueMessage } from './queue.js';
 import { intInRange, MAX_QUEUE_BATCH, MAX_QUEUE_ERROR_LENGTH, MAX_QUEUE_RECEIVE, MAX_QUEUE_WAIT_MS, MAX_VISIBILITY_SECONDS } from './queue-payload.js';
-import { fail, isRetryable, ok, type SdkError, type SdkResult } from './result.js';
+import { fail, isRetryable, NON_RETRYABLE_CODES, ok, type SdkError, type SdkResult } from './result.js';
 import { pause } from './retry.js';
 import type { QueueLeaseRef } from './types-queues.js';
 
@@ -91,6 +91,16 @@ function nextExtendTime(expiresAt: string, nowMs: number, visibilitySeconds?: nu
   const remaining = exp - nowMs;
   const half = Math.floor(remaining / 2);
   return nowMs + Math.max(MIN_EXTEND_MS, Math.min(half, capMs));
+}
+
+function isTransientReceiveError(error: SdkError): boolean {
+  if (isRetryable(error)) {
+    return true;
+  }
+  if (NON_RETRYABLE_CODES.has(error.code)) {
+    return false;
+  }
+  return error.kind === 'network' || error.kind === 'timeout' || (error.kind === 'http' && (error.status === 429 || error.status === 502 || error.status === 503 || error.status === 504));
 }
 
 function safeRetryDelayMs(raw: number): number {
@@ -646,7 +656,7 @@ export async function consumeQueue<T>(
         if (!received.ok) {
           if (received.error.kind === 'aborted' || aborted(signal)) {
             stopped = true;
-          } else if (!isRetryable(received.error)) {
+          } else if (!isTransientReceiveError(received.error)) {
             failure ??= received.error;
             stopped = true;
           } else {

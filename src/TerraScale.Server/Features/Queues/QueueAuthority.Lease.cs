@@ -1,0 +1,661 @@
+using System.Collections.Concurrent;
+using System.Net.Http.Json;
+using System.Security.Cryptography;
+using System.Text.Json;
+using NATS.Client.Core;
+using NATS.Client.JetStream;
+using NATS.Client.KeyValueStore;
+using TerraScale.Server.Features.Replication;
+using TerraScale.Server.Infrastructure;
+
+namespace TerraScale.Server.Features.Queues;
+
+public sealed partial class QueueAuthority
+{
+    internal static readonly TimeSpan RenewInterval = TimeSpan.FromSeconds(2);
+    internal static readonly TimeSpan LeaseDuration = TimeSpan.FromSeconds(12);
+    internal static readonly TimeSpan CommitMargin = TimeSpan.FromSeconds(2);
+    internal static readonly TimeSpan SafetyMargin = TimeSpan.FromSeconds(4);
+    internal static readonly TimeSpan TakeoverWait = LeaseDuration + SafetyMargin;
+    private static readonly TimeSpan RenewRpcTimeout = TimeSpan.FromMilliseconds(1500);
+    private const string FencedLeasesFile = "queue-fenced-leases";
+    private const int MaxPersistedFences = 64;
+
+    private readonly Lock _leaseGate = new();
+    private readonly Lock _grantGate = new();
+    private readonly ConcurrentDictionary<string, NodeLeaseState> _nodeLeases = new(StringComparer.Ordinal);
+    private readonly ConcurrentDictionary<string, int> _peerLeaseVersions = new(StringComparer.Ordinal);
+    private readonly ConcurrentDictionary<long, long> _pendingLeaseSends = new();
+    private readonly Dictionary<string, PeerGrantState> _grantedLeases = new(StringComparer.Ordinal);
+    private readonly HashSet<string> _fencedLeaseKeys = new(StringComparer.Ordinal);
+    private readonly Queue<string> _fencedLeaseOrder = new();
+
+    private string _leaseId = string.Empty;
+    private long _leaseValidUntil;
+    private long _leaseCommitUntil;
+    private long _leaseGeneration;
+    private long _leaseSeq;
+    private ulong _leaseRevision;
+    private long _watchSyncedAt;
+    private int _watchSynced;
+    private int _stopping;
+    private int _hasHadNatsLease;
+    private int _loggedLegacy;
+
+    private string FencedLeasesPath => Path.Combine(_config.DataDirectory, FencedLeasesFile);
+
+    private static string NewLeaseId() => Convert.ToHexStringLower(RandomNumberGenerator.GetBytes(16));
+
+    private long ToTicks(TimeSpan duration) => (long)(duration.TotalSeconds * _time.TimestampFrequency);
+
+    private int QuorumCount() => ((_discovery.GetPeers().Count + 1) / 2) + 1;
+
+    private void MarkWatchSynced()
+    {
+        if (Interlocked.CompareExchange(ref _watchSynced, 1, 0) == 0)
+        {
+            Volatile.Write(ref _watchSyncedAt, _time.GetTimestamp());
+        }
+    }
+
+    private void RecordPeerLeaseVersion(string peerNode, int leaseVersion)
+    {
+        if (peerNode.Length == 0) { return; }
+        _peerLeaseVersions[peerNode] = leaseVersion;
+        if (leaseVersion < CurrentLeaseVersion && Interlocked.CompareExchange(ref _loggedLegacy, 1, 0) == 0)
+        {
+            LogLegacyPeerDetected(_logger, peerNode);
+        }
+        else if (leaseVersion >= CurrentLeaseVersion && !HasLegacyPeer())
+        {
+            Volatile.Write(ref _loggedLegacy, 0);
+        }
+    }
+
+    private bool HasLegacyPeer()
+    {
+        var peers = _discovery.GetPeers();
+        for (var i = 0; i < peers.Count; i++)
+        {
+            if (_peerLeaseVersions.TryGetValue(peers[i].Node, out var version) && version < CurrentLeaseVersion)
+            {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private bool IsPeerKnownLegacy(string node) =>
+        _peerLeaseVersions.TryGetValue(node, out var version) && version < CurrentLeaseVersion;
+
+    internal bool HasCommitLease(out long generation)
+    {
+        if (_nats is null)
+        {
+            generation = 0;
+            return !_discovery.IsConfigured && Volatile.Read(ref _stopping) == 0;
+        }
+        if (Volatile.Read(ref _stopping) != 0)
+        {
+            generation = 0;
+            return false;
+        }
+        var gen = Volatile.Read(ref _leaseGeneration);
+        var commitUntil = Volatile.Read(ref _leaseCommitUntil);
+        if (gen == 0 || commitUntil == 0)
+        {
+            generation = 0;
+            return false;
+        }
+        if (_time.GetTimestamp() < commitUntil)
+        {
+            generation = gen;
+            return true;
+        }
+        ExpireLease(gen);
+        generation = 0;
+        return false;
+    }
+
+    private void ActivateLease(ulong revision, long seq, long sendStamp, bool viaNats)
+    {
+        var becameActive = false;
+        var validUntil = sendStamp + ToTicks(LeaseDuration);
+        var commitUntil = sendStamp + ToTicks(LeaseDuration - CommitMargin);
+        var now = _time.GetTimestamp();
+        if (now >= commitUntil)
+        {
+            ExpireLease(Volatile.Read(ref _leaseGeneration));
+            return;
+        }
+        string activeLeaseId;
+        lock (_leaseGate)
+        {
+            if (Volatile.Read(ref _stopping) != 0) { return; }
+            if (revision != 0) { _leaseRevision = revision; }
+            _leaseSeq = Math.Max(_leaseSeq, seq);
+            var prevCommit = Volatile.Read(ref _leaseCommitUntil);
+            var wasExpired = prevCommit == 0 || now >= prevCommit;
+            if (wasExpired)
+            {
+                Interlocked.Increment(ref _leaseGeneration);
+                InvalidateLocalOwnedCache();
+                becameActive = true;
+            }
+            Volatile.Write(ref _leaseValidUntil, validUntil);
+            Volatile.Write(ref _leaseCommitUntil, commitUntil);
+            activeLeaseId = _leaseId;
+        }
+        if (viaNats)
+        {
+            Volatile.Write(ref _hasHadNatsLease, 1);
+            RecordNodeLease(new NodeLeasePayload(_config.Node, _config.Region, activeLeaseId, seq, QueueLeaseStates.Active, CurrentLeaseVersion), revision, sendStamp);
+        }
+        _ = becameActive;
+    }
+
+    private void ExpireLease(long expectedGeneration)
+    {
+        var expired = false;
+        lock (_leaseGate)
+        {
+            if (expectedGeneration != 0 && Volatile.Read(ref _leaseGeneration) != expectedGeneration) { return; }
+            if (Volatile.Read(ref _leaseCommitUntil) != 0 || Volatile.Read(ref _leaseValidUntil) != 0)
+            {
+                Volatile.Write(ref _leaseValidUntil, 0);
+                Volatile.Write(ref _leaseCommitUntil, 0);
+                _leaseId = NewLeaseId();
+                _leaseSeq = 0;
+                _leaseRevision = 0;
+                expired = true;
+            }
+            if (expired)
+            {
+                Volatile.Write(ref _hasHadNatsLease, 0);
+            }
+            InvalidateLocalOwnedCache();
+        }
+        if (expired && Volatile.Read(ref _stopping) == 0)
+        {
+            LogLeaseExpired(_logger);
+        }
+    }
+
+    private void InvalidateLocalOwnedCache()
+    {
+        foreach (var (dbKey, entry) in _dbOwners)
+        {
+            if (entry.LocalLeaseGeneration != 0)
+            {
+                _dbOwners.TryUpdate(dbKey, entry with { LocalLeaseGeneration = 0 }, entry);
+            }
+        }
+    }
+
+    private void RecordNodeLease(NodeLeasePayload lease, ulong revision, long observedAt)
+    {
+        _nodeLeases.AddOrUpdate(
+            lease.Node,
+            static (_, s) => new NodeLeaseState(s.Rev, s.Lease.LeaseId, s.Lease.Seq, s.Lease.State, s.Lease.LeaseVersion, s.Now),
+            static (_, existing, s) =>
+            {
+                if (s.Rev < existing.Revision) { return existing; }
+                if (s.Rev == existing.Revision && string.Equals(s.Lease.LeaseId, existing.LeaseId, StringComparison.Ordinal) && s.Lease.Seq <= existing.Seq && string.Equals(s.Lease.State, existing.State, StringComparison.Ordinal))
+                {
+                    return existing;
+                }
+                return new NodeLeaseState(s.Rev, s.Lease.LeaseId, s.Lease.Seq, s.Lease.State, s.Lease.LeaseVersion, s.Now);
+            },
+            (Rev: revision, Lease: lease, Now: observedAt));
+    }
+
+    private bool IsNodeLeaseExpired(string node, TimeSpan wait)
+    {
+        if (_nodeLeases.TryGetValue(node, out var state))
+        {
+            return string.Equals(state.State, QueueLeaseStates.Active, StringComparison.Ordinal)
+                && state.LeaseVersion >= CurrentLeaseVersion
+                && _time.GetElapsedTime(state.ObservedAt) >= wait;
+        }
+        return false;
+    }
+
+    private bool TryApproveAndFenceTarget(string targetNode, string leaseId)
+    {
+        if (HasLegacyPeer()) { return false; }
+        if (_time.GetElapsedTime(_startedAt) < TakeoverWait) { return false; }
+        var now = _time.GetTimestamp();
+        lock (_grantGate)
+        {
+            if (_grantedLeases.TryGetValue(targetNode, out var grant) && now < grant.ExpiresAt)
+            {
+                return false;
+            }
+            if (leaseId.Length > 0 && !PersistFenceLocked($"{targetNode}:{leaseId}"))
+            {
+                return false;
+            }
+            return true;
+        }
+    }
+
+    private bool HasActiveHttpGrant(string node)
+    {
+        var now = _time.GetTimestamp();
+        lock (_grantGate)
+        {
+            return _grantedLeases.TryGetValue(node, out var grant) && now < grant.ExpiresAt;
+        }
+    }
+
+    private bool IsNodeLeaseLive(string node)
+    {
+        if (string.Equals(node, _config.Node, StringComparison.Ordinal)) { return HasCommitLease(out _); }
+        if (_nodeLeases.TryGetValue(node, out var state))
+        {
+            return string.Equals(state.State, QueueLeaseStates.Active, StringComparison.Ordinal)
+                && _time.GetElapsedTime(state.ObservedAt) < TakeoverWait;
+        }
+        return _discovery.IsReachable(node);
+    }
+
+    private async Task RunLeaseLoopAsync(CancellationToken ct)
+    {
+        var hasHeld = false;
+        while (!ct.IsCancellationRequested)
+        {
+            var delay = RenewInterval;
+            var renewed = false;
+            var sendStamp = _time.GetTimestamp();
+            try
+            {
+                using var rpcTimer = new CancellationTokenSource(RenewRpcTimeout, _time);
+                using var rpc = CancellationTokenSource.CreateLinkedTokenSource(ct, rpcTimer.Token);
+                var (store, _) = await EnsureStoreAndBucketAsync(rpc.Token).ConfigureAwait(false);
+                var leaseKey = QueueOwnerEncoding.NodeLeaseKey(_config.Node);
+                if (!hasHeld)
+                {
+                    hasHeld = await AcquireOwnNatsLeaseAsync(store, leaseKey, rpc.Token).ConfigureAwait(false);
+                    renewed = hasHeld;
+                }
+                else
+                {
+                    renewed = await RenewOwnNatsLeaseAsync(store, leaseKey, rpc.Token).ConfigureAwait(false);
+                    if (!renewed) { hasHeld = false; }
+                }
+            }
+            catch (OperationCanceledException) when (ct.IsCancellationRequested) { return; }
+            catch (Exception ex) when (ex is NatsException or TimeoutException or IOException or OperationCanceledException or InvalidOperationException)
+            {
+                if (ex is NatsJSApiException { Error.Code: 404 }) { Volatile.Write(ref _owners, null); }
+                LogRenewFailed(_logger, ex.GetType().Name);
+            }
+
+            if (!renewed && !ct.IsCancellationRequested && Volatile.Read(ref _stopping) == 0)
+            {
+                var peers = _discovery.GetPeers();
+                if (peers.Count == 0)
+                {
+                    ActivateLease(0, Volatile.Read(ref _leaseSeq) + 1, sendStamp, viaNats: false);
+                    renewed = true;
+                }
+                else if (HasLegacyPeer())
+                {
+                    if (Volatile.Read(ref _hasHadNatsLease) != 0)
+                    {
+                        ActivateLease(0, Volatile.Read(ref _leaseSeq) + 1, sendStamp, viaNats: false);
+                        renewed = true;
+                    }
+                }
+                else if (Volatile.Read(ref _hasHadNatsLease) != 0 && await RenewViaHttpQuorumAsync(peers, ct).ConfigureAwait(false))
+                {
+                    renewed = true;
+                }
+            }
+
+            _ = HasCommitLease(out _);
+            if (!ct.IsCancellationRequested && Volatile.Read(ref _stopping) == 0)
+            {
+                try { await RunFailoverPassAsync(ct).ConfigureAwait(false); }
+                catch (OperationCanceledException) when (ct.IsCancellationRequested) { return; }
+                catch (Exception ex) when (ex is NatsException or TimeoutException or IOException or OperationCanceledException or HttpRequestException or JsonException)
+                {
+                    LogUnavailable(_logger, ex.GetType().Name);
+                }
+            }
+
+            if (!renewed) { delay = TimeSpan.FromMilliseconds(400); }
+            try { await Task.Delay(delay, _time, ct).ConfigureAwait(false); }
+            catch (OperationCanceledException) when (ct.IsCancellationRequested) { return; }
+        }
+    }
+
+    private async Task<bool> AcquireOwnNatsLeaseAsync(INatsKVStore store, string leaseKey, CancellationToken ct)
+    {
+        string myLeaseId;
+        lock (_leaseGate) { myLeaseId = _leaseId; }
+        var existing = await store.TryGetEntryAsync<byte[]>(leaseKey, cancellationToken: ct).ConfigureAwait(false);
+        if (!existing.Success)
+        {
+            if (existing.Error is not (NatsKVKeyNotFoundException or NatsKVKeyDeletedException)) { throw existing.Error; }
+            var sendStamp = _time.GetTimestamp();
+            var payload = new NodeLeasePayload(_config.Node, _config.Region, myLeaseId, 1, QueueLeaseStates.Active, CurrentLeaseVersion);
+            var created = await store.TryCreateAsync(leaseKey, QueueOwnerEncoding.Serialize(payload), cancellationToken: ct).ConfigureAwait(false);
+            if (!created.Success) { return false; }
+            ActivateLease(created.Value, 1, sendStamp, viaNats: true);
+            return true;
+        }
+
+        var entry = existing.Value;
+        var parsed = entry.Value is { } bytes ? QueueOwnerEncoding.ParseLease(bytes) : null;
+        if (entry.Operation is NatsKVOperation.Del or NatsKVOperation.Purge || parsed is null)
+        {
+            var sendStamp = _time.GetTimestamp();
+            var payload = new NodeLeasePayload(_config.Node, _config.Region, myLeaseId, 1, QueueLeaseStates.Active, CurrentLeaseVersion);
+            var updated = await store.TryUpdateAsync(leaseKey, QueueOwnerEncoding.Serialize(payload), entry.Revision, cancellationToken: ct).ConfigureAwait(false);
+            if (!updated.Success) { return false; }
+            ActivateLease(updated.Value, 1, sendStamp, viaNats: true);
+            return true;
+        }
+
+        var canTakeImmediately = string.Equals(parsed.LeaseId, myLeaseId, StringComparison.Ordinal)
+            || string.Equals(parsed.State, QueueLeaseStates.Stopped, StringComparison.Ordinal);
+        if (!canTakeImmediately)
+        {
+            RecordNodeLease(parsed, entry.Revision, _time.GetTimestamp());
+            if (!IsNodeLeaseExpired(_config.Node, TakeoverWait))
+            {
+                return false;
+            }
+        }
+
+        var takeSend = _time.GetTimestamp();
+        var nextSeq = parsed.Seq + 1;
+        var nextPayload = new NodeLeasePayload(_config.Node, _config.Region, myLeaseId, nextSeq, QueueLeaseStates.Active, CurrentLeaseVersion);
+        var took = await store.TryUpdateAsync(leaseKey, QueueOwnerEncoding.Serialize(nextPayload), entry.Revision, cancellationToken: ct).ConfigureAwait(false);
+        if (!took.Success) { return false; }
+        ActivateLease(took.Value, nextSeq, takeSend, viaNats: true);
+        return true;
+    }
+
+    private async Task<bool> RenewOwnNatsLeaseAsync(INatsKVStore store, string leaseKey, CancellationToken ct)
+    {
+        string myLeaseId;
+        ulong currentRev;
+        long nextSeq;
+        lock (_leaseGate)
+        {
+            myLeaseId = _leaseId;
+            currentRev = _leaseRevision;
+            nextSeq = _leaseSeq + 1;
+        }
+        if (currentRev == 0) { return false; }
+        var sendStamp = _time.GetTimestamp();
+        _pendingLeaseSends[nextSeq] = sendStamp;
+        TrimPendingSends(nextSeq);
+        var payload = new NodeLeasePayload(_config.Node, _config.Region, myLeaseId, nextSeq, QueueLeaseStates.Active, CurrentLeaseVersion);
+        var updated = await store.TryUpdateAsync(leaseKey, QueueOwnerEncoding.Serialize(payload), currentRev, cancellationToken: ct).ConfigureAwait(false);
+        if (updated.Success)
+        {
+            ActivateLease(updated.Value, nextSeq, sendStamp, viaNats: true);
+            return true;
+        }
+        var reread = await store.TryGetEntryAsync<byte[]>(leaseKey, cancellationToken: ct).ConfigureAwait(false);
+        if (!reread.Success || reread.Value.Value is not { } bytes || QueueOwnerEncoding.ParseLease(bytes) is not { } actual)
+        {
+            return false;
+        }
+        if (!string.Equals(actual.LeaseId, myLeaseId, StringComparison.Ordinal))
+        {
+            LogLeaseConflict(_logger, _config.Node);
+            ExpireLease(Volatile.Read(ref _leaseGeneration));
+            return false;
+        }
+        if (_pendingLeaseSends.TryGetValue(actual.Seq, out var originalSend))
+        {
+            ActivateLease(reread.Value.Revision, actual.Seq, originalSend, viaNats: true);
+            return true;
+        }
+        return false;
+    }
+
+    private void TrimPendingSends(long currentSeq)
+    {
+        if (_pendingLeaseSends.Count <= 8) { return; }
+        foreach (var key in _pendingLeaseSends.Keys)
+        {
+            if (key < currentSeq - 4) { _pendingLeaseSends.TryRemove(key, out _); }
+        }
+    }
+
+    private async Task<bool> RenewViaHttpQuorumAsync(IReadOnlyList<PeerDescriptor> peers, CancellationToken ct)
+    {
+        string myLeaseId;
+        long nextSeq;
+        lock (_leaseGate)
+        {
+            myLeaseId = _leaseId;
+            nextSeq = _leaseSeq + 1;
+        }
+        var sendStamp = _time.GetTimestamp();
+        var reqBody = new QueueLeaseGrantRequest(_config.Node, myLeaseId, nextSeq, CurrentLeaseVersion);
+        var needed = QuorumCount() - 1;
+        var results = await Task.WhenAll(peers.Select(peer => RequestLeaseGrantAsync(peer, reqBody, ct))).ConfigureAwait(false);
+        var grants = 0;
+        for (var i = 0; i < results.Length; i++)
+        {
+            if (results[i]) { grants++; }
+        }
+        if (grants >= needed)
+        {
+            ActivateLease(0, nextSeq, sendStamp, viaNats: false);
+            return true;
+        }
+        return false;
+    }
+
+    private async Task<bool> RequestLeaseGrantAsync(PeerDescriptor peer, QueueLeaseGrantRequest body, CancellationToken ct)
+    {
+        try
+        {
+            using var timer = new CancellationTokenSource(RenewRpcTimeout, _time);
+            using var linked = CancellationTokenSource.CreateLinkedTokenSource(ct, timer.Token);
+            using var request = CreatePeerPost(peer, "internal/queues/lease", body);
+            using var response = await _internalHttp.SendAsync(request, linked.Token).ConfigureAwait(false);
+            if (!response.IsSuccessStatusCode)
+            {
+                if (response.StatusCode == System.Net.HttpStatusCode.NotFound) { RecordPeerLeaseVersion(peer.Node, 0); }
+                return false;
+            }
+            var parsed = await response.Content.ReadFromJsonAsync<QueueLeaseGrantResponse>(ServerJson.Options, linked.Token).ConfigureAwait(false);
+            if (parsed is not null) { RecordPeerLeaseVersion(peer.Node, parsed.LeaseVersion); }
+            return parsed?.Granted == true;
+        }
+        catch (Exception ex) when (!ct.IsCancellationRequested && ex is HttpRequestException or TaskCanceledException or OperationCanceledException or JsonException)
+        {
+            return false;
+        }
+    }
+
+    internal QueueLeaseGrantResponse HandleLeaseGrant(string peerNode, QueueLeaseGrantRequest request)
+    {
+        if (!string.Equals(peerNode, request.Node, StringComparison.Ordinal) || string.IsNullOrEmpty(request.LeaseId) || request.LeaseVersion < CurrentLeaseVersion)
+        {
+            return new QueueLeaseGrantResponse(false, CurrentLeaseVersion, "invalid_request");
+        }
+        RecordPeerLeaseVersion(peerNode, request.LeaseVersion);
+        var fenceKey = $"{request.Node}:{request.LeaseId}";
+        var now = _time.GetTimestamp();
+        lock (_grantGate)
+        {
+            if (_fencedLeaseKeys.Contains(fenceKey))
+            {
+                return new QueueLeaseGrantResponse(false, CurrentLeaseVersion, "lease_fenced");
+            }
+            if (_grantedLeases.TryGetValue(request.Node, out var existing)
+                && string.Equals(existing.LeaseId, request.LeaseId, StringComparison.Ordinal)
+                && request.Seq < existing.Seq)
+            {
+                return new QueueLeaseGrantResponse(false, CurrentLeaseVersion, "stale_seq");
+            }
+            _grantedLeases[request.Node] = new PeerGrantState(request.LeaseId, request.Seq, now + ToTicks(TakeoverWait));
+            return new QueueLeaseGrantResponse(true, CurrentLeaseVersion);
+        }
+    }
+
+    internal QueueTakeoverApproveResponse HandleApproveTakeover(string peerNode, QueueTakeoverApproveRequest request)
+    {
+        if (string.IsNullOrEmpty(request.TargetNode) || string.IsNullOrEmpty(request.RequesterNode) || !string.Equals(peerNode, request.RequesterNode, StringComparison.Ordinal))
+        {
+            return new QueueTakeoverApproveResponse(false, CurrentLeaseVersion, Reason: "invalid_request");
+        }
+        RecordPeerLeaseVersion(peerNode, request.LeaseVersion);
+        if (request.LeaseVersion < CurrentLeaseVersion || HasLegacyPeer())
+        {
+            return new QueueTakeoverApproveResponse(false, CurrentLeaseVersion, Reason: "legacy_peer_present");
+        }
+        if (_time.GetElapsedTime(_startedAt) < TakeoverWait)
+        {
+            return new QueueTakeoverApproveResponse(false, CurrentLeaseVersion, Reason: "startup_grace");
+        }
+        var now = _time.GetTimestamp();
+        lock (_grantGate)
+        {
+            if (_grantedLeases.TryGetValue(request.TargetNode, out var grant) && now < grant.ExpiresAt)
+            {
+                return new QueueTakeoverApproveResponse(false, CurrentLeaseVersion, grant.LeaseId, "http_lease_active");
+            }
+            if (_nodeLeases.TryGetValue(request.TargetNode, out var observed))
+            {
+                if (!string.Equals(observed.State, QueueLeaseStates.Active, StringComparison.Ordinal) || observed.LeaseVersion < CurrentLeaseVersion)
+                {
+                    return new QueueTakeoverApproveResponse(false, CurrentLeaseVersion, observed.LeaseId, "target_not_active_lease");
+                }
+                if (request.LeaseId is { Length: > 0 } reqLease && !string.Equals(observed.LeaseId, reqLease, StringComparison.Ordinal))
+                {
+                    return new QueueTakeoverApproveResponse(false, CurrentLeaseVersion, observed.LeaseId, "lease_id_changed");
+                }
+                if (_time.GetElapsedTime(observed.ObservedAt) < TakeoverWait)
+                {
+                    return new QueueTakeoverApproveResponse(false, CurrentLeaseVersion, observed.LeaseId, "nats_lease_active");
+                }
+            }
+            else if (Volatile.Read(ref _watchSynced) == 0 || _time.GetElapsedTime(Volatile.Read(ref _watchSyncedAt)) < TakeoverWait)
+            {
+                return new QueueTakeoverApproveResponse(false, CurrentLeaseVersion, Reason: "watch_warming");
+            }
+            else
+            {
+                return new QueueTakeoverApproveResponse(false, CurrentLeaseVersion, Reason: "target_lease_unknown");
+            }
+
+            if (request.LeaseId is { Length: > 0 } fenceLeaseId)
+            {
+                var fenceKey = $"{request.TargetNode}:{fenceLeaseId}";
+                if (!PersistFenceLocked(fenceKey))
+                {
+                    return new QueueTakeoverApproveResponse(false, CurrentLeaseVersion, fenceLeaseId, "fence_persist_failed");
+                }
+            }
+            return new QueueTakeoverApproveResponse(true, CurrentLeaseVersion, request.LeaseId);
+        }
+    }
+
+    private void LoadFencedLeases()
+    {
+        try
+        {
+            if (!File.Exists(FencedLeasesPath)) { return; }
+            foreach (var raw in File.ReadAllLines(FencedLeasesPath))
+            {
+                var line = raw.Trim();
+                if (line.Length > 0 && _fencedLeaseKeys.Add(line))
+                {
+                    _fencedLeaseOrder.Enqueue(line);
+                }
+            }
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { }
+    }
+
+    private bool PersistFenceLocked(string fenceKey)
+    {
+        if (!_fencedLeaseKeys.Add(fenceKey)) { return true; }
+        _fencedLeaseOrder.Enqueue(fenceKey);
+        while (_fencedLeaseOrder.Count > MaxPersistedFences)
+        {
+            var removed = _fencedLeaseOrder.Dequeue();
+            _fencedLeaseKeys.Remove(removed);
+        }
+        try
+        {
+            var tmp = FencedLeasesPath + ".tmp";
+            File.WriteAllLines(tmp, _fencedLeaseOrder);
+            File.Move(tmp, FencedLeasesPath, overwrite: true);
+            return true;
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            _fencedLeaseKeys.Remove(fenceKey);
+            LogUnavailable(_logger, ex.GetType().Name);
+            return false;
+        }
+    }
+
+    private async Task MarkLeaseStoppedAsync(CancellationToken ct)
+    {
+        var nats = _nats;
+        if (nats is null) { return; }
+        string myLeaseId;
+        ulong rev;
+        long seq;
+        lock (_leaseGate)
+        {
+            myLeaseId = _leaseId;
+            rev = _leaseRevision;
+            seq = _leaseSeq;
+        }
+        if (rev == 0) { return; }
+        try
+        {
+            var (store, _) = await EnsureStoreAndBucketAsync(ct).ConfigureAwait(false);
+            var leaseKey = QueueOwnerEncoding.NodeLeaseKey(_config.Node);
+            var payload = new NodeLeasePayload(_config.Node, _config.Region, myLeaseId, seq + 1, QueueLeaseStates.Stopped, CurrentLeaseVersion);
+            var updated = await store.TryUpdateAsync(leaseKey, QueueOwnerEncoding.Serialize(payload), rev, cancellationToken: ct).ConfigureAwait(false);
+            if (!updated.Success)
+            {
+                var reread = await store.TryGetEntryAsync<byte[]>(leaseKey, cancellationToken: ct).ConfigureAwait(false);
+                if (reread.Success && reread.Value.Value is { } bytes
+                    && QueueOwnerEncoding.ParseLease(bytes) is { } actual
+                    && string.Equals(actual.LeaseId, myLeaseId, StringComparison.Ordinal))
+                {
+                    var retry = new NodeLeasePayload(_config.Node, _config.Region, myLeaseId, actual.Seq + 1, QueueLeaseStates.Stopped, CurrentLeaseVersion);
+                    _ = await store.TryUpdateAsync(leaseKey, QueueOwnerEncoding.Serialize(retry), reread.Value.Revision, cancellationToken: ct).ConfigureAwait(false);
+                }
+            }
+        }
+        catch (Exception ex) when (ex is NatsException or TimeoutException or IOException or OperationCanceledException) { }
+    }
+
+    private HttpRequestMessage CreatePeerPost<T>(PeerDescriptor peer, string relativePath, T body)
+    {
+        var message = new HttpRequestMessage(HttpMethod.Post, new Uri($"{peer.Url}/{relativePath}", UriKind.Absolute));
+        message.Headers.TryAddWithoutValidation(PeerAuth.HeaderName, _replicationConfig.PeerSecretValue);
+        message.Headers.TryAddWithoutValidation(PeerAuth.NodeHeaderName, _replicationConfig.NodeId);
+        message.Headers.TryAddWithoutValidation(PlatformReplication.LayoutHeader, PlatformReplication.LocalLayout);
+        message.Content = JsonContent.Create(body, options: ServerJson.Options);
+        return message;
+    }
+
+    private sealed record PeerGrantState(string LeaseId, long Seq, long ExpiresAt);
+
+    private sealed class NodeLeaseState(ulong revision, string leaseId, long seq, string state, int leaseVersion, long observedAt)
+    {
+        public readonly ulong Revision = revision;
+        public readonly string LeaseId = leaseId;
+        public readonly long Seq = seq;
+        public readonly string State = state;
+        public readonly int LeaseVersion = leaseVersion;
+        public readonly long ObservedAt = observedAt;
+    }
+}

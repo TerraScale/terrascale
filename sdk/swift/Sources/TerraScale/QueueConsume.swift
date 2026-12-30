@@ -47,6 +47,23 @@ public struct QueueConsumeSummary: Sendable, Equatable {
     public let leaseLost: Int64
 }
 
+private func isTransientReceiveError(_ error: TerraScaleError) -> Bool {
+    if error.isRetryable {
+        return true
+    }
+    if terraScaleNonRetryableCodes.contains(error.code) {
+        return false
+    }
+    switch error.kind {
+    case .network, .timeout:
+        return true
+    case .http:
+        return error.status == 429 || error.status == 502 || error.status == 503 || error.status == 504
+    case .aborted, .parse, .invalid:
+        return false
+    }
+}
+
 private func releaseMessages<T: Codable & Sendable>(
     queue: QueueHandle<T>,
     messages: [QueueMessage<T>]
@@ -217,7 +234,7 @@ func consumeQueue<T: Codable & Sendable>(
                                 await coordinator.requestCancel()
                                 return
                             }
-                            if !error.isRetryable {
+                            if !isTransientReceiveError(error) {
                                 await coordinator.onFatalError(error, requestedCount: slot.limit)
                                 return
                             }

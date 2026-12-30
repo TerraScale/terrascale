@@ -662,6 +662,12 @@ public sealed partial class DocumentEngine
             }
         }
 
+        if (HasQueueOp(ops) && !IsQueueCommitAllowed(databaseKey))
+        {
+            await SqliteAdapter.RollbackQuietlyAsync(tx).ConfigureAwait(false);
+            return new SqliteBusy(QueueOwnerUnavailableDetail);
+        }
+
         var commit = strong is not null && entries is { Count: > 0 }
             ? await CommitStrongAsync(strong, conn, tx, databaseKey, entries, cancellationToken).ConfigureAwait(false)
             : await SqliteAdapter.CommitAsync(tx, cancellationToken).ConfigureAwait(false);

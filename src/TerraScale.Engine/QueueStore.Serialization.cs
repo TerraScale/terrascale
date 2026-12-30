@@ -319,10 +319,11 @@ internal readonly partial struct QueueStore
         }
     }
 
-    private static byte[] SerializeSingleRemoveDeltaFast(in QueueMeta meta, ReadOnlySpan<byte> queueUtf8, long timestamp, string id)
+    private static byte[] SerializeSingleRemoveDeltaFast(in QueueMeta meta, ReadOnlySpan<byte> queueUtf8, long timestamp, string id, bool ack = true)
     {
-        if (!IsSafeJsonAscii(id)) { return SerializeSingleRemoveDeltaWriter(in meta, queueUtf8, timestamp, id); }
-        ReadOnlySpan<byte> c0 = "{\"id\":\""u8, c1 = "\",\"due\":"u8, c2 = ",\"remove\":true}"u8;
+        if (meta.Deleted || !IsSafeJsonAscii(id)) { return SerializeSingleRemoveDeltaWriter(in meta, queueUtf8, timestamp, id, ack); }
+        ReadOnlySpan<byte> c0 = "{\"id\":\""u8, c1 = "\",\"due\":"u8;
+        var c2 = ack ? ",\"remove\":true,\"ack\":true}"u8 : ",\"remove\":true}"u8;
         Span<byte> verBuf = stackalloc byte[20], attBuf = stackalloc byte[12], visBuf = stackalloc byte[12];
         Span<byte> enqBuf = stackalloc byte[20], ackBuf = stackalloc byte[20], tsBuf = stackalloc byte[20];
         var headerLen = MeasureHeader(in meta, queueUtf8, timestamp,
@@ -342,7 +343,7 @@ internal readonly partial struct QueueStore
         return output;
     }
 
-    private static byte[] SerializeSingleRemoveDeltaWriter(in QueueMeta meta, ReadOnlySpan<byte> queueUtf8, long timestamp, string id)
+    private static byte[] SerializeSingleRemoveDeltaWriter(in QueueMeta meta, ReadOnlySpan<byte> queueUtf8, long timestamp, string id, bool ack = true)
     {
         var buffer = EngineJson.AcquireBuffer();
         var writer = EngineJson.AcquireFastWriter(buffer);
@@ -353,6 +354,7 @@ internal readonly partial struct QueueStore
             writer.WriteString("id"u8, id);
             writer.WriteNumber("due"u8, timestamp);
             writer.WriteBoolean("remove"u8, true);
+            if (ack) { writer.WriteBoolean("ack"u8, true); }
             writer.WriteEndObject();
             writer.WriteEndArray();
             writer.WriteEndObject();
@@ -551,17 +553,18 @@ internal readonly partial struct QueueStore
         }
     }
 
-    private static byte[] SerializeRemoveBatchDeltaFast(in QueueMeta meta, ReadOnlySpan<byte> queueUtf8, long timestamp, List<string> ids)
+    private static byte[] SerializeRemoveBatchDeltaFast(in QueueMeta meta, ReadOnlySpan<byte> queueUtf8, long timestamp, List<string> ids, bool ack = false)
     {
         if (meta.Deleted || ids.Count == 0)
         {
-            return SerializeRemoveBatchDeltaWriter(in meta, queueUtf8, timestamp, ids);
+            return SerializeRemoveBatchDeltaWriter(in meta, queueUtf8, timestamp, ids, ack);
         }
         if (ids.Count == 1)
         {
-            return SerializeSingleRemoveDeltaFast(in meta, queueUtf8, timestamp, ids[0]);
+            return SerializeSingleRemoveDeltaFast(in meta, queueUtf8, timestamp, ids[0], ack);
         }
-        ReadOnlySpan<byte> c0 = "{\"id\":\""u8, c1 = "\",\"due\":"u8, c2 = ",\"remove\":true}"u8;
+        ReadOnlySpan<byte> c0 = "{\"id\":\""u8, c1 = "\",\"due\":"u8;
+        var c2 = ack ? ",\"remove\":true,\"ack\":true}"u8 : ",\"remove\":true}"u8;
         Span<byte> verBuf = stackalloc byte[20], attBuf = stackalloc byte[12], visBuf = stackalloc byte[12];
         Span<byte> enqBuf = stackalloc byte[20], ackBuf = stackalloc byte[20], tsBuf = stackalloc byte[20];
         var headerLen = MeasureHeader(in meta, queueUtf8, timestamp,
@@ -571,7 +574,7 @@ internal readonly partial struct QueueStore
         for (var i = 0; i < ids.Count; i++)
         {
             var id = ids[i];
-            if (!IsSafeJsonAscii(id)) { return SerializeRemoveBatchDeltaWriter(in meta, queueUtf8, timestamp, ids); }
+            if (!IsSafeJsonAscii(id)) { return SerializeRemoveBatchDeltaWriter(in meta, queueUtf8, timestamp, ids, ack); }
             idTotal += id.Length;
         }
         var totalLen = headerLen + ids.Count * (c0.Length + c1.Length + tsLen + c2.Length) + (ids.Count - 1) + idTotal + DeltaEnd.Length;
@@ -593,7 +596,7 @@ internal readonly partial struct QueueStore
         return output;
     }
 
-    private static byte[] SerializeRemoveBatchDeltaWriter(in QueueMeta meta, ReadOnlySpan<byte> queueUtf8, long timestamp, List<string> ids)
+    private static byte[] SerializeRemoveBatchDeltaWriter(in QueueMeta meta, ReadOnlySpan<byte> queueUtf8, long timestamp, List<string> ids, bool ack = false)
     {
         var buffer = EngineJson.AcquireBuffer();
         var writer = EngineJson.AcquireFastWriter(buffer);
@@ -606,6 +609,7 @@ internal readonly partial struct QueueStore
                 writer.WriteString("id"u8, ids[i]);
                 writer.WriteNumber("due"u8, timestamp);
                 writer.WriteBoolean("remove"u8, true);
+                if (ack) { writer.WriteBoolean("ack"u8, true); }
                 writer.WriteEndObject();
             }
             writer.WriteEndArray();
