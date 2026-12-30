@@ -31,6 +31,9 @@ public sealed partial class ReplicationCoordinator
             isHere,
             cancellationToken);
 
+    public ValueTask<PeerCatchUpOutcome> CatchUpFilesAsync(Func<CancellationToken, ValueTask<bool>> isHere, CancellationToken cancellationToken) =>
+        AskPeersAsync(_discovery.GetPeers(), (peer, token) => SyncPeerFilesLockedAsync(peer, forceRefreshCursor: true, token), isHere, cancellationToken);
+
     private async ValueTask<bool> CatchUpRecordFromPeerAsync(PeerDescriptor peer, string projectId, string database, CancellationToken cancellationToken) =>
         await _client.FindDatabaseRecordAsync(peer, projectId, database, cancellationToken) switch
         {

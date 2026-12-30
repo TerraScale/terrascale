@@ -228,7 +228,7 @@ export async function deployWasmRelease(
   appName: string,
   moduleBytes: Buffer,
   manifest: JsonObject,
-  options: { readonly assets?: readonly WasmAsset[]; readonly expectedVersion?: string; readonly createOnly?: boolean } = {},
+  options: { readonly assets?: readonly WasmAsset[]; readonly expectedVersion?: string; readonly createOnly?: boolean; readonly releaseOn?: HttpClient } = {},
 ): Promise<{ readonly version: string; readonly url: URL; readonly raw: JsonObject }> {
   const appPath = `/projects/${projectId}/apps/${appName}`;
   const moduleSha = sha256Hex(moduleBytes);
@@ -268,7 +268,7 @@ export async function deployWasmRelease(
     ...(options.expectedVersion !== undefined ? { expectedVersion: options.expectedVersion } : {}),
     ...(options.createOnly !== undefined ? { createOnly: options.createOnly } : {}),
   };
-  const released = expectJson(await http.post(`${appPath}/releases`, releaseBody, { token, timeoutMs: 90_000 }), 200, `create release for ${appName}`);
+  const released = expectJson(await (options.releaseOn ?? http).post(`${appPath}/releases`, releaseBody, { token, timeoutMs: 90_000 }), 200, `create release for ${appName}`);
   return {
     version: str(released["version"], "release version"),
     url: new URL(str(released["url"], "release url")),

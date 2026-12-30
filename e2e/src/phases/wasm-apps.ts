@@ -67,7 +67,7 @@ async function setupProjectResources(http: HttpClient, token: string, projectId:
   expectStatus(await http.post(`/projects/${projectId}/buckets`, { name: "uploads" }, { token }), 201, `create uploads bucket in project ${projectId}`);
 }
 
-async function configureTenantDatabases(http: HttpClient, token: string, projectId: string): Promise<void> {
+export async function configureTenantDatabases(http: HttpClient, token: string, projectId: string, database = "main"): Promise<void> {
   const notes = { name: "notes", mode: "Schema", fields: [{ name: "title", type: "Text", required: true }] };
   expectJson(
     await http.post(`/projects/${projectId}/schema-templates`, { name: "tenant_notes", version: 1, collections: [notes] }, { token }),
@@ -78,7 +78,7 @@ async function configureTenantDatabases(http: HttpClient, token: string, project
     await http.send("PUT", `/projects/${projectId}/tenancy`, {
       token,
       json: {
-        types: [{ key: "org", label: "Organization", fields: [], databases: [{ name: "main", template: "tenant_notes", version: 1 }] }],
+        types: [{ key: "org", label: "Organization", fields: [], databases: [{ name: database, template: "tenant_notes", version: 1 }] }],
       },
     }),
     200,
