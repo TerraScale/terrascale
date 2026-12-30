@@ -221,6 +221,12 @@ jobs:
               path: ${{ runner.temp }}/compile
               key: ${{ steps.keys.outputs.compile-key }}
               restore-keys: ${{ steps.keys.outputs.compile-prefix }}
+      - name: Set up Rust for the WebAssembly apps
+        if: matrix.part == 'apps'
+        uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc
+        with:
+          toolchain: 1.99.1
+          targets: wasm32-wasip1
       - name: Restore the app compiler
         id: compiler
         if: matrix.part == 'apps'
