@@ -34,7 +34,7 @@
 <p>New web templates include the update script. To enable it in an existing app, insert the returned tag into the page HTML once.</p>
 <DocsCodeGroup Id="apps-refresh" AriaLabel="Update script by language" Tabs="@RefreshTabs" />
 <p>The script checks for a new release every 300 seconds. It reloads a visible page after 60 seconds without activity. A hidden page can refresh sooner. Set <code>every</code> and <code>idle</code> in seconds to change these times. The minimums are 30 and 5 seconds respectively.</p>
-<p>Unsaved input, open dialogs, playing media and selected text pause automatic refresh. Add <code>data-ts-keep</code> to any element while your app has other work to protect. Remove the attribute when the work is saved.</p>
+<p>Unsaved input, open dialogs, playing media and selected text pause automatic refresh. Add <code>data-ts-saved</code> to a form whose fields save by themselves, so they do not count as unsaved. Add <code>data-ts-keep</code> to any element while your app has other work to protect. Remove the attribute when the work is saved.</p>
 <p>To show your own message, call <code>preventDefault()</code> on <code>ts:update</code>. Call <code>event.detail.apply()</code> when the visitor is ready to reload.</p>
 <CodeSnippet Title="Ask before reloading" Language="JavaScript" Code="@RefreshPrompt" Id="apps-refresh-prompt" />
 

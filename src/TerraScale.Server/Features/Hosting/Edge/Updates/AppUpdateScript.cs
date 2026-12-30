@@ -28,7 +28,7 @@ internal static class AppUpdateScript
 
           const unsaved = () => {
             for (const field of document.querySelectorAll("input, textarea, select")) {
-              if (field.type === "hidden" || field.type === "search" || field.readOnly || field.disabled) continue;
+              if (field.type === "hidden" || field.type === "search" || field.readOnly || field.disabled || field.closest("[data-ts-saved]")) continue;
               if (field instanceof HTMLSelectElement) {
                 const options = [...field.options], chosen = options.some(option => option.defaultSelected);
                 if (chosen ? options.some(option => option.selected !== option.defaultSelected) : !field.multiple && field.selectedIndex > 0) return true;
