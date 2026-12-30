@@ -116,11 +116,15 @@ export class CdnStandIn {
     return true;
   }
 
-  async #fill(key: string, origin: string, projectId: string, path: string): Promise<unknown> {
+  static signed(projectId: string, path: string): Readonly<Record<string, string>> {
     const seconds = Math.floor(Date.now() / 1000);
     const pathname = path.split("?")[0] ?? path;
     const mac = createHmac("sha256", serverFeatures.edgeReadSigningKey).update(`edge-auth:v0\n${projectId}\n${pathname}\n${seconds}`).digest("base64url");
-    const response = await fetch(`${origin}${path}`, { headers: { "x-ts-edge-auth": `v0.${seconds}.${mac}` }, signal: AbortSignal.timeout(10_000) });
+    return { "x-ts-edge-auth": `v0.${seconds}.${mac}` };
+  }
+
+  async #fill(key: string, origin: string, projectId: string, path: string): Promise<unknown> {
+    const response = await fetch(`${origin}${path}`, { headers: CdnStandIn.signed(projectId, path), signal: AbortSignal.timeout(10_000) });
     const body: unknown = await response.json();
     if (response.status !== 200) {
       throw new Error(`edge fill of ${path} answered ${response.status} ${JSON.stringify(body)}`);

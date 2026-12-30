@@ -3,6 +3,7 @@ import fs from "node:fs";
 import net from "node:net";
 import os from "node:os";
 import path from "node:path";
+import { DatabaseSync } from "node:sqlite";
 import { arr, equal, field, obj, ok, str } from "../assert.ts";
 import { ClusterNode } from "../cluster.ts";
 import type { Context } from "../context.ts";
@@ -101,6 +102,25 @@ async function runStops(root: string, nodes: ClusterNode[], step: Step): Promise
     const data = obj(saved["data"] ?? saved, "saved state");
     equal([data["reason"], data["visits"]], ["shutdown", last["visits"]], "saved state");
     ok(stoppedCleanly(n1), "nothing was written after replication closed");
+    n1.start();
+    await n1.waitReady(60_000);
+  });
+
+  await step("a start whose version changes the system database first still trusts the check of the last clean stop", async () => {
+    const file = path.join(n1.spec.dataDir, "dbs", "_system.db");
+    const record = `${file}.clean`;
+    const checkedAt = (): string => str(fs.readFileSync(record, "utf8").split("|")[1], "time of the last check");
+    await stop(n1);
+    const before = checkedAt();
+    const db = new DatabaseSync(file);
+    db.exec("DROP TABLE _ts_local_consumers; PRAGMA wal_checkpoint(TRUNCATE);");
+    db.close();
+    const { size, mtimeNs } = fs.statSync(file, { bigint: true });
+    fs.writeFileSync(record, `${size}-${mtimeNs / 100n + 621_355_968_000_000_000n}|${before}`);
+    n1.start();
+    await n1.waitReady(60_000);
+    await stop(n1);
+    equal(checkedAt(), before, "the whole system database was not read again");
     n1.start();
     await n1.waitReady(60_000);
   });

@@ -5,10 +5,12 @@ import { createServer } from "node:http";
 import os from "node:os";
 import path from "node:path";
 import { arr, equal, obj, ok, str, type JsonObject } from "../assert.ts";
+import { CdnStandIn } from "../cdn-stand-in.ts";
 import type { Context } from "../context.ts";
 import { expectJson, type HttpResponse } from "../http.ts";
 import { Passkey } from "../passkey.ts";
 import type { Step } from "../runner.ts";
+import { serverFeatures } from "../server.ts";
 import { SocialProviders } from "../social-providers.ts";
 import { delay, startStrongCluster, waitFor } from "../strong-cluster.ts";
 import { createTenant } from "../tenant.ts";
@@ -45,7 +47,9 @@ const answer = (res: HttpResponse): string => JSON.stringify({ status: res.statu
 export async function userPoolsPhase(_: Context, step: Step): Promise<void> {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "terrascale-pools-"));
   const social = await SocialProviders.start(dir, "visitor@example.com");
-  const cluster = await startStrongCluster(["gru", "gru"], undefined, { HTTPS_PROXY: social.env["HTTPS_PROXY"]!, https_proxy: social.env["https_proxy"]!, SSL_CERT_FILE: social.env["SSL_CERT_FILE"]!, TS_WEBHOOKS_ALLOW_LOOPBACK: "true" });
+  const cdn = await CdnStandIn.start();
+  const edge = { TS_EDGE_READ_SIGNING_KEY: serverFeatures.edgeReadSigningKey, TS_CF_ZONE_ID: serverFeatures.cloudflareZoneId, TS_CF_PURGE_TOKEN: serverFeatures.cloudflarePurgeToken, TS_CF_PURGE_API_BASE_URL: `${cdn.baseUrl}/pools` };
+  const cluster = await startStrongCluster(["gru", "gru"], undefined, { ...edge, HTTPS_PROXY: social.env["HTTPS_PROXY"]!, https_proxy: social.env["https_proxy"]!, SSL_CERT_FILE: social.env["SSL_CERT_FILE"]!, TS_WEBHOOKS_ALLOW_LOOPBACK: "true" });
   const { clients, tenant } = cluster;
   const secrets: string[] = [];
   let rotated = { at: 0, kid: "" };
@@ -97,6 +101,19 @@ export async function userPoolsPhase(_: Context, step: Step): Promise<void> {
         equal((await clients[node]!.post(`/projects/${tenant.projectId}/databases/ts_user_pool_shop/transactions`, { operations: [] }, { token: tenant.key })).status, 404, "transaction");
       }
       equal((await clients[0]!.post(`/projects/${tenant.projectId}/databases`, { name: "ts_user_pool_fake" }, { token: tenant.key })).status, 400, "the prefix is reserved");
+    });
+
+    await step("user pools: their answers are never cached, and a sign-up clears nothing at Cloudflare", async () => {
+      const route = `/projects/${tenant.projectId}/databases/ts_user_pool_shop/collections/users/documents`;
+      for (const node of [0, 1]) {
+        for (const headers of [CdnStandIn.signed(tenant.projectId, route), { authorization: `Bearer ${tenant.key}` }]) {
+          const reply = await clients[node]!.get(route, { headers });
+          ok(reply.status === 404 && !reply.headers.has("cache-tag") && !reply.headers.has("cloudflare-cdn-cache-control"), `a pool is not cached: ${reply.status}`);
+        }
+      }
+      await signUp("shop", "uncached@example.com");
+      await new Promise((resolve) => setTimeout(resolve, 2_500));
+      equal(cdn.purges.flatMap((purge) => purge.tags).filter((tag) => tag.includes("ts_user_pool")), [], "tags cleared for a user pool");
     });
 
     await step("user pools: no change of a pool reaches an event stream or a webhook of the project", async () => {
@@ -608,6 +625,7 @@ export async function userPoolsPhase(_: Context, step: Step): Promise<void> {
     throw error;
   } finally {
     await cluster.stop();
+    await cdn.close();
     social.stop();
     fs.rmSync(dir, { recursive: true, force: true });
   }

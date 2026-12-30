@@ -1,5 +1,8 @@
-import { ok } from "../assert.ts";
+import fs from "node:fs";
+import { arr, equal, field, ok, str } from "../assert.ts";
+import { CdnStandIn } from "../cdn-stand-in.ts";
 import type { Context } from "../context.ts";
+import { expectJson, expectStatus } from "../http.ts";
 import { resolvePreviousServerBinary } from "../previous-server.ts";
 import { PurgeCluster } from "../purge-cluster.ts";
 import type { Step } from "../runner.ts";
@@ -41,6 +44,61 @@ async function handoutsAcrossRestarts(step: Step): Promise<void> {
       ok(await purgesAfterWrite("read") > 0, "an answer handed out before the restart is purged after it");
     });
 
+    await step("answers of tenant databases are never cached, and their writes clear nothing", async () => {
+      const [http, tk, project] = [cluster.http(author), { token: cluster.token }, `/projects/${cluster.projectId}`];
+      expectStatus(await http.post(`${project}/schema-templates`, { name: "own", version: 1, collections: [{ name: "notes", mode: "Schemaless", fields: [] }] }, tk), 200, "template");
+      const types = [{ key: "org", label: "Organization", databases: [{ name: "own", template: "own", version: 1 }] }];
+      expectStatus(await http.send("PUT", `${project}/tenancy`, { ...tk, json: { personalDatabases: false, types } }), 200, "tenancy");
+      const tenant = str(expectJson(await http.post(`${project}/tenants`, { type: "org", externalId: "one", displayName: "One" }, tk), 200, "tenant")["id"], "tenant id");
+      const listed = expectJson(await http.get(`${project}/database-directory?tenantId=${tenant}`, tk), 200, "directory");
+      const own = str(field(arr(listed["items"], "databases")[0], "database.name", "directory"), "tenant database");
+      expectStatus(await http.post(`${project}/databases/${own}/collections/notes/documents`, { id: "a", n: 0 }, tk), 201, "tenant document");
+      const plain = cluster.documentPath("kept", "older");
+      const cached = await fetch(`${cluster.node(author).url}${plain}`, { headers: CdnStandIn.signed(cluster.projectId, plain) });
+      ok(cached.headers.has("cache-tag") && cached.headers.has("cloudflare-cdn-cache-control"), "an answer of a normal database may be cached");
+      for (const route of [`${project}/databases/${own}/collections/notes/documents/a`, `${project}/databases/${own}/collections/notes/documents`]) {
+        for (const headers of [CdnStandIn.signed(cluster.projectId, route), { authorization: `Bearer ${cluster.token}` }]) {
+          const answer = await fetch(`${cluster.node(author).url}${route}`, { headers });
+          ok(!answer.headers.has("cache-tag") && !answer.headers.has("cloudflare-cdn-cache-control") && answer.headers.get("cache-control")?.includes("no-store"), `${route} is not cached: ${answer.status} ${answer.headers.get("cache-control")}`);
+        }
+      }
+      await delay(3_500);
+      cluster.cdn.purges.length = 0;
+      for (let n = 1; n <= 3; n += 1) {
+        expectStatus(await http.send("PATCH", `${project}/databases/${own}/collections/notes/documents/a`, { ...tk, json: { n } }), 200, "tenant write");
+      }
+      await delay(2_000);
+      equal(cluster.cdn.purges.flatMap((purge) => purge.tags), [], "tags cleared for a tenant database");
+    });
+
+    await step("every server clears for a deleted database, also when it handed out nothing of it", async () => {
+      const [http, tk, databases] = [cluster.http(author), { token: cluster.token }, `/projects/${cluster.projectId}/databases`];
+      const clearedBy = async (name: string, read: boolean): Promise<string[]> => {
+        expectStatus(await http.post(databases, { name, regions: ["gru", "fra"] }, tk), 201, `database ${name}`);
+        expectStatus(await http.post(`${databases}/${name}/collections`, { name: "c", mode: "Schemaless" }, tk), 201, "collection");
+        expectStatus(await http.post(`${databases}/${name}/collections/c/documents`, { id: "a", n: 1 }, tk), 201, "document");
+        const route = `${databases}/${name}/collections/c/documents/a`;
+        const deadline = Date.now() + 10_000;
+        while ((await cluster.http(restarted).get(route, tk)).status !== 200) {
+          ok(Date.now() < deadline, `${restarted} has ${name}`);
+          await delay(50);
+        }
+        if (read) await cluster.cdn.read("near", cluster.node(restarted).url, cluster.projectId, route);
+        await delay(3_500);
+        cluster.cdn.purges.length = 0;
+        expectStatus(await http.delete(`${databases}/${name}`, tk), 200, `delete ${name}`);
+        const files = (): boolean => fs.readdirSync(cluster.node(restarted).spec.dataDir, { recursive: true, encoding: "utf8" }).some((file) => file.includes(`_${name}.`));
+        while (files()) {
+          ok(Date.now() < deadline + 30_000, `${restarted} removes ${name}`);
+          await delay(100);
+        }
+        await delay(2_500);
+        return [...new Set(cluster.cdn.purges.filter((purge) => purge.tags.some((tag) => tag.endsWith(`:${name}`))).map((purge) => purge.node))].sort();
+      };
+      equal(await clearedBy("unseen", false), [restarted, author].sort(), "servers that clear for a database nobody read through the cache");
+      equal(await clearedBy("seen", true), [restarted, author].sort(), "servers that clear for a database one of them handed out");
+    });
+
     if (previous !== undefined) {
       await step("a server that ran another version in between purges what that version handed out", async () => {
         await cluster.node(restarted).stop();
@@ -63,6 +121,7 @@ async function handoutsAcrossRestarts(step: Step): Promise<void> {
 }
 
 async function purgesAcrossServers(_ctx: Context, runStep: Step): Promise<void> {
+  const startedAt = Date.now();
   const previous = resolvePreviousServerBinary();
   const current = resolveServerBinary();
   const cluster = await PurgeCluster.start(names, () => current, (from, to) => (from.slice(0, 3) === to.slice(0, 3) ? 0 : betweenRegionsMs));
@@ -105,6 +164,34 @@ async function purgesAcrossServers(_ctx: Context, runStep: Step): Promise<void> 
       const n = await cluster.write(writer, "single", "a");
       await newEverywhere("single", "a", n, 1_500, "a single write");
       await staysNew("single", "a", n, "a single write");
+    });
+
+    await step("the first write is cleared at once, then a server sends one request a second, and a page is new within about a second", async () => {
+      await cluster.create("paced", ["a"]);
+      await delay(1_000);
+      await readEverywhere("paced", "a");
+      await delay(3_500);
+      cluster.cdn.purges.length = 0;
+      const first = await cluster.write(writer, "paced", "a");
+      const wroteAt = Date.now();
+      await newEverywhere("paced", "a", first, 1_500, "the first write after a pause");
+      await delay(2_500);
+      const cleared = cluster.cdn.purges.find((purge) => purge.node === writer);
+      ok(cleared !== undefined && cleared.at - wroteAt < 700, `the first request came ${cleared === undefined ? "never" : `${cleared.at - wroteAt}ms after the write`}`);
+      cluster.cdn.purges.length = 0;
+      const seconds = 4;
+      let last = 0;
+      for (const until = Date.now() + seconds * 1_000; Date.now() < until;) {
+        last = await cluster.write(writer, "paced", "a");
+        await delay(50);
+      }
+      for (const name of names) {
+        const requests = cluster.cdn.purges.filter((purge) => purge.node === name).length;
+        ok(requests >= 2 && requests <= seconds + 1, `${name} sent ${requests} requests in ${seconds} seconds of writes`);
+      }
+      await cluster.settled("paced", ["a"], last);
+      await newEverywhere("paced", "a", last, 1_700, "the last write of a burst");
+      await staysNew("paced", "a", last, "the last write of a burst");
     });
 
     await step("everything that waited for a refusal goes out in one request, each tag once", async () => {
@@ -199,6 +286,22 @@ async function purgesAcrossServers(_ctx: Context, runStep: Step): Promise<void> 
       await staysNew("refused", "a", n, "after the refusals ended");
     });
 
+    await step("refusals are told in one line a minute, with how many tags wait and for how long", async () => {
+      const deadline = Date.now() + 70_000;
+      const lines = (): string[] => cluster.node(reader).logs.dump().split("\n").filter((line) => line.includes("Cloudflare refused") || line.includes("returned HTTP 429"));
+      cluster.cdn.refuse(() => true);
+      await cluster.write(writer, "refused", "a");
+      await delay(6_000);
+      cluster.cdn.refuse(() => false);
+      while (lines().length === 0) {
+        ok(Date.now() < deadline, `${reader} tells about the refusals`);
+        await delay(250);
+      }
+      const told = lines();
+      ok(told.length <= Math.ceil((Date.now() - startedAt) / 60_000) + 1, `${told.length} lines in ${Math.round((Date.now() - startedAt) / 1_000)} seconds`);
+      ok(told.every((line) => /refused \d+ cache purge request.*\d+ tag\(s\) wait, the oldest for \d+ s/.test(line)), `a line tells what waits: ${told[0]}`);
+    });
+
     await step("the other servers purge for one that is refused alone, dies or restarts while its purge waits", async () => {
       await cluster.create("dies", ["a", "b", "c"]);
       await Promise.all(["a", "b", "c"].map((id) => readEverywhere("dies", id)));
@@ -221,6 +324,27 @@ async function purgesAcrossServers(_ctx: Context, runStep: Step): Promise<void> 
         cluster.cdn.refuse(() => false);
         await staysNew("dies", id, last, `after the writer came back (${end})`);
       }
+    });
+
+    await step("the other servers clear a deleted database when the only one that handed it out is refused and dies", async () => {
+      const [http, tk, databases] = [cluster.http(writer), { token: cluster.token }, `/projects/${cluster.projectId}/databases`];
+      expectStatus(await http.post(databases, { name: "gone" }, tk), 201, "database gone");
+      expectStatus(await http.post(`${databases}/gone/collections`, { name: "c", mode: "Schemaless" }, tk), 201, "collection");
+      expectStatus(await http.post(`${databases}/gone/collections/c/documents`, { id: "a", n: 1 }, tk), 201, "document");
+      await delay(3_500);
+      await cluster.cdn.read(`near ${writer}`, cluster.node(writer).url, cluster.projectId, `${databases}/gone/collections/c/documents/a`);
+      cluster.cdn.refuse((name) => name === writer);
+      cluster.cdn.purges.length = 0;
+      expectStatus(await http.delete(`${databases}/gone`, tk), 200, "delete gone");
+      await delay(500);
+      await cluster.node(writer).kill();
+      const deadline = Date.now() + 5_000;
+      while (!cluster.cdn.purges.some((purge) => purge.node !== writer && purge.status === 200 && purge.tags.some((tag) => tag.endsWith(":gone")))) {
+        ok(Date.now() < deadline, "another server clears the pages of the deleted database");
+        await delay(50);
+      }
+      cluster.cdn.refuse(() => false);
+      await cluster.boot(writer, current);
     });
 
     if (previous === undefined) {

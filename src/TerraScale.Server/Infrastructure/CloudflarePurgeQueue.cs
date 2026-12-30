@@ -3,6 +3,7 @@ using System.Net;
 using System.Net.Http.Headers;
 using System.Text.Json;
 using System.Text.Json.Serialization;
+using TerraScale.Server.Features.UserPools;
 
 namespace TerraScale.Server.Infrastructure;
 
@@ -11,6 +12,7 @@ public sealed partial class CloudflarePurgeQueue(
     ServerConfig config,
     IHttpClientFactory httpClientFactory,
     EdgeHandouts handouts,
+    AuthCache authCache,
     TimeProvider timeProvider,
     ILogger<CloudflarePurgeQueue> logger) : BackgroundService
 {
@@ -26,23 +28,20 @@ public sealed partial class CloudflarePurgeQueue(
     private const int MaxRetryAfterSeconds = 300;
     private const int MaxTransientRequeueAttempts = 6;
     private const long SecondPurgeMs = 2_000;
-    private const long RemoteGroupMs = 1_000;
+    private const long RequestPauseMs = 1_000;
+    private const long RefusalReportMs = 60_000;
+    private static readonly TimeSpan GatherDelay = TimeSpan.FromMilliseconds(20);
     private static readonly TimeSpan StopRepeatDelay = TimeSpan.FromSeconds(1);
     private static readonly TimeSpan RequestTimeout = TimeSpan.FromSeconds(10);
     private static readonly TimeSpan ShutdownFlushTimeout = TimeSpan.FromSeconds(5);
 
     private readonly record struct CollectionPurgeKey(string ProjectId, string Database, string Collection);
 
-    private readonly record struct SecondPurge(long DueMs, bool Own)
-    {
-        public SecondPurge With(SecondPurge other) => new(Math.Max(DueMs, other.DueMs), Own || other.Own);
-    }
-
     private sealed class CollectionPurgeState
     {
         public bool AllDocuments;
         public HashSet<string>? DocumentIds;
-        public SecondPurge Second;
+        public long SecondDueMs;
     }
 
     private readonly record struct Purged;
@@ -61,15 +60,23 @@ public sealed partial class CloudflarePurgeQueue(
     private readonly HashSet<string> _pendingTags = new(StringComparer.Ordinal);
     private readonly HashSet<string> _overflowDatabaseTags = new(StringComparer.Ordinal);
     private readonly Dictionary<CollectionPurgeKey, CollectionPurgeState> _collections = [];
-    private readonly Dictionary<string, SecondPurge> _secondPurges = new(StringComparer.Ordinal);
-    private bool _ownWaiting;
-    private long _groupedUntilMs;
+    private readonly Dictionary<string, long> _secondPurges = new(StringComparer.Ordinal);
+    private TaskCompletionSource _firstWaits = new(TaskCreationOptions.RunContinuationsAsynchronously);
+    private long? _waitingSinceMs;
+    private long _pausedUntilMs;
+    private int _refusals;
+    private long _longestWaitMs;
+    private long _nextRefusalReportMs;
     private long _cooldownUntilUtcTicks;
     private int _rateLimitStreak;
     private DateTimeOffset _latestRepeat;
     private int _transientFailureStreak;
 
-    public void EnqueueTag(string tag, bool remote = false)
+    public bool NeverCached(string projectId, string database) =>
+        PoolNames.IsPoolDatabase(database)
+        || (authCache.FindDatabase(projectId, database) is { } known && EdgeCacheRules.NeverCached(known));
+
+    public void EnqueueTag(string tag)
     {
         if (!config.CloudflarePurgeEnabled || string.IsNullOrEmpty(tag))
         {
@@ -78,22 +85,55 @@ public sealed partial class CloudflarePurgeQueue(
 
         lock (_gate)
         {
-            _ownWaiting |= !remote;
+            NoteWaitingLocked();
             AddTagOrCoalesceLocked(tag);
             if (handouts.HandedOutWithin(SecondPurgeMs, tag))
             {
-                AddSecondLocked(tag, SecondFor(remote));
+                AddSecondLocked(tag, handouts.NowMs + SecondPurgeMs);
             }
         }
     }
 
-    private SecondPurge SecondFor(bool remote) => new(handouts.NowMs + SecondPurgeMs, Own: !remote);
+    private void NoteWaitingLocked()
+    {
+        if (_waitingSinceMs is null)
+        {
+            _waitingSinceMs = handouts.NowMs;
+            _firstWaits.TrySetResult();
+        }
+    }
 
-    private void RequeueTags(ReadOnlySpan<string> tags, int firstCount)
+    private async Task WaitForWorkAsync(CancellationToken cancellationToken)
+    {
+        using var ended = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+        Task first;
+        TimeSpan wait;
+        lock (_gate)
+        {
+            if (_firstWaits.Task.IsCompleted && _waitingSinceMs is null)
+            {
+                _firstWaits = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            }
+
+            var pausedMs = _pausedUntilMs - handouts.NowMs;
+            first = _waitingSinceMs is null ? _firstWaits.Task : Task.Delay(Timeout.InfiniteTimeSpan, timeProvider, ended.Token);
+            wait = pausedMs > 0 && pausedMs < FlushInterval.TotalMilliseconds ? TimeSpan.FromMilliseconds(pausedMs) : FlushInterval;
+        }
+
+        if (await Task.WhenAny(first, Task.Delay(wait, timeProvider, ended.Token)) == first)
+        {
+            await Task.Delay(GatherDelay, timeProvider, cancellationToken);
+        }
+
+        await ended.CancelAsync();
+        cancellationToken.ThrowIfCancellationRequested();
+    }
+
+    private void RequeueTags(ReadOnlySpan<string> tags, int firstCount, long waitingSinceMs)
     {
         lock (_gate)
         {
-            _ownWaiting = true;
+            _waitingSinceMs = waitingSinceMs;
             for (var i = 0; i < tags.Length; i++)
             {
                 if (i < firstCount)
@@ -102,20 +142,20 @@ public sealed partial class CloudflarePurgeQueue(
                 }
                 else
                 {
-                    AddSecondLocked(tags[i], new SecondPurge(0, Own: true));
+                    AddSecondLocked(tags[i], 0);
                 }
             }
         }
     }
 
-    private void AddSecondLocked(string tag, SecondPurge second)
+    private void AddSecondLocked(string tag, long dueMs)
     {
         if (_secondPurges.Count >= MaxPendingTags)
         {
             tag = TryExtractDatabaseTag(tag) ?? tag;
         }
 
-        _secondPurges[tag] = _secondPurges.GetValueOrDefault(tag).With(second);
+        _secondPurges[tag] = Math.Max(_secondPurges.GetValueOrDefault(tag), dueMs);
     }
 
     private void AddTagOrCoalesceLocked(string tag)
@@ -188,28 +228,28 @@ public sealed partial class CloudflarePurgeQueue(
     public void EnqueueCreatedDocument(string projectId, string database, string collection) =>
         Enqueue(new CollectionPurgeKey(projectId, database, collection), allDocuments: false, documentId: null);
 
-    public void EnqueueDocument(string projectId, string database, string collection, string? documentId, bool remote = false) =>
-        Enqueue(new CollectionPurgeKey(projectId, database, collection), allDocuments: documentId is not { Length: > 0 }, documentId, remote);
+    public void EnqueueDocument(string projectId, string database, string collection, string? documentId) =>
+        Enqueue(new CollectionPurgeKey(projectId, database, collection), allDocuments: documentId is not { Length: > 0 }, documentId);
 
     public void EnqueueCollection(string projectId, string database, string collection) =>
         Enqueue(new CollectionPurgeKey(projectId, database, collection), allDocuments: true, documentId: null);
 
-    private void Enqueue(CollectionPurgeKey key, bool allDocuments, string? documentId, bool remote = false)
+    private void Enqueue(CollectionPurgeKey key, bool allDocuments, string? documentId)
     {
-        if (!config.CloudflarePurgeEnabled || PlatformIdentity.IsProtectedDatabase(key.ProjectId, key.Database))
+        if (!config.CloudflarePurgeEnabled || PlatformIdentity.IsProtectedDatabase(key.ProjectId, key.Database) || NeverCached(key.ProjectId, key.Database))
         {
             return;
         }
 
         lock (_gate)
         {
-            _ownWaiting |= !remote;
+            NoteWaitingLocked();
             if (!_collections.TryGetValue(key, out var state))
             {
                 if (_collections.Count >= MaxPendingCollections)
                 {
                     AddCoarseDatabaseTagLocked(key.ProjectId, key.Database);
-                    AddSecondLocked(ReadCacheHeaders.DatabaseTag(key.ProjectId, key.Database), SecondFor(remote));
+                    AddSecondLocked(ReadCacheHeaders.DatabaseTag(key.ProjectId, key.Database), handouts.NowMs + SecondPurgeMs);
                     return;
                 }
 
@@ -227,7 +267,7 @@ public sealed partial class CloudflarePurgeQueue(
 
             if (handouts.HandedOutWithin(SecondPurgeMs, key.ProjectId, key.Database, key.Collection, state.AllDocuments ? null : documentId))
             {
-                state.Second = state.Second.With(SecondFor(remote));
+                state.SecondDueMs = handouts.NowMs + SecondPurgeMs;
             }
         }
     }
@@ -252,20 +292,22 @@ public sealed partial class CloudflarePurgeQueue(
             return;
         }
 
-        var (tags, firstCount) = DrainPending(stopping);
+        var (tags, firstCount, waitingSinceMs) = DrainPending(stopping);
         for (var offset = 0; offset < tags.Length; offset += MaxTagsPerRequest)
         {
             try
             {
                 if (await SendChunkAsync(tags[offset..Math.Min(offset + MaxTagsPerRequest, tags.Length)], cancellationToken) == FlushAction.RequeueRemainingTags)
                 {
-                    RequeueTags(tags.AsSpan(offset), firstCount - offset);
+                    RequeueTags(tags.AsSpan(offset), firstCount - offset, waitingSinceMs);
                     return;
                 }
+
+                _longestWaitMs = Math.Max(_longestWaitMs, handouts.NowMs - waitingSinceMs);
             }
             catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
             {
-                RequeueTags(tags.AsSpan(offset), firstCount - offset);
+                RequeueTags(tags.AsSpan(offset), firstCount - offset, waitingSinceMs);
                 throw;
             }
         }
@@ -278,12 +320,13 @@ public sealed partial class CloudflarePurgeQueue(
             return;
         }
 
-        using var timer = new PeriodicTimer(FlushInterval, timeProvider);
         try
         {
-            while (await timer.WaitForNextTickAsync(stoppingToken))
+            while (true)
             {
+                await WaitForWorkAsync(stoppingToken);
                 await FlushAsync(stoppingToken);
+                ReportRefusals(handouts.NowMs >= _nextRefusalReportMs);
             }
         }
         catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested)
@@ -314,6 +357,29 @@ public sealed partial class CloudflarePurgeQueue(
         {
             LogShutdownFlushTimedOut(logger);
         }
+
+        ReportRefusals(due: true);
+    }
+
+    private void ReportRefusals(bool due)
+    {
+        if (!due || _refusals == 0)
+        {
+            return;
+        }
+
+        int waiting;
+        long oldestMs;
+        lock (_gate)
+        {
+            waiting = _pendingTags.Count + _overflowDatabaseTags.Count + _collections.Sum(static entry => TagsOf(entry.Key, entry.Value).Count());
+            oldestMs = _waitingSinceMs is { } since ? handouts.NowMs - since : 0;
+        }
+
+        LogRefusals(logger, _refusals, waiting, oldestMs / 1000, Math.Max(_longestWaitMs, oldestMs) / 1000);
+        _refusals = 0;
+        _longestWaitMs = 0;
+        _nextRefusalReportMs = handouts.NowMs + RefusalReportMs;
     }
 
     private bool HasPending()
@@ -324,17 +390,17 @@ public sealed partial class CloudflarePurgeQueue(
         }
     }
 
-    private (string[] Tags, int FirstCount) DrainPending(bool stopping)
+    private (string[] Tags, int FirstCount, long WaitingSinceMs) DrainPending(bool stopping)
     {
         lock (_gate)
         {
-            var nowMs = stopping ? long.MaxValue : handouts.NowMs;
-            if (!_ownWaiting && nowMs < _groupedUntilMs && !_secondPurges.Values.Any(purge => purge.Own && purge.DueMs <= nowMs))
+            var nowMs = handouts.NowMs;
+            if (!stopping && nowMs < _pausedUntilMs)
             {
-                return ([], 0);
+                return ([], 0, nowMs);
             }
 
-            _ownWaiting = false;
+            var dueMs = stopping ? long.MaxValue : nowMs;
             var first = new HashSet<string>(_pendingTags, StringComparer.Ordinal);
             first.UnionWith(_overflowDatabaseTags);
             _pendingTags.Clear();
@@ -344,23 +410,54 @@ public sealed partial class CloudflarePurgeQueue(
                 foreach (var tag in TagsOf(key, state))
                 {
                     first.Add(tag);
-                    if (state.Second.DueMs > nowMs)
+                    if (state.SecondDueMs > dueMs)
                     {
-                        AddSecondLocked(tag, state.Second);
+                        AddSecondLocked(tag, state.SecondDueMs);
                     }
                 }
             }
 
             _collections.Clear();
-            var second = _secondPurges.Where(purge => purge.Value.DueMs <= nowMs).Select(static purge => purge.Key).ToList();
-            second.ForEach(tag => _secondPurges.Remove(tag));
-            second.RemoveAll(first.Contains);
-            if (first.Count + second.Count > 0 && !stopping)
+            var second = _secondPurges.Where(purge => purge.Value <= dueMs).Select(static purge => purge.Key).ToHashSet(StringComparer.Ordinal);
+            foreach (var tag in second)
             {
-                _groupedUntilMs = nowMs + RemoteGroupMs;
+                _secondPurges.Remove(tag);
             }
 
-            return ([.. first, .. second], first.Count);
+            JoinByDatabase(first, second);
+            second.ExceptWith(first);
+            if (first.Count + second.Count > 0)
+            {
+                _pausedUntilMs = nowMs + RequestPauseMs;
+            }
+
+            var waitingSinceMs = _waitingSinceMs ?? nowMs;
+            _waitingSinceMs = null;
+            return ([.. first, .. second], first.Count, waitingSinceMs);
+        }
+    }
+
+    private static void JoinByDatabase(HashSet<string> first, HashSet<string> second)
+    {
+        var tooMany = first.Count + second.Count - MaxTagsPerRequest;
+        if (tooMany <= 0)
+        {
+            return;
+        }
+
+        foreach (var tags in first.Concat(second).GroupBy(TryExtractDatabaseTag, StringComparer.Ordinal).Where(static tags => tags.Key is not null).OrderByDescending(static tags => tags.Count()).ToList())
+        {
+            var joined = tags.ToList();
+            if (tooMany <= 0 || joined.Count < 2)
+            {
+                return;
+            }
+
+            var target = joined.Exists(first.Contains) ? first : second;
+            first.ExceptWith(joined);
+            second.ExceptWith(joined);
+            target.Add(tags.Key!);
+            tooMany -= joined.Count - 1;
         }
     }
 
@@ -508,12 +605,14 @@ public sealed partial class CloudflarePurgeQueue(
                 return new Purged();
             }
 
-            LogPurgeStatusFailed(logger, (int)response.StatusCode, tags.Length);
             if (response.StatusCode == HttpStatusCode.TooManyRequests)
             {
+                _refusals++;
                 var hint = response.Headers.RetryAfter;
                 return new RateLimited(hint?.Delta ?? (hint?.Date - timeProvider.GetUtcNow()));
             }
+
+            LogPurgeStatusFailed(logger, (int)response.StatusCode, tags.Length);
 
             if (response.StatusCode == HttpStatusCode.RequestTimeout
                 || (int)response.StatusCode >= StatusCodes.Status500InternalServerError)
@@ -545,6 +644,9 @@ public sealed partial class CloudflarePurgeQueue(
 
     [LoggerMessage(Level = LogLevel.Warning, Message = "Cloudflare cache purge returned HTTP {StatusCode} for {TagCount} tag(s)")]
     private static partial void LogPurgeStatusFailed(ILogger logger, int statusCode, int tagCount);
+
+    [LoggerMessage(Level = LogLevel.Warning, Message = "Cloudflare refused {Refusals} cache purge request(s) with HTTP 429 since the last line like this; {TagCount} tag(s) wait, the oldest for {OldestSeconds} s, and the longest wait was {LongestSeconds} s")]
+    private static partial void LogRefusals(ILogger logger, int refusals, int tagCount, long oldestSeconds, long longestSeconds);
 
     [LoggerMessage(Level = LogLevel.Warning, Message = "Cloudflare cache purge timed out for {TagCount} tag(s)")]
     private static partial void LogPurgeTimedOut(ILogger logger, int tagCount);

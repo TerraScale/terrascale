@@ -61,7 +61,7 @@ public sealed partial class SystemStore(
 
     async ValueTask<StartupOutcome> IServerInitializer.InitializeServerAsync(CancellationToken cancellationToken)
     {
-        var layout = await PlatformStorage.ResolveAsync(engine, config, timeProvider, cancellationToken);
+        var layout = await PlatformStorage.ResolveAsync(engine, config, timeProvider, EnsureStoresIntactAsync, cancellationToken);
         var refusal = layout switch
         {
             PlatformLegacyLayout => null,
@@ -96,12 +96,6 @@ public sealed partial class SystemStore(
 
     public async ValueTask InitializeAsync(CancellationToken cancellationToken)
     {
-        await EnsureIntegrityAsync(SystemDb, cancellationToken);
-        if (PlatformStorage.IsSplit)
-        {
-            await EnsureIntegrityAsync(AuthDbKey, cancellationToken);
-        }
-
         await EnsureCollectionAsync(AuthDb, new CreateCollectionRequest(
             UsersCol,
             CollectionMode.Schema,
@@ -633,6 +627,15 @@ public sealed partial class SystemStore(
                 ForeignKeyFailure fk => throw new InvalidOperationException($"System schema invalid: {fk.Detail}"),
                 StorageFailure s => throw new InvalidOperationException($"System storage failed: {s.Detail}"),
             };
+        }
+    }
+
+    private async ValueTask EnsureStoresIntactAsync(CancellationToken cancellationToken)
+    {
+        await EnsureIntegrityAsync(SystemDb, cancellationToken);
+        if (config.PlatformSplit)
+        {
+            await EnsureIntegrityAsync(AuthDbKey, cancellationToken);
         }
     }
 
