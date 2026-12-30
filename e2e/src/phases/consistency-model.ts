@@ -238,6 +238,9 @@ async function rebuildWhileAnotherIsAway(mode: "strong" | "regional"): Promise<s
     }
     equal(lost.join(","), "", `${mode}: confirmed writes missing on ${third.spec.name}`);
     return `${mode}: ${written.size} confirmed writes kept on the server that was away`;
+  } catch (error) {
+    const lines = cluster.nodes.flatMap((node) => node.logs.dump().split("\n").filter((line) => /"EventId":760[1-8]/.test(line)).map((line) => `${/"Timestamp":"([^"]*)"/.exec(line)?.[1] ?? ""} ${node.spec.name} ${/"Message":"([^"]*)"/.exec(line)?.[1] ?? ""}`)).sort().slice(-40);
+    throw new Error(`${mode}: ${error instanceof Error ? error.message : String(error)}\n${lines.join("\n")}`);
   } finally {
     await cluster.stop();
   }

@@ -71,9 +71,14 @@ public sealed partial class StrongAuthority
 
         var record = new StrongRecord(entry.Term, state.Index + 1, ++state.Attempt, _config.Node, state.RestoreEpoch, entries, previousSeq == state.LastOwnSeq ? 0 : previousSeq);
         state.PendingOwnSeq = entries[^1].Seq;
-        if (entry.Backup is not { } backup || _discovery.Find(backup) is not { } peer)
+        if (entry.Backup is not { } backup)
         {
             return await StageAsync(state, record).ConfigureAwait(false) ? GrantAlone(state, record.Index) : GiveUp(state);
+        }
+
+        if (_discovery.Find(backup) is not { } peer)
+        {
+            return new StrongCommitRefused();
         }
 
         var sentAt = _time.GetTimestamp();
