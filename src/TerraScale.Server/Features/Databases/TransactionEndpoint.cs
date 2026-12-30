@@ -142,11 +142,6 @@ public sealed class TransactionEndpoint(DatabaseAccess dbAccess, DocumentEngine 
             return db.Database.IsStrong ? StrongAuthority.Unavailable(HttpContext) : authority.UnavailableWithRetry(HttpContext, db.Database);
         }
 
-        if (hasQueueOp && res is TransactionResponse && !queueOp.StillValid())
-        {
-            return db.Database.IsStrong ? StrongAuthority.Unavailable(HttpContext) : authority.UnavailableWithRetry(HttpContext, db.Database);
-        }
-
         return res switch
         {
             TransactionResponse resp => Committed(db, resp, request.ReturnDocuments, batch, versions is not null, trace),

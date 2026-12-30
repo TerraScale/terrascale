@@ -205,10 +205,6 @@ public sealed class ImportQueuesEndpoint(DatabaseAccess dbAccess, DocumentEngine
             {
                 return db.Database.IsStrong ? StrongAuthority.Unavailable(HttpContext) : authority.UnavailableWithRetry(HttpContext, db.Database);
             }
-            if (outcome is QueueImportResult && !queueOp.StillValid())
-            {
-                return db.Database.IsStrong ? StrongAuthority.Unavailable(HttpContext) : authority.UnavailableWithRetry(HttpContext, db.Database);
-            }
             return outcome switch
             {
                 QueueImportResult res => RecordImport(res),

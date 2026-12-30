@@ -20,7 +20,7 @@ public sealed partial class QueueService
         if (!operation.Allowed) { return OwnerUnavailable(); }
         var outcome = await _engine.QueueAsync(databaseKey, command, cancellationToken).ConfigureAwait(false);
         if (outcome is StorageFailure failure && IsOwnerLost(failure)) { return OwnerUnavailable(); }
-        if (!operation.StillValid() && outcome is not QueueFailure and not StorageFailure) { return OwnerUnavailable(); }
+        if (command is ReceiveQueueCommand && outcome is QueueReceived && !operation.StillValid()) { return OwnerUnavailable(); }
         return outcome;
     }
 
@@ -42,7 +42,6 @@ public sealed partial class QueueService
         if (!operation.Allowed) { return OwnerUnavailable(); }
         var outcome = await _engine.AckQueueBatchAsync(databaseKey, queue, items, cancellationToken).ConfigureAwait(false);
         if (outcome is StorageFailure failure && IsOwnerLost(failure)) { return OwnerUnavailable(); }
-        if (!operation.StillValid() && outcome is not QueueFailure and not StorageFailure) { return OwnerUnavailable(); }
         return outcome;
     }
 
