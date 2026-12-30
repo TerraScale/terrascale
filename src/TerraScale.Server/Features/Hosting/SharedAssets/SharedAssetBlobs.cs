@@ -37,22 +37,8 @@ public sealed class SharedAssetBlobs(
         && Identifiers.IsValidDocumentId(key.ProjectId)
         && AppOrigins.IsValidName(key.Name);
 
-    public async ValueTask<AppBlobMissingResult> MissingAsync(
-        SharedAssetBundleKey key,
-        IReadOnlyList<string> digests,
-        CancellationToken cancellationToken)
-    {
-        var known = await MissingHereAsync(key, digests, cancellationToken).ConfigureAwait(false);
-        if (known is not IReadOnlyList<string> { Count: > 0 } missing)
-        {
-            return known;
-        }
-
-        await coordinator.CatchUpFilesAsync(
-            async token => await MissingHereAsync(key, missing, token).ConfigureAwait(false) is IReadOnlyList<string> { Count: 0 },
-            cancellationToken).ConfigureAwait(false);
-        return await MissingHereAsync(key, missing, cancellationToken).ConfigureAwait(false);
-    }
+    public ValueTask<AppBlobMissingResult> MissingAsync(SharedAssetBundleKey key, IReadOnlyList<string> digests, CancellationToken cancellationToken) =>
+        AppBlobLookup.AcrossServersAsync(coordinator, digests, (asked, token) => MissingHereAsync(key, asked, token), cancellationToken);
 
     private async ValueTask<AppBlobMissingResult> MissingHereAsync(
         SharedAssetBundleKey key,
