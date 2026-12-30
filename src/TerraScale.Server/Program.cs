@@ -11,6 +11,7 @@ using TerraScale.Functions.Hosting;
 using TerraScale.Endpoints.Razor;
 using TerraScale.Server;
 using TerraScale.Server.Features.Functions;
+using TerraScale.Server.Features.Functions.Api;
 using TerraScale.Server.Features.Projects;
 using TerraScale.Server.Features.Projects.Transfers;
 using TerraScale.Server.Infrastructure;
@@ -124,6 +125,7 @@ app.MapTerraScaleMcp();
 app.UseTerraScalePipeline(config);
 app.MapStaticAssets();
 app.MapTerraScaleEndpoints();
+app.MapFunctionsHttp();
 app.RequireProjectAccessRows();
 app.MapTerraScaleOpenApi();
 app.MapFallback(static (HttpContext context) =>

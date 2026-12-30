@@ -7,6 +7,7 @@ use crate::auth::Auth;
 use crate::database::Database;
 use crate::error::SdkResult;
 use crate::files::Files;
+use crate::functions::Functions;
 use crate::handler::HttpHandler;
 use crate::models::DatabaseInfo;
 use crate::platform::{Analytics, Billing, Databases, Discovery, OAuthClients};
@@ -230,6 +231,10 @@ impl TerraScaleClient {
 
     pub fn files(&self, project_id: Option<&str>) -> Files {
         Files::new(self.transport.clone(), project_id.map(str::to_owned))
+    }
+
+    pub fn functions(&self, project_id: Option<&str>) -> Functions {
+        Functions::new(self.transport.clone(), project_id.map(str::to_owned))
     }
 
     pub fn webhooks(&self, project_id: Option<&str>) -> Webhooks {

@@ -44,6 +44,7 @@ namespace TerraScale;
 [JsonSerializable(typeof(FunctionEnvironmentInfo))]
 [JsonSerializable(typeof(FunctionSecret))]
 [JsonSerializable(typeof(FunctionTestResult))]
+[JsonSerializable(typeof(System.Text.Json.JsonElement))]
 [JsonSerializable(typeof(FunctionDeletedName))]
 [JsonSerializable(typeof(CreateFunctionRequest))]
 [JsonSerializable(typeof(UpdateFunctionRequest))]

@@ -8,6 +8,8 @@ using TerraScale.Server.Features.Billing;
 using TerraScale.Server.Features.Files;
 using TerraScale.Server.Features.Files.Catalog;
 using TerraScale.Server.Features.Functions.Egress;
+using TerraScale.Server.Features.Functions.History;
+using TerraScale.Server.Features.Queues;
 using TerraScale.Server.Features.Replication;
 using TerraScale.Server.Infrastructure;
 
@@ -30,8 +32,23 @@ public sealed class HostServices(
     FunctionEgress egress,
     Databases.DatabaseCatchUp catchUp,
     Replication.ReplicationCoordinator replication,
+    QueueService queues,
+    QueueAuthority queueAuthority,
+    PeerDiscovery discovery,
+    HistoryPeerClient peerClient,
+    SignedFileUrls signedFiles,
     TimeProvider time)
 {
+    public QueueService Queues { get; } = queues;
+
+    public QueueAuthority QueueAuthority { get; } = queueAuthority;
+
+    public PeerDiscovery Discovery { get; } = discovery;
+
+    public HistoryPeerClient PeerClient { get; } = peerClient;
+
+    public SignedFileUrls SignedFiles { get; } = signedFiles;
+
     public FunctionEgress Egress { get; } = egress;
 
     public Databases.DatabaseCatchUp CatchUp { get; } = catchUp;
@@ -116,7 +133,7 @@ public sealed partial class FunctionHost(
 
     private ValueTask<HostCallResult> DispatchAsync(string op, JsonElement request, CancellationToken cancellationToken)
     {
-        if (op is "db.write" or "tx.write" or "tx.commit" or "files.put" or "files.delete" or "fetch" or "functions.call" or "queue.enqueue")
+        if (op is "db.write" or "tx.write" or "tx.enqueue" or "tx.commit" or "files.put" or "files.delete" or "fetch" or "functions.call" or "queue.enqueue")
         {
             context.WriteStarting();
         }
@@ -136,13 +153,14 @@ public sealed partial class FunctionHost(
         "tx.get" => TxGetAsync(request, cancellationToken),
         "tx.query" => TxQueryAsync(request, cancellationToken),
         "tx.write" => ValueTask.FromResult(TxWrite(request)),
+        "tx.enqueue" => ValueTask.FromResult(TxEnqueue(request)),
         "tx.commit" => CommitAsync(request, cancellationToken),
         "tx.abort" => ValueTask.FromResult(Abort(request)),
         "files.get" => FileGetAsync(request, cancellationToken),
         "files.put" => FilePutAsync(request, cancellationToken),
         "files.delete" => FileDeleteAsync(request, cancellationToken),
         "files.list" => FileListAsync(request, cancellationToken),
-        "files.signed-url" => ValueTask.FromResult(HostAnswers.Invalid("Signed file URLs are not offered by TerraScale files yet.")),
+        "files.signed-url" => FileSignedUrlAsync(request, cancellationToken),
         "fetch" => FetchAsync(request, cancellationToken),
         "functions.call" => CallFunctionAsync(request, cancellationToken),
         "functions.run-after" => RunAfterAsync(request, cancellationToken),
@@ -223,7 +241,7 @@ public sealed partial class FunctionHost(
         "fetch" => Uri.TryCreate(Text(request, "url"), UriKind.Absolute, out var uri) ? uri.Host : "invalid",
         "secrets.get" => Text(request, "name") ?? string.Empty,
         "functions.call" or "functions.run-after" => Text(request, "function") ?? string.Empty,
-        "queue.enqueue" => Text(request, "queue") ?? string.Empty,
+        "queue.enqueue" or "tx.enqueue" => Text(request, "queue") ?? string.Empty,
         _ when op.StartsWith("files.", StringComparison.Ordinal) => Text(request, "bucket") ?? string.Empty,
         _ when op.StartsWith("db.", StringComparison.Ordinal) => $"{Text(request, "database")}/{Collection(request)}",
         _ => string.Empty,

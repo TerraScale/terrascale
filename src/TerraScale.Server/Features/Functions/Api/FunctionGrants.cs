@@ -79,7 +79,7 @@ public static class FunctionGrants
         "bucket" when grant.Access is not ("read" or "write") => "A bucket grant has access read or write.",
         "function" when grant.Access != "call" => "A function grant has access call.",
         "database" when !FunctionNames.IsDatabase(grant.Name) => $"The database name {grant.Name} is not valid.",
-        "queue" when !ValidQueue(grant.Name) => $"A queue grant names database/collection; {grant.Name} is not valid.",
+        "queue" when !ValidQueue(grant.Name) => $"A queue grant names database/queue; {grant.Name} is not valid.",
         "bucket" when !Identifiers.IsValidName(grant.Name) => $"The bucket name {grant.Name} is not valid.",
         "function" when !FunctionNames.IsFunction(grant.Name) => $"The function name {grant.Name} is not valid.",
         "database" or "queue" or "bucket" or "function" => null,
@@ -87,7 +87,7 @@ public static class FunctionGrants
     };
 
     private static bool ValidQueue(string name) =>
-        name.Split('/') is [var database, var collection] && FunctionNames.IsDatabase(database) && Identifiers.IsValidName(collection);
+        name.Split('/') is [var database, var queue] && FunctionNames.IsDatabase(database) && QueueNames.IsValid(queue);
 
     private static ApiKeyScopes Needed(GrantRecord grant) => (grant.Kind, grant.Access) switch
     {

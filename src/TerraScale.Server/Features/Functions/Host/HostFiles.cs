@@ -15,7 +15,7 @@ namespace TerraScale.Server.Features.Functions.Host;
 
 public sealed partial class FunctionHost
 {
-    public const long MaxFileBytes = 6L * 1024 * 1024;
+    public const long MaxFileBytes = 4L * 1024 * 1024;
 
     private readonly union BucketResolution(FileBucketRecord, HostCallRefusal);
 
@@ -291,6 +291,68 @@ public sealed partial class FunctionHost
                 writer.WriteString("nextCursor", next);
             }
 
+            writer.WriteEndObject();
+        });
+    }
+
+    private async ValueTask<HostCallResult> FileSignedUrlAsync(JsonElement request, CancellationToken cancellationToken)
+    {
+        var resolved = await BucketAsync(request, false, cancellationToken);
+        if (resolved is not FileBucketRecord bucket)
+        {
+            return Refused(resolved);
+        }
+
+        if (!Key(request, out var key))
+        {
+            return HostAnswers.Invalid("files.signedUrl needs a valid key.");
+        }
+
+        var seconds = SignedFileUrls.DefaultExpiresSeconds;
+        if (request.TryGetProperty("expiresInSeconds", out var rawExpires) && rawExpires.ValueKind != JsonValueKind.Null)
+        {
+            if (rawExpires.ValueKind != JsonValueKind.Number || !rawExpires.TryGetInt32(out seconds) || seconds < 1 || seconds > SignedFileUrls.MaxExpiresSeconds)
+            {
+                return HostAnswers.Invalid($"expiresInSeconds must be between 1 and {SignedFileUrls.MaxExpiresSeconds}.");
+            }
+        }
+
+        var inline = false;
+        if (Text(request, "disposition") is { } disposition)
+        {
+            if (disposition is not ("attachment" or "inline"))
+            {
+                return HostAnswers.Invalid("disposition must be attachment or inline.");
+            }
+
+            inline = disposition == "inline";
+        }
+
+        if (string.IsNullOrWhiteSpace(services.Server.PublicUrl))
+        {
+            return HostAnswers.Unavailable("Signed file URLs need TS_PUBLIC_URL on this server.");
+        }
+
+        var found = await services.Catalog.GetObjectByNameAsync(context.ProjectId, bucket.Name, key, cancellationToken);
+        if (found is not FileObjectRecord)
+        {
+            return found switch
+            {
+                FileCatalogNotFound => HostAnswers.NotFound(),
+                FileCatalogStorageError => HostAnswers.Unavailable("File storage could not answer right now."),
+                FileObjectRecord => HostAnswers.Unavailable("File storage could not answer right now."),
+            };
+        }
+
+        var link = services.SignedFiles.Mint(context.ProjectId, context.OwnerId, bucket, key, TimeSpan.FromSeconds(seconds), inline);
+        return HostAnswers.Write(writer =>
+        {
+            writer.WriteString("kind", "value");
+            writer.WriteStartObject("value");
+            writer.WriteString("url", link.Url);
+            writer.WriteString("expiresAt", link.ExpiresAt);
+            writer.WriteString("bucket", bucket.Name);
+            writer.WriteString("key", key);
             writer.WriteEndObject();
         });
     }

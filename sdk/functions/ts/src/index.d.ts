@@ -34,6 +34,14 @@ export interface Collection {
   delete(id: string, options?: WriteOptions): Promise<Json | null>;
 }
 
+export interface QueueSendOptions {
+  delayMs?: number;
+  deliverAt?: string;
+  deduplicationId?: string;
+  key?: string;
+  group?: string;
+}
+
 export interface Transaction {
   get<T = Record<string, Json>>(collection: string, id: string): Promise<Document<T> | null>;
   query<T = Record<string, Json>>(collection: string, query?: Record<string, Json>): Promise<Document<T>[]>;
@@ -41,6 +49,8 @@ export interface Transaction {
   update<T = Record<string, Json>>(collection: string, id: string, data: Partial<T>, options?: WriteOptions): Json;
   upsert<T = Record<string, Json>>(collection: string, id: string, data: T, options?: WriteOptions): Json;
   delete(collection: string, id: string, options?: WriteOptions): Json;
+  enqueue(queue: string, payload: Json, options?: QueueSendOptions): { queue: string; queued: boolean };
+  send(queue: string, payload: Json, options?: QueueSendOptions): { queue: string; queued: boolean };
 }
 
 export interface TransactionOptions extends TenantOptions {
@@ -92,8 +102,68 @@ export interface UserErrorConstructor {
   new (code: string, message?: string, status?: number): UserError;
 }
 
+export interface FileContent {
+  readonly key: string;
+  readonly contentType: string;
+  readonly size: number;
+  readonly base64: string;
+  bytes(): Promise<Uint8Array>;
+  arrayBuffer(): Promise<ArrayBuffer>;
+  text(): Promise<string>;
+  json<T = Json>(): Promise<T>;
+}
+
+export interface FilePutOptions {
+  contentType?: string;
+}
+
+export interface FileListOptions {
+  prefix?: string;
+  limit?: number;
+  cursor?: string;
+}
+
+export interface FileSignedUrlOptions {
+  expiresInSeconds?: number;
+  expiresIn?: number;
+  disposition?: "attachment" | "inline";
+}
+
+export interface SignedUrlResult {
+  url: string;
+  expiresAt: string;
+  bucket: string;
+  key: string;
+}
+
+export interface Files {
+  get(bucket: string, key: string): Promise<FileContent | null>;
+  put(bucket: string, key: string, data: string | ArrayBuffer | ArrayBufferView, options?: FilePutOptions): Promise<{ key: string; size: number; sha256: string }>;
+  delete(bucket: string, key: string): Promise<Json | null>;
+  list(bucket: string, options?: FileListOptions): Promise<{ items: { key: string; size: number; contentType: string; updatedAt: string }[]; nextCursor?: string }>;
+  signedUrl(bucket: string, key: string, options?: FileSignedUrlOptions): Promise<SignedUrlResult>;
+}
+
+export interface Secrets {
+  get(name: string): string | null;
+}
+
+export interface FunctionsClient {
+  call<A = Json, R = Json>(target: string, args?: A): Promise<R>;
+}
+
+export interface QueueClient {
+  enqueue(queue: string, payload: Json, options?: QueueSendOptions): Promise<{ id: string; duplicate: boolean }>;
+  send(queue: string, payload: Json, options?: QueueSendOptions): Promise<{ id: string; duplicate: boolean }>;
+}
+
 export interface Context {
   readonly db: Db;
+  readonly files: Files;
+  readonly secrets: Secrets;
+  readonly fetch: typeof fetch;
+  readonly functions: FunctionsClient;
+  readonly queue: QueueClient;
   readonly log: Log;
   readonly settings: Readonly<Record<string, string>>;
   readonly invocation: InvocationInfo;
@@ -138,6 +208,7 @@ export interface ChangeOptions {
 export interface QueueOptions {
   queue: string;
   concurrency?: number;
+  batchSize?: number;
 }
 
 export interface Handler<T extends string, O, F> {

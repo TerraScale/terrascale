@@ -2,8 +2,8 @@
     var other = Function.Grants.Where(grant => grant.Kind != FunctionGrantKind.Database || !Data.Databases.Contains(grant.Name, StringComparer.Ordinal)).ToList();
 }
 <section class="ts-flat-section" id="function-grants" aria-labelledby="function-grants-title">
-    <header class="ts-flat-head"><h2 class="ts-flat-title" id="function-grants-title">Data access</h2></header>
-    <p class="muted">A function reaches only the databases chosen here, for example with ctx.db.query("main", "orders").</p>
+    <header class="ts-flat-head"><h2 class="ts-flat-title" id="function-grants-title">Access grants</h2></header>
+    <p class="muted">A function reaches only the databases, native queues, buckets, and functions granted here or via the API (for example ctx.db, ctx.queue, ctx.files, and ctx.functions.call).</p>
     @if (Data.DatabasesError is { } error)
     {
         <ErrorBanner Error="@error" RetryUrl="@Model.Url(FunctionsView.Settings)" />

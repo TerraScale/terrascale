@@ -152,6 +152,13 @@ public static class DocsCatalog
             "Automatic error tracking, analytics without cookies, request traces, custom metrics, readable stacks, alerts, retention and privacy facts for hosted apps.",
             typeof(AppsObservabilityPage)),
         new(
+            "functions",
+            "Functions",
+            "JavaScript Functions (Alpha) Guide — TerraScale Docs",
+            "Platform",
+            "Write isolated JavaScript functions triggered by calls, native queues, cron schedules or strict HTTP routes with secrets, files, fetch and all nine SDKs.",
+            typeof(FunctionsPage)),
+        new(
             "files",
             "Files",
             "File Storage, Buckets & SHA-256 Guide — TerraScale Docs",

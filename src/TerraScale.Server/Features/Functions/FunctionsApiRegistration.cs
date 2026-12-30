@@ -49,6 +49,7 @@ public static class FunctionsApiRegistration
         services.TryAddSingleton<HostServices>();
         services.TryAddSingleton<FunctionInvoker>();
         services.TryAddSingleton<FunctionIdempotency>();
+        services.TryAddSingleton<FunctionScheduleClaimService>();
         services.TryAddSingleton<FunctionsAccess>();
         services.TryAddSingleton<FunctionPlacement>();
         services.TryAddSingleton<FunctionsView>();
@@ -62,6 +63,8 @@ public static class FunctionsApiRegistration
             services.AddHostedService(static provider => provider.GetRequiredService<FunctionPreparation>());
             services.AddHostedService(static provider => provider.GetRequiredService<HistoryWorker>());
             services.AddHostedService(static provider => provider.GetRequiredService<FunctionAbuseControl>());
+            services.AddHostedService<FunctionQueueWorker>();
+            services.AddHostedService<FunctionScheduleWorker>();
         }
 
         FunctionsRouting.Register(services);

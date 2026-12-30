@@ -90,6 +90,18 @@ class TerraScaleClient private constructor(
         return getProjectQueueMetricsRequest(transport, projectId, range, database, options)
     }
 
+    suspend fun callFunction(
+        function: String,
+        handler: String,
+        args: kotlinx.serialization.json.JsonElement? = null,
+        projectId: String? = null,
+        environment: String? = null,
+        idempotencyKey: String? = null,
+        options: RequestOptions? = null,
+    ): kotlinx.serialization.json.JsonElement {
+        return callFunctionRequest(transport, projectId, function, handler, args, environment, idempotencyKey, options)
+    }
+
     override fun close() {
         transport.close()
     }

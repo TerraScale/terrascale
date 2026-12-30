@@ -124,9 +124,9 @@ export async function functionsJavaScriptPhase(_ctx: Context, step: Step): Promi
     await step("functions javascript: broken code, and a handler that is not called, are rejected with the reason", async () => {
       const broken = await settled("export function order( {", ["order"]);
       equal([broken["state"], obj(arr(broken["diagnostics"], "diagnostics")[0], "diagnostic")["code"]], ["rejected", "syntax_error"], "a syntax error");
-      const scheduled = Buffer.from(JSON.stringify({ language: "javascript", sdkVersion: "test", handlers: [{ name: "order", trigger: "schedule", cron: "* * * * *" }] }));
-      const refused = await uploadModule(http, tenant.userToken, tenant.projectId, fn, scheduled, second);
-      ok(refused.text.includes("trigger_unsupported"), `a schedule is refused: ${refused.text}`);
+      const job = Buffer.from(JSON.stringify({ language: "javascript", sdkVersion: "test", handlers: [{ name: "order", trigger: "job" }] }));
+      const refused = await uploadModule(http, tenant.userToken, tenant.projectId, fn, job, second);
+      ok(refused.text.includes("trigger_unsupported"), `an unsupported trigger is refused: ${refused.text}`);
     });
 
     await step("functions javascript: a version is tested before it is active, and a dry run keeps nothing", async () => {

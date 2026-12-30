@@ -18,10 +18,13 @@ internal sealed class RunState(IFunctionHost? host, FunctionBudget budget, Loade
 
     private static readonly HashSet<string> AsyncOps =
     [
-        "db.get", "db.query", "db.search", "db.vector", "db.aggregate", "db.write", "tx.begin", "tx.get", "tx.query", "tx.commit",
+        "db.get", "db.query", "db.search", "db.vector", "db.aggregate", "db.write",
+        "tx.begin", "tx.get", "tx.query", "tx.commit",
+        "files.get", "files.put", "files.delete", "files.list", "files.signed-url",
+        "fetch", "functions.call", "queue.enqueue",
     ];
 
-    private static readonly HashSet<string> SyncOps = ["tx.write", "tx.abort"];
+    private static readonly HashSet<string> SyncOps = ["tx.write", "tx.enqueue", "tx.abort", "secrets.get"];
 
     private readonly BlockingCollection<Completion> completions = new();
     private readonly Dictionary<long, (ManualPromise Promise, string Op)> pending = [];

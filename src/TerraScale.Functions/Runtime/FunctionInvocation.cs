@@ -30,7 +30,9 @@ public sealed record ChangeEvent(string Database, string Collection, string? Ten
 
 public sealed record ChangeRecord(string Op, string Id, string Version, ReadOnlyMemory<byte>? BeforeJson, ReadOnlyMemory<byte>? AfterJson, DateTimeOffset CommittedAt);
 
-public sealed record QueueEvent(string Queue, string MessageId, ReadOnlyMemory<byte> PayloadJson, int Attempt, DateTimeOffset EnqueuedAt);
+public sealed record QueueBatchItem(string MessageId, ReadOnlyMemory<byte> PayloadJson, int Attempt, DateTimeOffset EnqueuedAt, string? Group = null);
+
+public sealed record QueueEvent(string Queue, string MessageId, ReadOnlyMemory<byte> PayloadJson, int Attempt, DateTimeOffset EnqueuedAt, IReadOnlyList<QueueBatchItem>? Messages = null);
 
 public sealed record JobEvent(string JobId, ReadOnlyMemory<byte> ArgsJson);
 

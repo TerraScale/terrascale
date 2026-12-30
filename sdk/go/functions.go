@@ -3,6 +3,7 @@ package terrascale
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"fmt"
 	"mime/multipart"
 	"net/http"
@@ -255,4 +256,44 @@ func (f *FunctionsClient) TestHandler(ctx context.Context, projectID, fn, handle
 		req.DryRun = Bool(true)
 	}
 	return fetchJSON[FunctionTestResult](ctx, f.t, &call{method: http.MethodPost, path: path, json: req})
+}
+
+type CallFunctionOptions struct {
+	Environment    string
+	IdempotencyKey string
+}
+
+func (f *FunctionsClient) Call(ctx context.Context, projectID, fn, handler string, args any, opts *CallFunctionOptions) ([]byte, error) {
+	var (
+		path string
+		err  error
+	)
+	if projectID == "" {
+		path, err = pathOf("functions", fn, "handlers", handler, "call")
+	} else {
+		path, err = pathOf("projects", projectID, "functions", fn, "handlers", handler, "call")
+	}
+	if err != nil {
+		return nil, err
+	}
+	var q queryParams
+	var headers http.Header
+	if opts != nil {
+		if opts.Environment != "" {
+			q.add("environment", opts.Environment)
+		}
+		if opts.IdempotencyKey != "" {
+			headers = make(http.Header, 1)
+			headers.Set("Idempotency-Key", opts.IdempotencyKey)
+		}
+	}
+	var payload any = args
+	if payload == nil {
+		payload = struct{}{}
+	}
+	var raw json.RawMessage
+	if err := f.t.do(ctx, &call{method: http.MethodPost, path: path, query: &q, headers: headers, json: payload}, &raw); err != nil {
+		return nil, err
+	}
+	return raw, nil
 }

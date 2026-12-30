@@ -638,7 +638,7 @@ internal static class LocalFileResponseWriter
     private static async Task AwaitFlushAsync(ValueTask<FlushResult> flush) => await flush;
 }
 
-internal sealed class StreamingObjectResult(FileDownloadStream download, ObjectInfo info, string contentType) : IResult
+internal sealed class StreamingObjectResult(FileDownloadStream download, ObjectInfo info, string contentType, bool? forceInline = null) : IResult
 {
     public Task ExecuteAsync(HttpContext httpContext)
     {
@@ -689,6 +689,14 @@ internal sealed class StreamingObjectResult(FileDownloadStream download, ObjectI
         }
 
         ObjectHttp.SetValidators(response, info);
-        ObjectHttp.SetSecurityHeaders(response, info, contentType, httpContext.Request);
+        if (forceInline is { } inline)
+        {
+            ObjectHttp.SetSecurityHeaders(response, info, contentType, inline);
+            response.Headers.CacheControl = "private, no-store";
+        }
+        else
+        {
+            ObjectHttp.SetSecurityHeaders(response, info, contentType, httpContext.Request);
+        }
     }
 }
