@@ -10,7 +10,7 @@ import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withPermit
 import java.util.concurrent.atomic.AtomicBoolean
 
-internal const val DEFAULT_QUEUE_BATCH_IN_FLIGHT: Int = 4
+internal const val DEFAULT_QUEUE_BATCH_IN_FLIGHT: Int = 16
 internal const val MAX_AUTO_BATCH_BYTES: Int = 1_900_000
 private const val BATCH_WRAPPER_OVERHEAD_BYTES: Int = 13
 private val BATCH_PREFIX: ByteArray = "{\"messages\":[".toByteArray(Charsets.UTF_8)

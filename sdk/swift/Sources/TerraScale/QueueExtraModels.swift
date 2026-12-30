@@ -255,6 +255,7 @@ public enum TransactionOpKind: String, Codable, Sendable, Equatable {
     case enqueue = "Enqueue"
     case ack = "Ack"
     case check = "Check"
+    case publish = "Publish"
 }
 
 public struct TransactionOperation: Codable, Sendable, Equatable {
@@ -287,22 +288,53 @@ public struct TransactionOperation: Codable, Sendable, Equatable {
         delayMs: Int64? = nil,
         deliverAt: String? = nil,
         deduplicationId: String? = nil,
-        group: String? = nil
+        group: String? = nil,
+        replaceDuplicate: Bool = false,
+        priority: Int? = nil,
+        expiresInMs: Int64? = nil
+    ) -> TransactionOperation {
+        message(
+            .enqueue, queue, body, delayMs, deliverAt, deduplicationId, group, replaceDuplicate, priority, expiresInMs
+        )
+    }
+
+    public static func publish(
+        topic: String,
+        body: JSONValue,
+        delayMs: Int64? = nil,
+        deliverAt: String? = nil,
+        deduplicationId: String? = nil,
+        group: String? = nil,
+        replaceDuplicate: Bool = false,
+        priority: Int? = nil,
+        expiresInMs: Int64? = nil
+    ) -> TransactionOperation {
+        message(
+            .publish, topic, body, delayMs, deliverAt, deduplicationId, group, replaceDuplicate, priority, expiresInMs
+        )
+    }
+
+    private static func message(
+        _ op: TransactionOpKind,
+        _ name: String,
+        _ body: JSONValue,
+        _ delayMs: Int64?,
+        _ deliverAt: String?,
+        _ deduplicationId: String?,
+        _ group: String?,
+        _ replaceDuplicate: Bool,
+        _ priority: Int?,
+        _ expiresInMs: Int64?
     ) -> TransactionOperation {
         var payload: [String: JSONValue] = ["body": body]
-        if let delayMs {
-            payload["delayMs"] = .int(delayMs)
-        }
-        if let deliverAt {
-            payload["deliverAt"] = .string(deliverAt)
-        }
-        if let deduplicationId {
-            payload["deduplicationId"] = .string(deduplicationId)
-        }
-        if let group {
-            payload["group"] = .string(group)
-        }
-        return TransactionOperation(op: .enqueue, collection: queue, data: .object(payload))
+        payload["delayMs"] = delayMs.map { .int($0) }
+        payload["deliverAt"] = deliverAt.map { .string($0) }
+        payload["deduplicationId"] = deduplicationId.map { .string($0) }
+        payload["group"] = group.map { .string($0) }
+        payload["onDuplicate"] = replaceDuplicate ? .string("replace") : nil
+        payload["priority"] = priority.map { .int(Int64($0)) }
+        payload["expiresInMs"] = expiresInMs.map { .int($0) }
+        return TransactionOperation(op: op, collection: name, data: .object(payload))
     }
 
     public static func ack(

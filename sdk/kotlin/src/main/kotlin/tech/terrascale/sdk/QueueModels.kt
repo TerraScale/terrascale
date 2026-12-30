@@ -1,12 +1,17 @@
 package tech.terrascale.sdk
 
 import kotlinx.serialization.Serializable
+import kotlinx.serialization.json.JsonObject
 import java.time.Instant
 
 const val QUEUE_CODE_LEASE_LOST: String = "lease_lost"
 const val MAX_QUEUE_BODY_BYTES: Int = 256 * 1024
 const val MAX_QUEUE_BATCH: Int = 250
-const val MAX_QUEUE_RECEIVE: Int = 100
+const val MAX_QUEUE_RECEIVE: Int = 250
+const val MAX_QUEUE_PAGE: Int = 100
+const val MAX_TOPIC_BATCH: Int = 100
+const val MAX_QUEUE_PRIORITY: Int = 9
+const val MAX_QUEUE_EXPIRY_MS: Long = 14L * 86_400_000L
 const val MAX_QUEUE_WAIT_MS: Long = 30_000L
 const val MAX_QUEUE_VISIBILITY_SECONDS: Int = 3_600
 const val MAX_QUEUE_ATTEMPTS: Int = 100
@@ -45,6 +50,24 @@ data class QueueStats(
     val visibilitySeconds: Int,
     val enqueued: Long,
     val acknowledged: Long,
+    val paused: Boolean = false,
+    val deduplicationSeconds: Int = 86_400,
+    val contentDeduplication: Boolean = false,
+    val maxInFlight: Int? = null,
+    val rateLimit: QueueRateLimit? = null,
+    val topics: List<QueueSubscription>? = null,
+)
+
+@Serializable
+data class QueueRateLimit(
+    val messages: Int,
+    val seconds: Int = 1,
+)
+
+@Serializable
+data class QueueSubscription(
+    val topic: String,
+    val filter: JsonObject? = null,
 )
 
 @Serializable
@@ -62,6 +85,11 @@ data class QueueListOptions(
 data class QueueConfiguration(
     val maxAttempts: Int? = null,
     val visibilitySeconds: Int? = null,
+    val paused: Boolean? = null,
+    val deduplicationSeconds: Int? = null,
+    val contentDeduplication: Boolean? = null,
+    val maxInFlight: Int? = null,
+    val rateLimit: QueueRateLimit? = null,
 )
 
 data class QueueSendOptions(
@@ -70,6 +98,9 @@ data class QueueSendOptions(
     val deduplicationId: String? = null,
     val group: String? = null,
     val request: RequestOptions? = null,
+    val replaceDuplicate: Boolean = false,
+    val priority: Int? = null,
+    val expiresInMs: Long? = null,
 ) {
     constructor(
         delayMs: Long? = null,
@@ -92,12 +123,16 @@ data class QueueBatchMessage<T>(
     val deliverAt: String? = null,
     val deduplicationId: String? = null,
     val group: String? = null,
+    val replaceDuplicate: Boolean = false,
+    val priority: Int? = null,
+    val expiresInMs: Long? = null,
 )
 
 @Serializable
 data class QueueSent(
     val id: String,
     val duplicate: Boolean,
+    val replaced: String? = null,
 )
 
 @Serializable
@@ -395,6 +430,7 @@ enum class TransactionOpKind(val wireValue: String) {
     ENQUEUE("Enqueue"),
     ACK("Ack"),
     CHECK("Check"),
+    PUBLISH("Publish"),
 }
 
 data class TransactionOperation(
@@ -419,6 +455,38 @@ data class TransactionOperation(
             deliverAt: String? = null,
             deduplicationId: String? = null,
             group: String? = null,
+            replaceDuplicate: Boolean = false,
+            priority: Int? = null,
+            expiresInMs: Long? = null,
+        ): TransactionOperation = message(
+            TransactionOpKind.ENQUEUE, queue, body, delayMs, deliverAt, deduplicationId, group, replaceDuplicate, priority, expiresInMs,
+        )
+
+        fun publish(
+            topic: String,
+            body: kotlinx.serialization.json.JsonElement,
+            delayMs: Long? = null,
+            deliverAt: String? = null,
+            deduplicationId: String? = null,
+            group: String? = null,
+            replaceDuplicate: Boolean = false,
+            priority: Int? = null,
+            expiresInMs: Long? = null,
+        ): TransactionOperation = message(
+            TransactionOpKind.PUBLISH, topic, body, delayMs, deliverAt, deduplicationId, group, replaceDuplicate, priority, expiresInMs,
+        )
+
+        private fun message(
+            op: TransactionOpKind,
+            name: String,
+            body: kotlinx.serialization.json.JsonElement,
+            delayMs: Long?,
+            deliverAt: String?,
+            deduplicationId: String?,
+            group: String?,
+            replaceDuplicate: Boolean,
+            priority: Int?,
+            expiresInMs: Long?,
         ): TransactionOperation {
             val payload = kotlinx.serialization.json.buildJsonObject {
                 put("body", body)
@@ -426,8 +494,11 @@ data class TransactionOperation(
                 if (deliverAt != null) put("deliverAt", kotlinx.serialization.json.JsonPrimitive(deliverAt))
                 if (deduplicationId != null) put("deduplicationId", kotlinx.serialization.json.JsonPrimitive(deduplicationId))
                 if (group != null) put("group", kotlinx.serialization.json.JsonPrimitive(group))
+                if (replaceDuplicate) put("onDuplicate", kotlinx.serialization.json.JsonPrimitive("replace"))
+                if (priority != null) put("priority", kotlinx.serialization.json.JsonPrimitive(priority))
+                if (expiresInMs != null) put("expiresInMs", kotlinx.serialization.json.JsonPrimitive(expiresInMs))
             }
-            return TransactionOperation(op = TransactionOpKind.ENQUEUE, collection = queue, data = payload)
+            return TransactionOperation(op = op, collection = name, data = payload)
         }
 
         fun ack(

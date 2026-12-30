@@ -62,6 +62,26 @@ class DatabaseClient internal constructor(
         return queue(queueName, serializer<T>(), autoBatch)
     }
 
+    fun topic(topicName: String): TopicHandle<JsonObject> = topic(topicName, JsonObject.serializer())
+
+    fun <T> topic(topicName: String, serializer: KSerializer<T>): TopicHandle<T> {
+        return TopicHandle(
+            transport = transport,
+            projectId = projectId,
+            database = name,
+            name = topicName,
+            serializer = serializer,
+        )
+    }
+
+    inline fun <reified T> typedTopic(topicName: String): TopicHandle<T> {
+        return topic(topicName, serializer<T>())
+    }
+
+    suspend fun listTopics(options: RequestOptions? = null): List<QueueTopic> {
+        return listTopicsRequest(transport, projectId, name, options)
+    }
+
     suspend fun listQueues(options: QueueListOptions? = null): QueueListResponse {
         return listQueuesRequest(transport, projectId, name, options)
     }

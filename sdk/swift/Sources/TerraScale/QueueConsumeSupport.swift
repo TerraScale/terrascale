@@ -5,10 +5,10 @@ let queueConsumeMaxBackoffMs: Int64 = 5_000
 private let queueConsumeMaxRetryDelayMs: Int64 = 300_000
 private let queueConsumeExtendRetrySeconds: TimeInterval = 1.0
 private let queueConsumeMinExtendDelaySeconds: TimeInterval = 0.5
-private let queueConsumeAckMaxInFlight = 4
+private let queueConsumeAckMaxInFlight = 10
 private let queueConsumeAckBatchThreshold = 100
-let queueConsumeMaxReceivers = 4
-private let queueConsumeMaxAhead = 500
+let queueConsumeMaxReceivers = 12
+private let queueConsumeMaxAhead = 4_000
 private let queueConsumeAheadTimeNanos: Int64 = 500_000_000
 
 private func defaultRetryDelayMs(attempt: Int) -> Int64 {

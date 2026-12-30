@@ -30,7 +30,7 @@ final class QueueAutoBatchTests: SDKTestCase {
         let server = try startServer { req in
             if req.path.hasSuffix("/send") {
                 let sid = sendCount.modify { v in v += 1; return v }
-                if sid <= 4 {
+                if sid <= 16 {
                     _ = sem.wait(timeout: .now() + 2)
                 }
                 return StubResponse(body: "{\"id\":\"s_\(sid)\",\"duplicate\":false}")
@@ -47,26 +47,26 @@ final class QueueAutoBatchTests: SDKTestCase {
         let client = try TerraScaleClient(url: server.url, token: "t")
         let q = client.db("main").queue("jobs")
         let results = try await withThrowingTaskGroup(of: QueueSent.self, returning: [QueueSent].self) { group in
-            for i in 0..<20 {
+            for i in 0..<60 {
                 group.addTask {
                     try await q.send(.object(["i": .int(Int64(i))]))
                 }
             }
-            try await Task.sleep(nanoseconds: 40_000_000)
-            for _ in 0..<4 { sem.signal() }
+            try await Task.sleep(nanoseconds: 150_000_000)
+            for _ in 0..<16 { sem.signal() }
             var out: [QueueSent] = []
             for try await s in group { out.append(s) }
             return out
         }
         await client.close()
-        XCTAssertEqual(results.count, 20)
-        XCTAssertEqual(Set(results.map { $0.id }).count, 20)
-        XCTAssertEqual(sendCount.get(), 4)
+        XCTAssertEqual(results.count, 60)
+        XCTAssertEqual(Set(results.map { $0.id }).count, 60)
+        XCTAssertEqual(sendCount.get(), 16)
         XCTAssertGreaterThanOrEqual(batchCount.get(), 1)
 
         sendCount.modify { $0 = 0 }
         batchCount.modify { $0 = 0 }
-        for _ in 0..<4 { sem.signal() }
+        for _ in 0..<16 { sem.signal() }
         let noBatch = try TerraScaleClient(url: server.url, token: "t", autoBatch: false)
         let q2 = noBatch.db("main").queue("jobs")
         try await withThrowingTaskGroup(of: QueueSent.self) { group in
@@ -110,7 +110,7 @@ final class QueueAutoBatchTests: SDKTestCase {
             }
             if req.path.hasSuffix("/ack") {
                 let aid = ackStarted.modify { v in v += 1; return v }
-                if aid <= 4 { _ = semAck.wait(timeout: .now() + 2) }
+                if aid <= 16 { _ = semAck.wait(timeout: .now() + 2) }
                 let id = (req.json["id"] as? String) ?? ""
                 if id == "lost1" {
                     return StubResponse.failure(409, code: "lease_lost")
@@ -132,7 +132,7 @@ final class QueueAutoBatchTests: SDKTestCase {
                     return StubResponse.failure(400, code: "validation_error")
                 }
                 let sid = sendStarted.modify { v in v += 1; return v }
-                if sid <= 4 { _ = semSend.wait(timeout: .now() + 2) }
+                if sid <= 16 { _ = semSend.wait(timeout: .now() + 2) }
                 return StubResponse(body: "{\"id\":\"ok_\(sid)\",\"duplicate\":false}")
             }
             return StubResponse.failure(404, code: "not_found")
@@ -153,10 +153,10 @@ final class QueueAutoBatchTests: SDKTestCase {
         XCTAssertEqual(tx.results[0].id, "m9")
 
         let sendFailures = await withTaskGroup(of: (Int, Int?).self, returning: [(Int, Int?)].self) { group in
-            for i in 0..<16 {
+            for i in 0..<48 {
                 group.addTask {
                     do {
-                        let payload: JSONValue = i == 10 ? .object(["bad": .bool(true)]) : .object(["i": .int(Int64(i))])
+                        let payload: JSONValue = i == 40 ? .object(["bad": .bool(true)]) : .object(["i": .int(Int64(i))])
                         _ = try await q.send(payload)
                         return (i, nil)
                     } catch let e as TerraScaleError {
@@ -166,21 +166,21 @@ final class QueueAutoBatchTests: SDKTestCase {
                     }
                 }
             }
-            try? await Task.sleep(nanoseconds: 40_000_000)
-            for _ in 0..<4 { semSend.signal() }
+            try? await Task.sleep(nanoseconds: 150_000_000)
+            for _ in 0..<16 { semSend.signal() }
             var out: [(Int, Int?)] = []
             for await r in group { out.append(r) }
             return out
         }
         let badSends = sendFailures.filter { $0.1 != nil }
         XCTAssertEqual(badSends.count, 1)
-        XCTAssertEqual(badSends[0].0, 10)
+        XCTAssertEqual(badSends[0].0, 40)
         XCTAssertEqual(badSends[0].1, 400)
 
         let ackFailures = await withTaskGroup(of: String?.self, returning: [String].self) { group in
-            for i in 0..<10 {
+            for i in 0..<48 {
                 group.addTask {
-                    let id = i == 8 ? "lost1" : "m\(i)"
+                    let id = i == 40 ? "lost1" : "m\(i)"
                     do {
                         _ = try await q.ack(id: id, lease: "l\(i)")
                         return nil
@@ -192,8 +192,8 @@ final class QueueAutoBatchTests: SDKTestCase {
                     }
                 }
             }
-            try? await Task.sleep(nanoseconds: 40_000_000)
-            for _ in 0..<4 { semAck.signal() }
+            try? await Task.sleep(nanoseconds: 150_000_000)
+            for _ in 0..<16 { semAck.signal() }
             var out: [String] = []
             for await r in group {
                 if let r { out.append(r) }

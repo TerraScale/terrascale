@@ -61,6 +61,14 @@ private struct RawQueueDelivery<T: Codable & Sendable>: Codable, Sendable {
 
 private struct RawQueueReceiveResponse<T: Codable & Sendable>: Codable, Sendable {
     let messages: [RawQueueDelivery<T>]
+    let acknowledged: Int?
+    let lost: [String]?
+}
+
+public struct QueueExchange<T: Codable & Sendable>: Sendable {
+    public let messages: [QueueMessage<T>]
+    public let acknowledged: Int
+    public let lost: [String]
 }
 
 private struct QueueReplaySinglePayload: Encodable {
@@ -79,7 +87,7 @@ private struct QueuePurgePayload: Encodable {
     let state: String
 }
 
-private struct PrebuiltQueuePaths: Sendable {
+struct PrebuiltQueuePaths: Sendable {
     let base: String
     let send: String
     let batch: String
@@ -112,7 +120,7 @@ private struct PrebuiltQueuePaths: Sendable {
 }
 
 public struct QueueHandle<T: Codable & Sendable>: Sendable {
-    private let transport: TerraScaleTransport
+    let transport: TerraScaleTransport
     public let projectId: String?
     public let database: String
     public let name: String
@@ -144,7 +152,7 @@ public struct QueueHandle<T: Codable & Sendable>: Sendable {
         }
     }
 
-    private func paths() throws -> PrebuiltQueuePaths {
+    func paths() throws -> PrebuiltQueuePaths {
         switch prebuiltPaths {
         case let .success(paths):
             return paths
@@ -166,12 +174,9 @@ public struct QueueHandle<T: Codable & Sendable>: Sendable {
         let p = try paths()
         let data = try encodeQueueSendObject(
             body: body,
-            delayMs: options?.delayMs,
-            deliverAt: options?.deliverAt,
-            deduplicationId: options?.deduplicationId,
-            group: options?.group
+            options: options
         )
-        let idempotent = options?.deduplicationId != nil
+        let idempotent = options?.isIdempotent ?? false
         let reqOpts = options?.request
         if useAutoBatch && !hasCustomRequestOptions(reqOpts) && data.count <= terraScaleMaxAutoBatchBytes {
             let credential = try await transport.resolveBatchCredential()
@@ -205,16 +210,9 @@ public struct QueueHandle<T: Codable & Sendable>: Sendable {
             if index > 0 {
                 data.append(0x2C)
             }
-            if message.deduplicationId == nil {
-                idempotent = false
-            }
-            let item = try encodeQueueSendObject(
-                body: message.body,
-                delayMs: message.delayMs,
-                deliverAt: message.deliverAt,
-                deduplicationId: message.deduplicationId,
-                group: message.group
-            )
+            let options = message.sendOptions
+            idempotent = idempotent && options.isIdempotent
+            let item = try encodeQueueSendObject(body: message.body, options: options)
             data.append(item)
         }
         data.append(contentsOf: "]}".utf8)
@@ -230,6 +228,13 @@ public struct QueueHandle<T: Codable & Sendable>: Sendable {
     }
 
     public func receive(options: QueueReceiveOptions? = nil) async throws -> [QueueMessage<T>] {
+        try await ackAndReceive([], options: options).messages
+    }
+
+    public func ackAndReceive(_ messages: [QueueLeaseRef], options: QueueReceiveOptions? = nil) async throws -> QueueExchange<T> {
+        guard messages.count <= terraScaleMaxQueueBatch else {
+            throw queueInvalid("ackAndReceive takes at most \(terraScaleMaxQueueBatch) messages.")
+        }
         let p = try paths()
         try requireQueueIntInRange("limit", options?.limit, min: 1, max: terraScaleMaxQueueReceive)
         try requireQueueIntInRange("waitMs", options?.waitMs, min: 0, max: terraScaleMaxQueueWaitMs)
@@ -239,10 +244,11 @@ public struct QueueHandle<T: Codable & Sendable>: Sendable {
             min: 1,
             max: terraScaleMaxQueueVisibilitySeconds
         )
-        let bodyData = buildReceiveBody(
+        let bodyData = try buildReceiveBody(
             limit: options?.limit,
             waitMs: options?.waitMs,
-            visibilitySeconds: options?.visibilitySeconds
+            visibilitySeconds: options?.visibilitySeconds,
+            acks: messages
         )
         let requestOptions: RequestOptions?
         if let waitMs = options?.waitMs, waitMs > 0, options?.request?.timeout == nil {
@@ -261,7 +267,7 @@ public struct QueueHandle<T: Codable & Sendable>: Sendable {
             options: requestOptions,
             as: RawQueueReceiveResponse<T>.self
         )
-        return raw.messages.map { item in
+        let received = raw.messages.map { item in
             QueueMessage(
                 queue: self,
                 id: item.id,
@@ -273,6 +279,7 @@ public struct QueueHandle<T: Codable & Sendable>: Sendable {
                 expiresAt: item.expiresAt
             )
         }
+        return QueueExchange(messages: received, acknowledged: raw.acknowledged ?? 0, lost: raw.lost ?? [])
     }
 
     public func ack(_ message: QueueLeaseRef, options: RequestOptions? = nil) async throws -> QueueMutation {
@@ -308,20 +315,10 @@ public struct QueueHandle<T: Codable & Sendable>: Sendable {
             throw queueInvalid("ackBatch holds 1 to \(terraScaleMaxQueueBatch) messages.")
         }
         let p = try paths()
-        var data = Data("{\"messages\":[".utf8)
+        var data = Data("{\"messages\":".utf8)
         data.reserveCapacity(messages.count * 80 + 16)
-        for (index, message) in messages.enumerated() {
-            try requireLease(id: message.id, lease: message.lease)
-            if index > 0 {
-                data.append(0x2C)
-            }
-            data.append(contentsOf: "{\"id\":".utf8)
-            appendJSONString(&data, message.id)
-            data.append(contentsOf: ",\"lease\":".utf8)
-            appendJSONString(&data, message.lease)
-            data.append(0x7D)
-        }
-        data.append(contentsOf: "]}".utf8)
+        try appendLeases(&data, messages)
+        data.append(0x7D)
         return try await transport.sendJSON(
             method: "POST",
             path: p.ackBatch,
@@ -389,32 +386,6 @@ public struct QueueHandle<T: Codable & Sendable>: Sendable {
         )
     }
 
-    public func configure(_ configuration: QueueConfiguration, options: RequestOptions? = nil) async throws -> QueueStats {
-        try requireQueueIntInRange("maxAttempts", configuration.maxAttempts, min: 1, max: terraScaleMaxQueueAttempts)
-        try requireQueueIntInRange(
-            "visibilitySeconds",
-            configuration.visibilitySeconds,
-            min: 1,
-            max: terraScaleMaxQueueVisibilitySeconds
-        )
-        var parts: [String] = []
-        if let maxAttempts = configuration.maxAttempts {
-            parts.append("\"maxAttempts\":\(maxAttempts)")
-        }
-        if let visibilitySeconds = configuration.visibilitySeconds {
-            parts.append("\"visibilitySeconds\":\(visibilitySeconds)")
-        }
-        let data = Data("{\(parts.joined(separator: ","))}".utf8)
-        return try await transport.sendJSON(
-            method: "PATCH",
-            path: try paths().base,
-            bodyData: data,
-            idempotent: true,
-            options: options,
-            as: QueueStats.self
-        )
-    }
-
     public func delete(options: QueueDeleteOptions? = nil) async throws -> QueueDeletedResponse {
         let query: [(String, String)] = options?.force == true ? [("force", "true")] : []
         return try await transport.sendJSON(
@@ -429,7 +400,7 @@ public struct QueueHandle<T: Codable & Sendable>: Sendable {
 
     public func listMessages(options: QueueBrowseOptions? = nil) async throws -> QueueMessagesResponse<T> {
         let state = options?.state ?? .ready
-        try requireQueueIntInRange("limit", options?.limit, min: 1, max: terraScaleMaxQueueReceive)
+        try requireQueueIntInRange("limit", options?.limit, min: 1, max: terraScaleMaxQueuePage)
         var query: [(String, String)] = [("state", state.rawValue)]
         if let limit = options?.limit {
             query.append(("limit", String(limit)))
@@ -569,13 +540,11 @@ func validateQueueName(_ name: String) throws {
     }
 }
 
-private func encodeQueueSendObject<T: Encodable>(
-    body: T,
-    delayMs: Int64?,
-    deliverAt: String?,
-    deduplicationId: String?,
-    group: String?
-) throws -> Data {
+func encodeQueueSendObject<T: Encodable>(body: T, options: QueueSendOptions?) throws -> Data {
+    let delayMs = options?.delayMs
+    let deliverAt = options?.deliverAt
+    let deduplicationId = options?.deduplicationId
+    let group = options?.group
     let bodyData: Data
     do {
         if let jsonValue = body as? JSONValue {
@@ -612,6 +581,16 @@ private func encodeQueueSendObject<T: Encodable>(
     if let group, group.isEmpty {
         throw queueInvalid("group must not be empty.")
     }
+    try requireQueueIntInRange("priority", options?.priority, min: 0, max: terraScaleMaxQueuePriority)
+    if let expiresInMs = options?.expiresInMs, expiresInMs < 1_000 || expiresInMs > terraScaleMaxQueueExpiryMs {
+        throw queueInvalid("expiresInMs must be an integer from 1000 to \(terraScaleMaxQueueExpiryMs).")
+    }
+    if group != nil, let priority = options?.priority, priority > 0 {
+        throw queueInvalid("A message in a group is delivered in order, so it cannot have a priority.")
+    }
+    if options?.replaceDuplicate == true, deduplicationId == nil {
+        throw queueInvalid("replaceDuplicate needs a deduplicationId.")
+    }
     var data = Data("{\"body\":".utf8)
     data.reserveCapacity(bodyData.count + 48)
     data.append(bodyData)
@@ -630,11 +609,32 @@ private func encodeQueueSendObject<T: Encodable>(
         data.append(contentsOf: ",\"group\":".utf8)
         appendJSONString(&data, group)
     }
+    if options?.replaceDuplicate == true {
+        data.append(contentsOf: ",\"onDuplicate\":\"replace\"".utf8)
+    }
+    if let priority = options?.priority {
+        data.append(contentsOf: ",\"priority\":\(priority)".utf8)
+    }
+    if let expiresInMs = options?.expiresInMs {
+        data.append(contentsOf: ",\"expiresInMs\":\(expiresInMs)".utf8)
+    }
     data.append(0x7D)
     return data
 }
 
-private func buildReceiveBody(limit: Int?, waitMs: Int?, visibilitySeconds: Int?) -> Data {
+private func appendLeases(_ data: inout Data, _ messages: [QueueLeaseRef]) throws {
+    data.append(0x5B)
+    for (index, message) in messages.enumerated() {
+        try requireLease(id: message.id, lease: message.lease)
+        if index > 0 {
+            data.append(0x2C)
+        }
+        data.append(buildLeaseBody(id: message.id, lease: message.lease, delayMs: nil, visibilitySeconds: nil, error: nil))
+    }
+    data.append(0x5D)
+}
+
+private func buildReceiveBody(limit: Int?, waitMs: Int?, visibilitySeconds: Int?, acks: [QueueLeaseRef]) throws -> Data {
     var parts: [String] = []
     if let limit {
         parts.append("\"limit\":\(limit)")
@@ -645,7 +645,14 @@ private func buildReceiveBody(limit: Int?, waitMs: Int?, visibilitySeconds: Int?
     if let visibilitySeconds {
         parts.append("\"visibilitySeconds\":\(visibilitySeconds)")
     }
-    return Data("{\(parts.joined(separator: ","))}".utf8)
+    guard !acks.isEmpty else {
+        return Data("{\(parts.joined(separator: ","))}".utf8)
+    }
+    parts.append("\"ack\":")
+    var data = Data("{\(parts.joined(separator: ","))".utf8)
+    try appendLeases(&data, acks)
+    data.append(0x7D)
+    return data
 }
 
 private func buildLeaseBody(

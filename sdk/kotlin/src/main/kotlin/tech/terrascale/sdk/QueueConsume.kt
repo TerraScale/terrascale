@@ -52,10 +52,10 @@ private const val CONSUME_MAX_BACKOFF_MS: Long = 5_000L
 private const val CONSUME_MAX_RETRY_DELAY_MS: Long = 300_000L
 private const val CONSUME_EXTEND_RETRY_MS: Long = 1_000L
 private const val CONSUME_MIN_EXTEND_DELAY_MS: Long = 500L
-private const val CONSUME_ACK_MAX_IN_FLIGHT: Int = 4
+private const val CONSUME_ACK_MAX_IN_FLIGHT: Int = 10
 private const val CONSUME_ACK_BATCH_THRESHOLD: Int = 100
-private const val CONSUME_MAX_RECEIVERS: Int = 4
-private const val CONSUME_MAX_AHEAD: Int = 500
+private const val CONSUME_MAX_RECEIVERS: Int = 12
+private const val CONSUME_MAX_AHEAD: Int = 4_000
 private const val CONSUME_AHEAD_TIME_NANOS: Long = 500_000_000L
 
 private fun defaultRetryDelayMs(attempt: Int): Long {

@@ -42,6 +42,14 @@ private data class RawQueueDelivery<T>(
 @Serializable
 private data class RawQueueReceiveResponse<T>(
     val messages: List<RawQueueDelivery<T>>,
+    val acknowledged: Int = 0,
+    val lost: List<String> = emptyList(),
+)
+
+class QueueExchange<T> internal constructor(
+    val messages: List<QueueMessage<T>>,
+    val acknowledged: Int,
+    val lost: List<String>,
 )
 
 @Serializable
@@ -113,9 +121,12 @@ class QueueHandle<T> internal constructor(
             deliverAt = options?.deliverAt,
             deduplicationId = options?.deduplicationId,
             group = options?.group,
+            replaceDuplicate = options?.replaceDuplicate ?: false,
+            priority = options?.priority,
+            expiresInMs = options?.expiresInMs,
         )
         val payloadBytes = sb.toString().toByteArray(StandardCharsets.UTF_8)
-        val idempotent = options?.deduplicationId != null
+        val idempotent = options?.deduplicationId != null && !options.replaceDuplicate
         val reqOpts = options?.request
         if (useAutoBatch && !hasCustomRequestOptions(reqOpts) && payloadBytes.size <= MAX_AUTO_BATCH_BYTES) {
             val credential = transport.resolveBatchCredential()
@@ -147,7 +158,7 @@ class QueueHandle<T> internal constructor(
         for (i in messages.indices) {
             if (i > 0) sb.append(',')
             val msg = messages[i]
-            if (msg.deduplicationId == null) idempotent = false
+            if (msg.deduplicationId == null || msg.replaceDuplicate) idempotent = false
             appendQueueSendObject(
                 sb = sb,
                 json = transport.json,
@@ -157,6 +168,9 @@ class QueueHandle<T> internal constructor(
                 deliverAt = msg.deliverAt,
                 deduplicationId = msg.deduplicationId,
                 group = msg.group,
+                replaceDuplicate = msg.replaceDuplicate,
+                priority = msg.priority,
+                expiresInMs = msg.expiresInMs,
             )
         }
         sb.append("]}")
@@ -172,13 +186,20 @@ class QueueHandle<T> internal constructor(
     }
 
     suspend fun receive(options: QueueReceiveOptions? = null): List<QueueMessage<T>> {
+        return ackAndReceive(emptyList(), options).messages
+    }
+
+    suspend fun ackAndReceive(messages: List<QueueLeaseRef>, options: QueueReceiveOptions? = null): QueueExchange<T> {
+        if (messages.size > MAX_QUEUE_BATCH) {
+            throw queueInvalid("ackAndReceive takes at most $MAX_QUEUE_BATCH messages.")
+        }
         val limit = options?.limit
         val waitMs = options?.waitMs
         val visibilitySeconds = options?.visibilitySeconds
         requireIntInRange("limit", limit, 1, MAX_QUEUE_RECEIVE)
         requireLongInRange("waitMs", waitMs, 0L, MAX_QUEUE_WAIT_MS)
         requireIntInRange("visibilitySeconds", visibilitySeconds, 1, MAX_QUEUE_VISIBILITY_SECONDS)
-        val bodyText = buildReceiveBody(limit, waitMs, visibilitySeconds)
+        val bodyText = buildReceiveBody(limit, waitMs, visibilitySeconds, messages)
         val requestOptions = if (waitMs != null && waitMs > 0L && options.request?.timeoutMs == null) {
             RequestOptions(
                 timeoutMs = waitMs + RECEIVE_TIMEOUT_MARGIN_MS,
@@ -195,9 +216,6 @@ class QueueHandle<T> internal constructor(
             options = requestOptions,
             deserializer = receiveResponseSerializer,
         )
-        if (raw.messages.isEmpty()) {
-            return emptyList()
-        }
         val result = ArrayList<QueueMessage<T>>(raw.messages.size)
         for (item in raw.messages) {
             result.add(
@@ -213,7 +231,7 @@ class QueueHandle<T> internal constructor(
                 ),
             )
         }
-        return result
+        return QueueExchange(result, raw.acknowledged, raw.lost)
     }
 
     suspend fun ack(message: QueueLeaseRef, options: RequestOptions? = null): QueueMutation {
@@ -248,18 +266,9 @@ class QueueHandle<T> internal constructor(
             throw queueInvalid("ackBatch holds 1 to $MAX_QUEUE_BATCH messages.")
         }
         val sb = StringBuilder(messages.size * 80 + 16)
-        sb.append("{\"messages\":[")
-        for (i in messages.indices) {
-            if (i > 0) sb.append(',')
-            val msg = messages[i]
-            requireLease(msg.id, msg.lease)
-            sb.append("{\"id\":")
-            appendJsonString(sb, msg.id)
-            sb.append(",\"lease\":")
-            appendJsonString(sb, msg.lease)
-            sb.append('}')
-        }
-        sb.append("]}")
+        sb.append("{\"messages\":")
+        appendLeases(sb, messages)
+        sb.append('}')
         return transport.sendJsonBytes(
             method = "POST",
             path = ackBatchPath,
@@ -314,22 +323,24 @@ class QueueHandle<T> internal constructor(
     suspend fun configure(configuration: QueueConfiguration, options: RequestOptions? = null): QueueStats {
         requireIntInRange("maxAttempts", configuration.maxAttempts, 1, MAX_QUEUE_ATTEMPTS)
         requireIntInRange("visibilitySeconds", configuration.visibilitySeconds, 1, MAX_QUEUE_VISIBILITY_SECONDS)
-        val sb = StringBuilder(48)
-        sb.append('{')
-        var first = true
-        if (configuration.maxAttempts != null) {
-            sb.append("\"maxAttempts\":").append(configuration.maxAttempts)
-            first = false
-        }
-        if (configuration.visibilitySeconds != null) {
-            if (!first) sb.append(',')
-            sb.append("\"visibilitySeconds\":").append(configuration.visibilitySeconds)
-        }
-        sb.append('}')
+        requireIntInRange("deduplicationSeconds", configuration.deduplicationSeconds, 1, 604_800)
+        requireIntInRange("maxInFlight", configuration.maxInFlight, 0, 100_000)
+        requireIntInRange("rateLimit.messages", configuration.rateLimit?.messages, 0, 1_000_000)
+        requireIntInRange("rateLimit.seconds", configuration.rateLimit?.seconds, 1, 3_600)
+        val fields = listOf(
+            "maxAttempts" to configuration.maxAttempts,
+            "visibilitySeconds" to configuration.visibilitySeconds,
+            "paused" to configuration.paused,
+            "deduplicationSeconds" to configuration.deduplicationSeconds,
+            "contentDeduplication" to configuration.contentDeduplication,
+            "maxInFlight" to configuration.maxInFlight,
+            "rateLimit" to configuration.rateLimit?.let { "{\"messages\":${it.messages},\"seconds\":${it.seconds}}" },
+        )
+        val sb = fields.filter { it.second != null }.joinToString(",", "{", "}") { "\"${it.first}\":${it.second}" }
         return transport.sendJsonBytes(
             method = "PATCH",
             path = basePath,
-            bodyBytes = sb.toString().toByteArray(StandardCharsets.UTF_8),
+            bodyBytes = sb.toByteArray(StandardCharsets.UTF_8),
             idempotent = true,
             options = options,
             deserializer = QueueStats.serializer(),
@@ -350,7 +361,7 @@ class QueueHandle<T> internal constructor(
 
     suspend fun listMessages(options: QueueBrowseOptions? = null): QueueMessagesResponse<T> {
         val state = options?.state ?: QueueMessageState.READY
-        requireIntInRange("limit", options?.limit, 1, MAX_QUEUE_RECEIVE)
+        requireIntInRange("limit", options?.limit, 1, MAX_QUEUE_PAGE)
         val query = ArrayList<Pair<String, String>>(3)
         query.add("state" to state.wireValue)
         if (options?.limit != null) {
@@ -409,6 +420,22 @@ class QueueHandle<T> internal constructor(
             deadReason = raw.deadReason,
         )
     }
+
+    suspend fun cancel(id: String, options: RequestOptions? = null): QueueMutation {
+        if (id.isEmpty()) {
+            throw queueInvalid("Message id must not be empty.")
+        }
+        return transport.sendJson(
+            method = "DELETE",
+            path = appendPathSegment(messagesPath, id),
+            options = options,
+            deserializer = QueueMutation.serializer(),
+        )
+    }
+
+    suspend fun pause(options: RequestOptions? = null): QueueStats = configure(QueueConfiguration(paused = true), options)
+
+    suspend fun resume(options: RequestOptions? = null): QueueStats = configure(QueueConfiguration(paused = false), options)
 
     suspend fun replay(id: String, options: RequestOptions? = null): QueueReplayResponse {
         return replay(QueueReplayRequest.Single(id), options)
@@ -524,7 +551,7 @@ private fun buildQueueBasePath(projectId: String?, database: String, name: Strin
     return buildScopedPath(projectId, "databases", database, "queues", name)
 }
 
-private fun <T> appendQueueSendObject(
+internal fun <T> appendQueueSendObject(
     sb: StringBuilder,
     json: Json,
     serializer: KSerializer<T>,
@@ -533,6 +560,9 @@ private fun <T> appendQueueSendObject(
     deliverAt: String?,
     deduplicationId: String?,
     group: String?,
+    replaceDuplicate: Boolean = false,
+    priority: Int? = null,
+    expiresInMs: Long? = null,
 ) {
     val bodyJson = try {
         json.encodeToString(serializer, body)
@@ -570,6 +600,14 @@ private fun <T> appendQueueSendObject(
     if (group != null && group.isEmpty()) {
         throw queueInvalid("group must not be empty.")
     }
+    requireIntInRange("priority", priority, 0, MAX_QUEUE_PRIORITY)
+    requireLongInRange("expiresInMs", expiresInMs, 1_000L, MAX_QUEUE_EXPIRY_MS)
+    if (group != null && priority != null && priority > 0) {
+        throw queueInvalid("A message in a group is delivered in order, so it cannot have a priority.")
+    }
+    if (replaceDuplicate && deduplicationId == null) {
+        throw queueInvalid("replaceDuplicate needs a deduplicationId.")
+    }
     sb.append("{\"body\":").append(bodyJson)
     if (delayMs != null) {
         sb.append(",\"delayMs\":").append(delayMs)
@@ -585,6 +623,15 @@ private fun <T> appendQueueSendObject(
     if (group != null) {
         sb.append(",\"group\":")
         appendJsonString(sb, group)
+    }
+    if (replaceDuplicate) {
+        sb.append(",\"onDuplicate\":\"replace\"")
+    }
+    if (priority != null) {
+        sb.append(",\"priority\":").append(priority)
+    }
+    if (expiresInMs != null) {
+        sb.append(",\"expiresInMs\":").append(expiresInMs)
     }
     sb.append('}')
 }
@@ -609,8 +656,19 @@ private fun utf8ByteLength(text: String): Int {
     return bytes
 }
 
-private fun buildReceiveBody(limit: Int?, waitMs: Long?, visibilitySeconds: Int?): String {
-    if (limit == null && waitMs == null && visibilitySeconds == null) {
+private fun appendLeases(sb: StringBuilder, messages: List<QueueLeaseRef>) {
+    sb.append('[')
+    for (i in messages.indices) {
+        if (i > 0) sb.append(',')
+        val message = messages[i]
+        requireLease(message.id, message.lease)
+        sb.append(buildLeaseBody(message.id, message.lease, null, null, null))
+    }
+    sb.append(']')
+}
+
+private fun buildReceiveBody(limit: Int?, waitMs: Long?, visibilitySeconds: Int?, acks: List<QueueLeaseRef>): String {
+    if (limit == null && waitMs == null && visibilitySeconds == null && acks.isEmpty()) {
         return "{}"
     }
     val sb = StringBuilder(48)
@@ -628,6 +686,12 @@ private fun buildReceiveBody(limit: Int?, waitMs: Long?, visibilitySeconds: Int?
     if (visibilitySeconds != null) {
         if (!first) sb.append(',')
         sb.append("\"visibilitySeconds\":").append(visibilitySeconds)
+        first = false
+    }
+    if (acks.isNotEmpty()) {
+        if (!first) sb.append(',')
+        sb.append("\"ack\":")
+        appendLeases(sb, acks)
     }
     sb.append('}')
     return sb.toString()

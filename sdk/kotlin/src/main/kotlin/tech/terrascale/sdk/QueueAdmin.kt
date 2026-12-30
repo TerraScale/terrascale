@@ -7,7 +7,7 @@ internal suspend fun listQueuesRequest(
     database: String,
     options: QueueListOptions?,
 ): QueueListResponse {
-    requireIntInRange("limit", options?.limit, 1, MAX_QUEUE_RECEIVE)
+    requireIntInRange("limit", options?.limit, 1, MAX_QUEUE_PAGE)
     val query = ArrayList<Pair<String, String>>(2)
     if (options?.limit != null) {
         query.add("limit" to options.limit.toString())
@@ -30,7 +30,7 @@ internal suspend fun listProjectQueuesRequest(
     projectId: String?,
     options: ProjectQueueListOptions?,
 ): ProjectQueuesResponse {
-    requireIntInRange("limit", options?.limit, 1, MAX_QUEUE_RECEIVE)
+    requireIntInRange("limit", options?.limit, 1, MAX_QUEUE_PAGE)
     val query = ArrayList<Pair<String, String>>(5)
     if (options?.limit != null) {
         query.add("limit" to options.limit.toString())

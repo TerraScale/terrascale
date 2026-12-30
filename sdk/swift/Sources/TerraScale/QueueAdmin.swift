@@ -6,7 +6,7 @@ func listQueuesRequest(
     database: String,
     options: QueueListOptions?
 ) async throws -> QueueListResponse {
-    try requireQueueIntInRange("limit", options?.limit, min: 1, max: terraScaleMaxQueueReceive)
+    try requireQueueIntInRange("limit", options?.limit, min: 1, max: terraScaleMaxQueuePage)
     var query: [(String, String)] = []
     if let limit = options?.limit {
         query.append(("limit", String(limit)))
@@ -29,7 +29,7 @@ func listProjectQueuesRequest(
     projectId: String?,
     options: ProjectQueueListOptions?
 ) async throws -> ProjectQueuesResponse {
-    try requireQueueIntInRange("limit", options?.limit, min: 1, max: terraScaleMaxQueueReceive)
+    try requireQueueIntInRange("limit", options?.limit, min: 1, max: terraScaleMaxQueuePage)
     var query: [(String, String)] = []
     if let limit = options?.limit {
         query.append(("limit", String(limit)))

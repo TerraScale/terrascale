@@ -31,7 +31,7 @@ class QueueAutoBatchTest {
             when {
                 req.path.endsWith("/send") -> {
                     val sid = sendCount.incrementAndGet()
-                    if (started.incrementAndGet() <= 4) {
+                    if (started.incrementAndGet() <= DEFAULT_QUEUE_BATCH_IN_FLIGHT) {
                         runBlocking { gate.await() }
                     }
                     StubResponse(body = """{"id":"s_$sid","duplicate":false}""")
@@ -48,18 +48,18 @@ class QueueAutoBatchTest {
             TerraScaleClient(url = server.url, token = "t").use { client ->
                 val q = client.db("main").queue("jobs")
                 val results = coroutineScope {
-                    val jobs = List(20) { i ->
+                    val jobs = List(60) { i ->
                         async {
                             q.send(buildJsonObject { put("i", i) })
                         }
                     }
-                    delay(40)
+                    delay(150)
                     gate.complete(Unit)
                     jobs.awaitAll()
                 }
-                assertEquals(20, results.size)
-                assertEquals(20, results.map { it.id }.toSet().size)
-                assertEquals(4, sendCount.get())
+                assertEquals(60, results.size)
+                assertEquals(60, results.map { it.id }.toSet().size)
+                assertEquals(DEFAULT_QUEUE_BATCH_IN_FLIGHT, sendCount.get())
                 assertTrue(batchCount.get() >= 1, "expected at least 1 batch, got ${batchCount.get()}")
             }
 
@@ -79,7 +79,7 @@ class QueueAutoBatchTest {
     @Test
     fun batch400FallsBackToIndividualSendsSoOnlyBadMessageFails() = runBlocking {
         val gate = CompletableDeferred<Unit>()
-        val firstFour = AtomicInteger(0)
+        val firstSends = AtomicInteger(0)
         StubServer { req ->
             when {
                 req.path.endsWith("/send") -> {
@@ -87,10 +87,10 @@ class QueueAutoBatchTest {
                     if (body?.get("bad")?.jsonPrimitive?.content == "true") {
                         return@StubServer StubResponse(status = 400, body = """{"code":"validation_error","message":"bad body"}""")
                     }
-                    if (firstFour.incrementAndGet() <= 4) {
+                    if (firstSends.incrementAndGet() <= DEFAULT_QUEUE_BATCH_IN_FLIGHT) {
                         runBlocking { gate.await() }
                     }
-                    StubResponse(body = """{"id":"ok_${firstFour.get()}","duplicate":false}""")
+                    StubResponse(body = """{"id":"ok_${firstSends.get()}","duplicate":false}""")
                 }
                 req.path.endsWith("/batch") -> {
                     val msgs = req.json["messages"]!!.jsonArray
@@ -108,12 +108,12 @@ class QueueAutoBatchTest {
             TerraScaleClient(url = server.url, token = "t").use { client ->
                 val q = client.db("main").queue("jobs")
                 val outcomes = coroutineScope {
-                    val jobs = List(16) { i ->
+                    val jobs = List(48) { i ->
                         async {
                             try {
                                 val res = q.send(buildJsonObject {
                                     put("i", i)
-                                    if (i == 10) put("bad", true)
+                                    if (i == 40) put("bad", true)
                                 })
                                 i to Result.success(res.id)
                             } catch (e: TerraScaleError) {
@@ -121,13 +121,13 @@ class QueueAutoBatchTest {
                             }
                         }
                     }
-                    delay(40)
+                    delay(150)
                     gate.complete(Unit)
                     jobs.awaitAll()
                 }
                 val failed = outcomes.filter { it.second.isFailure }
                 assertEquals(1, failed.size)
-                assertEquals(10, failed[0].first)
+                assertEquals(40, failed[0].first)
                 val err = failed[0].second.exceptionOrNull() as TerraScaleError
                 assertEquals(400, err.status)
             }
@@ -146,7 +146,7 @@ class QueueAutoBatchTest {
             }
             when {
                 req.path.endsWith("/send") -> {
-                    if (inFlightSends.incrementAndGet() <= 4 && req.headers["x-custom"] == null) {
+                    if (inFlightSends.incrementAndGet() <= DEFAULT_QUEUE_BATCH_IN_FLIGHT && req.headers["x-custom"] == null) {
                         runBlocking { gate.await() }
                     }
                     StubResponse(body = """{"id":"s_${inFlightSends.get()}","duplicate":false}""")
@@ -166,10 +166,10 @@ class QueueAutoBatchTest {
             TerraScaleClient(url = server.url, token = "t").use { client ->
                 val q = client.db("main").queue("jobs")
                 coroutineScope {
-                    val j1 = List(10) { i -> async { q.send(buildJsonObject { put("i", i) }) } }
-                    val j2 = List(10) { i -> async { q.send(buildJsonObject { put("i", i) }, QueueSendOptions(deduplicationId = "d$i")) } }
+                    val j1 = List(40) { i -> async { q.send(buildJsonObject { put("i", i) }) } }
+                    val j2 = List(40) { i -> async { q.send(buildJsonObject { put("i", i) }, QueueSendOptions(deduplicationId = "d$i")) } }
                     val j3 = async { q.send(buildJsonObject { put("c", 1) }, QueueSendOptions(request = RequestOptions(headers = mapOf("x-custom" to "1")))) }
-                    delay(40)
+                    delay(150)
                     gate.complete(Unit)
                     j1.awaitAll()
                     j2.awaitAll()
@@ -188,7 +188,7 @@ class QueueAutoBatchTest {
         StubServer { req ->
             when {
                 req.path.endsWith("/ack") -> {
-                    if (started.incrementAndGet() <= 4) {
+                    if (started.incrementAndGet() <= DEFAULT_QUEUE_BATCH_IN_FLIGHT) {
                         runBlocking { gate.await() }
                     }
                     val id = req.json["id"]!!.jsonPrimitive.content
@@ -211,9 +211,9 @@ class QueueAutoBatchTest {
             TerraScaleClient(url = server.url, token = "t").use { client ->
                 val q = client.db("main").queue("jobs")
                 val results = coroutineScope {
-                    val jobs = List(12) { i ->
+                    val jobs = List(48) { i ->
                         async {
-                            val id = if (i == 9) "lost1" else "m$i"
+                            val id = if (i == 40) "lost1" else "m$i"
                             try {
                                 Result.success(q.ack(id, "l$i").id)
                             } catch (e: TerraScaleError) {
@@ -221,7 +221,7 @@ class QueueAutoBatchTest {
                             }
                         }
                     }
-                    delay(40)
+                    delay(150)
                     gate.complete(Unit)
                     jobs.awaitAll()
                 }
@@ -235,7 +235,7 @@ class QueueAutoBatchTest {
             val closeGate = CompletableDeferred<Unit>()
             val closeStarted = AtomicInteger(0)
             val closeServer = StubServer { _ ->
-                if (closeStarted.incrementAndGet() <= 4) {
+                if (closeStarted.incrementAndGet() <= DEFAULT_QUEUE_BATCH_IN_FLIGHT) {
                     runBlocking { closeGate.await() }
                 }
                 StubResponse(body = """{"id":"x","duplicate":false}""")
@@ -243,7 +243,7 @@ class QueueAutoBatchTest {
             closeServer.use { srv ->
                 val client = TerraScaleClient(url = srv.url, token = "t")
                 val q = client.db("main").queue("jobs")
-                val waiters = List(8) { i ->
+                val waiters = List(40) { i ->
                     async {
                         try {
                             q.send(buildJsonObject { put("i", i) })
@@ -253,7 +253,7 @@ class QueueAutoBatchTest {
                         }
                     }
                 }
-                delay(40)
+                delay(150)
                 client.close()
                 closeGate.complete(Unit)
                 val statuses = waiters.awaitAll()

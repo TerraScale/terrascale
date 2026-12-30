@@ -1,7 +1,7 @@
 import Foundation
 
 public struct DatabaseClient: Sendable {
-    private let transport: TerraScaleTransport
+    let transport: TerraScaleTransport
     public let projectId: String?
     public let name: String
 

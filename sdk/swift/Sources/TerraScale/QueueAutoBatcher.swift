@@ -1,6 +1,6 @@
 import Foundation
 
-let terraScaleDefaultQueueBatchInFlight = 4
+let terraScaleDefaultQueueBatchInFlight = 16
 let terraScaleMaxAutoBatchBytes = 1_900_000
 private let batchPrefix = Data("{\"messages\":[".utf8)
 private let batchSuffix = Data("]}".utf8)

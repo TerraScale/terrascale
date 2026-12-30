@@ -3,7 +3,11 @@ import Foundation
 public let terraScaleQueueCodeLeaseLost = "lease_lost"
 public let terraScaleMaxQueueBodyBytes = 256 * 1024
 public let terraScaleMaxQueueBatch = 250
-public let terraScaleMaxQueueReceive = 100
+public let terraScaleMaxQueueReceive = 250
+public let terraScaleMaxQueuePage = 100
+public let terraScaleMaxTopicBatch = 100
+public let terraScaleMaxQueuePriority = 9
+public let terraScaleMaxQueueExpiryMs: Int64 = 14 * 86_400_000
 public let terraScaleMaxQueueWaitMs = 30_000
 public let terraScaleMaxQueueVisibilitySeconds = 3_600
 public let terraScaleMaxQueueAttempts = 100
@@ -41,6 +45,50 @@ public struct QueueStats: Codable, Sendable, Equatable {
     public let visibilitySeconds: Int
     public let enqueued: Int64
     public let acknowledged: Int64
+    public let paused: Bool
+    public let deduplicationSeconds: Int
+    public let contentDeduplication: Bool
+    public let maxInFlight: Int?
+    public let rateLimit: QueueRateLimit?
+    public let topics: [QueueSubscription]?
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        name = try c.decode(String.self, forKey: .name)
+        ready = try c.decode(Int64.self, forKey: .ready)
+        delayed = try c.decode(Int64.self, forKey: .delayed)
+        inFlight = try c.decode(Int64.self, forKey: .inFlight)
+        dead = try c.decode(Int64.self, forKey: .dead)
+        expiredLeases = try c.decode(Int64.self, forKey: .expiredLeases)
+        oldestReadyAt = try c.decodeIfPresent(String.self, forKey: .oldestReadyAt)
+        oldestExpiredLeaseAt = try c.decodeIfPresent(String.self, forKey: .oldestExpiredLeaseAt)
+        lastReceivedAt = try c.decodeIfPresent(String.self, forKey: .lastReceivedAt)
+        maxAttempts = try c.decode(Int.self, forKey: .maxAttempts)
+        visibilitySeconds = try c.decode(Int.self, forKey: .visibilitySeconds)
+        enqueued = try c.decode(Int64.self, forKey: .enqueued)
+        acknowledged = try c.decode(Int64.self, forKey: .acknowledged)
+        paused = try c.decodeIfPresent(Bool.self, forKey: .paused) ?? false
+        deduplicationSeconds = try c.decodeIfPresent(Int.self, forKey: .deduplicationSeconds) ?? 86_400
+        contentDeduplication = try c.decodeIfPresent(Bool.self, forKey: .contentDeduplication) ?? false
+        maxInFlight = try c.decodeIfPresent(Int.self, forKey: .maxInFlight)
+        rateLimit = try c.decodeIfPresent(QueueRateLimit.self, forKey: .rateLimit)
+        topics = try c.decodeIfPresent([QueueSubscription].self, forKey: .topics)
+    }
+}
+
+public struct QueueRateLimit: Codable, Sendable, Equatable {
+    public let messages: Int
+    public let seconds: Int
+
+    public init(messages: Int, seconds: Int = 1) {
+        self.messages = messages
+        self.seconds = seconds
+    }
+}
+
+public struct QueueSubscription: Codable, Sendable, Equatable {
+    public let topic: String
+    public let filter: [String: JSONValue]?
 }
 
 public struct QueueListResponse: Codable, Sendable, Equatable {
@@ -63,10 +111,28 @@ public struct QueueListOptions: Sendable, Equatable {
 public struct QueueConfiguration: Sendable, Equatable {
     public let maxAttempts: Int?
     public let visibilitySeconds: Int?
+    public let paused: Bool?
+    public let deduplicationSeconds: Int?
+    public let contentDeduplication: Bool?
+    public let maxInFlight: Int?
+    public let rateLimit: QueueRateLimit?
 
-    public init(maxAttempts: Int? = nil, visibilitySeconds: Int? = nil) {
+    public init(
+        maxAttempts: Int? = nil,
+        visibilitySeconds: Int? = nil,
+        paused: Bool? = nil,
+        deduplicationSeconds: Int? = nil,
+        contentDeduplication: Bool? = nil,
+        maxInFlight: Int? = nil,
+        rateLimit: QueueRateLimit? = nil
+    ) {
         self.maxAttempts = maxAttempts
         self.visibilitySeconds = visibilitySeconds
+        self.paused = paused
+        self.deduplicationSeconds = deduplicationSeconds
+        self.contentDeduplication = contentDeduplication
+        self.maxInFlight = maxInFlight
+        self.rateLimit = rateLimit
     }
 }
 
@@ -75,6 +141,9 @@ public struct QueueSendOptions: Sendable, Equatable {
     public let deliverAt: String?
     public let deduplicationId: String?
     public let group: String?
+    public let replaceDuplicate: Bool
+    public let priority: Int?
+    public let expiresInMs: Int64?
     public let request: RequestOptions?
 
     public init(
@@ -82,12 +151,18 @@ public struct QueueSendOptions: Sendable, Equatable {
         deliverAt: String? = nil,
         deduplicationId: String? = nil,
         group: String? = nil,
+        replaceDuplicate: Bool = false,
+        priority: Int? = nil,
+        expiresInMs: Int64? = nil,
         request: RequestOptions? = nil
     ) {
         self.delayMs = delayMs
         self.deliverAt = deliverAt
         self.deduplicationId = deduplicationId
         self.group = group
+        self.replaceDuplicate = replaceDuplicate
+        self.priority = priority
+        self.expiresInMs = expiresInMs
         self.request = request
     }
 
@@ -96,6 +171,9 @@ public struct QueueSendOptions: Sendable, Equatable {
         deliverAt: Date,
         deduplicationId: String? = nil,
         group: String? = nil,
+        replaceDuplicate: Bool = false,
+        priority: Int? = nil,
+        expiresInMs: Int64? = nil,
         request: RequestOptions? = nil
     ) {
         self.init(
@@ -103,6 +181,9 @@ public struct QueueSendOptions: Sendable, Equatable {
             deliverAt: formatISO8601(deliverAt),
             deduplicationId: deduplicationId,
             group: group,
+            replaceDuplicate: replaceDuplicate,
+            priority: priority,
+            expiresInMs: expiresInMs,
             request: request
         )
     }
@@ -114,25 +195,35 @@ public struct QueueBatchMessage<T: Codable & Sendable>: Sendable {
     public let deliverAt: String?
     public let deduplicationId: String?
     public let group: String?
+    public let replaceDuplicate: Bool
+    public let priority: Int?
+    public let expiresInMs: Int64?
 
     public init(
         body: T,
         delayMs: Int64? = nil,
         deliverAt: String? = nil,
         deduplicationId: String? = nil,
-        group: String? = nil
+        group: String? = nil,
+        replaceDuplicate: Bool = false,
+        priority: Int? = nil,
+        expiresInMs: Int64? = nil
     ) {
         self.body = body
         self.delayMs = delayMs
         self.deliverAt = deliverAt
         self.deduplicationId = deduplicationId
         self.group = group
+        self.replaceDuplicate = replaceDuplicate
+        self.priority = priority
+        self.expiresInMs = expiresInMs
     }
 }
 
 public struct QueueSent: Codable, Sendable, Equatable {
     public let id: String
     public let duplicate: Bool
+    public let replaced: String?
 }
 
 struct QueueBatchSent: Codable, Sendable {
