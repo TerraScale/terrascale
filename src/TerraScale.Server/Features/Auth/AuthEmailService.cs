@@ -1,3 +1,4 @@
+using TerraScale.Server.Features.Projects.Members;
 using TerraScale.Server.Infrastructure;
 using TerraScale.Server.Infrastructure.Mail;
 
@@ -9,7 +10,7 @@ public readonly record struct AuthEmailUnavailable(string Reason);
 
 public readonly union AuthEmailOutcome(AuthEmailQueued, AuthEmailUnavailable, SystemStorageError);
 
-public sealed class AuthEmailService(AuthStore authStore, AuthMailContent content, MailOutbox outbox)
+public sealed class AuthEmailService(AuthStore authStore, AuthMailContent content, MailOutbox outbox, MemberCredentialOffboarding credentials)
 {
     public bool IsEnabled => outbox.IsConfigured;
 
@@ -44,7 +45,7 @@ public sealed class AuthEmailService(AuthStore authStore, AuthMailContent conten
         return issued switch
         {
             IssuedMailToken token => await EnqueueAsync(
-                await content.PasswordResetAsync(user.Email, user.Name, token.Token, flow, cancellationToken),
+                await content.PasswordResetAsync(user.Email, user.Name, token.Token, flow, await EndsKeysAsync(user, cancellationToken), cancellationToken),
                 token.ExpiresAt,
                 cancellationToken),
             SystemStorageError s => s,
@@ -63,7 +64,7 @@ public sealed class AuthEmailService(AuthStore authStore, AuthMailContent conten
         return issued switch
         {
             IssuedLoginCode code => await EnqueueAsync(
-                await content.SignInCodeAsync(user.Email, user.Name, code.Code, cancellationToken),
+                await content.SignInCodeAsync(user.Email, user.Name, code.Code, await EndsKeysAsync(user, cancellationToken), cancellationToken),
                 code.ExpiresAt,
                 cancellationToken),
             SystemStorageError s => s,
@@ -82,7 +83,7 @@ public sealed class AuthEmailService(AuthStore authStore, AuthMailContent conten
         return issued switch
         {
             IssuedMailToken token => await EnqueueAsync(
-                await content.MagicLinkAsync(user.Email, user.Name, token.Token, flow, cancellationToken),
+                await content.MagicLinkAsync(user.Email, user.Name, token.Token, flow, await EndsKeysAsync(user, cancellationToken), cancellationToken),
                 token.ExpiresAt,
                 cancellationToken),
             SystemStorageError s => s,
@@ -118,6 +119,9 @@ public sealed class AuthEmailService(AuthStore authStore, AuthMailContent conten
     }
 
     private static AuthEmailUnavailable Disabled => new("Email delivery is not configured on this node.");
+
+    private async ValueTask<bool> EndsKeysAsync(UserInfo user, CancellationToken cancellationToken) =>
+        !user.EmailVerified && await credentials.HasApiKeysAsync(user.Id, cancellationToken);
 
     private async ValueTask<AuthEmailOutcome> EnqueueAsync(
         OutgoingMail mail,

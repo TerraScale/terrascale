@@ -549,8 +549,12 @@ public sealed partial class ReplicationChangeIndex : IDisposable
         if (Volatile.Read(ref _closed) == 1 && Interlocked.CompareExchange(ref _closed, 2, 1) == 1)
         {
             DeleteFence();
+            LogLateChange(_logger, entry.Key);
         }
     }
+
+    [LoggerMessage(EventId = 7106, Level = LogLevel.Warning, Message = "Database {DatabaseKey} changed after replication closed: other servers get the change after the next start of this one")]
+    private static partial void LogLateChange(ILogger logger, string databaseKey);
 
     private sealed class Entry(string key)
     {

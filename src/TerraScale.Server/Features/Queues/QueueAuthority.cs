@@ -15,7 +15,7 @@ using TerraScale.Server.Infrastructure;
 
 namespace TerraScale.Server.Features.Queues;
 
-public sealed partial class QueueAuthority : IHostedService, IDisposable
+public sealed partial class QueueAuthority : IHostedLifecycleService, IDisposable
 {
     internal const int CurrentLeaseVersion = QueueOwnerEncoding.CurrentLeaseVersion;
     private const string Hop = "X-TerraScale-Queue-Hop";
@@ -319,28 +319,29 @@ public sealed partial class QueueAuthority : IHostedService, IDisposable
     {
         if (database.IsStrong) { return await ServeStrongAsync(context, database, cancellationToken).ConfigureAwait(false); }
         var dbKey = GetDbKey(database.ProjectId, database.Id);
-        var owner = await OwnerAsync(database, cancellationToken).ConfigureAwait(false);
+        var (owner, waited) = await ResolveOwnerAsync(database, cancellationToken).ConfigureAwait(false);
         if (string.Equals(owner, _config.Node, StringComparison.Ordinal) && DatabaseRegions.AllowsRegion(database.Regions, _config.Region))
         {
             if (_nats is not null && !IsDbOwnedWithActiveLease(dbKey, out var activeGen, out var term, requireNotDraining: true))
             {
-                return UnavailableWithRetry(context, database);
+                return NothingStored(context, database, waited);
             }
             var (curTerm, curGen) = _nats is not null && _dbOwners.TryGetValue(dbKey, out var cur) ? (cur.Payload.Term, cur.LocalLeaseGeneration) : (0L, 0L);
             context.Features.Set(new LocalQueueOwner(database.ProjectId, database.Id, dbKey, curTerm, curGen));
             return null;
         }
+        var hop = context.Request.Headers[Hop].ToString();
         if (owner is null || string.Equals(owner, _config.Node, StringComparison.Ordinal)
             || _discovery.Find(owner) is not { } peer
             || !DatabaseRegions.AllowsRegion(database.Regions, peer.Region)
-            || context.Request.Headers.ContainsKey(Hop))
+            || !MayPassOn(hop, dbKey))
         {
-            return UnavailableWithRetry(context, database);
+            return NothingStored(context, database, waited);
         }
         var request = context.Request;
         var body = request.Body;
         var length = request.ContentLength;
-        request.Headers[Hop] = "1";
+        request.Headers[Hop] = hop.Length == 0 ? FirstHop : SecondHop;
         try
         {
             if (transaction is not null)
@@ -354,6 +355,7 @@ public sealed partial class QueueAuthority : IHostedService, IDisposable
             return result switch
             {
                 RegionProxied => Results.Empty,
+                RegionProxyTransportFailed { Connected: false } when RegionProxyClient.HasRequestBody(request) => NothingStored(context, database, waited),
                 RegionProxyTransportFailed or RegionProxyTimedOut => UnavailableWithRetry(context, database),
             };
         }
@@ -361,7 +363,8 @@ public sealed partial class QueueAuthority : IHostedService, IDisposable
         {
             request.Body = body;
             request.ContentLength = length;
-            request.Headers.Remove(Hop);
+            if (hop.Length == 0) { request.Headers.Remove(Hop); }
+            else { request.Headers[Hop] = hop; }
         }
     }
 
@@ -469,7 +472,7 @@ public sealed partial class QueueAuthority : IHostedService, IDisposable
     {
         if (_dbOwners.TryGetValue(dbKey, out var cur) && (!cur.Draining || cur.LocalLeaseGeneration != 0))
         {
-            _dbOwners.TryUpdate(dbKey, cur with { Draining = true, LocalLeaseGeneration = 0 }, cur);
+            _dbOwners.TryUpdate(dbKey, WithTimes(cur, cur with { Draining = true, LocalLeaseGeneration = 0 }), cur);
         }
     }
 
@@ -496,38 +499,44 @@ public sealed partial class QueueAuthority : IHostedService, IDisposable
         var allowLocal = isSelfServing && hasLease && string.Equals(payload.LeaseId, _leaseId, StringComparison.Ordinal);
         var stampedGen = allowLocal && HasCommitLease(out var confirmedGen) ? confirmedGen : 0L;
 
+        var change = new OwnerChange(payload, revision, bucketId, fromNatsDirect, stampedGen, Volatile.Read(ref _stopping) != 0);
         _dbOwners.AddOrUpdate(
             dbKey,
-            static (_, s) => new CachedOwner(s.Payload, s.Revision, s.BucketId, Draining: false, s.LocalGen),
-            static (_, existing, s) =>
-            {
-                if (!string.Equals(existing.BucketId, s.BucketId, StringComparison.Ordinal))
-                {
-                    if (s.Payload.Term < existing.Payload.Term) { return existing; }
-                    if (s.Payload.Term == existing.Payload.Term && QueueOwnerEncoding.StateRank(s.Payload.State) < QueueOwnerEncoding.StateRank(existing.Payload.State)) { return existing; }
-                    var drain = s.Stopping || (!s.FromNatsDirect && existing.Draining);
-                    return new CachedOwner(s.Payload, s.Revision, s.BucketId, drain, drain ? 0L : s.LocalGen);
-                }
-                if (s.Payload.Term < existing.Payload.Term) { return existing; }
-                if (s.Payload.Term == existing.Payload.Term && existing.Revision != 0)
-                {
-                    if (s.Revision < existing.Revision) { return existing; }
-                    if (s.Revision == existing.Revision)
-                    {
-                        if (existing.Draining) { return existing; }
-                        return s.FromNatsDirect && s.LocalGen != 0 && existing.LocalLeaseGeneration != s.LocalGen
-                            ? new CachedOwner(s.Payload, s.Revision, s.BucketId, Draining: false, s.LocalGen)
-                            : existing;
-                    }
-                }
-                var keepDraining = (s.Stopping || (!s.FromNatsDirect && existing.Draining))
-                    && string.Equals(s.Payload.Owner, existing.Payload.Owner, StringComparison.Ordinal)
-                    && s.Payload.Term == existing.Payload.Term
-                    && QueueOwnerEncoding.IsServing(s.Payload);
-                return new CachedOwner(s.Payload, s.Revision, s.BucketId, keepDraining, keepDraining ? 0L : s.LocalGen);
-            },
-            (Payload: payload, Revision: revision, BucketId: bucketId, FromNatsDirect: fromNatsDirect, LocalGen: stampedGen, Stopping: Volatile.Read(ref _stopping) != 0));
+            static (_, s) => s.Self.WithTimes(null, new CachedOwner(s.Change.Payload, s.Change.Revision, s.Change.BucketId, Draining: false, s.Change.LocalGen)),
+            static (_, existing, s) => s.Self.WithTimes(existing, NewerOwner(existing, s.Change)),
+            (Self: this, Change: change));
+        AnnounceSettled(dbKey);
         if (payload.Owner == _config.Node && QueueOwnerEncoding.IsServing(payload)) { OwnerChanged?.Invoke(); }
+    }
+
+    private readonly record struct OwnerChange(QueueOwnerPayload Payload, ulong Revision, string BucketId, bool FromNatsDirect, long LocalGen, bool Stopping);
+
+    private static CachedOwner NewerOwner(CachedOwner existing, OwnerChange s)
+    {
+        if (!string.Equals(existing.BucketId, s.BucketId, StringComparison.Ordinal))
+        {
+            if (s.Payload.Term < existing.Payload.Term) { return existing; }
+            if (s.Payload.Term == existing.Payload.Term && QueueOwnerEncoding.StateRank(s.Payload.State) < QueueOwnerEncoding.StateRank(existing.Payload.State)) { return existing; }
+            var drain = s.Stopping || (!s.FromNatsDirect && existing.Draining);
+            return new CachedOwner(s.Payload, s.Revision, s.BucketId, drain, drain ? 0L : s.LocalGen);
+        }
+        if (s.Payload.Term < existing.Payload.Term) { return existing; }
+        if (s.Payload.Term == existing.Payload.Term && existing.Revision != 0)
+        {
+            if (s.Revision < existing.Revision) { return existing; }
+            if (s.Revision == existing.Revision)
+            {
+                if (existing.Draining) { return existing; }
+                return s.FromNatsDirect && s.LocalGen != 0 && existing.LocalLeaseGeneration != s.LocalGen
+                    ? new CachedOwner(s.Payload, s.Revision, s.BucketId, Draining: false, s.LocalGen)
+                    : existing;
+            }
+        }
+        var keepDraining = (s.Stopping || (!s.FromNatsDirect && existing.Draining))
+            && string.Equals(s.Payload.Owner, existing.Payload.Owner, StringComparison.Ordinal)
+            && s.Payload.Term == existing.Payload.Term
+            && QueueOwnerEncoding.IsServing(s.Payload);
+        return new CachedOwner(s.Payload, s.Revision, s.BucketId, keepDraining, keepDraining ? 0L : s.LocalGen);
     }
 
     private async Task ProcessPendingDeletesAsync(CancellationToken ct)
@@ -615,7 +624,14 @@ public sealed partial class QueueAuthority : IHostedService, IDisposable
 
     private async Task DriveQuietlyAsync(string dbKey, CancellationToken ct)
     {
-        try { await DriveStateAsync(dbKey, ct).ConfigureAwait(false); }
+        try
+        {
+            if (await DriveStateAsync(dbKey, ct).ConfigureAwait(false) is { } left && IsMyTurn(left) && IsHandoverUnderWay(dbKey))
+            {
+                await Task.Delay(TimeSpan.FromMilliseconds(50), _time, ct).ConfigureAwait(false);
+                EnqueueDrive(dbKey);
+            }
+        }
         catch (Exception ex) when (!ct.IsCancellationRequested && ex is NatsException or TimeoutException or IOException or OperationCanceledException) { }
     }
 
@@ -689,7 +705,7 @@ public sealed partial class QueueAuthority : IHostedService, IDisposable
         }
     }
 
-    private sealed record CachedOwner(QueueOwnerPayload Payload, ulong Revision, string BucketId, bool Draining, long LocalLeaseGeneration = 0);
+    private sealed record CachedOwner(QueueOwnerPayload Payload, ulong Revision, string BucketId, bool Draining, long LocalLeaseGeneration = 0, long MovingSince = 0, long LeftAt = 0);
 
     private sealed class ActiveOpCounter
     {

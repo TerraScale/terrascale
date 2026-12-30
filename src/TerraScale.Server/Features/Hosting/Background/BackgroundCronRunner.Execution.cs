@@ -246,7 +246,7 @@ internal sealed partial class BackgroundCronRunner
                 return;
             }
 
-            await tickStore.CompleteAsync(tick.Id, tick.LeaseToken!, stoppingToken).ConfigureAwait(false);
+            await tickStore.CompleteAsync(tick.Id, tick.LeaseToken!, CancellationToken.None).ConfigureAwait(false);
         }
         finally
         {

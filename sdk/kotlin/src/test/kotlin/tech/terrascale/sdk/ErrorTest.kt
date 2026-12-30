@@ -40,6 +40,19 @@ class ErrorTest {
     }
 
     @Test
+    fun `an insert is repeated only when nothing was written`() {
+        for ((code, want) in listOf("strong_owner_unavailable" to 3, "strong_outcome_unknown" to 1)) {
+            withServer({ StubResponse.failure(503, code, mapOf("Retry-After" to "0")) }) { server ->
+                TerraScaleClient(url = server.url, token = "t", maxAttempts = 3).use { client ->
+                    val error = sdkError { client.things().insert(document) }
+                    assertEquals(want == 1, error.outcomeUnknown)
+                    assertEquals(want, server.requests.size)
+                }
+            }
+        }
+    }
+
+    @Test
     fun `an insert without an answer is not repeated`() = withServer({
         StubResponse.failure(502, "bad_gateway", mapOf("Retry-After" to "0"))
     }) { server ->

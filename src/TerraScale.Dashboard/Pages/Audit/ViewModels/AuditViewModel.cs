@@ -177,6 +177,7 @@ public sealed class AuditViewModel(TimeProvider timeProvider)
         var metadataJson = shown is { Count: > 0 }
             ? JsonSerializer.Serialize(shown, DashboardJson.Options)
             : string.Empty;
+        var reason = AuditReasons.Describe(entry) ?? string.Empty;
         var filterText = DashboardFilter.Text(
             actorDisplay,
             actorEmail,
@@ -191,6 +192,7 @@ public sealed class AuditViewModel(TimeProvider timeProvider)
             entry.TargetId,
             entry.Id,
             entry.IpAddress,
+            reason,
             metadataJson);
 
         return new AuditTimelineItem(
@@ -207,7 +209,8 @@ public sealed class AuditViewModel(TimeProvider timeProvider)
             filterText,
             timeShort,
             timeFullUtc,
-            metadataJson);
+            metadataJson,
+            reason);
     }
 
     private static string FormatDayLabel(DateTime utcDate, DateTime today, DateTime yesterday)

@@ -178,6 +178,7 @@ public static class ApiErrorCodes
 
     public const string TransactionTimeout = "transaction_timeout";
     public const string StrongOwnerUnavailable = "strong_owner_unavailable";
+    public const string QueueMoving = "queue_moving";
     public const string StrongOutcomeUnknown = "strong_outcome_unknown";
     public const string StrongConsistencyUnavailable = "strong_consistency_unavailable";
     public const string InsufficientScope = "insufficient_scope";
@@ -443,7 +444,9 @@ public static class ApiFailureExtensions
         };
     }
 
-    internal static bool NotStarted(string code) => code is ApiErrorCodes.FunctionsBusy or ApiErrorCodes.FunctionsUnavailable;
+    internal static bool NotStarted(string code) => code is ApiErrorCodes.FunctionsBusy or ApiErrorCodes.FunctionsUnavailable || NothingStored(code);
+
+    internal static bool NothingStored(string code) => code is ApiErrorCodes.QueueMoving or ApiErrorCodes.StrongOwnerUnavailable;
 
     internal static bool NeverRetryable(string code) => code is ApiErrorCodes.QueryTimeout
         or ApiErrorCodes.TransactionTimeout

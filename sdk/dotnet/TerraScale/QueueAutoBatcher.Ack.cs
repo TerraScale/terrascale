@@ -252,6 +252,7 @@ internal sealed partial class QueueBatcherPool
                         ackBatchPath,
                         dbKey,
                         new PooledJsonContent(buffer),
+                        false,
                         null,
                         ParseAckBatchDelegate,
                         CancellationToken.None).ConfigureAwait(false);
@@ -354,7 +355,7 @@ internal sealed partial class QueueBatcherPool
                     writer.WriteString("lease"u8, lease);
                     writer.WriteEndObject();
                 }
-                return transport.SendQueueJsonAsync(ackUri, ackPath, dbKey, new PooledJsonContent(buffer), null, ParseAckDelegate, cancellationToken);
+                return transport.SendQueueJsonAsync(ackUri, ackPath, dbKey, new PooledJsonContent(buffer), false, null, ParseAckDelegate, cancellationToken);
             }
             catch
             {

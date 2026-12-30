@@ -8,6 +8,7 @@ import { authSecurityPhase } from "./src/phases/auth-security.ts";
 import { authPhase } from "./src/phases/auth.ts";
 import { backupCoveragePhase } from "./src/phases/backup-coverage.ts";
 import { bookmarkRacePhase } from "./src/phases/bookmark-race.ts";
+import { cleanStopPhase } from "./src/phases/clean-stop.ts";
 import { cachePurgesPhase } from "./src/phases/cache-purges.ts";
 import { consoleDataDialogsPhase } from "./src/phases/console-data-dialogs.ts";
 import { containersPhase } from "./src/phases/containers.ts";
@@ -31,12 +32,15 @@ import { queuesRealtimePhase } from "./src/phases/queues-realtime.ts";
 import { queueCatchUpPhase } from "./src/phases/queue-catch-up.ts";
 import { queueReplicationPhase } from "./src/phases/queue-replication.ts";
 import { queueOwnerPhase } from "./src/phases/queue-owner.ts";
+import { queueStopPhase } from "./src/phases/queue-stop.ts";
 import { strongConsistencyPhase } from "./src/phases/strong-consistency.ts";
 import { regionalConsistencyPhase } from "./src/phases/regional-consistency.ts";
 import { consistencyModelPhase } from "./src/phases/consistency-model.ts";
+import { userPoolsPhase } from "./src/phases/user-pools.ts";
 import { readCdnPhase } from "./src/phases/read-cdn.ts";
 import { replicationPhase } from "./src/phases/replication.ts";
 import { responseSizesPhase } from "./src/phases/response-sizes.ts";
+import { newServerPhase } from "./src/phases/new-server.ts";
 import { retirementPhase } from "./src/phases/retirement.ts";
 import { ownershipTransferPhase } from "./src/phases/ownership-transfer.ts";
 import { rollingUpgradePhase } from "./src/phases/rolling-upgrade.ts";
@@ -72,9 +76,11 @@ const phases = {
   queue_replication: queueReplicationPhase,
   queue_catch_up: queueCatchUpPhase,
   queue_owner: queueOwnerPhase,
+  queue_stop: queueStopPhase,
   strong_consistency: strongConsistencyPhase,
   regional_consistency: regionalConsistencyPhase,
   consistency_model: consistencyModelPhase,
+  user_pools: userPoolsPhase,
   files_billing: filesBillingPhase,
   team_audit: teamAuditPhase,
   console_data_dialogs: consoleDataDialogsPhase,
@@ -100,7 +106,9 @@ const phases = {
   bookmark_race: bookmarkRacePhase,
   sign_in_bookmarks: signInBookmarksPhase,
   cache_purges: cachePurgesPhase,
+  clean_stop: cleanStopPhase,
   database_lifecycle: databaseLifecyclePhase,
+  new_server: newServerPhase,
   project_deletion: projectDeletionPhase,
   tenant_delete: tenantDeleteServersPhase,
   retirement: retirementPhase,
@@ -123,10 +131,10 @@ const allPhases = Object.keys(phases) as PhaseName[];
 const isPhase = (name: string): name is PhaseName => Object.hasOwn(phases, name);
 
 const isolatedLanes: readonly (readonly PhaseName[])[] = [
-  ["replication", "bookmark_race", "sign_in_bookmarks", "database_lifecycle", "project_deletion", "usage_alerts", "rolling_upgrade", "cache_purges"],
+  ["replication", "bookmark_race", "sign_in_bookmarks", "clean_stop", "database_lifecycle", "new_server", "project_deletion", "usage_alerts", "rolling_upgrade", "cache_purges"],
   ["retirement", "upload_budget", "slow_uploads", "backup_coverage", "app_payments", "hot_rows", "local_server", "large_transactions", "tenant_delete", "schema_exchange", "memory_guard", "custom_hostnames", "wasm_apps", "wasm_apps_realtime", "wasm_verticals"],
-  ["queue_replication", "queue_catch_up"],
-  ["queue_owner", "strong_consistency", "regional_consistency", "consistency_model"],
+  ["queue_replication", "queue_catch_up", "queue_stop"],
+  ["queue_owner", "strong_consistency", "regional_consistency", "consistency_model", "user_pools"],
 ];
 
 const phasesBesideTheLiveServer: readonly PhaseName[] = ["rolling_upgrade", "cache_purges"];

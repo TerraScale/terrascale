@@ -165,7 +165,7 @@ internal sealed partial class SdkTransport
                 {
                     var rejected = await ReadFailureAsync(response, call, deadline, cancellationToken).ConfigureAwait(false);
                     response.Dispose();
-                    if (ApiFailureExtensions.NeverRetryable(rejected.Code) || !deadline.Allows(wait))
+                    if (!MayRepeat(call, rejected) || !deadline.Allows(wait))
                     {
                         return rejected;
                     }
@@ -443,10 +443,14 @@ internal sealed partial class SdkTransport
             InnerException: SocketException { SocketErrorCode: SocketError.ConnectionRefused or SocketError.HostUnreachable or SocketError.NetworkUnreachable },
         };
 
+    private static bool MayRepeat(SdkCall call, ApiFailure rejected) =>
+        !ApiFailureExtensions.NeverRetryable(rejected.Code)
+        && (call.Idempotent || rejected is RateLimited || ApiFailureExtensions.NothingStored(rejected.Code));
+
     private TimeSpan? RetryDelay(HttpResponseMessage response, SdkCall call, int attempt, bool fallback)
     {
         var status = (int)response.StatusCode;
-        if (status != 429 && !(call.Idempotent && (fallback || status is 502 or 503 or 504)))
+        if (status is not (429 or 503) && !(call.Idempotent && (fallback || status is 502 or 504)))
         {
             return null;
         }

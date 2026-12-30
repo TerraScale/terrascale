@@ -37,7 +37,7 @@ public sealed partial class SystemStore
     private async ValueTask<ApiKeyResolution> UnknownOrRevokedAsync(string keyHash, CancellationToken cancellationToken) =>
         await QueryLedgerAsync([GoneHashEntryId(keyHash)], cancellationToken) switch
         {
-            IReadOnlyList<StoredDocument> { Count: > 0 } => new UnknownApiKey("API key was revoked.") { Code = UnauthorizedCaller.RevokedCode },
+            IReadOnlyList<StoredDocument> { Count: > 0 } => new UnknownApiKey("API key was revoked. The audit log of its project shows when and why. Create a new key in the console.") { Code = UnauthorizedCaller.RevokedCode },
             IReadOnlyList<StoredDocument> => new UnknownApiKey("Invalid API key."),
             SystemStorageError => new UnauthorizedCaller("Auth storage unavailable."),
         };

@@ -26,7 +26,9 @@ public sealed record InvokeRequest(
     int CallDepth,
     string? Caller,
     Action? Running = null,
-    ParentInvocation? Parent = null);
+    ParentInvocation? Parent = null,
+    AdmissionLane Lane = AdmissionLane.Interactive,
+    AdmissionTicket? Ticket = null);
 
 public sealed record InvokeCompleted(
     InvocationDetail Detail,
@@ -167,9 +169,13 @@ public sealed partial class FunctionInvoker(
                 budget = budget with { WallClock = remaining };
             }
         }
+        else if (request.Ticket is { } preAcquired)
+        {
+            ticket = preAcquired;
+        }
         else
         {
-            var admitted = await admission.AdmitAsync(new AdmissionRequest(invocationId, request.ProjectId, FunctionPlans.FromSlug(plan), AdmissionLane.Interactive, budget.MemoryBytes, null), cancellationToken);
+            var admitted = await admission.AdmitAsync(new AdmissionRequest(invocationId, request.ProjectId, FunctionPlans.FromSlug(plan), request.Lane, budget.MemoryBytes, null), cancellationToken);
             if (admitted is not AdmissionTicket granted)
             {
                 return admitted switch

@@ -336,6 +336,7 @@ internal sealed partial class QueueBatcherPool
                     sendPath,
                     dbKey,
                     new PooledJsonContent(buffer),
+                    key.Retryable,
                     null,
                     ParseSentDelegate,
                     cancellationToken).ConfigureAwait(false);
@@ -509,6 +510,7 @@ internal sealed partial class QueueBatcherPool
                         batchPath,
                         dbKey,
                         new PooledJsonContent(buffer),
+                        key.Retryable,
                         null,
                         ParseBatchDelegate,
                         CancellationToken.None).ConfigureAwait(false);
@@ -597,6 +599,7 @@ internal sealed partial class QueueBatcherPool
                 sendPath,
                 dbKey,
                 new ByteArrayJsonContent(json),
+                key.Retryable,
                 null,
                 ParseSentDelegate,
                 CancellationToken.None);

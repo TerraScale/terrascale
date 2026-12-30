@@ -12,6 +12,7 @@ pub mod error;
 pub mod export;
 pub mod expr;
 pub mod files;
+pub mod functions;
 pub mod filter;
 pub mod handler;
 mod http_error;
@@ -21,6 +22,7 @@ pub mod models_account;
 pub mod models_analytics;
 pub mod models_keys;
 pub mod models_tenancy;
+pub mod models_user_pools;
 pub mod models_tenancy_jobs;
 pub mod pagination;
 mod path;
@@ -41,6 +43,7 @@ mod redact;
 mod redirect;
 mod region_hint;
 pub mod schema;
+pub mod user_pools;
 pub mod tenancy;
 pub mod tenant_tokens;
 mod sse;
@@ -61,6 +64,7 @@ mod tests;
 
 pub use auth::Auth;
 pub use auth_features::{FeatureEvaluation, FeatureGate, FeatureOverride, FeatureGates, FeatureSource};
+pub use functions::Functions;
 pub use bookmark::{
     BookmarkRef, BookmarkTracker, CausalBookmark, AFFINITY_HEADER, BOOKMARK_HEADER, FAILOVER_HEADER, LIVE_STREAM_HEADER, REGION_HEADER,
 };
@@ -102,6 +106,7 @@ pub use models_account::*;
 pub use models_analytics::*;
 pub use models_keys::*;
 pub use models_tenancy::*;
+pub use models_user_pools::*;
 pub use models_tenancy_jobs::*;
 pub use vector_search::{VectorSearchHit, VectorSearchOptions, VectorSearchRequest, VectorSearchResponse, VECTOR_SEARCH_MAX_LIMIT};
 pub use pagination::{stream_cursor_pages, CursorPage, PageOptions};
@@ -127,6 +132,7 @@ pub use queue_metrics::{
     ProjectQueuesResponse, QueueErrorGroup, QueueErrorsResponse, QueueMetricTotals, QueueMetricsResponse,
     QueueMetricsSeriesPoint, QueuePercentiles, QueueRankingItem,
 };
+pub use user_pools::*;
 pub use tenancy::Tenancy;
 pub use read_token::READ_TOKEN_HEADER;
 pub use region_hint::REGIONS_HEADER;

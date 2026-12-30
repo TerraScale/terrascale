@@ -15,7 +15,7 @@ const functionScopes = ["functions:read", "functions:invoke", "functions:deploy"
 const legacyScopes = [
   "db:read", "db:write", "db:admin", "backups:manage", "apps:read", "apps:invoke", "apps:deploy", "apps:logs", "files:read", "files:write",
   "files:admin", "live:subscribe", "webhooks:manage", "tenancy:manage", "metrics:read", "audit:read", "auth:users:read", "auth:users:write",
-  "auth:clients:manage",
+  "auth:clients:manage", "auth:pools:manage", "auth:sign-in",
 ] as const;
 
 type Role = "viewer" | "member" | "admin";

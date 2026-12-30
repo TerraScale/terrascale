@@ -165,6 +165,42 @@ internal sealed class Invocation : IDisposable
             return Rejection(value, null);
         }
 
+        if (trigger == "http")
+        {
+            var encoded = (ObjectInstance)engine.Call(native.Get("readHttpResponse"), JsValue.Undefined, [value]);
+            var status = Math.Clamp((int)TypeConverter.ToNumber(encoded.Get("status")), 200, 599);
+            var headers = new List<KeyValuePair<string, string>>();
+            if (encoded.Get("headers") is JsArray list)
+            {
+                for (uint i = 0; i < list.Length; i++)
+                {
+                    if (list[i] is JsArray pair && pair.Length == 2)
+                    {
+                        headers.Add(new(TypeConverter.ToString(pair[0]), TypeConverter.ToString(pair[1])));
+                    }
+                }
+            }
+
+            var bodyText = encoded.Get("bodyBase64") is JsString b64 ? b64.ToString() : string.Empty;
+            var body = Array.Empty<byte>();
+            if (bodyText.Length > 0)
+            {
+                var buffer = new byte[(bodyText.Length * 3 / 4) + 3];
+                if (!Convert.TryFromBase64String(bodyText, buffer, out var written))
+                {
+                    return Failed(new UserCodeError("TypeError", "the HTTP response body could not be encoded", []));
+                }
+
+                body = buffer[..written];
+            }
+            if (body.Length > budget.MaxResponseBytes)
+            {
+                return Failed(new LimitExceeded("response_size", budget.MaxResponseBytes, body.Length));
+            }
+
+            return new FunctionCompleted(ReadOnlyMemory<byte>.Empty, new FunctionHttpResult(status, headers, body), Usage(), []);
+        }
+
         var json = Natives.ToJson(engine, value);
         if (json.Length > budget.MaxResponseBytes)
         {

@@ -256,7 +256,7 @@ def judge_retry(
     if error.kind == "http":
         if error.code in NON_RETRYABLE_CODES:
             return False, False
-        if error.status == 429 or (fallback and idempotent):
+        if error.status == 429 or error.code in ("queue_moving", "strong_owner_unavailable") or (fallback and idempotent):
             return True, False
         if error.status in (502, 503, 504):
             return (True, False) if idempotent else (False, True)

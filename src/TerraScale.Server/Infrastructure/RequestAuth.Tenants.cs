@@ -50,6 +50,11 @@ public sealed partial class RequestAuth
         ArgumentNullException.ThrowIfNull(context);
         ArgumentNullException.ThrowIfNull(project);
         var requestId = context.TraceIdentifier;
+        if (Features.UserPools.PoolNames.IsPoolDatabase(databaseName))
+        {
+            return TenantDatabaseHidden(databaseName, requestId);
+        }
+
         var lookup = await systemStore.GetDatabaseByNameAsync(project.Id, databaseName, cancellationToken);
         return lookup switch
         {

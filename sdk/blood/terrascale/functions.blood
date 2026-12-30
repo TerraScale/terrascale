@@ -1,0 +1,27 @@
+namespace terrascale
+
+pub fn call_function(
+    project: Option<str>,
+    function: str,
+    handler: str,
+    args_json: str = "null",
+    environment: str = "",
+) -> str needs { Api } fails { Error } {
+    let buf = std.bytes.Bytes.with_capacity(64 + function.len() + handler.len())
+    buf.push_str(scoped(project)?)
+    buf.push_str("/functions")
+    push_segment_bytes(mut buf, function)?
+    buf.push_str("/handlers")
+    push_segment_bytes(mut buf, handler)?
+    buf.push_str("/call")
+    let path = buf.into_str() ?? { fail invalid("validation_error", "Path must be valid UTF-8.") }
+    let query = if environment.len() > 0 {
+        let qbuf = std.bytes.Bytes.with_capacity(16 + environment.len())
+        push_param_bytes(mut qbuf, true, "environment", environment)
+        qbuf.into_str() ?? ""
+    } else {
+        ""
+    }
+    let resp = Api.send(Call { method: .Post, path, query, body: .Some(args_json.clone()) })?
+    resp.body
+}

@@ -106,7 +106,7 @@ public sealed partial class DocumentEngine
                 conn,
                 transaction: null,
                 """
-                SELECT op_id, origin_node, hlc, kind, collection, doc_id, retries, reason, first_deferred_at, last_attempt_at, next_attempt_at, wait_key
+                SELECT op_id, origin_node, hlc, kind, collection, doc_id, retries, reason, first_deferred_at, last_attempt_at, next_attempt_at, wait_key, payload
                 FROM _ts_deferred_ops ORDER BY hlc ASC, origin_node ASC LIMIT @limit;
                 """,
                 [("@limit", limit)],
@@ -122,7 +122,8 @@ public sealed partial class DocumentEngine
                     reader.GetString(8),
                     reader.GetString(9),
                     reader.GetString(10),
-                    reader.GetString(11)),
+                    reader.GetString(11),
+                    reader.GetString(12)),
                 cancellationToken).ConfigureAwait(false);
             return rows switch
             {
@@ -179,6 +180,54 @@ public sealed partial class DocumentEngine
             [("@floor", tombstoneHlc), ("@now", QueryCompiler.FormatTimestamp(timeProvider.GetUtcNow()))],
             cancellationToken).ConfigureAwait(false);
         return MapReplicationWriteFailure(raised);
+    }
+
+    private async ValueTask<PeerCursorOutcome> RecordForgottenDeleteAsync(SqliteConnection conn, string databaseKey, long tombstoneHlc, CancellationToken cancellationToken)
+    {
+        if (IsPlatformDatabaseKey(databaseKey))
+        {
+            return tombstoneHlc;
+        }
+
+        var read = await SqliteAdapter.QueryAsync(
+            conn,
+            null,
+            OpLogApplier.ForgottenDeleteSql,
+            [],
+            static reader => new CollectionEpoch(reader.GetInt64(0), reader.GetString(1)),
+            cancellationToken).ConfigureAwait(false);
+        if (read is not IReadOnlyList<CollectionEpoch> found)
+        {
+            return read switch
+            {
+                SqliteBusy b => new StorageFailure(b.Detail),
+                SqliteStorageFailure f => new StorageFailure(f.Detail),
+                IReadOnlyList<CollectionEpoch> => tombstoneHlc,
+            };
+        }
+
+        if (found.Count == 0 || found[0].Hlc <= tombstoneHlc)
+        {
+            return tombstoneHlc;
+        }
+
+        var forgotten = found[0];
+        var recorded = await WithSystemConnectionAsync(
+            async system => MapReplicationWriteFailure(await SqliteAdapter.ExecuteAsync(
+                system,
+                transaction: null,
+                ReplicationSchema.UpsertTombstoneSql,
+                [("@key", databaseKey), ("@hlc", forgotten.Hlc), ("@origin", forgotten.OriginNode), ("@at", QueryCompiler.FormatTimestamp(timeProvider.GetUtcNow()))],
+                cancellationToken).ConfigureAwait(false)),
+            cancellationToken).ConfigureAwait(false);
+        if (recorded is { } failure)
+        {
+            return failure;
+        }
+
+        _hot.Peek(SystemDatabaseKey)?.UpsertTombstone(databaseKey, forgotten.Hlc, forgotten.OriginNode);
+        BumpTombstoneEpoch(databaseKey);
+        return forgotten.Hlc;
     }
 
     private async ValueTask<RetryBacklog> DrainRetryBacklogAsync(

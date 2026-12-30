@@ -71,7 +71,7 @@ public sealed partial class BillingStore
             ClearStorageQuotas();
         }
 
-        private void ClearAll()
+        public void ClearAll()
         {
             ClearPlans();
             ClearProjectPlanOverridesOnly();

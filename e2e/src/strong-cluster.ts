@@ -46,7 +46,7 @@ function delayedLink(targetPort: number, oneWayMs: number, lose: () => boolean):
   return new Promise((resolve) => server.listen(0, "127.0.0.1", () => resolve(server)));
 }
 
-export async function startStrongCluster(regions: readonly string[], linkDelay?: LinkDelay): Promise<StrongCluster> {
+export async function startStrongCluster(regions: readonly string[], linkDelay?: LinkDelay, extra: Readonly<Record<string, string>> = {}): Promise<StrongCluster> {
   const root = fs.mkdtempSync(path.join(process.env["TS_STRONG_ROOT"] ?? os.tmpdir(), "terrascale-strong-"));
   const reservation = await reservePorts(9 + regions.length * 3);
   const p = reservation.ports;
@@ -120,6 +120,7 @@ export async function startStrongCluster(regions: readonly string[], linkDelay?:
       TS_PLATFORM_SPLIT: "true",
       TS_TENANCY_AUTHORITY_NODE: specs[0]!.name,
       TS_CONTAINERS_AUTHORITY_NODE: specs[0]!.name,
+      ...extra,
     };
     for (const s of specs) {
       const dataDir = path.join(root, `${s.name}-data`);

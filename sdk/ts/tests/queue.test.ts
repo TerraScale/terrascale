@@ -33,6 +33,22 @@ describe('native queue client', () => {
     expect(seen[0]?.body).toBe('{"body":{"n":42}}');
   });
 
+  test('a send without a deduplication id is repeated only when nothing was stored', async () => {
+    for (const [code, calls] of [['queue_moving', 2], ['queue_owner_unavailable', 1]] as const) {
+      let seen = 0;
+      const fetchFn: FetchLike = async () => {
+        seen++;
+        return seen === 1
+          ? new Response(JSON.stringify({ code, message: 'x' }), { status: 503, headers: { 'content-type': 'application/json', 'retry-after': '0' } })
+          : jsonResponse({ id: 'm1', duplicate: false });
+      };
+      const q = createClient({ url: 'http://127.0.0.1:9', apiKey: 'k', fetch: fetchFn }).db('p', 'd').queue<{ n: number }>('jobs');
+      const res = await q.send({ n: 1 });
+      expect(res.ok).toBe(calls === 2);
+      expect(seen).toBe(calls);
+    }
+  });
+
   test('sendBatch and sendBodiesBatch serialize batches cleanly', async () => {
     const bodies: string[] = [];
     const fetchFn: FetchLike = async (_url, init) => {

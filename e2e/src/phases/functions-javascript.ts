@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto";
+import net from "node:net";
 import { arr, equal, field, num, obj, ok, str, type JsonObject } from "../assert.ts";
 import type { Context } from "../context.ts";
 import { expectJson, type HttpResponse } from "../http.ts";
@@ -124,9 +125,9 @@ export async function functionsJavaScriptPhase(_ctx: Context, step: Step): Promi
     await step("functions javascript: broken code, and a handler that is not called, are rejected with the reason", async () => {
       const broken = await settled("export function order( {", ["order"]);
       equal([broken["state"], obj(arr(broken["diagnostics"], "diagnostics")[0], "diagnostic")["code"]], ["rejected", "syntax_error"], "a syntax error");
-      const scheduled = Buffer.from(JSON.stringify({ language: "javascript", sdkVersion: "test", handlers: [{ name: "order", trigger: "schedule", cron: "* * * * *" }] }));
-      const refused = await uploadModule(http, tenant.userToken, tenant.projectId, fn, scheduled, second);
-      ok(refused.text.includes("trigger_unsupported"), `a schedule is refused: ${refused.text}`);
+      const job = Buffer.from(JSON.stringify({ language: "javascript", sdkVersion: "test", handlers: [{ name: "order", trigger: "job" }] }));
+      const refused = await uploadModule(http, tenant.userToken, tenant.projectId, fn, job, second);
+      ok(refused.text.includes("trigger_unsupported"), `an unsupported trigger is refused: ${refused.text}`);
     });
 
     await step("functions javascript: a version is tested before it is active, and a dry run keeps nothing", async () => {
@@ -218,6 +219,77 @@ export async function functionsJavaScriptPhase(_ctx: Context, step: Step): Promi
     });
 
     await step("functions javascript: the same Idempotency-Key on two servers at once runs once, also when one of them is then killed", sameKeyOnTwoServers);
+
+    await step("functions javascript: a queue message under work when the server stops is finished first and does not run again", async () => {
+      const worker = "stopper";
+      const code = `const marker = Symbol.for("terrascale.functions");
+export const consume = Object.freeze({ [marker]: "test", trigger: "queue", options: Object.freeze({ queue: "main/todo" }), handler: async (ctx) => {
+  await ctx.db.insert("main", "runs", { phase: "start" });
+  await new Promise((resolve) => setTimeout(resolve, 1500));
+  await ctx.db.insert("main", "runs", { phase: "end" });
+} });
+`;
+      expectJson(await http.post(`${p}/databases/main/collections`, { name: "runs", mode: "Schemaless" }, { token: tenant.key }), 201, "create runs");
+      expectJson(await http.post(`${p}/functions`, { name: worker, language: "javascript" }, { token: tenant.userToken }), 201, "create the worker");
+      const parts = Buffer.from(JSON.stringify({ language: "javascript", sdkVersion: "test", handlers: [{ name: "consume", trigger: "queue", queue: "main/todo" }] }));
+      const version = str(expectJson(await uploadModule(http, tenant.userToken, tenant.projectId, worker, parts, code), 201, "upload")["id"], "version id");
+      await until("the worker to be ready", 60_000, async () => (expectJson(await http.get(`${p}/functions/${worker}/versions/${version}`, { token: tenant.userToken }), 200, "version")["state"] === "ready" ? true : undefined));
+      const grants = [{ kind: "database", name: "main", access: "write" }, { kind: "queue", name: "main/todo", access: "write" }];
+      expectJson(await http.send("PATCH", `${p}/functions/${worker}`, { token: tenant.userToken, json: { grants } }), 200, "grants");
+      await activate(http, tenant.userToken, tenant.projectId, worker, version);
+      const runs = async (phase: string): Promise<number> =>
+        arr(expectJson(await http.get(`${p}/databases/main/collections/runs/documents?limit=100`, { token: tenant.key }), 200, "list runs")["items"], "items").filter((item) => JSON.stringify(item).includes(`"${phase}"`)).length;
+      expectJson(await http.post(`${p}/databases/main/queues/todo/send`, { body: { n: 1 } }, { token: tenant.key }), 200, "send");
+      await until("the message to be under work", 60_000, async () => ((await runs("start")) === 1 ? true : undefined));
+      process.kill(fnNode.node.pid ?? 0, "SIGTERM");
+      equal((await fnNode.node.waitExit(30_000))?.code, 0, "the server stops by itself");
+      fnNode.node.start();
+      await fnNode.node.waitReady(60_000);
+      equal(await runs("end"), 1, "the work was finished before the stop ended");
+      await new Promise((resolve) => setTimeout(resolve, 15_000));
+      equal([await runs("start"), await runs("end")], [1, 1], "the message ran once");
+    });
+
+    await step("functions javascript: a stopping server starts no scheduled run while it waits for an open connection", async () => {
+      const clock = "clock";
+      const code = `const marker = Symbol.for("terrascale.functions");
+export const tick = Object.freeze({ [marker]: "test", trigger: "schedule", options: Object.freeze({ cron: "* * * * *", timeZone: "UTC" }), handler: async (ctx) => {
+  await ctx.db.insert("main", "ticks", {});
+} });
+`;
+      for (const name of ["ticks", "large"]) expectJson(await http.post(`${p}/databases/main/collections`, { name, mode: "Schemaless" }, { token: tenant.key }), 201, `create ${name}`);
+      const text = "x".repeat(200_000);
+      for (let i = 0; i < 40; i += 8) {
+        await Promise.all(Array.from({ length: 8 }, async (_, j) => expectJson(await http.post(`${p}/databases/main/collections/large/documents`, { n: i + j, text }, { token: tenant.key }), 201, "large document")));
+      }
+      expectJson(await http.post(`${p}/functions`, { name: clock, language: "javascript" }, { token: tenant.userToken }), 201, "create the clock");
+      const parts = Buffer.from(JSON.stringify({ language: "javascript", sdkVersion: "test", handlers: [{ name: "tick", trigger: "schedule", cron: "* * * * *", timeZone: "UTC" }] }));
+      const version = str(expectJson(await uploadModule(http, tenant.userToken, tenant.projectId, clock, parts, code), 201, "upload")["id"], "version id");
+      await until("the clock to be ready", 60_000, async () => (expectJson(await http.get(`${p}/functions/${clock}/versions/${version}`, { token: tenant.userToken }), 200, "version")["state"] === "ready" ? true : undefined));
+      expectJson(await http.send("PATCH", `${p}/functions/${clock}`, { token: tenant.userToken, json: { grants: [{ kind: "database", name: "main", access: "write" }] } }), 200, "grants");
+      await activate(http, tenant.userToken, tenant.projectId, clock, version);
+      const ticks = async (): Promise<number> => arr(expectJson(await http.get(`${p}/databases/main/collections/ticks/documents`, { token: tenant.key }), 200, "list ticks")["items"], "items").length;
+      await until("the first scheduled run", 80_000, async () => ((await ticks()) > 0 ? true : undefined));
+      await new Promise((resolve) => setTimeout(resolve, 57_000 - (Date.now() % 60_000)));
+      const before = await ticks();
+      const address = new URL(http.baseUrl);
+      await new Promise<void>((resolve, reject) => {
+        const socket = net.connect(Number(address.port), address.hostname, () => socket.write(`GET ${p}/databases/main/collections/large/export HTTP/1.1\r\nhost: ${address.host}\r\nauthorization: Bearer ${tenant.key}\r\n\r\n`));
+        socket.once("data", (head: Buffer) => {
+          socket.pause();
+          if (head.toString("latin1").startsWith("HTTP/1.1 200")) resolve();
+          else reject(new Error(head.toString("latin1").slice(0, 200)));
+        });
+        socket.on("error", () => undefined);
+      });
+      process.kill(fnNode.node.pid ?? 0, "SIGTERM");
+      const minute = Math.floor(Date.now() / 60_000);
+      equal((await fnNode.node.waitExit(30_000))?.code, 0, "the server stops by itself");
+      ok(Math.floor(Date.now() / 60_000) > minute, "a scheduled minute began while the server was stopping");
+      fnNode.node.start();
+      await fnNode.node.waitReady(60_000);
+      equal(await ticks(), before, "the stopping server left that run to the others");
+    });
   } finally {
     await fnNode.stop();
   }

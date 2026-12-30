@@ -7,10 +7,12 @@ use crate::auth::Auth;
 use crate::database::Database;
 use crate::error::SdkResult;
 use crate::files::Files;
+use crate::functions::Functions;
 use crate::handler::HttpHandler;
 use crate::models::DatabaseInfo;
 use crate::platform::{Analytics, Billing, Databases, Discovery, OAuthClients};
 use crate::projects::Projects;
+use crate::user_pools::UserPools;
 use crate::tenancy::Tenancy;
 use crate::token::TokenProvider;
 use crate::transport::{header_pair, Transport, TransportConfig, DEFAULT_MAX_ATTEMPTS, DEFAULT_TIMEOUT};
@@ -224,12 +226,20 @@ impl TerraScaleClient {
         self.db_for_project(&info.project_id, &info.name)
     }
 
+    pub fn user_pools(&self, project_id: &str) -> UserPools {
+        UserPools::new(self.transport.clone(), project_id.to_owned())
+    }
+
     pub fn tenancy(&self, project_id: &str) -> Tenancy {
         Tenancy::new(self.transport.clone(), project_id.to_owned())
     }
 
     pub fn files(&self, project_id: Option<&str>) -> Files {
         Files::new(self.transport.clone(), project_id.map(str::to_owned))
+    }
+
+    pub fn functions(&self, project_id: Option<&str>) -> Functions {
+        Functions::new(self.transport.clone(), project_id.map(str::to_owned))
     }
 
     pub fn webhooks(&self, project_id: Option<&str>) -> Webhooks {

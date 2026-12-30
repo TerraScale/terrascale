@@ -55,14 +55,14 @@ internal static partial class OpLogApplier
 
     public static ValueTask<ApplyRemoteOpOutcome> StageNewAsync(
         SqliteConnection conn, SqliteTransaction tx, CompiledSchemaCatalog catalog, OpLogEntry entry,
-        CollectionHistoryCache? histories, string now, CancellationToken cancellationToken) =>
-        StageNewAsync(conn, tx, catalog, entry, histories, now, watermarks: null, cancellationToken);
+        CollectionHistoryCache? histories, string now, string nodeId, CancellationToken cancellationToken) =>
+        StageNewAsync(conn, tx, catalog, entry, histories, now, nodeId, watermarks: null, cancellationToken);
 
     public static async ValueTask<ApplyRemoteOpOutcome> StageNewAsync(
         SqliteConnection conn, SqliteTransaction tx, CompiledSchemaCatalog catalog, OpLogEntry entry,
-        CollectionHistoryCache? histories, string now, WatermarkAccumulator? watermarks, CancellationToken cancellationToken)
+        CollectionHistoryCache? histories, string now, string nodeId, WatermarkAccumulator? watermarks, CancellationToken cancellationToken)
     {
-        if (entry.Kind == OpLogKinds.Queue) { return await StageQueueAsync(conn, tx, entry, now, watermarks, cancellationToken).ConfigureAwait(false); }
+        if (entry.Kind == OpLogKinds.Queue) { return await StageQueueAsync(conn, tx, entry, now, nodeId, watermarks, cancellationToken).ConfigureAwait(false); }
         var history = await ReadHistoryAsync(conn, tx, entry.Collection, histories, cancellationToken).ConfigureAwait(false);
         return history switch
         {

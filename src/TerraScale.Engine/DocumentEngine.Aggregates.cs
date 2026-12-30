@@ -88,7 +88,7 @@ public sealed partial class DocumentEngine
         {
             return ExecuteSimpleCountScalar(db, state, simplePlan.Sql, filterCount, v0, v1, v2, v3, cancellationToken);
         }
-        var whereOutcome = QueryCompiler.CompileWhere(compiled.Schema, where, catalog.Schemas, "t0");
+        var whereOutcome = QueryCompiler.CompileWhere(compiled.Schema, where, catalog.Schemas, "t0", probe: new RelatedProbe(db, state, compiled.Schema, readsAll: true));
         if (whereOutcome is QueryCompileError whereErr) { return new EngineValidationFailure(whereErr.Message); }
         var compiledWhere = whereOutcome switch { CompiledWhere w => w, QueryCompileError => default };
         var sql = $"SELECT COUNT(*) FROM {compiled.QuotedTable} t0 WHERE {compiledWhere.Sql};";
@@ -301,7 +301,7 @@ public sealed partial class DocumentEngine
         }
 
         var schema = compiled?.Schema ?? schemas[collectionName];
-        if (PrepareAggregateSql(schema, request, schemas, out var compiledWhere, out var columns, out var sql, out var paging) is { } validationError)
+        if (PrepareAggregateSql(schema, request, schemas, out var compiledWhere, out var columns, out var sql, out var paging, new RelatedProbe(db, state, schema, readsAll: true)) is { } validationError)
         {
             return validationError;
         }
@@ -313,7 +313,7 @@ public sealed partial class DocumentEngine
 
     private static EngineValidationFailure? PrepareAggregateSql(
         CollectionDefinition schema, AggregateRequest request, Dictionary<string, CollectionDefinition> schemas,
-        out CompiledWhere compiledWhere, out List<AggregateColumn> columns, out string sql, out AggregatePaging? paging)
+        out CompiledWhere compiledWhere, out List<AggregateColumn> columns, out string sql, out AggregatePaging? paging, RelatedProbe? probe = null)
     {
         compiledWhere = default; columns = null!; sql = string.Empty; paging = null;
         var metrics = request.Metrics is { Count: > 0 } m ? m : [new AggregateMetric("count", AggregateFunction.Count)];
@@ -360,7 +360,7 @@ public sealed partial class DocumentEngine
             types.Add(MetricOutputType(schema, metrics[i]));
         }
 
-        var whereOutcome = QueryCompiler.CompileWhere(schema, request.Where, schemas, "t0");
+        var whereOutcome = QueryCompiler.CompileWhere(schema, request.Where, schemas, "t0", probe: probe);
         if (whereOutcome is QueryCompileError whereErr) { return new EngineValidationFailure(whereErr.Message); }
         compiledWhere = whereOutcome switch { CompiledWhere w => w, QueryCompileError => default };
         if (exprParams.Count > 0) { compiledWhere = new CompiledWhere(compiledWhere.Sql, [.. compiledWhere.Parameters, .. exprParams]); }
@@ -451,7 +451,7 @@ public sealed partial class DocumentEngine
         Dictionary<string, CollectionDefinition> schemas, IBufferWriter<byte> destination, CancellationToken cancellationToken)
     {
         cancellationToken.ThrowIfCancellationRequested();
-        if (PrepareAggregateSql(schema, request, schemas, out var compiledWhere, out var columns, out var sql, out _) is { } validationError) { return validationError; }
+        if (PrepareAggregateSql(schema, request, schemas, out var compiledWhere, out var columns, out var sql, out _, new RelatedProbe(db, state, schema, readsAll: true)) is { } validationError) { return validationError; }
         var keyPrefixes = new byte[columns.Count][];
         var isBool = new bool[columns.Count];
         for (var i = 0; i < columns.Count; i++)

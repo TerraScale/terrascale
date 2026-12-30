@@ -17,7 +17,7 @@ internal static partial class QueryCompiler
         Untyped,
     }
 
-    private readonly record struct RelatedSide(string Table, string Alias, string Key, string Local, string Probe);
+    private readonly record struct RelatedSide(string Table, string Alias, string Key, string Local, string Probe, string? Source);
 
     private static CompileFragmentOutcome CompileRelationExists(
         CollectionDefinition schema,
@@ -45,7 +45,7 @@ internal static partial class QueryCompiler
             {
                 FieldPathError targetErr => new QueryCompileError($"Relation '{rel.Name}' targetField: {targetErr.Message}"),
                 FieldExpression targetExpr => CompileRelated(
-                    targetSchema, rel.TargetField, SideOf(schema, rel, targetSchema, subAlias, localExpr.Sql, targetExpr.Sql), relationFilter, allCollections, parameters, counter, depth),
+                    targetSchema, rel.TargetField, SideOf(schema, rel, targetSchema, subAlias, alias, localExpr.Sql, targetExpr.Sql), relationFilter, allCollections, parameters, counter, depth),
             },
         };
     }
@@ -67,18 +67,29 @@ internal static partial class QueryCompiler
         }
 
         var few = oneRow || counter is { RowsKnown: true, RelationDepth: 0 } ? FewRelatedOfKnownRows : FewRelated;
-        var ownIndex = !IsUnique(target, targetField) && FilterMayTakeOwnIndex(target, filter, targetField);
+        var unique = IsUnique(target, targetField);
+        var ownIndex = !unique && FilterMayTakeOwnIndex(target, filter, targetField);
+        var probe = counter.Probe;
+        counter.HasRelation = true;
+        counter.Probe = NamesKey(target, filter) ? null : probe;
         counter.RelationDepth++;
         var compiled = CompileNode(target, filter, allCollections, side.Alias, parameters, counter, depth + 1);
         counter.RelationDepth--;
+        counter.Probe = probe;
         return compiled switch
         {
+            CompiledSql sql when StartsAtRelated(side, sql.Sql, parameters, counter) => new CompiledSql($"({side.Local} IS NOT NULL AND {side.Local} IN ({RelatedKeys(side, side.Table, sql.Sql)}))"),
             CompiledSql sql when side.Probe.Length == 0 && !oneRow => new CompiledSql(RelatedByList(side, sql.Sql, ownIndex)),
-            CompiledSql sql when side.Probe.Length == 0 || !ownIndex => new CompiledSql(RelatedByKey(side, $" AND ({sql.Sql})")),
+            CompiledSql sql when side.Probe.Length == 0 || !ownIndex => new CompiledSql(RelatedByKey(side, $" AND {(unique ? "+" : string.Empty)}({sql.Sql})")),
             CompiledSql sql => new CompiledSql(RelatedByFilterOrKey(side, sql.Sql, few)),
             QueryCompileError err => err,
         };
     }
+
+    private static bool StartsAtRelated(RelatedSide side, string filter, List<(string Name, object? Value)> parameters, Counter counter) =>
+        counter.Probe is { } probe
+        && side.Source is { } source
+        && probe.Finishes($"SELECT COUNT(*) FROM {side.Table} {side.Alias} LEFT JOIN {source} ON {side.Local} = {side.Key} WHERE ({filter});", parameters);
 
     private static string RelatedByKey(RelatedSide side, string filter) =>
         $"EXISTS (SELECT 1 FROM {side.Table} {side.Alias} WHERE {(side.Probe.Length > 0 ? side.Probe : $"{side.Key} = {side.Local}")}{filter})";
@@ -109,7 +120,7 @@ internal static partial class QueryCompiler
         $"{side.Local} IN ({keys} LIMIT {count}) OR ((SELECT COUNT(*) FROM ({keys} LIMIT {count})) = {count}";
 
     private static RelatedSide SideOf(
-        CollectionDefinition source, ResolvedRelation rel, CollectionDefinition target, string alias, string local, string key)
+        CollectionDefinition source, ResolvedRelation rel, CollectionDefinition target, string alias, string sourceAlias, string local, string key)
     {
         var table = Identifiers.Quote(Identifiers.CollectionTable(target.Name));
         var probe = !HasKeyIndex(target, rel.TargetField)
@@ -121,7 +132,8 @@ internal static partial class QueryCompiler
                     $"{key} IN ({local}, CASE WHEN CAST({local} AS NUMERIC) = {local} THEN CAST({local} AS NUMERIC) END) AND {key} = {local}",
                 _ => $"{key} = {local}",
             };
-        return new RelatedSide(table, alias, key, local, probe);
+        var from = HasKeyIndex(source, rel.LocalField) ? $"{Identifiers.Quote(Identifiers.CollectionTable(source.Name))} {sourceAlias}" : null;
+        return new RelatedSide(table, alias, key, local, probe, from);
     }
 
     private static KeyKind KindOf(CollectionDefinition schema, string field) => DeclaredType(schema, field) switch
@@ -159,6 +171,16 @@ internal static partial class QueryCompiler
         && schema.Indexes.Any(index => index.Fields is [var first, var second, ..]
             && ((string.Equals(first, key, StringComparison.Ordinal) && exact.Contains(second))
                 || (string.Equals(second, key, StringComparison.Ordinal) && exact.Contains(first))));
+
+    public static bool WalksIndex(CollectionDefinition schema, string? field) => field is null or "createdAt" || HasKeyIndex(schema, field);
+
+    private static bool NamesKey(CollectionDefinition schema, FilterNode node) => node.Op switch
+    {
+        FilterOperator.And => node.Children?.Any(child => child is not null && NamesKey(schema, child)) ?? false,
+        FilterOperator.Eq or FilterOperator.In or FilterOperator.Between or FilterOperator.Gt or FilterOperator.Gte or FilterOperator.Lt or FilterOperator.Lte =>
+            node.Field is { } field && WalksIndex(schema, field),
+        _ => false,
+    };
 
     private static bool NamesOtherIndex(CollectionDefinition schema, FilterNode node, string key) => node.Op switch
     {

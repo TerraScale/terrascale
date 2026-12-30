@@ -259,6 +259,8 @@ public sealed record ApplyRemoteBatchResult(
     public string? StallReason { get; init; }
 
     public long CommittedPeerCursor { get; init; }
+
+    public bool OnlyDeleted { get; init; }
 }
 
 public sealed record ApplyRemoteBatchPartial(ApplyRemoteBatchResult Applied, StorageFailure Failure);
@@ -323,6 +325,7 @@ public sealed record DeferredOpInfo(
     string FirstDeferredAt,
     string LastAttemptAt,
     string NextAttemptAt,
-    string WaitsOn);
+    string WaitsOn,
+    string Payload);
 
 public readonly union ListDeferredOpsOutcome(IReadOnlyList<DeferredOpInfo>, StorageFailure);

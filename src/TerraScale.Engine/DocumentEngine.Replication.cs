@@ -82,7 +82,7 @@ public sealed partial class DocumentEngine
             }
         }
 
-        if (tombstoneHlc > 0 && allTombstoned && !DatabaseExists(databaseKey))
+        if (tombstoneHlc > 0 && allTombstoned)
         {
             return TombstonedResult(entries, tombstoneHlc);
         }
@@ -126,7 +126,7 @@ public sealed partial class DocumentEngine
                 return StalledResult(entries, $"A delete of '{databaseKey}' was recorded while this batch waited for the database; the batch is retried from the same cursor.");
             }
 
-            if (tombstoneHlc > 0 && !DatabaseExists(databaseKey) && AllTombstoned(entries, tombstoneHlc))
+            if (tombstoneHlc > 0 && AllTombstoned(entries, tombstoneHlc))
             {
                 return TombstonedResult(entries, tombstoneHlc);
             }
@@ -242,7 +242,7 @@ public sealed partial class DocumentEngine
             }
         }
 
-        return tally.ToResult();
+        return tally.ToResult() with { OnlyDeleted = true };
     }
 
     private static ApplyRemoteBatchResult StalledResult(IReadOnlyList<OpLogEntry> entries, string reason)
@@ -764,7 +764,8 @@ public sealed partial class DocumentEngine
     private async ValueTask<SqliteOpenOutcome> MigrateOpLogAsync(SqliteConnection conn, PendingAdmission admission, CancellationToken cancellationToken)
     {
         var migrated = await RunMigrationsAsync(conn, cancellationToken).ConfigureAwait(false)
-            ?? await RepairSetNullIndexesAsync(conn, cancellationToken).ConfigureAwait(false);
+            ?? await RepairSetNullIndexesAsync(conn, cancellationToken).ConfigureAwait(false)
+            ?? await OwnQueueLinesAsync(conn, cancellationToken).ConfigureAwait(false);
         return migrated is { } failure
             ? await DisposeAndFailAsync(conn, new SqliteStorageFailure(failure.Detail)).ConfigureAwait(false)
             : await SeedClockAsync(conn, admission, cancellationToken).ConfigureAwait(false);

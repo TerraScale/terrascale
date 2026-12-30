@@ -246,6 +246,111 @@ export async function authPhase(ctx: Context, step: Step): Promise<void> {
     ok(!verified.includes('id="verify-email"') && !verified.includes('id="keys-api-unverified"'), "nothing asks a verified customer to verify");
   });
 
+  await step("keys that end when the address is verified: a line before, a notice after, the reason on the pages", async () => {
+    const seen = new Set<string>();
+    const origin = http.baseUrl;
+    const password = "ended-keys-password-1234";
+    const signUp = async (label: string): Promise<{ readonly email: string; readonly token: string }> => {
+      const email = `${label}-${randomUUID().slice(0, 8)}@example.com`;
+      return { email, token: str(expectJson(await http.post("/auth/register", { email, password, name: "Ended Keys" }), 201, `register ${label}`)["token"], "session") };
+    };
+    const open = async (path: string, session: string, cookies = ""): Promise<HttpResponse> => {
+      const page = await http.get(path, { headers: { cookie: `ts_session=${session}${cookies}`, origin } });
+      expectStatus(page, 200, `GET ${path}`);
+      return page;
+    };
+    const act = async (action: string, fields: Readonly<Record<string, string>>, session: string): Promise<HttpResponse> => {
+      const answer = await http.form(`/app/_/${action}`, fields, { headers: { cookie: `ts_session=${session}`, origin, "datastar-request": "true" } });
+      expectStatus(answer, 200, action);
+      return answer;
+    };
+    const createProject = async (session: string): Promise<string> =>
+      str(expectJson(await http.post("/projects", { name: "ended_keys" }, { token: session }), 201, "project")["id"], "project id");
+    const requestAll = async (email: string): Promise<{ readonly code: string; readonly codeMail: string; readonly link: string; readonly reset: string }> => {
+      expectStatus(await http.post("/auth/login/code", { email }), 202, "request code");
+      expectStatus(await http.post("/auth/login/magic", { email }), 202, "request link");
+      expectStatus(await http.post("/auth/forgot-password", { email }), 202, "request reset");
+      const codeMail = await waitForMail(ctx.mailDir, email, "sign-in code", seen);
+      const link = await waitForMail(ctx.mailDir, email, "Sign in to TerraScale", seen);
+      const reset = await waitForMail(ctx.mailDir, email, "Reset your TerraScale password", seen);
+      const path = (text: string, route: string): string => str(new RegExp(`${route}\\?token=\\S+`).exec(text)?.[0], `${route} link`);
+      return { code: /Sign-in code:\s*([0-9]{6})/.exec(codeMail.text)?.[1] ?? "", codeMail: codeMail.text, link: path(link.text, "/login/magic"), reset: path(reset.text, "/reset-password") };
+    };
+    const line = "API keys you already made stop working";
+    const notice = 'id="keys-ended-notice"';
+
+    const plain = await signUp("no-keys");
+    const plainMails = await requestAll(plain.email);
+    ok(!plainMails.codeMail.includes(line), "an account without keys gets the usual code mail");
+    for (const path of [plainMails.link, plainMails.reset]) {
+      ok(!(await http.get(path)).text.includes(line), `${path.split("?")[0]} says nothing without keys`);
+    }
+
+    const owner = await signUp("ended");
+    const project = await createProject(owner.token);
+    const first = str(expectJson(await http.post(`/projects/${project}/keys`, { name: "build-server" }, { token: owner.token }), 201, "first key")["secret"], "first secret");
+    const made = await act(`keys/api-keys/create?projectId=${project}`, { name: "nightly-job", scopes: "read", tenantMode: "none" }, owner.token);
+    ok(made.text.includes("nightly-job") && !/ts_ended_keys=/.test(made.headers.get("set-cookie") ?? ""), "a key made before the address is verified does not close the later notice");
+    const mails = await requestAll(owner.email);
+    ok(mails.codeMail.includes(line) && mails.codeMail.indexOf(line) < mails.codeMail.indexOf("Sign-in code:"), "the code mail says it in one line above the code");
+    for (const path of [mails.link, mails.reset]) {
+      ok((await http.get(path)).text.includes(line), `${path.split("?")[0]} says it before the button`);
+    }
+    for (const route of ["/login/code", "/login/magic", "/forgot-password"]) {
+      ok(!(await http.get(`${route}?email=${encodeURIComponent(owner.email)}`)).text.includes(line), `${route} tells a stranger nothing about the account`);
+    }
+
+    const session = str(expectJson(await http.post("/auth/login/code/verify", { email: owner.email, code: mails.code }), 200, "sign in with the code")["token"], "code session");
+    const refused = expectJson(await http.get("/auth/key", { token: first }), 401, "ended key");
+    equal(refused["code"], "key_revoked", "ended key code");
+    const message = str(refused["message"], "ended key message");
+    ok(message.includes("audit log") && !/verif|e-?mail/i.test(message), "the answer leads the owner to the reason and tells a stranger nothing");
+    const keysPath = `/app/keys?projectId=${project}`;
+    const page = (await open(keysPath, session)).text;
+    ok(page.includes(notice) && page.includes("2 API keys stopped working") && page.includes("build-server") && page.includes("nightly-job"), "the notice counts and names the keys");
+    const tab = (await open(`/app/_/tabs/keys?projectId=${project}`, session)).text;
+    equal((tab.match(/data-ended-key=/g) ?? []).length, 2, "the keys page lists the ended keys");
+    ok(tab.includes("Made before the email address was verified") && tab.includes("action=api_key.revoked"), "the keys page says why and leads to the audit log");
+    const log = (await open(`/app/_/tabs/audit?projectId=${project}&action=api_key.revoked`, session)).text;
+    ok(/ts-audit-reason">Made before the email address was verified/.test(log), "the audit log says why in words");
+
+    ok((await open("/app", session)).text.includes(notice), "the notice stays on the next page");
+    const closed = await act(`keys/ended/close?projectId=${project}`, {}, session);
+    const cookie = /ts_ended_keys=[^;]+/.exec(closed.headers.get("set-cookie") ?? "")?.[0] ?? "";
+    ok(cookie.length > 0 && !(await open(keysPath, session, `; ${cookie}`)).text.includes(notice), "closing it keeps it closed");
+    ok((await open(keysPath, session)).text.includes(notice), "another browser still shows it");
+    await act(`keys/api-keys/create?projectId=${project}`, { name: "build-server-2", scopes: "read", tenantMode: "none" }, session);
+    ok(!(await open(keysPath, session)).text.includes(notice), "a new key ends the notice in every browser");
+  });
+
+  await step("asking for a sign-in link, a code or a reset takes the same time for an unknown address and for an unverified account with a key", async () => {
+    const accounts = 24;
+    const known = Array.from({ length: accounts }, () => `timed-${randomUUID()}@example.com`);
+    const unknown = Array.from({ length: accounts }, () => `nobody-${randomUUID()}@example.com`);
+    for (let i = 0; i < accounts; i += 4) {
+      await Promise.all(known.slice(i, i + 4).map(async (email, j) => {
+        const token = str(expectJson(await http.post("/auth/register", { email, password: "timed-password-1234", name: "Timed" }, { headers: { "x-forwarded-for": `198.51.100.${i + j + 1}` } }), 201, "register timed")["token"], "token");
+        const project = str(expectJson(await http.post("/projects", { name: "timed" }, { token }), 201, "timed project")["id"], "project id");
+        expectStatus(await http.post(`/projects/${project}/keys`, { name: "timed" }, { token }), 201, "timed key");
+      }));
+    }
+    const median = (times: readonly number[]): number => [...times].sort((a, b) => a - b)[Math.floor(times.length / 2)] ?? 0;
+    const taken = { known: [] as number[], unknown: [] as number[] };
+    for (const route of ["/auth/login/magic", "/auth/login/code", "/auth/forgot-password"]) {
+      for (let i = 0; i < accounts; i++) {
+        const pair = [["known", known[i] ?? ""], ["unknown", unknown[i] ?? ""]] as const;
+        for (const [kind, email] of i % 2 === 0 ? pair : pair.toReversed()) {
+          const started = performance.now();
+          const answer = await http.post(route, { email }, { headers: { "x-forwarded-for": `198.51.100.${i + 101}` } });
+          taken[kind].push(performance.now() - started);
+          expectStatus(answer, 202, `${route} ${kind}`);
+        }
+      }
+    }
+    const [knownTime, unknownTime] = [median(taken.known), median(taken.unknown)];
+    ok(knownTime < unknownTime * 1.8, `an unverified account answers in ${knownTime.toFixed(2)} ms, an unknown address in ${unknownTime.toFixed(2)} ms`);
+  });
+
   await step("email sign-in code, magic link, verified email change, MFA recovery rotation and passkeys", async () => {
     const seen = new Set<string>();
     const email = `pwless-${randomUUID().slice(0, 8)}@example.com`;

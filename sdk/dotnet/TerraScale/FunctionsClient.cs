@@ -101,6 +101,39 @@ public sealed partial class FunctionsClient
             HttpMethod.Post, $"{HandlerPath(projectId, function, handler)}/test", request, Json.TestFunctionRequest, Json.FunctionTestResult, static body => body, cancellationToken);
     }
 
+    public Task<FunctionCallOutcome> CallAsync<TArgs>(
+        string projectId,
+        string function,
+        string handler,
+        TArgs args,
+        System.Text.Json.Serialization.Metadata.JsonTypeInfo<TArgs> argsTypeInfo,
+        string environment = Production,
+        string? idempotencyKey = null,
+        CancellationToken cancellationToken = default) =>
+        CallAsync(projectId, function, handler, JsonSerializer.SerializeToElement(args, argsTypeInfo), environment, idempotencyKey, cancellationToken);
+
+    public Task<FunctionCallOutcome> CallAsync(
+        string projectId,
+        string function,
+        string handler,
+        JsonElement args,
+        string environment = Production,
+        string? idempotencyKey = null,
+        CancellationToken cancellationToken = default)
+    {
+        var path = SdkPath.WithQuery($"{HandlerPath(projectId, function, handler)}/call", ("environment", string.IsNullOrWhiteSpace(environment) ? Production : environment));
+        var body = new StringContent(args.ValueKind == JsonValueKind.Undefined ? "null" : args.GetRawText(), System.Text.Encoding.UTF8, "application/json");
+        var headers = idempotencyKey is { Length: > 0 } ? new[] { new KeyValuePair<string, string>("Idempotency-Key", idempotencyKey) } : Array.Empty<KeyValuePair<string, string>>();
+        return _transport.SendJsonAsync<JsonElement, FunctionCallOutcome>(
+            HttpMethod.Post,
+            path,
+            body,
+            headers,
+            Json.JsonElement,
+            static value => new FunctionCallResult(value.Clone()),
+            cancellationToken);
+    }
+
     private static string FunctionsPath(string projectId) => $"{ProjectsClient.ProjectPath(projectId)}/functions";
 
     private static string FunctionPath(string projectId, string function) => $"{FunctionsPath(projectId)}/{SdkPath.Segment(function)}";

@@ -17,7 +17,7 @@ public sealed partial class SchemaRolloutService
     public ValueTask<EnsureSchemaTemplateOutcome> EnsureBeforeWriteAsync(DatabaseInfo database, CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(database);
-        if (PlatformIdentity.IsProtectedDatabase(database.ProjectId, database.Name))
+        if (PlatformIdentity.IsHiddenDatabase(database.ProjectId, database.Name))
         {
             return ValueTask.FromResult<EnsureSchemaTemplateOutcome>(new SchemaTemplateNotBound(database.Name));
         }

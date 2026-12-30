@@ -66,6 +66,7 @@ public static partial class ServicesExtension
             builder.WebHost.ConfigureKestrel(options =>
             {
                 options.AddServerHeader = false;
+                options.CloseConnectionsAfterDrain();
                 options.Limits.MaxRequestBodySize = RequestBodyLimits.GlobalBytes;
                 options.Limits.Http2.MaxStreamsPerConnection = 1024;
                 options.Limits.Http2.InitialConnectionWindowSize = 4 * 1024 * 1024;
@@ -107,7 +108,8 @@ public static partial class ServicesExtension
 
             builder.Services.Configure<FormOptions>(options => options.MultipartBodyLengthLimit =
                 Math.Max(Hosting.AppPlatformLimits.MaxAssetBundleBytes, RequestBodyLimits.UploadBytes(security.MaxObjectBytes)));
-            builder.Services.Configure<HostOptions>(options => options.ShutdownTimeout = TimeSpan.FromSeconds(25));
+            builder.Services.AddSingleton<ShutdownConnections>();
+            builder.Services.Configure<HostOptions>(options => options.ShutdownTimeout = TimeSpan.FromSeconds(18));
             return builder;
         }
 
@@ -195,12 +197,7 @@ public static partial class ServicesExtension
                 WalCheckpointWorker.ReadInterval(),
                 sp.GetRequiredService<TimeProvider>(),
                 sp.GetRequiredService<ILogger<WalCheckpointWorker>>()));
-            services.AddHostedService(sp => new DefaultIndexWorker(
-                sp.GetRequiredService<DocumentEngine>(),
-                DefaultIndexWorker.ReadStartDelay(),
-                defaultIndexMaxRows,
-                sp.GetRequiredService<TimeProvider>(),
-                sp.GetRequiredService<ILogger<DefaultIndexWorker>>()));
+            services.AddTerraScaleReplication(config);
             services.AddSingleton<CryptoService>();
             services.AddSingleton<AuthCache>();
             services.AddServerInitializer<AuthLedger>();
@@ -264,6 +261,7 @@ public static partial class ServicesExtension
                 sp.GetRequiredService<AuthLedger>(),
                 sp.GetRequiredService<StartupWarmup>(),
                 sp.GetRequiredService<PlatformBootstrap>(),
+                sp.GetRequiredService<PlanSeedWorker>(),
                 sp.GetService<ObjectStoreHealthProbe>(),
                 sp.GetService<ReplicationCoordinator>()));
             services.AddFunctionCapacity();
@@ -356,6 +354,8 @@ public static partial class ServicesExtension
             services.AddSingleton<CheckoutGate>();
             services.AddSingleton<DeletedAccountBilling>();
             services.AddSingleton<BillingEmailService>();
+            services.AddSingleton<PlanSeedWorker>();
+            services.AddHostedService(static sp => sp.GetRequiredService<PlanSeedWorker>());
             services.AddHostedService<BillingEventIndexWorker>();
             services.AddHostedService<StripeReconcileWorker>();
             services.AddHostedService<StripeUsageWorker>();
@@ -372,6 +372,7 @@ public static partial class ServicesExtension
             services.AddMeteredObjectStore();
             services.AddSingleton<SnapshotStreamCodec>();
             services.AddSingleton<ObjectStoreHealthProbe>();
+            services.TryAddSingleton<SignedFileUrls>();
             return services;
         }
 
@@ -463,6 +464,12 @@ public static partial class ServicesExtension
             services.AddHostedService<ReplicationBackgroundService>();
             services.AddHostedService<ReplicationBacklogWorker>();
             services.AddHostedService<OpLogCompactionWorker>();
+            services.AddHostedService(sp => new DefaultIndexWorker(
+                sp.GetRequiredService<DocumentEngine>(),
+                DefaultIndexWorker.ReadStartDelay(),
+                DefaultIndexWorker.ReadMaxRows(),
+                sp.GetRequiredService<TimeProvider>(),
+                sp.GetRequiredService<ILogger<DefaultIndexWorker>>()));
             return services;
         }
 
@@ -526,6 +533,8 @@ public static partial class ServicesExtension
             services.AddSingleton<MailOutbox>();
             services.AddHostedService(static sp => sp.GetRequiredService<MailOutbox>());
             services.AddSingleton<AuthMailContent>();
+            services.AddSingleton<AuthEmailRequests>();
+            services.AddHostedService(static sp => sp.GetRequiredService<AuthEmailRequests>());
             return services;
         }
 
@@ -582,7 +591,6 @@ public static partial class ServicesExtension
             app.UseWebSockets();
             app.UseTerraScaleRequestIdentity(() => FastRequestId.NewString(timeProvider.GetUtcNow().ToUnixTimeMilliseconds()), null);
             app.UseMiddleware<CrashBarrier>();
-            app.UseMiddleware<ShutdownDrainMiddleware>();
             app.UseWebSockets();
             app.UseHostedApps();
             app.UseMiddleware<HttpHardeningMiddleware>().UseMiddleware<FileLinkCorsMiddleware>();
@@ -598,6 +606,7 @@ public static partial class ServicesExtension
             app.UseMiddleware<CookieCsrfMiddleware>();
             app.UseTerraScaleMcp();
             app.UseMiddleware<DatabaseRegionProxyMiddleware>().UseMiddleware<LargeWriteAdmissionMiddleware>();
+            app.UseMiddleware<Features.UserPools.UserPoolMiddleware>();
             var registry = app.Services.GetService<ContainerRegistry>() is not null
                 || (app.Services.GetRequiredService<ContainerAuthorityConfig>().Node is { } authority
                     && app.Services.GetRequiredService<ReplicationConfig>().NodeId != authority);

@@ -31,6 +31,7 @@ COPY scripts/prepare-image.sh /prepare-image.sh
 COPY src/ src/
 COPY sdk/dotnet/ sdk/dotnet/
 COPY sdk/functions/ts/src/ sdk/functions/ts/src/
+RUN test -s /usr/share/zoneinfo/America/Sao_Paulo || (apt-get update && apt-get install -y --no-install-recommends tzdata && rm -rf /var/lib/apt/lists/*)
 RUN rid="$(cat /tmp/rid)" \
     && dotnet publish src/TerraScale.Server/TerraScale.Server.csproj -c Release -r "$rid" --self-contained true --no-restore -p:PublishReadyToRunComposite=true -p:PublishSingleFile=false -p:RunAnalyzers=false -p:EnforceCodeStyleInBuild=false -o /out \
     && dotnet publish src/TerraScale.Functions.Runner/TerraScale.Functions.Runner.csproj -c Release -r "$rid" --self-contained false --no-restore -p:PublishSingleFile=false -p:RunAnalyzers=false -p:EnforceCodeStyleInBuild=false -o /out/fn \
@@ -47,7 +48,8 @@ FROM mcr.microsoft.com/dotnet/aspnet:11.0-resolute-chiseled@sha256:d65614f569196
 WORKDIR /app
 COPY --from=published /deps/ /app/
 COPY --from=published /out/ /app/
-ENV ASPNETCORE_HTTP_PORTS= \
+ENV TZDIR=/app/zoneinfo \
+    ASPNETCORE_HTTP_PORTS= \
     DOTNET_gcServer=0 \
     DOTNET_TieredPGO=0
 EXPOSE 8080
@@ -63,6 +65,7 @@ ARG TS_SENTRY_RELEASE
 ARG TS_BUILD_TIME=0
 ENV TS_SENTRY_RELEASE=${TS_SENTRY_RELEASE} \
     TS_BUILD_TIME=${TS_BUILD_TIME} \
+    TZDIR=/app/zoneinfo \
     ASPNETCORE_HTTP_PORTS= \
     TS_PORT=8080 \
     TS_DATA_DIR=/data

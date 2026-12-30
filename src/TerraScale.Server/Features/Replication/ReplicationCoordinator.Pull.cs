@@ -23,7 +23,7 @@ public sealed partial class ReplicationCoordinator
             return;
         }
 
-        var batchCandidates = new List<(DatabaseReplicationSummary Remote, long Since)>(candidates.Count);
+        var batchCandidates = new List<(DatabaseReplicationSummary Remote, long Since, long DeletesSeen)>(candidates.Count);
         for (var i = 0; i < candidates.Count; i++)
         {
             var remote = candidates[i];
@@ -61,6 +61,7 @@ public sealed partial class ReplicationCoordinator
                 continue;
             }
 
+            var deletesSeen = _engine.DatabaseDeletesSeen(databaseKey);
             var cursorOutcome = await _engine.GetPeerCursorAsync(databaseKey, peer.Node, cancellationToken);
             var since = cursorOutcome switch
             {
@@ -86,7 +87,7 @@ public sealed partial class ReplicationCoordinator
                 continue;
             }
 
-            batchCandidates.Add((remote, since));
+            batchCandidates.Add((remote, since, deletesSeen));
         }
 
         if (batchCandidates.Count == 0)
@@ -107,7 +108,7 @@ public sealed partial class ReplicationCoordinator
             var items = new List<ReplicationPullBatchItem>(count);
             for (var i = 0; i < count; i++)
             {
-                var (remote, since) = batchCandidates[offset + i];
+                var (remote, since, _) = batchCandidates[offset + i];
                 items.Add(new ReplicationPullBatchItem(remote.DatabaseKey, since, _config.PullBatchSize));
             }
 
@@ -147,7 +148,7 @@ public sealed partial class ReplicationCoordinator
 
     private async ValueTask ApplyBatchedPullResponseAsync(
         PeerDescriptor peer,
-        List<(DatabaseReplicationSummary Remote, long Since)> batchCandidates,
+        List<(DatabaseReplicationSummary Remote, long Since, long DeletesSeen)> batchCandidates,
         int offset,
         int count,
         ReplicationPullBatchResponse response,
@@ -162,7 +163,7 @@ public sealed partial class ReplicationCoordinator
         var started = _timeProvider.GetTimestamp();
         for (var i = 0; i < count; i++)
         {
-            var (remote, since) = batchCandidates[offset + i];
+            var (remote, since, deletesSeen) = batchCandidates[offset + i];
             var databaseKey = remote.DatabaseKey;
             if (!resultsByDb.TryGetValue(databaseKey, out var itemResult))
             {
@@ -194,7 +195,7 @@ public sealed partial class ReplicationCoordinator
                 }
 
                 highWaterHint = remote.LastSeq > 0 ? remote.LastSeq : page.HighWaterSeq;
-                step = await ApplyPulledAsync(peer, databaseKey, since, page, cancellationToken);
+                step = await ApplyPulledAsync(peer, databaseKey, since, deletesSeen, page, cancellationToken);
                 var currentCursorOutcome = await _engine.GetPeerCursorAsync(databaseKey, peer.Node, cancellationToken);
                 var currentCursor = currentCursorOutcome switch
                 {
@@ -262,6 +263,7 @@ public sealed partial class ReplicationCoordinator
         long highWaterHint,
         CancellationToken cancellationToken)
     {
+        var deletesSeen = _engine.DatabaseDeletesSeen(databaseKey);
         var cursorOutcome = await _engine.GetPeerCursorAsync(databaseKey, peer.Node, cancellationToken);
         var since = cursorOutcome switch
         {
@@ -300,7 +302,7 @@ public sealed partial class ReplicationCoordinator
 
             var step = pulled switch
             {
-                ReplicationPullResponse response => await ApplyPulledAsync(peer, databaseKey, since, response, cancellationToken),
+                ReplicationPullResponse response => await ApplyPulledAsync(peer, databaseKey, since, deletesSeen, response, cancellationToken),
                 PeerUnreachable unreachable => StopPulling(peer, since, unreachable),
                 PeerRejected rejected => StopPulling(peer, since, rejected),
             };
@@ -342,10 +344,16 @@ public sealed partial class ReplicationCoordinator
         PeerDescriptor peer,
         string databaseKey,
         long since,
+        long deletesSeen,
         ReplicationPullResponse response,
         CancellationToken cancellationToken)
     {
         NotePeerSystemSeq(peer.Node, response.SystemSeq);
+        if (_engine.DatabaseDeletesSeen(databaseKey) != deletesSeen)
+        {
+            return PullStep.Stopped(since);
+        }
+
         var view = await ReadRestoreEpochViewAsync(databaseKey, cancellationToken);
         var epochs = view switch
         {
@@ -385,6 +393,7 @@ public sealed partial class ReplicationCoordinator
         return applied switch
         {
             ApplyRemoteBatchResult { DeferredCount: > 0 } stalled => StopApplying(peer, databaseKey, stalled.StallReason ?? "The batch stalled.", PullStep.Stopped(since)),
+            ApplyRemoteBatchResult { OnlyDeleted: true } when !response.HasMore && _engine.DatabaseExists(databaseKey) => PullStep.Stopped(since),
             ApplyRemoteBatchResult result => ResumeApplying(peer, databaseKey, new PullStep(
                 Math.Max(since, result.LastProcessedSourceSeq),
                 Continue: response.HasMore && result.LastProcessedSourceSeq > since,

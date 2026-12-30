@@ -115,6 +115,9 @@ public static class PlatformIdentity
         IsSystemDatabase(projectId, databaseName)
         || (PlatformStorage.IsSplit && (IsAuthDatabase(projectId, databaseName) || IsDashboardDatabase(projectId, databaseName)));
 
+    public static bool IsHiddenDatabase(string projectId, string databaseName) =>
+        IsProtectedDatabase(projectId, databaseName) || Features.UserPools.PoolNames.IsPoolDatabase(databaseName);
+
     public static bool IsReservedDatabaseName(string projectId, string databaseName) =>
         IsPlatformProject(projectId) && IsReservedName(databaseName);
 

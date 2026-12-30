@@ -28,6 +28,7 @@ internal sealed partial class SdkTransport
         string path,
         string? dbKey,
         HttpContent content,
+        bool idempotent,
         TimeSpan? timeoutOverride,
         Func<ReadOnlyMemory<byte>, HttpResponseMessage, TOutcome> onSuccess,
         CancellationToken cancellationToken)
@@ -38,7 +39,7 @@ internal sealed partial class SdkTransport
             var window = timeoutOverride ?? policy.Timeout;
             using var deadline = new SdkDeadline(timeProvider, SdkDuration.Json, window, cancellationToken);
             var authorized = session.Headers.Count > 0 && HasHeader(session.Headers, "Authorization");
-            var call = new SdkCall(Idempotent: false, Replayable: true, SdkDuration.Json);
+            var call = new SdkCall(idempotent, Replayable: true, SdkDuration.Json);
             var attempts = policy.MaxAttempts;
             var reauthorized = false;
             var pinFallback = false;
@@ -97,11 +98,12 @@ internal sealed partial class SdkTransport
                             continue;
                         }
                     }
-                    if (attempt < attempts && (int)response.StatusCode == 429 && RetryDelay(response, call, attempt, false) is { } wait && deadline.Allows(wait))
+                    var fallback = pinnedOrigin is not null && pinFallback;
+                    if (attempt < attempts && RetryDelay(response, call, attempt, fallback) is { } wait && deadline.Allows(wait))
                     {
                         var rejected = await ReadFailureAsync(response, call, deadline, cancellationToken).ConfigureAwait(false);
                         response.Dispose();
-                        if (ApiFailureExtensions.NeverRetryable(rejected.Code) || !deadline.Allows(wait))
+                        if (!MayRepeat(call, rejected) || !deadline.Allows(wait))
                         {
                             return TOutcome.FromFailure(rejected);
                         }
@@ -139,11 +141,15 @@ internal sealed partial class SdkTransport
                     response?.Dispose();
                     var timedOut = deadline.TimedOut;
                     EvictPin(dbKey, pinnedOrigin);
+                    if (idempotent && attempt < attempts && deadline.TryRearm() && await BackoffAsync(attempt, deadline, cancellationToken).ConfigureAwait(false))
+                    {
+                        continue;
+                    }
                     return TOutcome.FromFailure(new RequestTimedOut(
                         timedOut
                             ? $"POST {targetUri} {deadline.Describe()}."
                             : string.Create(CultureInfo.InvariantCulture, $"POST {targetUri} exceeded HttpClient.Timeout ({httpClient.Timeout.TotalSeconds:0.###}s)."),
-                        OutcomeUnknown: true));
+                        OutcomeUnknown: !idempotent));
                 }
                 catch (OperationCanceledException)
                 {
@@ -163,7 +169,11 @@ internal sealed partial class SdkTransport
                 {
                     response?.Dispose();
                     EvictPin(dbKey, pinnedOrigin);
-                    return TOutcome.FromFailure(new TransportFailure($"POST {targetUri} failed: {ex.Message}", OutcomeUnknown: true));
+                    if (idempotent && attempt < attempts && deadline.TryRearm() && await BackoffAsync(attempt, deadline, cancellationToken).ConfigureAwait(false))
+                    {
+                        continue;
+                    }
+                    return TOutcome.FromFailure(new TransportFailure($"POST {targetUri} failed: {ex.Message}", OutcomeUnknown: !idempotent));
                 }
                 finally
                 {

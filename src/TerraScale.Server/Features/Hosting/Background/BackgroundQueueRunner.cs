@@ -282,6 +282,21 @@ internal sealed partial class BackgroundQueueRunner(
         }
     }
 
+    private async ValueTask AckAsync(BackgroundAppSnapshot app, BackgroundQueueTarget target, AppQueueMessage message)
+    {
+        var started = time.GetTimestamp();
+        while (await queueSource.AckAsync(app, target, message, CancellationToken.None).ConfigureAwait(false) is HostFailure { Retryable: true } failure)
+        {
+            if (time.GetElapsedTime(started) >= options.AckPatience)
+            {
+                LogAckFailed(logger, target.QueueName, message.Id, failure.Message);
+                return;
+            }
+
+            await Task.Delay(options.AckRetryDelay, time, CancellationToken.None).ConfigureAwait(false);
+        }
+    }
+
     private async ValueTask ProcessMessageAsync(
         BackgroundAppSnapshot app,
         BackgroundQueueTarget target,
@@ -455,7 +470,7 @@ internal sealed partial class BackgroundQueueRunner(
                 return;
             }
 
-            await queueSource.AckAsync(app, target, message, stoppingToken).ConfigureAwait(false);
+            await AckAsync(app, target, message).ConfigureAwait(false);
         }
         finally
         {
@@ -507,4 +522,7 @@ internal sealed partial class BackgroundQueueRunner(
 
     [LoggerMessage(EventId = 7812, Level = LogLevel.Warning, Message = "Queue receive failed for app {AppId} queue {QueueName}: {Code}")]
     private static partial void LogQueueReceiveFailed(ILogger logger, string appId, string queueName, string code);
+
+    [LoggerMessage(EventId = 7816, Level = LogLevel.Warning, Message = "Message {MessageId} of queue {QueueName} was processed but not acknowledged, so it can run again: {Reason}")]
+    private static partial void LogAckFailed(ILogger logger, string queueName, string messageId, string reason);
 }

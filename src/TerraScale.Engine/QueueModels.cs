@@ -1,6 +1,16 @@
+using System.Buffers;
 using System.Text.Json;
 
 namespace TerraScale.Engine;
+
+public static class QueueNames
+{
+    public const int MaxLength = 96;
+    private static readonly SearchValues<char> NameChars = SearchValues.Create("0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz_:-");
+
+    public static bool IsValid(string? name) =>
+        name is { Length: > 0 and <= MaxLength } && !name.AsSpan().ContainsAnyExcept(NameChars);
+}
 
 public sealed record ListQueues(int Limit = 100, string? Cursor = null);
 public sealed record GetQueueCommand(string Queue);
@@ -20,6 +30,7 @@ public sealed record SettleQueueCommand(string Queue, string Id, string Lease, s
 {
     [System.Text.Json.Serialization.JsonIgnore] public string? Tenant { get; init; }
     [System.Text.Json.Serialization.JsonIgnore] public string? Reason { get; init; }
+    [System.Text.Json.Serialization.JsonIgnore] public bool KeepAttempt { get; init; }
 }
 public sealed record BrowseQueueMessagesCommand(string Queue, string State = "ready", int Limit = 50, string? Cursor = null);
 public sealed record GetQueueMessageCommand(string Queue, string Id);

@@ -89,6 +89,7 @@ const (
 	CodeQueryTimeout               = "query_timeout"
 	CodeTransactionTimeout         = "transaction_timeout"
 	CodeStrongOwnerUnavailable     = "strong_owner_unavailable"
+	CodeQueueMoving                = "queue_moving"
 	CodeStrongOutcomeUnknown       = "strong_outcome_unknown"
 	CodeStrongNotOffered           = "strong_consistency_unavailable"
 	CodeInsufficientScope          = "insufficient_scope"
@@ -316,7 +317,7 @@ func (e *SdkError) markOutcomeFor(idempotent, atomicWrite bool) *SdkError {
 		e.wireRetryable = false
 		return e
 	}
-	if e.Kind == KindHTTP && e.Status == http.StatusServiceUnavailable && (e.Code == CodeFunctionsBusy || e.Code == CodeFunctionsUnavailable || e.Code == CodeStrongOwnerUnavailable) {
+	if e.Kind == KindHTTP && e.Status == http.StatusServiceUnavailable && (e.Code == CodeFunctionsBusy || e.Code == CodeFunctionsUnavailable || e.Code == CodeStrongOwnerUnavailable || e.Code == CodeQueueMoving) {
 		e.OutcomeUnknown = false
 		return e
 	}

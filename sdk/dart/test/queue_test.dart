@@ -47,6 +47,54 @@ void main() {
     expect(requests.single.body, isNot(contains('group')));
   });
 
+  test('a send without a deduplication id is repeated only when nothing was stored', () async {
+    for (final (code, want) in <(String, int)>[('queue_moving', 2), ('queue_owner_unavailable', 1)]) {
+      var calls = 0;
+      final server = await _startServer((request, body) async {
+        calls++;
+        if (calls == 1) {
+          request.response.headers.set('retry-after', '0');
+          _json(request, '{"code":"$code","message":"x"}', status: 503);
+        } else {
+          _json(request, '{"id":"m1","duplicate":false}');
+        }
+      });
+      final client = TerraScaleClient(url: 'http://127.0.0.1:${server.port}', token: 't');
+      addTearDown(client.close);
+      final send = client.db('main').queue('jobs').send(<String, Object?>{'n': 1});
+      if (want == 2) {
+        expect((await send).id, 'm1');
+      } else {
+        await expectLater(send, throwsA(isA<TerraScaleError>().having((e) => e.outcomeUnknown, 'outcomeUnknown', isTrue)));
+      }
+      expect(calls, want);
+    }
+  });
+
+  test('a create is repeated only when nothing was written', () async {
+    for (final (code, want) in <(String, int)>[('strong_owner_unavailable', 2), ('strong_outcome_unknown', 1)]) {
+      var calls = 0;
+      final server = await _startServer((request, body) async {
+        calls++;
+        if (calls == 1) {
+          request.response.headers.set('retry-after', '0');
+          _json(request, '{"code":"$code","message":"x"}', status: 503);
+        } else {
+          _json(request, '{"id":"a","createdAt":"2026-01-01T00:00:00Z","updatedAt":"2026-01-01T00:00:00Z","data":{"n":1}}', status: 201);
+        }
+      });
+      final client = TerraScaleClient(url: 'http://127.0.0.1:${server.port}', token: 't');
+      addTearDown(client.close);
+      final create = client.db('main').collection('things').insert({'n': 1});
+      if (want == 2) {
+        expect((await create).id, 'a');
+      } else {
+        await expectLater(create, throwsA(isA<TerraScaleError>().having((e) => e.outcomeUnknown, 'outcomeUnknown', isTrue)));
+      }
+      expect(calls, want);
+    }
+  });
+
   test('all queue operations hit expected routes and omit nulls', () async {
     final calls = <({String method, String path, String body})>[];
     final server = await _startServer((request, body) async {

@@ -91,12 +91,13 @@ token=$(field .token)
 json POST /projects 201 "$token" '{"name":"functions"}'
 functions=/projects/$(field .id)/functions
 json POST "$functions" 201 "$token" '{"name":"hello","language":"javascript"}'
-printf '%s' '{"language":"javascript","sdkVersion":"proof","handlers":[{"name":"hello","trigger":"call"}]}' > "$work/manifest.json"
+printf '%s' '{"language":"javascript","sdkVersion":"proof","handlers":[{"name":"hello","trigger":"call"},{"name":"nightly","trigger":"schedule","cron":"0 3 * * *","timezone":"America/Sao_Paulo"}]}' > "$work/manifest.json"
 cat > "$work/index.js" <<'JS'
 export async function hello(ctx, args) {
   ctx.log.info("hello called", { name: args.name ?? null });
   return { message: `Hello, ${args.name ?? "world"}` };
 }
+export const nightly = Object.freeze({ [Symbol.for("terrascale.functions")]: "0.1.0", trigger: "schedule", options: Object.freeze({ cron: "0 3 * * *", timezone: "America/Sao_Paulo" }), handler: () => null });
 JS
 request POST "$functions/hello/versions" 201 "$token" \
   -F "manifest=<$work/manifest.json;type=application/json" \

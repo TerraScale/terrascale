@@ -1,0 +1,32 @@
+@using TerraScale.Dashboard.Pages.Keys.Models
+@if (Keys is [var newest, ..])
+{
+    var target = Keys.FirstOrDefault(key => key.ProjectId == ProjectId) ?? newest;
+    <div class="ts-callout ts-callout-warn" role="status" id="@KeysRoutes.EndedNoticeId">
+        <span class="ts-callout-icon" aria-hidden="true">@UiIcons.Svg("KeyRound", 18)</span>
+        <div class="ts-callout-body">
+            <strong class="ts-callout-title">@(Keys.Count == 1 ? "1 API key stopped working" : $"{Keys.Count} API keys stopped working")</strong>
+            <p class="ts-callout-text">Your email address was verified on <time class="tabular-nums ts-nowrap" datetime="@newest.At.ToString("O")">@DashboardFormat.Date(newest.At)</time>. Keys made before that end, in case someone else signed up with your address.</p>
+            <p class="ts-callout-text ts-break">Ended: @Names</p>
+        </div>
+        <form class="ts-callout-actions" method="post" action="@CloseUrl" data-on:submit__prevent="@ConsoleActions.Submit(CloseUrl)">
+            <a class="ts-btn ts-btn-secondary ts-btn-sm btn btn-secondary btn-sm" href="@($"{DashboardTabs.PageUrl(KeysRoutes.Key, target.ProjectId)}#{KeysRoutes.ApiKeyFormId}")" data-on:click="@DashboardNav.Page">Create a new key</a>
+            <button type="submit" class="ts-btn ts-btn-ghost ts-btn-sm btn btn-ghost btn-sm">Close</button>
+        </form>
+    </div>
+}
+
+@code {
+    private const int MaxNames = 5;
+
+    [Parameter]
+    public IReadOnlyList<EndedKey> Keys { get; set; } = [];
+
+    [Parameter]
+    public string? ProjectId { get; set; }
+
+    private string CloseUrl => DashboardTabs.ActionUrl(KeysRoutes.Key, KeysRoutes.CloseEndedAction, ProjectId);
+
+    private string Names => string.Join(", ", Keys.Take(MaxNames).Select(static key => key.Name))
+        + (Keys.Count > MaxNames ? $" and {Keys.Count - MaxNames} more" : string.Empty);
+}

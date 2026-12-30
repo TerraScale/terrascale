@@ -493,6 +493,59 @@ async function runDatabaseLifecycle(root: string, nodes: ClusterNode[], step: St
     await eventually("files of back", 20_000, () => filesOf(node(0), key).join(", ") || undefined);
   });
 
+  await step("entries of a deleted database that arrive late do not keep a server from reading the database made again under its name", async () => {
+    const url = `${base}/late`;
+    const key = `p_${project}_late`;
+    const peers = [1, 2].map((index) => ({ name: node(index).spec.name, internal: new HttpClient(str(node(index).internalUrl, "internal url")) }));
+    const own = new HttpClient(str(node(0).internalUrl, "gru-1 internal"));
+    const headersOf = (name: string): Record<string, string> => ({ "x-terrascale-peer-secret": shared.TS_PEER_SECRET, "x-terrascale-peer-node": name });
+    expectJson(await at(0).post(base, { name: "late", regions: ["gru", "fra"] }, { token }), 201, "create late");
+    expectJson(await at(0).post(`${url}/collections`, { name: "before", mode: "Schemaless" }, { token }), 201, "first collection of late");
+    for (let i = 0; i < 9; i++) {
+      expectJson(await at(0).post(`${url}/collections/before/documents`, { id: `old${i}` }, { token }), 201, `old document ${i}`);
+    }
+    const lateLogs: { name: string; entries: string }[] = [];
+    for (const { name, internal } of peers) {
+      await eventually(`the old log on ${name}`, 20_000, async () => {
+        const log = await internal.get(`/internal/replication/pull?db=${key}&since=0&limit=1000`, { headers: headersOf("gru-1") });
+        const quoted = log.status === 200 ? JSON.parse(log.text.replace(/"(hlc|epochHlc)":(\d+)/g, '"$1":"#$2#"')) as Record<string, unknown> : {};
+        const entries = Array.isArray(quoted["entries"]) ? quoted["entries"] : [];
+        if (entries.length < 10) {
+          return `${entries.length} entries`;
+        }
+        lateLogs.push({ name, entries: JSON.stringify(entries).replace(/"#(\d+)#"/g, "$1") });
+        return undefined;
+      });
+    }
+    expectStatus(await at(0).delete(url, { token }), 200, "delete late");
+    await eventually("late made again on gru-2", 20_000, async () => {
+      const { status } = await at(1).post(base, { name: "late", regions: ["gru", "fra"] }, { token });
+      return status === 201 ? undefined : `status ${status}`;
+    }, () => delay(5));
+    await eventually("the empty new database on gru-1", 20_000, async () => {
+      const { status } = await at(0).get(`${url}/collections`, { token });
+      return status === 200 && filesOf(node(0), key).length > 0 ? undefined : `status ${status}`;
+    }, () => delay(20));
+    for (const { name, entries } of lateLogs) {
+      const body = `{"sourceNode":"${name}","databaseKey":"${key}","entries":${entries},"restoreEpoch":0}`;
+      equal(expectJson(await own.send("POST", "/internal/replication/push", { headers: headersOf(name), body, contentType: "application/json" }), 200, `late entries of ${name}`)["applied"], 0, "old entries applied");
+    }
+    await node(0).stop();
+    expectJson(await at(1).post(`${url}/collections`, { name: "after", mode: "Schemaless" }, { token }), 201, "create after");
+    for (let i = 0; i < 4; i++) {
+      expectJson(await at(1).post(`${url}/collections/after/documents`, { id: `new${i}` }, { token }), 201, `new document ${i}`);
+    }
+    node(0).start();
+    await node(0).waitReady(startLimitMs);
+    await eventually("the new documents on gru-1", 20_000, async () => {
+      const { status, text } = await at(0).get(`${url}/collections/after/documents`, { token });
+      const count = status === 200 ? arr(obj(JSON.parse(text), "page")["items"], "items").length : 0;
+      return count === 4 ? undefined : `status ${status}, ${count} of 4 documents`;
+    });
+    expectStatus(await at(0).get(`${url}/collections/before`, { token }), 404, "the old collection stays gone");
+    expectStatus(await at(0).delete(url, { token }), 200, "delete late again");
+  });
+
   await step("a server killed right after the answer finishes the delete when it starts again", async () => {
     const url = `${base}/crash`;
     expectJson(await at(0).post(base, { name: "crash", regions: ["gru", "fra"] }, { token }), 201, "create crash");
@@ -526,5 +579,54 @@ async function runDatabaseLifecycle(root: string, nodes: ClusterNode[], step: St
         return Object.values(left).every((count) => count === 0) ? undefined : JSON.stringify(left);
       }, keepWriting);
     }
+  });
+
+  await step("a new server gets everything of a database that was made again under a deleted name, also when every server has forgotten the delete, and nothing of the first life comes back", async () => {
+    const url = `${base}/again`;
+    const key = `p_${project}_again`;
+    const make = async (): Promise<void> => {
+      expectJson(await at(0).post(base, { name: "again", regions: ["gru", "fra"] }, { token }), 201, "create again");
+      expectJson(await at(0).post(`${url}/collections`, { name: "c", mode: "Schemaless" }, { token }), 201, "create c in again");
+    };
+    const internal = (index: number): HttpClient => new HttpClient(str(node(index).internalUrl, "internal url"));
+    const as = (index: number): Record<string, string> => ({ "x-terrascale-peer-secret": shared.TS_PEER_SECRET, "x-terrascale-peer-node": node(index).spec.name });
+    await make();
+    expectJson(await at(0).post(`${url}/collections/c/documents`, { id: "old" }, { token }), 201, "insert old");
+    const firstLife = await internal(0).get(`/internal/replication/pull?db=${key}&since=0&limit=1000`, { headers: as(1) });
+    expectStatus(firstLife, 200, "log of the first life");
+    const entries = JSON.stringify((JSON.parse(firstLife.text.replace(/"(hlc|epochHlc)":(\d+)/g, '"$1":"#$2#"')) as Record<string, unknown>)["entries"]).replace(/"#(\d+)#"/g, "$1");
+    expectStatus(await at(0).delete(url, { token }), 200, "delete again");
+    await make();
+    for (let i = 0; i < 5; i++) {
+      expectJson(await at(0).post(`${url}/collections/c/documents`, { id: `d${i}` }, { token }), 201, `insert ${i}`);
+    }
+    let writes = 0;
+    for (const each of nodes) {
+      await eventually(`${each.spec.name} forgets the delete`, 60_000, () => {
+        const left = countInSystem(each, `SELECT COUNT(*) AS n FROM _ts_oplog WHERE kind = 'db_delete' AND payload LIKE '%${key}"%'`);
+        return left === 0 ? undefined : `${left} left`;
+      }, async () => {
+        expectStatus(await at(0).post(base, { name: `filler${writes++}`, regions: ["gru"] }, { token }), 201, "later write");
+        await delay(1_000);
+      });
+    }
+    await node(2).stop();
+    fs.rmSync(node(2).spec.dataDir, { recursive: true, force: true });
+    fs.mkdirSync(node(2).spec.dataDir, { recursive: true });
+    node(2).start();
+    await node(2).waitReady(startLimitMs);
+    await eventually("the documents on the new server", 20_000, async () => {
+      const { status, text } = await at(2).get(`${url}/collections/c/documents`, { token });
+      const count = status === 200 ? arr(obj(JSON.parse(text), "page")["items"], "items").length : 0;
+      return count === 5 ? undefined : `status ${status}, ${count} of 5 documents`;
+    });
+    for (const index of [0, 2]) {
+      const body = `{"sourceNode":"gru-2","databaseKey":"${key}","entries":${entries},"restoreEpoch":0}`;
+      expectStatus(await internal(index).send("POST", "/internal/replication/push", { headers: as(1), body, contentType: "application/json" }), 200, "entries of the first life come back");
+      expectStatus(await at(index).get(`${url}/collections/c/documents/old`, { token }), 404, `the first life stays gone on ${node(index).spec.name}`);
+      expectStatus(await at(index).get(`${url}/collections/c/documents/d0`, { token }), 200, `the second life stays on ${node(index).spec.name}`);
+    }
+    const fillers = Array.from({ length: writes }, (_, i) => `filler${i}`);
+    await Promise.all(["again", ...fillers].map(async (name) => expectStatus(await at(0).delete(`${base}/${name}`, { token }), 200, `delete ${name}`)));
   });
 }

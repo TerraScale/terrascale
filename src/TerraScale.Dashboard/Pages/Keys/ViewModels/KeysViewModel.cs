@@ -18,11 +18,13 @@ public sealed class KeysViewModel(DashboardOptions options, TimeProvider timePro
         }
 
         var limits = KeyCapabilitiesAsync(scope.Client, cancellationToken);
+        var ended = EndedKeys.OfProjectAsync(scope.Client, projectId, timeProvider.GetUtcNow(), cancellationToken);
         var (keys, keysError) = KeysOf(await PagedListing.ApiKeysAsync(scope.Client, projectId, cancellationToken));
         var capabilities = await limits;
         return new KeysTabModel(projectId, keys, keysError, [], null, ConsoleActions.LiveLabel(trigger, timeProvider.GetUtcNow()))
         {
             UnverifiedEmail = scope.User.Info.EmailVerified ? null : scope.User.Email,
+            Ended = await ended,
             TenantLimits = capabilities?.TenantLimits == true,
             AppScopes = capabilities?.AppScopes == true,
             Functions = scope.User.Products.Functions,

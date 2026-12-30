@@ -1,4 +1,5 @@
 using TerraScale.Server.Features.Functions.History;
+using TerraScale.Server.Infrastructure;
 
 namespace TerraScale.Server.Features.Functions.Api;
 
@@ -17,7 +18,7 @@ public sealed record FunctionsHttpSettings(string? Domain)
     public static int MaxFunctionName(string projectId) => FunctionService.MaxHostLabel - Separator.Length - projectId.Length;
 }
 
-public sealed class FunctionsView(FunctionService functions, FunctionDeployments deployments, FunctionHistory history, FunctionsHttpSettings http)
+public sealed class FunctionsView(FunctionService functions, FunctionDeployments deployments, FunctionHistory history, FunctionsHttpSettings http, ServerConfig server)
 {
     public async ValueTask<FunctionResult<FunctionSummary>> SummaryAsync(FunctionRecord function, ProjectTotals totals, CancellationToken cancellationToken)
     {
@@ -172,7 +173,13 @@ public sealed class FunctionsView(FunctionService functions, FunctionDeployments
     private HandlerState Handler(FunctionRecord function, EnvironmentRecord environment, DeploymentRecord deployment, HandlerRecord handler, HistoryLastRunRow? lastRun) =>
         new(
             handler.Name, handler.Trigger, lastRun?.StartedAt, lastRun?.Status, null, null, null,
-            handler.Trigger == "http" && environment.Name == FunctionNames.Production && http.Host(function.ProjectId, function.Name) is { } host ? "https://" + host + (handler.Path ?? "/") : null,
+            handler.Trigger == "http" && environment.Name == FunctionNames.Production
+                ? http.Host(function.ProjectId, function.Name) is { } host
+                    ? "https://" + host + (handler.Path ?? "/")
+                    : !string.IsNullOrWhiteSpace(server.PublicUrl)
+                        ? server.PublicUrl.TrimEnd('/') + "/fn/" + function.ProjectId + "/" + function.Name + (handler.Path ?? "/")
+                        : null
+                : null,
             handler.Trigger == "call" ? function.Name + "." + handler.Name : null,
             deployment.TriggersPaused || deployment.PausedTriggers.Contains(handler.Name, StringComparer.Ordinal),
             handler.Access);

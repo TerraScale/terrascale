@@ -36,6 +36,12 @@ public sealed class DatabaseRegionProxyMiddleware(
         }
 
         var databaseName = route.GetDatabaseName(context.Request)!;
+        if (UserPools.PoolNames.IsPoolDatabase(databaseName))
+        {
+            ReadCacheHeaders.ApplyNoStore(context.Response);
+            return RequestAuth.ErrorResult(StatusCodes.Status404NotFound, "database_not_found", $"Database '{databaseName}' not found.").ExecuteAsync(context);
+        }
+
         var cancellationToken = context.RequestAborted;
         string? projectId;
         if (route.HasProjectId)

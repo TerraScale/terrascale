@@ -159,6 +159,7 @@
                                     data-audit-badge-tone="@item.BadgeTone"
                                     data-audit-ip="@(entry.IpAddress ?? string.Empty)"
                                     data-audit-meta="@item.MetadataJson"
+                                    data-audit-reason="@item.Reason"
                                     data-show="@ItemShowExpression">
                                     <span class="ts-audit-node is-@item.NodeTone" aria-hidden="true">@UiIcons.Svg(item.NodeIcon, 14)</span>
                                     <div class="ts-audit-row">
@@ -179,6 +180,10 @@
                                                     <code class="ts-audit-target-pill mono" data-audit-target="id" title="@($"{entry.TargetId}. The log does not know the name.")">@ShortId(entry.TargetId)</code>
                                                 }
                                             </p>
+                                            @if (item.Reason.Length > 0)
+                                            {
+                                                <p class="ts-audit-reason">@item.Reason</p>
+                                            }
                                             <div class="ts-audit-meta">
                                                 <Badge Tone="@item.BadgeTone" Mono="true" Text="@entry.Action" />
                                                 <span class="ts-audit-meta-sep" aria-hidden="true">·</span>
@@ -368,7 +373,7 @@
         + "const iconBox = dlg.querySelector('[data-inspector-icon]'); if (iconBox) { iconBox.className = 'ts-dialog-icon ts-slideover-icon ts-audit-inspector-icon is-' + (d.auditTone || 'info'); } "
         + "const ipRow = dlg.querySelector('[data-inspector-ip-row]'); if (ipRow) { ipRow.hidden = !d.auditIp; set('[data-inspector-field=\"ip\"]', d.auditIp); } "
         + "let metaObj = null; try { metaObj = d.auditMeta ? JSON.parse(d.auditMeta) : null; } catch {} "
-        + "const metaRow = dlg.querySelector('[data-inspector-meta-row]'); if (metaRow) { metaRow.hidden = !metaObj; if (metaObj) set('[data-inspector-field=\"meta\"]', JSON.stringify(metaObj, null, 2)); } "
+        + "const metaRow = dlg.querySelector('[data-inspector-meta-row]'); if (metaRow) { metaRow.hidden = !metaObj; if (metaObj) set('[data-inspector-field=\"meta\"]', JSON.stringify(d.auditReason ? { ...metaObj, reason: d.auditReason } : metaObj, null, 2)); } "
         + "const payload = JSON.stringify({ id: d.auditId || '', projectId: document.querySelector('[data-tab=\"audit\"][data-project]')?.dataset.project || '', createdAt: d.auditIso || '', action: d.action || '', actor: { id: d.auditActorId || '', type: d.auditActorType || '', label: d.auditActor || '' }, target: { type: d.auditTargetType || '', id: d.auditTargetId || '', name: d.auditTargetName || null }, ipAddress: d.auditIp || null, metadata: metaObj }, null, 2); "
         + "set('[data-inspector-json]', payload); "
         + "const setCopy = (k, v) => { const b = dlg.querySelector('[data-inspector-copy=\"' + k + '\"]'); if (b) { b.dataset.copyValue = v || ''; b.disabled = !v; } }; "

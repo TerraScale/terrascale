@@ -266,6 +266,12 @@
     font-size: var(--ts-t-label);
   }
 
+  .ts-audit-reason {
+    margin: 0;
+    color: var(--ts-ink-body);
+    font-size: var(--ts-t-ui);
+  }
+
   .ts-audit-meta-sep {
     color: var(--ts-subtle);
   }

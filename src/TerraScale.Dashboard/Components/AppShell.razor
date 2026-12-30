@@ -129,7 +129,7 @@
             </div>
         </aside>
         <div class="ts-route-progress" aria-hidden="true" data-effect="@SettleExpression" data-class:is-loading="@($"${DashboardTabs.LoadingSignal}")"></div>
-        <WorkspaceMain ShellVersion="@ShellVersion" User="@User" Options="@Options" Tab="@Tab" Projects="@Projects" ActiveProjectId="@ActiveProjectId" ProjectsError="@ProjectsError" Summary="@Summary" PlatformOwner="@PlatformOwner" Early="@Early" StreamUrl="@StreamUrl" InitialContent="@InitialContent" />
+        <WorkspaceMain ShellVersion="@ShellVersion" User="@User" Options="@Options" Tab="@Tab" Projects="@Projects" ActiveProjectId="@ActiveProjectId" ProjectsError="@ProjectsError" Summary="@Summary" PlatformOwner="@PlatformOwner" Early="@Early" EndedKeys="@EndedKeys" StreamUrl="@StreamUrl" InitialContent="@InitialContent" />
     </div>
     <Toast />
     <ConfirmModal />
@@ -196,6 +196,9 @@
 
     [Parameter]
     public EarlyCredentials Early { get; set; }
+
+    [Parameter]
+    public IReadOnlyList<EndedKey> EndedKeys { get; set; } = [];
 
     private bool StartsLoading =>
         InitialContent is null

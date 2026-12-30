@@ -211,7 +211,7 @@
             <section class="ts-keys-empty" id="keys-api-table" aria-labelledby="keys-empty-title">
                 <div class="ts-keys-empty-head">
                     <span class="ts-keys-empty-icon" aria-hidden="true">@UiIcons.Svg("KeyRound", 20)</span>
-                    <h2 class="ts-keys-empty-title" id="keys-empty-title">No API keys yet</h2>
+                    <h2 class="ts-keys-empty-title" id="keys-empty-title">@(Model.Ended.Count > 0 ? "No active API keys" : "No API keys yet")</h2>
                     <p class="ts-keys-empty-sub">Choose a least-privilege starter or configure custom scopes.</p>
                 </div>
                 <div class="ts-keys-starters">
@@ -393,10 +393,32 @@
                 </div>
             </section>
         }
+
+        @if (Model.Ended.Count > 0)
+        {
+            <section class="ts-keys-ended" id="keys-ended" aria-labelledby="keys-ended-title">
+                <div class="ts-row-between">
+                    <h2 class="ts-keys-ended-title" id="keys-ended-title">Ended in the last 30 days</h2>
+                    <a class="ts-btn ts-btn-ghost ts-btn-sm btn btn-ghost btn-sm" href="@Model.EndedAuditUrl" data-on:click="@DashboardNav.Page"><span>@(Model.Ended.Count > MaxEnded ? $"All {Model.Ended.Count} in the audit log" : "Open in the audit log")</span> @UiIcons.Svg("ChevronRight", 13)</a>
+                </div>
+                <ul class="ts-keys-ended-list">
+                    @foreach (var key in Model.Ended.Take(MaxEnded))
+                    {
+                        <li data-ended-key="@key.Id">
+                            <strong class="ts-break">@key.Name</strong>
+                            <span class="ts-break">@key.Reason</span>
+                            <time class="tabular-nums muted" datetime="@key.At.ToString("O")">@DashboardFormat.Date(key.At)</time>
+                        </li>
+                    }
+                </ul>
+            </section>
+        }
     }
 </ConsolePage>
 
 @code {
+    private const int MaxEnded = 10;
+
     private const string KeysFilter = "_keysFilter";
 
     private const string SyncScopeCount =

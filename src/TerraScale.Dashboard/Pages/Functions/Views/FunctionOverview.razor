@@ -30,11 +30,18 @@ else
     </section>
     <DataTable TItem="FunctionHandlerState" Items="@state.Handlers" Id="function-handlers" Flush="true" Caption="Handlers" EmptyTitle="No handlers" EmptyMessage="The active version exports no handlers.">
         <Header>
-            <tr><th scope="col">Handler</th><th scope="col">Last run</th><th scope="col">Status</th></tr>
+            <tr><th scope="col">Handler</th><th scope="col">Trigger</th><th scope="col">Last run</th><th scope="col">Status</th></tr>
         </Header>
         <Row Context="handler">
             <tr>
                 <td data-label="Handler" class="mono">@handler.Name</td>
+                <td data-label="Trigger">
+                    <span>@FunctionsRoutes.TriggerLabel(handler.Trigger)</span>
+                    @if (handler.Url is { Length: > 0 } url)
+                    {
+                        <span class="mono muted"> @url</span>
+                    }
+                </td>
                 <td data-label="Last run">@(handler.LastRunAt is { } last ? DashboardFormat.Date(last) : Model.MissingRegions.Count > 0 ? "Unknown" : "Never")</td>
                 <td data-label="Status">
                     @if (handler.Paused)
@@ -49,12 +56,20 @@ else
             </tr>
         </Row>
     </DataTable>
-    @if (state.Handlers is [{ Name: { } first }, ..])
+    @if (state.Handlers.FirstOrDefault(static h => h.Trigger == FunctionTriggerKind.Call) is { } firstCall)
     {
         <section class="ts-flat-section" id="function-call">
             <header class="ts-flat-head"><h2 class="ts-flat-title">Call it</h2></header>
-            <p class="muted">Use an API key of this project with functions:invoke. The JSON body becomes the second argument of the handler.</p>
-            <CodeSnippet Title="curl" Language="bash" Code="@Curl(first)" />
+            <p class="muted">Use an API key of this project with functions:invoke. Handlers can access granted databases, native queues, files with signed URLs, secrets, guarded fetch, and other granted functions.</p>
+            <CodeSnippet Title="curl" Language="bash" Code="@Curl(firstCall.Name)" />
+        </section>
+    }
+    @if (state.Handlers.FirstOrDefault(static h => h.Trigger == FunctionTriggerKind.Http && h.Url is { Length: > 0 }) is { } firstHttp)
+    {
+        <section class="ts-flat-section" id="function-http">
+            <header class="ts-flat-head"><h2 class="ts-flat-title">HTTP address</h2></header>
+            <p class="muted">On the shared domain, HTTP handlers return strict JSON or plain text without cookies or redirects.</p>
+            <CodeSnippet Title="curl" Language="bash" Code="@($"curl -i \"{firstHttp.Url}\"")" />
         </section>
     }
     @if (Data.Issues.Count > 0)

@@ -22,7 +22,7 @@ public sealed class VerifyLoginCodeEndpoint(
         AllowAnonymous();
         Tags("Auth");
         Summary("Verify email sign-in code");
-        Description("Verifies a 6-digit email sign-in code, marks the account's email as verified, and returns a session token (also set as the ts_session cookie). When two-factor authentication is enabled, returns { mfaRequired: true, challengeToken } instead. Each code allows at most 5 wrong guesses before expiring. Rate limited.");
+        Description("Verifies a 6-digit email sign-in code, marks the account's email as verified, and returns a session token (also set as the ts_session cookie). When two-factor authentication is enabled, returns { mfaRequired: true, challengeToken } instead. When this is the first time the address is verified, the API keys, OAuth clients and webhooks created while it was unverified are revoked as well. Each code allows at most 5 wrong guesses before expiring. Rate limited.");
         Produces<AuthResponse>(StatusCodes.Status200OK);
         Produces<ApiError>(StatusCodes.Status400BadRequest);
         Produces<ApiError>(StatusCodes.Status429TooManyRequests);

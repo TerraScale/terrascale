@@ -25,6 +25,10 @@ fn retryability_follows_operation_idempotency() {
     assert!(!busy.is_retryable());
     assert!(busy.clone().classify(false).is_outcome_unknown());
     assert!(busy.classify(true).is_retryable());
+    let moving = SdkError::new(ErrorKind::Http, crate::error::QUEUE_MOVING, "x", Some(503)).classify(false);
+    assert!(moving.is_retryable() && !moving.is_outcome_unknown());
+    let uncertain = SdkError::new(ErrorKind::Http, "queue_owner_unavailable", "x", Some(503)).classify(false);
+    assert!(!uncertain.is_retryable() && uncertain.is_outcome_unknown());
     assert!(SdkError::connection_failed("refused").is_retryable());
     assert!(!SdkError::connection_failed("refused").is_outcome_unknown());
     assert!(SdkError::new(ErrorKind::Http, "rate_limited", "x", Some(429)).is_retryable());

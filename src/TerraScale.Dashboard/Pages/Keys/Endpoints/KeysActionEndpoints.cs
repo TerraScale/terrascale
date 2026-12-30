@@ -34,12 +34,40 @@ public sealed class CreateApiKeyActionEndpoint(DashboardTabScopes scopes, KeysVi
 {
     protected override string ActionPath => "api-keys/create";
 
-    protected override ValueTask<ConsoleCommandOutcome> CommandAsync(DashboardTabScope scope, string projectId, DashboardForm form, CancellationToken cancellationToken) =>
-        ViewModel.CreateApiKeyAsync(
+    protected override async ValueTask<ConsoleCommandOutcome> CommandAsync(DashboardTabScope scope, string projectId, DashboardForm form, CancellationToken cancellationToken)
+    {
+        var outcome = await ViewModel.CreateApiKeyAsync(
             scope.Client,
             projectId,
             new CreateApiKeyInput(form["name"], ConsoleActions.FormValues(HttpContext, "scopes"), form["expiresInDays"], scope.User.Info.EmailVerified) { Tenants = TenantsOf(form) },
             cancellationToken);
+        if (outcome is ConsoleRevealed)
+        {
+            EndedKeys.Close(HttpContext, scope.User);
+        }
+
+        return outcome;
+    }
+
+    protected override async ValueTask RenderTabAsync(DatastarWriter writer, DashboardTabScope scope, WorkspaceView view, CancellationToken cancellationToken)
+    {
+        await base.RenderTabAsync(writer, scope, view, cancellationToken);
+        await writer.ExecuteScriptAsync(KeysRoutes.RemoveEndedNoticeScript, autoRemove: true, cancellationToken);
+    }
+}
+
+public sealed class CloseEndedKeysActionEndpoint(DashboardTabScopes scopes) : WorkspaceActionEndpoint(scopes)
+{
+    protected override string TabKey => KeysRoutes.Key;
+
+    protected override string ActionPath => KeysRoutes.CloseEndedAction;
+
+    protected override ValueTask<DatastarResponse> ExecuteAsync(DashboardTabScope scope, DashboardForm form, WorkspaceView view, CancellationToken cancellationToken)
+    {
+        EndedKeys.Close(HttpContext, scope.User);
+        return ValueTask.FromResult(DatastarResults.Stream(async (writer, ct) =>
+            await writer.ExecuteScriptAsync(KeysRoutes.RemoveEndedNoticeScript, autoRemove: true, ct)));
+    }
 }
 
 public sealed class RotateApiKeyActionEndpoint(DashboardTabScopes scopes, KeysViewModel viewModel) : KeysActionEndpoint(scopes, viewModel)

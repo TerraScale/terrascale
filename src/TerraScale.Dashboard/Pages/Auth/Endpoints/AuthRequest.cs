@@ -7,7 +7,11 @@ namespace TerraScale.Dashboard.Pages.Auth.Endpoints;
 
 internal static class AuthRequest
 {
+    public const string EndsKeysField = "keys";
+
     private const string MfaDestinationCookie = "ts_mfa_next";
+
+    public static bool EndsKeys(string value) => value == "1";
 
     public static string NextFrom(HttpContext context, DashboardForm? form = null)
     {

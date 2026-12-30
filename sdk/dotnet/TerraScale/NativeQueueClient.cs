@@ -125,7 +125,7 @@ public sealed partial class NativeQueueClient
             {
                 return EnqueuePooledSendAsync(pool, options?.DeduplicationId is not null, buffer, cancellationToken);
             }
-            return Transport.SendQueueJsonAsync(_sendUri, _sendPath, _dbKey, new PooledJsonContent(buffer), null, ParseSentDelegate, cancellationToken);
+            return Transport.SendQueueJsonAsync(_sendUri, _sendPath, _dbKey, new PooledJsonContent(buffer), options?.DeduplicationId is not null, null, ParseSentDelegate, cancellationToken);
         }
         catch
         {
@@ -163,7 +163,7 @@ public sealed partial class NativeQueueClient
             {
                 return EnqueuePooledSendAsync(pool, options?.DeduplicationId is not null, buffer, cancellationToken);
             }
-            return Transport.SendQueueJsonAsync(_sendUri, _sendPath, _dbKey, new PooledJsonContent(buffer), null, ParseSentDelegate, cancellationToken);
+            return Transport.SendQueueJsonAsync(_sendUri, _sendPath, _dbKey, new PooledJsonContent(buffer), options?.DeduplicationId is not null, null, ParseSentDelegate, cancellationToken);
         }
         catch
         {
@@ -231,6 +231,7 @@ public sealed partial class NativeQueueClient
         {
             return Task.FromResult<SendQueueBatchOutcome>(MessagingNames.Invalid($"A queue batch holds 1 to {MaxBatchMessages} messages."));
         }
+        var idempotent = true;
         for (var i = 0; i < count; i++)
         {
             var message = messages[i];
@@ -243,6 +244,7 @@ public sealed partial class NativeQueueClient
             {
                 return Task.FromResult<SendQueueBatchOutcome>(invalidOptions);
             }
+            idempotent &= message.Options?.DeduplicationId is not null;
         }
         var buffer = new PooledBufferWriter(Math.Min(count * 384, 65_536));
         try
@@ -263,7 +265,7 @@ public sealed partial class NativeQueueClient
                 writer.WriteEndArray();
                 writer.WriteEndObject();
             }
-            return Transport.SendQueueJsonAsync(_batchUri, _batchPath, _dbKey, new PooledJsonContent(buffer), null, ParseBatchDelegate, cancellationToken);
+            return Transport.SendQueueJsonAsync(_batchUri, _batchPath, _dbKey, new PooledJsonContent(buffer), idempotent, null, ParseBatchDelegate, cancellationToken);
         }
         catch
         {
@@ -310,7 +312,7 @@ public sealed partial class NativeQueueClient
                 writer.WriteEndArray();
                 writer.WriteEndObject();
             }
-            return Transport.SendQueueJsonAsync(_batchUri, _batchPath, _dbKey, new PooledJsonContent(buffer), null, ParseBatchDelegate, cancellationToken);
+            return Transport.SendQueueJsonAsync(_batchUri, _batchPath, _dbKey, new PooledJsonContent(buffer), options?.DeduplicationId is not null, null, ParseBatchDelegate, cancellationToken);
         }
         catch
         {
@@ -344,7 +346,7 @@ public sealed partial class NativeQueueClient
         var visSeconds = Seconds(visibility);
         var timeoutOverride = LongPollTimeout(waitMs);
         var content = WriteReceiveContent(limit, waitMs, visSeconds);
-        return Transport.SendQueueJsonAsync(_receiveUri, _receivePath, _dbKey, content, timeoutOverride, ParseReceiveDelegate, cancellationToken);
+        return Transport.SendQueueJsonAsync(_receiveUri, _receivePath, _dbKey, content, false, timeoutOverride, ParseReceiveDelegate, cancellationToken);
     }
 
     internal readonly record struct TypedQueueItem<T>(
@@ -377,6 +379,7 @@ public sealed partial class NativeQueueClient
             _receivePath,
             _dbKey,
             content,
+            false,
             timeoutOverride,
             (utf8, response) => ParseReceiveTyped(utf8, response, typeInfo),
             cancellationToken);
@@ -427,7 +430,7 @@ public sealed partial class NativeQueueClient
                 writer.WriteString("lease"u8, lease);
                 writer.WriteEndObject();
             }
-            return Transport.SendQueueJsonAsync(_ackUri, _ackPath, _dbKey, new PooledJsonContent(buffer), null, ParseMutationDelegate, cancellationToken);
+            return Transport.SendQueueJsonAsync(_ackUri, _ackPath, _dbKey, new PooledJsonContent(buffer), false, null, ParseMutationDelegate, cancellationToken);
         }
         catch
         {
@@ -491,7 +494,7 @@ public sealed partial class NativeQueueClient
                 writer.WriteEndArray();
                 writer.WriteEndObject();
             }
-            return Transport.SendQueueJsonAsync(_ackBatchUri, _ackBatchPath, _dbKey, new PooledJsonContent(buffer), null, ParseAckBatchDelegate, cancellationToken);
+            return Transport.SendQueueJsonAsync(_ackBatchUri, _ackBatchPath, _dbKey, new PooledJsonContent(buffer), false, null, ParseAckBatchDelegate, cancellationToken);
         }
         catch
         {
@@ -557,7 +560,7 @@ public sealed partial class NativeQueueClient
                 }
                 writer.WriteEndObject();
             }
-            return Transport.SendQueueJsonAsync(_retryUri, _retryPath, _dbKey, new PooledJsonContent(buffer), null, ParseMutationDelegate, cancellationToken);
+            return Transport.SendQueueJsonAsync(_retryUri, _retryPath, _dbKey, new PooledJsonContent(buffer), false, null, ParseMutationDelegate, cancellationToken);
         }
         catch
         {
@@ -600,7 +603,7 @@ public sealed partial class NativeQueueClient
                 }
                 writer.WriteEndObject();
             }
-            return Transport.SendQueueJsonAsync(_extendUri, _extendPath, _dbKey, new PooledJsonContent(buffer), null, ParseMutationDelegate, cancellationToken);
+            return Transport.SendQueueJsonAsync(_extendUri, _extendPath, _dbKey, new PooledJsonContent(buffer), false, null, ParseMutationDelegate, cancellationToken);
         }
         catch
         {

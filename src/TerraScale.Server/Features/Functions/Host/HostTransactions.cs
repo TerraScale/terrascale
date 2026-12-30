@@ -7,6 +7,7 @@ using TerraScale.Engine;
 using TerraScale.Engine.Query;
 using TerraScale.Functions.Runtime;
 using TerraScale.Server.Features.Analytics;
+using TerraScale.Server.Features.Functions.History;
 using TerraScale.Server.Infrastructure;
 
 namespace TerraScale.Server.Features.Functions.Host;
@@ -225,6 +226,56 @@ public sealed partial class FunctionHost
         }
     }
 
+    private HostCallResult TxEnqueue(JsonElement request)
+    {
+        if (Transaction(request) is not { } tx)
+        {
+            return HostAnswers.Invalid("The transaction is not open.");
+        }
+
+        var queue = Text(request, "queue");
+        if (!QueueNames.IsValid(queue))
+        {
+            return HostAnswers.Invalid("tx.enqueue needs a queue name of 1-96 letters, digits, underscores, colons or hyphens.");
+        }
+
+        if (!context.CanWrite("queue", $"{tx.Database.Logical}/{queue}"))
+        {
+            return HostAnswers.Denied("queue", $"{tx.Database.Logical}/{queue}", $"This function has no write grant for the queue {tx.Database.Logical}/{queue}. An Admin can add it in the function settings.");
+        }
+
+        if (!TryParseQueueSend(request, out var send, out var bodyBytes, out var error))
+        {
+            return HostAnswers.Invalid(error);
+        }
+
+        var data = JsonSerializer.SerializeToElement(send, ServerJson.Options);
+        var size = Math.Max(bodyBytes, data.GetRawText().Length);
+        lock (tx.Gate)
+        {
+            if (tx.Writes.Count >= HostTransaction.MaxWrites)
+            {
+                return HostAnswers.Invalid($"A transaction holds at most {HostTransaction.MaxWrites} writes.");
+            }
+
+            if (tx.Bytes + size > HostTransaction.MaxBytes)
+            {
+                return HostAnswers.Invalid("A transaction holds at most 4 MiB of writes.");
+            }
+
+            tx.Writes.Add(new HostWrite("enqueue", queue!, null, data, null));
+            tx.Bytes += size;
+            return HostAnswers.Write(writer =>
+            {
+                writer.WriteString("kind", "ok");
+                writer.WriteStartObject("value");
+                writer.WriteString("queue", queue);
+                writer.WriteBoolean("queued", true);
+                writer.WriteEndObject();
+            });
+        }
+    }
+
     private HostCallResult Abort(JsonElement request)
     {
         if (Text(request, "transaction") is { } id)
@@ -244,28 +295,86 @@ public sealed partial class FunctionHost
 
         if (tx.Writes.Count == 0)
         {
-            return await ValidateReadsAsync(tx, cancellationToken) ?? HostAnswers.Committed();
+            return await ValidateReadsAsync(services, tx, cancellationToken) ?? HostAnswers.Committed();
         }
 
         if (context.DryRun)
         {
             context.Discarded();
-            return await ValidateReadsAsync(tx, cancellationToken) ?? HostAnswers.Committed();
+            return await ValidateReadsAsync(services, tx, cancellationToken) ?? HostAnswers.Committed();
         }
 
+        var hasQueueOp = tx.Writes.Any(static write => write.Op == "enqueue");
+        if (!hasQueueOp)
+        {
+            return await ExecuteCommitLocalAsync(services, tx, context.OwnerId, context.ProjectId, cancellationToken);
+        }
+
+        var owner = await services.QueueAuthority.OwnerAfterHandoverAsync(tx.Database.Info, cancellationToken);
+        if (owner is null)
+        {
+            return HostAnswers.Unavailable("The database queue owner is unavailable. Retry shortly.");
+        }
+
+        if (string.Equals(owner, services.Server.Node, StringComparison.Ordinal))
+        {
+            using var scope = services.QueueAuthority.EnterScope(tx.Database.Info.ProjectId, tx.Database.Info.Id);
+            using var queueOp = services.QueueAuthority.EnterOperation();
+            if (!queueOp.Allowed)
+            {
+                return HostAnswers.Unavailable("The database queue owner is unavailable. Retry shortly.");
+            }
+
+            return await ExecuteCommitLocalAsync(services, tx, context.OwnerId, context.ProjectId, cancellationToken);
+        }
+
+        if (services.Discovery.Find(owner) is not { } peer)
+        {
+            return HostAnswers.Unavailable("The database queue owner is unavailable. Retry shortly.");
+        }
+
+        var remoteRequest = new FunctionQueueTxRequest(
+            context.ProjectId,
+            context.OwnerId,
+            tx.Database.Name,
+            [.. tx.Reads.Select(static pair => new FunctionTxRead(pair.Key.Collection, pair.Key.Id, pair.Value))],
+            [.. tx.Queries.Select(static item => new FunctionTxQuery(item.Collection, item.Query, item.Fingerprint))],
+            tx.Writes,
+            tx.Bytes);
+        var reply = await services.PeerClient.SendAsync<FunctionQueueTxRequest, FunctionQueueTxResponse>(peer, FunctionQueuePeerEndpoint.TxPath, remoteRequest, cancellationToken);
+        return reply switch
+        {
+            FunctionQueueTxResponse answer => new HostCallAnswer(answer.ResultJson),
+            HistoryPeerMissing missing => HostAnswers.Unavailable($"The database queue owner could not be reached: {missing.Reason}."),
+        };
+    }
+
+    internal static async ValueTask<HostCallResult> ExecuteCommitLocalAsync(
+        HostServices services,
+        HostTransaction tx,
+        string ownerId,
+        string projectId,
+        CancellationToken cancellationToken)
+    {
         var gate = CommitGates.GetOrAdd(tx.Database.EngineKey, static _ => new SemaphoreSlim(1, 1));
         await gate.WaitAsync(cancellationToken);
         try
         {
-            if (await ValidateReadsAsync(tx, cancellationToken) is { } conflict)
+            if (await ValidateReadsAsync(services, tx, cancellationToken) is { } conflict)
             {
                 return conflict;
             }
 
             var operations = new List<TransactionOperation>(tx.Writes.Count);
-            var expected = new List<string?>(tx.Writes.Count);
             foreach (var write in tx.Writes)
             {
+                if (write.Op == "enqueue")
+                {
+                    operations.Add(new TransactionOperation(TransactionOpKind.Enqueue, write.Collection, null, write.Data));
+                    continue;
+                }
+
+                var expected = write.ExpectedVersion ?? (write.Op != "insert" && tx.Reads.TryGetValue((write.Collection, write.Id!), out var read) ? read : null);
                 operations.Add(new TransactionOperation(
                     write.Op switch
                     {
@@ -276,17 +385,42 @@ public sealed partial class FunctionHost
                     },
                     write.Collection,
                     write.Id,
-                    write.Data));
-                expected.Add(write.ExpectedVersion ?? (write.Op != "insert" && tx.Reads.TryGetValue((write.Collection, write.Id!), out var read) ? read : null));
+                    write.Data,
+                    IfUpdatedAt: expected));
             }
 
+            var trace = new TransactionTrace();
             var watch = Stopwatch.StartNew();
-            var outcome = await services.Engine.ExecuteTransactionConditionalAsync(tx.Database.EngineKey, new TransactionRequest(operations), expected, cancellationToken);
-            Meter(tx.Database.Name, EndpointGroups.Transactions, watch, tx.Bytes, 0, 0, operations.Count);
+            var outcome = await services.Engine.ExecuteTransactionAsync(tx.Database.EngineKey, new TransactionRequest(operations), trace, cancellationToken);
+            if (outcome is TransactionResponse)
+            {
+                if (trace.Enqueues is { Count: > 0 } enqueues)
+                {
+                    services.Queues.RecordTransactionEnqueues(tx.Database.EngineKey, enqueues);
+                }
+
+                foreach (var item in operations.Where(static op => op.Op == TransactionOpKind.Enqueue))
+                {
+                    services.Queues.Notify(tx.Database.EngineKey, item.Collection);
+                }
+
+                services.Metrics.Record(projectId, tx.Database.Name, EndpointGroups.Transactions, EndpointGroups.Transactions, services.Server.Region, 200, (long)watch.Elapsed.TotalMicroseconds, tx.Bytes, 0, 0, operations.Count, 1, ownerId);
+                return HostAnswers.Committed();
+            }
+
+            if (trace.Unmet is not null)
+            {
+                return HostAnswers.Conflict("A document changed after this transaction read it.");
+            }
+
+            if (trace.QueueError is { } queueError)
+            {
+                return queueError.Status >= 500 ? HostAnswers.Unavailable(queueError.Message) : HostAnswers.Invalid(queueError.Message);
+            }
+
             return outcome switch
             {
                 TransactionResponse => HostAnswers.Committed(),
-                PreconditionFailed => HostAnswers.Conflict("A document changed after this transaction read it."),
                 UniqueConstraintFailure => HostAnswers.Conflict("A unique field already holds a value this transaction writes."),
                 DocumentNotFound missing => HostAnswers.Conflict($"The document {missing.Id} in {missing.Collection} no longer exists."),
                 CollectionNotFound missing => HostAnswers.Engine(missing),
@@ -301,7 +435,7 @@ public sealed partial class FunctionHost
         }
     }
 
-    private async ValueTask<string> CurrentVersionAsync(HostTransaction tx, string collection, string id, CancellationToken cancellationToken) =>
+    private static async ValueTask<string> CurrentVersionAsync(HostServices services, HostTransaction tx, string collection, string id, CancellationToken cancellationToken) =>
         await services.Engine.GetDocumentAsync(tx.Database.EngineKey, collection, id, cancellationToken: cancellationToken) switch
         {
             StoredDocument document => Version(document),
@@ -310,9 +444,9 @@ public sealed partial class FunctionHost
             StorageFailure => "unavailable",
         };
 
-    private async ValueTask<HostCallResult?> ValidateReadsAsync(HostTransaction tx, CancellationToken cancellationToken)
+    private static async ValueTask<HostCallResult?> ValidateReadsAsync(HostServices services, HostTransaction tx, CancellationToken cancellationToken)
     {
-        var written = tx.Writes.Select(static write => (write.Collection, write.Id!)).ToHashSet();
+        var written = tx.Writes.Where(static write => write.Op != "enqueue").Select(static write => (write.Collection, write.Id!)).ToHashSet();
         foreach (var ((collection, id), version) in tx.Reads)
         {
             if (written.Contains((collection, id)) && version is not null)
@@ -320,7 +454,7 @@ public sealed partial class FunctionHost
                 continue;
             }
 
-            var current = await CurrentVersionAsync(tx, collection, id, cancellationToken);
+            var current = await CurrentVersionAsync(services, tx, collection, id, cancellationToken);
             if (current == "unavailable")
             {
                 return HostAnswers.Unavailable("The database could not check this transaction's reads right now.");

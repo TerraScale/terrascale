@@ -33,6 +33,7 @@ public sealed class FunctionStore(DocumentEngine engine) : IServerInitializer
     public const string Secrets = "fn_secrets";
     public const string Idempotency = "fn_idempotency";
     public const string Egress = "fn_egress";
+    public const string Schedules = "fn_schedules";
 
     public const string ProjectField = "project_id";
     private const string FunctionField = "function";
@@ -45,7 +46,7 @@ public sealed class FunctionStore(DocumentEngine engine) : IServerInitializer
 
     public async ValueTask<StartupOutcome> InitializeServerAsync(CancellationToken cancellationToken)
     {
-        foreach (var name in new[] { Functions, Versions, Environments, Deployments, Activations, Secrets, Idempotency, Egress })
+        foreach (var name in new[] { Functions, Versions, Environments, Deployments, Activations, Secrets, Idempotency, Egress, Schedules })
         {
             var definition = new CreateCollectionRequest(
                 name,

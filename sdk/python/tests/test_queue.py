@@ -17,6 +17,50 @@ class QueueBatcherTest(unittest.TestCase):
         parsed = json.loads(raw)
         self.assertEqual(parsed, {"body": {"a": 1}, "delayMs": 50, "deduplicationId": "k1"})
 
+    def test_send_is_repeated_only_when_nothing_was_stored(self) -> None:
+        for code, want in (("queue_moving", 2), ("queue_owner_unavailable", 1)):
+            calls: list[str] = []
+
+            def handler(request: httpx.Request, code: str = code, calls: list[str] = calls) -> httpx.Response:
+                calls.append(request.url.path)
+                if len(calls) == 1:
+                    return httpx.Response(503, json={"code": code, "message": "x"}, headers={"retry-after": "0"})
+                return httpx.Response(200, json={"id": "m1", "duplicate": False})
+
+            with httpx.Client(transport=httpx.MockTransport(handler)) as hc:
+                with TerraScaleClient("http://127.0.0.1:9", api_key="k", project_id="p", http_client=hc) as client:
+                    if want == 2:
+                        client.db("d").queue("jobs").send({"n": 1})
+                    else:
+                        with self.assertRaises(TerraScaleError) as raised:
+                            client.db("d").queue("jobs").send({"n": 1})
+                        self.assertTrue(raised.exception.outcome_unknown)
+            self.assertEqual(len(calls), want)
+
+    def test_create_is_repeated_only_when_nothing_was_written(self) -> None:
+        document = {"id": "a", "createdAt": "2026-01-01T00:00:00Z", "updatedAt": "2026-01-01T00:00:00Z", "data": {"n": 1}}
+        for code, want in (("strong_owner_unavailable", 2), ("strong_outcome_unknown", 1)):
+            calls: list[str] = []
+
+            def handler(request: httpx.Request, code: str = code, calls: list[str] = calls) -> httpx.Response:
+                calls.append(request.url.path)
+                if len(calls) == 1:
+                    return httpx.Response(503, json={"code": code, "message": "x"}, headers={"retry-after": "0"})
+                return httpx.Response(201, json=document)
+
+            async def create() -> None:
+                async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as hc:
+                    async with AsyncTerraScaleClient("http://127.0.0.1:9", api_key="k", http_client=hc) as client:
+                        await client.db("d").collection("c").insert({"n": 1})
+
+            if want == 2:
+                asyncio.run(create())
+            else:
+                with self.assertRaises(TerraScaleError) as raised:
+                    asyncio.run(create())
+                self.assertTrue(raised.exception.outcome_unknown)
+            self.assertEqual(len(calls), want)
+
     def test_metrics_errors_and_project_queue_endpoints(self) -> None:
         seen: list[str] = []
 

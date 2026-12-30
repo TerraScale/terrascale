@@ -18,4 +18,8 @@ for file in out/*.so out/*.dll; do
   esac
   mv "$file" deps/
 done
-touch -d @0 deps/* deps data
+test -s /usr/share/zoneinfo/America/Sao_Paulo
+mkdir deps/zoneinfo
+tar -C /usr/share/zoneinfo -ch --exclude=./posix --exclude=./right --exclude=./localtime --exclude=./posixrules . | tar -C deps/zoneinfo -x --no-same-owner
+chmod -R u=rwX,go=rX deps/zoneinfo
+find deps data -exec touch -d @0 {} +

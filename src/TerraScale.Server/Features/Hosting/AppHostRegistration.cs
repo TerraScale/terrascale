@@ -170,7 +170,7 @@ internal static class AppHostRegistration
             return async (key, name, ct) => await store.GetDatabaseByNameAsync(key.ProjectId, name, ct) switch
             {
                 DatabaseInfo database when database.ProjectId == key.ProjectId && database.Name == name
-                    && !database.IsPlatform && !PlatformIdentity.IsProtectedDatabase(key.ProjectId, name)
+                    && !database.IsPlatform && !PlatformIdentity.IsHiddenDatabase(key.ProjectId, name)
                     && !IsTenantDatabase(database) && !database.IsStrong
                     && DatabaseRegions.AllowsRegion(database.Regions, serverConfig.Region) =>
                     new AppDatabaseLocation(database.Id, SystemStore.ProjectDbKey(key.ProjectId, name)),
@@ -323,6 +323,7 @@ internal static class AppHostRegistration
             sp.GetRequiredService<AppReleaseStore>(),
             sp.GetRequiredService<AppReleaseCache>()));
         services.TryAddSingleton(AppProxyOptions.Default);
+        services.AddHostedService<AppInstanceStopper>();
         services.TryAddSingleton<AppSocketHub>();
         services.AddHostedService(static sp => sp.GetRequiredService<AppSocketHub>());
         services.TryAddSingleton(new AppCacheOptions());

@@ -7,6 +7,7 @@ public static class DashboardCookies
     public const string Project = "ts_project";
     public const string MfaChallenge = "ts_mfa";
     public const string EarlyCredentials = "ts_early";
+    public const string EndedKeys = "ts_ended_keys";
 
     public static readonly TimeSpan MfaChallengeLifetime = TimeSpan.FromMinutes(5);
 
@@ -55,6 +56,9 @@ public static class DashboardCookies
             context.Response.Cookies.Delete(EarlyCredentials, Options(context, maxAge: null, httpOnly: true, DashboardUrls.AppHome));
         }
     }
+
+    public static void SetEndedKeys(HttpContext context, string answer, TimeSpan lifetime) =>
+        context.Response.Cookies.Append(EndedKeys, answer, Options(context, lifetime, httpOnly: true, DashboardUrls.AppHome));
 
     public static void SetEmailNext(HttpContext context, Guid flow, string next, bool reset)
     {

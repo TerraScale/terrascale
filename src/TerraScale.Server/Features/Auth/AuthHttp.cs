@@ -34,6 +34,15 @@ public static class AuthHttp
             : null;
     }
 
+    public static Guid? ConsoleEmailFlow(HttpContext context)
+    {
+        ArgumentNullException.ThrowIfNull(context);
+        return context.RequestServices.GetService<DashboardOptions>()?.IsConsoleInternal(context) == true
+            && Guid.TryParseExact(context.Request.Headers[DashboardSdkFactory.EmailFlowHeader].ToString(), "N", out var id)
+                ? id
+                : null;
+    }
+
     public static SignInClient SignInClientOf(HttpContext context)
     {
         ArgumentNullException.ThrowIfNull(context);

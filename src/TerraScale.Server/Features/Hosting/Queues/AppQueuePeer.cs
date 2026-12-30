@@ -22,7 +22,7 @@ public sealed class AppQueuePeer(QueueAuthority authority, PeerDiscovery discove
 
     internal async ValueTask<AppQueueReply> ForwardAsync(AppInvocation invocation, AppDataTarget target, AppQueueCall call, CancellationToken ct)
     {
-        var owner = await authority.OwnerAsync(target.Database, ct).ConfigureAwait(false);
+        var owner = await authority.OwnerAfterHandoverAsync(target.Database, ct).ConfigureAwait(false);
         if (owner is null || owner == config.NodeId || discovery.Find(owner) is not { } peer) { return AppQueueReply.Unavailable(); }
         var forward = new AppQueueForward(invocation.Key, invocation.Version, target.Database.Id, target.BindingName, call);
         try

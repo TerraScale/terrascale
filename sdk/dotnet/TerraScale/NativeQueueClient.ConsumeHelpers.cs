@@ -580,7 +580,7 @@ public sealed partial class NativeQueueClient
                 writer.WriteString("lease"u8, lease);
                 writer.WriteEndObject();
             }
-            return Transport.SendQueueJsonAsync(_ackUri, _ackPath, _dbKey, new PooledJsonContent(buffer), null, ParseMutationDelegate, cancellationToken);
+            return Transport.SendQueueJsonAsync(_ackUri, _ackPath, _dbKey, new PooledJsonContent(buffer), false, null, ParseMutationDelegate, cancellationToken);
         }
         catch
         {

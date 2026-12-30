@@ -354,7 +354,7 @@ public sealed class AppDataTargets(
             return HostFailure.Forbidden("The bound database name is invalid.");
         }
 
-        if (PlatformIdentity.IsProtectedDatabase(project.Id, dbName)
+        if (PlatformIdentity.IsHiddenDatabase(project.Id, dbName)
             || PlatformIdentity.IsReservedDatabaseName(project.Id, dbName)
             || dbName.StartsWith(TenantIdentity.DatabasePrefix, StringComparison.Ordinal)
             || TenantAccess.IsTenantHandle(dbName))
@@ -383,7 +383,7 @@ public sealed class AppDataTargets(
         if (!string.Equals(db.ProjectId, project.Id, StringComparison.Ordinal)
             || !string.Equals(db.Name, expectedName, StringComparison.Ordinal)
             || db.IsPlatform
-            || PlatformIdentity.IsProtectedDatabase(project.Id, db.Name)
+            || PlatformIdentity.IsHiddenDatabase(project.Id, db.Name)
             || PlatformIdentity.IsProtectedDatabaseId(db.Id)
             || db.Tenant is not null
             || db.Name.StartsWith(TenantIdentity.DatabasePrefix, StringComparison.Ordinal)
@@ -509,7 +509,7 @@ public sealed class AppDataTargets(
     {
         if (!string.Equals(db.ProjectId, project.Id, StringComparison.Ordinal)
             || db.IsPlatform
-            || PlatformIdentity.IsProtectedDatabase(project.Id, db.Name)
+            || PlatformIdentity.IsHiddenDatabase(project.Id, db.Name)
             || PlatformIdentity.IsProtectedDatabaseId(db.Id))
         {
             return HostFailure.Forbidden("Access to this database is not allowed.");

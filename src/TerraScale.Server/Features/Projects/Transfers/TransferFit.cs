@@ -140,6 +140,12 @@ public sealed class TransferFit
         var projectQuota = await billing.CheckProjectQuotaAsync(receiverId, cancellationToken);
         var overrideOutcome = await billing.GetProjectPlanOverrideAsync(project.Id, cancellationToken);
         var databases = await systemStore.ListDatabasesAsync(project.Id, cancellationToken);
+        var pools = await systemStore.ListUserPoolDatabasesAsync(project.Id, cancellationToken);
+        if (pools is SystemStorageError poolsError)
+        {
+            return poolsError;
+        }
+
         if (usage is BillingStorageError usageError)
         {
             return new SystemStorageError(usageError.Message);
@@ -170,6 +176,11 @@ public sealed class TransferFit
             IReadOnlyList<DatabaseInfo> list => list.Count == 0 ? 0 : list.Max(static db => Math.Max(1, db.Regions.Count)),
             SystemStorageError => 0,
         };
+        if (pools is ItemPage<DatabaseInfo> { Items: { Count: > 0 } poolDatabases })
+        {
+            maxRegions = Math.Max(maxRegions, poolDatabases.Max(static db => db.Regions.Count));
+        }
+
         var planOverride = overrideOutcome switch
         {
             ProjectPlanOverrideInfo info => info,

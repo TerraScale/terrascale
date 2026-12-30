@@ -36,16 +36,15 @@ internal readonly partial struct QueueStore
         """;
 
     private const string CheckOriginTableSql = "SELECT 1 FROM sqlite_schema WHERE name='_ts_queue_origins' AND type='table'";
-    private const string CheckCopiedTableSql = "SELECT 1 FROM sqlite_schema WHERE name='_ts_queue_copied' AND type='table'";
     private const string IsCopiedSql = "SELECT 1 FROM _ts_queue_copied WHERE queue=?1 AND origin=?2 AND version>=?3 AND hlc>=?4";
-    private const string IsTidiedSql = $"""
-        SELECT 1 WHERE EXISTS (SELECT 1 FROM _ts_superseded_bookmarks WHERE origin_node=?1 AND hlc=?2)
-            OR (?2 < COALESCE((SELECT CAST(value AS INTEGER) FROM _ts_meta WHERE key='{DocumentEngine.BookmarksPrunedBelowMetaKey}'),0)
-                AND EXISTS (SELECT 1 FROM _ts_origin_watermarks WHERE origin_node=?1 AND max_hlc>?2))
+    private const string IsTidiedSql = "SELECT 1 FROM _ts_superseded_bookmarks WHERE origin_node=?2 AND hlc=?4";
+    private const string IsOlderSql = $"""
+        SELECT 1 FROM _ts_origin_watermarks WHERE origin_node=?2 AND max_hlc>=?4
+            AND ?4 < COALESCE((SELECT CAST(value AS INTEGER) FROM _ts_meta WHERE key='{DocumentEngine.BookmarksPrunedBelowMetaKey}'),0)
         """;
-    private const string LoadOriginSql = "SELECT origin,last_hlc,config_hlc,config_origin,delete_hlc,delete_origin,forked FROM _ts_queue_origins WHERE name=?1";
-    private const string UpsertOriginSql = "INSERT OR REPLACE INTO _ts_queue_origins(name,origin,last_hlc,config_hlc,config_origin,delete_hlc,delete_origin,forked) VALUES(?1,?2,?3,?4,?5,?6,?7,?8)";
-    private const string HasTombstoneSql = "SELECT 1 FROM _ts_job_tombstones WHERE queue=?1 AND id=?2";
+    private const string LoadOriginSql = "SELECT origin,last_hlc,config_hlc,config_origin,delete_hlc,delete_origin,forked,last_version FROM _ts_queue_origins WHERE name=?1";
+    private const string UpsertOriginSql = "INSERT OR REPLACE INTO _ts_queue_origins(name,origin,last_hlc,config_hlc,config_origin,delete_hlc,delete_origin,forked,last_version) VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9)";
+    private const string HasTombstoneSql = "SELECT 1 FROM _ts_job_tombstones WHERE queue=?1 AND id=?2 AND (hlc>?3 OR (hlc=?3 AND origin>=?4))";
     private const string UpsertTombstoneSql = "INSERT OR REPLACE INTO _ts_job_tombstones(queue,id,hlc,origin,ts) VALUES(?1,?2,?3,?4,?5)";
     private const string PruneTombstonesSql = "DELETE FROM _ts_job_tombstones WHERE (queue,id) IN (SELECT queue,id FROM _ts_job_tombstones WHERE ts<=?1 LIMIT 250)";
     private const string InsertJobIgnoreSql = $"INSERT OR IGNORE INTO _ts_jobs({JobInsertColumns}) VALUES(?1,?2,?3,?4,?5,?6,0,NULL,0)";
@@ -65,7 +64,8 @@ internal readonly partial struct QueueStore
         string ConfigOrigin,
         long DeleteHlc,
         string DeleteOrigin,
-        bool Forked);
+        bool Forked,
+        long LastVersion);
 
     internal readonly record struct QueueMetaRef(
         long Version,
@@ -85,7 +85,7 @@ internal readonly partial struct QueueStore
     {
         if (!CheckSchemaQuery(CheckOriginTableSql))
         {
-            return new QueueOriginState(string.Empty, 0, 0, string.Empty, 0, string.Empty, false);
+            return new QueueOriginState(string.Empty, 0, 0, string.Empty, 0, string.Empty, false, 0);
         }
 
         Span<byte> queueBuf = stackalloc byte[96];
@@ -93,36 +93,25 @@ internal readonly partial struct QueueStore
         return LoadOriginStateCore(queueUtf8);
     }
 
-    internal bool WasApplied(string name, string origin, long version, long hlc) =>
-        HasRow(IsTidiedSql, null, origin, 0, hlc) || (CheckSchemaQuery(CheckCopiedTableSql) && HasRow(IsCopiedSql, name, origin, version, hlc));
-
-    private bool HasRow(string sql, string? name, string origin, long version, long hlc)
-    {
-        Borrow(sql, out var lease);
-        var healthy = false;
-        var wasReset = false;
-        try
-        {
-            var stmt = lease.Stmt!;
-            var pStmt = lease.StmtPtr;
-            var index = 1;
-            if (name is not null) { BindText(stmt, pStmt, index++, name); }
-            BindText(stmt, pStmt, index++, origin);
-            if (name is not null) { BindInt64(stmt, pStmt, index++, version); }
-            BindInt64(stmt, pStmt, index, hlc);
-            var rc = StepStmt(stmt, pStmt);
-            if (rc != raw.SQLITE_ROW && rc != raw.SQLITE_DONE) { ThrowSqliteError(rc); }
-            var resetRc = Reset(stmt, pStmt);
-            if (resetRc != raw.SQLITE_OK) { ThrowSqliteError(resetRc); }
-            healthy = wasReset = true;
-            return rc == raw.SQLITE_ROW;
-        }
-        finally { lease.Return(healthy, alreadyReset: wasReset); }
-    }
-
     internal void EnsureMergeSchema()
     {
-        var rc = raw.sqlite3_exec(_db, MergeSchemaSql);
+        if (CheckSchemaQuery(CheckLinesTableSql))
+        {
+            return;
+        }
+
+        Run(MergeSchemaSql);
+        if (!CheckSchemaQuery(CheckLastVersionSql))
+        {
+            Run(AddLastVersionSql);
+        }
+
+        Run(LinesSchemaSql);
+    }
+
+    private void Run(string sql)
+    {
+        var rc = raw.sqlite3_exec(_db, sql);
         if (rc != raw.SQLITE_OK) { ThrowSqliteError(rc); }
     }
 
@@ -146,8 +135,9 @@ internal readonly partial struct QueueStore
                     ColString(stmt, pStmt, 3),
                     ColInt64(stmt, pStmt, 4),
                     ColString(stmt, pStmt, 5),
-                    ColInt64(stmt, pStmt, 6) != 0)
-                : new QueueOriginState(string.Empty, 0, 0, string.Empty, 0, string.Empty, false);
+                    ColInt64(stmt, pStmt, 6) != 0,
+                    ColInt64(stmt, pStmt, 7))
+                : new QueueOriginState(string.Empty, 0, 0, string.Empty, 0, string.Empty, false, 0);
             var resetRc = Reset(stmt, pStmt);
             if (resetRc != raw.SQLITE_OK) { ThrowSqliteError(resetRc); }
             healthy = wasReset = true;
@@ -173,27 +163,40 @@ internal readonly partial struct QueueStore
             BindInt64(stmt, pStmt, 6, state.DeleteHlc);
             BindText(stmt, pStmt, 7, state.DeleteOrigin);
             BindInt64(stmt, pStmt, 8, state.Forked ? 1L : 0L);
+            BindInt64(stmt, pStmt, 9, state.LastVersion);
             StepDoneAndReset(stmt, pStmt, ref healthy, ref wasReset);
         }
         finally { lease.Return(healthy, alreadyReset: wasReset); }
     }
 
-    internal void ApplySequentialTracked(Delta delta, long hlc, string origin, in QueueOriginState priorOrigin)
+    internal void ApplySequentialTracked(Delta delta, long hlc, string origin, string nodeId, long priorVersion, in QueueOriginState priorOrigin)
     {
         EnsureMergeSchema();
-        Apply(delta);
+        var absent = new List<string>();
+        Apply(delta, absent);
         Span<byte> queueBuf = stackalloc byte[96];
         var queueUtf8 = EncodeAscii(delta.Settings.Name, queueBuf);
+        foreach (var id in absent)
+        {
+            RecordTombstone(queueUtf8, id, hlc, origin, delta.Timestamp);
+        }
+
+        if (absent.Count > 0)
+        {
+            PruneOldTombstones(delta.Timestamp);
+        }
+
         var isConfigure = delta.Changes.Count == 0 && !delta.Settings.Deleted;
         var configHlc = isConfigure ? hlc : priorOrigin.ConfigHlc;
         var configOrigin = isConfigure ? origin : priorOrigin.ConfigOrigin;
         var deleteHlc = delta.Settings.Deleted ? hlc : priorOrigin.DeleteHlc;
         var deleteOrigin = delta.Settings.Deleted ? origin : priorOrigin.DeleteOrigin;
-        var nextOrigin = new QueueOriginState(origin, Math.Max(priorOrigin.LastHlc, hlc), configHlc, configOrigin, deleteHlc, deleteOrigin, Forked: false);
+        var nextOrigin = new QueueOriginState(origin, Math.Max(priorOrigin.LastHlc, hlc), configHlc, configOrigin, deleteHlc, deleteOrigin, Forked: false,
+            TrackLine(delta.Settings.Name, in priorOrigin, priorVersion, delta.Settings.Version, origin, nodeId, hlc, advance: true));
         SaveOriginState(queueUtf8, in nextOrigin);
     }
 
-    internal void ApplyMerge(Delta delta, in QueueMetaRef priorRef, long hlc, string origin, in QueueOriginState priorOrigin, bool advanceVersion, bool markForked)
+    internal void ApplyMerge(Delta delta, in QueueMetaRef priorRef, long hlc, string origin, string nodeId, in QueueOriginState priorOrigin, bool advanceVersion, bool markForked)
     {
         EnsureMergeSchema();
         var s = delta.Settings;
@@ -243,7 +246,7 @@ internal readonly partial struct QueueStore
             }
             else if (item.Insert)
             {
-                if (CompareOrder(deleteHlc, deleteOrigin, hlc, origin) > 0 || HasTombstone(queueUtf8, item.Id))
+                if (CompareOrder(deleteHlc, deleteOrigin, hlc, origin) > 0 || HasTombstone(queueUtf8, item.Id, hlc, origin))
                 {
                     continue;
                 }
@@ -312,7 +315,8 @@ internal readonly partial struct QueueStore
             configOrigin,
             deleteHlc,
             deleteOrigin,
-            priorOrigin.Forked || markForked);
+            priorOrigin.Forked || markForked,
+            TrackLine(s.Name, in priorOrigin, priorRef.Version, s.Version, origin, nodeId, hlc, advanceVersion));
         SaveOriginState(queueUtf8, in nextOrigin);
         ApplyDedupKeys(queueUtf8, delta.DedupKeys, delta.Timestamp);
         if (removed > 0) { PruneOldTombstones(delta.Timestamp); }
@@ -340,7 +344,7 @@ internal readonly partial struct QueueStore
         finally { lease.Return(healthy, alreadyReset: wasReset); }
     }
 
-    private bool HasTombstone(ReadOnlySpan<byte> queueUtf8, string id)
+    private bool HasTombstone(ReadOnlySpan<byte> queueUtf8, string id, long hlc, string origin)
     {
         Borrow(HasTombstoneSql, out var lease);
         var healthy = false;
@@ -352,6 +356,8 @@ internal readonly partial struct QueueStore
             var pStmt = lease.StmtPtr;
             BindUtf8Static(stmt, pStmt, 1, queueUtf8);
             if (TryEncodeAscii(id, idBuf, out var idUtf8)) { BindUtf8Static(stmt, pStmt, 2, idUtf8); } else { BindText(stmt, pStmt, 2, id); }
+            BindInt64(stmt, pStmt, 3, hlc);
+            BindText(stmt, pStmt, 4, origin);
             var rc = StepStmt(stmt, pStmt);
             if (rc != raw.SQLITE_ROW && rc != raw.SQLITE_DONE) { ThrowSqliteError(rc); }
             var found = rc == raw.SQLITE_ROW;

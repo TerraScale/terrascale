@@ -30,6 +30,8 @@ public static class ApiKeyScopePolicy
     public const string AuthUsersReadScope = "auth:users:read";
     public const string AuthUsersWriteScope = "auth:users:write";
     public const string AuthClientsManageScope = "auth:clients:manage";
+    public const string AuthPoolsManageScope = "auth:pools:manage";
+    public const string AuthSignInScope = "auth:sign-in";
     public const string AppsReadScope = "apps:read";
     public const string AppsInvokeScope = "apps:invoke";
     public const string AppsDeployScope = "apps:deploy";
@@ -49,7 +51,7 @@ public static class ApiKeyScopePolicy
         "read, write, admin, db:read, db:write, db:admin, backups:manage, fn:read, fn:invoke, fn:deploy, fn:logs, "
         + "apps:read, apps:invoke, apps:deploy, apps:logs, apps:secrets, apps:preview, "
         + "files:read, files:write, files:admin, live:subscribe, webhooks:manage, tenancy:manage, metrics:read, audit:read, "
-        + "auth:users:read, auth:users:write, auth:clients:manage";
+        + "auth:users:read, auth:users:write, auth:clients:manage, auth:pools:manage, auth:sign-in";
 
     private const string FunctionsPrefix = "functions:";
 
@@ -79,6 +81,8 @@ public static class ApiKeyScopePolicy
         (ApiKeyScopes.AuthUsersRead, AuthUsersReadScope),
         (ApiKeyScopes.AuthUsersWrite, AuthUsersWriteScope),
         (ApiKeyScopes.AuthClientsManage, AuthClientsManageScope),
+        (ApiKeyScopes.AuthPoolsManage, AuthPoolsManageScope),
+        (ApiKeyScopes.AuthSignIn, AuthSignInScope),
         (ApiKeyScopes.FunctionsRead, FunctionsReadScope),
         (ApiKeyScopes.FunctionsInvoke, FunctionsInvokeScope),
         (ApiKeyScopes.FunctionsDeploy, FunctionsDeployScope),
@@ -246,6 +250,8 @@ public static class ApiKeyScopePolicy
         AuthUsersReadScope => ApiKeyScopes.AuthUsersRead,
         AuthUsersWriteScope => ApiKeyScopes.AuthUsersWrite,
         AuthClientsManageScope => ApiKeyScopes.AuthClientsManage,
+        AuthPoolsManageScope => ApiKeyScopes.AuthPoolsManage,
+        AuthSignInScope => ApiKeyScopes.AuthSignIn,
         AppsReadScope => ApiKeyScopes.AppsRead,
         AppsInvokeScope => ApiKeyScopes.AppsInvoke,
         AppsDeployScope => ApiKeyScopes.AppsDeploy,

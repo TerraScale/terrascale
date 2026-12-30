@@ -29,7 +29,19 @@ public sealed record BuildRecordInfo(
     DateTimeOffset BuiltAt,
     string? CliVersion);
 
-public sealed record HandlerRecord(string Name, string Trigger, string Access, string? Path, IReadOnlyList<string>? Methods);
+public sealed record HandlerRecord(
+    string Name,
+    string Trigger,
+    string Access,
+    string? Path,
+    IReadOnlyList<string>? Methods,
+    string? Queue = null,
+    int? Concurrency = null,
+    int? BatchSize = null,
+    string? Cron = null,
+    string? TimeZone = null,
+    string? Overlap = null,
+    string? CatchUp = null);
 
 public sealed record VersionRecord(
     string Id,

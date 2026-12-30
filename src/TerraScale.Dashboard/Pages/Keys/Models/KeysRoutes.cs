@@ -39,6 +39,9 @@ public static partial class KeysRoutes
 {
     public const string Key = "keys";
     public const string ApiKeyFormId = "keys-api-form";
+    public const string EndedNoticeId = "keys-ended-notice";
+    public const string CloseEndedAction = "ended/close";
+    public const string RemoveEndedNoticeScript = "document.getElementById('" + EndedNoticeId + "')?.remove()";
     public const string OAuthFormId = "keys-oauth-form";
     public const int MaxApiKeyNameLength = 80;
     public const int MaxNameLength = 80;
@@ -60,7 +63,7 @@ public static partial class KeysRoutes
         "{read:['db:read','fn:read','files:read','live:subscribe','metrics:read'],"
         + "write:['db:write','files:write'],"
         + "admin:['db:admin','backups:manage','fn:invoke','fn:deploy','fn:logs',"
-        + "'files:admin','webhooks:manage','tenancy:manage','audit:read','auth:users:read','auth:users:write','auth:clients:manage']}";
+        + "'files:admin','webhooks:manage','tenancy:manage','audit:read','auth:users:read','auth:users:write','auth:clients:manage','auth:pools:manage','auth:sign-in']}";
 
     public static readonly IReadOnlyList<string> GranularApiKeyScopes =
     [
@@ -85,6 +88,8 @@ public static partial class KeysRoutes
         ApiKeyScopes.AuthUsersRead,
         ApiKeyScopes.AuthUsersWrite,
         ApiKeyScopes.AuthClientsManage,
+        ApiKeyScopes.AuthPoolsManage,
+        ApiKeyScopes.AuthSignIn,
     ];
 
     public static readonly IReadOnlyList<string> ApiKeyScopeOptions =
@@ -162,6 +167,8 @@ public static partial class KeysRoutes
                 new(ApiKeyScopes.AuthUsersRead, "Read users", "teal", "Reads the people who signed up in your app."),
                 new(ApiKeyScopes.AuthUsersWrite, "Disable & sign out users", "amber", "Disables people in your app and signs them out.", Danger: true),
                 new(ApiKeyScopes.AuthClientsManage, "Sign-in clients", "amber", "Creates, changes and deletes the apps that people sign in to.", Danger: true),
+                new(ApiKeyScopes.AuthPoolsManage, "User pools", "amber", "Creates, changes and deletes user pools, with their provider secrets and all their users.", Danger: true),
+                new(ApiKeyScopes.AuthSignIn, "Sign-in for user pools", "sky", "Signs your users up and in, refreshes and checks sessions, and resets passwords. For your server only."),
             ]),
     ];
 
@@ -411,6 +418,8 @@ public static partial class KeysRoutes
         ApiKeyScopes.AuthUsersRead,
         ApiKeyScopes.AuthUsersWrite,
         ApiKeyScopes.AuthClientsManage,
+        ApiKeyScopes.AuthPoolsManage,
+        ApiKeyScopes.AuthSignIn,
     ];
 
     private static readonly HashSet<string> DangerScopes = new(
@@ -428,6 +437,8 @@ public static partial class KeysRoutes
             ApiKeyScopes.AuditRead,
             ApiKeyScopes.AuthUsersWrite,
             ApiKeyScopes.AuthClientsManage,
+            ApiKeyScopes.AuthPoolsManage,
+            ApiKeyScopes.AuthSignIn,
         ],
         StringComparer.OrdinalIgnoreCase);
 

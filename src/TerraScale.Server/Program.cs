@@ -1,4 +1,5 @@
 using TerraScale.Server.Features.Consistency;
+using TerraScale.Server.Features.UserPools;
 using NATS.Client.Core;
 using TerraScale.Server.Features.Analytics;
 using TerraScale.Server.Features.Mcp;
@@ -11,6 +12,7 @@ using TerraScale.Functions.Hosting;
 using TerraScale.Endpoints.Razor;
 using TerraScale.Server;
 using TerraScale.Server.Features.Functions;
+using TerraScale.Server.Features.Functions.Api;
 using TerraScale.Server.Features.Projects;
 using TerraScale.Server.Features.Projects.Transfers;
 using TerraScale.Server.Infrastructure;
@@ -86,11 +88,12 @@ if (ServerConfig.ReadSecret(["TS_NATS_URL"], ["TS_NATS_URL_FILE"]) is { Length: 
     builder.Services.AddSingleton<INatsConnection>(_ => new NatsConnection(options));
 }
 builder.Services.AddTerraScaleStrongConsistency();
-builder.Services.AddTerraScaleQueues();
+builder.Services.AddTerraScaleUserPools();
 builder.Services.AddTerraScaleChannels();
 
 builder.Services
     .AddTerraScaleCore(config, security, productionConfig)
+    .AddTerraScaleQueues()
     .AddSingleton<StalledWorkWatchdog>()
     .AddHostedService(static sp => sp.GetRequiredService<StalledWorkWatchdog>())
     .AddTerraScaleHttp(config)
@@ -107,7 +110,6 @@ builder.Services
     .AddTerraScaleTiering()
     .AddTerraScaleWebhooks()
     .AddTerraScaleSecurity()
-    .AddTerraScaleReplication(config)
     .AddTerraScaleAnalytics()
     .AddEndpointNames()
     .AddTerraScaleRealtime()
@@ -124,6 +126,7 @@ app.MapTerraScaleMcp();
 app.UseTerraScalePipeline(config);
 app.MapStaticAssets();
 app.MapTerraScaleEndpoints();
+app.MapFunctionsHttp();
 app.RequireProjectAccessRows();
 app.MapTerraScaleOpenApi();
 app.MapFallback(static (HttpContext context) =>

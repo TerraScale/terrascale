@@ -18,6 +18,7 @@ public sealed record GuardSnapshot(
 public sealed class LatencyGuard
 {
     public const int MinSamples = 20;
+    public const int MinTailSamples = 100;
     private const int BaselineWindows = 10;
     private const int KeptEvents = 32;
     private readonly Lock gate = new();
@@ -46,6 +47,8 @@ public sealed class LatencyGuard
     public TimeSpan WindowLength { get; init; } = TimeSpan.FromSeconds(30);
 
     public TimeSpan RestoreInterval { get; init; } = TimeSpan.FromMinutes(1);
+
+    public TimeSpan BlamelessAfter { get; init; } = TimeSpan.FromMinutes(10);
 
     public GuardLevel Level
     {
@@ -89,10 +92,10 @@ public sealed class LatencyGuard
         lock (gate)
         {
             lastWindow = window;
-            var severe = baseline is { } current ? Breach(window, current, margin, 2) : null;
-            var breach = baseline is { } reference ? Breach(window, reference, margin, 1) : null;
-            if (functionsQuiet && level == GuardLevel.Normal && !pressureHigh && breach is null
-                && (Remember(quietReads, window.Read) | Remember(quietWrites, window.Write)))
+            var blameless = functionsQuiet && (level == GuardLevel.Normal || time.GetElapsedTime(levelSince) >= BlamelessAfter);
+            var severe = baseline is { } current && !blameless ? Breach(window, current, margin, 2) : null;
+            var breach = baseline is { } reference && !blameless ? Breach(window, reference, margin, 1) : null;
+            if (blameless && !pressureHigh && (Remember(quietReads, window.Read) | Remember(quietWrites, window.Write)))
             {
                 baseline = new LatencyBaseline(Summarize(quietReads), Summarize(quietWrites), window.EndedAt);
             }
@@ -156,7 +159,7 @@ public sealed class LatencyGuard
             return null;
         }
 
-        if (observed.P99Ms > margin.P99Limit(reference.P99Ms, multiple))
+        if (observed.Samples >= MinTailSamples && observed.P99Ms > margin.P99Limit(reference.P99Ms, multiple))
         {
             return $"database {name} p99 {observed.P99Ms:0.###} ms against a baseline of {reference.P99Ms:0.###} ms";
         }

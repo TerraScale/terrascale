@@ -68,7 +68,12 @@ public sealed record VerifyEmailMail(string To, string RecipientName, string Ver
 
 public sealed record PasswordResetMail(string To, string RecipientName, string ResetUrl);
 
-public sealed record SignInCodeMail(string To, string RecipientName, string Code);
+public sealed record SignInCodeMail(string To, string RecipientName, string Code)
+{
+    public const string EndsKeysNote = "Signing in verifies your email address. API keys you already made stop working.";
+
+    public bool EndsKeys { get; init; }
+}
 
 public sealed record MagicLinkMail(string To, string RecipientName, string SignInUrl);
 

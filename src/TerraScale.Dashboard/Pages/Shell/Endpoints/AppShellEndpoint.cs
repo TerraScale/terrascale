@@ -11,7 +11,7 @@ using TerraScale.Endpoints.Razor;
 
 namespace TerraScale.Dashboard.Pages.Shell.Endpoints;
 
-public sealed class AppShellEndpoint(DashboardSession session, DashboardSdkFactory sdk, WorkspaceTabRenderer tabRenderer) : EndpointWithoutRequest<IResult>
+public sealed class AppShellEndpoint(DashboardSession session, DashboardSdkFactory sdk, WorkspaceTabRenderer tabRenderer, TimeProvider clock) : EndpointWithoutRequest<IResult>
 {
     public override void Configure()
     {
@@ -95,7 +95,7 @@ public sealed class AppShellEndpoint(DashboardSession session, DashboardSdkFacto
             return Results.Redirect(queueRedirect);
         }
 
-        state = await ShellViewModel.WithFirstStepsAsync(HttpContext, client, user, state, cancellationToken);
+        state = await ShellViewModel.WithFirstStepsAsync(HttpContext, client, user, state, clock.GetUtcNow(), cancellationToken);
         ShellRequest.RememberProject(HttpContext, state.ActiveProject);
         var initial = await tabRenderer.RenderAsync(user, client, tab, state, HttpContext.Request.Query, cancellationToken);
         var streamUrl = initial is not null
@@ -112,6 +112,7 @@ public sealed class AppShellEndpoint(DashboardSession session, DashboardSdkFacto
             (nameof(AppShell.PlatformOwner), state.PlatformOwner),
             (nameof(AppShell.SetupOpen), state.SetupOpen),
             (nameof(AppShell.Early), state.Early),
+            (nameof(AppShell.EndedKeys), state.EndedKeys),
             (nameof(AppShell.StreamUrl), streamUrl),
             (nameof(AppShell.InitialContent), initial?.Html),
             (nameof(AppShell.CanonicalScript), initial?.CanonicalScript)));

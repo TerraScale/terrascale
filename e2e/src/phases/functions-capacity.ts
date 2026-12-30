@@ -144,6 +144,16 @@ export async function functionsCapacityPhase(_ctx: Context, step: Step): Promise
       equal([report["guardLevel"], report["effectiveSlots"], report["sentTotalCpuMilli"]], inEffect[wanted], `level, slots and CPU limit, guard ${JSON.stringify(report["guard"])}`);
       return report;
     });
+  const keepBusy = (): { stop(): Promise<void> } => {
+    let running = true;
+    const done = (async () => {
+      while (running) {
+        await run(projectId(), "pro", "whoami", 5_000);
+        await sleep(100);
+      }
+    })();
+    return { stop: async () => { running = false; await done; } };
+  };
   let load: DatabaseLoad | undefined;
   try {
     node.start();
@@ -233,7 +243,14 @@ export async function functionsCapacityPhase(_ctx: Context, step: Step): Promise
       });
       await level(0, 60_000);
       await slowdown(1_500);
+      await sleep(windowSeconds * 2_000);
+      equal((await capacity())["guardLevel"], 0, "a slow database without functions does not stop functions");
+      await slowdown(0);
+      await sleep(windowSeconds * 11_000);
+      const busy = keepBusy();
+      await slowdown(1_500);
       const halved = await level(1, 20_000);
+      await busy.stop();
       equal([halved["effectiveSlots"], halved["sentTotalCpuMilli"]], [testSlots / 2, 150], "halved: half the slots and half the working CPU");
       await until("the container to run at half CPU", 10_000, async () => ((await health())["totalCpuMilli"] === 150 ? true : undefined));
       const backgroundId = await deliver(projectId(), "pro", "sleep", 12_000);
@@ -263,9 +280,13 @@ export async function functionsCapacityPhase(_ctx: Context, step: Step): Promise
 
     await step("functions capacity: a long slowdown while functions are stopped does not move the baseline, so functions stay stopped until the database recovers", async () => {
       await level(0, 60_000);
+      const busy = keepBusy();
+      await until("functions to run", 10_000, async () => (num((await capacity())["admitted"], "admitted") > 0 ? true : undefined));
+      await sleep(windowSeconds * 1_000);
       const before = JSON.stringify(obj((await guard())["baseline"], "baseline")["read"]);
       await slowdown(3_000);
       await level(2, 20_000);
+      await busy.stop();
       const held = Date.now() + Math.max(30_000, (windowSeconds * 12 + restoreSeconds * 2) * 1_000);
       while (Date.now() < held) {
         const report = await capacity();

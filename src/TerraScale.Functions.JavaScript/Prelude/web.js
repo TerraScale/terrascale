@@ -348,6 +348,7 @@
     clone() { return Response._from(this.#status, this.#statusText, this.#headers, bodyOf(this), this.#url, this.#redirected); }
     get [Symbol.toStringTag]() { return "Response"; }
   }
+  const makeResponse = Response._from;
   delete Response._from;
   define("Request", Request);
   define("Response", Response);
@@ -360,7 +361,39 @@
     error.name = "NotAvailableError";
     return error;
   };
-  const fetch = async () => { throw N.notAvailable("fetch"); };
+  const fetch = async (input, init = {}) => {
+    const request = input instanceof Request && init && Object.keys(init).length === 0 ? input : new Request(input, init);
+    const signal = init && init.signal !== undefined ? init.signal : request.signal;
+    if (signal && signal.aborted) throw signal.reason;
+    const raw = bodyOf(request);
+    if (raw !== null && raw.byteLength > 4 * 1024 * 1024) {
+      const error = new TypeError("the request body is larger than 4194304 bytes");
+      error.code = "request_too_large";
+      throw error;
+    }
+    const headers = [];
+    for (const [name, value] of request.headers) headers.push([name, value]);
+    const payload = {
+      url: request.url,
+      method: request.method,
+      headers,
+      redirect: request.redirect,
+    };
+    if (raw !== null && raw.byteLength > 0) payload.body = N.base64Encode(raw);
+    if (init && typeof init.timeoutMs === "number" && Number.isFinite(init.timeoutMs) && init.timeoutMs > 0) {
+      payload.timeoutMs = Math.floor(init.timeoutMs);
+    }
+    const answer = await N.host("fetch", payload, signal);
+    if (answer && answer.kind === "response") {
+      const bodyBytes = answer.body ? N.base64Decode(answer.body) : new Uint8Array(0);
+      return makeResponse(answer.status, answer.statusText || "", answer.headers || [], bodyBytes, answer.url || request.url, !!answer.redirected);
+    }
+    if (typeof N.makeFetchError === "function") throw N.makeFetchError(answer);
+    const message = answer && typeof answer.message === "string" ? answer.message : "fetch failed";
+    const error = new Error(message);
+    error.code = answer && typeof answer.code === "string" ? answer.code : answer && typeof answer.kind === "string" ? answer.kind : "failed";
+    throw error;
+  };
   define("fetch", fetch);
 
   const subtle = Object.freeze({

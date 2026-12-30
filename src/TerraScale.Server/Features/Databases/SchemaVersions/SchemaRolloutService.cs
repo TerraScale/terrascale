@@ -113,7 +113,7 @@ public sealed partial class SchemaRolloutService(
 
     private async ValueTask<ResolveDatabaseOutcome> ResolveAsync(string projectId, string name, CancellationToken cancellationToken)
     {
-        if (PlatformIdentity.IsProtectedDatabase(projectId, name))
+        if (PlatformIdentity.IsHiddenDatabase(projectId, name))
         {
             return Item(name, SchemaRolloutStates.Blocked, [], "Platform databases cannot receive schema templates.");
         }

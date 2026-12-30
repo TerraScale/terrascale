@@ -262,7 +262,7 @@ public sealed partial class QueueAuthority
     private async Task RunLeaseLoopAsync(CancellationToken ct)
     {
         var hasHeld = false;
-        while (!ct.IsCancellationRequested)
+        while (!ct.IsCancellationRequested && Volatile.Read(ref _stopping) == 0)
         {
             var delay = RenewInterval;
             var renewed = false;
