@@ -5,7 +5,7 @@ import { arr, equal, num, obj, ok, str, type JsonObject } from "../assert.ts";
 import type { Context } from "../context.ts";
 import { expectJson, HttpClient } from "../http.ts";
 import type { Step } from "../runner.ts";
-import { containerAllowlistFile, containerLedgerFile, PLATFORM_OWNER_EMAIL, reservePorts, resolveDotnetRoot, resolveServerBinary, serverFeatures, serverIdentity, serverLimits } from "../server.ts";
+import { containerAllowlistFile, containerLedgerFile, PLATFORM_OWNER_EMAIL, reservePorts, resolveDotnetRoot, resolveServerBinary, serverFeatures, serverIdentity, serverLimits, startLimitMs } from "../server.ts";
 import { createKey, createTenant } from "../tenant.ts";
 
 type Delivery = { readonly id: string; readonly lease: string; readonly attempt: number; readonly body: unknown };
@@ -455,7 +455,7 @@ export async function queuesRealtimePhase(ctx: Context, step: Step): Promise<voi
     };
     if (dotnetRoot !== undefined) env["DOTNET_ROOT"] = dotnetRoot;
     const waitReady = async (): Promise<void> => {
-      const deadline = Date.now() + 30_000;
+      const deadline = Date.now() + startLimitMs;
       for (;;) {
         try {
           const r = await fetch(`${baseUrl}/ready`, { signal: AbortSignal.timeout(1_000) });
@@ -710,7 +710,7 @@ export async function queuesRealtimePhase(ctx: Context, step: Step): Promise<voi
     if (dotnetRoot !== undefined) env["DOTNET_ROOT"] = dotnetRoot;
     const child = spawn(binary, [], { cwd: dataDir, env, stdio: "ignore" });
     try {
-      const deadline = Date.now() + 30_000;
+      const deadline = Date.now() + startLimitMs;
       for (;;) {
         try {
           const r = await fetch(`${baseUrl}/ready`, { signal: AbortSignal.timeout(1_000) });
