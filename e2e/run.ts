@@ -9,6 +9,7 @@ import { authPhase } from "./src/phases/auth.ts";
 import { backupCoveragePhase } from "./src/phases/backup-coverage.ts";
 import { bookmarkRacePhase } from "./src/phases/bookmark-race.ts";
 import { cleanStopPhase } from "./src/phases/clean-stop.ts";
+import { busyServersPhase } from "./src/phases/busy-servers.ts";
 import { cachePurgesPhase } from "./src/phases/cache-purges.ts";
 import { consoleDataDialogsPhase } from "./src/phases/console-data-dialogs.ts";
 import { databaseLifecyclePhase } from "./src/phases/database-lifecycle.ts";
@@ -107,6 +108,7 @@ const phases = {
   sign_in_bookmarks: signInBookmarksPhase,
   cache_purges: cachePurgesPhase,
   clean_stop: cleanStopPhase,
+  busy_servers: busyServersPhase,
   database_lifecycle: databaseLifecyclePhase,
   new_server: newServerPhase,
   project_deletion: projectDeletionPhase,
@@ -131,7 +133,7 @@ const allPhases = Object.keys(phases) as PhaseName[];
 const isPhase = (name: string): name is PhaseName => Object.hasOwn(phases, name);
 
 const isolatedLanes: readonly (readonly PhaseName[])[] = [
-  ["replication", "bookmark_race", "sign_in_bookmarks", "clean_stop", "database_lifecycle", "new_server", "project_deletion", "usage_alerts", "rolling_upgrade", "cache_purges"],
+  ["replication", "bookmark_race", "sign_in_bookmarks", "clean_stop", "busy_servers", "database_lifecycle", "new_server", "project_deletion", "usage_alerts", "rolling_upgrade", "cache_purges"],
   ["retirement", "upload_budget", "slow_uploads", "backup_coverage", "app_payments", "hot_rows", "local_server", "large_transactions", "tenant_delete", "schema_exchange", "memory_guard", "custom_hostnames", "wasm_apps", "wasm_apps_realtime", "wasm_verticals"],
   ["queue_replication", "queue_catch_up", "queue_stop", "queue_follow"],
   ["queue_owner", "strong_consistency", "regional_consistency", "consistency_model", "user_pools"],

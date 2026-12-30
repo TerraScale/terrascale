@@ -262,7 +262,7 @@ public sealed partial class ReplicationCoordinator
         var now = _timeProvider.GetUtcNow();
         foreach (var known in _index.Peers())
         {
-            if (current.Contains(known.Node))
+            if (current.Contains(known.Node) || IsBeingRead(known.Node))
             {
                 continue;
             }

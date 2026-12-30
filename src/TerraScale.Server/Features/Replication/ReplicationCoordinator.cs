@@ -184,6 +184,21 @@ public sealed partial class ReplicationCoordinator : IDisposable, IClusterCopies
 
     public async Task AntiEntropyLoopAsync(CancellationToken cancellationToken)
     {
+        try
+        {
+            await RunRoundsAsync(cancellationToken);
+        }
+        finally
+        {
+            if (cancellationToken.IsCancellationRequested)
+            {
+                await EndPeerSyncsAsync();
+            }
+        }
+    }
+
+    private async Task RunRoundsAsync(CancellationToken cancellationToken)
+    {
         SeedActiveFromRecentFiles();
         await DetectFreshPlatformAsync(cancellationToken);
         var healEvery = _config.AntiEntropyInterval * BlobHealEveryTicks;
@@ -585,20 +600,6 @@ public sealed partial class ReplicationCoordinator : IDisposable, IClusterCopies
         return partial;
     }
 
-    private async ValueTask RunAntiEntropyRoundAsync(bool probeDeparted, CancellationToken cancellationToken)
-    {
-        var peers = CollectSyncTargets(probeDeparted);
-        if (peers.Count == 0)
-        {
-            return;
-        }
-
-        await Parallel.ForEachAsync(
-            peers,
-            new ParallelOptions { CancellationToken = cancellationToken, MaxDegreeOfParallelism = MaxPeerParallelism },
-            async (peer, token) => await SyncPeerAsync(peer, token));
-    }
-
     private async ValueTask SyncPeerAsync(PeerDescriptor peer, CancellationToken cancellationToken)
     {
         var hint = TakeOwed(peer.Node);
@@ -688,6 +689,12 @@ public sealed partial class ReplicationCoordinator : IDisposable, IClusterCopies
             await SettleUnlistedPlatformAsync(peer, databases, cancellationToken);
         }
 
+        if (!await SyncPeerFilesLockedAsync(peer, forceRefreshCursor: false, cancellationToken, response.Files))
+        {
+            Volatile.Write(ref _blobHealRequested, 1);
+            NoteActivity();
+        }
+
         if (pendingTenants is { Count: > 0 })
         {
             await SyncTenantDatabasesFromPeerAsync(peer, pendingTenants, cancellationToken);
@@ -704,12 +711,6 @@ public sealed partial class ReplicationCoordinator : IDisposable, IClusterCopies
         if (response.Index is null)
         {
             NoteVerified(peer.Node);
-        }
-
-        if (!await SyncPeerFilesLockedAsync(peer, forceRefreshCursor: false, cancellationToken, response.Files))
-        {
-            Volatile.Write(ref _blobHealRequested, 1);
-            NoteActivity();
         }
     }
 

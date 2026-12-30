@@ -168,7 +168,7 @@ public sealed partial class ReplicationCoordinator
     {
         foreach (var peerNode in _pendingForgottenPeers.Keys)
         {
-            if (!_pendingForgottenPeers.TryRemove(peerNode, out _) || _discovery.Find(peerNode) is not null)
+            if (IsBeingRead(peerNode) || !_pendingForgottenPeers.TryRemove(peerNode, out _) || _discovery.Find(peerNode) is not null)
             {
                 continue;
             }
