@@ -195,7 +195,8 @@ public sealed class RequestMetricsMiddleware(
 
         var status = completed ? context.Response.StatusCode : rejectedStatus ?? StatusCodes.Status500InternalServerError;
         var projectId = AuthorizedProject(context, route);
-        if (projectId is not null && status >= StatusCodes.Status400BadRequest && status != StatusCodes.Status499ClientClosedRequest)
+        if (projectId is not null && status >= StatusCodes.Status400BadRequest && status != StatusCodes.Status499ClientClosedRequest
+            && !RequestErrorContext.IsAnsweredElsewhere(context))
         {
             errorRecorder.RecordRequest(projectId, request.Method, RouteTemplate(context), status, RequestErrorContext.GetCode(context));
         }

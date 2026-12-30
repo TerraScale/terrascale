@@ -1,3 +1,4 @@
+using TerraScale.Endpoints;
 using System.Buffers;
 using Microsoft.AspNetCore.Http.Features;
 using TerraScale.Server.Features.Replication;
@@ -141,6 +142,7 @@ public sealed partial class RegionProxyClient : IDisposable
         using (upstreamResponse)
         {
             CopyResponseHeaders(context, upstreamResponse, context.Response, regions);
+            RequestErrorContext.MarkAnsweredElsewhere(context);
             await CopyResponseBodyAsync(upstreamResponse, context, cancellationToken);
             return new RegionProxied((int)upstreamResponse.StatusCode);
         }

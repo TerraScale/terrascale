@@ -8,6 +8,8 @@ namespace TerraScale.Server.Features.Errors;
 public sealed class ErrorRecorder
 {
     public const int MaxGroups = 200;
+    public const int MaxRequestGroups = 150;
+    public const int MaxProjectGroups = 50;
     public const string ServiceName = "terrascale";
 
     private static readonly GroupKeyComparer Comparer = GroupKeyComparer.Instance;
@@ -15,6 +17,9 @@ public sealed class ErrorRecorder
     private readonly ConcurrentDictionary<GroupKey, Entry> _groups = new(Comparer);
     private readonly Lock _gate = new();
     private readonly TimeProvider _timeProvider;
+    private readonly Dictionary<string, int> _projectGroups = [with(StringComparer.Ordinal)];
+    private int _requestGroups;
+    private bool _infoClosed;
     private long _droppedGroups;
 
     public ErrorRecorder(TimeProvider timeProvider)
@@ -31,6 +36,7 @@ public sealed class ErrorRecorder
         ArgumentNullException.ThrowIfNull(method);
         ArgumentNullException.ThrowIfNull(route);
         ArgumentNullException.ThrowIfNull(code);
+        method = KnownMethod(method);
         var key = GroupKey.ForRequest(projectId, method, route, statusCode, code);
         if (_groups.TryGetValue(key, out var existing))
         {
@@ -50,7 +56,7 @@ public sealed class ErrorRecorder
             return;
         }
 
-        var key = GroupKey.ForLog(category, eventId, exceptionType, culprit);
+        var key = GroupKey.ForLog(category, eventId, eventId == 0 ? title : null, exceptionType, culprit);
         if (_groups.TryGetValue(key, out var existing))
         {
             existing.Touch(Now());
@@ -90,6 +96,12 @@ public sealed class ErrorRecorder
         _ => ErrorLevel.Warning,
     };
 
+    private static string KnownMethod(string method) =>
+        HttpMethods.IsGet(method) || HttpMethods.IsHead(method) || HttpMethods.IsPost(method) || HttpMethods.IsPut(method)
+            || HttpMethods.IsPatch(method) || HttpMethods.IsDelete(method) || HttpMethods.IsOptions(method)
+            ? HttpMethods.GetCanonicalizedValue(method)
+            : "OTHER";
+
     private long Now() => _timeProvider.GetUtcNow().ToUnixTimeMilliseconds();
 
     private void Insert(GroupKey key, ErrorLevel level, string title)
@@ -103,27 +115,55 @@ public sealed class ErrorRecorder
                 return;
             }
 
-            if (_groups.Count >= MaxGroups && !EvictInfoGroup())
+            if (!MakeRoom(key, level))
             {
                 Interlocked.Increment(ref _droppedGroups);
                 return;
             }
 
             var entry = new Entry(key, level, title, Fingerprint(key), now);
-            if (!_groups.TryAdd(key, entry) && _groups.TryGetValue(key, out var raced))
+            _groups[key] = entry;
+            if (key.ProjectId is { } projectId)
             {
-                raced.Touch(now);
+                _requestGroups++;
+                _projectGroups[projectId] = _projectGroups.GetValueOrDefault(projectId) + 1;
             }
         }
     }
 
-    private bool EvictInfoGroup()
+    private bool MakeRoom(in GroupKey key, ErrorLevel level)
     {
+        if (level == ErrorLevel.Info && _infoClosed)
+        {
+            return false;
+        }
+
+        if (key.ProjectId is { } projectId
+            && _projectGroups.GetValueOrDefault(projectId) >= MaxProjectGroups
+            && (level == ErrorLevel.Info || !EvictInfoGroup(projectId)))
+        {
+            return false;
+        }
+
+        if (key.ProjectId is not null && _requestGroups >= MaxRequestGroups && (level == ErrorLevel.Info || !EvictInfoGroup(null)))
+        {
+            return false;
+        }
+
+        return _groups.Count < MaxGroups || (level != ErrorLevel.Info && EvictInfoGroup(null));
+    }
+
+    private bool EvictInfoGroup(string? projectId)
+    {
+        _infoClosed = true;
         foreach (var pair in _groups)
         {
-            if (pair.Value.Level == ErrorLevel.Info)
+            if (pair.Value.Level == ErrorLevel.Info && pair.Key.ProjectId is { } owner && (projectId is null || owner == projectId))
             {
-                return _groups.TryRemove(pair.Key, out _);
+                _groups.TryRemove(pair.Key, out _);
+                _requestGroups--;
+                _projectGroups[owner]--;
+                return true;
             }
         }
 
@@ -136,7 +176,7 @@ public sealed class ErrorRecorder
     private static string Fingerprint(in GroupKey key)
     {
         var material = key.Kind == ErrorGroupKind.Log
-            ? string.Create(CultureInfo.InvariantCulture, $"log|{ServiceName}|{key.Category}|{key.EventId}|{key.ExceptionType ?? string.Empty}|{key.Culprit ?? string.Empty}")
+            ? string.Create(CultureInfo.InvariantCulture, $"log|{ServiceName}|{key.Category}|{key.EventId}|{key.Template ?? string.Empty}|{key.ExceptionType ?? string.Empty}|{key.Culprit ?? string.Empty}")
             : string.Create(CultureInfo.InvariantCulture, $"request|{ServiceName}|{key.ProjectId}|{key.Method}|{key.Route}|{key.StatusCode}|{key.Code}");
         var hash = SHA256.HashData(Encoding.UTF8.GetBytes(material));
         return Convert.ToHexStringLower(hash)[..16];
@@ -148,6 +188,7 @@ public sealed class ErrorRecorder
             ErrorGroupKind kind,
             string? category,
             int eventId,
+            string? template,
             string? exceptionType,
             string? culprit,
             string? projectId,
@@ -159,6 +200,7 @@ public sealed class ErrorRecorder
             Kind = kind;
             Category = category;
             EventId = eventId;
+            Template = template;
             ExceptionType = exceptionType;
             Culprit = culprit;
             ProjectId = projectId;
@@ -174,6 +216,8 @@ public sealed class ErrorRecorder
 
         public int EventId { get; }
 
+        public string? Template { get; }
+
         public string? ExceptionType { get; }
 
         public string? Culprit { get; }
@@ -188,17 +232,18 @@ public sealed class ErrorRecorder
 
         public string? Code { get; }
 
-        public static GroupKey ForLog(string category, int eventId, string? exceptionType, string? culprit) =>
-            new(ErrorGroupKind.Log, category, eventId, exceptionType, culprit, null, null, null, 0, null);
+        public static GroupKey ForLog(string category, int eventId, string? template, string? exceptionType, string? culprit) =>
+            new(ErrorGroupKind.Log, category, eventId, template, exceptionType, culprit, null, null, null, 0, null);
 
         public static GroupKey ForRequest(string projectId, string method, string route, int statusCode, string code) =>
-            new(ErrorGroupKind.Request, null, 0, null, null, projectId, method, route, statusCode, code);
+            new(ErrorGroupKind.Request, null, 0, null, null, null, projectId, method, route, statusCode, code);
 
         public bool Equals(GroupKey other) =>
             Kind == other.Kind
             && EventId == other.EventId
             && StatusCode == other.StatusCode
             && string.Equals(Category, other.Category, StringComparison.Ordinal)
+            && string.Equals(Template, other.Template, StringComparison.Ordinal)
             && string.Equals(ExceptionType, other.ExceptionType, StringComparison.Ordinal)
             && string.Equals(Culprit, other.Culprit, StringComparison.Ordinal)
             && string.Equals(ProjectId, other.ProjectId, StringComparison.Ordinal)
@@ -215,6 +260,7 @@ public sealed class ErrorRecorder
             hash.Add(EventId);
             hash.Add(StatusCode);
             hash.Add(Category is null ? 0 : StringComparer.Ordinal.GetHashCode(Category));
+            hash.Add(Template is null ? 0 : StringComparer.Ordinal.GetHashCode(Template));
             hash.Add(ExceptionType is null ? 0 : StringComparer.Ordinal.GetHashCode(ExceptionType));
             hash.Add(Culprit is null ? 0 : StringComparer.Ordinal.GetHashCode(Culprit));
             hash.Add(ProjectId is null ? 0 : StringComparer.Ordinal.GetHashCode(ProjectId));
