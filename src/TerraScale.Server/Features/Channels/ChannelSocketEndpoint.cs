@@ -28,7 +28,7 @@ public sealed class ChannelSocketEndpoint(
         Metadata(ChannelsRoute.Instance);
         Tags("Channels");
         Summary("Open channel socket");
-        Description("Upgrades to a WebSocket that multiplexes channel subscriptions, broadcasts and presence. Authenticate with an Authorization header or a same-origin session cookie. Requires the live read and database write scopes for API keys. Messages are JSON text frames of at most 64 KiB.");
+        Description("Upgrades to a WebSocket that multiplexes channel subscriptions, broadcasts and presence. Authenticate with an Authorization header, a same-origin session cookie, or a single-use ticket from POST .../channels/ticket passed via Sec-WebSocket-Protocol ('terrascale.v1, terrascale.ticket.<ticket>'). Credentials and tickets are rejected in the query string. Requires the live read and database write scopes for API keys. Messages are JSON text frames of at most 64 KiB.");
         Produces<ApiError>(StatusCodes.Status400BadRequest);
         Produces<ApiError>(StatusCodes.Status403Forbidden);
         Produces<ApiError>(StatusCodes.Status503ServiceUnavailable);
@@ -53,6 +53,44 @@ public sealed class ChannelSocketEndpoint(
             return RequestAuth.ErrorResult(StatusCodes.Status400BadRequest, "invalid_upgrade", "A valid RFC 6455 WebSocket upgrade request (version 13) is required.");
         }
 
+        if (ChannelTicketStore.HasForbiddenQueryCredential(HttpContext.Request.Query, out _))
+        {
+            hub.RecordProjectError(null, "query_auth_forbidden");
+            return RequestAuth.ErrorResult(
+                StatusCodes.Status400BadRequest,
+                "query_auth_forbidden",
+                "Credentials and tickets are not accepted in the WebSocket URL. Use an Authorization header, a same-origin session cookie, or a one-time ticket in Sec-WebSocket-Protocol.");
+        }
+
+        var hasTicket = ChannelTicketStore.TryExtractTicket(HttpContext.Request, out var rawTicket, out var offersSubProtocol);
+        if (hasTicket)
+        {
+            if (!hub.TryConsumeTicket(rawTicket, out var ticket) || ticket is null)
+            {
+                hub.RecordProjectError(null, ChannelCloseCodes.Unauthorized);
+                return RequestAuth.ErrorResult(StatusCodes.Status401Unauthorized, ChannelCloseCodes.Unauthorized, "The channel ticket is invalid, expired, or already used.");
+            }
+
+            var authContext = CreateTicketAuthContext(HttpContext, ticket.Credential);
+            var ticketAccess = await dbAccess.AuthorizeAsync(authContext, cancellationToken);
+            if (ticketAccess is AccessDenied ticketDenied)
+            {
+                return ChannelEndpointSupport.Denied(ticketDenied);
+            }
+
+            if (ticketAccess is not AuthorizedDatabase ticketDb)
+            {
+                return RequestAuth.ErrorResult(StatusCodes.Status401Unauthorized, ChannelCloseCodes.Unauthorized, "Authentication is required.");
+            }
+            if (!string.Equals(ChannelEndpointSupport.Scope(ticketDb).Key, ticket.ScopeKey, StringComparison.Ordinal))
+            {
+                hub.RecordProjectError(ChannelEndpointSupport.Scope(ticketDb), ChannelCloseCodes.Forbidden);
+                return RequestAuth.ErrorResult(StatusCodes.Status403Forbidden, ChannelCloseCodes.Forbidden, "The channel ticket does not match this database.");
+            }
+
+            return await OpenAsync(ticketDb, hub, acceptKey, authContext, offersSubProtocol ? ChannelTicketStore.SubProtocol : null, cancellationToken);
+        }
+
         if (CookieBlocked(HttpContext) is { } blocked)
         {
             hub.RecordProjectError(null, "origin_rejected");
@@ -63,20 +101,48 @@ public sealed class ChannelSocketEndpoint(
         return access switch
         {
             AccessDenied denied => ChannelEndpointSupport.Denied(denied),
-            AuthorizedDatabase database => await OpenAsync(database, hub, acceptKey, cancellationToken),
+            AuthorizedDatabase database => await OpenAsync(database, hub, acceptKey, HttpContext, offersSubProtocol ? ChannelTicketStore.SubProtocol : null, cancellationToken),
         };
     }
 
-    private async ValueTask<IResult> OpenAsync(AuthorizedDatabase database, ChannelHub channelHub, string acceptKey, CancellationToken cancellationToken)
+    private static DefaultHttpContext CreateTicketAuthContext(HttpContext source, string credential)
     {
-        if (await CheckScopesAsync(HttpContext, cancellationToken) is { } scopeDenied)
+        var copy = new DefaultHttpContext
+        {
+            RequestServices = source.RequestServices,
+        };
+        copy.Request.Method = source.Request.Method;
+        copy.Request.Scheme = source.Request.Scheme;
+        copy.Request.Host = source.Request.Host;
+        copy.Request.PathBase = source.Request.PathBase;
+        copy.Request.Path = source.Request.Path;
+        foreach (var pair in source.Request.RouteValues)
+        {
+            copy.Request.RouteValues[pair.Key] = pair.Value;
+        }
+
+        copy.SetEndpoint(source.GetEndpoint());
+        copy.Request.Headers.Authorization = $"Bearer {credential}";
+        copy.Connection.RemoteIpAddress = source.Connection.RemoteIpAddress;
+        return copy;
+    }
+
+    private async ValueTask<IResult> OpenAsync(
+        AuthorizedDatabase database,
+        ChannelHub channelHub,
+        string acceptKey,
+        HttpContext authContext,
+        string? responseSubProtocol,
+        CancellationToken cancellationToken)
+    {
+        if (await CheckScopesAsync(authContext, cancellationToken) is { } scopeDenied)
         {
             channelHub.RecordProjectError(ChannelEndpointSupport.Scope(database), scopeDenied.Code);
             return RequestAuth.ErrorResult(StatusCodes.Status403Forbidden, scopeDenied.Code, scopeDenied.Message);
         }
 
-        var identity = await RealtimeEndpointSupport.IdentifyAsync(auth, HttpContext, database.Project.Id, database.Database.Id, cancellationToken);
-        var caller = await auth.ResolveCallerAsync(HttpContext, cancellationToken);
+        var identity = await RealtimeEndpointSupport.IdentifyAsync(auth, authContext, database.Project.Id, database.Database.Id, cancellationToken);
+        var caller = await auth.ResolveCallerAsync(authContext, cancellationToken);
         var clientIp = LocalRateLimiter.ClientKey(HttpContext.Connection.RemoteIpAddress);
         var channelCallerKey = caller switch
         {
@@ -89,7 +155,7 @@ public sealed class ChannelSocketEndpoint(
         return channelHub.TryAcquire(database.Project.Id, channelCallerKey, planSlug) switch
         {
             ChannelAdmissionRefused refused => new ApiServiceUnavailable(refused.Message, refused.Code, refused.RetryAfter),
-            ChannelConnectionHandle acquired => OpenWithHandle(database, channelHub, identity, acquired, acceptKey),
+            ChannelConnectionHandle acquired => OpenWithHandle(database, channelHub, identity, acquired, acceptKey, authContext, responseSubProtocol),
         };
     }
 
@@ -98,7 +164,9 @@ public sealed class ChannelSocketEndpoint(
         ChannelHub channelHub,
         RealtimeSubscriberIdentity identity,
         ChannelConnectionHandle channelHandle,
-        string acceptKey)
+        string acceptKey,
+        HttpContext authContext,
+        string? responseSubProtocol)
     {
 
         var holder = new ChannelLeaseHolder();
@@ -130,8 +198,13 @@ public sealed class ChannelSocketEndpoint(
                     context.Response.Headers.Connection = "Upgrade";
                     context.Response.Headers.Upgrade = "websocket";
                     context.Response.Headers.SecWebSocketAccept = acceptKey;
+                    if (responseSubProtocol is not null)
+                    {
+                        context.Response.Headers.SecWebSocketProtocol = responseSubProtocol;
+                    }
+
                     await using var stream = await upgrade.UpgradeAsync();
-                    using var connection = new ChannelConnection(stream, context.Abort, channelHub, scope, ct => ReauthorizeAsync(context, ownerId, scope, ct), time, logger, channelHandle.CallerKey);
+                    using var connection = new ChannelConnection(stream, context.Abort, channelHub, scope, ct => ReauthorizeAsync(authContext, ownerId, scope, ct), time, logger, channelHandle.CallerKey);
                     holder.Attach(connection);
                     await connection.RunAsync(context.RequestAborted);
                 }
@@ -139,10 +212,11 @@ public sealed class ChannelSocketEndpoint(
                 {
                     using var socket = await context.WebSockets.AcceptWebSocketAsync(new WebSocketAcceptContext
                     {
+                        SubProtocol = responseSubProtocol,
                         KeepAliveInterval = channelHub.Config.KeepAliveInterval,
                         KeepAliveTimeout = channelHub.Config.KeepAliveTimeout,
                     });
-                    using var connection = new ChannelConnection(socket, channelHub, scope, ct => ReauthorizeAsync(context, ownerId, scope, ct), time, logger, channelHandle.CallerKey);
+                    using var connection = new ChannelConnection(socket, channelHub, scope, ct => ReauthorizeAsync(authContext, ownerId, scope, ct), time, logger, channelHandle.CallerKey);
                     holder.Attach(connection);
                     await connection.RunAsync(context.RequestAborted);
                 }

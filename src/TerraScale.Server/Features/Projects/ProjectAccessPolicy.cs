@@ -273,6 +273,7 @@ public static class ProjectAccessPolicy
         new(Get, "/channels", Viewer, ApiKeyScopes.LiveRead),
         new(Get, Database + "/channels", Viewer, ApiKeyScopes.LiveRead),
         new(Get, Database + "/channels/socket", Member, ApiKeyScopes.LiveRead | ApiKeyScopes.DbWrite),
+        new(Post, Database + "/channels/ticket", Member, ApiKeyScopes.LiveRead | ApiKeyScopes.DbWrite),
         new(Post, Database + "/channels/{channel}/broadcast", Member, ApiKeyScopes.DbWrite),
         new(Post, Database + "/transactions", Member, ApiKeyScopes.DbWrite),
         new(Post, Database + "/live", Viewer, ApiKeyScopes.LiveRead),

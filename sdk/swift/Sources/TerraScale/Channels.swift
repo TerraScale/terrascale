@@ -299,7 +299,7 @@ public actor ChannelSocket {
         }
         let cred = try await transport.resolveBatchCredential()
         let authHeader = cred.token.flatMap { $0.isEmpty ? nil : "Bearer \($0)" }
-        let socket = try ChannelPlatformSocket(url: url, authHeader: authHeader, session: transport.session)
+        let socket = try await ChannelPlatformSocket.connect(url: url, authHeader: authHeader, session: transport.session)
         if closed {
             socket.close(code: 1000, reason: "closed")
             return

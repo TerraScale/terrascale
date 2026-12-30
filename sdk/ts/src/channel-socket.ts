@@ -26,6 +26,7 @@ export interface WebSocketLike {
 
 export interface WebSocketInitLike {
   readonly authorization: string | null;
+  readonly protocols?: readonly string[];
 }
 
 export type WebSocketFactory = (url: string, init: WebSocketInitLike) => WebSocketLike;
@@ -140,7 +141,10 @@ export function defaultWebSocketFactory(url: string, init: WebSocketInitLike): W
   }
   const Socket = ctor as new (url: string, options?: unknown) => WebSocketLike;
   const browser = typeof document !== 'undefined';
-  return init.authorization === null || browser ? new Socket(url) : new Socket(url, { headers: { authorization: init.authorization } });
+  if (browser) {
+    return init.protocols !== undefined && init.protocols.length > 0 ? new Socket(url, [...init.protocols]) : new Socket(url);
+  }
+  return init.authorization === null ? new Socket(url) : new Socket(url, { headers: { authorization: init.authorization } });
 }
 
 function safeCall(run: () => void, report: ((error: SdkError) => void) | null): void {
@@ -502,9 +506,32 @@ export class RealtimeChannels {
       this.#scheduleReconnect();
       return;
     }
+    const browser = typeof document !== 'undefined';
+    let socketInit: WebSocketInitLike = { authorization: auth.data };
+    if (browser && auth.data !== null && this.#options.webSocket === undefined && typeof path === 'string') {
+      const ticketPath = path.replace(/\/socket$/, '/ticket');
+      const ticketRes = await this.#transport.json<{ readonly ticket: string; readonly protocol?: string }>({
+        method: 'POST',
+        path: ticketPath,
+      });
+      if (generation !== this.#generation || this.#closed) {
+        return;
+      }
+      if (!ticketRes.ok) {
+        if (ticketRes.error.status === 401 || ticketRes.error.status === 403) {
+          this.#fail(ticketRes.error);
+          return;
+        }
+        this.#broadcastError(ticketRes.error);
+        this.#scheduleReconnect();
+        return;
+      }
+      const proto = typeof ticketRes.data.protocol === 'string' && ticketRes.data.protocol !== '' ? ticketRes.data.protocol : 'terrascale.v1';
+      socketInit = { authorization: null, protocols: [proto, `terrascale.ticket.${ticketRes.data.ticket}`] };
+    }
     let socket: WebSocketLike;
     try {
-      socket = (this.#options.webSocket ?? defaultWebSocketFactory)(url, { authorization: auth.data });
+      socket = (this.#options.webSocket ?? defaultWebSocketFactory)(url, socketInit);
     } catch (cause) {
       this.#fail(createSdkError('invalid', 'socket_unavailable', cause instanceof Error ? cause.message : 'The WebSocket could not be created.', null, cause));
       return;
