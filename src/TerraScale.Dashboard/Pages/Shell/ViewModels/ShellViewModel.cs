@@ -64,6 +64,7 @@ public sealed class ShellViewModel(TimeProvider timeProvider)
         TerraScaleClient client,
         DashboardUser user,
         ShellState state,
+        DateTimeOffset now,
         CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(client);
@@ -81,8 +82,9 @@ public sealed class ShellViewModel(TimeProvider timeProvider)
         var open = owned is [{ IsPersonal: true } only]
             ? LacksDatabaseAsync(client, only.Id, cancellationToken)
             : Task.FromResult(state.Projects.Count == 0);
-        await Task.WhenAll(early, open);
-        return state with { Early = await early, SetupOpen = await open };
+        var ended = EndedKeys.ByVerificationAsync(context, client, user, state.Projects, now, cancellationToken);
+        await Task.WhenAll(early, open, ended);
+        return state with { Early = await early, SetupOpen = await open, EndedKeys = await ended };
     }
 
     private static async Task<bool> LacksDatabaseAsync(TerraScaleClient client, string projectId, CancellationToken cancellationToken) =>

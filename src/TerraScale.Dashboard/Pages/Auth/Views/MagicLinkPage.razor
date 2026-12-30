@@ -20,6 +20,11 @@ else if (Model.Token is { Length: > 0 })
             <AuthForm Action="@DashboardUrls.LoginMagic" Next="@Model.Next">
                 <ErrorBanner Error="@Model.Error" FocusOnError="true" />
                 <input type="hidden" name="token" value="@Model.Token" />
+                @if (Model.EndsKeys)
+                {
+                    <input type="hidden" name="keys" value="1" />
+                    <p class="auth-note" data-ends-keys>Signing in verifies your email address. API keys you already made stop working.</p>
+                }
                 <SubmitButton Busy="_busy" BusyLabel="Signing in…" Variant="primary" Size="lg" Block="true">Sign in</SubmitButton>
             </AuthForm>
         </ChildContent>

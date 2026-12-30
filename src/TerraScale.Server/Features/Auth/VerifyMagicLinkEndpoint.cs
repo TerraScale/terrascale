@@ -19,7 +19,7 @@ public sealed class VerifyMagicLinkEndpoint(
         AllowAnonymous();
         Tags("Auth");
         Summary("Verify magic sign-in link");
-        Description("Consumes the single-use token from a magic sign-in email, marks the account's email as verified, and returns a session token (also set as the ts_session cookie). When two-factor authentication is enabled, returns { mfaRequired: true, challengeToken } instead. Tokens expire after 10 minutes. Rate limited.");
+        Description("Consumes the single-use token from a magic sign-in email, marks the account's email as verified, and returns a session token (also set as the ts_session cookie). When two-factor authentication is enabled, returns { mfaRequired: true, challengeToken } instead. When this is the first time the address is verified, the API keys, OAuth clients and webhooks created while it was unverified are revoked as well. Tokens expire after 10 minutes. Rate limited.");
         Produces<AuthResponse>(StatusCodes.Status200OK);
         Produces<ApiError>(StatusCodes.Status400BadRequest);
         Produces<ApiError>(StatusCodes.Status429TooManyRequests);

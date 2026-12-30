@@ -18,7 +18,8 @@ public sealed record AuditTimelineItem(
     string FilterText,
     string TimeShort,
     string TimeFullUtc,
-    string MetadataJson);
+    string MetadataJson,
+    string Reason);
 
 public sealed record AuditDayGroup(
     string Key,

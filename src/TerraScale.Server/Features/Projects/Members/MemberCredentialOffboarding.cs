@@ -162,6 +162,24 @@ public sealed class MemberCredentialOffboarding(
         return new MemberOffboardingApplied(revoked);
     }
 
+    public async ValueTask<bool> HasApiKeysAsync(string userId, CancellationToken cancellationToken)
+    {
+        if (await ProjectIdsAsync(userId, cancellationToken) is not string[] projectIds)
+        {
+            return false;
+        }
+
+        foreach (var projectId in projectIds)
+        {
+            if (await systemStore.ListApiKeysCreatedByAsync(projectId, userId, cancellationToken) is IReadOnlyList<ApiKeyInfo> { Count: > 0 })
+            {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
     public async ValueTask<MemberRevocationOutcome> RevokeUnverifiedCredentialsAsync(
         HttpContext context,
         string userId,

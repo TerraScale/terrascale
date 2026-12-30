@@ -31,7 +31,8 @@ public sealed record ResetPasswordPageModel(
     string Next,
     bool Done = false,
     DashboardError? Error = null,
-    AuthFieldErrors? Fields = null);
+    AuthFieldErrors? Fields = null,
+    bool EndsKeys = false);
 
 public enum VerifyEmailStep
 {
@@ -71,7 +72,8 @@ public sealed record MagicLinkPageModel(
     bool Sent = false,
     DashboardError? Error = null,
     AuthFieldErrors? Fields = null,
-    int AgeSeconds = 0);
+    int AgeSeconds = 0,
+    bool EndsKeys = false);
 
 public sealed record ConsentPageModel(DashboardUser User, OAuthConsentView View)
 {

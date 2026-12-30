@@ -39,6 +39,9 @@ public static partial class KeysRoutes
 {
     public const string Key = "keys";
     public const string ApiKeyFormId = "keys-api-form";
+    public const string EndedNoticeId = "keys-ended-notice";
+    public const string CloseEndedAction = "ended/close";
+    public const string RemoveEndedNoticeScript = "document.getElementById('" + EndedNoticeId + "')?.remove()";
     public const string OAuthFormId = "keys-oauth-form";
     public const int MaxApiKeyNameLength = 80;
     public const int MaxNameLength = 80;

@@ -28,7 +28,8 @@ public sealed class ResetPasswordPageEndpoint : EndpointWithoutRequest<IResult>
                 ? DashboardCookies.ResetNext(HttpContext, flow)
                 : DashboardUrls.AppHome;
         return ValueTask.FromResult(AuthRenderer.ResetPassword(new ResetPasswordPageModel(
-            token, next, Done: token.Length == 0 && AuthPageState.Read(HttpContext, DashboardUrls.ResetPassword) is not null)));
+            token, next, Done: token.Length == 0 && AuthPageState.Read(HttpContext, DashboardUrls.ResetPassword) is not null,
+            EndsKeys: AuthRequest.EndsKeys(DashboardUrls.Query(HttpContext, AuthRequest.EndsKeysField)))));
     }
 }
 
@@ -47,6 +48,7 @@ public sealed class ResetPasswordSubmitEndpoint(DashboardSdkFactory sdk) : Endpo
         var form = await DashboardForm.ReadAsync(HttpContext, cancellationToken);
         var next = AuthRequest.NextFrom(HttpContext, form);
         var token = form["token"].Trim();
+        var endsKeys = AuthRequest.EndsKeys(form[AuthRequest.EndsKeysField]);
         var outcome = await AuthViewModel.ResetPasswordAsync(
             sdk.Anonymous(HttpContext),
             token,
@@ -57,10 +59,11 @@ public sealed class ResetPasswordSubmitEndpoint(DashboardSdkFactory sdk) : Endpo
         {
             PasswordResetDone => Completed(next),
             PasswordResetMissingToken => AuthRenderer.ResetPassword(new ResetPasswordPageModel(token, next)),
-            AuthFieldsWrong wrong => AuthRenderer.ResetPassword(new ResetPasswordPageModel(token, next, Fields: wrong.Fields)),
+            AuthFieldsWrong wrong => AuthRenderer.ResetPassword(new ResetPasswordPageModel(token, next, Fields: wrong.Fields, EndsKeys: endsKeys)),
             AuthFailed failed => AuthRenderer.ResetPassword(new ResetPasswordPageModel(
                 failed.Error.Code == ApiErrorCodes.InvalidToken ? null : token, next,
-                Error: failed.Error)),
+                Error: failed.Error,
+                EndsKeys: endsKeys)),
         };
     }
 

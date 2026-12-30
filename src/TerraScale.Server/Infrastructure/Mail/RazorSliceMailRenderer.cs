@@ -125,7 +125,7 @@ public sealed class RazorSliceMailRenderer : IMailRenderer
         var text = BuildPlainTextWithoutAction(
             greeting,
             "Enter this 6-digit code on TerraScale to finish signing in.",
-            [$"Sign-in code: {mail.Code}"],
+            mail.EndsKeys ? [SignInCodeMail.EndsKeysNote, string.Empty, $"Sign-in code: {mail.Code}"] : [$"Sign-in code: {mail.Code}"],
             "This code expires in 30 minutes and can only be used once. If you did not request a sign-in code, you can ignore this email.");
         return new OutgoingMail(mail.To, "Your TerraScale sign-in code", text, html, MailPriority.High);
     }

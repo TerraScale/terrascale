@@ -12,6 +12,10 @@ public sealed record KeysTabModel(
 {
     public string? UnverifiedEmail { get; init; }
 
+    public IReadOnlyList<EndedKey> Ended { get; init; } = [];
+
+    public string EndedAuditUrl => $"{DashboardTabs.PageUrl(DashboardTabs.Audit, ProjectId)}&action={EndedKeys.RevokedAction}";
+
     public bool TenantLimits { get; init; }
 
     public bool Functions { get; init; }

@@ -145,6 +145,7 @@ else
                 {
                     <VerifyEmailBanner User="@unverified" ProjectId="@ActiveProjectId" Early="@Early" />
                 }
+                <KeysEndedBanner Keys="@EndedKeys" ProjectId="@ActiveProjectId" />
                 <PastDueBanner Visible="@(PastDueBanner.IsActionRequired(Summary) && Tab.Key != DashboardTabs.BillingKey)" PlanName="@(Summary?.PlanName ?? string.Empty)" Status="@(Summary?.SubscriptionStatus ?? string.Empty)" BillingUrl="@DashboardTabs.PageUrl(DashboardTabs.BillingKey, ActiveProjectId)" />
             </div>
             <LiveRegion Id="@DashboardTabs.TargetId" StreamUrl="@(NeedsProject ? null : StreamUrl)" LoadingSignal="@DashboardTabs.LoadingSignal" RefineSignal="@DashboardTabs.RefineSignal" FailedSignal="@DashboardTabs.FailedSignal" Once="@(!Tab.Live)">
@@ -284,6 +285,9 @@ else
 
     [Parameter]
     public EarlyCredentials Early { get; set; }
+
+    [Parameter]
+    public IReadOnlyList<EndedKey> EndedKeys { get; set; } = [];
 
     [Parameter]
     public bool Pending { get; set; }

@@ -21,6 +21,8 @@ public sealed record ShellState(
 
     public EarlyCredentials Early { get; init; }
 
+    public IReadOnlyList<EndedKey> EndedKeys { get; init; } = [];
+
     internal string VersionFor(DashboardUser user)
     {
         var data = JsonSerializer.SerializeToUtf8Bytes(new

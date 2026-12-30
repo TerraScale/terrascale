@@ -40,7 +40,8 @@ public sealed class MagicLinkPageEndpoint(DashboardSession session, PlatformLogi
         return AuthRenderer.MagicLink(new MagicLinkPageModel(
             next,
             email.Length > 0 ? email : null,
-            token.Length > 0 ? token : null));
+            token.Length > 0 ? token : null,
+            EndsKeys: AuthRequest.EndsKeys(DashboardUrls.Query(HttpContext, AuthRequest.EndsKeysField))));
     }
 }
 
@@ -72,7 +73,7 @@ public sealed class MagicLinkSubmitEndpoint(DashboardSdkFactory sdk) : EndpointW
                 AuthSignedIn signedIn => Complete(signedIn),
                 AuthMfaRequired challenge => RequireMfa(challenge),
                 AuthFieldsWrong wrong => AuthRenderer.MagicLink(new MagicLinkPageModel(next, Fields: wrong.Fields)),
-                AuthFailed failed => AuthRenderer.MagicLink(new MagicLinkPageModel(next, Token: failed.Error.StatusCode is 429 or >= 500 ? token : null, Error: failed.Error)),
+                AuthFailed failed => AuthRenderer.MagicLink(new MagicLinkPageModel(next, Token: failed.Error.StatusCode is 429 or >= 500 ? token : null, Error: failed.Error, EndsKeys: AuthRequest.EndsKeys(form[AuthRequest.EndsKeysField]))),
             };
         }
 
