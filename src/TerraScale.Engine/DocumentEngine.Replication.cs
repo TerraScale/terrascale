@@ -47,14 +47,14 @@ public sealed partial class DocumentEngine
         };
     }
 
-    private async ValueTask<ApplyRemoteBatchOutcome> ApplyRemoteEntriesAsync(
+    public async ValueTask<ApplyRemoteBatchOutcome> ApplyRemoteBatchAsync(
         string databaseKey,
         IReadOnlyList<OpLogEntry> entries,
         long sourceRestoreEpoch,
-        string? sourcePeerNode,
-        PeerCursorAdvance cursorAdvance,
-        IReadOnlyList<OpLogSkip>? skipped,
-        CancellationToken cancellationToken)
+        string? sourcePeerNode = null,
+        PeerCursorAdvance cursorAdvance = PeerCursorAdvance.ToLastProcessed,
+        IReadOnlyList<OpLogSkip>? skipped = null,
+        CancellationToken cancellationToken = default)
     {
         var isSystem = string.Equals(databaseKey, SystemDatabaseKey, StringComparison.Ordinal);
         var epoch = TombstoneEpoch(databaseKey);

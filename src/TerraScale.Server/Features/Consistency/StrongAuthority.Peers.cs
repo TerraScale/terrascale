@@ -87,6 +87,21 @@ public sealed partial class StrongAuthority
         }
     }
 
+    private async ValueTask<bool> IsAppliedAsync(StrongDatabase state, IReadOnlyList<StrongRecord> records)
+    {
+        foreach (var record in records)
+        {
+            string[] opIds = [.. record.Entries.Select(static entry => entry.OpId)];
+            if (await _engine.HasUnappliedAsync(state.EngineKey, opIds).ConfigureAwait(false)
+                && (state.Region is null || await ApplyAsync(state, record).ConfigureAwait(false) is not null))
+            {
+                return false;
+            }
+        }
+
+        return true;
+    }
+
     private async Task CompactAsync(StrongDatabase state, string owner)
     {
         try
@@ -102,8 +117,7 @@ public sealed partial class StrongAuthority
             {
                 var log = LogOf(state);
                 var count = string.Equals(log.Entry?.Owner, owner, StringComparison.Ordinal) ? log.CountThrough(applied) : 0;
-                var opIds = log.ReadHeld().Take(count).SelectMany(static record => record.Entries).Select(static entry => entry.OpId).ToArray();
-                if (count > 0 && !await _engine.HasUnappliedAsync(state.EngineKey, opIds).ConfigureAwait(false))
+                if (count > 0 && await IsAppliedAsync(state, [.. log.ReadHeld().Take(count)]).ConfigureAwait(false))
                 {
                     log.DropFirst(count);
                 }

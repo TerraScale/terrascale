@@ -12,25 +12,39 @@ public sealed partial class DocumentEngine
     private const string DroppedFieldsSql = "SELECT payload FROM _ts_oplog WHERE collection = @collection AND kind = 'col_drop_field';";
 
     private const string UnappliedSql = """
-        SELECT EXISTS (SELECT 1 FROM _ts_deferred_ops WHERE op_id IN (SELECT value FROM json_each(@ids)))
-            OR EXISTS (SELECT 1 FROM _ts_dead_letters WHERE op_id IN (SELECT value FROM json_each(@ids)));
+        SELECT EXISTS (
+            SELECT 1 FROM json_each(@ids) wanted
+            WHERE NOT EXISTS (SELECT 1 FROM _ts_oplog o WHERE o.op_id = wanted.value)
+              AND (EXISTS (SELECT 1 FROM _ts_deferred_ops d WHERE d.op_id = wanted.value)
+                OR EXISTS (SELECT 1 FROM _ts_dead_letters l WHERE l.op_id = wanted.value)));
         """;
 
-    public ValueTask<ApplyRemoteBatchOutcome> ApplyRemoteBatchAsync(
-        string databaseKey,
-        IReadOnlyList<OpLogEntry> entries,
-        long sourceRestoreEpoch,
-        string? sourcePeerNode = null,
-        PeerCursorAdvance cursorAdvance = PeerCursorAdvance.ToLastProcessed,
-        IReadOnlyList<OpLogSkip>? skipped = null,
-        CancellationToken cancellationToken = default) =>
-        NeedsStrongPath(databaseKey)
-            ? ApplyFittedAsync(databaseKey, entries, sourceRestoreEpoch, sourcePeerNode, cursorAdvance, skipped, confirmed: false, cancellationToken)
-            : ApplyRemoteEntriesAsync(databaseKey, entries, sourceRestoreEpoch, sourcePeerNode, cursorAdvance, skipped, cancellationToken);
+    public async ValueTask<ApplyRemoteBatchOutcome> ApplyWithoutDroppedFieldsAsync(
+        string databaseKey, IReadOnlyList<OpLogEntry> entries, long sourceRestoreEpoch, string sourcePeerNode, CancellationToken cancellationToken = default)
+    {
+        var outcome = await ApplyRemoteBatchAsync(databaseKey, entries, sourceRestoreEpoch, sourcePeerNode, cancellationToken: cancellationToken).ConfigureAwait(false);
+        if (outcome is not ApplyRemoteBatchResult { DeferredCount: 0 } first || first.ParkedCount + first.InvalidCount == 0)
+        {
+            return outcome;
+        }
 
-    public ValueTask<ApplyRemoteBatchOutcome> ApplyConfirmedBatchAsync(
-        string databaseKey, IReadOnlyList<OpLogEntry> entries, long sourceRestoreEpoch, string? sourcePeerNode, CancellationToken cancellationToken = default) =>
-        ApplyFittedAsync(databaseKey, entries, sourceRestoreEpoch, sourcePeerNode, PeerCursorAdvance.ToLastProcessed, null, confirmed: true, cancellationToken);
+        var fitted = await FitDroppedFieldsAsync(databaseKey, entries, cancellationToken).ConfigureAwait(false);
+        var changed = fitted.Where((entry, i) => !ReferenceEquals(entry, entries[i])).ToArray();
+        if (changed.Length == 0)
+        {
+            return outcome;
+        }
+
+        var repaired = await ApplyRemoteBatchAsync(databaseKey, changed, sourceRestoreEpoch, cancellationToken: cancellationToken).ConfigureAwait(false);
+        if (repaired is not ApplyRemoteBatchResult { DeferredCount: 0, ParkedCount: 0, InvalidCount: 0 })
+        {
+            return outcome;
+        }
+
+        return await HasUnappliedAsync(databaseKey, [.. entries.Select(static entry => entry.OpId)], cancellationToken).ConfigureAwait(false)
+            ? outcome
+            : first with { ParkedCount = 0, InvalidCount = 0, AppliedCount = entries.Count };
+    }
 
     public async ValueTask<bool> HasUnappliedAsync(string databaseKey, IReadOnlyList<string> opIds, CancellationToken cancellationToken = default)
     {
@@ -47,48 +61,7 @@ public sealed partial class DocumentEngine
         }
     }
 
-    private async ValueTask<ApplyRemoteBatchOutcome> ApplyFittedAsync(
-        string databaseKey,
-        IReadOnlyList<OpLogEntry> entries,
-        long sourceRestoreEpoch,
-        string? sourcePeerNode,
-        PeerCursorAdvance cursorAdvance,
-        IReadOnlyList<OpLogSkip>? skipped,
-        bool confirmed,
-        CancellationToken cancellationToken)
-    {
-        if (Volatile.Read(ref _strongCommits) is not { } strong || await strong.IsStrongAsync(databaseKey, cancellationToken).ConfigureAwait(false) is not true)
-        {
-            return await ApplyRemoteEntriesAsync(databaseKey, entries, sourceRestoreEpoch, sourcePeerNode, cursorAdvance, skipped, cancellationToken).ConfigureAwait(false);
-        }
-
-        var fitted = await FitDroppedFieldsAsync(databaseKey, entries, checkReferences: false, cancellationToken).ConfigureAwait(false);
-        var outcome = await ApplyRemoteEntriesAsync(databaseKey, fitted, sourceRestoreEpoch, sourcePeerNode, cursorAdvance, skipped, cancellationToken).ConfigureAwait(false);
-        if (outcome is not ApplyRemoteBatchResult first || first.ParkedCount + first.InvalidCount == 0)
-        {
-            return outcome;
-        }
-
-        var again = await FitDroppedFieldsAsync(databaseKey, fitted, checkReferences: confirmed, cancellationToken).ConfigureAwait(false);
-        var changed = again.Where((entry, i) => !ReferenceEquals(entry, fitted[i])).ToArray();
-        if (changed.Length == 0
-            || await ApplyRemoteEntriesAsync(databaseKey, changed, sourceRestoreEpoch, null, cursorAdvance, null, cancellationToken).ConfigureAwait(false) is not ApplyRemoteBatchResult repaired)
-        {
-            return outcome;
-        }
-
-        var open = Math.Max(0, first.ParkedCount + first.InvalidCount - repaired.AppliedCount - repaired.SupersededCount);
-        return first with
-        {
-            AppliedCount = first.AppliedCount + repaired.AppliedCount,
-            SupersededCount = first.SupersededCount + repaired.SupersededCount,
-            AppliedEntries = [.. first.AppliedEntries, .. repaired.AppliedEntries],
-            ParkedCount = Math.Min(first.ParkedCount, open),
-            InvalidCount = open - Math.Min(first.ParkedCount, open),
-        };
-    }
-
-    private async ValueTask<IReadOnlyList<OpLogEntry>> FitDroppedFieldsAsync(string databaseKey, IReadOnlyList<OpLogEntry> entries, bool checkReferences, CancellationToken cancellationToken)
+    private async ValueTask<IReadOnlyList<OpLogEntry>> FitDroppedFieldsAsync(string databaseKey, IReadOnlyList<OpLogEntry> entries, CancellationToken cancellationToken)
     {
         Dictionary<string, HashSet<string>>? drops = null;
         OpLogEntry[]? fitted = null;
@@ -111,7 +84,7 @@ public sealed partial class DocumentEngine
                 continue;
             }
 
-            var next = await FitEntryAsync(databaseKey, entry, schema, dropped, checkReferences, cancellationToken).ConfigureAwait(false);
+            var next = await FitEntryAsync(databaseKey, entry, schema, dropped, cancellationToken).ConfigureAwait(false);
             if (!ReferenceEquals(next, entry))
             {
                 fitted ??= [.. entries];
@@ -150,7 +123,7 @@ public sealed partial class DocumentEngine
     }
 
     private async ValueTask<OpLogEntry> FitEntryAsync(
-        string databaseKey, OpLogEntry entry, CollectionDefinition schema, HashSet<string> dropped, bool checkReferences, CancellationToken cancellationToken)
+        string databaseKey, OpLogEntry entry, CollectionDefinition schema, HashSet<string> dropped, CancellationToken cancellationToken)
     {
         if (JsonNode.Parse(entry.Payload) is not JsonObject snapshot || snapshot["data"] is not JsonObject data)
         {
@@ -160,7 +133,7 @@ public sealed partial class DocumentEngine
         List<string>? stale = null;
         foreach (var (name, value) in data)
         {
-            if (dropped.Contains(name) && !await FitsAsync(databaseKey, schema, name, value, checkReferences, cancellationToken).ConfigureAwait(false))
+            if (dropped.Contains(name) && !await FitsAsync(databaseKey, schema, name, value, cancellationToken).ConfigureAwait(false))
             {
                 (stale ??= []).Add(name);
             }
@@ -180,7 +153,7 @@ public sealed partial class DocumentEngine
     }
 
     private async ValueTask<bool> FitsAsync(
-        string databaseKey, CollectionDefinition schema, string name, JsonNode? value, bool checkReferences, CancellationToken cancellationToken)
+        string databaseKey, CollectionDefinition schema, string name, JsonNode? value, CancellationToken cancellationToken)
     {
         if (schema.Fields.FirstOrDefault(field => string.Equals(field.Name, name, StringComparison.Ordinal)) is not { } field)
         {
@@ -192,7 +165,7 @@ public sealed partial class DocumentEngine
             return false;
         }
 
-        return !checkReferences || field.RefCollection is not { } target || value?.GetValueKind() is not JsonValueKind.String
+        return field.RefCollection is not { } target || value?.GetValueKind() is not JsonValueKind.String
             || await GetDocumentAsync(databaseKey, target, value.GetValue<string>(), cancellationToken: cancellationToken).ConfigureAwait(false) is not (DocumentNotFound or CollectionNotFound);
     }
 }

@@ -376,7 +376,9 @@ public sealed partial class StrongAuthority
         for (var offset = 0; offset < record.Entries.Count; offset += ApplyChunk)
         {
             var chunk = record.Entries.Skip(offset).Take(ApplyChunk).ToArray();
-            var applied = await _engine.ApplyConfirmedBatchAsync(state.EngineKey, chunk, record.RestoreEpoch, source, CancellationToken.None).ConfigureAwait(false);
+            var applied = state.Region is not null && source is not null
+                ? await _engine.ApplyWithoutDroppedFieldsAsync(state.EngineKey, chunk, record.RestoreEpoch, source, CancellationToken.None).ConfigureAwait(false)
+                : await _engine.ApplyRemoteBatchAsync(state.EngineKey, chunk, record.RestoreEpoch, source, cancellationToken: CancellationToken.None).ConfigureAwait(false);
             var problem = applied switch
             {
                 ApplyRemoteBatchResult { DeferredCount: 0, ParkedCount: 0, InvalidCount: 0 } done when done.AppliedCount + done.DuplicateCount + done.SupersededCount >= chunk.Length => null,
