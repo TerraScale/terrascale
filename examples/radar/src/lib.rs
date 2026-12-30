@@ -1,13 +1,14 @@
+mod model;
 mod refresh;
-use serde_json::{json, Value};
+use model::{Event, Filters, Month, Sums};
 use std::{
     collections::BTreeMap,
     fmt::Write,
     time::{Instant, SystemTime, UNIX_EPOCH},
 };
 use terrascale_app::{
-    clients::QueryRequest, db_main, escape_html, export_cron, export_handle, Request, Response,
-    Result,
+    clients::{Filter, QueryRequest, SearchRequest, SortSpec},
+    db_main, escape_html, export_cron, export_handle, Request, Response, Result, Router,
 };
 
 type Groups = BTreeMap<String, (u64, f64)>;
@@ -45,31 +46,39 @@ fn table(name: &str, groups: Groups) -> String {
     }
     html + "</tbody></table>"
 }
-fn page(r: Request) -> Result<Response> {
-    let start = Instant::now();
-    if r.method != "GET" {
-        return Ok(Response::text(405, "Read only"));
-    }
-    let path = r.path.strip_prefix("/radar").unwrap_or(&r.path);
-    let first = matches!(path, "" | "/");
-    match path {
-        "/land.svg" => {
-            return Ok(
+fn page(request: Request) -> Result<Response> {
+    Router::new()
+        .get("/lab", panel::show)
+        .post("/lab", panel::action)
+        .post("/watch", terrascale_app::require_user(panel::watch))
+        .post("/import", terrascale_app::require_user(panel::upload))
+        .get("/download/*key", reports::download)
+        .get("/bulletins", links::live)
+        .get("/articles", links::stream)
+        .get("/", |_| render_map(Filters::default(), true))
+        .get("/filter", |r| {
+            render_map(r.datastar_signals()?.unwrap_or_default(), false)
+        })
+        .get("/land.svg", |_| {
+            Ok(
                 Response::bytes(200, "image/svg+xml", include_bytes!("land.svg").to_vec())
                     .cache_public(86400, &[]),
             )
-        }
-        "/datastar.js" => {
-            return Ok(Response::bytes(
+        })
+        .get("/datastar.js", |_| {
+            Ok(Response::bytes(
                 200,
                 "text/javascript",
-                include_bytes!(env!("DATASTAR")).to_vec(),
+                include_bytes!("../../../src/TerraScale.Ui/wwwroot/vendor/datastar/datastar.js")
+                    .to_vec(),
             )
             .cache_public(86400, &[]))
-        }
-        "" | "/" | "/filter" => (),
-        _ => return Ok(Response::text(404, "Unknown page")),
-    }
+        })
+        .dispatch(request)
+}
+
+fn render_map(args: Filters, first: bool) -> Result<Response> {
+    let start = Instant::now();
     let now = refresh::calendar(
         SystemTime::now()
             .duration_since(UNIX_EPOCH)
@@ -77,25 +86,12 @@ fn page(r: Request) -> Result<Response> {
             .as_millis() as i64,
     )
     .0;
-    let args: Value = if first {
-        Value::Null
-    } else {
-        serde_json::from_str(&r.query_param("datastar").unwrap_or_default()).unwrap_or_default()
-    };
-    let number = |key: &str, d: f64| {
-        args[key]
-            .as_f64()
-            .or_else(|| args[key].as_str()?.parse().ok())
-            .filter(|v| v.is_finite())
-            .unwrap_or(d)
-    };
-    let a = (number("from", 2021.) as i64).clamp(2021, now);
-    let b = (number("to", now as f64) as i64).clamp(2021, now);
-    let step = (number("mag", 4.5).clamp(4.5, 9.) * 10.).round() as u64;
+    let a = args.from.unwrap_or(2021).clamp(2021, now);
+    let b = args.to.unwrap_or(now).clamp(2021, now);
+    let step = (args.mag.unwrap_or(4.5).clamp(4.5, 9.) * 10.).round() as u64;
     let mag = step as f64 / 10.;
-    let place = args["place"]
-        .as_str()
-        .unwrap_or("")
+    let place = args
+        .place
         .chars()
         .take(60)
         .map(|c| if c.is_alphanumeric() { c } else { ' ' })
@@ -106,8 +102,12 @@ fn page(r: Request) -> Result<Response> {
         .map(|w| format!("\"{w}\""))
         .collect::<Vec<_>>()
         .join(" ");
-    let filter = json!({"op":"And","children":[{"field":"year","op":"Gte","value":a.min(b)},{"field":"year","op":"Lte","value":a.max(b)},{"field":"mag","op":"Gte","value":mag}]});
-    let events = db_main().collection::<Value>("events");
+    let filter = Filter::and([
+        Filter::gte("year", a.min(b)),
+        Filter::lte("year", a.max(b)),
+        Filter::gte("mag", mag),
+    ]);
+    let events = db_main().collection::<Event>("events");
     let (mut years, mut regions) = (Groups::new(), Groups::new());
     let mut calls = 0;
     let mut database = std::time::Duration::ZERO;
@@ -117,71 +117,68 @@ fn page(r: Request) -> Result<Response> {
             .map(|year| format!("y{year}m{step}"))
             .collect::<Vec<_>>();
         let keys = ids.iter().map(String::as_str).collect::<Vec<_>>();
-        let summaries = db_main().collection::<Value>("sums");
+        let summaries = db_main().collection::<Sums>("sums");
         let req = QueryRequest::new()
-            .where_filter(filter)
+            .filter(filter)
             .limit(100)
             .total(false)
-            .sort(json!([{"field":"mag","direction":"Desc"}]));
+            .order_by(SortSpec::desc("mag"));
         let t = Instant::now();
-        let summaries = summaries.get_many(&keys)?;
-        let page = events.query(&req)?;
+        let summaries =
+            terrascale_app::telemetry().span("radar.monthly", || summaries.get_many(&keys))?;
+        let page = terrascale_app::telemetry().span("radar.events", || events.query(&req))?;
         database += t.elapsed();
         calls += 2;
         for summary in summaries.iter().flatten() {
-            let year = summary.data["year"].to_string();
-            for row in summary.data["bins"].as_array().into_iter().flatten() {
-                let n = row[2].as_u64().unwrap_or_default();
-                let peak = row[3].as_f64().unwrap_or_default();
-                add(&mut years, &year, n, peak);
-                add(&mut regions, row[0].as_str().unwrap_or_default(), n, peak);
+            let year = summary.data.year.to_string();
+            for Month(region, _, n, peak) in &summary.data.bins {
+                add(&mut years, &year, *n, *peak);
+                add(&mut regions, region, *n, *peak);
             }
         }
         dots.extend(page.items.into_iter().map(|d| d.data));
     } else {
+        let mut request = SearchRequest::new(&query)
+            .filter(filter)
+            .limit(200)
+            .total(false);
         let mut offset = 0;
         loop {
-            let body = json!({"query":query,"where":filter,"limit":200,"offset":offset,"includeTotal":false});
+            request = request.offset(offset);
             let t = Instant::now();
-            let page = events.search(body)?;
+            let page = terrascale_app::telemetry()
+                .span("radar.places", || events.search_with(&request))?;
             database += t.elapsed();
             calls += 1;
             let count = page.items.len();
             for d in page.items {
-                let peak = d.data["mag"].as_f64().unwrap_or_default();
-                add(&mut years, &d.data["year"].to_string(), 1, peak);
-                add(
-                    &mut regions,
-                    d.data["region"].as_str().unwrap_or_default(),
-                    1,
-                    peak,
-                );
+                add(&mut years, &d.data.year.to_string(), 1, d.data.mag);
+                add(&mut regions, &d.data.region, 1, d.data.mag);
                 dots.push(d.data);
             }
-            offset += count;
             if count < 200 {
                 break;
             }
+            offset += 200;
         }
-        dots.sort_unstable_by(|a, b| {
-            b["mag"]
-                .as_f64()
-                .partial_cmp(&a["mag"].as_f64())
-                .unwrap_or(std::cmp::Ordering::Equal)
-        });
+        dots.sort_unstable_by(|a, b| b.mag.total_cmp(&a.mag));
         dots.truncate(100);
     }
+    terrascale_app::telemetry().distribution(
+        "radar.database_ms",
+        database.as_secs_f64() * 1000.,
+        None,
+    );
     let total = years.values().map(|x| x.0).sum::<u64>();
     let mut points = String::new();
     for d in dots.iter().rev() {
-        let x = 540. + 3. * d["lon"].as_f64().unwrap_or_default();
-        let y = 270. - 3. * d["lat"].as_f64().unwrap_or_default();
-        let m = d["mag"].as_f64().unwrap_or_default();
+        let x = 540. + 3. * d.lon;
+        let y = 270. - 3. * d.lat;
+        let m = d.mag;
         let rad = 3. + (m - 4.5).powi(2) * 0.76;
-        let date =
-            d["year"].as_u64().unwrap_or_default() * 100 + d["month"].as_u64().unwrap_or_default();
-        let place = escape_html(d["place"].as_str().unwrap_or(""));
-        let _=write!(points,"<g data-date='{date}' transform='translate({x:.1} {y:.1})' class='m{}'><title>M{m} · {place} · {}/{}</title><circle r='{rad:.1}'/><circle r='2.5'/></g>",m as u8,d["month"],d["year"]);
+        let date = d.year * 100 + d.month;
+        let place = escape_html(&d.place);
+        let _=write!(points,"<g data-date='{date}' transform='translate({x:.1} {y:.1})' class='m{}'><title>M{m} · {place} · {}/{}</title><circle r='{rad:.1}'/><circle r='2.5'/></g>",m as u8,d.month,d.year);
     }
     let caption = if total == 0 {
         "Try a wider range".into()
@@ -193,10 +190,10 @@ fn page(r: Request) -> Result<Response> {
         .map(|d| {
             format!(
                 "<div class='peak'><strong>M{}</strong> {} · {}/{}</div>",
-                d["mag"],
-                escape_html(d["place"].as_str().unwrap_or("")),
-                d["month"],
-                d["year"]
+                d.mag,
+                escape_html(&d.place),
+                d.month,
+                d.year
             )
         })
         .unwrap_or_default();
@@ -236,3 +233,22 @@ fn page(r: Request) -> Result<Response> {
 }
 export_handle!(page);
 export_cron!(refresh::refresh);
+
+mod links;
+mod panel;
+mod reports;
+mod station;
+terrascale_app::export_on_start!(station::start);
+terrascale_app::export_on_stop!(station::stop);
+terrascale_app::export_queue!(reports::consume);
+terrascale_app::export_job!(reports::generate);
+terrascale_app::export_tool!(handle_tool, links::tool);
+terrascale_app::export_describe_manifest!(links::describe);
+terrascale_app::export_ws_connect!(links::connect);
+terrascale_app::export_ws_close!(links::disconnect);
+terrascale_app::export_ws_message!(links::message);
+terrascale_app::export_render!(links::update);
+terrascale_app::export_proxy_transform!(articles, links::articles);
+terrascale_app::export_payment_quote!(links::quote);
+terrascale_app::export_payment_confirm!(links::confirm);
+terrascale_app::export_upload!(panel::authorize);

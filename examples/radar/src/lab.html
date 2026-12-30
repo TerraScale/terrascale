@@ -1,0 +1,155 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><link rel="icon" href="/radar/land.svg">
+<title>Under the hood · Radar</title>
+<script type="module" src="DATASTAR_URL"></script>
+<style>
+:root{color-scheme:light dark;--bg:#f5f5f4;--ink:#14161b;--muted:#536071;--line:#d5dae0;--blue:#2158e8;--sea:#e6ebf2;--land:#fff;--teal:#0d9488;--surface:white}
+@media(prefers-color-scheme:dark){:root{--bg:#090a0c;--ink:#f5f6f8;--muted:#98a0ad;--line:#292e37;--blue:#4a7dff;--sea:#0b0e14;--land:#1a2030;--teal:#14b8a6;--surface:#14161b}}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--ink);font:15px/1.4 Geist,system-ui,sans-serif;font-variant-numeric:tabular-nums}
+header{border-bottom:1px solid var(--line)}
+nav,main{max-width:1360px;margin:auto;padding:0 4vw}
+nav,footer{display:flex;align-items:center;gap:20px;flex-wrap:wrap;font-size:14px}
+nav{min-height:54px}nav span{margin-right:auto;color:var(--muted)}
+a{color:inherit;text-underline-offset:3px}nav a{text-decoration:none}a:hover{color:var(--blue)}
+h1,h2,th,strong{font-weight:600}h1{letter-spacing:-.04em}h2{font-size:17px}
+section{color:#eef6fa}
+section p{letter-spacing:-.02em}section a,section strong{color:#70efcd}
+button,input{font:inherit;padding:9px 12px;border-radius:6px;min-height:44px;max-width:100%;border:1px solid var(--line);box-sizing:border-box}
+button{cursor:pointer;color:#82f5db;border-color:#357467;background:#103531}button:hover{background:#205149}
+:focus-visible{outline:2px solid var(--blue);outline-offset:3px}
+table{width:100%;border-collapse:collapse;text-align:left;margin-top:22px;table-layout:fixed}
+th,td{padding:11px 12px 11px 0;border-bottom:1px solid var(--line);vertical-align:top;overflow-wrap:anywhere}
+th{width:24%}td:first-of-type{color:var(--muted);width:32%}td:last-child{font-size:14px}
+.actions{margin-top:12px}summary{cursor:pointer}output{display:block;margin-top:12px}
+@media(max-width:650px){table,tbody,tr,td,th{display:block}th,td,td:first-of-type{width:auto;border:none;padding:2px 0}tr{border-bottom:1px solid var(--line);padding:10px 0}}
+
+main{padding-bottom:48px}
+form,.actions,.title{display:flex;align-items:center;gap:12px;flex-wrap:wrap}
+.title{justify-content:space-between;margin:28px 0 18px}
+h1{font-size:clamp(28px,4vw,42px);margin:0}
+section{position:relative;overflow:hidden;padding:28px 32px;border-radius:16px;background:#071620;isolation:isolate}
+section svg{position:absolute;right:0;top:0;height:100%;width:49%;z-index:-1}
+section p{font-size:clamp(18px,2vw,24px);max-width:54%;margin:6px 0 18px}
+section small{display:block;max-width:52%;color:#b1c8d2;margin:12px 0 0;line-height:1.5}
+#run{background:#7ff3d5;color:#08251f;font-weight:600;border:none;padding:12px 18px}
+#run:hover{background:#a4ffe8}
+#run:disabled{opacity:.65}
+#counter{font-variant-numeric:tabular-nums;font-size:16px}
+#report:empty,output:empty{display:none}
+#report{margin-top:12px}
+summary{padding:12px 0}
+details{border-bottom:1px solid var(--line);padding-bottom:6px}
+td:last-child{font-weight:500}tr[data-complete=false] td:last-child{color:var(--muted);font-weight:400}
+tr[data-complete=true] th:before{background:light-dark(#108070,#70efcd)}
+th:before{content:'';display:inline-block;width:7px;height:7px;border-radius:50%;background:var(--line);margin-right:10px;vertical-align:2px}
+@media(max-width:650px){nav{display:grid;grid-template-columns:auto auto 1fr;gap:12px 18px;padding:14px 4vw}nav span,nav a:last-child{text-align:right;margin:0}section{padding:18px}section svg{width:100%;height:145px;position:relative;display:block}section p,section small{max-width:none}.title{margin:18px 0}#counter{font-size:14px}.actions{gap:10px}table{margin-top:8px}}
+</style>
+</head>
+<body data-signals='{"ready":false}'>
+<header><nav><a href="/"><strong>TerraScale</strong></a><a href="/radar"><strong>Radar</strong></a><span>Rust · RADARSIZE KB</span><a href="/regions">Regions</a><a href="/wall">Wall</a><a href="/kitchen">Kitchen</a></nav></header>
+<main>
+<div class="title"><h1>Under the hood</h1><a href="/radar">Back to the map</a></div>
+<section>
+<strong>Strongest this week</strong><p>PEAK</p>
+<svg viewBox="0 0 1080 540" role="img" aria-label="Epicentre of the strongest earthquake this week">
+<defs><mask id="land"><image href="/radar/land.svg" width="1080" height="540"/></mask></defs>
+<rect width="1080" height="540" mask="url(#land)" fill="#26515d"/>
+<path d="M0 270H1080M540 0V540" stroke="#6894aa" opacity=".3"/>
+<g transform="translate(POINT_X POINT_Y)" fill="none" stroke="#79ffdc" stroke-width="3"><circle r="125" opacity=".28"/><circle r="78" opacity=".5"/><circle r="38"/><circle r="10" fill="#79ffdc"/></g>
+</svg>
+<form method="post" action="/radar/lab" id="walk">
+<button name="action" value="walk" id="run">Run walkthrough</button>
+<strong id="counter" aria-live="polite">COUNT of 31 results</strong>
+</form>
+<small>Compare earthquakes, publish a report and stamp the epicentre on Wall. Public reports expire within 15 minutes.</small>
+<output aria-live="polite">NOTICE</output>
+<div id="report">REPORT</div>
+</section>
+<p>LOGIN · Private watches last up to 15 minutes.</p>
+PRIVATE
+<details><summary>Individual checks</summary>
+<form method="post" action="/radar/lab" class="actions">
+<button name="action" value="similar">Compare quakes</button>
+<button name="action" value="report">Prepare a report</button>
+<button name="action" value="stamp">Stamp Wall</button>
+<button name="action" value="review">Review publication</button>
+<button name="action" value="cancel">Cancel a delayed copy</button>
+<button name="action" value="diagnose">Test invalid magnitude</button>
+<button type="button" id="stream">Start article stream</button>
+<button type="button" id="connect">Connect to the room</button>
+</form></details>
+<table><tbody>ROWS</tbody></table>
+</main>
+<script>
+const $=q=>document.querySelector(q)
+const rows=()=>[...document.querySelectorAll('tr')]
+const row=name=>rows().find(r=>r.firstElementChild.textContent===name)
+function count(){
+ $('#counter').textContent=rows().filter(r=>r.dataset.complete==='true').length+' of '+rows().length+' results'
+}
+function value(r,text,ok=true){
+ r.lastElementChild.textContent=text
+ r.dataset.complete=String(ok)
+ count()
+}
+const live=row('Live and Datastar')
+const socket=row('Rooms and sockets')
+const articles=row('AI streaming')
+live.lastElementChild.innerHTML='<span id="broadcast">Connecting…</span>'
+new MutationObserver(()=>{
+ live.dataset.complete=String(/^(Listening|Bulletin)/.test(live.lastElementChild.textContent))
+ count()
+}).observe(live.lastElementChild,{childList:true,subtree:true,characterData:true})
+live.lastElementChild.setAttribute('data-init',"@get('/radar/bulletins')")
+$('#connect').onclick=()=>{
+ const room=new WebSocket('wss://'+location.host+'/radar/room')
+ room.onopen=()=>room.send('peak')
+ room.onmessage=e=>{value(socket,e.data);room.close()}
+ room.onerror=()=>value(socket,'Room unavailable · retry next minute',false)
+}
+$('#stream').onclick=()=>{
+ const stream=new EventSource('/radar/articles')
+ let seen=false
+ stream.onmessage=e=>{seen=true;value(articles,e.data)}
+ stream.onerror=()=>{stream.close();if(!seen)value(articles,'Article stream unavailable · retry next minute',false)}
+}
+async function update(action){
+ const res=await fetch('/radar/lab',action?{method:'POST',body:new URLSearchParams({action})}:{})
+ if(!res.ok)throw Error('Request failed')
+ const doc=new DOMParser().parseFromString(await res.text(),'text/html')
+ for(const next of doc.querySelectorAll('tr')){
+  const current=row(next.firstElementChild.textContent)
+  if(![live,socket,articles].includes(current))current.replaceWith(next)
+ }
+ $('#report').replaceChildren(...doc.querySelector('#report').childNodes)
+ count()
+ return doc.querySelector('output').textContent
+}
+$('#walk').onsubmit=async e=>{
+ e.preventDefault()
+ const run=$('#run'), notice=$('output'), prior=$('#report a')?.href
+ run.disabled=true
+ notice.textContent='Running checks…'
+ try{
+  $('#connect').click()
+  $('#stream').click()
+  const result=await update('walk')
+  notice.textContent=result
+  if(result.includes('report ('))return
+  for(let i=0;i<10;i++){
+   if($('#report a')&&$('#report a').href!==prior){
+    await update('review')
+    notice.textContent=result.startsWith('Skipped')?result:'Report ready. The CSV and signed XML are available below.'
+    return
+   }
+   await new Promise(resolve=>setTimeout(resolve,1200))
+   await update()
+  }
+  notice.textContent='Report still processing. Refresh to check again.'
+ }catch{notice.textContent='Could not finish the checks. Refresh to see the latest results.'}
+ finally{run.disabled=false}
+}
+</script></body></html>
