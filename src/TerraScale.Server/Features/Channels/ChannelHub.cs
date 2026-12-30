@@ -67,6 +67,10 @@ public sealed partial class ChannelHub : BackgroundService
     private readonly INatsConnection? _nats;
     private readonly INatsConnection? _relayNats;
     private readonly NatsConnection? _ownedNats;
+    private readonly TerraScale.Server.Features.Memory.DatabaseMemoryGuard? _memoryGuard;
+    private readonly TerraScale.Engine.DocumentEngine? _engine;
+    private readonly TerraScale.Functions.Capacity.DatabaseLatency _dbLatency;
+    private readonly TerraScale.Functions.Capacity.LatencyGuard _latencyGuard;
     private readonly Lock _lock = new();
     private readonly Dictionary<string, ChannelTopic> _topics = new(StringComparer.Ordinal);
     private readonly Dictionary<string, int> _scopeCounts = new(StringComparer.Ordinal);
@@ -84,7 +88,15 @@ public sealed partial class ChannelHub : BackgroundService
     private long _reportedDrops;
     private long _slowConsumers;
 
-    public ChannelHub(ChannelsConfig config, TimeProvider time, ILogger<ChannelHub> logger, INatsConnection? nats = null, MetricsAggregator? metrics = null, IHostApplicationLifetime? lifetime = null)
+    public ChannelHub(
+        ChannelsConfig config,
+        TimeProvider time,
+        ILogger<ChannelHub> logger,
+        INatsConnection? nats = null,
+        MetricsAggregator? metrics = null,
+        IHostApplicationLifetime? lifetime = null,
+        TerraScale.Server.Features.Memory.DatabaseMemoryGuard? memoryGuard = null,
+        TerraScale.Engine.DocumentEngine? engine = null)
     {
         ArgumentNullException.ThrowIfNull(config);
         ArgumentNullException.ThrowIfNull(time);
@@ -93,6 +105,17 @@ public sealed partial class ChannelHub : BackgroundService
         _time = time;
         _logger = logger;
         _nats = nats;
+        _memoryGuard = memoryGuard;
+        _engine = engine;
+        _dbLatency = new TerraScale.Functions.Capacity.DatabaseLatency(time);
+        _latencyGuard = new TerraScale.Functions.Capacity.LatencyGuard(time)
+        {
+            WindowLength = TimeSpan.FromSeconds(10),
+            RestoreInterval = TimeSpan.FromSeconds(30),
+        };
+        var initNow = time.GetTimestamp();
+        _serverInbound = new ChannelRateBucket(config.ServerInboundBurst, initNow);
+        _serverOutbound = new ChannelRateBucket(config.ServerOutboundBurst, initNow);
         UsageMeter = new ChannelUsageMeter(time, metrics);
         if (nats is NatsConnection nc && (nc.Opts.Echo || nc.Opts.WriterBufferSize < RelayBufferSize || nc.Opts.ReaderBufferSize < RelayBufferSize))
         {
@@ -446,6 +469,24 @@ public sealed partial class ChannelHub : BackgroundService
 
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
     {
+        Action<TerraScale.Engine.EngineOperation, long>? chainedObserver = null;
+        Action<TerraScale.Engine.EngineOperation, long>? previousObserver = null;
+        if (_engine is not null)
+        {
+            var msPerTick = 1000.0 / System.Diagnostics.Stopwatch.Frequency;
+            previousObserver = _engine.OperationObserver;
+            chainedObserver = (op, ticks) =>
+            {
+                _dbLatency.Record(
+                    op == TerraScale.Engine.EngineOperation.Read
+                        ? TerraScale.Functions.Capacity.DatabaseOperation.Read
+                        : TerraScale.Functions.Capacity.DatabaseOperation.Write,
+                    ticks * msPerTick);
+                previousObserver?.Invoke(op, ticks);
+            };
+            _engine.OperationObserver = chainedObserver;
+        }
+
         if (_ownedNats is { } owned)
         {
             _ = ConnectOwnedRelayAsync(owned, stoppingToken);
@@ -459,6 +500,7 @@ public sealed partial class ChannelHub : BackgroundService
             {
                 try
                 {
+                    EvaluateLatencyGuard();
                     ReportDeliveryPressure();
                     UsageMeter.Flush();
                     Tick();
@@ -471,6 +513,11 @@ public sealed partial class ChannelHub : BackgroundService
         }
         catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested)
         {
+        }
+
+        if (_engine is not null && ReferenceEquals(_engine.OperationObserver, chainedObserver))
+        {
+            _engine.OperationObserver = previousObserver;
         }
 
         _relay.Writer.TryComplete();

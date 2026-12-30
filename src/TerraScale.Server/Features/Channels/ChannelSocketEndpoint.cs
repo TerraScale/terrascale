@@ -76,8 +76,17 @@ public sealed class ChannelSocketEndpoint(
         }
 
         var identity = await RealtimeEndpointSupport.IdentifyAsync(auth, HttpContext, database.Project.Id, database.Database.Id, cancellationToken);
+        var caller = await auth.ResolveCallerAsync(HttpContext, cancellationToken);
+        var clientIp = LocalRateLimiter.ClientKey(HttpContext.Connection.RemoteIpAddress);
+        var channelCallerKey = caller switch
+        {
+            AuthenticatedApiKey { TokenTenantId: { } tenantId } token => $"k:{token.KeyId}:t:{tenantId}:ip:{clientIp}",
+            AuthenticatedApiKey key => $"k:{key.KeyId}:ip:{clientIp}",
+            AuthenticatedUser user => $"u:{user.UserId}",
+            UnauthorizedCaller => identity.Caller,
+        };
         var planSlug = ResolvePlanSlug(database.Project.OwnerId, database.Project.Id);
-        return channelHub.TryAcquire(database.Project.Id, identity.Caller, planSlug) switch
+        return channelHub.TryAcquire(database.Project.Id, channelCallerKey, planSlug) switch
         {
             ChannelAdmissionRefused refused => new ApiServiceUnavailable(refused.Message, refused.Code, refused.RetryAfter),
             ChannelConnectionHandle acquired => OpenWithHandle(database, channelHub, identity, acquired, acceptKey),
@@ -122,7 +131,7 @@ public sealed class ChannelSocketEndpoint(
                     context.Response.Headers.Upgrade = "websocket";
                     context.Response.Headers.SecWebSocketAccept = acceptKey;
                     await using var stream = await upgrade.UpgradeAsync();
-                    using var connection = new ChannelConnection(stream, context.Abort, channelHub, scope, ct => ReauthorizeAsync(context, ownerId, scope, ct), time, logger, identity.Caller);
+                    using var connection = new ChannelConnection(stream, context.Abort, channelHub, scope, ct => ReauthorizeAsync(context, ownerId, scope, ct), time, logger, channelHandle.CallerKey);
                     holder.Attach(connection);
                     await connection.RunAsync(context.RequestAborted);
                 }
@@ -133,7 +142,7 @@ public sealed class ChannelSocketEndpoint(
                         KeepAliveInterval = channelHub.Config.KeepAliveInterval,
                         KeepAliveTimeout = channelHub.Config.KeepAliveTimeout,
                     });
-                    using var connection = new ChannelConnection(socket, channelHub, scope, ct => ReauthorizeAsync(context, ownerId, scope, ct), time, logger, identity.Caller);
+                    using var connection = new ChannelConnection(socket, channelHub, scope, ct => ReauthorizeAsync(context, ownerId, scope, ct), time, logger, channelHandle.CallerKey);
                     holder.Attach(connection);
                     await connection.RunAsync(context.RequestAborted);
                 }

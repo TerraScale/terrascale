@@ -23,16 +23,17 @@
     <tr><td><Badge Tone="@DashboardTones.Ok" Mono="true" Text="POST" /></td><td><code>/databases/{database}/channels/{channel}/broadcast</code></td><td>Publish an ephemeral event to subscribers in every region</td></tr>
     <tr><td><Badge Tone="@DashboardTones.Info" Mono="true" Text="GET" /></td><td><code>/databases/{database}/channels/socket</code></td><td>Upgrade to a WebSocket (RFC 6455, version 13) for subscribe, broadcast, and presence</td></tr>
 </ApiParameterTable>
-<ApiParameterTable Caption="Channel limits per plan (per node)" Headers="@ChannelPlanHeaders">
-    <tr><td>Free</td><td>50</td><td>100</td><td>100 / s</td><td>2,500 / s</td><td>64</td><td>2 MiB</td></tr>
-    <tr><td>Hobby</td><td>250</td><td>500</td><td>250 / s</td><td>10,000 / s</td><td>128</td><td>8 MiB</td></tr>
-    <tr><td>Pro</td><td>1,000</td><td>2,000</td><td>1,000 / s</td><td>50,000 / s</td><td>256</td><td>32 MiB</td></tr>
-    <tr><td>Scale</td><td>5,000</td><td>5,000</td><td>2,500 / s</td><td>150,000 / s</td><td>256</td><td>32 MiB</td></tr>
-    <tr><td>Enterprise</td><td>10,000</td><td>10,000</td><td>10,000 / s</td><td>500,000 / s</td><td>256</td><td>32 MiB</td></tr>
+<ApiParameterTable Caption="Channel limits per plan (per node, scaled to container memory and cores)" Headers="@ChannelPlanHeaders">
+    <tr><td>Free</td><td>50</td><td>100</td><td>50 / s</td><td>500 / s</td><td>64</td><td>2 MiB</td></tr>
+    <tr><td>Hobby</td><td>250</td><td>500</td><td>150 / s</td><td>1,500 / s</td><td>128</td><td>8 MiB</td></tr>
+    <tr><td>Pro</td><td>1,000</td><td>2,000</td><td>400 / s</td><td>4,000 / s</td><td>256</td><td>16 MiB</td></tr>
+    <tr><td>Scale</td><td>5,000</td><td>5,000</td><td>1,000 / s</td><td>10,000 / s</td><td>256</td><td>24 MiB</td></tr>
+    <tr><td>Enterprise</td><td>Derived (~5,242 at 2 GiB)</td><td>10,000</td><td>2,000 / s / core</td><td>10,000 / s / core</td><td>256</td><td>Up to 32 MiB</td></tr>
 </ApiParameterTable>
 <ul>
+    <li><strong>Per server:</strong> channels share at most 15% of container memory (~5,242 connections, ~77 MiB queued outbound, and ~46 MiB presence at 2 GiB) and stop accepting new connections before the database memory guard closes databases. Server-wide message budgets default to 2,000 in/s and 10,000 out/s per core, shared fairly across active projects and throttled when database latency rises.</li>
     <li><strong>Per connection:</strong> 64 KiB max frame, JSON depth 32, 100 subscriptions, 50 inbound msg/s (burst 100), 512 KiB send queue (256 frames), 10 minute idle timeout when unsubscribed, 15 second fragment timeout.</li>
-    <li><strong>Per API key or user:</strong> 50 concurrent connections, 250 inbound msg/s (burst 500).</li>
+    <li><strong>Per user or client address:</strong> 50 concurrent connections and 250 inbound msg/s (burst 500) per signed-in user for sessions, or per client IP address (IPv6 <code>/64</code>) for API keys, with the project plan limit enforced above both.</li>
     <li><strong>Per channel &amp; presence:</strong> names 1–96 ASCII letters, digits, <code>_</code>, <code>:</code>, or <code>-</code>; 4 KiB per presence member; 48 KiB presence state per channel; 1,000 active channels per database. Presence expires ~30 s after a server crashes.</li>
     <li><strong>Metering &amp; billing:</strong> opening a socket or sending an HTTP broadcast counts as 1 operation. Each accepted inbound WebSocket <code>broadcast</code> or <code>track</code> frame counts as 1 operation plus bytes in. Delivered local frames count outbound frames and bytes only — cross-region relay traffic is never double counted.</li>
     <li><strong>Broker outages:</strong> local delivery on each server continues unaffected while the cross-region message relay is unreachable. Cross-region broadcasts and presence updates sent during the outage are dropped; presence converges within ~10 s after recovery.</li>

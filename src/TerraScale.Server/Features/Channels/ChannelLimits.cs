@@ -14,19 +14,21 @@ public readonly record struct ChannelPlanLimits(
         ArgumentNullException.ThrowIfNull(config);
         var (connections, channels, inbound, outbound, presence, presenceBytes) = slug switch
         {
-            "free" => (50, 100, 100, 2_500, 64, 2L * 1024 * 1024),
-            "hobby" => (250, 500, 250, 10_000, 128, 8L * 1024 * 1024),
-            "pro" => (1_000, 2_000, 1_000, 50_000, 256, 32L * 1024 * 1024),
-            "scale" => (5_000, 5_000, 2_500, 150_000, 256, 64L * 1024 * 1024),
+            "free" => (50, 100, 50, 500, 64, 2L * 1024 * 1024),
+            "hobby" => (250, 500, 150, 1_500, 128, 8L * 1024 * 1024),
+            "pro" => (1_000, 2_000, 400, 4_000, 256, 16L * 1024 * 1024),
+            "scale" => (5_000, 5_000, 1_000, 10_000, 256, 24L * 1024 * 1024),
             "enterprise" or "platform" => (config.MaxConnectionsPerProject, config.MaxChannelsPerProject, config.ProjectInboundMessagesPerSecond, config.ProjectOutboundMessagesPerSecond, config.MaxPresencePerChannel, config.MaxPresenceBytesPerProject),
-            _ => (50, 100, 100, 2_500, 64, 2L * 1024 * 1024),
+            _ => (50, 100, 50, 500, 64, 2L * 1024 * 1024),
         };
+        var maxIn = Math.Min(config.ProjectInboundMessagesPerSecond, config.ServerInboundMessagesPerSecond);
+        var maxOut = Math.Min(config.ProjectOutboundMessagesPerSecond, config.ServerOutboundMessagesPerSecond);
         return new ChannelPlanLimits(
             slug ?? "free",
-            Math.Min(connections, config.MaxConnectionsPerProject),
-            Math.Min(channels, config.MaxChannelsPerProject),
-            Math.Min(inbound, config.ProjectInboundMessagesPerSecond),
-            Math.Min(outbound, config.ProjectOutboundMessagesPerSecond),
+            Math.Min(Math.Min(connections, config.MaxConnectionsPerProject), config.MaxConnections),
+            Math.Min(Math.Min(channels, config.MaxChannelsPerProject), config.MaxChannels),
+            Math.Min(inbound, maxIn),
+            Math.Min(outbound, maxOut),
             Math.Min(presence, config.MaxPresencePerChannel),
             Math.Min(presenceBytes, config.MaxPresenceBytesPerProject));
     }

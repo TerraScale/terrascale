@@ -68,6 +68,9 @@ public sealed partial class DatabaseMemoryGuard(
     private long _afterLastRound;
     private long _lastCompaction;
 
+    public bool IsUnderChannelPressure =>
+        Volatile.Read(ref _refusing) || Interlocked.Read(ref _used) >= marks.CloseBytes / 100 * 85;
+
     public DatabaseMemoryStatus Status() =>
         new(
             marks.LimitBytes,

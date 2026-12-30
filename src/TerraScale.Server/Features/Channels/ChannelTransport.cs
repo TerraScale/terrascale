@@ -33,9 +33,11 @@ internal readonly record struct OutboundFrame(byte[] Buffer, int Offset, int Len
 
 internal sealed class OutboundQueue : IValueTaskSource<bool>
 {
+    private const int InitialQueueFrames = 16;
+
     private readonly Lock _lock = new();
-    private readonly OutboundFrame[] _items;
-    private readonly int _half, _highWater, _maxBytes;
+    private OutboundFrame[] _items;
+    private readonly int _maxCapacity, _half, _highWater, _maxBytes;
     private readonly ChannelHub? _hub;
     private ManualResetValueTaskSourceCore<bool> _waiter;
     private int _head, _tail, _count, _queuedBytes;
@@ -43,9 +45,10 @@ internal sealed class OutboundQueue : IValueTaskSource<bool>
 
     public OutboundQueue(int capacity, int maxBytes = int.MaxValue, ChannelHub? hub = null)
     {
-        _items = new OutboundFrame[capacity];
-        _half = Math.Max(1, capacity >> 1);
-        _highWater = Math.Max(1, (capacity * 3) >> 2);
+        _maxCapacity = Math.Max(1, capacity);
+        _items = new OutboundFrame[Math.Min(_maxCapacity, InitialQueueFrames)];
+        _half = Math.Max(1, _maxCapacity >> 1);
+        _highWater = Math.Max(1, (_maxCapacity * 3) >> 2);
         _maxBytes = maxBytes;
         _hub = hub;
         _waiter.RunContinuationsAsynchronously = false;
@@ -67,8 +70,13 @@ internal sealed class OutboundQueue : IValueTaskSource<bool>
         var accepted = false;
         lock (_lock)
         {
-            if (!_completed && _count < _items.Length && (_queuedBytes == 0 || _queuedBytes + frameBytes <= _maxBytes))
+            if (!_completed && _count < _maxCapacity && (_queuedBytes == 0 || _queuedBytes + frameBytes <= _maxBytes))
             {
+                if (_count == _items.Length)
+                {
+                    GrowLocked();
+                }
+
                 _items[_tail] = frame;
                 _tail = _tail + 1 == _items.Length ? 0 : _tail + 1;
                 _count++;
@@ -91,6 +99,23 @@ internal sealed class OutboundQueue : IValueTaskSource<bool>
 
         if (signalNow) { _waiter.SetResult(true); }
         return true;
+    }
+
+    private void GrowLocked()
+    {
+        var nextCap = Math.Min(_maxCapacity, _items.Length * 2);
+        var grown = new OutboundFrame[nextCap];
+        var first = Math.Min(_count, _items.Length - _head);
+        _items.AsSpan(_head, first).CopyTo(grown);
+        var second = _count - first;
+        if (second > 0)
+        {
+            _items.AsSpan(0, second).CopyTo(grown.AsSpan(first));
+        }
+
+        _items = grown;
+        _head = 0;
+        _tail = _count;
     }
 
     public void FlushSignal()

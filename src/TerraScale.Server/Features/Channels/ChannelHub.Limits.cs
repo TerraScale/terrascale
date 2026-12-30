@@ -22,8 +22,11 @@ internal sealed class ChannelProjectState(ChannelPlanLimits limits, long nowTick
     public long BytesIn { get; set; }
     public long BytesOut { get; set; }
     public long Errors { get; set; }
+    public long LastActiveTick { get; set; }
     public ChannelRateBucket Inbound { get; } = new(Math.Max(limits.MaxInboundPerSecond * 2, config.InboundBurst), nowTicks);
     public ChannelRateBucket Outbound { get; } = new(Math.Max(limits.MaxOutboundPerSecond * 2, config.OutboundBurst), nowTicks);
+    public ChannelRateBucket FairInbound { get; } = new(Math.Max(limits.MaxInboundPerSecond, config.InboundBurst), nowTicks);
+    public ChannelRateBucket FairOutbound { get; } = new(Math.Max(limits.MaxOutboundPerSecond, config.OutboundBurst), nowTicks);
 }
 
 internal sealed class ChannelCallerState(int burst, long nowTicks)
@@ -56,7 +59,12 @@ public sealed record ChannelsSaturation(
     long Errors,
     bool RelayEnabled,
     bool RelayConnected,
-    bool Stopping);
+    bool Stopping,
+    int ServerInboundRate = 0,
+    int ServerOutboundRate = 0,
+    int ActiveProjects = 0,
+    int LatencyGuardLevel = 0,
+    bool MemoryUnderPressure = false);
 
 public sealed partial class ChannelHub
 {
@@ -64,10 +72,16 @@ public sealed partial class ChannelHub
     private readonly Dictionary<string, ChannelCallerState> _callers = new(StringComparer.Ordinal);
     private readonly HashSet<ChannelConnection> _activeConnections = [];
     private readonly Lock _relayOrderLock = new();
+    private readonly ChannelRateBucket _serverInbound;
+    private readonly ChannelRateBucket _serverOutbound;
     private bool _relayDraining;
     private long _queuedBytes;
     private long _totalPresenceBytes;
     private long _totalPresenceMembers;
+    private long _activeProjectRefreshTick;
+    private int _activeProjectCount = 1;
+    private long _channelActivityTick;
+    private int _cachedLatencyLevel;
 
     public long QueuedBytes => Interlocked.Read(ref _queuedBytes);
 
@@ -88,6 +102,12 @@ public sealed partial class ChannelHub
             {
                 UsageMeter.RecordError(null, ChannelCloseCodes.ServerShuttingDown);
                 return new ChannelAdmissionRefused(ChannelCloseCodes.ServerShuttingDown, "The server is shutting down.", TimeSpan.FromSeconds(5));
+            }
+
+            if (_memoryGuard is { IsUnderChannelPressure: true })
+            {
+                UsageMeter.RecordError(null, "capacity_exceeded");
+                return new ChannelAdmissionRefused("server_memory_low", "This server is short of memory and is not accepting new channel connections right now.", TimeSpan.FromSeconds(5));
             }
 
             if (_connections >= _config.MaxConnections)
@@ -192,17 +212,40 @@ public sealed partial class ChannelHub
     internal bool TryTakeProjectInbound(string projectId)
     {
         ChannelProjectState? project;
+        var now = _time.GetTimestamp();
+        int active;
         lock (_lock)
         {
             if (!_projects.TryGetValue(projectId, out project))
             {
                 return true;
             }
+
+            project.LastActiveTick = now;
+            active = RefreshActiveProjectsLocked(now);
         }
 
-        var rate = (double)project.Limits.MaxInboundPerSecond / _time.TimestampFrequency;
-        var burst = Math.Max(project.Limits.MaxInboundPerSecond * 2, _config.InboundBurst);
-        return project.Inbound.TryTake(_time.GetTimestamp(), rate, burst);
+        Interlocked.Exchange(ref _channelActivityTick, now);
+        var planRate = (double)project.Limits.MaxInboundPerSecond / _time.TimestampFrequency;
+        var planBurst = Math.Max(project.Limits.MaxInboundPerSecond * 2, _config.InboundBurst);
+        if (!project.Inbound.TryTake(now, planRate, planBurst))
+        {
+            return false;
+        }
+
+        var factor = LatencyThrottleFactor();
+        var serverRate = Math.Max(10.0, _config.ServerInboundMessagesPerSecond * factor);
+        if (active > 1)
+        {
+            var fairRate = Math.Max(10.0, serverRate / active);
+            var fairBurst = Math.Max(fairRate, _config.InboundBurst);
+            if (!project.FairInbound.TryTake(now, fairRate / _time.TimestampFrequency, fairBurst))
+            {
+                return false;
+            }
+        }
+
+        return _serverInbound.TryTake(now, serverRate / _time.TimestampFrequency, Math.Max(serverRate * 2, _config.InboundBurst));
     }
 
     internal bool TryTakeProjectOutbound(string projectId, int count)
@@ -213,17 +256,80 @@ public sealed partial class ChannelHub
         }
 
         ChannelProjectState? project;
+        var now = _time.GetTimestamp();
+        int active;
         lock (_lock)
         {
             if (!_projects.TryGetValue(projectId, out project))
             {
                 return true;
             }
+
+            project.LastActiveTick = now;
+            active = RefreshActiveProjectsLocked(now);
         }
 
-        var rate = (double)project.Limits.MaxOutboundPerSecond / _time.TimestampFrequency;
-        var burst = Math.Max(project.Limits.MaxOutboundPerSecond * 2, _config.OutboundBurst);
-        return project.Outbound.TryTake(_time.GetTimestamp(), rate, burst, count);
+        Interlocked.Exchange(ref _channelActivityTick, now);
+        var planRate = (double)project.Limits.MaxOutboundPerSecond / _time.TimestampFrequency;
+        var planBurst = Math.Max(project.Limits.MaxOutboundPerSecond * 2, _config.OutboundBurst);
+        if (!project.Outbound.TryTake(now, planRate, planBurst, count))
+        {
+            return false;
+        }
+
+        var factor = LatencyThrottleFactor();
+        var serverRate = Math.Max(50.0, _config.ServerOutboundMessagesPerSecond * factor);
+        if (active > 1)
+        {
+            var fairRate = Math.Max(50.0, serverRate / active);
+            var fairBurst = Math.Max(fairRate, Math.Max(_config.OutboundBurst, count));
+            if (!project.FairOutbound.TryTake(now, fairRate / _time.TimestampFrequency, fairBurst, count))
+            {
+                return false;
+            }
+        }
+
+        return _serverOutbound.TryTake(now, serverRate / _time.TimestampFrequency, Math.Max(serverRate * 2, Math.Max(_config.OutboundBurst, count)), count);
+    }
+
+    private int RefreshActiveProjectsLocked(long now)
+    {
+        var window = _time.TimestampFrequency;
+        if (now - _activeProjectRefreshTick < window / 4)
+        {
+            return _activeProjectCount;
+        }
+
+        _activeProjectRefreshTick = now;
+        var cutoff = now - (window * 2);
+        var count = 0;
+        foreach (var state in _projects.Values)
+        {
+            if (state.LastActiveTick >= cutoff)
+            {
+                count++;
+            }
+        }
+
+        _activeProjectCount = Math.Max(1, count);
+        return _activeProjectCount;
+    }
+
+    private double LatencyThrottleFactor() => Volatile.Read(ref _cachedLatencyLevel) switch
+    {
+        (int)TerraScale.Functions.Capacity.GuardLevel.Halved => 0.5,
+        (int)TerraScale.Functions.Capacity.GuardLevel.Stopped => 0.2,
+        _ => 1.0,
+    };
+
+    private void EvaluateLatencyGuard()
+    {
+        if (_dbLatency.TakeWindow(_latencyGuard.WindowLength) is { } window)
+        {
+            var quiet = _time.GetTimestamp() - Interlocked.Read(ref _channelActivityTick) > _time.TimestampFrequency * 5;
+            _ = _latencyGuard.OnWindow(window, quiet, TerraScale.Functions.Capacity.GuardMargin.Default);
+            Volatile.Write(ref _cachedLatencyLevel, (int)_latencyGuard.Level);
+        }
     }
 
     internal bool TryReserveQueuedBytes(int bytes)
@@ -427,7 +533,12 @@ public sealed partial class ChannelHub
             traffic.Errors,
             RelayEnabled,
             RelayConnected,
-            _stopping.IsCancellationRequested);
+            _stopping.IsCancellationRequested,
+            _config.ServerInboundMessagesPerSecond,
+            _config.ServerOutboundMessagesPerSecond,
+            Volatile.Read(ref _activeProjectCount),
+            Volatile.Read(ref _cachedLatencyLevel),
+            _memoryGuard?.IsUnderChannelPressure ?? false);
     }
 
     private Task StartDrain()

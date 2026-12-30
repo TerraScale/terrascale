@@ -12,10 +12,10 @@ public sealed record ChannelCloseReason(WebSocketCloseStatus Status, string Code
 
 public sealed partial class ChannelConnection : IDisposable
 {
-    private const int ChunkBytes = 4_096;
+    private const int ChunkBytes = 512;
     private const int MaxChunkBytes = 65_536;
     private const int WriteCoalesceBytes = 65_536;
-    private const int WriteBatchSize = 128;
+    private const int WriteBatchSize = 16;
     private const int FastFrameYieldBatch = 16;
     private const string SlowConsumer = ChannelCloseCodes.SlowConsumer;
 
