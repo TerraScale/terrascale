@@ -35,7 +35,7 @@ public sealed class DatabaseRouteAccess(RequestAuth auth, EdgeReadToken edgeRead
 
             if (RequestAuth.TryExtractBearerTokenWithPrefix(context, EdgeTokenPrefix, out var bearer))
             {
-                return edgeReadToken.VerifyToken(bearer, projectId, EdgeReadToken.ReadScope) switch
+                return edgeReadToken.VerifyRead(context, bearer, projectId) switch
                 {
                     EdgeReadTokenClaims when tenantBound => RequestAuth.TenantDatabaseHidden(databaseName),
                     EdgeReadTokenClaims => null,

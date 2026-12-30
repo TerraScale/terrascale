@@ -458,7 +458,7 @@ public sealed class DatabaseRegionProxyMiddleware(
         if (edgeReadToken.IsConfigured
             && ParsedDatabaseRouteFeature.IsEligibleEdgeRead(context)
             && RequestAuth.TryExtractBearerTokenWithPrefix(context, EdgeTokenPrefix, out var bearer)
-            && edgeReadToken.VerifyToken(bearer, null, EdgeReadToken.ReadScope) is EdgeReadTokenClaims claims)
+            && edgeReadToken.VerifyRead(context, bearer, null) is EdgeReadTokenClaims claims)
         {
             return ValueTask.FromResult<string?>(claims.ProjectId);
         }

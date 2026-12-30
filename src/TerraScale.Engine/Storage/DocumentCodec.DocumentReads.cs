@@ -42,16 +42,34 @@ internal static partial class DocumentCodec
 
     internal static CompiledDocumentProjection CompileDocumentProjection(CompiledCollection compiled, IReadOnlyList<string> select)
     {
-        if (Volatile.Read(ref compiled.LastDocumentProjection) is { } last && last.Matches(select))
+        var last = Volatile.Read(ref compiled.LastDocumentProjection);
+        if (last is not null && last.Matches(select)) { return last; }
+
+        var recent = Volatile.Read(ref compiled.RecentDocumentProjections);
+        if (recent is not null)
         {
-            return last;
+            for (var i = 0; i < recent.Length; i++)
+            {
+                var candidate = Volatile.Read(ref recent[i]);
+                if (candidate is not null && !ReferenceEquals(candidate, last) && candidate.Matches(select))
+                {
+                    Volatile.Write(ref compiled.LastDocumentProjection, candidate);
+                    return candidate;
+                }
+            }
         }
 
         var plan = DocumentEngine.ResolveProjection(compiled, compiled.Schema, select, includes: null, schemas: null)!;
         var cache = select.Count <= MaxDirectSelectFields && select.All(static name => name.Length <= 128);
         var projection = new CompiledDocumentProjection(cache ? [.. select] : [], plan,
             SelectByIdSql(compiled, plan), ProjectReadSpecs(compiled, plan.TypedFields));
-        if (cache) { Volatile.Write(ref compiled.LastDocumentProjection, projection); }
+        if (cache)
+        {
+            recent ??= LazyInitializer.EnsureInitialized(ref compiled.RecentDocumentProjections, static () => new CompiledDocumentProjection?[4]);
+            var slot = Interlocked.Increment(ref compiled.NextDocumentProjection) & (recent.Length - 1);
+            Volatile.Write(ref recent[slot], projection);
+            Volatile.Write(ref compiled.LastDocumentProjection, projection);
+        }
         return projection;
     }
 

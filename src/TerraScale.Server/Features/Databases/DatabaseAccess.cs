@@ -139,6 +139,12 @@ public sealed class DatabaseAccess : IDisposable
     public ValueTask<DatabaseAccessOutcome> AuthorizeAsync(HttpContext context, CancellationToken cancellationToken)
     {
         var (projectId, databaseName) = ResolveRouteIds(context);
+        return AuthorizeAsync(context, projectId, databaseName, cancellationToken);
+    }
+
+    private ValueTask<DatabaseAccessOutcome> AuthorizeAsync(
+        HttpContext context, string projectId, string databaseName, CancellationToken cancellationToken)
+    {
         var projectTask = auth.AuthorizeProjectAsync(context, projectId, cancellationToken);
         if (!projectTask.IsCompletedSuccessfully)
         {
@@ -264,7 +270,7 @@ public sealed class DatabaseAccess : IDisposable
         if (RequestAuth.TryExtractBearerTokenWithPrefix(context, EdgeTokenPrefix, out var bearer))
         {
             var expectedProjectId = string.IsNullOrEmpty(projectId) ? null : projectId;
-            return edgeReadToken.VerifyToken(bearer, expectedProjectId, EdgeReadToken.ReadScope) switch
+            return edgeReadToken.VerifyRead(context, bearer, expectedProjectId) switch
             {
                 EdgeReadTokenClaims claims => ResolveEdgeReadDatabaseAsync(context, claims.ProjectId, databaseName, claims, cancellationToken),
                 EdgeReadTokenInvalid invalid => ValueTask.FromResult<DatabaseReadAccessOutcome>(DenyNoStore(
@@ -277,7 +283,7 @@ public sealed class DatabaseAccess : IDisposable
             };
         }
 
-        var accessTask = AuthorizeAsync(context, cancellationToken);
+        var accessTask = AuthorizeAsync(context, projectId, databaseName, cancellationToken);
         if (accessTask.IsCompletedSuccessfully)
         {
             return CompleteAuthorizeDocumentReadAsync(context, accessTask.Result, cancellationToken);
@@ -622,7 +628,7 @@ public sealed class DatabaseAccess : IDisposable
         lookup switch
         {
             DatabaseInfo db when db.Tenant is not null => AuthorizeTenantAsync(context, project, db, cancellationToken),
-            DatabaseInfo db => GrantOrdinaryAsync(context, new AuthorizedDatabase(project, db, SystemStore.ResolveEngineKey(project.Id, db.Name)), cancellationToken),
+            DatabaseInfo db => GrantOrdinaryAsync(context, new AuthorizedDatabase(project, db, ResolveEngineKey(context, project.Id, db.Name)), cancellationToken),
             SystemNotFound nf => ValueTask.FromResult<DatabaseAccessOutcome>(
                 new AccessDenied(StatusCodes.Status404NotFound, new ApiError("database_not_found", nf.Message))),
             SystemStorageError s => ValueTask.FromResult<DatabaseAccessOutcome>(
@@ -649,7 +655,7 @@ public sealed class DatabaseAccess : IDisposable
         var lookup = await systemStore.GetDatabaseByNameAsync(project.Id, databaseName, cancellationToken);
         return lookup switch
         {
-            DatabaseInfo { Tenant: null } db => await GrantOrdinaryAsync(context, new AuthorizedDatabase(project, db, SystemStore.ResolveEngineKey(project.Id, db.Name)), cancellationToken),
+            DatabaseInfo { Tenant: null } db => await GrantOrdinaryAsync(context, new AuthorizedDatabase(project, db, ResolveEngineKey(context, project.Id, db.Name)), cancellationToken),
             DatabaseInfo db => await AuthorizeTenantAsync(context, project, db, cancellationToken),
             SystemNotFound nf => new AccessDenied(StatusCodes.Status404NotFound, new ApiError("database_not_found", nf.Message)),
             SystemStorageError s => new AccessDenied(StatusCodes.Status500InternalServerError, new ApiError("storage_error", s.Message)),

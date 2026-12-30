@@ -282,5 +282,5 @@ public abstract class EdgeCachedReadEndpoint<TRequest, TQuery>(
     }
 
     private bool StillCurrent(string dbKey, long writeEpoch) =>
-        engine.IsLocalHot(dbKey) && engine.GetDatabaseWriteEpoch(dbKey) == writeEpoch;
+        engine.TryGetHotWriteEpoch(dbKey, out var currentEpoch) && currentEpoch == writeEpoch;
 }

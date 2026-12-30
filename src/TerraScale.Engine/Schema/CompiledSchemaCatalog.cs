@@ -143,6 +143,8 @@ internal sealed class CompiledCollection
     private readonly ConcurrentDictionary<SimpleQueryPlanKey, CompiledSimpleQueryPlan> _simpleQueryPlans = new();
     private CompiledSimpleQueryPlan? _lastSimple;
     internal CompiledDocumentProjection? LastDocumentProjection;
+    internal CompiledDocumentProjection?[]? RecentDocumentProjections;
+    internal int NextDocumentProjection;
     private readonly Lock _simpleAggregateLock = new();
     private CompiledSimpleAggregatePlan[] _simpleAggregatePlans = [];
     private CompiledSimpleAggregatePlan? _lastSimpleAggregate;

@@ -138,6 +138,18 @@ public sealed partial class HotDatabaseCache
         }
     }
 
+    internal bool TryGetHotWriteEpoch(string databaseKey, out long epoch)
+    {
+        if (_slots.TryGetValue(databaseKey, out var slot) && slot.State == HotState.Hot)
+        {
+            epoch = slot.WriteEpoch;
+            return true;
+        }
+
+        epoch = 0;
+        return false;
+    }
+
     public bool IsHot(string databaseKey) =>
         databaseKey is not null && _slots.TryGetValue(databaseKey, out var slot) && slot.State == HotState.Hot;
 

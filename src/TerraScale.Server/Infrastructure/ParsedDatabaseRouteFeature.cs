@@ -104,6 +104,8 @@ internal sealed class ParsedDatabaseRouteFeature
 
     public DatabaseInfo? ResolvedDatabase { get; set; }
 
+    internal (EdgeReadToken Issuer, string Token, EdgeReadTokenClaims Claims)? VerifiedRead { get; set; }
+
     public string? AuthorizedProjectId { get; set; }
 
     public string? AuthorizedDatabase { get; set; }
@@ -162,6 +164,7 @@ internal sealed class ParsedDatabaseRouteFeature
     internal void ClearAuthCache()
     {
         ResolvedDatabase = null;
+        VerifiedRead = null;
         _hasCaller = false;
         _caller = default;
         _hasAccessOutcome = false;

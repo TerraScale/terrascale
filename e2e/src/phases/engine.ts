@@ -81,6 +81,11 @@ export async function enginePhase(ctx: Context, step: Step): Promise<void> {
       "PATCH p1",
     );
     equal(patched.data["views"], 150, "p1.views");
+    for (const fields of ["title", "views", "title,views", "views,title", "title", "views"]) {
+      const projected = toDoc(expectJson(await get(`/collections/posts/documents/p1?select=${fields}`), 200, "read selected fields"), "projected");
+      equal(Object.keys(projected.data).sort(), fields.split(",").sort(), "alternating projections keep their own fields");
+      for (const name of fields.split(",")) equal(projected.data[name], patched.data[name], "projected value");
+    }
     await post("/collections/notes/documents", { id: "n_cap", a: "数".repeat(600_000) });
     equal(
       expectJson(await http.send("PATCH", `${base}/collections/notes/documents/n_cap`, { token, json: { b: "x".repeat(400_000) } }), 400, "PATCH n_cap past the document size cap")["code"],

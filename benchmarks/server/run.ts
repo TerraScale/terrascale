@@ -9,7 +9,7 @@ import { coldReadCosts } from "./lib/cold-read-cost.ts";
 import { loads } from "./lib/loads.ts";
 import { measure, median, type Result } from "./lib/measure.ts";
 import { freePorts, ServerNode } from "./lib/node.ts";
-import { readCosts, warmReadCosts, warmVectorCosts } from "./lib/read-cost.ts";
+import { readCosts, warmReadCosts, warmSignedReadCosts, warmVectorCosts } from "./lib/read-cost.ts";
 import { billing, seedData, type Seed } from "./lib/seed.ts";
 import { consolePages, firstRequests, idle, liveFanout, readsBesideScans, replicatedReads, type Idle } from "./lib/special.ts";
 
@@ -43,7 +43,8 @@ const cdnRun = only.some(name => name === "cdn_fill" || name.startsWith("cdn_fil
 if (originRun && cdnRun) throw new Error("Run read_cost and cdn_fill separately so each starts with an empty response cache");
 const coldRun = only.includes("cold_read_cost");
 const warmVectors = only.includes("warm_search_vector");
-const warmRun = only.includes("warm_read_cost") || warmVectors;
+const warmSigned = only.includes("warm_signed_read_cost");
+const warmRun = only.includes("warm_read_cost") || warmVectors || warmSigned;
 if ((coldRun || warmRun) && (nodeCount !== 1 || only.length !== 1)) throw new Error("Run each warm or cold read workload alone on one local node");
 const scale = Number(values.scale);
 if ((originRun || cdnRun || coldRun || warmRun) && (!Number.isFinite(scale) || scale <= 0)) throw new Error("Use a positive --scale");
@@ -162,7 +163,7 @@ async function startRound(label: string, binary: string, seedDirectory: string) 
     const copy = spawnSync("cp", ["-a", "--reflink=auto", `${seedDirectory}/.`, work]);
     if (copy.status !== 0) throw copy.error ?? new Error(copy.stderr.toString());
     const seed = JSON.parse(fs.readFileSync(path.join(work, "seed.json"), "utf8")) as Seed;
-    const current = await cluster(binary, work, cdnRun ? { TS_EDGE_READ_SIGNING_KEY: randomBytes(32).toString("hex") } : {});
+    const current = await cluster(binary, work, cdnRun || warmSigned ? { TS_EDGE_READ_SIGNING_KEY: randomBytes(32).toString("hex") } : {});
     started = current;
     const node = current.nodes[0]!;
     const [startMs] = await startAll(current);
@@ -279,7 +280,7 @@ if (!values["seed-only"]) {
     const live: Awaited<ReturnType<typeof startRound>>[] = [];
     try {
       for (const { label, binary } of servers) live.push(await startRound(label, binary, seedDirectory));
-      const runWarm = warmVectors ? warmVectorCosts : warmReadCosts;
+      const runWarm = warmVectors ? warmVectorCosts : warmSigned ? warmSignedReadCosts : warmReadCosts;
       const samples = await runWarm(live, Number(values.rounds), scale);
       for (const [server, rounds] of samples) {
         const extra = await server.stats(undefined);

@@ -280,12 +280,11 @@ public sealed class ReadResponseCache
             return null;
         }
 
-        if (!engine.IsLocalHot(key.DatabaseKey))
+        if (!engine.TryGetHotWriteEpoch(key.DatabaseKey, out writeEpoch))
         {
             return null;
         }
 
-        writeEpoch = engine.GetDatabaseWriteEpoch(key.DatabaseKey);
         if (found is null || found.WriteEpoch != writeEpoch)
         {
             admit = found is null || admitOnFirstRead || SeenRecently(key.GetHashCode());
@@ -445,6 +444,12 @@ public sealed class ReadResponseCache
         {
             key = null;
             return false;
+        }
+
+        if (includeLen == 0 && select is not null && !select.Contains(':', StringComparison.Ordinal))
+        {
+            key = select;
+            return true;
         }
 
         key = $"{includeLen.ToString(CultureInfo.InvariantCulture)}:{include ?? string.Empty}\0{selectLen.ToString(CultureInfo.InvariantCulture)}:{select ?? string.Empty}";

@@ -6,29 +6,29 @@ public sealed partial class RequestAuth
 {
     private const string DatabaseRoute = "/databases/{database}";
 
-    private static readonly FrozenSet<string> TenantTokenBlockedRoutes = new[]
+    private static readonly FrozenSet<(string Method, string Route)> TenantTokenBlockedRoutes = new[]
     {
-        "DELETE " + DatabaseRoute,
-        "PATCH " + DatabaseRoute,
-        "POST " + DatabaseRoute + "/evict",
-        "POST " + DatabaseRoute + "/hydrate",
-    }.ToFrozenSet(StringComparer.Ordinal);
+        ("DELETE", DatabaseRoute),
+        ("PATCH", DatabaseRoute),
+        ("POST", DatabaseRoute + "/evict"),
+        ("POST", DatabaseRoute + "/hydrate"),
+    }.ToFrozenSet();
 
-    private static readonly FrozenSet<string> PerTenantLifecycleRoutes = new[]
+    private static readonly FrozenSet<(string Method, string Route)> PerTenantLifecycleRoutes = new[]
     {
-        "GET /tenants",
-        "POST /tenants",
-        "GET /tenants/{tenantId}",
-        "POST /tenants/{tenantId}/databases",
-        "POST /tenant-tokens",
-    }.ToFrozenSet(StringComparer.Ordinal);
+        ("GET", "/tenants"),
+        ("POST", "/tenants"),
+        ("GET", "/tenants/{tenantId}"),
+        ("POST", "/tenants/{tenantId}/databases"),
+        ("POST", "/tenant-tokens"),
+    }.ToFrozenSet();
 
-    private static readonly FrozenSet<string> ProjectDatabaseRoutes = new[]
+    private static readonly FrozenSet<(string Method, string Route)> ProjectDatabaseRoutes = new[]
     {
-        "GET /databases",
-        "POST /databases",
-        "GET /events",
-    }.ToFrozenSet(StringComparer.Ordinal);
+        ("GET", "/databases"),
+        ("POST", "/databases"),
+        ("GET", "/events"),
+    }.ToFrozenSet();
 
     public static AccessDenied TenantTokenOutOfScope(string? requestId = null) =>
         new(
@@ -52,13 +52,13 @@ public sealed partial class RequestAuth
 
     private static AccessDenied? KeyRouteDenial(HttpContext context, ProjectAccessRule rule, AuthenticatedApiKey key, string? requestId)
     {
-        var route = rule.Method + " " + rule.Route;
+        var route = (rule.Method, rule.Route);
         if (key.IsTenantToken)
         {
             var tenantRoute = rule.Route.StartsWith(DatabaseRoute, StringComparison.Ordinal)
                 && !rule.Route.StartsWith(DatabaseRoute + "/backups", StringComparison.Ordinal)
                 && !TenantTokenBlockedRoutes.Contains(route);
-            return tenantRoute || route == "GET /database-directory" ? null : TenantTokenOutOfScope(requestId);
+            return tenantRoute || route == ("GET", "/database-directory") ? null : TenantTokenOutOfScope(requestId);
         }
 
         if (!key.TenantAccess.IsAll

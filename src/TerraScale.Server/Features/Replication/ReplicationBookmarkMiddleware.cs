@@ -410,7 +410,7 @@ public sealed class ReplicationBookmarkMiddleware(
         if (ParsedDatabaseRouteFeature.IsEligibleEdgeRead(context)
             && RequestAuth.ExtractToken(context) is { } bearer
             && bearer.StartsWith(EdgeTokenPrefix, StringComparison.Ordinal)
-            && edgeReadToken.VerifyToken(bearer, null, EdgeReadToken.ReadScope) is EdgeReadTokenClaims claims)
+            && edgeReadToken.VerifyRead(context, bearer, null) is EdgeReadTokenClaims claims)
         {
             return ValueTask.FromResult<string?>(SystemStore.ResolveEngineKey(claims.ProjectId, database));
         }
@@ -507,7 +507,7 @@ public sealed class ReplicationBookmarkMiddleware(
             }
 
             var expectedProject = ResolveTargetProject(context.Request.Path);
-            return edgeReadToken.VerifyToken(token, expectedProject, EdgeReadToken.ReadScope) is EdgeReadTokenClaims
+            return edgeReadToken.VerifyRead(context, token, expectedProject) is EdgeReadTokenClaims
                 ? new WaitAdmission(true, null)
                 : WaitAdmission.Denied;
         }

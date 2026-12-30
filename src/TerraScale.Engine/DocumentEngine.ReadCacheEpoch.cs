@@ -16,6 +16,9 @@ public sealed partial class DocumentEngine
     private static readonly ConditionalWeakTable<CompiledCollection, ConcurrentDictionary<ulong, DirectUpdatePlan>> ConditionalDirectUpdatePlanByCollection = new();
     private static readonly ConcurrentDictionary<string, DirectUpdatePlan> ConditionalDirectUpdatePlanFallback = new(StringComparer.Ordinal);
 
+    public bool TryGetHotWriteEpoch(string databaseKey, out long epoch) =>
+        _hot.TryGetHotWriteEpoch(databaseKey, out epoch);
+
     public long GetDatabaseWriteEpoch(string databaseKey)
     {
         ArgumentException.ThrowIfNullOrEmpty(databaseKey);

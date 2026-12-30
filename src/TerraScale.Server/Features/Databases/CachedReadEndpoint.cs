@@ -113,8 +113,8 @@ public abstract class CachedPostEndpoint<TRequest, TOutcome>(
 
     private ValueTask<IResult> ReadLiveAsync(string dbKey, string collection, CancellationToken cancellationToken)
     {
-        var canCache = readCache.IsEnabled && engine.IsLocalHot(dbKey);
-        var writeEpoch = canCache ? engine.GetDatabaseWriteEpoch(dbKey) : 0L;
+        var writeEpoch = 0L;
+        var canCache = readCache.IsEnabled && engine.TryGetHotWriteEpoch(dbKey, out writeEpoch);
         var bodyTask = DirectJsonReadRequest.ReadOrCacheAsync<TRequest>(
             HttpContext,
             readCache,
@@ -229,7 +229,7 @@ public abstract class CachedPostEndpoint<TRequest, TOutcome>(
         if (deterministic)
         {
             ReadCacheHeaders.AllowPrivateCache(HttpContext);
-            if (bodyOutcome.Admission is { } key && engine.IsLocalHot(dbKey) && engine.GetDatabaseWriteEpoch(dbKey) == writeEpoch)
+            if (bodyOutcome.Admission is { } key && engine.TryGetHotWriteEpoch(dbKey, out var currentEpoch) && currentEpoch == writeEpoch)
             {
                 readCache.SetRaw(in key, bodyOutcome.RawUtf8Span, buf.WrittenSpan, count, writeEpoch);
             }

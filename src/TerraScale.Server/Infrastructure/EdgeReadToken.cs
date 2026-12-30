@@ -110,6 +110,24 @@ public sealed class EdgeReadToken
         return new IssuedEdgeReadToken(token, DateTimeOffset.FromUnixTimeSeconds(expiresAtUnix), claims);
     }
 
+    internal EdgeReadTokenOutcome VerifyRead(HttpContext context, string token, string? expectedProjectId)
+    {
+        var route = context.Features.Get<ParsedDatabaseRouteFeature>();
+        if (route?.VerifiedRead is { } verified && ReferenceEquals(verified.Issuer, this)
+            && string.Equals(verified.Token, token, StringComparison.Ordinal))
+        {
+            return ValidateClaims(verified.Claims, expectedProjectId, ReadScope);
+        }
+
+        var result = VerifyToken(token, expectedProjectId, ReadScope);
+        if (route is not null && result is EdgeReadTokenClaims claims)
+        {
+            route.VerifiedRead = (this, token, claims);
+        }
+
+        return result;
+    }
+
     public EdgeReadTokenOutcome VerifyToken(
         string? token,
         string? expectedProjectId = null,
@@ -170,6 +188,11 @@ public sealed class EdgeReadToken
             return new EdgeReadTokenInvalid("invalid_claims", "Edge read token claims are incomplete.");
         }
 
+        return ValidateClaims(claims, expectedProjectId, requiredScope);
+    }
+
+    private EdgeReadTokenOutcome ValidateClaims(EdgeReadTokenClaims claims, string? expectedProjectId, string? requiredScope)
+    {
         if (claims.ExpiresAt <= _timeProvider.GetUtcNow().ToUnixTimeSeconds())
         {
             return new EdgeReadTokenInvalid("token_expired", "Edge read token has expired.");

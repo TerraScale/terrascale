@@ -26,12 +26,14 @@ const collectionBase = (seed: Seed): string => `/projects/${seed.projectId}/data
 const shuffled = (i: number, count: number): number => (i * 7_919 + 13) % count;
 const event = (i: number) => `events/documents/${eventId(shuffled(i, sizes.events))}`;
 const article = (i: number) => `articles/documents/${articleId(shuffled(i, sizes.articles))}`;
+const mixedFields = ["category", "score", "views%2Cpublished", "title%2Crating"];
 const paths = {
   event,
   one_field: (i: number) => `${event(i)}?select=kind`,
   two_fields: (i: number) => `${event(i)}?select=kind%2Cmeta`,
   article,
   article_field: (i: number) => `${article(i)}?select=title`,
+  mixed_fields: (i: number) => `${article(i)}?select=${mixedFields[i % mixedFields.length]}`,
 };
 
 function pointRequest(base: string, path: string, token: string, encoding: string): Buffer {
@@ -113,6 +115,32 @@ export async function warmVectorCosts<T extends WarmServer>(servers: readonly T[
   return samples;
 }
 
+export async function warmSignedReadCosts<T extends WarmServer>(servers: readonly T[], rounds: number, scale: number): Promise<Map<T, Result[][]>> {
+  const count = 5 * Math.ceil(200 * scale);
+  const span = count * rounds;
+  const warmStart = sizes.articles - 2_000;
+  if (!Number.isSafeInteger(rounds) || rounds < 1 || !Number.isSafeInteger(count) || count < 5 || span * 2 > warmStart) {
+    throw new Error("Use positive --rounds and --scale with at most 9,000 signed lookups per route");
+  }
+  const { samples, targets, compare } = warmComparison(servers, rounds, 8);
+  for (const [i, target] of targets.entries()) {
+    target.token = await issueToken(servers[i]!.node.url, servers[i]!.seed, target.base);
+    await target.run({
+      name: "prime", warmup: 2_000, operations: 5_000,
+      request: j => pointRequest(target.base, article(warmStart + j % 100), target.token, "gzip, br"),
+    });
+  }
+  for (let round = -1; round < rounds; round++) {
+    for (const short of [false, true]) {
+      const start = round < 0 ? warmStart : round * count + (short ? span : 0);
+      const name = short ? "warm_read_cost_signed_short" : "warm_read_cost_signed_project";
+      await compare(round, short ? 1 : 0, name, round < 0 ? 2_000 : count,
+        (target, j) => pointRequest(short ? "/databases/shop/collections" : target.base, article(start + j), target.token, "gzip, br"));
+    }
+  }
+  return samples;
+}
+
 export async function warmReadCosts<T extends WarmServer>(servers: readonly T[], rounds: number, scale: number): Promise<Map<T, Result[][]>> {
   const count = 5 * Math.ceil(200 * scale);
   const span = count * rounds;
@@ -123,7 +151,7 @@ export async function warmReadCosts<T extends WarmServer>(servers: readonly T[],
   const scenarios = [
     ["article", "gzip, br", 0], ["event", "gzip, br", 0], ["one_field", "gzip, br", 0],
     ["article", "gzip", span], ["article_field", "gzip, br", 0], ["article", "identity", 2 * span],
-    ["two_fields", "gzip, br", 0], ["event", "gzip", span],
+    ["two_fields", "gzip, br", 0], ["event", "gzip", span], ["mixed_fields", "gzip, br", 0],
   ] as const;
   const { samples, targets, compare } = warmComparison(servers, rounds, 8);
   for (const target of targets) {
