@@ -34,6 +34,7 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 60
     permissions:
+      actions: read
       contents: read
       id-token: write
     env:
@@ -57,6 +58,22 @@ jobs:
           git fetch --no-tags origin main
           if ! git merge-base --is-ancestor HEAD origin/main; then
             echo "::error title=Release ref::Refusing to publish SDKs from a commit that is not on origin/main."
+            exit 1
+          fi
+
+      - name: Require that every test of this commit passed
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          sha="$(git rev-parse HEAD)"
+          run="$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/ci.yml/runs?head_sha=$sha&branch=main&event=push&status=success&per_page=1" --jq '.workflow_runs[0].html_url // empty')"
+          if [ -n "$run" ]; then
+            echo "Every test of $sha passed in $run"
+          elif [ "$DRY_RUN" = true ]; then
+            echo "::warning title=Tests::The CI workflow has not passed for $sha yet. Publishing would be refused."
+          else
+            echo "::error title=Tests::Refusing to publish SDKs from $sha, because the CI workflow has not passed for it."
             exit 1
           fi
 
@@ -194,36 +211,8 @@ jobs:
             exit 1
           fi
 
-      - name: Restore the newest server that went live
-        id: live
-        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
-        with:
-          path: ${{ runner.temp }}/live-server
-          key: live-server-linux-x64-newest
-          restore-keys: live-server-linux-x64-
-
-      - name: Build the server of main because no live one is in the cache
-        if: steps.live.outputs.cache-matched-key == ''
-        run: |
-          set -euo pipefail
-          git fetch --quiet --no-tags origin main
-          git worktree add --quiet --detach "$RUNNER_TEMP/main" origin/main
-          cd "$RUNNER_TEMP/main"
-          dotnet build src/TerraScale.Server/TerraScale.Server.csproj -c Release -m:1 -p:RunAnalyzers=false -o "$RUNNER_TEMP/live-server"
-
-      - name: Remove the build id of the live server copy, because the functions launcher of this checkout has none and refuses a server that has one
-        run: rm -f "$RUNNER_TEMP/live-server/build-id"
-
-      - name: Install the NATS version of production
-        run: bash .github/scripts/install-nats.sh
-
-      - name: Install the independent checker of XML signatures
-        run: sudo apt-get update -qq && sudo apt-get install -y -qq --no-install-recommends xmlsec1
-
-      - name: Verify (zero comments, policy checks, Release build -warnaserror, SDK builds and pack checks, critical E2E against a running server)
-        env:
-          TS_PREVIOUS_SERVER_BIN: ${{ runner.temp }}/live-server/TerraScale.Server
-        run: bash scripts/verify.sh --e2e
+      - name: Verify (zero comments, policy checks, Release build -warnaserror, SDK builds and pack checks)
+        run: bash scripts/verify.sh
 
       - name: Pack the .NET client and UI kit
         env:
