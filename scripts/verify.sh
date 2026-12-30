@@ -585,6 +585,11 @@ check_typescript_sdk() {
   echo "ok"
 }
 
+check_blood_sdk() {
+  step "sdk/blood check"
+  (cd sdk/blood && blood check .)
+}
+
 check_go_sdk() {
   step "sdk/go vet, build & test"
   (cd sdk/go && CGO_ENABLED=0 go vet ./... && CGO_ENABLED=0 go build ./... && CGO_ENABLED=0 go test ./...)
@@ -735,6 +740,9 @@ if ((run_sdks)); then
   fi
   if [[ -f sdk/guest-ts/package.json ]]; then
     start_check check_guest_ts_sdk
+  fi
+  if [[ -f sdk/blood/workspace.blood ]] && command -v blood >/dev/null 2>&1; then
+    start_check check_blood_sdk
   fi
   if [[ -f sdk/go/go.mod ]] && command -v go >/dev/null 2>&1; then
     start_check check_go_sdk
