@@ -66,11 +66,11 @@ public sealed partial class DocumentEngine
     public bool RefusesLocalWrite(string databaseKey) =>
         Volatile.Read(ref _localWritesSealed) == 1 && Volatile.Read(ref _sealedDatabases)(databaseKey);
 
-    private List<OpLogEntry> DrainAfterLocalDrop(string databaseKey, List<OpLogEntry> entries)
+    private List<OpLogEntry> DrainAfterLocalSchemaChange(string databaseKey, List<OpLogEntry> entries)
     {
         for (var i = 0; i < entries.Count; i++)
         {
-            if (entries[i].Kind is not (OpLogKinds.DocumentInsert or OpLogKinds.DocumentUpdate or OpLogKinds.DocumentUpsert or OpLogKinds.DocumentDelete or OpLogKinds.Queue or OpLogKinds.DatabaseDelete or OpLogKinds.DatabaseDeleteCollection))
+            if (entries[i].Kind is OpLogKinds.CollectionDrop or OpLogKinds.CollectionCreate)
             {
                 RequestParkedDrain(databaseKey);
                 break;

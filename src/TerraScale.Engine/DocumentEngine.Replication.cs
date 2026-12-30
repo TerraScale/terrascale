@@ -698,7 +698,7 @@ public sealed partial class DocumentEngine
 
         if (hasDdl)
         {
-            DrainAfterLocalDrop(databaseKey, entries);
+            DrainAfterLocalSchemaChange(databaseKey, entries);
         }
 
         return RaiseLocalCommit(databaseKey, entries, rows, restoreEpoch);
@@ -731,7 +731,9 @@ public sealed partial class DocumentEngine
 
         if (op.DocId is not { } docId)
         {
-            return await OpLogWriter.AppendAsync(conn, tx, entry, now, cancellationToken).ConfigureAwait(false);
+            return string.Equals(op.Kind, OpLogKinds.CollectionCreate, StringComparison.Ordinal)
+                ? await OpLogWriter.AppendLocalSchemaAsync(conn, tx, entry, now, cancellationToken).ConfigureAwait(false)
+                : await OpLogWriter.AppendAsync(conn, tx, entry, now, cancellationToken).ConfigureAwait(false);
         }
 
         var deleted = string.Equals(op.Kind, OpLogKinds.DocumentDelete, StringComparison.Ordinal);
