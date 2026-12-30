@@ -259,8 +259,15 @@ public sealed class FunctionService(FunctionStore store, FunctionArtifacts artif
                     }
 
                     break;
+                case "http":
+                    if (string.IsNullOrEmpty(handler.Path) || handler.Path[0] != '/' || handler.Path.Contains("..", StringComparison.Ordinal) || handler.Path.Any(static c => c is '\r' or '\n' or '\0'))
+                    {
+                        diagnostics.Add(new DiagnosticRecord("error", "invalid_artifact", $"The handler {handler.Name} has an invalid http path.", "manifest.json"));
+                    }
+
+                    break;
                 default:
-                    diagnostics.Add(new DiagnosticRecord("error", "trigger_unsupported", $"The handler {handler.Name} uses the trigger {handler.Trigger}; this server supports call, queue, and schedule handlers.", "manifest.json"));
+                    diagnostics.Add(new DiagnosticRecord("error", "trigger_unsupported", $"The handler {handler.Name} uses the trigger {handler.Trigger}; this server supports call, queue, schedule, and http handlers.", "manifest.json"));
                     break;
             }
         }

@@ -50,7 +50,7 @@ public sealed class JintFunctionEngine : IFunctionEngine
 
         if (Input(invocation.Event) is not var (trigger, input))
         {
-            return ValueTask.FromResult<FunctionRunOutcome>(new FunctionUnavailable("trigger_unsupported", "this server runs only call, queue, and schedule handlers of JavaScript functions", TimeSpan.FromSeconds(30)));
+            return ValueTask.FromResult<FunctionRunOutcome>(new FunctionUnavailable("trigger_unsupported", "this server runs only call, queue, schedule, and http handlers of JavaScript functions", TimeSpan.FromSeconds(30)));
         }
 
         using var run = new Invocation(function.Module, budget, host, cancellationToken);
@@ -106,11 +106,38 @@ public sealed class JintFunctionEngine : IFunctionEngine
         CallEvent call => ("call", Json(call.ArgsJson)),
         QueueEvent queue => ("queue", engine => BuildQueueInput(engine, queue)),
         ScheduleEvent schedule => ("schedule", engine => BuildScheduleInput(engine, schedule)),
+        HttpEvent http => ("http", engine => BuildHttpInput(engine, http)),
         TestEvent test => Input(test.Inner),
-        HttpEvent => null,
         ChangeEvent => null,
         JobEvent => null,
     };
+
+    private static JsValue BuildHttpInput(Engine engine, HttpEvent http)
+    {
+        var path = string.IsNullOrEmpty(http.Path) ? "/" : http.Path.StartsWith('/') ? http.Path : "/" + http.Path;
+        var query = http.Query.Count == 0
+            ? string.Empty
+            : "?" + string.Join('&', http.Query.Select(static pair => Uri.EscapeDataString(pair.Key) + "=" + Uri.EscapeDataString(pair.Value)));
+        var raw = new JsObject(engine);
+        raw.Set("url", "https://function.invalid" + path + query);
+        raw.Set("method", http.Method);
+        var headers = new JsValue[http.Headers.Count];
+        for (var i = 0; i < http.Headers.Count; i++)
+        {
+            headers[i] = engine.Intrinsics.Array.ConstructFast([http.Headers[i].Key, http.Headers[i].Value]);
+        }
+
+        raw.Set("headers", engine.Intrinsics.Array.ConstructFast(headers));
+        if (!http.Body.IsEmpty)
+        {
+            raw.Set("bodyBase64", Convert.ToBase64String(http.Body.Span));
+        }
+
+        var native = engine.GetValue("__native");
+        return native is ObjectInstance obj && obj.Get("makeRequest") is ObjectInstance fn
+            ? engine.Call(fn, JsValue.Undefined, [raw])
+            : raw;
+    }
 
     private static JsObject BuildScheduleInput(Engine engine, ScheduleEvent schedule)
     {

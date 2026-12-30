@@ -209,6 +209,41 @@
     return state;
   };
 
+  N.makeRequest = (event) => {
+    const method = String(event.method || "GET").toUpperCase();
+    const init = { method, headers: event.headers || [] };
+    if (event.bodyBase64 && method !== "GET" && method !== "HEAD") {
+      init.body = N.base64Decode(event.bodyBase64);
+    }
+    return new N.Request(String(event.url), init);
+  };
+
+  N.readHttpResponse = (value) => {
+    if (value instanceof N.Response) {
+      const raw = N.bodyOf(value);
+      const headers = [];
+      for (const [name, headerVal] of value.headers) headers.push([name, headerVal]);
+      return {
+        status: value.status,
+        headers,
+        bodyBase64: raw && raw.byteLength > 0 ? N.base64Encode(raw) : "",
+      };
+    }
+    if (typeof value === "string") {
+      return {
+        status: 200,
+        headers: [["content-type", "text/plain; charset=utf-8"]],
+        bodyBase64: value.length > 0 ? N.base64Encode(N.utf8Encode(value)) : "",
+      };
+    }
+    const text = JSON.stringify(value === undefined ? null : value);
+    return {
+      status: 200,
+      headers: [["content-type", "application/json; charset=utf-8"]],
+      bodyBase64: N.base64Encode(N.utf8Encode(text === undefined ? "null" : text)),
+    };
+  };
+
   N.UserError = UserError;
   N.HostError = HostError;
 })(__native);
