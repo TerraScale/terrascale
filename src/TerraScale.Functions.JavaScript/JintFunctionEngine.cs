@@ -50,7 +50,7 @@ public sealed class JintFunctionEngine : IFunctionEngine
 
         if (Input(invocation.Event) is not var (trigger, input))
         {
-            return ValueTask.FromResult<FunctionRunOutcome>(new FunctionUnavailable("trigger_unsupported", "this server runs only call and queue handlers of JavaScript functions", TimeSpan.FromSeconds(30)));
+            return ValueTask.FromResult<FunctionRunOutcome>(new FunctionUnavailable("trigger_unsupported", "this server runs only call, queue, and schedule handlers of JavaScript functions", TimeSpan.FromSeconds(30)));
         }
 
         using var run = new Invocation(function.Module, budget, host, cancellationToken);
@@ -105,12 +105,21 @@ public sealed class JintFunctionEngine : IFunctionEngine
     {
         CallEvent call => ("call", Json(call.ArgsJson)),
         QueueEvent queue => ("queue", engine => BuildQueueInput(engine, queue)),
+        ScheduleEvent schedule => ("schedule", engine => BuildScheduleInput(engine, schedule)),
         TestEvent test => Input(test.Inner),
         HttpEvent => null,
-        ScheduleEvent => null,
         ChangeEvent => null,
         JobEvent => null,
     };
+
+    private static JsObject BuildScheduleInput(Engine engine, ScheduleEvent schedule)
+    {
+        var root = new JsObject(engine);
+        root.Set("schedule", schedule.Schedule);
+        root.Set("scheduledAt", schedule.ScheduledAt.ToUniversalTime().ToString("O", CultureInfo.InvariantCulture));
+        root.Set("fireId", schedule.FireId);
+        return root;
+    }
 
     private static JsObject BuildQueueInput(Engine engine, QueueEvent queue)
     {

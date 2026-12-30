@@ -37,7 +37,11 @@ public sealed record HandlerRecord(
     IReadOnlyList<string>? Methods,
     string? Queue = null,
     int? Concurrency = null,
-    int? BatchSize = null);
+    int? BatchSize = null,
+    string? Cron = null,
+    string? TimeZone = null,
+    string? Overlap = null,
+    string? CatchUp = null);
 
 public sealed record VersionRecord(
     string Id,

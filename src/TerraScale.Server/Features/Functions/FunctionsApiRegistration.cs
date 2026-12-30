@@ -60,9 +60,11 @@ public static class FunctionsApiRegistration
         {
             services.AddSingleton<IServerInitializer>(static provider => provider.GetRequiredService<FunctionStore>());
             services.AddHostedService(static provider => provider.GetRequiredService<FunctionPreparation>());
+            services.AddSingleton<FunctionScheduleClaimService>();
             services.AddHostedService(static provider => provider.GetRequiredService<HistoryWorker>());
             services.AddHostedService(static provider => provider.GetRequiredService<FunctionAbuseControl>());
             services.AddHostedService<FunctionQueueWorker>();
+            services.AddHostedService<FunctionScheduleWorker>();
         }
 
         FunctionsRouting.Register(services);

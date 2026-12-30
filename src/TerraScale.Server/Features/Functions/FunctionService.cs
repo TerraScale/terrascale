@@ -252,8 +252,15 @@ public sealed class FunctionService(FunctionStore store, FunctionArtifacts artif
                     }
 
                     break;
+                case "schedule":
+                    if (!CronSchedule.TryParse(handler.Cron, handler.TimeZone, out _, out var cronError))
+                    {
+                        diagnostics.Add(new DiagnosticRecord("error", "invalid_artifact", $"The handler {handler.Name} has an invalid schedule: {cronError}", "manifest.json"));
+                    }
+
+                    break;
                 default:
-                    diagnostics.Add(new DiagnosticRecord("error", "trigger_unsupported", $"The handler {handler.Name} uses the trigger {handler.Trigger}; this server supports call and queue handlers.", "manifest.json"));
+                    diagnostics.Add(new DiagnosticRecord("error", "trigger_unsupported", $"The handler {handler.Name} uses the trigger {handler.Trigger}; this server supports call, queue, and schedule handlers.", "manifest.json"));
                     break;
             }
         }
@@ -481,7 +488,16 @@ public sealed class FunctionService(FunctionStore store, FunctionArtifacts artif
     {
         CallTrigger call => new HandlerRecord(handler.Name, "call", AccessName(call.Access, false), null, null),
         HttpTrigger http => new HandlerRecord(handler.Name, "http", AccessName(http.Access, true), http.Path, http.Methods),
-        ScheduleTrigger => new HandlerRecord(handler.Name, "schedule", "private", null, null),
+        ScheduleTrigger schedule => new HandlerRecord(
+            handler.Name,
+            "schedule",
+            "private",
+            null,
+            null,
+            Cron: schedule.Cron,
+            TimeZone: schedule.TimeZone,
+            Overlap: schedule.Overlap.ToString().ToLowerInvariant(),
+            CatchUp: schedule.CatchUp.ToString().ToLowerInvariant()),
         ChangeTrigger => new HandlerRecord(handler.Name, "change", "private", null, null),
         QueueTrigger queue => new HandlerRecord(handler.Name, "queue", "private", null, null, queue.Queue, queue.Concurrency, queue.BatchSize),
         JobTrigger => new HandlerRecord(handler.Name, "job", "private", null, null),
