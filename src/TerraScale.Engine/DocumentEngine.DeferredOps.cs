@@ -106,7 +106,7 @@ public sealed partial class DocumentEngine
                 conn,
                 transaction: null,
                 """
-                SELECT op_id, origin_node, hlc, kind, collection, doc_id, retries, reason, first_deferred_at, last_attempt_at, next_attempt_at, wait_key
+                SELECT op_id, origin_node, hlc, kind, collection, doc_id, retries, reason, first_deferred_at, last_attempt_at, next_attempt_at, wait_key, payload
                 FROM _ts_deferred_ops ORDER BY hlc ASC, origin_node ASC LIMIT @limit;
                 """,
                 [("@limit", limit)],
@@ -122,7 +122,8 @@ public sealed partial class DocumentEngine
                     reader.GetString(8),
                     reader.GetString(9),
                     reader.GetString(10),
-                    reader.GetString(11)),
+                    reader.GetString(11),
+                    reader.GetString(12)),
                 cancellationToken).ConfigureAwait(false);
             return rows switch
             {

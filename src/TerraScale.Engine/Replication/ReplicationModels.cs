@@ -325,6 +325,7 @@ public sealed record DeferredOpInfo(
     string FirstDeferredAt,
     string LastAttemptAt,
     string NextAttemptAt,
-    string WaitsOn);
+    string WaitsOn,
+    string Payload);
 
 public readonly union ListDeferredOpsOutcome(IReadOnlyList<DeferredOpInfo>, StorageFailure);

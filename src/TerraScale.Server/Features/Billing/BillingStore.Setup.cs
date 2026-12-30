@@ -221,7 +221,7 @@ public sealed partial class BillingStore : IServerInitializer
         var seeds = DefaultPlans();
         for (var i = 0; i < seeds.Length; i++)
         {
-            await SeedPlanAsync(seeds[i], cancellationToken);
+            await SeedPlanAsync(seeds[i], insertMissing: !discovery.IsConfigured, cancellationToken);
         }
     }
 
@@ -371,13 +371,13 @@ public sealed partial class BillingStore : IServerInitializer
         }
     }
 
-    private async ValueTask SeedPlanAsync(PlanSeed seed, CancellationToken cancellationToken)
+    private async ValueTask SeedPlanAsync(PlanSeed seed, bool insertMissing, CancellationToken cancellationToken)
     {
         var existing = await GetPlanBySlugAsync(seed.Slug, cancellationToken);
         var failure = existing switch
         {
             PlanInfo plan => await SyncPlanAsync(plan, seed, cancellationToken),
-            BillingNotFound => await InsertPlanAsync(seed, cancellationToken),
+            BillingNotFound => insertMissing ? await InsertPlanAsync(seed, cancellationToken) : null,
             BillingStorageError s => s.Message,
         };
         if (failure is { } message)
@@ -406,7 +406,7 @@ public sealed partial class BillingStore : IServerInitializer
             writer.WriteString("slug", seed.Slug);
             WritePlanFields(writer, seed);
         });
-        var inserted = await engine.InsertDocumentAsync(Db, PlansCol, payload, cancellationToken: cancellationToken);
+        var inserted = await engine.InsertDocumentAsync(Db, PlansCol, payload, PlanIdOf(seed.Slug), cancellationToken);
         return inserted switch
         {
             StoredDocument => null,
@@ -421,9 +421,7 @@ public sealed partial class BillingStore : IServerInitializer
 
     private async ValueTask<string?> SyncPlanAsync(PlanInfo plan, PlanSeed seed, CancellationToken cancellationToken)
     {
-        var effectiveSeed = seed.StripePriceId is null && plan.StripePriceId is { Length: > 0 } && !config.Stripe.IsConfigured
-            ? seed with { StripePriceId = plan.StripePriceId }
-            : seed;
+        var effectiveSeed = EffectiveSeed(plan, seed);
         if (plan.Name == effectiveSeed.Name
             && plan.MonthlyPriceCents == effectiveSeed.MonthlyPriceCents
             && plan.Currency == "usd"
@@ -432,7 +430,18 @@ public sealed partial class BillingStore : IServerInitializer
         {
             return null;
         }
-        var payload = BuildObject(writer => WritePlanFields(writer, effectiveSeed));
+
+        return await UpdatePlanAsync(plan, effectiveSeed, cancellationToken);
+    }
+
+    private PlanSeed EffectiveSeed(PlanInfo plan, PlanSeed seed) =>
+        seed.StripePriceId is null && plan.StripePriceId is { Length: > 0 } && !config.Stripe.IsConfigured
+            ? seed with { StripePriceId = plan.StripePriceId }
+            : seed;
+
+    private async ValueTask<string?> UpdatePlanAsync(PlanInfo plan, PlanSeed seed, CancellationToken cancellationToken)
+    {
+        var payload = BuildObject(writer => WritePlanFields(writer, seed));
         var updated = await engine.UpdateDocumentAsync(Db, PlansCol, plan.Id, payload, partial: true, cancellationToken: cancellationToken);
         return updated switch
         {

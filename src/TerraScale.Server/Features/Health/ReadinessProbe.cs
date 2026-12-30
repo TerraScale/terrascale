@@ -1,5 +1,6 @@
 using TerraScale.Engine;
 using TerraScale.Engine.Query;
+using TerraScale.Server.Features.Billing;
 using TerraScale.Server.Features.Replication;
 using TerraScale.Server.Infrastructure;
 using TerraScale.Storage;
@@ -37,6 +38,7 @@ public sealed partial class ReadinessProbe(
     AuthLedger authLedger,
     StartupWarmup warmup,
     PlatformBootstrap platformBootstrap,
+    PlanSeedWorker planSeeds,
     ObjectStoreHealthProbe? objectStorage = null,
     ReplicationCoordinator? replication = null)
 {
@@ -73,7 +75,7 @@ public sealed partial class ReadinessProbe(
             return new ReadyInitialSync();
         }
 
-        if (!warmup.Complete || !platformBootstrap.Complete)
+        if (!warmup.Complete || !platformBootstrap.Complete || !planSeeds.Complete)
         {
             return new ReadyWarming();
         }

@@ -264,6 +264,7 @@ public static partial class ServicesExtension
                 sp.GetRequiredService<AuthLedger>(),
                 sp.GetRequiredService<StartupWarmup>(),
                 sp.GetRequiredService<PlatformBootstrap>(),
+                sp.GetRequiredService<PlanSeedWorker>(),
                 sp.GetService<ObjectStoreHealthProbe>(),
                 sp.GetService<ReplicationCoordinator>()));
             services.AddFunctionCapacity();
@@ -356,6 +357,8 @@ public static partial class ServicesExtension
             services.AddSingleton<CheckoutGate>();
             services.AddSingleton<DeletedAccountBilling>();
             services.AddSingleton<BillingEmailService>();
+            services.AddSingleton<PlanSeedWorker>();
+            services.AddHostedService(static sp => sp.GetRequiredService<PlanSeedWorker>());
             services.AddHostedService<BillingEventIndexWorker>();
             services.AddHostedService<StripeReconcileWorker>();
             services.AddHostedService<StripeUsageWorker>();

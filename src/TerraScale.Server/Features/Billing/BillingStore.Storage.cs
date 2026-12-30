@@ -44,7 +44,7 @@ public sealed partial class BillingStore
             PublicJsonResult = CachedAnalyticsJson.Create(new PlanListResponse([]));
         }
 
-        public CachedPlans(IReadOnlyList<PlanInfo> plans, ServerConfig config)
+        public CachedPlans(IReadOnlyList<PlanInfo> plans, ServerConfig config, IReadOnlyDictionary<string, string> formerIds)
         {
             Plans = plans;
             var byId = new Dictionary<string, PlanInfo>(plans.Count, StringComparer.Ordinal);
@@ -78,6 +78,14 @@ public sealed partial class BillingStore
                         FreeReadCdn = readCdn,
                         UsageBilling = plan.Slug is "pro" or "enterprise" ? usageBilling : null,
                     });
+                }
+            }
+
+            foreach (var (formerId, slug) in formerIds)
+            {
+                if (bySlug.TryGetValue(slug, out var present))
+                {
+                    byId.TryAdd(formerId, present);
                 }
             }
 

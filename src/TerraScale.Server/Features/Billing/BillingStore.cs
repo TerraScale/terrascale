@@ -153,7 +153,7 @@ public sealed partial class BillingStore(
             }
         }
 
-        return _cache.RememberPlans(new CachedPlans(list.AsReadOnly(), config), epoch);
+        return _cache.RememberPlans(new CachedPlans(list.AsReadOnly(), config, Volatile.Read(ref _formerPlanIds)), epoch);
     }
 
     public ValueTask<PlanLookupOutcome> GetPlanBySlugAsync(string slug, CancellationToken cancellationToken) =>
