@@ -15,7 +15,6 @@ public sealed class BodyLoginMiddleware(RequestDelegate next, RequestAuth auth)
         if (request.ContentLength is <= FreeBytes
             || context.Features.Get<IHttpRequestBodyDetectionFeature>() is not { CanHaveBody: true }
             || context.GetEndpoint() is not { } endpoint
-            || RequestBodyLimits.IsUploadRoute(request)
             || request.Path.StartsWithSegments("/internal", StringComparison.OrdinalIgnoreCase)
             || request.Path.StartsWithSegments("/v2", StringComparison.OrdinalIgnoreCase)
             || request.Path.StartsWithSegments("/fn", StringComparison.OrdinalIgnoreCase))
@@ -23,33 +22,35 @@ public sealed class BodyLoginMiddleware(RequestDelegate next, RequestAuth auth)
             return next(context);
         }
 
-        return endpoint.Metadata.GetMetadata<IAllowAnonymous>() is null
-            ? RequireLoginAsync(context)
-            : LimitAsync(context, OpenRouteBytes, null);
-    }
-
-    private async Task RequireLoginAsync(HttpContext context)
-    {
-        if (await auth.ResolveCallerAsync(context, context.RequestAborted) is UnauthorizedCaller unknown)
+        if (endpoint.Metadata.GetMetadata<IAllowAnonymous>() is null)
         {
-            await LimitAsync(context, FreeBytes, RequestAuth.ErrorResult(StatusCodes.Status401Unauthorized, unknown.Code, unknown.Reason));
-            return;
+            return RequestBodyLimits.IsUploadRoute(request)
+                ? next(context)
+                : RequireLoginAsync(context, FreeBytes, static unknown => RequestAuth.ErrorResult(StatusCodes.Status401Unauthorized, unknown.Code, unknown.Reason));
         }
 
-        await next(context);
-    }
-
-    private Task LimitAsync(HttpContext context, long limit, IResult? refusal)
-    {
-        refusal ??= RequestAuth.ErrorResult(StatusCodes.Status413PayloadTooLarge, "payload_too_large", $"The request body limit of this route is {limit} bytes.");
-        if (context.Request.ContentLength is not { } declared)
-        {
-            return CountAsync(context, limit, refusal);
-        }
-
-        return declared <= limit || context.Features.Get<IHttpMaxRequestBodySizeFeature>() is { MaxRequestBodySize: < RequestBodyLimits.GlobalBytes }
+        return request.ContentLength is <= OpenRouteBytes || HasOwnLimit(context)
             ? next(context)
-            : RefuseAsync(context, refusal);
+            : RequireLoginAsync(context, OpenRouteBytes, static _ => RequestAuth.ErrorResult(StatusCodes.Status413PayloadTooLarge, "payload_too_large", $"The request body limit of this route is {OpenRouteBytes} bytes without a login."));
+    }
+
+    private static bool HasOwnLimit(HttpContext context) =>
+        context.Features.Get<IHttpMaxRequestBodySizeFeature>() is { MaxRequestBodySize: < RequestBodyLimits.GlobalBytes };
+
+    private async Task RequireLoginAsync(HttpContext context, long freeBytes, Func<UnauthorizedCaller, IResult> refuse)
+    {
+        if (await auth.ResolveCallerAsync(context, context.RequestAborted) is not UnauthorizedCaller unknown)
+        {
+            await next(context);
+        }
+        else if (context.Request.ContentLength is null)
+        {
+            await CountAsync(context, freeBytes, refuse(unknown));
+        }
+        else
+        {
+            await RefuseAsync(context, refuse(unknown));
+        }
     }
 
     private async Task CountAsync(HttpContext context, long limit, IResult refusal)

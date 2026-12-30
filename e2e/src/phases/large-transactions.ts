@@ -257,6 +257,7 @@ async function runLargeTransactions(root: string, nodes: ClusterNode[], step: St
     const session = await http.send("POST", `${dbBase}/collections/items/documents`, { headers: { cookie: `${sessionCookie}=${token}` }, body: JSON.stringify({ sku: "w".repeat(50_000), qty: 3 }), contentType: "application/json" });
     ok(session.status !== 401, `a session cookie counts as a login: ${session.status}`);
     expectStatus(await http.send("POST", "/ownership-transfers/cancel-link", { body: filler, contentType: "application/json" }), 413, "a route that is open to everybody takes small bodies only");
+    expectStatus(await http.send("POST", "/ownership-transfers/cancel-link", { token, body: filler, contentType: "application/json" }), 400, "a signed-in caller sends more to an open route, which then judges the body itself");
     expectStatus(await http.send("POST", `${dbBase}/collections/items/documents`, { token, body: JSON.stringify({ sku: "y".repeat(100_000), qty: 1 }), contentType: "application/json" }), 201, "a signed-in caller sends as much as before");
   });
 
