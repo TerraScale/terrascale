@@ -10,6 +10,7 @@ realtime=$models/RealtimeSnippets.cs
 install=$models/SourceInstallSnippets.cs
 aggregate=$models/AggregateSdkSnippets.cs
 queues=$models/QueuesSnippets.Sdk.cs
+functions=$models/FunctionsSnippets.cs
 
 snippet() {
   awk -v opening="$2" -v nth="${3:-1}" '
@@ -39,6 +40,16 @@ queue_file() {
   printf '}\n'
 }
 
+function_file() {
+  local body
+  body="$(snippet "$functions" "new(\"$name\", \"$name\", \"\"\"")"
+  [[ $name != Kotlin ]] || printf 'package docs\n\n'
+  grep -E '^import ' <<< "$body" | sort -u
+  printf '%s\n' "$function_header"
+  sed '/^import /d' <<< "$body"
+  printf '}\n'
+}
+
 case "$language" in
   swift)
     name=Swift
@@ -56,6 +67,10 @@ private func fetchSessionTokenFromYourBackend() async throws -> String { "" }
 private func sendEmailOnce(id: String, body: JSONValue) async throws {}
 
 func queueExamples(projectId: String) async throws {'
+    function_header='
+private func fetchSessionTokenFromYourBackend() async throws -> String { "" }
+
+func functionExample(projectId: String) async throws {'
     acktx_header='func ackInTransactionExample(client: TerraScaleClient) async throws {'
     ;;
   kotlin)
@@ -80,6 +95,10 @@ private suspend fun fetchSessionTokenFromYourBackend(): String = ""
 private suspend fun sendEmailOnce(id: String, job: EmailJob) = check(id.isNotEmpty() && job.to.isNotEmpty())
 
 suspend fun queueExamples(projectId: String) {'
+    function_header='
+private suspend fun fetchSessionTokenFromYourBackend(): String = ""
+
+suspend fun functionExample(projectId: String) {'
     acktx_header='suspend fun ackInTransactionExample(client: TerraScaleClient) {'
     ;;
   dart)
@@ -100,6 +119,10 @@ Future<String> fetchSessionTokenFromYourBackend() async => '';
 Future<void> sendEmailOnce(String id, Object? body) async {}
 
 Future<void> queueExamples(String projectId) async {"
+    function_header="
+Future<String> fetchSessionTokenFromYourBackend() async => '';
+
+Future<void> functionExample(String projectId) async {"
     acktx_header='Future<void> ackInTransactionExample(TerraScaleClient client) async {'
     ;;
   *)
@@ -108,7 +131,7 @@ Future<void> queueExamples(String projectId) async {"
     ;;
 esac
 
-unknown="$(grep -rlE "\"$name\", \"$name\"" src/TerraScale.Docs --include='*.cs' --include='*.razor' | grep -vxF -e "$vector" -e "$realtime" -e "$install" -e "$aggregate" -e "$queues" || true)"
+unknown="$(grep -rlE "\"$name\", \"$name\"" src/TerraScale.Docs --include='*.cs' --include='*.razor' | grep -vxF -e "$vector" -e "$realtime" -e "$install" -e "$aggregate" -e "$queues" -e "$functions" || true)"
 if [[ -n "$unknown" ]]; then
   echo "mobile-snippets: $unknown has $name snippets that are not compiled; add the file here and to the paths of mobile-sdks.yml" >&2
   exit 1
@@ -122,4 +145,5 @@ snippet "$aggregate" "const string $name = \"\"\"" > "$out/Aggregate.$extension"
   snippet "$realtime" "new(\"$name\", \"$name\", \"\"\""
 } > "$out/Realtime.$extension"
 queue_file > "$out/Queues.$extension"
+function_file > "$out/Functions.$extension"
 wc -l "$out"/*

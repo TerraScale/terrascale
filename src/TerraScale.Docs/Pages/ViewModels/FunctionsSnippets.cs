@@ -256,7 +256,7 @@ internal static class FunctionsSnippets
                 tokenProvider: { _ in try await fetchSessionTokenFromYourBackend() }
             )
             let out = try await client.callFunction(
-                function: "order-worker",
+                "order-worker",
                 handler: "createOrder",
                 args: .object(["total": .number(4200), "email": .string("ada@example.com")]),
                 projectId: projectId,
