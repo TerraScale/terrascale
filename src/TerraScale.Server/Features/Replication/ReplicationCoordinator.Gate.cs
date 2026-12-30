@@ -19,6 +19,8 @@ public sealed partial class ReplicationCoordinator
 
     public static readonly TimeSpan CatchUpRetryDelay = TimeSpan.FromSeconds(10);
 
+    public static readonly TimeSpan SmallFetchWaitLimit = TimeSpan.FromSeconds(10);
+
     public const int MaxConcurrentCatchUps = 8;
 
     public const int MaxBackgroundCatchUps = 4;
@@ -120,6 +122,11 @@ public sealed partial class ReplicationCoordinator
         var catchUp = SharedCatchUp(databaseKey);
         using var wait = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
         var finished = await Task.WhenAny(catchUp, Task.Delay(_config.BookmarkWaitTimeout, _timeProvider, wait.Token));
+        if (!ReferenceEquals(finished, catchUp) && _smallFetches.ContainsKey(databaseKey) && SmallFetchWaitLimit > _config.BookmarkWaitTimeout)
+        {
+            finished = await Task.WhenAny(catchUp, Task.Delay(SmallFetchWaitLimit - _config.BookmarkWaitTimeout, _timeProvider, wait.Token));
+        }
+
         await wait.CancelAsync();
         cancellationToken.ThrowIfCancellationRequested();
         if (ReferenceEquals(finished, catchUp))
