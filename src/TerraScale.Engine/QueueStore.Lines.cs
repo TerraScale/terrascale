@@ -39,6 +39,11 @@ internal readonly partial struct QueueStore
                 AND ?3<(SELECT MIN(first) FROM _ts_queue_lines WHERE queue=?1 AND last IS NULL))
         """;
 
+    private const string AreMarksGoneSql = $"""
+        SELECT 1 WHERE ?2<>'' AND ?4<COALESCE((SELECT CAST(value AS INTEGER) FROM _ts_meta WHERE key='{DocumentEngine.BookmarksPrunedBelowMetaKey}'),0)
+            OR EXISTS (SELECT 1 FROM _ts_queue_copied WHERE queue=?1 AND version>=?3)
+        """;
+
     private const string IsInLineSql = """
         SELECT 1 WHERE (?3<=?4 AND (SELECT origin FROM _ts_queue_lines WHERE queue=?1 AND last IS NULL AND first<=?3 ORDER BY first DESC LIMIT 1)=?2)
             OR EXISTS (SELECT 1 FROM _ts_queue_lines WHERE queue=?1 AND origin=?2 AND first<=?3 AND last>=?3)
@@ -61,8 +66,8 @@ internal readonly partial struct QueueStore
             return true;
         }
 
-        return origin != nodeId && HasRow(IsTrackedSql, name, origin, version, hlc)
-            ? HasRow(IsInLineSql, name, origin, version, prior.LastVersion)
+        return origin != nodeId && prior.LastVersion >= 0 && HasRow(IsTrackedSql, name, origin, version, hlc)
+            ? HasRow(AreMarksGoneSql, name, origin, version, hlc) && HasRow(IsInLineSql, name, origin, version, prior.LastVersion)
             : HasRow(IsOlderSql, name, origin, 0, hlc) || HasRow(IsCopiedSql, name, origin, version, hlc);
     }
 

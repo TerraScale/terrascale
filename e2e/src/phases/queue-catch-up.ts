@@ -336,6 +336,7 @@ async function runQueueCatchUp(root: string, ports: readonly number[], nodes: Cl
       change("fra-1", 1, 2, { id: "stays", insert: true, body: { n: "stays" } }),
       change("fra-1", 2, 3, { id: "finished", remove: true, ack: true }),
       change("sjc-1", 1, 1, { id: "finished", insert: true, body: { n: "finished" } }),
+      change("fra-1", 2, 4, { id: "same-version", insert: true, body: { n: "same-version" } }),
     ];
     for (const entry of entries) {
       const pushed = await new HttpClient(`http://127.0.0.1:${port(10)}`).send("POST", "/internal/replication/push", {
@@ -345,6 +346,6 @@ async function runQueueCatchUp(root: string, ports: readonly number[], nodes: Cl
       });
       equal(expectJson(pushed, 200, "a change of the queue")["applied"], 1, "the change is applied");
     }
-    equal(rows(0, near, "SELECT id FROM _ts_jobs WHERE queue = 'early' ORDER BY id;"), "stays", "messages of the queue on gru-1");
+    equal(rows(0, near, "SELECT id FROM _ts_jobs WHERE queue = 'early' ORDER BY id;"), "same-version\nstays", "messages of the queue on gru-1, also the second change that fra-1 made with the same version");
   });
 }
