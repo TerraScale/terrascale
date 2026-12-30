@@ -1,5 +1,4 @@
 using TerraScale.Server.Features.Hosting;
-using TerraScale.Server.Features.Hosting.Observe;
 
 namespace TerraScale.Server.Features.Hosting.Metrics;
 
@@ -16,7 +15,6 @@ internal sealed class AppMetricsFeature : IAppHostingFeature
         services.AddSingleton<IAppAlertStateStore>(static sp => sp.GetRequiredService<AppAlertStateStore>());
         services.AddSingleton<AppMetricsPeerClient>();
         services.AddSingleton<AppMetricsCluster>();
-        services.AddSingleton<FirstPaintReads>();
         services.AddSingleton<IAppAlertSink, AppAlertNotifier>();
         services.AddSingleton<AppAlertEvaluator>();
         services.AddHostedService<AppMetricsWorker>();
