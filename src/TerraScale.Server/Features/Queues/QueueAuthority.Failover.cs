@@ -34,7 +34,7 @@ public sealed partial class QueueAuthority
 
     private async Task RunFailoverPassAsync(CancellationToken ct)
     {
-        if (HasLegacyPeer() || !HasCommitLease(out _) || Volatile.Read(ref _watchSynced) == 0) { return; }
+        if (HasLegacyPeer() || !TakesQueues || !HasCommitLease(out _) || Volatile.Read(ref _watchSynced) == 0) { return; }
         if (_time.GetElapsedTime(_startedAt) < TakeoverWait) { return; }
         if (Interlocked.CompareExchange(ref _failoverRunning, 1, 0) != 0) { return; }
         try

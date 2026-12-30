@@ -198,4 +198,13 @@ export async function consoleDataDialogsPhase(ctx: Context, step: Step): Promise
     const visitor = await http.form(explorer("import"), { db, col, documents: rows("v", 100_000) }, { headers: { origin: http.baseUrl, "datastar-request": "true" } });
     expectStatus(visitor, 413, "a visitor without a session sends small forms only");
   });
+
+  await step("every page of the console menu opens", async () => {
+    const start = await page(`/app/overview?projectId=${session().projectId}`);
+    const menu = [...start.matchAll(/<nav\b[^]*?<\/nav>/g)].map((nav) => nav[0]).join("");
+    const pages = [...new Set([...menu.matchAll(/\bhref="(\/app\/[a-z-]+(?:\?[^"]*)?)"/g)].map((link) => decode(link[1] ?? "")))];
+    ok(pages.length >= 10 && pages.some((path) => path.startsWith("/app/channels")), `pages in the menu: ${pages.join(" ")}`);
+    const broken = (await Promise.all(pages.map(async (path) => [path, (await http.get(path, { headers: cookie() })).status] as const))).filter(([, status]) => status !== 200);
+    equal(broken, [], "pages that do not open");
+  });
 }
