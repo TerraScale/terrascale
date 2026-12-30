@@ -179,7 +179,7 @@ internal readonly partial struct QueueStore
                 list.RemoveAt(list.Count - 1);
                 nextCursor = list[^1].Name;
             }
-            return new QueueList(list, nextCursor);
+            return new QueueList(list.ConvertAll(WithOptions), nextCursor);
         }
         finally { lease.Return(healthy, alreadyReset: wasReset); }
     }
@@ -187,7 +187,7 @@ internal readonly partial struct QueueStore
     private QueueOutcome GetQueue(GetQueueCommand cmd)
     {
         var list = Stats(cmd.Queue);
-        return list.Queues.Count > 0 ? list.Queues[0] : QueueNotFound(cmd.Queue);
+        return list.Queues.Count > 0 ? WithOptions(list.Queues[0]) : QueueNotFound(cmd.Queue);
     }
 
     private QueueOutcome BrowseMessages(BrowseQueueMessagesCommand cmd)
@@ -346,6 +346,7 @@ internal readonly partial struct QueueStore
             {
                 return new QueueFailure(409, "queue_not_empty", $"Queue '{cmd.Queue}' still contains messages. Pass force=true to delete it.");
             }
+            ClearOptions(queueUtf8);
             DeleteKeysForQueue(queueUtf8);
             var deletedMeta = new QueueMeta(meta.Version + 1, 5, 30, 0, 0, Deleted: true);
             UpsertQueueMeta(queueUtf8, in deletedMeta);

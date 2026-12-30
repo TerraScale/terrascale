@@ -8,7 +8,7 @@ public sealed partial class QueueService
         new(503, "queue_owner_unavailable", DocumentEngine.QueueOwnerUnavailableDetail);
 
     private static QueueFailure NothingDone(QueueCommand? command = null) =>
-        command is null or SendQueueCommand or ReceiveQueueCommand or SettleQueueCommand
+        command is null or SendQueueCommand or ReceiveQueueCommand or SettleQueueCommand or PublishTopicCommand or CancelQueueMessageCommand
             ? new(503, QueueAuthority.MovingCode, QueueAuthority.MovingDetail)
             : OwnerUnavailable();
 
@@ -17,7 +17,7 @@ public sealed partial class QueueService
 
     private async ValueTask<QueueOutcome> OwnedQueueAsync(string databaseKey, QueueCommand command, CancellationToken cancellationToken)
     {
-        if (command is GetQueueCommand or ListQueues or BrowseQueueMessagesCommand or GetQueueMessageCommand)
+        if (command is GetQueueCommand or ListQueues or BrowseQueueMessagesCommand or GetQueueMessageCommand or ListTopicsCommand)
         {
             return await _engine.QueueAsync(databaseKey, command, cancellationToken).ConfigureAwait(false);
         }
@@ -37,6 +37,17 @@ public sealed partial class QueueService
         var outcome = await _engine.ReceiveQueueBatchAsync(databaseKey, queue, items, cancellationToken).ConfigureAwait(false);
         if (outcome is StorageFailure failure && IsOwnerLost(failure)) { return NothingDone(); }
         if (!operation.StillValid() && outcome is not QueueFailure and not StorageFailure) { return OwnerUnavailable(); }
+        return outcome;
+    }
+
+    private async ValueTask<QueueExchangeResult> OwnedExchangeAsync(
+        string databaseKey, IReadOnlyList<AckQueueBatchItem> items, ReceiveQueueCommand receive, CancellationToken cancellationToken)
+    {
+        using var operation = Enter();
+        if (!operation.Allowed) { return NothingDone(); }
+        var outcome = await _engine.ExchangeQueueAsync(databaseKey, items, receive, cancellationToken).ConfigureAwait(false);
+        if (outcome is StorageFailure failure && IsOwnerLost(failure)) { return NothingDone(); }
+        if (!operation.StillValid() && outcome is QueueExchanged) { return OwnerUnavailable(); }
         return outcome;
     }
 

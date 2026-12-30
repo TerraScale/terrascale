@@ -85,9 +85,9 @@ public sealed partial class QueueService
 
     private async ValueTask<QueueOutcome> ReceiveGroupedAsync(string database, ReceiveQueueCommand command, CancellationToken ct)
     {
-        if (command.Limit is < 1 or > 100 || command.VisibilitySeconds is < 1 or > 3600)
+        if (command.Limit is < 1 or > QueueEndpointSupport.MaxBatchMessages || command.VisibilitySeconds is < 1 or > 3600)
         {
-            return new QueueFailure(400, "validation_error", "Use a limit of 1–100 and visibility of 1–3600 seconds.");
+            return new QueueFailure(400, "validation_error", "Use a limit of 1–250 and visibility of 1–3600 seconds.");
         }
 
         ct.ThrowIfCancellationRequested();

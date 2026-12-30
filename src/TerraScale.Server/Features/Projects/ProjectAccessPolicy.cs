@@ -27,6 +27,7 @@ public static class ProjectAccessPolicy
     private const string Database = "/databases/{database}";
     private const string Collection = Database + "/collections/{collection}";
     private const string QueueRoute = Database + "/queues/{queue}";
+    private const string TopicRoute = Database + "/topics/{topic}";
     private const string Backups = Database + "/backups";
     private const string Webhook = "/webhooks/{webhookId}";
     private const string Bucket = "/buckets/{bucket}";
@@ -318,6 +319,13 @@ public static class ProjectAccessPolicy
         new(Post, QueueRoute + "/extend", Member, ApiKeyScopes.DbWrite),
         new(Get, QueueRoute + "/messages", Viewer, ApiKeyScopes.DbRead),
         new(Get, QueueRoute + "/messages/{id}", Viewer, ApiKeyScopes.DbRead),
+        new(Delete, QueueRoute + "/messages/{id}", Member, ApiKeyScopes.DbWrite),
+        new(Get, Database + "/topics", Viewer, ApiKeyScopes.DbRead),
+        new(Get, TopicRoute, Viewer, ApiKeyScopes.DbRead),
+        new(Post, TopicRoute + "/publish", Member, ApiKeyScopes.DbWrite),
+        new(Post, TopicRoute + "/batch", Member, ApiKeyScopes.DbWrite),
+        new(Put, TopicRoute + "/queues/{queue}", Admin, ApiKeyScopes.DbAdmin),
+        new(Delete, TopicRoute + "/queues/{queue}", Admin, ApiKeyScopes.DbAdmin),
         new(Get, QueueRoute + "/metrics", Viewer, ApiKeyScopes.DbRead),
         new(Get, QueueRoute + "/errors", Viewer, ApiKeyScopes.DbRead),
         new(Post, QueueRoute + "/replay", Admin, ApiKeyScopes.DbAdmin),

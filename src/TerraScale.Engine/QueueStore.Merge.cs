@@ -218,6 +218,7 @@ internal readonly partial struct QueueStore
         var hasAnyToken = false;
         var hasAnyAckFlag = false;
         var changes = delta.Changes;
+        QueueOptions? newConfig = null;
 
         if (isConfigure && CompareOrder(hlc, origin, configHlc, configOrigin) >= 0)
         {
@@ -225,6 +226,7 @@ internal readonly partial struct QueueStore
             visibility = s.Visibility;
             configHlc = hlc;
             configOrigin = origin;
+            newConfig = s.Config;
             if (deleted && CompareOrder(hlc, origin, deleteHlc, deleteOrigin) > 0)
             {
                 deleted = false;
@@ -262,7 +264,7 @@ internal readonly partial struct QueueStore
                 if (item.Token is not null)
                 {
                     hasAnyToken = true;
-                    InsertKeyIgnore(queueUtf8, item.Token, item.Id, delta.Timestamp + DedupWindowMs);
+                    InsertKeyIgnore(queueUtf8, item.Token, item.Id, item.KeyExpires ?? delta.Timestamp + DedupWindowMs);
                 }
             }
             else
@@ -293,6 +295,7 @@ internal readonly partial struct QueueStore
                 visibility = 30;
                 nextEnqueued = 0;
                 nextAcked = 0;
+                ClearOptions(queueUtf8);
                 DeleteKeysForQueue(queueUtf8);
             }
             else
@@ -307,6 +310,7 @@ internal readonly partial struct QueueStore
         if (nextVersion == 0) { nextVersion = Math.Max(1, s.Version); }
         var nextMeta = new QueueMeta(nextVersion, attempts, visibility, nextEnqueued, nextAcked, deleted, jobs, dead, leased);
         UpsertQueueMeta(queueUtf8, in nextMeta);
+        if (newConfig is not null && !deleted) { SaveOptions(queueUtf8, newConfig); }
 
         var nextOrigin = new QueueOriginState(
             advanceVersion ? origin : priorOrigin.Origin,
@@ -423,6 +427,7 @@ internal readonly partial struct QueueStore
     private static void ApplyJobExtras(in QueueStore store, ReadOnlySpan<byte> queueUtf8, Change item)
     {
         store.SetLabels(queueUtf8, item.Id, item.Tenant, item.AttemptLimit, item.Traceparent, item.GuestKey);
+        store.SetExtras(queueUtf8, item.Id, item.Priority, item.Expires);
     }
 
     private bool InsertJobIgnore(ReadOnlySpan<byte> queueUtf8, long timestamp, Change item)

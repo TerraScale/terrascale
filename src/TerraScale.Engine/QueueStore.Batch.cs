@@ -45,9 +45,9 @@ internal readonly partial struct QueueStore
         for (var i = 0; i < items.Count; i++)
         {
             var item = items[i];
-            if (item.Limit is < 1 or > 100 || item.VisibilitySeconds is < 1 or > 3600)
+            if (item.Limit is < 1 or > MaxReceiveMessages || item.VisibilitySeconds is < 1 or > 3600)
             {
-                return Invalid("Use a limit of 1–100 and visibility of 1–3600 seconds.");
+                return Invalid("Use a limit of 1–250 and visibility of 1–3600 seconds.");
             }
             totalLimit += item.Limit;
             rawBodyOnly &= item.RawBodyOnly;
@@ -64,6 +64,14 @@ internal readonly partial struct QueueStore
             for (var i = 0; i < results.Length; i++) { results[i] = new QueueReceived([]); }
             return new ReceiveQueueBatchOutcome(results);
         }
+
+        var admission = Admit(queueUtf8, in meta, totalLimit);
+        if (admission.Limit == 0)
+        {
+            for (var i = 0; i < results.Length; i++) { results[i] = new QueueReceived([], admission.OpensAt); }
+            return new ReceiveQueueBatchOutcome(results, admission.OpensAt);
+        }
+        totalLimit = admission.Limit;
 
         var deliveries = new List<QueueDelivery>?[items.Count];
         var callerBytes = new long[items.Count];
@@ -94,12 +102,20 @@ internal readonly partial struct QueueStore
                 updates.Clear();
                 var fetchLimit = totalLimit - assigned;
                 if (fetchLimit <= 0) { break; }
-                var candidates = ReadReceiveCandidates(queueUtf8, fetchLimit, out var roundHasLanes, rawBodyOnly: rawBodyOnly);
+                var candidates = ReadReceiveCandidates(queueUtf8, fetchLimit, out var roundHasLanes, rawBodyOnly: rawBodyOnly, prioritized: (meta.Flags & PrioritizedFlag) != 0);
                 lastHasLanes = roundHasLanes;
                 long newlyLeased = 0, roundDead = 0;
                 for (var i = 0; i < candidates.Count; i++)
                 {
                     var c = candidates[i];
+                    if (c.Expires <= _now)
+                    {
+                        updates.Add(new UpdateEntry(c.Seq, c.Id, _now, c.Attempt, null, true, DeadReasonExpired));
+                        deadLettered++;
+                        roundDead++;
+                        if (c.HadLease) { leasesExpired++; } else { newlyLeased++; }
+                        continue;
+                    }
                     if (c.HadLease && c.Attempt >= (c.AttemptLimit ?? meta.Attempts))
                     {
                         updates.Add(new UpdateEntry(c.Seq, c.Id, _now, c.Attempt, null, true));
@@ -152,6 +168,7 @@ internal readonly partial struct QueueStore
                 if (hitByteCap || rounds >= 32 || roundDead == 0 || assigned >= totalLimit) { break; }
             }
 
+            CountDelivered(queueUtf8, in meta, in admission, assigned);
             var hasEmpty = false;
             for (var i = 0; i < items.Count; i++)
             {
@@ -162,7 +179,8 @@ internal readonly partial struct QueueStore
                 }
             }
             var moreReady = (hitByteCap || rounds >= 32) && hasEmpty;
-            DateTimeOffset? nextDue = hasEmpty ? (moreReady ? At(_now) : ReadNextDue(queueUtf8, hasLanes: lastHasLanes)) : null;
+            var latest = hasEmpty && assigned > 0 && meta.Options is not null ? LoadMeta(queueUtf8) : meta;
+            DateTimeOffset? nextDue = hasEmpty ? (moreReady ? At(_now) : NextDeliverable(queueUtf8, in latest, lastHasLanes)) : null;
             for (var i = 0; i < items.Count; i++)
             {
                 results[i] = deliveries[i] is { Count: > 0 } list

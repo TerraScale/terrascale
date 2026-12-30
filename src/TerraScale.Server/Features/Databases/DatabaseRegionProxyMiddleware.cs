@@ -241,7 +241,8 @@ public sealed class DatabaseRegionProxyMiddleware(
     }
 
     private static bool IsQueueRequest(HttpContext context) =>
-        ProjectAccessPolicy.For(context).Route.StartsWith("/databases/{database}/queues", StringComparison.Ordinal);
+        ProjectAccessPolicy.For(context).Route is var route
+        && (route.StartsWith("/databases/{database}/queues", StringComparison.Ordinal) || route.StartsWith("/databases/{database}/topics", StringComparison.Ordinal));
 
     private async Task InvokeScopedQueueAsync(HttpContext context, string dbKey)
     {

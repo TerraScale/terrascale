@@ -53,7 +53,8 @@ public sealed partial class QueueService
             {
                 return false;
             }
-            if (message.Group is not null || message.DeduplicationId is not null || message.DelayMs is > 0)
+            if (message.Priority is < 0 or > QueueSend.MaxPriority || message.OnDuplicate is not null) { return false; }
+            if (message.HasExtras || message.Group is not null || message.DeduplicationId is not null || message.DelayMs is > 0)
             {
                 allSimple = false;
             }

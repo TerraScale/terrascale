@@ -91,7 +91,7 @@ public sealed class TransactionEndpoint(DatabaseAccess dbAccess, DocumentEngine 
             }
         }
 
-        var hasQueueOp = request.Operations?.Any(static op => op?.Op is TransactionOpKind.Enqueue or TransactionOpKind.Ack) == true;
+        var hasQueueOp = request.Operations?.Any(static op => op?.Op is TransactionOpKind.Enqueue or TransactionOpKind.Ack or TransactionOpKind.Publish) == true;
         if (hasQueueOp
             && await authority.ForwardAsync(HttpContext, db.Database, request, cancellationToken) is { } forwarded)
         {
@@ -198,6 +198,10 @@ public sealed class TransactionEndpoint(DatabaseAccess dbAccess, DocumentEngine 
             if (item.Op is TransactionOpKind.Enqueue or TransactionOpKind.Ack)
             {
                 queues.Notify(db.EngineKey, item.Collection);
+            }
+            else if (item.Op == TransactionOpKind.Publish)
+            {
+                foreach (var (queue, _) in trace.Enqueues ?? []) { queues.Notify(db.EngineKey, queue); }
             }
             else if (item is { Missing: false, Op: not TransactionOpKind.Check, Collection.Length: > 0 })
             {

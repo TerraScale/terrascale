@@ -382,7 +382,7 @@ public sealed partial class FunctionQueueWorker(
                 received = await queues.ExecuteAsync(binding.EngineKey, new ReceiveQueueCommand(binding.QueueName, binding.BatchSize, LeaseExtendSeconds), 0, ct).ConfigureAwait(false) switch
                 {
                     QueueReceived messages => messages,
-                    QueueList or QueueStats or QueueSent or QueueMessageInfo or QueueMessagesPage or QueueMutation or QueueReplayed or QueuePurged or QueueDeleted or QueueFailure or StorageFailure => null,
+                    QueueList or QueueStats or QueueSent or QueueMessageInfo or QueueMessagesPage or QueueMutation or QueueReplayed or QueuePurged or QueueDeleted or TopicPublished or QueueTopics or QueueFailure or StorageFailure => null,
                 };
             }
 

@@ -14,7 +14,7 @@ public static class QueueNames
 
 public sealed record ListQueues(int Limit = 100, string? Cursor = null);
 public sealed record GetQueueCommand(string Queue);
-public sealed record ConfigureQueueCommand(string Queue, int? MaxAttempts = null, int? VisibilitySeconds = null);
+public sealed record ConfigureQueueCommand(string Queue, int? MaxAttempts = null, int? VisibilitySeconds = null, QueueOptionsChange? Options = null);
 public sealed record DeleteQueueCommand(string Queue, bool Force = false, int Limit = 250);
 public sealed record SendQueueCommand(string Queue, IReadOnlyList<QueueSend> Messages)
 {
@@ -53,12 +53,22 @@ public readonly union QueueCommand(
     BrowseQueueMessagesCommand,
     GetQueueMessageCommand,
     ReplayQueueCommand,
-    PurgeQueueCommand);
+    PurgeQueueCommand,
+    PublishTopicCommand,
+    SubscribeQueueCommand,
+    ListTopicsCommand,
+    CancelQueueMessageCommand);
 
 public sealed record QueueSend(JsonElement Body, int? DelayMs = null, DateTimeOffset? DeliverAt = null,
     string? DeduplicationId = null, string? Group = null,
     [property: System.Text.Json.Serialization.JsonIgnore] ReadOnlyMemory<byte> RawBodyUtf8 = default)
 {
+    public const int MaxPriority = 9;
+    public int? Priority { get; init; }
+    public long? ExpiresInMs { get; init; }
+    public string? OnDuplicate { get; init; }
+    [System.Text.Json.Serialization.JsonIgnore] public bool Replaces => OnDuplicate == "replace";
+    [System.Text.Json.Serialization.JsonIgnore] public bool HasExtras => Priority is > 0 || ExpiresInMs is not null || OnDuplicate is not null;
     [System.Text.Json.Serialization.JsonIgnore] public string? Tenant { get; init; }
     [System.Text.Json.Serialization.JsonIgnore] public int? AttemptLimit { get; init; }
     [System.Text.Json.Serialization.JsonIgnore] public bool KeepKey { get; init; }
@@ -82,10 +92,19 @@ public sealed record QueueStats(
     int MaxAttempts,
     int VisibilitySeconds,
     long Enqueued,
-    long Acknowledged);
+    long Acknowledged)
+{
+    public bool Paused { get; init; }
+    public int DeduplicationSeconds { get; init; } = QueueOptions.DefaultDeduplicationSeconds;
+    public bool ContentDeduplication { get; init; }
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)] public int? MaxInFlight { get; init; }
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)] public QueueRateLimit? RateLimit { get; init; }
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)] public IReadOnlyList<QueueSubscription>? Topics { get; init; }
+}
 
 public sealed record QueueReceipt(string Id, bool Duplicate)
 {
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)] public string? Replaced { get; init; }
     [System.Text.Json.Serialization.JsonIgnore] public DateTimeOffset? VisibleAt { get; init; }
 }
 public sealed record QueueDelivery(string Id, JsonElement Body, string? Group, int Attempt, DateTimeOffset EnqueuedAt,
@@ -123,6 +142,8 @@ public readonly union QueueReceiveBatchResult(ReceiveQueueBatchOutcome, QueueFai
 public sealed record AckQueueBatchItem(string Id, string Lease);
 public sealed record AckQueueBatchOutcome(QueueOutcome[] Results, int AckedCount);
 public readonly union QueueAckBatchResult(AckQueueBatchOutcome, QueueFailure, StorageFailure);
+public sealed record QueueExchanged(AckQueueBatchOutcome Acked, QueueReceived Received);
+public readonly union QueueExchangeResult(QueueExchanged, QueueFailure, StorageFailure);
 public sealed record QueueStatsSample(QueueStats Stats, long NextTransitionAtMs);
 public readonly union QueueStatsSampleOutcome(QueueStatsSample, QueueFailure, StorageFailure);
 public sealed record QueueNamesPage(IReadOnlyList<string> Names, string? NextCursor);
@@ -159,5 +180,7 @@ public readonly union QueueOutcome(
     QueueReplayed,
     QueuePurged,
     QueueDeleted,
+    TopicPublished,
+    QueueTopics,
     QueueFailure,
     StorageFailure);

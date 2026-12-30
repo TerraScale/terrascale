@@ -117,6 +117,7 @@ public enum TransactionOpKind
     Enqueue,
     Ack,
     Check,
+    Publish,
 }
 
 public sealed record TransactionOperation(
@@ -626,6 +627,7 @@ public sealed class TransactionResponseJsonConverter : JsonConverter<Transaction
         TransactionOpKind.Delete => "Delete"u8,
         TransactionOpKind.Enqueue => "Enqueue"u8,
         TransactionOpKind.Ack => "Ack"u8,
+        TransactionOpKind.Publish => "Publish"u8,
         TransactionOpKind.Check => "Check"u8,
         _ => throw new JsonException($"Unknown TransactionOpKind value: {op}."),
     };
@@ -660,6 +662,7 @@ public sealed class TransactionResponseJsonConverter : JsonConverter<Transaction
 
         if (string.Equals(text, "Enqueue", StringComparison.OrdinalIgnoreCase)) { return TransactionOpKind.Enqueue; }
         if (string.Equals(text, "Ack", StringComparison.OrdinalIgnoreCase)) { return TransactionOpKind.Ack; }
+        if (string.Equals(text, "Publish", StringComparison.OrdinalIgnoreCase)) { return TransactionOpKind.Publish; }
         if (string.Equals(text, "Check", StringComparison.OrdinalIgnoreCase)) { return TransactionOpKind.Check; }
         throw new JsonException($"Invalid TransactionOpKind '{text}'.");
     }

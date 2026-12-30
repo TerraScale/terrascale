@@ -30,12 +30,14 @@ public sealed partial class DocumentEngine
     private const string TakeQueueSql = $"""
         DELETE FROM main._ts_jobs WHERE queue = @queue;
         DELETE FROM main._ts_job_keys WHERE queue = @queue;
-        INSERT INTO main._ts_jobs (queue, id, body, created, due, lane, attempt, lease, dead, last_error, dead_reason, tenant, attempt_limit, traceparent, guest_key)
-        SELECT queue, id, body, created, due, lane, attempt, lease, dead, last_error, dead_reason, tenant, attempt_limit, traceparent, guest_key FROM copy._ts_jobs WHERE queue = @queue ORDER BY seq;
+        INSERT INTO main._ts_jobs (queue, id, body, created, due, lane, attempt, lease, dead, last_error, dead_reason, tenant, attempt_limit, traceparent, guest_key, priority, expires)
+        SELECT queue, id, body, created, due, lane, attempt, lease, dead, last_error, dead_reason, tenant, attempt_limit, traceparent, guest_key, priority, expires FROM copy._ts_jobs WHERE queue = @queue ORDER BY seq;
         INSERT INTO main._ts_job_keys (queue, token, id, expires)
         SELECT queue, token, id, expires FROM copy._ts_job_keys WHERE queue = @queue;
-        INSERT OR REPLACE INTO main._ts_queues (name, version, attempts, visibility, enqueued, acknowledged, deleted, jobs, dead, leased)
-        SELECT name, version, attempts, visibility, enqueued, acknowledged, deleted, jobs, dead, leased FROM copy._ts_queues WHERE name = @queue;
+        INSERT OR REPLACE INTO main._ts_queues (name, version, attempts, visibility, enqueued, acknowledged, deleted, jobs, dead, leased, config, flags)
+        SELECT name, version, attempts, visibility, enqueued, acknowledged, deleted, jobs, dead, leased, config, flags FROM copy._ts_queues WHERE name = @queue;
+        DELETE FROM main._ts_queue_topics WHERE queue = @queue;
+        INSERT INTO main._ts_queue_topics (topic, queue, filter) SELECT topic, queue, filter FROM copy._ts_queue_topics WHERE queue = @queue;
         DELETE FROM main._ts_queue_origins WHERE name = @queue;
         INSERT INTO main._ts_queue_origins (name, origin, last_hlc, config_hlc, config_origin, delete_hlc, delete_origin, forked, last_version)
         SELECT name, origin, last_hlc, config_hlc, config_origin, delete_hlc, delete_origin, forked, last_version FROM copy._ts_queue_origins WHERE name = @queue;
@@ -57,6 +59,8 @@ public sealed partial class DocumentEngine
         """;
 
     private const string TakenLabelSql = "SELECT 1 FROM main._ts_jobs WHERE queue = @queue AND tenant <> '' LIMIT 1;";
+
+    private const string TakenPrioritySql = "SELECT 1 FROM main._ts_queues WHERE name = @queue AND flags & 1 LIMIT 1;";
 
     private readonly record struct NewerQueue(string Name, bool Unseen);
 
@@ -243,6 +247,17 @@ public sealed partial class DocumentEngine
             if (labels.Count > 0 && MapReplicationWriteFailure(await SqliteAdapter.ExecuteAsync(conn, tx, QueueStore.LabelIndexes, [], cancellationToken).ConfigureAwait(false)) is { } unindexed)
             {
                 return unindexed;
+            }
+
+            var urgent = await SqliteAdapter.QueryAsync(conn, tx, TakenPrioritySql, [("@queue", newer[i].Name)], static reader => reader.GetInt64(0), cancellationToken).ConfigureAwait(false);
+            if (urgent is not IReadOnlyList<long> prioritized)
+            {
+                return QueryFailure(urgent);
+            }
+
+            if (prioritized.Count > 0 && MapReplicationWriteFailure(await SqliteAdapter.ExecuteAsync(conn, tx, QueueStore.PriorityIndexSql, [], cancellationToken).ConfigureAwait(false)) is { } unordered)
+            {
+                return unordered;
             }
         }
 

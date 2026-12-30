@@ -21,6 +21,7 @@ internal readonly partial struct QueueStore
         if (s.Deleted)
         {
             UpsertQueueMeta(queueUtf8, in meta);
+            ClearOptions(queueUtf8);
             DeleteKeysForQueue(queueUtf8);
         }
         else
@@ -28,6 +29,7 @@ internal readonly partial struct QueueStore
             var prior = LoadMeta(queueUtf8);
             meta = meta with { Jobs = prior.Jobs, Dead = prior.Dead, Leased = prior.Leased };
             UpsertQueueMeta(queueUtf8, in meta);
+            if (s.Config is { } config) { SaveOptions(queueUtf8, config); }
         }
         var changes = delta.Changes;
         if (changes.Count == 0)
@@ -57,23 +59,25 @@ internal readonly partial struct QueueStore
         if (allInsert)
         {
             var buffer = RentSendBuffer();
+            var window = DedupWindowMs;
             try
             {
                 for (var i = 0; i < changes.Count; i++)
                 {
                     var item = changes[i];
                     var body = item.Body is { ValueKind: not JsonValueKind.Undefined } b ? b : EngineJson.NullElement;
-                    buffer[i] = new SendEntry(item.Id, item.Due, body, item.Lane, item.Token, JsonMarshal.GetRawUtf8Value(body).Length, default, item.Tenant, item.AttemptLimit, item.Traceparent, item.GuestKey);
+                    buffer[i] = new SendEntry(item.Id, item.Due, body, item.Lane, item.Token, JsonMarshal.GetRawUtf8Value(body).Length, default, item.Tenant, item.AttemptLimit, item.Traceparent, item.GuestKey, item.Priority, item.Expires);
+                    if (item.KeyExpires is { } ends) { window = ends - delta.Timestamp; }
                 }
                 var entries = buffer.AsSpan(0, changes.Count);
                 InsertSendEntries(queueUtf8, delta.Timestamp, entries, simpleUniform);
-                if (hasAnyToken) { InsertSendKeys(queueUtf8, delta.Timestamp, entries); }
+                if (hasAnyToken) { InsertSendKeys(queueUtf8, delta.Timestamp, entries, window); }
                 meta = meta with { Jobs = meta.Jobs + changes.Count };
                 UpsertQueueMeta(queueUtf8, in meta);
             }
             finally { ReturnSendBuffer(buffer, changes.Count); }
             ApplyDedupKeys(queueUtf8, delta.DedupKeys, delta.Timestamp);
-            MaybePruneKeys(delta.Timestamp, hasAnyToken);
+            MaybePruneKeys(delta.Timestamp, hasAnyToken, window);
             return;
         }
 
@@ -122,6 +126,7 @@ internal readonly partial struct QueueStore
                         if (TryInsertImportedJob(queueUtf8, item.Id, bodyUtf8, item.Created ?? timestamp, item.Due, item.Lane, item.Attempt, item.Dead, item.Error, item.DeadReason))
                         {
                             SetLabels(queueUtf8, item.Id, item.Tenant, item.AttemptLimit, item.Traceparent, item.GuestKey);
+                            SetExtras(queueUtf8, item.Id, item.Priority, item.Expires);
                             jobsDelta++;
                             if (item.Dead) { deadDelta++; }
                         }
@@ -146,6 +151,7 @@ internal readonly partial struct QueueStore
                         if (item.Lane is not null) { BindText(iStmt, iPtr, 6, item.Lane); } else { BindNull(iStmt, iPtr, 6); }
                         StepDoneAndReset(iStmt, iPtr, ref insertHealthy, ref insertReset);
                         SetLabels(queueUtf8, item.Id, item.Tenant, item.AttemptLimit, item.Traceparent, item.GuestKey);
+                        SetExtras(queueUtf8, item.Id, item.Priority, item.Expires);
                         if (bodyUtf8.Length > ClearBindingsThresholdBytes) { BindNull(iStmt, iPtr, 4); }
                     }
                     if (item.Token is not null)
@@ -155,9 +161,9 @@ internal readonly partial struct QueueStore
                             Borrow(UpsertKeySql, out keyLease);
                             keyRented = true;
                             BindUtf8Static(keyLease.Stmt!, keyLease.StmtPtr, 1, queueUtf8);
-                            BindInt64(keyLease.Stmt!, keyLease.StmtPtr, 4, expires);
                         }
                         keyHealthy = keyReset = false;
+                        BindInt64(keyLease.Stmt!, keyLease.StmtPtr, 4, item.KeyExpires ?? expires);
                         BindText(keyLease.Stmt!, keyLease.StmtPtr, 2, item.Token);
                         if (hasAsciiId) { BindUtf8Static(keyLease.Stmt!, keyLease.StmtPtr, 3, idUtf8); } else { BindText(keyLease.Stmt!, keyLease.StmtPtr, 3, item.Id); }
                         StepDoneAndReset(keyLease.Stmt!, keyLease.StmtPtr, ref keyHealthy, ref keyReset);
@@ -251,41 +257,18 @@ internal readonly partial struct QueueStore
         Span<byte> queueBuf = stackalloc byte[96];
         var queueUtf8 = EncodeAscii(cmd.Queue, queueBuf);
 
-        if (count == 1)
+        for (var i = 0; i < count; i++)
         {
-            var single = messages[0];
-            if (single is null || !single.HasBody || single.DelayMs is < 0 or > MaxDelayMs
-                || (single.DeliverAt.HasValue && single.DelayMs.HasValue)
-                || (single.DeliverAt is { } singleDeliverAt && singleDeliverAt.ToUnixTimeMilliseconds() - _now > MaxDelayMs)
-                || single.Group is { Length: 0 or > 128 }
-                || single.DeduplicationId is { Length: 0 or > 128 })
-            {
-                return Invalid("Supply a body, optional group and deduplication ID of 1–128 characters, and either delayMs or deliverAt up to 7 days ahead.");
-            }
-            var bodyUtf8 = single.BodyUtf8Span();
-            if (bodyUtf8.Length > MaxBodyBytes) { return Invalid("Message bodies cannot exceed 256 KiB."); }
-            if (single.DeduplicationId is null && single.Tenant is null && single.AttemptLimit is null && single.Traceparent is null)
-            {
-                return SendSingleNoDedup(queueUtf8, single, bodyUtf8, pending, out mutated);
-            }
-        }
-        else
-        {
-            for (var i = 0; i < count; i++)
-            {
-                var item = messages[i];
-                if (item is null || !item.HasBody || item.DelayMs is < 0 or > MaxDelayMs
-                    || (item.DeliverAt.HasValue && item.DelayMs.HasValue)
-                    || (item.DeliverAt is { } itemDeliverAt && itemDeliverAt.ToUnixTimeMilliseconds() - _now > MaxDelayMs)
-                    || item.Group is { Length: 0 or > 128 }
-                    || item.DeduplicationId is { Length: 0 or > 128 })
-                {
-                    return Invalid("Supply a body, optional group and deduplication ID of 1–128 characters, and either delayMs or deliverAt up to 7 days ahead.");
-                }
-                if (item.BodyUtf8Span().Length > MaxBodyBytes) { return Invalid("Message bodies cannot exceed 256 KiB."); }
-            }
+            if (SendProblem(messages[i]) is { } problem) { return Invalid(problem); }
         }
 
+        var options = LoadOptions(queueUtf8);
+        if (count == 1 && !options.ContentDeduplication && messages[0] is { DeduplicationId: null, Tenant: null, AttemptLimit: null, Traceparent: null, HasExtras: false } single)
+        {
+            return SendSingleNoDedup(queueUtf8, single, single.BodyUtf8Span(), pending, out mutated);
+        }
+
+        var window = options.DeduplicationMs;
         var recordOps = pending is not null;
         var receipts = new QueueReceipt[count];
         var buffer = RentSendBuffer();
@@ -301,7 +284,8 @@ internal readonly partial struct QueueStore
             {
                 var item = messages[i];
                 var bytes = item.BodyUtf8Span().Length;
-                var token = ScopeValue(item.Tenant, item.DeduplicationId);
+                var token = ScopeValue(item.Tenant, item.DeduplicationId ?? (options.ContentDeduplication ? ContentToken(item) : null));
+                string? replaced = null;
                 if (token is not null)
                 {
                     seen ??= new(StringComparer.Ordinal);
@@ -326,16 +310,32 @@ internal readonly partial struct QueueStore
                         findKeyHealthy = findKeyReset = true;
                         if (existing is not null) { seen[token] = existing; }
                     }
-                    if (existing is not null)
+                    if (existing is not null && !item.Replaces)
                     {
                         receipts[i] = new QueueReceipt(existing, true);
                         continue;
+                    }
+                    if (existing is not null)
+                    {
+                        if (batchCount > 0)
+                        {
+                            CommitSend(queueUtf8, buffer.AsSpan(0, batchCount), size, !chunkHasLane && !chunkHasDelay, chunkHasToken, pending, window);
+                            mutated = true;
+                            batchCount = size = 0;
+                            chunkHasLane = chunkHasDelay = chunkHasToken = false;
+                        }
+                        if (LoadJobState(queueUtf8, existing) is { Leased: false, Dead: false } waiting)
+                        {
+                            RemoveWaiting(queueUtf8, existing, waiting, pending);
+                            mutated = true;
+                            replaced = existing;
+                        }
                     }
                 }
 
                 if (recordOps && (batchCount == MaxBatchMessages || (size + bytes > MaxBodyBytes && batchCount > 0)))
                 {
-                    CommitSend(queueUtf8, buffer.AsSpan(0, batchCount), size, !chunkHasLane && !chunkHasDelay, chunkHasToken, pending);
+                    CommitSend(queueUtf8, buffer.AsSpan(0, batchCount), size, !chunkHasLane && !chunkHasDelay, chunkHasToken, pending, window);
                     mutated = true;
                     batchCount = size = 0;
                     chunkHasLane = chunkHasDelay = chunkHasToken = false;
@@ -348,16 +348,16 @@ internal readonly partial struct QueueStore
                     ? Math.Max(_now, deliverAt.ToUnixTimeMilliseconds())
                     : item.DelayMs is > 0 ? _now + item.DelayMs.Value : _now;
                 if (due != _now) { chunkHasDelay = true; }
-                if (item.Group is not null || item.Tenant is not null || item.AttemptLimit is not null || item.Traceparent is not null || item.KeepKey) { chunkHasLane = true; }
+                if (item.Group is not null || item.Tenant is not null || item.AttemptLimit is not null || item.Traceparent is not null || item.KeepKey || item.HasExtras) { chunkHasLane = true; }
 
-                buffer[batchCount++] = new SendEntry(id, due, item.Body, ScopeValue(item.Tenant, item.Group), token, bytes, item.RawBodyUtf8, item.Tenant, item.AttemptLimit, item.Traceparent, item.KeepKey ? item.DeduplicationId : null);
+                buffer[batchCount++] = new SendEntry(id, due, item.Body, ScopeValue(item.Tenant, item.Group), token, bytes, item.RawBodyUtf8, item.Tenant, item.AttemptLimit, item.Traceparent, item.KeepKey ? item.DeduplicationId : null, item.Priority ?? 0, item.ExpiresInMs is { } lives ? due + lives : null);
                 if (batchCount > maxUsed) { maxUsed = batchCount; }
-                receipts[i] = new QueueReceipt(id, false) { VisibleAt = At(due) };
+                receipts[i] = new QueueReceipt(id, false) { VisibleAt = At(due), Replaced = replaced };
             }
 
             if (batchCount > 0)
             {
-                CommitSend(queueUtf8, buffer.AsSpan(0, batchCount), size, !chunkHasLane && !chunkHasDelay, chunkHasToken, pending);
+                CommitSend(queueUtf8, buffer.AsSpan(0, batchCount), size, !chunkHasLane && !chunkHasDelay, chunkHasToken, pending, window);
                 mutated = true;
             }
         }
@@ -368,6 +368,24 @@ internal readonly partial struct QueueStore
         }
 
         return new QueueSent(receipts);
+    }
+
+    private string? SendProblem(QueueSend? item)
+    {
+        if (item is null || !item.HasBody || item.DelayMs is < 0 or > MaxDelayMs
+            || (item.DeliverAt.HasValue && item.DelayMs.HasValue)
+            || (item.DeliverAt is { } deliverAt && deliverAt.ToUnixTimeMilliseconds() - _now > MaxDelayMs)
+            || item.Group is { Length: 0 or > 128 }
+            || item.DeduplicationId is { Length: 0 or > 128 })
+        {
+            return "Supply a body, optional group and deduplication ID of 1–128 characters, and either delayMs or deliverAt up to 7 days ahead.";
+        }
+        if (item.BodyUtf8Span().Length > MaxBodyBytes) { return "Message bodies cannot exceed 256 KiB."; }
+        if (item.Priority is < 0 or > QueueSend.MaxPriority) { return $"priority must be between 0 and {QueueSend.MaxPriority}."; }
+        if (item.Priority is > 0 && (item.Group is not null || item.Tenant is not null)) { return "A message with a group or a tenant is delivered in order, so it cannot have a priority."; }
+        if (item.ExpiresInMs is < 1000 or > MaxExpiryMs) { return "expiresInMs must be between 1,000 and 1,209,600,000 (14 days)."; }
+        if (item.OnDuplicate is not (null or "ignore" or "replace")) { return "onDuplicate must be ignore or replace."; }
+        return item.Replaces && item.DeduplicationId is null ? "onDuplicate replace needs a deduplicationId." : null;
     }
 
     private QueueSent SendSingleNoDedup(ReadOnlySpan<byte> queueUtf8, QueueSend item, ReadOnlySpan<byte> bodyUtf8, List<PendingOp>? pending, out bool mutated)
@@ -391,18 +409,18 @@ internal readonly partial struct QueueStore
         return new QueueSent([new QueueReceipt(id, false) { VisibleAt = At(due) }]);
     }
 
-    private void CommitSend(ReadOnlySpan<byte> queueUtf8, ReadOnlySpan<SendEntry> entries, int totalBodyBytes, bool simpleUniform, bool hasAnyToken, List<PendingOp>? pending)
+    private void CommitSend(ReadOnlySpan<byte> queueUtf8, ReadOnlySpan<SendEntry> entries, int totalBodyBytes, bool simpleUniform, bool hasAnyToken, List<PendingOp>? pending, long keyWindowMs)
     {
         var meta = BumpQueueEnqueued(queueUtf8, entries.Length, needMeta: pending is not null);
         if (simpleUniform && !hasAnyToken) { InsertRows(queueUtf8, _now, entries, true); }
         else { InsertSendEntries(queueUtf8, _now, entries, simpleUniform); }
-        if (hasAnyToken) { InsertSendKeys(queueUtf8, _now, entries); }
-        MaybePruneKeys(_now, hasAnyToken);
+        if (hasAnyToken) { InsertSendKeys(queueUtf8, _now, entries, keyWindowMs); }
+        MaybePruneKeys(_now, hasAnyToken, keyWindowMs);
         if (pending is not null)
         {
             var payloadUtf8 = simpleUniform && !hasAnyToken
                 ? SerializeSendDeltaFast(in meta, queueUtf8, _now, entries, totalBodyBytes)
-                : SerializeSendDeltaFastGeneral(in meta, queueUtf8, _now, entries, totalBodyBytes);
+                : SerializeSendDeltaFastGeneral(in meta, queueUtf8, _now, entries, totalBodyBytes, hasAnyToken && keyWindowMs != DedupWindowMs ? _now + keyWindowMs : null);
             pending.Add(new PendingOp(OpLogKinds.Queue, "ts_queues", null, string.Empty, 0, payloadUtf8));
         }
     }
@@ -440,6 +458,7 @@ internal readonly partial struct QueueStore
         foreach (ref readonly var item in entries)
         {
             SetLabels(queueUtf8, item.Id, item.Tenant, item.AttemptLimit, item.Traceparent, item.GuestKey);
+            SetExtras(queueUtf8, item.Id, item.Priority, item.Expires);
         }
     }
 
@@ -555,12 +574,12 @@ internal readonly partial struct QueueStore
         }
     }
 
-    private void InsertSendKeys(ReadOnlySpan<byte> queueUtf8, long timestamp, ReadOnlySpan<SendEntry> entries)
+    private void InsertSendKeys(ReadOnlySpan<byte> queueUtf8, long timestamp, ReadOnlySpan<SendEntry> entries, long keyWindowMs)
     {
         Borrow(UpsertKeySql, out var lease);
         var healthy = false;
         var wasReset = false;
-        var expires = timestamp + DedupWindowMs;
+        var expires = timestamp + keyWindowMs;
         Span<byte> idBuf = stackalloc byte[64];
         try
         {

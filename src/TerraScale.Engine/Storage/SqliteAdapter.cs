@@ -103,6 +103,10 @@ internal static partial class SqliteAdapter
 
     public const string NewDatabasePragma = "PRAGMA auto_vacuum = NONE;";
 
+    private const string WriterPragmas = "PRAGMA mmap_size = 0;";
+
+    private const int KeepPlansWhenValuesChange = 1007;
+
     public const string WalPragma = "PRAGMA journal_mode = WAL;";
 
     private static ReadOnlySpan<byte> SqliteHeaderMagic => "SQLite format 3\0"u8;
@@ -187,7 +191,8 @@ internal static partial class SqliteAdapter
     internal static bool TryOpenHotRawLive(
         string path,
         int schemaVersion,
-        [NotNullWhen(true)] out RawHotEntry? entry)
+        [NotNullWhen(true)] out RawHotEntry? entry,
+        bool forWrites = false)
     {
         var rc = raw.sqlite3_open_v2(path, out var db, raw.SQLITE_OPEN_READWRITE | raw.SQLITE_OPEN_NOMUTEX, null);
         if (rc != raw.SQLITE_OK || db is null || db.IsInvalid)
@@ -199,7 +204,9 @@ internal static partial class SqliteAdapter
 
         var pragmas = ConnectionPragmas;
         var cacheSizeKb = CacheSizeKb;
-        if (raw.sqlite3_exec(db, pragmas) != raw.SQLITE_OK)
+        if (raw.sqlite3_exec(db, pragmas) != raw.SQLITE_OK
+            || (forWrites && (raw.sqlite3_exec(db, WriterPragmas) != raw.SQLITE_OK
+                || raw.sqlite3_db_config(db, KeepPlansWhenValuesChange, 1, out _) != raw.SQLITE_OK)))
         {
             db.Dispose();
             entry = null;

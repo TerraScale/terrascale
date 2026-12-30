@@ -13,7 +13,7 @@ import { createTenant } from "../tenant.ts";
 import { delay, spawnBroker, stopProcess, waitFor } from "./queue-owner.ts";
 
 type Site = { readonly node: ClusterNode; readonly http: HttpClient; readonly internal: HttpClient };
-type Cluster = { readonly gru1: Site; readonly gru2: Site; readonly fra: Site; readonly token: string; readonly databases: string; readonly peer: Record<string, string> };
+export type Cluster = { readonly gru1: Site; readonly gru2: Site; readonly fra: Site; readonly token: string; readonly databases: string; readonly peer: Record<string, string> };
 
 const windowSeconds = 3;
 
@@ -33,7 +33,7 @@ export async function queueFollowPhase(_ctx: Context, step: Step): Promise<void>
   }
 }
 
-async function start(root: string, nodes: ClusterNode[], brokers: ChildProcess[]): Promise<Cluster> {
+export async function start(root: string, nodes: ClusterNode[], brokers: ChildProcess[]): Promise<Cluster> {
   const ports = (await reservePorts(8)).ports;
   const port = (index: number): number => {
     const value = ports[index];

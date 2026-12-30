@@ -10,9 +10,13 @@ internal static class QueueEndpointSupport
     public const string Tag = "Queues";
     public const string ProjectBase = "/projects/{projectId}/databases/{database}/queues";
     public const string DatabaseBase = "/databases/{database}/queues";
+    public const string ProjectTopics = "/projects/{projectId}/databases/{database}/topics";
+    public const string DatabaseTopics = "/databases/{database}/topics";
     public const int MaxBatchMessages = 250;
 
     public static string Queue(HttpContext context) => DatabaseAccess.RouteValue(context, "queue");
+
+    public static string Topic(HttpContext context) => DatabaseAccess.RouteValue(context, "topic");
 
     public static async ValueTask<QueueAccess> AuthorizeAsync(DatabaseAccess access, HttpContext context, CancellationToken cancellationToken)
     {
@@ -100,6 +104,7 @@ internal static class QueueEndpointSupport
         writer.WriteStartObject();
         writer.WriteString("id"u8, receipt.Id);
         writer.WriteBoolean("duplicate"u8, receipt.Duplicate);
+        if (receipt.Replaced is { } replaced) { writer.WriteString("replaced"u8, replaced); }
         writer.WriteEndObject();
     }
 
@@ -123,7 +128,7 @@ internal static class QueueEndpointSupport
         {
             QueueFailure failure => Failure(failure, context),
             StorageFailure storage => RequestAuth.MapEngineError(storage),
-            QueueList or QueueStats or QueueSent or QueueReceived or QueueMessageInfo or QueueMessagesPage or QueueMutation or QueueReplayed or QueuePurged or QueueDeleted => success(outcome) ?? Unexpected(),
+            QueueList or QueueStats or QueueSent or QueueReceived or QueueMessageInfo or QueueMessagesPage or QueueMutation or QueueReplayed or QueuePurged or QueueDeleted or TopicPublished or QueueTopics => success(outcome) ?? Unexpected(),
         };
 
     public static QueueApiError MapAccessDenied(AccessDenied denied) =>
@@ -246,7 +251,13 @@ internal static class QueueEndpointSupport
             return false;
         }
 
-        send = new QueueSend(request.Body, request.DelayMs, request.DeliverAt, request.DeduplicationId, request.Group, request.RawBodyUtf8) { Tenant = request.Tenant };
+        send = new QueueSend(request.Body, request.DelayMs, request.DeliverAt, request.DeduplicationId, request.Group, request.RawBodyUtf8)
+        {
+            Tenant = request.Tenant,
+            Priority = request.Priority,
+            ExpiresInMs = request.ExpiresInMs,
+            OnDuplicate = request.OnDuplicate,
+        };
         error = string.Empty;
         return true;
     }

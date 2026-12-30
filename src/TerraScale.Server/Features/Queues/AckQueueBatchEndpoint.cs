@@ -64,12 +64,19 @@ public sealed class AckQueueBatchEndpoint(DatabaseAccess dbAccess, QueueService 
         var reader = new Utf8JsonReader(utf8);
         if (!reader.Read() || reader.TokenType != JsonTokenType.StartObject) { return false; }
         if (!reader.Read() || reader.TokenType != JsonTokenType.PropertyName || !reader.ValueTextEquals("messages"u8)) { return false; }
-        if (!reader.Read() || reader.TokenType != JsonTokenType.StartArray) { return false; }
+        if (!TryReadItems(ref reader, out var list)) { return false; }
+        if (list.Count == 0 || !reader.Read() || reader.TokenType != JsonTokenType.EndObject || reader.Read()) { return false; }
+        result = new QueueAckBatchRequest(list);
+        return true;
+    }
 
-        List<QueueAckBatchItemRequest> list = [];
+    internal static bool TryReadItems(ref Utf8JsonReader reader, out List<QueueAckBatchItemRequest> list)
+    {
+        list = [];
+        if (!reader.Read() || reader.TokenType != JsonTokenType.StartArray) { return false; }
         while (reader.Read())
         {
-            if (reader.TokenType == JsonTokenType.EndArray) { break; }
+            if (reader.TokenType == JsonTokenType.EndArray) { return true; }
             if (reader.TokenType != JsonTokenType.StartObject || list.Count >= QueueEndpointSupport.MaxBatchMessages) { return false; }
             string? id = null;
             string? lease = null;
@@ -93,9 +100,43 @@ public sealed class AckQueueBatchEndpoint(DatabaseAccess dbAccess, QueueService 
             list.Add(new QueueAckBatchItemRequest(id, lease));
         }
 
-        if (list.Count == 0 || !reader.Read() || reader.TokenType != JsonTokenType.EndObject || reader.Read()) { return false; }
-        result = new QueueAckBatchRequest(list);
+        return false;
+    }
+
+    internal static bool TryToItems(IReadOnlyList<QueueAckBatchItemRequest> entries, string field, out AckQueueBatchItem[] items, out string error)
+    {
+        items = [];
+        if (entries.Count > QueueEndpointSupport.MaxBatchMessages)
+        {
+            error = $"{field} must contain 1 to {QueueEndpointSupport.MaxBatchMessages} items.";
+            return false;
+        }
+
+        var parsed = new AckQueueBatchItem[entries.Count];
+        for (var i = 0; i < parsed.Length; i++)
+        {
+            var entry = entries[i];
+            if (entry is null || string.IsNullOrEmpty(entry.Id) || string.IsNullOrEmpty(entry.Lease))
+            {
+                error = $"{field}[{i}]: id and lease are required.";
+                return false;
+            }
+            parsed[i] = new AckQueueBatchItem(entry.Id, entry.Lease);
+        }
+
+        items = parsed;
+        error = "";
         return true;
+    }
+
+    internal static List<string> LostIds(AckQueueBatchItem[] items, AckQueueBatchOutcome outcome)
+    {
+        List<string> lost = [];
+        for (var i = 0; i < outcome.Results.Length; i++)
+        {
+            if (outcome.Results[i] is not QueueMutation) { lost.Add(items[i].Id); }
+        }
+        return lost;
     }
 
     public override async ValueTask<IResult> HandleAsync(QueueAckBatchRequest request, CancellationToken cancellationToken)
@@ -111,16 +152,7 @@ public sealed class AckQueueBatchEndpoint(DatabaseAccess dbAccess, QueueService 
             return QueueEndpointSupport.Invalid($"messages must contain 1 to {QueueEndpointSupport.MaxBatchMessages} items.");
         }
 
-        var items = new AckQueueBatchItem[messages.Count];
-        for (var i = 0; i < messages.Count; i++)
-        {
-            var entry = messages[i];
-            if (entry is null || string.IsNullOrEmpty(entry.Id) || string.IsNullOrEmpty(entry.Lease))
-            {
-                return QueueEndpointSupport.Invalid($"messages[{i}]: id and lease are required.");
-            }
-            items[i] = new AckQueueBatchItem(entry.Id, entry.Lease);
-        }
+        if (!TryToItems(messages, "messages", out var items, out var error)) { return QueueEndpointSupport.Invalid(error); }
 
         var outcome = await queues.AckBatchGroupedAsync(db.EngineKey, QueueEndpointSupport.Queue(HttpContext), items, cancellationToken);
         return outcome switch
@@ -133,14 +165,7 @@ public sealed class AckQueueBatchEndpoint(DatabaseAccess dbAccess, QueueService 
 
     private static IResult WriteBatchResult(HttpContext context, AckQueueBatchItem[] items, AckQueueBatchOutcome ok)
     {
-        List<string> lost = [];
-        for (var i = 0; i < ok.Results.Length; i++)
-        {
-            if (ok.Results[i] is not QueueMutation)
-            {
-                lost.Add(items[i].Id);
-            }
-        }
+        var lost = LostIds(items, ok);
         QueueEndpointSupport.Work(context, written: ok.AckedCount);
         return DirectJson.Write((ok.AckedCount, lost), static (writer, state) =>
         {

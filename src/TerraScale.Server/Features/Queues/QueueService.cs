@@ -108,6 +108,11 @@ public sealed partial class QueueService : IDisposable
                 : await ReceiveGroupedAsync(databaseKey, receive, cancellationToken).ConfigureAwait(false);
         }
 
+        if (command is PublishTopicCommand publish)
+        {
+            return await PublishTopicAsync(databaseKey, publish, cancellationToken).ConfigureAwait(false);
+        }
+
         if (command is SettleQueueCommand { Action: "ack", Tenant: null } ack)
         {
             return await AckGroupedAsync(databaseKey, ack, cancellationToken).ConfigureAwait(false);
@@ -403,7 +408,9 @@ public sealed partial class QueueService : IDisposable
             ReplayQueueCommand replay => replay.Queue,
             DeleteQueueCommand delete => delete.Queue,
             PurgeQueueCommand purge => purge.Queue,
-            ListQueues or GetQueueCommand or ReceiveQueueCommand or BrowseQueueMessagesCommand or GetQueueMessageCommand => null,
+            ListQueues or GetQueueCommand or ReceiveQueueCommand or BrowseQueueMessagesCommand or GetQueueMessageCommand or PublishTopicCommand or ListTopicsCommand => null,
+            SubscribeQueueCommand subscribe => subscribe.Queue,
+            CancelQueueMessageCommand cancel => cancel.Queue,
         };
 
     private static string? Wakes(QueueCommand command, QueueOutcome outcome) =>
@@ -413,7 +420,8 @@ public sealed partial class QueueService : IDisposable
             SettleQueueCommand settle => outcome is QueueMutation ? settle.Queue : null,
             ConfigureQueueCommand configure => outcome is QueueStats ? configure.Queue : null,
             ReplayQueueCommand replay => outcome is QueueReplayed { Replayed: > 0 } ? replay.Queue : null,
-            ListQueues or GetQueueCommand or DeleteQueueCommand or ReceiveQueueCommand or BrowseQueueMessagesCommand or GetQueueMessageCommand or PurgeQueueCommand => null,
+            ListQueues or GetQueueCommand or DeleteQueueCommand or ReceiveQueueCommand or BrowseQueueMessagesCommand or GetQueueMessageCommand or PurgeQueueCommand or PublishTopicCommand or ListTopicsCommand or SubscribeQueueCommand => null,
+            CancelQueueMessageCommand cancel => outcome is QueueMutation ? cancel.Queue : null,
         };
 
     private static bool HasNonDuplicate(IReadOnlyList<QueueReceipt> receipts)
@@ -441,7 +449,8 @@ public sealed partial class QueueService : IDisposable
             SendQueueCommand => outcome is QueueSent sent ? CountNonDuplicate(sent.Messages) : 0,
             SettleQueueCommand => 1,
             ReplayQueueCommand => outcome is QueueReplayed replayed ? (replayed.Replayed > int.MaxValue ? int.MaxValue : (int)replayed.Replayed) : 0,
-            ConfigureQueueCommand or DeleteQueueCommand or ListQueues or GetQueueCommand or ReceiveQueueCommand or BrowseQueueMessagesCommand or GetQueueMessageCommand or PurgeQueueCommand => int.MaxValue,
+            ConfigureQueueCommand or DeleteQueueCommand or ListQueues or GetQueueCommand or ReceiveQueueCommand or BrowseQueueMessagesCommand or GetQueueMessageCommand or PurgeQueueCommand
+                or PublishTopicCommand or ListTopicsCommand or SubscribeQueueCommand or CancelQueueMessageCommand => int.MaxValue,
         };
 
     private async ValueTask<QueueOutcome> ReceiveAsync(string databaseKey, ReceiveQueueCommand receive, int waitMs, CancellationToken cancellationToken)

@@ -447,7 +447,7 @@ internal sealed class ParsedDatabaseRouteFeature
         && path[resource[0]].Equals("databases", StringComparison.OrdinalIgnoreCase)
         && (path[resource[2]].Equals("transactions", StringComparison.OrdinalIgnoreCase)
             || (resource.Length == 5
-                && path[resource[2]].Equals("queues", StringComparison.OrdinalIgnoreCase)
+                && (path[resource[2]].Equals("queues", StringComparison.OrdinalIgnoreCase) || path[resource[2]].Equals("topics", StringComparison.OrdinalIgnoreCase))
                 && path[resource[4]].Equals("batch", StringComparison.OrdinalIgnoreCase))
             || (resource.Length >= 6
                 && path[resource[2]].Equals("collections", StringComparison.OrdinalIgnoreCase)

@@ -442,6 +442,7 @@ internal static class DirectJson
         TransactionOpKind.Delete => "Delete"u8,
         TransactionOpKind.Enqueue => "Enqueue"u8,
         TransactionOpKind.Ack => "Ack"u8,
+        TransactionOpKind.Publish => "Publish"u8,
         TransactionOpKind.Check => "Check"u8,
         _ => throw new ArgumentOutOfRangeException(nameof(op), op, "Unknown transaction op kind."),
     };

@@ -197,7 +197,7 @@ internal readonly partial struct QueueStore
         return output;
     }
 
-    private static byte[] SerializeSendDeltaFastGeneral(in QueueMeta meta, ReadOnlySpan<byte> queueUtf8, long timestamp, ReadOnlySpan<SendEntry> entries, int totalBodyBytes)
+    private static byte[] SerializeSendDeltaFastGeneral(in QueueMeta meta, ReadOnlySpan<byte> queueUtf8, long timestamp, ReadOnlySpan<SendEntry> entries, int totalBodyBytes, long? keyExpires = null)
     {
         ReadOnlySpan<byte> c0 = "{\"id\":\""u8, c1 = "\",\"due\":"u8, c2 = ",\"body\":"u8;
         ReadOnlySpan<byte> cLane = ",\"lane\":\""u8, cToken = ",\"token\":\""u8, c3 = ",\"insert\":true}"u8;
@@ -216,9 +216,10 @@ internal readonly partial struct QueueStore
             if (!IsSafeJsonAscii(entry.Id)
                 || (entry.Lane is not null && !IsSafeJsonAscii(entry.Lane))
                 || (entry.Token is not null && !IsSafeJsonAscii(entry.Token))
-                || entry.Tenant is not null || entry.AttemptLimit is not null || entry.Traceparent is not null || entry.GuestKey is not null)
+                || entry.Tenant is not null || entry.AttemptLimit is not null || entry.Traceparent is not null || entry.GuestKey is not null
+                || entry.Priority != 0 || entry.Expires is not null || keyExpires is not null)
             {
-                return SerializeSendDeltaWriter(in meta, queueUtf8, timestamp, entries);
+                return SerializeSendDeltaWriter(in meta, queueUtf8, timestamp, entries, keyExpires);
             }
             _ = Utf8Formatter.TryFormat(entry.Due, dueBuf, out var dueLen);
             itemsLen += entry.Id.Length + dueLen;
@@ -249,7 +250,7 @@ internal readonly partial struct QueueStore
         return output;
     }
 
-    private static byte[] SerializeSendDeltaWriter(in QueueMeta meta, ReadOnlySpan<byte> queueUtf8, long timestamp, ReadOnlySpan<SendEntry> entries)
+    private static byte[] SerializeSendDeltaWriter(in QueueMeta meta, ReadOnlySpan<byte> queueUtf8, long timestamp, ReadOnlySpan<SendEntry> entries, long? keyExpires)
     {
         var buffer = EngineJson.AcquireBuffer();
         var writer = EngineJson.AcquireFastWriter(buffer);
@@ -271,6 +272,9 @@ internal readonly partial struct QueueStore
                 if (entry.AttemptLimit is { } limit) { writer.WriteNumber("attemptLimit"u8, limit); }
                 if (entry.Traceparent is not null) { writer.WriteString("traceparent"u8, entry.Traceparent); }
                 if (entry.GuestKey is not null) { writer.WriteString("guestKey"u8, entry.GuestKey); }
+                if (entry.Priority != 0) { writer.WriteNumber("priority"u8, entry.Priority); }
+                if (entry.Expires is { } expires) { writer.WriteNumber("expires"u8, expires); }
+                if (entry.Token is not null && keyExpires is { } ends) { writer.WriteNumber("keyExpires"u8, ends); }
                 writer.WriteBoolean("insert"u8, true);
                 writer.WriteEndObject();
             }
@@ -445,6 +449,7 @@ internal readonly partial struct QueueStore
         if (updates.Count == 1)
         {
             var single = updates[0];
+            if (single.Reason is not null) { return SerializeUpdateBatchDeltaWriter(in meta, queueUtf8, timestamp, updates); }
             return SerializeSingleUpdateDeltaFast(in meta, queueUtf8, timestamp, single.Id, single.Due, single.Attempt, single.Lease, single.Dead);
         }
 
@@ -461,7 +466,7 @@ internal readonly partial struct QueueStore
         for (var i = 0; i < updates.Count; i++)
         {
             var item = updates[i];
-            if (!IsSafeJsonAscii(item.Id) || (item.Lease is not null && !IsSafeJsonAscii(item.Lease)))
+            if (item.Reason is not null || !IsSafeJsonAscii(item.Id) || (item.Lease is not null && !IsSafeJsonAscii(item.Lease)))
             {
                 return SerializeUpdateBatchDeltaWriter(in meta, queueUtf8, timestamp, updates);
             }
@@ -515,6 +520,7 @@ internal readonly partial struct QueueStore
                 if (item.Attempt != 0) { writer.WriteNumber("attempt"u8, item.Attempt); }
                 if (item.Lease is not null) { writer.WriteString("lease"u8, item.Lease); }
                 if (item.Dead) { writer.WriteBoolean("dead"u8, true); }
+                if (item.Reason is not null) { writer.WriteString("deadReason"u8, item.Reason); }
                 writer.WriteEndObject();
             }
             writer.WriteEndArray();

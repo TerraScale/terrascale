@@ -14,26 +14,31 @@ internal readonly partial struct QueueStore
 {
     private const int MaxBodyBytes = 262_144;
     private const int MaxBatchMessages = 250;
+    private const int MaxReceiveMessages = 250;
     private const long DedupWindowMs = 86_400_000L;
     private const int MaxDelayMs = 7 * 86_400_000;
+    private const long MaxExpiryMs = 14L * 86_400_000;
     private const int MaxErrorLength = 2000;
     private const int MaxReplayIds = 100;
     private const int MaxAdminChunkSize = 250;
     private const string DeadReasonMaxAttempts = "max_attempts";
+    private const string DeadReasonExpired = "expired";
     private const long PruneCheckIntervalMs = 60_000L;
     private const int ClearBindingsThresholdBytes = 65_536;
     private const int BindScratchSize = 262_144;
 
-    private const string Schema = """
+    private const string Schema = $"""
         CREATE TABLE IF NOT EXISTS _ts_queues (
             name TEXT PRIMARY KEY, version INTEGER NOT NULL, attempts INTEGER NOT NULL, visibility INTEGER NOT NULL,
             enqueued INTEGER NOT NULL, acknowledged INTEGER NOT NULL, deleted INTEGER NOT NULL DEFAULT 0,
-            jobs INTEGER NOT NULL DEFAULT 0, dead INTEGER NOT NULL DEFAULT 0, leased INTEGER NOT NULL DEFAULT 0
+            jobs INTEGER NOT NULL DEFAULT 0, dead INTEGER NOT NULL DEFAULT 0, leased INTEGER NOT NULL DEFAULT 0,
+            config TEXT, flags INTEGER NOT NULL DEFAULT 0, rate_start INTEGER NOT NULL DEFAULT 0, rate_count INTEGER NOT NULL DEFAULT 0
         ) WITHOUT ROWID;
         CREATE TABLE IF NOT EXISTS _ts_jobs (
             seq INTEGER PRIMARY KEY AUTOINCREMENT, queue TEXT NOT NULL, id TEXT NOT NULL, body TEXT NOT NULL, created INTEGER NOT NULL,
             due INTEGER NOT NULL, lane TEXT, attempt INTEGER NOT NULL, lease TEXT, dead INTEGER NOT NULL,
-            last_error TEXT, dead_reason TEXT, tenant TEXT NOT NULL DEFAULT '', attempt_limit INTEGER, traceparent TEXT, guest_key TEXT
+            last_error TEXT, dead_reason TEXT, tenant TEXT NOT NULL DEFAULT '', attempt_limit INTEGER, traceparent TEXT, guest_key TEXT,
+            priority INTEGER NOT NULL DEFAULT 0, expires INTEGER
         );
         CREATE INDEX IF NOT EXISTS _ts_jobs_due ON _ts_jobs(queue,due) WHERE dead=0 AND lane IS NULL;
         CREATE INDEX IF NOT EXISTS _ts_jobs_lane ON _ts_jobs(queue,lane,seq) WHERE dead=0 AND lane IS NOT NULL;
@@ -44,6 +49,7 @@ internal readonly partial struct QueueStore
             queue TEXT NOT NULL, token TEXT NOT NULL, id TEXT NOT NULL, expires INTEGER NOT NULL, PRIMARY KEY(queue,token)
         ) WITHOUT ROWID;
         CREATE INDEX IF NOT EXISTS _ts_job_expiry ON _ts_job_keys(expires);
+        {TopicsTableSql}
         """;
 
     private const string Head = """
@@ -72,8 +78,8 @@ internal readonly partial struct QueueStore
         ALTER TABLE _ts_jobs ADD COLUMN last_error TEXT;
         ALTER TABLE _ts_jobs ADD COLUMN dead_reason TEXT;
         """;
-    private const string LoadSql = "SELECT version,attempts,visibility,enqueued,acknowledged,deleted,jobs,dead,leased FROM _ts_queues WHERE name=?1";
-    private const string UpsertQueueSql = "INSERT OR REPLACE INTO _ts_queues(name,version,attempts,visibility,enqueued,acknowledged,deleted,jobs,dead,leased) VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10)";
+    private const string LoadSql = "SELECT version,attempts,visibility,enqueued,acknowledged,deleted,jobs,dead,leased,config,flags,rate_start,rate_count FROM _ts_queues WHERE name=?1";
+    private const string UpsertQueueSql = "INSERT INTO _ts_queues(name,version,attempts,visibility,enqueued,acknowledged,deleted,jobs,dead,leased) VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10) ON CONFLICT(name) DO UPDATE SET version=excluded.version,attempts=excluded.attempts,visibility=excluded.visibility,enqueued=excluded.enqueued,acknowledged=excluded.acknowledged,deleted=excluded.deleted,jobs=excluded.jobs,dead=excluded.dead,leased=excluded.leased";
     private const string BumpQueueEnqueuedSql = "INSERT INTO _ts_queues(name,version,attempts,visibility,enqueued,acknowledged,deleted,jobs,dead,leased) VALUES(?1,1,5,30,?2,0,0,?2,0,0) ON CONFLICT(name) DO UPDATE SET version=version+1,enqueued=enqueued+excluded.enqueued,jobs=jobs+excluded.jobs,deleted=0 RETURNING version,attempts,visibility,enqueued,acknowledged,jobs,dead,leased";
     private const string BumpQueueEnqueuedNoRetSql = "INSERT INTO _ts_queues(name,version,attempts,visibility,enqueued,acknowledged,deleted,jobs,dead,leased) VALUES(?1,1,5,30,?2,0,0,?2,0,0) ON CONFLICT(name) DO UPDATE SET version=version+1,enqueued=enqueued+excluded.enqueued,jobs=jobs+excluded.jobs,deleted=0";
     private const string BumpQueueAckSql = "UPDATE _ts_queues SET version=version+1,acknowledged=acknowledged+1,jobs=MAX(0,jobs-1),leased=MAX(0,leased-1) WHERE name=?1 RETURNING version,attempts,visibility,enqueued,acknowledged,jobs,dead,leased";
@@ -88,9 +94,9 @@ internal readonly partial struct QueueStore
     private const string UpdateJobBySeqSql = "UPDATE _ts_jobs SET due=?2,attempt=?3,lease=?4,dead=?5 WHERE seq=?1";
     private const string UpdateDeadJobBySeqSql = "UPDATE _ts_jobs SET due=?2,attempt=?3,lease=NULL,dead=1,dead_reason=?4 WHERE seq=?1";
     private const string RetryJobBySeqSql = "UPDATE _ts_jobs SET due=?2,attempt=?3,lease=NULL,dead=?4,last_error=COALESCE(?5,last_error),dead_reason=?6 WHERE seq=?1";
-    private const string ReplayTakeByIdSql = "DELETE FROM _ts_jobs WHERE queue=?1 AND id=?2 RETURNING queue,id,body,created,lane,last_error,tenant,attempt_limit,traceparent,guest_key";
-    private const string ReplayTakeBySeqSql = "DELETE FROM _ts_jobs WHERE seq=?1 RETURNING queue,id,body,created,lane,last_error,tenant,attempt_limit,traceparent,guest_key";
-    private const string ReplayReinsertSql = "INSERT INTO _ts_jobs(queue,id,body,created,due,lane,attempt,lease,dead,last_error,dead_reason,tenant,attempt_limit,traceparent,guest_key) VALUES(?1,?2,?3,?4,?5,?6,0,NULL,0,?7,NULL,?8,?9,?10,?11)";
+    private const string ReplayTakeByIdSql = "DELETE FROM _ts_jobs WHERE queue=?1 AND id=?2 RETURNING queue,id,body,created,lane,last_error,tenant,attempt_limit,traceparent,guest_key,priority";
+    private const string ReplayTakeBySeqSql = "DELETE FROM _ts_jobs WHERE seq=?1 RETURNING queue,id,body,created,lane,last_error,tenant,attempt_limit,traceparent,guest_key,priority";
+    private const string ReplayReinsertSql = "INSERT INTO _ts_jobs(queue,id,body,created,due,lane,attempt,lease,dead,last_error,dead_reason,tenant,attempt_limit,traceparent,guest_key,priority) VALUES(?1,?2,?3,?4,?5,?6,0,NULL,0,?7,NULL,?8,?9,?10,?11,?12)";
     private const string DeleteJobSql = "DELETE FROM _ts_jobs WHERE queue=?1 AND id=?2";
     private const string DeleteKeysForQueueSql = "DELETE FROM _ts_job_keys WHERE queue=?1";
     private const string FindKeySql = "SELECT id FROM _ts_job_keys WHERE queue=?1 AND token=?2 AND expires>?3";
@@ -184,15 +190,15 @@ internal readonly partial struct QueueStore
         _fastStep = rawState is { IsExclusiveHot: true, HasProgressHandler: false };
     }
 
-    internal sealed record Settings(string Name, long Version = 0, int Attempts = 5, int Visibility = 30, long Enqueued = 0, long Acknowledged = 0, bool Deleted = false);
+    internal sealed record Settings(string Name, long Version = 0, int Attempts = 5, int Visibility = 30, long Enqueued = 0, long Acknowledged = 0, bool Deleted = false, QueueOptions? Config = null);
     internal sealed record DedupKeyEntry(string Token, string Id, long Expires);
     internal sealed record Change(string Id, long Due, int Attempt = 0, string? Lease = null, bool Dead = false,
         JsonElement? Body = null, string? Lane = null, string? Token = null, bool Remove = false, bool Insert = false,
-        string? Error = null, string? DeadReason = null, string? Tenant = null, int? AttemptLimit = null, string? Traceparent = null, string? GuestKey = null, long? Created = null, bool Ack = false);
+        string? Error = null, string? DeadReason = null, string? Tenant = null, int? AttemptLimit = null, string? Traceparent = null, string? GuestKey = null, long? Created = null, bool Ack = false, int Priority = 0, long? Expires = null, long? KeyExpires = null);
     internal sealed record Delta(Settings Settings, long Timestamp, IReadOnlyList<Change> Changes, IReadOnlyList<DedupKeyEntry>? DedupKeys = null);
 
-    private readonly record struct QueueMeta(long Version, int Attempts, int Visibility, long Enqueued, long Acknowledged, bool Deleted = false, long Jobs = 0, long Dead = 0, long Leased = 0);
-    private readonly record struct SendEntry(string Id, long Due, JsonElement Body, string? Lane, string? Token, int BodyBytes, ReadOnlyMemory<byte> RawBodyUtf8 = default, string? Tenant = null, int? AttemptLimit = null, string? Traceparent = null, string? GuestKey = null)
+    private readonly record struct QueueMeta(long Version, int Attempts, int Visibility, long Enqueued, long Acknowledged, bool Deleted = false, long Jobs = 0, long Dead = 0, long Leased = 0, QueueOptions? Options = null, int Flags = 0, long RateStart = 0, long RateCount = 0);
+    private readonly record struct SendEntry(string Id, long Due, JsonElement Body, string? Lane, string? Token, int BodyBytes, ReadOnlyMemory<byte> RawBodyUtf8 = default, string? Tenant = null, int? AttemptLimit = null, string? Traceparent = null, string? GuestKey = null, int Priority = 0, long? Expires = null)
     {
         public ReadOnlySpan<byte> BodyUtf8Span() =>
             !RawBodyUtf8.IsEmpty ? RawBodyUtf8.Span : System.Runtime.InteropServices.JsonMarshal.GetRawUtf8Value(Body);
@@ -207,6 +213,7 @@ internal readonly partial struct QueueStore
         public bool MetaDeletedColumnVerified;
         public bool MetaCountsColumnsVerified;
         public bool MessageMetaColumnsVerified;
+        public bool OptionsVerified;
         public long NextPruneCheckMs;
     }
 
@@ -384,7 +391,8 @@ internal readonly partial struct QueueStore
             var hasIndex = CheckSchemaQuery(JobsIdIndexCheckSql);
             var hasLeasedIndex = CheckSchemaQuery(JobsLeasedIndexCheckSql);
             var hasDeadIndex = CheckSchemaQuery(JobsDeadIndexCheckSql);
-            if (hasLabels && !legacyTenantIndex && hasDeleted && hasCounts && hasMsgMeta && hasIndex && hasLeasedIndex && hasDeadIndex)
+            var hasOptions = CheckSchemaQuery(OptionsCheckSql);
+            if (hasOptions && hasLabels && !legacyTenantIndex && hasDeleted && hasCounts && hasMsgMeta && hasIndex && hasLeasedIndex && hasDeadIndex)
             {
                 _handleState.Verified = true;
                 _handleState.CreatedInTx = null;
@@ -404,6 +412,7 @@ internal readonly partial struct QueueStore
             if (!hasDeleted) { sb.Append(MetaDeletedMigrationSql); }
             if (!hasCounts) { sb.Append(MetaCountsMigrationSql); }
             if (!hasMsgMeta) { sb.Append(MessageMetaMigrationSql); }
+            if (!hasOptions) { sb.Append(OptionsMigrationSql); }
             sql = sb.ToString();
         }
         var rc = raw.sqlite3_exec(_db, sql);
@@ -474,7 +483,7 @@ internal readonly partial struct QueueStore
 
     private QueueMeta LoadMeta(ReadOnlySpan<byte> queueUtf8)
     {
-        Borrow(LoadSql, out var lease);
+        Borrow(HasOptionsReadOnly() ? LoadSql : LoadLegacySql, out var lease);
         var healthy = false;
         var wasReset = false;
         try
@@ -487,7 +496,8 @@ internal readonly partial struct QueueStore
             var result = rc == raw.SQLITE_ROW
                 ? new QueueMeta(ColInt64(stmt, pStmt, 0), (int)ColInt64(stmt, pStmt, 1),
                     (int)ColInt64(stmt, pStmt, 2), ColInt64(stmt, pStmt, 3), ColInt64(stmt, pStmt, 4),
-                    ColInt64(stmt, pStmt, 5) != 0, ColInt64(stmt, pStmt, 6), ColInt64(stmt, pStmt, 7), ColInt64(stmt, pStmt, 8))
+                    ColInt64(stmt, pStmt, 5) != 0, ColInt64(stmt, pStmt, 6), ColInt64(stmt, pStmt, 7), ColInt64(stmt, pStmt, 8),
+                    ColType(stmt, pStmt, 9) == raw.SQLITE_NULL ? null : ParseOptions(ColString(stmt, pStmt, 9)), (int)ColInt64(stmt, pStmt, 10), ColInt64(stmt, pStmt, 11), ColInt64(stmt, pStmt, 12))
                 : new QueueMeta(0, 5, 30, 0, 0, false, 0, 0, 0);
             var resetRc = Reset(stmt, pStmt);
             if (resetRc != raw.SQLITE_OK) { ThrowSqliteError(resetRc); }
@@ -621,11 +631,11 @@ internal readonly partial struct QueueStore
     private static byte[] GetBindScratch() =>
         _bindScratch ??= GC.AllocateUninitializedArray<byte>(BindScratchSize, pinned: true);
 
-    private void MaybePruneKeys(long timestamp, bool insertedKeys)
+    private void MaybePruneKeys(long timestamp, bool insertedKeys, long keyWindowMs = DedupWindowMs)
     {
         if (insertedKeys)
         {
-            var newExpiry = timestamp + DedupWindowMs;
+            var newExpiry = timestamp + keyWindowMs;
             if (_handleState.NextPruneCheckMs > newExpiry) { _handleState.NextPruneCheckMs = newExpiry; }
         }
         if (timestamp < _handleState.NextPruneCheckMs) { return; }
@@ -705,12 +715,14 @@ internal readonly partial struct QueueStore
                 return GetMessage(m);
             case ReceiveQueueCommand r when r.WaitOnly:
                 if (!ValidName(r.Queue)) { return Invalid("Use a queue name of 1–96 letters, digits, underscores, colons or hyphens."); }
-                if (r.Limit is < 1 or > 100 || r.VisibilitySeconds is < 1 or > 3600) { return Invalid("Use a limit of 1–100 and visibility of 1–3600 seconds."); }
+                if (r.Limit is < 1 or > MaxReceiveMessages || r.VisibilitySeconds is < 1 or > 3600) { return Invalid("Use a limit of 1–250 and visibility of 1–3600 seconds."); }
                 if (!HasSchemaReadOnly() || !HasMetaDeletedColumnReadOnly()) { return new QueueReceived([]); }
                 Span<byte> queueBuf = stackalloc byte[96];
                 var meta = LoadMeta(EncodeAscii(r.Queue, queueBuf));
                 if (meta.Version == 0 || meta.Deleted) { return new QueueReceived([]); }
-                return new QueueReceived([], ReadNextDue(EncodeAscii(r.Queue, queueBuf)));
+                return new QueueReceived([], NextDeliverable(EncodeAscii(r.Queue, queueBuf), in meta));
+            case ListTopicsCommand t:
+                return ListTopics(t);
             default:
                 return Invalid("Command is not read-only.");
         }
@@ -732,8 +744,11 @@ internal readonly partial struct QueueStore
             GetQueueMessageCommand m => m.Queue,
             ReplayQueueCommand r => r.Queue,
             PurgeQueueCommand p => p.Queue,
+            SubscribeQueueCommand s => s.Queue,
+            CancelQueueMessageCommand c => c.Queue,
+            PublishTopicCommand or ListTopicsCommand => null,
         };
-        if (command is not ListQueues && !ValidName(name)) { return Invalid("Use a queue name of 1–96 letters, digits, underscores, colons or hyphens."); }
+        if (command is not (ListQueues or PublishTopicCommand or ListTopicsCommand) && !ValidName(name)) { return Invalid("Use a queue name of 1–96 letters, digits, underscores, colons or hyphens."); }
         EnsureSchema();
         return command switch
         {
@@ -748,6 +763,10 @@ internal readonly partial struct QueueStore
             GetQueueMessageCommand m => GetMessage(m),
             ReplayQueueCommand r => Replay(r, pending, out mutated),
             PurgeQueueCommand p => Purge(p, pending, out mutated),
+            SubscribeQueueCommand s => Subscribe(s, pending, out mutated),
+            CancelQueueMessageCommand c => Cancel(c, pending, out mutated),
+            PublishTopicCommand p => Publish(p, pending, out mutated),
+            ListTopicsCommand t => ListTopics(t),
         };
     }
 }

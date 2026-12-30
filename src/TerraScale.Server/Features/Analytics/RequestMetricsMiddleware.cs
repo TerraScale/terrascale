@@ -571,7 +571,7 @@ public static class EndpointGroups
         }
 
         return Match(sub, "transactions", "transactions", Transactions)
-            ?? Match(sub, "queues", "queues", Queues)
+            ?? Match(sub, "queues", "topics", Queues)
             ?? Match(sub, "channels", "channels", Realtime)
             ?? Match(sub, "backups", "backups", Backups)
             ?? Match(sub, "storage", "evict", Storage)

@@ -46,6 +46,23 @@ public sealed partial class DocumentEngine
             cancellationToken);
     }
 
+    public ValueTask<QueueExchangeResult> ExchangeQueueAsync(
+        string databaseKey,
+        IReadOnlyList<AckQueueBatchItem> items,
+        ReceiveQueueCommand receive,
+        CancellationToken cancellationToken = default)
+    {
+        if (IsPlatformDatabaseKey(databaseKey)) { return ValueTask.FromResult<QueueExchangeResult>(new QueueFailure(403, "protected_database", "Queues require an application database.")); }
+        if (cancellationToken.IsCancellationRequested) { return ValueTask.FromCanceled<QueueExchangeResult>(cancellationToken); }
+        return RunQueueActionAsync<QueueExchangeResult>(
+            databaseKey,
+            (in QueueStore store, List<PendingOp>? pending, out bool mutated) => store.Exchange(items, receive, pending, out mutated),
+            static outcome => outcome is StorageFailure or QueueFailure,
+            static failure => failure,
+            static failure => failure,
+            cancellationToken);
+    }
+
     public ValueTask<QueueNamesPageOutcome> ListQueueNamesAsync(
         string databaseKey,
         int limit = 100,
@@ -163,7 +180,7 @@ public sealed partial class DocumentEngine
         {
             return ValueTask.FromResult(fast);
         }
-        return RunQueueActionSlowAsync(databaseKey, action, isFailure, fromStorageFailure, fromQueueFailure, cancellationToken);
+        return RunInQueueLaneAsync(databaseKey, action, isFailure, fromStorageFailure, fromQueueFailure, cancellationToken);
     }
 
     private bool TryRunQueueActionFast<TOutcome>(

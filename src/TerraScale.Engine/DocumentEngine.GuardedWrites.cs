@@ -24,7 +24,7 @@ public sealed partial class DocumentEngine
             }
 
             trace.Reach(i);
-            if (op.Op is TransactionOpKind.Create or TransactionOpKind.Enqueue or TransactionOpKind.Ack)
+            if (op.Op is TransactionOpKind.Create or TransactionOpKind.Enqueue or TransactionOpKind.Ack or TransactionOpKind.Publish)
             {
                 return new EngineValidationFailure($"{op.Op} does not accept ifUpdatedAt.");
             }

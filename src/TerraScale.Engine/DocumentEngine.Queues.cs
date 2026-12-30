@@ -31,9 +31,10 @@ public sealed partial class DocumentEngine
 
     private static bool IsReadOnlyQueueCommand(QueueCommand command) => command switch
     {
-        ListQueues or GetQueueCommand or BrowseQueueMessagesCommand or GetQueueMessageCommand => true,
+        ListQueues or GetQueueCommand or BrowseQueueMessagesCommand or GetQueueMessageCommand or ListTopicsCommand => true,
         ReceiveQueueCommand { WaitOnly: true } => true,
-        ReceiveQueueCommand or ConfigureQueueCommand or DeleteQueueCommand or SendQueueCommand or SettleQueueCommand or ReplayQueueCommand or PurgeQueueCommand => false,
+        ReceiveQueueCommand or ConfigureQueueCommand or DeleteQueueCommand or SendQueueCommand or SettleQueueCommand or ReplayQueueCommand or PurgeQueueCommand
+            or PublishTopicCommand or SubscribeQueueCommand or CancelQueueMessageCommand => false,
     };
 
     public ValueTask<QueueOutcome> QueueAsync(string databaseKey, QueueCommand command, CancellationToken cancellationToken = default)
@@ -48,7 +49,15 @@ public sealed partial class DocumentEngine
         {
             return ValueTask.FromResult(fastOutcome);
         }
-        return QueueSlowAsync(databaseKey, command, cancellationToken);
+        return IsReadOnlyQueueCommand(command)
+            ? QueueSlowAsync(databaseKey, command, cancellationToken)
+            : RunInQueueLaneAsync<QueueOutcome>(
+                databaseKey,
+                (in QueueStore store, List<PendingOp>? pending, out bool mutated) => store.Run(command, pending, out mutated),
+                static outcome => outcome is StorageFailure or QueueFailure,
+                static failure => failure,
+                static failure => failure,
+                cancellationToken);
     }
 
     private bool TryRunReadOnlyQueueFast(string databaseKey, QueueCommand command, CancellationToken cancellationToken, out QueueOutcome outcome)
@@ -395,6 +404,7 @@ public sealed partial class DocumentEngine
         {
             TransactionOpKind.Check => RecordCheck(results, op, trace),
             TransactionOpKind.Enqueue => EnqueueInTransaction(conn, tx, databaseKey, op, results, pending, trace),
+            TransactionOpKind.Publish => PublishInTransaction(conn, tx, databaseKey, op, results, pending, trace),
             _ => AckInTransaction(conn, tx, databaseKey, op, results, pending, trace),
         };
 
@@ -419,6 +429,31 @@ public sealed partial class DocumentEngine
             trace?.RecordEnqueue(op.Collection, message.HasBody ? message.BodyUtf8Span().Length : 0);
         }
         results.Add(new TransactionResultItem(op.Op, op.Collection, sent.Messages[0].Id, null));
+        return null;
+    }
+
+    private TransactionOutcome? PublishInTransaction(SqliteConnection conn, SqliteTransaction tx, string databaseKey,
+        TransactionOperation op, List<TransactionResultItem> results, List<PendingOp> pending, TransactionTrace? trace)
+    {
+        if (IsPlatformDatabaseKey(databaseKey) || op.Id is not null || op.Data is not { ValueKind: JsonValueKind.Object } data)
+        {
+            return new EngineValidationFailure("Publish requires an application database, a topic name in collection and a send request in data.");
+        }
+        QueueSend? message;
+        try { message = data.Deserialize<QueueSend>(EngineJson.Options); }
+        catch (JsonException) { return new EngineValidationFailure("Invalid Publish data."); }
+        if (message is null) { return new EngineValidationFailure("Missing Publish data."); }
+        var recordOps = IsDatabaseOpLogPersistenceEnabled(databaseKey) || HasLocalCommitListeners;
+        var outcome = ExecuteQueue(conn, tx, new PublishTopicCommand(op.Collection, [message]), recordOps ? pending : null, out _);
+        if (outcome is QueueFailure failure) { return new EngineValidationFailure(failure.Message); }
+        if (outcome is StorageFailure storage) { return storage; }
+        if (outcome is not TopicPublished { Messages: [var published] }) { return new StorageFailure("Missing topic receipt."); }
+        var bytes = message.BodyUtf8Span().Length;
+        foreach (var delivery in published.Queues)
+        {
+            if (!delivery.Duplicate) { trace?.RecordEnqueue(delivery.Queue, bytes); }
+        }
+        results.Add(new TransactionResultItem(op.Op, op.Collection, string.Empty, null));
         return null;
     }
 

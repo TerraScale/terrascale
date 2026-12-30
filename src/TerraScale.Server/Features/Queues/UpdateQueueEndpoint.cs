@@ -24,7 +24,7 @@ public sealed class UpdateQueueEndpoint(DatabaseAccess dbAccess, TenantDatabaseA
         AuthenticateInHandler();
         Tags(QueueEndpointSupport.Tag);
         Summary("Update queue settings");
-        Description("Creates the queue if needed and sets maxAttempts (1 to 100, default 5) before a message moves to the dead-letter list and visibilitySeconds (1 to 3600, default 30) for how long a received message stays leased. Omitted values keep their current setting. Requires the admin scope for API keys.");
+        Description("Creates the queue if needed and sets maxAttempts (1 to 100, default 5) before a message moves to the dead-letter list and visibilitySeconds (1 to 3600, default 30) for how long a received message stays leased. paused stops delivery while sends keep working. deduplicationSeconds (1 to 604800, default 86400) is how long a deduplicationId is remembered, and contentDeduplication treats equal bodies in the same group as duplicates when no deduplicationId is given. maxInFlight (0 to 100000) limits how many messages workers hold at once, and rateLimit (messages per seconds, 1 to 3600) how many are delivered in a period; 0 removes either limit. Omitted values keep their current setting. Requires the admin scope for API keys.");
     }
 
     public override async ValueTask<UpdateQueueResult> HandleAsync(QueueConfigureRequest request, CancellationToken cancellationToken)
@@ -40,7 +40,8 @@ public sealed class UpdateQueueEndpoint(DatabaseAccess dbAccess, TenantDatabaseA
             return From(blocked);
         }
 
-        var command = new ConfigureQueueCommand(QueueEndpointSupport.Queue(HttpContext), request.MaxAttempts, request.VisibilitySeconds);
+        var command = new ConfigureQueueCommand(QueueEndpointSupport.Queue(HttpContext), request.MaxAttempts, request.VisibilitySeconds,
+            new QueueOptionsChange(request.Paused, request.DeduplicationSeconds, request.ContentDeduplication, request.MaxInFlight, request.RateLimit));
         var outcome = await queues.ExecuteAsync(db.EngineKey, command, 0, cancellationToken);
         return outcome switch
         {

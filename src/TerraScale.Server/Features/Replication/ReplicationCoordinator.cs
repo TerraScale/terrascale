@@ -114,6 +114,7 @@ public sealed partial class ReplicationCoordinator : IDisposable, IClusterCopies
             engine.AddDatabaseRestoredListener(OnDatabaseRestored),
         ];
         _blobSync.FileCatalog.SetBookmarkListeners(OnLocalFileCommit, OnRemoteFileApplied);
+        engine.SetSharedQueueCommitListener((databaseKey, bookmark) => _currentSlot.Value?.Record(databaseKey, bookmark));
     }
 
     public OpLogHolds OpLogHolds { get; }

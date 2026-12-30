@@ -9,13 +9,13 @@ internal readonly partial struct QueueStore
     private const int LeaseEntropyBytes = 256;
 
     private const string ReceiveSelectSql = $"""
-        SELECT j.seq,j.id,j.body,j.lane,j.attempt,j.created,j.lease,j.due,j.tenant,j.attempt_limit,j.traceparent,j.guest_key,j.last_error FROM _ts_jobs j
+        SELECT j.seq,j.id,j.body,j.lane,j.attempt,j.created,j.lease,j.due,j.tenant,j.attempt_limit,j.expires,j.traceparent,j.guest_key,j.last_error FROM _ts_jobs j
         WHERE j.queue=?1 AND j.dead=0 AND j.due<=?2 AND j.tenant<>'' AND j.tenant=?4 AND {Head}
         ORDER BY j.due,j.seq LIMIT ?3
         """;
 
     private const string ReceiveMixedSql = $"""
-        SELECT j.seq,j.id,j.body,j.lane,j.attempt,j.created,j.lease,j.due,j.tenant,j.attempt_limit,j.traceparent,j.guest_key,j.last_error
+        SELECT j.seq,j.id,j.body,j.lane,j.attempt,j.created,j.lease,j.due,j.tenant,j.attempt_limit,j.expires,j.traceparent,j.guest_key,j.last_error
         FROM _ts_jobs j INDEXED BY _ts_jobs_unlabeled
         WHERE j.queue=?1 AND j.dead=0 AND j.due<=?2 AND j.tenant='' AND {Head}
         ORDER BY j.due,j.seq LIMIT ?3
@@ -48,7 +48,7 @@ internal readonly partial struct QueueStore
     [ThreadStatic]
     private static List<UpdateEntry>? _updateBuffer;
 
-    private readonly record struct UpdateEntry(long Seq, string Id, long Due, int Attempt, string? Lease, bool Dead);
+    private readonly record struct UpdateEntry(long Seq, string Id, long Due, int Attempt, string? Lease, bool Dead, string? Reason = null);
 
     private static string NewLease()
     {
@@ -83,12 +83,14 @@ internal readonly partial struct QueueStore
     private QueueOutcome Receive(ReceiveQueueCommand cmd, List<PendingOp>? pending, out bool mutated)
     {
         mutated = false;
-        if (cmd.Limit is < 1 or > 100 || cmd.VisibilitySeconds is < 1 or > 3600) { return Invalid("Use a limit of 1–100 and visibility of 1–3600 seconds."); }
+        if (cmd.Limit is < 1 or > MaxReceiveMessages || cmd.VisibilitySeconds is < 1 or > 3600) { return Invalid("Use a limit of 1–250 and visibility of 1–3600 seconds."); }
         Span<byte> queueBuf = stackalloc byte[96];
         var queueUtf8 = EncodeAscii(cmd.Queue, queueBuf);
-        if (cmd.WaitOnly) { return new QueueReceived([], ReadNextDue(queueUtf8)); }
         var meta = LoadMeta(queueUtf8);
         if (meta.Version == 0 || meta.Deleted) { return new QueueReceived([]); }
+        if (cmd.WaitOnly) { return new QueueReceived([], NextDeliverable(queueUtf8, in meta)); }
+        var admission = Admit(queueUtf8, in meta, cmd.Limit);
+        if (admission.Limit == 0) { return new QueueReceived([], admission.OpensAt); }
         var expires = _now + (cmd.VisibilitySeconds ?? meta.Visibility) * 1000L;
         var expiresAt = At(expires);
         List<QueueDelivery>? messages = null;
@@ -104,12 +106,20 @@ internal readonly partial struct QueueStore
             while (true)
             {
                 updates.Clear();
-                var candidates = ReadReceiveCandidates(queueUtf8, cmd.Limit, out var roundHasLanes, cmd.Tenant, cmd.RawBodyOnly);
+                var candidates = ReadReceiveCandidates(queueUtf8, admission.Limit, out var roundHasLanes, cmd.Tenant, cmd.RawBodyOnly, (meta.Flags & PrioritizedFlag) != 0);
                 lastHasLanes = roundHasLanes;
                 long newlyLeased = 0, roundDead = 0;
                 for (var i = 0; i < candidates.Count; i++)
                 {
                     var c = candidates[i];
+                    if (c.Expires <= _now)
+                    {
+                        updates.Add(new UpdateEntry(c.Seq, c.Id, _now, c.Attempt, null, true, DeadReasonExpired));
+                        deadLettered++;
+                        roundDead++;
+                        if (c.HadLease) { leasesExpired++; } else { newlyLeased++; }
+                        continue;
+                    }
                     if (c.HadLease && c.Attempt >= (c.AttemptLimit ?? meta.Attempts))
                     {
                         updates.Add(new UpdateEntry(c.Seq, c.Id, _now, c.Attempt, null, true));
@@ -140,6 +150,7 @@ internal readonly partial struct QueueStore
                 {
                     pending.Add(new PendingOp(OpLogKinds.Queue, "ts_queues", null, string.Empty, 0, SerializeUpdateBatchDeltaFast(in meta, queueUtf8, _now, updates)));
                 }
+                CountDelivered(queueUtf8, in meta, in admission, messages?.Count ?? 0);
                 if (messages is { Count: > 0 }) { return new QueueReceived(messages, DeadLettered: deadLettered, LeasesExpired: leasesExpired); }
                 if (rounds >= 32) { return new QueueReceived([], At(_now), deadLettered, leasesExpired, MoreReady: true); }
             }
@@ -174,7 +185,7 @@ internal readonly partial struct QueueStore
                 var item = updates[i];
                 if (item.Dead)
                 {
-                    UpdateDeadJobBySeq(item.Seq, item.Due, item.Attempt, DeadReasonMaxAttempts);
+                    UpdateDeadJobBySeq(item.Seq, item.Due, item.Attempt, item.Reason ?? DeadReasonMaxAttempts);
                     continue;
                 }
                 healthy = wasReset = false;
@@ -471,9 +482,10 @@ internal readonly partial struct QueueStore
         finally { lease.Return(healthy, alreadyReset: wasReset); }
     }
 
-    private QueueOutcome Configure(ConfigureQueueCommand cmd, List<PendingOp>? pending, out bool mutated)
+    private QueueOutcome Configure(ConfigureQueueCommand cmd, List<PendingOp>? pending, out bool mutated, QueueOptions? replacement = null)
     {
         mutated = false;
+        if (cmd.Options?.Problem() is { } problem) { return Invalid(problem); }
         if (cmd.VisibilitySeconds is < 1 or > 3600 || cmd.MaxAttempts is < 1 or > 100) { return Invalid("Use 1–100 attempts and a visibility timeout of 1–3600 seconds."); }
         Span<byte> queueBuf = stackalloc byte[96];
         var queueUtf8 = EncodeAscii(cmd.Queue, queueBuf);
@@ -481,13 +493,17 @@ internal readonly partial struct QueueStore
         var next = meta.Deleted
             ? new QueueMeta(meta.Version + 1, cmd.MaxAttempts ?? 5, cmd.VisibilitySeconds ?? 30, 0, 0, Deleted: false, Jobs: 0, Dead: 0, Leased: 0)
             : meta with { Version = meta.Version + 1, Attempts = cmd.MaxAttempts ?? meta.Attempts, Visibility = cmd.VisibilitySeconds ?? meta.Visibility, Deleted = false };
+        var options = meta.Deleted ? null : meta.Options;
+        var changed = replacement ?? cmd.Options?.Apply(options ?? QueueOptions.Default);
+        next = next with { Options = changed ?? options };
         UpsertQueueMeta(queueUtf8, in next);
+        if (changed is not null) { SaveOptions(queueUtf8, changed); }
         mutated = true;
         if (pending is not null)
         {
-            pending.Add(new PendingOp(OpLogKinds.Queue, "ts_queues", null, string.Empty, 0, SerializeEmptyDeltaFast(in next, queueUtf8, _now)));
+            pending.Add(new PendingOp(OpLogKinds.Queue, "ts_queues", null, string.Empty, 0, next.Options is null ? SerializeEmptyDeltaFast(in next, queueUtf8, _now) : SerializeSettingsDelta(in next, cmd.Queue)));
         }
-        return Stats(cmd.Queue).Queues[0];
+        return WithOptions(Stats(cmd.Queue).Queues[0]);
     }
 
     private QueueList Stats(string? queue)

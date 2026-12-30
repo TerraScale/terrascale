@@ -246,7 +246,7 @@ public sealed partial class DocumentEngine
             return true;
         }
 
-        if (SqliteAdapter.TryOpenHotRawLive(slot.Path, slot.SchemaVersion, out var opened))
+        if (SqliteAdapter.TryOpenHotRawLive(slot.Path, slot.SchemaVersion, out var opened, forWrites: true))
         {
             lease = new DedicatedRawWriterLease(slot, opened);
             return true;

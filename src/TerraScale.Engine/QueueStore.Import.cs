@@ -179,6 +179,7 @@ internal readonly partial struct QueueStore
             if (availableExtraCols is not null && m.ExtraFields is { Count: > 0 } extraToWrite)
             {
                 WriteExtraJobColumns(qUtf8, m.Id, extraToWrite, availableExtraCols);
+                SetExtras(qUtf8, m.Id, ImportedPriority(m), ImportedExpiry(m));
                 if (availableExtraCols.Contains("tenant"))
                 {
                     SetLabels(qUtf8, m.Id, labels.Tenant, labels.AttemptLimit, labels.Traceparent, labels.GuestKey);
@@ -237,7 +238,9 @@ internal readonly partial struct QueueStore
                         AttemptLimit: labels.AttemptLimit,
                         Traceparent: labels.Traceparent,
                         GuestKey: labels.GuestKey,
-                        Created: m.EnqueuedAt.ToUnixTimeMilliseconds()));
+                        Created: m.EnqueuedAt.ToUnixTimeMilliseconds(),
+                        Priority: ImportedPriority(m),
+                        Expires: ImportedExpiry(m)));
                     if (m.Attempts > 0 || isDead)
                     {
                         updateList.Add(m);
@@ -366,6 +369,14 @@ internal readonly partial struct QueueStore
         return text is null || text.Length <= maxLength;
     }
 
+    private static int ImportedPriority(QueueImportMessage message) =>
+        message.Group is null && message.ExtraFields is { } fields && fields.TryGetValue("priority", out var value) && value.ValueKind == JsonValueKind.Number && value.TryGetInt32(out var priority)
+            ? Math.Clamp(priority, 0, QueueSend.MaxPriority)
+            : 0;
+
+    private static long? ImportedExpiry(QueueImportMessage message) =>
+        message.ExtraFields is { } fields && fields.TryGetValue("expires", out var value) && value.ValueKind == JsonValueKind.Number && value.TryGetInt64(out var expires) ? expires : null;
+
     private void WriteExtraJobColumns(
         ReadOnlySpan<byte> queueUtf8,
         string id,
@@ -462,6 +473,8 @@ internal readonly partial struct QueueStore
                 if (c.Traceparent is not null) { writer.WriteString("traceparent"u8, c.Traceparent); }
                 if (c.GuestKey is not null) { writer.WriteString("guestKey"u8, c.GuestKey); }
                 if (c.Created is { } created) { writer.WriteNumber("created"u8, created); }
+                if (c.Priority != 0) { writer.WriteNumber("priority"u8, c.Priority); }
+                if (c.Expires is { } expires) { writer.WriteNumber("expires"u8, expires); }
                 writer.WriteEndObject();
             }
             writer.WriteEndArray();
