@@ -93,7 +93,6 @@ builder.Services.AddTerraScaleChannels();
 
 builder.Services
     .AddTerraScaleCore(config, security, productionConfig)
-    .AddTerraScaleReplication(config)
     .AddTerraScaleQueues()
     .AddSingleton<StalledWorkWatchdog>()
     .AddHostedService(static sp => sp.GetRequiredService<StalledWorkWatchdog>())

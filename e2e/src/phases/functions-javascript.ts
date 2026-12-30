@@ -218,6 +218,36 @@ export async function functionsJavaScriptPhase(_ctx: Context, step: Step): Promi
     });
 
     await step("functions javascript: the same Idempotency-Key on two servers at once runs once, also when one of them is then killed", sameKeyOnTwoServers);
+
+    await step("functions javascript: a queue message under work when the server stops is finished first and does not run again", async () => {
+      const worker = "stopper";
+      const code = `const marker = Symbol.for("terrascale.functions");
+export const consume = Object.freeze({ [marker]: "test", trigger: "queue", options: Object.freeze({ queue: "main/todo" }), handler: async (ctx) => {
+  await ctx.db.insert("main", "runs", { phase: "start" });
+  await new Promise((resolve) => setTimeout(resolve, 1500));
+  await ctx.db.insert("main", "runs", { phase: "end" });
+} });
+`;
+      expectJson(await http.post(`${p}/databases/main/collections`, { name: "runs", mode: "Schemaless" }, { token: tenant.key }), 201, "create runs");
+      expectJson(await http.post(`${p}/functions`, { name: worker, language: "javascript" }, { token: tenant.userToken }), 201, "create the worker");
+      const parts = Buffer.from(JSON.stringify({ language: "javascript", sdkVersion: "test", handlers: [{ name: "consume", trigger: "queue", queue: "main/todo" }] }));
+      const version = str(expectJson(await uploadModule(http, tenant.userToken, tenant.projectId, worker, parts, code), 201, "upload")["id"], "version id");
+      await until("the worker to be ready", 60_000, async () => (expectJson(await http.get(`${p}/functions/${worker}/versions/${version}`, { token: tenant.userToken }), 200, "version")["state"] === "ready" ? true : undefined));
+      const grants = [{ kind: "database", name: "main", access: "write" }, { kind: "queue", name: "main/todo", access: "write" }];
+      expectJson(await http.send("PATCH", `${p}/functions/${worker}`, { token: tenant.userToken, json: { grants } }), 200, "grants");
+      await activate(http, tenant.userToken, tenant.projectId, worker, version);
+      const runs = async (phase: string): Promise<number> =>
+        arr(expectJson(await http.get(`${p}/databases/main/collections/runs/documents?limit=100`, { token: tenant.key }), 200, "list runs")["items"], "items").filter((item) => JSON.stringify(item).includes(`"${phase}"`)).length;
+      expectJson(await http.post(`${p}/databases/main/queues/todo/send`, { body: { n: 1 } }, { token: tenant.key }), 200, "send");
+      await until("the message to be under work", 60_000, async () => ((await runs("start")) === 1 ? true : undefined));
+      process.kill(fnNode.node.pid ?? 0, "SIGTERM");
+      equal((await fnNode.node.waitExit(30_000))?.code, 0, "the server stops by itself");
+      fnNode.node.start();
+      await fnNode.node.waitReady(60_000);
+      equal(await runs("end"), 1, "the work was finished before the stop ended");
+      await new Promise((resolve) => setTimeout(resolve, 15_000));
+      equal([await runs("start"), await runs("end")], [1, 1], "the message ran once");
+    });
   } finally {
     await fnNode.stop();
   }

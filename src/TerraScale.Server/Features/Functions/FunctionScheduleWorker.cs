@@ -280,6 +280,7 @@ public sealed partial class FunctionScheduleWorker(
     private readonly Dictionary<string, long> lastMinuteSeen = new(StringComparer.Ordinal);
     private readonly ConcurrentDictionary<string, byte> running = new(StringComparer.Ordinal);
     private readonly List<Task> inFlight = [];
+    private readonly CancellationTokenSource work = new();
     private DateTimeOffset nextReconcile = DateTimeOffset.MinValue;
     private long lastTickMinute;
 
@@ -345,14 +346,23 @@ public sealed partial class FunctionScheduleWorker(
         }
         finally
         {
+            var started = Task.WhenAll(inFlight);
+            await Task.WhenAny(started, Task.Delay(FunctionQueueWorker.StopGrace, time, CancellationToken.None)).ConfigureAwait(false);
+            await work.CancelAsync().ConfigureAwait(false);
             try
             {
-                await Task.WhenAll(inFlight).WaitAsync(TimeSpan.FromSeconds(5), CancellationToken.None).ConfigureAwait(false);
+                await started.WaitAsync(TimeSpan.FromSeconds(2), time, CancellationToken.None).ConfigureAwait(false);
             }
             catch (Exception error) when (error is OperationCanceledException or TimeoutException)
             {
             }
         }
+    }
+
+    public override void Dispose()
+    {
+        base.Dispose();
+        work.Dispose();
     }
 
     private async Task ReconcileAsync(CancellationToken ct)
@@ -549,18 +559,19 @@ public sealed partial class FunctionScheduleWorker(
             var held = binding.Overlap == "skip";
             try
             {
-                if (!await claims.TryClaimAsync(binding.ProjectId, binding.Id, minuteUtc, ct).ConfigureAwait(false))
+                ct.ThrowIfCancellationRequested();
+                if (!await claims.TryClaimAsync(binding.ProjectId, binding.Id, minuteUtc, work.Token).ConfigureAwait(false))
                 {
                     return;
                 }
 
-                if (await billing.CheckMonthlyRequestQuotaAsync(binding.OwnerId, binding.ProjectId, ct).ConfigureAwait(false) is not QuotaAvailable)
+                if (await billing.CheckMonthlyRequestQuotaAsync(binding.OwnerId, binding.ProjectId, work.Token).ConfigureAwait(false) is not QuotaAvailable)
                 {
                     return;
                 }
 
                 if (services.GetService<FunctionsSupervisor>() is { } supervisor
-                    && await supervisor.WaitReadyAsync(TimeSpan.FromSeconds(15), ct).ConfigureAwait(false))
+                    && await supervisor.WaitReadyAsync(TimeSpan.FromSeconds(15), work.Token).ConfigureAwait(false))
                 {
                     services.GetService<CapacityController>()?.RefreshNow();
                 }
@@ -583,7 +594,7 @@ public sealed partial class FunctionScheduleWorker(
                         0,
                         "schedule:" + binding.Handler,
                         Lane: AdmissionLane.Background),
-                    ct).ConfigureAwait(false);
+                    work.Token).ConfigureAwait(false);
             }
             finally
             {

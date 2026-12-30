@@ -13,6 +13,10 @@ public sealed record FunctionQueueSendRequest(string ProjectId, string Database,
 
 public sealed record FunctionQueueSendResponse(string? Id, bool Duplicate, int Status = 200, string? Error = null);
 
+public sealed record FunctionQueueSettleRequest(string ProjectId, string Database, string Queue, string Id, string Lease, string Action, int? DelayMs = null, string? Error = null, bool KeepAttempt = false);
+
+public sealed record FunctionQueueSettleResponse(bool Settled);
+
 public sealed record FunctionTxRead(string Collection, string Id, string? Version);
 
 public sealed record FunctionTxQuery(string Collection, QueryRequest Query, string Fingerprint);
@@ -32,6 +36,7 @@ public static class FunctionQueuePeerEndpoint
 {
     public const string SendPath = "internal/functions/queue-send";
     public const string TxPath = "internal/functions/queue-tx";
+    public const string SettlePath = "internal/functions/queue-settle";
 }
 
 public sealed class FunctionQueueSendPeerEndpoint(PeerAuth peerAuth, HostServices services) : Endpoint<FunctionQueueSendRequest, IResult>
@@ -77,6 +82,54 @@ public sealed class FunctionQueueSendPeerEndpoint(PeerAuth peerAuth, HostService
             _ => Results.Json(new FunctionQueueSendResponse(null, false, 503, "Queue did not return a receipt."), ServerJson.Options),
         };
     }
+}
+
+public sealed class FunctionQueueSettlePeerEndpoint(PeerAuth peerAuth, HostServices services) : Endpoint<FunctionQueueSettleRequest, IResult>
+{
+    public override void Configure()
+    {
+        Post("/" + FunctionQueuePeerEndpoint.SettlePath);
+        AuthenticateInHandler();
+        Tags("Functions");
+        Metadata(new ExcludeFromDescriptionAttribute(), FunctionsRoute.Instance);
+        Produces<FunctionQueueSettleResponse>(StatusCodes.Status200OK);
+    }
+
+    public override async ValueTask<IResult> HandleAsync(FunctionQueueSettleRequest req, CancellationToken cancellationToken) =>
+        peerAuth.Verify(HttpContext) switch
+        {
+            PeerUnauthorized denied => PeerAuth.UnauthorizedResult(denied),
+            PeerRefused refused => PeerAuth.RefusedResult(refused),
+            PeerAuthorized => await ServeAsync(req, cancellationToken),
+        };
+
+    private async ValueTask<IResult> ServeAsync(FunctionQueueSettleRequest? req, CancellationToken cancellationToken)
+    {
+        if (req is null || !Identifiers.IsValidName(req.Database) || !QueueNames.IsValid(req.Queue) || req.Action is not ("ack" or "retry")
+            || string.IsNullOrEmpty(req.Id) || string.IsNullOrEmpty(req.Lease))
+        {
+            return PeerAuth.ErrorResult(StatusCodes.Status400BadRequest, "invalid_request", "Invalid queue settle request.");
+        }
+
+        if (await services.CatchUp.FindDatabaseAsync(req.ProjectId, req.Database, cancellationToken) is not DatabaseInfo database
+            || !await services.QueueAuthority.IsLocalAsync(database, cancellationToken))
+        {
+            return Results.Json(new FunctionQueueSettleResponse(false), ServerJson.Options);
+        }
+
+        using var scope = services.QueueAuthority.EnterScope(database.ProjectId, database.Id);
+        var command = new SettleQueueCommand(req.Queue, req.Id, req.Lease, req.Action, req.DelayMs, Error: req.Error) { KeepAttempt = req.KeepAttempt };
+        var outcome = await services.Queues.ExecuteAsync(SystemStore.ResolveEngineKey(database.ProjectId, database.Name), command, 0, cancellationToken);
+        return Results.Json(new FunctionQueueSettleResponse(IsFinal(outcome)), ServerJson.Options);
+    }
+
+    internal static bool IsFinal(QueueOutcome outcome) => outcome switch
+    {
+        QueueMutation => true,
+        QueueFailure failure => failure.Status < StatusCodes.Status500InternalServerError,
+        StorageFailure => false,
+        QueueList or QueueStats or QueueSent or QueueReceived or QueueMessageInfo or QueueMessagesPage or QueueReplayed or QueuePurged or QueueDeleted => true,
+    };
 }
 
 public sealed class FunctionQueueTxPeerEndpoint(PeerAuth peerAuth, HostServices services) : Endpoint<FunctionQueueTxRequest, IResult>

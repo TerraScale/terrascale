@@ -6,7 +6,11 @@ using TerraScale.Functions.Runtime;
 using TerraScale.Server.Features.Auth;
 using TerraScale.Server.Features.Billing;
 using TerraScale.Server.Features.Databases;
+using TerraScale.Server.Features.Functions.Api;
+using TerraScale.Server.Features.Functions.Host;
+using TerraScale.Server.Features.Functions.History;
 using TerraScale.Server.Features.Queues;
+using TerraScale.Server.Features.Replication;
 using TerraScale.Server.Infrastructure;
 
 namespace TerraScale.Server.Features.Functions;
@@ -24,6 +28,8 @@ public sealed partial class FunctionQueueWorker(
     QueueService queues,
     QueueAuthority authority,
     IFunctionAdmission admission,
+    PeerDiscovery discovery,
+    HistoryPeerClient peers,
     ServerConfig server,
     IServiceProvider services,
     TimeProvider time,
@@ -36,6 +42,9 @@ public sealed partial class FunctionQueueWorker(
     private static readonly TimeSpan TickInterval = TimeSpan.FromSeconds(1);
     private static readonly TimeSpan ReconcileInterval = TimeSpan.FromSeconds(5);
     private static readonly TimeSpan IdlePause = TimeSpan.FromSeconds(5);
+    private static readonly TimeSpan SettlePatience = TimeSpan.FromSeconds(8);
+    private static readonly TimeSpan SettleRetryDelay = TimeSpan.FromMilliseconds(250);
+    internal static readonly TimeSpan StopGrace = TimeSpan.FromSeconds(3);
 
     private readonly Dictionary<string, Consumer> consumers = new(StringComparer.Ordinal);
     private DateTimeOffset nextReconcile = DateTimeOffset.MinValue;
@@ -64,6 +73,8 @@ public sealed partial class FunctionQueueWorker(
 
         public CancellationTokenSource Stop { get; } = stop;
 
+        public CancellationTokenSource Work { get; } = new();
+
         public Task[] Tasks { get; set; } = [];
     }
 
@@ -86,7 +97,7 @@ public sealed partial class FunctionQueueWorker(
                 {
                     if (consumers.Count > 0)
                     {
-                        await StopAllAsync().ConfigureAwait(false);
+                        await StopAllAsync(TimeSpan.Zero).ConfigureAwait(false);
                     }
 
                     continue;
@@ -117,7 +128,7 @@ public sealed partial class FunctionQueueWorker(
         }
         finally
         {
-            await StopAllAsync().ConfigureAwait(false);
+            await StopAllAsync(StopGrace).ConfigureAwait(false);
         }
     }
 
@@ -242,7 +253,7 @@ public sealed partial class FunctionQueueWorker(
             if (!wanted.TryGetValue(id, out var next) || existing.Binding.Fingerprint != next.Fingerprint)
             {
                 _ = consumers.Remove(id);
-                await StopConsumerAsync(existing).ConfigureAwait(false);
+                await StopConsumerAsync(existing, TimeSpan.Zero).ConfigureAwait(false);
             }
         }
 
@@ -288,7 +299,7 @@ public sealed partial class FunctionQueueWorker(
                     continue;
                 }
 
-                await ProcessOneBatchAsync(binding, ct).ConfigureAwait(false);
+                await ProcessOneBatchAsync(binding, ct, consumer.Work.Token).ConfigureAwait(false);
             }
             catch (OperationCanceledException) when (ct.IsCancellationRequested)
             {
@@ -309,7 +320,7 @@ public sealed partial class FunctionQueueWorker(
         }
     }
 
-    private async Task ProcessOneBatchAsync(Binding binding, CancellationToken ct)
+    private async Task ProcessOneBatchAsync(Binding binding, CancellationToken ct, CancellationToken work)
     {
         if (killSwitch.IsActive())
         {
@@ -378,8 +389,9 @@ public sealed partial class FunctionQueueWorker(
                 return;
             }
 
-            if (killSwitch.IsActive()
-                || await PlatformFeatures.CheckAsync(features, PlatformFeatures.Functions, binding.OwnerId, ct).ConfigureAwait(false) is not PlatformFeatureEnabled)
+            if (ct.IsCancellationRequested
+                || killSwitch.IsActive()
+                || await PlatformFeatures.CheckAsync(features, PlatformFeatures.Functions, binding.OwnerId, work).ConfigureAwait(false) is not PlatformFeatureEnabled)
             {
                 await ReleaseWithoutAttemptAsync(binding, received.Messages).ConfigureAwait(false);
                 return;
@@ -396,7 +408,7 @@ public sealed partial class FunctionQueueWorker(
             var queueEvent = new QueueEvent(queueAddress, first.MessageId, first.PayloadJson, first.Attempt, first.EnqueuedAt, items);
             var eventJson = JsonSerializer.SerializeToElement(new { queue = queueAddress, count = items.Count, messageIds = items.Select(static item => item.MessageId).ToArray() }, ServerJson.Options);
 
-            using var leaseCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+            using var leaseCts = CancellationTokenSource.CreateLinkedTokenSource(work);
             var renewTask = ExtendWhileRunningAsync(binding, received.Messages, leaseCts.Token);
             InvokeOutcome outcome;
             try
@@ -417,7 +429,7 @@ public sealed partial class FunctionQueueWorker(
                         "queue:" + queueAddress,
                         Lane: AdmissionLane.Background,
                         Ticket: ticket),
-                    ct).ConfigureAwait(false);
+                    work).ConfigureAwait(false);
             }
             finally
             {
@@ -457,21 +469,9 @@ public sealed partial class FunctionQueueWorker(
 
     private async Task SettleBatchAsync(Binding binding, IReadOnlyList<QueueDelivery> messages, InvokeOutcome outcome)
     {
-        if (!await authority.IsLocalAsync(binding.Database, CancellationToken.None).ConfigureAwait(false))
-        {
-            return;
-        }
-
         if (outcome is InvokeCompleted { Detail.Status: "ok" })
         {
-            using (authority.EnterScope(binding.Database.ProjectId, binding.Database.Id))
-            {
-                foreach (var msg in messages)
-                {
-                    _ = await queues.ExecuteAsync(binding.EngineKey, new SettleQueueCommand(binding.QueueName, msg.Id, msg.Lease, "ack"), 0, CancellationToken.None).ConfigureAwait(false);
-                }
-            }
-
+            await SettleAsync(binding, messages, static msg => new SettleQueueCommand(string.Empty, msg.Id, msg.Lease, "ack")).ConfigureAwait(false);
             return;
         }
 
@@ -497,53 +497,94 @@ public sealed partial class FunctionQueueWorker(
             errorText = errorText[..1000];
         }
 
-        using (authority.EnterScope(binding.Database.ProjectId, binding.Database.Id))
+        await SettleAsync(binding, messages, msg => new SettleQueueCommand(string.Empty, msg.Id, msg.Lease, "retry", DelayMs: BackoffMs(msg.Attempt), Error: errorText)).ConfigureAwait(false);
+    }
+
+    private Task ReleaseWithoutAttemptAsync(Binding binding, IReadOnlyList<QueueDelivery> messages) =>
+        SettleAsync(binding, messages, static msg => new SettleQueueCommand(string.Empty, msg.Id, msg.Lease, "retry", DelayMs: ReleaseDelayMs) { KeepAttempt = true });
+
+    private async Task SettleAsync(Binding binding, IReadOnlyList<QueueDelivery> messages, Func<QueueDelivery, SettleQueueCommand> command)
+    {
+        var started = time.GetTimestamp();
+        var open = messages.Select(msg => command(msg) with { Queue = binding.QueueName }).ToList();
+        while (true)
         {
-            foreach (var msg in messages)
+            var left = new List<SettleQueueCommand>();
+            foreach (var settle in open)
             {
-                _ = await queues.ExecuteAsync(binding.EngineKey, new SettleQueueCommand(binding.QueueName, msg.Id, msg.Lease, "retry", DelayMs: BackoffMs(msg.Attempt), Error: errorText), 0, CancellationToken.None).ConfigureAwait(false);
+                if (!await TrySettleAsync(binding, settle).ConfigureAwait(false))
+                {
+                    left.Add(settle);
+                }
             }
+
+            if (left.Count == 0)
+            {
+                return;
+            }
+
+            if (time.GetElapsedTime(started) >= SettlePatience)
+            {
+                LogNotSettled(logger, left.Count, binding.QueueName, binding.Function);
+                return;
+            }
+
+            open = left;
+            await Task.Delay(SettleRetryDelay, time, CancellationToken.None).ConfigureAwait(false);
         }
     }
 
-    private async Task ReleaseWithoutAttemptAsync(Binding binding, IReadOnlyList<QueueDelivery> messages)
+    private async ValueTask<bool> TrySettleAsync(Binding binding, SettleQueueCommand settle)
     {
-        if (!await authority.IsLocalAsync(binding.Database, CancellationToken.None).ConfigureAwait(false))
+        var owner = await authority.OwnerAsync(binding.Database, CancellationToken.None).ConfigureAwait(false);
+        if (string.Equals(owner, server.Node, StringComparison.Ordinal))
         {
-            return;
-        }
-
-        using (authority.EnterScope(binding.Database.ProjectId, binding.Database.Id))
-        {
-            foreach (var msg in messages)
+            using (authority.EnterScope(binding.Database.ProjectId, binding.Database.Id))
             {
-                _ = await queues.ExecuteAsync(binding.EngineKey, new SettleQueueCommand(binding.QueueName, msg.Id, msg.Lease, "retry", DelayMs: ReleaseDelayMs) { KeepAttempt = true }, 0, CancellationToken.None).ConfigureAwait(false);
+                return FunctionQueueSettlePeerEndpoint.IsFinal(await queues.ExecuteAsync(binding.EngineKey, settle, 0, CancellationToken.None).ConfigureAwait(false));
             }
         }
+
+        if (owner is null || discovery.Find(owner) is not { } peer)
+        {
+            return false;
+        }
+
+        var request = new FunctionQueueSettleRequest(binding.ProjectId, binding.Database.Name, settle.Queue, settle.Id, settle.Lease, settle.Action, settle.DelayMs, settle.Error, settle.KeepAttempt);
+        return await peers.SendAsync<FunctionQueueSettleRequest, FunctionQueueSettleResponse>(peer, FunctionQueuePeerEndpoint.SettlePath, request, CancellationToken.None).ConfigureAwait(false)
+            is FunctionQueueSettleResponse { Settled: true };
     }
 
     private static TimeSpan ClampDelay(TimeSpan value) =>
         value < TimeSpan.FromMilliseconds(200) ? TimeSpan.FromMilliseconds(200) : value > TimeSpan.FromSeconds(15) ? TimeSpan.FromSeconds(15) : value;
 
-    private static async Task StopConsumerAsync(Consumer consumer)
+    private async Task StopConsumerAsync(Consumer consumer, TimeSpan grace)
     {
         await consumer.Stop.CancelAsync().ConfigureAwait(false);
+        var running = Task.WhenAll(consumer.Tasks);
+        if (grace > TimeSpan.Zero)
+        {
+            await Task.WhenAny(running, Task.Delay(grace, time, CancellationToken.None)).ConfigureAwait(false);
+        }
+
+        await consumer.Work.CancelAsync().ConfigureAwait(false);
         try
         {
-            await Task.WhenAll(consumer.Tasks).WaitAsync(TimeSpan.FromSeconds(5)).ConfigureAwait(false);
+            await running.WaitAsync(SettlePatience + TickInterval, time).ConfigureAwait(false);
         }
         catch (Exception error) when (error is OperationCanceledException or TimeoutException)
         {
         }
 
         consumer.Stop.Dispose();
+        consumer.Work.Dispose();
     }
 
-    private async Task StopAllAsync()
+    private async Task StopAllAsync(TimeSpan grace)
     {
         var active = consumers.Values.ToArray();
         consumers.Clear();
-        await Task.WhenAll(active.Select(StopConsumerAsync)).ConfigureAwait(false);
+        await Task.WhenAll(active.Select(consumer => StopConsumerAsync(consumer, grace))).ConfigureAwait(false);
     }
 
     [LoggerMessage(EventId = 9421, Level = LogLevel.Warning, Message = "Function queue trigger reconcile failed with {Fault}")]
@@ -551,4 +592,7 @@ public sealed partial class FunctionQueueWorker(
 
     [LoggerMessage(EventId = 9422, Level = LogLevel.Warning, Message = "Function queue trigger {Function} on {Queue} failed with {Fault}")]
     private static partial void LogWorkerFault(ILogger logger, string function, string queue, string fault);
+
+    [LoggerMessage(EventId = 9423, Level = LogLevel.Warning, Message = "{Count} messages of queue {Queue} were handled by function {Function} but the queue could not take the result, so they can run again")]
+    private static partial void LogNotSettled(ILogger logger, int count, string queue, string function);
 }

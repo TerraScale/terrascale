@@ -3,13 +3,14 @@ import fs from "node:fs";
 import net from "node:net";
 import os from "node:os";
 import path from "node:path";
-import { equal, field, obj, ok, str } from "../assert.ts";
+import { arr, equal, field, obj, ok, str } from "../assert.ts";
 import { ClusterNode } from "../cluster.ts";
 import type { Context } from "../context.ts";
 import { expectJson, expectStatus, HttpClient } from "../http.ts";
 import type { Step } from "../runner.ts";
-import { reservePorts, resolveDotnetRoot, resolveServerBinary } from "../server.ts";
+import { reservePorts, resolveDotnetRoot, resolveServerBinary, serverLimits } from "../server.ts";
 import { buildWasmFixture, deployWasmRelease, parseJsonReply, sendToApp } from "../wasm-fixtures.ts";
+import { upgradeToPro } from "./files-billing.ts";
 import { waitForRoute } from "./wasm-apps.ts";
 
 const delay = (ms: number): Promise<void> => new Promise((resolve) => setTimeout(resolve, ms));
@@ -43,6 +44,9 @@ async function runStops(root: string, nodes: ClusterNode[], step: Step): Promise
     TS_AUTH_RATE_LIMIT_PER_MINUTE: "6000",
     TS_TENANCY_AUTHORITY_NODE: "gru-1",
     TS_REPLICATION_INTERVAL_MS: "250",
+    TS_STRIPE_WEBHOOK_SECRET: serverLimits.stripeWebhookSecret,
+    TS_STRIPE_PRICE_PRO: serverLimits.stripeProPriceId,
+    TS_STRIPE_PRICE_ENTERPRISE: serverLimits.stripeEnterprisePriceId,
   };
   const makeNode = (name: string, port: number, internalPort: number): ClusterNode => {
     const dataDir = path.join(root, name);
@@ -66,6 +70,7 @@ async function runStops(root: string, nodes: ClusterNode[], step: Step): Promise
 
   let token = "";
   let base = "";
+  let project = "";
   let app: { readonly version: string; readonly url: URL } | undefined;
   await step("two servers with an app whose instances live long and save their state when they stop", async () => {
     nodes.forEach((node) => node.start());
@@ -73,7 +78,8 @@ async function runStops(root: string, nodes: ClusterNode[], step: Step): Promise
     const email = `stop-${randomBytes(4).toString("hex")}@example.com`;
     token = str(expectJson(await h1.post("/auth/register", { email, password: "clean-stop-password-1234", name: "Clean Stop" }), 201, "sign up")["token"], "token");
     const projectId = str(expectJson(await h1.post("/projects", { name: "clean_stop" }, { token }), 201, "project")["id"], "project id");
-    base = `/projects/${projectId}/databases/state`;
+    project = `/projects/${projectId}`;
+    base = `${project}/databases/state`;
     expectStatus(await h1.post(`/projects/${projectId}/databases`, { name: "state" }, { token }), 201, "database");
     expectStatus(await h1.post(`${base}/collections`, { name: "stops", mode: "Schemaless" }, { token }), 201, "collection");
     const { bytes } = await buildWasmFixture("ts");
@@ -97,6 +103,45 @@ async function runStops(root: string, nodes: ClusterNode[], step: Step): Promise
     ok(stoppedCleanly(n1), "nothing was written after replication closed");
     n1.start();
     await n1.waitReady(60_000);
+  });
+
+  await step("a stop in the middle of a schema job is clean, and the job goes on after the start", async () => {
+    await upgradeToPro(h1, str(expectJson(await h1.get("/auth/me", { token }), 200, "me")["id"], "user id"), serverLimits.stripeEnterprisePriceId);
+    for (const version of [1, 2]) {
+      const collections = Array.from({ length: 40 }, (_, i) => ({ name: `c${i}`, mode: "Schema", fields: [{ name: "title", type: "Text", required: true }, ...(version === 1 ? [] : [{ name: "added", type: "Text" }])] }));
+      expectStatus(await h1.post(`${project}/schema-templates`, { name: "ledger", version, collections }, { token }), 200, `template version ${version}`);
+    }
+    const types = [{ key: "organization", label: "Organization", databases: [{ name: "ledger", template: "ledger", version: 1 }] }];
+    expectStatus(await h1.send("PUT", `${project}/tenancy`, { token, json: { personalDatabases: false, types } }), 200, "tenancy");
+    const databases: string[] = [];
+    for (let i = 0; i < 48; i += 6) {
+      databases.push(...await Promise.all(Array.from({ length: 6 }, async (_, j) => {
+        const tenant = expectJson(await h1.post(`${project}/tenants`, { type: "organization", externalId: `t${i + j}`, displayName: "Tenant" }, { token }), 200, "tenant");
+        const listed = expectJson(await h1.get(`${project}/database-directory?tenantId=${str(tenant["id"], "tenant id")}`, { token }), 200, "directory");
+        const name = str(field(arr(listed["items"], "databases")[0], "database.name", "directory"), "database name");
+        expectStatus(await h1.post(`${project}/databases/${name}/collections/c0/documents`, { title: "x" }, { token }), 201, "document");
+        return name;
+      })));
+    }
+    const changed = async (): Promise<number> =>
+      (await Promise.all(databases.map(async (name) => (await h1.get(`${project}/databases/${name}/collections/c39`, { token })).text.includes('"added"')))).filter(Boolean).length;
+    await delay(1_000);
+    const job = str(expectJson(await h1.post(`${project}/schema-rollout-jobs`, { template: "ledger", version: 2, fromVersion: 1, preview: false }, { token }), 200, "job")["id"], "job id");
+    const started = Date.now() + 20_000;
+    while (await changed() === 0 && Date.now() < started) await delay(20);
+    await stop(n1);
+    ok(stoppedCleanly(n1), "the schema job wrote nothing after replication closed");
+    n1.start();
+    await n1.waitReady(60_000);
+    const during = await changed();
+    ok(during > 0 && during < databases.length, `the stop came in the middle of the job: ${during} of ${databases.length}`);
+    const until = Date.now() + 60_000;
+    for (;;) {
+      const state = arr(expectJson(await h1.get(`${project}/schema-rollout-jobs`, { token }), 200, "jobs")["items"], "jobs").map((item) => obj(item, "job")).find((item) => item["id"] === job)?.["state"];
+      if (state === "completed" || Date.now() > until) break;
+      await delay(250);
+    }
+    equal(await changed(), databases.length, "every database has the new schema");
   });
 
   await step("an export that nobody reads is cut, and does not take the time of the stop", async () => {

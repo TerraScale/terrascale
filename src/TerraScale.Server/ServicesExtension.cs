@@ -197,6 +197,7 @@ public static partial class ServicesExtension
                 WalCheckpointWorker.ReadInterval(),
                 sp.GetRequiredService<TimeProvider>(),
                 sp.GetRequiredService<ILogger<WalCheckpointWorker>>()));
+            services.AddTerraScaleReplication(config);
             services.AddSingleton<CryptoService>();
             services.AddSingleton<AuthCache>();
             services.AddServerInitializer<AuthLedger>();
