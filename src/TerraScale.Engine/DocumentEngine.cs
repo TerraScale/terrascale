@@ -650,9 +650,9 @@ public sealed partial class DocumentEngine(string dataDirectory, TimeProvider ti
                 return new EngineValidationFailure($"Operation {i} must declare a valid op and collection.");
             }
 
-            if (op.Op is TransactionOpKind.Enqueue or TransactionOpKind.Ack)
+            if (op.Op is TransactionOpKind.Enqueue or TransactionOpKind.Ack or TransactionOpKind.Check)
             {
-                if (QueueOpInTransaction(conn, tx, databaseKey, op, results, pendingOps, trace) is { } error) { await SqliteAdapter.RollbackQuietlyAsync(tx).ConfigureAwait(false); return Widen(error); }
+                if (UnwrittenOpInTransaction(conn, tx, databaseKey, op, results, pendingOps, trace) is { } error) { await SqliteAdapter.RollbackQuietlyAsync(tx).ConfigureAwait(false); return Widen(error); }
                 continue;
             }
             if (!catalog.TryGetCollection(op.Collection, out var compiled))

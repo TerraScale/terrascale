@@ -203,10 +203,16 @@ public sealed partial class DocumentEngine
         var singleCollection = true; var singleEpoch = CollectionEpoch.None; CollectionEpoch[]? epochs = null;
         FastTypedPatch[]? compiledPatches = null;
 
+        var writes = 0;
         for (var i = 0; i < operations.Count; i++)
         {
             var op = operations[i];
             if (op is null || op.Collection is null) { outcome = default; return false; }
+            if (op.Op == TransactionOpKind.Check)
+            {
+                if (trace?.Guards is null) { outcome = default; return false; }
+                continue;
+            }
 
             CompiledCollection col;
             if (firstCompiled is not null && (ReferenceEquals(op.Collection, firstCollection) || string.Equals(op.Collection, firstCollection, StringComparison.Ordinal))) { col = firstCompiled; }
@@ -222,7 +228,7 @@ public sealed partial class DocumentEngine
                 else if (singleCollection)
                 {
                     singleCollection = false;
-                    if (opLogEnabled) { epochs = new CollectionEpoch[operations.Count]; Array.Fill(epochs, singleEpoch, 0, i); }
+                    if (opLogEnabled) { epochs = new CollectionEpoch[operations.Count]; Array.Fill(epochs, singleEpoch, 0, writes); }
                 }
             }
 
@@ -244,10 +250,12 @@ public sealed partial class DocumentEngine
 
             if (!singleCollection && opLogEnabled)
             {
-                if (ReferenceEquals(col, firstCompiled)) { epochs![i] = singleEpoch; }
-                else if (!TryGetCachedLocalEpoch(slot, databaseKey, op.Collection, out epochs![i])) { outcome = default; return false; }
+                if (ReferenceEquals(col, firstCompiled)) { epochs![writes] = singleEpoch; }
+                else if (!TryGetCachedLocalEpoch(slot, databaseKey, op.Collection, out epochs![writes])) { outcome = default; return false; }
             }
+            writes++;
         }
+        if (writes == 0) { outcome = default; return false; }
 
         var runs = PrepareCreateRuns(catalog, operations);
         if (!SqliteRaw.TryBeginImmediateRaw(db, state, out var refused)) { outcome = refused; return true; }
@@ -276,6 +284,7 @@ public sealed partial class DocumentEngine
                 var op = operations[i];
                 trace?.Reach(i);
                 if (trace?.Expired() is { } late) { outcome = late; return true; }
+                if (op.Op == TransactionOpKind.Check) { RecordCheck(results, op, trace); continue; }
                 CompiledCollection compiled;
                 if (singleCollection || ReferenceEquals(op.Collection, firstCollection) || string.Equals(op.Collection, firstCollection, StringComparison.Ordinal)) { compiled = firstCompiled!; }
                 else { catalog.TryGetCollection(op.Collection!, out compiled!); }

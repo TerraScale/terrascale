@@ -18,7 +18,7 @@ public sealed partial class DocumentEngine
         DateTimeOffset?[]? guards = null;
         for (var i = 0; i < operations.Count; i++)
         {
-            if (operations[i] is not { IfUpdatedAt: { } version } op)
+            if (operations[i] is not { } op || (op.IfUpdatedAt is null && op.Op != TransactionOpKind.Check))
             {
                 continue;
             }
@@ -29,12 +29,17 @@ public sealed partial class DocumentEngine
                 return new EngineValidationFailure($"{op.Op} does not accept ifUpdatedAt.");
             }
 
+            if (op.Op == TransactionOpKind.Check && op is not { IfUpdatedAt: not null, Data: null })
+            {
+                return new EngineValidationFailure("Check requires id and ifUpdatedAt, and accepts no data.");
+            }
+
             if (op.Id is not { } id || !Identifiers.IsValidDocumentId(id))
             {
                 return new EngineValidationFailure(Identifiers.InvalidDocumentIdMessage);
             }
 
-            if (ParseExpectedVersion(version) is not DateTimeOffset at)
+            if (ParseExpectedVersion(op.IfUpdatedAt!) is not DateTimeOffset at)
             {
                 return new EngineValidationFailure("ifUpdatedAt must be the document's ISO-8601 updatedAt value.");
             }
@@ -44,6 +49,17 @@ public sealed partial class DocumentEngine
 
         trace.Leave();
         trace.Guards = guards;
+        return null;
+    }
+
+    private static TransactionOutcome? RecordCheck(List<TransactionResultItem> results, TransactionOperation op, TransactionTrace? trace)
+    {
+        if (trace?.Guards is null)
+        {
+            return new StorageFailure("Precondition check ended in an inconsistent state.");
+        }
+
+        results.Add(new TransactionResultItem(TransactionOpKind.Check, op.Collection, op.Id!, null));
         return null;
     }
 

@@ -316,6 +316,36 @@ export async function apiSurfacePhase(ctx: Context, step: Step): Promise<void> {
     expectStatus(await run([{ op: "Delete", collection: col, id: "t1", ifExists: true }]), 200, "a repeat changes nothing");
   });
 
+  await step("a transaction checks documents of other collections without writing them", async () => {
+    ok(tenant !== undefined, "tenant from previous step");
+    const token = tenant.key;
+    const base = `/databases/${db}`;
+    const run = (operations: readonly unknown[], more: object = {}) => http.post(`${base}/transactions`, { operations, ...more }, { token });
+    const read = async (collection: string, id: string) => expectJson(await http.get(`${base}/collections/${collection}/documents/${id}`, { token }), 200, `read ${id}`);
+    const failed = async (operations: readonly unknown[], status: number, label: string): Promise<unknown> => expectJson(await run(operations), status, label)["operation"];
+    const put = (id: string, sku: string) => ({ op: "Upsert", collection: col, id, data: { sku } });
+    const person = (id: string) => ({ op: "Upsert", collection: "people", id, data: { email: `${id}@example.com` } });
+    const check = (collection: string, id: string, ifUpdatedAt?: unknown) => ({ op: "Check", collection, id, ifUpdatedAt });
+    expectStatus(await run([put("rules", "v1"), person("signer")]), 200, "documents to check");
+    const rules = (await read(col, "rules"))["updatedAt"];
+    const signer = (await read("people", "signer"))["updatedAt"];
+    const mixed = expectJson(await run([check("people", "signer", signer), put("k1", "one"), check(col, "rules", rules), person("k2"), put("k3", "three")], { returnDocuments: false }), 200, "writes with checks");
+    equal(arr(mixed["results"], "results").map((item) => [obj(item, "result")["op"], obj(item, "result")["id"], typeof obj(item, "result")["updatedAt"]]), [["Check", "signer", "undefined"], ["Upsert", "k1", "string"], ["Check", "rules", "undefined"], ["Upsert", "k2", "string"], ["Upsert", "k3", "string"]], "a result for each operation");
+    equal([(await read(col, "rules"))["updatedAt"], (await read("people", "signer"))["updatedAt"]], [rules, signer], "checked documents keep their version");
+    equal([obj((await read(col, "k3"))["data"], "data")["sku"], obj((await read("people", "k2"))["data"], "data")["email"]], ["three", "k2@example.com"], "writes next to checks");
+    expectStatus(await run([check(col, "rules", rules), check("people", "signer", signer)]), 200, "only checks");
+    expectStatus(await run([check(col, "rules", rules), { op: "Delete", collection: col, id: "k1" }]), 200, "a check next to a delete");
+    expectStatus(await run([put("rules", "v2")]), 200, "change of a checked document");
+    equal(await failed([put("k4", "four"), check(col, "rules", rules)], 412, "changed document"), { index: 1, collection: col, id: "rules" }, "check that failed");
+    equal(await failed([put("k4", "four"), check(col, "absent", rules)], 404, "missing document"), { index: 1, collection: col, id: "absent" }, "check of a missing document");
+    equal(await failed([put("k4", "four"), check("nowhere", "x", rules)], 404, "missing collection"), { index: 1, collection: "nowhere", id: "x" }, "check in a missing collection");
+    equal(await failed([put("k4", "four"), check(col, "rules")], 400, "no version"), { index: 1, collection: col, id: "rules" }, "check without a version");
+    equal(await failed([{ ...check(col, "rules", rules), data: {} }], 400, "check with data"), { index: 0, collection: col, id: "rules" }, "check with data");
+    expectStatus(await http.get(`${base}/collections/${col}/documents/k4`, { token }), 404, "refused transactions wrote nothing");
+    const gone = (collection: string, id: string) => ({ op: "Delete", collection, id });
+    expectStatus(await run([gone(col, "rules"), gone(col, "k3"), gone("people", "signer"), gone("people", "k2")]), 200, "remove the documents of this step");
+  });
+
   await step("a database export streams every collection, continues at its cursor and ends with a last line", async () => {
     ok(tenant !== undefined, "tenant from previous step");
     const token = tenant.key;

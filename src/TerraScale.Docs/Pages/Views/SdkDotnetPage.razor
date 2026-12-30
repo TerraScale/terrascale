@@ -412,6 +412,7 @@
                      Scope="API key: write or session"
                      Description="Commits creates, updates, upserts and deletes inside a single atomic transaction." />
 <CodeSnippet Language="C#" Title="Atomic multi-document transaction" Code="@SdkDotnetSnippets.S37" Id="sdk-dotnet-code-37" />
+<p>Pass <code>ifUpdatedAt</code> to <code>Update</code>, <code>Upsert</code> or <code>Delete</code> to refuse the transaction with <code>412</code> when that document has another version. <code>Check(collection, id, ifUpdatedAt)</code> does the same for a document that you <DocsLink Href="/docs/querying#check-without-a-write">do not write</DocsLink>. <code>ReturnDocuments(false)</code> leaves the documents out of the answer; each result then has <code>UpdatedAt</code>.</p>
 <p>All operations commit in one transaction or none do. Every <code>Create</code> overload takes an optional <code>id</code>. For types marked <code>[TerraScaleCollection]</code>, <code>Create</code> infers the collection name automatically:</p>
 <CodeSnippet Language="C#" Title="Attribute-bound typed transaction create" Code="@SdkDotnetSnippets.S38" Id="sdk-dotnet-code-38" />
 
