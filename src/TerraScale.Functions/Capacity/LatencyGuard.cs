@@ -48,6 +48,8 @@ public sealed class LatencyGuard
 
     public TimeSpan RestoreInterval { get; init; } = TimeSpan.FromMinutes(1);
 
+    public TimeSpan BlamelessAfter { get; init; } = TimeSpan.FromMinutes(10);
+
     public GuardLevel Level
     {
         get
@@ -90,9 +92,10 @@ public sealed class LatencyGuard
         lock (gate)
         {
             lastWindow = window;
-            var severe = baseline is { } current && !functionsQuiet ? Breach(window, current, margin, 2) : null;
-            var breach = baseline is { } reference && !functionsQuiet ? Breach(window, reference, margin, 1) : null;
-            if (functionsQuiet && !pressureHigh && (Remember(quietReads, window.Read) | Remember(quietWrites, window.Write)))
+            var blameless = functionsQuiet && (level == GuardLevel.Normal || time.GetElapsedTime(levelSince) >= BlamelessAfter);
+            var severe = baseline is { } current && !blameless ? Breach(window, current, margin, 2) : null;
+            var breach = baseline is { } reference && !blameless ? Breach(window, reference, margin, 1) : null;
+            if (blameless && !pressureHigh && (Remember(quietReads, window.Read) | Remember(quietWrites, window.Write)))
             {
                 baseline = new LatencyBaseline(Summarize(quietReads), Summarize(quietWrites), window.EndedAt);
             }
