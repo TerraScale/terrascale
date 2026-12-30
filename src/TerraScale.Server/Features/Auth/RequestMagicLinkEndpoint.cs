@@ -39,7 +39,7 @@ public sealed class RequestMagicLinkEndpoint(
             && emails.IsEnabled
             && Requests.TryAcquire(email, timeProvider.GetUtcNow()))
         {
-            requests.Add(AuthEmailKind.SignInLink, email, AuthHttp.ConsoleEmailFlow(HttpContext));
+            requests.Add(AuthEmailKind.SignInLink, email, AuthHttp.ConsoleEmailFlow(HttpContext), HttpContext.Response);
         }
 
         return Results.Json(new MagicLinkRequestedResponse(true, AcceptedMessage), ServerJson.Options, statusCode: StatusCodes.Status202Accepted);

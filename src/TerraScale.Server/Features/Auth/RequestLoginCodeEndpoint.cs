@@ -39,7 +39,7 @@ public sealed class RequestLoginCodeEndpoint(
             && emails.IsEnabled
             && Requests.TryAcquire(email, timeProvider.GetUtcNow()))
         {
-            requests.Add(AuthEmailKind.SignInCode, email, null);
+            requests.Add(AuthEmailKind.SignInCode, email, null, HttpContext.Response);
         }
 
         return Results.Json(new LoginCodeRequestedResponse(true, AcceptedMessage), ServerJson.Options, statusCode: StatusCodes.Status202Accepted);

@@ -33,7 +33,7 @@ public sealed class ForgotPasswordEndpoint(
             && emails.IsEnabled
             && Requests.TryAcquire(email, timeProvider.GetUtcNow()))
         {
-            requests.Add(AuthEmailKind.PasswordReset, email, AuthHttp.ConsoleEmailFlow(HttpContext));
+            requests.Add(AuthEmailKind.PasswordReset, email, AuthHttp.ConsoleEmailFlow(HttpContext), HttpContext.Response);
         }
 
         return ValueTask.FromResult(Results.Json(new ForgotPasswordResponse(true, AcceptedMessage), ServerJson.Options, statusCode: StatusCodes.Status202Accepted));

@@ -10,20 +10,31 @@ public enum AuthEmailKind
     PasswordReset,
 }
 
-public sealed partial class AuthEmailRequests(AuthStore authStore, AuthEmailService emails, ILogger<AuthEmailRequests> logger) : BackgroundService
+public sealed partial class AuthEmailRequests(AuthStore authStore, AuthEmailService emails, TimeProvider timeProvider, ILogger<AuthEmailRequests> logger) : BackgroundService
 {
     private const int Capacity = 4096;
     private const int Senders = 4;
 
     private static readonly TimeSpan DrainBudget = TimeSpan.FromSeconds(5);
+    private static readonly TimeSpan LongestAnswer = TimeSpan.FromSeconds(2);
+    private static readonly TimeSpan AfterAnswer = TimeSpan.FromMilliseconds(250);
 
-    private readonly record struct Requested(AuthEmailKind Kind, string Email, Guid? Flow);
+    private readonly record struct Requested(AuthEmailKind Kind, string Email, Guid? Flow, Task<long> Answered);
+
+    private readonly CancellationTokenSource _draining = new();
 
     private readonly Channel<Requested> _requests = Channel.CreateBounded<Requested>(new BoundedChannelOptions(Capacity));
 
-    public void Add(AuthEmailKind kind, string email, Guid? flow)
+    public void Add(AuthEmailKind kind, string email, Guid? flow, HttpResponse response)
     {
-        if (!_requests.Writer.TryWrite(new Requested(kind, email, flow)))
+        ArgumentNullException.ThrowIfNull(response);
+        var answered = new TaskCompletionSource<long>(TaskCreationOptions.RunContinuationsAsynchronously);
+        response.OnCompleted(() =>
+        {
+            answered.TrySetResult(timeProvider.GetTimestamp());
+            return Task.CompletedTask;
+        });
+        if (!_requests.Writer.TryWrite(new Requested(kind, email, flow, answered.Task)))
         {
             LogDropped(logger, kind);
         }
@@ -32,12 +43,19 @@ public sealed partial class AuthEmailRequests(AuthStore authStore, AuthEmailServ
     public override async Task StopAsync(CancellationToken cancellationToken)
     {
         _requests.Writer.TryComplete();
+        await _draining.CancelAsync();
         if (ExecuteTask is { } sending)
         {
             await Task.WhenAny(sending, Task.Delay(DrainBudget, cancellationToken));
         }
 
         await base.StopAsync(cancellationToken);
+    }
+
+    public override void Dispose()
+    {
+        _draining.Dispose();
+        base.Dispose();
     }
 
     protected override Task ExecuteAsync(CancellationToken stoppingToken) =>
@@ -49,10 +67,28 @@ public sealed partial class AuthEmailRequests(AuthStore authStore, AuthEmailServ
         {
             await foreach (var requested in _requests.Reader.ReadAllAsync(stoppingToken))
             {
+                await WaitForAnswerAsync(requested.Answered, _draining.Token);
                 await SendAsync(requested, stoppingToken);
             }
         }
         catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested)
+        {
+        }
+    }
+
+    private async ValueTask WaitForAnswerAsync(Task<long> answered, CancellationToken draining)
+    {
+        try
+        {
+            var since = await Task.WhenAny(answered, Task.Delay(LongestAnswer, timeProvider, draining)) == answered
+                ? timeProvider.GetElapsedTime(await answered)
+                : AfterAnswer;
+            if (since < AfterAnswer)
+            {
+                await Task.Delay(AfterAnswer - since, timeProvider, draining);
+            }
+        }
+        catch (OperationCanceledException) when (draining.IsCancellationRequested)
         {
         }
     }
