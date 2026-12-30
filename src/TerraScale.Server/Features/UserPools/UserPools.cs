@@ -148,6 +148,20 @@ public sealed partial class UserPools(
 
             var secrets = state.Secrets with { Providers = providers };
             var writes = new PoolWrites().Update(PoolSchema.Pool, state.Document, new() { ["settings"] = settings, ["secrets"] = Seal(secrets) });
+            if (settings.Passkeys is { } main)
+            {
+                switch (await _storage.FindAsync(pool.Key, PoolSchema.PasskeyDomains, cancellationToken, ("rp_id", main.RpId)))
+                {
+                    case StoredDocument replaced:
+                        writes.Delete(PoolSchema.PasskeyDomains, replaced);
+                        break;
+                    case PoolError unread:
+                        return unread;
+                    case PoolMissing:
+                        break;
+                }
+            }
+
             var committed = await _storage.CommitAsync(pool.Key, writes);
             return committed is PoolError refused ? refused : Describe(state with { Settings = settings, Secrets = secrets });
         });

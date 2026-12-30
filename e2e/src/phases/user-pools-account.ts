@@ -162,6 +162,7 @@ export async function accountSteps(kit: PoolKit): Promise<void> {
     equal([await guess("linked@example.com", 1), await guess("unlinked@example.com", 1)], ["invalid_code", "invalid_code"], "a locked username does not tell its email");
 
     await good(0, "POST", "/shop/users", { email: "flooded@example.com", emailVerified: true });
+    for (let i = 0; i < 5; i++) await begin("flooded@example.com:198.51.100.88");
     for (let i = 0; i < 6; i++) equal((await begin("flooded@example.com", { client: { ip: "198.51.100.88" } })).sent, i < 5, `mail ${i} for a stranger`);
     ok((await begin("flooded@example.com", { client: { ip: "198.51.100.99" } })).sent, "the user on another network still gets one");
 
@@ -217,6 +218,9 @@ export async function accountSteps(kit: PoolKit): Promise<void> {
     const pending = await good(0, "POST", "/shop/passkeys/sign-in/start", { rpId: domain });
     await good(0, "DELETE", `/shop/passkey-domains/${domain}`);
     await refused(1, "/shop/passkeys/sign-in/finish", { challengeToken: pending["challengeToken"], ...passkey.assert(obj(pending["publicKey"], "publicKey")) }, 404, "passkey_domain_not_found", "a step that began before the removal");
+    await good(0, "PUT", "/moved/passkey-domains/a.example.org", { rpName: "A", origins: ["https://a.example.org"] });
+    await good(0, "PUT", "/moved", { passkeys: { rpId: "a.example.org", rpName: "A", origins: ["https://a.example.org"] } });
+    equal(arr((await good(1, "GET", "/moved/passkey-domains"))["items"], "items"), [], "a domain that becomes the main one leaves the list");
   });
 
   await step("user pools: an export with secrets keeps the recovery codes, and a user shows how many are left", async () => {

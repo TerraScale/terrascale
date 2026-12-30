@@ -73,7 +73,8 @@ public sealed partial class UserPools
             };
         }
 
-        return await IssueAsync(state, id, startedAt, ["pwd"], client, created: true, Ready, cancellationToken) switch
+        return await IssueAsync(state, id, startedAt, ["pwd"], client, created: true, (current, _, _) =>
+            ValueTask.FromResult<PoolError?>(current.Text("password_hash") == (string?)data["password_hash"] ? null : InvalidCredentials), cancellationToken) switch
         {
             PoolSignInResponse signedIn => new PoolSignUpResponse(signedIn.User!, verification, signedIn.Session),
             PoolError error => error,
@@ -492,8 +493,6 @@ public sealed partial class UserPools
         }
     }
 
-    private static ValueTask<PoolError?> Ready(StoredDocument user, PoolWrites writes, Dictionary<string, object?> changes) => ValueTask.FromResult<PoolError?>(null);
-
     private static (string Field, string Value) Identify(string? identifier) =>
         identifier?.Contains('@', StringComparison.Ordinal) == true
             ? ("email", PoolRules.Email(identifier) ?? "-")
@@ -505,12 +504,12 @@ public sealed partial class UserPools
             : null;
 
     private bool MailLimited(PoolContext pool, string kind, string identifier, PoolClient? client) =>
-        _limiter.Refuse(pool.Key, $"mail:{kind}:{identifier}:{Network(client)}", MailsPerClient, FailureWindow) is not null
+        _limiter.Refuse(pool.Key, $"mail:{kind}:{identifier} {Network(client)}", MailsPerClient, FailureWindow) is not null
         || _limiter.Refuse(pool.Key, $"mail:{kind}:{identifier}", MailsPerIdentifier, FailureWindow) is not null;
 
     private string[] FailureKeys(string purpose, string identifier, PoolClient? client) =>
         Network(client) is { } network
-            ? [crypto.HashToken($"{purpose}:{identifier}"), crypto.HashToken($"{purpose}:{identifier}:{network}")]
+            ? [crypto.HashToken($"{purpose}:{identifier}"), crypto.HashToken($"{purpose}:{identifier} {network}")]
             : [crypto.HashToken($"{purpose}:{identifier}")];
 
     private async ValueTask<PoolError?> LockedAsync(PoolContext pool, string[] keys, CancellationToken cancellationToken)
