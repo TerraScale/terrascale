@@ -20,6 +20,7 @@ public sealed record LocalServerOptions(int Port, string DataDirectory, bool Tem
     private const int MaxKeyLength = 200;
 
     private static readonly string[] OutsidePrefixes = ["TS_", "AWS_", "STRIPE_", "SENTRY_", "BUCKET_NAME"];
+    private static readonly string[] KeptVariables = ["TS_INTERNAL_PORT", "TS_INTERNAL_BIND", "TS_SENTRY_RELEASE"];
 
     private static readonly (string Category, string Level)[] QuietLogs =
     [
@@ -101,7 +102,8 @@ public sealed record LocalServerOptions(int Port, string DataDirectory, bool Tem
     {
         foreach (var name in Environment.GetEnvironmentVariables().Cast<DictionaryEntry>().Select(static entry => (string)entry.Key).ToArray())
         {
-            if (OutsidePrefixes.Any(prefix => name.StartsWith(prefix, StringComparison.Ordinal)))
+            if (OutsidePrefixes.Any(prefix => name.StartsWith(prefix, StringComparison.Ordinal))
+                && !KeptVariables.Contains(name, StringComparer.Ordinal))
             {
                 Environment.SetEnvironmentVariable(name, null);
             }
