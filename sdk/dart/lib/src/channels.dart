@@ -305,11 +305,30 @@ final class ChannelSocket {
             ? 'ws://${base.substring(7)}'
             : base;
     final cred = await _transport.resolveBatchCredential();
+    final hasToken = cred.token != null && cred.token!.isNotEmpty;
     final headers = <String, String>{};
-    if (cred.token != null && cred.token!.isNotEmpty) {
+    var protocols = const <String>[];
+    if (isWebChannelPlatform && hasToken) {
+      final ticketPath = _path.replaceFirst(RegExp(r'/socket$'), '/ticket');
+      final response = await _transport.requestJsonObject(
+        method: 'POST',
+        path: ticketPath,
+      );
+      final ticket = response['ticket'];
+      if (ticket is! String || ticket.isEmpty) {
+        throw TerraScaleError(
+          kind: TerraScaleErrorKind.parse,
+          code: 'parse_error',
+          message: 'Channel ticket response is missing a ticket.',
+        );
+      }
+      final rawProtocol = response['protocol'];
+      final protocol = (rawProtocol is String && rawProtocol.isNotEmpty) ? rawProtocol : 'terrascale.v1';
+      protocols = <String>[protocol, 'terrascale.ticket.$ticket'];
+    } else if (hasToken) {
       headers['authorization'] = 'Bearer ${cred.token}';
     }
-    final conn = await connectPlatformChannelSocket('$wsBase$_path', headers);
+    final conn = await connectPlatformChannelSocket('$wsBase$_path', headers, protocols: protocols);
     if (_closed) {
       await conn.close(1000, 'closed');
       return;

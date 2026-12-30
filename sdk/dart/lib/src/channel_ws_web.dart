@@ -6,7 +6,7 @@ import 'errors.dart';
 
 @JS('WebSocket')
 extension type _JsWebSocket._(JSObject _) implements JSObject {
-  external factory _JsWebSocket(String url);
+  external factory _JsWebSocket(String url, [JSAny? protocols]);
   external int get readyState;
   external void send(String data);
   external void close([int code, String reason]);
@@ -98,11 +98,19 @@ final class _WebChannelSocket implements PlatformChannelSocket {
   }
 }
 
+const bool isWebChannelPlatform = true;
+
 Future<PlatformChannelSocket> connectPlatformChannelSocket(
   String url,
-  Map<String, String> headers,
-) async {
-  final ws = _WebChannelSocket(_JsWebSocket(url));
+  Map<String, String> headers, {
+  List<String> protocols = const <String>[],
+}) async {
+  final jsProtocols = protocols.isEmpty
+      ? null
+      : protocols.map((p) => p.toJS).toList(growable: false).toJS;
+  final ws = _WebChannelSocket(
+    jsProtocols == null ? _JsWebSocket(url) : _JsWebSocket(url, jsProtocols),
+  );
   await ws.opened;
   return ws;
 }

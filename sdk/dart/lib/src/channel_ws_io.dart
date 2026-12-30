@@ -57,9 +57,18 @@ final class _IoChannelSocket implements PlatformChannelSocket {
   }
 }
 
+const bool isWebChannelPlatform = false;
+
 Future<PlatformChannelSocket> connectPlatformChannelSocket(
   String url,
-  Map<String, String> headers,
-) async {
-  return _IoChannelSocket(await WebSocket.connect(url, headers: headers));
+  Map<String, String> headers, {
+  List<String> protocols = const <String>[],
+}) async {
+  return _IoChannelSocket(
+    await WebSocket.connect(
+      url,
+      headers: headers,
+      protocols: protocols.isEmpty ? null : protocols,
+    ),
+  );
 }

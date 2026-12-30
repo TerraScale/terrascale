@@ -72,6 +72,7 @@ public sealed partial class ChannelHub
     private readonly Dictionary<string, ChannelCallerState> _callers = new(StringComparer.Ordinal);
     private readonly HashSet<ChannelConnection> _activeConnections = [];
     private readonly Lock _relayOrderLock = new();
+    private readonly ChannelTicketStore _tickets = new();
     private readonly ChannelRateBucket _serverInbound;
     private readonly ChannelRateBucket _serverOutbound;
     private bool _relayDraining;
@@ -82,6 +83,12 @@ public sealed partial class ChannelHub
     private int _activeProjectCount = 1;
     private long _channelActivityTick;
     private int _cachedLatencyLevel;
+
+    public ChannelTicketResponse? IssueTicket(ChannelScope scope, string ownerId, string credential) =>
+        _tickets.Issue(scope, ownerId, credential, _time.GetUtcNow());
+
+    public bool TryConsumeTicket(string rawTicket, out ChannelTicket? ticket) =>
+        _tickets.TryConsume(rawTicket, _time.GetUtcNow(), out ticket);
 
     public long QueuedBytes => Interlocked.Read(ref _queuedBytes);
 
