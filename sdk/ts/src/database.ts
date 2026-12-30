@@ -28,7 +28,8 @@ import { ChannelHandle } from './channel.js';
 import { RealtimeChannels, type RealtimeOptions } from './channel-socket.js';
 import { NativeQueueHandle, type NativeQueueOptions, type QueueListOptions } from './queue.js';
 import { intInRange } from './queue-payload.js';
-import type { ChannelStats, QueueList } from './types-queues.js';
+import { TopicHandle } from './topic.js';
+import type { ChannelStats, QueueList, TopicList } from './types-queues.js';
 import type {
   BackupDeletedResponse,
   BackupInfo,
@@ -105,6 +106,7 @@ export class DatabaseClient {
   readonly #backupsPath: RequestPath;
   readonly #transactionsPath: RequestPath;
   readonly #queuesPath: RequestPath;
+  readonly #topicsPath: RequestPath;
   readonly #channelsPath: RequestPath;
   #realtime: RealtimeChannels | null = null;
 
@@ -120,6 +122,7 @@ export class DatabaseClient {
     this.#backupsPath = appendStatic(basePath, '/backups');
     this.#transactionsPath = appendStatic(basePath, '/transactions');
     this.#queuesPath = appendStatic(basePath, '/queues');
+    this.#topicsPath = appendStatic(basePath, '/topics');
     this.#channelsPath = appendStatic(basePath, '/channels');
   }
 
@@ -389,6 +392,14 @@ export class DatabaseClient {
       unknown ??= withRetryInfo(error, false, true);
       if (attempt >= attempts || error.kind !== 'network') return fail(unknown);
     }
+  }
+
+  topic<T = unknown>(name: string): TopicHandle<T> {
+    return new TopicHandle<T>(this.#transport, this.#topicsPath, name);
+  }
+
+  topics(options?: RequestOptions): Promise<SdkResult<TopicList>> {
+    return this.#transport.json<TopicList>({ method: 'GET', path: this.#topicsPath, options });
   }
 
   queue<T = unknown>(name: string, options?: NativeQueueOptions): NativeQueueHandle<T> {

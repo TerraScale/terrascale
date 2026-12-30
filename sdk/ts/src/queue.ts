@@ -95,7 +95,24 @@ const RECEIVE_TIMEOUT_MARGIN_MS = 10_000;
 const MESSAGE_STATES = new Set<string>(['ready', 'delayed', 'in_flight', 'dead']);
 const PURGE_STATES = new Set<string>(['ready', 'delayed', 'dead']);
 const METRIC_RANGES = new Set<string>(['1h', '24h', '7d', '30d']);
-const EMPTY_RECEIVE_BODY = '{}';
+
+export interface QueueExchange<T = unknown> {
+  readonly messages: QueueMessage<T>[];
+  readonly acknowledged?: number;
+  readonly lost?: readonly string[];
+}
+
+function leaseRefsJson(messages: readonly QueueLeaseRef[]): string | null {
+  const items: string[] = [];
+  for (let i = 0; i < messages.length; i++) {
+    const m = messages[i]!;
+    if (m.id === '' || m.lease === '') {
+      return null;
+    }
+    items.push(`{"id":${jsonStringLiteral(m.id)},"lease":${jsonStringLiteral(m.lease)}}`);
+  }
+  return `[${items.join(',')}]`;
+}
 
 class BoundQueueMessage<T> implements QueueMessage<T> {
   readonly #queue: NativeQueueHandle<T>;
@@ -243,45 +260,44 @@ export class NativeQueueHandle<T = unknown> {
   }
 
   async receive(options?: QueueReceiveOptions): Promise<SdkResult<QueueMessage<T>[]>> {
-    let limit: number | undefined;
-    let waitMs: number | undefined;
-    let visibilitySeconds: number | undefined;
-    if (options !== undefined) {
-      limit = options.limit;
-      waitMs = options.waitMs;
-      visibilitySeconds = options.visibilitySeconds;
-      const problem =
-        intInRange('limit', limit, 1, MAX_QUEUE_RECEIVE) ??
-        intInRange('waitMs', waitMs, 0, MAX_QUEUE_WAIT_MS) ??
-        intInRange('visibilitySeconds', visibilitySeconds, 1, MAX_VISIBILITY_SECONDS);
-      if (problem !== null) {
-        return fail(problem);
-      }
+    const result = await this.ackAndReceive([], options);
+    return result.ok ? ok(result.data.messages) : result;
+  }
+
+  async ackAndReceive(messages: readonly QueueLeaseRef[], options?: QueueReceiveOptions): Promise<SdkResult<QueueExchange<T>>> {
+    const problem =
+      intInRange('limit', options?.limit, 1, MAX_QUEUE_RECEIVE) ??
+      intInRange('waitMs', options?.waitMs, 0, MAX_QUEUE_WAIT_MS) ??
+      intInRange('visibilitySeconds', options?.visibilitySeconds, 1, MAX_VISIBILITY_SECONDS);
+    if (problem !== null) {
+      return fail(problem);
     }
-    let json: string;
-    if (limit === undefined && waitMs === undefined && visibilitySeconds === undefined) {
-      json = EMPTY_RECEIVE_BODY;
-    } else {
-      json = '{';
-      let sep = '';
-      if (limit !== undefined) {
-        json += `"limit":${limit}`;
-        sep = ',';
+    if (messages.length > MAX_QUEUE_BATCH) {
+      return fail(invalid(`A queue ack batch holds at most ${MAX_QUEUE_BATCH} messages.`));
+    }
+    const waitMs = options?.waitMs;
+    const fields: string[] = [];
+    if (options?.limit !== undefined) {
+      fields.push(`"limit":${options.limit}`);
+    }
+    if (waitMs !== undefined) {
+      fields.push(`"waitMs":${waitMs}`);
+    }
+    if (options?.visibilitySeconds !== undefined) {
+      fields.push(`"visibilitySeconds":${options.visibilitySeconds}`);
+    }
+    if (messages.length > 0) {
+      const acks = leaseRefsJson(messages);
+      if (acks === null) {
+        return fail(invalid('A queue message id and lease are required.'));
       }
-      if (waitMs !== undefined) {
-        json += `${sep}"waitMs":${waitMs}`;
-        sep = ',';
-      }
-      if (visibilitySeconds !== undefined) {
-        json += `${sep}"visibilitySeconds":${visibilitySeconds}`;
-      }
-      json += '}';
+      fields.push(`"ack":${acks}`);
     }
     const requestOptions: RequestOptions | undefined =
       waitMs !== undefined && waitMs > 0 && options?.timeoutMs === undefined
         ? { ...options, timeoutMs: waitMs + RECEIVE_TIMEOUT_MARGIN_MS }
         : options;
-    const result = await this.#transport.fastPostJson<unknown>(this.#receivePath, json, false, requestOptions);
+    const result = await this.#transport.fastPostJson<unknown>(this.#receivePath, `{${fields.join(',')}}`, false, requestOptions);
     if (!result.ok) {
       return result;
     }
@@ -290,11 +306,15 @@ export class NativeQueueHandle<T = unknown> {
       return fail(invalid('Expected a JSON object with a "messages" array.', 'parse_error'));
     }
     const raw = data['messages'] as QueueDelivery<T>[];
-    const messages = new Array<QueueMessage<T>>(raw.length);
+    const received = new Array<QueueMessage<T>>(raw.length);
     for (let i = 0; i < raw.length; i++) {
-      messages[i] = new BoundQueueMessage(this, raw[i]!);
+      received[i] = new BoundQueueMessage(this, raw[i]!);
     }
-    return ok(messages);
+    return ok({
+      messages: received,
+      ...(typeof data['acknowledged'] === 'number' ? { acknowledged: data['acknowledged'] } : {}),
+      ...(Array.isArray(data['lost']) ? { lost: data['lost'] as string[] } : {}),
+    });
   }
 
   ack(message: QueueLeaseRef, options?: RequestOptions): Promise<SdkResult<QueueMutation>> {
@@ -317,19 +337,11 @@ export class NativeQueueHandle<T = unknown> {
     if (count === 0 || count > MAX_QUEUE_BATCH) {
       return Promise.resolve(fail(invalid(`A queue ack batch holds 1 to ${MAX_QUEUE_BATCH} messages.`)));
     }
-    let json = '{"messages":[';
-    for (let i = 0; i < count; i++) {
-      const m = messages[i]!;
-      if (m.id === '' || m.lease === '') {
-        return Promise.resolve(fail(invalid('A queue message id and lease are required.')));
-      }
-      if (i > 0) {
-        json += ',';
-      }
-      json += `{"id":${jsonStringLiteral(m.id)},"lease":${jsonStringLiteral(m.lease)}}`;
+    const json = leaseRefsJson(messages);
+    if (json === null) {
+      return Promise.resolve(fail(invalid('A queue message id and lease are required.')));
     }
-    json += ']}';
-    return this.#transport.fastPostJson<QueueAckBatchResponse>(this.#ackBatchPath, json, false, options);
+    return this.#transport.fastPostJson<QueueAckBatchResponse>(this.#ackBatchPath, `{"messages":${json}}`, false, options);
   }
 
   retry(message: QueueLeaseRef, options?: QueueRetryOptions): Promise<SdkResult<QueueMutation>> {
@@ -376,10 +388,7 @@ export class NativeQueueHandle<T = unknown> {
     return this.#transport.json<QueueStats>({
       method: 'PATCH',
       path: this.#path,
-      json: {
-        ...(configuration.maxAttempts === undefined ? {} : { maxAttempts: configuration.maxAttempts }),
-        ...(configuration.visibilitySeconds === undefined ? {} : { visibilitySeconds: configuration.visibilitySeconds }),
-      },
+      json: configuration,
       idempotent: true,
       options,
     });
@@ -425,6 +434,25 @@ export class NativeQueueHandle<T = unknown> {
       path: withSuffix(this.#path, `/messages/${encodeURIComponent(id)}`),
       options,
     });
+  }
+
+  cancel(id: string, options?: RequestOptions): Promise<SdkResult<QueueMutation>> {
+    if (id === '') {
+      return Promise.resolve(fail(invalid('Message id must not be empty.')));
+    }
+    return this.#transport.json<QueueMutation>({
+      method: 'DELETE',
+      path: withSuffix(this.#path, `/messages/${encodeURIComponent(id)}`),
+      options,
+    });
+  }
+
+  pause(options?: RequestOptions): Promise<SdkResult<QueueStats>> {
+    return this.configure({ paused: true }, options);
+  }
+
+  resume(options?: RequestOptions): Promise<SdkResult<QueueStats>> {
+    return this.configure({ paused: false }, options);
   }
 
   replay(request: string | QueueReplayRequest, options?: RequestOptions): Promise<SdkResult<QueueReplayResponse>> {

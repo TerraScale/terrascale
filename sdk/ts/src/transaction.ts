@@ -12,6 +12,7 @@ import type {
 import type { TransactionOperation, TransactionRequest, TransactionResponse } from './types.js';
 import type { NativeQueueHandle } from './queue.js';
 import { toSendPayload } from './queue-payload.js';
+import type { TopicHandle } from './topic.js';
 import type { QueueSendOptions } from './types-queues.js';
 
 export interface TransactionOptions extends RequestOptions {
@@ -134,6 +135,14 @@ export class TransactionBuilder {
       return this.#reject(payload.error);
     }
     return this.#push('enqueue', typeof queue === 'string' ? queue : queue.name, undefined, payload.data);
+  }
+
+  publish<T>(topic: string | TopicHandle<T>, body: T, options?: QueueSendOptions): this {
+    const payload = toSendPayload(body, options);
+    if (!payload.ok) {
+      return this.#reject(payload.error);
+    }
+    return this.#push('publish', typeof topic === 'string' ? topic : topic.name, undefined, payload.data);
   }
 
   ack(queue: string | NativeQueueHandle<unknown>, id: string, lease: string): this {

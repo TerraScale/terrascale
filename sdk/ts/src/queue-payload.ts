@@ -6,7 +6,13 @@ export const MAX_QUEUE_BODY_BYTES = 256 * 1024;
 
 export const MAX_QUEUE_BATCH = 250;
 
-export const MAX_QUEUE_RECEIVE = 100;
+export const MAX_QUEUE_RECEIVE = 250;
+
+export const MAX_TOPIC_BATCH = 100;
+
+export const MAX_QUEUE_PRIORITY = 9;
+
+export const MAX_QUEUE_EXPIRY_MS = 14 * 86_400_000;
 
 export const MAX_QUEUE_WAIT_MS = 30_000;
 
@@ -26,7 +32,7 @@ export function invalid(message: string, code = 'validation_error'): SdkError {
   return createSdkError('invalid', code, message);
 }
 
-export function resourcePath(base: RequestPath, kind: 'queue' | 'channel', name: string): RequestPath {
+export function resourcePath(base: RequestPath, kind: 'queue' | 'channel' | 'topic', name: string): RequestPath {
   if (typeof base !== 'string') {
     return base;
   }
@@ -119,6 +125,22 @@ export function serializeBodyJson(body: unknown): SdkResult<string> {
   return ok(text);
 }
 
+function deliveryError(options: QueueSendOptions): SdkError | null {
+  if (options.onDuplicate !== undefined && options.onDuplicate !== 'ignore' && options.onDuplicate !== 'replace') {
+    return invalid("onDuplicate must be 'ignore' or 'replace'.");
+  }
+  if (options.onDuplicate === 'replace' && options.deduplicationId === undefined) {
+    return invalid("onDuplicate 'replace' needs a deduplicationId.");
+  }
+  if (options.group !== undefined && options.priority !== undefined && options.priority > 0) {
+    return invalid('A message in a group is delivered in order, so it cannot have a priority.');
+  }
+  return (
+    intInRange('priority', options.priority, 0, MAX_QUEUE_PRIORITY) ??
+    intInRange('expiresInMs', options.expiresInMs, 1_000, MAX_QUEUE_EXPIRY_MS)
+  );
+}
+
 export function serializeSendPayload(
   body: unknown,
   options: QueueSendOptions | undefined,
@@ -134,7 +156,11 @@ export function serializeSendPayload(
   const at = options.deliverAt;
   const dedup = options.deduplicationId;
   const group = options.group;
-  if (delayMs === undefined && at === undefined && dedup === undefined && group === undefined) {
+  const { onDuplicate, priority, expiresInMs } = options;
+  if (
+    delayMs === undefined && at === undefined && dedup === undefined && group === undefined &&
+    onDuplicate === undefined && priority === undefined && expiresInMs === undefined
+  ) {
     return ok({ json: `{"body":${bodyJson.data}}`, idempotent: false });
   }
   if (delayMs !== undefined && (!Number.isInteger(delayMs) || delayMs < 0 || delayMs > MAX_QUEUE_DELAY_MS)) {
@@ -157,6 +183,10 @@ export function serializeSendPayload(
   if (group !== undefined && group === '') {
     return fail(invalid('group must not be empty.'));
   }
+  const wrong = deliveryError(options);
+  if (wrong !== null) {
+    return fail(wrong);
+  }
   let json = `{"body":${bodyJson.data}`;
   if (delayMs !== undefined) {
     json += `,"delayMs":${delayMs}`;
@@ -170,7 +200,16 @@ export function serializeSendPayload(
   if (group !== undefined) {
     json += `,"group":${jsonStringLiteral(group)}`;
   }
-  return ok({ json: `${json}}`, idempotent: dedup !== undefined });
+  if (onDuplicate !== undefined) {
+    json += `,"onDuplicate":"${onDuplicate}"`;
+  }
+  if (priority !== undefined) {
+    json += `,"priority":${priority}`;
+  }
+  if (expiresInMs !== undefined) {
+    json += `,"expiresInMs":${expiresInMs}`;
+  }
+  return ok({ json: `${json}}`, idempotent: dedup !== undefined && onDuplicate !== 'replace' });
 }
 
 export function toSendPayload(body: unknown, options: QueueSendOptions | undefined): SdkResult<QueueSendPayload> {
@@ -208,18 +247,29 @@ export function toSendPayload(body: unknown, options: QueueSendOptions | undefin
   if (group !== undefined && group === '') {
     return fail(invalid('group must not be empty.'));
   }
+  const wrong = deliveryError(options);
+  if (wrong !== null) {
+    return fail(wrong);
+  }
   return ok({
     body,
     ...(delayMs === undefined ? {} : { delayMs }),
     ...(deliverAt === undefined ? {} : { deliverAt }),
     ...(dedup === undefined ? {} : { deduplicationId: dedup }),
     ...(group === undefined ? {} : { group }),
+    ...(options.onDuplicate === undefined ? {} : { onDuplicate: options.onDuplicate }),
+    ...(options.priority === undefined ? {} : { priority: options.priority }),
+    ...(options.expiresInMs === undefined ? {} : { expiresInMs: options.expiresInMs }),
   });
 }
 
 export function configurationError(config: QueueConfiguration): SdkError | null {
   return (
     intInRange('maxAttempts', config.maxAttempts, 1, MAX_QUEUE_ATTEMPTS) ??
-    intInRange('visibilitySeconds', config.visibilitySeconds, 1, MAX_VISIBILITY_SECONDS)
+    intInRange('visibilitySeconds', config.visibilitySeconds, 1, MAX_VISIBILITY_SECONDS) ??
+    intInRange('deduplicationSeconds', config.deduplicationSeconds, 1, 604_800) ??
+    intInRange('maxInFlight', config.maxInFlight, 0, 100_000) ??
+    intInRange('rateLimit.messages', config.rateLimit?.messages, 0, 1_000_000) ??
+    intInRange('rateLimit.seconds', config.rateLimit?.seconds, 1, 3_600)
   );
 }

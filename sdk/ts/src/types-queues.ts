@@ -16,6 +16,63 @@ export interface QueueStats {
   readonly visibilitySeconds: number;
   readonly enqueued: number;
   readonly acknowledged: number;
+  readonly paused?: boolean;
+  readonly deduplicationSeconds?: number;
+  readonly contentDeduplication?: boolean;
+  readonly maxInFlight?: number | null;
+  readonly rateLimit?: QueueRateLimit | null;
+  readonly topics?: readonly QueueSubscription[] | null;
+}
+
+export interface QueueRateLimit {
+  readonly messages: number;
+  readonly seconds?: number;
+}
+
+export type TopicFilterValue = string | number | boolean | null;
+
+export interface TopicFilterCondition {
+  readonly eq?: TopicFilterValue;
+  readonly ne?: TopicFilterValue;
+  readonly in?: readonly TopicFilterValue[];
+  readonly nin?: readonly TopicFilterValue[];
+  readonly gt?: string | number;
+  readonly gte?: string | number;
+  readonly lt?: string | number;
+  readonly lte?: string | number;
+  readonly prefix?: string;
+  readonly exists?: boolean;
+}
+
+export type TopicFilter = { readonly [field: string]: TopicFilterValue | TopicFilterCondition | readonly (TopicFilterValue | TopicFilterCondition)[] };
+
+export interface QueueSubscription {
+  readonly topic: string;
+  readonly filter?: TopicFilter | null;
+}
+
+export interface TopicSubscriber {
+  readonly queue: string;
+  readonly filter?: TopicFilter | null;
+}
+
+export interface QueueTopic {
+  readonly topic: string;
+  readonly queues: readonly TopicSubscriber[];
+}
+
+export interface TopicList {
+  readonly topics: readonly QueueTopic[];
+}
+
+export interface TopicDelivery {
+  readonly queue: string;
+  readonly id: string;
+  readonly duplicate: boolean;
+}
+
+export interface TopicPublished {
+  readonly queues: readonly TopicDelivery[];
 }
 
 export interface QueueList {
@@ -26,13 +83,21 @@ export interface QueueList {
 export interface QueueConfiguration {
   readonly maxAttempts?: number;
   readonly visibilitySeconds?: number;
+  readonly paused?: boolean;
+  readonly deduplicationSeconds?: number;
+  readonly contentDeduplication?: boolean;
+  readonly maxInFlight?: number;
+  readonly rateLimit?: QueueRateLimit;
 }
 
 export interface QueueSendOptions {
   readonly delayMs?: number;
   readonly deliverAt?: string | Date;
   readonly deduplicationId?: string;
+  readonly onDuplicate?: 'ignore' | 'replace';
   readonly group?: string;
+  readonly priority?: number;
+  readonly expiresInMs?: number;
 }
 
 export interface QueueBatchMessage<T = unknown> extends QueueSendOptions {
@@ -44,12 +109,16 @@ export interface QueueSendPayload {
   readonly delayMs?: number;
   readonly deliverAt?: string;
   readonly deduplicationId?: string;
+  readonly onDuplicate?: 'ignore' | 'replace';
   readonly group?: string;
+  readonly priority?: number;
+  readonly expiresInMs?: number;
 }
 
 export interface QueueSent {
   readonly id: string;
   readonly duplicate: boolean;
+  readonly replaced?: string;
 }
 
 export interface QueueBatchSent {

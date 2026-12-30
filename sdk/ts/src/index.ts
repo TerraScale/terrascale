@@ -336,6 +336,7 @@ export {
   type NativeQueueOptions,
   type QueueBrowseOptions,
   type QueueDeleteOptions,
+  type QueueExchange,
   type QueueExtendOptions,
   type QueueListOptions,
   type QueueMessage,
@@ -348,6 +349,7 @@ export {
   QUEUE_AUTO_BATCH_MAX_BYTES,
   QUEUE_AUTO_BATCH_MAX_IN_FLIGHT,
 } from './queue-batcher.js';
+export { TopicHandle, type TopicPublishOptions, type TopicSubscribeOptions } from './topic.js';
 export { type QueueConsumeOptions, type QueueConsumeSummary, type QueueDecision, type QueueHandler } from './queue-consume.js';
 export {
   MAX_QUEUE_BATCH,
@@ -420,5 +422,15 @@ export type {
   QueueSendOptions,
   QueueSendPayload,
   QueueSent,
+  QueueRateLimit,
   QueueStats,
+  QueueSubscription,
+  QueueTopic,
+  TopicDelivery,
+  TopicFilter,
+  TopicFilterCondition,
+  TopicFilterValue,
+  TopicList,
+  TopicPublished,
+  TopicSubscriber,
 } from './types-queues.js';

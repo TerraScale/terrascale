@@ -2,7 +2,7 @@ import type { NativeQueueHandle, QueueMessage } from './queue.js';
 import { intInRange, MAX_QUEUE_BATCH, MAX_QUEUE_ERROR_LENGTH, MAX_QUEUE_RECEIVE, MAX_QUEUE_WAIT_MS, MAX_VISIBILITY_SECONDS } from './queue-payload.js';
 import { fail, isRetryable, NON_RETRYABLE_CODES, ok, type SdkError, type SdkResult } from './result.js';
 import { pause } from './retry.js';
-import type { QueueLeaseRef } from './types-queues.js';
+import { AckBatcher, type Counters, type HeldEntry, LeaseTracker } from './queue-consume-parts.js';
 
 export type QueueDecision = 'ack' | 'retry' | { readonly retryDelayMs: number };
 
@@ -30,34 +30,14 @@ export interface QueueConsumeSummary {
   readonly leaseLost: number;
 }
 
-interface Counters {
-  received: number;
-  acknowledged: number;
-  retried: number;
-  failed: number;
-  leaseLost: number;
-}
-
-interface HeldEntry<T> {
-  readonly message: QueueMessage<T>;
-  nextExtendAt: number;
-  extending: boolean;
-  leaseLost: boolean;
-  removed: boolean;
-}
-
 const DEFAULT_WAIT_MS = 20_000;
 const MIN_BACKOFF_MS = 250;
 const MAX_BACKOFF_MS = 30_000;
 const MAX_RETRY_DELAY_MS = 300_000;
-const EXTEND_RETRY_MS = 2_000;
-const MIN_EXTEND_MS = 500;
-const FALLBACK_EXTEND_MS = 5_000;
-const MAX_ACK_IN_FLIGHT = 4;
-const MAX_CONSUME_RECEIVERS = 4;
-const MAX_CONSUME_AHEAD = 500;
+const MAX_CONSUME_RECEIVERS = 12;
+const MAX_CONSUME_AHEAD = 4_000;
+const OLD_SERVER_RECEIVE = 100;
 const CONSUME_AHEAD_TIME_MS = 500;
-const CONSUME_ACK_BATCH = 100;
 
 function nowHighResMs(): number {
   return typeof performance !== 'undefined' && typeof performance.now === 'function' ? performance.now() : Date.now();
@@ -82,17 +62,6 @@ function aborted(signal: AbortSignal | undefined): boolean {
   return signal?.aborted === true;
 }
 
-function nextExtendTime(expiresAt: string, nowMs: number, visibilitySeconds?: number): number {
-  const exp = Date.parse(expiresAt);
-  const capMs = visibilitySeconds === undefined ? Number.POSITIVE_INFINITY : visibilitySeconds * 500;
-  if (!Number.isFinite(exp)) {
-    return nowMs + Math.min(FALLBACK_EXTEND_MS, Math.max(MIN_EXTEND_MS, capMs));
-  }
-  const remaining = exp - nowMs;
-  const half = Math.floor(remaining / 2);
-  return nowMs + Math.max(MIN_EXTEND_MS, Math.min(half, capMs));
-}
-
 function isTransientReceiveError(error: SdkError): boolean {
   if (isRetryable(error)) {
     return true;
@@ -109,218 +78,6 @@ function safeRetryDelayMs(raw: number): number {
 
 function isThenable(value: unknown): value is PromiseLike<QueueDecision | void> {
   return typeof value === 'object' && value !== null && typeof (value as { readonly then?: unknown }).then === 'function';
-}
-
-class LeaseTracker<T> {
-  readonly #queue: NativeQueueHandle<T>;
-  readonly #visibilitySeconds: number | undefined;
-  readonly #onError: ((error: SdkError) => void) | undefined;
-  readonly #entries = new Set<HeldEntry<T>>();
-  #timer: ReturnType<typeof setTimeout> | undefined;
-  #scheduledAt = Number.POSITIVE_INFINITY;
-  #stopped = false;
-
-  constructor(queue: NativeQueueHandle<T>, options: QueueConsumeOptions) {
-    this.#queue = queue;
-    this.#visibilitySeconds = options.visibilitySeconds;
-    this.#onError = options.onError;
-  }
-
-  track(message: QueueMessage<T>): HeldEntry<T> {
-    const entry: HeldEntry<T> = {
-      message,
-      nextExtendAt: nextExtendTime(message.expiresAt, Date.now(), this.#visibilitySeconds),
-      extending: false,
-      leaseLost: false,
-      removed: false,
-    };
-    this.#entries.add(entry);
-    this.#ensureTimer(entry.nextExtendAt);
-    return entry;
-  }
-
-  release(entry: HeldEntry<T>): void {
-    entry.removed = true;
-    this.#entries.delete(entry);
-    if (this.#entries.size === 0 && this.#timer !== undefined) {
-      clearTimeout(this.#timer);
-      this.#timer = undefined;
-      this.#scheduledAt = Number.POSITIVE_INFINITY;
-    }
-  }
-
-  stop(): void {
-    this.#stopped = true;
-    this.#entries.clear();
-    if (this.#timer !== undefined) {
-      clearTimeout(this.#timer);
-      this.#timer = undefined;
-      this.#scheduledAt = Number.POSITIVE_INFINITY;
-    }
-  }
-
-  #ensureTimer(targetAt: number): void {
-    if (this.#stopped || targetAt >= this.#scheduledAt) {
-      return;
-    }
-    if (this.#timer !== undefined) {
-      clearTimeout(this.#timer);
-    }
-    this.#scheduledAt = targetAt;
-    const delay = Math.max(0, targetAt - Date.now());
-    this.#timer = setTimeout(() => {
-      this.#timer = undefined;
-      this.#scheduledAt = Number.POSITIVE_INFINITY;
-      this.#sweep();
-    }, delay);
-  }
-
-  #sweep(): void {
-    if (this.#stopped) {
-      return;
-    }
-    const nowMs = Date.now();
-    let earliest = Number.POSITIVE_INFINITY;
-    for (const entry of this.#entries) {
-      if (entry.removed || entry.leaseLost || entry.extending) {
-        continue;
-      }
-      if (entry.nextExtendAt <= nowMs) {
-        entry.extending = true;
-        const opts = this.#visibilitySeconds === undefined ? undefined : { visibilitySeconds: this.#visibilitySeconds };
-        void this.#queue.extend(entry.message, opts).then(
-          (result) => {
-            entry.extending = false;
-            if (this.#stopped || entry.removed) {
-              return;
-            }
-            if (result.ok) {
-              const after = Date.now();
-              entry.nextExtendAt =
-                result.data.expiresAt != null
-                  ? nextExtendTime(result.data.expiresAt, after, this.#visibilitySeconds)
-                  : after + Math.min(FALLBACK_EXTEND_MS, this.#visibilitySeconds === undefined ? FALLBACK_EXTEND_MS : Math.max(MIN_EXTEND_MS, this.#visibilitySeconds * 500));
-              this.#ensureTimer(entry.nextExtendAt);
-            } else if (result.error.code === 'lease_lost') {
-              entry.leaseLost = true;
-              this.release(entry);
-            } else {
-              this.#onError?.(result.error);
-              entry.nextExtendAt = Date.now() + EXTEND_RETRY_MS;
-              this.#ensureTimer(entry.nextExtendAt);
-            }
-          },
-          () => {
-            entry.extending = false;
-          },
-        );
-      } else if (entry.nextExtendAt < earliest) {
-        earliest = entry.nextExtendAt;
-      }
-    }
-    if (earliest !== Number.POSITIVE_INFINITY) {
-      this.#ensureTimer(earliest);
-    }
-  }
-}
-
-class AckBatcher<T> {
-  readonly #queue: NativeQueueHandle<T>;
-  readonly #maxBatch: number;
-  readonly #counters: Counters;
-  readonly #onError: ((error: SdkError) => void) | undefined;
-  readonly #pending: QueueLeaseRef[] = [];
-  readonly #drainWaiters: (() => void)[] = [];
-  #scheduled = false;
-  #inFlight = 0;
-  #draining = false;
-
-  constructor(queue: NativeQueueHandle<T>, maxBatch: number, counters: Counters, onError: ((error: SdkError) => void) | undefined) {
-    this.#queue = queue;
-    this.#maxBatch = maxBatch;
-    this.#counters = counters;
-    this.#onError = onError;
-  }
-
-  enqueue(ref: QueueLeaseRef): void {
-    this.#pending.push(ref);
-    if (this.#inFlight === 0) {
-      if (!this.#scheduled) {
-        this.#scheduled = true;
-        queueMicrotask(() => {
-          this.#scheduled = false;
-          this.#kick();
-        });
-      }
-      return;
-    }
-    if (this.#inFlight < MAX_ACK_IN_FLIGHT && this.#pending.length >= CONSUME_ACK_BATCH) {
-      this.#kick();
-    }
-  }
-
-  async drain(): Promise<void> {
-    this.#draining = true;
-    this.#kick();
-    if (this.#pending.length === 0 && this.#inFlight === 0) {
-      return;
-    }
-    await new Promise<void>((resolve) => {
-      this.#drainWaiters.push(resolve);
-    });
-  }
-
-  #notifyDrain(): void {
-    if (this.#pending.length > 0 || this.#inFlight > 0) {
-      return;
-    }
-    const waiters = this.#drainWaiters.splice(0, this.#drainWaiters.length);
-    for (let i = 0; i < waiters.length; i++) {
-      waiters[i]!();
-    }
-  }
-
-  #kick(): void {
-    while (this.#pending.length > 0 && this.#inFlight < MAX_ACK_IN_FLIGHT) {
-      if (this.#inFlight > 0 && !this.#draining && this.#pending.length < CONSUME_ACK_BATCH) {
-        break;
-      }
-      const count = Math.min(this.#maxBatch, this.#pending.length);
-      this.#inFlight++;
-      if (count === 1) {
-        const ref = this.#pending.shift()!;
-        void this.#queue.ack(ref).then((result) => {
-          if (result.ok) {
-            this.#counters.acknowledged++;
-          } else if (result.error.code === 'lease_lost') {
-            this.#counters.leaseLost++;
-          } else {
-            this.#onError?.(result.error);
-          }
-        }).finally(() => {
-          this.#inFlight--;
-          this.#kick();
-          this.#notifyDrain();
-        });
-      } else {
-        const batch = this.#pending.splice(0, count);
-        void this.#queue.ackBatch(batch).then((result) => {
-          if (result.ok) {
-            this.#counters.acknowledged += result.data.acknowledged;
-            this.#counters.leaseLost += result.data.lost.length;
-          } else if (result.error.code === 'lease_lost') {
-            this.#counters.leaseLost += batch.length;
-          } else {
-            this.#onError?.(result.error);
-          }
-        }).finally(() => {
-          this.#inFlight--;
-          this.#kick();
-          this.#notifyDrain();
-        });
-      }
-    }
-  }
 }
 
 export async function consumeQueue<T>(
@@ -348,21 +105,22 @@ export async function consumeQueue<T>(
     ? concurrency + (options.prefetch ?? 0)
     : concurrency + Math.min(concurrency, MAX_QUEUE_RECEIVE);
   const ceiling = fixed ? base : Math.max(base, MAX_CONSUME_AHEAD);
-  const batch = MAX_QUEUE_RECEIVE;
+  let batch = MAX_QUEUE_RECEIVE;
+  let settlesWithReceive = true;
   const autoExtend = options.autoExtend !== false;
   const counters: Counters = { received: 0, acknowledged: 0, retried: 0, failed: 0, leaseLost: 0 };
   const tracker = autoExtend ? new LeaseTracker<T>(queue, options) : null;
-  const acker = new AckBatcher<T>(queue, maxAckBatch, counters, options.onError);
+  let recvStopped = false;
+  let receiveInFlightMain = false;
+  const acker = new AckBatcher<T>(queue, maxAckBatch, counters, options.onError, () => settlesWithReceive && !receiveInFlightMain && !recvStopped);
 
   const prefetched: HeldEntry<T>[] = [];
   let head = 0;
   let running = 0;
   let dispatching = false;
   let stopped = false;
-  let recvStopped = false;
   let failure: SdkError | null = null;
   let receiveReserved = 0;
-  let receiveInFlightMain = false;
   let extraInFlight = 0;
   let backlog = false;
   let handlerAvgMs = 0;
@@ -640,7 +398,8 @@ export async function consumeQueue<T>(
       receiveInFlightMain = true;
     }
     receiveReserved += room;
-    return queue.receive({
+    const acks = settlesWithReceive ? acker.take() : [];
+    return queue.ackAndReceive(acks, {
       limit: room,
       waitMs: extra ? 0 : waitMs,
       ...(receiveOptsVis === undefined ? {} : { visibilitySeconds: receiveOptsVis }),
@@ -654,7 +413,11 @@ export async function consumeQueue<T>(
         }
         receiveReserved -= room;
         if (!received.ok) {
-          if (received.error.kind === 'aborted' || aborted(signal)) {
+          acker.restore(acks);
+          if (received.error.code === 'validation_error' && room > OLD_SERVER_RECEIVE && batch > OLD_SERVER_RECEIVE) {
+            batch = OLD_SERVER_RECEIVE;
+            settlesWithReceive = false;
+          } else if (received.error.kind === 'aborted' || aborted(signal)) {
             stopped = true;
           } else if (!isTransientReceiveError(received.error)) {
             failure ??= received.error;
@@ -670,7 +433,14 @@ export async function consumeQueue<T>(
         }
         backoff = MIN_BACKOFF_MS;
         backoffUntil = 0;
-        const messages = received.data;
+        const messages = received.data.messages;
+        if (acks.length > 0 && received.data.acknowledged === undefined) {
+          settlesWithReceive = false;
+          acker.restore(acks);
+        } else if (acks.length > 0) {
+          counters.acknowledged += received.data.acknowledged ?? 0;
+          counters.leaseLost += received.data.lost?.length ?? 0;
+        }
         backlog = messages.length === room;
         if (stopped || aborted(signal)) {
           for (let i = 0; i < messages.length; i++) {
@@ -697,6 +467,7 @@ export async function consumeQueue<T>(
           receiveInFlightMain = false;
         }
         receiveReserved -= room;
+        acker.restore(acks);
         if (!aborted(signal)) {
           options.onError?.(cause as SdkError);
         }

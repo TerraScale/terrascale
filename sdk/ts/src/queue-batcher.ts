@@ -4,7 +4,7 @@ import { MAX_QUEUE_BATCH, utf8Length } from './queue-payload.js';
 import { createSdkError, fail, ok, type SdkError, type SdkResult } from './result.js';
 import type { QueueAckBatchResponse, QueueMutation, QueueSent } from './types-queues.js';
 
-export const QUEUE_AUTO_BATCH_MAX_IN_FLIGHT = 4;
+export const QUEUE_AUTO_BATCH_MAX_IN_FLIGHT = 16;
 export const QUEUE_AUTO_BATCH_MAX_BYTES = 1_900_000;
 const FALLBACK_CONCURRENCY = 8;
 
@@ -519,7 +519,7 @@ class QueuePathBatcher {
             }
             for (let i = 0; i < batch.length; i++) {
               const receipt = receipts[i]!;
-              settleItem(batch[i]!, ok({ id: receipt.id, duplicate: receipt.duplicate }));
+              settleItem(batch[i]!, ok(receipt.replaced === undefined ? { id: receipt.id, duplicate: receipt.duplicate } : { id: receipt.id, duplicate: receipt.duplicate, replaced: receipt.replaced }));
             }
             return;
           }
