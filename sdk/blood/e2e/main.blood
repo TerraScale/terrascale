@@ -270,6 +270,11 @@ fn queues(db: terrascale.Database) needs { terrascale.Api, std.tasks.Tasks, std.
     tx.enqueue("jobs", Job { kind: "tx", n: 99 })?
     let tx_res = tx.commit()?
     check(tx_res.len() == 1, "queue transaction enqueue")?
+    let taken = q.receive(terrascale.QueueReceiveOptions { limit: .Some(1), wait_ms: .Some(500) })?
+    let swap = db.transaction()
+    swap.ack("jobs", taken[0].id, taken[0].lease)?
+    swap.enqueue("jobs", Job { kind: "tx", n: 99 })?
+    check(swap.commit()?.len() == 2, "queue transaction ack")?
     let summary = q.consume(terrascale.ConsumeOptions { concurrency: 2, wait_ms: 500, max_messages: .Some(1), auto_extend: false }, |m: terrascale.QueueDelivery<Job>| -> std.Result<terrascale.QueueDecision, str> {
         if m.body.n == 99 { .Ok(.Ack) } else { .Err("unexpected") }
     })?

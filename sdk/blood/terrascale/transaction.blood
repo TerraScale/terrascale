@@ -92,6 +92,7 @@ fn op_wire_name(op: WriteOp) -> str {
         .Upsert => "Upsert"
         .Delete => "Delete"
         .Enqueue => "Enqueue"
+        .Ack => "Ack"
     }
 }
 
