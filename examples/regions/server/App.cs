@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using System.Text.Json.Serialization;
 using TerraScale.Guest;
 
@@ -34,7 +35,11 @@ public static partial class App
 
     public static int Handle() => AppRuntime.RunHandle(r =>
     {
+        DatabaseMs = 0;
+        var start = Stopwatch.GetTimestamp();
         var response = Routes.Dispatch(r);
+        if (DatabaseMs > 0 && r.Path is "/regions" or "/regions/write" or "/regions/inside")
+            response = response.WithHeader("Server-Timing", FormattableString.Invariant($"db;dur={DatabaseMs:F2}, app;dur={Math.Max(0, Stopwatch.GetElapsedTime(start).TotalMilliseconds - DatabaseMs):F2}")).WithHeader("Timing-Allow-Origin", "*");
         if (r.Path == "/regions/live" && r.Method == "GET" && Now > LastStream + 30)
         {
             LastStream = Now;
@@ -48,9 +53,18 @@ public static partial class App
     public static int Render() => AppRuntime.RunLiveRender(_ =>
         new LiveRenderResponse().Signals(ReadBoard(), BoardJson.Default.Snapshot));
 
+    static double DatabaseMs;
+
+    static T Timed<T>(Func<T> call)
+    {
+        var start = Stopwatch.GetTimestamp();
+        try { return call(); }
+        finally { DatabaseMs += Stopwatch.GetElapsedTime(start).TotalMilliseconds; }
+    }
+
     static Snapshot ReadBoard()
     {
-        var result = Host.Db.Query(Board, new DbQuery().Limit(5));
+        var result = Timed(() => Host.Db.Query(Board, new DbQuery().Limit(5)));
         if (result is HostError error) throw new InvalidOperationException(error.Message);
         var notes = new List<BoardNote>();
         if (result is DocumentPage page)
@@ -78,10 +92,10 @@ public static partial class App
         for (var attempt = 0; attempt < 5; attempt++)
         {
             var tx = new DbTransactionBuilder();
-            var refused = Limit(tx, edit.Visitor, now, 450) ?? Limit(tx, "total" + edit.Token[0] % 32, now, 600);
+            var refused = Limit(tx, now, (edit.Visitor, 450), ("total" + edit.Token[0] % 32, 600));
             if (refused != null) return refused;
             tx.Upsert(Board, "note" + edit.Index, note, BoardJson.Default.BoardNote);
-            switch (Host.Db.Transaction(tx))
+            switch (Timed(() => Host.Db.Transaction(tx)))
             {
                 case TransactionResponse:
                     if (Apps.PurgeCache(["board"], []) is HostError purge) Host.Log.Info(purge.Code);
@@ -98,21 +112,26 @@ public static partial class App
         return AppResponse.Text("Board busy. Try again.", 503);
     }
 
-    static AppResponse? Limit(DbTransactionBuilder tx, string id, long now, int max)
+    static AppResponse? Limit(DbTransactionBuilder tx, long now, params (string Id, int Max)[] limits)
     {
-        var current = Host.Db.Get(Rates, id);
-        if (current is HostError error) return Busy(error);
+        var read = Timed(() => Host.Db.GetMany(Rates, limits.Select(limit => limit.Id).ToArray()));
+        if (read is HostError error) return Busy(error);
         var minute = now / 60;
-        var next = new Rate(minute, 1, now + 900);
-        if (current is Document doc)
-        {
-            var decoded = doc.Decode(ServerJson.Default.Rate);
-            if (decoded is HostError failure) return Busy(failure);
-            if (decoded is Rate rate && rate.Minute == minute) next = next with { Count = rate.Count + 1 };
-            if (next.Count > max) return AppResponse.Text("Write limit reached. Try again next minute.", 429);
-            tx.Update(Rates, id, next, ServerJson.Default.Rate, doc.UpdatedAt);
-        }
-        else tx.Insert(Rates, next, ServerJson.Default.Rate, id);
+        if (read is IReadOnlyList<Document?> current)
+            for (var i = 0; i < limits.Length; i++)
+            {
+                var (id, max) = limits[i];
+                var next = new Rate(minute, 1, now + 900);
+                if (current[i] is Document doc)
+                {
+                    var decoded = doc.Decode(ServerJson.Default.Rate);
+                    if (decoded is HostError failure) return Busy(failure);
+                    if (decoded is Rate rate && rate.Minute == minute) next = next with { Count = rate.Count + 1 };
+                    if (next.Count > max) return AppResponse.Text("Write limit reached. Try again next minute.", 429);
+                    tx.Update(Rates, id, next, ServerJson.Default.Rate, doc.UpdatedAt);
+                }
+                else tx.Insert(Rates, next, ServerJson.Default.Rate, id);
+            }
         return null;
     }
 

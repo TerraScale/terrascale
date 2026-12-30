@@ -1,6 +1,6 @@
 mod model;
 mod refresh;
-use model::{Event, Filters, Month, Sums};
+use model::{Event, Filters, Month, Region, Sums};
 use std::{
     collections::BTreeMap,
     fmt::Write,
@@ -122,15 +122,21 @@ fn render_map(args: Filters, first: bool) -> Result<Response> {
             .filter(filter)
             .limit(100)
             .total(false)
-            .order_by(SortSpec::desc("mag"));
+            .select(Event::MAPPED)
+            .order_by(SortSpec::desc("mag"))
+            .order_by(SortSpec::desc("year"));
         let t = Instant::now();
-        let summaries =
-            terrascale_app::telemetry().span("radar.monthly", || summaries.get_many(&keys))?;
-        let page = terrascale_app::telemetry().span("radar.events", || events.query(&req))?;
+        let (summaries, page) = terrascale_app::telemetry().span("radar.map", || {
+            Ok::<_, terrascale_app::Error>((summaries.get_many(&keys)?, events.query(&req)?))
+        })?;
         database += t.elapsed();
         calls += 2;
         for summary in summaries.iter().flatten() {
             let year = summary.data.year.to_string();
+            for Region(region, n, peak) in &summary.data.regions {
+                add(&mut years, &year, *n, *peak);
+                add(&mut regions, region, *n, *peak);
+            }
             for Month(region, _, n, peak) in &summary.data.bins {
                 add(&mut years, &year, *n, *peak);
                 add(&mut regions, region, *n, *peak);
@@ -178,7 +184,7 @@ fn render_map(args: Filters, first: bool) -> Result<Response> {
         let rad = 3. + (m - 4.5).powi(2) * 0.76;
         let date = d.year * 100 + d.month;
         let place = escape_html(&d.place);
-        let _=write!(points,"<g data-date='{date}' transform='translate({x:.1} {y:.1})' class='m{}'><title>M{m} · {place} · {}/{}</title><circle r='{rad:.1}'/><circle r='2.5'/></g>",m as u8,d.month,d.year);
+        let _=write!(points,"<g data-date='{date}' data-time='{3}' role='button' tabindex='-1' transform='translate({x:.1} {y:.1})' class='m{}'><title>M{m} · {place} · {}/{}</title><circle r='{rad:.1}'/><circle r='2.5'/></g>",m as u8,d.month,d.year,d.time);
     }
     let caption = if total == 0 {
         "Try a wider range".into()
@@ -207,17 +213,17 @@ fn render_map(args: Filters, first: bool) -> Result<Response> {
     } else {
         "Place matches"
     };
-    let body=format!("<section id='result'><article><div class='readout'><div><h2>{} earthquakes</h2><p>{caption}</p></div>{play}</div><svg viewBox='0 0 1080 540' aria-label='Epicentres sized by magnitude'><defs><mask id='coast'><image href='/radar/land.svg' width='1080' height='540'/></mask></defs><rect width='1080' height='540' mask='url(#coast)' fill='#254254'/><path d='M0 270H1080M540 0V540' stroke='#7094a3' stroke-opacity='.5' stroke-dasharray='5 6'/>{points}</svg>{peak}</article><aside>{}{}</aside>",number_text(total),table("Year",years),table("Region",regions));
+    let body=format!("<section id='result' data-total='{total}'><article><div class='readout'><div><h2>{} earthquakes</h2><p>{caption}</p></div>{play}</div><svg viewBox='0 0 1080 540' aria-label='Epicentres sized by magnitude'><defs><mask id='coast'><image href='/radar/land.svg' width='1080' height='540'/></mask></defs><rect width='1080' height='540' mask='url(#coast)' fill='#20354a'/><path d='M0 270H1080M540 0V540' stroke='#7094a3' stroke-opacity='.5' stroke-dasharray='5 6'/>{points}</svg>{peak}</article><aside>{}{}</aside>",number_text(total),table("Year",years),table("Region",regions));
     let ms = database.as_secs_f64() * 1000.;
     let wasm = start.elapsed().as_secs_f64() * 1000. - ms;
     let times = if first {
         String::new()
     } else {
         let suffix = if calls == 1 { "" } else { "s" };
-        format!("<span>{calls} database call{suffix}</span><span>{} ms in database calls</span><span>{} ms in Wasm</span>",duration(ms),duration(wasm))
+        format!("<span data-calls='{calls} database call{suffix}' data-db='{} ms' data-app='{} ms'></span>",duration(ms),duration(wasm))
     };
     let result = format!(
-        "{body}<footer><strong>{mode}</strong>{times}<span id='network'></span></footer></section>"
+        "{body}<div id='network' hidden data-mode='{mode}'>{times}</div></section>"
     );
     if first {
         Ok(Response::html(

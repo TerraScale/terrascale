@@ -6,7 +6,7 @@ import ts "github.com/TerraScale/terrascale/sdk/guest-go"
 func compact() int32 { return ts.HandleCron(cleanup) }
 
 func compactStrokes(*ts.CronEvent) error {
-	cutoff := key(now() - 86400000)
+	cutoff := key(now() - lifetime)
 	doc, err := snapshots.Query().First()
 	if err != nil {
 		return err
@@ -15,8 +15,10 @@ func compactStrokes(*ts.CronEvent) error {
 	if doc != nil {
 		board = doc.Data
 	}
-	for batch := 0; batch < 8; batch++ {
-		page, err := strokes.Query().Where(ts.Lt("K", cutoff)).Limit(90).Run()
+	for batch := 0; batch < 24; batch++ {
+		page, err := readPage(func(limit int) (*ts.Page[Stroke], error) {
+			return strokes.Query().Where(ts.Lt("K", cutoff)).Limit(limit).Run()
+		})
 		if err != nil || len(page.Items) == 0 {
 			return err
 		}

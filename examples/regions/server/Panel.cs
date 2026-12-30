@@ -86,7 +86,7 @@ public static partial class App
     {
         if (!Token(visitor)) return AppResponse.BadRequest("Open the inspector first.");
         var tx = new DbTransactionBuilder();
-        var denied = Limit(tx, "lab" + visitor, Now, 20) ?? Limit(tx, "labtotal", Now, 240);
+        var denied = Limit(tx, Now, ("lab" + visitor, 20), ("labtotal", 240));
         if (denied != null) return denied;
         return Host.Db.Transaction(tx) switch
         {
@@ -105,7 +105,7 @@ public static partial class App
         }
         var results = new Dictionary<int, string>();
         string? link = null;
-        if (Host.Db.GetMany(Activity, Enumerable.Range(0, Rows.Length).Select(i => "row" + i).ToArray()) is IReadOnlyList<Document?> records)
+        if (Timed(() => Host.Db.GetMany(Activity, Enumerable.Range(0, Rows.Length).Select(i => "row" + i).ToArray())) is IReadOnlyList<Document?> records)
             foreach (var doc in records)
                 if (doc != null && doc.Decode(Types.Observation) is Observation entry && entry.Expires > Now &&
                     int.TryParse(doc.Id.AsSpan(3), out var i))
@@ -142,32 +142,32 @@ public static partial class App
             html.Append("<div><dt>").Append(Rows[i].Name).Append("</dt><dd>").Append(Rows[i].Purpose)
                 .Append("</dd><dd>").Append(Escape(results.GetValueOrDefault(i, "No recent activity"))).Append("</dd></div>");
         }
-        html.Append("</dl></main></body></html>");
+        html.Append("</dl></main>").Append(Pages.Foot).Append("</body></html>");
         return AppResponse.Html(html.ToString()).WithHeader("Cache-Control", "private, no-store")
             .WithCookie(new ResponseCookie("board_visit",visitor,"/regions",MaxAge:900,HttpOnly:true,SameSite:"Lax"));
     }
 
     static string Inspector = "";
     static readonly string Template = """
-    <!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-    <link rel="icon" href="data:,"><title>Under the hood · Regions</title><link rel="stylesheet" href="/atlas/style.css"></head>
-    <body><nav><a href="/">TerraScale</a> / <a href="/regions">Regions</a></nav>
-    <main class="inside"><h1>Under the hood</h1>
+    <!doctype html><html lang="en" data-ts-saved><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+    <script defer src="/_ts/u.js"></script><link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='-53 0 942 942' fill='%232158e8'%3E%3Cpolygon points='150.86 316.94 428.51 161.09 289.69 78.58 428.51 0 834.51 238.36 702.23 316.94 562.1 242.29 291 402.07 150.86 316.94'/%3E%3Cpolygon points='702.1 315.34 693.18 633.62 835.29 556.9 834.12 716.37 418.32 942.25 418.85 788.39 554.89 706.51 557.08 391.84 702.1 315.34'/%3E%3Cpolygon points='418.18 789.47 150.15 631.1 150.54 792.59 .95 713.74 0 242.96 151.69 316.19 151.31 474.77 419.36 625.51 418.18 789.47'/%3E%3C/svg%3E"><title>Regions · TerraScale demo</title><link rel="stylesheet" href="/atlas/style.css"></head>
+    BAR
+    <main class="inside"><a class="back" href="/regions">Back to the board</a><h1>Under the hood</h1>
     <p>Archive the current layout, then approve its export or send it back for review.</p>
     <form method="post" action="/regions/inside">
-    <label>Find notes <input name="term" value="board" maxlength="60"></label>
-    <button name="action" value="archive">Archive and search</button>
+    <label>Find notes<input name="term" value="board" maxlength="60"></label>
+    <div class="actions"><button name="action" value="archive">Archive and search</button>
     <button name="action" value="later">Review later</button>
     <button name="action" value="reject">Reject export</button>
     <button name="action" value="export">Approve export</button>
     <button name="action" value="cancel">Cancel scheduled export</button>
     <button name="action" value="stamp">Stamp Wall</button>
     <button name="action" value="error">Break a preview</button>
-    <button name="action" value="directory">Check regions</button>
+    <button name="action" value="directory">Check regions</button></div>
     </form>
     <div class="links"><a href="/regions/inside">Refresh results</a><a href="/regions/summary">Board JSON</a>
     <a href="/regions/feed">Get a colour from Wikimedia</a></div>
-    """;
+    """.Replace("BAR", Pages.InsideBar);
 
     static AppResponse Action(AppRequest r)
     {
