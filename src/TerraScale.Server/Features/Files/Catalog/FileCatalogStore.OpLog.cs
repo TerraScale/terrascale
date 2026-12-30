@@ -80,6 +80,25 @@ public sealed partial class FileCatalogStore
             cancellationToken);
     }
 
+    public ValueTask<CatalogOpLogAuthorsOutcome> ReadOpLogAuthorsAsync(long afterSeq, CancellationToken cancellationToken) =>
+        _db.ReadAsync<CatalogOpLogAuthorsOutcome>(
+            async (conn, ct) =>
+            {
+                await using var cmd = conn.CreateCommand();
+                cmd.CommandText = "SELECT origin_node, MAX(seq) FROM file_oplog WHERE seq > @afterSeq GROUP BY origin_node;";
+                cmd.Parameters.AddWithValue("@afterSeq", afterSeq);
+                await using var reader = await cmd.ExecuteReaderAsync(ct);
+                var authors = new List<FileOpLogAuthor>();
+                while (await reader.ReadAsync(ct))
+                {
+                    authors.Add(new FileOpLogAuthor(reader.GetString(0), reader.GetInt64(1)));
+                }
+
+                return authors;
+            },
+            error => new FileCatalogStorageError($"Failed to read the authors of the file op log: {error}"),
+            cancellationToken);
+
     public ValueTask<CatalogRemoteApplyOutcome> ApplyRemoteOpsAsync(
         IReadOnlyList<FileOpLogRecord> ops,
         FilePeerCursorAdvance? advance,

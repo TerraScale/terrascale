@@ -73,11 +73,11 @@ async function runBusyServers(root: string, nodes: ClusterNode[], links: SlowLin
   const link = await slowLink(port(5));
   links.push(link);
   const dead = (await reservePorts(1)).ports[0] ?? 0;
-  const peersOf = (reader: number, reachesFirst: boolean): string => {
+  const peersOf = (reader: number, unreachable: readonly number[] = []): string => {
     const file = path.join(root, `peers-${reader}.json`);
     const peers = names.map((nodeId, i) => ({
       nodeId, region: "gru", host: "127.0.0.1",
-      internalHttpPort: reader === 0 && i === 2 ? link.port : reader === 2 && i === 0 && !reachesFirst ? dead : port(i * 2 + 1),
+      internalHttpPort: unreachable.includes(i) ? dead : reader === 0 && i === 2 ? link.port : port(i * 2 + 1),
     }));
     fs.writeFileSync(`${file}.new`, JSON.stringify(peers));
     fs.renameSync(`${file}.new`, file);
@@ -99,7 +99,7 @@ async function runBusyServers(root: string, nodes: ClusterNode[], links: SlowLin
     fs.mkdirSync(dataDir, { recursive: true });
     nodes.push(new ClusterNode(resolveServerBinary(), resolveDotnetRoot(), {
       name, region: "gru", port: port(i * 2), internalPort: port(i * 2 + 1), dataDir,
-      env: { ...shared, TS_PEERS_FILE: peersOf(i, true), TS_INTERNAL_PORT: String(port(i * 2 + 1)) },
+      env: { ...shared, TS_PEERS_FILE: peersOf(i), TS_INTERNAL_PORT: String(port(i * 2 + 1)) },
     }));
   });
   const node = (index: number): ClusterNode => {
@@ -133,7 +133,7 @@ async function runBusyServers(root: string, nodes: ClusterNode[], links: SlowLin
   });
 
   await step("a server that answers slowly does not keep the changes of the other servers waiting", async () => {
-    peersOf(2, false);
+    peersOf(2, [0]);
     await delay(6_000);
     link.slow = true;
     expectStatus(await at(2).post(`${project}/databases/main/collections/notes/documents`, { id: "slow", n: 1 }, { token }), 201, "a write that only gru-3 has");
@@ -147,7 +147,7 @@ async function runBusyServers(root: string, nodes: ClusterNode[], links: SlowLin
     ok(Math.max(...waits) < heldBackMs / 2, `files of gru-2 came to gru-1 after ${waits.map((ms) => Math.round(ms)).join(", ")} ms while gru-3 held its answers back for ${heldBackMs} ms`);
     await eventually("the write of the slow server", 60_000, async () => (await at(0).get(`${project}/databases/main/collections/notes/documents/slow`, { token })).status === 200);
     link.slow = false;
-    peersOf(2, true);
+    peersOf(2);
     equal((await at(1).get(`${project}/databases/main/collections/notes/documents/slow`, { token })).status, 200, "the write on gru-2");
   });
 
@@ -178,5 +178,59 @@ async function runBusyServers(root: string, nodes: ClusterNode[], links: SlowLin
       const [key = ""] = stored;
       equal((await at(1).get(`${project}/buckets/files/objects/${key}`, { token })).text, key, "a file on gru-2 after its next start");
     }
+  });
+
+  const agent = { "x-terrascale-peer-secret": peerSecret, "x-terrascale-peer-node": "gru-3" };
+  const leaving = new HttpClient(node(2).internalUrl ?? "");
+  const retire = async (): Promise<void> => expectStatus(await leaving.post("/internal/replication/retire", {}, { headers: agent }), 200, "retire gru-3");
+  const handedOver = async (): Promise<boolean> => expectJson(await leaving.get("/internal/replication/handoff", { headers: agent }), 200, "handover")["complete"] === true;
+
+  await step("a retirement ends while the other servers are written to all the time, and everything that the retiring server had is on another one", async () => {
+    const kept: string[] = [];
+    for (let i = 0; i < 20; i++) {
+      expectStatus(await at(2).post(`${project}/databases/main/collections/notes/documents`, { id: `last-${i}`, n: i }, { token }), 201, "a last write on gru-3");
+      kept.push(`last-${i}`);
+    }
+    expectStatus(await at(2).send("PUT", `${project}/buckets/files/objects/last.txt`, { token, body: "stored on gru-3" }), 200, "a last upload on gru-3");
+    let writing = true;
+    let written = 0;
+    const writers = [0, 1].flatMap((index) => [
+      async () => {
+        while (writing) {
+          expectStatus(await at(index).post(`${project}/databases/main/collections/notes/documents`, { id: `other-${index}-${written}`, n: written++ }, { token }), 201, "write");
+          await delay(20);
+        }
+      },
+      async () => {
+        while (writing) {
+          expectStatus(await at(index).send("PUT", `${project}/buckets/files/objects/other-${index}-${written++}.txt`, { token, body: "x" }), 200, "upload");
+          await delay(100);
+        }
+      },
+    ]).map((write) => write());
+    try {
+      await delay(1_000);
+      await retire();
+      await eventually("the end of the retirement under writes", 40_000, handedOver);
+      for (const id of kept) expectStatus(await at(0).get(`${project}/databases/main/collections/notes/documents/${id}`, { token }), 200, `${id} on gru-1`);
+      ok(holdsFile(0, "last.txt") || holdsFile(1, "last.txt"), "the last upload is on another server");
+    } finally {
+      writing = false;
+      await Promise.all(writers);
+    }
+    ok(written > 50, `${written} writes meanwhile`);
+  });
+
+  await step("a retirement waits for a change that came later from a server that is gone since then", async () => {
+    peersOf(0, [1]);
+    peersOf(1, [0]);
+    await delay(7_000);
+    link.slow = true;
+    expectStatus(await at(1).post(`${project}/databases/main/collections/notes/documents`, { id: "orphan", n: 1 }, { token }), 201, "a write on gru-2");
+    await eventually("the write on gru-3", 20_000, async () => (await at(2).get(`${project}/databases/main/collections/notes/documents/orphan`, { token })).status === 200);
+    await node(1).kill();
+    await delay(6_000);
+    await eventually("the end of the retirement", 90_000, handedOver);
+    expectStatus(await at(0).get(`${project}/databases/main/collections/notes/documents/orphan`, { token }), 200, "the change of the server that is gone is on gru-1");
   });
 }

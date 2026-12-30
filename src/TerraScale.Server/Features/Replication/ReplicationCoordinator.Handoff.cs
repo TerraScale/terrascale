@@ -12,6 +12,8 @@ public sealed partial class ReplicationCoordinator
 
     public static readonly TimeSpan HandoffAckFreshness = TimeSpan.FromMinutes(10);
 
+    private static readonly TimeSpan StayingSilence = TimeSpan.FromSeconds(5);
+
     private const int HandoffConfirmationsPerRound = 64;
 
     private static readonly TimeSpan HandoffNudgeSpacing = TimeSpan.FromSeconds(5);
@@ -21,6 +23,7 @@ public sealed partial class ReplicationCoordinator
     private readonly ConcurrentDictionary<string, FilePullAck> _filePullAcks = new(StringComparer.Ordinal);
     private readonly ConcurrentDictionary<string, byte> _retiringPeers = new(StringComparer.Ordinal);
     private readonly ConcurrentDictionary<string, byte> _pendingForgottenPeers = new(StringComparer.Ordinal);
+    private readonly ConcurrentDictionary<string, long> _heldWhenSealed = new(StringComparer.Ordinal);
     private int _unacknowledgedDatabases;
 
     private readonly record struct FilePullAck(long Seq, DateTimeOffset At);
@@ -54,6 +57,7 @@ public sealed partial class ReplicationCoordinator
         {
             _handoffCopies.Clear();
             _handoffNudgedAt.Clear();
+            _heldWhenSealed.Clear();
             Volatile.Write(ref _unacknowledgedDatabases, 0);
             NoteActivity();
         }
@@ -423,7 +427,7 @@ public sealed partial class ReplicationCoordinator
         for (var i = 0; i < views.Count; i++)
         {
             var view = views[i];
-            if (view.Stale || view.ReportedAt <= sealedAt || view.RestoreEpoch != local.RestoreEpoch || !Lists(eligible, view.PeerNode))
+            if (view.Stale || view.ReportedAt <= sealedAt || view.RestoreEpoch != local.RestoreEpoch || !Lists(eligible, view.PeerNode) || !IsStaying(view.PeerNode))
             {
                 continue;
             }
@@ -452,20 +456,68 @@ public sealed partial class ReplicationCoordinator
         var bestSeq = 0L;
         for (var i = 0; i < peers.Count; i++)
         {
-            if (_filePullAcks.TryGetValue(peers[i].Node, out var ack) && ack.At > sealedAt && (bestPeer is null || ack.Seq > bestSeq))
+            if (_filePullAcks.TryGetValue(peers[i].Node, out var ack) && IsStaying(peers[i].Node) && ack.At > sealedAt && (bestPeer is null || ack.Seq > bestSeq))
             {
                 bestPeer = peers[i].Node;
                 bestSeq = ack.Seq;
             }
         }
 
+        var target = headSeq > 0 ? await FilesTargetAsync(headSeq, cancellationToken) : headSeq;
         var row = new ChangeIndexRow(FileCatalogStore.BookmarkDatabaseKey, 0, Math.Max(headSeq, 0), 0, 0, Cold: false);
-        var acknowledged = headSeq == 0 || (headSeq > 0 && bestPeer is not null && bestSeq >= headSeq);
+        var acknowledged = headSeq == 0 || (headSeq > 0 && bestPeer is not null && bestSeq >= target);
         return new HandoffVerdict(new HandoffSubject(row, headSeq >= 0), peers, bestPeer, bestSeq, acknowledged);
     }
 
-    private static long HandoffTarget(ChangeIndexRow local, string peerNode) =>
-        local.LastSeq <= 0 ? 0 : local.ForeignHighWater(peerNode) ?? local.LastSeq;
+    private async ValueTask<long> FilesTargetAsync(long headSeq, CancellationToken cancellationToken)
+    {
+        var held = HeldWhenSealed(FileCatalogStore.BookmarkDatabaseKey, headSeq);
+        if (headSeq <= held)
+        {
+            return headSeq;
+        }
+
+        var read = await _blobSync.FileCatalog.ReadOpLogAuthorsAsync(held, cancellationToken);
+        return read switch
+        {
+            IReadOnlyList<FileOpLogAuthor> authors => authors.Where(author => !IsStaying(author.Node)).Select(static author => author.LastSeq).Append(held).Max(),
+            FileCatalogStorageError => headSeq,
+        };
+    }
+
+    private long HandoffTarget(ChangeIndexRow local, string peerNode)
+    {
+        if (local.LastSeq <= 0)
+        {
+            return 0;
+        }
+
+        if (local.Origins is not { } origins || local.ForeignHighWater(peerNode) is null)
+        {
+            return local.LastSeq;
+        }
+
+        var held = HeldWhenSealed(local.DatabaseKey, local.LastSeq);
+        var target = 0L;
+        foreach (var (author, seq) in origins)
+        {
+            if (!string.Equals(author, peerNode, StringComparison.Ordinal))
+            {
+                target = Math.Max(target, IsStaying(author) ? Math.Min(seq, held) : seq);
+            }
+        }
+
+        return target;
+    }
+
+    private long HeldWhenSealed(string databaseKey, long lastSeq) =>
+        Retirement.Sealed ? _heldWhenSealed.GetOrAdd(databaseKey, lastSeq) : lastSeq;
+
+    private bool IsStaying(string node) =>
+        !string.Equals(node, _config.NodeId, StringComparison.Ordinal)
+        && !_retiringPeers.ContainsKey(node)
+        && _discovery.Find(node) is not null
+        && _discovery.HasAnsweredWithin(node, StayingSilence);
 
     private static bool Lists(IReadOnlyList<PeerDescriptor> peers, string node)
     {

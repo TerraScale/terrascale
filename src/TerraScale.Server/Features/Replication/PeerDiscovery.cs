@@ -91,6 +91,16 @@ public sealed partial class PeerDiscovery : IDisposable
         }
     }
 
+    public bool HasAnsweredWithin(string node, TimeSpan limit)
+    {
+        lock (_gate)
+        {
+            return _health.TryGetValue(node, out var health)
+                && health is { Reachable: true, LastSuccessStamp: not long.MinValue }
+                && _timeProvider.GetElapsedTime(health.LastSuccessStamp) <= limit;
+        }
+    }
+
     public bool IsSilentFor(string node, TimeSpan limit)
     {
         lock (_gate)

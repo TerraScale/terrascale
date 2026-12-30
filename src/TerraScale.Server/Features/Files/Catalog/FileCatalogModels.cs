@@ -271,6 +271,12 @@ public readonly union BaseFormatAdoptOutcome(
     BaseFormatAbsent,
     FileCatalogStorageError);
 
+public readonly record struct FileOpLogAuthor(string Node, long LastSeq);
+
+public readonly union CatalogOpLogAuthorsOutcome(
+    IReadOnlyList<FileOpLogAuthor>,
+    FileCatalogStorageError);
+
 public readonly union CatalogOpLogPageOutcome(
     FileOpLogPage,
     FileCatalogStorageError);
