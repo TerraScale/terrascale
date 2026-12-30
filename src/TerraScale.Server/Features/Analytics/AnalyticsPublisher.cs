@@ -19,11 +19,14 @@ public sealed partial class AnalyticsPublisher(
 
     private static readonly TimeSpan PausedReminder = TimeSpan.FromMinutes(10);
 
+    private static readonly TimeSpan PausedWarnAfter = TimeSpan.FromMinutes(5);
+
     private readonly Dictionary<string, bool> _answeredCurrent = new(StringComparer.Ordinal);
     private readonly Dictionary<string, Since> _unreachableSince = new(StringComparer.Ordinal);
 
     private bool _seeded;
     private bool _collections;
+    private bool _pauseWarningLogged;
     private Since? _pausedSince;
     private Since? _warnedAt;
     private string? _pausedFor;
@@ -161,16 +164,31 @@ public sealed partial class AnalyticsPublisher(
             _pausedSince = null;
             _warnedAt = null;
             _pausedFor = null;
+            _pauseWarningLogged = false;
             return true;
         }
 
         var names = string.Join(", ", blocking.Select(static block => block.Node));
         _pausedSince ??= now;
-        if (!string.Equals(names, _pausedFor, StringComparison.Ordinal) || _warnedAt is not { } warned || Elapsed(warned) >= PausedReminder)
+        var pausedFor = Elapsed(_pausedSince.Value);
+        var changed = !string.Equals(names, _pausedFor, StringComparison.Ordinal) || _warnedAt is null;
+        var escalated = !_pauseWarningLogged && pausedFor >= PausedWarnAfter;
+        var reminder = _pauseWarningLogged && _warnedAt is { } warned && Elapsed(warned) >= PausedReminder;
+        if (changed || escalated || reminder)
         {
             var minutes = Minutes(_pausedSince.Value);
             var reasons = string.Join("; ", blocking.Select(static block => $"{block.Node}: {block.Reason}"));
-            LogPaused(logger, minutes, reasons);
+            if (pausedFor >= PausedWarnAfter)
+            {
+                LogPausedWarning(logger, minutes, reasons);
+                _pauseWarningLogged = true;
+            }
+            else
+            {
+                LogPausedInfo(logger, minutes, reasons);
+                _pauseWarningLogged = false;
+            }
+
             _pausedFor = names;
             _warnedAt = now;
         }
@@ -327,8 +345,11 @@ public sealed partial class AnalyticsPublisher(
     [LoggerMessage(EventId = 7641, Level = LogLevel.Information, Message = "Analytics rollup publication skipped {Count} hours of deleted projects")]
     private static partial void LogProjectsGone(ILogger logger, int count);
 
-    [LoggerMessage(EventId = 7642, Level = LogLevel.Warning, Message = "Analytics rollup publication is paused for {Minutes} min; waiting for: {Peers}")]
-    private static partial void LogPaused(ILogger logger, long minutes, string peers);
+    [LoggerMessage(EventId = 7642, Level = LogLevel.Information, Message = "Analytics rollup publication is paused for {Minutes} min; waiting for: {Peers}")]
+    private static partial void LogPausedInfo(ILogger logger, long minutes, string peers);
+
+    [LoggerMessage(EventId = 7649, Level = LogLevel.Warning, Message = "Analytics rollup publication has been paused for {Minutes} min; waiting for: {Peers}")]
+    private static partial void LogPausedWarning(ILogger logger, long minutes, string peers);
 
     [LoggerMessage(EventId = 7643, Level = LogLevel.Information, Message = "Analytics rollup publication resumed after {Minutes} min")]
     private static partial void LogResumed(ILogger logger, long minutes);

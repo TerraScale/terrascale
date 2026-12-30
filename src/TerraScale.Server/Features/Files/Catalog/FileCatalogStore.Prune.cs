@@ -201,7 +201,7 @@ public sealed partial class FileCatalogStore
             }
         }
 
-        var reported = await ReportOpLogHoldAsync(olderFormatPeer, bounds.Holder, now, cancellationToken);
+        var reported = await ReportOpLogHoldAsync(olderFormatPeer, configuredPeers, bounds.Holder, now, cancellationToken);
         if (reported is FileCatalogStorageError holdFailure)
         {
             return holdFailure;
@@ -209,7 +209,7 @@ public sealed partial class FileCatalogStore
 
         var retentionHlc = Math.Max(0L, (now - TombstoneRetention).ToUnixTimeMilliseconds()) << HlcLogicalBits;
         var stable = StableHlc(configuredPeers, bounds.CaughtUp, now);
-        ReportHorizonHolder(configuredPeers, bounds.CaughtUp, stable, now);
+        ReportHorizonHolder(configuredPeers, bounds.CaughtUp, stable, retentionHlc, now);
         var candidate = Math.Min(retentionHlc, stable.Hlc);
         if (await RaiseTombstoneHorizonAsync(candidate, liveSinceMs, cancellationToken) is FileCatalogStorageError horizonFailure)
         {
@@ -267,10 +267,16 @@ public sealed partial class FileCatalogStore
         IReadOnlyList<string>? configuredPeers,
         Dictionary<string, (long Hlc, long UpdatedAtMs)> cursors,
         (long Hlc, string? Holder) stable,
+        long retentionHlc,
         DateTimeOffset now)
     {
         var nowMs = now.ToUnixTimeMilliseconds();
         if (nowMs - _lastHorizonHoldLogMs < (long)HorizonHoldLogInterval.TotalMilliseconds)
+        {
+            return;
+        }
+
+        if (stable.Hlc >= retentionHlc)
         {
             return;
         }
@@ -313,11 +319,7 @@ public sealed partial class FileCatalogStore
             _holds.RemoveAll(hold => string.Equals(hold.PeerNode, peerNode, StringComparison.Ordinal));
         }
 
-        lock (_peerFormatGate)
-        {
-            _newFormatPeers.Remove(peerNode);
-        }
-
+        ForgetPeerFormat(peerNode);
         ForgetSnapshotBuckets(peerNode);
     }
 

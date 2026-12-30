@@ -1,3 +1,4 @@
+using Microsoft.AspNetCore.DataProtection;
 using TerraScale.Server.Features.Consistency;
 using TerraScale.Server.Features.UserPools;
 using NATS.Client.Core;
@@ -115,6 +116,8 @@ builder.Services
     .AddTerraScaleServerDashboard(config, security)
     .AddTerraScaleFunctions(FunctionsSettings.FromEnvironment(config.DataDirectory, [config.Port, config.InternalPort ?? 0], [config.UnixSocket, config.UnixH2Socket], config.IsProduction))
     .AddTerraScaleFunctionsApi(config);
+
+builder.Services.AddDataProtection().UseEphemeralDataProtectionProvider();
 
 var app = builder.Build();
 

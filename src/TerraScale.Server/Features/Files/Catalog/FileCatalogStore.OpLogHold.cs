@@ -48,14 +48,16 @@ public sealed partial class FileCatalogStore
             cancellationToken);
 
     private ValueTask<CatalogUnitOutcome> ReportOpLogHoldAsync(
-        string? olderFormatPeer,
+        string? blockingFormatPeer,
+        IReadOnlyList<string>? configuredPeers,
         OpLogAckHolder? ackHolder,
         DateTimeOffset now,
         CancellationToken cancellationToken)
     {
-        var (peer, reason, afterSeq) = (olderFormatPeer, ackHolder) switch
+        var formatHold = blockingFormatPeer is null ? null : FormatHoldPeer(configuredPeers, now);
+        var (peer, reason, afterSeq) = (formatHold, blockingFormatPeer is null ? ackHolder : null) switch
         {
-            ({ } older, _) => (older, "the peer has not served the current file-catalog format", 0L),
+            ({ } older, _) => (older.Peer, older.Reason, 0L),
             (null, { } holder) => (holder.PeerNode, "the peer has not acknowledged them", holder.AckedSeq),
             (null, null) => (string.Empty, string.Empty, long.MaxValue),
         };
