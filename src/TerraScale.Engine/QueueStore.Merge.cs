@@ -26,9 +26,23 @@ internal readonly partial struct QueueStore
             PRIMARY KEY(queue, id)
         ) WITHOUT ROWID;
         CREATE INDEX IF NOT EXISTS _ts_job_tombstones_ts ON _ts_job_tombstones(ts);
+        CREATE TABLE IF NOT EXISTS _ts_queue_copied (
+            queue TEXT NOT NULL,
+            origin TEXT NOT NULL,
+            version INTEGER NOT NULL,
+            hlc INTEGER NOT NULL,
+            PRIMARY KEY(queue, origin)
+        ) WITHOUT ROWID;
         """;
 
     private const string CheckOriginTableSql = "SELECT 1 FROM sqlite_schema WHERE name='_ts_queue_origins' AND type='table'";
+    private const string CheckCopiedTableSql = "SELECT 1 FROM sqlite_schema WHERE name='_ts_queue_copied' AND type='table'";
+    private const string IsCopiedSql = "SELECT 1 FROM _ts_queue_copied WHERE queue=?1 AND origin=?2 AND version>=?3 AND hlc>=?4";
+    private const string IsTidiedSql = $"""
+        SELECT 1 WHERE EXISTS (SELECT 1 FROM _ts_superseded_bookmarks WHERE origin_node=?1 AND hlc=?2)
+            OR (?2 < COALESCE((SELECT CAST(value AS INTEGER) FROM _ts_meta WHERE key='{DocumentEngine.BookmarksPrunedBelowMetaKey}'),0)
+                AND EXISTS (SELECT 1 FROM _ts_origin_watermarks WHERE origin_node=?1 AND max_hlc>?2))
+        """;
     private const string LoadOriginSql = "SELECT origin,last_hlc,config_hlc,config_origin,delete_hlc,delete_origin,forked FROM _ts_queue_origins WHERE name=?1";
     private const string UpsertOriginSql = "INSERT OR REPLACE INTO _ts_queue_origins(name,origin,last_hlc,config_hlc,config_origin,delete_hlc,delete_origin,forked) VALUES(?1,?2,?3,?4,?5,?6,?7,?8)";
     private const string HasTombstoneSql = "SELECT 1 FROM _ts_job_tombstones WHERE queue=?1 AND id=?2";
@@ -79,7 +93,34 @@ internal readonly partial struct QueueStore
         return LoadOriginStateCore(queueUtf8);
     }
 
-    private void EnsureMergeSchema()
+    internal bool WasApplied(string name, string origin, long version, long hlc) =>
+        HasRow(IsTidiedSql, null, origin, 0, hlc) || (CheckSchemaQuery(CheckCopiedTableSql) && HasRow(IsCopiedSql, name, origin, version, hlc));
+
+    private bool HasRow(string sql, string? name, string origin, long version, long hlc)
+    {
+        Borrow(sql, out var lease);
+        var healthy = false;
+        var wasReset = false;
+        try
+        {
+            var stmt = lease.Stmt!;
+            var pStmt = lease.StmtPtr;
+            var index = 1;
+            if (name is not null) { BindText(stmt, pStmt, index++, name); }
+            BindText(stmt, pStmt, index++, origin);
+            if (name is not null) { BindInt64(stmt, pStmt, index++, version); }
+            BindInt64(stmt, pStmt, index, hlc);
+            var rc = StepStmt(stmt, pStmt);
+            if (rc != raw.SQLITE_ROW && rc != raw.SQLITE_DONE) { ThrowSqliteError(rc); }
+            var resetRc = Reset(stmt, pStmt);
+            if (resetRc != raw.SQLITE_OK) { ThrowSqliteError(resetRc); }
+            healthy = wasReset = true;
+            return rc == raw.SQLITE_ROW;
+        }
+        finally { lease.Return(healthy, alreadyReset: wasReset); }
+    }
+
+    internal void EnsureMergeSchema()
     {
         var rc = raw.sqlite3_exec(_db, MergeSchemaSql);
         if (rc != raw.SQLITE_OK) { ThrowSqliteError(rc); }
@@ -202,7 +243,7 @@ internal readonly partial struct QueueStore
             }
             else if (item.Insert)
             {
-                if (HasTombstone(queueUtf8, item.Id))
+                if (CompareOrder(deleteHlc, deleteOrigin, hlc, origin) > 0 || HasTombstone(queueUtf8, item.Id))
                 {
                     continue;
                 }

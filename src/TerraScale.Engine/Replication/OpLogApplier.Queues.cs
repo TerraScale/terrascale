@@ -19,6 +19,10 @@ internal static partial class OpLogApplier
             var store = new QueueStore(conn, tx, delta.Timestamp);
             store.EnsureSchema();
             var prior = store.Load(delta.Settings.Name);
+            if (delta.Settings.Version <= prior.Version && store.WasApplied(delta.Settings.Name, entry.OriginNode, delta.Settings.Version, entry.Hlc))
+            {
+                return await RecordAppliedAsync(conn, tx, entry, now, watermarks, cancellationToken).ConfigureAwait(false);
+            }
             if (delta.Settings.Version > prior.Version + 1) { return new RemoteOpDeferred(entry.OpId, "Earlier queue operations are missing."); }
             var priorOrigin = store.LoadOriginState(delta.Settings.Name);
             var sameOrigin = priorOrigin.Origin.Length == 0 || string.Equals(priorOrigin.Origin, entry.OriginNode, StringComparison.Ordinal);
