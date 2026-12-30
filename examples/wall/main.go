@@ -89,7 +89,13 @@ func history(req *ts.Request) *ts.Response {
 
 func base(*ts.Request) *ts.Response {
 	start := time.Now()
-	board, err := initial()
+	var board Board
+	doc, err := snapshots.Query().Select("Scene", "Colors").First()
+	if err == nil && doc != nil {
+		board = doc.Data
+	} else if err == nil {
+		board, err = initial()
+	}
 	databaseTime = time.Since(start)
 	if err != nil {
 		return ts.Text(503, "Snapshot unavailable")
