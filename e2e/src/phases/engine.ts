@@ -176,7 +176,7 @@ export async function enginePhase(ctx: Context, step: Step): Promise<void> {
       [{ field: "emb", vector: [] }, "empty vector"],
       [{ field: "emb", vector: [0, 0, 0] }, "zero vector"],
       [{ field: "emb", vector: Array.from({ length: 4097 }, () => 1) }, "4097 dimensions"],
-      [{ field: "emb", vector: [1, 0, 0], limit: 101 }, "limit 101"],
+      [{ field: "emb", vector: [1, 0, 0], limit: 1001 }, "limit 1001"],
       [{ field: "id", vector: [1, 0, 0] }, "system field"],
       [{ field: "emb", vector: [1, 0, 0], where: { op: "Eq", field: "bad field!", value: 1 } }, "bad filter"],
     ];

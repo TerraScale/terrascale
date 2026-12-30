@@ -10,6 +10,10 @@ public abstract class DocumentSearchBuilder<TSelf>
     private int _limit = 20;
     private int _offset;
     private bool _includeTotal = true;
+    private SearchMatch? _match;
+    private SearchLanguage[]? _languages;
+    private bool? _scores;
+    private SearchVector? _vector;
 
     private protected DocumentSearchBuilder(string query)
     {
@@ -91,6 +95,32 @@ public abstract class DocumentSearchBuilder<TSelf>
         return Self;
     }
 
+    public TSelf Match(SearchMatch match)
+    {
+        _match = match;
+        return Self;
+    }
+
+    public TSelf Languages(params ReadOnlySpan<SearchLanguage> languages)
+    {
+        _languages = languages.IsEmpty ? null : languages.ToArray();
+        return Self;
+    }
+
+    public TSelf Scores(bool scores = true)
+    {
+        _scores = scores ? true : null;
+        return Self;
+    }
+
+    public TSelf Vector(string field, IReadOnlyList<float> vector)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(field);
+        ArgumentNullException.ThrowIfNull(vector);
+        _vector = new SearchVector(field, vector);
+        return Self;
+    }
+
     public SearchRequest ToRequest() => new(
         _query,
         _limit,
@@ -98,7 +128,13 @@ public abstract class DocumentSearchBuilder<TSelf>
         _where,
         _include.Count > 0 ? [.. _include] : null,
         _select.Count > 0 ? [.. _select] : null,
-        _includeTotal);
+        _includeTotal)
+    {
+        Match = _match,
+        Languages = _languages,
+        Scores = _scores,
+        Vector = _vector,
+    };
 }
 
 public sealed class DocumentSearch : DocumentSearchBuilder<DocumentSearch>
@@ -110,6 +146,9 @@ public sealed class DocumentSearch : DocumentSearchBuilder<DocumentSearch>
 
     public Task<SearchDocumentsOutcome> RunAsync(CancellationToken cancellationToken = default) =>
         _collection.SearchAsync(ToRequest(), cancellationToken);
+
+    public Task<SearchIdsOutcome> RunIdsAsync(CancellationToken cancellationToken = default) =>
+        _collection.SearchIdsAsync(ToRequest(), cancellationToken);
 }
 
 public sealed class DocumentSearch<T> : DocumentSearchBuilder<DocumentSearch<T>>
@@ -121,4 +160,7 @@ public sealed class DocumentSearch<T> : DocumentSearchBuilder<DocumentSearch<T>>
 
     public Task<SearchTypedDocumentsOutcome<T>> RunAsync(CancellationToken cancellationToken = default) =>
         _collection.SearchAsync(ToRequest(), cancellationToken);
+
+    public Task<SearchIdsOutcome> RunIdsAsync(CancellationToken cancellationToken = default) =>
+        _collection.SearchIdsAsync(ToRequest(), cancellationToken);
 }

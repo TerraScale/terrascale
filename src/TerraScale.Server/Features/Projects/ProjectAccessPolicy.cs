@@ -327,6 +327,8 @@ public static class ProjectAccessPolicy
         new(Head, Bucket + "/objects/{*key}", Viewer, ApiKeyScopes.FilesRead),
         new(Put, Bucket + "/objects/{*key}", Member, ApiKeyScopes.FilesWrite),
         new(Delete, Bucket + "/objects/{*key}", Member, ApiKeyScopes.FilesWrite),
+        new(Post, Bucket + "/links", Member, ApiKeyScopes.FilesRead, ApiKeyScopes.FilesWrite),
+        new(Post, Bucket + "/copy", Member, ApiKeyScopes.FilesRead | ApiKeyScopes.FilesWrite),
         new(Get, "/webhooks", Admin, ApiKeyScopes.WebhooksManage),
         new(Post, "/webhooks", Admin, ApiKeyScopes.WebhooksManage),
         new(Get, Webhook, Admin, ApiKeyScopes.WebhooksManage),

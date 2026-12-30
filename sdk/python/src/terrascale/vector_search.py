@@ -8,7 +8,7 @@ from typing import Any
 from .errors import TerraScaleError
 from .filter import resolve_filter
 
-VECTOR_SEARCH_MAX_LIMIT = 100
+VECTOR_SEARCH_MAX_LIMIT = 1000
 
 
 def _invalid(message: str) -> TerraScaleError:

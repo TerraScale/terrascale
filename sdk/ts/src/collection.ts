@@ -1,4 +1,4 @@
-import { canonicalJson, tryCountGetQuery, tryQueryGetQuery, trySearchGetQuery } from './canonical-query.js';
+import { canonicalJson, tryCountGetQuery, tryQueryGetQuery } from './canonical-query.js';
 import { collectionModeToWire } from './enums.js';
 import { resolveFilter, type FilterInput } from './filter.js';
 import { toDownloadedObject, type DownloadedObject } from './files.js';
@@ -57,10 +57,11 @@ import type {
   DeletedResponse,
   QueryRequest,
   QueryResponse,
-  SearchRequest,
+  SearchHits,
   StoredDocument,
 } from './types.js';
 import type { BulkWriteResponse, IndexInfo } from './types-data.js';
+import { runSearch, type SearchIdsOptions, type SearchOptions } from './search.js';
 import { runVectorSearch, type VectorSearchOptions, type VectorSearchResponse } from './vector-search.js';
 
 export type { AggregateInput, AggregateMetricInput, AggregateSortInput } from './query.js';
@@ -68,15 +69,6 @@ export type { AggregateInput, AggregateMetricInput, AggregateSortInput } from '.
 export interface GetDocumentOptions<TRelation extends string = string, TField extends string = string> extends RequestOptions {
   readonly include?: readonly TRelation[];
   readonly select?: readonly TField[];
-}
-
-export interface SearchOptions<TField extends string = string, TRelation extends string = string> extends RequestOptions {
-  readonly limit?: number;
-  readonly offset?: number;
-  readonly where?: FilterInput<TField, TRelation>;
-  readonly include?: readonly IncludeInput[];
-  readonly select?: readonly TField[];
-  readonly includeTotal?: boolean;
 }
 
 export interface ListDocumentsOptions<TField extends string = string, TRelation extends string = string> extends RequestOptions {
@@ -733,31 +725,11 @@ export class CollectionHandle<TShape extends CollectionShape = CollectionShape> 
     query: string,
     options?: SearchOptions<TShape['field'], TShape['relation']>,
   ): Promise<SdkResult<QueryResponse<TShape['data']>>> {
-    const request: SearchRequest = {
-      query,
-      ...(options?.limit === undefined ? {} : { limit: options.limit }),
-      ...(options?.offset === undefined ? {} : { offset: options.offset }),
-      ...(options?.where === undefined ? {} : { where: resolveFilter(options.where) }),
-      ...(options?.include === undefined || options.include.length === 0 ? {} : { include: options.include.map(toIncludeSpec) }),
-      ...(options?.select === undefined || options.select.length === 0 ? {} : { select: [...options.select] }),
-      ...(options?.includeTotal === undefined ? {} : { includeTotal: options.includeTotal }),
-    };
-    const encodedQuery = trySearchGetQuery(request);
-    if (encodedQuery !== null) {
-      return this.#ctx.transport.json<QueryResponse<TShape['data']>>({
-        method: 'GET',
-        path: this.#searchPath,
-        encodedQuery,
-        options,
-      });
-    }
-    return this.#ctx.transport.json<QueryResponse<TShape['data']>>({
-      method: 'POST',
-      path: this.#searchPath,
-      idempotent: true,
-      json: request,
-      options,
-    });
+    return runSearch<QueryResponse<TShape['data']>>(this.#ctx.transport, this.#searchPath, query, options, false);
+  }
+
+  searchIds(query: string, options?: SearchIdsOptions<TShape['field'], TShape['relation']>): Promise<SdkResult<SearchHits>> {
+    return runSearch<SearchHits>(this.#ctx.transport, this.#searchPath, query, options, true);
   }
 
   vectorSearch(

@@ -23,6 +23,14 @@ public static class DocumentQueryDocs
 
     public const string SearchText = "Full-text search terms.";
 
+    public const string Match = "all (default) finds documents with every word; any finds documents with at least one, those with more words first.";
+
+    public const string Languages = "Comma-separated languages (pt, en) in which other forms of each word, such as plurals, also match.";
+
+    public const string Scores = "Add score to every item.";
+
+    public const string IdsOnly = "Return only id and score of each hit.";
+
     public const string SearchTextAlias = "Alias of q.";
 }
 
@@ -46,9 +54,13 @@ public sealed record SearchDocumentsGetRequest(
     [property: Description(DocumentQueryDocs.Where)] string? Where = null,
     [property: Description(DocumentQueryDocs.Include)] string? Include = null,
     [property: Description(DocumentQueryDocs.Select)] string? Select = null,
-    [property: Description(DocumentQueryDocs.Limit + " 1-200, default 20.")] int? Limit = null,
+    [property: Description(DocumentQueryDocs.Limit + " 1-200, default 20; up to 1000 with idsOnly.")] int? Limit = null,
     [property: Description(DocumentQueryDocs.Offset)] int? Offset = null,
-    [property: Description(DocumentQueryDocs.IncludeTotal)] bool? IncludeTotal = null);
+    [property: Description(DocumentQueryDocs.IncludeTotal)] bool? IncludeTotal = null,
+    [property: Description(DocumentQueryDocs.Match)] string? Match = null,
+    [property: Description(DocumentQueryDocs.Languages)] string? Languages = null,
+    [property: Description(DocumentQueryDocs.Scores)] bool? Scores = null,
+    [property: Description(DocumentQueryDocs.IdsOnly)] bool? IdsOnly = null);
 
 public sealed record CountDocumentsRequest(
     [property: Description(DocumentQueryDocs.Where)] string? Where = null);

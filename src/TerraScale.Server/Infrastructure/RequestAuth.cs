@@ -1,6 +1,7 @@
 using System.Diagnostics.CodeAnalysis;
 using Microsoft.AspNetCore.Http.Features;
 using TerraScale.Engine;
+using TerraScale.Server.Features.Files;
 using TerraScale.Server.Features.Projects.Members;
 using TerraScale.Server.Features.Projects.Transfers;
 
@@ -16,7 +17,7 @@ public readonly record struct ProjectRoleGranted(AuthenticatedUser User, Project
 
 public readonly union ProjectRoleOutcome(ProjectRoleGranted, AccessDenied);
 
-public sealed partial class RequestAuth(SystemStore systemStore, ProjectTeamStore team, AuthCache authCache, OwnershipFence fence)
+public sealed partial class RequestAuth(SystemStore systemStore, ProjectTeamStore team, AuthCache authCache, OwnershipFence fence, FileLinks links)
 {
     public const string SessionCookieName = "ts_session";
 
@@ -50,6 +51,14 @@ public sealed partial class RequestAuth(SystemStore systemStore, ProjectTeamStor
         if (TryExtractBearerTokenSpan(context, out var bearerSpan))
         {
             authTask = systemStore.AuthenticateBearerSpanAsync(bearerSpan, cancellationToken);
+        }
+        else if (FileLinks.TryRead(context, out var link))
+        {
+            authTask = links.Verify(context, link) switch
+            {
+                FileLinkClaims claims => systemStore.AuthenticateFileLinkAsync(claims, cancellationToken),
+                FileLinkRefused refused => ValueTask.FromResult<CallerIdentity>(new UnauthorizedCaller(refused.Reason) { Code = refused.Code }),
+            };
         }
         else if (context.Request.Cookies.TryGetValue(SessionCookieName, out var cookie) && cookie.Length > 0)
         {
@@ -176,7 +185,7 @@ public sealed partial class RequestAuth(SystemStore systemStore, ProjectTeamStor
         return caller switch
         {
             UnauthorizedCaller u => ValueTask.FromResult<ProjectAccessOutcome>(
-                new AccessDenied(StatusCodes.Status401Unauthorized, new ApiError(u.Code, u.Reason, requestId))),
+                new AccessDenied(u.StatusCode, new ApiError(u.Code, u.Reason, requestId))),
             AuthenticatedApiKey key when key.ProjectId != projectId => ValueTask.FromResult<ProjectAccessOutcome>(
                 new AccessDenied(StatusCodes.Status403Forbidden, new ApiError("forbidden", "API key does not have access to this project.", requestId))),
             AuthenticatedApiKey when rule.SessionOnly => ValueTask.FromResult<ProjectAccessOutcome>(SessionRequired(requestId)),
@@ -199,7 +208,7 @@ public sealed partial class RequestAuth(SystemStore systemStore, ProjectTeamStor
         return caller switch
         {
             UnauthorizedCaller u => ValueTask.FromResult<ProjectAccessOutcome>(
-                new AccessDenied(StatusCodes.Status401Unauthorized, new ApiError(u.Code, u.Reason, requestId))),
+                new AccessDenied(u.StatusCode, new ApiError(u.Code, u.Reason, requestId))),
             AuthenticatedUser => ValueTask.FromResult<ProjectAccessOutcome>(new AccessDenied(
                 StatusCodes.Status403Forbidden,
                 new ApiError(

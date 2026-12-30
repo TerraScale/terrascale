@@ -4,7 +4,7 @@ use crate::error::{SdkError, SdkResult};
 use crate::filter::FilterNode;
 use crate::transport::RequestOptions;
 
-pub const VECTOR_SEARCH_MAX_LIMIT: u32 = 100;
+pub const VECTOR_SEARCH_MAX_LIMIT: u32 = 1000;
 
 #[derive(Debug, Clone, Default)]
 pub struct VectorSearchOptions {

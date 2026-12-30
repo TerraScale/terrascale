@@ -195,6 +195,7 @@ internal static class TypedDocumentReader
         Expect(ref reader, JsonTokenType.StartObject);
         string? id = null;
         DateTimeOffset createdAt = default;
+        double? score = null;
         DateTimeOffset updatedAt = default;
         var dataStart = -1;
         var dataEnd = -1;
@@ -217,6 +218,10 @@ internal static class TypedDocumentReader
             {
                 Advance(ref reader);
                 updatedAt = ReadInstant(ref reader);
+            }
+            else if (reader.ValueTextEquals("score"u8))
+            {
+                score = Advance(ref reader) == JsonTokenType.Number ? reader.GetDouble() : null;
             }
             else if (reader.ValueTextEquals("data"u8))
             {
@@ -289,7 +294,7 @@ internal static class TypedDocumentReader
         ReadOnlyMemory<byte> rawMemory = useSharedCopy
             ? (sharedCopy ??= utf8.ToArray()).AsMemory(dataStart, dataEnd - dataStart)
             : utf8[dataStart..dataEnd].ToArray();
-        return new TypedDocument<T>(id, createdAt, updatedAt, decodedValue, new LazyJsonObjectDictionary(rawMemory));
+        return new TypedDocument<T>(id, createdAt, updatedAt, decodedValue, new LazyJsonObjectDictionary(rawMemory)) { Score = score };
     }
 
     private static T? ReadCurrentValue<T>(ref Utf8JsonReader reader, JsonTypeInfo<T> typeInfo, ITerraScaleDocumentCodec<T>? codec)

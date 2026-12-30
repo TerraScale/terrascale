@@ -168,6 +168,7 @@ pub(crate) fn canonical_query_params(request: &QueryRequest) -> SdkResult<Option
 pub(crate) fn canonical_search_params(
     query: &str,
     options: Option<&SearchOptions>,
+    ids_only: bool,
 ) -> SdkResult<Option<QueryPairs>> {
     let include = match options {
         Some(opts) => match shorthand_include(&opts.include) {
@@ -183,12 +184,22 @@ pub(crate) fn canonical_search_params(
         },
         None => None,
     };
-    let mut pairs = Vec::with_capacity(7);
+    if options.is_some_and(|o| o.vector.is_some()) {
+        return Ok(None);
+    }
+    let languages = options
+        .filter(|o| !o.languages.is_empty())
+        .map(|o| o.languages.iter().map(|language| language.as_str()).collect::<Vec<_>>().join(","));
+    let mut pairs = Vec::with_capacity(11);
+    push_opt(&mut pairs, "idsOnly", ids_only.then(|| String::from("true")));
     push_opt(&mut pairs, "include", include);
     push_opt(&mut pairs, "includeTotal", options.and_then(|o| o.include_total).map(fmt_bool));
+    push_opt(&mut pairs, "languages", languages);
     push_opt(&mut pairs, "limit", options.and_then(|o| o.limit).map(fmt_u32));
+    push_opt(&mut pairs, "match", options.and_then(|o| o.matching).map(|v| v.as_str().to_owned()));
     push_opt(&mut pairs, "offset", options.and_then(|o| o.offset).map(fmt_u32));
     pairs.push(("q", Some(query.to_owned())));
+    push_opt(&mut pairs, "scores", options.is_some_and(|o| o.scores).then(|| String::from("true")));
     push_opt(&mut pairs, "select", select);
     if let Some(filter) = options.and_then(|o| o.filter.as_ref()) {
         pairs.push(("where", Some(canonical_filter_json(filter)?)));

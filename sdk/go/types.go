@@ -73,10 +73,11 @@ const (
 )
 
 type StoredDocument[T any] struct {
-	ID        string `json:"id"`
-	CreatedAt string `json:"createdAt"`
-	UpdatedAt string `json:"updatedAt"`
-	Data      T      `json:"data"`
+	ID        string   `json:"id"`
+	CreatedAt string   `json:"createdAt"`
+	UpdatedAt string   `json:"updatedAt"`
+	Data      T        `json:"data"`
+	Score     *float64 `json:"score,omitempty"`
 }
 
 type QueryResponse[T any] struct {
@@ -158,13 +159,49 @@ type AggregateResponse struct {
 }
 
 type SearchRequest struct {
-	Query        string        `json:"query"`
-	Limit        *int          `json:"limit,omitempty"`
-	Offset       *int          `json:"offset,omitempty"`
-	Where        *FilterNode   `json:"where,omitempty"`
-	Include      []IncludeSpec `json:"include,omitempty"`
-	Select       []string      `json:"select,omitempty"`
-	IncludeTotal *bool         `json:"includeTotal,omitempty"`
+	Query        string           `json:"query"`
+	Limit        *int             `json:"limit,omitempty"`
+	Offset       *int             `json:"offset,omitempty"`
+	Where        *FilterNode      `json:"where,omitempty"`
+	Include      []IncludeSpec    `json:"include,omitempty"`
+	Select       []string         `json:"select,omitempty"`
+	IncludeTotal *bool            `json:"includeTotal,omitempty"`
+	Match        SearchMatch      `json:"match,omitempty"`
+	Languages    []SearchLanguage `json:"languages,omitempty"`
+	Scores       bool             `json:"scores,omitempty"`
+	IDsOnly      bool             `json:"idsOnly,omitempty"`
+	Vector       *SearchVector    `json:"vector,omitempty"`
+}
+
+type SearchMatch string
+
+const (
+	MatchAll SearchMatch = "all"
+	MatchAny SearchMatch = "any"
+)
+
+type SearchLanguage string
+
+const (
+	LanguagePortuguese SearchLanguage = "pt"
+	LanguageEnglish    SearchLanguage = "en"
+)
+
+type SearchVector struct {
+	Field  string    `json:"field"`
+	Vector []float64 `json:"vector"`
+}
+
+type SearchHit struct {
+	ID    string  `json:"id"`
+	Score float64 `json:"score"`
+}
+
+type SearchHits struct {
+	Items  []SearchHit `json:"items"`
+	Total  int64       `json:"total"`
+	Limit  int         `json:"limit"`
+	Offset int         `json:"offset"`
 }
 
 type TransactionOperation struct {

@@ -37,15 +37,6 @@ type ListOptions struct {
 	Where        *FilterNode
 }
 
-type SearchOptions struct {
-	Limit        *int
-	Offset       *int
-	Where        *FilterNode
-	Include      []IncludeSpec
-	Select       []string
-	IncludeTotal *bool
-}
-
 func ExpectedAt(t time.Time) string {
 	return FormatTime(t)
 }
@@ -684,65 +675,6 @@ func checkAggregateAnswer(req AggregateRequest, answer *AggregateResponse) (*Agg
 		return nil, NewSdkError(KindParse, CodeAggregateOptionIgnored, aggregateLimitIgnored, 0, nil)
 	}
 	return answer, nil
-}
-
-func validateSearch(query string, opts *SearchOptions) error {
-	if trimJSSpace(query) == "" {
-		return validationError("query must not be blank.")
-	}
-	if opts != nil {
-		if opts.Limit != nil && *opts.Limit < 1 {
-			return validationError("limit must be at least 1.")
-		}
-		if opts.Offset != nil && *opts.Offset < 0 {
-			return validationError("offset must be at least 0.")
-		}
-	}
-	return nil
-}
-
-func buildSearchRequest(query string, opts *SearchOptions) *SearchRequest {
-	req := &SearchRequest{Query: query}
-	if opts != nil {
-		req.Limit = opts.Limit
-		req.Offset = opts.Offset
-		req.Where = opts.Where
-		req.IncludeTotal = opts.IncludeTotal
-		if len(opts.Include) > 0 {
-			req.Include = make([]IncludeSpec, len(opts.Include))
-			for i := range opts.Include {
-				req.Include[i] = cloneInclude(&opts.Include[i], true)
-			}
-		}
-		if len(opts.Select) > 0 {
-			req.Select = opts.Select
-		}
-	}
-	return req
-}
-
-func (c *Collection[T]) Search(ctx context.Context, query string, opts *SearchOptions) (*QueryResponse[T], error) {
-	if err := validateSearch(query, opts); err != nil {
-		return nil, err
-	}
-	if c.ref.err != nil {
-		return nil, c.ref.err
-	}
-	q, ok, err := buildCanonicalSearchParams(query, opts)
-	if err != nil {
-		return nil, err
-	}
-	if ok {
-		cl := c.newCall(http.MethodGet, c.paths.search)
-		cl.query, cl.readToken, cl.readProject = q, true, c.db.projectID
-		resp, err := fetchJSON[QueryResponse[T]](ctx, c.ref.t, cl)
-		return normalizeQueryResponse(resp), err
-	}
-	req := buildSearchRequest(query, opts)
-	cl := c.newCall(http.MethodPost, c.paths.search)
-	cl.json, cl.idem = req, true
-	resp, err := fetchJSON[QueryResponse[T]](ctx, c.ref.t, cl)
-	return normalizeQueryResponse(resp), err
 }
 
 func (c *Collection[T]) Subscribe(ctx context.Context, opts *SubscribeOptions) (*CollectionSubscription[T], error) {

@@ -249,6 +249,40 @@ internal static class QueryingSnippets
         }
         """;
 
+    public const string AnySearch = """
+        {
+          "query": "avaliacoes contratos",
+          "match": "any",
+          "languages": ["pt", "en"],
+          "idsOnly": true,
+          "where": { "published": true },
+          "limit": 1000
+        }
+        """;
+
+    public const string AnySearchResponse = """
+        {
+          "items": [
+            { "id": "01JFPOST1...", "score": 2.43 },
+            { "id": "01JFPOST2...", "score": 1.61 }
+          ],
+          "total": 2,
+          "limit": 1000,
+          "offset": 0
+        }
+        """;
+
+    public const string HybridSearch = """
+        {
+          "query": "refund policy",
+          "match": "any",
+          "vector": { "field": "embedding", "vector": [0.12, -0.04, 0.33] },
+          "where": { "status": "open" },
+          "select": ["title"],
+          "limit": 20
+        }
+        """;
+
     public const string S24 = """
         curl -s -G "$TS_URL/databases/main/collections/posts/search" \
           -H "Authorization: Bearer $TS_KEY" \

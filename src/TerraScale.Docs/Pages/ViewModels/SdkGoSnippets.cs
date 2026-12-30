@@ -741,6 +741,18 @@ internal static partial class SdkGoSnippets
         for _, hit := range hits.Items {
             fmt.Println(hit.ID, hit.Data.Title)
         }
+
+        ranked, err := posts.SearchIDs(ctx, "hybrid documents", &terrascale.SearchOptions{
+            Match:     terrascale.MatchAny,
+            Languages: []terrascale.SearchLanguage{terrascale.LanguageEnglish, terrascale.LanguagePortuguese},
+            Limit:     terrascale.Int(1000),
+        })
+        if err != nil {
+            return err
+        }
+        for _, hit := range ranked.Items {
+            fmt.Println(hit.ID, hit.Score)
+        }
         """;
 
     public const string Transactions = """
@@ -764,6 +776,19 @@ internal static partial class SdkGoSnippets
             fmt.Println("rolled back: a draft was already gone")
         } else if err != nil {
             return err
+        }
+
+        guarded := db.BeginTransaction().
+            Update("posts", "welcome", terrascale.Patch{"views": 11}, &terrascale.TxUpdateOptions{IfUpdatedAt: post.UpdatedAt}).
+            Delete("posts", "old-post", terrascale.TxDeleteOptions{IfExists: true}).
+            ReturnDocuments(false)
+        saved, err := guarded.Commit(ctx)
+        if terrascale.ErrorCode(err) == terrascale.CodePreconditionFailed {
+            fmt.Println("welcome changed after it was read: nothing was saved")
+        } else if err != nil {
+            return err
+        } else {
+            fmt.Println("new version", saved.Results[0].UpdatedAt)
         }
         """;
 }

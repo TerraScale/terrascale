@@ -314,7 +314,7 @@ public static partial class ServicesExtension
 
         public IServiceCollection AddTerraScaleAuth(ServerConfig config)
         {
-            services.AddSingleton<RequestAuth>();
+            services.AddSingleton<FileLinks>().AddSingleton<ObjectUploader>().AddSingleton<RequestAuth>();
             services.AddServerInitializer<AuthStore>();
             services.AddSingleton<InternalOAuthHelper>();
             services.AddSingleton<FeatureGateStore>();
@@ -585,7 +585,7 @@ public static partial class ServicesExtension
             app.UseMiddleware<ShutdownDrainMiddleware>();
             app.UseWebSockets();
             app.UseHostedApps();
-            app.UseMiddleware<HttpHardeningMiddleware>();
+            app.UseMiddleware<HttpHardeningMiddleware>().UseMiddleware<FileLinkCorsMiddleware>();
             app.UseMiddleware<StaticAssetVersionMiddleware>();
             app.UseRouting().UseMcpOperationGuard();
             if (config.AllowedOrigins.Count > 0)

@@ -373,6 +373,8 @@ internal static partial class SdkTypeScriptSnippets
             limit: 20
           })
         )
+        const ranked = unwrap(await postsCol.searchIds('hybrid documents', { match: 'any', languages: ['en', 'pt'], limit: 1000 }))
+        console.log(ranked.items[0]?.id, ranked.items[0]?.score)
         """;
 
     public const string S27 = """
@@ -527,6 +529,10 @@ internal static partial class SdkTypeScriptSnippets
           console.log(again.notModified)
           await again.close()
         }
+
+        const link = unwrap(await avatars.uploadLink('users/ada.png', { contentType: 'image/png', maxBytes: 5_000_000, expiresIn: 300 }))
+        console.log(link.method, link.expiresAt)
+        unwrap(await avatars.copy('users/ada.png', 'archive/ada.png', { ifNoneMatch: '*' }))
 
         const firstKb = unwrap(await avatars.get('users/ada.png', { range: { start: 0, end: 1023 } }))
         console.log(firstKb.status, firstKb.partial, firstKb.contentRange)

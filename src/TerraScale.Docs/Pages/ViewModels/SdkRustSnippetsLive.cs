@@ -242,6 +242,11 @@ internal static partial class SdkRustSnippets
         let again = files.get("avatars", "config.json", Some(&cached)).await?;
         println!("{} {}", again.not_modified, again.status);
 
+        let limits = UploadLinkOptions { content_type: Some("image/png".into()), max_bytes: Some(5_000_000), ..UploadLinkOptions::default() };
+        let link = files.upload_link("avatars", "users/ada.png", &limits, None).await?;
+        println!("{} {}", link.method, link.expires_at);
+        files.copy("avatars", "config.json", "config.backup.json", None).await?;
+
         let ranged = GetObjectOptions {
             range: Some(ByteRange::From { start: 0, end: Some(1023) }),
             disposition: Some(Disposition::Attachment),

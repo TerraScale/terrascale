@@ -117,9 +117,13 @@ public static class DocumentQueryStringParser
             Limit = query.Limit ?? request.Limit,
             Offset = query.Offset ?? request.Offset,
             IncludeTotal = query.IncludeTotal ?? request.IncludeTotal,
+            Scores = query.Scores ?? request.Scores,
+            IdsOnly = query.IdsOnly ?? request.IdsOnly,
         };
         var invalid = Optional(query.Include, raw => CollectIncludes(raw, value => request = request with { Include = value }))
             ?? Optional(query.Select, raw => CollectFields(raw, value => request = request with { Select = value }))
+            ?? Optional(query.Match, raw => ParseMatch(raw, value => request = request with { Match = value }))
+            ?? Optional(query.Languages, raw => ParseLanguages(raw, value => request = request with { Languages = value }))
             ?? Optional(query.Where, raw => ParseWhere(raw, value => request = request with { Where = value }));
         if (invalid is { } failed)
         {
@@ -127,6 +131,26 @@ public static class DocumentQueryStringParser
         }
 
         return request;
+    }
+
+    private static DocumentQueryInvalid? ParseMatch(string raw, Action<SearchMatch> apply)
+    {
+        if (string.Equals(raw, "all", StringComparison.OrdinalIgnoreCase)) { return Applied(() => apply(SearchMatch.All)); }
+        return string.Equals(raw, "any", StringComparison.OrdinalIgnoreCase)
+            ? Applied(() => apply(SearchMatch.Any))
+            : new DocumentQueryInvalid("match must be all or any.");
+    }
+
+    private static DocumentQueryInvalid? ParseLanguages(string raw, Action<IReadOnlyList<SearchLanguage>> apply)
+    {
+        var languages = new List<SearchLanguage>();
+        foreach (var part in raw.Split(',', StringSplitOptions.TrimEntries))
+        {
+            if (string.Equals(part, "pt", StringComparison.OrdinalIgnoreCase)) { languages.Add(SearchLanguage.Pt); }
+            else if (string.Equals(part, "en", StringComparison.OrdinalIgnoreCase)) { languages.Add(SearchLanguage.En); }
+            else { return new DocumentQueryInvalid("languages accepts pt and en, separated by a comma."); }
+        }
+        return Applied(() => apply(languages));
     }
 
     public static DocumentReadParseOutcome ParseRead(GetDocumentRequest query)
