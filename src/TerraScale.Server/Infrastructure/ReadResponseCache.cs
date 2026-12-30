@@ -1,7 +1,7 @@
 using System.Collections.Concurrent;
-using System.Diagnostics.CodeAnalysis;
 using System.Globalization;
 using System.Numerics;
+using TerraScale.Engine;
 
 namespace TerraScale.Server.Infrastructure;
 
@@ -249,8 +249,6 @@ public sealed class ReadResponseCache
         _maxBytes -= slots * sizeof(int);
     }
 
-    internal bool SeenRecently(in ReadCacheKey key) => SeenRecently(key.GetHashCode());
-
     private bool SeenRecently(int hash)
     {
         if (_recentReads.Length == 0)
@@ -271,18 +269,27 @@ public sealed class ReadResponseCache
             ? Math.Max(0L, bytes)
             : DefaultMaxBytes;
 
-    public bool TryGet(in ReadCacheKey key, long currentWriteEpoch, [NotNullWhen(true)] out ReadCacheEntry? entry)
+    internal ReadCacheEntry? Lookup(
+        in ReadCacheKey key, DocumentEngine engine, bool admitOnFirstRead, out bool admit, out long writeEpoch)
     {
-        if (!IsEnabled)
+        _entries.TryGetValue(key, out var found);
+        admit = false;
+        writeEpoch = 0;
+        if (found is null && !admitOnFirstRead && !SeenRecently(key.GetHashCode()))
         {
-            entry = null;
-            return false;
+            return null;
         }
 
-        if (!_entries.TryGetValue(key, out var found) || found.WriteEpoch != currentWriteEpoch)
+        if (!engine.IsLocalHot(key.DatabaseKey))
         {
-            entry = null;
-            return false;
+            return null;
+        }
+
+        writeEpoch = engine.GetDatabaseWriteEpoch(key.DatabaseKey);
+        if (found is null || found.WriteEpoch != writeEpoch)
+        {
+            admit = found is null || admitOnFirstRead || SeenRecently(key.GetHashCode());
+            return null;
         }
 
         if (Volatile.Read(ref found.Accessed) == 0)
@@ -290,8 +297,7 @@ public sealed class ReadResponseCache
             Volatile.Write(ref found.Accessed, 1);
         }
 
-        entry = found;
-        return true;
+        return found;
     }
 
     public ReadCacheEntry? Set(

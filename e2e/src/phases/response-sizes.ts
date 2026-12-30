@@ -240,8 +240,15 @@ export async function responseSizesPhase(ctx: Context, step: Step): Promise<void
   await step("every answer arrives in time and intact with and without the Cloudflare headers, for gzip, br, zstd and identity", async () => {
     const pid = serverPid(ctx.dataDir);
     for (const route of routes) {
+      const firstGzip = route.label === "document note"
+        ? await fetchRaw(ctx.http.baseUrl, route, token, { "accept-encoding": "gzip" }, "uncached small document")
+        : undefined;
       const reference = await fetchRaw(ctx.http.baseUrl, route, token, { "accept-encoding": "identity" }, `${route.label} identity`);
       equal(reference.status, 200, `${route.label} status`);
+      if (firstGzip) {
+        equal(firstGzip.encoding, "", "avoid gzip work for a one-off small document");
+        equal(firstGzip.text, reference.text, "uncached small document body");
+      }
       const documentRead = route.label.startsWith("document ") || route.label.startsWith("query");
       if (route.label === "document 1 KB") {
         for (const [accept, expected] of [["gzip;q=0, br;q=0", ""], ["br;q=0.5, gzip;q=1", "gzip"], ["*;q=1, br;q=0", "gzip"]] as const) {
@@ -263,7 +270,7 @@ export async function responseSizesPhase(ctx: Context, step: Step): Promise<void
           equal(answer.text.length, reference.text.length, `${label} decoded length`);
           if (documentRead) {
             const tiny = route.label === "document projection";
-            const gzip = encoding === "gzip" && route.label !== "document note";
+            const gzip = encoding === "gzip";
             const expected = tiny ? "" : encoding.includes("br") ? "br" : gzip ? "gzip" : "";
             equal(answer.encoding, expected, `${label} encoding`);
             equal(answer.vary.toLowerCase().split(/,\s*/).includes("accept-encoding"), !tiny, `${label} varies by encoding`);

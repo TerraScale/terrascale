@@ -48,13 +48,13 @@ export async function readCosts(url: string, seed: Seed, cdn: boolean, scale: nu
   const operations = 5 * Math.ceil(600 * scale);
   const available = Math.min(sizes.articles, sizes.events);
   if (operations + warmup > available) throw new Error("Reduce --scale to keep every measured lookup distinct");
-  const point = (name: string, path: (index: number) => string, repeated = false): Load => ({
+  const point = (name: string, path: (index: number) => string, repeated = false, encoding = "gzip, br"): Load => ({
     name: `${cdn ? "cdn_fill" : "read_cost"}_${name}`, status: 200, concurrency: 8, digest: cdn ? fills : decoded, deferDigest: true,
     warmup: repeated ? 6 * warmup : warmup,
     operations: repeated ? 5 * operations : operations,
-    request: (i) => pointRequest(base, path(repeated ? i % 100 : i), token, "gzip, br"),
+    request: (i) => pointRequest(base, path(repeated ? i % 100 : i), token, encoding),
   });
-  return [...Object.entries(paths).map(([name, path]) => point(name, path)), point("repeated", article, true)];
+  return [...Object.entries(paths).map(([name, path]) => point(name, path)), point("repeated", article, true), point("repeated_event_gzip", event, true, "gzip")];
 }
 
 type WarmServer = { readonly label: string; readonly node: ServerNode; readonly seed: Seed };
@@ -123,7 +123,7 @@ export async function warmReadCosts<T extends WarmServer>(servers: readonly T[],
   const scenarios = [
     ["article", "gzip, br", 0], ["event", "gzip, br", 0], ["one_field", "gzip, br", 0],
     ["article", "gzip", span], ["article_field", "gzip, br", 0], ["article", "identity", 2 * span],
-    ["two_fields", "gzip, br", 0],
+    ["two_fields", "gzip, br", 0], ["event", "gzip", span],
   ] as const;
   const { samples, targets, compare } = warmComparison(servers, rounds, 8);
   for (const target of targets) {

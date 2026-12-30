@@ -36,7 +36,9 @@ internal static class BufferedJsonResponse
         var kind = HttpMethods.IsGet(context.Request.Method)
             ? ThresholdCompressionMiddleware.SelectDocumentEncoding(context)
             : (context.Features.Get<IHttpResponseBodyFeature>() as ThresholdCompressionFeature)?.Kind ?? ThresholdCompressionKind.None;
-        if (kind == ThresholdCompressionKind.None || payload.Length < ThresholdCompressionMiddleware.DocumentMinimumBytes(kind))
+        if (kind == ThresholdCompressionKind.None
+            || (payload.Length < ThresholdCompressionMiddleware.DocumentMinimumBytes(kind)
+                && (entry is null || Volatile.Read(ref entry.Accessed) == 0 || entry.Owner is null)))
         {
             return WriteBodyAsync(context, payload);
         }

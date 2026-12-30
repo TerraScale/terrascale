@@ -98,25 +98,24 @@ public abstract class EdgeCachedReadEndpoint<TRequest, TQuery>(
         resolved switch
         {
             ApiServiceUnavailable unavailable => ValueTask.FromResult<IResult>(unavailable),
-            LiveDatabaseRead => ReadLiveAsync(read with { ChangesBefore = handouts.Changes(read.Db.EngineKey) }, cancellationToken),
+            LiveDatabaseRead => read.Db.EdgeCacheable
+                ? ReadLiveAsync(read with { ChangesBefore = handouts.Changes(read.Db.EngineKey) }, cancellationToken)
+                : ReadLiveAsync(in read, cancellationToken),
             TemplateDatabaseRead template => ValueTask.FromResult(ReadTemplate(template, in read)),
         };
 
     private ValueTask<IResult> ReadLiveAsync(in EdgeCachedRead<TRequest, TQuery> read, CancellationToken cancellationToken)
     {
-        var dbKey = read.Db.EngineKey;
-        string? queryKey = null;
-        var canCache = readCache.IsEnabled && engine.IsLocalHot(dbKey) && !UsesClock(read.Query) && TryBuildQueryKey(read.Request, out queryKey);
-        var cacheKey = canCache ? new ReadCacheKey(CacheKind, dbKey, read.Collection, read.Id, queryKey) : default;
-        var writeEpoch = canCache ? engine.GetDatabaseWriteEpoch(dbKey) : 0L;
-        if (canCache && readCache.TryGet(in cacheKey, writeEpoch, out var hit))
+        var cacheKey = default(ReadCacheKey);
+        var canCache = false;
+        var writeEpoch = 0L;
+        if (readCache.IsEnabled && !UsesClock(read.Query) && TryBuildQueryKey(read.Request, out var queryKey))
         {
-            return ServeCachedAsync(in read, hit, cancellationToken);
-        }
-
-        if (canCache && !CacheOnFirstRead(read.Query))
-        {
-            canCache = readCache.SeenRecently(in cacheKey);
+            cacheKey = new ReadCacheKey(CacheKind, read.Db.EngineKey, read.Collection, read.Id, queryKey);
+            if (readCache.Lookup(in cacheKey, engine, CacheOnFirstRead(read.Query), out canCache, out writeEpoch) is { } hit)
+            {
+                return ServeCachedAsync(in read, hit, cancellationToken);
+            }
         }
 
         var buf = DirectJson.RentAsyncBuffer();
