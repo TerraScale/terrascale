@@ -621,7 +621,7 @@ public static partial class ServicesExtension
             {
                 app.UseMiddleware<RegistryMiddleware>();
             }
-            app.UseMiddleware<ReplicationBookmarkMiddleware>();
+            app.UseMiddleware<ReplicationBookmarkMiddleware>().UseMiddleware<BodyLoginMiddleware>();
             app.UseMiddleware<CollectionVisibilityMiddleware>();
             app.UseMiddleware<LiveWriterMiddleware>();
             app.UseMiddleware<FileRouteGate>();
