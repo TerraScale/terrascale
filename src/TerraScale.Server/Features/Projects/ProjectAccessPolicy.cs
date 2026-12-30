@@ -316,6 +316,7 @@ public static class ProjectAccessPolicy
         new(Post, QueueRoute + "/ack", Member, ApiKeyScopes.DbWrite),
         new(Post, QueueRoute + "/ack/batch", Member, ApiKeyScopes.DbWrite),
         new(Post, QueueRoute + "/retry", Member, ApiKeyScopes.DbWrite),
+        new(Post, QueueRoute + "/release", Member, ApiKeyScopes.DbWrite),
         new(Post, QueueRoute + "/extend", Member, ApiKeyScopes.DbWrite),
         new(Get, QueueRoute + "/messages", Viewer, ApiKeyScopes.DbRead),
         new(Get, QueueRoute + "/messages/{id}", Viewer, ApiKeyScopes.DbRead),

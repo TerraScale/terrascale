@@ -50,6 +50,8 @@ public sealed record QueueMessagesResponse(IReadOnlyList<QueueMessageInfo> Messa
 
 public sealed record QueueSettleResponse(string Id, DateTimeOffset? ExpiresAt = null);
 
+public sealed record QueueReleaseResponse(int Released, IReadOnlyList<string> Lost);
+
 public sealed record QueueAckBatchResponse(int Acknowledged, IReadOnlyList<string> Lost);
 
 public sealed record QueueReplayResponse(long Replayed, IReadOnlyList<string> NotFound);

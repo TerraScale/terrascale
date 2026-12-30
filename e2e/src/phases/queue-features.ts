@@ -25,6 +25,7 @@ export async function queueFeaturesPhase(_ctx: Context, step: Step): Promise<voi
     await step("duplicates are found by id, by content and for the time that the queue sets, and a newer message can replace a waiting one", () => deduplicate(call));
     await step("priority, expiry, pause, cancelling and both limits decide what a worker gets", () => deliver(call));
     await step("a receive acknowledges the messages before it and leases up to 250 new ones in one call", () => exchange(call));
+    await step("released messages are ready again and use up no attempt", () => release(call));
     await step("an export takes topics, settings, priorities and expiry to another database", () => exportAndImport(cluster, call, on(cluster.gru1, "copy")));
     await step("another server takes over topics, settings, priorities and expiry", () => takeOver(cluster, call, on(cluster.gru2)));
   } finally {
@@ -162,6 +163,21 @@ async function exchange(call: Call): Promise<void> {
   const counts = await done(call("GET", "queues/pipe"), "counts");
   equal([counts["ready"], counts["inFlight"], counts["acknowledged"]], [0, 251, 249], "the counts are right");
   equal(await refused(call("POST", "queues/pipe/receive", { limit: 251 }), 400, "too many"), "validation_error", "code");
+}
+
+async function release(call: Call): Promise<void> {
+  await done(call("PATCH", "queues/given", { maxAttempts: 2 }), "two attempts");
+  await done(call("POST", "queues/given/batch", { messages: [{ body: { n: 1 } }, { body: { n: 2 } }] }), "two messages");
+  for (let round = 0; round < 3; round++) {
+    const answer = await done(call("POST", "queues/given/receive", { limit: 250 }), "receive");
+    const messages = arr(answer["messages"], "messages").map((item) => obj(item, "message"));
+    equal(messages.map((message) => message["attempt"]), [1, 1], `attempts after ${round} releases`);
+    const refs = messages.map((message) => ({ id: message["id"], lease: message["lease"] }));
+    const freed = await done(call("POST", "queues/given/release", { messages: [...refs, { id: refs[0]?.id, lease: "0".repeat(32) }] }), "release");
+    equal([freed["released"], freed["lost"]], [2, [refs[0]?.id]], "what was released");
+  }
+  const stats = await done(call("GET", "queues/given"), "stats");
+  equal([stats["ready"], stats["inFlight"], stats["dead"]], [2, 0, 0], "ready again at once");
 }
 
 async function exportAndImport(cluster: Cluster, call: Call, copy: Call): Promise<void> {

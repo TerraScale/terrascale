@@ -8,7 +8,7 @@ public sealed partial class QueueService
         new(503, "queue_owner_unavailable", DocumentEngine.QueueOwnerUnavailableDetail);
 
     private static QueueFailure NothingDone(QueueCommand? command = null) =>
-        command is null or SendQueueCommand or ReceiveQueueCommand or SettleQueueCommand or PublishTopicCommand or CancelQueueMessageCommand
+        command is null or SendQueueCommand or ReceiveQueueCommand or SettleQueueCommand or PublishTopicCommand or CancelQueueMessageCommand or ReleaseQueueMessagesCommand
             ? new(503, QueueAuthority.MovingCode, QueueAuthority.MovingDetail)
             : OwnerUnavailable();
 

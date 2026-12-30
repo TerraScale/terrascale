@@ -57,7 +57,8 @@ public readonly union QueueCommand(
     PublishTopicCommand,
     SubscribeQueueCommand,
     ListTopicsCommand,
-    CancelQueueMessageCommand);
+    CancelQueueMessageCommand,
+    ReleaseQueueMessagesCommand);
 
 public sealed record QueueSend(JsonElement Body, int? DelayMs = null, DateTimeOffset? DeliverAt = null,
     string? DeduplicationId = null, string? Group = null,
@@ -182,5 +183,6 @@ public readonly union QueueOutcome(
     QueueDeleted,
     TopicPublished,
     QueueTopics,
+    QueueReleased,
     QueueFailure,
     StorageFailure);

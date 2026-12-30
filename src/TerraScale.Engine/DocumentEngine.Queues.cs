@@ -34,7 +34,7 @@ public sealed partial class DocumentEngine
         ListQueues or GetQueueCommand or BrowseQueueMessagesCommand or GetQueueMessageCommand or ListTopicsCommand => true,
         ReceiveQueueCommand { WaitOnly: true } => true,
         ReceiveQueueCommand or ConfigureQueueCommand or DeleteQueueCommand or SendQueueCommand or SettleQueueCommand or ReplayQueueCommand or PurgeQueueCommand
-            or PublishTopicCommand or SubscribeQueueCommand or CancelQueueMessageCommand => false,
+            or PublishTopicCommand or SubscribeQueueCommand or CancelQueueMessageCommand or ReleaseQueueMessagesCommand => false,
     };
 
     public ValueTask<QueueOutcome> QueueAsync(string databaseKey, QueueCommand command, CancellationToken cancellationToken = default)

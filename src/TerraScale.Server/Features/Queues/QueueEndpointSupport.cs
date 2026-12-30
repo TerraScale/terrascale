@@ -128,7 +128,7 @@ internal static class QueueEndpointSupport
         {
             QueueFailure failure => Failure(failure, context),
             StorageFailure storage => RequestAuth.MapEngineError(storage),
-            QueueList or QueueStats or QueueSent or QueueReceived or QueueMessageInfo or QueueMessagesPage or QueueMutation or QueueReplayed or QueuePurged or QueueDeleted or TopicPublished or QueueTopics => success(outcome) ?? Unexpected(),
+            QueueList or QueueStats or QueueSent or QueueReceived or QueueMessageInfo or QueueMessagesPage or QueueMutation or QueueReplayed or QueuePurged or QueueDeleted or TopicPublished or QueueTopics or QueueReleased => success(outcome) ?? Unexpected(),
         };
 
     public static QueueApiError MapAccessDenied(AccessDenied denied) =>

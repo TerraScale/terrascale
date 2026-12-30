@@ -128,7 +128,7 @@ public sealed class FunctionQueueSettlePeerEndpoint(PeerAuth peerAuth, HostServi
         QueueMutation => true,
         QueueFailure failure => failure.Status < StatusCodes.Status500InternalServerError,
         StorageFailure => false,
-        QueueList or QueueStats or QueueSent or QueueReceived or QueueMessageInfo or QueueMessagesPage or QueueReplayed or QueuePurged or QueueDeleted or TopicPublished or QueueTopics => true,
+        QueueList or QueueStats or QueueSent or QueueReceived or QueueMessageInfo or QueueMessagesPage or QueueReplayed or QueuePurged or QueueDeleted or TopicPublished or QueueTopics or QueueReleased => true,
     };
 }
 

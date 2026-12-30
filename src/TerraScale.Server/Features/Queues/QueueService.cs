@@ -411,6 +411,7 @@ public sealed partial class QueueService : IDisposable
             ListQueues or GetQueueCommand or ReceiveQueueCommand or BrowseQueueMessagesCommand or GetQueueMessageCommand or PublishTopicCommand or ListTopicsCommand => null,
             SubscribeQueueCommand subscribe => subscribe.Queue,
             CancelQueueMessageCommand cancel => cancel.Queue,
+            ReleaseQueueMessagesCommand release => release.Queue,
         };
 
     private static string? Wakes(QueueCommand command, QueueOutcome outcome) =>
@@ -422,6 +423,7 @@ public sealed partial class QueueService : IDisposable
             ReplayQueueCommand replay => outcome is QueueReplayed { Replayed: > 0 } ? replay.Queue : null,
             ListQueues or GetQueueCommand or DeleteQueueCommand or ReceiveQueueCommand or BrowseQueueMessagesCommand or GetQueueMessageCommand or PurgeQueueCommand or PublishTopicCommand or ListTopicsCommand or SubscribeQueueCommand => null,
             CancelQueueMessageCommand cancel => outcome is QueueMutation ? cancel.Queue : null,
+            ReleaseQueueMessagesCommand release => outcome is QueueReleased { Released: > 0 } ? release.Queue : null,
         };
 
     private static bool HasNonDuplicate(IReadOnlyList<QueueReceipt> receipts)
@@ -448,6 +450,7 @@ public sealed partial class QueueService : IDisposable
         {
             SendQueueCommand => outcome is QueueSent sent ? CountNonDuplicate(sent.Messages) : 0,
             SettleQueueCommand => 1,
+            ReleaseQueueMessagesCommand => outcome is QueueReleased freed ? freed.Released : 0,
             ReplayQueueCommand => outcome is QueueReplayed replayed ? (replayed.Replayed > int.MaxValue ? int.MaxValue : (int)replayed.Replayed) : 0,
             ConfigureQueueCommand or DeleteQueueCommand or ListQueues or GetQueueCommand or ReceiveQueueCommand or BrowseQueueMessagesCommand or GetQueueMessageCommand or PurgeQueueCommand
                 or PublishTopicCommand or ListTopicsCommand or SubscribeQueueCommand or CancelQueueMessageCommand => int.MaxValue,

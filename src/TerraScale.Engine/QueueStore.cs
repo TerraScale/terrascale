@@ -746,6 +746,7 @@ internal readonly partial struct QueueStore
             PurgeQueueCommand p => p.Queue,
             SubscribeQueueCommand s => s.Queue,
             CancelQueueMessageCommand c => c.Queue,
+            ReleaseQueueMessagesCommand r => r.Queue,
             PublishTopicCommand or ListTopicsCommand => null,
         };
         if (command is not (ListQueues or PublishTopicCommand or ListTopicsCommand) && !ValidName(name)) { return Invalid("Use a queue name of 1–96 letters, digits, underscores, colons or hyphens."); }
@@ -765,6 +766,7 @@ internal readonly partial struct QueueStore
             PurgeQueueCommand p => Purge(p, pending, out mutated),
             SubscribeQueueCommand s => Subscribe(s, pending, out mutated),
             CancelQueueMessageCommand c => Cancel(c, pending, out mutated),
+            ReleaseQueueMessagesCommand r => Release(r, pending, out mutated),
             PublishTopicCommand p => Publish(p, pending, out mutated),
             ListTopicsCommand t => ListTopics(t),
         };

@@ -86,6 +86,8 @@ public sealed record PublishTopicCommand(string Topic, IReadOnlyList<QueueSend> 
 public sealed record SubscribeQueueCommand(string Queue, string Topic, JsonElement? Filter = null, bool Remove = false);
 public sealed record ListTopicsCommand(string? Topic = null);
 public sealed record CancelQueueMessageCommand(string Queue, string Id);
+public sealed record ReleaseQueueMessagesCommand(string Queue, IReadOnlyList<AckQueueBatchItem> Messages);
+public sealed record QueueReleased(int Released, IReadOnlyList<string> Lost);
 
 public sealed record TopicDelivery(string Queue, string Id, bool Duplicate);
 public sealed record TopicReceipt(IReadOnlyList<TopicDelivery> Queues);

@@ -48,7 +48,7 @@ public sealed partial class DatabaseMemoryGuard(
     private static readonly TimeSpan LongestHold = TimeSpan.FromSeconds(30);
     private static readonly TimeSpan OpeningPoll = TimeSpan.FromMilliseconds(100);
 
-    private static readonly string[] SettlesQueueMessage = ["/ack", "/ack/batch", "/extend", "/retry"];
+    private static readonly string[] SettlesQueueMessage = ["/ack", "/ack/batch", "/extend", "/retry", "/release"];
     private static readonly AsyncLocal<bool> Settling = new();
 
     private readonly SemaphoreSlim _oneOpening = new(1);
