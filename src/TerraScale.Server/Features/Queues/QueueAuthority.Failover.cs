@@ -12,7 +12,7 @@ namespace TerraScale.Server.Features.Queues;
 public sealed partial class QueueAuthority
 {
     private const int ProgressBatchSize = 500;
-    private const int MaxTakeoverConcurrency = 16;
+    private const int MaxTakeoverConcurrency = 128;
     private static readonly TimeSpan StaggerStep = TimeSpan.FromSeconds(4);
     private static readonly TimeSpan UnreadyExtraStagger = TimeSpan.FromSeconds(4);
     private static readonly TimeSpan PassCooldown = TimeSpan.FromSeconds(1);

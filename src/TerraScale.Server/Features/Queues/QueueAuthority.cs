@@ -20,7 +20,7 @@ public sealed partial class QueueAuthority : IHostedService, IDisposable
     internal const int CurrentLeaseVersion = QueueOwnerEncoding.CurrentLeaseVersion;
     private const string Hop = "X-TerraScale-Queue-Hop";
     private const string BucketName = "TS_QUEUE_OWNERS";
-    private const int MaxConcurrentRewrites = 16;
+    private const int MaxConcurrentRewrites = 64;
     private static readonly TimeSpan BucketCheckInterval = TimeSpan.FromSeconds(2);
     private static readonly TimeSpan PeerProbeTimeout = TimeSpan.FromMilliseconds(1500);
     private static readonly TimeSpan DrainTimeout = TimeSpan.FromSeconds(5);
@@ -724,6 +724,9 @@ public sealed partial class QueueAuthority : IHostedService, IDisposable
 
     [LoggerMessage(7401, LogLevel.Warning, "Queue coordination unavailable ({ErrorKind})")]
     private static partial void LogUnavailable(ILogger logger, string errorKind);
+
+    [LoggerMessage(7414, LogLevel.Information, "Handed over the queues of {HandedOver} of {Owned} databases before the stop, {SingleServer} have no other server, in {ElapsedMs} ms")]
+    private static partial void LogHandoverFinished(ILogger logger, int handedOver, int owned, int singleServer, long elapsedMs);
 
     [LoggerMessage(7402, LogLevel.Warning, "Queue node lease renewal failed ({ErrorKind})")]
     private static partial void LogRenewFailed(ILogger logger, string errorKind);

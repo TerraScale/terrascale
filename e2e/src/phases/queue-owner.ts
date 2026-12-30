@@ -552,6 +552,8 @@ export async function queueOwnerPhase(_ctx: Context, step: Step): Promise<void> 
       mark(`lost replies ok (drops=${natsForwarders.map((f) => f.droppedCount).join(",")})`);
 
       const kvNow = (await readKvEntry(brokerSpecs[0]!.client, dbHash))!;
+      const oldOwnerLease = `lease.${createHash("sha256").update("gru-1").digest("hex")}`;
+      const leaseBeforeKill = (await readKvEntry(brokerSpecs[0]!.client, oldOwnerLease))!.data["leaseId"];
       await nodes[0]!.kill();
       await putKvRaw(brokerSpecs[0]!.client, dbHash, { ...kvNow.data, state: "moving", toNode: "fra-1", toRegion: "fra", moveId: "dead-old" });
       await delay(300);
@@ -559,6 +561,9 @@ export async function queueOwnerPhase(_ctx: Context, step: Step): Promise<void> 
       ok(deadMoving.every((s) => s === 503), `expected all 503 while O killed in moving, got ${JSON.stringify(deadMoving)}`);
       nodes[0]!.start();
       await nodes[0]!.waitReady(startLimitMs);
+      await waitFor("the restarted server has a lease of its own", 30_000, async () => {
+        ok((await readKvEntry(brokerSpecs[0]!.client, oldOwnerLease))!.data["leaseId"] !== leaseBeforeKill, "still the lease from before the kill");
+      });
       const afterOldRestart = await assertSingleOwner(nodes, base, "q1", token);
       ok(afterOldRestart === "fra-1" || afterOldRestart === "gru-1", `resolved after old owner restart: ${afterOldRestart}`);
       mark(`old killed in moving ok (${afterOldRestart})`);

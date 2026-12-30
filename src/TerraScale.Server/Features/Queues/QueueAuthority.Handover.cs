@@ -10,7 +10,7 @@ namespace TerraScale.Server.Features.Queues;
 
 public sealed partial class QueueAuthority
 {
-    private const int MaxHandoverConcurrency = 32;
+    private const int MaxHandoverConcurrency = 256;
     private static readonly TimeSpan HandoverDeadline = TimeSpan.FromSeconds(10);
     private static readonly TimeSpan HandoverDrainBudget = TimeSpan.FromMilliseconds(1500);
     private static readonly TimeSpan HandoverSwapBudget = TimeSpan.FromSeconds(5);
@@ -202,6 +202,7 @@ public sealed partial class QueueAuthority
             }
         }
 
+        LogHandoverFinished(_logger, handedOver.Count, owned.Count, skippedSingleServer, (long)_time.GetElapsedTime(started).TotalMilliseconds);
         Interlocked.Exchange(ref _stopping, 1);
         ExpireLease(Volatile.Read(ref _leaseGeneration));
         if (skipped == 0 && handedOver.Count + skippedSingleServer == owned.Count)
