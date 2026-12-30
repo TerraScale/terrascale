@@ -118,6 +118,12 @@ builder.Services
     .AddTerraScaleFunctionsApi(config);
 
 builder.Services.AddDataProtection().UseEphemeralDataProtectionProvider();
+foreach (var keyFileWriter in builder.Services
+    .Where(static service => service.ServiceType == typeof(IHostedService) && service.ImplementationType?.Assembly == typeof(IDataProtectionBuilder).Assembly)
+    .ToArray())
+{
+    builder.Services.Remove(keyFileWriter);
+}
 
 var app = builder.Build();
 
