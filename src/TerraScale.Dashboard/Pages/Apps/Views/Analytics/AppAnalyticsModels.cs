@@ -227,7 +227,7 @@ public sealed record AppAnalyticsModel(
     public string RangeUrl(string range) =>
         AppAnalyticsRoutes.PageUrl(ProjectId, AppName, range, FunnelDay, FunnelStepsRaw);
 
-    public bool HasMissingServers => Analytics?.Coverage is { } c && (!c.Complete || c.Missing.Count > 0);
+    public bool HasMissingServers => Analytics?.Coverage is { } c && (c.Missing.Count == 0 ? !c.Complete : c.Missing.Any(static node => node.Reason != FirstPaint.PendingReason));
 
     public bool HasAnyTraffic => Analytics?.Totals is { } t && (t.PageViews > 0 || t.Visitors > 0 || t.Events > 0);
 

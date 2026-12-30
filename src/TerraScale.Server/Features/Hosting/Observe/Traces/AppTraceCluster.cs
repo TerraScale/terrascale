@@ -1,5 +1,6 @@
 using TerraScale.Hosting;
 using TerraScale.Server.Features.Replication;
+using TerraScale.Ui.Runtime;
 
 namespace TerraScale.Server.Features.Hosting.Observe.Traces;
 
@@ -19,12 +20,13 @@ internal sealed class AppTraceCluster(
     public async ValueTask<AppTraceListQueryOutcome> ListAsync(
         AppKey key,
         AppTraceListQuery query,
+        bool askPeers,
         CancellationToken cancellationToken)
     {
         var listed = discovery.GetPeers();
         var started = timeProvider.GetTimestamp();
-        var immediate = listed.Count > 0 && _fanOut.Wait(0, CancellationToken.None);
-        var fanOut = immediate || (listed.Count > 0 && await _fanOut.WaitAsync(AppTraceConfig.PeerTimeout, cancellationToken).ConfigureAwait(false));
+        var immediate = askPeers && listed.Count > 0 && _fanOut.Wait(0, CancellationToken.None);
+        var fanOut = immediate || (askPeers && listed.Count > 0 && await _fanOut.WaitAsync(AppTraceConfig.PeerTimeout, cancellationToken).ConfigureAwait(false));
         var budget = immediate
             ? AppTraceConfig.PeerTimeout
             : AppTraceConfig.PeerTimeout - timeProvider.GetElapsedTime(started);
@@ -50,7 +52,7 @@ internal sealed class AppTraceCluster(
                             peer.Node,
                             peer.Region,
                             DateTimeOffset.FromUnixTimeMilliseconds(query.FromMs),
-                            "read fan-out limit reached"))));
+                            askPeers ? "read fan-out limit reached" : FirstPaint.PendingReason))));
             }
 
             localOutcome = await store.ListLocalAsync(key, query, cancellationToken).ConfigureAwait(false);

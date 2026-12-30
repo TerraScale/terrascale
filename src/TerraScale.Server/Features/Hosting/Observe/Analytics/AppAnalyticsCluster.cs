@@ -1,5 +1,6 @@
 using TerraScale.Hosting;
 using TerraScale.Server.Features.Replication;
+using TerraScale.Ui.Runtime;
 
 namespace TerraScale.Server.Features.Hosting.Observe.Analytics;
 
@@ -22,20 +23,22 @@ internal sealed class AppAnalyticsCluster(
         string? range,
         string? fromDay,
         string? toDay,
+        bool askPeers,
         CancellationToken cancellationToken) =>
         AppAnalyticsWindow.Resolve(range, fromDay, toDay, timeProvider.GetUtcNow()) switch
         {
             AppAnalyticsInvalidRange invalid => ValueTask.FromResult<AppAnalyticsQueryOutcome>(invalid),
-            AppAnalyticsWindow window => ReadWindowAsync(key, window, cancellationToken),
+            AppAnalyticsWindow window => ReadWindowAsync(key, window, askPeers, cancellationToken),
         };
 
     public async ValueTask<AppAnalyticsQueryOutcome> ReadWindowAsync(
         AppKey key,
         AppAnalyticsWindow window,
+        bool askPeers,
         CancellationToken cancellationToken)
     {
         var listed = discovery.GetPeers();
-        var fanOut = listed.Count > 0 && await _fanOut.WaitAsync(AppAnalyticsConfig.PeerTimeout, cancellationToken).ConfigureAwait(false);
+        var fanOut = askPeers && listed.Count > 0 && await _fanOut.WaitAsync(AppAnalyticsConfig.PeerTimeout, cancellationToken).ConfigureAwait(false);
         var peerTasks = new List<Task<PartialShare>>(listed.Count);
         AppAnalyticsLocalOutcome localOutcome;
         try
@@ -53,7 +56,7 @@ internal sealed class AppAnalyticsCluster(
                         peer.Node,
                         peer.Region,
                         null,
-                        new AppAnalyticsMissingNode(peer.Node, peer.Region, "Read fan-out limit reached."))));
+                        new AppAnalyticsMissingNode(peer.Node, peer.Region, askPeers ? "Read fan-out limit reached." : FirstPaint.PendingReason))));
             }
 
             localOutcome = await store.ReadLocalAsync(key, window, cancellationToken).ConfigureAwait(false);

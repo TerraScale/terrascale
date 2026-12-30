@@ -1,5 +1,6 @@
 using TerraScale.Hosting;
 using TerraScale.Server.Features.Replication;
+using TerraScale.Ui.Runtime;
 
 namespace TerraScale.Server.Features.Hosting.Metrics;
 
@@ -20,23 +21,25 @@ internal sealed class AppMetricsCluster(
         AppKey key,
         string? range,
         string? release,
+        bool askPeers,
         CancellationToken cancellationToken) =>
         AppMetricsWindow.Resolve(range, timeProvider.GetUtcNow()) switch
         {
             AppMetricsInvalidRange invalid => ValueTask.FromResult<AppMetricsQueryOutcome>(invalid),
-            AppMetricsWindow window => ReadWindowAsync(key, window, release, cancellationToken),
+            AppMetricsWindow window => ReadWindowAsync(key, window, release, askPeers, cancellationToken),
         };
 
     public async ValueTask<AppMetricsQueryOutcome> ReadWindowAsync(
         AppKey key,
         AppMetricsWindow window,
         string? release,
+        bool askPeers,
         CancellationToken cancellationToken)
     {
         var listed = discovery.GetPeers();
         var started = timeProvider.GetTimestamp();
-        var immediate = listed.Count > 0 && _fanOut.Wait(0, CancellationToken.None);
-        var fanOut = immediate || (listed.Count > 0 && await _fanOut.WaitAsync(AppMetricsConfig.PeerTimeout, cancellationToken).ConfigureAwait(false));
+        var immediate = askPeers && listed.Count > 0 && _fanOut.Wait(0, CancellationToken.None);
+        var fanOut = immediate || (askPeers && listed.Count > 0 && await _fanOut.WaitAsync(AppMetricsConfig.PeerTimeout, cancellationToken).ConfigureAwait(false));
         var budget = immediate
             ? AppMetricsConfig.PeerTimeout
             : AppMetricsConfig.PeerTimeout - timeProvider.GetElapsedTime(started);
@@ -61,7 +64,7 @@ internal sealed class AppMetricsCluster(
                             peer.Node,
                             peer.Region,
                             DateTimeOffset.FromUnixTimeSeconds(window.StartEpoch),
-                            "read fan-out limit reached"))));
+                            askPeers ? "read fan-out limit reached" : FirstPaint.PendingReason))));
             }
 
             localOutcome = await store.ReadLocalAsync(key, window, release, cancellationToken).ConfigureAwait(false);

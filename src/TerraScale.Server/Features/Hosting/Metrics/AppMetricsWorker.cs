@@ -109,7 +109,7 @@ internal sealed partial class AppMetricsWorker(
                 var endEpoch = AppMetricsWindow.Floor(nowEpoch, AppMetricsWindow.MinuteStep) + AppMetricsWindow.MinuteStep;
                 var startEpoch = endEpoch - (minutes * AppMetricsWindow.MinuteStep);
                 var window = new AppMetricsWindow("alert", AppMetricsWindow.MinuteTable, startEpoch, endEpoch, AppMetricsWindow.MinuteStep);
-                var queried = await cluster.ReadWindowAsync(key, window, release: null, cancellationToken).ConfigureAwait(false);
+                var queried = await cluster.ReadWindowAsync(key, window, release: null, askPeers: true, cancellationToken).ConfigureAwait(false);
                 if (queried is AppMetricsResponse response)
                 {
                     await evaluator.EvaluateAsync(key, response.Totals, rule, cancellationToken).ConfigureAwait(false);

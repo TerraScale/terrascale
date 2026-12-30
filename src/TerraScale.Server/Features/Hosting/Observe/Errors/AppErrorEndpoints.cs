@@ -31,6 +31,7 @@ internal static class AppErrorEndpointSupport
 
 internal sealed class ListAppErrorIssuesEndpoint(
     RequestAuth auth,
+    FirstPaintReads reads,
     AppReleaseStore? releases = null,
     AppErrorCluster? cluster = null) : EndpointWithoutRequest<IResult>
 {
@@ -128,7 +129,11 @@ internal sealed class ListAppErrorIssuesEndpoint(
             Limit: limit,
             Cursor: q["cursor"].ToString());
 
-        return await errorCluster.ListIssuesAsync(key, listQuery, cancellationToken).ConfigureAwait(false) switch
+        return await reads.ReadAsync(
+            HttpContext,
+            (askPeers, token) => errorCluster.ListIssuesAsync(key, listQuery, askPeers, token),
+            static outcome => outcome is AppErrorIssueListResponse,
+            cancellationToken).ConfigureAwait(false) switch
         {
             AppErrorIssueListResponse response => Results.Json(response, ServerJson.Options),
             AppErrorInvalidRequest invalid => RequestAuth.ErrorResult(StatusCodes.Status400BadRequest, invalid.Code, invalid.Message),

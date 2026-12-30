@@ -12,6 +12,7 @@ namespace TerraScale.Server.Features.Hosting.Observe.Analytics;
 
 internal sealed class GetAppAnalyticsEndpoint(
     RequestAuth auth,
+    FirstPaintReads reads,
     AppReleaseStore? releases = null,
     AppAnalyticsCluster? cluster = null) : EndpointWithoutRequest<IResult>
 {
@@ -72,7 +73,11 @@ internal sealed class GetAppAnalyticsEndpoint(
         var from = q.TryGetValue("from", out var fv) && fv.Count == 1 ? fv[0] : null;
         var to = q.TryGetValue("to", out var tv) && tv.Count == 1 ? tv[0] : null;
 
-        return await analyticsCluster.QueryAsync(key, range, from, to, cancellationToken).ConfigureAwait(false) switch
+        return await reads.ReadAsync(
+            HttpContext,
+            (askPeers, token) => analyticsCluster.QueryAsync(key, range, from, to, askPeers, token),
+            static outcome => outcome is AppAnalyticsResponse,
+            cancellationToken).ConfigureAwait(false) switch
         {
             AppAnalyticsResponse response => Results.Json(response, ServerJson.Options),
             AppAnalyticsInvalidRange invalid => RequestAuth.ErrorResult(StatusCodes.Status400BadRequest, "invalid_range", invalid.Message),

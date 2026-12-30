@@ -388,7 +388,7 @@ public sealed record AppIssuesListModel(
     public string IssueUrl(string issueId) =>
         AppIssuesRoutes.DetailUrl(ProjectId, AppName, issueId, Filters.Range);
 
-    public bool HasMissingServers => Response?.Coverage is { } c && (!c.Complete || c.Missing.Count > 0);
+    public bool HasMissingServers => Response?.Coverage is { } c && (c.Missing.Count == 0 ? !c.Complete : c.Missing.Any(static node => node.Reason != FirstPaint.PendingReason));
 }
 
 public sealed record AppIssueDetailModel(

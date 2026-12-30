@@ -262,7 +262,7 @@ public sealed record AppTracesListModel(
     public string TraceUrl(string traceId) =>
         AppTracesRoutes.DetailUrl(ProjectId, AppName, traceId, Filters.Range);
 
-    public bool HasMissingServers => Response?.Coverage is { } c && (!c.Complete || c.Missing.Count > 0);
+    public bool HasMissingServers => Response?.Coverage is { } c && (c.Missing.Count == 0 ? !c.Complete : c.Missing.Any(static node => node.Reason != FirstPaint.PendingReason));
 }
 
 public sealed record AppTraceWaterfallModel(

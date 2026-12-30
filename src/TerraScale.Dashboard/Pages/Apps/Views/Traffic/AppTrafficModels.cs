@@ -218,7 +218,7 @@ public sealed record AppTrafficModel(
     public bool HasAnyTraffic => Metrics?.Totals is { } t
         && (t.Requests > 0 || t.BackgroundRuns > 0 || t.DeadLetters > 0 || t.ActiveStreams > 0 || t.ActiveSockets > 0);
 
-    public bool HasMissingServers => Metrics?.Coverage is { } c && (!c.Complete || c.Missing.Count > 0);
+    public bool HasMissingServers => Metrics?.Coverage is { } c && (c.Missing.Count == 0 ? !c.Complete : c.Missing.Any(static node => node.Reason != FirstPaint.PendingReason));
 
     public bool HasLatency => Metrics?.Totals.DurationMs.Samples >= AppTrafficRoutes.MinLatencySamples;
 
