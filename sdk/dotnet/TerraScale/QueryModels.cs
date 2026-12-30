@@ -56,6 +56,7 @@ public enum TransactionOpKind
     Enqueue,
     Ack,
     Check,
+    Publish,
 }
 
 public sealed record FilterNode(

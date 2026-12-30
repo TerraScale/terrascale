@@ -16,7 +16,7 @@ internal readonly record struct QueueBatchKey(
 
 internal sealed partial class QueueBatcherPool
 {
-    internal const int MaxInFlight = 4;
+    internal const int MaxInFlight = 16;
     internal const int MaxBatchMessages = 250;
     internal const int MaxBatchBytes = 1_900_000;
 

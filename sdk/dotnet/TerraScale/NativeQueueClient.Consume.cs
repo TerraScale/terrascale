@@ -51,7 +51,7 @@ public readonly union ConsumeQueueOutcome(QueueConsumeSummary, ApiFailure) : ISd
 public sealed partial class NativeQueueClient
 {
     private const int MaxConsumeConcurrency = 1000;
-    private const int MaxAckInFlight = 4;
+    private const int MaxAckInFlight = 10;
     private static readonly TimeSpan MinBackoff = TimeSpan.FromMilliseconds(250);
     private static readonly TimeSpan MaxBackoff = TimeSpan.FromSeconds(30);
     private static readonly TimeSpan MaxRetryDelay = TimeSpan.FromMinutes(5);

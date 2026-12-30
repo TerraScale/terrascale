@@ -24,7 +24,10 @@ public sealed partial class NativeQueueClient
                 options.Delay is { } d ? CeilMs(d) : null,
                 options.DeliverAt?.ToUniversalTime(),
                 options.DeduplicationId,
-                options.Group);
+                options.Group,
+                options.OnDuplicate == QueueDuplicateAction.Replace ? "replace" : null,
+                options.Priority,
+                options.ExpiresIn is { } lives ? CeilMs(lives) : null);
     }
 
     private static ApiFailure? ValidateSendOptions(QueueSendOptions? options)
@@ -44,6 +47,22 @@ public sealed partial class NativeQueueClient
         if (options.DeduplicationId is { Length: 0 or > 128 } || options.Group is { Length: 0 or > 128 })
         {
             return MessagingNames.Invalid("DeduplicationId and Group must be 1 to 128 characters.");
+        }
+        if (options.Priority is < 0 or > 9)
+        {
+            return MessagingNames.Invalid("Priority must be from 0 to 9.");
+        }
+        if (options is { Priority: > 0, Group: not null })
+        {
+            return MessagingNames.Invalid("A message in a group is delivered in order, so it cannot have a priority.");
+        }
+        if (options.ExpiresIn is { } expiresIn && (expiresIn < TimeSpan.FromSeconds(1) || expiresIn > TimeSpan.FromDays(14)))
+        {
+            return MessagingNames.Invalid("ExpiresIn must be from 1 second to 14 days.");
+        }
+        if (options is { OnDuplicate: QueueDuplicateAction.Replace, DeduplicationId: null })
+        {
+            return MessagingNames.Invalid("Replacing a duplicate needs a DeduplicationId.");
         }
         return null;
     }
@@ -73,11 +92,23 @@ public sealed partial class NativeQueueClient
         {
             writer.WriteString("group"u8, group);
         }
+        if (options.OnDuplicate == QueueDuplicateAction.Replace)
+        {
+            writer.WriteString("onDuplicate"u8, "replace"u8);
+        }
+        if (options.Priority is { } priority)
+        {
+            writer.WriteNumber("priority"u8, priority);
+        }
+        if (options.ExpiresIn is { } expiresIn)
+        {
+            writer.WriteNumber("expiresInMs"u8, CeilMs(expiresIn));
+        }
     }
 
-    private static PooledJsonContent WriteReceiveContent(int limit, int? waitMs, int? visibilitySeconds)
+    private static PooledJsonContent WriteReceiveContent(int limit, int? waitMs, int? visibilitySeconds, IReadOnlyList<QueueLeaseRef>? ack = null)
     {
-        var buffer = new PooledBufferWriter(64);
+        var buffer = new PooledBufferWriter(64 + Math.Min((ack?.Count ?? 0) * 96, 32_768));
         try
         {
             using (var writer = new Utf8JsonWriter(buffer))
@@ -91,6 +122,18 @@ public sealed partial class NativeQueueClient
                 if (visibilitySeconds is { } v)
                 {
                     writer.WriteNumber("visibilitySeconds"u8, v);
+                }
+                if (ack is { Count: > 0 })
+                {
+                    writer.WriteStartArray("ack"u8);
+                    for (var i = 0; i < ack.Count; i++)
+                    {
+                        writer.WriteStartObject();
+                        writer.WriteString("id"u8, ack[i].Id);
+                        writer.WriteString("lease"u8, ack[i].Lease);
+                        writer.WriteEndObject();
+                    }
+                    writer.WriteEndArray();
                 }
                 writer.WriteEndObject();
             }
@@ -125,6 +168,7 @@ public sealed partial class NativeQueueClient
             throw new JsonException("Expected object.");
         }
         string? id = null;
+        string? replaced = null;
         var duplicate = false;
         while (reader.Read() && reader.TokenType != JsonTokenType.EndObject)
         {
@@ -142,13 +186,18 @@ public sealed partial class NativeQueueClient
                 reader.Read();
                 duplicate = reader.GetBoolean();
             }
+            else if (reader.ValueTextEquals("replaced"u8))
+            {
+                reader.Read();
+                replaced = reader.GetString();
+            }
             else
             {
                 reader.Read();
                 reader.Skip();
             }
         }
-        return id is null ? EmptyBodyFailure(response, "Missing id.") : new QueueSent(id, duplicate);
+        return id is null ? EmptyBodyFailure(response, "Missing id.") : new QueueSent(id, duplicate) { Replaced = replaced };
     }
 
     internal static SendQueueBatchOutcome ParseBatch(ReadOnlyMemory<byte> utf8, HttpResponseMessage response) =>

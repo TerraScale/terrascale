@@ -5,8 +5,8 @@ namespace TerraScale;
 
 public sealed partial class NativeQueueClient
 {
-    private const int MaxConsumeReceivers = 4;
-    private const int MaxConsumeAhead = 500;
+    private const int MaxConsumeReceivers = 12;
+    private const int MaxConsumeAhead = 4_000;
     private const int ConsumeAckBatchThreshold = 100;
     private static readonly long ConsumeAheadTimeTicks = TimeSpan.FromMilliseconds(500).Ticks;
 

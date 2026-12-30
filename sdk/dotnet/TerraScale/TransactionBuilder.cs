@@ -150,6 +150,21 @@ public sealed class TransactionBuilder
         return Enqueue(queue.Name, body, options);
     }
 
+    public TransactionBuilder Publish(string topic, JsonElement body, QueueSendOptions? options = null)
+    {
+        ArgumentException.ThrowIfNullOrEmpty(topic);
+        if (MessagingNames.Validate("topic", topic) is { } invalidName)
+        {
+            throw new ArgumentException(invalidName.Message, nameof(topic));
+        }
+        var wire = NativeQueueClient.ToWire(body, options, out var failure)
+            ?? throw new ArgumentException(failure?.Message ?? "Invalid topic message.", nameof(body));
+        return Add(TransactionOpKind.Publish, topic, null, JsonSerializer.SerializeToElement(wire, SdkWireJsonContext.Default.QueueSendWire));
+    }
+
+    public TransactionBuilder Publish<TMessage>(string topic, TMessage body, QueueSendOptions? options = null) =>
+        Publish(topic, ToData(body).ToElement(), options);
+
     public TransactionBuilder Ack(string queue, string id, string lease)
     {
         ArgumentException.ThrowIfNullOrEmpty(queue);

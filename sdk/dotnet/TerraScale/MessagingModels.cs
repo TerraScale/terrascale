@@ -24,27 +24,74 @@ public sealed record QueueStats(
     int MaxAttempts,
     int VisibilitySeconds,
     long Enqueued,
-    long Acknowledged);
+    long Acknowledged)
+{
+    public bool Paused { get; init; }
+
+    public int DeduplicationSeconds { get; init; } = 86_400;
+
+    public bool ContentDeduplication { get; init; }
+
+    public int? MaxInFlight { get; init; }
+
+    public QueueRateLimit? RateLimit { get; init; }
+
+    public IReadOnlyList<QueueSubscription>? Topics { get; init; }
+}
+
+public sealed record QueueRateLimit(int Messages, int Seconds = 1);
+
+public sealed record QueueSubscription(string Topic, JsonElement? Filter = null);
 
 public sealed record QueueListOptions(int? Limit = null, string? Cursor = null);
 
 public sealed record QueueListResponse(IReadOnlyList<QueueStats> Queues, string? NextCursor = null);
 
-public sealed record QueueConfiguration(int? MaxAttempts = null, int? VisibilitySeconds = null);
+public sealed record QueueConfiguration(int? MaxAttempts = null, int? VisibilitySeconds = null)
+{
+    public bool? Paused { get; init; }
+
+    public int? DeduplicationSeconds { get; init; }
+
+    public bool? ContentDeduplication { get; init; }
+
+    public int? MaxInFlight { get; init; }
+
+    public QueueRateLimit? RateLimit { get; init; }
+}
+
+public enum QueueDuplicateAction
+{
+    Ignore,
+    Replace,
+}
 
 public sealed record QueueSendOptions(
     TimeSpan? Delay = null,
     DateTimeOffset? DeliverAt = null,
     string? DeduplicationId = null,
-    string? Group = null);
+    string? Group = null)
+{
+    public QueueDuplicateAction OnDuplicate { get; init; }
+
+    public int? Priority { get; init; }
+
+    public TimeSpan? ExpiresIn { get; init; }
+}
 
 public sealed record QueueBatchMessage(JsonElement Body, QueueSendOptions? Options = null);
 
-public sealed record QueueSent(string Id, bool Duplicate);
+public sealed record QueueSent(string Id, bool Duplicate)
+{
+    public string? Replaced { get; init; }
+}
 
 public sealed record QueueBatchResponse(IReadOnlyList<QueueSent> Messages);
 
-public sealed record QueueReceiveOptions(int Limit = 1, TimeSpan? Wait = null, TimeSpan? Visibility = null);
+public sealed record QueueReceiveOptions(int Limit = 1, TimeSpan? Wait = null, TimeSpan? Visibility = null)
+{
+    public IReadOnlyList<QueueLeaseRef>? Ack { get; init; }
+}
 
 public sealed record QueueDelivery(
     string Id,
@@ -62,7 +109,12 @@ public sealed record QueueDelivery(
     }
 }
 
-public sealed record QueueReceiveResponse(IReadOnlyList<QueueDelivery> Messages);
+public sealed record QueueReceiveResponse(IReadOnlyList<QueueDelivery> Messages)
+{
+    public long? Acknowledged { get; init; }
+
+    public IReadOnlyList<string>? Lost { get; init; }
+}
 
 public readonly record struct QueueLeaseRef(string Id, string Lease);
 
@@ -114,7 +166,10 @@ internal sealed record QueueSendWire(
     long? DelayMs = null,
     DateTimeOffset? DeliverAt = null,
     string? DeduplicationId = null,
-    string? Group = null);
+    string? Group = null,
+    string? OnDuplicate = null,
+    int? Priority = null,
+    long? ExpiresInMs = null);
 
 internal sealed record QueueBatchWire(IReadOnlyList<QueueSendWire> Messages);
 

@@ -9,6 +9,11 @@ public sealed partial class DatabaseClient
 
     public NativeQueueClient Queue(string name, bool autoBatch) => new(this, name, autoBatch);
 
+    public TopicClient Topic(string name) => new(Transport, Path, name);
+
+    public Task<ListTopicsOutcome> ListTopicsAsync(CancellationToken cancellationToken = default) =>
+        Transport.GetAsync<TopicList, ListTopicsOutcome>($"{Path}/topics", SdkWireJsonContext.Default.TopicList, static topics => topics, cancellationToken);
+
     public Task<ListQueuesOutcome> ListQueuesAsync(QueueListOptions? options = null, CancellationToken cancellationToken = default)
     {
         if (options?.Limit is < 1 or > 100)

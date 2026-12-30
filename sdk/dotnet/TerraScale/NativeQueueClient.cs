@@ -7,7 +7,7 @@ public sealed partial class NativeQueueClient
 {
     public const int MaxBatchMessages = 250;
 
-    public const int MaxReceiveMessages = 100;
+    public const int MaxReceiveMessages = 250;
 
     public const int MaxReplayIds = 100;
 
@@ -349,7 +349,11 @@ public sealed partial class NativeQueueClient
         var waitMs = wait is { } wv ? (int)Math.Min(CeilMs(wv), int.MaxValue) : (int?)null;
         var visSeconds = Seconds(visibility);
         var timeoutOverride = LongPollTimeout(waitMs);
-        var content = WriteReceiveContent(limit, waitMs, visSeconds);
+        if (LeaseError(options?.Ack) is { } leaseError)
+        {
+            return Task.FromResult<ReceiveQueueOutcome>(leaseError);
+        }
+        var content = WriteReceiveContent(limit, waitMs, visSeconds, options?.Ack);
         return Transport.SendQueueJsonAsync(_receiveUri, _receivePath, _dbKey, content, false, timeoutOverride, ParseReceiveDelegate, cancellationToken);
     }
 
@@ -614,31 +618,6 @@ public sealed partial class NativeQueueClient
             buffer.Dispose();
             throw;
         }
-    }
-
-    public Task<ConfigureQueueOutcome> ConfigureAsync(QueueConfiguration configuration, CancellationToken cancellationToken = default)
-    {
-        ArgumentNullException.ThrowIfNull(configuration);
-        if (_invalidName is { } invalidName)
-        {
-            return Task.FromResult<ConfigureQueueOutcome>(invalidName);
-        }
-        if (configuration.MaxAttempts is < 1 or > 100)
-        {
-            return Task.FromResult<ConfigureQueueOutcome>(MessagingNames.Invalid("Max attempts must be from 1 to 100."));
-        }
-        if (configuration.VisibilitySeconds is < 1 or > 3600)
-        {
-            return Task.FromResult<ConfigureQueueOutcome>(MessagingNames.Invalid("Visibility seconds must be from 1 to 3600."));
-        }
-        return Transport.SendBodyAsync<QueueConfiguration, QueueStats, ConfigureQueueOutcome>(
-            HttpMethod.Patch,
-            _path,
-            configuration,
-            SdkWireJsonContext.Default.QueueConfiguration,
-            SdkWireJsonContext.Default.QueueStats,
-            static stats => stats,
-            cancellationToken);
     }
 
     public Task<DeleteQueueOutcome> DeleteAsync(bool force = false, CancellationToken cancellationToken = default)

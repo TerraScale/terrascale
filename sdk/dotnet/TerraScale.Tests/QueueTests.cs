@@ -11,6 +11,7 @@ internal static class QueueTests
         var failures = 0;
         await TestSendAndBatchAsync().ConfigureAwait(false);
         await TestAckBatchAsync().ConfigureAwait(false);
+        await TestTopicsAndOptionsAsync().ConfigureAwait(false);
         await TestConsumeBatchAndRetryErrorAsync().ConfigureAwait(false);
         await TestConsumePrefetchExtendAndLostAsync().ConfigureAwait(false);
         await TestConsumeCancelDrainAsync().ConfigureAwait(false);
@@ -54,6 +55,45 @@ internal static class QueueTests
             Check(seen.TryDequeue(out var many) && many.Body == """{"messages":[{"body":{"n":1,"tags":["x"],"none":null}},{"body":{"n":2}}]}""", "dictionaries as a batch");
             var data = client.Database("p", "d").Transaction().Create("notes", fields).Update("notes", "a", fields).Upsert("notes", "b", fields).Enqueue("jobs", fields).ToRequest().Operations;
             Check(data.Count == 4 && data.All(static operation => operation.Data?.GetRawText().Contains("""{"n":1,"tags":["x"],"none":null}""", StringComparison.Ordinal) == true), "dictionaries in a transaction");
+        }
+
+        async Task TestTopicsAndOptionsAsync()
+        {
+            var seen = new ConcurrentQueue<(string Head, string Body)>();
+            using var server = new HttpQueueStandIn((head, body) =>
+            {
+                seen.Enqueue((head, body));
+                return head switch
+                {
+                    _ when head.Contains("/publish ", StringComparison.Ordinal) => """{"queues":[{"queue":"mail","id":"m1","duplicate":false}]}""",
+                    _ when head.Contains("/receive ", StringComparison.Ordinal) => """{"acknowledged":1,"lost":["m2"],"messages":[]}""",
+                    _ when head.Contains("/send ", StringComparison.Ordinal) => """{"id":"m2","duplicate":false,"replaced":"m1"}""",
+                    _ => """{"name":"mail","ready":0,"delayed":0,"inFlight":0,"dead":0,"expiredLeases":0,"maxAttempts":5,"visibilitySeconds":30,"enqueued":0,"acknowledged":0,"paused":true,"rateLimit":{"messages":5,"seconds":1},"topics":[{"topic":"orders","filter":{"type":"paid"}}]}""",
+                };
+            });
+            using var client = new TerraScaleClient(new Uri($"http://127.0.0.1:{server.Port}"), "secret");
+            var db = client.Database("p", "d");
+            var published = await db.Topic("orders").PublishAsync(new Dictionary<string, object?> { ["n"] = 1 }).ConfigureAwait(false);
+            Check(published is TopicPublished { Queues: [{ Queue: "mail", Id: "m1" }] } && Next("/topics/orders/publish ", """{"body":{"n":1}}"""), "publish");
+            var subscribed = await db.Topic("orders").SubscribeAsync("mail", new Dictionary<string, object?> { ["type"] = "paid" }).ConfigureAwait(false);
+            Check(subscribed is QueueStats { Paused: true, RateLimit: { Messages: 5 }, Topics: [{ Topic: "orders", Filter: not null }] } && Next("/topics/orders/queues/mail ", """{"filter":{"type":"paid"}}"""), "subscribe");
+            var q = db.Queue("mail");
+            var sent = await q.SendAsync(1, new QueueSendOptions(DeduplicationId: "a") { OnDuplicate = QueueDuplicateAction.Replace, Priority = 9, ExpiresIn = TimeSpan.FromMinutes(1) }).ConfigureAwait(false);
+            Check(sent is QueueSent { Id: "m2", Replaced: "m1" } && Next("/send ", """{"body":1,"deduplicationId":"a","onDuplicate":"replace","priority":9,"expiresInMs":60000}"""), "send options");
+            var received = await q.ReceiveAsync(new QueueReceiveOptions(250) { Ack = [new QueueLeaseRef("m1", "l1"), new QueueLeaseRef("m2", "l2")] }).ConfigureAwait(false);
+            Check(received is QueueReceiveResponse { Acknowledged: 1, Lost: ["m2"] } && Next("/receive ", """{"limit":250,"ack":[{"id":"m1","lease":"l1"},{"id":"m2","lease":"l2"}]}"""), "acknowledge and receive");
+            _ = await q.ConfigureAsync(new QueueConfiguration { Paused = false, MaxInFlight = 3, RateLimit = new QueueRateLimit(5, 2) }).ConfigureAwait(false);
+            Check(Next("/queues/mail ", """{"paused":false,"maxInFlight":3,"rateLimit":{"messages":5,"seconds":2}}"""), "settings");
+            Check(await q.SendAsync(1, new QueueSendOptions(Group: "g") { Priority = 1 }).ConfigureAwait(false) is ApiFailure && seen.IsEmpty, "a priority in a group is refused here");
+            Check(db.Transaction().Publish("orders", 1).ToRequest().Operations is [{ Op: TransactionOpKind.Publish, Collection: "orders" }], "publish in a transaction");
+
+            bool Next(string head, string body)
+            {
+                var found = seen.TryDequeue(out var request);
+                var fits = found && request.Head.Contains(head, StringComparison.Ordinal) && request.Body == body;
+                if (!fits) { Console.Error.WriteLine(request.Head?.Split('\n')[0] + " " + request.Body); }
+                return fits;
+            }
         }
 
         async Task TestAckBatchAsync()
