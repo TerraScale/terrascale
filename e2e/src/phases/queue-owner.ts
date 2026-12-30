@@ -219,7 +219,7 @@ async function natsRequest(port: number, subject: string, body = ""): Promise<Re
   });
 }
 
-async function readKvEntry(port: number, key: string): Promise<{ data: Record<string, unknown>; seq: number } | null> {
+export async function readKvEntry(port: number, key: string): Promise<{ data: Record<string, unknown>; seq: number } | null> {
   const res = await natsRequest(port, "$JS.API.STREAM.MSG.GET.KV_TS_QUEUE_OWNERS", JSON.stringify({ last_by_subj: `$KV.TS_QUEUE_OWNERS.${key}` }));
   if (res["error"] && typeof res["error"] === "object") return null;
   const msg = res["message"];

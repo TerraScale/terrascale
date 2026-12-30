@@ -204,11 +204,11 @@ public sealed partial class QueueAuthority
 
         LogHandoverFinished(_logger, handedOver.Count, owned.Count, skippedSingleServer, (long)_time.GetElapsedTime(started).TotalMilliseconds);
         Interlocked.Exchange(ref _stopping, 1);
-        ExpireLease(Volatile.Read(ref _leaseGeneration));
         if (skipped == 0 && handedOver.Count + skippedSingleServer == owned.Count)
         {
             await MarkLeaseStoppedAsync(ct).ConfigureAwait(false);
         }
+        ExpireLease(Volatile.Read(ref _leaseGeneration));
     }
 
     private PeerDescriptor? PickHandoverTarget(List<PeerDescriptor> reachablePeers, IReadOnlyList<string> regions, ref int roundRobin)

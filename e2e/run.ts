@@ -32,6 +32,7 @@ import { queuesRealtimePhase } from "./src/phases/queues-realtime.ts";
 import { queueCatchUpPhase } from "./src/phases/queue-catch-up.ts";
 import { queueReplicationPhase } from "./src/phases/queue-replication.ts";
 import { queueOwnerPhase } from "./src/phases/queue-owner.ts";
+import { queueStopPhase } from "./src/phases/queue-stop.ts";
 import { strongConsistencyPhase } from "./src/phases/strong-consistency.ts";
 import { regionalConsistencyPhase } from "./src/phases/regional-consistency.ts";
 import { consistencyModelPhase } from "./src/phases/consistency-model.ts";
@@ -75,6 +76,7 @@ const phases = {
   queue_replication: queueReplicationPhase,
   queue_catch_up: queueCatchUpPhase,
   queue_owner: queueOwnerPhase,
+  queue_stop: queueStopPhase,
   strong_consistency: strongConsistencyPhase,
   regional_consistency: regionalConsistencyPhase,
   consistency_model: consistencyModelPhase,
@@ -129,7 +131,7 @@ const allPhases = Object.keys(phases) as PhaseName[];
 const isPhase = (name: string): name is PhaseName => Object.hasOwn(phases, name);
 
 const isolatedLanes: readonly (readonly PhaseName[])[] = [
-  ["replication", "bookmark_race", "sign_in_bookmarks", "clean_stop", "database_lifecycle", "new_server", "project_deletion", "usage_alerts", "rolling_upgrade", "cache_purges"],
+  ["replication", "bookmark_race", "sign_in_bookmarks", "clean_stop", "queue_stop", "database_lifecycle", "new_server", "project_deletion", "usage_alerts", "rolling_upgrade", "cache_purges"],
   ["retirement", "upload_budget", "slow_uploads", "backup_coverage", "app_payments", "hot_rows", "local_server", "large_transactions", "tenant_delete", "schema_exchange", "memory_guard", "custom_hostnames", "wasm_apps", "wasm_apps_realtime", "wasm_verticals"],
   ["queue_replication", "queue_catch_up"],
   ["queue_owner", "strong_consistency", "regional_consistency", "consistency_model", "user_pools"],
