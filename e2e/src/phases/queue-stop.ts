@@ -5,7 +5,7 @@ import http from "node:http";
 import os from "node:os";
 import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
-import { equal, ok, str } from "../assert.ts";
+import { equal, obj, ok, str } from "../assert.ts";
 import { ClusterNode } from "../cluster.ts";
 import type { Context } from "../context.ts";
 import { expectJson, HttpClient } from "../http.ts";
@@ -19,7 +19,7 @@ type StopCluster = {
   readonly nats: number;
   readonly token: string;
   readonly databases: string;
-  readonly replication: { push: boolean; pull: boolean };
+  readonly replication: { push: boolean; pull: boolean; cutQueueAnswers: boolean };
 };
 
 const leaseKey = (node: string): string => `lease.${createHash("sha256").update(node).digest("hex")}`;
@@ -36,6 +36,7 @@ export async function queueStopPhase(_ctx: Context, step: Step): Promise<void> {
     await step("a slow call at a stop holds up neither the queues of other databases nor, for long, its own", () => stopWithSlowCall(cluster));
     await step("calls that wait longer than a stop allows are refused, and their queues still move before the server is gone", () => stopWithStuckCalls(cluster));
     await step("a queue call waits while its queue moves, also when another server passed it on, and only so many calls of a project wait", () => holdWhileMoving(cluster));
+    await step("a call whose answer is lost on the way from the owner is not told that nothing was stored", () => loseAnswer(cluster));
     await step("a queue call does not wait for an owner that is dead", () => refuseAtOnceWithoutOwner(cluster));
   } finally {
     await Promise.all(nodes.map((node) => node.stop()));
@@ -57,7 +58,7 @@ async function startCluster(root: string, nodes: ClusterNode[], brokers: ChildPr
   brokers.push(spawnBroker({ name: "n1", client: port(0), proxy: port(0), route: port(0), http: port(1), conf }));
   await waitFor("the broker", 10_000, async () => { ok((await fetch(`http://127.0.0.1:${port(1)}/healthz`)).ok, "healthy"); });
 
-  const replication = { push: true, pull: true };
+  const replication = { push: true, pull: true, cutQueueAnswers: false };
   for (const i of [0, 1]) links.push(await openLink(port(6 + i), port(3 + i * 2), replication));
   const peersFile = path.join(root, "peers.json");
   fs.writeFileSync(peersFile, JSON.stringify([0, 1].map((i) => ({ nodeId: `gru-${i + 1}`, region: "gru", host: "127.0.0.1", internalHttpPort: port(6 + i) }))));
@@ -94,7 +95,7 @@ async function startCluster(root: string, nodes: ClusterNode[], brokers: ChildPr
   return { nodes, clients, nats: port(0), token: session, databases, replication };
 }
 
-async function openLink(listen: number, target: number, replication: { readonly push: boolean; readonly pull: boolean }): Promise<http.Server> {
+async function openLink(listen: number, target: number, replication: StopCluster["replication"]): Promise<http.Server> {
   const server = http.createServer((request, response) => {
     const url = request.url ?? "";
     if ((!replication.push && url.startsWith("/internal/replication/push")) || (!replication.pull && (url.startsWith("/internal/replication/pull") || url.startsWith("/internal/replication/snapshot")))) {
@@ -103,6 +104,10 @@ async function openLink(listen: number, target: number, replication: { readonly 
       return;
     }
     const upstream = http.request({ host: "127.0.0.1", port: target, path: url, method: request.method, headers: request.headers }, (reply) => {
+      if (replication.cutQueueAnswers && url.includes("/queues/")) {
+        response.destroy();
+        return;
+      }
       response.writeHead(reply.statusCode ?? 502, reply.headers);
       reply.pipe(response);
     });
@@ -126,6 +131,11 @@ async function lease(cluster: StopCluster, node: ClusterNode): Promise<Record<st
 
 async function send(cluster: StopCluster, server: number, database: string, body: unknown): Promise<number> {
   return (await cluster.clients[server]!.post(`${cluster.databases}/${database}/queues/jobs/send`, { body }, { token: cluster.token })).status;
+}
+
+async function refusal(cluster: StopCluster, server: number, body: unknown): Promise<readonly [number, unknown, string | null]> {
+  const answer = await cluster.clients[server]!.post(`${cluster.databases}/work/queues/jobs/send`, { body }, { token: cluster.token });
+  return [answer.status, obj(answer.body, "refusal")["code"], answer.headers.get("retry-after")];
 }
 
 async function restartInTurn(cluster: StopCluster): Promise<void> {
@@ -170,7 +180,8 @@ async function stopWhileBehind(cluster: StopCluster): Promise<void> {
   for (let i = 0; i < 5; i++) equal(await send(cluster, from, "work", { seq: `behind-${i}` }), 200, "a send that the other server does not have");
   const started = Date.now();
   const stopped = gracefulStop(stopping);
-  await delay(1_000);
+  await delay(300);
+  equal(await refusal(cluster, to, { seq: "waited" }), [503, "queue_moving", "1"], "a call that waited for the move in vain is told that nothing was stored");
   cluster.replication.pull = true;
   try {
     await waitFor("the queue on the other server", 6_000, async () => { equal(await send(cluster, to, "work", { seq: "after" }), 200, "send"); }, 50);
@@ -183,6 +194,7 @@ async function stopWhileBehind(cluster: StopCluster): Promise<void> {
   ok(client !== undefined, "the new owner");
   const seen = await drainQueue(client, `${cluster.databases}/work`, "jobs", cluster.token);
   for (const seq of ["behind-0", "behind-4", "after"]) ok(seen.has(seq), `the message ${seq} is on the new owner`);
+  ok(!seen.has("waited"), "nothing of the refused call was stored");
   stopping.start();
   await stopping.waitReady(startLimitMs);
 }
@@ -246,6 +258,8 @@ async function holdWhileMoving(cluster: StopCluster): Promise<void> {
   await delay(100);
   const answers: number[] = [];
   const calls = Array.from({ length: 220 }, async (_, i) => { answers.push(await send(cluster, to, "work", { seq: `held-${i}` })); });
+  await delay(200);
+  equal(await refusal(cluster, to, { seq: "over" }), [503, "queue_moving", "2"], "a call over the limit is told that nothing was stored");
   await delay(900);
   const refusedEarly = answers.length;
   cluster.replication.pull = true;
@@ -313,4 +327,19 @@ async function stopWithStuckCalls(cluster: StopCluster): Promise<void> {
   equal(seen.has("stuck"), answers.some((answer) => answer.startsWith("POST/send 200")), `the stuck message is saved only when its call was answered well: ${answers.join(", ")}`);
   stopping.start();
   await stopping.waitReady(startLimitMs);
+}
+
+async function loseAnswer(cluster: StopCluster): Promise<void> {
+  await delay(1_500);
+  const from = await waitFor("one owner", 20_000, () => queueOwner(cluster, "work"));
+  cluster.replication.cutQueueAnswers = true;
+  let answer: readonly [number, unknown, string | null];
+  try {
+    answer = await refusal(cluster, 1 - from, { seq: "stored" });
+  } finally {
+    cluster.replication.cutQueueAnswers = false;
+  }
+  equal(answer, [503, "queue_owner_unavailable", "2"], "the answer when the connection broke after the owner had the call");
+  const seen = await drainQueue(cluster.clients[from]!, `${cluster.databases}/work`, "jobs", cluster.token);
+  ok(seen.has("stored"), "the message is stored although the call failed");
 }

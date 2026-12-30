@@ -1,10 +1,12 @@
 using System.Collections.Concurrent;
 using TerraScale.Server.Features.Databases;
+using TerraScale.Server.Infrastructure;
 
 namespace TerraScale.Server.Features.Queues;
 
 public sealed partial class QueueAuthority
 {
+    internal const string MovingCode = "queue_moving";
     private const string FirstHop = "1";
     private const string SecondHop = "2";
     private const int MaxHeldCalls = 2_000;
@@ -41,6 +43,13 @@ public sealed partial class QueueAuthority
         catch (TimeoutException) { return null; }
         finally { EndHold(database.ProjectId); }
         return await OwnerAsync(database, cancellationToken).ConfigureAwait(false);
+    }
+
+    private IResult NothingStored(HttpContext context, DatabaseInfo database, long arrived)
+    {
+        if (IsSingleServerDatabase(database)) { return UnavailableWithRetry(context, database); }
+        context.Response.Headers.RetryAfter = _time.GetElapsedTime(arrived) >= HoldLimit ? "1" : "2";
+        return RequestAuth.ErrorResult(StatusCodes.Status503ServiceUnavailable, MovingCode, "The queues of this database are moving to another server. Nothing was stored or delivered; send the request again.");
     }
 
     private bool IsHandoverUnderWay(string dbKey) =>
