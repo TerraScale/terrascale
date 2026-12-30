@@ -120,6 +120,10 @@ pub struct ToolEntry {
 }
 
 impl ToolEntry {
+    pub fn no_args(name: impl Into<String>, export: impl Into<String>, description: LocalizedLabel) -> Self {
+        Self::new(name, export, description, serde_json::json!({"type":"object","properties":{},"additionalProperties":false}))
+    }
+
     pub fn new(
         name: impl Into<String>,
         export: impl Into<String>,

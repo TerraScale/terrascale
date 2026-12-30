@@ -1,3 +1,8 @@
+pub mod query;
+pub use query::{
+    AggregateFunction, AggregateMetric, AggregateRequest, AggregateResponse, Filter, FilterNode,
+    SearchRequest, SortDirection, SortSpec, VectorSearchHit, VectorSearchRequest, VectorSearchResponse,
+};
 pub mod apps;
 pub mod db;
 pub mod files;

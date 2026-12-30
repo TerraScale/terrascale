@@ -107,6 +107,22 @@ impl Request {
         self.params.get(name).map(String::as_str)
     }
 
+    pub fn query_json<T: DeserializeOwned>(&self, name: &str) -> Result<Option<T>> {
+        self.query_param(name).map(|raw| {
+            serde_json::from_str(&raw).map_err(|_| Error::invalid_request("Invalid JSON query parameter"))
+        }).transpose()
+    }
+
+    pub fn datastar_signals<T: DeserializeOwned>(&self) -> Result<Option<T>> {
+        if matches!(self.method.as_str(), "GET" | "HEAD") {
+            self.query_json("datastar")
+        } else if self.body.is_empty() {
+            Ok(None)
+        } else {
+            self.json().map(Some)
+        }
+    }
+
     pub fn query_param(&self, name: &str) -> Option<String> {
         if self.query.is_empty() {
             return None;

@@ -452,6 +452,17 @@ impl<T: DeserializeOwned> Collection<T> {
         Ok(page)
     }
 
+    pub fn search_with(&self, request: &super::SearchRequest) -> Result<QueryPage<T>> {
+        self.search(serde_json::to_value(request)?)
+    }
+
+    pub fn aggregate_as<Row: DeserializeOwned>(
+        &self, request: &super::AggregateRequest,
+    ) -> Result<super::AggregateResponse<Row>> {
+        let meta = self.merge_body("aggregate", serde_json::to_value(request)?)?;
+        call_required(HostFn::Db, &meta, &[]).map(|(rows, _)| rows)
+    }
+
     pub fn search(&self, body: Value) -> Result<QueryPage<T>> {
         let req = self.merge_body("search", body)?;
         let (page, _) = call_required(HostFn::Db, &req, &[])?;
@@ -462,6 +473,14 @@ impl<T: DeserializeOwned> Collection<T> {
         let req = self.merge_body("aggregate", body)?;
         let (value, _) = call_required(HostFn::Db, &req, &[])?;
         Ok(value)
+    }
+
+    pub fn vector_search_with(
+        &self,
+        request: &super::VectorSearchRequest,
+    ) -> Result<super::VectorSearchResponse> {
+        let meta = self.merge_body("vectorSearch", serde_json::to_value(request)?)?;
+        call_required(HostFn::Db, &meta, &[]).map(|(hits, _)| hits)
     }
 
     pub fn vector_search(&self, body: Value) -> Result<Value> {
