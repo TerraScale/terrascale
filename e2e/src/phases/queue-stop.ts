@@ -105,13 +105,13 @@ async function openLink(listen: number, target: number, replication: StopCluster
     }
     const upstream = http.request({ host: "127.0.0.1", port: target, path: url, method: request.method, headers: request.headers }, (reply) => {
       if (replication.cutQueueAnswers && url.includes("/queues/")) {
-        response.destroy();
+        request.socket.destroy();
         return;
       }
       response.writeHead(reply.statusCode ?? 502, reply.headers);
       reply.pipe(response);
     });
-    upstream.on("error", () => response.destroy());
+    upstream.on("error", () => request.socket.destroy());
     request.pipe(upstream);
   });
   await new Promise<void>((resolve) => server.listen(listen, "127.0.0.1", resolve));
