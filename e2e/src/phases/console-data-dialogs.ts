@@ -66,6 +66,12 @@ export async function consoleDataDialogsPhase(ctx: Context, step: Step): Promise
 
     const opened = await page(`/app/databases?projectId=${projectId}&db=${db}`);
     dialog(opened, `ts-delete-db-${db}`, { kind: "confirm", size: "compact", confirmText: db, busyLabel: "Deleting database…" });
+    const setting = opened.slice(opened.indexOf('id="database-consistency"'));
+    equal(/<option value="(\w+)" selected/.exec(setting)?.[1], "eventual", "the settings show what happens when two writes conflict");
+    for (const mode of ["regional", "strong", "eventual"]) {
+      expectStatus(await post(formAction(setting), { db, consistency: mode }), 200, `console changes the setting to ${mode}`);
+      equal(expectJson(await http.get(`/databases/${db}`, { token: key }), 200, "GET database")["consistency"], mode, "the database has the chosen setting");
+    }
     ok(!/\b0 (backups|collections)/.test(dialogMarkup(opened, `ts-delete-db-${db}`)), "delete text never counts zero items");
 
     const backups = await page(`/app/databases?projectId=${projectId}&db=${db}`);
