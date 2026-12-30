@@ -32,6 +32,7 @@ public static class PlatformIdentity
         "auth_failures",
         Features.Auth.FeatureGateStore.Collection,
         Features.Auth.AuthPageStore.Collection,
+        Features.ContainerDeployments.RegistryTokenStore.Collection,
         HostingSchema.Apps,
         HostingSchema.Releases,
         HostingSchema.State,

@@ -34,6 +34,7 @@ public static class PlatformGuards
                 || string.Equals(collection, SystemStore.ProjectFilePurgesCol, StringComparison.Ordinal)
                 || string.Equals(collection, Auth.FeatureGateStore.Collection, StringComparison.Ordinal)
                 || string.Equals(collection, Auth.AuthPageStore.Collection, StringComparison.Ordinal)
+                || string.Equals(collection, ContainerDeployments.RegistryTokenStore.Collection, StringComparison.Ordinal)
                 || string.Equals(collection, HostingSchema.Apps, StringComparison.Ordinal)
                 || string.Equals(collection, HostingSchema.Releases, StringComparison.Ordinal)
                 || string.Equals(collection, HostingSchema.State, StringComparison.Ordinal)
