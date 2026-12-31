@@ -44,6 +44,7 @@ import { readCdnPhase } from "./src/phases/read-cdn.ts";
 import { replicationPhase } from "./src/phases/replication.ts";
 import { responseSizesPhase } from "./src/phases/response-sizes.ts";
 import { newServerPhase } from "./src/phases/new-server.ts";
+import { quietDatabasesPhase } from "./src/phases/quiet-databases.ts";
 import { retirementPhase } from "./src/phases/retirement.ts";
 import { retiredBackupsPhase } from "./src/phases/retired-backups.ts";
 import { givenUpChangesPhase } from "./src/phases/given-up-changes.ts";
@@ -134,6 +135,7 @@ const phases = {
   large_transactions: largeTransactionsPhase,
   schema_exchange: schemaExchangePhase,
   memory_guard: memoryGuardPhase,
+  quiet_databases: quietDatabasesPhase,
 } as const satisfies Record<string, (ctx: Context, step: Step) => Promise<void>>;
 
 type PhaseName = keyof typeof phases;
@@ -144,7 +146,7 @@ const isPhase = (name: string): name is PhaseName => Object.hasOwn(phases, name)
 
 const isolatedLanes: readonly (readonly PhaseName[])[] = [
   ["replication", "bookmark_race", "sign_in_bookmarks", "clean_stop", "busy_servers", "database_lifecycle", "new_server", "project_deletion", "usage_alerts", "rolling_upgrade", "cache_purges"],
-  ["retirement", "retired_backups", "given_up_changes", "upload_budget", "slow_uploads", "backup_coverage", "app_payments", "hot_rows", "local_server", "large_transactions", "tenant_delete", "schema_exchange", "memory_guard", "custom_hostnames", "wasm_apps", "wasm_apps_realtime", "wasm_verticals", "start_after_kill"],
+  ["retirement", "retired_backups", "given_up_changes", "upload_budget", "slow_uploads", "backup_coverage", "app_payments", "hot_rows", "local_server", "large_transactions", "tenant_delete", "schema_exchange", "memory_guard", "custom_hostnames", "wasm_apps", "wasm_apps_realtime", "wasm_verticals", "start_after_kill", "quiet_databases"],
   ["queue_replication", "queue_catch_up", "queue_stop", "queue_follow", "queue_features"],
   ["queue_owner", "strong_consistency", "regional_consistency", "consistency_changes", "consistency_model", "user_pools"],
 ];

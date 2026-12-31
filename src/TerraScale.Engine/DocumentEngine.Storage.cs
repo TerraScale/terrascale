@@ -265,6 +265,7 @@ public sealed partial class DocumentEngine
 
     private static async ValueTask<SqliteOpenOutcome> OpenTrackedAsync(DbLeaseSlot slot, CancellationToken cancellationToken)
     {
+        slot.WakeUp();
         SqliteOpenOutcome opened;
         try
         {

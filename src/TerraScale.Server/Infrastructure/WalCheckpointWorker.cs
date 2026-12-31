@@ -14,6 +14,7 @@ public sealed partial class WalCheckpointWorker(
     public const int DefaultIntervalSeconds = 5;
 
     private static readonly TimeSpan ShutdownBudget = TimeSpan.FromSeconds(10);
+    private static readonly TimeSpan QuietFor = TimeSpan.FromSeconds(5);
 
     public static TimeSpan ReadInterval() =>
         int.TryParse(Environment.GetEnvironmentVariable(IntervalVariable), NumberStyles.Integer, CultureInfo.InvariantCulture, out var seconds) && seconds >= 0
@@ -34,6 +35,7 @@ public sealed partial class WalCheckpointWorker(
             while (await timer.WaitForNextTickAsync(stoppingToken))
             {
                 await RunAsync(truncate: false, stoppingToken);
+                await RestAsync(stoppingToken);
             }
         }
         catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested)
@@ -53,6 +55,18 @@ public sealed partial class WalCheckpointWorker(
         catch (OperationCanceledException) when (linked.IsCancellationRequested)
         {
             LogShutdownCheckpointTimedOut(logger);
+        }
+    }
+
+    private async ValueTask RestAsync(CancellationToken cancellationToken)
+    {
+        try
+        {
+            await engine.RestQuietDatabasesAsync(QuietFor, cancellationToken);
+        }
+        catch (Exception exception) when (exception is not OperationCanceledException and not OutOfMemoryException)
+        {
+            LogRestCrashed(logger, exception);
         }
     }
 
@@ -97,4 +111,7 @@ public sealed partial class WalCheckpointWorker(
 
     [LoggerMessage(Level = LogLevel.Error, Message = "WAL checkpoint pass crashed")]
     private static partial void LogCheckpointCrashed(ILogger logger, Exception exception);
+
+    [LoggerMessage(Level = LogLevel.Error, Message = "Closing the spare connections of quiet databases crashed")]
+    private static partial void LogRestCrashed(ILogger logger, Exception exception);
 }

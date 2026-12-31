@@ -37,7 +37,7 @@ public sealed partial class DocumentEngine
         var rows = await SqliteAdapter.QueryAsync(
             conn,
             transaction,
-            "SELECT last_seq FROM _ts_peer_cursors WHERE peer_node = @peer LIMIT 1;",
+            PeerCursorSql,
             [("@peer", peerNode)],
             static reader => reader.GetInt64(0),
             cancellationToken).ConfigureAwait(false);

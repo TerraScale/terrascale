@@ -263,7 +263,7 @@ public sealed partial class DocumentEngine
         var rows = await SqliteAdapter.QueryAsync(
             conn,
             tx,
-            "SELECT value FROM _ts_meta WHERE key = @key LIMIT 1;",
+            MetaValueSql,
             [("@key", key)],
             static reader => reader.GetString(0),
             cancellationToken).ConfigureAwait(false);

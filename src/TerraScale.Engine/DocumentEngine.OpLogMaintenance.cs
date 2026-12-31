@@ -143,6 +143,11 @@ public sealed partial class DocumentEngine
             return new OpLogBatch(databaseKey, [], false, 0, 0, 0, 0);
         }
 
+        if (TryPullOpLogBatchOnKept(databaseKey, afterSeq, limit, maxPayloadBytes) is { } pulled)
+        {
+            return pulled;
+        }
+
         var openOutcome = await OpenLocalAsync(databaseKey, cancellationToken).ConfigureAwait(false);
         return openOutcome switch
         {
@@ -182,19 +187,7 @@ public sealed partial class DocumentEngine
         var rows = await SqliteAdapter.QueryAsync(
             conn,
             tx,
-            """
-            SELECT seq, op_id, origin_node, hlc, kind, collection, doc_id, payload, created_at, epoch_hlc, epoch_origin
-            FROM (
-                SELECT *, SUM(bytes) OVER (ORDER BY seq ROWS UNBOUNDED PRECEDING) - bytes AS bytes_before
-                FROM (
-                    SELECT seq, op_id, origin_node, hlc, kind, collection, doc_id, payload, created_at, epoch_hlc, epoch_origin, LENGTH(CAST(payload AS BLOB)) AS bytes
-                    FROM _ts_oplog
-                    WHERE seq > @after
-                    ORDER BY seq ASC
-                    LIMIT @limit))
-            WHERE bytes_before < @maxBytes
-            ORDER BY seq ASC;
-            """,
+            PullBatchSql,
             [("@after", afterSeq), ("@limit", limit), ("@maxBytes", maxPayloadBytes)],
             static reader => OpLogApplier.ReadStoredEntry(reader),
             cancellationToken).ConfigureAwait(false);
@@ -260,12 +253,7 @@ public sealed partial class DocumentEngine
         var rows = await SqliteAdapter.QueryAsync(
             conn,
             tx,
-            """
-            SELECT MAX(
-                COALESCE((SELECT max_hlc FROM _ts_origin_watermarks WHERE origin_node = @origin LIMIT 1), 0),
-                COALESCE((SELECT MAX(hlc) FROM _ts_oplog WHERE origin_node = @origin), 0)
-            );
-            """,
+            OriginMaxHlcSql,
             [("@origin", originNode)],
             static reader => reader.GetInt64(0),
             cancellationToken).ConfigureAwait(false);

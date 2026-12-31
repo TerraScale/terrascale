@@ -41,6 +41,7 @@ internal sealed class RawHotEntry : IDisposable
     public sqlite3 Handle { get; }
     public RawHandleState State { get; }
     public nint DbPtr { get; }
+    public bool ForWrites { get; set; }
     internal int SchemaVersion;
 
     public void Dispose()
@@ -521,7 +522,7 @@ public sealed partial class DbLeaseSlot
         var entry = Interlocked.Exchange(ref _rawWriter, null);
         if (entry is null)
         {
-            return null;
+            return TakeKeptForWrites();
         }
 
         if (IsRawEntryReusable(entry))
@@ -623,8 +624,7 @@ public sealed partial class DbLeaseSlot
             }
         }
 
-        entry = null;
-        return false;
+        return TryPopKeptWriter(out entry);
     }
 
     internal void ReturnRawLive(RawHotEntry entry)
@@ -634,14 +634,14 @@ public sealed partial class DbLeaseSlot
             && State == HotState.Hot
             && (Volatile.Read(ref _counters.LeaseState) & NotHotBit) == 0)
         {
+            pooled = entry.ForWrites && Interlocked.CompareExchange(ref _rawWriter, entry, null) is null;
             var start = GetRawPoolStart();
-            for (var offset = 0; offset < MaxRawPool; offset++)
+            for (var offset = 0; offset < MaxRawPool && !pooled; offset++)
             {
                 var i = (start + offset) & RawPoolMask;
                 if (Volatile.Read(ref _rawPool[i]) is null && Interlocked.CompareExchange(ref _rawPool[i], entry, null) is null)
                 {
                     pooled = true;
-                    break;
                 }
             }
 
@@ -714,8 +714,8 @@ public sealed partial class DbLeaseSlot
         while (true)
         {
             var current = Volatile.Read(ref _counters.LeaseState);
-            if ((current & NotHotBit) != 0) { return false; }
-            if (Interlocked.CompareExchange(ref _counters.LeaseState, current + 1, current) == current) { return true; }
+            if ((current & NotHotBit) != 0 && !WaitWhileClosingSpares()) { return false; }
+            if ((current & NotHotBit) == 0 && Interlocked.CompareExchange(ref _counters.LeaseState, current + 1, current) == current) { return true; }
         }
     }
 

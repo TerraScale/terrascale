@@ -191,7 +191,7 @@ public sealed partial class DocumentEngine
     }
 
     private static bool TryPopOrOpenLive(DbLeaseSlot slot, [NotNullWhen(true)] out LiveConnectionEntry? entry) =>
-        slot.TryPopLive(out entry) || SqliteAdapter.TryOpenPooledLive(slot.ConnectionString, slot.Path, out entry);
+        slot.TryPopLive(out entry) || slot.WakesUp() && SqliteAdapter.TryOpenPooledLive(slot.ConnectionString, slot.Path, out entry);
 
     private bool TryRentHotConnection(string databaseKey, out HotConnLease lease)
     {
@@ -222,7 +222,7 @@ public sealed partial class DocumentEngine
                     return true;
                 }
 
-                if (SqliteAdapter.TryOpenHotRawLive(slot.Path, slot.SchemaVersion, out var opened))
+                if (slot.WakesUp() && SqliteAdapter.TryOpenHotRawLive(slot.Path, slot.SchemaVersion, out var opened))
                 {
                     lease = new FastRawLease(slot, opened);
                     return true;
@@ -252,7 +252,7 @@ public sealed partial class DocumentEngine
             return true;
         }
 
-        if (SqliteAdapter.TryOpenHotRawLive(slot.Path, slot.SchemaVersion, out var opened, forWrites: true))
+        if (slot.WakesUp() && SqliteAdapter.TryOpenHotRawLive(slot.Path, slot.SchemaVersion, out var opened, forWrites: true))
         {
             lease = new DedicatedRawWriterLease(slot, opened);
             return true;

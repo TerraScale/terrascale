@@ -204,9 +204,7 @@ internal static partial class SqliteAdapter
 
         var pragmas = ConnectionPragmas;
         var cacheSizeKb = CacheSizeKb;
-        if (raw.sqlite3_exec(db, pragmas) != raw.SQLITE_OK
-            || (forWrites && (raw.sqlite3_exec(db, WriterPragmas) != raw.SQLITE_OK
-                || raw.sqlite3_db_config(db, KeepPlansWhenValuesChange, 1, out _) != raw.SQLITE_OK)))
+        if (raw.sqlite3_exec(db, pragmas) != raw.SQLITE_OK || (forWrites && !TryPrepareForWrites(db)))
         {
             db.Dispose();
             entry = null;
@@ -214,9 +212,13 @@ internal static partial class SqliteAdapter
         }
 
         var state = new RawHandleState(cacheSizeKb, isPooled: true, isExclusiveHot: true);
-        entry = new RawHotEntry(db, state, schemaVersion);
+        entry = new RawHotEntry(db, state, schemaVersion) { ForWrites = forWrites };
         return true;
     }
+
+    internal static bool TryPrepareForWrites(sqlite3 db) =>
+        raw.sqlite3_exec(db, WriterPragmas) == raw.SQLITE_OK
+        && raw.sqlite3_db_config(db, KeepPlansWhenValuesChange, 1, out _) == raw.SQLITE_OK;
 
     private static ValueTask<SqliteOpenOutcome> OpenWith(string connectionString, string? poolPath, CancellationToken cancellationToken)
     {

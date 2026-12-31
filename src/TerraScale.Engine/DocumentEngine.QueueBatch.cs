@@ -103,7 +103,7 @@ public sealed partial class DocumentEngine
         var slot = _hot.TryEnterReader(databaseKey);
         if (slot is null) { outcome = default!; return false; }
         if (!slot.TryAcquireRawSlot()) { slot.ExitReader(); outcome = default!; return false; }
-        if (!slot.TryPopRawLive(out var entry) && !SqliteAdapter.TryOpenHotRawLive(slot.Path, slot.SchemaVersion, out entry))
+        if (!slot.TryPopRawLive(out var entry) && !(slot.WakesUp() && SqliteAdapter.TryOpenHotRawLive(slot.Path, slot.SchemaVersion, out entry)))
         {
             slot.ReleaseRawSlot();
             slot.ExitReader();

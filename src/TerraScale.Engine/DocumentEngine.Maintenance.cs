@@ -99,13 +99,8 @@ public sealed partial class DocumentEngine
 
             var boundedTruncate = !truncate && ShouldBoundedTruncate(slot, before, nowTick);
             checkpointedAny = true;
-            var opened = await OpenTrackedAsync(slot, cancellationToken).ConfigureAwait(false);
-            var outcome = opened switch
-            {
-                SqliteConnection conn => await CheckpointConnectionAsync(conn, truncate, boundedTruncate, cancellationToken).ConfigureAwait(false),
-                SqliteBusy busy => busy,
-                SqliteStorageFailure failure => failure,
-            };
+            var outcome = (truncate || boundedTruncate ? null : CheckpointOnKeptConnection(slot))
+                ?? await CheckpointOnOpenedConnectionAsync(slot, truncate, boundedTruncate, cancellationToken).ConfigureAwait(false);
             var after = FileLength(walPath);
             report = outcome switch
             {
@@ -179,6 +174,18 @@ public sealed partial class DocumentEngine
         var lastWriteTick = slot.LastWriteTick;
         return lastWriteTick == 0 || (nowTick - lastWriteTick) >= PassiveCheckpointWriteQuietMs;
     }
+
+    private static async ValueTask<SqliteCheckpointOutcome> CheckpointOnOpenedConnectionAsync(
+        DbLeaseSlot slot,
+        bool truncate,
+        bool boundedTruncate,
+        CancellationToken cancellationToken) =>
+        await OpenTrackedAsync(slot, cancellationToken).ConfigureAwait(false) switch
+        {
+            SqliteConnection conn => await CheckpointConnectionAsync(conn, truncate, boundedTruncate, cancellationToken).ConfigureAwait(false),
+            SqliteBusy busy => busy,
+            SqliteStorageFailure failure => failure,
+        };
 
     private static async ValueTask<SqliteCheckpointOutcome> CheckpointConnectionAsync(
         SqliteConnection conn,
