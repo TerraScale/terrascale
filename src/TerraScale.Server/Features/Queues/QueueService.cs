@@ -486,6 +486,7 @@ public sealed partial class QueueService : IDisposable
                 if (empty.DeadLettered > 0 || empty.LeasesExpired > 0)
                 {
                     _metrics?.Record(databaseKey, receive, empty);
+                    empty = empty with { DeadLettered = 0, LeasesExpired = 0 };
                 }
 
                 var remaining = budget - _time.GetElapsedTime(started);
@@ -508,11 +509,10 @@ public sealed partial class QueueService : IDisposable
                 }
 
                 var woken = await signal.WaitAsync(generation, remaining, _time, cancellationToken).ConfigureAwait(false);
-                if (signal.DeletedGeneration != deletedGeneration)
+                if (signal.DeletedGeneration != deletedGeneration || (!woken && empty.NextDueAt is null))
                 {
                     return empty;
                 }
-                _ = woken;
                 waited = empty;
             }
         }

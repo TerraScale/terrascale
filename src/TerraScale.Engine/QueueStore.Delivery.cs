@@ -338,8 +338,8 @@ internal readonly partial struct QueueStore
         mutated = true;
         if (pending is not null)
         {
-            var payload = error is not null || deadReason is not null
-                ? SerializeSingleUpdateDeltaWithMetaWriter(in retryMeta, queueUtf8, _now, cmd.Id, due, attempt, lease: null, dead: exhausted, error, deadReason)
+            var payload = cmd.KeepAttempt || error is not null || deadReason is not null
+                ? SerializeSingleUpdateDeltaWithMetaWriter(in retryMeta, queueUtf8, _now, cmd.Id, due, attempt, lease: null, dead: exhausted, error, deadReason, cmd.KeepAttempt)
                 : SerializeSingleUpdateDeltaFast(in retryMeta, queueUtf8, _now, cmd.Id, due, attempt, lease: null, dead: exhausted);
             pending.Add(new PendingOp(OpLogKinds.Queue, "ts_queues", null, string.Empty, 0, payload));
         }

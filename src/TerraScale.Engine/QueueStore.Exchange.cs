@@ -38,17 +38,38 @@ internal readonly partial struct QueueStore
     {
         mutated = false;
         if (cmd.Messages.Count is 0 or > MaxBatchMessages) { return Invalid($"messages must contain 1 to {MaxBatchMessages} items."); }
-        var released = 0;
+        Span<byte> queueBuf = stackalloc byte[96];
+        var queueUtf8 = EncodeAscii(cmd.Queue, queueBuf);
         List<string> lost = [];
-        foreach (var message in cmd.Messages)
+        var updates = RentUpdateBuffer(cmd.Messages.Count);
+        try
         {
-            var outcome = Settle(new SettleQueueCommand(cmd.Queue, message.Id, message.Lease, "retry", DelayMs: 0) { KeepAttempt = true }, pending, out _);
-            if (outcome is QueueMutation) { released++; }
-            else if (outcome is QueueFailure { Status: 409 }) { lost.Add(message.Id); }
-            else { return outcome; }
+            foreach (var message in cmd.Messages)
+            {
+                if (string.IsNullOrEmpty(message.Id) || string.IsNullOrEmpty(message.Lease)) { return Invalid("Supply a message ID and lease."); }
+                if (!TryFindActiveLease(queueUtf8, message.Id, message.Lease, null, out var seq, out var attempt, out _))
+                {
+                    lost.Add(message.Id);
+                    continue;
+                }
+                var previous = Math.Max(0, attempt - 1);
+                UpdateSingleJobBySeq(seq, _now, previous, null, false);
+                updates.Add(new UpdateEntry(seq, message.Id, _now, previous, null, false));
+            }
+            if (updates.Count > 0)
+            {
+                BumpQueueCountsNoRet(queueUtf8, 0, 0, -updates.Count);
+                MaybePruneKeys(_now, insertedKeys: false);
+                mutated = true;
+                if (pending is not null)
+                {
+                    var meta = LoadMeta(queueUtf8);
+                    var payload = SerializeUpdateBatchDeltaWriter(in meta, queueUtf8, _now, updates, released: true);
+                    pending.Add(new PendingOp(OpLogKinds.Queue, "ts_queues", null, string.Empty, 0, payload));
+                }
+            }
+            return new QueueReleased(updates.Count, lost);
         }
-
-        mutated = released > 0;
-        return new QueueReleased(released, lost);
+        finally { ReturnUpdateBuffer(updates); }
     }
 }

@@ -1,4 +1,5 @@
 using System.Globalization;
+using System.Text.Json;
 using TerraScale.Server.Features.Queues;
 using TerraScale.Endpoints;
 using TerraScale.Engine;
@@ -10,7 +11,7 @@ using TerraScale.Server.Infrastructure;
 
 namespace TerraScale.Server.Features.Databases;
 
-public sealed class TransactionEndpoint(DatabaseAccess dbAccess, DocumentEngine engine, CloudflarePurgeQueue purgeQueue, DatabaseCatchUp catchUp, RequestAuth auth, TransactionTickets tickets, LargeWriteTurns turns, QueueService queues, QueueAuthority authority) : Endpoint<TransactionRequest, IResult>
+public sealed class TransactionEndpoint(DatabaseAccess dbAccess, DocumentEngine engine, CloudflarePurgeQueue purgeQueue, DatabaseCatchUp catchUp, RequestAuth auth, TransactionTickets tickets, LargeWriteTurns turns, QueueService queues, QueueAuthority authority, FleetKeyAccess fleet) : Endpoint<TransactionRequest, IResult>
 {
     public override void Configure()
     {
@@ -19,7 +20,7 @@ public sealed class TransactionEndpoint(DatabaseAccess dbAccess, DocumentEngine 
         AuthenticateInHandler();
         Tags("Transactions");
         Summary("Run transaction");
-        Description($"Atomically applies up to {DocumentEngine.MaxTransactionOperations} Create, Update, Upsert, Delete, Enqueue, Ack and Check operations across collections, with a body of up to 32 MiB; all succeed or none do. Enqueue takes a queue name in collection and a send request in data. Ack takes a queue name in collection, a message id in id and {{ lease }} in data; a lease that is no longer valid fails the whole transaction with 409 lease_lost and writes nothing. A Delete with ifExists accepts a document that is not there. With returnDocuments: false the response holds the updatedAt of each written document instead of the document. With ifUpdatedAt on an Update, Upsert or Delete, the transaction is refused with 412 when that document has another version. Check takes a collection, an id and ifUpdatedAt and does only that: it refuses the transaction with 412 when the document has another version and with 404 when it is gone, and never writes the document, so its updatedAt stays. An error names the operation that failed. Above 250 operations or a body of 2 MiB, more than 5 s of writer time rolls everything back with 422 transaction_timeout, which must not be retried unchanged. Transactions of more than 1,000 operations take a turn per processor core first; when none comes within 10 s the answer is 429 large_write_busy with Retry-After and nothing is written. Each committed transaction item counts as one database operation. A rollback counts as zero. Requires the write scope for API keys.");
+        Description($"Atomically applies up to {DocumentEngine.MaxTransactionOperations} Create, Update, Upsert, Delete, Enqueue, Publish, Ack and Check operations across collections, with a body of up to 32 MiB; all succeed or none do. Enqueue and Publish take a queue or topic name in collection and a send request, including an optional tenant label, in data. Ack takes a queue name in collection, a message id in id and {{ lease }} in data; a lease that is no longer valid fails the whole transaction with 409 lease_lost and writes nothing. A Delete with ifExists accepts a document that is not there. With returnDocuments: false the response holds the updatedAt of each written document instead of the document. With ifUpdatedAt on an Update, Upsert or Delete, the transaction is refused with 412 when that document has another version. Check takes a collection, an id and ifUpdatedAt and does only that: it refuses the transaction with 412 when the document has another version and with 404 when it is gone, and never writes the document, so its updatedAt stays. An error names the operation that failed. Above 250 operations or a body of 2 MiB, more than 5 s of writer time rolls everything back with 422 transaction_timeout, which must not be retried unchanged. Transactions of more than 1,000 operations take a turn per processor core first; when none comes within 10 s the answer is 429 large_write_busy with Retry-After and nothing is written. Each committed transaction item counts as one database operation. A rollback counts as zero. Requires the write scope for API keys.");
         Produces<ApiError>(StatusCodes.Status403Forbidden);
         Produces<ApiError>(StatusCodes.Status503ServiceUnavailable);
         Produces<ApiError>(StatusCodes.Status402PaymentRequired);
@@ -96,6 +97,31 @@ public sealed class TransactionEndpoint(DatabaseAccess dbAccess, DocumentEngine 
             && await authority.ForwardAsync(HttpContext, db.Database, request, cancellationToken) is { } forwarded)
         {
             return forwarded;
+        }
+
+        if (hasQueueOp && request.Operations is { } operations)
+        {
+            TransactionOperation[]? labeled = null;
+            for (var i = 0; i < operations.Count; i++)
+            {
+                if (operations[i] is not { Op: TransactionOpKind.Enqueue or TransactionOpKind.Publish, Data: { ValueKind: JsonValueKind.Object } data } op
+                    || !data.TryGetProperty("tenant", out var label) || label.ValueKind == JsonValueKind.Null)
+                {
+                    continue;
+                }
+                if (label.ValueKind != JsonValueKind.String)
+                {
+                    return new ApiErrorResult(400, "validation_error", "A tenant label must be a string.", new ApiErrorOperation(i, op.Collection, op.Id));
+                }
+                var tenant = label.GetString();
+                if (QueueEndpointSupport.CheckLabel(db, tenant, fleet) is { } denied) { return denied; }
+                (labeled ??= operations.ToArray())[i] = op with { QueueTenant = tenant };
+            }
+            if (labeled is not null)
+            {
+                if (await QueueEndpointSupport.CheckLabelsAsync(HttpContext, db, fleet) is { } denied) { return denied; }
+                request = request with { Operations = labeled };
+            }
         }
 
         using var scope = hasQueueOp ? authority.EnterScope(db.Database.ProjectId, db.Database.Id) : default;
@@ -188,6 +214,11 @@ public sealed class TransactionEndpoint(DatabaseAccess dbAccess, DocumentEngine 
         if (trace.Enqueues is { Count: > 0 } enqueues)
         {
             queues.RecordTransactionEnqueues(db.EngineKey, enqueues);
+            HashSet<string> notified = new(StringComparer.Ordinal);
+            foreach (var (queue, _) in enqueues)
+            {
+                if (notified.Add(queue)) { queues.Notify(db.EngineKey, queue); }
+            }
         }
         if (trace.Acks is { Count: > 0 } acks)
         {
@@ -195,13 +226,10 @@ public sealed class TransactionEndpoint(DatabaseAccess dbAccess, DocumentEngine 
         }
         foreach (var item in resp.Results)
         {
-            if (item.Op is TransactionOpKind.Enqueue or TransactionOpKind.Ack)
+            if (item.Op is TransactionOpKind.Enqueue or TransactionOpKind.Publish) { continue; }
+            if (item.Op == TransactionOpKind.Ack)
             {
                 queues.Notify(db.EngineKey, item.Collection);
-            }
-            else if (item.Op == TransactionOpKind.Publish)
-            {
-                foreach (var (queue, _) in trace.Enqueues ?? []) { queues.Notify(db.EngineKey, queue); }
             }
             else if (item is { Missing: false, Op: not TransactionOpKind.Check, Collection.Length: > 0 })
             {

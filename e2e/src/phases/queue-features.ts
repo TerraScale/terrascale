@@ -83,6 +83,23 @@ async function fanOut(call: Call): Promise<void> {
   equal((await done(call("GET", "queues/eu"), "stats after the removal"))["topics"], undefined, "topics right after the removal");
   equal(await refused(call("DELETE", "topics/orders/queues/eu"), 404, "remove it twice"), "subscription_not_found", "code");
   equal(await publish({ body: { n: 8, region: "eu-west" } }), ["all"], "after the removal");
+  const label = "store-42";
+  const labeled = { body: { n: 9 }, tenant: label };
+  const receipt = await send(call, "labeled", labeled);
+  equal((await done(call("GET", `queues/labeled/messages/${receipt["id"]}`), "inspect"))["tenant"], label, "label on inspection");
+  await done(call("POST", "transactions", { operations: [
+    { op: "Enqueue", collection: "labeled", data: labeled },
+    { op: "Publish", collection: "orders", data: labeled },
+  ] }), "labeled transaction");
+  await publish(labeled);
+  equal(await refused(call("POST", "transactions", { operations: [
+    { op: "Enqueue", collection: "labeled", data: labeled },
+    { op: "Publish", collection: "orders", data: { ...labeled, tenant: "" } },
+  ] }), 400, "invalid label rolls back the transaction"), "validation_error", "code");
+  for (const queue of ["labeled", "all"]) {
+    const deliveries = await done(call("POST", `queues/${queue}/receive`, { limit: 10 }), "labeled deliveries");
+    equal(arr(deliveries["messages"], "messages").map((item) => obj(item, "message")["tenant"] ?? null), queue === "all" ? [null, label, label] : [label, label], "labels on delivery");
+  }
   const topics = arr((await done(call("GET", "topics"), "topics"))["topics"], "topics").map((topic) => obj(topic, "topic"));
   equal(topics.map((topic) => [topic["topic"], arr(topic["queues"], "queues").map((queue) => obj(queue, "queue")["queue"])]), [["orders", ["all", "large"]]], "the list of topics");
   equal((await done(call("POST", "topics/nobody/publish", { body: 1 }), "a topic without queues"))["queues"], [], "no queue");
@@ -155,13 +172,21 @@ async function deliver(call: Call): Promise<void> {
 }
 
 async function exchange(call: Call): Promise<void> {
-  for (const from of [0, 250]) await done(call("POST", "queues/pipe/batch", { messages: Array.from({ length: 250 }, (_, i) => ({ body: { n: from + i } })) }), "a full batch");
+  for (const from of [0, 250]) {
+    const messages = Array.from({ length: 250 }, (_, i) => ({
+      body: { n: from + i },
+      ...(from === 250 && i % 2 === 1 ? { tenant: "store-42", expiresInMs: 600_000 } : {}),
+    }));
+    await done(call("POST", "queues/pipe/batch", { messages }), "a full batch");
+  }
   const first = await take(call, "pipe", { limit: 250 });
   equal(first.length, 250, "250 messages at once");
   const ack = first.map(({ id, lease }) => ({ id, lease }));
   const second = await done(call("POST", "queues/pipe/receive", { limit: 250, ack: [...ack.slice(1), { id: first[0]?.id, lease: "0".repeat(32) }] }), "acknowledge and receive");
   equal([second["acknowledged"], second["lost"]], [249, [first[0]?.id]], "what was acknowledged");
-  equal(arr(second["messages"], "messages").length, 250, "the next messages");
+  const delivered = arr(second["messages"], "messages");
+  equal(delivered.length, 250, "the next messages");
+  equal(delivered.map((item) => obj(item, "delivery")["tenant"] ?? null), Array.from({ length: 250 }, (_, i) => i % 2 === 1 ? "store-42" : null), "labels stay on their batch entries");
   const counts = await done(call("GET", "queues/pipe"), "counts");
   equal([counts["ready"], counts["inFlight"], counts["acknowledged"]], [0, 251, 249], "the counts are right");
   equal(await refused(call("POST", "queues/pipe/receive", { limit: 251 }), 400, "too many"), "validation_error", "code");

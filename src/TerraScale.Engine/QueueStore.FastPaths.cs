@@ -9,6 +9,8 @@ internal readonly partial struct QueueStore
     private const string HasLaneJobSql = "SELECT 1 FROM _ts_jobs WHERE queue=?1 AND dead=0 AND lane IS NOT NULL LIMIT 1";
     private const string ReceiveUngroupedSql = "SELECT seq,id,body,lane,attempt,created,lease,due,tenant,attempt_limit,expires,traceparent,guest_key,last_error FROM _ts_jobs WHERE queue=?1 AND dead=0 AND lane IS NULL AND due<=?2 ORDER BY due,seq LIMIT ?3";
     private const string ReceiveRawSql = "SELECT seq,id,body,lane,attempt,created,lease,due,tenant,attempt_limit,expires FROM _ts_jobs WHERE queue=?1 AND dead=0 AND lane IS NULL AND due<=?2 ORDER BY due,seq LIMIT ?3";
+    private static readonly string ReceiveNormalSql = ReceiveUngroupedSql.Replace("AND lane IS NULL", "AND lane IS NULL AND priority=0", StringComparison.Ordinal);
+    private static readonly string ReceiveNormalRawSql = ReceiveRawSql.Replace("AND lane IS NULL", "AND lane IS NULL AND priority=0", StringComparison.Ordinal);
     private const string ReceiveUnlabeledSql = "SELECT seq,id,body,lane,attempt,created,lease,due,tenant,attempt_limit,expires,traceparent,guest_key,last_error FROM _ts_jobs WHERE queue=?1 AND dead=0 AND lane IS NULL AND tenant='' AND due<=?2 ORDER BY due,seq LIMIT ?3";
     private const string HasLabelSql = "SELECT 1 FROM _ts_jobs WHERE queue=?1 AND dead=0 AND tenant<>'' LIMIT 1";
     private const string ReceiveLaneHeadsSql = """
@@ -139,24 +141,21 @@ internal readonly partial struct QueueStore
             hasLanes = HasAnyLaneJob(queueUtf8);
             return urgent;
         }
-        var ungrouped = QueryReceiveRows(sql, queueUtf8, fetchLimit, rawBodyOnly: rawBodyOnly);
-        if (urgent.Count > 0)
-        {
-            var first = urgent.ConvertAll(static row => row.Seq);
-            ungrouped.RemoveAll(row => first.Contains(row.Seq));
-        }
+        var remaining = fetchLimit - urgent.Count;
+        if (urgent.Count > 0) { sql = rawBodyOnly ? ReceiveNormalRawSql : ReceiveNormalSql; }
+        var ungrouped = QueryReceiveRows(sql, queueUtf8, remaining, rawBodyOnly: rawBodyOnly);
         hasLanes = HasAnyLaneJob(queueUtf8);
-        if (urgent.Count > 0)
+        if (!hasLanes)
         {
-            var others = hasLanes ? QueryReceiveRows(ReceiveLaneHeadsSql, queueUtf8, fetchLimit, rawBodyOnly: rawBodyOnly) : [];
-            urgent.AddRange(ungrouped.Concat(others).OrderBy(static row => row.Due).ThenBy(static row => row.Seq).Take(fetchLimit - urgent.Count));
+            if (urgent.Count == 0) { return ungrouped; }
+            urgent.AddRange(ungrouped);
             return urgent;
         }
-        if (!hasLanes) { return ungrouped; }
-        var grouped = QueryReceiveRows(ReceiveLaneHeadsSql, queueUtf8, fetchLimit, rawBodyOnly: rawBodyOnly);
-        if (grouped.Count == 0) { return ungrouped; }
-        if (ungrouped.Count == 0) { return grouped; }
-        var merged = new List<ReceiveCandidate>(Math.Min(fetchLimit, ungrouped.Count + grouped.Count));
+        var grouped = QueryReceiveRows(ReceiveLaneHeadsSql, queueUtf8, remaining, rawBodyOnly: rawBodyOnly);
+        if (urgent.Count == 0 && grouped.Count == 0) { return ungrouped; }
+        if (urgent.Count == 0 && ungrouped.Count == 0) { return grouped; }
+        var merged = urgent;
+        merged.EnsureCapacity(Math.Min(fetchLimit, urgent.Count + ungrouped.Count + grouped.Count));
         int i = 0, j = 0;
         while (merged.Count < fetchLimit && (i < ungrouped.Count || j < grouped.Count))
         {

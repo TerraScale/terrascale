@@ -504,7 +504,7 @@ internal readonly partial struct QueueStore
         return output;
     }
 
-    private static byte[] SerializeUpdateBatchDeltaWriter(in QueueMeta meta, ReadOnlySpan<byte> queueUtf8, long timestamp, List<UpdateEntry> updates)
+    private static byte[] SerializeUpdateBatchDeltaWriter(in QueueMeta meta, ReadOnlySpan<byte> queueUtf8, long timestamp, List<UpdateEntry> updates, bool released = false)
     {
         var buffer = EngineJson.AcquireBuffer();
         var writer = EngineJson.AcquireFastWriter(buffer);
@@ -520,6 +520,7 @@ internal readonly partial struct QueueStore
                 if (item.Attempt != 0) { writer.WriteNumber("attempt"u8, item.Attempt); }
                 if (item.Lease is not null) { writer.WriteString("lease"u8, item.Lease); }
                 if (item.Dead) { writer.WriteBoolean("dead"u8, true); }
+                if (released) { writer.WriteBoolean("released"u8, true); }
                 if (item.Reason is not null) { writer.WriteString("deadReason"u8, item.Reason); }
                 writer.WriteEndObject();
             }
@@ -536,7 +537,7 @@ internal readonly partial struct QueueStore
     }
 
     private static byte[] SerializeSingleUpdateDeltaWithMetaWriter(in QueueMeta meta, ReadOnlySpan<byte> queueUtf8, long timestamp,
-        string id, long due, int attempt, string? lease, bool dead, string? error, string? deadReason)
+        string id, long due, int attempt, string? lease, bool dead, string? error, string? deadReason, bool released)
     {
         var buffer = EngineJson.AcquireBuffer();
         var writer = EngineJson.AcquireFastWriter(buffer);
@@ -550,6 +551,7 @@ internal readonly partial struct QueueStore
             if (lease is not null) { writer.WriteString("lease"u8, lease); }
             if (dead) { writer.WriteBoolean("dead"u8, true); }
             if (error is not null) { writer.WriteString("error"u8, error); }
+            if (released) { writer.WriteBoolean("released"u8, true); }
             if (deadReason is not null) { writer.WriteString("deadReason"u8, deadReason); }
             writer.WriteEndObject();
             writer.WriteEndArray();

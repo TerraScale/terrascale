@@ -124,15 +124,17 @@ internal readonly partial struct QueueStore
         finally { lease.Return(healthy, alreadyReset: wasReset); }
     }
 
+    private void EnablePriority(ReadOnlySpan<byte> queueUtf8)
+    {
+        var rc = raw.sqlite3_exec(_db, PriorityIndexSql);
+        if (rc != raw.SQLITE_OK) { ThrowSqliteError(rc); }
+        RunBound(MarkPrioritizedSql, queueUtf8);
+    }
+
     private void SetExtras(ReadOnlySpan<byte> queueUtf8, string id, int priority, long? expires)
     {
         if (priority <= 0 && expires is null) { return; }
-        if (priority > 0)
-        {
-            var rc = raw.sqlite3_exec(_db, PriorityIndexSql);
-            if (rc != raw.SQLITE_OK) { ThrowSqliteError(rc); }
-            RunBound(MarkPrioritizedSql, queueUtf8);
-        }
+        if (priority > 0) { EnablePriority(queueUtf8); }
         Borrow(SetExtrasSql, out var lease);
         var healthy = false;
         var wasReset = false;

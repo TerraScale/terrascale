@@ -152,6 +152,8 @@ internal readonly partial struct QueueStore
     private static readonly int[] ChunkSizes = [100, 50, 25, 10, 5, 1];
     private static readonly string[] InsertSimpleSqls = BuildInsertSqls(simple: true);
     private static readonly string[] InsertGeneralSqls = BuildInsertSqls(simple: false);
+    private static readonly string[] InsertWithExtrasSqls = BuildInsertSqls(simple: false, extras: true);
+    private static readonly string[] InsertWithLabelsSqls = BuildInsertSqls(simple: false, extras: true, labels: true);
     private static readonly ConditionalWeakTable<sqlite3, HandleState> HandleStates = new();
 
     [ThreadStatic]
@@ -194,7 +196,7 @@ internal readonly partial struct QueueStore
     internal sealed record DedupKeyEntry(string Token, string Id, long Expires);
     internal sealed record Change(string Id, long Due, int Attempt = 0, string? Lease = null, bool Dead = false,
         JsonElement? Body = null, string? Lane = null, string? Token = null, bool Remove = false, bool Insert = false,
-        string? Error = null, string? DeadReason = null, string? Tenant = null, int? AttemptLimit = null, string? Traceparent = null, string? GuestKey = null, long? Created = null, bool Ack = false, int Priority = 0, long? Expires = null, long? KeyExpires = null);
+        string? Error = null, string? DeadReason = null, string? Tenant = null, int? AttemptLimit = null, string? Traceparent = null, string? GuestKey = null, long? Created = null, bool Ack = false, int Priority = 0, long? Expires = null, long? KeyExpires = null, bool Released = false);
     internal sealed record Delta(Settings Settings, long Timestamp, IReadOnlyList<Change> Changes, IReadOnlyList<DedupKeyEntry>? DedupKeys = null);
 
     private readonly record struct QueueMeta(long Version, int Attempts, int Visibility, long Enqueued, long Acknowledged, bool Deleted = false, long Jobs = 0, long Dead = 0, long Leased = 0, QueueOptions? Options = null, int Flags = 0, long RateStart = 0, long RateCount = 0);
@@ -267,7 +269,7 @@ internal readonly partial struct QueueStore
 
     internal const string JobInsertColumns = "queue,id,body,created,due,lane,attempt,lease,dead";
 
-    private static string[] BuildInsertSqls(bool simple)
+    private static string[] BuildInsertSqls(bool simple, bool extras = false, bool labels = false)
     {
         var sqls = new string[ChunkSizes.Length];
         var sb = new StringBuilder(4096);
@@ -275,7 +277,10 @@ internal readonly partial struct QueueStore
         {
             var n = ChunkSizes[c];
             sb.Clear();
-            sb.Append($"INSERT INTO _ts_jobs({JobInsertColumns}) VALUES ");
+            sb.Append("INSERT INTO _ts_jobs(").Append(JobInsertColumns);
+            if (extras) { sb.Append(",priority,expires"); }
+            if (labels) { sb.Append(",tenant,attempt_limit,traceparent,guest_key"); }
+            sb.Append(") VALUES ");
             var p = 3;
             for (var i = 0; i < n; i++)
             {
@@ -287,8 +292,15 @@ internal readonly partial struct QueueStore
                 }
                 else
                 {
-                    sb.Append("(?1,?").Append(p).Append(",?").Append(p + 1).Append(",?2,?").Append(p + 2).Append(",?").Append(p + 3).Append(",0,NULL,0)");
-                    p += 4;
+                    sb.Append("(?1,?").Append(p).Append(",?").Append(p + 1).Append(",?2,?").Append(p + 2).Append(",?").Append(p + 3).Append(",0,NULL,0");
+                    if (extras) { sb.Append(",?").Append(p + 4).Append(",?").Append(p + 5); }
+                    p += extras ? 6 : 4;
+                    if (labels)
+                    {
+                        sb.Append(",?").Append(p).Append(",?").Append(p + 1).Append(",?").Append(p + 2).Append(",?").Append(p + 3);
+                        p += 4;
+                    }
+                    sb.Append(')');
                 }
             }
             sqls[c] = sb.ToString();

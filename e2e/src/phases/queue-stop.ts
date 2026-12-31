@@ -143,9 +143,9 @@ async function send(cluster: StopCluster, server: number, database: string, body
   return (await cluster.clients[server]!.post(`${cluster.databases}/${database}/queues/jobs/send`, { body }, { token: cluster.token })).status;
 }
 
-async function refusal(cluster: StopCluster, server: number, body: unknown): Promise<readonly [number, unknown, string | null]> {
+async function sendResponse(cluster: StopCluster, server: number, body: unknown): Promise<readonly [number, unknown, string | null]> {
   const answer = await cluster.clients[server]!.post(`${cluster.databases}/work/queues/jobs/send`, { body }, { token: cluster.token });
-  return [answer.status, obj(answer.body, "refusal")["code"], answer.headers.get("retry-after")];
+  return [answer.status, obj(answer.body, "send response")["code"], answer.headers.get("retry-after")];
 }
 
 async function restartInTurn(cluster: StopCluster): Promise<void> {
@@ -191,7 +191,7 @@ async function stopWhileBehind(cluster: StopCluster): Promise<void> {
   const started = Date.now();
   const stopped = gracefulStop(stopping);
   await delay(300);
-  equal(await refusal(cluster, to, { seq: "waited" }), [503, "queue_moving", "1"], "a call that waited for the move in vain is told that nothing was stored");
+  equal(await sendResponse(cluster, to, { seq: "waited" }), [503, "queue_moving", "1"], "a call that waited for the move in vain is told that nothing was stored");
   cluster.replication.pull = true;
   try {
     await waitFor("the queue on the other server", 6_000, async () => { equal(await send(cluster, to, "work", { seq: "after" }), 200, "send"); }, 50);
@@ -266,21 +266,22 @@ async function holdWhileMoving(cluster: StopCluster): Promise<void> {
     body: JSON.stringify({ body: { seq: "passed-on" } }),
   });
   await delay(100);
-  const answers: number[] = [];
-  const calls = Array.from({ length: 220 }, async (_, i) => { answers.push(await send(cluster, to, "work", { seq: `held-${i}` })); });
-  await delay(200);
-  equal(await refusal(cluster, to, { seq: "over" }), [503, "queue_moving", "2"], "a call over the limit is told that nothing was stored");
-  await delay(900);
-  const refusedEarly = answers.length;
-  cluster.replication.pull = true;
+  const answers: (readonly [number, unknown, string | null])[] = [];
+  const calls = Array.from({ length: 220 }, async (_, i) => { answers.push(await sendResponse(cluster, to, { seq: `held-${i}` })); });
   try {
+    await waitFor("calls over the project limit", 1_500, async () => { equal(answers.length, 20, "refused at once"); }, 20);
+    for (const answer of answers) equal(answer, [503, "queue_moving", "2"], "a call over the limit is told that nothing was stored");
+    await delay(900);
+    equal(answers.length, 20, "the other calls still wait");
+    cluster.replication.pull = true;
     await Promise.all(calls);
     equal((await passedOn).status, 200, "the call that another server had passed on");
   } finally {
+    cluster.replication.pull = true;
     cluster.replication.push = true;
     await stopped;
   }
-  equal([refusedEarly, answers.filter((status) => status === 503).length, answers.filter((status) => status === 200).length], [20, 20, 200], "the calls over the limit are refused at once, the others wait and are saved");
+  equal(answers.filter(([status]) => status === 200).length, 200, "the waiting calls are saved");
   const client = cluster.clients[to];
   ok(client !== undefined, "the new owner");
   const seen = await drainQueue(client, `${cluster.databases}/work`, "jobs", cluster.token);
@@ -358,7 +359,7 @@ async function retireAndReturn(cluster: StopCluster): Promise<void> {
     while (sending) {
       const seq = `retire-${count++}`;
       const answer = await cluster.clients[server]!.post(`${cluster.databases}/work/queues/jobs/send`, { body: { seq } }, { token: cluster.token });
-      const name = answer.status === 200 ? "200" : `${answer.status} ${String(obj(answer.body, "refusal")["code"])}`;
+      const name = answer.status === 200 ? "200" : `${answer.status} ${String(obj(answer.body, "send response")["code"])}`;
       statuses.set(name, (statuses.get(name) ?? 0) + 1);
       if (answer.status === 200) accepted.push(seq);
       await delay(20);
@@ -397,7 +398,7 @@ async function loseAnswer(cluster: StopCluster): Promise<void> {
   cluster.replication.cutQueueAnswers = true;
   let answer: readonly [number, unknown, string | null];
   try {
-    answer = await refusal(cluster, 1 - from, { seq: "stored" });
+    answer = await sendResponse(cluster, 1 - from, { seq: "stored" });
   } finally {
     cluster.replication.cutQueueAnswers = false;
   }
@@ -418,7 +419,7 @@ async function loseAnswerAndOwner(cluster: StopCluster, links: readonly http.Ser
     cluster.replication.closeAfterCut = true;
     try {
       const answer = await cluster.clients[1 - from]!.send(method, target, { token: cluster.token, json });
-      return [answer.status, obj(answer.body, "refusal")["code"]];
+      return [answer.status, obj(answer.body, "send response")["code"]];
     } finally {
       cluster.replication.cutQueueAnswers = false;
       cluster.replication.closeAfterCut = false;

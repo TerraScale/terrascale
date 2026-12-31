@@ -169,7 +169,7 @@ internal readonly partial struct QueueStore
                         StepDoneAndReset(keyLease.Stmt!, keyLease.StmtPtr, ref keyHealthy, ref keyReset);
                     }
                 }
-                else if (item.Attempt == 0 && item.Lease is null && !item.Dead)
+                else if (!item.Released && item.Attempt == 0 && item.Lease is null && !item.Dead)
                 {
                     if (TryInspectJobState(queueUtf8, item.Id, out var wasDead, out var wasLeased))
                     {
@@ -454,16 +454,24 @@ internal readonly partial struct QueueStore
 
     private void InsertSendEntries(ReadOnlySpan<byte> queueUtf8, long timestamp, ReadOnlySpan<SendEntry> entries, bool simpleUniform)
     {
-        InsertRows(queueUtf8, timestamp, entries, simpleUniform);
+        bool prioritized = false, expiring = false, tenants = false, labels = false;
         foreach (ref readonly var item in entries)
         {
-            SetLabels(queueUtf8, item.Id, item.Tenant, item.AttemptLimit, item.Traceparent, item.GuestKey);
-            SetExtras(queueUtf8, item.Id, item.Priority, item.Expires);
+            prioritized |= item.Priority > 0;
+            expiring |= item.Expires is not null;
+            tenants |= item.Tenant is not null;
+            labels |= item.AttemptLimit is not null || item.Traceparent is not null || item.GuestKey is not null;
         }
+        if (prioritized) { EnablePriority(queueUtf8); }
+        if (tenants) { EnsureLabelIndexes(); }
+        labels |= tenants;
+        var extras = prioritized || expiring || labels;
+        InsertRows(queueUtf8, timestamp, entries, simpleUniform && !extras, extras, labels);
     }
 
-    private void InsertRows(ReadOnlySpan<byte> queueUtf8, long timestamp, ReadOnlySpan<SendEntry> entries, bool simpleUniform)
+    private void InsertRows(ReadOnlySpan<byte> queueUtf8, long timestamp, ReadOnlySpan<SendEntry> entries, bool simpleUniform, bool extras = false, bool labels = false)
     {
+        var sqls = labels ? InsertWithLabelsSqls : extras ? InsertWithExtrasSqls : simpleUniform ? InsertSimpleSqls : InsertGeneralSqls;
         var offset = 0;
         var remaining = entries.Length;
         Span<byte> idBuf = stackalloc byte[64];
@@ -473,7 +481,7 @@ internal readonly partial struct QueueStore
             var chunkSize = ChunkSizes[c];
             if (remaining < chunkSize) { continue; }
             var repeats = remaining / chunkSize;
-            Borrow(simpleUniform ? InsertSimpleSqls[c] : InsertGeneralSqls[c], out var lease);
+            Borrow(sqls[c], out var lease);
             var healthy = false;
             var wasReset = false;
             var maxChunkBytes = 0;
@@ -542,6 +550,7 @@ internal readonly partial struct QueueStore
                                 }
                                 else { _ = NativeSqlite.BindNull(pStmt, p + 3); }
                                 p += 4;
+                                if (extras) { BindExtras(stmt, pStmt, ref p, in entry, labels); }
                             }
                         }
                     }
@@ -560,6 +569,7 @@ internal readonly partial struct QueueStore
                                 BindInt64(stmt, pStmt, p + 2, entry.Due);
                                 if (entry.Lane is not null) { BindText(stmt, pStmt, p + 3, entry.Lane); } else { BindNull(stmt, pStmt, p + 3); }
                                 p += 4;
+                                if (extras) { BindExtras(stmt, pStmt, ref p, in entry, labels); }
                             }
                         }
                     }
@@ -572,6 +582,19 @@ internal readonly partial struct QueueStore
             finally { lease.Return(healthy, alreadyReset: wasReset); }
             remaining -= repeats * chunkSize;
         }
+    }
+
+    private static void BindExtras(sqlite3_stmt stmt, nint pStmt, ref int p, in SendEntry entry, bool labels)
+    {
+        BindInt64(stmt, pStmt, p++, entry.Priority);
+        if (entry.Expires is { } expires) { BindInt64(stmt, pStmt, p++, expires); }
+        else { BindNull(stmt, pStmt, p++); }
+        if (!labels) { return; }
+        BindText(stmt, pStmt, p++, entry.Tenant ?? string.Empty);
+        if (entry.AttemptLimit is { } limit) { BindInt64(stmt, pStmt, p++, limit); }
+        else { BindNull(stmt, pStmt, p++); }
+        BindOptional(stmt, pStmt, p++, entry.Traceparent);
+        BindOptional(stmt, pStmt, p++, entry.GuestKey);
     }
 
     private void InsertSendKeys(ReadOnlySpan<byte> queueUtf8, long timestamp, ReadOnlySpan<SendEntry> entries, long keyWindowMs)

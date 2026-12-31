@@ -40,14 +40,17 @@ internal readonly partial struct QueueStore
         else { BindText(stmt, ptr, index, value); }
     }
 
+    private void EnsureLabelIndexes()
+    {
+        if (HasLabelIndexes()) { return; }
+        var rc = raw.sqlite3_exec(_db, LabelIndexes);
+        if (rc != raw.SQLITE_OK) { ThrowSqliteError(rc); }
+    }
+
     private void SetLabels(ReadOnlySpan<byte> queue, string id, string? tenant, int? attemptLimit, string? traceparent, string? key)
     {
         if (tenant is null && attemptLimit is null && traceparent is null && key is null) { return; }
-        if (!string.IsNullOrEmpty(tenant) && !HasLabelIndexes())
-        {
-            var rc = raw.sqlite3_exec(_db, LabelIndexes);
-            if (rc != raw.SQLITE_OK) { ThrowSqliteError(rc); }
-        }
+        if (!string.IsNullOrEmpty(tenant)) { EnsureLabelIndexes(); }
         Borrow("UPDATE _ts_jobs SET tenant=?3,attempt_limit=?4,traceparent=?5,guest_key=?6 WHERE queue=?1 AND id=?2", out var lease);
         var healthy = false;
         var reset = false;

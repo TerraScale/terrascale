@@ -213,6 +213,18 @@ export async function queueReplicationPhase(_ctx: Context, step: Step): Promise<
       expectJson(await c0.delete(`${base}/queues/purgeq?force=true`, { token }), 200, "purgeq force delete");
       expectJson(await post("/queues/purgeq/send", { body: { p: 5 } }), 200, "purgeq recreate");
 
+      expectJson(await post("/queues/handback/batch", { messages: [
+        { body: 1, group: "ordered", expiresInMs: 60000 },
+        { body: 2, group: "ordered" },
+        { body: 3, priority: 9, expiresInMs: 60000 },
+      ] }), 200, "send grouped and priority messages");
+      const leased = expectJson(await post("/queues/handback/receive", { limit: 3 }), 200, "lease the group head and priority message");
+      const refs = arr(leased["messages"], "leased").map((raw) => {
+        const message = obj(raw, "delivery");
+        return { id: message["id"], lease: message["lease"] };
+      });
+      equal(expectJson(await post("/queues/handback/release", { messages: refs }), 200, "release both")["released"], 2, "released");
+
       const labels = { tenant: "customer-1", attempt_limit: 9, traceparent: "00-0af7651916cd43dd8448eb211c80319c-b7ad6b7169203331-01", guest_key: "order-1" };
       const importedAt = new Date().toISOString();
       const imported = [
@@ -241,6 +253,7 @@ export async function queueReplicationPhase(_ctx: Context, step: Step): Promise<
         const snapshots: { name: string; queues: string; jobs: string; deadLetters: number }[] = [];
         for (const n of nodes) {
           const dbFile = findDatabaseFile(n.spec.dataDir, "qrdb.db");
+          equal(sqliteQuery(dbFile, "SELECT body,attempt,lease IS NULL,priority,expires IS NOT NULL FROM _ts_jobs WHERE queue='handback' ORDER BY seq;"), "1|0|1|0|1\n2|0|1|0|0\n3|0|1|9|1", "release keeps group order, priority and expiry on " + n.spec.name);
           const hasDl = sqliteQuery(dbFile, "SELECT 1 FROM sqlite_schema WHERE type='table' AND name='_ts_dead_letters';") === "1";
           const dl = hasDl ? Number(sqliteQuery(dbFile, "SELECT COUNT(*) FROM _ts_dead_letters;")) : 0;
           const queues = sqliteQuery(dbFile, "SELECT name, version, attempts, visibility, enqueued, acknowledged, deleted FROM _ts_queues ORDER BY name;");

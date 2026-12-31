@@ -511,6 +511,12 @@ internal readonly partial struct QueueStore
         }
         finally { lease.Return(healthy, alreadyReset: wasReset); }
 
+        if (item.Released)
+        {
+            if (isNewerOwner) { UpdateMergedRetryFull(seq, item.Due, item.Attempt, TruncateError(item.Error)); }
+            return;
+        }
+
         if (item.Attempt == 0 && item.Lease is null && !item.Dead)
         {
             if (dead || isNewerOwner) { ReplaySingleJobBySeq(seq, item.Due); }

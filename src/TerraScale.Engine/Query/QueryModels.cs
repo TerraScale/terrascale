@@ -126,7 +126,10 @@ public sealed record TransactionOperation(
     string? Id = null,
     JsonElement? Data = null,
     [property: Description("For Delete: a document that is not there is no error. The result item then has missing: true. Default false.")] bool IfExists = false,
-    [property: Description("For Update, Upsert and Delete, and required for Check: the updatedAt you last read. When the document has another version, the whole transaction is refused with 412. Checked on the receiving server before any operation runs.")] string? IfUpdatedAt = null);
+    [property: Description("For Update, Upsert and Delete, and required for Check: the updatedAt you last read. When the document has another version, the whole transaction is refused with 412. Checked on the receiving server before any operation runs.")] string? IfUpdatedAt = null)
+{
+    [JsonIgnore] public string? QueueTenant { get; init; }
+}
 
 public sealed record TransactionRequest(
     IReadOnlyList<TransactionOperation> Operations,

@@ -420,6 +420,7 @@ public sealed partial class DocumentEngine
         try { message = data.Deserialize<QueueSend>(EngineJson.Options); }
         catch (JsonException) { return new EngineValidationFailure("Invalid Enqueue data."); }
         if (message is null) { return new EngineValidationFailure("Missing Enqueue data."); }
+        if (op.QueueTenant is { } tenant) { message = message with { Tenant = tenant }; }
         var recordOps = IsDatabaseOpLogPersistenceEnabled(databaseKey) || HasLocalCommitListeners;
         var outcome = ExecuteQueue(conn, tx, new SendQueueCommand(op.Collection, [message]), recordOps ? pending : null, out _);
         if (outcome is QueueFailure failure) { return new EngineValidationFailure(failure.Message); }
@@ -444,6 +445,7 @@ public sealed partial class DocumentEngine
         try { message = data.Deserialize<QueueSend>(EngineJson.Options); }
         catch (JsonException) { return new EngineValidationFailure("Invalid Publish data."); }
         if (message is null) { return new EngineValidationFailure("Missing Publish data."); }
+        if (op.QueueTenant is { } tenant) { message = message with { Tenant = tenant }; }
         var recordOps = IsDatabaseOpLogPersistenceEnabled(databaseKey) || HasLocalCommitListeners;
         var outcome = ExecuteQueue(conn, tx, new PublishTopicCommand(op.Collection, [message]), recordOps ? pending : null, out _);
         if (outcome is QueueFailure failure) { return new EngineValidationFailure(failure.Message); }
