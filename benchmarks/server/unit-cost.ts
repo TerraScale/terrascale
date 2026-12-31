@@ -1,3 +1,4 @@
+import { assumptions, goals, price as estimate } from "./lib/cost.ts";
 import { readFileSync, readdirSync, readlinkSync } from "node:fs";
 import { execFileSync } from "node:child_process";
 import { Api, decoded, header, type Reply } from "./lib/client.ts";
@@ -26,35 +27,8 @@ const name = "cost" + Date.now();
 const db = `/databases/${name}`;
 const base = `${db}/collections/items`;
 const volumeM = Number(volume);
-const assumptions = {
-  ociMonthly: 85.87696, cloudflareMonthly: 45, otherMonthly: 10, cpuMultiplier: 2, wireMultiplier: 1.2,
-  existingCores: 4, currentCpu: 0.109204, targetCpu: 0.5, monthlyHours: 730, additionalCoreMonthly: 15.995,
-  egressPerGiB: 0.01675, objectCallsPerMillionUsd: 0.34, cardFraction: 0.0399, writeFraction: 0.1,
-  replicationBytesPerWrite: 4096, objectCallsPerWrite: 0.01, hotFraction: 0.8, copies: 4, indexFactor: 1.2,
-  volumeGiBMonth: 0.0425, objectGiBMonth: 0.0255,
-};
 const a = assumptions;
-const goals = { operationsPerMillionUsd: 0.01, storagePerGiBMonthUsd: 0.05, contributionMargin: 0.9 };
-const price = (cpuUs: number, responseBytes: number, writes: number) => {
-  const seconds = a.monthlyHours * 3600;
-  const headroom = a.existingCores * (a.targetCpu - a.currentCpu) * seconds;
-  const extraNodes = Math.max(0, Math.ceil((volumeM * cpuUs * a.cpuMultiplier - headroom) / (seconds * a.targetCpu)));
-  const fixed = (a.ociMonthly + a.cloudflareMonthly + a.otherMonthly + extraNodes * a.additionalCoreMonthly) / volumeM;
-  const transfer = (responseBytes * a.wireMultiplier + writes * a.replicationBytesPerWrite) * 1e6 / 2 ** 30 * a.egressPerGiB;
-  const objects = writes * a.objectCallsPerWrite * a.objectCallsPerMillionUsd;
-  const spareCapacityCost = transfer + objects;
-  const cost = fixed + spareCapacityCost;
-  const scaleOutCost = spareCapacityCost + cpuUs * a.cpuMultiplier * a.additionalCoreMonthly / (seconds * a.targetCpu);
-  const margins = [0.75, 0.65].map(rate => {
-    const margin = 1 - a.cardFraction - cost / rate;
-    const spareCapacityMargin = 1 - a.cardFraction - spareCapacityCost / rate;
-    const scaleOutMargin = 1 - a.cardFraction - scaleOutCost / rate;
-    return { rate, margin, meets90: margin >= goals.contributionMargin,
-      spareCapacityMargin, spareCapacityMeets90: spareCapacityMargin >= goals.contributionMargin,
-      scaleOutMargin, scaleOutMeets90: scaleOutMargin >= goals.contributionMargin };
-  });
-  return { extraNodes, fixed, transfer, objects, spareCapacityCost, scaleOutCost, cost, cent: cost <= goals.operationsPerMillionUsd, margins };
-};
+const price = (cpuUs: number, responseBytes: number, writes: number) => estimate(volumeM, cpuUs, responseBytes, writes);
 const storageCost = a.hotFraction * a.copies * a.indexFactor * a.volumeGiBMonth + (1 - a.hotFraction) * a.objectGiBMonth;
 const storage = { costBeforeBackups: storageCost, meetsBeforeBackups: storageCost <= goals.storagePerGiBMonthUsd,
   maxHotFractionWithoutBackups: (goals.storagePerGiBMonthUsd - a.objectGiBMonth) / (a.copies * a.indexFactor * a.volumeGiBMonth - a.objectGiBMonth) };

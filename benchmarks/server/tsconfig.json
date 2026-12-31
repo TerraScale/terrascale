@@ -15,5 +15,5 @@
     "skipLibCheck": true,
     "isolatedModules": true
   },
-  "include": ["unit-cost.ts", "run.ts", "read-report.ts", "web-app.ts", "lib"]
+  "include": ["unit-cost.ts", "transport-cost.ts", "run.ts", "read-report.ts", "web-app.ts", "lib"]
 }
