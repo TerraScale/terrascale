@@ -1,0 +1,57 @@
+namespace todo
+@derive(std.Json)
+struct Task {owner:str,title:str,done:bool}
+@derive(std.Json)
+struct Change {action:str,id:str="",title:str="",done:bool=false,version:str="",cursor:str=""}
+fn tasks() -> terrascale.Collection<Task> {terrascale.collection<Task>("tasks")}
+fn account(req:terrascale.Request) -> str needs {terrascale.Host} fails {terrascale.Error} {
+ let user=req.require_user()?
+ if user.id.is_empty() {return ""}
+ terrascale.hash("todo-${user.id}")?
+}
+fn route(req:terrascale.Request) -> terrascale.Response needs {terrascale.Host} fails {terrascale.Error} {
+ let owner=if req.user.is_some() {account(req)?} else {""}
+ if req.matches("GET","/") {
+  return terrascale.html(page().replace("@@MOUNT@@",terrascale.escape_html(req.mount)).replace("@@ACCOUNT@@",owner))
+ }
+ if !req.matches("POST","/tasks") {return terrascale.text(404,"Not found")}
+ if owner.is_empty() || req.header("x-todo-account")!=owner {return terrascale.text(401,"Sign in again")}
+ let cmd=terrascale.decode<Change>(req.body) catch {terrascale.Error{..}=>return terrascale.text(400,"Invalid request")}
+ if cmd.action=="list" {
+  let q=tasks().query().filter(terrascale.eq("owner",owner)?)?.limit(100)
+  if !cmd.cursor.is_empty() {q=q.cursor(cmd.cursor)}
+  return terrascale.json(q.run()?)
+ }
+ let title=cmd.title.trim()
+ if cmd.action!="delete" && (title.is_empty() || title.len()>800) {return terrascale.text(400,"Invalid task")}
+ if cmd.action=="add" {
+  let _created=tasks().insert(Task{owner:owner.clone(),title:move title,done:false},.None)?
+ } else {
+  let .Some(old)=tasks().find(cmd.id)? else {return terrascale.text(404,"Task unavailable")}
+  if old.data.owner!=owner {return terrascale.text(404,"Task unavailable")}
+  if old.updated_at!=cmd.version {return terrascale.text(409,"Task changed")}
+  if cmd.action=="delete" {
+   let deleted=terrascale.db_delete(terrascale.DbDeleteRequest{database:.Some("main"),collection:"tasks",id:cmd.id.clone(),expected_updated_at:.Some(cmd.version.clone())})?
+   if !deleted.deleted {return terrascale.text(409,"Task changed")}
+  } else if cmd.action=="save" {
+   let _saved=tasks().update(cmd.id,Task{owner:owner.clone(),title:move title,done:cmd.done},.Some(cmd.version.clone()))?
+  } else {return terrascale.text(400,"Invalid action")}
+ }
+ let signal=try terrascale.realtime_publish(terrascale.RealtimePublishRequest{room:owner.clone(),event:"change",data:.Some(terrascale.value(true)?)},[])
+ terrascale.json(signal.is_ok())
+}
+pub fn handle(req:terrascale.Request) -> terrascale.Response needs {terrascale.Host} fails {terrascale.Error} {
+ try {route(req)?} catch {terrascale.Error{..}=>terrascale.text(503,"Service unavailable")}
+}
+pub fn on_ws_connect(req:terrascale.Request) -> terrascale.Response needs {terrascale.Host} fails {terrascale.Error} {
+ if !req.matches("GET","/live") || req.user.is_none() {return terrascale.text(403,"Sign in required")}
+ let owner=account(req)?
+ if owner.is_empty() {return terrascale.text(403,"Sign in required")}
+ terrascale.directive(terrascale.Socket{room:[owner]})?
+}
+pub fn on_ws_message(e:terrascale.SocketEvent) -> terrascale.SocketOutput needs {terrascale.Host} fails {terrascale.Error} {
+ terrascale.socket_text("ready")
+}
+pub fn on_ws_close(e:terrascale.SocketEvent) -> terrascale.SocketOutput needs {terrascale.Host} fails {terrascale.Error} {
+ terrascale.SocketOutput{}
+}

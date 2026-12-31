@@ -1,0 +1,287 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="theme-color" content="#f8f7ef">
+<title>Dayleaf · My tasks</title>
+<style>
+*{box-sizing:border-box}
+:root{color:#193f34;background:#f8f7ef;font:16px/1.5 system-ui,sans-serif;--green:#175844;--line:#dedfd4;--muted:#586c61}
+body{max-width:760px;margin:auto;padding:0 22px 60px}
+button,input,a{font:inherit;color:inherit}
+button,a{cursor:pointer;border:0;background:none;text-decoration:none;font-weight:600;transition:background .18s,transform .18s}
+button{min-height:44px;padding:0 12px;border-radius:12px}
+button:hover,.secondary:hover{background:#e5eadf}
+button:active,a:active{transform:scale(.96)}
+:focus-visible{outline:3px solid #d58134;outline-offset:3px}
+:disabled{opacity:.55;cursor:wait}
+[hidden]{display:none!important}
+header,.row,form,nav,.actions,footer{display:flex;align-items:center;gap:8px}
+header,footer{justify-content:space-between}
+header{height:92px}
+.brand{font: bold 27px Georgia;letter-spacing:-1px;display:flex;align-items:center;gap:9px}
+.brand svg{width:32px}
+header button,footer,nav,small{font-size:14px;color:var(--muted)}
+.hero{position:relative;overflow:hidden;border-radius:28px;background:#e5eedc;padding:34px 30px 108px;isolation:isolate}
+.land{position:absolute;width:100%;bottom:0;right:0;z-index:-1;min-width:460px}
+.sun{animation:rise 1.1s ease-out both;transform-origin:center}
+.birds{animation:drift 9s ease-in-out infinite alternate}
+h1{font:normal clamp(42px,7vw,62px)/1.05 Georgia;letter-spacing:-.05em;margin:8px 0 14px}
+p{margin:0;color:var(--muted)}
+small{font-weight:600}
+#intro .hero{padding:58px 36px 165px}
+#intro p{max-width:320px;font-size:18px}
+.actions{margin-top:26px;flex-wrap:wrap}
+.primary,.secondary{padding:13px 20px;border-radius:15px;display:inline-flex;align-items:center;justify-content:center}
+.primary{background:var(--green);color:white}
+.primary:hover{background:#0a4332}
+.secondary{background:#ffffffa6}
+#composer{position:relative;margin:-34px 22px 24px;padding:9px;background:white;box-shadow:0 8px 24px #284c3710,0 2px 5px #284c3712;border-radius:20px}
+input{min-width:0;flex:1;background:white;border:0;border-radius:10px;padding:12px}
+input::placeholder{color:#68776e}
+nav{border-bottom:1px solid var(--line);padding-bottom:12px;gap:2px}
+[aria-pressed=true]{background:#dce9da;color:var(--green)}
+#count{margin-left:auto;font-variant-numeric:tabular-nums}
+#meter{height:6px;width:150px;border-radius:5px;overflow:hidden;background:#cddcc6;margin-top:12px}
+#bar{height:100%;background:#337959;transition:width .5s;width:0}
+.row{border-bottom:1px solid var(--line);padding:10px 0;animation:enter .28s ease-out}
+.row span{flex:1;overflow-wrap:anywhere;white-space:pre-wrap}
+.row form{width:100%}
+.row input{border:1px solid var(--line)}
+.row button{display:grid;place-items:center;padding:0;width:44px;flex:none;color:var(--muted)}
+.row svg{width:19px;stroke:currentColor;stroke-width:1.7;fill:none;stroke-linecap:round;stroke-linejoin:round}
+.check:before{content:"";border:2px solid #85a192;border-radius:50%;width:22px;height:22px}
+.done .check:before{content:"✓";background:var(--green);border-color:var(--green);color:white;line-height:21px;animation:pop .35s}
+.done span{text-decoration:line-through;color:var(--muted)}
+.danger:hover{background:#fae2da;color:#983121}
+#empty{text-align:center;padding:42px 12px;animation:enter .3s}
+#empty strong{display:block;font:26px Georgia;margin-bottom:6px}
+footer{margin:28px 0}
+#status:before{content:"";display:inline-block;width:8px;height:8px;border-radius:50%;background:#b98936;margin-right:7px}
+#status.live:before{background:#338355}
+#error{color:#88361d;background:#f8e4d7;padding:6px 12px;border-radius:14px;margin:14px 0}
+@keyframes enter{from{opacity:0;transform:translateY(7px)}}
+@keyframes pop{50%{transform:scale(1.22)}}
+@keyframes rise{from{transform:translateY(70px)}}
+@keyframes drift{to{transform:translate(16px,-5px)}}
+@media(max-width:540px){
+body{padding:0 14px 40px}
+header{height:74px}
+.hero,#intro .hero{padding:26px 20px 114px;border-radius:22px}
+#intro .hero{padding-bottom:135px}
+#composer{margin:-28px 9px 20px;padding:6px}
+.primary,.secondary{padding:12px 15px}
+.row{gap:2px}
+nav button{padding:0 9px}
+#intro p{font-size:16px}
+}
+@media(prefers-reduced-motion:reduce){*,*:before{animation:none!important;transition:none!important;transform:none!important}}
+</style>
+<header>
+<div class="brand"><svg viewBox="0 0 36 36" aria-hidden="true"><rect width="36" height="36" rx="12" fill="#175844"/><path d="M9 18Q11 8 28 8Q28 27 15 27L9 18" fill="#d0ebae"/><path d="m7 18 8 7L26 11" fill="none" stroke="#175844" stroke-width="3"/></svg>Dayleaf</div>
+<form method="post" action="@@MOUNT@@/_auth/logout?page=%2F" id="logout" hidden><button>Sign out</button></form>
+</header>
+<main id="intro">
+<section class="hero">
+<svg class="land" viewBox="0 0 720 220" aria-hidden="true">
+<circle class="sun" cx="579" cy="112" r="64" fill="#ffbe61"/>
+<path class="birds" d="M441 69q8-2 13 5 3-9 12-10m-56 27q7-2 11 4 2-7 10-9" stroke="#416758" stroke-width="2.5" fill="none" stroke-linecap="round"/>
+<path fill="#aec99d" d="M0 170Q170 105 297 163C450 218 531 65 720 110V220H0"/>
+<path fill="#79aa87" d="M0 135C167 124 261 237 469 159Q603 108 720 165V220H0"/>
+<path fill="#518669" d="M0 181Q98 130 299 193T720 138V220H0"/>
+<path fill="#2c654f" d="M0 187Q191 237 418 186T720 181V220H0"/>
+<path fill="#214f40" d="M600 182l13-60 13 60m-4 1 18-87 18 87m-6 0 11-50 12 50"/>
+</svg>
+<div id="welcome">
+<h1>A little room<br>for today.</h1>
+<p>Keep your tasks private and in sync across your devices.</p>
+<div class="actions"><a class="primary" href="@@MOUNT@@/_auth/register?page=%2F">Create account</a><a class="secondary" href="@@MOUNT@@/_auth/login?page=%2F">Sign in</a></div>
+</div>
+<div id="summary" hidden><small id="date"></small><h1>My tasks</h1><p id="progress" aria-live="polite">Loading…</p><div id="meter"><div id="bar"></div></div></div>
+</section>
+<section id="board" hidden>
+<form id="composer"><input id="title" required maxlength="200" aria-label="New task" placeholder="What needs doing?"><button class="primary">+ Add</button></form>
+<nav aria-label="Filter tasks"><button aria-pressed="true">All</button><button aria-pressed="false">Active</button><button aria-pressed="false">Done</button><span id="count"></span></nav>
+<div id="error" role="alert" hidden><span></span><button>Retry</button></div>
+<div id="list"></div>
+<div id="empty" hidden><strong></strong><p></p></div>
+</section>
+</main>
+<footer><span>Powered by TerraScale</span><span id="status" hidden>Connecting</span></footer>
+<script type="module">
+const $=s=>document.querySelector(s)
+const root="@@MOUNT@@",account="@@ACCOUNT@@"
+const board=$("#board"),list=$("#list"),error=$("#error"),status=$("#status"),title=$("#title")
+const icons={
+ Edit:"M4 16 16 4l4 4L8 20l-5 1zM14 6l4 4",
+ Delete:"M3 6h18M9 6V3h6v3M6 6l1 15h10l1-15M10 10v7m4-7v7",
+ Save:"m4 12 5 5L20 6",
+ Cancel:"M5 5l14 14M19 5 5 19"
+}
+let tasks=[],filter="All",editing=null,busy=false,sequence=0,ready=false
+function showError(message){
+ error.hidden=false
+ $("#error span").textContent=message
+}
+async function request(data){
+ const response=await fetch(root+"/tasks",{method:"POST",headers:{"Content-Type":"application/json","X-Todo-Account":account},body:JSON.stringify(data),signal:AbortSignal.timeout(15000)})
+ if(response.status===401){
+  board.hidden=true
+  list.replaceChildren()
+  location.reload()
+ }
+ if(!response.ok)throw Error([404,409].includes(response.status)?"This task changed elsewhere. Refresh your list.":"Couldn’t sync your list. Check your connection.")
+ return response.json()
+}
+async function refresh(){
+ const token=++sequence
+ try{
+  const next=[]
+  let cursor=""
+  do{
+   const page=await request({action:"list",cursor})
+   if(sequence!==token)return
+   next.push(...page.items)
+   cursor=page.nextCursor
+  }while(cursor)
+  tasks=next.sort((a,b)=>b.createdAt.localeCompare(a.createdAt))
+  ready=true
+  render()
+ }catch(e){if(sequence===token)showError(e.message)}
+}
+async function change(payload,success){
+ if(busy)return
+ busy=true
+ error.hidden=true
+ board.inert=true
+ try{
+  const published=await request(payload)
+  success()
+  if(!published)showError("Saved. Other devices may take a moment to update.")
+  await refresh()
+ }catch(e){showError(e.message)}
+ finally{
+  busy=false
+  board.inert=false
+  if(payload.action==="add")title.focus()
+ }
+}
+function button(name,click,label=name){
+ const b=document.createElement("button")
+ b.type="button"
+ b.title=label
+ b.setAttribute("aria-label",label)
+ if(icons[name])b.innerHTML='<svg aria-hidden="true" viewBox="0 0 24 24"><path d="'+icons[name]+'"/></svg>'
+ b.onclick=click
+ return b
+}
+function edit(row,task){
+ const form=document.createElement("form"),input=document.createElement("input")
+ input.value=task.data.title
+ input.maxLength=200
+ input.required=true
+ input.setAttribute("aria-label","Edit task")
+ const cancel=()=>{editing=null;render()}
+ const save=button("Save",()=>form.requestSubmit())
+ form.append(input,save,button("Cancel",cancel))
+ form.onkeydown=e=>{if(e.key==="Escape")cancel()}
+ form.onsubmit=e=>{
+  e.preventDefault()
+  if(input.value.trim())update(task,"save",input.value.trim(),task.data.done)
+ }
+ row.replaceChildren(form)
+ editing=task.id
+ input.focus()
+ input.select()
+}
+function update(task,action,title="",done=false){
+ change({action,id:task.id,version:task.updatedAt,title,done},()=>{editing=null})
+}
+function taskRow(t){
+ const row=document.createElement("div"),label=document.createElement("span")
+ const {title,done}=t.data
+ row.className=done?"row done":"row"
+ label.textContent=title
+ const check=button("Check",()=>update(t,"save",title,!done),(done?"Reopen ":"Complete ")+title)
+ check.className="check"
+ check.setAttribute("aria-pressed",String(done))
+ const remove=button("Delete",()=>{
+  if(confirm("Delete this task?"))update(t,"delete")
+ },"Delete "+title)
+ remove.className="danger"
+ const pencil=button("Edit",()=>{editing=null;render();edit(rows.get(t.id),t)},"Edit "+title)
+ row.append(check,label,pencil,remove)
+ row.dataset.version=t.updatedAt
+ return row
+}
+const rows=new Map()
+function render(){
+ const done=tasks.filter(t=>t.data.done).length
+ $("#progress").textContent=tasks.length?done+" of "+tasks.length+" completed":"A fresh start"
+ $("#bar").style.width=(tasks.length?done/tasks.length*100:0)+"%"
+ $("#count").textContent=(tasks.length-done)+" left"
+ const visible=tasks.filter(t=>filter==="All"||t.data.done===(filter==="Done"))
+ const ids=new Set(visible.map(t=>t.id))
+ for(const [id,row] of rows){
+  if(!ids.has(id)){row.remove();rows.delete(id);if(editing===id)editing=null}
+ }
+ visible.forEach((t,i)=>{
+  let row=rows.get(t.id)
+  if(!row||editing!==t.id&&(row.dataset.version!==t.updatedAt||row.querySelector("form"))){
+   row?.remove()
+   row=taskRow(t)
+   rows.set(t.id,row)
+  }
+  if(list.children[i]!==row)list.insertBefore(row,list.children[i]??null)
+ })
+ $("#empty").hidden=!ready||visible.length>0
+ $("#empty strong").textContent=filter==="Done"?"Nothing finished yet":tasks.length?"All caught up!":"Your list is clear"
+ $("#empty p").textContent=filter==="Done"?"Completed tasks will appear here.":tasks.length?"Take a moment for yourself.":"Add your first task above."
+}
+function select(name){
+ filter=name
+ editing=null
+ for(const b of document.querySelectorAll("nav button"))b.setAttribute("aria-pressed",String(b.textContent===name))
+ render()
+}
+for(const b of document.querySelectorAll("nav button"))b.onclick=()=>select(b.textContent)
+$("#composer").onsubmit=e=>{
+ e.preventDefault()
+ if(title.value.trim())change({action:"add",title:title.value.trim()},()=>{
+  title.value=""
+  if(filter==="Done")select("All")
+ })
+}
+$("#error button").onclick=()=>{error.hidden=true;editing=null;refresh()}
+let delay=1000
+function connect(){
+ const url=new URL(root+"/live",location.origin)
+ url.protocol=location.protocol==="https:"?"wss:":"ws:"
+ const socket=new WebSocket(url)
+ socket.onopen=()=>{
+  delay=1000
+  status.textContent="Live"
+  status.className="live"
+  refresh()
+ }
+ socket.onmessage=refresh
+ socket.onclose=()=>{
+  status.textContent="Reconnecting…"
+  status.className=""
+  setTimeout(connect,delay)
+  delay=Math.min(30000,delay*2)
+ }
+}
+if(account){
+ $("#intro").id="signed"
+ $("#welcome").hidden=true
+ for(const el of [$("#summary"),$("#logout"),board,status])el.hidden=false
+ $("#date").textContent=new Intl.DateTimeFormat(undefined,{weekday:"long",month:"long",day:"numeric"}).format(new Date())
+ refresh()
+ connect()
+ setInterval(()=>{if(!document.hidden&&!busy)refresh()},45000)
+ document.addEventListener("visibilitychange",()=>{if(!document.hidden)refresh()})
+}
+window.addEventListener("pageshow",e=>{if(e.persisted)location.reload()})
+</script>
+</html>

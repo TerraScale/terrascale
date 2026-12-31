@@ -1,0 +1,10 @@
+{
+  "abi": 2,
+  "name": "todo",
+  "component": "dist/app.wasm",
+  "instances": "long-lived",
+  "routes": [{"host":"demo.terrascale.tech","path":"/todo","tenant":"none"}],
+  "databases": {"main":{"name":"todo","access":"write"}},
+  "sockets": {"origins":[]},
+  "limits": {"memoryMb":64,"timeoutMs":30000,"concurrency":16}
+}
