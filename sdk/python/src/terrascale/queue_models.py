@@ -110,6 +110,7 @@ def validate_send_options(
     deliver_at: str | datetime | None = None,
     deduplication_id: str | None = None,
     group: str | None = None,
+    tenant: str | None = None,
     on_duplicate: str | None = None,
     priority: int | None = None,
     expires_in_ms: int | None = None,
@@ -131,6 +132,10 @@ def validate_send_options(
         if not isinstance(group, str) or group == "":
             raise _invalid("group must not be empty.")
         extras["group"] = group
+    if tenant is not None:
+        if not isinstance(tenant, str) or tenant == "":
+            raise _invalid("tenant must not be empty.")
+        extras["tenant"] = tenant
     if on_duplicate is not None:
         if on_duplicate not in ("ignore", "replace"):
             raise _invalid("on_duplicate must be 'ignore' or 'replace'.")
@@ -139,8 +144,8 @@ def validate_send_options(
         extras["onDuplicate"] = on_duplicate
     if priority is not None:
         check_int_range("priority", priority, 0, MAX_QUEUE_PRIORITY)
-        if priority > 0 and group is not None:
-            raise _invalid("A message in a group is delivered in order, so it cannot have a priority.")
+        if priority > 0 and (group is not None or tenant is not None):
+            raise _invalid("A message with a group or tenant cannot have a priority.")
         extras["priority"] = priority
     if expires_in_ms is not None:
         check_int_range("expires_in_ms", expires_in_ms, 1_000, MAX_QUEUE_EXPIRY_MS)
@@ -155,6 +160,7 @@ def encode_send_payload_bytes(
     deliver_at: str | datetime | None = None,
     deduplication_id: str | None = None,
     group: str | None = None,
+    tenant: str | None = None,
     on_duplicate: str | None = None,
     priority: int | None = None,
     expires_in_ms: int | None = None,
@@ -166,7 +172,7 @@ def encode_send_payload_bytes(
             "payload_too_large",
         )
     if (
-        deduplication_id is None and group is None and delay_ms is None and priority is None
+        deduplication_id is None and group is None and tenant is None and delay_ms is None and priority is None
         and deliver_at is None and expires_in_ms is None and on_duplicate is None
     ):
         return b'{"body":' + body_bytes + b"}"
@@ -175,13 +181,14 @@ def encode_send_payload_bytes(
         deliver_at=deliver_at,
         deduplication_id=deduplication_id,
         group=group,
+        tenant=tenant,
         on_duplicate=on_duplicate,
         priority=priority,
         expires_in_ms=expires_in_ms,
     )
     if not extras:
         return b'{"body":' + body_bytes + b"}"
-    tail = json.dumps(extras, separators=(",", ":"), ensure_ascii=False, allow_nan=False).encode("utf-8")
+    tail = encode_json_bytes(extras, "Queue send options")
     return b'{"body":' + body_bytes + b"," + tail[1:]
 
 
@@ -192,6 +199,7 @@ def build_send_payload(
     deliver_at: str | datetime | None = None,
     deduplication_id: str | None = None,
     group: str | None = None,
+    tenant: str | None = None,
     on_duplicate: str | None = None,
     priority: int | None = None,
     expires_in_ms: int | None = None,
@@ -209,6 +217,7 @@ def build_send_payload(
             deliver_at=deliver_at,
             deduplication_id=deduplication_id,
             group=group,
+            tenant=tenant,
             on_duplicate=on_duplicate,
             priority=priority,
             expires_in_ms=expires_in_ms,
@@ -230,6 +239,7 @@ def extract_send_item(item: QueueSendItem | Mapping[str, Any]) -> bytes:
             deliver_at=item.deliver_at,
             deduplication_id=item.deduplication_id,
             group=item.group,
+            tenant=item.tenant,
             on_duplicate=item.on_duplicate,
             priority=item.priority,
             expires_in_ms=item.expires_in_ms,
@@ -245,6 +255,7 @@ def extract_send_item(item: QueueSendItem | Mapping[str, Any]) -> bytes:
             deliver_at=_first_present(item, "deliver_at", "deliverAt"),
             deduplication_id=_first_present(item, "deduplication_id", "deduplicationId"),
             group=item.get("group"),
+            tenant=item.get("tenant"),
             on_duplicate=_first_present(item, "on_duplicate", "onDuplicate"),
             priority=item.get("priority"),
             expires_in_ms=_first_present(item, "expires_in_ms", "expiresInMs"),
@@ -395,6 +406,7 @@ class QueueSendItem:
     on_duplicate: str | None = None
     priority: int | None = None
     expires_in_ms: int | None = None
+    tenant: str | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -540,6 +552,7 @@ class QueueDelivery:
     lease: str
     expires_at: str
     group: str | None = None
+    tenant: str | None = None
 
     @classmethod
     def from_dict(cls, raw: Mapping[str, Any]) -> QueueDelivery:
@@ -551,6 +564,7 @@ class QueueDelivery:
             lease=str(raw.get("lease", "")),
             expires_at=str(raw.get("expiresAt", "")),
             group=_opt_str(raw.get("group")),
+            tenant=_opt_str(raw.get("tenant")),
         )
 
     def to_dict(self) -> dict[str, Any]:
@@ -564,6 +578,8 @@ class QueueDelivery:
         }
         if self.group is not None:
             out["group"] = self.group
+        if self.tenant is not None:
+            out["tenant"] = self.tenant
         return out
 
 
@@ -623,6 +639,7 @@ class QueueMessageInfo:
     expires_at: str | None = None
     last_error: str | None = None
     dead_reason: str | None = None
+    tenant: str | None = None
 
     @classmethod
     def from_dict(cls, raw: Mapping[str, Any]) -> QueueMessageInfo:
@@ -633,6 +650,7 @@ class QueueMessageInfo:
             attempt=int(raw.get("attempt", 0)),
             enqueued_at=str(raw.get("enqueuedAt", "")),
             group=_opt_str(raw.get("group")),
+            tenant=_opt_str(raw.get("tenant")),
             due_at=_opt_str(raw.get("dueAt")),
             expires_at=_opt_str(raw.get("expiresAt")),
             last_error=_opt_str(raw.get("lastError")),
@@ -649,6 +667,8 @@ class QueueMessageInfo:
         }
         if self.group is not None:
             out["group"] = self.group
+        if self.tenant is not None:
+            out["tenant"] = self.tenant
         if self.due_at is not None:
             out["dueAt"] = self.due_at
         if self.expires_at is not None:
@@ -748,4 +768,32 @@ class QueueConsumeSummary:
             "retried": self.retried,
             "failed": self.failed,
             "leaseLost": self.lease_lost,
+        }
+
+
+@dataclass(frozen=True, slots=True)
+class QueueImportResult:
+    queues: int
+    messages_imported: int
+    messages_skipped: int
+    dedup_keys_imported: int
+    dedup_keys_skipped: int
+
+    @classmethod
+    def from_dict(cls, raw: Mapping[str, Any]) -> QueueImportResult:
+        return cls(
+            queues=int(raw["queues"]),
+            messages_imported=int(raw["messagesImported"]),
+            messages_skipped=int(raw["messagesSkipped"]),
+            dedup_keys_imported=int(raw["dedupKeysImported"]),
+            dedup_keys_skipped=int(raw["dedupKeysSkipped"]),
+        )
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "queues": self.queues,
+            "messagesImported": self.messages_imported,
+            "messagesSkipped": self.messages_skipped,
+            "dedupKeysImported": self.dedup_keys_imported,
+            "dedupKeysSkipped": self.dedup_keys_skipped,
         }

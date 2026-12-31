@@ -57,6 +57,7 @@ export 'src/queue.dart'
         QueueHandle,
         QueueLeaseRef,
         QueueListOptions,
+        QueueImportResult,
         QueueListResponse,
         QueueMessage,
         QueueMessageInfo,

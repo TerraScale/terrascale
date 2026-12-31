@@ -107,7 +107,7 @@ fn month_index(name: &str) -> Option<u32> {
     MONTHS.iter().position(|m| *m == lower).and_then(|i| u32::try_from(i + 1).ok())
 }
 
-fn days_from_civil(year: i64, month: u32, day: u32) -> i64 {
+pub(crate) fn days_from_civil(year: i64, month: u32, day: u32) -> i64 {
     let y = if month <= 2 { year - 1 } else { year };
     let era = if y >= 0 { y } else { y - 399 } / 400;
     let yoe = y - era * 400;

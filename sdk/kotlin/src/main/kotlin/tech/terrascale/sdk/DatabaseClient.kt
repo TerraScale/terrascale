@@ -82,6 +82,15 @@ class DatabaseClient internal constructor(
         return listTopicsRequest(transport, projectId, name, options)
     }
 
+    suspend fun importQueues(ndjson: ByteArray, options: RequestOptions? = null): QueueImportResult =
+        transport.sendJsonBytes(
+            method = "POST",
+            path = buildScopedPath(projectId, "databases", name, "queues", "import"),
+            bodyBytes = ndjson,
+            options = options,
+            deserializer = QueueImportResult.serializer(),
+        )
+
     suspend fun listQueues(options: QueueListOptions? = null): QueueListResponse {
         return listQueuesRequest(transport, projectId, name, options)
     }

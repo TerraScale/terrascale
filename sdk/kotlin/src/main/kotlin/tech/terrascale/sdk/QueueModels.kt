@@ -101,6 +101,7 @@ data class QueueSendOptions(
     val replaceDuplicate: Boolean = false,
     val priority: Int? = null,
     val expiresInMs: Long? = null,
+    val tenant: String? = null,
 ) {
     constructor(
         delayMs: Long? = null,
@@ -108,11 +109,19 @@ data class QueueSendOptions(
         deduplicationId: String? = null,
         group: String? = null,
         request: RequestOptions? = null,
+        tenant: String? = null,
+        replaceDuplicate: Boolean = false,
+        priority: Int? = null,
+        expiresInMs: Long? = null,
     ) : this(
         delayMs = delayMs,
         deliverAt = deliverAt.toString(),
         deduplicationId = deduplicationId,
         group = group,
+        tenant = tenant,
+        replaceDuplicate = replaceDuplicate,
+        priority = priority,
+        expiresInMs = expiresInMs,
         request = request,
     )
 }
@@ -126,6 +135,7 @@ data class QueueBatchMessage<T>(
     val replaceDuplicate: Boolean = false,
     val priority: Int? = null,
     val expiresInMs: Long? = null,
+    val tenant: String? = null,
 )
 
 @Serializable
@@ -211,6 +221,7 @@ data class QueueMessageInfo<T>(
     val expiresAt: String? = null,
     val lastError: String? = null,
     val deadReason: String? = null,
+    val tenant: String? = null,
 )
 
 data class QueueMessagesResponse<T>(
@@ -464,8 +475,9 @@ data class TransactionOperation(
             replaceDuplicate: Boolean = false,
             priority: Int? = null,
             expiresInMs: Long? = null,
+            tenant: String? = null,
         ): TransactionOperation = message(
-            TransactionOpKind.ENQUEUE, queue, body, delayMs, deliverAt, deduplicationId, group, replaceDuplicate, priority, expiresInMs,
+            TransactionOpKind.ENQUEUE, queue, body, delayMs, deliverAt, deduplicationId, group, tenant, replaceDuplicate, priority, expiresInMs,
         )
 
         fun publish(
@@ -478,8 +490,9 @@ data class TransactionOperation(
             replaceDuplicate: Boolean = false,
             priority: Int? = null,
             expiresInMs: Long? = null,
+            tenant: String? = null,
         ): TransactionOperation = message(
-            TransactionOpKind.PUBLISH, topic, body, delayMs, deliverAt, deduplicationId, group, replaceDuplicate, priority, expiresInMs,
+            TransactionOpKind.PUBLISH, topic, body, delayMs, deliverAt, deduplicationId, group, tenant, replaceDuplicate, priority, expiresInMs,
         )
 
         private fun message(
@@ -490,6 +503,7 @@ data class TransactionOperation(
             deliverAt: String?,
             deduplicationId: String?,
             group: String?,
+            tenant: String?,
             replaceDuplicate: Boolean,
             priority: Int?,
             expiresInMs: Long?,
@@ -500,6 +514,7 @@ data class TransactionOperation(
                 if (deliverAt != null) put("deliverAt", kotlinx.serialization.json.JsonPrimitive(deliverAt))
                 if (deduplicationId != null) put("deduplicationId", kotlinx.serialization.json.JsonPrimitive(deduplicationId))
                 if (group != null) put("group", kotlinx.serialization.json.JsonPrimitive(group))
+                if (tenant != null) put("tenant", kotlinx.serialization.json.JsonPrimitive(tenant))
                 if (replaceDuplicate) put("onDuplicate", kotlinx.serialization.json.JsonPrimitive("replace"))
                 if (priority != null) put("priority", kotlinx.serialization.json.JsonPrimitive(priority))
                 if (expiresInMs != null) put("expiresInMs", kotlinx.serialization.json.JsonPrimitive(expiresInMs))
@@ -544,4 +559,13 @@ data class TransactionResultItem(
 @Serializable
 data class TransactionResponse(
     val results: List<TransactionResultItem> = emptyList(),
+)
+
+@Serializable
+data class QueueImportResult(
+    val queues: Long,
+    val messagesImported: Long,
+    val messagesSkipped: Long,
+    val dedupKeysImported: Long,
+    val dedupKeysSkipped: Long,
 )

@@ -5,7 +5,7 @@ import math
 import sys
 import time
 from collections import deque
-from collections.abc import Callable, Coroutine
+from collections.abc import Callable, Coroutine, Iterator
 from typing import TYPE_CHECKING, Any
 
 from .errors import TerraScaleError
@@ -14,9 +14,9 @@ from .queue_consume import (
     _EXTEND_RETRY_SECONDS,
     _MAX_BACKOFF_SECONDS,
     _MAX_CONSUME_ACK_IN_FLIGHT,
-    _is_transient_receive_error,
     _MAX_CONSUME_AHEAD,
     _MAX_CONSUME_RECEIVERS,
+    _MAX_CONSUME_RENEWALS,
     _MIN_BACKOFF_SECONDS,
     _MIN_EXTEND_INTERVAL_SECONDS,
     AsyncQueueHandler,
@@ -25,6 +25,7 @@ from .queue_consume import (
     _capacity_for,
     _Counters,
     _extend_delay_seconds,
+    _is_transient_receive_error,
     _LeaseEntry,
     _observe_ns,
     _parse_decision,
@@ -67,16 +68,14 @@ class _AsyncLeaseExtender:
         self._visibility_seconds = visibility_seconds
         self._counters = counters
         self._on_error = on_error
-        self._entries: dict[int, _LeaseEntry] = {}
-        self._seq = 0
+        self._entries: list[_LeaseEntry] = []
         self._stopped = False
         self._task: asyncio.Task[None] | None = None
         self._sweep_interval = min(0.25, max(_MIN_EXTEND_INTERVAL_SECONDS, (visibility_seconds or 30) / 2.0) / 2.0)
 
     def register(self, message: AsyncQueueMessage) -> _LeaseEntry:
         entry = _LeaseEntry(message.id, message.lease, message.expires_at)
-        self._seq += 1
-        self._entries[self._seq] = entry
+        self._entries.append(entry)
         if self._task is None:
             self._task = asyncio.create_task(self._loop())
         return entry
@@ -96,41 +95,45 @@ class _AsyncLeaseExtender:
             if not self._entries:
                 continue
             now = time.monotonic()
-            done_keys: list[int] = []
+            self._entries = [e for e in self._entries if not e.done and not e.lost]
             due: list[_LeaseEntry] = []
-            for key, entry in self._entries.items():
-                if entry.done or entry.lost:
-                    done_keys.append(key)
-                    continue
+            for entry in self._entries:
                 if entry.next_extend_at == 0.0:
                     entry.next_extend_at = now + _extend_delay_seconds(entry.expires_at)
                 if now >= entry.next_extend_at:
                     due.append(entry)
-            for key in done_keys:
-                del self._entries[key]
-            for entry in due:
-                if entry.done or entry.lost:
-                    continue
-                try:
-                    res = await self._queue.extend(
-                        entry.msg_id,
-                        entry.lease,
-                        visibility_seconds=self._visibility_seconds,
-                    )
-                except TerraScaleError as exc:
-                    if entry.done:
-                        continue
-                    if exc.code == CODE_LEASE_LOST:
-                        entry.lost = True
-                        self._counters.lease_lost += 1
-                        continue
-                    _report(self._on_error, exc)
-                    entry.next_extend_at = time.monotonic() + _EXTEND_RETRY_SECONDS
-                else:
-                    if entry.done:
-                        continue
-                    entry.expires_at = res.expires_at or ""
-                    entry.next_extend_at = time.monotonic() + _extend_delay_seconds(res.expires_at)
+            if due:
+                pending = iter(due)
+
+                await asyncio.gather(*(self._renew_due(pending) for _ in range(min(len(due), _MAX_CONSUME_RENEWALS))))
+
+    async def _renew_due(self, pending: Iterator[_LeaseEntry]) -> None:
+        for entry in pending:
+            await self._renew(entry)
+
+    async def _renew(self, entry: _LeaseEntry) -> None:
+        if entry.done or entry.lost:
+            return
+        try:
+            res = await self._queue.extend(
+                entry.msg_id,
+                entry.lease,
+                visibility_seconds=self._visibility_seconds,
+            )
+        except TerraScaleError as exc:
+            if entry.done:
+                return
+            if exc.code == CODE_LEASE_LOST:
+                entry.lost = True
+                self._counters.lease_lost += 1
+                return
+            _report(self._on_error, exc)
+            entry.next_extend_at = time.monotonic() + _EXTEND_RETRY_SECONDS
+        else:
+            if entry.done:
+                return
+            entry.expires_at = res.expires_at or ""
+            entry.next_extend_at = time.monotonic() + _extend_delay_seconds(res.expires_at)
 
 
 class _AsyncBatchAcker:
@@ -149,21 +152,30 @@ class _AsyncBatchAcker:
         self._in_flight = 0
         self._stopping = False
         self._tasks: set[asyncio.Task[None]] = set()
-        self._idle_event = asyncio.Event()
-        self._idle_event.set()
+        self._scheduled = False
+        self._loop = asyncio.get_running_loop()
 
     def enqueue(self, msg_id: str, lease: str) -> None:
         self._pending.append((msg_id, lease))
+        if (
+            not self._scheduled
+            and self._in_flight < _MAX_CONSUME_ACK_IN_FLIGHT
+            and (self._in_flight == 0 or len(self._pending) >= self._max_batch)
+        ):
+            self._scheduled = True
+            self._loop.call_soon(self._launch_pending)
+
+    def _launch_pending(self) -> None:
+        self._scheduled = False
         self._maybe_launch()
 
     def _maybe_launch(self) -> None:
         while self._pending and self._in_flight < _MAX_CONSUME_ACK_IN_FLIGHT:
-            if self._in_flight > 0 and not self._stopping and len(self._pending) < _CONSUME_ACK_BATCH:
+            if self._in_flight > 0 and not self._stopping and len(self._pending) < min(self._max_batch, _CONSUME_ACK_BATCH):
                 break
             limit = min(len(self._pending), self._max_batch)
             batch = [self._pending.popleft() for _ in range(limit)]
             self._in_flight += 1
-            self._idle_event.clear()
             task = asyncio.create_task(self._send(batch))
             self._tasks.add(task)
             task.add_done_callback(self._tasks.discard)
@@ -182,8 +194,6 @@ class _AsyncBatchAcker:
         finally:
             self._in_flight -= 1
             self._maybe_launch()
-            if self._in_flight == 0 and not self._pending:
-                self._idle_event.set()
 
     async def flush_and_close(self) -> None:
         self._stopping = True
@@ -192,26 +202,6 @@ class _AsyncBatchAcker:
             if self._tasks:
                 await asyncio.gather(*(asyncio.shield(t) for t in list(self._tasks)), return_exceptions=True)
             self._maybe_launch()
-
-    async def flush_remaining_quietly(self) -> None:
-        self._stopping = True
-        for task in list(self._tasks):
-            task.cancel()
-        if self._tasks:
-            await asyncio.gather(*self._tasks, return_exceptions=True)
-        while self._pending:
-            limit = min(len(self._pending), self._max_batch)
-            batch = [self._pending.popleft() for _ in range(limit)]
-            try:
-                result = await self._queue._ack_batch_pairs(batch)
-            except TerraScaleError as exc:
-                if exc.code == CODE_LEASE_LOST:
-                    self._counters.lease_lost += len(batch)
-                else:
-                    _report(self._on_error, exc)
-            else:
-                self._counters.acknowledged += result.acknowledged
-                self._counters.lease_lost += len(result.lost)
 
 
 async def _retry_async(
@@ -363,15 +353,15 @@ async def consume_queue_async(
         decision: QueueDecision = None
         cause: Exception | None = None
         try:
-            decision = await handler(message)
-        except Exception as exc:
-            cause = exc
-        finally:
-            if entry is not None:
-                entry.done = True
-            spent = time.perf_counter_ns() - started
-            handler_ns = _observe_ns(handler_ns, spent)
-        try:
+            try:
+                decision = await handler(message)
+            except Exception as exc:
+                cause = exc
+            finally:
+                if entry is not None:
+                    entry.done = True
+                spent = time.perf_counter_ns() - started
+                handler_ns = _observe_ns(handler_ns, spent)
             if entry is not None and entry.lost:
                 if cause is not None:
                     counters.failed += 1
@@ -393,8 +383,8 @@ async def consume_queue_async(
         finally:
             held -= 1
             in_handlers -= 1
-            dispatch()
-            wake_receivers()
+            if not dispatching:
+                dispatch()
 
     dispatching = False
     loop = asyncio.get_running_loop()
@@ -422,6 +412,10 @@ async def consume_queue_async(
                     task.add_done_callback(running.discard)
         finally:
             dispatching = False
+            wake_receivers()
+
+    def has_backlog() -> bool:
+        return backlog
 
     async def receiver_loop(extra: bool) -> None:
         nonlocal backlog, backoff, failure, recv_stopping, held, reserved
@@ -444,7 +438,7 @@ async def consume_queue_async(
                 await ev.wait()
                 continue
             try:
-                messages = await _receive_with_stop(queue, room, req_wait, visibility_seconds, stop_event, lambda: backlog)
+                messages = await _receive_with_stop(queue, room, req_wait, visibility_seconds, stop_event, has_backlog)
             except TerraScaleError as exc:
                 held -= room
                 reserved -= room
@@ -465,6 +459,8 @@ async def consume_queue_async(
                 if stop_event is not None:
                     try:
                         await asyncio.wait_for(stop_event.wait(), timeout=pause_for)
+                        recv_stopping = True
+                        wake_receivers()
                         return
                     except asyncio.TimeoutError:
                         continue
@@ -482,16 +478,16 @@ async def consume_queue_async(
             held -= room - got
             backlog = got == room
             if (stop_event is not None and stop_event.is_set()) or failure is not None:
+                recv_stopping = True
                 held -= got
                 unstarted.extend(messages)
                 wake_receivers()
                 return
+            counters.received += got
             for msg in messages:
-                counters.received += 1
                 entry = extender.register(msg) if extender is not None else None
                 jobs.append((msg, entry))
             dispatch()
-            wake_receivers()
         recv_stopping = True
         wake_receivers()
 
@@ -499,10 +495,12 @@ async def consume_queue_async(
     try:
         await asyncio.gather(*recv_tasks)
         if not cancelled and (stop_event is None or not stop_event.is_set()) and failure is None:
-            while jobs or running:
+            while (jobs or running) and (stop_event is None or not stop_event.is_set()):
                 dispatch()
                 if running:
                     await asyncio.wait(running, return_when=asyncio.FIRST_COMPLETED)
+                elif jobs:
+                    await asyncio.sleep(0)
     except asyncio.CancelledError:
         cancelled = True
         recv_stopping = True
@@ -524,15 +522,14 @@ async def consume_queue_async(
                 if entry is not None:
                     entry.done = True
                 unstarted.append(msg)
+        hand_back = asyncio.create_task(_hand_back(queue, unstarted)) if unstarted else None
         if not cancelled and running:
             await asyncio.gather(*running, return_exceptions=True)
         if extender is not None:
             await extender.close()
-        if cancelled:
-            await acker.flush_remaining_quietly()
-        else:
-            await acker.flush_and_close()
-        await _hand_back(queue, unstarted)
+        await acker.flush_and_close()
+        if hand_back is not None:
+            await hand_back
     if failure is not None:
         raise failure
     return counters.snapshot()

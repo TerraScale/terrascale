@@ -121,6 +121,7 @@ class BoundQueueMessage<T> implements QueueMessage<T> {
   readonly lease: string;
   readonly body: T;
   readonly group?: string | null;
+  readonly tenant?: string | null;
   readonly attempt: number;
   readonly enqueuedAt: string;
   readonly expiresAt: string;
@@ -132,6 +133,9 @@ class BoundQueueMessage<T> implements QueueMessage<T> {
     this.body = delivery.body;
     if (delivery.group !== undefined) {
       this.group = delivery.group;
+    }
+    if (delivery.tenant !== undefined) {
+      this.tenant = delivery.tenant;
     }
     this.attempt = delivery.attempt;
     this.enqueuedAt = delivery.enqueuedAt;

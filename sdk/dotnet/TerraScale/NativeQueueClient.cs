@@ -96,6 +96,9 @@ public sealed partial class NativeQueueClient
             cancellationToken);
     }
 
+    private static bool CanRetrySend(QueueSendOptions? options) =>
+        options is { DeduplicationId: not null, OnDuplicate: not QueueDuplicateAction.Replace };
+
     public Task<SendQueueMessageOutcome> SendAsync(JsonElement body, QueueSendOptions? options = null, CancellationToken cancellationToken = default)
     {
         if (_invalidName is { } invalidName)
@@ -123,9 +126,9 @@ public sealed partial class NativeQueueClient
             }
             if (_autoBatch && Transport.QueueBatchers is { } pool)
             {
-                return EnqueuePooledSendAsync(pool, options?.DeduplicationId is not null, buffer, cancellationToken);
+                return EnqueuePooledSendAsync(pool, CanRetrySend(options), buffer, cancellationToken);
             }
-            return Transport.SendQueueJsonAsync(_sendUri, _sendPath, _dbKey, new PooledJsonContent(buffer), options?.DeduplicationId is not null, null, ParseSentDelegate, cancellationToken);
+            return Transport.SendQueueJsonAsync(_sendUri, _sendPath, _dbKey, new PooledJsonContent(buffer), CanRetrySend(options), null, ParseSentDelegate, cancellationToken);
         }
         catch
         {
@@ -163,9 +166,9 @@ public sealed partial class NativeQueueClient
             }
             if (_autoBatch && Transport.QueueBatchers is { } pool)
             {
-                return EnqueuePooledSendAsync(pool, options?.DeduplicationId is not null, buffer, cancellationToken);
+                return EnqueuePooledSendAsync(pool, CanRetrySend(options), buffer, cancellationToken);
             }
-            return Transport.SendQueueJsonAsync(_sendUri, _sendPath, _dbKey, new PooledJsonContent(buffer), options?.DeduplicationId is not null, null, ParseSentDelegate, cancellationToken);
+            return Transport.SendQueueJsonAsync(_sendUri, _sendPath, _dbKey, new PooledJsonContent(buffer), CanRetrySend(options), null, ParseSentDelegate, cancellationToken);
         }
         catch
         {
@@ -246,7 +249,7 @@ public sealed partial class NativeQueueClient
             {
                 return Task.FromResult<SendQueueBatchOutcome>(invalidOptions);
             }
-            idempotent &= message.Options?.DeduplicationId is not null;
+            idempotent &= CanRetrySend(message.Options);
         }
         var buffer = new PooledBufferWriter(Math.Min(count * 384, 65_536));
         try
@@ -316,7 +319,7 @@ public sealed partial class NativeQueueClient
                 writer.WriteEndArray();
                 writer.WriteEndObject();
             }
-            return Transport.SendQueueJsonAsync(_batchUri, _batchPath, _dbKey, new PooledJsonContent(buffer), options?.DeduplicationId is not null, null, ParseBatchDelegate, cancellationToken);
+            return Transport.SendQueueJsonAsync(_batchUri, _batchPath, _dbKey, new PooledJsonContent(buffer), CanRetrySend(options), null, ParseBatchDelegate, cancellationToken);
         }
         catch
         {
@@ -361,6 +364,7 @@ public sealed partial class NativeQueueClient
         string Id,
         T? Body,
         string? Group,
+        string? Tenant,
         int Attempt,
         DateTimeOffset EnqueuedAt,
         string Lease,

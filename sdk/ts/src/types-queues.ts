@@ -75,6 +75,14 @@ export interface TopicPublished {
   readonly queues: readonly TopicDelivery[];
 }
 
+export interface QueueImportResult {
+  readonly queues: number;
+  readonly messagesImported: number;
+  readonly messagesSkipped: number;
+  readonly dedupKeysImported: number;
+  readonly dedupKeysSkipped: number;
+}
+
 export interface QueueList {
   readonly queues: readonly QueueStats[];
   readonly nextCursor?: string | null;
@@ -96,6 +104,7 @@ export interface QueueSendOptions {
   readonly deduplicationId?: string;
   readonly onDuplicate?: 'ignore' | 'replace';
   readonly group?: string;
+  readonly tenant?: string;
   readonly priority?: number;
   readonly expiresInMs?: number;
 }
@@ -111,6 +120,7 @@ export interface QueueSendPayload {
   readonly deduplicationId?: string;
   readonly onDuplicate?: 'ignore' | 'replace';
   readonly group?: string;
+  readonly tenant?: string;
   readonly priority?: number;
   readonly expiresInMs?: number;
 }
@@ -133,6 +143,7 @@ export interface QueueLeaseRef {
 export interface QueueDelivery<T = unknown> extends QueueLeaseRef {
   readonly body: T;
   readonly group?: string | null;
+  readonly tenant?: string | null;
   readonly attempt: number;
   readonly enqueuedAt: string;
   readonly expiresAt: string;
@@ -162,6 +173,7 @@ export interface QueueMessageInfo<T = unknown> {
   readonly body: T;
   readonly state: QueueMessageState;
   readonly group?: string | null;
+  readonly tenant?: string | null;
   readonly attempt: number;
   readonly enqueuedAt: string;
   readonly dueAt?: string | null;

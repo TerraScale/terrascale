@@ -1,6 +1,7 @@
 import 'channels.dart';
 import 'collection.dart';
 import 'models.dart';
+import 'path.dart';
 import 'queue.dart';
 import 'queue_admin.dart';
 import 'queue_extra_models.dart';
@@ -81,6 +82,16 @@ final class DatabaseClient {
       toJson: toJson,
       autoBatch: autoBatch,
     );
+  }
+
+  Future<QueueImportResult> importQueues(List<int> ndjson, {RequestOptions? options}) async {
+    final result = await _transport.requestJsonObjectBytes(
+      method: 'POST',
+      path: buildScopedPath(projectId, <String>['databases', name, 'queues', 'import']),
+      bodyBytes: ndjson,
+      options: options,
+    );
+    return QueueImportResult.fromJson(result);
   }
 
   Future<QueueListResponse> listQueues({QueueListOptions? options}) {

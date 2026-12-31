@@ -24,6 +24,7 @@ export 'queue_models.dart'
         QueueExtendOptions,
         QueueLeaseRef,
         QueueListOptions,
+        QueueImportResult,
         QueueListResponse,
         QueueMessageInfo,
         QueueMessageState,
@@ -66,6 +67,7 @@ final class QueueMessage<T> {
     required this.lease,
     required this.body,
     this.group,
+    this.tenant,
     required this.attempt,
     required this.enqueuedAt,
     required this.expiresAt,
@@ -76,6 +78,7 @@ final class QueueMessage<T> {
   final String lease;
   final T body;
   final String? group;
+  final String? tenant;
   final int attempt;
   final String enqueuedAt;
   final String expiresAt;
@@ -194,6 +197,7 @@ final class QueueHandle<T> {
       deliverAt: options?.deliverAt,
       deduplicationId: options?.deduplicationId,
       group: options?.group,
+      tenant: options?.tenant,
       replaceDuplicate: options?.replaceDuplicate ?? false,
       priority: options?.priority,
       expiresInMs: options?.expiresInMs,
@@ -249,6 +253,7 @@ final class QueueHandle<T> {
         deliverAt: message.deliverAt,
         deduplicationId: message.deduplicationId,
         group: message.group,
+        tenant: message.tenant,
         replaceDuplicate: message.replaceDuplicate,
         priority: message.priority,
         expiresInMs: message.expiresInMs,
@@ -671,6 +676,7 @@ final class QueueHandle<T> {
       lease: requireQueueString(json, 'lease'),
       body: _fromJson(json['body']),
       group: optionalQueueString(json, 'group'),
+      tenant: optionalQueueString(json, 'tenant'),
       attempt: requireQueueInt(json, 'attempt'),
       enqueuedAt: requireQueueString(json, 'enqueuedAt'),
       expiresAt: requireQueueString(json, 'expiresAt'),

@@ -121,15 +121,23 @@ private class LeaseExtender<T>(
     private val leases = ConcurrentHashMap<String, ActiveLease>()
     private val wakeup = Channel<Unit>(Channel.CONFLATED)
 
-    fun register(id: String, lease: String, expiresAt: String): ActiveLease {
-        val nextAt = computeNextExtendAtMs(expiresAt, fallbackVisibility)
-        val active = ActiveLease(id = id, lease = lease, nextExtendAtMs = nextAt)
-        leases[id] = active
-        val delayMs = nextAt - System.currentTimeMillis()
-        if (delayMs <= 2_000L) {
-            wakeup.trySend(Unit)
+    private val renewalSlots = Semaphore(16)
+
+    fun registerBatch(messages: List<QueueMessage<T>>, ready: ArrayDeque<QueuedItem<T>>) {
+        var lastExpiry: String? = null
+        var nextAt = 0L
+        var earliest = Long.MAX_VALUE
+        for (msg in messages) {
+            if (lastExpiry != msg.expiresAt || msg.expiresAt.isEmpty()) {
+                lastExpiry = msg.expiresAt
+                nextAt = computeNextExtendAtMs(msg.expiresAt, fallbackVisibility)
+                earliest = min(earliest, nextAt)
+            }
+            val active = ActiveLease(id = msg.id, lease = msg.lease, nextExtendAtMs = nextAt)
+            leases[msg.id] = active
+            ready.addLast(QueuedItem(msg, active))
         }
-        return active
+        if (earliest - System.currentTimeMillis() <= 2_000L) wakeup.trySend(Unit)
     }
 
     fun unregister(active: ActiveLease) {
@@ -147,9 +155,14 @@ private class LeaseExtender<T>(
                 }
                 val due = active.nextExtendAtMs
                 if (due <= now) {
+                    renewalSlots.acquire()
                     active.extending = true
                     scope.launch {
-                        extendOne(active)
+                        try {
+                            extendOne(active)
+                        } finally {
+                            renewalSlots.release()
+                        }
                     }
                 } else if (due < earliest) {
                     earliest = due
@@ -637,9 +650,10 @@ internal suspend fun <T> consumeQueue(
                             toRelease = messages
                         } else if (messages.isNotEmpty()) {
                             receivedCount.addAndGet(messages.size.toLong())
-                            for (msg in messages) {
-                                val active = leaseExtender?.register(msg.id, msg.lease, msg.expiresAt)
-                                readyBuffer.addLast(QueuedItem(msg, active))
+                            if (leaseExtender != null) {
+                                leaseExtender.registerBatch(messages, readyBuffer)
+                            } else {
+                                for (msg in messages) readyBuffer.addLast(QueuedItem(msg, null))
                             }
                             dispatchReadyLocked()
                             if (receivedCount.get() >= maxMessages) {

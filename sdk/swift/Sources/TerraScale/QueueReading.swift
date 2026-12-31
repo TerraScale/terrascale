@@ -75,6 +75,7 @@ struct RawQueueDelivery<T: Codable & Sendable>: Codable, Sendable {
     let id: String
     let body: T
     let group: String?
+    let tenant: String?
     let attempt: Int
     let enqueuedAt: String
     let lease: String
@@ -90,6 +91,7 @@ struct RawQueueReceiveResponse<T: Codable & Sendable>: Codable, Sendable {
 private struct DeliveryHead {
     var id: String?
     var group: String?
+    var tenant: String?
     var attempt: Int?
     var enqueuedAt: String?
     var lease: String?
@@ -106,6 +108,8 @@ private struct DeliveryHead {
                 parsed = try body(&reader)
             case "group":
                 try reader.set(&group) { try $0.string() }
+            case "tenant":
+                try reader.set(&tenant) { try $0.string() }
             case "attempt":
                 try reader.set(&attempt) { try $0.int() }
             case "enqueuedAt":
@@ -126,6 +130,7 @@ private struct DeliveryHead {
             id: try requireField(id),
             body: body,
             group: group,
+            tenant: tenant,
             attempt: try requireField(attempt),
             enqueuedAt: try requireField(enqueuedAt),
             lease: try requireField(lease),

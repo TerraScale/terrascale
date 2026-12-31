@@ -289,12 +289,13 @@ public struct TransactionOperation: Codable, Sendable, Equatable {
         deliverAt: String? = nil,
         deduplicationId: String? = nil,
         group: String? = nil,
+        tenant: String? = nil,
         replaceDuplicate: Bool = false,
         priority: Int? = nil,
         expiresInMs: Int64? = nil
     ) -> TransactionOperation {
         message(
-            .enqueue, queue, body, delayMs, deliverAt, deduplicationId, group, replaceDuplicate, priority, expiresInMs
+            .enqueue, queue, body, delayMs, deliverAt, deduplicationId, group, tenant, replaceDuplicate, priority, expiresInMs
         )
     }
 
@@ -305,12 +306,13 @@ public struct TransactionOperation: Codable, Sendable, Equatable {
         deliverAt: String? = nil,
         deduplicationId: String? = nil,
         group: String? = nil,
+        tenant: String? = nil,
         replaceDuplicate: Bool = false,
         priority: Int? = nil,
         expiresInMs: Int64? = nil
     ) -> TransactionOperation {
         message(
-            .publish, topic, body, delayMs, deliverAt, deduplicationId, group, replaceDuplicate, priority, expiresInMs
+            .publish, topic, body, delayMs, deliverAt, deduplicationId, group, tenant, replaceDuplicate, priority, expiresInMs
         )
     }
 
@@ -322,6 +324,7 @@ public struct TransactionOperation: Codable, Sendable, Equatable {
         _ deliverAt: String?,
         _ deduplicationId: String?,
         _ group: String?,
+        _ tenant: String?,
         _ replaceDuplicate: Bool,
         _ priority: Int?,
         _ expiresInMs: Int64?
@@ -331,6 +334,7 @@ public struct TransactionOperation: Codable, Sendable, Equatable {
         payload["deliverAt"] = deliverAt.map { .string($0) }
         payload["deduplicationId"] = deduplicationId.map { .string($0) }
         payload["group"] = group.map { .string($0) }
+        payload["tenant"] = tenant.map { .string($0) }
         payload["onDuplicate"] = replaceDuplicate ? .string("replace") : nil
         payload["priority"] = priority.map { .int(Int64($0)) }
         payload["expiresInMs"] = expiresInMs.map { .int($0) }

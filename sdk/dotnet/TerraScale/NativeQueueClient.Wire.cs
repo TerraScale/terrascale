@@ -27,7 +27,8 @@ public sealed partial class NativeQueueClient
                 options.Group,
                 options.OnDuplicate == QueueDuplicateAction.Replace ? "replace" : null,
                 options.Priority,
-                options.ExpiresIn is { } lives ? CeilMs(lives) : null);
+                options.ExpiresIn is { } lives ? CeilMs(lives) : null,
+                options.Tenant);
     }
 
     private static ApiFailure? ValidateSendOptions(QueueSendOptions? options)
@@ -44,17 +45,17 @@ public sealed partial class NativeQueueClient
         {
             return MessagingNames.Invalid("Pass Delay or DeliverAt, not both.");
         }
-        if (options.DeduplicationId is { Length: 0 or > 128 } || options.Group is { Length: 0 or > 128 })
+        if (options.DeduplicationId is { Length: 0 or > 128 } || options.Group is { Length: 0 or > 128 } || options.Tenant is { Length: 0 or > 128 })
         {
-            return MessagingNames.Invalid("DeduplicationId and Group must be 1 to 128 characters.");
+            return MessagingNames.Invalid("DeduplicationId, Group and Tenant must be 1 to 128 characters.");
         }
         if (options.Priority is < 0 or > 9)
         {
             return MessagingNames.Invalid("Priority must be from 0 to 9.");
         }
-        if (options is { Priority: > 0, Group: not null })
+        if (options.Priority is > 0 && (options.Group is not null || options.Tenant is not null))
         {
-            return MessagingNames.Invalid("A message in a group is delivered in order, so it cannot have a priority.");
+            return MessagingNames.Invalid("A message with a group or tenant cannot have a priority.");
         }
         if (options.ExpiresIn is { } expiresIn && (expiresIn < TimeSpan.FromSeconds(1) || expiresIn > TimeSpan.FromDays(14)))
         {
@@ -91,6 +92,10 @@ public sealed partial class NativeQueueClient
         if (options.Group is { } group)
         {
             writer.WriteString("group"u8, group);
+        }
+        if (options.Tenant is { } tenant)
+        {
+            writer.WriteString("tenant"u8, tenant);
         }
         if (options.OnDuplicate == QueueDuplicateAction.Replace)
         {
@@ -239,6 +244,7 @@ public sealed partial class NativeQueueClient
                 string id = string.Empty;
                 T? body = default;
                 string? group = null;
+                string? tenant = null;
                 int attempt = 0;
                 DateTimeOffset enqueuedAt = default;
                 string lease = string.Empty;
@@ -259,6 +265,11 @@ public sealed partial class NativeQueueClient
                     {
                         reader.Read();
                         group = reader.TokenType == JsonTokenType.Null ? null : reader.GetString();
+                    }
+                    else if (reader.ValueTextEquals("tenant"u8))
+                    {
+                        reader.Read();
+                        tenant = reader.TokenType == JsonTokenType.Null ? null : reader.GetString();
                     }
                     else if (reader.ValueTextEquals("attempt"u8))
                     {
@@ -286,7 +297,7 @@ public sealed partial class NativeQueueClient
                         reader.Skip();
                     }
                 }
-                items.Add(new TypedQueueItem<T>(id, body, group, attempt, enqueuedAt, lease, expiresAt));
+                items.Add(new TypedQueueItem<T>(id, body, group, tenant, attempt, enqueuedAt, lease, expiresAt));
             }
         }
         return items;

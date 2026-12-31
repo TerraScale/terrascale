@@ -18,6 +18,7 @@ class QueueMessage<T> internal constructor(
     val attempt: Int,
     val enqueuedAt: String,
     val expiresAt: String,
+    val tenant: String? = null,
 ) {
     val ref: QueueLeaseRef get() = QueueLeaseRef(id, lease)
 
@@ -37,6 +38,7 @@ private data class RawQueueDelivery<T>(
     val enqueuedAt: String,
     val lease: String,
     val expiresAt: String,
+    val tenant: String? = null,
 )
 
 @Serializable
@@ -64,6 +66,7 @@ private data class RawQueueMessageInfo<T>(
     val expiresAt: String? = null,
     val lastError: String? = null,
     val deadReason: String? = null,
+    val tenant: String? = null,
 )
 
 @Serializable
@@ -121,6 +124,7 @@ class QueueHandle<T> internal constructor(
             deliverAt = options?.deliverAt,
             deduplicationId = options?.deduplicationId,
             group = options?.group,
+            tenant = options?.tenant,
             replaceDuplicate = options?.replaceDuplicate ?: false,
             priority = options?.priority,
             expiresInMs = options?.expiresInMs,
@@ -168,6 +172,7 @@ class QueueHandle<T> internal constructor(
                 deliverAt = msg.deliverAt,
                 deduplicationId = msg.deduplicationId,
                 group = msg.group,
+                tenant = msg.tenant,
                 replaceDuplicate = msg.replaceDuplicate,
                 priority = msg.priority,
                 expiresInMs = msg.expiresInMs,
@@ -225,6 +230,7 @@ class QueueHandle<T> internal constructor(
                     lease = item.lease,
                     body = item.body,
                     group = item.group,
+                    tenant = item.tenant,
                     attempt = item.attempt,
                     enqueuedAt = item.enqueuedAt,
                     expiresAt = item.expiresAt,
@@ -396,6 +402,7 @@ class QueueHandle<T> internal constructor(
                     body = info.body,
                     state = parseMessageState(info.state),
                     group = info.group,
+                    tenant = info.tenant,
                     attempt = info.attempt,
                     enqueuedAt = info.enqueuedAt,
                     dueAt = info.dueAt,
@@ -423,6 +430,7 @@ class QueueHandle<T> internal constructor(
             body = raw.body,
             state = parseMessageState(raw.state),
             group = raw.group,
+            tenant = raw.tenant,
             attempt = raw.attempt,
             enqueuedAt = raw.enqueuedAt,
             dueAt = raw.dueAt,
@@ -571,6 +579,7 @@ internal fun <T> appendQueueSendObject(
     deliverAt: String?,
     deduplicationId: String?,
     group: String?,
+    tenant: String?,
     replaceDuplicate: Boolean = false,
     priority: Int? = null,
     expiresInMs: Long? = null,
@@ -611,10 +620,13 @@ internal fun <T> appendQueueSendObject(
     if (group != null && group.isEmpty()) {
         throw queueInvalid("group must not be empty.")
     }
+    if (tenant != null && tenant.isEmpty()) {
+        throw queueInvalid("tenant must not be empty.")
+    }
     requireIntInRange("priority", priority, 0, MAX_QUEUE_PRIORITY)
     requireLongInRange("expiresInMs", expiresInMs, 1_000L, MAX_QUEUE_EXPIRY_MS)
-    if (group != null && priority != null && priority > 0) {
-        throw queueInvalid("A message in a group is delivered in order, so it cannot have a priority.")
+    if ((group != null || tenant != null) && priority != null && priority > 0) {
+        throw queueInvalid("A message with a group or tenant cannot have a priority.")
     }
     if (replaceDuplicate && deduplicationId == null) {
         throw queueInvalid("replaceDuplicate needs a deduplicationId.")
@@ -634,6 +646,10 @@ internal fun <T> appendQueueSendObject(
     if (group != null) {
         sb.append(",\"group\":")
         appendJsonString(sb, group)
+    }
+    if (tenant != null) {
+        sb.append(",\"tenant\":")
+        appendJsonString(sb, tenant)
     }
     if (replaceDuplicate) {
         sb.append(",\"onDuplicate\":\"replace\"")

@@ -72,6 +72,8 @@ public sealed record QueueSendOptions(
     string? DeduplicationId = null,
     string? Group = null)
 {
+    public string? Tenant { get; init; }
+
     public QueueDuplicateAction OnDuplicate { get; init; }
 
     public int? Priority { get; init; }
@@ -102,6 +104,8 @@ public sealed record QueueDelivery(
     string Lease,
     DateTimeOffset ExpiresAt)
 {
+    public string? Tenant { get; init; }
+
     public T? BodyAs<T>(JsonTypeInfo<T> typeInfo)
     {
         ArgumentNullException.ThrowIfNull(typeInfo);
@@ -138,6 +142,8 @@ public sealed record QueueMessageInfo(
     string? LastError,
     string? DeadReason)
 {
+    public string? Tenant { get; init; }
+
     public T? BodyAs<T>(JsonTypeInfo<T> typeInfo)
     {
         ArgumentNullException.ThrowIfNull(typeInfo);
@@ -171,7 +177,8 @@ internal sealed record QueueSendWire(
     string? Group = null,
     string? OnDuplicate = null,
     int? Priority = null,
-    long? ExpiresInMs = null);
+    long? ExpiresInMs = null,
+    string? Tenant = null);
 
 internal sealed record QueueBatchWire(IReadOnlyList<QueueSendWire> Messages);
 
@@ -273,4 +280,11 @@ public readonly union ListChannelsOutcome(ChannelListResponse, ApiFailure) : ISd
 public readonly union BroadcastChannelOutcome(ChannelPublished, ApiFailure) : ISdkOutcome<BroadcastChannelOutcome>
 {
     static BroadcastChannelOutcome ISdkOutcome<BroadcastChannelOutcome>.FromFailure(ApiFailure failure) => failure;
+}
+
+public sealed record QueueImportResult(long Queues, long MessagesImported, long MessagesSkipped, long DedupKeysImported, long DedupKeysSkipped);
+
+public readonly union ImportQueuesOutcome(QueueImportResult, ApiFailure) : ISdkOutcome<ImportQueuesOutcome>
+{
+    static ImportQueuesOutcome ISdkOutcome<ImportQueuesOutcome>.FromFailure(ApiFailure failure) => failure;
 }

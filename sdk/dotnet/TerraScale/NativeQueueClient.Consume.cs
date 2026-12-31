@@ -71,8 +71,8 @@ public sealed partial class NativeQueueClient
             options,
             (room, wait, vis, ct) => ReceiveTypedListAsync(room, wait, vis, typeInfo, ct),
             static item => (item.Id, item.Lease, item.ExpiresAt),
-            item => handler(item.Body, new QueueDelivery(item.Id, default, item.Group, item.Attempt, item.EnqueuedAt, item.Lease, item.ExpiresAt), cancellationToken),
-            static item => new QueueDelivery(item.Id, default, item.Group, item.Attempt, item.EnqueuedAt, item.Lease, item.ExpiresAt),
+            item => handler(item.Body, new QueueDelivery(item.Id, default, item.Group, item.Attempt, item.EnqueuedAt, item.Lease, item.ExpiresAt) { Tenant = item.Tenant }, cancellationToken),
+            static item => new QueueDelivery(item.Id, default, item.Group, item.Attempt, item.EnqueuedAt, item.Lease, item.ExpiresAt) { Tenant = item.Tenant },
             static item => item.Attempt,
             cancellationToken);
     }

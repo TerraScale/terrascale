@@ -29,7 +29,7 @@ import { RealtimeChannels, type RealtimeOptions } from './channel-socket.js';
 import { NativeQueueHandle, type NativeQueueOptions, type QueueListOptions } from './queue.js';
 import { intInRange } from './queue-payload.js';
 import { TopicHandle } from './topic.js';
-import type { ChannelStats, QueueList, TopicList } from './types-queues.js';
+import type { ChannelStats, QueueImportResult, QueueList, TopicList } from './types-queues.js';
 import type {
   BackupDeletedResponse,
   BackupInfo,
@@ -404,6 +404,10 @@ export class DatabaseClient {
 
   queue<T = unknown>(name: string, options?: NativeQueueOptions): NativeQueueHandle<T> {
     return new NativeQueueHandle<T>(this.#transport, this.#queuesPath, name, options);
+  }
+
+  importQueues(ndjson: string, options?: RequestOptions): Promise<SdkResult<QueueImportResult>> {
+    return this.#transport.fastPostJson<QueueImportResult>(appendStatic(this.#queuesPath, '/import'), ndjson, false, options);
   }
 
   listQueues(options?: QueueListOptions): Promise<SdkResult<QueueList>> {

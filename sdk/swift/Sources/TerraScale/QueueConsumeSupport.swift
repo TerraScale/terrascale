@@ -6,7 +6,7 @@ private let queueConsumeMaxRetryDelayMs: Int64 = 300_000
 private let queueConsumeExtendRetrySeconds: TimeInterval = 1.0
 private let queueConsumeMinExtendDelaySeconds: TimeInterval = 0.5
 private let queueConsumeAckMaxInFlight = 10
-private let queueConsumeAckBatchThreshold = 100
+private let queueConsumeAckBatchThreshold = terraScaleMaxQueueBatch
 let queueConsumeStopGraceNanos: UInt64 = 2_000_000_000
 let queueConsumeMaxReceivers = 12
 let queueConsumeMaxAhead = 4_000
@@ -89,6 +89,12 @@ final class ActiveQueueLease: @unchecked Sendable {
         if doneValue || lostValue { return false }
         lostValue = true
         return true
+    }
+
+    var isDone: Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        return doneValue
     }
 
     func markDone() {
@@ -197,7 +203,7 @@ final class QueueLeaseExtender<T: Codable & Sendable>: @unchecked Sendable {
 
     func unregister(_ active: ActiveQueueLease) {
         active.markDone()
-        state.run { _ = leases.removeValue(forKey: active.id) }
+        state.run { if leases[active.id] === active { leases.removeValue(forKey: active.id) } }
     }
 
     func stop() {
@@ -227,10 +233,11 @@ final class QueueLeaseExtender<T: Codable & Sendable>: @unchecked Sendable {
                 return sleepGeneration
             }
             guard let gen else { break }
-            for active in due {
-                Task { [weak self] in
-                    await self?.extendOne(active)
+            if !due.isEmpty {
+                await inParallel(due, width: 16) { active in
+                    await self.extendOne(active)
                 }
+                continue
             }
             let sleepSeconds: TimeInterval
             if let earliest {
@@ -266,7 +273,7 @@ final class QueueLeaseExtender<T: Codable & Sendable>: @unchecked Sendable {
     }
 
     private func extendOne(_ active: ActiveQueueLease) async {
-        if state.run({ stopped }) {
+        if active.isDone || Task.isCancelled || state.run({ stopped }) {
             active.finishExtend(nextDate: nil)
             return
         }
@@ -285,7 +292,7 @@ final class QueueLeaseExtender<T: Codable & Sendable>: @unchecked Sendable {
                 if active.markLostIfNotDone() {
                     coordinator.incrementLeaseLost(1)
                 }
-                state.run { _ = leases.removeValue(forKey: active.id) }
+                state.run { if leases[active.id] === active { leases.removeValue(forKey: active.id) } }
             } else {
                 if !state.run({ stopped }) {
                     onError?(error)
@@ -306,6 +313,7 @@ final class QueueAckBatcher<T: Codable & Sendable>: @unchecked Sendable {
     private var pending: [QueueLeaseRef] = []
     private var inFlight = 0
     private var closing = false
+    private var exchangeEnabled = true
     private var idleWaiter: CheckedContinuation<Void, Never>?
 
     init(
@@ -326,6 +334,28 @@ final class QueueAckBatcher<T: Codable & Sendable>: @unchecked Sendable {
         if let batch {
             start(batch)
         }
+    }
+
+    func takeForReceive() -> [QueueLeaseRef] {
+        state.run {
+            guard exchangeEnabled, !pending.isEmpty else { return [] }
+            return drainLocked()
+        }
+    }
+
+    func settleExchange(_ batch: [QueueLeaseRef], result: QueueExchange<T>?) {
+        guard !batch.isEmpty else { return }
+        if let result, result.acknowledged + result.lost.count == batch.count {
+            coordinator.incrementAcknowledged(Int64(result.acknowledged))
+            if !result.lost.isEmpty { coordinator.incrementLeaseLost(Int64(result.lost.count)) }
+            return
+        }
+        let next = state.run {
+            if result != nil { exchangeEnabled = false }
+            pending.append(contentsOf: batch)
+            return takeLocked()
+        }
+        if let next { start(next) }
     }
 
     func flushAndClose() async {
@@ -353,6 +383,10 @@ final class QueueAckBatcher<T: Codable & Sendable>: @unchecked Sendable {
             return nil
         }
         inFlight += 1
+        return drainLocked()
+    }
+
+    private func drainLocked() -> [QueueLeaseRef] {
         if pending.count <= terraScaleMaxQueueBatch {
             let batch = pending
             pending = []

@@ -30,7 +30,7 @@ LeaseInput = Union[str, QueueLeaseRef, QueueDelivery, "QueueMessage", "AsyncQueu
 
 
 class QueueMessage:
-    __slots__ = ("id", "body", "attempt", "enqueued_at", "lease", "expires_at", "group", "_queue")
+    __slots__ = ("_queue", "attempt", "body", "enqueued_at", "expires_at", "group", "id", "lease", "tenant")
 
     def __init__(self, queue: QueueHandle, raw: Mapping[str, Any]) -> None:
         self._queue = queue
@@ -41,6 +41,7 @@ class QueueMessage:
         self.lease = raw["lease"]
         self.expires_at = raw.get("expiresAt", "")
         self.group: str | None = raw.get("group") or None
+        self.tenant: str | None = raw.get("tenant") or None
 
     def ack(self, *, options: RequestOptions | None = None) -> QueueMutation:
         return self._queue.ack(self.id, self.lease, options=options)
@@ -71,6 +72,7 @@ class QueueMessage:
             lease=self.lease,
             expires_at=self.expires_at,
             group=self.group,
+            tenant=self.tenant,
         )
 
     def __repr__(self) -> str:
@@ -78,7 +80,7 @@ class QueueMessage:
 
 
 class AsyncQueueMessage:
-    __slots__ = ("id", "body", "attempt", "enqueued_at", "lease", "expires_at", "group", "_queue")
+    __slots__ = ("_queue", "attempt", "body", "enqueued_at", "expires_at", "group", "id", "lease", "tenant")
 
     def __init__(self, queue: AsyncQueueHandle, raw: Mapping[str, Any]) -> None:
         self._queue = queue
@@ -89,6 +91,7 @@ class AsyncQueueMessage:
         self.lease = raw["lease"]
         self.expires_at = raw.get("expiresAt", "")
         self.group: str | None = raw.get("group") or None
+        self.tenant: str | None = raw.get("tenant") or None
 
     async def ack(self, *, options: RequestOptions | None = None) -> QueueMutation:
         return await self._queue.ack(self.id, self.lease, options=options)
@@ -119,6 +122,7 @@ class AsyncQueueMessage:
             lease=self.lease,
             expires_at=self.expires_at,
             group=self.group,
+            tenant=self.tenant,
         )
 
     def __repr__(self) -> str:
@@ -163,11 +167,13 @@ def can_auto_batch(options: RequestOptions | None) -> bool:
     return options is None or (options.timeout is None and options.max_attempts is None and not options.headers)
 
 
-def item_dedup_id(item: QueueSendItem | Mapping[str, Any]) -> Any:
+def can_retry_send(item: QueueSendItem | Mapping[str, Any]) -> bool:
     if isinstance(item, QueueSendItem):
-        return item.deduplication_id
-    val = item.get("deduplication_id")
-    return val if val is not None else item.get("deduplicationId")
+        return item.deduplication_id is not None and item.on_duplicate != "replace"
+    if item.get("deduplication_id") is None and item.get("deduplicationId") is None:
+        return False
+    action = item.get("on_duplicate")
+    return (action if action is not None else item.get("onDuplicate")) != "replace"
 
 
 def unwrap_list_field(raw: Any, field: str) -> list[dict[str, Any]]:

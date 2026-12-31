@@ -4,8 +4,8 @@ import math
 import threading
 import time
 from collections import deque
-from concurrent.futures import ThreadPoolExecutor
 from collections.abc import Callable
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from queue import Empty, SimpleQueue
 from typing import TYPE_CHECKING, Any, Literal
@@ -37,10 +37,11 @@ _MIN_BACKOFF_SECONDS = 0.25
 _MAX_BACKOFF_SECONDS = 30.0
 _MAX_RETRY_DELAY_MS = 300_000
 _EXTEND_RETRY_SECONDS = 2.0
-_MIN_EXTEND_INTERVAL_SECONDS = 0.5
+_MIN_EXTEND_INTERVAL_SECONDS = 0.1
 _DEFAULT_EXTEND_INTERVAL_SECONDS = 5.0
 _MAX_CONSUME_ACK_IN_FLIGHT = 10
 _MAX_CONSUME_RECEIVERS = 12
+_MAX_CONSUME_RENEWALS = 16
 _MAX_CONSUME_AHEAD = 4_000
 _CONSUME_AHEAD_TIME_NS = 500_000_000
 _CONSUME_ACK_BATCH = 100
@@ -96,9 +97,8 @@ def _validate_consume_options(
     check_int_range("visibility_seconds", visibility_seconds, 1, MAX_VISIBILITY_SECONDS)
     check_int_range("prefetch", prefetch, 0, MAX_QUEUE_RECEIVE)
     check_int_range("max_ack_batch", max_ack_batch, 1, MAX_QUEUE_ACK_BATCH)
-    if max_messages is not None:
-        if isinstance(max_messages, bool) or not isinstance(max_messages, int) or max_messages < 1:
-            raise TerraScaleError("invalid", "validation_error", "max_messages must be an integer >= 1.")
+    if max_messages is not None and (isinstance(max_messages, bool) or not isinstance(max_messages, int) or max_messages < 1):
+        raise TerraScaleError("invalid", "validation_error", "max_messages must be an integer >= 1.")
 
 
 def _is_transient_receive_error(exc: TerraScaleError) -> bool:
@@ -179,6 +179,7 @@ class _SyncLeaseExtender:
         self._stop = threading.Event()
         self._seq = 0
         self._fallback_delay = max(_MIN_EXTEND_INTERVAL_SECONDS, (visibility_seconds or 30) / 2.0)
+        self._pool = ThreadPoolExecutor(max_workers=_MAX_CONSUME_RENEWALS)
         self._thread = threading.Thread(target=self._loop, daemon=True)
         self._thread.start()
 
@@ -193,6 +194,7 @@ class _SyncLeaseExtender:
     def close(self) -> None:
         self._stop.set()
         self._thread.join()
+        self._pool.shutdown()
 
     def _loop(self) -> None:
         sweep_interval = min(0.25, self._fallback_delay / 2.0)
@@ -220,30 +222,35 @@ class _SyncLeaseExtender:
                     due.append(entry)
             for key in done_keys:
                 del self._entries[key]
-            for entry in due:
-                if entry.done or entry.lost:
-                    continue
-                try:
-                    res = self._queue.extend(
-                        entry.msg_id,
-                        entry.lease,
-                        visibility_seconds=self._visibility_seconds,
-                    )
-                except TerraScaleError as exc:
-                    if entry.done:
-                        continue
-                    if exc.code == CODE_LEASE_LOST:
-                        entry.lost = True
-                        with self._counters_lock:
-                            self._counters.lease_lost += 1
-                        continue
-                    _report(self._on_error, exc)
-                    entry.next_extend_at = time.monotonic() + _EXTEND_RETRY_SECONDS
-                else:
-                    if entry.done:
-                        continue
-                    entry.expires_at = res.expires_at or ""
-                    entry.next_extend_at = time.monotonic() + _extend_delay_seconds(res.expires_at)
+            if len(due) == 1:
+                self._renew(due[0])
+            elif due:
+                list(self._pool.map(self._renew, due))
+
+    def _renew(self, entry: _LeaseEntry) -> None:
+        if entry.done or entry.lost:
+            return
+        try:
+            res = self._queue.extend(
+                entry.msg_id,
+                entry.lease,
+                visibility_seconds=self._visibility_seconds,
+            )
+        except TerraScaleError as exc:
+            if entry.done:
+                return
+            if exc.code == CODE_LEASE_LOST:
+                entry.lost = True
+                with self._counters_lock:
+                    self._counters.lease_lost += 1
+                return
+            _report(self._on_error, exc)
+            entry.next_extend_at = time.monotonic() + _EXTEND_RETRY_SECONDS
+        else:
+            if entry.done:
+                return
+            entry.expires_at = res.expires_at or ""
+            entry.next_extend_at = time.monotonic() + _extend_delay_seconds(res.expires_at)
 
 
 class _SyncBatchAcker:
@@ -260,6 +267,7 @@ class _SyncBatchAcker:
         self._counters_lock = lock
         self._on_error = on_error
         self._max_batch = max_batch
+        self._threshold = min(_CONSUME_ACK_BATCH, max_batch)
         self._cond = threading.Condition()
         self._pending: deque[tuple[str, str]] = deque()
         self._in_flight = 0
@@ -271,7 +279,9 @@ class _SyncBatchAcker:
     def enqueue(self, msg_id: str, lease: str) -> None:
         with self._cond:
             self._pending.append((msg_id, lease))
-            if self._in_flight == 0 or (self._in_flight < _MAX_CONSUME_ACK_IN_FLIGHT and len(self._pending) >= _CONSUME_ACK_BATCH):
+            if (len(self._pending) == 1 and self._in_flight == 0) or (
+                self._in_flight < _MAX_CONSUME_ACK_IN_FLIGHT and len(self._pending) % self._threshold == 0
+            ):
                 self._cond.notify()
 
     def flush_and_close(self) -> None:
@@ -291,7 +301,7 @@ class _SyncBatchAcker:
                             return
                         self._cond.wait()
                         continue
-                    if self._in_flight > 0 and not self._stopping and len(self._pending) < _CONSUME_ACK_BATCH:
+                    if self._in_flight > 0 and not self._stopping and len(self._pending) < self._threshold:
                         self._cond.wait()
                         continue
                     break
@@ -314,7 +324,7 @@ class _SyncBatchAcker:
             finally:
                 with self._cond:
                     self._in_flight -= 1
-                    if self._pending and (self._in_flight == 0 or self._stopping or len(self._pending) >= _CONSUME_ACK_BATCH):
+                    if self._pending and (self._in_flight == 0 or self._stopping or len(self._pending) >= self._threshold):
                         self._cond.notify()
 
 
@@ -407,14 +417,22 @@ def _hand_back(queue: QueueHandle, messages: list[QueueMessage]) -> None:
         except TerraScaleError:
             pass
 
-    for start in range(0, len(messages), MAX_QUEUE_ACK_BATCH):
-        part = messages[start : start + MAX_QUEUE_ACK_BATCH]
+    def release_part(part: list[QueueMessage]) -> None:
         try:
             queue.release(part)
         except TerraScaleError as exc:
             if exc.status in (404, 405):
-                with ThreadPoolExecutor(max_workers=16) as pool:
-                    list(pool.map(retry_one, part))
+                list(fallback.map(retry_one, part))
+
+    if not messages:
+        return
+    with ThreadPoolExecutor(max_workers=16) as fallback:
+        if len(messages) <= MAX_QUEUE_ACK_BATCH:
+            release_part(messages)
+        else:
+            chunks = (messages[i : i + MAX_QUEUE_ACK_BATCH] for i in range(0, len(messages), MAX_QUEUE_ACK_BATCH))
+            with ThreadPoolExecutor(max_workers=4) as pool:
+                list(pool.map(release_part, chunks))
 
 
 def consume_queue(
@@ -450,7 +468,6 @@ def consume_queue(
     extra_cond = threading.Condition(state_lock)
     work_pending: deque[tuple[QueueMessage, _LeaseEntry | None]] = deque()
     work_stopping = False
-    drop_pending = False
     recv_stopping = False
     held = 0
     backlog = False
@@ -461,25 +478,26 @@ def consume_queue(
 
     def wake_receivers_locked() -> None:
         main_cond.notify()
-        if backlog or recv_stopping:
+        if recv_stopping or (limit_total >= 0 and counters.received >= limit_total):
             extra_cond.notify_all()
+        elif backlog:
+            extra_cond.notify()
 
     def reserve_slots() -> int:
         nonlocal held
-        with state_lock:
-            cap = _capacity_for(handler_ns, concurrency, base, ceiling)
-            raw_take = min(MAX_QUEUE_RECEIVE, cap - held)
-            if raw_take <= 0 or (held > 0 and raw_take < min(MAX_QUEUE_RECEIVE, math.ceil(cap / 2))):
+        cap = _capacity_for(handler_ns, concurrency, base, ceiling)
+        raw_take = min(MAX_QUEUE_RECEIVE, cap - held)
+        if raw_take <= 0 or (held > 0 and raw_take < min(MAX_QUEUE_RECEIVE, math.ceil(cap / 2))):
+            return 0
+        if limit_total >= 0:
+            rem = limit_total - counters.received - (held - len(work_pending) - active_count[0])
+            if rem <= 0:
                 return 0
-            if limit_total >= 0:
-                rem = limit_total - counters.received - (held - len(work_pending) - active_count[0])
-                if rem <= 0:
-                    return 0
-                take = min(raw_take, rem)
-            else:
-                take = raw_take
-            held += take
-            return take
+            take = min(raw_take, rem)
+        else:
+            take = raw_take
+        held += take
+        return take
 
     active_count = [0]
 
@@ -499,7 +517,7 @@ def consume_queue(
                     work_cond.wait()
                 if not work_pending and work_stopping:
                     return
-                if drop_pending:
+                if failure is not None or (stop_event is not None and stop_event.is_set()):
                     while work_pending:
                         dropped_msg, dropped_entry = work_pending.popleft()
                         if dropped_entry is not None:
@@ -531,12 +549,15 @@ def consume_queue(
                     active_count[0] -= 1
                     held -= 1
                     handler_ns = _observe_ns(handler_ns, spent)
-                    wake_receivers_locked()
+                    if not work_pending or held % 32 == 0 or held <= 2 * MAX_QUEUE_RECEIVE:
+                        wake_receivers_locked()
 
     def receiver_loop(extra: bool) -> None:
         nonlocal backlog, backoff, failure, recv_stopping, held
         cond = extra_cond if extra else main_cond
         req_wait = 0 if extra else wait_ms
+        if stop_event is not None:
+            req_wait = min(req_wait, 1000)
         while True:
             with state_lock:
                 if recv_stopping or (stop_event is not None and stop_event.is_set()):
@@ -546,15 +567,10 @@ def consume_queue(
                 if extra and not backlog:
                     cond.wait(timeout=0.5)
                     continue
-            room = reserve_slots()
-            if room <= 0:
-                with state_lock:
-                    if recv_stopping or (stop_event is not None and stop_event.is_set()):
-                        return
-                    if limit_total >= 0 and counters.received >= limit_total:
-                        return
+                room = reserve_slots()
+                if room <= 0:
                     cond.wait(timeout=0.5)
-                continue
+                    continue
             try:
                 messages = queue.receive(limit=room, wait_ms=req_wait, visibility_seconds=visibility_seconds)
             except TerraScaleError as exc:
@@ -613,7 +629,6 @@ def consume_queue(
             recv_stopping = True
             work_stopping = True
             if (stop_event is not None and stop_event.is_set()) or failure is not None:
-                drop_pending = True
                 while work_pending:
                     dropped_msg, dropped_entry = work_pending.popleft()
                     if dropped_entry is not None:
@@ -622,12 +637,14 @@ def consume_queue(
                     held -= 1
             work_cond.notify_all()
             wake_receivers_locked()
+            ready_to_release, unstarted = unstarted, []
+        _hand_back(queue, ready_to_release)
         for w in workers:
             w.join()
+        _hand_back(queue, unstarted)
         if extender is not None:
             extender.close()
         acker.flush_and_close()
-        _hand_back(queue, unstarted)
     if failure is not None:
         raise failure
     return counters.snapshot()

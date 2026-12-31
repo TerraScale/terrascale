@@ -570,6 +570,7 @@ namespace TerraScale;
 [JsonSerializable(typeof(TopicPublished))]
 [JsonSerializable(typeof(TopicBatchPublished))]
 [JsonSerializable(typeof(TopicSubscribeWire))]
+[JsonSerializable(typeof(QueueImportResult))]
 [JsonSerializable(typeof(QueueListResponse))]
 [JsonSerializable(typeof(QueueConfiguration))]
 [JsonSerializable(typeof(QueueSent))]

@@ -403,6 +403,7 @@ export type {
   QueueErrorGroup,
   QueueErrorsResponse,
   QueueLeaseRef,
+  QueueImportResult,
   QueueList,
   QueueMessageInfo,
   QueueMessagesResponse,

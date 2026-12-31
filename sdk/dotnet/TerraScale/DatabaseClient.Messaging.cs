@@ -14,6 +14,14 @@ public sealed partial class DatabaseClient
     public Task<ListTopicsOutcome> ListTopicsAsync(CancellationToken cancellationToken = default) =>
         Transport.GetAsync<TopicList, ListTopicsOutcome>($"{Path}/topics", SdkWireJsonContext.Default.TopicList, static topics => topics, cancellationToken);
 
+    public Task<ImportQueuesOutcome> ImportQueuesAsync(ReadOnlyMemory<byte> ndjson, CancellationToken cancellationToken = default)
+    {
+        var content = new ReadOnlyMemoryContent(ndjson);
+        content.Headers.ContentType = new("application/x-ndjson");
+        return Transport.SendJsonAsync<QueueImportResult, ImportQueuesOutcome>(
+            HttpMethod.Post, $"{Path}/queues/import", content, SdkWireJsonContext.Default.QueueImportResult, static result => result, cancellationToken);
+    }
+
     public Task<ListQueuesOutcome> ListQueuesAsync(QueueListOptions? options = null, CancellationToken cancellationToken = default)
     {
         if (options?.Limit is < 1 or > 100)

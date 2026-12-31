@@ -35,6 +35,31 @@ pub(crate) fn visibility_seconds(duration: Duration) -> SdkResult<u64> {
     Ok(if duration.subsec_nanos() == 0 { seconds } else { seconds.saturating_add(1) })
 }
 
+pub(crate) fn lease_remaining(expires_at: &str) -> Option<Duration> {
+    let utc = expires_at.strip_suffix('Z').or_else(|| expires_at.strip_suffix("+00:00"))?;
+    let year: i64 = utc.get(..4)?.parse().ok()?;
+    let month: u32 = utc.get(5..7)?.parse().ok()?;
+    let day: u32 = utc.get(8..10)?.parse().ok()?;
+    let hour: u32 = utc.get(11..13)?.parse().ok()?;
+    let minute: u32 = utc.get(14..16)?.parse().ok()?;
+    let second: u32 = utc.get(17..19)?.parse().ok()?;
+    if !(1970..=9999).contains(&year) || !(1..=12).contains(&month) || !(1..=31).contains(&day)
+        || hour > 23 || minute > 59 || second > 59 {
+        return None;
+    }
+    let days = u64::try_from(crate::http_error::days_from_civil(year, month, day)).ok()?;
+    let seconds = days * 86400 + u64::from(hour * 3600 + minute * 60 + second);
+    let mut ms = 0;
+    if let Some(fraction) = utc.get(19..)?.strip_prefix('.') {
+        for (digit, weight) in fraction.bytes().zip([100, 10, 1]) {
+            if !digit.is_ascii_digit() { return None; }
+            ms += u64::from(digit - b'0') * weight;
+        }
+    }
+    let expiry = Duration::from_millis(seconds * 1000 + ms);
+    Some(expiry.saturating_sub(UNIX_EPOCH.elapsed().ok()?))
+}
+
 fn civil_from_days(days: i64) -> (i64, u32, u32) {
     let z = days + 719_468;
     let era = z.div_euclid(146_097);
@@ -72,6 +97,8 @@ pub(crate) struct SendWire {
     #[serde(skip_serializing_if = "Option::is_none")]
     group: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    tenant: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     on_duplicate: Option<&'static str>,
     #[serde(skip_serializing_if = "Option::is_none")]
     priority: Option<u8>,
@@ -98,11 +125,16 @@ fn validate_send_options(options: &SendOptions) -> SdkResult<Option<String>> {
             return Err(SdkError::validation_error("group must be 1 to 128 characters."));
         }
     }
+    if let Some(tenant) = options.tenant.as_deref() {
+        if tenant.is_empty() || tenant.chars().count() > 128 {
+            return Err(SdkError::validation_error("tenant must be 1 to 128 characters."));
+        }
+    }
     if options.priority > MAX_QUEUE_PRIORITY {
         return Err(SdkError::validation_error(format!("priority must be between 0 and {MAX_QUEUE_PRIORITY}.")));
     }
-    if options.priority > 0 && options.group.is_some() {
-        return Err(SdkError::validation_error("A message in a group is delivered in order, so it cannot have a priority."));
+    if options.priority > 0 && (options.group.is_some() || options.tenant.is_some()) {
+        return Err(SdkError::validation_error("A message with a group or tenant cannot have a priority."));
     }
     if options.replace_duplicate && options.deduplication_id.is_none() {
         return Err(SdkError::validation_error("Replacing a duplicate needs a deduplication_id."));
@@ -140,6 +172,7 @@ pub(crate) fn encode_message<B: Serialize + ?Sized>(body: &B, options: &SendOpti
         deliver_at,
         deduplication_id: options.deduplication_id.clone(),
         group: options.group.clone(),
+        tenant: options.tenant.clone(),
         on_duplicate: options.replace_duplicate.then_some("replace"),
         priority: (options.priority > 0).then_some(options.priority),
         expires_in_ms: options.expires_in.map(ceil_millis),
@@ -181,6 +214,10 @@ pub(crate) fn write_message_into<B: Serialize + ?Sized>(out: &mut Vec<u8>, body:
     if let Some(group) = options.group.as_deref() {
         out.extend_from_slice(br#","group":"#);
         write_json_str(out, group);
+    }
+    if let Some(tenant) = options.tenant.as_deref() {
+        out.extend_from_slice(br#","tenant":"#);
+        write_json_str(out, tenant);
     }
     if options.replace_duplicate {
         out.extend_from_slice(br#","onDuplicate":"replace""#);

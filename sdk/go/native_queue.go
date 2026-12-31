@@ -3,6 +3,7 @@ package terrascale
 import (
 	"context"
 	"encoding/json"
+	"io"
 	"net/http"
 	"strconv"
 	"time"
@@ -85,6 +86,7 @@ type SendOptions struct {
 	DeliverAt        *time.Time
 	DeduplicationID  string
 	Group            string
+	Tenant           string
 	ReplaceDuplicate bool
 	Priority         int
 	ExpiresIn        time.Duration
@@ -111,6 +113,7 @@ type QueueDelivery struct {
 	ID         string          `json:"id"`
 	Body       json.RawMessage `json:"body"`
 	Group      string          `json:"group,omitempty"`
+	Tenant     string          `json:"tenant,omitempty"`
 	Attempt    int             `json:"attempt"`
 	EnqueuedAt string          `json:"enqueuedAt"`
 	Lease      string          `json:"lease"`
@@ -132,6 +135,7 @@ type QueueMessageInfo struct {
 	Body       json.RawMessage `json:"body"`
 	State      string          `json:"state"`
 	Group      string          `json:"group,omitempty"`
+	Tenant     string          `json:"tenant,omitempty"`
 	Attempt    int             `json:"attempt"`
 	EnqueuedAt string          `json:"enqueuedAt"`
 	DueAt      string          `json:"dueAt,omitempty"`
@@ -225,6 +229,7 @@ type queueSendWire struct {
 	DeliverAt       string          `json:"deliverAt,omitempty"`
 	DeduplicationID string          `json:"deduplicationId,omitempty"`
 	Group           string          `json:"group,omitempty"`
+	Tenant          string          `json:"tenant,omitempty"`
 	OnDuplicate     string          `json:"onDuplicate,omitempty"`
 	Priority        int             `json:"priority,omitempty"`
 	ExpiresInMs     int64           `json:"expiresInMs,omitempty"`
@@ -284,6 +289,25 @@ func (db *Database) Queue(name string) *NativeQueue {
 		q.extendPath = base + "/extend"
 	}
 	return q
+}
+
+type QueueImportResult struct {
+	Queues            int64 `json:"queues"`
+	MessagesImported  int64 `json:"messagesImported"`
+	MessagesSkipped   int64 `json:"messagesSkipped"`
+	DedupKeysImported int64 `json:"dedupKeysImported"`
+	DedupKeysSkipped  int64 `json:"dedupKeysSkipped"`
+}
+
+func (db *Database) ImportQueues(ctx context.Context, ndjson io.Reader) (*QueueImportResult, error) {
+	path, err := db.path("queues", "import")
+	if err != nil {
+		return nil, err
+	}
+	if ndjson == nil {
+		return nil, validationError("A queue export is required.")
+	}
+	return fetchJSON[QueueImportResult](ctx, db.t, &call{method: http.MethodPost, path: path, body: ndjson, contentType: "application/x-ndjson", contentLength: -1})
 }
 
 func (db *Database) ListQueues(ctx context.Context, opts *QueueListOptions) (*QueueListPage, error) {
@@ -653,11 +677,14 @@ func validateSendOptions(opts SendOptions) error {
 	if len(opts.Group) > MaxQueueMetadataLength {
 		return validationError("group must be at most " + strconv.Itoa(MaxQueueMetadataLength) + " characters.")
 	}
+	if len(opts.Tenant) > MaxQueueMetadataLength {
+		return validationError("tenant must be at most " + strconv.Itoa(MaxQueueMetadataLength) + " characters.")
+	}
 	if opts.Priority < 0 || opts.Priority > MaxQueuePriority {
 		return validationError("priority must be between 0 and " + strconv.Itoa(MaxQueuePriority) + ".")
 	}
-	if opts.Priority > 0 && opts.Group != "" {
-		return validationError("A message in a group is delivered in order, so it cannot have a priority.")
+	if opts.Priority > 0 && (opts.Group != "" || opts.Tenant != "") {
+		return validationError("A message with a group or tenant cannot have a priority.")
 	}
 	if opts.ExpiresIn != 0 && (opts.ExpiresIn < time.Second || opts.ExpiresIn > MaxQueueExpiry) {
 		return validationError("expiresIn must be between 1s and 14 days.")
@@ -679,7 +706,7 @@ func encodeQueueMessage(msg QueueMessage) (*queueSendWire, error) {
 	if len(raw) > MaxQueueBodyBytes {
 		return nil, validationError("Queue message bodies must be at most 256 KiB.")
 	}
-	wire := &queueSendWire{Body: raw, DeduplicationID: msg.DeduplicationID, Group: msg.Group, Priority: msg.Priority, ExpiresInMs: ceilMillis(msg.ExpiresIn)}
+	wire := &queueSendWire{Body: raw, DeduplicationID: msg.DeduplicationID, Group: msg.Group, Tenant: msg.Tenant, Priority: msg.Priority, ExpiresInMs: ceilMillis(msg.ExpiresIn)}
 	if msg.ReplaceDuplicate {
 		wire.OnDuplicate = "replace"
 	}

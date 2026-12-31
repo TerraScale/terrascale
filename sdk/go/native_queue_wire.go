@@ -112,6 +112,10 @@ func encodeQueueSendInto(out *bytes.Buffer, msg QueueMessage) error {
 		b = append(b, `,"group":`...)
 		b = appendJSONString(b, msg.Group)
 	}
+	if msg.Tenant != "" {
+		b = append(b, `,"tenant":`...)
+		b = appendJSONString(b, msg.Tenant)
+	}
 	b = appendDeliveryOptions(b, &msg.SendOptions)
 	b = append(b, '}')
 	out.Reset()
@@ -176,6 +180,10 @@ func encodeQueueBatchInto(out *bytes.Buffer, messages []QueueMessage) error {
 		if msg.Group != "" {
 			b = append(b, `,"group":`...)
 			b = appendJSONString(b, msg.Group)
+		}
+		if msg.Tenant != "" {
+			b = append(b, `,"tenant":`...)
+			b = appendJSONString(b, msg.Tenant)
 		}
 		b = appendDeliveryOptions(b, &msg.SendOptions)
 		b = append(b, '}')
@@ -363,7 +371,7 @@ func decodeFastReceive(data []byte, status int, hint int) ([]QueueDelivery, erro
 	var stackSpans [MaxQueueReceiveLimit]span
 	spans := stackSpans[:0]
 	out := make([]QueueDelivery, 0, hint)
-	var lastEnqueued, lastExpires, lastGroup string
+	var lastEnqueued, lastExpires, lastGroup, lastTenant string
 	totalBody := 0
 	found := false
 	p := fastJSON{b: data}
@@ -396,6 +404,14 @@ func decodeFastReceive(data []byte, status int, hint int) ([]QueueDelivery, erro
 					}
 					s, ok := p.textCached(&lastGroup)
 					d.Group = s
+					return ok
+				case "tenant":
+					if p.peek() == 'n' {
+						_, ok := p.literal("null", nil)
+						return ok
+					}
+					s, ok := p.textCached(&lastTenant)
+					d.Tenant = s
 					return ok
 				case "attempt":
 					start := p.i

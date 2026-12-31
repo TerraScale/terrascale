@@ -221,6 +221,7 @@ final class QueueSendOptions {
     this.deliverAt,
     this.deduplicationId,
     this.group,
+    this.tenant,
     this.replaceDuplicate = false,
     this.priority,
     this.expiresInMs,
@@ -232,6 +233,7 @@ final class QueueSendOptions {
   final Object? deliverAt;
   final String? deduplicationId;
   final String? group;
+  final String? tenant;
   final bool replaceDuplicate;
   final int? priority;
   final int? expiresInMs;
@@ -246,6 +248,7 @@ final class QueueBatchMessage<T> {
     this.deliverAt,
     this.deduplicationId,
     this.group,
+    this.tenant,
     this.replaceDuplicate = false,
     this.priority,
     this.expiresInMs,
@@ -256,6 +259,7 @@ final class QueueBatchMessage<T> {
   final Object? deliverAt;
   final String? deduplicationId;
   final String? group;
+  final String? tenant;
   final bool replaceDuplicate;
   final int? priority;
   final int? expiresInMs;
@@ -434,6 +438,7 @@ final class QueueMessageInfo<T> {
     required this.body,
     required this.state,
     this.group,
+    this.tenant,
     required this.attempt,
     required this.enqueuedAt,
     this.dueAt,
@@ -448,6 +453,7 @@ final class QueueMessageInfo<T> {
       body: decodeBody(json['body']),
       state: QueueMessageState.fromWire(requireQueueString(json, 'state')),
       group: optionalQueueString(json, 'group'),
+      tenant: optionalQueueString(json, 'tenant'),
       attempt: requireQueueInt(json, 'attempt'),
       enqueuedAt: requireQueueString(json, 'enqueuedAt'),
       dueAt: optionalQueueString(json, 'dueAt'),
@@ -461,6 +467,7 @@ final class QueueMessageInfo<T> {
   final T body;
   final QueueMessageState state;
   final String? group;
+  final String? tenant;
   final int attempt;
   final String enqueuedAt;
   final String? dueAt;
@@ -586,4 +593,19 @@ JsonMap requireQueueMap(Object? value, String label) {
     return coerceJsonMap(value, label);
   }
   throw queueParseError('Expected JSON object for $label.', value);
+}
+
+final class QueueImportResult {
+  QueueImportResult.fromJson(JsonMap json)
+      : queues = json['queues'] as int,
+        messagesImported = json['messagesImported'] as int,
+        messagesSkipped = json['messagesSkipped'] as int,
+        dedupKeysImported = json['dedupKeysImported'] as int,
+        dedupKeysSkipped = json['dedupKeysSkipped'] as int;
+
+  final int queues;
+  final int messagesImported;
+  final int messagesSkipped;
+  final int dedupKeysImported;
+  final int dedupKeysSkipped;
 }

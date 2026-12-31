@@ -1,6 +1,6 @@
 import 'models.dart';
 import 'queue_models.dart';
-import 'queue_wire.dart' show queueInvalid;
+import 'queue_wire.dart' show queueInvalid, queueTransactionPayload;
 
 final class QueuePercentiles {
   const QueuePercentiles({
@@ -622,39 +622,38 @@ final class TransactionOperation {
     String? deliverAt,
     String? deduplicationId,
     String? group,
+    String? tenant,
+    bool replaceDuplicate = false,
+    int? priority,
+    int? expiresInMs,
   }) {
-    final payload = <String, Object?>{
-      'body': body,
-      if (delayMs != null) 'delayMs': delayMs,
-      if (deliverAt != null) 'deliverAt': deliverAt,
-      if (deduplicationId != null) 'deduplicationId': deduplicationId,
-      if (group != null) 'group': group,
-    };
     return TransactionOperation(
       op: TransactionOpKind.enqueue,
       collection: queue,
-      data: payload,
+      data: queueTransactionPayload(
+        body, delayMs, deliverAt, deduplicationId, group, tenant, replaceDuplicate, priority, expiresInMs,
+      ),
     );
   }
 
   factory TransactionOperation.publish({
     required String topic,
     required Object? body,
+    int? delayMs,
+    String? deliverAt,
     String? deduplicationId,
     String? group,
+    String? tenant,
+    bool replaceDuplicate = false,
     int? priority,
     int? expiresInMs,
   }) {
     return TransactionOperation(
       op: TransactionOpKind.publish,
       collection: topic,
-      data: <String, Object?>{
-        'body': body,
-        if (deduplicationId != null) 'deduplicationId': deduplicationId,
-        if (group != null) 'group': group,
-        if (priority != null) 'priority': priority,
-        if (expiresInMs != null) 'expiresInMs': expiresInMs,
-      },
+      data: queueTransactionPayload(
+        body, delayMs, deliverAt, deduplicationId, group, tenant, replaceDuplicate, priority, expiresInMs,
+      ),
     );
   }
 

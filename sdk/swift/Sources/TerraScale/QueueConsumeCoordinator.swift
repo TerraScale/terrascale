@@ -55,6 +55,7 @@ final class QueueConsumeCoordinator<T: Codable & Sendable>: @unchecked Sendable 
     }
 
     func incrementAcknowledged(_ n: Int64) { state.run { acknowledged += n } }
+    var isCancelled: Bool { state.run { cancelled } }
     var hasBacklog: Bool { state.run { backlog } }
     func incrementRetried() { state.run { retried += 1 } }
     func incrementFailed() { state.run { failed += 1 } }
@@ -282,7 +283,9 @@ final class QueueConsumeCoordinator<T: Codable & Sendable>: @unchecked Sendable 
                 observeLocked(nanos: nanos)
             }
             inFlight -= 1
-            wakeReceivers()
+            if readyCount < terraScaleMaxQueueReceive || readyCount.isMultiple(of: 32) {
+                wakeReceivers()
+            }
         }
     }
 

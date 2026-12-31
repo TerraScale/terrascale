@@ -114,6 +114,7 @@ pub struct QueueSendOptions {
     pub deliver_at: Option<str> = .None
     pub deduplication_id: Option<str> = .None
     pub group: Option<str> = .None
+    pub tenant: Option<str> = .None
     pub replace_duplicate: bool = false
     pub priority: Option<u64> = .None
     pub expires_in_ms: Option<u64> = .None
@@ -126,6 +127,7 @@ struct QueueSendTail {
     @std.Json(omit_empty: true) priv deliver_at: Option<str> = .None
     @std.Json(omit_empty: true) priv deduplication_id: Option<str> = .None
     @std.Json(omit_empty: true) priv group: Option<str> = .None
+    @std.Json(omit_empty: true) priv tenant: Option<str> = .None
     @std.Json(omit_empty: true) priv on_duplicate: Option<str> = .None
     @std.Json(omit_empty: true) priv priority: Option<u64> = .None
     @std.Json(omit_empty: true) priv expires_in_ms: Option<u64> = .None
@@ -138,6 +140,7 @@ pub struct QueueBatchMessage<T> {
     pub deliver_at: Option<str> = .None
     pub deduplication_id: Option<str> = .None
     pub group: Option<str> = .None
+    pub tenant: Option<str> = .None
     pub replace_duplicate: bool = false
     pub priority: Option<u64> = .None
     pub expires_in_ms: Option<u64> = .None
@@ -175,6 +178,7 @@ pub struct QueueDelivery<T> {
     pub id: str
     pub body: T
     pub group: Option<str> = .None
+    pub tenant: Option<str> = .None
     pub attempt: u64 = 0
     pub enqueued_at: str
     pub lease: str
@@ -267,6 +271,7 @@ pub struct QueueMessageInfo<T> {
     pub body: T
     pub state: str
     pub group: Option<str> = .None
+    pub tenant: Option<str> = .None
     pub attempt: u64 = 0
     pub enqueued_at: str
     pub due_at: Option<str> = .None
@@ -382,6 +387,7 @@ fn has_send_options(options: QueueSendOptions) -> bool {
         || options.deliver_at is .Some
         || options.deduplication_id is .Some
         || options.group is .Some
+        || options.tenant is .Some
         || options.replace_duplicate
         || options.priority is .Some
         || options.expires_in_ms is .Some
@@ -397,6 +403,7 @@ fn batch_options<T>(message: QueueBatchMessage<T>) -> QueueSendOptions {
         deliver_at: message.deliver_at.clone()
         deduplication_id: message.deduplication_id.clone()
         group: message.group.clone()
+        tenant: message.tenant.clone()
         replace_duplicate: message.replace_duplicate
         priority: message.priority
         expires_in_ms: message.expires_in_ms
@@ -428,12 +435,15 @@ fn encode_send_json<T: std.Json>(body: T, options: QueueSendOptions) -> str fail
     if options.group is .Some(group) && (group.len() == 0 || group.len() > MAX_QUEUE_METADATA_LEN) {
         fail invalid("validation_error", "group must be 1 to $MAX_QUEUE_METADATA_LEN characters.")
     }
+    if options.tenant is .Some(tenant) && (tenant.len() == 0 || tenant.len() > MAX_QUEUE_METADATA_LEN) {
+        fail invalid("validation_error", "tenant must be 1 to $MAX_QUEUE_METADATA_LEN characters.")
+    }
     if options.priority is .Some(priority) {
         if priority > MAX_QUEUE_PRIORITY {
             fail invalid("validation_error", "priority must be between 0 and $MAX_QUEUE_PRIORITY.")
         }
-        if priority > 0 && options.group is .Some {
-            fail invalid("validation_error", "A message in a group is delivered in order, so it cannot have a priority.")
+        if priority > 0 && (options.group is .Some || options.tenant is .Some) {
+            fail invalid("validation_error", "A message with a group or tenant cannot have a priority.")
         }
     }
     if options.expires_in_ms is .Some(ms) && (ms < 1_000 || ms > MAX_QUEUE_EXPIRY_MS) {
@@ -448,6 +458,7 @@ fn encode_send_json<T: std.Json>(body: T, options: QueueSendOptions) -> str fail
         deliver_at: options.deliver_at.clone()
         deduplication_id: options.deduplication_id.clone()
         group: options.group.clone()
+        tenant: options.tenant.clone()
         on_duplicate
         priority: options.priority
         expires_in_ms: options.expires_in_ms
@@ -674,4 +685,14 @@ pub fn Queue.extend<T>(
         scope: q.database.scope()
         body: .Some(std.json.encode(body))
     })?
+}
+
+@derive(std.Json, Copy, Eq, Show)
+@std.Json(rename_all: "camelCase")
+pub struct QueueImportResult {
+    pub queues: u64
+    pub messages_imported: u64
+    pub messages_skipped: u64
+    pub dedup_keys_imported: u64
+    pub dedup_keys_skipped: u64
 }

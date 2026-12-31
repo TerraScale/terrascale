@@ -108,6 +108,7 @@ void writeQueueSendPayload(
   Object? deliverAt,
   String? deduplicationId,
   String? group,
+  String? tenant,
   bool replaceDuplicate = false,
   int? priority,
   int? expiresInMs,
@@ -152,10 +153,13 @@ void writeQueueSendPayload(
   if (group != null && group.isEmpty) {
     throw queueInvalid('group must not be empty.');
   }
+  if (tenant != null && tenant.isEmpty) {
+    throw queueInvalid('tenant must not be empty.');
+  }
   requireQueueIntInRange('priority', priority, 0, maxQueuePriority);
   requireQueueIntInRange('expiresInMs', expiresInMs, 1000, maxQueueExpiryMs);
-  if (group != null && priority != null && priority > 0) {
-    throw queueInvalid('A message in a group is delivered in order, so it cannot have a priority.');
+  if ((group != null || tenant != null) && priority != null && priority > 0) {
+    throw queueInvalid('A message with a group or tenant cannot have a priority.');
   }
   if (replaceDuplicate && deduplicationId == null) {
     throw queueInvalid('replaceDuplicate needs a deduplicationId.');
@@ -182,6 +186,11 @@ void writeQueueSendPayload(
     buffer
       ..write(',"group":')
       ..write(jsonEncode(group));
+  }
+  if (tenant != null) {
+    buffer
+      ..write(',"tenant":')
+      ..write(jsonEncode(tenant));
   }
   if (replaceDuplicate) {
     buffer.write(',"onDuplicate":"replace"');
@@ -242,3 +251,25 @@ TerraScaleError queueInvalid(String message, {String code = 'validation_error', 
     cause: cause,
   );
 }
+
+Map<String, Object?> queueTransactionPayload(
+  Object? body,
+  int? delayMs,
+  String? deliverAt,
+  String? deduplicationId,
+  String? group,
+  String? tenant,
+  bool replaceDuplicate,
+  int? priority,
+  int? expiresInMs,
+) => <String, Object?>{
+      'body': body,
+      if (delayMs != null) 'delayMs': delayMs,
+      if (deliverAt != null) 'deliverAt': deliverAt,
+      if (deduplicationId != null) 'deduplicationId': deduplicationId,
+      if (group != null) 'group': group,
+      if (tenant != null) 'tenant': tenant,
+      if (replaceDuplicate) 'onDuplicate': 'replace',
+      if (priority != null) 'priority': priority,
+      if (expiresInMs != null) 'expiresInMs': expiresInMs,
+    };

@@ -136,7 +136,7 @@ struct LeaseTracker {
     wake: Notify,
     stop: AtomicBool,
     interval: Duration,
-    visibility: Duration,
+    visibility: Option<Duration>,
 }
 
 impl LeaseTracker {
@@ -148,30 +148,40 @@ impl LeaseTracker {
             wake: Notify::new(),
             stop: AtomicBool::new(false),
             interval: vis / 2,
-            visibility: vis,
+            visibility,
         })
     }
 
-    fn track(self: &Arc<Self>, id: &str, lease: &str) -> LeaseHandle {
-        let key = u64::try_from(self.next_key.fetch_add(1, Ordering::Relaxed)).unwrap_or(0);
-        let lost = Arc::new(AtomicBool::new(false));
-        let entry = TrackedEntry {
-            id: id.to_owned(),
-            lease: lease.to_owned(),
-            renew_at: Instant::now() + self.interval,
-            lost: lost.clone(),
-            cancel: None,
-        };
-        let was_empty = {
-            let mut guard = self.entries.lock().unwrap_or_else(PoisonError::into_inner);
-            let empty = guard.is_empty();
-            guard.insert(key, entry);
-            empty
-        };
-        if was_empty {
-            self.wake.notify_one();
+    fn renew_delay(&self, expiry: Option<&str>) -> Duration {
+        expiry.and_then(crate::queue_wire::lease_remaining)
+            .map_or(self.interval, |left| (left / 2).clamp(Duration::from_millis(50), self.interval))
+    }
+
+    fn track_batch(self: &Arc<Self>, items: &mut [QueuedItem]) {
+        let now = Instant::now();
+        let mut last_expiry = None;
+        let mut renew_at = now + self.interval;
+        let mut guard = self.entries.lock().unwrap_or_else(PoisonError::into_inner);
+        guard.reserve(items.len());
+        for item in items {
+            let delivery = &item.delivery;
+            if last_expiry != Some(&delivery.expires_at) {
+                last_expiry = Some(&delivery.expires_at);
+                renew_at = now + self.renew_delay(Some(&delivery.expires_at));
+            }
+            let key = u64::try_from(self.next_key.fetch_add(1, Ordering::Relaxed)).unwrap_or(0);
+            let lost = Arc::new(AtomicBool::new(false));
+            guard.insert(key, TrackedEntry {
+                id: delivery.id.clone(),
+                lease: delivery.lease.clone(),
+                renew_at,
+                lost: lost.clone(),
+                cancel: None,
+            });
+            item.lease = Some(LeaseHandle { key, lost, tracker: self.clone() });
         }
-        LeaseHandle { key, lost, tracker: self.clone() }
+        drop(guard);
+        self.wake.notify_one();
     }
 
     fn attach_cancel(&self, key: u64) -> Result<oneshot::Receiver<SdkError>, ()> {
@@ -194,7 +204,7 @@ impl LeaseTracker {
 
     fn signal_stop(&self) {
         self.stop.store(true, Ordering::Release);
-        self.wake.notify_waiters();
+        self.wake.notify_one();
     }
 
     async fn run(self: Arc<Self>, queue: Queue, on_error: Option<ConsumeErrorHook>) {
@@ -217,24 +227,21 @@ impl LeaseTracker {
                 }
             }
             if !due.is_empty() {
-                let mut futs = FuturesUnordered::new();
-                for (key, id, lease) in due.drain(..) {
-                    let q = queue.clone();
+                let mut futs = futures_util::stream::iter(due.drain(..)).map(|(key, id, lease)| {
+                    let q = &queue;
                     let vis = self.visibility;
-                    futs.push(async move {
-                        let res = q.extend(&id, &lease, Some(vis), None).await;
-                        (key, res)
-                    });
-                }
+                    async move { (key, q.extend(&id, &lease, vis, None).await) }
+                }).buffer_unordered(16);
                 while let Some((key, res)) = futs.next().await {
                     if self.stop.load(Ordering::Acquire) {
                         return;
                     }
                     match res {
-                        Ok(_) => {
+                        Ok(result) => {
+                            let delay = self.renew_delay(result.expires_at.as_deref());
                             let mut guard = self.entries.lock().unwrap_or_else(PoisonError::into_inner);
                             if let Some(entry) = guard.get_mut(&key) {
-                                entry.renew_at = Instant::now() + self.interval;
+                                entry.renew_at = Instant::now() + delay;
                             }
                         }
                         Err(error) if error.code == LEASE_LOST => {
@@ -255,6 +262,7 @@ impl LeaseTracker {
                             if let Some(entry) = guard.get_mut(&key) {
                                 entry.renew_at = Instant::now() + (self.interval / 4).min(Duration::from_secs(1));
                             }
+                            drop(guard);
                             report_hook(on_error.as_ref(), &error);
                         }
                     }
@@ -388,7 +396,10 @@ impl AdaptiveWindow {
     }
 
     fn done_one(&self) {
-        self.release_slots(1);
+        let remaining = self.pending.fetch_sub(1, Ordering::AcqRel) - 1;
+        if remaining <= self.receive_limit || remaining % 32 == 0 {
+            self.wake();
+        }
     }
 
     fn set_backlog(&self, value: bool) {
@@ -492,18 +503,17 @@ async fn run_receiver(
         if deliveries.is_empty() {
             continue;
         }
-        let mut iter = deliveries.into_iter();
-        while let Some(delivery) = iter.next() {
-            let permit = match select(pin!(job_tx.reserve()), pin!(wait_stop(&mut stop_rx))).await {
-                Either::Left((Ok(permit), _)) => permit,
-                Either::Left((Err(_), _)) | Either::Right(_) => {
-                    let left: Vec<_> = std::iter::once(delivery).chain(iter).map(|d| AckMessage::new(d.id, d.lease)).collect();
-                    window.release_slots(i64::try_from(left.len()).unwrap_or(0));
-                    return Ok(left);
-                }
-            };
-            let lease = tracker.as_ref().map(|t| t.track(&delivery.id, &delivery.lease));
-            permit.send(QueuedItem { delivery, lease });
+        let permits = match select(pin!(job_tx.reserve_many(deliveries.len())), pin!(wait_stop(&mut stop_rx))).await {
+            Either::Left((Ok(permits), _)) => permits,
+            Either::Left((Err(_), _)) | Either::Right(_) => {
+                window.release_slots(got);
+                return Ok(deliveries.into_iter().map(|d| AckMessage::new(d.id, d.lease)).collect());
+            }
+        };
+        let mut items: Vec<_> = deliveries.into_iter().map(|delivery| QueuedItem { delivery, lease: None }).collect();
+        if let Some(tracker) = &tracker { tracker.track_batch(&mut items); }
+        for (permit, item) in permits.zip(items) {
+            permit.send(item);
         }
     }
     Ok(Vec::new())
@@ -648,9 +658,9 @@ impl Queue {
             window.done_one();
             return;
         }
-        let QueueDelivery { id, body, group, attempt, enqueued_at, lease: lease_token, expires_at } = delivery;
+        let QueueDelivery { id, body, group, tenant, attempt, enqueued_at, lease: lease_token, expires_at } = delivery;
         let raw_backup = settings.options.retry_delay.as_ref().map(|_| {
-            (group.clone(), attempt, enqueued_at.clone(), expires_at.clone(), body.clone())
+            (group.clone(), tenant.clone(), attempt, enqueued_at.clone(), expires_at.clone())
         });
         let cancel_rx = match &lease {
             Some(l) => match l.tracker.attach_cancel(l.key) {
@@ -670,6 +680,7 @@ impl Queue {
                 id: id.clone(),
                 body: decoded,
                 group,
+                tenant,
                 attempt,
                 enqueued_at,
                 lease: lease_token.clone(),
@@ -719,12 +730,13 @@ impl Queue {
                 window.done_one();
                 settings.report(&error);
                 let delay = match (&settings.options.retry_delay, raw_backup) {
-                    (Some(hook), Some((group, attempt, enqueued_at, expires_at, raw))) => {
-                        let value = serde_json::from_str::<Value>(raw.get()).unwrap_or(Value::Null);
+                    (Some(hook), Some((group, tenant, attempt, enqueued_at, expires_at))) => {
+                        let value = serde_json::from_str::<Value>(body.get()).unwrap_or(Value::Null);
                         let snapshot = QueueDelivery {
                             id: id.clone(),
                             body: value,
                             group,
+                            tenant,
                             attempt,
                             enqueued_at,
                             lease: lease_token.clone(),

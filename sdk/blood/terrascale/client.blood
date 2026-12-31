@@ -117,6 +117,15 @@ pub fn Database.queue<T>(d: Database, name: str) -> Queue<T> {
     Queue { database: d.clone(), name: name.clone() }
 }
 
+pub fn Database.import_queues(d: Database, move ndjson: str) -> QueueImportResult needs { Api } fails { Error } {
+    fetch<QueueImportResult>(Call {
+        method: .Post
+        path: "${d.path()?}/queues/import"
+        scope: d.scope()
+        body: .Some(move ndjson)
+    })?
+}
+
 pub fn Database.list_queues(d: Database, limit: u64 = 100, cursor: str = "") -> QueueListPage needs { Api } fails { Error } {
     if limit == 0 || limit > 100 { fail invalid("validation_error", "limit must be between 1 and 100.") }
     let query = "limit=$limit"

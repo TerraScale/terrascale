@@ -8,6 +8,7 @@ public struct QueueMessage<T: Codable & Sendable>: Sendable {
     public let lease: String
     public let body: T
     public let group: String?
+    public let tenant: String?
     public let attempt: Int
     public let enqueuedAt: String
     public let expiresAt: String
@@ -18,6 +19,7 @@ public struct QueueMessage<T: Codable & Sendable>: Sendable {
         lease: String,
         body: T,
         group: String?,
+        tenant: String?,
         attempt: Int,
         enqueuedAt: String,
         expiresAt: String
@@ -27,6 +29,7 @@ public struct QueueMessage<T: Codable & Sendable>: Sendable {
         self.lease = lease
         self.body = body
         self.group = group
+        self.tenant = tenant
         self.attempt = attempt
         self.enqueuedAt = enqueuedAt
         self.expiresAt = expiresAt
@@ -187,19 +190,7 @@ public struct QueueHandle<T: Codable & Sendable>: Sendable {
             throw queueInvalid("A queue batch holds 1 to \(terraScaleMaxQueueBatch) messages.")
         }
         let p = try paths()
-        var data = Data("{\"messages\":[".utf8)
-        data.reserveCapacity(messages.count * 64 + 16)
-        var idempotent = true
-        for (index, message) in messages.enumerated() {
-            if index > 0 {
-                data.append(0x2C)
-            }
-            let options = message.sendOptions
-            idempotent = idempotent && options.isIdempotent
-            let item = try encodeQueueSendObject(body: message.body, options: options)
-            data.append(item)
-        }
-        data.append(contentsOf: "]}".utf8)
+        let (data, idempotent) = try encodeQueueBatch(messages)
         let response: QueueBatchSent = try await transport.sendJSON(
             method: "POST",
             path: p.batch,
@@ -258,6 +249,7 @@ public struct QueueHandle<T: Codable & Sendable>: Sendable {
                 lease: item.lease,
                 body: item.body,
                 group: item.group,
+                tenant: item.tenant,
                 attempt: item.attempt,
                 enqueuedAt: item.enqueuedAt,
                 expiresAt: item.expiresAt
@@ -529,18 +521,38 @@ func validateQueueName(_ name: String) throws {
     }
 }
 
+func encodeQueueBatch<T>(_ messages: [QueueBatchMessage<T>]) throws -> (Data, Bool) {
+    var data = Data("{\"messages\":[".utf8)
+    data.reserveCapacity(messages.count * 256 + 16)
+    let encoder = JSONEncoder()
+    var idempotent = true
+    for (index, message) in messages.enumerated() {
+        if index > 0 { data.append(0x2C) }
+        let options = message.sendOptions
+        idempotent = idempotent && options.isIdempotent
+        try appendQueueSendObject(&data, body: message.body, options: options, encoder: encoder)
+    }
+    data.append(contentsOf: "]}".utf8)
+    return (data, idempotent)
+}
+
 func encodeQueueSendObject<T: Encodable>(body: T, options: QueueSendOptions?) throws -> Data {
+    var data = Data()
+    try appendQueueSendObject(&data, body: body, options: options, encoder: nil)
+    return data
+}
+
+private func appendQueueSendObject<T: Encodable>(
+    _ data: inout Data, body: T, options: QueueSendOptions?, encoder: JSONEncoder?
+) throws {
     let delayMs = options?.delayMs
     let deliverAt = options?.deliverAt
     let deduplicationId = options?.deduplicationId
     let group = options?.group
+    let tenant = options?.tenant
     let bodyData: Data
     do {
-        if let jsonValue = body as? JSONValue {
-            bodyData = try sharedJSONCodec.encode(jsonValue)
-        } else {
-            bodyData = try sharedJSONCodec.encode(body)
-        }
+        bodyData = try encoder?.encode(body) ?? sharedJSONCodec.encode(body)
     } catch {
         throw queueInvalid("Queue message body could not be encoded as JSON.", code: "invalid_document")
     }
@@ -570,18 +582,21 @@ func encodeQueueSendObject<T: Encodable>(body: T, options: QueueSendOptions?) th
     if let group, group.isEmpty {
         throw queueInvalid("group must not be empty.")
     }
+    if let tenant, tenant.isEmpty {
+        throw queueInvalid("tenant must not be empty.")
+    }
     try requireQueueIntInRange("priority", options?.priority, min: 0, max: terraScaleMaxQueuePriority)
     if let expiresInMs = options?.expiresInMs, expiresInMs < 1_000 || expiresInMs > terraScaleMaxQueueExpiryMs {
         throw queueInvalid("expiresInMs must be an integer from 1000 to \(terraScaleMaxQueueExpiryMs).")
     }
-    if group != nil, let priority = options?.priority, priority > 0 {
-        throw queueInvalid("A message in a group is delivered in order, so it cannot have a priority.")
+    if group != nil || tenant != nil, let priority = options?.priority, priority > 0 {
+        throw queueInvalid("A message with a group or tenant cannot have a priority.")
     }
     if options?.replaceDuplicate == true, deduplicationId == nil {
         throw queueInvalid("replaceDuplicate needs a deduplicationId.")
     }
-    var data = Data("{\"body\":".utf8)
-    data.reserveCapacity(bodyData.count + 48)
+    if data.isEmpty { data.reserveCapacity(bodyData.count + 48) }
+    data.append(contentsOf: "{\"body\":".utf8)
     data.append(bodyData)
     if let delayMs {
         data.append(contentsOf: ",\"delayMs\":\(delayMs)".utf8)
@@ -598,6 +613,10 @@ func encodeQueueSendObject<T: Encodable>(body: T, options: QueueSendOptions?) th
         data.append(contentsOf: ",\"group\":".utf8)
         appendJSONString(&data, group)
     }
+    if let tenant {
+        data.append(contentsOf: ",\"tenant\":".utf8)
+        appendJSONString(&data, tenant)
+    }
     if options?.replaceDuplicate == true {
         data.append(contentsOf: ",\"onDuplicate\":\"replace\"".utf8)
     }
@@ -608,7 +627,6 @@ func encodeQueueSendObject<T: Encodable>(body: T, options: QueueSendOptions?) th
         data.append(contentsOf: ",\"expiresInMs\":\(expiresInMs)".utf8)
     }
     data.append(0x7D)
-    return data
 }
 
 private func appendLeases(_ data: inout Data, _ messages: [QueueLeaseRef]) throws {
@@ -618,7 +636,11 @@ private func appendLeases(_ data: inout Data, _ messages: [QueueLeaseRef]) throw
         if index > 0 {
             data.append(0x2C)
         }
-        data.append(buildLeaseBody(id: message.id, lease: message.lease, delayMs: nil, visibilitySeconds: nil, error: nil))
+        data.append(contentsOf: "{\"id\":".utf8)
+        appendJSONString(&data, message.id)
+        data.append(contentsOf: ",\"lease\":".utf8)
+        appendJSONString(&data, message.lease)
+        data.append(0x7D)
     }
     data.append(0x5D)
 }
@@ -672,6 +694,11 @@ private func buildLeaseBody(
 
 func appendJSONString(_ data: inout Data, _ value: String) {
     data.append(0x22)
+    if value.utf8.allSatisfy({ $0 >= 0x20 && $0 != 0x22 && $0 != 0x5C }) {
+        data.append(contentsOf: value.utf8)
+        data.append(0x22)
+        return
+    }
     for byte in value.utf8 {
         switch byte {
         case 0x22:

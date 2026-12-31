@@ -18,17 +18,17 @@ from .queue_messages import (
     AsyncQueueMessage,
     LeaseInput,
     QueueMessage,
-    can_auto_batch as _can_auto_batch,
-    encode_ack_batch_body as _encode_ack_batch_body,
-    encode_ack_pairs as _encode_ack_pairs,
-    encode_ack_single_body as _encode_ack_single_body,
-    encode_batch_body as _encode_batch_body,
-    item_dedup_id as _item_dedup_id,
-    receive_options as _receive_options,
-    unwrap_list_field as _unwrap_list_field,
-    validate_browse as _validate_browse,
-    validate_retry as _validate_retry,
 )
+from .queue_messages import can_auto_batch as _can_auto_batch
+from .queue_messages import can_retry_send as _can_retry_send
+from .queue_messages import encode_ack_batch_body as _encode_ack_batch_body
+from .queue_messages import encode_ack_pairs as _encode_ack_pairs
+from .queue_messages import encode_ack_single_body as _encode_ack_single_body
+from .queue_messages import encode_batch_body as _encode_batch_body
+from .queue_messages import receive_options as _receive_options
+from .queue_messages import unwrap_list_field as _unwrap_list_field
+from .queue_messages import validate_browse as _validate_browse
+from .queue_messages import validate_retry as _validate_retry
 from .queue_metrics_models import QueueErrorsResult, QueueMetrics
 from .queue_models import (
     DEFAULT_CONSUME_WAIT_MS,
@@ -37,7 +37,6 @@ from .queue_models import (
     QUEUE_METRICS_RANGES,
     QUEUE_PURGE_STATES,
     QueueAckBatchResult,
-    QueueReleaseResult,
     QueueConsumeSummary,
     QueueDeletedResult,
     QueueMessageInfo,
@@ -45,6 +44,7 @@ from .queue_models import (
     QueueMutation,
     QueuePurgeResult,
     QueueRateLimit,
+    QueueReleaseResult,
     QueueReplayResult,
     QueueSendItem,
     QueueSent,
@@ -85,22 +85,22 @@ def _receive_payload_bytes(limit: int | None, wait_ms: int | None, visibility_se
 
 class QueueHandle:
     __slots__ = (
-        "_transport",
-        "name",
-        "_scope",
-        "_db_key",
-        "_base_path",
-        "_send_path",
-        "_batch_path",
-        "_receive_path",
-        "_ack_path",
         "_ack_batch_path",
-        "_retry_path",
+        "_ack_path",
+        "_auto_batch",
+        "_base_path",
+        "_batch_path",
+        "_db_key",
         "_extend_path",
         "_messages_path",
-        "_replay_path",
         "_purge_path",
-        "_auto_batch",
+        "_receive_path",
+        "_replay_path",
+        "_retry_path",
+        "_scope",
+        "_send_path",
+        "_transport",
+        "name",
     )
 
     def __init__(self, transport: SyncTransport, queues_path: str, name: str, *, auto_batch: bool | None = None) -> None:
@@ -161,6 +161,7 @@ class QueueHandle:
         deliver_at: str | datetime | None = None,
         deduplication_id: str | None = None,
         group: str | None = None,
+        tenant: str | None = None,
         on_duplicate: str | None = None,
         priority: int | None = None,
         expires_in_ms: int | None = None,
@@ -172,6 +173,7 @@ class QueueHandle:
             deliver_at=deliver_at,
             deduplication_id=deduplication_id,
             group=group,
+            tenant=tenant,
             on_duplicate=on_duplicate,
             priority=priority,
             expires_in_ms=expires_in_ms,
@@ -199,7 +201,7 @@ class QueueHandle:
         options: RequestOptions | None = None,
     ) -> list[QueueSent]:
         payload = _encode_batch_body(messages)
-        idempotent = all(_item_dedup_id(item) is not None for item in messages)
+        idempotent = all(_can_retry_send(item) for item in messages)
         raw = self._transport.fast_post(self._batch_path, self._scope, self._db_key, payload, idempotent=idempotent, options=options)
         return [QueueSent.from_dict(item) for item in _unwrap_list_field(raw, "messages")]
 
@@ -407,22 +409,22 @@ class QueueHandle:
 
 class AsyncQueueHandle:
     __slots__ = (
-        "_transport",
-        "name",
-        "_scope",
-        "_db_key",
-        "_base_path",
-        "_send_path",
-        "_batch_path",
-        "_receive_path",
-        "_ack_path",
         "_ack_batch_path",
-        "_retry_path",
+        "_ack_path",
+        "_auto_batch",
+        "_base_path",
+        "_batch_path",
+        "_db_key",
         "_extend_path",
         "_messages_path",
-        "_replay_path",
         "_purge_path",
-        "_auto_batch",
+        "_receive_path",
+        "_replay_path",
+        "_retry_path",
+        "_scope",
+        "_send_path",
+        "_transport",
+        "name",
     )
 
     def __init__(self, transport: AsyncTransport, queues_path: str, name: str, *, auto_batch: bool | None = None) -> None:
@@ -483,6 +485,7 @@ class AsyncQueueHandle:
         deliver_at: str | datetime | None = None,
         deduplication_id: str | None = None,
         group: str | None = None,
+        tenant: str | None = None,
         on_duplicate: str | None = None,
         priority: int | None = None,
         expires_in_ms: int | None = None,
@@ -494,6 +497,7 @@ class AsyncQueueHandle:
             deliver_at=deliver_at,
             deduplication_id=deduplication_id,
             group=group,
+            tenant=tenant,
             on_duplicate=on_duplicate,
             priority=priority,
             expires_in_ms=expires_in_ms,
@@ -521,7 +525,7 @@ class AsyncQueueHandle:
         options: RequestOptions | None = None,
     ) -> list[QueueSent]:
         payload = _encode_batch_body(messages)
-        idempotent = all(_item_dedup_id(item) is not None for item in messages)
+        idempotent = all(_can_retry_send(item) for item in messages)
         raw = await self._transport.fast_post(self._batch_path, self._scope, self._db_key, payload, idempotent=idempotent, options=options)
         return [QueueSent.from_dict(item) for item in _unwrap_list_field(raw, "messages")]
 

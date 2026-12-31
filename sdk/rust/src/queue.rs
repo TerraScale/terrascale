@@ -70,6 +70,16 @@ pub struct QueueListOptions {
     pub cursor: Option<String>,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct QueueImportResult {
+    pub queues: u64,
+    pub messages_imported: u64,
+    pub messages_skipped: u64,
+    pub dedup_keys_imported: u64,
+    pub dedup_keys_skipped: u64,
+}
+
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 pub struct QueueListPage {
@@ -94,6 +104,7 @@ pub struct SendOptions {
     pub deliver_at: Option<SystemTime>,
     pub deduplication_id: Option<String>,
     pub group: Option<String>,
+    pub tenant: Option<String>,
     pub replace_duplicate: bool,
     pub priority: u8,
     pub expires_in: Option<Duration>,
@@ -155,6 +166,8 @@ pub struct QueueDelivery<T = Value> {
     #[serde(default)]
     pub group: Option<String>,
     #[serde(default)]
+    pub tenant: Option<String>,
+    #[serde(default)]
     pub attempt: u32,
     #[serde(default)]
     pub enqueued_at: String,
@@ -171,6 +184,7 @@ impl QueueDelivery<Value> {
             id: self.id,
             body,
             group: self.group,
+            tenant: self.tenant,
             attempt: self.attempt,
             enqueued_at: self.enqueued_at,
             lease: self.lease,
@@ -187,6 +201,8 @@ pub struct QueueMessageInfo<T = Value> {
     pub state: String,
     #[serde(default)]
     pub group: Option<String>,
+    #[serde(default)]
+    pub tenant: Option<String>,
     #[serde(default)]
     pub attempt: u32,
     #[serde(default)]
@@ -348,6 +364,11 @@ impl Database {
         let error = check_resource_name("Queue", name).err();
         let paths = if error.is_none() { QueuePaths::build(self, name).map(Arc::new) } else { None };
         Queue { database: self.clone(), name: name.to_owned(), paths, error, auto_batch }
+    }
+
+    pub async fn import_queues(&self, ndjson: Vec<u8>, options: Option<&RequestOptions>) -> SdkResult<QueueImportResult> {
+        let call = Call::post(self.path(&["queues", "import"])?, options).json_bytes(ndjson);
+        self.transport().json(call).await
     }
 
     pub async fn list_queues(&self, list: Option<&QueueListOptions>, options: Option<&RequestOptions>) -> SdkResult<QueueListPage> {

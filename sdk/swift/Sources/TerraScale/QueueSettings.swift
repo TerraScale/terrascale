@@ -13,6 +13,7 @@ extension QueueBatchMessage {
             deliverAt: deliverAt,
             deduplicationId: deduplicationId,
             group: group,
+            tenant: tenant,
             replaceDuplicate: replaceDuplicate,
             priority: priority,
             expiresInMs: expiresInMs

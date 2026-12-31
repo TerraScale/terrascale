@@ -64,14 +64,7 @@ public struct TopicHandle<T: Codable & Sendable>: Sendable {
         guard !messages.isEmpty, messages.count <= terraScaleMaxTopicBatch else {
             throw queueInvalid("A topic batch holds 1 to \(terraScaleMaxTopicBatch) messages.")
         }
-        var data = Data("{\"messages\":[".utf8)
-        for (index, message) in messages.enumerated() {
-            if index > 0 {
-                data.append(0x2C)
-            }
-            data.append(try encodeQueueSendObject(body: message.body, options: message.sendOptions))
-        }
-        data.append(contentsOf: "]}".utf8)
+        let (data, _) = try encodeQueueBatch(messages)
         return try await transport.sendJSON(
             method: "POST",
             path: "\(try path())/batch",

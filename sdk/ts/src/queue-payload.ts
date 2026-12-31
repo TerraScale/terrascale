@@ -132,8 +132,8 @@ function deliveryError(options: QueueSendOptions): SdkError | null {
   if (options.onDuplicate === 'replace' && options.deduplicationId === undefined) {
     return invalid("onDuplicate 'replace' needs a deduplicationId.");
   }
-  if (options.group !== undefined && options.priority !== undefined && options.priority > 0) {
-    return invalid('A message in a group is delivered in order, so it cannot have a priority.');
+  if ((options.group !== undefined || options.tenant !== undefined) && options.priority !== undefined && options.priority > 0) {
+    return invalid('A message with a group or tenant cannot have a priority.');
   }
   return (
     intInRange('priority', options.priority, 0, MAX_QUEUE_PRIORITY) ??
@@ -156,9 +156,10 @@ export function serializeSendPayload(
   const at = options.deliverAt;
   const dedup = options.deduplicationId;
   const group = options.group;
+  const tenant = options.tenant;
   const { onDuplicate, priority, expiresInMs } = options;
   if (
-    delayMs === undefined && at === undefined && dedup === undefined && group === undefined &&
+    delayMs === undefined && at === undefined && dedup === undefined && group === undefined && tenant === undefined &&
     onDuplicate === undefined && priority === undefined && expiresInMs === undefined
   ) {
     return ok({ json: `{"body":${bodyJson.data}}`, idempotent: false });
@@ -183,6 +184,9 @@ export function serializeSendPayload(
   if (group !== undefined && group === '') {
     return fail(invalid('group must not be empty.'));
   }
+  if (tenant !== undefined && tenant === '') {
+    return fail(invalid('tenant must not be empty.'));
+  }
   const wrong = deliveryError(options);
   if (wrong !== null) {
     return fail(wrong);
@@ -199,6 +203,9 @@ export function serializeSendPayload(
   }
   if (group !== undefined) {
     json += `,"group":${jsonStringLiteral(group)}`;
+  }
+  if (tenant !== undefined) {
+    json += `,"tenant":${jsonStringLiteral(tenant)}`;
   }
   if (onDuplicate !== undefined) {
     json += `,"onDuplicate":"${onDuplicate}"`;
@@ -244,8 +251,12 @@ export function toSendPayload(body: unknown, options: QueueSendOptions | undefin
     return fail(invalid('deduplicationId must not be empty.'));
   }
   const group = options.group;
+  const tenant = options.tenant;
   if (group !== undefined && group === '') {
     return fail(invalid('group must not be empty.'));
+  }
+  if (tenant !== undefined && tenant === '') {
+    return fail(invalid('tenant must not be empty.'));
   }
   const wrong = deliveryError(options);
   if (wrong !== null) {
@@ -257,6 +268,7 @@ export function toSendPayload(body: unknown, options: QueueSendOptions | undefin
     ...(deliverAt === undefined ? {} : { deliverAt }),
     ...(dedup === undefined ? {} : { deduplicationId: dedup }),
     ...(group === undefined ? {} : { group }),
+    ...(tenant === undefined ? {} : { tenant }),
     ...(options.onDuplicate === undefined ? {} : { onDuplicate: options.onDuplicate }),
     ...(options.priority === undefined ? {} : { priority: options.priority }),
     ...(options.expiresInMs === undefined ? {} : { expiresInMs: options.expiresInMs }),

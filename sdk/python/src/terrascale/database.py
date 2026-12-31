@@ -17,10 +17,15 @@ from .models import (
 )
 from .paths import append_segment, append_static, scoped_path
 from .queue import AsyncQueueHandle, QueueHandle
-from .queue_models import MAX_QUEUE_LIST_LIMIT, QueueListPage, check_int_range
-from .transaction import AsyncTransactionBuilder, TransactionBuilder
 from .queue_messages import unwrap_list_field
+from .queue_models import (
+    MAX_QUEUE_LIST_LIMIT,
+    QueueImportResult,
+    QueueListPage,
+    check_int_range,
+)
 from .topic import AsyncTopicHandle, QueueTopic, TopicHandle
+from .transaction import AsyncTransactionBuilder, TransactionBuilder
 from .transport import AsyncTransport, RequestOptions, SyncTransport
 
 
@@ -90,6 +95,11 @@ class DatabaseClient:
 
     def connect_channels(self, options: ChannelSocketOptions | None = None) -> ChannelSocket:
         return ChannelSocket(self._transport, append_static(self._base_path, "/channels/socket"), options)
+
+    def import_queues(self, ndjson: bytes, *, options: RequestOptions | None = None) -> QueueImportResult:
+        path = append_static(self._queues_path, "/import")
+        raw = self._transport.json("POST", path, body_bytes=ndjson, idempotent=False, options=options)
+        return QueueImportResult.from_dict(raw)
 
     def list_queues(
         self,
@@ -186,6 +196,11 @@ class AsyncDatabaseClient:
 
     async def connect_channels(self, options: ChannelSocketOptions | None = None) -> AsyncChannelSocket:
         return await AsyncChannelSocket.connect(self._transport, append_static(self._base_path, "/channels/socket"), options)
+
+    async def import_queues(self, ndjson: bytes, *, options: RequestOptions | None = None) -> QueueImportResult:
+        path = append_static(self._queues_path, "/import")
+        raw = await self._transport.json("POST", path, body_bytes=ndjson, idempotent=False, options=options)
+        return QueueImportResult.from_dict(raw)
 
     async def list_queues(
         self,

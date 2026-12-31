@@ -141,6 +141,7 @@ public struct QueueSendOptions: Sendable, Equatable {
     public let deliverAt: String?
     public let deduplicationId: String?
     public let group: String?
+    public let tenant: String?
     public let replaceDuplicate: Bool
     public let priority: Int?
     public let expiresInMs: Int64?
@@ -151,6 +152,7 @@ public struct QueueSendOptions: Sendable, Equatable {
         deliverAt: String? = nil,
         deduplicationId: String? = nil,
         group: String? = nil,
+        tenant: String? = nil,
         replaceDuplicate: Bool = false,
         priority: Int? = nil,
         expiresInMs: Int64? = nil,
@@ -160,6 +162,7 @@ public struct QueueSendOptions: Sendable, Equatable {
         self.deliverAt = deliverAt
         self.deduplicationId = deduplicationId
         self.group = group
+        self.tenant = tenant
         self.replaceDuplicate = replaceDuplicate
         self.priority = priority
         self.expiresInMs = expiresInMs
@@ -171,6 +174,7 @@ public struct QueueSendOptions: Sendable, Equatable {
         deliverAt: Date,
         deduplicationId: String? = nil,
         group: String? = nil,
+        tenant: String? = nil,
         replaceDuplicate: Bool = false,
         priority: Int? = nil,
         expiresInMs: Int64? = nil,
@@ -181,6 +185,7 @@ public struct QueueSendOptions: Sendable, Equatable {
             deliverAt: formatISO8601(deliverAt),
             deduplicationId: deduplicationId,
             group: group,
+            tenant: tenant,
             replaceDuplicate: replaceDuplicate,
             priority: priority,
             expiresInMs: expiresInMs,
@@ -195,6 +200,7 @@ public struct QueueBatchMessage<T: Codable & Sendable>: Sendable {
     public let deliverAt: String?
     public let deduplicationId: String?
     public let group: String?
+    public let tenant: String?
     public let replaceDuplicate: Bool
     public let priority: Int?
     public let expiresInMs: Int64?
@@ -205,6 +211,7 @@ public struct QueueBatchMessage<T: Codable & Sendable>: Sendable {
         deliverAt: String? = nil,
         deduplicationId: String? = nil,
         group: String? = nil,
+        tenant: String? = nil,
         replaceDuplicate: Bool = false,
         priority: Int? = nil,
         expiresInMs: Int64? = nil
@@ -214,6 +221,7 @@ public struct QueueBatchMessage<T: Codable & Sendable>: Sendable {
         self.deliverAt = deliverAt
         self.deduplicationId = deduplicationId
         self.group = group
+        self.tenant = tenant
         self.replaceDuplicate = replaceDuplicate
         self.priority = priority
         self.expiresInMs = expiresInMs
@@ -336,6 +344,7 @@ public struct QueueMessageInfo<T: Codable & Sendable>: Codable, Sendable {
     public let body: T
     public let state: QueueMessageState
     public let group: String?
+    public let tenant: String?
     public let attempt: Int
     public let enqueuedAt: String
     public let dueAt: String?
@@ -362,4 +371,12 @@ public struct QueueReplayResponse: Codable, Sendable, Equatable {
 
 public struct QueuePurgeResponse: Codable, Sendable, Equatable {
     public let purged: Int64
+}
+
+public struct QueueImportResult: Decodable, Sendable, Equatable {
+    public let queues: Int64
+    public let messagesImported: Int64
+    public let messagesSkipped: Int64
+    public let dedupKeysImported: Int64
+    public let dedupKeysSkipped: Int64
 }

@@ -90,9 +90,20 @@ private func releaseMessages<T: Codable & Sendable>(
 private func receiveUntilStopped<T: Codable & Sendable>(
     _ queue: QueueHandle<T>,
     _ options: QueueReceiveOptions,
+    ackBatcher: QueueAckBatcher<T>,
     linger: @escaping @Sendable () -> Bool
 ) async throws -> [QueueMessage<T>] {
-    let call = Task { try await queue.receive(options: options) }
+    let batch = ackBatcher.takeForReceive()
+    let call = Task {
+        do {
+            let result = try await queue.ackAndReceive(batch, options: options)
+            ackBatcher.settleExchange(batch, result: result)
+            return result.messages
+        } catch {
+            ackBatcher.settleExchange(batch, result: nil)
+            throw error
+        }
+    }
     return try await withTaskCancellationHandler {
         try await call.value
     } onCancel: {
@@ -107,7 +118,7 @@ private func receiveUntilStopped<T: Codable & Sendable>(
     }
 }
 
-private func inParallel<E: Sendable>(_ items: [E], width: Int, _ run: @escaping @Sendable (E) async -> Void) async {
+func inParallel<E: Sendable>(_ items: [E], width: Int, _ run: @escaping @Sendable (E) async -> Void) async {
     let workers = min(width, items.count)
     await withTaskGroup(of: Void.self) { group in
         for start in 0..<workers {
@@ -259,7 +270,8 @@ func consumeQueue<T: Codable & Sendable>(
                                     waitMs: recvWait,
                                     visibilitySeconds: options.visibilitySeconds
                                 ),
-                                linger: { extra || coordinator.hasBacklog }
+                                ackBatcher: ackBatcher,
+                            linger: { extra || coordinator.hasBacklog }
                             )
                         } catch is CancellationError {
                             coordinator.releaseRequested(slot.limit)
@@ -320,7 +332,7 @@ func consumeQueue<T: Codable & Sendable>(
         }
     }
 
-    if Task.isCancelled {
+    if Task.isCancelled || coordinator.isCancelled {
         let leftover = coordinator.markCancelled()
         if !leftover.isEmpty {
             for item in leftover {
