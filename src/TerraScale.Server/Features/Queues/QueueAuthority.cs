@@ -601,7 +601,7 @@ public sealed partial class QueueAuthority : IHostedLifecycleService, IDisposabl
                 if (_time.GetElapsedTime(lastCheck) >= BucketCheckInterval || !_rewriteQueue.IsEmpty)
                 {
                     lastCheck = _time.GetTimestamp();
-                    using var limitTimer = new CancellationTokenSource(PeerProbeTimeout, _time);
+                    using var limitTimer = new CancellationTokenSource(LookupTimeout, _time);
                     using var limit = CancellationTokenSource.CreateLinkedTokenSource(ct, limitTimer.Token);
                     var (store, bucketId) = await EnsureStoreAndBucketAsync(limit.Token).ConfigureAwait(false);
                     var hasLease = HasCommitLease(out _);
@@ -634,8 +634,10 @@ public sealed partial class QueueAuthority : IHostedLifecycleService, IDisposabl
             catch (OperationCanceledException) when (ct.IsCancellationRequested) { return; }
             catch (Exception ex) when (ex is NatsException or TimeoutException or IOException or OperationCanceledException or InvalidOperationException)
             {
-                Volatile.Write(ref _owners, null);
-                LogWatchRestarted(_logger, ex.GetType().Name);
+                if (ex is not (OperationCanceledException or TimeoutException)) { Volatile.Write(ref _owners, null); }
+                LogMaintenanceFailed(_logger, ex.GetType().Name);
+                try { await Task.Delay(TimeSpan.FromMilliseconds(200), _time, ct).ConfigureAwait(false); }
+                catch (OperationCanceledException) when (ct.IsCancellationRequested) { return; }
             }
         }
     }
@@ -670,12 +672,9 @@ public sealed partial class QueueAuthority : IHostedLifecycleService, IDisposabl
                 var (store, bucketId) = await EnsureStoreAndBucketAsync(ct).ConfigureAwait(false);
                 backoffMs = 100;
                 using var watching = CancellationTokenSource.CreateLinkedTokenSource(ct, Volatile.Read(ref _watchRestart).Token);
-                using var syncDelay = Task.Delay(TimeSpan.FromMilliseconds(250), _time, watching.Token).ContinueWith(
-                    static (_, state) => ((QueueAuthority)state!).MarkWatchSynced(),
-                    this,
-                    watching.Token,
-                    TaskContinuationOptions.NotOnCanceled,
-                    TaskScheduler.Default);
+                using var syncDelay = _time.CreateTimer(
+                    _ => { if (!watching.IsCancellationRequested) { MarkWatchSynced(); } },
+                    null, TimeSpan.FromMilliseconds(250), Timeout.InfiniteTimeSpan);
                 await foreach (var entry in store.WatchAsync<byte[]>(">", opts: new NatsKVWatchOpts { IncludeHistory = false, UpdatesOnly = false }, cancellationToken: watching.Token).ConfigureAwait(false))
                 {
                     MarkWatchSynced();

@@ -231,4 +231,7 @@ public sealed partial class QueueAuthority
             return;
         }
     }
+
+    [LoggerMessage(7419, LogLevel.Warning, "Queue owner maintenance failed ({ErrorKind})")]
+    private static partial void LogMaintenanceFailed(ILogger logger, string errorKind);
 }
