@@ -46,6 +46,7 @@ export type FunctionsNode = {
   launcherPid(): number | undefined;
   readonly ownerEmail: string;
   readonly port: number;
+  waitReady(): Promise<void>;
   stop(): Promise<void>;
 };
 
@@ -115,7 +116,7 @@ export async function startFunctionsNode(name: string, extraEnv: Readonly<Record
   });
   node.start();
   const internal = new HttpClient(str(node.internalUrl, "internal url"));
-  try {
+  const waitReady = async (): Promise<void> => {
     await node.waitReady(startLimitMs);
     await until("functions to be ready", 120_000, async () => {
       const metrics = expectJson(await internal.get("/internal/metrics", { headers: { "x-terrascale-peer-secret": peerSecret } }), 200, "metrics");
@@ -123,13 +124,16 @@ export async function startFunctionsNode(name: string, extraEnv: Readonly<Record
       const capacity = metrics["functionsCapacity"] as JsonObject | undefined;
       return pool?.["ready"] === true && capacity?.["ready"] === true ? true : undefined;
     });
+  };
+  try {
+    await waitReady();
   } catch (error) {
     console.log(`  --- log of ${name} ---\n${node.logs.dump()}`);
     await node.stop();
     throw error;
   }
   return {
-    node, http: new HttpClient(node.url), internal, peerSecret, mailDir, dataDir, ownerEmail, port,
+    node, http: new HttpClient(node.url), internal, peerSecret, mailDir, dataDir, ownerEmail, port, waitReady,
     launcherPid: () => (node.pid === undefined ? undefined : descendants(node.pid).find((pid) => commandOf(pid).includes(" launch "))),
     async stop() {
       await node.stop();

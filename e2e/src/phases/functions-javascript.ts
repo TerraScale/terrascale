@@ -196,7 +196,7 @@ export async function functionsJavaScriptPhase(_ctx: Context, step: Step): Promi
       await fnNode.node.kill();
       equal(await lost, undefined, "the caller loses the connection");
       fnNode.node.start();
-      await fnNode.node.waitReady(60_000);
+      await fnNode.waitReady();
       await until("functions to run again", 60_000, async () => ((await call("refuse", {})).status === 409 ? true : undefined));
       for (const label of ["the first repeat", "the second repeat"]) {
         const repeat = await callOnce(http, caller, tenant.projectId, fn, "slow", args, headers);
