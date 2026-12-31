@@ -45,7 +45,6 @@ export async function customHostnamesStep(step: Step): Promise<void> {
       TS_TENANCY_AUTHORITY_NODE: "gru-1",
       TS_OIDC_ISSUER: "http://domains-cluster.test",
     };
-    await reservation.release();
     const started = await Promise.allSettled(servers.map(({ region, internalPort }) =>
       startProbedServer(async () => ({ ...env, TS_REGION: region, TS_NODE: `${region}-1`, TS_INTERNAL_PORT: String(internalPort) }))));
     try {
@@ -133,6 +132,7 @@ export async function customHostnamesStep(step: Step): Promise<void> {
     } finally {
       await Promise.all(started.map((result) => (result.status === "fulfilled" ? result.value.stop() : undefined)));
       await provider.close();
+      await reservation.release();
       await rm(shared, { recursive: true, force: true });
     }
   });
